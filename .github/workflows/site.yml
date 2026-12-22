@@ -42,20 +42,7 @@ jobs:
       - name: Fetch the release tags (a video names the release that its journal was replayed on)
         # HEAD goes along because git reports an error when no tag matches and nothing else is asked for.
         run: git fetch --depth=1 --no-tags origin HEAD '+refs/tags/v*:refs/tags/v*'
-      - name: Is a video to be compared?
-        # Always when nothing is deployed. A deploy without a released video does not depend on the programs of
-        # the next step; with one it does, and the build stops if they are missing (site/videos.py).
-        id: videos
-        shell: bash
-        env:
-          DEPLOYS: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
-        run: |
-          due="$(python site/videos.py --due)"
-          echo "released: ${due:-none}"
-          if [ "$DEPLOYS" = true ] && [ -z "$due" ]; then compare=no; else compare=yes; fi
-          echo "compare=$compare" >> "$GITHUB_OUTPUT"
       - name: Programs that compare a video with its frames, tried on the example package
-        if: steps.videos.outputs.compare != 'no'
         shell: bash
         run: |
           # The site build has every video that tools/video-encode made decoded and each picture compared
@@ -77,7 +64,7 @@ jobs:
         shell: bash
         env:
           # Without the two programs the test that runs them fails here instead of skipping.
-          FID_REQUIRE_VIDEO_CHECK: ${{ steps.videos.outputs.compare == 'no' && '0' || '1' }}
+          FID_REQUIRE_VIDEO_CHECK: "1"
         run: |
           python -m unittest discover -s tools/tests -p "test_site_videos.py" -v
           if [ -e site/dist-draft ]; then echo "a draft build does not belong here"; exit 1; fi
