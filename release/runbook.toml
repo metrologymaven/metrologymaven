@@ -46,7 +46,7 @@ notes = """
 The builders exist: `cargo xtask rel pkg-linux`, `pkg-win` and `pkg-mac` (spec nodes
 ECO.REL.PKG.LINUX, WIN and MAC). Planned: the workflow that runs them. The gate `pkg-plan` is
 evaluated from the file this step writes. The Windows and macOS packages of this step hold unsigned
-programs, for the gates and the approval; step `os-sign` builds the ones that are published.
+programs, for the gates and the approval; step `package-signed` builds the ones that are published.
 """
 
 [[step]]
@@ -61,7 +61,7 @@ notes = "Planned: ECO.REL.WEB is not built yet."
 
 [[step]]
 id = "sbom"
-title = "Generate the SBOMs for every artefact"
+title = "Generate the SBOMs the gates read"
 performer = "ci"
 job = "sbom"
 gates = []
@@ -247,29 +247,62 @@ builds need no approval: they are signed with a separate nightly key.
 """
 
 [[step]]
+id = "sign-programs"
+title = "Sign the programs, before they are packaged"
+performer = "ci"
+job = "sign-programs"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "planned"
+notes = """
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
+Windows: every .exe, with a timestamp. macOS: the command-line programs and app bundles.
+
+This comes before packaging because signing changes a program and each package lists the digests of
+its files. A program that is signed afterwards is reported as modified by
+`fid doctor --check-install` on every computer.
+"""
+
+[[step]]
+id = "package-signed"
+title = "Build the packages from the signed programs"
+performer = "ci"
+job = "package-signed"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "planned"
+tool = "cargo xtask rel pkg-win --plan <package-plan.json> --bin <signed programs> --require-signed yes --out <dir>"
+notes = """
+The builders exist (ECO.REL.PKG.LINUX, WIN and MAC; `pkg-mac` and `pkg-linux` take the same options but
+the last). `--require-signed yes` refuses a Windows program without a signature. Planned: the job. These
+packages take the place of those of step `build-packages`, whose programs are not signed.
+"""
+
+[[step]]
 id = "os-sign"
-title = "OS code signing and notarisation of the installers"
+title = "Sign and notarise the packages"
 performer = "ci"
 job = "os-sign"
 gates = ["os-sign"]
 channels = ["beta", "stable", "lts"]
 status = "planned"
 notes = """
-Planned: ECO.REL.SIGN.OSSIGN is not built yet. Nothing in this repository signs or notarises today.
+Planned: ECO.REL.SIGN.OSSIGN is not built yet. Signs the .msi and .rpm, notarises and staples the .dmg.
+Then one package of each kind is installed and `fid doctor --check-install` has to find it intact.
+"""
 
-The order inside this step matters, because signing changes a program and each package lists the
-digests of its files:
-
-1. Sign the programs (Windows: every .exe with a timestamp; macOS: the command-line programs and app
-   bundles).
-2. Build the packages from the signed programs, on Windows with `--require-signed yes`, which refuses
-   a program without a signature.
-3. Sign the packages themselves (.msi, .rpm), and notarise and staple the .dmg.
-4. Install one of each and run `fid doctor --check-install`: it must find the install intact. A
-   program that was signed after packaging shows up here as modified.
-
-The digests of the packages change with it, so whatever names them (the SBOMs, SHA256SUMS, the release
-manifest) is written or written again after this step.
+[[step]]
+id = "sbom-signed"
+title = "Write the SBOMs again, for the signed packages"
+performer = "ci"
+job = "sbom-signed"
+gates = []
+channels = ["beta", "stable", "lts"]
+status = "available"
+tool = "cargo xtask rel sbom --plan <package-plan.json> --workspace . --native release/native-components.toml --artefacts <signed packages> --out <dir>"
+notes = """
+An SBOM names its package by SHA-256, and signing changed that. The components are those of step `sbom`,
+which the vulnerability gate has read; only these SBOMs are published.
 """
 
 [[step]]
