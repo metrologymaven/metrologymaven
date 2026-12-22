@@ -27,7 +27,7 @@ A replay checks the calculation: from the recorded inputs, the recorded command 
 3. **The name.** The context says `recorded human`, not `human`: `HandlerCtx::principal` gives the recorded kind, because a handler may put it in an event, and `HandlerCtx::is_replay` is true.
 4. **The result is no entry.** `Replayed` holds the events, the outputs, the decisions and the hash that the entry would have. It holds no draft and no salts, and nothing turns it into an `AppendRequest`. The scratch project goes with the replay.
 5. **Rights are checked, not granted.** The bus asks the policy what this kind may do with this command. If a person could not have run it that way, or would have had to file a request, the entry is `DIVERGENT`: it cannot have come about as it says. The same holds for every other kind.
-6. **What is never run.** W3, S1, A0, X1, I1, D1 and M1, for every kind. For an entry of a person also every command that writes to an approved root. Each is `NOT_REPLAYABLE` with the reason. An import is run, because it reads the recorded copy and nothing outside the scratch project (REQ-CORE.RPL.EXEC.REPORT-012).
+6. **What is never run.** W3, S1, A0, X1, I1, D1 and M1, for every kind. For an entry of a person also every command that writes to an approved root. Each is `NOT_REPLAYABLE` with the reason. An import is run, because it reads the recorded copy and nothing outside the scratch project (REQ-CORE.RPL.EXEC.REPORT-012). If the copy is missing or has another digest, the entry says so; the original place is never read.
 7. **The report says it.** Next to `signature` and `trusted_head` comes `recorded_by`: the kinds of principal in the replayed entries, with the text that the replay did not check them. No surface shows the outcome without it.
 
 ## Who can call it
@@ -35,7 +35,7 @@ A replay checks the calculation: from the recorded inputs, the recorded command 
 Rust cannot allow one crate and refuse the others. Two things take the place of that:
 
 - The type gives nothing to a caller who has it: no context, no principal, no entry.
-- A test searches the sources of the workspace for the path `fid_bus::replay`. It may stand in `fid-replay` and in the replay module of `fid-compose` only. It works like the search for presence providers and has a fixture that it must find.
+- A test searches the sources of the workspace for the path `fid_bus::replay`. It may stand in `fid-replay` and in the replay module of `fid-compose` only. Any other crate fails it, also one that is added later: the test lists who may use the type and searches all the rest. It has a fixture that it must find.
 
 The list of presence providers and its test stay as they are. `ReplayBus` implements no `HumanPresence`.
 
