@@ -273,6 +273,61 @@ fn the_catalog_is_closed_to_the_control_channel_too() {
     drop((t, sessions, guard));
 }
 
+/// An agent whose branch is older than a program on main may ask a person to release it: the request is about main.
+/// What neither branch has it cannot ask for.
+#[test]
+fn an_agent_asks_for_the_release_of_a_program_that_only_main_has() {
+    let base = temp_dir("bridge-ask");
+    let dir = new_project(&base);
+    let (bus, guard) = Composition::workspace()
+        .unwrap()
+        .compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap())
+        .unwrap()
+        .into_parts();
+    let host = confirming_host();
+    let sessions = AppSessions::new(Arc::clone(&host), Arc::clone(&bus));
+    let label = fid_bus::SessionId::new("window").unwrap();
+    let window = host.open(fid_bus_api::PortKind::Cli, label, bus).unwrap();
+    let window = fid_surface::inproc::InProcTransport::new(Box::new(window), Box::new(SystemKeySource::new()));
+    let mut window = Tracker::new(window, InstantClock::new(), SystemKeySource::new());
+    let mut agent = Tracker::new(Sent(sessions.open().unwrap()), InstantClock::new(), SystemKeySource::new());
+    fn ask<T: BusTransport>(
+        t: &mut Tracker<T, InstantClock, SystemKeySource>,
+        command: &str,
+        params: &[(&str, fid_canon::CValue)],
+    ) -> Envelope {
+        let command = fid_types::CommandId::parse(command).unwrap();
+        let id = t.submit(command, obj(params), Duration::from_secs(60)).unwrap();
+        while !matches!(t.state(id), Some(State::Finished(_)) | None) {
+            t.pump(&mut ());
+        }
+        t.take(id).unwrap().envelope
+    }
+
+    let begun = ask(&mut agent, "project.create_group@1", &[("name", s("before"))]);
+    assert_eq!(begun.outcome, Outcome::Committed, "{begun:?}");
+    let mut made = |command: &str, params: &[(&str, fid_canon::CValue)]| {
+        let e = ask(&mut window, command, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+        let result = e.result.unwrap();
+        (e.journal_entry_hash.unwrap(), move |key: &str| s(&text_at(&result, &[key]).unwrap()))
+    };
+    let points = fid_canon::parse(b"[[0,0,0],[0.1,0,0],[0,0.1,0],[0.1,0.1,0.001]]").unwrap();
+    let (first, set) = made("geo.create_point_set@1", &[("name", s("top")), ("points", points)]);
+    let (last, _) = made("fit.ls_plane@1", &[("element", set("element")), ("name", s("A"))]);
+    let (_, program) = made("program.from_journal@1", &[("from", s(&first)), ("to", s(&last))]);
+    let (id, digest) = (program("program_id"), program("draft_digest"));
+    let of = |id: &fid_canon::CValue| [("program", id.clone()), ("expected_digest", digest.clone())];
+
+    let older = ask(&mut agent, "program.check@1", &[("program_id", id.clone())]);
+    assert_eq!(older.outcome, Outcome::Failed, "the branch of the agent does not have it: {older:?}");
+    let nobody = ask(&mut agent, "program.release@1", &of(&s("01900000-0000-7000-8000-000000000001")));
+    assert_eq!((nobody.outcome.clone(), nobody.request_id.clone()), (Outcome::Failed, None), "{nobody:?}");
+    let filed = ask(&mut agent, "program.release@1", &of(&id));
+    assert_eq!(filed.outcome, Outcome::RequestFiled, "{filed:?}");
+    drop((agent, window, sessions, guard));
+}
+
 struct Sent(Box<dyn fid_ctrl::ExecSession>);
 
 impl BusTransport for Sent {

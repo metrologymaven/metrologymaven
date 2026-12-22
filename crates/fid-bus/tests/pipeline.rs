@@ -3232,6 +3232,20 @@ fn a_cancel_after_the_handler_commits_nothing() {
     assert_eq!(h.tail(), None);
 }
 
+/// The same for a request: one that is stopped before it is written is not filed.
+#[test]
+fn a_cancel_before_a_request_is_written_files_nothing() {
+    let mut h = harness("late-cancel-request");
+    let source = Arc::new(fid_bus::CancelSource::new());
+    h.bus.set_probe(Arc::new(AtCommit(Arc::clone(&source))));
+    let channel = StopsAtCommit { channel: &h.mcp, source };
+    let view = View { head: h.head() };
+    let call = Call { sessions: &h.sessions, channel: &channel, view: &view, roots: &NoRoots };
+    let request = Invocation::new(cid("test.request@1"), json(r#"{"target":"a","count":1}"#));
+    assert_err(h.bus.execute(&call, &request), "cancelled", "requested");
+    assert_eq!(h.tail(), None);
+}
+
 struct CancellingTransport(Arc<AtomicUsize>);
 
 impl fid_bus::Transport for CancellingTransport {
