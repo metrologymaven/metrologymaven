@@ -47,7 +47,7 @@ The registry commands that create a semantic selection from a JSON query and re-
 - **REQ-GEO.SEL.QUERY.CMD-004** If evaluation fails (`unresolved_reference`, `domain_mismatch`, `unsupported_predicate`, `frame_mismatch`), then the command shall fail with that error and journal nothing; a re-evaluation failure shall leave the selection stale with the error recorded.
 - **REQ-GEO.SEL.QUERY.CMD-005** Re-targeted replay of a program containing `geo.query_selection@1` on a new target shall re-evaluate the stored query on the new target and journal the new digests (CONSTITUTION §4 re-targeted mode).
 - **REQ-GEO.SEL.QUERY.CMD-006** If the answer has no members, or another number than expected, then both commands shall refuse with the numbers and journal nothing. Expected is the number that the caller names; without one, `geo.reevaluate_selection@1` expects as many as the selection has.
-- **REQ-GEO.SEL.QUERY.CMD-007** When a query is asked of another element, the system shall put the new element in the place of the old one wherever the query names it, by its element or by the ID of the body. If the query names a selection on the old element, then the system shall refuse and name that selection.
+- **REQ-GEO.SEL.QUERY.CMD-007** When a query is asked of another element, the system shall put the new element in the place of the old one wherever the query names it, by its element or by the ID of the body. If the query names a selection that was made on the old element or from it, then the system shall refuse and name that selection.
 - **REQ-GEO.SEL.QUERY.CMD-008** A selection that was made from other selections shall be stale when one of them is stale or holds other members than it did.
 
 ## Acceptance criteria
@@ -60,7 +60,7 @@ The registry commands that create a semantic selection from a JSON query and re-
 - **AC-6** Given the generated manifest, then both tools are named tools (W2; agents write to their branch) and the `query` parameter schema is the GRAMMAR v1 schema.
 - **AC-7** (error path) Given a selection by a query on one part, when the same question finds another number on the next part, or nothing, then the refusal names both numbers, and naming the new number as expected makes the selection.
 - **AC-8** Given a CAD group in a query, when the group gets another face, then the selection is stale, no command uses it, nothing that was made from it is fresh, and the group cannot be deleted.
-- **AC-9** Given selections that lead to one another in more than a million ways, then one call looks at each of them once.
+- **AC-9** Given selections that lead to one another in more than a million ways, then one call looks at each of them once; and given a selection that was made in 200 steps, then it can be used and described.
 
 ## Design
 
