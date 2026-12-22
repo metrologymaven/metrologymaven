@@ -1647,6 +1647,7 @@ dependencies = [
  "fid-kci",
  "fid-kdec",
  "fid-kernel",
+ "fid-kernel-wasm",
  "fid-kunc",
  "fid-mcp",
  "fid-mig",
@@ -1932,6 +1933,7 @@ dependencies = [
  "fid-filter",
  "fid-fit",
  "fid-geo-cmd",
+ "fid-kernel",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
@@ -2514,6 +2516,7 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-kci",
+ "fid-kernel",
  "fid-num",
  "fid-rdl",
  "toml",

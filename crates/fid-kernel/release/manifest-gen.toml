@@ -1,0 +1,154 @@
+# What `fid-manifest-gen core` reads for a release of the kernel (KRN.MAN.MANI.GEN, D-090).
+# Written by the test `release_config` of `fid-manifest-gen` (KRN_MANI_GEN_WRITE=1), not by hand.
+#
+# Paths are relative to this file, `constant` to the workspace. The files below `target` are made in the
+# release itself: `cargo metadata --format-version 1 --locked --offline` and the record of
+# `fid-manifest-gen toolchain`.
+#
+# `rdl_release` is missing: no release of reference data is frozen (REQ-UNC.RDL.FREEZE-004), and until a
+# person has done that `core` stops with `missing_source`.
+schema = "1"
+name = "fid-kernel"
+semver = "0.0.1"
+numeric_profile = "knp-1"
+workspace = "../../.."
+metadata = "../../../target/kernel-release/metadata.json"
+constant = "crates/fid-kernel/src/manifest_core_digest.rs"
+toolchain_record = "../../../target/kernel-release/toolchain-record.json"
+replay_runtime = "../../fid-kernel-wasm/wasm-runtime.toml"
+solver_limits = "../../fid-solv/solver-limits.json"
+native_gate_policy = "native-gate.toml"
+allowlist = [
+    "fid-align-solve",
+    "fid-clarabel",
+    "fid-construct",
+    "fid-filter",
+    "fid-fit",
+    "fid-geo-cad",
+    "fid-geo-dist",
+    "fid-geo-frame",
+    "fid-geo-index",
+    "fid-geo-nurbs",
+    "fid-geo-sel",
+    "fid-geo-types",
+    "fid-kci",
+    "fid-kdec",
+    "fid-kernel",
+    "fid-kunc",
+    "fid-num",
+    "fid-rep",
+    "fid-scan-cloud",
+    "fid-scan-cmp",
+    "fid-scan-edge",
+    "fid-scan-mesh",
+    "fid-scan-poly",
+    "fid-scan-sect",
+    "fid-solv",
+    "fid-stats",
+    "fid-types",
+]
+
+[[algorithm]]
+id = "fit.circle2.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.circle2.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.circle2.mc@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.circle2.mc@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.circle2.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.circle2.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.circle3.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.circle3.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cone.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cone.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.mc@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.mc@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.ellipse.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.ellipse.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line2.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line2.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line2.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line2.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line3.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line3.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line3.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line3.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.plane.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.plane.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.plane.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.plane.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.point.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.point.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.rectangle.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.rectangle.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.slot.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.slot.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.sphere.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.sphere.ls@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.sphere.mc@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.sphere.mc@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.sphere.mz@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.sphere.mz@1.0.0.toml"

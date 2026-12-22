@@ -40,6 +40,7 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 - **REQ-KRN.ENV.MIC.CYL-004** When a fixed axis direction is given, the module shall solve the 2D maximum inscribed circle of the projected points (as in `KRN.ENV.MIC.CIRSPH`) and return it as a cylinder along that direction.
 - **REQ-KRN.ENV.MIC.CYL-005** When the command is committed, the system shall journal one `fit.mic_cylinder@1` event with algorithm ID, parameter digest, input digest, seed and output digest; a dry run shall return the R1 result and journal nothing.
 - **REQ-KRN.ENV.MIC.CYL-006** When the caller asks how far the axis can be from another one that is as good, the module shall give upper bounds, over the length of the points and over a given projected zone, of the distance between the reported axis and every axis in the trust region whose empty cylinder has a radius within `gap` of the largest, and of the angle between them; when the fit is not proven it shall give the reason and no number.
+- **REQ-KRN.ENV.MIC.CYL-007** When higher datums hold the axis square to a direction, on a line or at a distance from an axis along a given direction, or wholly, the module shall give the largest empty cylinder whose axis obeys the hold in a stated region, and a proven bound of how much better its radius could be there.
 
 ## Acceptance criteria
 
@@ -48,6 +49,7 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 - **AC-3** Given a fixed axis direction, then the result equals the 2D MIC circle of the projected points within 1e-12 m.
 - **AC-4** Given AC-1 on x86-64, ARM64 and wasm32 with the same seed, then output digests are identical; replay in exact mode is `IDENTICAL`.
 - **AC-5** Given short bores, bores with few or evenly worn contacts, with three contacts nearly on one side, and with a keyway, then no axis that a search independent of the bound finds within `gap` is farther from the reported one than the bound says, in shift, projected shift or tilt.
+- **AC-6** Given holds of every kind and parts with form from 1e-3 to 1e-5 of 10 mm, then no axis that a dense scan or a random walk within the hold finds is better by more than the stated bound.
 
 ## Design
 
@@ -70,6 +72,11 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 
 - No NMI reference exists for the MIC cylinder [unverified]; evidence is synthetic and open-suite only.
 - **The bound on the axis (REQ-006, as built 2026-12-22).** Module `axis_span`, shared with `KRN.ENV.MCC.CYL`; parameters `axis_bound` and `projected_zone` of the command. On the cases of AC-5 it is up to a quarter above what the search found, most often a few hundredths; when its limits end the search (`resolved: false`) it can be many times too large. It is about the measured points: their errors and the surface between them are not in it. Not available in `fit.reject_outliers`.
+- **Held axes (REQ-007, as built 2026-12-22).** Module `held_cyl`, `fit_held_cylinder` with `Side::Inscribed`; algorithm `fit.cylinder.mi_held@1.0.0`, `axis_span::held_axis_span` for the axis. `GDT.DRF.BUILD` uses it for a cross feature on a first plane, held in direction only; `fid_gps::drf::bore_sim::simulate_held` takes a place. No fit command has it: the hold comes from a datum system. 10 000 points take about 1 s and 100 000 about 6 s (opt-level 2, one machine). Points of a single section are refused.
+- **How errors of the points come in (for `GDT` and `UNC`; holds for `KRN.ENV.MCC.CYL` and held axes too).** Let every true point be within `U` of the measured one, all at once. Then every distance from any axis is within `U` of the measured distance, and so is the least of them, `f`, the radius of the empty cylinder about that axis. Let `a` be the best axis for the true points and `m` the best one for the measured ones. `f_measured(a) >= f_true(a) - U >= f_true(m) - U >= f_measured(m) - 2 U`. So **the axis for the true points is one whose measured radius is within `2 U` of the best**, and the bound for it is `axis_span` with `gap + 2 U` in place of `gap`: the same function on the same points, proven in the same sense. The radius itself moves by at most `U`. For an inscribed cylinder this is about axes in the trust region of the measured points.
+  - *How it depends on contacts and length.* Where the contacts hold the axis from all sides the bound is about `(gap + 2 U) / c`, with `c` the radius of the largest ball about 0 in the hull of the contacts' gradients `((1 - s) u, s u)` (`u` the direction of a contact, `s` its place along the feature from 0 to 1): `c` is below 1/2, it falls to 0 when the contacts leave a half turn free or lie in one section, and the tilt is that bound divided by the length. Where only curvature holds the axis, as with two opposite contacts, it grows with the square root, `sqrt(2 r (gap + 2 U))`: 1 um at a radius of 10 mm is 0.14 mm. No closed form covers both, so the number has to come from `axis_span` and not from a formula.
+  - *What `U` has to be.* A limit that holds for all points that matter at once, and not the expanded uncertainty of one: with `n` independent points of the coverage probability `p` each, all are inside with `p^n` only. A part of the error that is common to all points, such as a shift of the whole scan, moves the axis with it and need not be in `U`; it has to be added to the result.
+  - *What stays out.* The surface between the points. Nothing about the points bounds it; it needs a statement about the form, or a density of points.
 
 ## Children
 

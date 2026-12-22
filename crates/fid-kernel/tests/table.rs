@@ -8,9 +8,11 @@ use fid_kernel::{fits::FITS, table};
 use fid_kunc::contrib::operators::Operator;
 
 /// Cards of `fid-fit` whose algorithm is not registered, and why.
-const NOT_REGISTERED: [(&str, &str); 16] = [
+const NOT_REGISTERED: [(&str, &str); 18] = [
     ("fit.circle2.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.cylinder.mi@1.0.0", "settings beside the fit parameters (trust region)"),
+    ("fit.cylinder.mi_held@1.0.0", "settings beside the fit parameters (what holds the axis)"),
+    ("fit.cylinder.mc_held@1.0.0", "settings beside the fit parameters (what holds the axis)"),
     ("fit.sphere.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.cylinder.tan_l1@1.0.0", "settings beside the fit parameters (side)"),
     ("fit.cylinder.tan_l2@1.0.0", "settings beside the fit parameters (side)"),
