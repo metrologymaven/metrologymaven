@@ -49,14 +49,15 @@ jobs:
             $p = Start-Process bin\fid-desktop.exe -ArgumentList $a -RedirectStandardOutput o.txt -RedirectStandardError e.txt -PassThru
             $null = $p.Handle
             $ended = $p.WaitForExit(60000)
-            "== $a: ended $ended code $(if ($ended) { $p.ExitCode } else { $p.Kill() })"
+            "== ${a} ended $ended code $(if ($ended) { $p.ExitCode } else { $p.Kill() })"
             Get-Content o.txt, e.txt
           }
-          $p = Start-Process bin\fid-desktop.exe -RedirectStandardError e.txt -PassThru
+          Start-Process explorer.exe -ArgumentList "$PWD\bin\fid-desktop.exe"
           Start-Sleep 20
+          $p = Get-Process fid-desktop
+          Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object { "window of $($_.Name): '$($_.MainWindowTitle)'" }
           $p.Refresh()
           "ended: $($p.HasExited), window $(if (-not $p.HasExited) { "$($p.MainWindowHandle) '$($p.MainWindowTitle)'" })"
-          Get-Content e.txt
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
           "screen $b"
