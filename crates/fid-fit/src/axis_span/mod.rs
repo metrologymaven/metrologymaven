@@ -70,15 +70,17 @@ pub use boxes::{LOOSE, MAX_PROGRAMS, MAX_WORK};
 use fid_num::f::{total_max, total_min};
 use fid_num::{red, NumError};
 
+use crate::axis_map::Map;
 use crate::contract::{
     check_points, Constraint, FitError, FitParams, FittedFeature, Method, Normalisation, PointsView, Primitive, V3,
 };
+use crate::held_cyl::{self, HeldCylinder, Hold};
 use crate::init;
 use crate::ls_lin::projection_frame;
 use crate::mcc_cyl::{global, CrossOutcome, MccCylinder};
 use crate::mic_cyl::MicCylinder;
 use crate::mic_tr::DIRS2;
-use crate::radial::Cloud;
+use crate::radial::{AxisFrame, Cloud};
 use boxes::{bounds, Set, SLACK};
 
 /// Chord of the directions about the axis of a circumscribed cylinder in which its set is looked for.
@@ -166,7 +168,7 @@ fn answer(set: &Set<'_>, gap_m: f64, map: &Normalisation) -> Result<AxisSpan, Fi
         tilt_rad: b.turn / (2.0 * set.cloud.h),
         gap_m,
         // The walls of a circumscribed one are proven: nothing is beyond them.
-        region_limited: set.inner && b.at_wall,
+        region_limited: (set.inner || set.edge) && b.at_wall,
         resolved: b.resolved,
         boxes: b.boxes,
         programs: b.programs,
@@ -179,6 +181,51 @@ fn zone(p: Option<&[V3; 2]>) -> Result<(), FitError> {
         return Err(FitError::InvalidParams { field: "projected" });
     }
     Ok(())
+}
+
+/// The crossings of the reported axis, through `p` along the unit vector `d`, and the places between which the
+/// targets lie, for step 4: over the points `q`, and over the zone. `radius` is the farthest that a crossing
+/// goes from the frame axis. `None` when the axis leans too much.
+#[allow(clippy::type_complexity)]
+fn against(
+    fr: &AxisFrame,
+    cloud: &Cloud,
+    q: &[f64],
+    (p, d): (V3, V3),
+    radius: f64,
+    zone: Option<&[V3; 2]>,
+) -> Result<Option<([f64; 4], Vec<[f64; 2]>)>, FitError> {
+    // The reported axis in the frame, in its sense.
+    let w = [p[0] - fr.mid[0], p[1] - fr.mid[1], p[2] - fr.mid[2]];
+    let (pl, dl) = (
+        [red::dot(&w, &fr.e1)?, red::dot(&w, &fr.e2)?, red::dot(&w, &fr.a)?],
+        [red::dot(&d, &fr.e1)?, red::dot(&d, &fr.e2)?, red::dot(&d, &fr.a)?],
+    );
+    let (sense, cos) = (if dl[2] < 0.0 { -1.0 } else { 1.0 }, dl[2].abs());
+    let sin = red::norm2(&[dl[0], dl[1]])?;
+    let cross = |z: f64| [pl[0] + ((z - pl[2]) / dl[2]) * dl[0], pl[1] + ((z - pl[2]) / dl[2]) * dl[1]];
+    if cos <= 0.5 {
+        return Ok(None);
+    }
+    let (x1, x2) = (cross(-cloud.h), cross(cloud.h));
+    let d = d.map(|d| sense * d);
+    let mut targets = Vec::with_capacity(2);
+    let mut at = vec![stations(q.chunks_exact(3), p, d)?];
+    if let Some(z) = zone {
+        at.push(stations(z.iter().map(|z| z.as_slice()), p, d)?);
+    }
+    for t in at {
+        // The largest shift at a height within `far`: at most `E`, with `E <= 2 radius (1 + (far + sin E) / h)`.
+        let far = total_max((pl[2] + cos * t[0]).abs(), (pl[2] + cos * t[1]).abs())?;
+        let lever = 1.0 - 2.0 * radius * sin / cloud.h;
+        if lever < 0.1 {
+            return Ok(None);
+        }
+        let wide = sin * (2.0 * radius * (1.0 + far / cloud.h) / lever);
+        let s = |z: f64| (z + cloud.h) / (2.0 * cloud.h);
+        targets.push([s(pl[2] + cos * t[0] - wide), s(pl[2] + cos * t[1] + wide)]);
+    }
+    Ok(Some(([x1[0], x1[1], x2[0], x2[1]], targets)))
 }
 
 /// The bounds for the maximum inscribed cylinder `m` that `fit_mic_cylinder` gave for these points and
@@ -230,9 +277,10 @@ pub fn mic_axis_span(
             inner: true,
             level: r - gap,
             gap,
-            parallel: true,
+            map: Map::parallel([0.0; 4]),
             from: [0.0; 4],
             walls,
+            edge: false,
             start,
             reach: radius,
             targets: vec![[0.0, 1.0]; 1 + usize::from(zone.is_some())],
@@ -248,36 +296,9 @@ pub fn mic_axis_span(
     if cloud.h <= 0.0 {
         return Err(num("length"));
     }
-    // The reported axis in the frame, in its sense.
-    let w = [p[0] - frame.mid[0], p[1] - frame.mid[1], p[2] - frame.mid[2]];
-    let (pl, dl) = (
-        [red::dot(&w, &e1)?, red::dot(&w, &e2)?, red::dot(&w, &a)?],
-        [red::dot(&d, &e1)?, red::dot(&d, &e2)?, red::dot(&d, &a)?],
-    );
-    let (sense, cos) = (if dl[2] < 0.0 { -1.0 } else { 1.0 }, dl[2].abs());
-    let sin = red::norm2(&[dl[0], dl[1]])?;
-    let cross = |z: f64| [pl[0] + ((z - pl[2]) / dl[2]) * dl[0], pl[1] + ((z - pl[2]) / dl[2]) * dl[1]];
-    if cos <= 0.5 {
+    let Some((from, targets)) = against(&frame, &cloud, c.xyz(), (p, d), radius, zone.as_ref())? else {
         return Ok(AxisSpan::NotProven("tilt"));
-    }
-    let (x1, x2) = (cross(-cloud.h), cross(cloud.h));
-    let d = d.map(|d| sense * d);
-    let mut targets = Vec::with_capacity(2);
-    let mut at = vec![stations(c.xyz().chunks_exact(3), p, d)?];
-    if let Some(z) = &zone {
-        at.push(stations(z.iter().map(|z| z.as_slice()), p, d)?);
-    }
-    for t in at {
-        // The largest shift at a height within `far`: at most `E`, with `E <= 2 radius (1 + (far + sin E) / h)`.
-        let far = total_max((pl[2] + cos * t[0]).abs(), (pl[2] + cos * t[1]).abs())?;
-        let lever = 1.0 - 2.0 * radius * sin / cloud.h;
-        if lever < 0.1 {
-            return Ok(AxisSpan::NotProven("tilt"));
-        }
-        let wide = sin * (2.0 * radius * (1.0 + far / cloud.h) / lever);
-        let s = |z: f64| (z + cloud.h) / (2.0 * cloud.h);
-        targets.push([s(pl[2] + cos * t[0] - wide), s(pl[2] + cos * t[1] + wide)]);
-    }
+    };
     let walls =
         DIRS2.iter().flat_map(|a| [([a[0], a[1], 0.0, 0.0], inradius), ([0.0, 0.0, a[0], a[1]], inradius)]).collect();
     let set = Set {
@@ -285,9 +306,10 @@ pub fn mic_axis_span(
         inner: true,
         level: r - gap,
         gap,
-        parallel: false,
-        from: [x1[0], x1[1], x2[0], x2[1]],
+        map: Map::free(),
+        from,
         walls,
+        edge: false,
         start: [0.0; 4],
         reach: radius,
         targets,
@@ -376,15 +398,70 @@ pub fn mcc_axis_span(
         inner: false,
         level,
         gap,
-        parallel,
+        map: if parallel { Map::parallel([0.0; 4]) } else { Map::free() },
         from: [0.0; 4],
         walls,
+        edge: false,
         start: [0.0; 4],
         reach,
         targets,
         size: size(&cloud, &map)? + reach,
     };
     answer(&set, m.gap, &map)
+}
+
+/// The bounds for the held cylinder `m` that `fit_held_cylinder` gave for these points, `hold` and `reach`: against
+/// every axis that the hold allows in the region. With nothing free they are 0.
+///
+/// # Errors
+///
+/// As [`mic_axis_span`].
+pub fn held_axis_span(
+    pts: &PointsView<'_>,
+    hold: &Hold,
+    reach: f64,
+    m: &HeldCylinder,
+    projected: Option<[V3; 2]>,
+) -> Result<AxisSpan, FitError> {
+    zone(projected.as_ref())?;
+    let (c, fr, cloud, map, r) = held_cyl::place(pts, hold, reach)?;
+    let norm = *c.map();
+    let zone = projected.map(|z| Ok::<_, FitError>([norm.forward(z[0])?, norm.forward(z[1])?])).transpose()?;
+    if map.vars() == 0 {
+        return Ok(AxisSpan::Proven(AxisBound {
+            shift_m: 0.0,
+            projected_shift_m: zone.map(|_| 0.0),
+            tilt_rad: 0.0,
+            gap_m: m.gap,
+            region_limited: false,
+            resolved: true,
+            boxes: 0,
+            programs: 0,
+        }));
+    }
+    let (p, radius, gap) = (norm.forward(m.point)?, norm.forward_length(m.radius)?, norm.forward_length(m.gap)?);
+    let reach = reach * r;
+    // Two variables move a crossing.
+    let farthest = core::f64::consts::SQRT_2 * reach;
+    let Some((from, targets)) = against(&fr, &cloud, c.xyz(), (p, m.direction), farthest, zone.as_ref())? else {
+        return Ok(AxisSpan::NotProven("tilt"));
+    };
+    let inner = m.side == held_cyl::Side::Inscribed;
+    let set = Set {
+        cloud: &cloud,
+        inner,
+        level: if inner { radius - gap } else { radius + gap },
+        gap,
+        map,
+        from,
+        walls: Vec::new(),
+        edge: true,
+        start: [0.0; 4],
+        reach,
+        targets,
+        size: size(&cloud, &norm)? + reach,
+    };
+    answer(&set, m.gap, &norm)
 }
 
 const _: () = assert!(SLACK > 0.0);

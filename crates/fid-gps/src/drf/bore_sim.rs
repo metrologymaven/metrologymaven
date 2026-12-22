@@ -16,15 +16,26 @@
 //! axis. `gap` is about the radius only. [`simulate_bore_axis`] and [`simulate_shaft_axis`] also say how far
 //! the axis can be from another that is as good (`fid_fit::axis_span`), which every position and orientation
 //! that is taken from the axis needs.
+//!
+//! # Held by higher datums
+//!
+//! [`simulate_held`] is for a bore or shaft whose axis the datums before it hold more than a direction does
+//! (`fid_fit::held_cyl`): square to the first one's normal and free about it, at a distance from it, or from
+//! a second plane or bore. Its optimum is proven over the region of [`HELD_REGION`] of the radius about the start, up to
+//! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}`. So is one about points
+//! that are not those of such a cylinder, with a form of more than [`HELD_FORM`] of the radius: a held axis cannot
+//! follow a feature that is not where the hold puts it.
 
-use fid_fit::axis_span::{mcc_axis_span, mic_axis_span, AxisSpan};
+use fid_fit::axis_span::{held_axis_span, mcc_axis_span, mic_axis_span, AxisSpan};
 use fid_fit::contract::{Constraint, FitParams, FitResult, FittedFeature, Method, PointsView};
+use fid_fit::held_cyl::{fit_held_cylinder, HeldCylinder, Hold, Side, DEFAULT_REACH};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, to_fit_result, MicCylinder};
 
 use super::cyl_sim::{
-    accept_cylinder, cylinder_digest, cylinder_params, fit_error, Identity, MCC_SEED, PROVEN_ABS, PROVEN_REL,
+    accept_cylinder, cylinder_digest, cylinder_params, fit_error, CylinderSide, Identity, MCC_SEED, PROVEN_ABS,
+    PROVEN_REL,
 };
 use super::plane_sim::{DatumEvidence, Orientation, SimError, V3};
 
@@ -34,6 +45,13 @@ pub const MIC_SEED: u64 = 0;
 pub const BORE_REGION: f64 = 0.2;
 /// Least distance of the axis from the end of that region, metres.
 pub const BORE_BOUNDARY: f64 = 1e-9;
+
+/// The region of a held cylinder, times the least-squares radius.
+pub const HELD_REGION: f64 = DEFAULT_REACH;
+/// The largest gap of a held cylinder that is accepted, as a part of its form: that of the other envelopes.
+pub const HELD_GAP: f64 = 0.01;
+/// The largest form of a held cylinder, times its radius \[unverified\].
+pub const HELD_FORM: f64 = 0.2;
 
 /// The algorithm ID of the bore simulator, `fit.cylinder.mi@1.0.0` (`fid-fit`'s ID).
 pub fn mic_algorithm_id() -> String {
@@ -135,4 +153,84 @@ pub fn simulate_shaft_axis(
     let (r, ev) = accept_cylinder(label, &m, fixed.is_some())?;
     let span = mcc_axis_span(&pts, &params, &m, projected).map_err(|e| fit_error(label, e))?;
     Ok((r, ev, span))
+}
+
+/// The evidence of a held cylinder, or its refusal.
+pub fn accept_held(
+    label: &str,
+    m: &HeldCylinder,
+    orientation: Orientation,
+) -> Result<(FitResult, DatumEvidence), SimError> {
+    let accepted = m.clone().summary().map_err(|e| fit_error(label, e))?;
+    let form = accepted.stats.max - accepted.stats.min;
+    if !(form <= HELD_FORM * m.radius && (m.gap <= PROVEN_ABS || m.gap <= HELD_GAP * form)) {
+        return Err(SimError::FlaggedFit { label: label.to_owned() });
+    }
+    let alg = m.algorithm.to_string();
+    let optimality = if m.free == 0 { "closed_form" } else { "global_in_region" };
+    let identity = Identity {
+        alg: &alg,
+        seed: 0,
+        optimality,
+        orientation: orientation.as_str(),
+        max_violation: 0.0,
+        cross_check: None,
+    };
+    let ev = DatumEvidence {
+        orientation,
+        optimality,
+        certificate: None,
+        local_optimum_only: false,
+        fit_digest: cylinder_digest(m.point, m.direction, m.radius, &m.contacts, None, &identity),
+        points: m.residuals.len() as u32,
+        candidates: 1,
+        objective: m.radius,
+        max_violation: 0.0,
+        contacts: m.contacts.clone(),
+        cross_check: None,
+        cross_check_work: None,
+        // It draws no random starts.
+        seed: None,
+        gap: m.gap,
+        proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * form,
+    };
+    Ok((accepted, ev))
+}
+
+/// The simulator of a bore or shaft whose axis is held, with the bounds on its axis.
+pub fn simulate_held(
+    label: &str,
+    side: CylinderSide,
+    xyz: &[f64],
+    hold: &Hold,
+    projected: Option<[V3; 2]>,
+) -> Result<(HeldCylinder, DatumEvidence, AxisSpan), SimError> {
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let m = held(label, side, &pts, hold)?;
+    let orientation = if matches!(hold, Hold::Across { .. }) { Orientation::AboutZ } else { Orientation::Fixed };
+    let (_, ev) = accept_held(label, &m, orientation)?;
+    let span = held_axis_span(&pts, hold, HELD_REGION, &m, projected).map_err(|e| fit_error(label, e))?;
+    Ok((m, ev, span))
+}
+
+fn held(label: &str, side: CylinderSide, pts: &PointsView<'_>, hold: &Hold) -> Result<HeldCylinder, SimError> {
+    let side = match side {
+        CylinderSide::Internal => Side::Inscribed,
+        CylinderSide::External => Side::Circumscribed,
+    };
+    fit_held_cylinder(pts, side, hold, HELD_REGION).map_err(|e| fit_error(label, e))
+}
+
+/// The axis square to `z` and free about it, near `nominal`: a cross hole or a lying shaft on a first plane.
+pub(super) fn across_z(
+    label: &str,
+    side: CylinderSide,
+    xyz: &[f64],
+    z: V3,
+    nominal: V3,
+) -> Result<(V3, V3, DatumEvidence), SimError> {
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let m = held(label, side, &pts, &Hold::Across { normal: z, near: nominal, height: None })?;
+    let (_, ev) = accept_held(label, &m, Orientation::AboutZ)?;
+    Ok((m.point, m.direction, ev))
 }

@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 37] = [
+pub const CARDS: [&str; 39] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -225,6 +225,25 @@ failure_modes = [
 ]
 validation = "Planted envelopes with five KKT contacts and positive multipliers, recomputed exactly in 60-digit Decimal on the rounded points: fixtures/fit/mcc-cyl-v1 (make_mcc_cyl_fixtures.py), including an axis 1 km from the origin, 200-degree coverage, 2 000 points, short oval pilot diameters (2.5 and 5 mm long) whose near-axis local minimum is not global, and oval cross-sections; checked on x86-64, ARM64 and wasm32. Pending: open RDL reference cases (UNC.RDL.FREEZE)."
 "#,
+    r#"# Spec card (KRN.ENV.MCC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mc_held@1.0.0"
+title = "Minimum circumscribed cylinder held by other datums"
+method = "The smallest radius r with every point at most r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 of a shaft, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross pin without length: Coplanar, IllConditioned (length_over_radius).",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three. No reference data of a national institute exists [unverified]."
+"#,
     r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mi@1.0.0"
 title = "Maximum inscribed cylinder"
@@ -244,6 +263,25 @@ failure_modes = [
   "A single point inside the bore, such as dust, is a contact and sets the size: remove it before the fit.",
 ]
 validation = "fixtures/fit/mic-cyl-v1 (make_mic_cyl_fixtures.py): bores of 60 to 200 000 points with five planted contacts, form, taper, tilted axes and one 700 m from the origin: radius, axis and contacts, each proven global; quarter bores refused. No reference data of a national institute exists [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.ENV.MIC.CYL). Cite designators and clause numbers only; never paste standards text.
+id = "fit.cylinder.mi_held@1.0.0"
+title = "Maximum inscribed cylinder held by other datums"
+method = "The largest radius r with every point at least r from an axis that is held: square to a given direction (and at a given height), along a given direction through a line or at a given distance from a parallel axis, or given wholly. At most three variables are left. A branch and bound over boxes of them, each within a required fraction of the least-squares radius: the distances are bounded by their tangents and a term of the second order, a linear program gives the best weights, and the bound is computed from the weights. It ends when the radius is proven to 1e-9 of itself or at its limits; what is left open is the gap."
+applicability = "At least 5 points of rank 3 around a bore, for an axis square to a direction of a half length of at least 0.05 radii, near the given place or direction."
+references = [
+  "ISO 5459:2011, Geometrical product specifications (GPS) - Geometrical tolerancing - Datums and datum systems (associated features under constraints) [unverified].",
+  "Horst, R. and Tuy, H. (1996). Global Optimization: Deterministic Approaches. Springer [unverified chapter].",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "The best axis is at the end of the region: UnboundedEnvelope, and no cylinder.",
+  "The limits of the search are reached, for example when one point decides and the axis can slide: the result has a larger gap.",
+  "Points of one section, or a cross bore without length: Coplanar, IllConditioned (length_over_radius).",
+  "The radius is proven and not the axis: several axes can be as good, which axis_span::held_axis_span tells.",
+]
+validation = "crates/fid-fit/tests/held_cyl.rs: dense scans of the one free variable, random walks in two and three, and bores with contacts planted square to the given direction, whose free fit agrees. No reference data of a national institute exists [unverified]."
 "#,
     r#"# Spec card (KRN.MZ.RND.CYL). Cite designators and clause numbers only; never paste standards text.
 id = "fit.cylinder.mz@1.0.0"

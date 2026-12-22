@@ -121,6 +121,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_sphere", "MIC sphere fit: every point is a row or checked"),
     ("fid-fit/src/axis_span/mod.rs::mic_axis_span", "a bound on the axis of a fit over the same points; removes none"),
+    ("fid-fit/src/axis_span/mod.rs::held_axis_span", "a bound on the axis of a fit over the same points; removes none"),
+    ("fid-fit/src/held_cyl/mod.rs::fit_held_cylinder", "held cylinder fit: every point is a row or below the bound"),
     ("fid-fit/src/axis_span/mod.rs::mcc_axis_span", "a bound on the axis of a fit over the same points; removes none"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder", "MIC cylinder fit: every point is a row or checked"),
     ("fid-fit/src/mz_circ/mod.rs::fit_mz_circle2", "MZ circle fit: every point is a row, and all are checked"),

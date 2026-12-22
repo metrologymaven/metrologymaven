@@ -5,13 +5,14 @@
 
 use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{Fit, FittedFeature, PointsView};
+use fid_fit::held_cyl::Hold;
 use fid_fit::mcc_cyl::{CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinder, MicCylinderFit};
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::bore_sim::{
-    accept_bore, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_shaft_axis, BORE_BOUNDARY,
-    BORE_REGION, MIC_SEED,
+    accept_bore, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_held, simulate_shaft_axis,
+    BORE_BOUNDARY, BORE_REGION, MIC_SEED,
 };
 use fid_gps::drf::build::SimGeometry;
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
@@ -60,6 +61,78 @@ fn the_bore_is_the_planted_one_and_the_fit_traits() {
         let pts = PointsView::new(&q, None).unwrap();
         assert_eq!(MicCylinderFit { mic }.fit(&pts, &bore_params(fixed), Some(MIC_SEED)).unwrap(), r);
     }
+}
+
+/// A cross hole over the plane A, along x turned by 0.01 rad about z: the wall is 20 um farther out than two
+/// rings of three contacts.
+fn cross_hole(turn: f64) -> (Vec<f64>, [f64; 3]) {
+    let d = [turn.cos(), turn.sin(), 0.0];
+    let s = [-turn.sin(), turn.cos(), 0.0];
+    let mut q = Vec::new();
+    for k in 0..9 {
+        for i in 0..24 {
+            let a = TAU * f64::from(i) / 24.0;
+            let touch = (k == 1 && i % 8 == 0) || (k == 7 && i % 8 == 4);
+            let r = if touch { R } else { R + 2e-5 + 3e-6 * (5.0 * a + f64::from(k)).sin() };
+            let z = 0.005 * f64::from(k) - 0.02;
+            q.extend(
+                [0, 1, 2]
+                    .map(|j| [X, Y, 0.025][j] + z * d[j] + r * a.cos() * s[j] + if j == 2 { r * a.sin() } else { 0.0 }),
+            );
+        }
+    }
+    (q, d)
+}
+
+/// The second datum of a frame is square to the first and free about its normal: the frame turns with the hole.
+#[test]
+fn a_cross_hole_is_held_square_to_the_first_plane() {
+    let (a, (b, d)) = (plane(), cross_hole(0.01));
+    let chain = ["fit.plane.tan_minimax@1.0.0", "fit.cylinder.mi@1.0.0", "fit.cylinder.mc@1.0.0"];
+    let feature = |label, xyz, nominal, kind| MeasuredFeature { label, xyz, nominal, kind };
+    let row = DmtKey::parse("dmt:asme/datum_frame/rmb@1").unwrap();
+    for side in [CylinderSide::Internal, CylinderSide::External] {
+        let features = [
+            feature("A", &a, [0.0, 0.0, -1.0], MeasuredKind::Plane),
+            feature("B", &b, [1.0, 0.0, 0.0], MeasuredKind::Cylinder(side)),
+        ];
+        let m = build_measured_drf(&features, &sims(&chain).unwrap(), &row).unwrap();
+        let SimGeometry::Axis { point, direction } = m.datums()[1].geometry else { panic!() };
+        let ev = &m.evidence()[1];
+        assert_eq!((ev.orientation.as_str(), ev.optimality, ev.seed), ("about_z", "global_in_region", None));
+        assert!(direction[2].abs() < 1e-15 && direction[0] > 0.999, "{direction:?}");
+        if side == CylinderSide::Internal {
+            assert!((ev.objective - R).abs() < 1e-13 && ev.proven && ev.contacts.len() == 6, "{ev:?}");
+            assert!((direction[1] - d[1]).abs() < 1e-10 && (point[2] - 0.025).abs() < 1e-11);
+        }
+    }
+    // Points of a standing bore under the name of a cross hole.
+    let b = bore();
+    let kind = MeasuredKind::Cylinder(CylinderSide::External);
+    let features = [feature("A", &a, [0.0, 0.0, -1.0], MeasuredKind::Plane), feature("B", &b, [1.0, 0.0, 0.0], kind)];
+    let e = build_measured_drf(&features, &sims(&chain).unwrap(), &row).unwrap_err();
+    assert_eq!(e.to_string(), "flagged_fit{B}");
+}
+
+/// Holds with a place: the hole of the frame at its basic distance from a parallel axis, and at its basic place.
+#[test]
+fn a_hole_held_at_a_place() {
+    let q = bore();
+    let up = [0.0, 0.0, 1.0];
+    // The axis of the bore is 50 mm from (X - 0.03, Y - 0.04).
+    let centre = [X - 0.03, Y - 0.04, 0.0];
+    let place = [centre[0] + 0.05 * 0.6, centre[1] + 0.05 * 0.8, 0.0];
+    let hold = Hold::Around { direction: up, centre, place };
+    let zone = Some([[X, Y, 0.04], [X, Y, 0.08]]);
+    let (m, ev, s) = simulate_held("C", CylinderSide::Internal, &q, &hold, zone).unwrap();
+    assert!((m.radius - R).abs() < 1e-13 && (m.point[0] - X).abs() < 1e-9 && (m.point[1] - Y).abs() < 1e-9);
+    assert_eq!((ev.orientation.as_str(), ev.objective), ("fixed", m.radius));
+    assert!(s.bound().is_some_and(|b| b.shift_m < 1e-9 && b.projected_shift_m.is_some()), "{s:?}");
+    // 0.1 mm beside its place nothing is free, and the largest pin is smaller by that at most.
+    let hold = Hold::At { direction: up, place: [X + 1e-4, Y, 0.0] };
+    let (m, ev, s) = simulate_held("C", CylinderSide::Internal, &q, &hold, None).unwrap();
+    assert!(m.radius < R - 5e-5 && m.radius > R - 1.01e-4, "{}", m.radius);
+    assert_eq!((ev.optimality, ev.gap, s.bound().unwrap().shift_m), ("closed_form", 0.0, 0.0));
 }
 
 /// As the shaft's: a record with any flag, or without a passed search, is no datum.
