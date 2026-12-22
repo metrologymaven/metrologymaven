@@ -231,7 +231,8 @@ impl Host {
         let comparisons = match &self.scan {
             Some(host) => {
                 let only = own.as_ref().map(|own| own.compared(view));
-                scans::read(host, view, state.tree(), only.as_ref(), ctx.cancel())?
+                let remark = |scan: &Uuid| own.as_ref()?.remark(scan).map(str::to_owned);
+                scans::read(host, view, state.tree(), only.as_ref(), &remark, ctx.cancel())?
             }
             None => vec![],
         };

@@ -27,7 +27,7 @@ use crate::draft::{obj, text_of, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
 use fid_program::interp::links::{fixed_identities, identities, places, Elements, FileLink, Link, MAX_LINKS};
-use fid_program::output::{is_part_file, writes_file};
+use fid_program::output::{is_part_file, one_file, writes_file};
 use fid_program::refs::{asked_names, given_name, is_file, naming, Name};
 use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS, VIEW_ONLY};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
@@ -294,6 +294,8 @@ pub(crate) fn convert_if(
     let manifest = project.manifest;
     // The files kept steps wrote, and the folders they wrote into, each with the last such step.
     let (mut wrote, mut folders): (BTreeMap<PathBuf, (usize, FileLink)>, BTreeMap<PathBuf, usize>) = Default::default();
+    // The files that a report export wrote: it has a new name in every run.
+    let mut reports: BTreeSet<PathBuf> = BTreeSet::new();
     let mut in_folder = BTreeSet::new();
     let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
     let mut foreign = BTreeSet::new();
@@ -377,6 +379,9 @@ pub(crate) fn convert_if(
                         let link = FileLink { step: id, param: k.clone(), target: handle.to_owned() };
                         if writes_file(def, k) {
                             wrote.insert(place, (i, link));
+                        } else if let Some(file) = one_file(def, args) {
+                            // The rest of the folder is not this step's.
+                            reports.insert((project.place)(&file).unwrap_or_else(|| PathBuf::from(file)));
                         } else {
                             folders.insert(place, i);
                         }
@@ -393,7 +398,7 @@ pub(crate) fn convert_if(
                             elements.files.insert(handle.to_owned(), link.clone());
                         }
                         // The files in a folder get other names in every run, so none can be followed.
-                        _ if folder.is_some() => {
+                        _ if folder.is_some() || reports.contains(&place) => {
                             in_folder.insert(handle.to_owned());
                         }
                         _ => {}

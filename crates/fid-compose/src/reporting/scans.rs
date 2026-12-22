@@ -89,6 +89,7 @@ pub(super) fn read(
     view: &dyn StateView,
     tree: &Tree,
     only: Option<&BTreeSet<Uuid>>,
+    remark: &dyn Fn(&Uuid) -> Option<String>,
     stop: &CancelToken,
 ) -> Result<Vec<Facts>, BusError> {
     let state = host.snapshot(view, stop).map_err(|e| match e {
@@ -98,7 +99,13 @@ pub(super) fn read(
     let elements = &state.project.elements;
     let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
     let fields = of_run.filter_map(|(_, element)| match element {
-        Element::Field { actual, field } => Some(facts(actual, field, elements, tree)),
+        Element::Field { actual, field } => Some(facts(actual, field, elements, tree).map(|mut facts| {
+            // Right below the name of the scan, before any number.
+            if let Some(what) = remark(actual) {
+                facts.insert(facts.len().min(1), ("Remark on the scan".to_owned(), what));
+            }
+            facts
+        })),
         _ => None,
     });
     fields.collect()

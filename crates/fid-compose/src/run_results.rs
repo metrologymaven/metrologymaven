@@ -28,6 +28,7 @@ pub(crate) fn elements(
         .collect();
     // Which elements each one is made from.
     let mut inputs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut with_number: BTreeSet<String> = BTreeSet::new();
     let made = |e: &Element| {
         let slot = e.slots().get(stage)?;
         if matches!(e.type_id(), "results.transcribed_result" | "results.transcription_record") {
@@ -48,27 +49,36 @@ pub(crate) fn elements(
         let found = slot.digest.and_then(|d| view.entity(&EntityId::new(d.as_str()).ok()?));
         if let Some(v) = &found {
             inputs.insert(e.id().to_string(), inputs_of(v.body));
+            if has_number(v.body) {
+                with_number.insert(e.id().to_string());
+            }
         }
-        let value = found.filter(|v| v.kind == fid_fit_cmd::FEATURE_VALUE_KIND).map(|v| without_residuals(v.body));
+        let shown = [fid_fit_cmd::FEATURE_VALUE_KIND, fid_construct_cmd::relate::RELATION_VALUE_KIND];
+        let value = found.filter(|v| shown.contains(&v.kind)).map(|v| without_residuals(v.body));
         Some(Made {
             element: e.id().to_string(),
             name: e.name().as_untrusted_str().to_owned(),
             kind: e.type_id().to_owned(),
             origin,
             same_outside: slot.digest.is_some_and(|d| outside.contains(&d)),
+            number_given: false,
             current: slot.digest.is_some() && slot.state.as_str() == "current",
             value,
         })
     };
     let mut elements: Vec<Made> = tree.elements().filter_map(made).collect();
-    let known = elements
+    let known: BTreeSet<String> = elements
         .iter()
         .filter(|e| e.origin == Origin::Program || (e.origin == Origin::Run && e.same_outside))
         .map(|e| e.element.clone())
         .collect();
+    // Nothing measured is in what follows from written values, with or without a number given on the way.
+    let unmeasured = follow(&inputs, known.clone());
+    inputs.retain(|element, _| !with_number.contains(element));
     let written = follow(&inputs, known);
     for e in elements.iter_mut().filter(|e| e.origin == Origin::Run) {
         e.same_outside |= written.contains(&e.element);
+        e.number_given = !e.same_outside && unmeasured.contains(&e.element);
     }
     Ok(elements)
 }
@@ -98,23 +108,32 @@ fn follow(inputs: &BTreeMap<String, Vec<String>>, mut written: BTreeSet<String>)
     written
 }
 
-/// The elements that a feature was fitted to or constructed from. None for a construction with numbers
-/// of its own, such as the distance of an offset: they may be of this part.
-fn inputs_of(value: &CValue) -> Vec<String> {
-    let member = |v: &CValue, key: &str| if let CValue::Obj(o) = v { o.get(key).cloned() } else { None };
-    let numbers = member(value, "params").and_then(|p| member(&p, "values"));
-    if matches!(numbers, Some(CValue::Obj(numbers)) if !numbers.is_empty()) {
-        return Vec::new();
+fn member<'v>(v: &'v CValue, key: &str) -> Option<&'v CValue> {
+    if let CValue::Obj(o) = v {
+        o.get(key)
+    } else {
+        None
     }
+}
+
+/// Whether a construction got a number of its own, such as the distance of an offset. A choice among
+/// solutions, such as `acute`, is no number.
+fn has_number(value: &CValue) -> bool {
+    let numbers = member(value, "params").and_then(|p| member(p, "values"));
+    matches!(numbers, Some(CValue::Obj(o)) if o.values().any(|v| !matches!(v, CValue::Str(_) | CValue::Bool(_) | CValue::Null)))
+}
+
+/// The elements that a feature was fitted to or constructed from.
+fn inputs_of(value: &CValue) -> Vec<String> {
     let one = |v: &CValue| match member(v, "element") {
-        Some(CValue::Str(id)) => Some(id),
+        Some(CValue::Str(id)) => Some(id.clone()),
         _ => None,
     };
     let many = match member(value, "inputs") {
         Some(CValue::Arr(list)) => list.iter().filter_map(one).collect(),
         _ => Vec::new(),
     };
-    member(value, "input").as_ref().and_then(one).into_iter().chain(many).collect()
+    member(value, "input").and_then(one).into_iter().chain(many).collect()
 }
 
 /// A feature without the residual of each point, of which there can be millions; its statistics stay.
@@ -129,7 +148,7 @@ mod tests {
     use super::*;
 
     /// What follows from written values alone is written too, over a chain in any order, and one input of
-    /// this part is enough for the other answer. A number of its own may be of this part.
+    /// this part is enough for the other answer. A choice among solutions is no number.
     #[test]
     fn what_is_made_from_written_values_is_written() {
         let names = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
@@ -137,9 +156,14 @@ mod tests {
         let inputs = inputs.into_iter().map(|(e, of)| (e.to_owned(), names(of))).collect();
         let written = follow(&inputs, BTreeSet::from(["n".to_owned()]));
         assert_eq!(written.into_iter().collect::<Vec<_>>(), names("a b c d n"));
-        let of = |v: &str| inputs_of(&fid_canon::parse(v.as_bytes()).unwrap());
-        assert_eq!(of(r#"{"inputs":[{"element":"p"},{"element":"q"}],"params":{"values":{}}}"#), ["p", "q"]);
-        assert_eq!(of(r#"{"input":{"element":"p"},"params":{"rounds":3}}"#), ["p"]);
-        assert!(of(r#"{"inputs":[{"element":"p"}],"params":{"values":{"distance":0.01}}}"#).is_empty());
+        let value = |v: &str| fid_canon::parse(v.as_bytes()).unwrap();
+        let of = |v: &str| (inputs_of(&value(v)).join(" "), has_number(&value(v)));
+        let two = |values: &str| {
+            format!(r#"{{"inputs":[{{"element":"p"}},{{"element":"q"}}],"params":{{"values":{values}}}}}"#)
+        };
+        assert_eq!(of(&two("{}")), ("p q".to_owned(), false));
+        assert_eq!(of(&two(r#"{"allow_intersecting":true,"branch":"acute"}"#)), ("p q".to_owned(), false));
+        assert_eq!(of(&two(r#"{"distance":0.01}"#)), ("p q".to_owned(), true));
+        assert_eq!(of(r#"{"input":{"element":"p"},"params":{"rounds":3}}"#), ("p".to_owned(), false));
     }
 }

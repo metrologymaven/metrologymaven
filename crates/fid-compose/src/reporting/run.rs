@@ -11,7 +11,7 @@ use fid_fit::contract::FittedFeature;
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
 use fid_run::play::results::{Made, Origin};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most features that a report lists; it says how many there are.
 pub(super) const MAX_FEATURES: usize = 500;
@@ -19,18 +19,32 @@ pub(super) const MAX_FEATURES: usize = 500;
 /// The run of a report, with what the program made in it so far.
 pub(super) struct RunPart {
     pub run: OwnRun,
-    /// The features and the elements without a value, in the order in which a person counts.
+    /// The features, what was measured between them, and the elements without a value: those first, then in the
+    /// order in which a person counts.
     pub features: Vec<Made>,
+    /// What a comparison with one of these elements has to say of it.
+    remarks: BTreeMap<Uuid, String>,
 }
 
 impl RunPart {
     pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
         let mut features = crate::run_results::elements(tree, view, &run.stage, &run.record)?;
+        // Clouds are in no stage: what a scan command made before the run is another part's or shared.
+        let earlier = view.project_events().get(..run.before).unwrap_or_default();
+        let earlier = earlier.iter().flat_map(|(_, event)| crate::scan::outputs(event.body()));
+        let mut remarks: BTreeMap<Uuid, String> = earlier.map(|id| (id, BEFORE.to_owned())).collect();
+        let said = features.iter().map(|e| (Uuid::parse(&e.element), origin(e)));
+        remarks.extend(said.filter_map(|(id, remark)| Some((id.ok()?, remark?.to_owned()))));
         // A set of points has no numbers to show, but one that failed is missing in what follows from it.
-        features.retain(|e| e.kind.starts_with("feature.") || !e.current);
+        features.retain(|e| ["feature.", "relation."].iter().any(|kind| e.kind.starts_with(kind)) || !e.current);
         let shared = |e: &Made| matches!(e.origin, Origin::Program);
-        features.sort_by_cached_key(|e| (shared(e), super::data::natural(&e.name), e.element.clone()));
-        Ok(RunPart { run, features })
+        features.sort_by_cached_key(|e| (e.current, shared(e), super::data::natural(&e.name), e.element.clone()));
+        Ok(RunPart { run, features, remarks })
+    }
+
+    /// Why the points of `scan` were perhaps not measured on this part.
+    pub(super) fn remark(&self, scan: &Uuid) -> Option<&str> {
+        self.remarks.get(scan).map(String::as_str)
     }
 
     /// The scan results that steps of the run made, by the outputs that their events name.
@@ -47,10 +61,16 @@ impl RunPart {
                 "This is a trial: the program of the run was not released, so nobody answers for its steps.".to_owned(),
             );
         }
+        if self.run.record.use_recorded_inputs() {
+            lines.push(
+                "The run was allowed to read the files of the recorded part. Its results may be of that part."
+                    .to_owned(),
+            );
+        }
         let missing = self.features.iter().filter(|e| !e.current).count();
         if missing > 0 {
             let what = if missing == 1 { "element has" } else { "elements have" };
-            lines.push(format!("{missing} {what} no valid value: see \"Features\"."));
+            lines.push(format!("{missing} {what} no valid value: see \"Features, distances and angles\"."));
         }
         lines
     }
@@ -80,21 +100,34 @@ impl RunPart {
     }
 }
 
+/// Of a scan that is older than the run.
+const BEFORE: &str = "In the project before the run. It is of this part only if somebody named it for the run.";
+
+/// What the reader has to know of where an element comes from.
+fn origin(e: &Made) -> Option<&'static str> {
+    match e.origin {
+        Origin::Program => Some("Part of the program, such as a nominal. Not measured on this part."),
+        Origin::Caller => Some("Named for this run."),
+        Origin::Run if e.same_outside => {
+            Some("Follows from values written into the program. Not measured on this part.")
+        }
+        Origin::Run if e.number_given => {
+            Some("From values of the program and a number that a step was given. No point of this part is in it.")
+        }
+        Origin::Run => None,
+    }
+}
+
 /// The columns of the features.
 pub(super) const HEADER: [&str; 5] = ["Name", "Feature", "Size", "Position", "Remark"];
 
 /// One feature in the words of [`HEADER`].
 pub(super) fn row(e: &Made) -> Result<[String; 5], BusError> {
-    let what = e.kind.trim_start_matches("feature.").trim_start_matches("element.").replace('_', " ");
-    let mut remarks = Vec::new();
-    match e.origin {
-        Origin::Program => remarks.push("Part of the program, such as a nominal. Not measured on this part."),
-        Origin::Caller => remarks.push("Named for this run."),
-        Origin::Run if e.same_outside => {
-            remarks.push("Follows from values written into the program. Not measured on this part.");
-        }
-        Origin::Run => {}
-    }
+    let what = match e.kind.as_str() {
+        "relation.length" => "distance".to_owned(),
+        kind => kind.split_once('.').map_or(kind, |(_, what)| what).replace('_', " "),
+    };
+    let mut remarks: Vec<&str> = origin(e).into_iter().collect();
     let shown = e.value.as_ref().filter(|_| e.current);
     if shown.is_none() {
         remarks.insert(0, "No valid value: a step failed, or something it depends on changed.");
@@ -114,12 +147,28 @@ fn degrees(radians: f64) -> Result<String, BusError> {
     Ok(format!("{} deg", shown.value))
 }
 
+/// What a step asked for of a distance or an angle, in the words of the step.
+fn asked(target: Option<&CValue>) -> String {
+    let Some(CValue::Obj(target)) = target else { return String::new() };
+    let one = |key: &str, what: &str| match target.get(key) {
+        Some(CValue::Str(s)) => Some(format!("{what} {s}")),
+        _ => None,
+    };
+    let given = [one("nominal", "nominal"), one("lower_deviation", "from"), one("upper_deviation", "to")];
+    format!("Asked for: {}. Not compared.", given.into_iter().flatten().collect::<Vec<_>>().join(", "))
+}
+
 /// The sizes of a feature and where it is. A direction is no size: it is in the project.
 fn numbers(value: &CValue) -> Result<(String, String), BusError> {
     use FittedFeature::{
         Circle2, Circle3, Cone, Cylinder, Ellipse, Line2, Line3, Plane, Point, Rectangle, Slot, Sphere,
     };
     let CValue::Obj(o) = value else { return Err(bad("the value of a feature")) };
+    match (o.get("length"), o.get("angle")) {
+        (Some(CValue::Num(distance)), _) => return Ok((length(*distance)?, asked(o.get("target")))),
+        (_, Some(CValue::Num(angle))) => return Ok((degrees(*angle)?, asked(o.get("target")))),
+        _ => {}
+    }
     let feature = fid_fit_cmd::shape::feature_of(o.get("feature")).map_err(|e| bad(e.to_string()))?;
     let diameter = |r: &f64| Ok::<_, BusError>(format!("Diameter {}", length(2.0 * r)?));
     let sides = |l: &f64, w: &f64| Ok::<_, BusError>(format!("Length {}, width {}", length(*l)?, length(*w)?));

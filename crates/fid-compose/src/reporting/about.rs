@@ -607,7 +607,7 @@ pub(super) fn add(
         blocks.add_table("files", &header, data.files.iter().enumerate().map(row).collect())?;
     }
     if let Some(part) = run.filter(|part| !part.features.is_empty()) {
-        blocks.add_text("features.heading", "Features")?;
+        blocks.add_text("features.heading", "Features, distances and angles")?;
         let listed = part.features.iter().take(run::MAX_FEATURES);
         let rows = listed.map(|e| Ok(run::row(e)?.iter().map(|text| cell(text)).collect::<Vec<_>>()));
         blocks.add_table("features", &run::HEADER, rows.collect::<Result<_, BusError>>()?)?;
@@ -615,7 +615,7 @@ pub(super) fn add(
         if left > 0 {
             blocks.add_text("features.more", &format!("{} not listed here.", count(left, "more feature")))?;
         }
-        let note = "Fitted to the points of the run or constructed. A position is x, y and z in the coordinates of \
+        let note = "Fitted to points or constructed. A position is x, y and z in the coordinates of \
                     those points. Uncertainty was not evaluated.";
         blocks.add_text("features.note", note)?;
     }

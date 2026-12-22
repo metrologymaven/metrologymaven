@@ -126,7 +126,9 @@ pub fn outputs(def: &CommandDef, args: &BTreeMap<String, Arg>) -> Vec<Output> {
     };
     if let Some(a) = apart_of(&def.id) {
         let (Some(folder), Some(name)) = (fixed(a.folder), fixed(a.name)) else { return Vec::new() };
-        let file = format!("{}/{name}{}", folder.trim_end_matches('/'), a.ending);
+        // `root:out` and `root://out` are one folder, and only the first is the start of a file.
+        let folder = folder.strip_prefix("root:").unwrap_or(folder).trim_start_matches('/');
+        let file = format!("root:{folder}/{name}{}", a.ending);
         let (param, judged) = (a.name.to_owned(), a.folder.to_owned());
         return vec![Output { param, judged, file, longest: MAX_APART_BYTES }];
     }
@@ -136,6 +138,16 @@ pub fn outputs(def: &CommandDef, args: &BTreeMap<String, Arg>) -> Vec<Output> {
         Some(Output { param: name.clone(), judged: name.clone(), file, longest: MAX_NAME_BYTES })
     };
     files.filter_map(output).collect()
+}
+
+/// The one file that a call of `def` writes into a folder under a name given apart; `None` for a command that
+/// names files itself.
+pub fn one_file(def: &CommandDef, args: &BTreeMap<String, CValue>) -> Option<String> {
+    let a = apart_of(&def.id).filter(|a| a.ending.is_empty())?;
+    let text = |name: &str| if let Some(CValue::Str(s)) = args.get(name) { Some(s.clone()) } else { None };
+    let args = [a.folder, a.name].map(|k| Some((k.to_owned(), Arg::Literal(CValue::Str(text(k)?)))));
+    let args = args.into_iter().collect::<Option<BTreeMap<_, _>>>()?;
+    outputs(def, &args).pop().map(|o| o.file)
 }
 
 /// `args` as they are in a run: some run ID and serial stand for the placeholders in the name of a file,

@@ -4250,7 +4250,19 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     let cube = meshes(&mut t).remove(0);
     let points = [("coordinates", s("0 0 0; 1 0 0; 0 1 0; 1 1 0")), ("name", s("top")), ("unit", s("mm"))];
     let top = text(&go(&mut t, "geo.create_point_set@1", &points).1, "element");
-    go(&mut t, "fit.ls_plane@1", &[("element", s(&top)), ("name", s("face"))]);
+    let face = text(&go(&mut t, "fit.ls_plane@1", &[("element", s(&top)), ("name", s("face"))]).1, "element");
+    let points = [("coordinates", s("0 0 0; 1 0 1; 0 1 0; 1 1 1")), ("name", s("slope")), ("unit", s("mm"))];
+    let slope = text(&go(&mut t, "geo.create_point_set@1", &points).1, "element");
+    let ramp = text(&go(&mut t, "fit.ls_plane@1", &[("element", s(&slope)), ("name", s("ramp"))]).1, "element");
+    let both = || CValue::Arr(vec![s(&face), s(&ramp)]);
+    let half = [("branch", s("acute")), ("inputs", both()), ("name", s("half"))];
+    go(&mut t, "construct.bisect_elements@1", &half);
+    let up = CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec());
+    let one = CValue::Arr(vec![s(&face)]);
+    let above = [("distance", CValue::Num(0.002)), ("inputs", one), ("name", s("above")), ("toward", up)];
+    go(&mut t, "construct.offset_element@1", &above);
+    let tilt = [("inputs", both()), ("name", s("tilt")), ("nominal", s("44 deg")), ("variant", s("plane_plane_angle"))];
+    go(&mut t, "construct.relate_elements@1", &tilt);
     let compare =
         [("actual", s(&top)), ("max_distance", CValue::Num(0.2)), ("method", s("normal")), ("reference", s(&cube))];
     go(&mut t, "compare.surface_actual@1", &compare);
@@ -4275,7 +4287,7 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     assert!(codes(&before).contains(&"not_stage_bound".to_owned()), "a run replaces no file: {before:?}");
     let digest = lifted(&mut t, &id, &digest);
     let after = check(&mut t);
-    assert_eq!(codes(&after), ["recorded_data"], "{after:?}");
+    assert_eq!(codes(&after), ["recorded_data", "recorded_data"], "{after:?}");
 
     let CValue::Obj(shown) = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))]))) else { panic!() };
     assert_eq!(shown["passed"], CValue::Bool(true));
@@ -4296,14 +4308,35 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
         let (own, other) = if at < 2 { ("0.0345", "0.0123") } else { ("0.0123", "0.0345") };
         assert!(shown.contains(own) && !shown.contains(other), "{shown}");
         assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
-        for expected in ["This is a trial", "Features|", "|face||plane|", "Not measured on this part.", run, "Bracket"]
-        {
+        for expected in [
+            "This is a trial",
+            "Features, distances and angles|",
+            "|face||plane|",
+            "Not measured on this part.",
+            run,
+            "Bracket",
+        ] {
             assert!(shown.contains(expected), "{expected}: {shown}");
         }
         assert!(shown.contains(&format!("Serial: {serial}")), "{shown}");
+        // What is made from typed values alone was not measured, also after a choice, and so is the scan.
+        for (name, remark) in [
+            ("half||plane", "Follows from values written into the program."),
+            ("tilt||angle||45.0000 deg||Asked for: nominal 44 deg. Not compared.", "Follows from values"),
+            ("above||plane", "No point of this part is in it."),
+            ("Remark on the scan", "Follows from values"),
+        ] {
+            let row = shown.split_once(name).unwrap_or_else(|| panic!("{name}: {shown}")).1;
+            assert!(row.chars().take(200).collect::<String>().contains(remark), "{name}: {row}");
+        }
+        assert!(!shown.contains("files of the recorded part"), "{shown}");
         assert!(read(&format!("report-{run}.pdf")).starts_with(b"%PDF"));
         read(&format!("tables-{run}-meta.json"));
     }
+    let ran = trial(&mut t, &id, &digest, &[RECORDED, ("serial", s("SN-4"))]);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let shown = words_of(&read(&format!("report-{}.html", text(&ran, "run_id"))));
+    assert!(shown.contains("allowed to read the files of the recorded part"), "{shown}");
 }
 
 /// D-121: a program gives the ID of a report and no digest, and replaces no file. A report that every run shares
@@ -4345,4 +4378,55 @@ fn a_shared_report_shows_nothing_of_the_recorded_part() {
         let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
         assert!(shown.contains("This run has no results so far.") && !shown.contains("0.0123"), "{shown}");
     }
+}
+
+/// D-121, 5: the folder and the name of a report are two parameters. The name takes the placeholders, and what
+/// cannot be written is refused before the first entry.
+#[test]
+fn a_report_has_the_serial_in_its_name_and_is_refused_before_the_start() {
+    let base = two_parts("programs-report-names");
+    let mut t = open(&base, true);
+    let report = text(&go(&mut t, "report.create_report@1", &[("title", s("Bracket"))]).1, "report_id");
+    go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+    let program = |n: u32, files: &[(&str, &str)]| {
+        let step = |(i, (root, name)): (usize, &(&str, &str))| {
+            let id = written_step(u32::try_from(i).unwrap() + 1);
+            format!(
+                r#"{{"args":{{"name":{{"literal":"{name}"}},"resolved":{{"literal":"{report}"}},"root":{{"literal":"{root}"}}}},"command":"report.export_html","kind":"invoke","major":1,"step_id":"{id}"}}"#
+            )
+        };
+        let steps: Vec<String> = files.iter().enumerate().map(step).collect();
+        let id = format!("0190d000-0000-7000-8000-{:012}", 900 + n);
+        let rest = r#""params":[],"subroutines":[],"variables":[]"#;
+        let main = steps.join(",");
+        let meta = format!(r#"{{"shared_elements":["{report}"]}}"#);
+        (
+            id.clone(),
+            format!(
+                r#"{{"format":"fid-program","format_version":1,"main":[{main}],"meta":{meta},"program_id":"{id}",{rest}}}"#
+            ),
+        )
+    };
+    let mut attempt = |n: u32, files: &[(&str, &str)], serial: Option<&str>| {
+        let (id, doc) = program(n, files);
+        std::fs::write(base.join("in/prog.json"), doc).unwrap();
+        let made = go(&mut t, "program.import_draft@1", &[("source", s("root:in/prog.json"))]).1;
+        let checked = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))])));
+        assert_eq!(text_in(&checked, "diagnostics", "code"), Vec::<String>::new(), "{files:?}");
+        let mut ask = vec![("program", s(&id)), ("program_digest", s(&text(&made, "draft_digest")))];
+        ask.push(("trial", CValue::Bool(true)));
+        ask.extend(serial.map(|serial| ("serial", s(serial))));
+        send(&mut t, "program.run@1", obj(&ask))
+    };
+    let named = [("root://work", "{serial}.html"), ("root:work", "x-{serial}.html")];
+    let ran = done(attempt(1, &named, Some("SN-7")));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert!(base.join("SN-7.html").exists() && base.join("x-SN-7.html").exists());
+    assert!(refused(attempt(2, &named, None)).1.contains("serial_missing"));
+    assert!(refused(attempt(3, &named, Some("SN-7"))).1.contains("output_unusable: root:work/SN-7.html"));
+    let twice = [("root://work", "{serial}.html"), ("root:work", "{serial}.html")];
+    assert!(refused(attempt(4, &twice, Some("SN-8"))).1.contains("two steps write it"));
+    let long = format!("{}-{{serial}}.html", "a".repeat(100));
+    let refusal = refused(attempt(5, &[("root:work", &long)], Some(&"9".repeat(40)))).1;
+    assert!(refusal.contains("more than 128 bytes"), "{refusal}");
 }
