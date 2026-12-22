@@ -25,6 +25,8 @@ pub struct MappedField {
     pub bands: Vec<KeyBand>,
     /// Samples without a deviation.
     pub no_data: u64,
+    /// All samples, with and without a deviation.
+    pub samples: u64,
     /// The tolerance limits that the colours show.
     pub limits: Limits,
 }
@@ -174,6 +176,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
         // No command gives a comparison its tolerance limits yet.
         let shading = shade_field(spec, &catalogue, &binned, field.values(), Limits::default())
             .map_err(|_| invalid("InvalidColourMap"))?;
+        let samples = shading.samples.len() as u64;
         out.colours.insert(*actual, shading.samples);
         out.fields.retain(|f| f.element != *actual);
         out.fields.push(MappedField {
@@ -182,6 +185,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             spec: spec.clone(),
             bands: shading.key,
             no_data: shading.no_data,
+            samples,
             limits: shading.limits,
         });
     }

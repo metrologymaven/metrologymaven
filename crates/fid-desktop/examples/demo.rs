@@ -4,18 +4,24 @@
 //! `--part DIR` shows a measured part instead: `DIR/scan.3mf` is imported, aligned to
 //! `DIR/nominal.3mf` and compared with it. `--keep DIR` keeps the project in `DIR` and opens it
 //! again the next time.
+//!
+//! For pictures: `--scale PERCENT`, `--select NAME` selects a row of the tree by its label, and
+//! `--running` starts a command that takes a while. A headless picture has the size in `--size`
+//! times the scale.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../tests/common/mod.rs"]
 mod common;
 
 use common::*;
 use fid_canon::CValue as V;
+use fid_desktop::input::{Key, Mods};
 use fid_desktop::view3d::View3d;
 use fid_desktop::window::{run, Options};
 use fid_desktop::Session;
 use fid_render::frame::graph::WgpuSource;
 use fid_shell::ThemeId;
 use fid_store::OpenMode;
+use fid_types::CommandId;
 use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 
@@ -39,12 +45,36 @@ fn main() {
     if let Some(theme) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)) {
         session.set_theme(ThemeId::parse_any(theme).expect("a theme"));
     }
-    if let Some(path) = args.iter().position(|a| a == "--headless").and_then(|i| args.get(i + 1)) {
+    if let Some(label) = value("--select") {
+        let id = {
+            let tree = session.tree();
+            let id = tree.shown().find(|id| tree.label(id).as_deref() == Some(&label)).map(str::to_string);
+            id.expect("a row with this label")
+        };
+        session.activate(&format!("viz.tree/{id}"));
+    }
+    if args.iter().any(|a| a == "--running") {
+        start_long(&mut session);
+    }
+    let scale = value("--scale").map_or(1., |p| p.parse::<f32>().expect("a scale") / 100.);
+    if let Some(path) = value("--headless") {
         let mut view = if cpu { View3d::cpu() } else { View3d::new(&WgpuSource::new()) };
-        let frame = still(&mut session, &mut view, size);
+        let size = size.map(|v| (v as f32 * scale).round() as u32);
+        let frame = scaled(&mut session, &mut view, size, scale);
         return fid_desktop::still::write_png(path.as_ref(), &frame).unwrap();
     }
-    run(session, Options { size, scale: 1., cpu }).unwrap();
+    run(session, Options { size, scale, cpu }).unwrap();
+}
+
+/// Starts a command that a person can watch and cancel: nothing is committed when it is.
+fn start_long(session: &mut Session) {
+    let mesh = meshes(session).pop().expect("a mesh, as with --part");
+    session.run_in_background(|| {});
+    let command = CommandId::parse("mesh.smooth@1").unwrap();
+    let params = [("mesh", s(&mesh)), ("max_displacement", V::Num(0.00001)), ("iterations", V::Num(9999.))];
+    session.open_form(&command, &params.map(|(k, v)| (k.to_string(), v)).into());
+    session.key(Key::Enter, Mods::default());
+    std::thread::sleep(std::time::Duration::from_millis(1500));
 }
 
 fn sheets(project: &Project, made: bool) -> Session {

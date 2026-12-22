@@ -696,9 +696,23 @@ fn a_project_with_groups_can_be_read() {
     assert!(session.problems().is_empty());
     let shown = |s: &fid_desktop::Session| -> Vec<String> {
         let tree = s.tree();
-        tree.shown().map(|id| tree.label(id).unwrap().to_string()).collect()
+        tree.shown().map(|id| tree.label(id).unwrap()).collect()
     };
     assert_eq!(shown(&session), ["Datums / Bores", "Scan"]);
+    // A rename of the inner group starts from its own name and stores just that.
+    session.activate(&format!("viz.tree/{inner}"));
+    session.key(Key::F2, Mods::default());
+    assert_eq!(session.tree().renaming().map(|(_, t)| t.to_string()), Some("Bores".into()));
+    session.key(Key::Char('2'), Mods::default());
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(shown(&session), ["Datums / Bores2", "Scan"]);
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    // The eye of the group hides what is in it and shows it again.
+    for left in [0, 1, 0, 1] {
+        session.activate(&format!("viz.tree/{inner}/visibility"));
+        assert_eq!(session.scene().0.points.len(), left);
+        assert_eq!(session.tree().row(&inner).unwrap().visible, left == 1);
+    }
     assert_eq!(session.scene().0.points.len(), 1);
     // With an element of its own the outer group is known, and holds the inner one.
     let other = points(&mut session, "Other", sheet(3, |_, _| 1.));
@@ -716,7 +730,7 @@ fn no_two_rows_look_alike_and_a_stored_name_stays_what_it_is() {
         ids.iter().map(|id| session.tree().label(id).unwrap().to_string()).collect();
     assert_eq!(labels.len(), 3, "{labels:?}");
     assert!(labels.contains("Plane 1"));
-    assert_eq!(session.tree().label(&ids[2]), Some("Plane 1"));
+    assert_eq!(session.tree().label(&ids[2]).as_deref(), Some("Plane 1"));
     // A rename starts from the stored name, and the details show it.
     session.activate(&format!("viz.tree/{}", ids[0]));
     let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
@@ -778,5 +792,102 @@ fn a_command_that_only_answers_says_what() {
     assert_eq!(session.problems().len(), 1);
     let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
     let ax = session.ax_tree(&shown.frame).unwrap();
-    assert!(ax.iter().any(|n| n.name.contains("elements") && n.name.contains("Scan")));
+    assert!(ax.iter().any(|n| n.name.contains("elements") && n.name.contains("whole answer in Details")));
+    // The whole of it, line by line.
+    let lines: Vec<_> = ax.iter().filter(|n| n.id.as_str().starts_with("viz.details/answer_")).collect();
+    assert!(lines.len() > 5 && lines.iter().any(|n| n.name.contains("text: Scan")), "{}", lines.len());
+}
+
+/// Two scans of one name in two groups, both coloured: their keys cannot be mixed up.
+#[test]
+fn keys_of_scans_with_one_name_say_which_scan() {
+    let project = Project::new("same-scans");
+    let mut session = project.open(OpenMode::Write);
+    let oriented = |session: &mut fid_desktop::Session, name: &str| {
+        let made = points(session, name, sheet(8, |x, _| x * 0.04));
+        let normals = commit(session, "cloud.estimate_normals@1", &[("cloud", s(&made)), ("k", V::Num(8.))]);
+        let toward = [("cloud", s(&normals)), ("mode", s("propagate")), ("axis", s("z"))];
+        (made, commit(session, "cloud.orient_normals@1", &toward))
+    };
+    let (reference, nominal) = oriented(&mut session, "Nominal");
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    let mut scans = Vec::new();
+    for place in ["Line 1", "Line 2"] {
+        let (scan, cloud) = oriented(&mut session, "Scan");
+        let reply = session.submit("project.create_group@1", obj(&[("name", s(place))])).unwrap();
+        let V::Obj(o) = reply.result.unwrap() else { panic!() };
+        commit(&mut session, "project.move_element@1", &[("ids", V::Arr(vec![s(&scan)])), ("to", o["group"].clone())]);
+        let of = [("actual", s(&cloud)), ("reference", s(&nominal)), ("method", s("normal"))];
+        let of = [&of[..], &[("max_distance", V::Num(0.002))]].concat();
+        let field = commit(&mut session, "compare.surface_actual@1", &of);
+        // The selected cloud gets a map: its colours are those of the map, not of the selection.
+        session.activate(&format!("viz.tree/{cloud}"));
+        commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec.clone())]);
+        let (_, sprites) = session.scene().0.points.iter().find(|(id, _)| id.to_string() == cloud).unwrap();
+        assert!(sprites.iter().all(|p| p.colour != [1.0, 0.62, 0.04]), "the selection covers the map");
+        scans.push((cloud, field));
+    }
+    // The eye of a group acts on all in it, with what was made from its scan: it hides it all, and
+    // then shows what was shown before, so that nothing covers the colours.
+    let group = session.tree().row(&scans[0].0).and_then(|r| r.parent.clone());
+    let group = session.tree().row(&group.unwrap()).and_then(|r| r.parent.clone()).unwrap();
+    let all = |session: &fid_desktop::Session| session.scene().0.points.len();
+    let before = all(&session);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        session.activate(&format!("viz.tree/{group}/visibility"));
+        seen.push((before as i64 - all(&session) as i64, session.tree().row(&group).unwrap().visible));
+    }
+    assert_eq!(seen, [(1, false), (0, true), (1, false)]);
+    session.activate(&format!("viz.tree/{group}/visibility"));
+    // In a group of its own the nominal is kept back too, and there the eye does show it.
+    let reply = session.submit("project.create_group@1", obj(&[("name", s("Nominals"))])).unwrap();
+    let V::Obj(o) = reply.result.unwrap() else { panic!() };
+    let to = [("ids", V::Arr(vec![s(&reference)])), ("to", o["group"].clone())];
+    commit(&mut session, "project.move_element@1", &to);
+    let V::Str(group) = &o["group"] else { panic!() };
+    assert!(!session.tree().row(group).unwrap().visible);
+    session.activate(&format!("viz.tree/{group}/visibility"));
+    assert!(session.tree().row(group).unwrap().visible);
+    assert!(all(&session) > before, "the nominal is shown");
+    session.activate(&format!("viz.tree/{group}/visibility"));
+    assert_eq!((all(&session), session.tree().row(group).unwrap().visible), (before, false));
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    let title = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
+    let titles = [title("key"), title("key_2")];
+    assert_eq!(titles, ["Line 1 / Scan: Deviation from Nominal (mm)", "Line 2 / Scan: Deviation from Nominal (mm)"]);
+
+    // The caveats of a deviation stand in the details without a click, for the field and its cloud.
+    for id in [&scans[0].0, &scans[0].1] {
+        session.activate(&format!("viz.tree/{id}"));
+        let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let line = |id: &str| ax.get_str(&format!("viz.details/{id}")).unwrap().name.clone();
+        assert_eq!(line("unit"), "Unit: mm");
+        assert_eq!(line("tolerance"), "Tolerance: not given");
+        assert_eq!(line("missing"), "Without a value: 0 of 64 points");
+        assert_eq!(line("alignment"), "Alignment: none, compared where the parts lie");
+        assert!(line("decision").starts_with("Decision: none"));
+    }
+}
+
+/// A window that only reads follows what someone else writes, and marks what it cannot follow.
+#[test]
+fn a_reader_follows_a_writer() {
+    let project = Project::new("reader");
+    let mut writer = project.open(OpenMode::Write);
+    points(&mut writer, "First", sheet(3, |_, _| 0.));
+    let mut reader = project.open(OpenMode::Read);
+    assert_eq!(reader.scene().0.points.len(), 1);
+    points(&mut writer, "Second", sheet(3, |_, _| 1.));
+    // It looks by itself after a moment, as the window lets it.
+    let start = std::time::Instant::now();
+    while reader.scene().0.points.len() < 2 {
+        assert!(start.elapsed().as_secs() < 30, "the reader never saw the second element");
+        reader.look_for_changes();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(reader.tree().len(), 2);
+    assert!(reader.problems().is_empty());
 }

@@ -44,8 +44,13 @@ impl From<AxEvent> for Wake {
 
 /// The time between two looks at a command that runs.
 const LOOK: Duration = Duration::from_millis(200);
+/// The time between two looks at a project that nothing runs in.
+const IDLE: Duration = Duration::from_secs(2);
 /// The time between two frames of a moving camera.
 const TICK: Duration = Duration::from_millis(16);
+
+/// Frames in a row that may fail before the application gives up.
+const MAX_FAULTS: u32 = 5;
 
 enum Output {
     Gpu(Box<GpuPresenter>),
@@ -78,6 +83,8 @@ struct App {
     started: Instant,
     proxy: EventLoopProxy<Wake>,
     failed: Option<DesktopError>,
+    /// Frames in a row that could not be shown.
+    faults: u32,
 }
 
 /// Opens the window and runs until it is closed.
@@ -107,6 +114,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         started: now,
         proxy: events.create_proxy(),
         failed: None,
+        faults: 0,
     };
     events.run_app(&mut app).map_err(|e| fault(&e))?;
     app.failed.map_or(Ok(()), Err)
@@ -192,8 +200,11 @@ impl App {
         }
         if std::mem::take(&mut self.dirty) {
             if let Some(frame) = &self.frame {
-                let tree = self.session.ax_tree(frame)?;
-                shown.adapter.update_if_active(|| crate::a11y::tree_update(&tree));
+                // Without it the window can still be used, so a fault is shown and not fatal.
+                match self.session.ax_tree(frame) {
+                    Ok(tree) => shown.adapter.update_if_active(|| crate::a11y::tree_update(&tree)),
+                    Err(e) => self.session.report(e.code(), &e.to_string()),
+                }
             }
         }
         // The counts of a new 3D pass reach the status bar with the next frame.
@@ -277,13 +288,26 @@ impl App {
     fn event(&mut self, events: &ActiveEventLoop, event: WindowEvent) -> Result<(), DesktopError> {
         match event {
             WindowEvent::CloseRequested => {
-                // A command that still runs is asked to stop, which can take a moment.
-                if let Some(shown) = &self.shown {
-                    shown.window.set_visible(false);
+                // A command that still runs is asked to stop. Until it has, the window stays and says
+                // so; closing it once more leaves without waiting for the message.
+                if self.session.is_closing() || self.session.begin_close() {
+                    events.exit();
+                } else {
+                    self.touch();
                 }
-                events.exit();
             }
-            WindowEvent::RedrawRequested => return self.redraw(),
+            WindowEvent::RedrawRequested => {
+                // One frame that cannot be painted or shown is no reason to lose what was typed.
+                let done = self.redraw();
+                self.faults = if done.is_ok() { 0 } else { self.faults + 1 };
+                if let Err(e) = done {
+                    if self.faults >= MAX_FAULTS {
+                        return Err(e);
+                    }
+                    self.session.report(e.code(), &e.to_string());
+                    self.touch();
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),
             WindowEvent::CursorMoved { position, .. } => self.moved([position.x, position.y]),
             WindowEvent::CursorLeft { .. } => {
@@ -373,12 +397,15 @@ impl ApplicationHandler<Wake> for App {
         self.check(events, done);
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: Wake) {
+    fn user_event(&mut self, events: &ActiveEventLoop, event: Wake) {
         let event = match event {
             Wake::Ax(event) => event,
             Wake::Answered => {
                 if self.session.poll() {
                     self.touch();
+                }
+                if self.session.is_closing() && self.session.begin_close() {
+                    events.exit();
                 }
                 return;
             }
@@ -406,11 +433,17 @@ impl ApplicationHandler<Wake> for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let moving = self.session.camera().anim.is_some();
+        self.session.look_for_changes();
         let waiting = self.session.is_waiting();
         if waiting && self.session.show_running() {
             self.touch();
         }
-        let next = if moving { Some(TICK) } else { waiting.then_some(LOOK) };
-        events.set_control_flow(next.map_or(ControlFlow::Wait, |t| ControlFlow::WaitUntil(Instant::now() + t)));
+        // Now and then the window looks for changes that others make.
+        let next = match (moving, waiting) {
+            (true, _) => TICK,
+            (_, true) => LOOK,
+            _ => IDLE,
+        };
+        events.set_control_flow(ControlFlow::WaitUntil(Instant::now() + next));
     }
 }

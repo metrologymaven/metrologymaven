@@ -24,7 +24,7 @@ use fid_shell::{
     RAIL_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID,
 };
 use fid_store::OpenMode;
-use fid_surface::{Envelope, Outcome};
+use fid_surface::{Envelope, ErrorCode, Outcome};
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
 use fid_view::draw::{dot, sub, MeshDisplayMode, Scene};
@@ -32,7 +32,7 @@ use fid_view::nav::{BoundingSphere, CameraController, StdView};
 use fid_view::state::{default_view_state, ViewState};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The panel with the 3D view.
 pub const VIEWPORT_PANEL_ID: &str = "viz.viewport";
@@ -80,6 +80,8 @@ struct ViewportChrome {
     running: Option<(String, u64, bool)>,
     /// Something was asked for that must wait for that command.
     wait: bool,
+    /// The window closes when nothing runs any more.
+    closing: bool,
 }
 
 /// The key of a colour map.
@@ -99,17 +101,46 @@ struct Key3d {
     limits: Option<[Option<String>; 2]>,
 }
 
+/// What a call is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    /// Someone asked for it.
+    Command,
+    /// The view is published.
+    View,
+    /// Has the project changed elsewhere?
+    Look,
+}
+
 /// A call whose reply comes later.
 #[derive(Debug, Clone)]
 struct Waiting {
     ticket: u64,
     command: CommandId,
     since: Instant,
-    /// The view is published; no one asked for a command.
-    view: bool,
+    what: What,
     /// The form of the command is kept, to come back if the command fails.
     form: bool,
     cancelled: bool,
+}
+
+/// Gives the heads of the branches of the project.
+const HEADS_CMD: &str = "journal.list_branches@1";
+/// How often the window looks for changes that others make.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+
+/// The head of the working branch in an answer of [`HEADS_CMD`].
+fn head_in(reply: &Envelope) -> Option<String> {
+    let member = |v: &CValue, key: &str| match v {
+        CValue::Obj(o) => o.get(key).cloned(),
+        _ => None,
+    };
+    let Some(CValue::Arr(rows)) = reply.result.as_ref().and_then(|r| member(r, "branches")) else { return None };
+    let main = rows.iter().find(|r| member(r, "name") == Some(CValue::Str(fid_compose::WORKING_BRANCH.into())));
+    match main.and_then(|r| member(r, "head")) {
+        Some(CValue::Str(head)) => Some(head),
+        _ => None,
+    }
 }
 
 /// The most characters of an answer that the window shows.
@@ -137,6 +168,7 @@ struct ViewportText {
     key_missing: MessageId,
     running: MessageId,
     wait: MessageId,
+    closing: MessageId,
     cancel: MessageId,
     /// Title, above, at, below, up to, between, with a count, no value.
     key: [MessageId; 8],
@@ -199,9 +231,18 @@ pub struct Session {
     uncovered: BTreeSet<String>,
     /// The part of the width of the viewport that the colour key covers.
     key_share: f64,
-    details: details::Shown,
+    details: Arc<Mutex<details::Shown>>,
     /// The new name of an element while the bus decides about it.
     naming: Option<(String, String)>,
+    /// The journal head that is shown, and when the window last looked at it.
+    head: Option<String>,
+    looked: Instant,
+    /// The view is marked as old only because that look failed.
+    unseen: bool,
+    /// The mapped elements that were left out of the last highlight.
+    unlit: BTreeSet<String>,
+    /// The last answer of a command, whole.
+    answer: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Session {
@@ -271,7 +312,7 @@ impl Session {
         for panel in dialogs.panels()? {
             dock.register(panel)?;
         }
-        let details = details::Shown::default();
+        let details = Arc::new(Mutex::new(details::Shown::default()));
         dock.register(details::panel(Arc::clone(&details), Arc::clone(&status))?)?;
         lock(&status).set_brief(true);
         let steps = RailSpec::from_json_bytes(include_bytes!("../rail-scan.json")).map_err(|e| fault("steps", &e))?;
@@ -324,6 +365,11 @@ impl Session {
             key_share: 0.,
             details,
             naming: None,
+            head: None,
+            looked: Instant::now(),
+            unseen: false,
+            unlit: BTreeSet::new(),
+            answer: None,
         };
         session.look_along(StdView::Isometric);
         session.refresh();
@@ -346,7 +392,9 @@ impl Session {
             return;
         }
         self.read_head();
+        self.looked = Instant::now();
         lock(&self.chrome).stale = false;
+        self.unseen = false;
         match ElementTree::read(&mut self.bus) {
             Ok(rows) => {
                 self.saved_off = rows.iter().filter(|r| !r.visible).map(|r| r.entity_id.clone()).collect();
@@ -379,21 +427,57 @@ impl Session {
         self.report(code, detail);
     }
 
-    /// The journal head at the start, before this session commits anything.
+    /// The journal head that the window shows from now on.
     fn read_head(&mut self) {
-        if self.bus.last_committed_head().is_some() {
-            return;
-        }
-        let Ok(command) = CommandId::parse("journal.list_branches@1") else { return };
+        let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
         let Ok(reply) = self.bus.query(command, CValue::Obj(BTreeMap::new())) else { return };
-        let member = |v: &CValue, key: &str| match v {
-            CValue::Obj(o) => o.get(key).cloned(),
-            _ => None,
-        };
-        let Some(CValue::Arr(rows)) = reply.result.as_ref().and_then(|r| member(r, "branches")) else { return };
-        let main = rows.iter().find(|r| member(r, "name") == Some(CValue::Str(fid_compose::WORKING_BRANCH.into())));
-        if let Some(CValue::Str(head)) = main.and_then(|r| member(r, "head")) {
-            lock(&self.status).apply_journal_head(Digest::parse(&head).ok());
+        self.head = head_in(&reply);
+        lock(&self.status).apply_journal_head(self.head.as_deref().and_then(|h| Digest::parse(h).ok()));
+    }
+
+    /// Asks now and then whether someone else has changed the project. Returns whether it asked.
+    pub fn look_for_changes(&mut self) -> bool {
+        if self.namespace.is_none() || self.is_waiting() || self.looked.elapsed() < LOOK_EVERY {
+            return false;
+        }
+        self.looked = Instant::now();
+        self.ask_for_head();
+        true
+    }
+    pub(crate) fn ask_for_head(&mut self) {
+        let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
+        let empty = CValue::Obj(BTreeMap::new());
+        let reply = self.later(|s| s.bus.submit(command, empty));
+        match Worker::ticket(&reply) {
+            Some(ticket) => self.wait_for(ticket, HEADS_CMD, What::Look, false),
+            None => {
+                self.compare_head(&reply);
+            }
+        }
+    }
+    /// Reads the project again when its head is not the one shown. While the head cannot be read,
+    /// what is shown is marked: it may be old. Returns whether there is something new to show.
+    fn compare_head(&mut self, reply: &Envelope) -> bool {
+        match head_in(reply) {
+            Some(head) if self.head.as_ref() == Some(&head) => {
+                // Only the look itself had failed.
+                self.unseen && {
+                    self.unseen = false;
+                    lock(&self.chrome).stale = false;
+                    true
+                }
+            }
+            Some(_) => {
+                self.refresh();
+                true
+            }
+            None => {
+                let mut chrome = lock(&self.chrome);
+                let news = !chrome.stale;
+                self.unseen |= news;
+                chrome.stale = true;
+                news
+            }
         }
     }
 
@@ -410,18 +494,38 @@ impl Session {
         (rows, labels)
     }
 
-    /// Gives each colour key the names that its scan and its field have in the tree.
+    /// Gives each colour key the names that its scan and its field have in the tree. Where two would
+    /// read alike, the groups of the scan come before it, and then the coloured element after it.
     fn name_keys(&self) {
         let tree = lock(&self.tree);
-        for key in &mut lock(&self.chrome).keys {
-            // A surface made from a scan stands below it.
-            let of = |id: &str| {
-                let row = tree.row(id)?;
-                let above = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group");
-                tree.label(&above.unwrap_or(row).entity_id).map(str::to_string)
-            };
-            if let Some((scan, name)) = of(&key.element).zip(tree.label(&key.field)) {
-                (key.scan, key.name) = (scan, name.to_string());
+        let keys = &mut lock(&self.chrome).keys;
+        // The scan, the groups above it from the outside in, and the element itself.
+        let place = |id: &str| {
+            let row = tree.row(id)?;
+            let scan = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group").unwrap_or(row);
+            let mut groups = Vec::new();
+            let mut above = scan.parent.as_deref();
+            while let Some(group) = above.and_then(|p| tree.row(p)).filter(|_| groups.len() < 64) {
+                groups.insert(0, tree.label(&group.entity_id)?);
+                above = group.parent.as_deref();
+            }
+            Some((groups, tree.label(&scan.entity_id)?, tree.label(id)?))
+        };
+        let places: Vec<_> = keys.iter().map(|k| place(&k.element)).collect();
+        for how in 0..3 {
+            for (key, place) in keys.iter_mut().zip(&places) {
+                let Some((groups, scan, element)) = place else { continue };
+                let mut words = if how > 0 { groups.clone() } else { Vec::new() };
+                words.push(scan.clone());
+                if how == 2 && element != scan {
+                    words.push(element.clone());
+                }
+                key.scan = words.join(" / ");
+                key.name = tree.label(&key.field).unwrap_or_default();
+            }
+            let titles: BTreeSet<_> = keys.iter().map(|k| &k.scan).collect();
+            if titles.len() == keys.len() {
+                break;
             }
         }
     }
@@ -439,6 +543,7 @@ impl Session {
         }
         let mapped: BTreeSet<String> =
             self.frame.iter().flat_map(|f| f.fields.iter()).map(|f| f.element.to_string()).collect();
+        self.unlit.clone_from(&mapped);
         let selected: Vec<CValue> = {
             let tree = lock(&self.tree);
             // Fields and alignments have no shape to highlight.
@@ -456,7 +561,7 @@ impl Session {
         let reply = self.bus.submit(command.clone(), args);
         self.worker.later(false);
         match Worker::ticket(&reply) {
-            Some(ticket) => self.wait_for(ticket, command.as_str(), true, false),
+            Some(ticket) => self.wait_for(ticket, command.as_str(), What::View, false),
             None => self.published(&reply),
         }
     }
@@ -473,7 +578,16 @@ impl Session {
         }
         match self.displays.frame(namespace, VIEWPORT) {
             Ok(Some(frame)) => {
+                // The colour of a selection must not cover a map that has just been set.
+                let covered = {
+                    let tree = lock(&self.tree);
+                    let mut mapped = frame.fields.iter().map(|f| f.element.to_string());
+                    mapped.any(|id| tree.selection().contains(&id) && !self.unlit.contains(&id))
+                };
                 self.frame = Some(frame);
+                if covered {
+                    return self.publish();
+                }
                 self.take_scene();
             }
             Ok(None) => {}
@@ -579,19 +693,26 @@ impl Session {
     }
     fn after(&mut self, reply: &Envelope) {
         if let Some(ticket) = Worker::ticket(reply) {
-            return self.wait_for(ticket, &reply.command_id, false, false);
+            return self.wait_for(ticket, &reply.command_id, What::Command, false);
         }
         match reply.outcome {
             Outcome::Committed => self.refresh(),
-            Outcome::Failed => self.note(reply),
+            Outcome::Failed => {
+                self.note(reply);
+                // After a fault inside the bus the entry may be written or not: read the project.
+                if reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError) {
+                    self.refresh();
+                }
+            }
             _ => self.say_result(reply),
         }
     }
 
     /// Says what a command answered that changed nothing in the project.
-    fn say_result(&self, reply: &Envelope) {
+    fn say_result(&mut self, reply: &Envelope) {
         let Ok(command) = CommandId::parse(&reply.command_id) else { return };
-        let args = Args::new().with_text("name", self.dialogs.title(&command, self.text.as_ref()));
+        let name = self.dialogs.title(&command, self.text.as_ref());
+        let args = Args::new().with_text("name", &name);
         let (id, args) = match &reply.request_id {
             Some(request) => ("desktop.requested", args.with_text("id", request)),
             None => {
@@ -602,6 +723,7 @@ impl Session {
                 if short.len() < whole.len() {
                     short.push_str("...");
                 }
+                self.answer = reply.result.as_ref().map(|r| (name, details::written(r)));
                 ("desktop.done", args.with_text("result", short))
             }
         };
@@ -617,10 +739,10 @@ impl Session {
         self.worker.on_done(Box::new(wake));
     }
 
-    fn wait_for(&mut self, ticket: u64, command: &str, view: bool, form: bool) {
+    fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
         // A command that was submitted has a valid name.
         let Ok(command) = CommandId::parse(command) else { return };
-        self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), view, form, cancelled: false });
+        self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), what, form, cancelled: false });
         self.show_running();
     }
 
@@ -631,7 +753,7 @@ impl Session {
 
     /// Whether a command runs, so that nothing else can be started. The window then says so.
     pub(crate) fn is_busy(&mut self) -> bool {
-        let busy = self.waiting.iter().any(|w| !w.view);
+        let busy = self.is_closing() || self.waiting.iter().any(|w| w.what == What::Command);
         lock(&self.chrome).wait |= busy;
         busy
     }
@@ -650,14 +772,18 @@ impl Session {
         for w in self.waiting.iter().filter(|w| w.cancelled) {
             self.worker.cancel(w.ticket);
         }
-        let shown = self.waiting.iter().find(|w| !w.view || w.since.elapsed().as_millis() > 400);
+        let shown = self.waiting.iter().find(|w| match w.what {
+            What::Command => true,
+            What::View => w.since.elapsed().as_millis() > 400,
+            What::Look => false,
+        });
         let shown = shown.map(|w| {
-            let name = if w.view {
+            let name = if w.what == What::View {
                 names::say(self.text.as_ref(), "desktop.view.updating", &Args::new())
             } else {
                 self.dialogs.title(&w.command, self.text.as_ref())
             };
-            (name, w.since.elapsed().as_secs(), !w.view)
+            (name, w.since.elapsed().as_secs(), w.what == What::Command)
         });
         let mut chrome = lock(&self.chrome);
         let news = chrome.running != shown;
@@ -665,9 +791,21 @@ impl Session {
         news
     }
 
+    /// Begins to close: asks a running command to stop. Returns whether the window can go at once;
+    /// if not, it says what it waits for, because the project stays locked until then.
+    pub fn begin_close(&mut self) -> bool {
+        self.cancel();
+        let busy = self.waiting.iter().any(|w| w.what == What::Command);
+        lock(&self.chrome).closing = busy;
+        !busy
+    }
+    pub(crate) fn is_closing(&self) -> bool {
+        lock(&self.chrome).closing
+    }
+
     /// Asks the command that runs to stop.
     pub fn cancel(&mut self) {
-        if let Some(w) = self.waiting.iter_mut().find(|w| !w.view) {
+        if let Some(w) = self.waiting.iter_mut().find(|w| w.what == What::Command) {
             w.cancelled = true;
             self.worker.cancel(w.ticket);
         }
@@ -679,13 +817,15 @@ impl Session {
         while let Some((ticket, reply)) = self.worker.done() {
             let Some(at) = self.waiting.iter().position(|w| w.ticket == ticket) else { continue };
             let Some(waited) = self.waiting.remove(at) else { continue };
-            any = true;
             let reply = self.bus.answered(&waited.command, &reply);
-            if waited.view {
-                self.published(&reply);
-            } else {
-                lock(&self.chrome).wait = false;
-                self.answered(&waited, &reply);
+            any |= waited.what != What::Look;
+            match waited.what {
+                What::View => self.published(&reply),
+                What::Look => any |= self.compare_head(&reply),
+                What::Command => {
+                    lock(&self.chrome).wait = false;
+                    self.answered(&waited, &reply);
+                }
             }
             if self.waiting.is_empty() && std::mem::take(&mut self.publish_again) {
                 self.publish();
@@ -701,7 +841,7 @@ impl Session {
     pub fn finish(&mut self) {
         while self.is_waiting() {
             if !self.poll() {
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
         }
     }
@@ -712,6 +852,11 @@ impl Session {
         if stopped {
             let name = self.dialogs.title(&waited.command, self.text.as_ref());
             let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
+            self.tell(ProblemSeverity::Info, "cancelled", &said);
+        }
+        if waited.cancelled && !stopped {
+            let name = self.dialogs.title(&waited.command, self.text.as_ref());
+            let said = names::say(self.text.as_ref(), "desktop.view.too_late", &Args::new().with_text("name", name));
             self.tell(ProblemSeverity::Info, "cancelled", &said);
         }
         // What was typed is not lost: the form comes back, with what the bus says about it.
@@ -929,13 +1074,71 @@ impl Session {
         let tree = lock(&self.tree);
         let mut chosen = tree.selection().iter().filter_map(|id| tree.row(id));
         let row = chosen.next().filter(|_| chosen.next().is_none());
-        *lock(&self.details) = row.map(|row| {
+        let selected = row.map(|row| {
             let mut made = self.frame.iter().flat_map(|f| f.made.iter());
             let made = made.rfind(|m| m.element.to_string() == row.entity_id).cloned();
-            let name = |id: &Uuid| tree.label(&id.to_string()).map_or_else(|| id.to_string(), str::to_string);
+            let name = |id: &Uuid| tree.label(&id.to_string()).unwrap_or_else(|| id.to_string());
             let from = made.iter().flat_map(|m| &m.from).map(name).collect();
-            Selected { row: row.clone(), label: tree.label(&row.entity_id).unwrap_or_default().to_string(), made, from }
+            let state = made.is_none().then_some(row.state).filter(|_| row.kind != "group");
+            let label = tree.label(&row.entity_id).unwrap_or_default();
+            let caveats = self.caveats(&tree, row, made.as_ref());
+            Selected { row: row.clone(), label, state, made, from, caveats }
         });
+        *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
+    }
+
+    /// What a reader must know about a deviation before trusting its colours, as lines of the
+    /// details: nothing here waits for a click, and what is not known is said.
+    fn caveats(
+        &self,
+        tree: &ElementTree,
+        row: &TreeRowModel,
+        made: Option<&fid_compose::Made>,
+    ) -> Vec<(&'static str, String)> {
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        let mapped = self.frame.iter().flat_map(|f| f.fields.iter());
+        let mapped = mapped.into_iter().find(|f| [f.field, f.element].iter().any(|id| id.to_string() == row.entity_id));
+        let made = match mapped {
+            // The caveats of a coloured element are those of its field.
+            Some(f) => self.frame.iter().flat_map(|w| w.made.iter()).rfind(|m| m.element == f.field),
+            None if row.kind == "scan.field" => made,
+            None => return Vec::new(),
+        };
+        let mut lines = Vec::new();
+        match mapped {
+            Some(f) => {
+                lines.push(("unit", f.unit().to_string()));
+                let limits = match f.limits() {
+                    Ok(Some([lower, upper])) => {
+                        let or = |side: Option<String>| side.unwrap_or_else(|| "...".into());
+                        format!("{} to {}", or(lower), or(upper))
+                    }
+                    _ => say("desktop.details.no_tolerance", &Args::new()),
+                };
+                lines.push(("tolerance", limits));
+                let count = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
+                let args =
+                    Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
+                lines.push(("missing", say("desktop.details.missing_of", &args)));
+            }
+            None => lines.push(("unit", say("desktop.details.no_map", &Args::new()))),
+        }
+        // A comparison names its alignment after the two bodies.
+        let alignment = made.and_then(|m| m.from.get(2)).map(ToString::to_string);
+        lines.push(match alignment {
+            Some(id) => {
+                let name = tree.label(&id).unwrap_or(id);
+                ("alignment", say("desktop.details.alignment_unknown", &Args::new().with_text("name", name)))
+            }
+            None => ("alignment", say("desktop.details.no_alignment", &Args::new())),
+        });
+        lines.push(("decision", say("desktop.details.no_decision", &Args::new())));
+        lines
+    }
+
+    /// The last answer of a command, for the details.
+    pub(crate) fn answer_lines(&self) -> Option<(String, String)> {
+        self.answer.clone()
     }
 
     /// The directions of the project's axes, as an image in the corner of a 3D view.
@@ -1175,6 +1378,9 @@ impl Session {
             self.publish();
             return Ok(());
         }
+        if lock(&self.tree).row(entity).is_some_and(|r| r.kind == "group") {
+            return self.press_group(entity);
+        }
         let hidden = self.frame.as_ref().is_some_and(|f| f.hidden.keys().any(|id| id.to_string() == entity));
         if self.behind.contains(entity) && hidden {
             // Shown by the view and kept back by the colours it would cover: one press does both.
@@ -1199,6 +1405,39 @@ impl Session {
             let visible = tree.row(entity).is_some_and(|r| r.visible);
             tree.set_visible(&mut s.bus, VIEWPORT, &[entity], !visible)
         });
+        match reply {
+            Ok(reply) => self.after(&reply),
+            Err(e) => self.report(e.code(), &e.to_string()),
+        }
+        Ok(())
+    }
+
+    /// Hides everything in a group, or shows all of it, with what colours keep back.
+    fn press_group(&mut self, group: &str) -> Result<(), DesktopError> {
+        let (shapes, visible) = {
+            let tree = lock(&self.tree);
+            (tree.shapes(group), tree.row(group).is_some_and(|r| r.visible))
+        };
+        let hidden: BTreeSet<String> =
+            self.frame.iter().flat_map(|f| f.hidden.keys()).map(ToString::to_string).collect();
+        if !visible {
+            let kept: Vec<String> = shapes.iter().filter(|id| self.behind.contains(*id)).cloned().collect();
+            self.uncover(&kept, true);
+        }
+        let saved: Vec<CValue> =
+            shapes.iter().filter(|id| !visible && self.saved_off.contains(*id)).cloned().map(CValue::Str).collect();
+        let change: Vec<&str> =
+            shapes.iter().filter(|id| hidden.contains(*id) != visible).map(String::as_str).collect();
+        if (change.is_empty() && saved.is_empty()) || self.is_busy() {
+            return Ok(());
+        }
+        // A saved flag is changed first; the next press shows what the view itself hides.
+        if !saved.is_empty() {
+            let args = BTreeMap::from([("ids".into(), CValue::Arr(saved)), ("visible".into(), CValue::Bool(true))]);
+            self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
+            return Ok(());
+        }
+        let reply = self.later(|s| lock(&s.tree).set_visible(&mut s.bus, VIEWPORT, &change, !visible));
         match reply {
             Ok(reply) => self.after(&reply),
             Err(e) => self.report(e.code(), &e.to_string()),
@@ -1424,7 +1663,7 @@ impl Session {
                     // The dialog makes room for the view, and the form waits for the reply.
                     let form = self.dialog() == Some(dialog::FORM);
                     self.hide_dialog();
-                    return self.wait_for(ticket, &reply.command_id, false, form);
+                    return self.wait_for(ticket, &reply.command_id, What::Command, form);
                 }
                 self.close_dialog();
                 self.after(&reply);
@@ -1694,6 +1933,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         key_missing: msg("desktop.key.missing")?,
         running: msg("desktop.view.running")?,
         wait: msg("desktop.view.wait")?,
+        closing: msg("desktop.view.closing")?,
         cancel: msg("desktop.view.cancel")?,
         key: [
             msg("desktop.key.title")?,
@@ -1742,7 +1982,12 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         if let Some((name, seconds, can_cancel)) = &chrome.running {
             let seconds = UiNumber::Count(i64::try_from(*seconds).unwrap_or(i64::MAX));
             let args = Args::new().with_text("name", name).with_ui_number("seconds", seconds);
-            let line = ui.message(if chrome.wait { &text.wait } else { &text.running }, &args);
+            let how = match (chrome.closing, chrome.wait) {
+                (true, _) => &text.closing,
+                (_, true) => &text.wait,
+                _ => &text.running,
+            };
+            let line = ui.message(how, &args);
             if *can_cancel {
                 ui.button("cancel", text.cancel.clone(), None, "enabled");
             }
@@ -1837,6 +2082,28 @@ mod tests {
     use super::*;
     use crate::still::compose;
     use fid_view::draw::{Mesh, Paint, Triangle, Vertex};
+
+    #[test]
+    fn a_failed_look_marks_the_view_until_the_next_one() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        let command = CommandId::parse(HEADS_CMD).unwrap();
+        let mut reply = session.bus.submit(command, CValue::Obj(BTreeMap::new()));
+        reply.result = None;
+        assert!(session.compare_head(&reply), "marked");
+        assert!(lock(&session.chrome).stale);
+        assert!(!session.compare_head(&reply), "nothing new");
+        session.head = Some("sha256:1".into());
+        let row = [("name", fid_compose::WORKING_BRANCH), ("head", "sha256:1")];
+        let row = CValue::Obj(row.map(|(k, v)| (k.to_string(), CValue::Str(v.into()))).into());
+        reply.result = Some(CValue::Obj([("branches".to_string(), CValue::Arr(vec![row]))].into()));
+        assert!(session.compare_head(&reply), "the mark goes");
+        assert!(!lock(&session.chrome).stale);
+        assert!(!session.compare_head(&reply), "nothing new");
+        // A mark for another reason stays.
+        session.out_of_date("test", "the read failed");
+        assert!(!session.compare_head(&reply));
+        assert!(lock(&session.chrome).stale);
+    }
 
     #[test]
     fn a_scene_that_cannot_be_drawn_and_a_failed_refresh_are_said_and_nothing_ends() {

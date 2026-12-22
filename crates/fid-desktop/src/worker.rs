@@ -89,12 +89,14 @@ impl WorkerPort {
         };
         let gone = error("internal", "invariant", "the thread of the project has ended")?;
         let stopped = error("cancelled", "requested", "cancelled before it began")?;
+        let fault = error("internal", "invariant", "the command ended with a fault; the project is read again")?;
+        let answers = [stopped, fault];
         let shared = Arc::new(Shared { canceller: port.canceller(), ..Shared::default() });
         let (channel_info, principal) = (port.channel(), port.principal_kind());
         let (orders, inbox) = channel();
         let of_thread = Arc::clone(&shared);
         let thread =
-            std::thread::Builder::new().name("bus".into()).spawn(move || work(port, &inbox, &of_thread, &stopped))?;
+            std::thread::Builder::new().name("bus".into()).spawn(move || work(port, &inbox, &of_thread, &answers))?;
         let worker = Worker(Arc::clone(&shared));
         Ok((
             Self { orders: Some(orders), thread: Some(thread), shared, channel: channel_info, principal, gone },
@@ -107,11 +109,17 @@ impl WorkerPort {
     }
 }
 
-fn work(mut port: HostPort, inbox: &Receiver<Order>, shared: &Shared, stopped: &ApiError) {
+/// Runs a call. A fault in a command is an answer too: without it the window would wait for ever.
+fn run(call: impl FnOnce() -> ApiReply, fault: &ApiError) -> ApiReply {
+    let run = std::panic::AssertUnwindSafe(call);
+    std::panic::catch_unwind(run).unwrap_or_else(|_| ApiReply::Failed(fault.clone()))
+}
+
+fn work(mut port: HostPort, inbox: &Receiver<Order>, shared: &Shared, [stopped, fault]: &[ApiError; 2]) {
     while let Ok(order) = inbox.recv() {
         match order {
             Order::Now(call, reply) => {
-                let _ = reply.send(port.call(&call));
+                let _ = reply.send(run(|| port.call(&call), fault));
             }
             Order::Confirm(reply) => {
                 let done = port.confirm_human();
@@ -120,7 +128,7 @@ fn work(mut port: HostPort, inbox: &Receiver<Order>, shared: &Shared, stopped: &
             Order::Later(ticket, call) => {
                 *lock(&shared.running) = Some(ticket);
                 let dropped = shared.closing.load(Ordering::Acquire) || lock(&shared.dropped).contains(&ticket);
-                let reply = if dropped { ApiReply::Failed(stopped.clone()) } else { port.call(&call) };
+                let reply = if dropped { ApiReply::Failed(stopped.clone()) } else { run(|| port.call(&call), fault) };
                 *lock(&shared.running) = None;
                 lock(&shared.dropped).retain(|t| *t != ticket);
                 lock(&shared.done).push_back((ticket, reply));
@@ -176,5 +184,18 @@ impl Drop for WorkerPort {
             }
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_that_panics_is_answered() {
+        let fault = ApiError::new("internal", "invariant", "a fault", ApiStage::Session).unwrap();
+        let ApiReply::Failed(e) = run(|| panic!("the panic of this test"), &fault) else { panic!("no fault") };
+        assert_eq!((e.code(), e.detail()), ("internal", "a fault"));
     }
 }

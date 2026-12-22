@@ -3,7 +3,7 @@
 //! and its inputs. The tree puts each of them under the element it was made from, and says what it
 //! is in words.
 use fid_compose::Made;
-use fid_shell::{Args, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
+use fid_shell::{Args, ElementState, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The message that says what a command makes.
@@ -57,7 +57,9 @@ pub(crate) fn with_made(
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
     for row in &rows {
         let words = row.kind != "group" && made_up(row);
-        let label = if words { say(text, kind(&row.kind), &Args::new()) } else { row.name.clone() };
+        let own = if words { say(text, kind(&row.kind), &Args::new()) } else { row.name.clone() };
+        // Groups above that have no row of their own.
+        let label = row.within.iter().cloned().chain([own]).collect::<Vec<_>>().join(" / ");
         labels.insert(row.entity_id.clone(), label);
     }
     number(&rows, &mut labels, text);
@@ -85,21 +87,31 @@ pub(crate) fn with_made(
             kind: m.kind.into(),
             name: String::new(),
             status: ResultOutcome::NotEvaluated,
+            state: ElementState::Current,
+            within: Vec::new(),
             visible: true,
         });
     }
-    number(&extra, &mut labels, text);
     rows.extend(extra);
+    // Once more over all of them: a made element can stand beside a listed one.
+    number(&rows, &mut labels, text);
     (rows, labels)
 }
 
 /// Numbers the labels that are the same in one place. A number that would make a label another row
 /// has already is left out.
 fn number(rows: &[TreeRowModel], labels: &mut BTreeMap<String, String>, text: &dyn UiText) {
+    // Rows whose parent has no row stand together at the top.
+    let listed: BTreeSet<&String> = rows.iter().map(|r| &r.entity_id).collect();
     let mut places: BTreeMap<Option<&String>, BTreeMap<String, Vec<&String>>> = BTreeMap::new();
     for row in rows {
         let label = labels.get(&row.entity_id).cloned().unwrap_or_default();
-        places.entry(row.parent.as_ref()).or_default().entry(label).or_default().push(&row.entity_id);
+        places
+            .entry(row.parent.as_ref().filter(|p| listed.contains(p)))
+            .or_default()
+            .entry(label)
+            .or_default()
+            .push(&row.entity_id);
     }
     for place in places.values() {
         let taken: BTreeSet<&String> = place.keys().collect();

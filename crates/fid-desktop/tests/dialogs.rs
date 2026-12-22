@@ -432,3 +432,46 @@ fn closing_while_a_command_runs_releases_the_project() {
     assert_eq!(project.entries(), entries);
     assert!(session.problems().is_empty());
 }
+
+/// Closing says what it waits for, and a cancel that comes too late says so.
+#[test]
+fn closing_and_late_cancels_say_what_happened() {
+    let project = Project::new("closing");
+    let mut session = project.open(OpenMode::Write);
+    let cloud = points(&mut session, "Scan", sheet(90, |x, _| (x * 3.).round() / 100.));
+    let entries = project.entries();
+    assert!(session.begin_close(), "nothing runs");
+    session.run_in_background(|| {});
+    let run = |session: &mut fid_desktop::Session, k: f64| {
+        let command = CommandId::parse("cloud.estimate_normals@1").unwrap();
+        session.open_form(&command, &BTreeMap::from([("cloud".into(), s(&cloud)), ("k".into(), V::Num(k))]));
+        session.key(Key::Enter, Mods::default());
+        assert!(session.is_waiting());
+    };
+    // The command ends before anyone looks; the cancel is too late.
+    run(&mut session, 6.);
+    let start = std::time::Instant::now();
+    while project.entries() == entries {
+        assert!(start.elapsed().as_secs() < 60);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    session.cancel();
+    session.finish();
+    assert_eq!(session.problems().len(), 1);
+    let ax = panels(&mut session);
+    assert!(ax.iter().any(|n| n.name.contains("had finished before it could be cancelled")));
+
+    run(&mut session, 30.);
+    assert!(!session.begin_close());
+    let ax = panels(&mut session);
+    assert!(ax.get_str("viz.viewport/running").unwrap().name.starts_with("Closing when this has stopped"));
+    // Nothing new starts, and once it has stopped the window can go.
+    session.open_palette();
+    assert_eq!(session.dialog(), None);
+    until(&mut session, "the command stops", |s| {
+        s.poll();
+        s.begin_close()
+    });
+    drop(session);
+    assert_eq!(project.entries(), entries + 1);
+}

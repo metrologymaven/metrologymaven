@@ -112,12 +112,15 @@ pub fn sheet(n: i32, z: impl Fn(f64, f64) -> f64) -> impl Iterator<Item = [f64; 
 }
 
 pub fn still(session: &mut Session, view: &mut View3d, size: [u32; 2]) -> Still {
+    scaled(session, view, size, 1.)
+}
+pub fn scaled(session: &mut Session, view: &mut View3d, size: [u32; 2], scale: f32) -> Still {
     session.set_renderer(view, 0);
     let mut fonts = Fonts::bundled().unwrap();
-    compose(session, view, &mut fonts, size, 1.).unwrap();
+    compose(session, view, &mut fonts, size, scale).unwrap();
     session.settle();
     session.set_renderer(view, 1000);
-    compose(session, view, &mut fonts, size, 1.).unwrap()
+    compose(session, view, &mut fonts, size, scale).unwrap()
 }
 /// Keeps an image when `FID_DESKTOP_SHOTS` names a folder.
 pub fn keep(name: &str, still: &Still) {
