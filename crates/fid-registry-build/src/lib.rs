@@ -151,11 +151,12 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
+/// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT and the self-test of UNC.RDL.AST.
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
 /// `fid-view` supplies named view and interactive viewport commands through the model-layer schema crate.
-pub const SOURCES: [Source; 38] = [
+pub const SOURCES: [Source; 39] = [
     Source { krate: "fid-accept", defs: accept_defs },
     Source { krate: "fid-agent", defs: fid_agent::command_defs },
     Source {
@@ -198,6 +199,14 @@ pub const SOURCES: [Source; 38] = [
     Source { krate: "fid-project-cmd", defs: fid_project_cmd::command_defs },
     Source { krate: "fid-qif", defs: fid_qif::json::cmd::command_defs },
     Source { krate: "fid-qual", defs: fid_qual::command_defs },
+    Source {
+        krate: "fid-rdl",
+        defs: || {
+            let mut defs = fid_rdl::command_defs()?;
+            defs.extend(fid_rdl::selftest::declarations().into_iter().map(|d| d.def));
+            Ok(defs)
+        },
+    },
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
     Source { krate: "fid-report-forms", defs: fid_report_forms::ppap::command_defs },

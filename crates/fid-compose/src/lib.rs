@@ -32,6 +32,7 @@ pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+mod refdata;
 pub mod scan;
 mod sources;
 pub mod uncertainty;

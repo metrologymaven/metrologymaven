@@ -21,6 +21,7 @@ pub mod ext;
 pub mod points;
 pub mod record;
 pub mod release;
+pub mod selftest;
 pub mod tracim;
 pub mod view;
 

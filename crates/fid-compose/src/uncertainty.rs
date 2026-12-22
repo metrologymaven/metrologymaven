@@ -67,6 +67,8 @@ pub struct Inputs {
     pub devices: Option<Arc<dyn DeviceDirectory + Send + Sync>>,
     /// The released and staged reference suites.
     pub suites: SuiteStore,
+    /// Releases of reference data by name, beside the one the program carries.
+    pub releases: Vec<(String, Arc<dyn fid_rdl::selftest::ReleaseFiles + Send + Sync>)>,
     /// The decision rules of the tenant, beside the built-in ones.
     pub customer_rules: Vec<fid_kdec::DecisionRule>,
 }
@@ -74,6 +76,18 @@ pub struct Inputs {
 impl fmt::Debug for Inputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inputs").finish_non_exhaustive()
+    }
+}
+
+impl Inputs {
+    /// The kernel of the host, or the one in this program.
+    pub(crate) fn running_kernel(&self) -> &dyn RunningKernel {
+        self.kernel.as_deref().map_or(&OwnKernel as &dyn RunningKernel, |k| k)
+    }
+
+    /// Where its release manifest comes from.
+    pub(crate) fn manifest_source(&self) -> &dyn ReleaseManifestSource {
+        self.release_manifest.as_deref().map_or(&Absent as &dyn ReleaseManifestSource, |m| m)
     }
 }
 
@@ -419,8 +433,8 @@ fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, d
         store: &mut store,
         blobs: &blobs,
         files: &files,
-        kernel: inputs.kernel.as_deref().map_or(&OwnKernel as &dyn RunningKernel, |k| k),
-        release_manifest: inputs.release_manifest.as_deref().map_or(&Absent as &dyn ReleaseManifestSource, |m| m),
+        kernel: inputs.running_kernel(),
+        release_manifest: inputs.manifest_source(),
         journal: &mut journal,
     };
     let (tool, raw) = a.call(params)?;

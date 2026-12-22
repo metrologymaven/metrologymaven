@@ -17,6 +17,7 @@ determinism: D1
 cli: [fid rdl run-selftest]
 mcp: [rdl_run_selftest]
 journal: [rdl.run_selftest@1]
+built_in: [fid-rdl]
 updated: 2026-11-16
 ---
 

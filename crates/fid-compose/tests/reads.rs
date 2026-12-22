@@ -14,13 +14,16 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 11] = [
+const READS: [&str; 14] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
     "migrate.list_sources@1",
     "rdl.check_suite@1",
+    "rdl.list_dataset@1",
     "rdl.list_suite@1",
+    "rdl.run_selftest@1",
+    "rdl.show_dataset@1",
     "registry.describe_command@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
@@ -215,6 +218,12 @@ fn ac10_the_same_with_a_project() {
         let mut open = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
         open.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
         let with = send(&mut tracker(open.into_transport()), command, json(params));
+        if command == "rdl.run_selftest@1" {
+            // It keeps its record in the journal, so a project open for reading refuses it.
+            assert_eq!(with.outcome, Outcome::Failed);
+            assert_eq!(error_of(with).1, "the project is open read-only");
+            continue;
+        }
         let without = ask(PortKind::Cli, command, params);
         assert_eq!((&with.outcome, &with.result), (&without.outcome, &without.result), "{command}");
         assert_eq!(with.error.map(|e| e.message), without.error.map(|e| e.message), "{command}");
