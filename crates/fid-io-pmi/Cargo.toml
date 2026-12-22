@@ -12,5 +12,8 @@ repository.workspace = true
 # (IO.CAD.STEP.HDR) this reader walks. Same layer (services).
 fid-io-step = { path = "../fid-io-step" }
 
+[dev-dependencies]
+fid-io-reg = { path = "../fid-io-reg" }
+
 [lints]
 workspace = true
