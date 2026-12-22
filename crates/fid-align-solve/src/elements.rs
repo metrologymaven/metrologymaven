@@ -427,7 +427,7 @@ fn whole_step(level: &[Pair<'_>], pose: &Rigid, free: &Free, reach: f64) -> Opti
     };
     let unit = |k: usize| (0..q).map(|i| if i == k { 1.0 } else { 0.0 }).collect::<Vec<_>>();
     let directions: Vec<_> = (0..q).map(unit).collect();
-    newton::step(&rows_at(&vec![0.0; q])?, None, &directions, (free.radius, STEP_ROUNDING * reach), rows_at)
+    newton::step(&rows_at(&vec![0.0; q])?, &directions, (free.radius, STEP_ROUNDING * reach), rows_at)
 }
 
 /// The shortest `y` that makes `|J S y + r|` least in the `rank` strongest directions.

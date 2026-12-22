@@ -142,14 +142,24 @@ impl Shape {
         (x, last)
     }
     fn fit(&self, points: &[P3], metric: Metric, stop: StopCriteria) -> Result<BestfitOutput, BestfitError> {
+        self.fit_from(points, metric, stop, DofLocks::NONE, &Rigid::IDENTITY)
+    }
+    fn fit_from(
+        &self,
+        points: &[P3],
+        metric: Metric,
+        stop: StopCriteria,
+        locks: DofLocks,
+        start: &Rigid,
+    ) -> Result<BestfitOutput, BestfitError> {
         let frame = FrameRef::from_bytes([7; 16]);
         let mesh = Mesh::from_points(frame, &self.points, &self.faces).unwrap();
         let bvh = PrimitiveBvh::build(&mesh, &(0..self.faces.len() as u64).collect::<Vec<_>>(), 1).unwrap();
         let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
         let tree = FrameTree::new();
         let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
-        let (none, equal) = (DofLocks::NONE, WeightSpec::default());
-        let cs = validate(none, LockFrameRef::Parent, &ctx, &Rigid::IDENTITY, &equal, points.len()).unwrap();
+        let equal = WeightSpec::default();
+        let cs = validate(locks, LockFrameRef::Parent, &ctx, start, &equal, points.len()).unwrap();
         let params = BestfitParams {
             frame,
             scope: Scope::GLOBAL,
@@ -327,5 +337,38 @@ fn a_failed_try_does_not_end_the_run() {
             .collect();
         let out = shape.fit(&points, Metric::PointToPoint, StopCriteria::default());
         assert!(out.is_ok(), "seed {seed}: {:?}", out.err());
+    }
+}
+
+/// Points a little before an edge and above it: beyond the edge they would hold the part, here they do not. Only the
+/// points on the sides, which fall by 0.02, hold it. By symmetry the answer is 0.
+#[test]
+fn an_edge_nearby_does_not_hold_the_part() {
+    let (x, y, fall) = (0.03, 0.01, 0.02);
+    let mut points = Vec::new();
+    for x in [-x, x] {
+        points.extend([(-2.0, -1.0), (-1.0, 0.0), (1.0, 0.0), (2.0, -1.0)].map(|(a, b)| [x, a * y, b * y * fall]));
+    }
+    let shape = Shape { points, faces: (0..3).flat_map(|k| [[k, 4 + k, k + 1], [k + 1, 4 + k, 5 + k]]).collect() };
+    for near in [0, 1, 10] {
+        for from in [2e-8, 4e-8] {
+            let row = |n: u32, x0: f64, step: f64| (0..n).map(move |k| x0 + step * f64::from(k));
+            let points: Vec<P3> = [-1.0, 1.0]
+                .into_iter()
+                .flat_map(|s| {
+                    let sides = row(10, -0.02, 0.004).map(move |x| [x, s * 1.5 * y, -0.5 * y * fall]);
+                    let top = row(10, -0.02, 0.004).map(move |x| [x, s * 0.5 * y, 0.0]);
+                    let edge = row(near, -0.015, 0.003).map(move |x| [x, s * (y - 5e-8), 1e-5]);
+                    sides.chain(top).chain(edge)
+                })
+                .collect();
+            let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, from, 0.0]).unwrap();
+            let locks = DofLocks::from_bits(0b11_1101).unwrap();
+            for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+                let out = shape.fit_from(&points, metric, StopCriteria::default(), locks, &start).unwrap();
+                let pose = out.final_pose().unwrap_or_else(|| panic!("{near} {metric:?}: {}", out.verdict())).pose();
+                assert!(pose.t()[1].abs() <= 1e-15, "{near} {metric:?}: {:e}", pose.t()[1]);
+            }
+        }
     }
 }

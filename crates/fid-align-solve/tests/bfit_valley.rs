@@ -131,7 +131,7 @@ fn flat_valley_is_never_ok_too_early(metric: Metric) {
                     tipped += 1;
                     continue;
                 }
-                assert!(y <= out.rest().unwrap().translation && y <= 1e-9, "{what}: {y:e} of {:?}", out.rest());
+                assert!(y <= out.rest().unwrap().translation + 1e-13 && y <= 1e-9, "{what}: {y:e} of {:?}", out.rest());
                 ok += 1;
             }
         }
@@ -240,6 +240,58 @@ fn two_sections_with_their_own_rates_come_to_the_middle() {
                     assert!(y.iter().all(|y| *y <= tol && *y <= rest + 1e-13), "{what}: {y:?} of {rest:e}");
                 }
             }
+        }
+    }
+}
+
+/// Every point counts in the curvature, not a sample: 9,000 points in no order, two passes with a point of each in
+/// turn of which one is off, and one point that weighs more than all others. The middle is the answer by symmetry.
+#[test]
+fn many_points_are_held_by_all_of_them() {
+    let frame = FrameRef::from_bytes([1; 16]);
+    let body = shaft();
+    let target = BodyTarget::new(&body, frame).unwrap();
+    let cad = CadReference::new(target.set()).unwrap();
+    let rows = 220;
+    let place = |k: usize, r: f64, arc: f64| {
+        let (s, c) = (arc * ((k % 41) as f64 - 20.0) / 20.0).sin_cos();
+        [-0.024 + 0.048 * (k / 41) as f64 / rows as f64, r * s, r * c]
+    };
+    let n = 41 * rows;
+    // 7919 and the number of points have no common factor.
+    let mixed = (0..n).map(|k| place(k * 7919 % n, RADIUS + 1e-5, 0.1)).collect::<Vec<P3>>();
+    let passes = (0..n).flat_map(|k| [place(k, RADIUS, 0.1), place(k, RADIUS - 6e-5, 0.1)]).collect::<Vec<P3>>();
+    let mut heavy = (0..n).map(|k| place(k, RADIUS + 5e-5, 0.05)).collect::<Vec<P3>>();
+    let top = 41 * 110 + 20;
+    heavy[top] = [0.0, 0.0, RADIUS];
+    let weights = (0..n).map(|k| if k == top { 1e6 } else { 1.0 }).collect::<Vec<f64>>();
+    let locks = Dof::ALL.iter().filter(|d| **d != Dof::Ty).fold(0u8, |b, d| b | 1 << *d as u8);
+    let locks = DofLocks::from_bits(locks).unwrap();
+    let tree = FrameTree::new();
+    let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 3e-7, 0.0]).unwrap();
+    for (what, points, weights) in
+        [("mixed", &mixed, None), ("passes", &passes, None), ("heavy", &heavy, Some(weights))]
+    {
+        let weights = WeightSpec { per_point: weights, ..WeightSpec::default() };
+        let cs = validate(locks, LockFrameRef::Parent, &ctx, &start, &weights, points.len()).unwrap();
+        for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+            let params = BestfitParams {
+                frame,
+                scope: Scope::GLOBAL,
+                metric,
+                constraints: &cs,
+                outlier: None,
+                stop: StopCriteria::default(),
+                max_corr_distance: None,
+                threads: 2,
+                cond_threshold: Threshold::DEFAULT,
+            };
+            let points = PointSet::from_points(frame, points).unwrap();
+            let out = bestfit(&points, Reference::Cad(&cad), &params, &AtomicBool::new(false)).unwrap();
+            let pose = out.final_pose().unwrap_or_else(|| panic!("{what} {metric:?}: {}", out.verdict())).pose();
+            let (y, rest) = (pose.t()[1].abs(), out.rest().unwrap().translation);
+            assert!(y <= 1e-9 && y <= rest + 1e-13, "{what} {metric:?}: {y:e} of {rest:e}");
         }
     }
 }

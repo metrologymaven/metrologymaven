@@ -60,8 +60,8 @@ _Open._ The second option was accepted on 2026-12-22 under conditions, and that 
 
 1. **ALN.BFIT.STOP** ends `ok` only when both hold (REQ-002, -010):
    - **The last step is within the tolerances,** for shift and rotation.
-   - **What is left is within them too.** From the pose just reached the fit calculates the step of Newton. It has the curvature of the distances in it, so that near a minimum it is the whole way and not a part of it. Twice that step is the estimated rest. If there is no such step, because the pose is on a saddle or a direction is open, there is no `ok`.
-   - The curvature is measured: the fit is moved a little to both sides along each free direction, and the differences of the gradients are taken. This needs new foot points for at most 4096 points, 12 times.
+   - **What is left is within them too.** From the pose just reached the fit calculates the step of Newton. It has the curvature of the distances in it, so that near a minimum it is the whole way and not a part of it. For features, twice that step is the estimated rest. The surface fit takes the step first and calculates the next one, n1 after n0. If the curvature is right that is far shorter, and by how much says what is left: `2 n1 / (1 - n1 / n0)`. A step that is rounding needs no check. If there is no such step, because the pose is on a saddle or a direction is open, there is no `ok`.
+   - The curvature is put together from every point of a scan, with two more searches for the feet. For features the fit is moved a little to both sides along each free direction.
    - **The step is also taken.** When the ordinary steps shrink by less than half, or the end is not confirmed, it is the next step, unless it raises the objective. So a flat valley no longer takes hundreds of steps.
    - **Without such a step** the ratio q of successive steps has to do: `2 s q / (1 - q)`, s the last step and q the largest of the last three ratios. There is no estimate, and so no `ok`, when q is 1 or more, when the newest ratio is above an earlier one by more than `(1 - q) / 2`, or with fewer than two ratios. This holds for `scan.reg.global_p2plane`, and for feature fits of which a direction is not held (REQ-007, -011).
 2. **`converged(objective)` is gone.** It ended a run when the objective did not change, without a look at the steps. No run ends with it any more; it is only read from older records.
@@ -84,6 +84,9 @@ _Open._ The second option was accepted on 2026-12-22 under conditions, and that 
 | Second review: **a slow part behind a fast one,** `ok` with 9e-9 m left and 6e-10 m stated | All 120 runs of that grid end `ok` in the middle |
 | Third review: **two sections with their own rates,** `ok` with up to 1.03e-8 m left and 5e-10 m stated. The step of Gauss and Newton leaves out the curvature times the distances and is too short by the factor `1 - q` | All 2,880 runs of its grid, tolerance 1e-9, and all 800 with coarser tolerances end `ok`, none is off by more than the tolerance |
 | Third review: **far from the origin** point to point ended `not_converged` too often: 100 m from the origin 44 of 60 runs were `ok` | 60 of 60 with coordinates of up to 100 m and 1e-9, or of up to 300 m and 1e-6. At 300 m and 1e-9 the rounding is above the tolerance, and all 60 say so |
+| Fourth review: **the curvature came from 4096 points at most.** With more points, 2 of the 12 benchmark clouds with 50,000 points and most runs on a shaft with 9,000 points ended `not_converged`, point to point; others ended `ok` up to 1.8e-5 m off with 1e-6 m stated | Every point counts. All 12 clouds and all these runs end `ok`, and the runs that were off are within the tolerance and the estimate |
+| Fourth review: **points just before an edge** counted as if they were beyond it, `ok` with 4e-8 m left and 1e-10 m stated | The small step is 100 times smaller, and the check by the next step is new. Off by less than 1e-17 m |
+| Fourth review: **a single feature, or features in a row,** ended `not_converged` | They end `ok` |
 | Third review: **wrong advice,** "a direction is open" where none was | It is given only where nothing holds the part |
 
 The tests are in `tests/bfit_edges.rs` and `tests/bfit_valley.rs` of `fid-align-solve`.
@@ -98,7 +101,8 @@ Tried in `tests/bfit_valley.rs`, `tests/icp_loop.rs` and `tests/stop.rs`:
 | **Flat valley:** a shaft scanned 10 to 50 µm too large or too small, on arcs of 1 to 29 degrees to each side of the top, height locked. Only the curvature holds it sideways | Of 140 runs 114 end `ok`, all at a minimum, within 1e-9 m and the estimate |
 | **Saddle:** the same shaft scanned too small on a narrow arc. The middle is no minimum, and the part tips to one side | It could twist on from there, which the version before did not see and called `ok`. These 26 runs end `not_converged`; those that come to rest say that nothing holds the part. In the two runs where the part does rest on one side, nothing tells that the other side is as good |
 | **Rounding of the points,** where little holds the part | The estimate is about the iteration. The points themselves are rounded, and in a flat valley that is worth up to 4e-14 m, with 5e-15 m stated |
-| **A minimum that is only one in a small neighbourhood,** below 1e-5 of the size of the part | Counts as a minimum. A few points change to another face next to it |
+| **A minimum that is only one in a small neighbourhood,** below 1e-7 of the size of the part | Counts as a minimum. A few points change to another face next to it |
+| **A curvature that is wrong in one direction by a large factor,** while another direction still shrinks | The check by the next step sees the longer of the two. No such case was found |
 | **Point to plane at the edges of a coarse mesh** | A few points change their face from step to step, and the run goes back and forth between two poses, 8e-6 rad apart on a shaft with 24 facets. This is as before; such a run ends `not_converged`: 6 of 30 at worst (counted before the step of Newton) |
 
 So `ok` says that the run came to rest at a minimum near the start, as far as its own steps can tell. It does not say that this is the lowest minimum, nor that the points are enough to hold the part: that is the condition number of [ALN.QA.COND](../spec/aln/qa/cond/NODE.md).
@@ -107,21 +111,21 @@ So `ok` says that the run came to rest at a minimum near the start, as far as it
 
 All 12 cases with 1,000 points each, default limit and tolerances, clean and with 10 µm of noise: 48 runs of both metrics end `ok` after 4 to 6 iterations. Point to point needed 65 iterations and more before, or did not end. On the noisy clouds both metrics end at the same objective.
 
-**Against the independent answers** (suite `ors-aln` 0.3.0, test not yet in the repository), default limit and tolerances: all 18 runs end `ok`. The suite allows 1e-8, and the errors are below a thousandth of that:
+**Against the independent answers** (suite `ors-aln` 0.3.0, test not yet in the repository), default limit and tolerances: all 18 runs end `ok`. The suite allows 1e-8, and the errors are below a hundred-thousandth of that:
 
 | Case | Plane: steps | shift (m) | turn (rad) | Point: steps | shift (m) | turn (rad) |
 |---|---|---|---|---|---|---|
-| bestfit.block | 4 | 6e-17 | 3e-16 | 7 | 6e-17 | 2e-16 |
-| bestfit.cylinder | 4 | 1e-13 | 7e-13 | 6 | 8e-17 | 3e-16 |
+| bestfit.block | 4 | 6e-17 | 3e-16 | 7 | 9e-17 | 2e-16 |
+| bestfit.cylinder | 5 | 6e-17 | 4e-16 | 6 | 8e-17 | 3e-16 |
 | bestfit.freeform | 4 | 1e-15 | 2e-15 | 6 | 5e-14 | 7e-14 |
 | bestfit.spheres | 6 | 7e-16 | 3e-16 | 6 | 7e-16 | 3e-16 |
-| bestfit_constrained.all_rotations | 3 | 9e-15 | 9e-17 | 4 | 4e-15 | 9e-17 |
-| bestfit_constrained.one_rotation | 4 | 1e-13 | 2e-13 | 7 | 1e-14 | 3e-14 |
-| bestfit_constrained.one_translation | 5 | 7e-15 | 3e-14 | 6 | 4e-14 | 2e-13 |
-| bestfit_constrained.translation_plane | 5 | 7e-13 | 2e-12 | 6 | 2e-12 | 6e-12 |
-| bestfit_constrained.weighted_regions | 4 | 3e-16 | 9e-16 | 7 | 1e-16 | 5e-16 |
+| bestfit_constrained.all_rotations | 4 | 6e-16 | 9e-17 | 4 | 4e-15 | 9e-17 |
+| bestfit_constrained.one_rotation | 5 | 3e-16 | 7e-16 | 8 | 6e-16 | 1e-15 |
+| bestfit_constrained.one_translation | 6 | 4e-16 | 8e-16 | 7 | 4e-16 | 1e-15 |
+| bestfit_constrained.translation_plane | 6 | 1e-16 | 6e-16 | 7 | 6e-16 | 3e-15 |
+| bestfit_constrained.weighted_regions | 4 | 3e-16 | 9e-16 | 7 | 9e-16 | 1e-15 |
 
-The true error is at most 0.51 of the stated rest, which is what twice an exact step gives. The exception is `bestfit.freeform` with point to point: 5e-14 m with 4e-15 m stated. That is rounding, as above. The estimate for the shift contains the estimated turn times the largest distance of the data from the origin of the lock frame, so that it holds for the whole part.
+The true error is at most 0.65 of the stated rest. The exception is `bestfit.freeform` with point to point: 5e-14 m with 4e-15 m stated. That is rounding, as above. The estimate for the shift contains the estimated turn times the largest distance of the data from the origin of the lock frame, so that it holds for the whole part.
 
 The large surface case of the suite ends `ok` too, off by 6e-17 m and 3e-16 rad: 4 iterations with point to plane, 6 with point to point. It took 172 s and 378 s while other tests ran on the same 4 cores, so these times are no measurement. The large feature case takes 4 iterations and 4 s.
 

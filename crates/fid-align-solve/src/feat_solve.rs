@@ -351,7 +351,7 @@ impl Run<'_> {
             let (c, l) = (position(&p.pair.measured), p.length_scale.unwrap_or(0.0).abs());
             [c.map(|x| x - l), c.map(|x| x + l)]
         };
-        let (corners, size) = newton::corners(used.flat_map(ends))?;
+        let (corners, size) = newton::corners(used.flat_map(ends), if reach > 0.0 { reach } else { 1.0 })?;
         let mut motion = Vec::with_capacity(24 * free.len());
         for c in &corners {
             for row in at.lin.jacobian_rows(c).ok()? {
@@ -359,7 +359,7 @@ impl Run<'_> {
             }
         }
         let directions = newton::directions(motion, free.len())?;
-        newton::step(&(at.jp.clone(), at.r.clone()), None, &directions, (size, STEP_ROUNDING * reach), |step| {
+        newton::step(&(at.jp.clone(), at.r.clone()), &directions, (size, STEP_ROUNDING * reach), |step| {
             let to: Vec<f64> = free.iter().zip(step).map(|(x, d)| x + d).collect();
             let there = self.evaluate(linearise(&self.cs, &to).ok()?).ok()?;
             Some((there.jp, there.r))

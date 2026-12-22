@@ -454,3 +454,31 @@ fn half_a_turn_away_is_no_fit() {
     let e = bestfit_features(&all, &params, &Rigid::IDENTITY).unwrap_err();
     assert_eq!(e.code(), "not_a_minimum", "{e}");
 }
+
+/// A single point, and features in a row, have an extent of 0 in some directions. They are held all the same.
+#[test]
+fn few_features_can_hold_a_part() {
+    let shift = about(0, 0.0, [1e-3, -2e-3, 5e-4]);
+    let back = |pose: &Rigid, p: P3| Transform::Rigid(*pose).inverse().unwrap().apply_point(&p).unwrap();
+    let one = points(&[(back(&shift, [0.1, 0.05, 0.02]), [0.1, 0.05, 0.02])]);
+    let turns = DofLocks::NONE.with(Dof::Rx).with(Dof::Ry).with(Dof::Rz);
+    let out = solve(&one, |p| p.locks = turns, &Rigid::IDENTITY).unwrap();
+    assert_eq!((out.status, out.advice), (FitStatus::Ok, None));
+
+    // The normals of the two planes hold the turn about the row.
+    let pose = about(0, 0.01, [3e-4, 2e-4, 5e-4]);
+    let at = [[0.0; 3], [0.05, 0.0, 0.0], [0.1, 0.0, 0.0], [0.2, 0.0, 0.0]];
+    let mut row = points(&at.map(|p| (back(&pose, p), p)));
+    for (pair, normal) in row.iter_mut().zip([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0]]) {
+        let (NominalFeature::Point { position }, zero) = (pair.pair.nominal, back(&pose, [0.0; 3])) else { panic!() };
+        let tip = back(&pose, normal);
+        let measured = std::array::from_fn(|i| tip[i] - zero[i]);
+        pair.pair.measured =
+            FittedFeature::Plane { centroid: back(&pose, position), normal: measured, support_radius: 0.05 };
+        pair.pair.nominal = NominalFeature::Plane { point: position, normal };
+    }
+    let out = solve(&row, |_| (), &Rigid::IDENTITY).unwrap();
+    assert_eq!((out.status, out.advice), (FitStatus::Ok, None));
+    let (shift, turn) = apart(&out.pose.pose(), &pose);
+    assert!(shift < 1e-14 && turn < 1e-14, "{shift:e} {turn:e}");
+}

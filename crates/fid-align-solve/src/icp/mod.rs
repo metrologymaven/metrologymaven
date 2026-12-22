@@ -17,6 +17,7 @@
 
 pub mod bestfit;
 pub mod corr;
+mod curve;
 pub mod metric;
 
 pub use bestfit::{

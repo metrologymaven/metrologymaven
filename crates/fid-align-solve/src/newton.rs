@@ -5,14 +5,14 @@
 //! faster ones for as long as these last. The step of Newton has the curvature in it: with the gradient `g` and its
 //! derivative `G` it is `-G^-1 g`, which is the whole way as soon as the fit is near.
 //!
-//! `G` is measured. The fit is moved a little to both sides along each free direction, and the differences of the
-//! gradients are its columns. That takes every rule for the feet of the points as it is, also at edges and on curved
-//! faces. The directions are chosen so that each moves the corners of the box around the data by about the same, so
+//! For the surface fit `G` is put together from every point ([`crate::icp::curve`]). For features it is measured: the
+//! fit is moved a little to both sides along each free direction, and the differences of the
+//! gradients are its columns. The directions are chosen so that each moves the corners of the box around the data by about the same, so
 //! that neither units nor the distance from the origin spoil the numbers.
 //!
 //! At a minimum `G` is positive definite. Where it is not, the fit lies on a saddle, or a direction is open, and there
-//! is no step. Before that is said a much smaller difference is tried as well, because a point next to a line where it
-//! changes to another face spoils the first one. What the rounding of the coordinates can make of a difference does not
+//! is no step. Before that is said a much smaller difference is tried as well, because the first can reach
+//! beyond a place where the deviation of a feature has a kink. What the rounding of the coordinates can make of a difference does not
 //! count as held.
 //!
 //! KNP-1: fixed order, no FMA, no hash containers; what goes wrong is `None`.
@@ -29,8 +29,10 @@ const MOVES: [f64; 2] = [1e-5, 1e-7];
 /// The smallest pivot of `G`, as a part of the largest, that counts as held.
 const HELD: f64 = 1e-9;
 
-/// The corners of the box around `points`, and its largest side. `None` without points or size.
-pub(crate) fn corners(points: impl Iterator<Item = V3>) -> Option<([V3; 8], f64)> {
+/// The corners of a cube around `points`, and its side, which is the largest extent of the points. It is a cube so that
+/// points on a line, or a single one, tell the turns about them apart from none. `least` is taken where they have no
+/// extent.
+pub(crate) fn corners(points: impl Iterator<Item = V3>, least: f64) -> Option<([V3; 8], f64)> {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in points {
         for ((l, h), x) in low.iter_mut().zip(high.iter_mut()).zip(p) {
@@ -43,8 +45,12 @@ pub(crate) fn corners(points: impl Iterator<Item = V3>) -> Option<([V3; 8], f64)
         }
     }
     let size = low.iter().zip(&high).map(|(l, h)| h - l).fold(0.0, |a: f64, b| if b > a { b } else { a });
-    let corner = |k: usize| core::array::from_fn(|i| if k >> i & 1 == 1 { high[i] } else { low[i] });
-    (size.is_finite() && size > 0.0).then(|| (core::array::from_fn(corner), size))
+    let size = if size > 0.0 { size } else { least };
+    let middle: V3 = core::array::from_fn(|i| 0.5 * (low[i] + high[i]));
+    let corner =
+        |k: usize| core::array::from_fn(|i| middle[i] + if k >> i & 1 == 1 { 0.5 * size } else { -0.5 * size });
+    let real = size.is_finite() && size > 0.0 && middle.iter().all(|x| x.is_finite());
+    real.then(|| (core::array::from_fn(corner), size))
 }
 
 /// Directions in the parameters, one per free parameter, that move the corners alike and across each other.
@@ -67,42 +73,35 @@ fn gradient((j, r): &(Jacobian, Vec<f64>), directions: &[Vec<f64>]) -> Option<Ve
     along(j, directions)?.iter().map(|c| red::dot(c, r).ok()).collect()
 }
 
-fn products(j: &Jacobian, directions: &[Vec<f64>]) -> Option<Vec<f64>> {
-    let c = along(j, directions)?;
-    c.iter().flat_map(|a| c.iter().map(move |b| red::dot(a, b).ok())).collect()
-}
-
 /// The rows of a fit: the Jacobian by the free parameters and the residuals.
 pub(crate) type Rows = (Jacobian, Vec<f64>);
 
-/// The step of Newton from the present place, in the parameters. `rows_at` gives the rows after a step. When it takes
-/// only a sample of the points, `sample` has the rows of the sample at the present place and how many times it has to
-/// be counted: the curvature comes from the sample, everything else from `now`. `size` is that of the data and `blur`
-/// the rounding of a coordinate.
+/// The step of Newton from the present place, in the parameters. `rows_at` gives the rows after a step. `size` is that
+/// of the data and `blur` the rounding of a coordinate.
 pub(crate) fn step(
     now: &Rows,
-    sample: Option<(&Rows, f64)>,
     directions: &[Vec<f64>],
     (size, blur): (f64, f64),
     mut rows_at: impl FnMut(&[f64]) -> Option<Rows>,
 ) -> Option<Vec<f64>> {
-    let mut held = |far: f64| {
-        let g = curvature(now, sample, directions, far, &mut rows_at)?;
-        let least = if blur / far > HELD { blur / far } else { HELD };
-        holds(&g, directions.len(), least).then_some(g)
-    };
-    let g = MOVES.iter().find_map(|m| held(m * size))?;
-    way(&g, &gradient(now, directions)?, directions)
+    MOVES.iter().find_map(|m| {
+        let far = m * size;
+        solve(&curvature(directions, far, &mut rows_at)?, now, directions, blur / far)
+    })
+}
+
+/// The step of Newton with the known curvature `g` along the directions. `None` where that does not hold every
+/// direction by more than `noise`, as a part of the best held one.
+pub(crate) fn solve(g: &[f64], now: &Rows, directions: &[Vec<f64>], noise: f64) -> Option<Vec<f64>> {
+    let least = if noise > HELD { noise } else { HELD };
+    if !holds(g, directions.len(), least) {
+        return None;
+    }
+    way(g, &gradient(now, directions)?, directions)
 }
 
 /// How the gradient changes along the directions, from places as far as `far` to both sides.
-fn curvature(
-    now: &Rows,
-    sample: Option<(&Rows, f64)>,
-    directions: &[Vec<f64>],
-    far: f64,
-    rows_at: &mut impl FnMut(&[f64]) -> Option<Rows>,
-) -> Option<Vec<f64>> {
+fn curvature(directions: &[Vec<f64>], far: f64, rows_at: &mut impl FnMut(&[f64]) -> Option<Rows>) -> Option<Vec<f64>> {
     let n = directions.len();
     // Row by row: how the gradient along direction k changes with a motion along direction j.
     let mut g = vec![0.0; n * n];
@@ -111,12 +110,6 @@ fn curvature(
         let (up, down) = (side(far)?, side(-far)?);
         for (k, (a, b)) in up.iter().zip(&down).enumerate() {
             *g.get_mut(k * n + j)? = (a - b) / (2.0 * far);
-        }
-    }
-    if let Some((rows, times)) = sample {
-        let (all, part) = (products(&now.0, directions)?, products(&rows.0, directions)?);
-        for (x, (a, p)) in g.iter_mut().zip(all.iter().zip(&part)) {
-            *x = a + times * (*x - p);
         }
     }
     // The symmetric part is the second derivative. Rows for motions that follow each other add an odd one.
@@ -182,12 +175,11 @@ mod tests {
     #[test]
     fn the_step_leads_to_the_minimum() {
         let unit = [vec![1.0, 0.0], vec![0.0, 1.0]];
-        let from =
-            |p: [f64; 2]| step(&rows(&p).unwrap(), None, &unit, (1.0, 1e-15), |s| rows(&[p[0] + s[0], p[1] + s[1]]));
+        let from = |p: [f64; 2]| step(&rows(&p).unwrap(), &unit, (1.0, 1e-15), |s| rows(&[p[0] + s[0], p[1] + s[1]]));
         let s = from([1.0 + 1e-6, 2.0 - 1e-6]).unwrap();
         assert!((s[0] + 1e-6).abs() < 1e-11 && (s[1] - 1e-6).abs() < 1e-11, "{s:?}");
         assert_eq!(from([1.0, 0.0]), None);
         let open = |_: &[f64]| Some((Jacobian::from_rows(2, vec![1.0, 0.0]).unwrap(), vec![0.0]));
-        assert_eq!(step(&open(&[]).unwrap(), None, &unit, (1.0, 1e-15), open), None);
+        assert_eq!(step(&open(&[]).unwrap(), &unit, (1.0, 1e-15), open), None);
     }
 }

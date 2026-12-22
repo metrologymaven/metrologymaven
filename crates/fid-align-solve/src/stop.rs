@@ -72,7 +72,10 @@
 //!
 //! Steps can hide a slow part of the motion behind faster ones for as long as these last. So a fit is asked for the
 //! step of Newton from the pose just reached before it ends, and also when its steps shrink by less than half
-//! ([`Next::Whole`], REQ-010). It has the curvature in it and is the whole way when the fit is near. Twice that step is the estimate then, and the ratios do not count.
+//! ([`Next::Whole`], REQ-010). It has the curvature in it and is the whole way when the fit is near. Twice that step
+//! is the estimate then, and the ratios do not count.
+//! A caller that is not sure of its curvature takes that step first ([`Next::Checked`]): the step of Newton after it is
+//! far shorter if the curvature is right, and by how much says what is left (REQ-012).
 //! A caller that has no such step can show its next one ([`Next::Part`]): its ratio to the last step counts as the
 //! newest one, and the estimate contains twice that step and what the steps after it would add.
 //! It is still an estimate and no proven bound.
@@ -594,13 +597,16 @@ pub(crate) const ADVICE_OPEN: &str =
 pub enum Next {
     /// The step of Newton, with the curvature: near the minimum it is the whole way. It counts twice.
     Whole(f64, f64),
+    /// The step of Newton with a curvature that has not shown itself yet, and the one that was taken last, if the last
+    /// step was one. If the curvature is right, this one is far shorter. By how much says what is left.
+    Checked { now: (f64, f64), before: Option<(f64, f64)> },
     /// The next step of the run, which may be a part of the way only. It counts with its ratio to the last one.
     Part(f64, f64),
 }
 
 impl Next {
     fn is_real(&self) -> bool {
-        let (Next::Whole(t, r) | Next::Part(t, r)) = *self;
+        let (Next::Whole(t, r) | Next::Part(t, r) | Next::Checked { now: (t, r), .. }) = *self;
         [t, r].iter().all(|x| x.is_finite() && *x >= 0.0)
     }
 }
@@ -666,6 +672,18 @@ impl Track {
         let (old, new) = self.steps.split_at(self.steps.len() / 2);
         let same = pair(new).total_cmp(&(STUCK * pair(old))) != Ordering::Less;
         self.settled || self.steps.len() > RATIOS && same
+    }
+
+    /// What is left when the next step of Newton is `now` and the last one was `before`: that and all after it, twice.
+    /// The rounding of the data does not shrink.
+    fn after(&self, now: f64, before: Option<f64>) -> Option<f64> {
+        let shrunk = before.filter(|_| !self.rounds(now)).map_or(0.0, |b| now / b);
+        let room = 1.0 - shrunk;
+        (room.total_cmp(&0.0) == Ordering::Greater).then(|| REST_SAFETY * now / room)
+    }
+
+    fn rounds(&self, step: f64) -> bool {
+        step.total_cmp(&self.floor) != Ordering::Greater
     }
 
     /// What is left when the next full step is `next`: that, and what the steps after it add.
@@ -794,6 +812,10 @@ impl StopMonitor {
         };
         match self.next {
             Some(Next::Whole(t, r)) => Some(whole(REST_SAFETY * t, REST_SAFETY * r)),
+            Some(Next::Checked { now, before }) => {
+                let before = before.map_or([None; 2], |(t, r)| [Some(t), Some(r)]);
+                Some(whole(self.translation.after(now.0, before[0])?, self.rotation.after(now.1, before[1])?))
+            }
             Some(Next::Part(t, r)) => {
                 let translation = larger(self.translation.rest()?, self.translation.rest_with(t)?);
                 Some(whole(translation, larger(self.rotation.rest()?, self.rotation.rest_with(r)?)))
@@ -888,9 +910,16 @@ impl StopMonitor {
         let asked = next.is_some();
         self.next = next.and_then(|n| n()).filter(Next::is_real);
         self.open = small && asked && self.next.is_none();
-        let confirmed = small && !self.open && near(self);
+        // A step of Newton that nothing has checked is taken first, unless it is rounding.
+        let checked = match self.next {
+            Some(Next::Checked { now, before: None }) => self.translation.rounds(now.0) && self.rotation.rounds(now.1),
+            _ => true,
+        };
+        let confirmed = small && !self.open && checked && near(self);
         self.unconfirmed = small && !confirmed;
         let rest = self.rest();
+        // Two steps of Newton within the tolerances that are not in order yet: the next one tells.
+        let between = small && matches!(self.next, Some(Next::Checked { .. }));
         let full = self.translation.ratios.len() == RATIOS || self.rotation.ratios.len() == RATIOS;
         let verdict = if rise_run >= self.criteria.divergence_window {
             Verdict::Stopped(Stopped::Diverged)
@@ -898,6 +927,7 @@ impl StopMonitor {
             Verdict::Converged(Converged::Increment)
         } else if (small_run >= OBJECTIVE_RUN
             && full
+            && !between
             && rest.is_none()
             && self.translation.stuck()
             && self.rotation.stuck())
