@@ -9,6 +9,7 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
+built_in: [fid-cli, fid-compose, fid-view-defs]
 satisfies: [REQ-I18N.UNITS-001, REQ-I18N.UNITS-003, REQ-I18N.UNITS-004, REQ-I18N.UNITS-007]
 covers: []
 depends_on: [KRN.NUM.FMT, CORE.STO.SET]
@@ -54,9 +55,9 @@ A user of inches reads every result of the command line in inches, and one of ra
 With the real program:
 
 - **AC-1** Given `units.length` set to `in` and points at 0, 25.4 mm and 0.001 mm, when their value is shown, then the text has `1` and `0.0000393700787401575` with the unit `in`, and no `mm`.
-- **AC-2** Given `units.angle` set to `rad`, when a result with an angle of 90 degrees is shown, then the text has `1.5707963267949` with the unit `rad`.
-- **AC-3** Given AC-1, when the same command runs with `--json` and with `--si`, then each output is byte for byte that of a user without the setting.
-- **AC-4** Given the same commands run by a user of millimetres and by one of inches, then the value digests are equal.
+- **AC-2** Given `units.angle` set to `rad`, when the angle between two planes is shown, then it has the unit `rad`, and no number has the unit `deg`.
+- **AC-3** Given AC-1, when the same command runs with `--json` and with `--si`, then each output is byte for byte that from before the setting.
+- **AC-4** Given the same commands run by a user of millimetres and by one of inches, then the digest of the points and the fitted plane are equal.
 - **AC-5** (error path) Given `settings set-value --key units.length --value '"ft"'`, then it is refused and nothing is journaled. Given a settings file with `"units.length": "ft"`, when a result is shown, then it is in mm and a warning names the setting.
 - **AC-6** Given an administrator who locks `units.length` to `in`, then a user with `mm` reads inches, and the setting cannot be changed.
 
@@ -80,6 +81,7 @@ None. The tests run the real program with a home of its own (Linux).
 
 ## Open questions
 
+- A dry run shows the numbers of its events in SI without a unit (`AUTO.CLI.OUT`).
 - The app has its own displays. They take the same settings when they are wired.
 
 ## Children

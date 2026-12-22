@@ -39,7 +39,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 **Out:**
 - Progress display (`AUTO.CLI.JOB`)
 - The envelope itself (`AUTO.SURF.ENV`)
-- The choice of display units by a user or a project (`I18N.UNITS`)
+- The choice of display units by a user (`I18N.UNITS.PREF`)
 
 ## Requirements
 
@@ -47,7 +47,7 @@ Renders the shared envelope for the terminal: exactly one envelope on stdout und
 - **REQ-AUTO.CLI.OUT-002** The CLI shall map outcomes to exit codes as: 0 committed, computed or dry_run; 1 internal error; 2 usage error; 3 refused by side-effect policy; 4 command failed; 5 cancelled; 6 `not_run` timeout; 7 `no_reply` timeout; 8 request filed for a human.
 - **REQ-AUTO.CLI.OUT-003** The exit-code table shall be defined once in code and the CLI reference page listing it shall be generated from that definition.
 - **REQ-AUTO.CLI.OUT-004** Without `--json`, the CLI shall print the outcome, the journal entry hash when committed and the error code and message when failed.
-- **REQ-AUTO.CLI.OUT-005** Without `--json`, the CLI shall show every number of a result that is known to be a length in metres, an area in square metres or an angle in radians in millimetres, square millimetres or degrees, with the unit beside it.
+- **REQ-AUTO.CLI.OUT-005** Without `--json`, the CLI shall show every number of a result that is known to be a length in metres, an area in square metres or an angle in radians in millimetres, square millimetres or degrees, or in the units that the user chose (`I18N.UNITS.PREF`), with the unit beside it.
 - **REQ-AUTO.CLI.OUT-006** When `--json` or `--si` is given, the CLI shall write the numbers of a result as the command gave them, in SI.
 - **REQ-AUTO.CLI.OUT-007** If neither the result schema, nor a unit beside the number, nor the name of its member says what a number is, then the CLI shall show it unchanged.
 
@@ -83,7 +83,7 @@ Fake bus scripted per outcome; fixture manifest `fixtures/manifest/min-classes.j
 
 ## Open questions
 
-- The units are fixed to mm and deg. A user or a project cannot choose others until `I18N.UNITS` is split and built.
+- A dry run answers with the events it would commit. Their numbers are SI and have no unit beside them, because the result schema does not describe events.
 - Numbers in results that a command declares only as an object, without units, stay SI in the readable text. Each such command needs its members in its result schema.
 - Decided 2026-11-18 (maintainer): `cli.invoke@1` stays internal to fid-cli and is not registered.
 
