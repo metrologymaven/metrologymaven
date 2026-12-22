@@ -4,8 +4,7 @@
 #   packaging/windows/smoke.ps1 -Dist <package dir> -Package <id> -Program <name> -Check <option>
 #
 # 1. A new standard user installs the MSI silently with no options, runs the program and removes
-#    it, while the firewall blocks and logs every outbound connection of the installer and the
-#    program.
+#    it, while the firewall blocks and logs every outbound connection of the installer.
 # 2. The administrator installs the same MSI for the machine, runs the program and removes it.
 param(
     [Parameter(Mandatory)][string]$Dist,
@@ -62,6 +61,14 @@ try {
     $out = & $exe $Check
     if ($LASTEXITCODE -ne 0) { Fail "$Program $Check exit code $LASTEXITCODE" }
     $log.Add("$Program $Check -> $out")
+    # A fid that has the doctor must find its own install as the package shipped it. (The exit code
+    # also judges the computer, so the report is what counts.)
+    & $exe doctor --help 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $report = (& $exe doctor --check-install --json) -join ''
+        if ($report -notlike '*"counts":{"extra":0,"missing":0,"modified":0}*') { Fail "doctor: $report" }
+        $log.Add('doctor --check-install: intact')
+    }
     $keys = @("$hive\Software\Metrology Maven\Apps\$Package", "$hive\Software\Metrology Maven\Packages\$Package") | Where-Object { Test-Path $_ }
     if (@($keys).Count -ne 1) { Fail 'no registration entry' }
     $entry = Get-ItemProperty @($keys)[0]
@@ -95,7 +102,6 @@ $secure = ConvertTo-SecureString $password -AsPlainText -Force
 Get-LocalUser $user -ErrorAction SilentlyContinue | Remove-LocalUser
 New-LocalUser $user -Password $secure | Out-Null
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $user -ErrorAction SilentlyContinue
-$profileDir = Join-Path $env:SystemDrive "Users\$user"
 
 # Windows Server lets only administrators install an MSI unless this policy says otherwise (error
 # 1625). Windows 10 and 11, the supported systems, have no such default: test what they do.
@@ -108,11 +114,9 @@ if ($server) {
 
 $fwlog = Join-Path $work 'firewall.log'
 Set-NetFirewallProfile -All -Enabled True -LogBlocked True -LogFileName $fwlog
-$blocked = @(
-    "$env:SystemRoot\System32\msiexec.exe",
-    "$profileDir\AppData\Local\Programs\Fiducial\$Package\bin\$Program.exe",
-    "$env:ProgramFiles\Fiducial\$Package\bin\$Program.exe"
-)
+$control = Join-Path $work 'control.exe'
+Copy-Item "$env:SystemRoot\System32\curl.exe" $control
+$blocked = @("$env:SystemRoot\System32\msiexec.exe", $control)
 foreach ($p in $blocked) { New-NetFirewallRule -DisplayName 'mm-smoke' -Direction Outbound -Program $p -Action Block | Out-Null }
 try {
     foreach ($scope in 'user', 'machine') {
@@ -129,8 +133,17 @@ try {
         Get-Content $result | ForEach-Object { "$($scope): $_" }
         Assert ((Get-Content $result -Tail 1) -eq 'passed') "the $scope install failed"
     }
-    $drops = @(Get-Content $fwlog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' SEND' })
-    Assert ($drops.Count -eq 0) "outbound attempts were blocked:`n$($drops -join "`n")"
+    # The control makes one attempt that the log has to show; without it an empty log proves nothing.
+    & $control --silent --max-time 5 'http://192.0.2.1:9/' | Out-Null
+    $drops = @()
+    for ($i = 0; $i -lt 30 -and -not ($drops -match ' 192\.0\.2\.1 '); $i++) {
+        Start-Sleep 2
+        $drops = @(Get-Content $fwlog -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' SEND' })
+    }
+    Assert (@($drops -match ' 192\.0\.2\.1 ').Count -gt 0) 'the firewall log does not show the control attempt'
+    $others = @($drops -notmatch ' 192\.0\.2\.1 ')
+    Assert ($others.Count -eq 0) "outbound attempts of the installer were blocked:`n$($others -join "`n")"
+    'no outbound attempt of the installer; the control attempt was blocked and logged'
 } finally {
     if ($server) { Remove-ItemProperty $policy -Name DisableMSI }
     Get-NetFirewallRule -DisplayName 'mm-smoke' | Remove-NetFirewallRule

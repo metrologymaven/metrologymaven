@@ -11,6 +11,22 @@
 # 2. As root: install the .deb or .rpm with the distribution's own tool, run, remove.
 set -eu
 
+# A `fid` that has the doctor must find its own install as the package shipped it. (The exit code
+# also judges the computer, so the report is what counts.)
+intact() {
+    if "$1" doctor --help >/dev/null 2>&1; then
+        report=$("$1" doctor --check-install --json) || true
+        case "$report" in
+        *'"counts":{"extra":0,"missing":0,"modified":0}'*) ;;
+        *)
+            echo "smoke.sh: fid doctor does not find the install intact: $report" >&2
+            exit 1
+            ;;
+        esac
+        echo "$1 doctor --check-install: intact"
+    fi
+}
+
 if [ "${1:-}" = inside ]; then
     shift
     step=$1 package=$2 program=$3 check=$4
@@ -28,6 +44,7 @@ if [ "${1:-}" = inside ]; then
         "$dir/install.sh" </dev/null
         "$dir/install.sh" </dev/null
         "$HOME/.local/bin/$program" "$check"
+        intact "$HOME/.local/bin/$program"
         share="$HOME/.local/share"
         if [ -d "$dir/integration" ]; then
             grep -q "^Exec=\"$HOME/.local/bin/$program\" %f\$" "$share"/applications/*.desktop
@@ -51,6 +68,7 @@ if [ "${1:-}" = inside ]; then
             rpm -V "$name"
         fi
         "/usr/bin/$program" "$check"
+        intact "/usr/bin/$program"
         if command -v dpkg >/dev/null; then dpkg -r "$name"; else rpm -e "$name"; fi
         if [ -e /opt/metrologymaven ] || [ -L "/usr/bin/$program" ]; then
             echo "smoke.sh: files are left after the removal" >&2

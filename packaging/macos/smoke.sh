@@ -47,6 +47,18 @@ else
     [ -s "$work/install" ]
     offline sh -eu "$work/install"
     offline "$HOME/.local/bin/$program" "$check"
+    # A `fid` that has the doctor must find its own install as the archive shipped it. (The exit
+    # code also judges the computer, so the report is what counts.)
+    if offline "$HOME/.local/bin/$program" doctor --help >/dev/null 2>&1; then
+        report=$(offline "$HOME/.local/bin/$program" doctor --check-install --json) || true
+        case "$report" in
+        *'"counts":{"extra":0,"missing":0,"modified":0}'*) echo "doctor --check-install: intact" ;;
+        *)
+            echo "smoke.sh: fid doctor does not find the install intact: $report" >&2
+            exit 1
+            ;;
+        esac
+    fi
     rm -r "$HOME/.local/opt/$package" "$HOME/.local/bin/$program" "$work"
 fi
 echo "smoke.sh: $package passed"
