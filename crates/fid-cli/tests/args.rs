@@ -102,7 +102,6 @@ fn a_quantity_is_sent_as_typed() {
         ("+007.10E-03\t um", "+007.10E-03", "um"),
         ("007mm", "007", "mm"),
         ("12\"", "12", r#"\""#),
-        ("3 \u{b5}m", "3", "\u{b5}m"),
         // An `e` that no exponent follows belongs to the unit.
         ("3ell", "3", "ell"),
         ("3e-x", "3", "e-x"),
@@ -115,6 +114,10 @@ fn a_quantity_is_sent_as_typed() {
         let want = format!(r#"{{"offset":{{"unit":"{unit}","value":"{value}"}}}}"#);
         assert_eq!(sent(&["--offset", raw], b""), Ok(want.clone()), "{raw}");
         assert_eq!(sent(&[&format!("--offset={raw}")], b""), Ok(want), "{raw}");
+    }
+    // The bus reads no sign beyond ASCII, so the refusal says what to type.
+    for micro in ["3 \u{b5}m", "3\u{3bc}m"] {
+        assert!(sent(&["--offset", micro], b"").unwrap_err().contains("write the unit as `um`"), "{micro}");
     }
 }
 

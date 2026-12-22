@@ -42,7 +42,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 
 ## Requirements
 
-- **REQ-AUTO.CLI.ARGS-001** When a quantity parameter is given as a decimal followed by a unit symbol, with or without a space, the parser shall pass the decimal digits exactly as typed and the unit symbol exactly as typed to the bus.
+- **REQ-AUTO.CLI.ARGS-001** When a quantity parameter is given as a decimal followed by a unit symbol, with or without a space, the parser shall pass the decimal digits exactly as typed and the unit symbol exactly as typed to the bus. The sign for micro, which the bus does not know, is refused with `um` as what to type.
 - **REQ-AUTO.CLI.ARGS-002** If a quantity parameter of another kind than `dimensionless` is given without a unit, and REQ-008 does not cover it, then the parser shall fail with `usage_error` naming the parameter, its accepted units and, for a length, an area or an angle, what to type (`Say the unit: 0.1mm or 0.1in`), and shall send nothing.
 - **REQ-AUTO.CLI.ARGS-003** The parser shall never convert, round or reformat the decimal of a quantity, including leading and trailing zeros and exponent notation.
 - **REQ-AUTO.CLI.ARGS-004** When `--params` names a JSON document, the parser shall read it with a bounded reader (1 MiB, depth 32) and merge explicit flags over it, explicit flags winning.

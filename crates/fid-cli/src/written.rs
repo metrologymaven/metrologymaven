@@ -135,12 +135,11 @@ const PURE: [&str; 27] = [
     "z_axis",
 ];
 
-/// Whether there is a number in `v` that could be a length: not zero, and not under a name of [`PURE`].
+/// Whether there is a number in `v` that could be a length: not zero, and not under a name of [`PURE`]. The
+/// bits of a stored number, `0x...`, are what they are: nobody writes these by hand.
 fn has_length(v: &CValue) -> bool {
     match v {
         CValue::Num(x) => *x != 0.0,
-        // The bits of a number.
-        CValue::Str(s) => s.strip_prefix("0x").is_some_and(|bits| bits.contains(|c| c != '0')),
         CValue::Arr(all) => all.iter().any(has_length),
         CValue::Obj(o) => o.iter().any(|(k, v)| !PURE.contains(&k.as_str()) && has_length(v)),
         _ => false,
@@ -166,9 +165,11 @@ pub(crate) fn typed(
             return Err(format!("the lengths in `{name}` have no unit. Say the unit: --unit mm or --unit in"));
         }
         if DEFINED.contains(&(cmd, name)) && has_length(value) {
+            let command = cmd.split('@').next().unwrap_or(cmd).replace('.', " ").replace('_', "-");
             return Err(format!(
-                "the lengths and angles in `{name}` have no unit and no place for one here. Give `{name}` in a file: \
-                 {FILE}"
+                "the lengths and angles in `{name}` have no unit and no place for one here. In a file they are in \
+                 metres and radians: write {{\"{name}\": ...}} into value.json and type: fid {command} --params - < \
+                 value.json (PowerShell: Get-Content value.json | fid {command} --params -)"
             ));
         }
         if cmd.starts_with("program.edit_") {
