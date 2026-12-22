@@ -19,7 +19,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-21
+updated: 2026-12-22
 ---
 
 # IO.REG.PROV: Source provenance, unit and frame capture
@@ -49,6 +49,7 @@ Builds the `SourceProvenance` record that every import journals (digest, size, f
 - **REQ-IO.REG.PROV-003** If the format declares no unit and the caller gives none, then the import shall fail with error `unit_required`.
 - **REQ-IO.REG.PROV-004** When a source unit is not metres, each length value shall be converted with a single correctly rounded multiplication by an exact factor (`mm` 1e-3, `um` 1e-6, `in` 0.0254, `ft` 0.3048), and the provenance shall record the source unit and factor.
 - **REQ-IO.REG.PROV-005** Every import shall record a source frame ID; when the format carries no frame, the frame shall be a new frame named `source:<digest prefix>` placed at the identity transform of the document's world frame.
+- **REQ-IO.REG.PROV-006** Where a format states a unit with each of its values and none for the whole file, the provenance shall record the unit source `per_value` with no unit and no factor, and the import shall fail neither with `unit_required` nor with `unit_conflict`.
 
 ## Acceptance criteria
 
@@ -106,6 +107,7 @@ These pins were made when the leaf was built. Where one differs from the text ab
 
 ## Open questions
 
+- A result table is such a format (REQ-006): one row can be in `mm`, the next in `deg`, a third without a unit. What `--unit` means there is said in `IO.RES.TRANS.MODEL`.
 - Should a caller-given unit on a format that declares one be an error (as here) or a warning? Chosen as error to fail closed.
 
 ## Change log

@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.RES.TRANS.MODEL: Transcription record model and value mapping
@@ -51,6 +51,10 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 - **REQ-IO.RES.TRANS.MODEL-005** Each transcribed result shall keep an `as_reported` block with the source's value text, unit text, status text, and any uncertainty, decision rule or outcome the source states, all as untrusted lexical text.
 - **REQ-IO.RES.TRANS.MODEL-006** Values shall keep their authored decimal text and unit and shall not pass through binary floating point inside this mapping.
 - **REQ-IO.RES.TRANS.MODEL-007** If a row has no characteristic identifier or no value, then `transcribe` shall return a dropped-item entry for it with reason `row_incomplete` and continue.
+- **REQ-IO.RES.TRANS.MODEL-008** The unit that a row states shall always be the unit of its result.
+- **REQ-IO.RES.TRANS.MODEL-009** Where the caller of an import gives a unit, each row that states none shall get it, its result shall say so (`unit_given`) while `as_reported.unit` stays null, and the answer of the import shall say how many rows got it.
+- **REQ-IO.RES.TRANS.MODEL-010** If rows state no unit and the caller gives none, then the import shall keep them without a unit and warn with `unit_not_stated` and their number.
+- **REQ-IO.RES.TRANS.MODEL-011** If the caller gives a unit, every row states one and none of them is the given one, then the import shall fail with `unit_unused` and commit nothing.
 
 ## Acceptance criteria
 
@@ -59,6 +63,8 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 - **AC-3** Given a row with value `0.0100` and unit `mm`, then the result value text is `0.0100` and unit `mm`.
 - **AC-4** Given a row whose source states uncertainty `U=0.002 mm`, then the result is still UEC-0 and `as_reported.uncertainty` is `U=0.002 mm`.
 - **AC-5** (error path) Given a row without a characteristic identifier, then it is listed as dropped with `row_incomplete` and the other rows are mapped.
+- **AC-6** Given rows with the units `mm`, none and `in`, when they are imported from a CSV file or a workbook, or two characteristics of which one has no unit from a DFQ file, then without `--unit` the row or characteristic without a unit has none and the warning says how many; with `--unit mm` it is in `mm`, marked as given, and the others are unchanged.
+- **AC-7** (error path) Given rows that all state `in`, when they are imported with `--unit mm`, then the import fails with `unit_unused` and says that a unit is never converted.
 
 ## Design
 
