@@ -41,7 +41,7 @@ use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::TriangleAttrs;
 use fid_types::{Determinism, Digest};
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BinaryHeap};
 
 /// Most triangles a refinement may make.
 pub const MAX_TRIANGLES: usize = 200_000_000;
@@ -120,6 +120,16 @@ struct Shape {
     points: Vec<V>,
     rows: Vec<usize>,
     triangles: Vec<(Tri, u64, Option<u64>)>,
+    lost: Lost,
+}
+
+/// Where thinning displaced the surface, in output triangles.
+#[derive(Default)]
+struct Lost {
+    /// Triangle, distance and reach.
+    raised: Vec<(u64, f64, f64)>,
+    /// An input triangle, an output triangle near it and how far the two can be apart.
+    absorbed: Vec<(u64, u64, f64)>,
 }
 
 fn write(
@@ -139,6 +149,9 @@ fn write(
     }
     if let Params::Thin { distance, .. } = params {
         out.displaced(*distance)?;
+        for &(t, amount, reach) in &shape.lost.raised {
+            out.raise(t, amount, reach)?;
+        }
     }
     for &(t, own, other) in &shape.triangles {
         let own = TriRef::new(0, own);
@@ -146,6 +159,9 @@ fn write(
             Some(o) => out.derive_triangle(&[own, TriRef::new(0, o)], t)?,
             None => out.derive_triangle(&[own], t)?,
         };
+    }
+    for &(source, t, extra) in &shape.lost.absorbed {
+        out.absorbs(TriRef::new(0, source), t, extra)?;
     }
     out.set_vertex_attrs(pick_rows(mesh.vertex_attrs(), &shape.rows)?);
     let from = || shape.triangles.iter().map(|t| t.1 as usize);
@@ -517,12 +533,13 @@ pub fn thin(
         }
     }
     let mut new = vec![u64::MAX; work.points.len()];
-    let mut shape = Shape { points: Vec::new(), rows: Vec::new(), triangles: Vec::new() };
+    let mut shape = Shape { points: Vec::new(), rows: Vec::new(), triangles: Vec::new(), lost: Lost::default() };
     let live: Vec<usize> = (0..count).filter(|&i| work.alive[i]).collect();
     for v in live.iter().flat_map(|&i| work.triangles[i]) {
         new[v as usize] = 0;
     }
     let mut max_distance = 0.;
+    let mut off = Vec::new();
     for (v, id) in new.iter_mut().enumerate().filter(|(_, id)| **id == 0) {
         *id = shape.points.len() as u64;
         // An unmoved vertex keeps its exact coordinates.
@@ -531,6 +548,7 @@ pub fn thin(
         if still.is_none() {
             let query = MeshQuery { max_distance: None, subset: None };
             if let MeshProjection::Hit(h) = surface.closest(p, &query).map_err(|e| failed(e.code()))? {
+                off.push((*id, h.dist));
                 if h.dist > max_distance {
                     max_distance = h.dist;
                 }
@@ -549,6 +567,7 @@ pub fn thin(
     let bvh = PrimitiveBvh::build(&output, &ids, 1).map_err(|e| failed(e.code()))?;
     let output = MeshTarget::new(&output, &bvh).map_err(|e| failed(e.code()))?;
     let mut input_to_output = 0.;
+    let mut hits: Vec<Option<(u64, f64)>> = vec![None; used.len()];
     for v in 0..mesh.vertex_count() {
         if v.is_multiple_of(4096) {
             input.poll()?;
@@ -560,8 +579,35 @@ pub fn thin(
         let query = MeshQuery { max_distance: None, subset: None };
         let p = mesh.vertex(v).ok_or(BAD)?;
         if let MeshProjection::Hit(h) = output.closest(p, &query).map_err(|e| failed(e.code()))? {
+            hits[v as usize] = Some((h.tri, h.dist));
             if h.dist > input_to_output {
                 input_to_output = h.dist;
+            }
+        }
+    }
+    let far: BTreeMap<u64, f64> = off.into_iter().collect();
+    for (t, d) in made.iter().enumerate().flat_map(|(t, c)| c.map(|v| (t, v))) {
+        if let Some(&d) = far.get(&d) {
+            shape.lost.raised.push((t as u64, d, d));
+        }
+    }
+    let followed = !input.view().shifts().is_empty();
+    for (i, t) in mesh.triangles().enumerate() {
+        let near = t.map(|v| hits[v as usize]);
+        let p = t.map(|v| mesh.vertex(v).unwrap_or_default());
+        let mut edge = 0.;
+        for (a, b) in [(p[0], p[1]), (p[1], p[2]), (p[2], p[0])] {
+            let len = norm(sub(a, b))?;
+            edge = if len > edge { len } else { edge };
+        }
+        let most = near.iter().flatten().fold(0., |m, (_, d)| if *d > m { *d } else { m });
+        // The old triangle spans the places between its corners.
+        for (hit, _) in near.iter().flatten() {
+            if most > 0. {
+                shape.lost.raised.push((*hit, most, edge + most));
+            }
+            if followed {
+                shape.lost.absorbed.push((i as u64, *hit, edge + most));
             }
         }
     }
@@ -664,7 +710,7 @@ pub fn refine(
         triangles = next;
     }
     let triangles = triangles.into_iter().map(|(t, s)| (t, s, None)).collect();
-    let shape = Shape { points, rows, triangles };
+    let shape = Shape { points, rows, triangles, lost: Lost::default() };
     let params = Params::Refine { max_edge, selection: selection.map(|(_, d)| d) };
     Registered::new(RefineOp(&shape))?.run(&[input], &params)
 }

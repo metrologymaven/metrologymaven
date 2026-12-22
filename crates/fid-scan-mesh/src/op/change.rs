@@ -41,6 +41,8 @@ pub(super) struct Tally {
     triangles: Vec<Vec<bool>>,
     /// Per output vertex: whether it stands for an input vertex.
     known: Vec<bool>,
+    /// How far each output vertex moved.
+    moves: Vec<f64>,
     displacement: f64,
     pub created: u64,
 }
@@ -68,6 +70,7 @@ impl Tally {
             vertices: inputs.iter().map(|v| blank(v.mesh().vertex_count())).collect::<Result<_, _>>()?,
             triangles: inputs.iter().map(|v| blank(v.mesh().triangle_count())).collect::<Result<_, _>>()?,
             known: Vec::new(),
+            moves: Vec::new(),
             displacement: 0.,
             created: 0,
         })
@@ -75,6 +78,8 @@ impl Tally {
     pub fn vertex_added(&mut self) -> Result<(), MeshOpError> {
         super::grow(&mut self.known)?;
         self.known.push(false);
+        super::grow(&mut self.moves)?;
+        self.moves.push(0.);
         Ok(())
     }
     /// False when one of them is out of range.
@@ -92,6 +97,18 @@ impl Tally {
             self.displacement = distance;
         }
         Ok(())
+    }
+    pub fn moved_to(&mut self, output: u64, distance: f64) -> Result<(), MeshOpError> {
+        self.moved(distance)?;
+        if let Some(m) = usize::try_from(output).ok().and_then(|o| self.moves.get_mut(o)) {
+            if distance > *m {
+                *m = distance;
+            }
+        }
+        Ok(())
+    }
+    pub fn moves(&self) -> &[f64] {
+        &self.moves
     }
     pub fn finish(&self) -> ShapeChange {
         let without = |lists: &[Vec<bool>]| lists.iter().flatten().filter(|m| !**m).count() as u64;
