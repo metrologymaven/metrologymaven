@@ -80,7 +80,14 @@ impl Results for Project {
             "X-1" => None,
             _ => return Err(ResultsError::CharNotFound),
         };
-        Ok(Characteristic { id: id.to_owned(), quantity, dialect: None, results: vec![], part_unclear: false })
+        Ok(Characteristic {
+            id: id.to_owned(),
+            quantity,
+            dialect: None,
+            results: vec![],
+            part_unclear: false,
+            limits_differ: false,
+        })
     }
     fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
         Err(ResultsError::ResultNotFound)
@@ -474,6 +481,7 @@ fn an_input_never_comes_from_another_plan() {
                 dialect: None,
                 results: vec![],
                 part_unclear: false,
+                limits_differ: false,
             })
         }
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {

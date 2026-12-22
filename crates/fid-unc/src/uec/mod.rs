@@ -52,6 +52,8 @@ pub enum UecError {
     SourceTooLong,
     /// `top` is outside 1 to [`MAX_TOP`].
     TopOutOfRange,
+    /// No statement of the project has this digest.
+    StatementNotFound,
     /// The journal did not take the event.
     Journal(String),
     /// Recorded bytes do not hold together.
@@ -71,6 +73,7 @@ impl UecError {
             UecError::UnitMismatch => "unit_mismatch",
             UecError::SourceTooLong => "source_too_long",
             UecError::TopOutOfRange => "top_out_of_range",
+            UecError::StatementNotFound => "statement_not_found",
             UecError::Journal(_) => "journal_failed",
             UecError::BadEvent(_) => "bad_event",
             UecError::Internal(_) => "internal",
@@ -91,6 +94,7 @@ impl fmt::Display for UecError {
             UecError::Journal(x) => write!(f, "{code}: {x}"),
             UecError::SourceTooLong => write!(f, "{code}: at most {MAX_SOURCE_CHARS} characters"),
             UecError::TopOutOfRange => write!(f, "{code}: 1 to {MAX_TOP}"),
+            UecError::StatementNotFound => write!(f, "{code}: no result or declaration of this project has it"),
             UecError::UnitMismatch => f.write_str(code),
         }
     }

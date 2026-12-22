@@ -222,6 +222,9 @@ pub struct Inputs<'a> {
     pub book: &'a RuleBook,
     /// The declared uncertainties.
     pub declarations: &'a Declarations,
+    /// Whether people answer for the model with this digest and for what connected it to the
+    /// characteristic. It is asked for an evaluated uncertainty.
+    pub model_answered: &'a dyn Fn(&str, &Digest) -> bool,
 }
 
 fn limit(si: &Option<Si>) -> Option<Decimal> {
@@ -235,6 +238,9 @@ pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
 /// The flag of a decision about a characteristic that several files have, when nobody has said for which
 /// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
 pub const PART_UNCLEAR: &str = "part_unclear";
+/// The flag of a decision about a characteristic for which files of one plan give different limits. One
+/// of the files is for something else, so the decision cannot be released.
+pub const LIMITS_DIFFER: &str = "limits_differ";
 
 /// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
 type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
@@ -335,6 +341,17 @@ pub fn evaluate(
     };
     let provenance = statement.provenance();
     let answered = !provenance.proposal || provenance.adopted_by.is_some();
+    // A claimed uncertainty was not computed by its model, so there is no binding to answer for.
+    let computed = statement.class() != fid_kunc::EvidenceClass::Uec0 && !statement.is_claimed();
+    let model_answered =
+        !computed || statement.model().is_some_and(|m| (inputs.model_answered)(&result.characteristic.id, &m.digest));
+    if !model_answered {
+        flags.push("model_not_answered_for".to_owned());
+    }
+    let limits_differ = result.characteristic.limits_differ;
+    if limits_differ {
+        flags.push(LIMITS_DIFFER.to_owned());
+    }
     let (lower, upper) = result.limits.clone().unwrap_or((None, None));
     let change = |m: &ChangeMark| RuleChange {
         old_rule: m.old_rule.as_ref().map(RuleRef::to_string),
@@ -361,6 +378,8 @@ pub fn evaluate(
         what_if: what_if.is_some(),
         releasable: what_if.is_none()
             && !part_unclear
+            && !limits_differ
+            && model_answered
             && !resolution.proposal
             && answered
             && decision.outcome().is_decided(),

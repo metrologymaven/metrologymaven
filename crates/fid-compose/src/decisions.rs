@@ -32,7 +32,9 @@ use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
 use fid_registry::{Catalogue, CommandDef};
 use fid_replay::ReplayOutcome;
+use fid_types::Digest;
 use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
+use fid_unc::model_store::ModelStore;
 use fid_unc::results::{split_plan, to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
@@ -266,15 +268,20 @@ impl<'a> Transcribed<'a> {
         to_si(value.trim(), unit, quantity, self.catalogue).map(Some)
     }
 
-    fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
+    /// The statement that came with a result.
+    fn statement(&self, row: &Row<'_>) -> Result<Option<UncertaintyStatement>, ResultsError> {
         let broken = |e: &str| ResultsError::Host(format!("stored statement: {e}"));
-        let statement = match member(row.body, &["uncertainty"]) {
-            None | Some(CValue::Null) => None,
+        match member(row.body, &["uncertainty"]) {
+            None | Some(CValue::Null) => Ok(None),
             Some(v) => {
                 let bytes = to_canonical_bytes(v).map_err(|e| broken(&e.to_string()))?;
-                Some(UncertaintyStatement::parse_canonical(&bytes).map_err(|e| broken(e.code()))?)
+                UncertaintyStatement::parse_canonical(&bytes).map(Some).map_err(|e| broken(e.code()))
             }
-        };
+        }
+    }
+
+    fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
+        let statement = self.statement(row)?;
         let limits = self
             .number(row, &["as_reported", "lower_limit"])
             .and_then(|lower| Ok((lower, self.number(row, &["as_reported", "upper_limit"])?)));
@@ -368,7 +375,25 @@ impl Results for Transcribed<'_> {
             let files: BTreeSet<_> = rows.iter().map(|r| text(r.body, &["record", "digest"])).collect();
             files.len() > 1 || self.planned()?.twice.contains(place.1)
         };
-        Ok(Characteristic { id: wide(&place.0, place.1), quantity, dialect: None, results, part_unclear })
+        // Every file of a plan is for the same part, so each limit it gives has to be the same. A file that
+        // gives none says nothing.
+        let mut limits_differ = false;
+        for side in ["lower_limit", "upper_limit"] {
+            let mut first = None;
+            for row in &rows {
+                // A limit that is no number has its own refusal when the result is read.
+                let Ok(Some(limit)) = self.number(row, &["as_reported", side]) else { continue };
+                limits_differ |= *first.get_or_insert(limit.decimal) != limit.decimal;
+            }
+        }
+        Ok(Characteristic {
+            id: wide(&place.0, place.1),
+            quantity,
+            dialect: None,
+            results,
+            part_unclear,
+            limits_differ,
+        })
     }
 
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
@@ -393,6 +418,15 @@ impl Results for Transcribed<'_> {
             (None, _) if named.is_some() => Err(ResultsError::ResultAmbiguous),
             (None, _) => Err(ResultsError::ResultNotFound),
         }
+    }
+
+    fn stored_statement(&self, digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
+        for row in &self.rows {
+            if let Some(statement) = self.statement(row)?.filter(|s| s.digest() == *digest) {
+                return Ok(Some(statement));
+            }
+        }
+        Ok(None)
     }
 
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
@@ -422,6 +456,7 @@ fn uec_error(e: &UecError) -> BusError {
         | UecError::UnitMismatch
         | UecError::SourceTooLong
         | UecError::TopOutOfRange => invalid(e),
+        UecError::StatementNotFound => unknown(e),
         UecError::Journal(_) | UecError::BadEvent(_) | UecError::Internal(_) => failed(e),
     }
 }
@@ -446,20 +481,18 @@ fn dec_error(e: &DecError) -> BusError {
 
 /// Whether an event names a characteristic without its plan, or binds a rule to a plan it does not
 /// name. Development versions wrote such events. The ID could mean a characteristic of any part, and
-/// passing over the event would loosen a rule without a word.
-fn without_plan(v: &CValue) -> bool {
-    match v {
-        CValue::Arr(items) => items.iter().any(without_plan),
-        CValue::Obj(o) => {
-            let bare = matches!(o.get("characteristic"), Some(CValue::Str(id)) if split_plan(id).is_none());
-            let nowhere = o.contains_key("binding")
-                && !o.contains_key("command")
-                && !o.contains_key("characteristic")
-                && !o.contains_key("plan");
-            bare || nowhere || o.values().any(without_plan)
-        }
-        _ => false,
-    }
+/// passing over the event would loosen a rule without a word. Only the members that hold such an ID are
+/// looked at: the inputs of a model can have any name.
+fn without_plan(body: &CValue) -> bool {
+    let rows = |k: &str| match member(body, &[k]) {
+        Some(CValue::Arr(rows)) => rows.as_slice(),
+        _ => &[],
+    };
+    let bare = |v: &CValue| text(v, &["characteristic"]).is_some_and(|id| split_plan(id).is_none());
+    let nowhere = |v: &CValue| text(v, &["characteristic"]).or(text(v, &["plan"])).is_none();
+    member(body, &["declared"]).is_some_and(bare)
+        || rows("bindings").iter().any(|r| bare(r) || nowhere(r))
+        || rows("marks").iter().any(bare)
 }
 
 /// The canonical bytes of each committed event whose type `wanted` takes.
@@ -641,11 +674,9 @@ fn new_id() -> Result<String, String> {
     uuid_v7(ms, &bits).map(|id| id.to_string()).map_err(|e| e.to_string())
 }
 
-/// `unc.bind_model@1` and `unc.adopt_model@1`.
-fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
-    let blobs = Documents::default();
-    // A model is never removed or replaced, so those at the head hold for every earlier binding.
-    let models = stored_models(call.view, &blobs)?;
+/// The model bindings at the head of the call. `models` are the models there and `blobs` their bytes: a
+/// model is never removed or replaced, so they hold for every earlier binding.
+fn bindings(call: &Call<'_>, models: &ModelStore, blobs: &Documents) -> Result<ModelBindings, BusError> {
     let mut bindings = ModelBindings::default();
     for bytes in committed(call.view, |k| [model_bind::BIND_MODEL, model_bind::ADOPT_MODEL].contains(&k))? {
         if call.ctx.cancel().is_cancelled() {
@@ -653,15 +684,22 @@ fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CV
             return Err(failed("cancelled"));
         }
         let event = BindingEvent::from_canonical_bytes(&bytes).map_err(failed)?;
-        bindings.restore(&event, &models, &blobs).map_err(failed)?;
+        bindings.restore(&event, models, blobs).map_err(failed)?;
     }
+    Ok(bindings)
+}
+
+/// `unc.bind_model@1` and `unc.adopt_model@1`.
+fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
+    let blobs = Documents::default();
+    let models = stored_models(call.view, &blobs)?;
     let mut ctx = BindCtx {
         principal: call.ctx.principal(),
         branch: call.branch,
         results: call.results,
         models: &models,
         blobs: &blobs,
-        bindings: &mut bindings,
+        bindings: &mut bindings(call, &models, &blobs)?,
         new_id: &mut new_id,
         journal,
     };
@@ -671,7 +709,11 @@ fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CV
 fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
     // The ID is in the event, so a replay does not draw it again.
     let mut new_id = new_id;
+    let blobs = Documents::default();
+    let models = stored_models(call.view, &blobs)?;
+    let bindings = bindings(call, &models, &blobs)?;
     let mut ctx = DecCtx {
+        model_answered: &|characteristic, model| bindings.answers_for(&models, characteristic, model),
         principal: call.ctx.principal(),
         branch: call.branch,
         results: call.results,
@@ -724,7 +766,7 @@ mod tests {
         for old in [
             r#"{"bindings":[{"binding":"b","characteristic":"C01"}],"command":"decide.bind_rule@1"}"#,
             r#"{"bindings":[{"binding":"b"}],"command":"decide.bind_rule@1"}"#,
-            r#"{"characteristic":"C01"}"#,
+            r#"{"command":"unc.declare_uncertainty@1","declared":{"characteristic":"C01"}}"#,
             r#"{"marks":[{"characteristic":"C01","old_rule":null,"result":"r"}]}"#,
         ] {
             assert!(without_plan(&v(old)), "{old}");
@@ -733,6 +775,10 @@ mod tests {
             format!(r#"{{"bindings":[{{"binding":"b","characteristic":"{id}/C01"}}]}}"#),
             format!(r#"{{"bindings":[{{"binding":"b","plan":"{id}"}}]}}"#),
             r#"{"binding":"b","by":"me","command":"decide.adopt_rule@1"}"#.to_owned(),
+            // The inputs of a model can have any name.
+            format!(
+                r#"{{"bindings":[{{"binding":"b","characteristic":"{id}/C01"}}],"map":{{"binding":"model","characteristic":"value"}}}}"#
+            ),
         ] {
             assert!(!without_plan(&v(&new)), "{new}");
         }
