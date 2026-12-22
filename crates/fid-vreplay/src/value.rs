@@ -88,12 +88,14 @@ pub struct Call {
     pub seed: Option<u64>,
     /// `points@1`.
     pub input: Vec<u8>,
+    /// The kernel that the entry names; [`crate::select::NO_KERNEL_MANIFEST`] for none.
+    pub kernel: Digest,
 }
 
 /// A kernel that answers calls.
 pub trait Kernel {
     /// The bytes of the output, or why there is none.
-    fn output(&mut self, call: &Call) -> Result<Vec<u8>, String>;
+    fn output(&mut self, call: &Call) -> Result<Vec<u8>, Reason>;
 
     /// Whether the time for all of it is over. It is asked before each value.
     fn over(&self) -> bool {
@@ -114,6 +116,10 @@ pub enum Reason {
     MoreThanACall(String),
     /// A member that is not known here.
     NewerForm(String),
+    /// The entry names no kernel.
+    KernelUnnamed,
+    /// The kernel that the entry names is not there: what was looked for.
+    KernelUnavailable(String),
     /// What the kernel said instead of an output.
     Kernel(String),
     /// The time was over before this value.
@@ -129,6 +135,8 @@ impl Reason {
             Reason::PointsMissing => "POINTS_MISSING",
             Reason::MoreThanACall(_) => "MORE_THAN_A_CALL",
             Reason::NewerForm(_) => "NEWER_FORM",
+            Reason::KernelUnnamed => "KERNEL_UNNAMED",
+            Reason::KernelUnavailable(_) => "KERNEL_UNAVAILABLE",
             Reason::Kernel(_) => "KERNEL",
             Reason::Late => "BUDGET",
         }
@@ -145,6 +153,12 @@ impl Reason {
                     .into()
             }
             Reason::NewerForm(_) => "This value was written by a newer version than this program knows.".into(),
+            Reason::KernelUnnamed => {
+                "The project does not say which version of the calculation program made this value.".into()
+            }
+            Reason::KernelUnavailable(why) => {
+                format!("The version of the calculation program that made this value is not here: {why}.")
+            }
             Reason::Kernel(why) => format!("The kernel gave no result: {why}."),
             Reason::Late => "The time for the replay was over before this value.".into(),
         }
@@ -169,6 +183,8 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Judged {
     pub row: Row,
+    /// What the project calls the element. Somebody typed it, and nothing here checks it.
+    pub name: Option<String>,
     pub answer: Answer,
     /// The last entry that gives the element another value in the stage.
     pub later: Option<Digest>,
@@ -606,7 +622,12 @@ fn compare(value: &Obj, output: &[u8]) -> Result<(), Stop> {
 // ------------------------------------------------------------------ all of it
 
 /// The call behind a row, with the value; what does not fit together stops it.
-fn call_of(segment: &Segment<'_>, index: usize, row: &Row) -> Result<Result<(Call, Obj), Stop>, SelectError> {
+fn call_of(
+    segment: &Segment<'_>,
+    index: usize,
+    row: &Row,
+    name: &mut Option<String>,
+) -> Result<Result<(Call, Obj), Stop>, SelectError> {
     let m = SEGMENT_PATH;
     let (line, events) = segment.entry(index)?;
     let Ok(events) = events else { return Ok(Err(Stop::Cannot(Reason::EventsUnread))) };
@@ -616,6 +637,7 @@ fn call_of(segment: &Segment<'_>, index: usize, row: &Row) -> Result<Result<(Cal
         .filter(|b| text(b, "id") == Some(&row.element) && text(b, "stage") == Some(&row.stage))
         .collect();
     let [body] = made.as_slice() else { return Ok(Err(other("entry: it does not make this value"))) };
+    *name = text(body, "name").map(str::to_string);
     let said = text(body, "digest");
     let Some(CValue::Obj(value)) = body.get("value") else { return Ok(Err(newer("value"))) };
     let digest = sha256(&canonical(m, &CValue::Obj(value.clone()))?);
@@ -623,16 +645,18 @@ fn call_of(segment: &Segment<'_>, index: usize, row: &Row) -> Result<Result<(Cal
         return Ok(Err(other("digest")));
     }
     let header = as_obj(m, get(m, &line, "header", "shape")?, "header")?;
-    let listed = get_arr(m, as_obj(m, get(m, header, "command", "shape")?, "command")?, "algorithms", "shape")?;
-    Ok(call_from(segment, index, value, listed)?.map(|c| (c, value.clone())))
+    Ok(call_from(segment, index, value, header)?.map(|c| (c, value.clone())))
 }
 
 fn call_from(
     segment: &Segment<'_>,
     index: usize,
     value: &Obj,
-    listed: &[CValue],
+    header: &Obj,
 ) -> Result<Result<Call, Stop>, SelectError> {
+    let m = SEGMENT_PATH;
+    let listed = get_arr(m, as_obj(m, get(m, header, "command", "shape")?, "command")?, "algorithms", "shape")?;
+    let kernel = get_digest(m, as_obj(m, get(m, header, "manifests", "shape")?, "manifests")?, "kernel", "shape")?;
     // Two layers of `Result`: a package that cannot be read, and a value about which something can be said.
     macro_rules! say {
         ($e:expr) => {
@@ -675,7 +699,7 @@ fn call_from(
     };
     let points = say!(segment.points(element, digest, index)?);
     let input = say!(points_bytes(&points));
-    Ok(Ok(Call { algorithm: algorithm.to_string(), params: encoded, seed, input }))
+    Ok(Ok(Call { algorithm: algorithm.to_string(), params: encoded, seed, input, kernel }))
 }
 
 /// Says of each row whether the kernel calculates the value again.
@@ -688,17 +712,19 @@ pub fn judge(rows: &[u8], segment: &[u8], kernel: &mut dyn Kernel) -> Result<Jud
     let mut values = Vec::with_capacity(rows.len());
     for row in rows {
         let Some(&index) = segment.by_hash.get(&row.entry) else {
-            values.push(Judged { row, answer: Answer::Cannot(Reason::EntryMissing), later: None });
+            values.push(Judged { row, name: None, answer: Answer::Cannot(Reason::EntryMissing), later: None });
             continue;
         };
         if kernel.over() {
-            values.push(Judged { later: segment.later(index, &row), row, answer: Answer::Cannot(Reason::Late) });
+            let later = segment.later(index, &row);
+            values.push(Judged { row, name: None, answer: Answer::Cannot(Reason::Late), later });
             continue;
         }
-        let answer = match call_of(&segment, index, &row)? {
+        let mut name = None;
+        let answer = match call_of(&segment, index, &row, &mut name)? {
             Ok((call, value)) => match kernel.output(&call) {
                 Ok(output) => compare(&value, &output).map(|()| value),
-                Err(why) => Err(Stop::Cannot(Reason::Kernel(why))),
+                Err(why) => Err(Stop::Cannot(why)),
             },
             Err(stop) => Err(stop),
         };
@@ -710,7 +736,7 @@ pub fn judge(rows: &[u8], segment: &[u8], kernel: &mut dyn Kernel) -> Result<Jud
             Err(Stop::Cannot(reason)) => Answer::Cannot(reason),
         };
         let later = segment.later(index, &row);
-        values.push(Judged { row, answer, later });
+        values.push(Judged { row, name, answer, later });
     }
     Ok(Judgement { values, until: segment.hashes.last().copied(), unread: segment.unread })
 }

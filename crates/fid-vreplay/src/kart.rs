@@ -171,15 +171,18 @@ pub enum Origin {
     Package,
     Bundled,
     Cache,
+    /// Named by the person who runs the replay, and not by the package.
+    Given,
 }
 
 impl Origin {
-    /// Wire name (`"package"`, `"bundled"`, or `"cache"`).
+    /// Wire name (`"package"`, `"bundled"`, `"cache"` or `"given"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Origin::Package => "package",
             Origin::Bundled => "bundled",
             Origin::Cache => "cache",
+            Origin::Given => "given",
         }
     }
 }

@@ -215,7 +215,7 @@ struct Native {
 }
 
 impl Kernel for Native {
-    fn output(&mut self, call: &Call) -> Result<Vec<u8>, String> {
+    fn output(&mut self, call: &Call) -> Result<Vec<u8>, Reason> {
         self.calls.push(call.clone());
         let digest = fid_kci::kci::sha256::sha256_digest(&call.input);
         let asked = fid_kci::KernelCall {
@@ -224,7 +224,9 @@ impl Kernel for Native {
             seed: call.seed,
             inputs: vec![(call.input.clone(), digest)],
         };
-        fid_kci::evaluate(&fid_kernel::table().unwrap(), &asked).map(|r| r.output().to_vec()).map_err(|e| e.to_string())
+        fid_kci::evaluate(&fid_kernel::table().unwrap(), &asked)
+            .map(|r| r.output().to_vec())
+            .map_err(|e| Reason::Kernel(e.to_string()))
     }
 }
 
@@ -348,9 +350,9 @@ fn ac2_the_inputs_are_those_of_the_kernel() {
 
     struct Listen(Option<Call>);
     impl Kernel for Listen {
-        fn output(&mut self, call: &Call) -> Result<Vec<u8>, String> {
+        fn output(&mut self, call: &Call) -> Result<Vec<u8>, Reason> {
             self.0 = Some(call.clone());
-            Err("not asked".into())
+            Err(Reason::Kernel("not asked".into()))
         }
     }
     let mut kernel = Listen(None);
@@ -547,14 +549,14 @@ fn ac8_no_answer_of_the_kernel() {
     assert!(matches!(cannot(&got), Reason::Kernel(why) if !why.is_empty()), "{got:?}");
     struct Noise;
     impl Kernel for Noise {
-        fn output(&mut self, _: &Call) -> Result<Vec<u8>, String> {
+        fn output(&mut self, _: &Call) -> Result<Vec<u8>, Reason> {
             Ok(b"{}".to_vec())
         }
     }
     assert!(matches!(cannot(&one(cylinder().judged(&mut Noise))), Reason::Kernel(_)));
     struct Tired;
     impl Kernel for Tired {
-        fn output(&mut self, _: &Call) -> Result<Vec<u8>, String> {
+        fn output(&mut self, _: &Call) -> Result<Vec<u8>, Reason> {
             panic!("asked although the time is over")
         }
         fn over(&self) -> bool {
