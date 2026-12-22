@@ -474,6 +474,22 @@ fn an_agent_cannot_adopt_its_own_work() {
     }
 }
 
+/// Reading timings is for a person, so a call of an agent only files a request. One that names a file
+/// outside its root is not filed either: a person would be asked to approve it.
+#[test]
+fn a_request_cannot_name_a_file_outside_its_root() {
+    let base = temp_dir("mcp-request-path");
+    let dir = new_project(&base);
+    let mut t = open(agent(&base, "claude"), OpenMode::Write);
+    let before = journal_headers(&dir).len();
+    let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
+    for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
+        assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
+    }
+    assert_eq!(journal_headers(&dir).len(), before);
+    assert_eq!(ask("root:projects/times.json").outcome, Outcome::RequestFiled);
+}
+
 /// A client of MCP 2026-07-28 on a real project: no handshake and nothing to enable, and its writes
 /// go to the agent's branch like those of any other client.
 #[test]

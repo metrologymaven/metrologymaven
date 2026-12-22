@@ -783,8 +783,10 @@ fn raw_refused(kind: PrincipalKind) -> BusError {
 }
 
 /// REQ-001 for a whole call: every `path_like` parameter present in `params` must hold a string,
-/// and, for any principal but `human`, a handle. Commits nothing; run it before anything else.
-/// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value);
+/// and, for any principal but `human`, a handle. No handle may have a `..` segment: [`resolve`]
+/// refuses that too, but a filed request keeps its parameters without ever resolving them.
+/// Commits nothing; run it before anything else.
+/// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value), `policy/outside_root`;
 /// `internal/invariant_violated` for a nested `path_like` declaration.
 pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue) -> Result<(), BusError> {
     no_nested_path_like(def)?;
@@ -795,6 +797,9 @@ pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue)
             Some(CValue::Str(s)) => {
                 if !is_handle(s) && !may_pass_raw(principal.kind()) {
                     return Err(raw_refused(principal.kind()));
+                }
+                if is_handle(s) && s.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(outside("the handle has a `..` segment"));
                 }
             }
             Some(_) => return Err(bad_handle("a path_like parameter must be a string")),

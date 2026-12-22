@@ -443,6 +443,13 @@ fn req001_check_raw_paths_scans_path_like_params() {
     params.insert("note".to_string(), CValue::Str("/etc/passwd".into()));
     params.insert("source".to_string(), CValue::Str("root:imports/part.stl".into()));
     check_raw_paths(&agent, &def, &CValue::Obj(params.clone())).unwrap();
+    // A request keeps its parameters and nobody resolves them, so a way out is refused here already.
+    for out in ["root:imports/../a.stl", "root:imports/x/../../a.stl", "root:imports/..", "root:imports/x\\..\\a.stl"] {
+        params.insert("source".to_string(), CValue::Str(out.into()));
+        assert_reason(check_raw_paths(&agent, &def, &CValue::Obj(params.clone())), Code::Policy, "outside_root");
+    }
+    params.insert("source".to_string(), CValue::Str("root:imports/a..b/..c.stl".into()));
+    check_raw_paths(&agent, &def, &CValue::Obj(params.clone())).unwrap();
     params.insert("source".to_string(), CValue::Arr(vec![CValue::Str("/etc/passwd".into())]));
     assert_reason(check_raw_paths(&agent, &def, &CValue::Obj(params)), Code::Policy, "bad_handle");
     // A parameter that is not path_like is a caller bug.
