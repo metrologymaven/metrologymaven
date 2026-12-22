@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid align compare-alignments]
 mcp: [align_compare_alignments]
 journal: [align.compare_alignments@1]
+built_in: [fid-align-solve, fid-align]
 updated: 2026-12-22
 ---
 
