@@ -170,12 +170,15 @@ impl KeyClass {
 
 // ------------------------------------------------------------------ inputs
 
-fn object(path: &Path) -> Result<(Vec<u8>, Obj), SignFail> {
-    let bytes = input::read(path).map_err(SignFail::Input)?;
-    match parse_with_limits(&bytes, input::MAX_INPUT_BYTES, 32) {
-        Ok(CValue::Obj(o)) => Ok((bytes, o)),
-        Ok(_) => Err(SignFail::Input(format!("{}: not an object", path.display()))),
-        Err(e) => Err(SignFail::Input(format!("{}: {}", path.display(), e.code()))),
+fn object(path: &Path) -> Result<Obj, SignFail> {
+    object_in(&path.display().to_string(), &input::read(path).map_err(SignFail::Input)?)
+}
+
+fn object_in(what: &str, bytes: &[u8]) -> Result<Obj, SignFail> {
+    match parse_with_limits(bytes, input::MAX_INPUT_BYTES, 32) {
+        Ok(CValue::Obj(o)) => Ok(o),
+        Ok(_) => Err(SignFail::Input(format!("{what}: not an object"))),
+        Err(e) => Err(SignFail::Input(format!("{what}: {}", e.code()))),
     }
 }
 
@@ -211,8 +214,15 @@ pub fn presign_digest(dir: &Path) -> Result<String, SignFail> {
 fn digests(dir: &Path) -> Result<Digests, SignFail> {
     let mut out = Digests::new();
     for name in names(dir)? {
-        let (digest, size) = hash_file(&dir.join(&name)).map_err(|e| SignFail::Input(format!("{name}: {e}")))?;
-        out.insert(name, (digest.to_string(), size));
+        let path = dir.join(&name);
+        let measured = if name.ends_with(".json") {
+            let bytes = input::read(&path).map_err(SignFail::Input)?;
+            Measured { digest: digest_bytes(&bytes).to_string(), size: bytes.len() as u64, json: Some(bytes) }
+        } else {
+            let (digest, size) = hash_file(&path).map_err(|e| SignFail::Input(format!("{name}: {e}")))?;
+            Measured { digest: digest.to_string(), size, json: None }
+        };
+        out.insert(name, measured);
     }
     Ok(out)
 }
@@ -221,7 +231,7 @@ fn digest_of(files: &Digests) -> Result<String, SignFail> {
     if files.is_empty() {
         return Err(SignFail::Input("presign: no files".into()));
     }
-    let row = |(name, (sha256, _)): (&String, &(String, u64))| strings(&[("name", name), ("sha256", sha256)]);
+    let row = |(name, file): (&String, &Measured)| strings(&[("name", name), ("sha256", &file.digest)]);
     let bytes = to_canonical_bytes(&CValue::Arr(files.iter().map(row).collect()));
     Ok(digest_bytes(&bytes.map_err(|e| SignFail::Input(e.to_string()))?).to_string())
 }
@@ -230,8 +240,23 @@ fn strings(rows: &[(&str, &str)]) -> CValue {
     CValue::Obj(rows.iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect())
 }
 
-/// SHA-256 (`sha256:` form) and size of the files in a folder, by name.
-type Digests = BTreeMap<String, (String, u64)>;
+/// The files in a folder by name.
+type Digests = BTreeMap<String, Measured>;
+
+/// A file as it was read, once.
+struct Measured {
+    /// `sha256:` form.
+    digest: String,
+    size: u64,
+    /// The bytes that the digest is of, for `.json` files, so that nothing is read again.
+    json: Option<Vec<u8>>,
+}
+
+/// The document `name` among the files of a folder.
+fn document(files: &Digests, name: &str) -> Result<Obj, SignFail> {
+    let bytes = files.get(name).and_then(|f| f.json.as_deref());
+    object_in(name, bytes.ok_or_else(|| SignFail::Input(format!("{name} is not there")))?)
+}
 
 /// What a person approved.
 struct Approval {
@@ -243,18 +268,13 @@ struct Approval {
 }
 
 /// Reads `approval` and compares it with the run and with `presign`.
-fn approved(
-    approval: Option<&Path>,
-    run_id: Option<&str>,
-    presign: &Path,
-    files: &Digests,
-) -> Result<Approval, SignFail> {
+fn approved(approval: Option<&Path>, run_id: Option<&str>, files: &Digests) -> Result<Approval, SignFail> {
     let no = |why: &str| SignFail::NoApproval(why.to_string());
     let path = approval.ok_or_else(|| no("no approval.json was given"))?;
     if !path.is_file() {
         return Err(no("approval.json is not there"));
     }
-    let (_, o) = object(path)?;
+    let o = object(path)?;
     let need = |key: &str| text(&o, key).ok_or_else(|| no(&format!("it has no `{key}`")));
     let (tag, want, approver) = (need("tag")?, need("presign_digest")?, need("approver")?);
     if approver.ends_with("[bot]") {
@@ -280,7 +300,7 @@ fn approved(
     if found != want {
         return Err(SignFail::DigestMismatch { approved: want.to_string(), found });
     }
-    let (_, gates) = object(&presign.join(GATES))?;
+    let gates = document(files, GATES)?;
     if text(&gates, "release") != Some(tag) {
         return Err(SignFail::Gates(format!("{GATES} is not of {tag}")));
     }
@@ -365,7 +385,7 @@ fn release_files(manifest: &Obj, approved: &Digests) -> Result<BTreeMap<String, 
             return Err(SignFail::Input(format!("{MANIFEST}: a file without a name or a digest")));
         };
         let file = approved.get(name).filter(|_| !CONTROL.contains(&name));
-        let (digest, size) = file.ok_or_else(|| SignFail::Release(format!("nobody approved {name}")))?;
+        let Measured { digest, size, .. } = file.ok_or_else(|| SignFail::Release(format!("nobody approved {name}")))?;
         if hex(digest) != sha256 || o.get("size") != Some(&CValue::Num(*size as f64)) {
             return Err(SignFail::Release(format!("{MANIFEST} and the approved {name} differ")));
         }
@@ -391,13 +411,13 @@ fn signed_files(
     let of_sbom = |name: &str| name.strip_suffix(".spdx.json").map(str::to_string);
     let may_change = |name: &str| files.get(name).is_some_and(|os| changes_when_signed(name, os));
     let mut changed = Vec::new();
-    for (name, (digest, size)) in &signed {
+    for (name, Measured { digest, size, .. }) in &signed {
         if !files.contains_key(name) || !may_change(&of_sbom(name).unwrap_or_else(|| name.clone())) {
             return Err(SignFail::Release(format!(
                 "signed/{name}: no system signs a file of that name in this release"
             )));
         }
-        let before = approved.get(name).map(|(d, _)| hex(d).to_string()).unwrap_or_default();
+        let before = approved.get(name).map(|f| hex(&f.digest).to_string()).unwrap_or_default();
         changed.push(Changed { name: name.clone(), before, after: hex(digest).to_string(), size: *size });
     }
     // Before a release, everything that a system has to sign is signed, and so is its SBOM.
@@ -419,8 +439,8 @@ fn signed_files(
         }
     }
     for c in changed.iter().filter(|c| of_sbom(&c.name).is_some()) {
-        let (_, draft) = object(&inputs.join("presign").join(&c.name))?;
-        let (_, now) = object(&dir.join(&c.name))?;
+        let draft = document(approved, &c.name)?;
+        let now = document(&signed, &c.name)?;
         if finished(&CValue::Obj(draft), &changed, files) != CValue::Obj(now) {
             return Err(SignFail::Release(format!(
                 "signed/{}: more than the digests of signed files differs from the approved one",
@@ -442,7 +462,7 @@ fn readiness(inputs: &Path, changed: &[Changed], channel: Channel) -> Result<(),
     if !path.is_file() {
         return Err(no(format!("{READINESS} is not there")));
     }
-    let (_, o) = object(&path)?;
+    let o = object(&path)?;
     for (key, want) in [("channel", channel.name()), ("mode", "production"), ("verdict", "pass")] {
         if text(&o, key) != Some(want) {
             return Err(no(format!("{READINESS}: `{key}` is not `{want}`")));
@@ -486,11 +506,11 @@ fn check_latest(latest: Option<&CValue>, manifest: &Obj) -> Result<(), SignFail>
     Ok(())
 }
 
-/// The lines of the LTS feed before this one, by name. It has to have a good signature of a release key.
-fn previous_lines(path: &Path, published: &Published<'_>) -> Result<BTreeMap<String, CValue>, SignFail> {
+/// The LTS feed before this one: its number, and its lines by name. It has to have a good signature of a
+/// release key.
+fn previous_feed(bytes: &[u8], published: &Published<'_>) -> Result<(f64, BTreeMap<String, CValue>), SignFail> {
     let bad = |why: &str| SignFail::Release(format!("{PREVIOUS_FEED}: {why}"));
-    let bytes = input::read(path).map_err(SignFail::Input)?;
-    let envelope = Envelope::from_json(&bytes).map_err(|e| bad(&e.to_string()))?;
+    let envelope = Envelope::from_json(bytes).map_err(|e| bad(&e.to_string()))?;
     let good = published.rows.iter().any(|(row, key)| {
         row.class == KeyClass::Release.name()
             && (published.allow_test_keys || !keys::TEST_KEYS.contains(&row.fingerprint.as_str()))
@@ -505,35 +525,45 @@ fn previous_lines(path: &Path, published: &Published<'_>) -> Result<BTreeMap<Str
         Ok(CValue::Obj(feed)) if text(&feed, "channel") == Some(Channel::Lts.name()) => feed,
         _ => return Err(bad("not an LTS feed")),
     };
+    let Some(CValue::Num(sequence)) = feed.get("sequence") else { return Err(bad("it has no number")) };
     let mut lines = BTreeMap::new();
     for line in list(&feed, "lines", PREVIOUS_FEED)? {
         let CValue::Obj(o) = line else { continue };
         lines.extend(text(o, "line").map(|name| (name.to_string(), line.clone())));
     }
-    Ok(lines)
+    Ok((*sequence, lines))
 }
 
-/// The draft of the feed of the release's channel.
-fn check_feed(feed: &Obj, manifest: &Obj, presign: &Path, published: &Published<'_>) -> Result<(), SignFail> {
+/// The draft of the feed of the release's channel. The answer is the lines of the LTS feed before it that it
+/// has no more; those are for a person to see, since the end of a line is a decision.
+fn check_feed(feed: &Obj, manifest: &Obj, files: &Digests, published: &Published<'_>) -> Result<Vec<String>, SignFail> {
     if text(feed, "channel") != Some(Channel::Lts.name()) {
-        return check_latest(feed.get("latest"), manifest);
+        return check_latest(feed.get("latest"), manifest).map(|()| Vec::new());
     }
-    let path = presign.join(PREVIOUS_FEED);
-    let before = if path.exists() { previous_lines(&path, published)? } else { BTreeMap::new() };
-    let mut own = 0;
+    let (number, before) = match files.get(PREVIOUS_FEED).and_then(|f| f.json.as_deref()) {
+        Some(bytes) => previous_feed(bytes, published)?,
+        None => (0.0, BTreeMap::new()),
+    };
+    if !matches!(feed.get("sequence"), Some(CValue::Num(n)) if *n > number) {
+        return Err(SignFail::Release(format!(
+            "the `sequence` of {FEED} is not above {number}, that of {PREVIOUS_FEED}"
+        )));
+    }
+    let (mut own, mut names) = (0, Vec::new());
     for line in list(feed, "lines", FEED)? {
         let CValue::Obj(o) = line else { return Err(SignFail::Input(format!("{FEED}: a line is not an object"))) };
-        if before.get(text(o, "line").unwrap_or("")) == Some(line) {
+        let name = text(o, "line").unwrap_or("");
+        names.push(name);
+        if before.get(name) == Some(line) {
             continue;
         }
         check_latest(o.get("latest"), manifest)?;
         own += 1;
     }
-    if own == 1 {
-        Ok(())
-    } else {
-        Err(SignFail::Release(format!("{FEED} has {own} lines of this release, not one")))
+    if own != 1 {
+        return Err(SignFail::Release(format!("{FEED} has {own} lines of this release, not one")));
     }
+    Ok(before.into_keys().filter(|n| !names.contains(&n.as_str())).collect())
 }
 
 /// What is signed: name, payload type, content. Made here, from approved drafts and signed files.
@@ -549,15 +579,15 @@ fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
     // Nobody is asked for a nightly build; an approval that is given has to be right all the same.
     let approval = match (r.class, r.approval) {
         (KeyClass::Nightly, None) => None,
-        _ => Some(approved(r.approval, r.run_id, &presign, &approved_files)?),
+        _ => Some(approved(r.approval, r.run_id, &approved_files)?),
     };
     let bad = |what: &str, why: &str| SignFail::Input(format!("{what}: {why}"));
-    let (_, manifest) = object(&presign.join(MANIFEST))?;
-    let (_, feed) = object(&presign.join(FEED))?;
+    let manifest = document(&approved_files, MANIFEST)?;
+    let feed = document(&approved_files, FEED)?;
     // A nightly build has no evidence bundle.
     let evidence = match r.class {
-        KeyClass::Nightly if !presign.join(EVIDENCE).exists() => None,
-        _ => Some(object(&presign.join(EVIDENCE))?.1),
+        KeyClass::Nightly if !approved_files.contains_key(EVIDENCE) => None,
+        _ => Some(document(&approved_files, EVIDENCE)?),
     };
 
     // One version, one channel, one key class.
@@ -595,7 +625,7 @@ fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
     if !of_key(&feed) || !rows.iter().all(|a| matches!(a, CValue::Obj(a) if of_key(a))) {
         return Err(SignFail::KeyClass(format!("the drafts name another key than the {class} key")));
     }
-    check_feed(&feed, &manifest, &presign, &r.published)?;
+    let dropped = check_feed(&feed, &manifest, &approved_files, &r.published)?;
     let files = release_files(&manifest, &approved_files)?;
     let changed = signed_files(r.inputs, &files, &approved_files, channel)?;
 
@@ -608,7 +638,8 @@ fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
             Some(_) => return Err(SignFail::Release(format!("{name} is made by the signing and cannot be approved"))),
         }
         let now = changed.iter().find(|c| c.name == *name).map(|c| (c.after.as_str(), c.size));
-        let (sha256, size) = now.or_else(|| approved_files.get(name).map(|(d, s)| (hex(d), *s))).unwrap_or_default();
+        let (sha256, size) =
+            now.or_else(|| approved_files.get(name).map(|f| (hex(&f.digest), f.size))).unwrap_or_default();
         sums.push_str(&format!("{sha256}  {name}\n"));
         summed.push(strings(&[("name", name), ("sha256", sha256), ("size", &size.to_string())]));
     }
@@ -637,6 +668,9 @@ fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
         "changed_by_signing".into(),
         CValue::Arr(changed.iter().filter(|c| c.before != c.after).map(row).collect()),
     )]);
+    if !dropped.is_empty() {
+        record.insert("dropped_lines".into(), CValue::Arr(dropped.into_iter().map(CValue::Str).collect()));
+    }
     if let Some(a) = approval {
         for (k, v) in [("approver", a.approver), ("presign_digest", a.presign_digest), ("run_id", a.run_id)] {
             record.insert(k.into(), CValue::Str(v));

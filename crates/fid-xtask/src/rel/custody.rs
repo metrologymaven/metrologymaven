@@ -7,8 +7,8 @@
 //!   GitHub's API lists them, are people (REQ-002). An empty role fails: nobody could approve.
 //!
 //! - `cargo xtask rel approval-record`: writes `approval.json` (REQ-003) from GitHub's list of the
-//!   approvals of a run. The digest is the one the job before the approval printed, which the person
-//!   saw, not one computed afterwards.
+//!   approvals of a run. The person has to write the digest that the job before the approval printed into
+//!   the comment of the approval, and the run has to be of the tag: neither is taken from the caller.
 //!
 //! The first two only read files. Exit 0: fine; 1: findings, one a line; 2: bad usage or input.
 
@@ -158,14 +158,18 @@ pub struct Approved<'a> {
 }
 
 /// A run of a workflow, from the answer of `GET /repos/{owner}/{repo}/actions/runs/{run_id}`: its ID, and
-/// everybody who started it: who pushed the tag, and who ran it again.
-fn run_of(json: &[u8]) -> Result<(String, Vec<String>), String> {
+/// everybody who started it: who pushed the tag, and who ran it again. It has to be the run of `tag`.
+fn run_of(json: &[u8], tag: &str) -> Result<(String, Vec<String>), String> {
     let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("run: {}", e.code()))?;
     let CValue::Obj(o) = doc else { return Err("run: not an object".into()) };
     let id = match o.get("id") {
         Some(CValue::Num(n)) if *n >= 1.0 && n.fract() == 0.0 && *n < 9.0e15 => format!("{n:.0}"),
         _ => return Err("run: no `id`".into()),
     };
+    // For the push of a tag, GitHub gives its name here.
+    if o.get("head_branch") != Some(&CValue::Str(tag.to_string())) {
+        return Err(format!("run {id} is not of the tag {tag}"));
+    }
     let mut started_by = Vec::new();
     for key in ["actor", "triggering_actor"] {
         match o.get(key) {
@@ -188,7 +192,7 @@ pub fn approval_record(json: &[u8], run: &[u8], what: Approved<'_>) -> Result<Ve
     if !is_valid_time(what.at) {
         return Err("--at is not YYYY-MM-DDThh:mm:ssZ".into());
     }
-    let (run_id, started_by) = run_of(run)?;
+    let (run_id, started_by) = run_of(run, what.tag)?;
     let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("approvals: {}", e.code()))?;
     let CValue::Arr(rows) = doc else { return Err("approvals: not a list".into()) };
     let field = |v: Option<&CValue>, key: &str| match v {
@@ -216,6 +220,11 @@ pub fn approval_record(json: &[u8], run: &[u8], what: Approved<'_>) -> Result<Ve
         }
         if started_by.iter().any(|s| s.eq_ignore_ascii_case(&login)) {
             return Err(format!("{login:?} started this release and approved it"));
+        }
+        // The digest is what the person approved, not what the caller says was approved.
+        let comment = field(Some(row), "comment").unwrap_or_default();
+        if !comment.split_whitespace().any(|w| w == what.presign_digest) {
+            return Err(format!("{login:?} did not write the digest {} when approving", what.presign_digest));
         }
         approver = Some(login);
     }

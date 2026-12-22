@@ -244,7 +244,8 @@ The only step a person performs. Who may hold the release-approver role is set b
 GOVERNANCE.md (D-003); this runbook names the role, not people. The approval mechanism
 (a protected signing environment that only accepts an approval naming the pre-sign digest)
 is planned in ECO.REL.PROC.FLOW and does not exist yet; `cargo xtask rel presign-digest` prints
-the digest, `rel approval-record` writes `approval.json` and `rel sign` refuses anything else.
+the digest, the person writes it into the comment of the approval, `rel approval-record` writes
+`approval.json` only then, and `rel sign` refuses anything else.
 Nightly builds need no approval: they are signed with a separate nightly key.
 """
 
