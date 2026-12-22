@@ -15,6 +15,7 @@
 //!  "program_id": "<uuidv7>",
 //!  "program_version": <n> | null,           null for a draft (no version)
 //!  "run_id": "<uuidv7>",
+//!  "serial": "<serial>" | null,              the part's serial, as given
 //!  "trial": <bool>,                         as requested
 //!  "variant": "<name>" | null}
 //! ```
@@ -26,7 +27,7 @@
 //!
 //! ```text
 //! {"binding": {..}, "inputs": {<param>: "<handle>", ..}, "override_deprecated": <bool>,
-//!  "program": "<uuidv7>", "program_digest": "sha256:..", "trial": <bool>, "variant": "<name>" | null}
+//!  "program": "<uuidv7>", "program_digest": "sha256:..", "serial": "<serial>" | null, "trial": <bool>, "variant": "<name>" | null}
 //! ```
 //!
 //! `binding` is the binding the run uses (for a variant run, the variant's binding, which the
@@ -36,13 +37,14 @@
 
 use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_program::output::is_serial;
 use fid_program::{binding_from_value, binding_to_value, Binding, Uuid7};
 use fid_program_rec::life::LifeState;
 use fid_types::Digest;
 use std::collections::BTreeMap;
 
 /// Members of a record, sorted.
-pub const RECORD_KEYS: [&str; 13] = [
+pub const RECORD_KEYS: [&str; 14] = [
     "binding",
     "branch",
     "inputs",
@@ -54,6 +56,7 @@ pub const RECORD_KEYS: [&str; 13] = [
     "program_id",
     "program_version",
     "run_id",
+    "serial",
     "trial",
     "variant",
 ];
@@ -116,6 +119,7 @@ pub struct RunRecord {
     pub(crate) variant: Option<String>,
     pub(crate) inputs: BTreeMap<String, InputDigest>,
     pub(crate) principal: PrincipalRef,
+    pub(crate) serial: Option<String>,
     pub(crate) trial: bool,
     pub(crate) override_deprecated: bool,
     pub(crate) branch: Option<String>,
@@ -179,6 +183,10 @@ impl RunRecord {
     pub fn principal(&self) -> &PrincipalRef {
         &self.principal
     }
+    /// The serial of the part, if the caller gave one ([`fid_program::output`]).
+    pub fn serial(&self) -> Option<&str> {
+        self.serial.as_deref()
+    }
     /// Whether this is a trial run (REQ-005); results of a trial run carry the trial mark.
     pub fn trial(&self) -> bool {
         self.trial
@@ -220,7 +228,7 @@ impl RunRecord {
                 (k.clone(), CValue::Obj(o))
             })
             .collect();
-        let pairs: [(&str, CValue); 13] = [
+        let pairs: [(&str, CValue); 14] = [
             ("binding", binding_to_value(&self.binding)),
             ("branch", opt_str(&self.branch)),
             ("inputs", CValue::Obj(inputs)),
@@ -232,6 +240,7 @@ impl RunRecord {
             ("program_id", s(&self.program_id.to_string())),
             ("program_version", self.program_version.map_or(CValue::Null, |v| CValue::Num(f64::from(v)))),
             ("run_id", s(&self.run_id.to_string())),
+            ("serial", opt_str(&self.serial)),
             ("trial", CValue::Bool(self.trial)),
             ("variant", opt_str(&self.variant)),
         ];
@@ -320,6 +329,10 @@ impl RunRecord {
             variant: opt_text("variant")?,
             inputs,
             principal,
+            serial: match opt_text("serial")? {
+                Some(t) if !is_serial(&t) => return Err(RecordError("serial")),
+                t => t,
+            },
             trial: flag("trial")?,
             override_deprecated: flag("override_deprecated")?,
             branch: opt_text("branch")?,
@@ -331,12 +344,13 @@ impl RunRecord {
 /// The `program.run@1` parameters of `record` (module docs).
 pub fn run_params(record: &RunRecord) -> CValue {
     let inputs = record.inputs.iter().map(|(k, d)| (k.clone(), s(&d.handle))).collect();
-    let pairs: [(&str, CValue); 7] = [
+    let pairs: [(&str, CValue); 8] = [
         ("binding", binding_to_value(&record.binding)),
         ("inputs", CValue::Obj(inputs)),
         ("override_deprecated", CValue::Bool(record.override_deprecated)),
         ("program", s(&record.program_id.to_string())),
         ("program_digest", s(record.program_digest.as_str())),
+        ("serial", opt_str(&record.serial)),
         ("trial", CValue::Bool(record.trial)),
         ("variant", opt_str(&record.variant)),
     ];
@@ -348,6 +362,12 @@ pub fn run_branch(run_id: Uuid7) -> String {
     format!("run/{run_id}")
 }
 
+/// The ID of the stage of run `run_id`: a UUIDv5 under the run ID, so no clock is read.
+pub fn run_stage(run_id: Uuid7) -> String {
+    let space = fid_project::Uuid::from_bytes(*run_id.as_bytes());
+    fid_project::uuid_v5(&space, b"program run stage").to_string()
+}
+
 /// The JSON Schema (2020-12) of a record: the Run entity's fields (module docs).
 pub const RECORD_SCHEMA: &str = r#"{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -355,7 +375,7 @@ pub const RECORD_SCHEMA: &str = r#"{
   "type": "object",
   "additionalProperties": false,
   "required": ["binding", "branch", "inputs", "lifecycle_state", "outcome", "override_deprecated", "principal",
-               "program_digest", "program_id", "program_version", "run_id", "trial", "variant"],
+               "program_digest", "program_id", "program_version", "run_id", "serial", "trial", "variant"],
   "properties": {
     "binding": {"type": "object"},
     "branch": {"type": ["string", "null"], "minLength": 1},
@@ -387,6 +407,7 @@ pub const RECORD_SCHEMA: &str = r#"{
     "program_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
     "program_version": {"type": ["integer", "null"], "minimum": 1, "maximum": 4294967295},
     "run_id": {"type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+    "serial": {"type": ["string", "null"], "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$"},
     "trial": {"type": "boolean"},
     "variant": {"type": ["string", "null"], "minLength": 1, "maxLength": 64}
   }

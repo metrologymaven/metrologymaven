@@ -68,6 +68,7 @@ use fid_project_cmd::tree::TreeState;
 use fid_project_cmd::SharedSource;
 use fid_registry::manifest::ManifestInForce;
 use fid_registry::{Catalogue, CommandDef, PredContext, Undo};
+use fid_run::bus::RUN_STAGE_OPENED;
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -135,13 +136,14 @@ const PROJECT_OPERATIONS: &[&str] = &[
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
 /// fitted features.
-const TREE_EVENTS: [&str; 10] = [
+const TREE_EVENTS: [&str; 11] = [
     ACTIVE_STAGE_SET,
     ELEMENTS_MOVED,
     FEATURE_FITTED,
     GROUP_CREATED,
     POINT_SET_CREATED,
     RENAMED,
+    RUN_STAGE_OPENED,
     STAGES_REORDERED,
     STAGE_ADDED,
     STAGE_REMOVED,
@@ -727,7 +729,15 @@ impl OpenProject {
 
     pub(crate) fn programs(&self, free: &FreeParts, branch: &str) -> crate::programs::Host {
         let history = || Arc::clone(&self.history);
-        crate::programs::Host::over(history(), history(), history(), free, Arc::clone(&self.ids), branch)
+        crate::programs::Host::over(
+            history(),
+            history(),
+            history(),
+            free,
+            Arc::clone(&self.ids),
+            self.namespace,
+            branch,
+        )
     }
 }
 
@@ -1083,6 +1093,11 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.geometry.push(event);
             } else if in_tree(kind) {
                 without_metadata(&event)?;
+                if kind == RUN_STAGE_OPENED {
+                    let first = crate::run_stage::stage_events(event.body());
+                    let first = first.map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
+                    tree.extend(first.map(|(kind, body)| TreeEvent::new(kind, body)));
+                }
                 tree.push(TreeEvent::new(kind, event.body().clone()));
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
@@ -1100,6 +1115,7 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
     crate::interop::register_types(&mut types).map_err(bad)?;
+    crate::run_stage::register_types(&mut types).map_err(bad)?;
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
@@ -1252,6 +1268,11 @@ impl Held {
                 Arc::make_mut(&mut self.geometry).apply(e)?;
             } else if in_tree(kind) {
                 without_metadata(e)?;
+                if kind == RUN_STAGE_OPENED {
+                    for (kind, body) in crate::run_stage::stage_events(e.body()).map_err(|e| invariant(e.code()))? {
+                        tree.push(Event::new(fid_bus::handler::EventType::new(kind)?, body));
+                    }
+                }
                 tree.push(e.clone());
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));

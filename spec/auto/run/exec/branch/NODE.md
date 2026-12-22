@@ -93,6 +93,7 @@ Gives each run its own place: before the first step, it creates a journal branch
 - Agents (open, obligation on `CORE.JRN.BR.NAME` and `CORE.BUS.ROUTE`): `journal.create_branch@1` refuses agent callers and the bus refuses agent commits outside `agent/`, so against today's bus an agent's run setup fails closed with `run_setup_failed`. A rule for agent run branches is needed.
 - Run ledger (AUTO.RUN.BIND): the ledger admits a run only from a `program.run@1` entry carrying `RunStarted` on `run/<run_id>`. With this module the run branch's first entry is the Run entity and that entry comes later; `AUTO.RUN.EXEC.CMD` must commit it on the run branch through the `RunTarget`.
 - Update (2026-12-22, [D-081](../../../../../decisions/D-081-one-run-entity-and-a-synchronous-program-run.md)): on a real project the Run entity is `RunStarted` of `program.run@1`, and `project.finalise_run@1` exists. Both effects are reserved and folded by verified entry origin, which settles the parameter, fold and ledger notes above. The agent run branch rule stays open.
+- Build (2026-12-22, [D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)): REQ-006 and -007 are built: `fid-compose` module `run_stage` (the event and its fold), `fid-program` modules `stage` and `output`, and the step guard in `fid-run` `exec::cmd`. AC-6 to AC-10 have passing tests with a fake presence provider (`crates/fid-compose/tests/programs.rs`). The leaf stays unmarked for the older open criteria above.
 
 ## Children
 

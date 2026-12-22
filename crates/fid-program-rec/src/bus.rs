@@ -28,6 +28,7 @@ use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::principal::{Principal, PrincipalKind};
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_program::stage::RecordedStage;
 use fid_program::{check_in_force, CheckDiag, CheckResult, Module, Program, Uuid7};
 use fid_registry::query::Audience;
 use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
@@ -48,6 +49,8 @@ pub trait ProgramHost: Send + Sync {
     fn branch(&self) -> &str;
     /// Whether this build has a handler for the command `name@major`.
     fn wired(&self, command: &str) -> bool;
+    /// The stage a project has before one is added.
+    fn default_stage(&self) -> Result<RecordedStage, BusError>;
     /// The manifest in force.
     fn manifest(&self) -> &ManifestInForce;
     /// A new UUIDv7 from the project's ID source.
@@ -121,7 +124,7 @@ fn drafts() -> [Draft; 4] {
             description: "Turns every file the steps of a draft program read into a declared program parameter whose default is the recorded file, so the program can run on another part's files.",
             params: r#""expected_digest":DIGEST,"program":ID"#,
             required: r#""expected_digest","program""#,
-            result: r#""draft_digest":DIGEST,"program_id":ID,"report":{"type":"object","additionalProperties":false,"required":["lifted","outcome","step_id","unlifted"],"properties":{"lifted":{"type":"array","items":{"type":"object"}},"outcome":{"enum":["lifted","not_identical"]},"step_id":{"type":["string","null"]},"unlifted":{"type":"array","items":{"type":"object"}}}}"#,
+            result: r#""draft_digest":DIGEST,"program_id":ID,"report":{"type":"object","additionalProperties":false,"required":["lifted","outcome","outputs","step_id","unlifted"],"properties":{"lifted":{"type":"array","items":{"type":"object"}},"outputs":{"type":"array","items":{"type":"object"}},"outcome":{"enum":["lifted","not_identical"]},"step_id":{"type":["string","null"]},"unlifted":{"type":"array","items":{"type":"object"}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,
@@ -239,7 +242,7 @@ pub(crate) fn convert_error(e: &ConvError) -> BusError {
         ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
         ConvError::CommandMissing { .. } => BusError::NotFound(NotFoundReason::UnknownCommand, d),
         ConvError::BadShared(_) => BusError::Validation(ValidationReason::Schema, d),
-        ConvError::RangeEmpty | ConvError::BadEntry(_) | ConvError::Foreign(_) => {
+        ConvError::SeveralStages | ConvError::RangeEmpty | ConvError::BadEntry(_) | ConvError::Foreign(_) => {
             BusError::Precondition(PreconditionReason::False, d)
         }
         ConvError::TooLarge => BusError::Validation(ValidationReason::EffectLimit, d),
@@ -468,7 +471,8 @@ fn run_from_journal(c: &Call<'_>) -> Reply {
     let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
     let path = c.host.history(branch)?;
     let id = c.host.new_id()?;
-    let made = convert(&path, &from, &to, c.text("title"), &c.shared()?, id, &c.manifest()?);
+    let made =
+        convert(&path, (&from, &to), c.text("title"), &c.shared()?, &c.host.default_stage()?, id, &c.manifest()?);
     let made = made.map_err(|e| convert_error(&e))?;
     c.converted(made)
 }

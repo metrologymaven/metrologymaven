@@ -12,6 +12,10 @@
 //! There a text that is no identity is a name: it must be shared, or given earlier by a step that
 //! makes such a thing. A name an expression computes is checked when the step is sent.
 //!
+//! **Stages** (decision D-099). `active` is the run's own stage, and so is the stage the steps were
+//! recorded in ([`crate::stage::RecordedStage`]) where a `stage` or `stages` argument names it. An
+//! import takes no other one ([`STAGE_READ_ONLY`]).
+//!
 //! A file handle (`path_like`) is no element and may hold any text.
 //!
 //! **Every path.** The steps that have certainly run before a step are the intersection over the
@@ -21,6 +25,7 @@
 use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
 use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
 use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements};
+use crate::stage::{is_stage_arg, RecordedStage, ACTIVE, STAGE_READ_ONLY};
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, Manifest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -60,14 +65,20 @@ const STAGES: &[(&str, &str)] = &[("project.add_stage", "label")];
 
 /// The names argument `arg` of `command` asks for with `v`, each with the kind it is of (its place in
 /// [`NAMED`]'s makers). `stages` may be a range `<first>..<last>`.
-pub fn asked_names(command: &str, arg: &str, v: &CValue) -> Vec<Name> {
+///
+/// `active` and the recorded stage `own` are the run's own stage and no name to look up.
+pub fn asked_names(command: &str, arg: &str, v: &CValue, own: Option<&RecordedStage>) -> Vec<Name> {
     let here = |p: &str| p == arg || p.strip_suffix(arg).and_then(|c| c.strip_suffix('.')) == Some(command);
     let (Some((_, makers)), CValue::Str(s)) = (NAMED.iter().find(|(p, _)| here(p)), v) else { return Vec::new() };
     let Some((kind, _)) = makers.first() else { return Vec::new() };
     let parts: Vec<&str> = if arg == "stages" { s.splitn(2, "..").collect() } else { vec![s.as_str()] };
     let world = |t: &str| *makers == FRAMES && t.eq_ignore_ascii_case("world");
     let nil = |t: &str| t.len() >= 32 && t.bytes().all(|b| matches!(b, b'0' | b'-'));
-    let name = |t: &&str| !is_identity(&t.to_ascii_lowercase()) && !world(t) && !nil(t);
+    let mine = |t: &str| {
+        let staged = *makers == STAGES;
+        (staged || arg == "run") && t == ACTIVE || staged && own.is_some_and(|s| s.is(t))
+    };
+    let name = |t: &&str| !mine(t) && !is_identity(&t.to_ascii_lowercase()) && !world(t) && !nil(t);
     parts.into_iter().filter(name).map(|t| ((*kind).to_owned(), t.to_owned())).collect()
 }
 
@@ -82,26 +93,40 @@ pub fn given_name(command: &str, arg: &str, v: &CValue) -> Option<Name> {
 }
 
 /// Whether argument `name` of `def` holds a file handle.
-fn is_file(def: &CommandDef, name: &str) -> bool {
+pub fn is_file(def: &CommandDef, name: &str) -> bool {
     let CValue::Obj(schema) = &def.params_schema else { return false };
     let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
     matches!(props.get(name), Some(CValue::Obj(p)) if p.get("path_like") == Some(&CValue::Bool(true)))
 }
 
-/// The arguments of `def` that may name an element: all but its file handles.
-pub fn without_files(def: &CommandDef, args: &BTreeMap<String, CValue>) -> CValue {
-    CValue::Obj(args.iter().filter(|(k, _)| !is_file(def, k)).map(|(k, v)| (k.clone(), v.clone())).collect())
+/// Whether `v` of argument `name` is the recorded stage.
+fn is_own_stage(name: &str, v: &CValue, own: Option<&RecordedStage>) -> bool {
+    is_stage_arg(name) && matches!((v, own), (CValue::Str(s), Some(own)) if own.is(s))
+}
+
+/// The arguments of `def` that may name an element: all but its file handles and the recorded
+/// stage `own`.
+pub fn naming(def: &CommandDef, args: &BTreeMap<String, CValue>, own: Option<&RecordedStage>) -> CValue {
+    let named = args.iter().filter(|(k, v)| !is_file(def, k) && !is_own_stage(k, v, own));
+    CValue::Obj(named.map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// Whether argument `arg` of `command` says where the command writes, and `v` is a stage that is
+/// not the run's own.
+pub fn writes_elsewhere(command: &str, arg: &str, v: &CValue, own: Option<&RecordedStage>) -> bool {
+    let active = matches!(v, CValue::Str(s) if s == ACTIVE) || *v == CValue::Null;
+    command.starts_with("import.") && arg == "stage" && !active && !is_own_stage(arg, v, own)
 }
 
 /// What a step names: the identities a link may replace, and those it may not.
-fn uses(step: &Step, manifest: &Manifest) -> (BTreeSet<String>, BTreeSet<String>) {
+fn uses(step: &Step, manifest: &Manifest, own: Option<&RecordedStage>) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut all, mut fixed) = (BTreeSet::new(), BTreeSet::new());
     match &step.kind {
         StepKind::Invoke { command, major, args, .. } => {
             let def = manifest.commands.get(&CommandRef { id: command.clone(), major: *major });
             for (name, a) in args {
                 if let Arg::Literal(v) = a {
-                    if !def.is_some_and(|d| is_file(d, name)) {
+                    if !def.is_some_and(|d| is_file(d, name)) && !is_own_stage(name, v, own) {
                         identities(v, &mut all);
                         fixed_identities(v, &mut fixed);
                     }
@@ -178,7 +203,7 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
         }
     }
     for s in &steps {
-        let (all, fixed) = uses(s, manifest);
+        let (all, fixed) = uses(s, manifest, elements.stage.as_ref());
         for id in all.difference(&elements.shared) {
             match elements.linked.get(id) {
                 Some(l) if !fixed.contains(id) && invokes.contains(&l.step) => {
@@ -193,7 +218,10 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
     }
     for s in &steps {
         for (command, arg, v) in literals(s) {
-            for name in asked_names(&command, &arg, &v) {
+            if writes_elsewhere(&command, &arg, &v, elements.stage.as_ref()) {
+                out.push((Some(s.step_id), STAGE_READ_ONLY, vec![arg.clone()]));
+            }
+            for name in asked_names(&command, &arg, &v, elements.stage.as_ref()) {
                 match givers.get(&name) {
                     _ if elements.shared.contains(&name.1) => {}
                     Some(by) => wanted.push((s.step_id, name.1, by.clone())),

@@ -6,7 +6,8 @@
 //! two commands here are its first and last entry on the run's branch:
 //!
 //! - **`program.run@1`** on `run/<run_id>` prepares the run again under the principal of the call
-//!   ([`prepare_run`]) and returns its `RunStarted` event, the Run entity. The parameters must be
+//!   ([`prepare_run`]) and returns its `RunStarted` event, the Run entity, and `RunStageOpened`, which gives the run
+//!   its own stage (decision D-099). The parameters must be
 //!   exactly the run's ([`crate::run_params`]), and [`RunLedger::precommit`] judges the event as the fold
 //!   will. On any other branch only a **dry run** is answered: the same checks, with a new run ID
 //!   and no branch in the record. The host starts with one, so that a refused run leaves nothing
@@ -21,7 +22,7 @@ use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
     prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
-use crate::record::{run_branch, Outcome, RunRecord};
+use crate::record::{run_branch, run_stage, Outcome, RunRecord};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
 use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{
@@ -30,13 +31,15 @@ use fid_bus::handler::{
 use fid_bus::policy::projection::params_commitment;
 use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
+use fid_program::interp::links::Elements;
+use fid_program::output::{is_serial, wants_serial};
 use fid_program::{binding_from_value, Binding, BoundValue, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
 use fid_program_rec::state::{EntryMeta, ProgramState};
-use fid_registry::{CommandDef, DefError};
+use fid_registry::{CommandDef, DefError, Manifest};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -46,6 +49,8 @@ pub const PROGRAM_RUN: &str = "program.run@1";
 pub const RUN_FINISHED: &str = "RunFinished";
 /// The two event types the runs of a branch are folded from.
 pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
+/// The event that opens the run's stage, in the entry of [`RUN_STARTED`] (decision D-099).
+pub const RUN_STAGE_OPENED: &str = "RunStageOpened";
 
 const RUN_DEF: &str = r#"{
  "id":"program.run","major":1,"title":"Run program",
@@ -56,9 +61,10 @@ const RUN_DEF: &str = r#"{
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
+  "serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$","description":"The serial of the part. It stands for {serial} in the names of the files the program writes."},
   "trial":{"type":"boolean","description":"Mark the run as a trial."},
   "variant":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"A named variant of the program's part family."}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["branch","program_digest","program_version","run_id"],"properties":{
+ "result_schema":{"type":"object","additionalProperties":false,"required":["branch","program_digest","program_version","run_id","stage"],"properties":{
   "branch":{"type":"string"},
   "program_digest":{"type":"string","description":"The version that ran."},
   "program_version":{"type":["integer","null"],"description":"Its number; null for a draft."},
@@ -66,9 +72,10 @@ const RUN_DEF: &str = r#"{
   "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
+  "stage":{"type":"string","description":"The stage of the run, which holds its results."},
   "steps_run":{"type":"integer","minimum":0}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
- "preconditions":[],"effects":["RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
+ "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
 const FINALISE_DEF: &str = r#"{
@@ -107,6 +114,15 @@ pub trait RunProject: ProgramHost {
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
     fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError>;
+    /// The [`RUN_STAGE_OPENED`] event of a run that starts at the state `view`: a stage
+    /// [`crate::run_stage`] with the label `run/<run_id>` becomes the active one, and those of the
+    /// `shared` elements that are current in the stage in use have the same values in it.
+    fn open_stage(
+        &self,
+        view: &dyn StateView,
+        record: &RunRecord,
+        shared: &BTreeSet<String>,
+    ) -> Result<Event, BusError>;
 }
 
 pub(crate) fn schema(e: &dyn std::fmt::Display) -> BusError {
@@ -147,6 +163,7 @@ pub struct Request {
     pub variant: Option<String>,
     /// The files named apart from the binding, by parameter.
     pub inputs: BTreeMap<String, String>,
+    pub serial: Option<String>,
     pub flags: RunFlags,
 }
 
@@ -170,8 +187,12 @@ impl Request {
                 inputs.insert(param.clone(), handle.to_owned());
             }
         }
+        let serial = text(o.get("serial")).map(str::to_owned);
+        if serial.as_deref().is_some_and(|s| !is_serial(s)) {
+            return Err(schema(&"serial is no serial"));
+        }
         let flags = RunFlags { trial: flag("trial"), override_deprecated: flag("override_deprecated") };
-        Ok(Request { program, digest, binding, variant, inputs, flags })
+        Ok(Request { program, digest, binding, variant, inputs, serial, flags })
     }
 }
 
@@ -181,6 +202,19 @@ impl InputSource for Files<'_> {
     fn open(&self, principal: &Principal, param: &str, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         self.0.open_input(principal, param, handle).map(|r| r as Box<dyn Read>)
     }
+}
+
+/// The elements a program version shares.
+fn shared_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
+    let (id, digest) = (record.program_id(), record.program_digest());
+    let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).map(|p| p.meta.clone());
+    let stored = || Some(fid_program::Program::parse(bytes_of(state, id, &digest)?).ok()?.meta);
+    let meta = draft.or_else(stored).ok_or_else(|| invariant("the program version is gone"))?;
+    Elements::read(&meta).map(|e| e.shared).map_err(schema_text)
+}
+
+fn schema_text(e: &'static str) -> BusError {
+    schema(&e)
 }
 
 /// The one run ID of a preparation.
@@ -254,7 +288,18 @@ pub fn plan(
         inputs: &Files(project),
         run_ids: &mut ids,
     };
-    let plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
+    let parsed = match (draft, bytes_of(state, request.program, &digest)) {
+        (Some(p), _) => Some(p.clone()),
+        (None, bytes) => bytes.and_then(|b| fid_program::Program::parse(b).ok()),
+    };
+    let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
+    if request.serial.is_none() {
+        let known = Manifest::from_json(&manifest.export().bytes).map_err(|e| invariant(&e.to_string()))?;
+        if parsed.is_some_and(|p| wants_serial(&p, &known)) {
+            return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
+        }
+    }
+    plan.record.serial.clone_from(&request.serial);
     if request.variant.is_some() && !request.binding.is_empty() && *plan.record.binding() != request.binding {
         return Err(schema(&"binding_invalid: give a variant or a binding, not two different ones"));
     }
@@ -357,6 +402,7 @@ impl Start {
         let record = plan(project, &state, ctx.principal(), &request, run_id)?.record;
         let record = if own.is_some() { record.with_branch(branch) } else { record };
         let event = run_started(&record)?;
+        let stage = project.open_stage(view, &record, &shared_by(&state, &record)?)?;
         if own.is_some() {
             if runs_at(project, view, run_id)?.is_some() {
                 return Err(BusError::Conflict(ConflictReason::IdCollision, Detail::new("the run is started already")));
@@ -371,8 +417,9 @@ impl Start {
             ("program_digest".to_owned(), digest),
             ("program_version".to_owned(), version),
             ("run_id".to_owned(), CValue::Str(run_id.to_string())),
+            ("stage".to_owned(), CValue::Str(run_stage(run_id))),
         ]);
-        Ok(HandlerOutcome::with_result(vec![event], Some(CValue::Obj(result))))
+        Ok(HandlerOutcome::with_result(vec![event, stage], Some(CValue::Obj(result))))
     }
 }
 

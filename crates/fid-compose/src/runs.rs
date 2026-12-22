@@ -39,8 +39,8 @@ use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH}
 use fid_run::bus::{bytes_of, runs_at, version_of, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::{
-    execute_run, open_run_target, run_params, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan,
-    RunRecord,
+    execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
+    RunPlan, RunRecord,
 };
 use fid_types::CommandId;
 use std::cell::RefCell;
@@ -175,9 +175,14 @@ impl RunDesk for Quiet {
 fn planned(result: &CValue) -> Option<RunRecord> {
     let CValue::Obj(o) = result else { return None };
     let Some(CValue::Arr(events)) = o.get("events") else { return None };
-    let [CValue::Obj(event)] = events.as_slice() else { return None };
-    let Some(CValue::Obj(body)) = event.get("body") else { return None };
-    RunRecord::from_value(body.get("record")?).ok()
+    let record = |e: &CValue| match e {
+        CValue::Obj(e) => match e.get("body") {
+            Some(CValue::Obj(body)) => body.get("record").cloned(),
+            _ => None,
+        },
+        _ => None,
+    };
+    RunRecord::from_value(&events.iter().find_map(record)?).ok()
 }
 
 /// Whether `call` is one that runs programs, so that [`run`] answers it.
@@ -353,6 +358,7 @@ fn answer(branch: &str, (digest, version): (CValue, CValue), o: &RunOutcome) -> 
         ("program_digest", digest),
         ("program_version", version),
         ("run_id", text(&o.run_id.to_string())),
+        ("stage", text(&run_stage(o.run_id))),
         ("steps_run", CValue::Num(o.steps_run as f64)),
     ])
 }

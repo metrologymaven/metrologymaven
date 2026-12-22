@@ -19,6 +19,11 @@
 //! the place a link of the program names, or new in what this run's own entries and reads returned. Any other stops the run with `foreign_element`:
 //! it may be the part the program was recorded on.
 //!
+//! **Stage and files** (decision D-099). Every step's final arguments are checked and completed: a
+//! command that does not keep to the active stage is not sent (`not_stage_bound`), the recorded
+//! stage becomes the run's own, an import into another one is `stage_read_only`, and `{run}` and
+//! `{serial}` are replaced in the files a command writes.
+//!
 //! **Operator steps.** Only a person answers them (D-031): the run of any other principal stops at
 //! the step with `human_required`. [`RunHost::operator`] is asked for the answer; a host without an
 //! operator stops the run with `operator_unavailable`.
@@ -36,7 +41,7 @@ use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
-use crate::record::RunRecord;
+use crate::record::{run_stage, RunRecord};
 use fid_bus::error::BusError;
 use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
@@ -45,14 +50,16 @@ use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
-use fid_program::interp::links::{identities, Elements, Link};
+use fid_program::interp::links::{identities, is_identity, Elements, Link};
 use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::refs::{asked_names, given_name, without_files, Name, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::output::resolve;
+use fid_program::refs::{asked_names, given_name, is_file, naming, writes_elsewhere, Name, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::stage::{is_stage_arg, unbound, Given, RecordedStage, NOT_STAGE_BOUND, STAGE_READ_ONLY};
 use fid_program::{Program, Uuid7};
-use fid_registry::{CommandRef, Manifest};
+use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -181,6 +188,52 @@ struct TargetBus<'a> {
     manifest: &'a Manifest,
     program: String,
     elements: Own,
+    stage: OwnStage,
+}
+
+/// The stage of the run and what else stands for something of the run (decision D-099).
+struct OwnStage {
+    id: String,
+    recorded: Option<RecordedStage>,
+    run: String,
+    serial: Option<String>,
+}
+
+impl OwnStage {
+    /// The arguments with the run's stage for the recorded one, and the run and the serial in the
+    /// files the command writes. `Err` holds the code and the message of a step no run sends.
+    fn args(&self, command: &str, def: Option<&CommandDef>, args: &CValue) -> Result<CValue, (&'static str, String)> {
+        let CValue::Obj(args) = args else { return Ok(args.clone()) };
+        let given = |name: &str| args.get(name).map_or(Given::Missing, Given::Value);
+        if let Some(why) = unbound(command, &given) {
+            return Err((NOT_STAGE_BOUND, format!("{command}: {why}")));
+        }
+        let mut out = args.clone();
+        for (name, v) in &mut out {
+            if writes_elsewhere(command, name, v, self.recorded.as_ref())
+                && !matches!(v, CValue::Str(s) if *s == self.id)
+            {
+                return Err((STAGE_READ_ONLY, format!("{command} may write into the run's own stage only")));
+            }
+            let CValue::Str(s) = v else { continue };
+            if is_stage_arg(name) && self.recorded.as_ref().is_some_and(|r| r.is(s)) {
+                *s = self.id.clone();
+            } else if def.is_some_and(|d| d.fs_effect == FsEffect::WriteRoot && is_file(d, name)) {
+                let file = resolve(s, &self.run, self.serial.as_deref());
+                *s = file.ok_or(("serial_missing", format!("{name} names the serial, and the run has none")))?;
+            }
+        }
+        Ok(CValue::Obj(out))
+    }
+
+    /// Whether an event says that it wrote into another stage.
+    fn left(&self, events: &[CValue]) -> bool {
+        let member = |v: &CValue, k: &str| if let CValue::Obj(o) = v { o.get(k).cloned() } else { None };
+        events.iter().filter_map(|e| member(e, "body")).any(|body| {
+            let stage = member(&body, "record").and_then(|r| member(&r, "stage")).or_else(|| member(&body, "stage"));
+            matches!(stage, Some(CValue::Str(s)) if is_identity(&s) && s != self.id)
+        })
+    }
 }
 
 /// The elements a run may name (module docs), each as its digits alone: a frame and an element
@@ -219,7 +272,7 @@ impl Own {
     fn new(program: &Program, record: &RunRecord, before: &BTreeSet<String>) -> Result<Own, &'static str> {
         let elements = Elements::read(&program.meta)?;
         let mut own = Own {
-            allowed: elements.shared.iter().map(|i| digits(i)).collect(),
+            allowed: elements.shared.iter().chain([&run_stage(record.run_id())]).map(|i| digits(i)).collect(),
             before: before.iter().map(|i| digits(i)).collect(),
             links: elements.by_step(),
             given: elements.shared,
@@ -257,7 +310,7 @@ impl Own {
 
     fn foreign(&self, command: &str, args: &BTreeMap<String, CValue>, elements: &CValue) -> Option<String> {
         let unknown = |n: &Name| !self.given.contains(&n.1) && !self.names.contains(n);
-        let name = args.iter().flat_map(|(k, v)| asked_names(command, k, v)).find(unknown);
+        let name = args.iter().flat_map(|(k, v)| asked_names(command, k, v, None)).find(unknown);
         named(elements).find(|i| !self.allowed.contains(&digits(i))).or(name.map(|n| n.1))
     }
 }
@@ -278,15 +331,20 @@ fn hex(bytes: &[u8]) -> String {
 impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
+        let def = self.manifest.commands.get(&key);
+        let sent = match self.stage.args(step.command.name(), def, &step.args) {
+            Ok(sent) => sent,
+            Err((code, what)) => return StepReply::Failed { code: code.to_owned(), detail: message(&what) },
+        };
         let empty = BTreeMap::new();
-        let args = if let CValue::Obj(args) = &step.args { args } else { &empty };
-        let elements = self.manifest.commands.get(&key).map(|def| without_files(def, args));
-        let foreign = self.elements.foreign(step.command.name(), args, elements.as_ref().unwrap_or(&step.args));
+        let args = if let CValue::Obj(args) = &sent { args } else { &empty };
+        let elements = def.map(|def| naming(def, args, None));
+        let foreign = self.elements.foreign(step.command.name(), args, elements.as_ref().unwrap_or(&sent));
         if let Some(id) = foreign {
             let what = format!("{id} is neither made by this run nor shared, bound or answered");
             return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
         }
-        let mut inv = Invocation::new(step.command.clone(), step.args.clone());
+        let mut inv = Invocation::new(step.command.clone(), sent.clone());
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
         inv.program_step = Some(ProgramStepRef { program: self.program.clone(), step: step.step.step_id.to_string() });
         match self.target.commit(self.bus, &step.branch, &inv) {
@@ -303,6 +361,10 @@ impl StepBus for TargetBus<'_> {
                 };
                 let events: Vec<CValue> = events.iter().map(event).collect();
                 self.elements.entry(step.step.step_id, &events);
+                if self.stage.left(&events) {
+                    let what = "the step wrote into a stage that is not the run's own";
+                    return StepReply::Failed { code: STAGE_READ_ONLY.to_owned(), detail: message(what) };
+                }
                 match entry {
                     Some(hash) => StepReply::Committed { entry: Some(hash.to_string()), result, events },
                     None => StepReply::Computed { result },
@@ -338,6 +400,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         principal: target.principal().reference(),
         branch: target.branch().to_owned(),
     };
+    let recorded = Program::parse(program).ok().and_then(|p| RecordedStage::read(&p.meta).ok().flatten());
     let elements = match bus.known_identities() {
         Ok(before) => Program::parse(program)
             .map_err(|e| (e.code().to_owned(), CValue::Null))
@@ -364,13 +427,19 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         cancel: cancel.clone(),
         recorded_inputs: None,
     });
+    let stage = OwnStage {
+        id: run_stage(target.run_id()),
+        recorded,
+        run: target.run_id().to_string(),
+        serial: plan.record.serial().map(str::to_owned),
+    };
     let mut run = match started {
         Ok(run) => run,
         Err(e) => return not_started((e.code().to_owned(), start_detail(&e))),
     };
     let place: BTreeMap<Uuid7, usize> =
         plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
-    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements };
+    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements, stage };
     let mut last = None;
     let end = loop {
         match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {

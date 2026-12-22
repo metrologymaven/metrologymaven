@@ -55,5 +55,6 @@ pub use prepare::{
     RunPlan,
 };
 pub use record::{
-    record_schema, run_branch, run_params, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS, RECORD_SCHEMA,
+    record_schema, run_branch, run_params, run_stage, InputDigest, Outcome, RecordError, RunRecord, RECORD_KEYS,
+    RECORD_SCHEMA,
 };

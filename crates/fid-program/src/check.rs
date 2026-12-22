@@ -97,6 +97,9 @@ use crate::family::{BindingError, Family};
 use crate::flow::{analyse_flow, iteration_limits, FlowCode, FlowDiag, Severity};
 use crate::fmt::{Arg, Program, ProgramError, Step, StepKind, Uuid7};
 use crate::oper::{FieldError, OperatorDescriptor};
+use crate::output;
+use crate::refs::is_file;
+use crate::stage::{self, Given, NOT_STAGE_BOUND};
 use crate::Span;
 use fid_bus::error::BusError;
 use fid_bus::unit::{normalise_value, Normalised};
@@ -104,7 +107,7 @@ use fid_bus::validate::{Compiled, Hooks, RefLookup, Token};
 use fid_canon::{digest_bytes, CValue};
 use fid_registry::query::Audience;
 use fid_registry::{
-    CommandDef, CommandRef, DefError, Manifest, ManifestError, ManifestInForce, QuantityCatalogue, State,
+    CommandDef, CommandRef, DefError, FsEffect, Manifest, ManifestError, ManifestInForce, QuantityCatalogue, State,
 };
 use fid_types::{Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
@@ -179,6 +182,10 @@ pub const DEPRECATED_COMMAND: &str = "deprecated_command";
 
 /// See [`UNKNOWN_COMMAND`]. A command no run may issue ([`run_may_issue`]).
 pub const COMMAND_NOT_ALLOWED: &str = "command_not_allowed";
+
+/// See [`UNKNOWN_COMMAND`]. A step writes the same file in every run, and no file is ever replaced,
+/// so a second run stops there ([`output`]).
+pub const FIXED_OUTPUT: &str = "fixed_output";
 
 /// Whether a step of a run may issue the command `name`: never one of the domains `journal`,
 /// `program` and `script` (a run manages no branches, starts no other run and changes no program),
@@ -659,6 +666,23 @@ impl Checker<'_> {
         if !run_may_issue(command) {
             let names = vec![label.clone()];
             out.push(diag(Some(step), None, None, Module::Check, COMMAND_NOT_ALLOWED, Severity::Error, names));
+        }
+        let given = |name: &str| match args.get(name) {
+            None => Given::Missing,
+            Some(Arg::Expr(_)) => Given::Later,
+            Some(Arg::Literal(v)) => Given::Value(v),
+        };
+        if let Some(why) = stage::unbound(command, &given) {
+            let names = vec![label.clone(), why.to_owned()];
+            out.push(diag(Some(step), None, None, Module::Check, NOT_STAGE_BOUND, Severity::Error, names));
+        }
+        if def.fs_effect == FsEffect::WriteRoot {
+            for (name, a) in args.iter().filter(|(name, _)| is_file(def, name)) {
+                if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
+                    let names = vec![name.clone()];
+                    out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
+                }
+            }
         }
         if state == Some(State::Deprecated) {
             let mut names = vec![label];

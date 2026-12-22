@@ -16,6 +16,8 @@ fid-canon = { path = "../fid-canon" }
 # The journal's entry origin (kind, command, class, branch, adding stage) and `main`
 # (CORE.JRN.BR.NAME). Layer model; default features only (no storage).
 fid-journal = { path = "../fid-journal" }
+# The derived ID of a run's stage (CORE.PRJ.CONT.ID). Layer model.
+fid-project = { path = "../fid-project" }
 # Program documents, step IDs and part-family binding checks (AUTO.PROG.FMT, AUTO.PROG.FAMILY).
 # Layer services.
 fid-program = { path = "../fid-program" }

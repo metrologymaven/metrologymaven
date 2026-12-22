@@ -3,8 +3,11 @@
 //! [`lift`] turns every distinct file a recorded step reads into one declared `data_handle`
 //! parameter whose default is the recorded handle, and every use into a reference to it. Bound to
 //! another file, the same program then runs on the next part. A data handle is a literal string of
-//! a `path_like` parameter of a command that reads files (`fs_effect` `read_root`); the target of
-//! an export is written, not read, and stays literal.
+//! a `path_like` parameter of a command that reads files (`fs_effect` `read_root`).
+//!
+//! A file that a step **writes** stays a literal, and `-{run}` goes before its extension unless it
+//! has a placeholder already ([`fid_program::output`]): an export never replaces a file, so a fixed
+//! name would let the program run once.
 //!
 //! Parameters are named `input_1`, `input_2`, ... in order of first use, skipping every name the
 //! program already uses; a handle that is already the default of a `data_handle` parameter uses
@@ -12,12 +15,14 @@
 //!
 //! **Identity check.** The lifted program must send exactly the recorded arguments with its
 //! default binding. [`LiftReplay`] is that check: [`SameArguments`] compares every step's
-//! arguments, defaults put in, with the recorded ones. If a step differs the lifting is dropped
+//! arguments, defaults put in, with the recorded ones, before the written files get their run. If a step differs the lifting is dropped
 //! and the report says `not_identical` at that step. A full exact replay from the start of the
 //! range needs `CORE.RPL`'s replay behind the bus.
 
 use crate::draft::{obj, text_of};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_program::output;
+use fid_program::refs::is_file;
 use fid_program::{Arg, Program, Step, StepKind, Uuid7};
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,6 +48,8 @@ pub enum LiftOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiftReport {
     pub lifted: Vec<Lifted>,
+    /// Written files that got the run into their name: step, argument and the new handle.
+    pub outputs: Vec<(Uuid7, String, String)>,
     /// Literal arguments left as they are: step and argument, in document order.
     pub unlifted: Vec<(Uuid7, String)>,
     pub outcome: LiftOutcome,
@@ -53,13 +60,17 @@ fn s(v: &str) -> CValue {
 }
 
 impl LiftReport {
-    /// `{"lifted", "outcome", "step_id", "unlifted"}`.
+    /// `{"lifted", "outcome", "outputs", "step_id", "unlifted"}`.
     pub fn to_value(&self) -> CValue {
         let lifted = self.lifted.iter().map(|l| {
             let uses = l.uses.iter().map(|u| s(&u.to_string())).collect();
             obj([("default", s(&l.default)), ("param", s(&l.param)), ("uses", CValue::Arr(uses))])
         });
         let unlifted = self.unlifted.iter().map(|(id, p)| obj([("param", s(p)), ("step_id", s(&id.to_string()))]));
+        let outputs = self
+            .outputs
+            .iter()
+            .map(|(id, p, file)| obj([("file", s(file)), ("param", s(p)), ("step_id", s(&id.to_string()))]));
         let (outcome, step) = match self.outcome {
             LiftOutcome::Lifted => ("lifted", CValue::Null),
             LiftOutcome::NotIdentical(id) => ("not_identical", s(&id.to_string())),
@@ -67,6 +78,7 @@ impl LiftReport {
         obj([
             ("lifted", CValue::Arr(lifted.collect())),
             ("outcome", s(outcome)),
+            ("outputs", CValue::Arr(outputs.collect())),
             ("step_id", step),
             ("unlifted", CValue::Arr(unlifted.collect())),
         ])
@@ -168,10 +180,7 @@ pub(crate) fn each_step_mut(p: &mut Program, f: &mut dyn FnMut(&mut Step)) {
 
 /// Whether `arg` of `def` names a file the command reads.
 fn reads_file(def: &CommandDef, arg: &str) -> bool {
-    let CValue::Obj(schema) = &def.params_schema else { return false };
-    let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
-    def.fs_effect == FsEffect::ReadRoot
-        && matches!(props.get(arg), Some(CValue::Obj(p)) if p.get("path_like") == Some(&CValue::Bool(true)))
+    def.fs_effect == FsEffect::ReadRoot && is_file(def, arg)
 }
 
 /// Every name the program declares.
@@ -255,14 +264,39 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
                 all.extend(literal.map(|(n, _)| (s.step_id, n.clone())));
             }
         });
-        let report = LiftReport { lifted: Vec::new(), unlifted: all, outcome: LiftOutcome::NotIdentical(step) };
+        let report = LiftReport {
+            lifted: Vec::new(),
+            outputs: Vec::new(),
+            unlifted: all,
+            outcome: LiftOutcome::NotIdentical(step),
+        };
         return (program.clone(), Vec::new(), report);
     }
-    let mut written: Vec<Uuid7> = Vec::new();
-    for (id, _) in uses.keys() {
-        if written.last() != Some(id) {
-            written.push(*id);
+    let mut outputs = Vec::new();
+    each_step(program, &mut |step| {
+        let StepKind::Invoke { command, major, args, .. } = &step.kind else { return };
+        let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
+        for (name, arg) in args.iter().filter(|(n, _)| def.fs_effect == FsEffect::WriteRoot && is_file(def, n)) {
+            if let Arg::Literal(CValue::Str(file)) = arg {
+                if !output::has_placeholder(file) {
+                    outputs.push((step.step_id, name.clone(), output::per_run(file)));
+                }
+            }
         }
-    }
-    (out, written, LiftReport { lifted, unlifted, outcome: LiftOutcome::Lifted })
+    });
+    let renamed: BTreeMap<(Uuid7, &str), &str> =
+        outputs.iter().map(|(id, name, file)| ((*id, name.as_str()), file.as_str())).collect();
+    each_step_mut(&mut out, &mut |step| {
+        let id = step.step_id;
+        if let StepKind::Invoke { args, .. } = &mut step.kind {
+            for (name, arg) in args {
+                if let Some(file) = renamed.get(&(id, name.as_str())) {
+                    *arg = Arg::Literal(s(file));
+                }
+            }
+        }
+    });
+    unlifted.retain(|(id, name)| !renamed.contains_key(&(*id, name.as_str())));
+    let steps: BTreeSet<Uuid7> = uses.keys().map(|k| k.0).chain(outputs.iter().map(|o| o.0)).collect();
+    (out, steps.into_iter().collect(), LiftReport { lifted, outputs, unlifted, outcome: LiftOutcome::Lifted })
 }

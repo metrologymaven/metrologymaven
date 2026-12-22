@@ -23,11 +23,12 @@
 //! while it was paused, or was chosen by the caller. The program would then work on the recorded
 //! part, so the conversion is refused (`foreign_element`) unless the caller lists it as shared.
 
-use crate::draft::{obj, StepSource, WrittenStep};
+use crate::draft::{obj, text_of, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
 use fid_program::interp::links::{fixed_identities, identities, places, Elements, Link, MAX_LINKS};
-use fid_program::refs::{asked_names, given_name, without_files, Name};
+use fid_program::refs::{asked_names, given_name, naming, Name};
+use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
 use fid_registry::{CommandRef, Manifest};
 use fid_types::{Digest, SideEffect};
@@ -79,6 +80,8 @@ pub enum ConvError {
     BadEntry(Digest),
     /// `foreign_element`: these identities are not made by the program and not listed as shared.
     Foreign(BTreeSet<String>),
+    /// `several_stages`: the steps were recorded in more than one stage.
+    SeveralStages,
     /// `bad_shared`: no step uses what is listed as shared.
     BadShared(String),
 }
@@ -93,6 +96,7 @@ impl ConvError {
             ConvError::TooLarge => "range_too_large",
             ConvError::BadEntry(_) => "bad_entry",
             ConvError::Foreign(_) => "foreign_element",
+            ConvError::SeveralStages => "several_stages",
             ConvError::BadShared(_) => "bad_shared",
         }
     }
@@ -111,6 +115,7 @@ impl fmt::Display for ConvError {
             }
             ConvError::BadShared(id) => write!(f, "{code}: no step uses {id}"),
             ConvError::BadEntry(e) => write!(f, "{code}: {}", e.as_str()),
+            ConvError::SeveralStages => write!(f, "{code}: a program is recorded in one stage"),
             ConvError::RangeEmpty | ConvError::TooLarge => f.write_str(code),
         }
     }
@@ -118,11 +123,48 @@ impl fmt::Display for ConvError {
 
 impl std::error::Error for ConvError {}
 
+/// The stage in use along a path of commands, from the events that add and switch stages.
+struct StageInUse {
+    now: RecordedStage,
+    labels: BTreeMap<String, String>,
+}
+
+impl StageInUse {
+    fn new(default: &RecordedStage) -> StageInUse {
+        let labels = BTreeMap::from([(default.id.clone(), default.label.clone())]);
+        StageInUse { now: default.clone(), labels }
+    }
+
+    fn after(&mut self, events: &[CValue]) {
+        for e in events {
+            let CValue::Obj(e) = e else { continue };
+            let (Some(CValue::Str(kind)), Some(CValue::Obj(body))) = (e.get("type"), e.get("body")) else { continue };
+            let text = |k: &str| body.get(k).and_then(text_of);
+            if let ("StageAdded" | "RunStageOpened", Some(id), Some(label)) = (kind.as_str(), text("id"), text("label"))
+            {
+                self.labels.insert(id.to_owned(), label.to_owned());
+            }
+            let active = match kind.as_str() {
+                "ActiveStageSet" => text("stage"),
+                "RunStageOpened" => text("id"),
+                "StageAdded" if body.get("adopts") != Some(&CValue::Null) => text("id"),
+                _ => None,
+            };
+            if let Some(id) = active {
+                let label = self.labels.get(id).cloned().unwrap_or_default();
+                self.now = RecordedStage { id: id.to_owned(), label };
+            }
+        }
+    }
+}
+
 fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
     let domain = c.command.split('.').next().unwrap_or_default();
     match (c.class, domain) {
         (SideEffect::W1 | SideEffect::W2, "program" | "script") => Some("program_command"),
         (SideEffect::W1 | SideEffect::W2, "journal") => Some("branch_command"),
+        // A run has its own stage. Steps on both sides of a switch are `several_stages`.
+        (SideEffect::W1 | SideEffect::W2, _) if STAGE_COMMANDS.contains(&c.command.as_str()) => Some("stage_command"),
         // What a run itself writes, such as a batch's note.
         (SideEffect::W1 | SideEffect::W2, _) if !fid_program::check::run_may_issue(&c.command) => {
             Some("program_command")
@@ -146,10 +188,10 @@ pub fn step_id(program: Uuid7, entry: &Digest) -> Uuid7 {
 /// head in order, into the draft `program_id` (module docs).
 pub fn convert(
     path: &[RecordedCommand],
-    from: &Digest,
-    to: &Digest,
+    (from, to): (&Digest, &Digest),
     title: Option<&str>,
     shared: &[String],
+    default_stage: &RecordedStage,
     program_id: Uuid7,
     manifest: &Manifest,
 ) -> Result<Converted, ConvError> {
@@ -159,7 +201,7 @@ pub fn convert(
     if last < first {
         return Err(ConvError::BadRange("the range ends before it starts"));
     }
-    convert_if(path, &|i, _| (first..=last).contains(&i), title, shared, program_id, manifest)
+    convert_if(path, &|i, _| (first..=last).contains(&i), title, shared, default_stage, program_id, manifest)
 }
 
 /// [`convert`] for the commands of `path` that `within` picks by place.
@@ -168,6 +210,7 @@ pub(crate) fn convert_if(
     within: &dyn Fn(usize, &RecordedCommand) -> bool,
     title: Option<&str>,
     shared: &[String],
+    default_stage: &RecordedStage,
     program_id: Uuid7,
     manifest: &Manifest,
 ) -> Result<Converted, ConvError> {
@@ -178,6 +221,8 @@ pub(crate) fn convert_if(
     // The places in the events of a kept command, once a later one needs them.
     let mut placed: BTreeMap<usize, BTreeMap<String, Link>> = BTreeMap::new();
     let (mut names, mut used): (BTreeSet<Name>, BTreeSet<String>) = Default::default();
+    let mut stage = StageInUse::new(default_stage);
+    let mut recorded_in: Option<RecordedStage> = None;
     let (mut main, mut steps, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for (i, c) in path.iter().enumerate() {
         let inside = within(i, c);
@@ -195,9 +240,13 @@ pub(crate) fn convert_if(
                     entry: c.entry,
                     command: format!("{}@{}", c.command, c.major),
                 })?;
+                if recorded_in.get_or_insert_with(|| stage.now.clone()).id != stage.now.id {
+                    return Err(ConvError::SeveralStages);
+                }
+                let own = Some(&stage.now);
                 let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
                 let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
-                let elements_of = without_files(def, args);
+                let elements_of = naming(def, args, own);
                 identities(&elements_of, &mut named);
                 fixed_identities(&elements_of, &mut fixed);
                 used.extend(named.intersection(&elements.shared).cloned());
@@ -219,12 +268,15 @@ pub(crate) fn convert_if(
                         }
                     }
                 }
-                for name in args.iter().flat_map(|(k, v)| asked_names(&c.command, k, v)) {
+                for name in args.iter().flat_map(|(k, v)| asked_names(&c.command, k, v, own)) {
                     if elements.shared.contains(&name.1) {
                         used.insert(name.1);
                     } else if !names.contains(&name) {
                         foreign.insert(name.1);
                     }
+                }
+                if args.iter().any(|(k, v)| is_stage_arg(k) && text_of(v).is_some_and(|v| stage.now.is(v))) {
+                    elements.stage = Some(stage.now.clone());
                 }
                 names.extend(args.iter().filter_map(|(k, v)| given_name(&c.command, k, v)));
                 Some(args)
@@ -235,6 +287,7 @@ pub(crate) fn convert_if(
             }
             (false, _) => None,
         };
+        stage.after(&c.events);
         for g in given {
             seen.entry(g).or_insert(None);
         }

@@ -40,7 +40,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 
 ### Stages a program names
 
-6. The conversion writes `meta.recorded_stage` (`{"id", "label"}`), the stage the steps were recorded in. Steps recorded in several stages refuse the conversion. Where a step names this stage, by ID or label, the run sends its own stage.
+6. If a step names the stage the steps were recorded in, the conversion writes it into `meta.recorded_stage` (`{"id", "label"}`). Steps recorded in several stages refuse the conversion. Where a step names this stage, by ID or label, the run sends its own stage.
 7. `active` is the run's own stage. It needs no declaration, which replaces the rule of D-080.
 8. Any other stage must be shared, and a run only reads it: a command that writes into a named stage takes only the run's own (`stage_read_only`), and a run whose entry wrote into another stage stops.
 
@@ -50,7 +50,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 
 | Command | What it does | In a program |
 |---|---|---|
-| `project.add_stage`, `set_active_stage`, `remove_stage`, `reorder_stages` | Change the stages | No |
+| `project.add_stage`, `set_active_stage`, `remove_stage`, `reorder_stages` | Change the stages | No; the conversion skips them |
 | `export.results_aqdef`, `export.results_piweb` | A range `a..b` takes every stage between | One stage, no range |
 | `migrate.fill_form`, `migrate.check_form_map` | A run ID takes every stage of the run | `run: active` only |
 | `project.list_elements` | Lists the elements of every part | With `state: current` only |

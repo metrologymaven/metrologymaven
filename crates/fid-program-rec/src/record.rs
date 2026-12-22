@@ -169,7 +169,15 @@ fn run_stop(c: &Call<'_>) -> Reply {
     let within = recorded(&path, &recording.start);
     let picked = |i: usize, _: &RecordedCommand| within.get(i) == Some(&true);
     let id = c.host.new_id()?;
-    let made = convert_if(&path, &picked, recording.title.as_deref(), &c.shared()?, id, &c.manifest()?);
+    let made = convert_if(
+        &path,
+        &picked,
+        recording.title.as_deref(),
+        &c.shared()?,
+        &c.host.default_stage()?,
+        id,
+        &c.manifest()?,
+    );
     c.converted(made.map_err(|e| convert_error(&e))?)
 }
 

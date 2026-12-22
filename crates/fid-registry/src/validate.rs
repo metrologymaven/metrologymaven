@@ -354,7 +354,7 @@ pub fn mcp_projection(def: &CommandDef) -> Projection {
 ///   to `project.create_project@1`, `ProjectCopiedFrom` and `ProjectSavedAs` to
 ///   `project.save_project_as@1`. A project's identity is read from them (with the records
 ///   their entries commit to), so no other command may emit them.
-pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 21] = [
+pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 22] = [
     ("BatchResumed", Some(("program.resume_batch", 1))),
     ("BatchRunRecorded", Some(("project.record_batch_run", 1))),
     ("BatchStarted", Some(("program.run_batch", 1))),
@@ -375,6 +375,7 @@ pub const RESERVED_EFFECTS: [(&str, Option<(&str, u32)>); 21] = [
     ("RequestRejected", Some(("request.reject_request", 1))),
     ("RequestWithdrawn", Some(("request.withdraw_request", 1))),
     ("RunFinished", Some(("project.finalise_run", 1))),
+    ("RunStageOpened", Some(("program.run", 1))),
     ("RunStarted", Some(("program.run", 1))),
 ];
 

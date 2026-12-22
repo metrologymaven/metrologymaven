@@ -50,7 +50,7 @@ OTHER_DIGEST = "sha256:" + "12" * 32
 
 RECORD_KEYS = sorted([
     "binding", "branch", "inputs", "lifecycle_state", "outcome", "override_deprecated", "principal",
-    "program_digest", "program_id", "program_version", "run_id", "trial", "variant",
+    "program_digest", "program_id", "program_version", "run_id", "serial", "trial", "variant",
 ])
 B120 = {"hole_spacing": {"unit": "mm", "value": "120"}, "scan": SCAN_HANDLE}
 
@@ -137,6 +137,7 @@ def record(program_digest, scan_digest, rid, principal, state, trial, override, 
         "program_id": PROGRAM_ID,
         "program_version": 1,
         "run_id": rid,
+        "serial": None,
         "trial": trial,
         "variant": "B-120",
     }
@@ -154,6 +155,7 @@ def run_params(r):
         "override_deprecated": r["override_deprecated"],
         "program": r["program_id"],
         "program_digest": r["program_digest"],
+        "serial": r["serial"],
         "trial": r["trial"],
         "variant": r["variant"],
     }

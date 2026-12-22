@@ -7,7 +7,7 @@ mod common;
 
 use common::{prepare, read, World};
 use fid_bus::error::{BusError, Detail, PolicyReason};
-use fid_bus::handler::{CancelSource, CancelToken};
+use fid_bus::handler::{CancelSource, CancelToken, Event, EventType};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::{CValue, Digest as EntryHash};
@@ -37,6 +37,8 @@ struct Bus {
     known: BTreeSet<String>,
     /// What every step's result calls `made`.
     made: Option<String>,
+    /// The stage every step's event says it wrote into.
+    wrote: Option<String>,
 }
 
 fn hash(n: u8) -> EntryHash {
@@ -89,7 +91,12 @@ impl RunBus for Bus {
         heads.insert(branch.into(), next);
         let made = self.made.iter().map(|m| ("made".to_owned(), CValue::Str(m.clone())));
         let result = Some(CValue::Obj(made.collect()));
-        Ok(CommandResult::Done { result, events: Vec::new(), entry: Some(hash(next)), activity: None })
+        let wrote = self.wrote.iter().map(|stage| {
+            let body = CValue::Obj(BTreeMap::from([("stage".into(), CValue::Str(stage.clone()))]));
+            Event::new(EventType::new("PointSetCreated").unwrap(), body)
+        });
+        let events = wrote.filter(|_| inv.command.name().starts_with("demo.")).collect();
+        Ok(CommandResult::Done { result, events, entry: Some(hash(next)), activity: None })
     }
 }
 
@@ -144,9 +151,11 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
     let offset = manifest.commands.get_mut(&CommandRef { id: "demo.set_offset".into(), major: 2 }).unwrap();
     let text = |t: &str| fid_canon::parse(t.as_bytes()).unwrap();
     offset.result_schema = text(r#"{"type":"object","properties":{"made":{"type":"string"}}}"#);
+    offset.fs_effect = fid_registry::FsEffect::WriteRoot;
     let CValue::Obj(params) = &mut offset.params_schema else { panic!() };
     let Some(CValue::Obj(params)) = params.get_mut("properties") else { panic!() };
     params.insert("note".into(), text(r#"{"type":"string"}"#));
+    params.insert("target".into(), text(r#"{"type":"string","path_like":true}"#));
     params.insert("layer".into(), text(r#"{"type":"string"}"#));
     let ctx = RunCtx {
         bus,
@@ -367,4 +376,33 @@ fn a_step_never_gets_an_element_the_run_did_not_make() {
     for made in ["Old layer", old.as_str()] {
         assert_eq!(run(&p, made).1.outcome, FinalOutcome::Succeeded);
     }
+}
+
+/// D-099: the run puts its ID into the file a step writes, and stops at a step that wrote into
+/// another stage than its own.
+#[test]
+fn a_run_names_its_files_and_keeps_to_its_stage() {
+    let mut p = ten();
+    let StepKind::Invoke { args, .. } = &mut p.main[1].kind else { panic!() };
+    args.insert("target".into(), Arg::Literal(CValue::Str("root:w/a-{run}.dfq".into())));
+    args.insert("note".into(), Arg::Literal(CValue::Str("{run}".into())));
+    let bus = Bus::default();
+    let out = go(&p, &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+    assert_eq!(out.outcome, FinalOutcome::Succeeded);
+    let CValue::Obj(sent) = bus.steps.borrow()[1].params.clone() else { panic!() };
+    assert_eq!(sent["target"], CValue::Str(format!("root:w/a-{}.dfq", out.run_id)));
+    assert_eq!(sent["note"], CValue::Str("{run}".into()), "only a written file");
+    let StepKind::Invoke { args, .. } = &mut p.main[1].kind else { panic!() };
+    args.insert("target".into(), Arg::Literal(CValue::Str("root:w/{serial}.dfq".into())));
+    let bus = Bus::default();
+    let out = go(&p, &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+    assert_eq!((failure(&out), steps_of(&bus)), (("serial_missing", Some(id(2))), 1));
+
+    let bus = Bus { wrote: Some("0190aaaa-0000-7000-8000-000000000001".into()), ..Bus::default() };
+    let out = go(&ten(), &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+    assert_eq!((failure(&out), steps_of(&bus)), (("stage_read_only", Some(id(1))), 1));
+}
+
+fn steps_of(bus: &Bus) -> usize {
+    sent(bus)
 }

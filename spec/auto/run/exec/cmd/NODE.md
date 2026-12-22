@@ -92,7 +92,7 @@ updated: 2026-11-17
   - AC-3: the guard is tested on the library, not on the shifted bracket scan. AC-7: `program.compare_runs@1` does not exist.
   - AC-4 and AC-6 have passing tests.
 - **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. A run is therefore refused, with or without `trial`. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so this is not worked around.
-- **A part that is imported already cannot be inspected again (open, proposal).** Cause: an importer derives each entity's ID as a UUIDv5 of the project namespace, the file's SHA-256, the target stage and the index (`fid_io_reg::env::import::entity_id`), and refuses an ID the project has (`IO.REG.ENV.IMPORT` conformance case 9, no double import). A run branch starts at the working branch's head, so a file imported there is in every run, and importing it once more is `id_collision`. The same file in two runs works, since each run has its own branch. Proposal, with no change to the ID rules: a run adds a stage of its own as its first step and imports into it. The stage is part of the derivation, so the IDs differ, and the run's part stays apart from the recorded one. To settle first: whether every command a program may hold works in the active stage, and how a program that names a stage is treated. The alternative, an import counter in the derivation, would let the same file be imported twice by accident.
+- A part that is imported already can be inspected again: every run has a stage of its own ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)).
 
 ## Children
 

@@ -243,4 +243,6 @@ fn fold_over_all_branches_in_commit_order() {
 #[test]
 fn run_started_is_reserved_to_program_run() {
     assert!(fid_registry::RESERVED_EFFECTS.contains(&(RUN_STARTED, Some((RUN_COMMAND, 1)))));
+    let stage = fid_run::bus::RUN_STAGE_OPENED;
+    assert!(fid_registry::RESERVED_EFFECTS.contains(&(stage, Some((RUN_COMMAND, 1)))));
 }

@@ -228,13 +228,13 @@ fn a_run_exports_the_part_it_was_given_and_not_the_recorded_one() {
         let inputs = obj(&[("input_1", s(&format!("root:in/{file}")))]);
         obj(&[("inputs", inputs), ("program", s(&id))])
     };
-    // An export never replaces a file, and the program names the one it was recorded with.
-    let clear = || std::fs::remove_file(base.join("out0.3mf")).unwrap();
-    clear();
     let ran = done(send(&mut t, "program.run@1", ask("part2.3mf")));
     assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
     assert_eq!(text(&ran, "program_digest"), digest);
-    assert!(std::fs::read(base.join("out0.3mf")).unwrap() == by_hand, "the second part is exported");
+    // Each run writes its own file, and the recorded one stays.
+    let written = |ran: &CValue| std::fs::read(base.join(format!("out0-{}.3mf", text(ran, "run_id"))));
+    assert!(written(&ran).unwrap() == by_hand, "the second part is exported");
+    assert!(std::fs::read(base.join("out0.3mf")).unwrap() == recorded);
     // No step of the run names anything of the recording.
     let all = entries(&dir);
     let args = |branch: &str| {
@@ -246,17 +246,15 @@ fn a_run_exports_the_part_it_was_given_and_not_the_recorded_one() {
     assert!(!main.is_empty() && !run.is_empty() && !run.iter().any(|id| main.contains(id)), "{main:?} {run:?}");
 
     // The same file again, on a branch of its own: an import gives it the same IDs there.
-    clear();
     let again = done(send(&mut t, "program.run@1", ask("part2.3mf")));
     assert_eq!(text(&again, "outcome"), "succeeded", "{again:?}");
-    assert!(std::fs::read(base.join("out0.3mf")).unwrap() == by_hand);
+    assert!(written(&again).unwrap() == by_hand);
 
-    clear();
     let two = done(send(&mut t, "program.run@1", ask("two.3mf")));
     assert_eq!(text(&two, "outcome"), "failed", "{two:?}");
     assert_eq!(text_at(&two, &["error", "code"]).unwrap(), "element_unresolved");
     assert_eq!(on(&entries(&dir), &text(&two, "branch")), ["program.run", "import.mesh_3mf", "project.finalise_run"]);
-    assert!(!base.join("out0.3mf").exists(), "nothing was exported");
+    assert!(written(&two).is_err(), "nothing was exported");
 }
 
 /// Commands that answer with `outputs`: a sample of a cloud, and a sample of the sample. A recorded
@@ -295,6 +293,171 @@ fn the_outputs_of_a_step_are_followed_into_the_run() {
     let own = clouds(&made, &[]);
     assert!(own.len() == 2 && own[0] != cloud && own[1] != half, "{own:?}");
     assert_eq!(clouds(&first, &[&cloud]), [cloud.clone(), half.clone()]);
+}
+
+/// D-099: the program imports a part's results and exports those of the stage in use.
+fn exporting(base: &Path, stages: &str) -> (String, String) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut t = open(base, true);
+    std::fs::copy(fixtures.join("io/res/csv/in/user_map.json"), base.join("in/map.json")).unwrap();
+    for (part, value) in [("part1", "0,0123"), ("part2", "0,0345")] {
+        let rows = format!("characteristic_id;actual;unit\nC01;{value};mm\n");
+        std::fs::write(base.join(format!("in/{part}.csv")), rows).unwrap();
+    }
+    let mut step = |command: &str, args: &[(&str, CValue)]| {
+        let e = send(&mut t, command, obj(args));
+        let entry = e.journal_entry_hash.clone().unwrap_or_else(|| panic!("{e:?}"));
+        done(e);
+        entry
+    };
+    let from = step(
+        "import.results_csv@1",
+        &[
+            ("create_missing", CValue::Bool(true)),
+            ("map", s("root:in/map.json")),
+            ("source", s("root:in/part1.csv")),
+            ("source_software", s("Caliper")),
+        ],
+    );
+    let to = step("export.results_aqdef@1", &[("stages", s(stages)), ("target", s("root:work/out.dfq"))]);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let id = text(&made, "program_id");
+    let lift = obj(&[("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&id))]);
+    let lifted = done(send(&mut t, "program.lift_parameters@1", lift));
+    let CValue::Obj(o) = &lifted else { panic!() };
+    assert_eq!(text_in(&o["report"], "outputs", "file"), ["root:work/out-{run}.dfq"]);
+    (id, text(&lifted, "draft_digest"))
+}
+
+/// AUTO.RUN.EXEC.BRANCH AC-6 and AC-7: a second part, the same part again and the recorded part all
+/// run, nobody moves a file, and each file holds the results of its own part alone.
+#[test]
+fn every_run_has_its_own_stage_and_its_own_files() {
+    let base = temp_dir("programs-stage");
+    let dir = new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let (id, digest) = exporting(&base, "active");
+    let mut t = open(&base, true);
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+    let mut t = open(&base, false);
+    let mut stages = std::collections::BTreeSet::new();
+    let mut made = std::collections::BTreeSet::new();
+    for (part, own, other) in
+        [("part2", "0.0345", "0.0123"), ("part2", "0.0345", "0.0123"), ("part1", "0.0123", "0.0345")]
+    {
+        let inputs = obj(&[("input_2", s(&format!("root:in/{part}.csv")))]);
+        let ran = done(send(&mut t, "program.run@1", obj(&[("inputs", inputs), ("program", s(&id))])));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{part}: {ran:?}");
+        assert!(stages.insert(text(&ran, "stage")));
+        for id in imported(&dir, &text(&ran, "branch")) {
+            assert!(made.insert(id), "an entity has the ID of another run's");
+        }
+        let file = std::fs::read(base.join(format!("out-{}.dfq", text(&ran, "run_id")))).unwrap();
+        let file = String::from_utf8_lossy(&file);
+        assert!(file.contains(own) && !file.contains(other), "{part}: {file}");
+    }
+}
+
+/// The entities that the imports on a branch made.
+fn imported(dir: &Path, branch: &str) -> Vec<String> {
+    let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
+    let mut out = Vec::new();
+    fid_journal::Journal::visit_verified_store(&store, "record", |e| {
+        if e.header.branch == branch {
+            if let Some(CValue::Arr(events)) = e.payload.values.get(&fid_journal::Field::Events) {
+                let record = |v| field(&field(v, "body")?, "record").and_then(|r| field(&r, "entities"));
+                events.iter().filter_map(record).for_each(|ids| uuids(&ids, &mut out));
+            }
+        }
+        Ok::<(), fid_bus::error::BusError>(())
+    })
+    .unwrap()
+    .unwrap();
+    assert!(!out.is_empty());
+    out
+}
+
+/// AC-8: the stage of a failed run stays, with what the run wrote into it. AC-6 without a
+/// placeholder: the second run stops, and the first run's file is untouched.
+#[test]
+fn a_failed_run_keeps_its_stage() {
+    let base = temp_dir("programs-stage-failed");
+    let dir = new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let (id, digest) = exporting(&base, "active");
+    let mut t = open(&base, true);
+    let step = text(&items(&show(&mut t, &id, "command"))[1], "step_id");
+    let target = |file: &str| {
+        let args = [("stages", obj(&[("literal", s("active"))])), ("target", obj(&[("literal", s(file))]))];
+        let patch = obj(&[("args", obj(&args))]);
+        [("patch", patch), ("step", s(&step))]
+    };
+    let fixed = done(edit(&mut t, "update_step", &id, &digest, &target("root:work/out.dfq")));
+    assert_eq!(text_in(&fixed, "diagnostics", "code"), ["fixed_output"]);
+    let before = std::fs::read(base.join("out.dfq")).unwrap();
+    let ask =
+        |more: &[(&str, CValue)]| obj(&[&[("program", s(&id)), ("trial", CValue::Bool(true))][..], more].concat());
+    let ran = done(send(&mut t, "program.run@1", ask(&[])));
+    assert_eq!(
+        (text(&ran, "outcome"), text_at(&ran, &["error", "code"]).unwrap()),
+        ("failed".into(), "policy/would_overwrite".into())
+    );
+    assert_eq!(std::fs::read(base.join("out.dfq")).unwrap(), before);
+    let kept = ["program.run", "import.results_csv", "project.finalise_run"];
+    assert_eq!(on(&entries(&dir), &text(&ran, "branch")), kept);
+
+    // The serial of the part in the name: asked for before anything runs, and then used.
+    let named = done(edit(&mut t, "update_step", &id, &text(&fixed, "digest"), &target("root:work/{serial}.dfq")));
+    assert_eq!(text_in(&named, "diagnostics", "code"), Vec::<String>::new());
+    let count = entries(&dir).len();
+    assert!(refused(send(&mut t, "program.run@1", ask(&[]))).1.starts_with("serial_missing"));
+    assert_eq!(send(&mut t, "program.run@1", ask(&[("serial", s("../x"))])).outcome, Outcome::Failed);
+    assert_eq!(entries(&dir).len(), count);
+    let ran = done(send(&mut t, "program.run@1", ask(&[("serial", s("SN-7"))])));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert!(base.join("SN-7.dfq").exists());
+}
+
+/// Decision D-099, 6 to 8: the stage of the recording becomes the run's; another must be shared.
+#[test]
+fn a_named_stage_is_the_runs_own_or_shared() {
+    let base = temp_dir("programs-stage-named");
+    new_project(&base);
+    let mut t = open(&base, true);
+    done(send(&mut t, "project.create_group@1", obj(&[("name", s("G"))])));
+    record(&mut t);
+    let CValue::Obj(all) = done(send(&mut t, "project.list_elements@1", obj(&[]))) else { panic!() };
+    let CValue::Arr(all) = &all["elements"] else { panic!() };
+    let stage = text(&all[0], "stage");
+    drop(t);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let (id, digest) = exporting(&base, &stage);
+    let mut t = open(&base, true);
+    let ask = |digest: &str| obj(&[("program", s(&id)), ("program_digest", s(digest)), ("trial", CValue::Bool(true))]);
+    let ran = done(send(&mut t, "program.run@1", ask(&digest)));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let file = std::fs::read(base.join(format!("out-{}.dfq", text(&ran, "run_id")))).unwrap();
+    assert!(String::from_utf8_lossy(&file).matches("0.0123").count() >= 1);
+
+    // An import into another stage, and one that does not keep to a stage at all.
+    let import = text(&items(&show(&mut t, &id, "command"))[0], "step_id");
+    let other = "0190cccc-0000-7000-8000-000000000001";
+    let patch = obj(&[("args", obj(&[("stage", obj(&[("literal", s(other))]))]))]);
+    let away = done(edit(&mut t, "update_step", &id, &digest, &[("patch", patch), ("step", s(&import))]));
+    let codes = text_in(&away, "diagnostics", "code");
+    assert!(codes.contains(&"stage_read_only".into()) && codes.contains(&"foreign_element".into()), "{codes:?}");
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    let step = obj(&[
+        ("args", obj(&[("label", obj(&[("literal", s("x"))])), ("run", obj(&[("literal", s(other))]))])),
+        ("command", s("project.add_stage")),
+        ("kind", s("invoke")),
+        ("major", CValue::Num(1.0)),
+    ]);
+    let staged =
+        done(edit(&mut t, "insert_steps", &id, &digest, &[("at", s("main:0")), ("steps", CValue::Arr(vec![step]))]));
+    assert!(text_in(&staged, "diagnostics", "code").contains(&"not_stage_bound".into()), "{staged:?}");
 }
 
 /// Making the meshes outside the range, or deleting the step that makes them, cannot end in a run on
@@ -505,6 +668,7 @@ fn a_released_program_runs_on_a_second_part() {
     let mut t = open(&base, false);
     let result = done(run(&mut t, &id, "part2.csv"));
     let CValue::Obj(r) = &result else { panic!() };
+    assert!(!text(&result, "stage").is_empty());
     assert_eq!((text(&result, "outcome"), &r["steps_run"]), ("succeeded".into(), &CValue::Num(3.0)), "{result:?}");
     let branch = text(&result, "branch");
     assert_eq!(branch, format!("run/{}", text(&result, "run_id")));
@@ -531,10 +695,9 @@ fn a_released_program_runs_on_a_second_part() {
     let again = done(run(&mut t, &id, "part2.csv"));
     assert_eq!(text(&again, "outcome"), "succeeded", "{again:?}");
     assert_ne!(text(&again, "branch"), branch);
-    // The recorded part is on the working branch already, and a file is imported once.
+    // The recorded part is on the working branch already, and its stage is not this run's.
     let own = done(run(&mut t, &id, "part1.csv"));
-    let why = text_at(&own, &["error", "detail", "detail"]).unwrap();
-    assert!(text(&own, "outcome") == "failed" && why.starts_with("id_collision"), "{own:?}");
+    assert_eq!(text(&own, "outcome"), "succeeded", "{own:?}");
 }
 
 #[test]
@@ -1269,7 +1432,10 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let writes = |d: &&fid_registry::CommandDef| matches!(d.side_effect, SideEffect::W1 | SideEffect::W2);
     let steps: Vec<_> =
-        manifest.commands.values().filter(writes).filter(|d| fid_program::check::run_may_issue(&d.id)).collect();
+        // No program holds the stage commands at all (D-099); `stage::unbound` refuses them.
+        manifest.commands.values().filter(writes).filter(|d| {
+            fid_program::check::run_may_issue(&d.id) && !fid_program::stage::STAGE_COMMANDS.contains(&d.id.as_str())
+        }).collect();
     assert!(steps.len() > 100, "{}", steps.len());
     let made = "0190aaaa-0000-7000-8000-000000000001";
     let entry = |n: u8, d: &fid_registry::CommandDef, args: CValue, events: &str| {
@@ -1289,6 +1455,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
     // The check copies the manifest it is given, so each pair gets one with its two commands.
     let mut none = manifest.clone();
     none.commands.clear();
+    let stage = fid_program::stage::RecordedStage { id: made.replace("aaaa", "dddd"), label: "Default".into() };
     let mut uses = 0;
     for (i, d) in steps.iter().enumerate() {
         // The events of one command, an argument of another; each command has both parts once.
@@ -1308,8 +1475,9 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
                 let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
                 let used = entry(2, d, obj(&[(name.as_str(), value)]), "[]");
                 let path = [entry(1, maker, obj(&[]), &events), used.clone()];
-                let run =
-                    |path: &[RecordedCommand], from| convert(path, &hash(from), &hash(2), None, &[], program, &pair);
+                let run = |path: &[RecordedCommand], from| {
+                    convert(path, (&hash(from), &hash(2)), None, &[], &stage, program, &pair)
+                };
                 assert_eq!(run(&path, 2).unwrap_err().code(), "foreign_element", "{what}");
                 assert_eq!(run(&[used], 2).unwrap_err().code(), "foreign_element", "{what}");
                 let mut p = run(&path, 1).unwrap().program;
@@ -1362,6 +1530,25 @@ fn every_free_text_parameter_is_known() {
     }
     let unknown: Vec<_> = unknown.into_iter().collect();
     assert!(unknown.is_empty(), "look at the handlers of {}", unknown.join(" "));
+}
+
+/// D-099: whoever wires a command says whether it keeps to the active stage. It is in the tables of
+/// `fid_program::stage`, or here because somebody read its handler: it reads the active stage, or
+/// only what its arguments name.
+#[test]
+fn every_wired_command_is_known_to_keep_to_the_stage() {
+    const READ: &str = "accept.check_fixes accept.import_timing align.create_frame align.create_group align.edit_group align.run_321_iterative align.run_rps_vector cloud.estimate_normals cloud.orient_normals cloud.register_global cloud.remove_outliers cloud.subsample_count cloud.subsample_curvature cloud.subsample_grid cloud.subsample_random compare.surface_actual compare.surface_bin compare.surface_cad compare.surface_preview construct.auto_from_cad construct.bisect_elements construct.build_circle construct.build_cone construct.build_cylinder construct.build_line construct.build_plane construct.build_point construct.build_rectangle construct.build_slot construct.build_sphere construct.create_system_element construct.fit_centres construct.intersect_elements construct.make_set construct.midpoint_elements construct.offset_element construct.project_element construct.relate_elements construct.symmetry_elements correlate.declare_study export.cad_step export.mesh_3mf export.qif_json expr.evaluate_formula fit.ls_circle2 fit.ls_circle3 fit.ls_line2 fit.ls_line3 fit.ls_plane fit.ls_point fit.ls_sphere geo.assign_group geo.assign_layer geo.build_lod geo.convert_chunks geo.create_group geo.create_layer geo.create_point_set geo.delete_group geo.delete_layer geo.describe_body geo.evaluate_curve geo.evaluate_surface geo.extract_nominal geo.hide_layer geo.invert_point geo.project_points geo.rename_group geo.rename_layer geo.show_layer geo.validate_body geo.verify_chunks import.mesh_3mf import.qif_json import.results_aqdef import.results_csv import.score_fidelity mesh.fill_hole mesh.fill_holes mesh.polygonize_cloud mesh.remove_noise mesh.remove_spikes mesh.smooth migrate.adopt_form_map migrate.check_source migrate.import_form migrate.list_sources project.create_group project.create_part project.create_plan project.create_revision project.move_element project.rename_element project.set_visibility project.show_value registry.describe_command registry.list_commands registry.show_manifest report.add_block report.add_page report.apply_style report.apply_template report.create_ppap report.create_report report.list_template report.remove_block report.remove_page report.save_template report.set_header_ppap report.set_style report.show_report report.show_style report.show_template stats.register_catalog stats.reindex_catalog stats.save_query_catalog stats.unregister_catalog unc.list_contributor unc.show_contributor view.delete_view view.reject_proposal view.rename_view view.restore_view view.save_view view.set_colormap view.set_viewports";
+    let read: std::collections::BTreeSet<&str> = READ.split_whitespace().collect();
+    let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
+    let missing = |_: &str| fid_program::stage::Given::Missing;
+    let unknown: Vec<&str> = wired
+        .iter()
+        .filter_map(|c| c.split('@').next())
+        .filter(|c| fid_program::check::run_may_issue(c))
+        .filter(|c| fid_program::stage::unbound(c, &missing).is_none())
+        .filter(|c| !fid_program::stage::CONDITIONAL.contains(c) && !read.contains(c))
+        .collect();
+    assert!(unknown.is_empty(), "read the handlers of {}", unknown.join(" "));
 }
 
 fn field(v: &CValue, key: &str) -> Option<CValue> {

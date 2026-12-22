@@ -342,6 +342,7 @@ pub fn prepare_run(
         variant,
         inputs,
         principal: principal.reference(),
+        serial: None,
         trial: flags.trial,
         override_deprecated: flags.override_deprecated,
         branch: None,

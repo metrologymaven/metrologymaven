@@ -8,7 +8,7 @@
 use crate::reads::Commands;
 use crate::sources::{FreeParts, ProjectParts};
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason};
-use fid_bus::handler::HandlerSet;
+use fid_bus::handler::{Event, HandlerSet, StateView};
 use fid_bus::policy::fs::{self, Roots};
 use fid_bus::principal::{Principal, PrincipalId, PrincipalRef};
 use fid_canon::CValue;
@@ -16,14 +16,15 @@ use fid_inbox::EntrySource;
 use fid_journal::{CommandHeader, EntryHeader, Field, HeaderBody, VerifiedEntry};
 use fid_journal_cmd::{BranchSource, UndoSource};
 use fid_program::interp::links::identities;
+use fid_program::stage::RecordedStage;
 use fid_program::Uuid7;
 use fid_program_rec::bus::ProgramHost;
 use fid_program_rec::conv::RecordedCommand;
 use fid_program_rec::state::EntryMeta;
-use fid_project::uuid_v7;
+use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL};
 use fid_project_cmd::SharedSource;
 use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
-use fid_run::bus::{fold_run, RunProject, PROGRAM_RUN};
+use fid_run::bus::{fold_run, RunProject, PROGRAM_RUN, RUN_EVENTS};
 use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,13 +43,22 @@ pub(crate) struct Host {
     commands: Arc<Commands>,
     roots: Arc<Roots>,
     ids: SharedSource,
+    namespace: Uuid,
     branch: String,
 }
 
 impl Host {
     fn new(parts: &ProjectParts) -> Host {
         let (entries, undo) = (Arc::clone(&parts.entries), Arc::clone(&parts.undo));
-        Host::over(entries, undo, Arc::clone(&parts.branches), &parts.free, Arc::clone(&parts.ids), &parts.branch)
+        Host::over(
+            entries,
+            undo,
+            Arc::clone(&parts.branches),
+            &parts.free,
+            Arc::clone(&parts.ids),
+            parts.namespace,
+            &parts.branch,
+        )
     }
 
     /// The host of the program commands of `branch`, over the sources of one journal.
@@ -58,10 +68,11 @@ impl Host {
         branches: Arc<dyn BranchSource>,
         free: &FreeParts,
         ids: SharedSource,
+        namespace: Uuid,
         branch: &str,
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
-        Host { entries, undo, branches, commands, roots, ids, branch: branch.to_owned() }
+        Host { entries, undo, branches, commands, roots, ids, namespace, branch: branch.to_owned() }
     }
 
     /// Every identity in the arguments and events of the commands that lead to the branch's head.
@@ -152,6 +163,12 @@ impl ProgramHost for Host {
         &self.branch
     }
 
+    fn default_stage(&self) -> Result<RecordedStage, BusError> {
+        let empty = Tree::new(self.namespace, Arc::new(ElementTypeRegistry::new()));
+        let id = empty.map_err(|e| invariant(e.code()))?.active_stage().to_string();
+        Ok(RecordedStage { id, label: DEFAULT_STAGE_LABEL.to_owned() })
+    }
+
     fn wired(&self, command: &str) -> bool {
         !crate::sources::UNWIRED.iter().any(|(id, _)| *id == command)
     }
@@ -210,6 +227,15 @@ impl RunProject for Host {
             .map_err(|e| format!("{e} ({param})"))
     }
 
+    fn open_stage(
+        &self,
+        view: &dyn StateView,
+        record: &RunRecord,
+        shared: &BTreeSet<String>,
+    ) -> Result<Event, BusError> {
+        crate::run_stage::open(view, self.namespace, record, shared)
+    }
+
     fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError> {
         let mut out = BTreeMap::new();
         self.entries.visit(&mut |e| {
@@ -223,6 +249,9 @@ impl RunProject for Host {
             };
             for event in events {
                 let CValue::Obj(o) = event else { return Err(invariant("a run event is no object")) };
+                if !matches!(o.get("type"), Some(CValue::Str(t)) if RUN_EVENTS.contains(&t.as_str())) {
+                    continue;
+                }
                 fold_run(&mut out, &meta, o.get("body").unwrap_or(&CValue::Null))?;
             }
             Ok(())

@@ -27,6 +27,7 @@
 //! expression sources are not, so an identity there must be shared.
 
 use crate::fmt::{Opaque, Uuid7};
+use crate::stage::{RecordedStage, RECORDED_STAGE};
 use fid_canon::CValue;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -54,6 +55,8 @@ pub struct Elements {
     /// By recorded identity.
     pub linked: BTreeMap<String, Link>,
     pub shared: BTreeSet<String>,
+    /// The stage the steps were recorded in (decision D-099).
+    pub stage: Option<RecordedStage>,
 }
 
 // ------------------------------------------------------------------ identities
@@ -209,7 +212,7 @@ impl Elements {
     pub fn read(meta: &Opaque) -> Result<Elements, &'static str> {
         const LINKS: &str = "meta.recorded_elements is malformed";
         const SHARED: &str = "meta.shared_elements is malformed";
-        let mut out = Elements::default();
+        let mut out = Elements { stage: RecordedStage::read(meta)?, ..Elements::default() };
         match meta.get(RECORDED_ELEMENTS) {
             None => {}
             Some(CValue::Obj(m)) if m.len() <= MAX_LINKS => {
@@ -238,7 +241,7 @@ impl Elements {
         Ok(out)
     }
 
-    /// Writes both keys into `meta`; an empty one is left out.
+    /// Writes the keys into `meta`; an empty one is left out.
     pub fn write(&self, meta: &mut Opaque) {
         let text = |s: &str| CValue::Str(s.to_owned());
         let link = |l: &Link| {
@@ -249,6 +252,10 @@ impl Elements {
                 ("step", text(&l.step.to_string())),
             ])
         };
+        match &self.stage {
+            Some(s) => drop(meta.insert(RECORDED_STAGE.to_owned(), s.to_value())),
+            None => drop(meta.remove(RECORDED_STAGE)),
+        }
         let linked = CValue::Obj(self.linked.iter().map(|(id, l)| (id.clone(), link(l))).collect());
         let shared = CValue::Arr(self.shared.iter().map(|s| text(s)).collect());
         for (key, value, empty) in
