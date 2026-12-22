@@ -44,6 +44,7 @@ impl Bench {
         for part in ["occt", "hand"] {
             roots.insert(RootId::new(part).unwrap(), RootAccess::Import, fixtures().join("brep").join(part));
         }
+        roots.insert(RootId::new("pmi").unwrap(), RootAccess::Import, fixtures().join("../pmi/occt"));
         let mut reg = Registry::new();
         fid_io_cad::register(&mut reg).unwrap();
         let mut types = ElementTypeRegistry::new();
@@ -337,6 +338,66 @@ fn a_cancelled_import_stops_between_bodies() {
         let (made, ended) = run(Some(after));
         assert_eq!(made, Err("cancelled".into()));
         assert!(ended < after + Duration::from_secs(2), "{ended:?} of {takes:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_common_datum_without_its_brackets_is_named() {
+    let plan = Bench::new(ONE).prepare("root://pmi/common_datum.stp").unwrap();
+    let said: Vec<String> = plan
+        .report()
+        .warnings()
+        .iter()
+        .filter(|w| w.code.as_str() == "common_datum_without_brackets")
+        .map(|w| w.detail.text().as_display().to_string())
+        .collect();
+    assert!(said.len() == 1 && said[0].starts_with("#529: a common datum without the brackets"), "{said:?}");
+}
+
+/// The length unit of a file that has it as a conversion: the millimetre in other words, a unit
+/// with a name of its own, and a name and a factor that contradict each other.
+#[test]
+fn a_unit_written_as_a_conversion_is_read_and_a_doubt_is_put_in_words() {
+    let dir = std::env::temp_dir().join(format!("fid-io-cad-units-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cube = std::fs::read_to_string(fixtures().join("brep/cube_ap242.stp")).unwrap();
+    let unit = "#9001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));";
+    assert!(cube.contains(unit));
+    let run = |name: &str, factor: &str, prefix: &str| {
+        let conversion = format!(
+            "#9901=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\n\
+             #9902=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n\
+             #9903=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({factor}),#9901);\n\
+             #9001=(CONVERSION_BASED_UNIT('{name}',#9903)LENGTH_UNIT()NAMED_UNIT(#9902));"
+        );
+        std::fs::write(dir.join("cube.stp"), cube.replace(unit, &conversion)).unwrap();
+        let mut bench = Bench::new(ONE);
+        bench.roots.insert(RootId::new("units").unwrap(), RootAccess::Import, dir.clone());
+        bench.prepare("root://units/cube.stp").map(|plan| {
+            let words =
+                |w: &fid_io_reg::report::Warning| format!("{} {}", w.code.as_str(), w.detail.text().as_display());
+            let size = plan.size(0).unwrap().extent.unwrap()[0];
+            (size, plan.report().warnings().iter().map(words).collect::<Vec<String>>())
+        })
+    };
+    let (size, warned) = run("MILLIMETRE", "1.", ".MILLI.").unwrap();
+    assert!((size - 20.0).abs() < 1e-9 && warned.is_empty(), "{size} {warned:?}");
+    let (size, warned) = run("SHOP UNIT", "10.", ".MILLI.").unwrap();
+    assert!((size - 20.0).abs() < 1e-9, "{size}");
+    let [said] = warned.as_slice() else { panic!("{warned:?}") };
+    assert!(
+        said.starts_with("length_unit_by_factor")
+            && said.contains("the unit \"SHOP UNIT\" is not known and is taken as cm, because the file gives it 10 mm"),
+        "{said}"
+    );
+    let refused = run("FOOT", "304.81", ".MILLI.").unwrap_err();
+    let said = refused.to_string();
+    assert_eq!(refused.code(), "step_unit_contradiction");
+    assert!(said.contains("is named \"FOOT\", but the file gives it 304.81 mm"), "{said}");
+    // A name that says millimetre, with the factor of the metre, would make the part a thousand times larger.
+    for name in ["MM", "MILIMETRO", "INCHES"] {
+        assert_eq!(run(name, "1.", "$").unwrap_err().code(), "step_unit_contradiction", "{name}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

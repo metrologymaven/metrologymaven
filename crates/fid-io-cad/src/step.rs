@@ -453,6 +453,11 @@ impl Reader for StepReader {
         let bad = |_| IoError::Malformed { at: end, reason: "header_warning" };
         header.record_warnings(report).map_err(bad)?;
         let mut listed = Listed { file: &file, report };
+        for n in &file.report.bare_lists {
+            let what =
+                "a common datum without the brackets of its list, as some programs write it; it was read as the list";
+            listed.warn("common_datum_without_brackets", *n, what)?;
+        }
         listed.build(&build)?;
         if build.bodies.is_empty() {
             let empty = build.empty.iter().map(|o| format!("{} #{}: {}", o.type_name, o.entity, o.cause));
