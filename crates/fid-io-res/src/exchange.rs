@@ -365,7 +365,9 @@ impl import::Reader for Reader<'_> {
             // One detail holds 256 characters, so a longer text comes in lines.
             let lines = e.column.lines().map(str::to_owned);
             let next = next_step(&e).map(str::to_owned);
-            let details = [e.at].into_iter().chain(lines).chain(next).filter(|s| !s.is_empty());
+            // A line stands in the position already; a cell of a workbook does not.
+            let place = Some(e.at).filter(|_| at.is_none());
+            let details = place.into_iter().chain(lines).chain(next).filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;
         for (code, detail) in batch.warnings {
