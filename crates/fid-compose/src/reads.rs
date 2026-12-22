@@ -4,6 +4,7 @@
 //! the function of the crate that owns the command.
 
 use std::fmt;
+use std::io::Read as _;
 use std::sync::{Arc, OnceLock};
 
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
@@ -11,7 +12,7 @@ use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, Sta
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
-use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams};
+use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams, MAX_MANIFEST_BYTES};
 use fid_registry::query::{describe_command, list_commands, DescribeParams, ListParams, QueryError, Registry};
 use fid_registry::query::{Audience, DESCRIBE_COMMAND, LIST_COMMANDS};
 use fid_types::PrincipalKind;
@@ -146,12 +147,47 @@ fn show(commands: &Commands, params: &CValue, principal: &Principal) -> Result<C
     show_manifest(&commands.manifest, audience(principal), &params).map_err(|e| manifest_error(&e))
 }
 
-/// `fid-registry`: every read but `registry.diff_manifests@1`, which reads two files.
-pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result<(), BusError> {
+/// The two manifests of `registry.diff_manifests@1`, which only a handle below an approved root names.
+struct ManifestFiles {
+    roots: Arc<Roots>,
+    def: fid_registry::CommandDef,
+}
+
+impl ManifestFiles {
+    fn read(&self, params: &CValue, principal: &Principal, name: &str) -> Result<Vec<u8>, BusError> {
+        let value = text(params, name).ok_or_else(|| bad_params(&format!("{name} is required")))?;
+        if !is_handle(&value) {
+            return Err(BusError::Policy(PolicyReason::BadHandle, Detail::new("a root: handle is required")));
+        }
+        let input = resolve(principal, &self.def, name, &value, &self.roots)?.open_read()?;
+        let mut bytes = Vec::new();
+        // One byte more than allowed, so that a file that is too large is refused and not cut.
+        input
+            .take(MAX_MANIFEST_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| BusError::Internal(InternalReason::Storage, Detail::new("a manifest file cannot be read")))?;
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(query_error(&QueryError::InputTooLarge(bytes.len())));
+        }
+        Ok(bytes)
+    }
+
+    fn diff(&self, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+        let (a, b) = (self.read(params, principal, "a")?, self.read(params, principal, "b")?);
+        fid_registry::query::diff_manifests(audience(principal), &a, &b).map_err(|e| query_error(&e))
+    }
+}
+
+/// `fid-registry`: the reads of the manifest in force, and the comparison of two others.
+pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>, roots: &Arc<Roots>) -> Result<(), BusError> {
     type Ask = fn(&Commands, &CValue, &Principal) -> Result<CValue, BusError>;
     let read = |ask: Ask| -> ReadFn {
         let commands = Arc::clone(commands);
         Box::new(move |params, principal| ask(&commands, params, principal))
+    };
+    let files = ManifestFiles {
+        roots: Arc::clone(roots),
+        def: fid_registry::query::diff_command_def().map_err(|e| failed(&e))?,
     };
     let mut defs = fid_registry::query::command_defs().map_err(|e| failed(&e))?;
     defs.push(fid_registry::manifest::command_def().map_err(|e| failed(&e))?);
@@ -161,6 +197,7 @@ pub(crate) fn registry(set: &mut HandlerSet, commands: &Arc<Commands>) -> Result
         vec![
             (LIST_COMMANDS, read(list)),
             (DESCRIBE_COMMAND, read(describe)),
+            (fid_registry::query::DIFF_MANIFESTS, Box::new(move |params, principal| files.diff(params, principal))),
             (fid_registry::manifest::SHOW_MANIFEST, read(show)),
         ],
     )
