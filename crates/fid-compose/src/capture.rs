@@ -61,7 +61,7 @@ use fid_view_defs::capture::{
     ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
     STOP_RECORDING, TAKE_SCREENSHOT, VERIFY_MEDIA,
 };
-use placed::{Placed, DELETED};
+use placed::{Placed, CHANGED, DELETED};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -202,6 +202,15 @@ impl Subject {
         Ok(())
     }
 
+    /// What the picture says to be doubtful, for the answer of the command.
+    fn said(&self) -> &[String] {
+        match (&self.legend, &self.notes) {
+            (Some((legend, _)), _) => &legend.notes,
+            (None, Some((notes, _))) => notes,
+            _ => &[],
+        }
+    }
+
     /// Adds the legend or the notes as this view shows them, on top of everything drawn so far.
     fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
         if let Some((legend, pen)) = &self.legend {
@@ -264,10 +273,20 @@ fn field_subject(
         .project
         .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
         .map_err(|e| refuse(e.code()))?;
-    let mut legend = Legend::new(map, &catalogue, &binned, field.digest())?;
+    if !placed::is_current(id, state) {
+        return Err(refuse(CHANGED));
+    }
+    let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
+    let samples = field.values().iter().zip(field.statuses()).enumerate().map(|(i, (&value, &status))| {
+        let at = match state.project.mesh(*actual) {
+            Ok(m) => m.mesh().vertex(i as u64),
+            Err(_) => state.project.cloud(*actual).map_err(|e| refuse(e.code))?.data.point(i as u64),
+        };
+        Ok::<_, Refusal>((place(at.ok_or_else(|| refuse("InvalidGeometry"))?)?, value, status))
+    });
+    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples)?)?;
     let colours = BandColours::of(&legend);
     let colour = |bin| colours.at(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"));
-    let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
 
     let mut ids = IdTable::new();
     let rid = ids.register(Some(Identity::Entity(*actual))).map_err(|_| refuse("TooManyEntities"))?.get();
@@ -359,6 +378,24 @@ fn field_subject(
     Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about })
 }
 
+/// The notes of all parts, each once.
+fn notes_of<'a>(parts: impl IntoIterator<Item = &'a Subject>) -> V {
+    let mut all: Vec<&String> = Vec::new();
+    for note in parts.into_iter().flat_map(Subject::said) {
+        if !all.contains(&note) {
+            all.push(note);
+        }
+    }
+    V::Arr(all.into_iter().map(|n| text(n)).collect())
+}
+
+/// The event of a dry run. Nothing is rendered or stored, so there is no digest in it, but what is
+/// doubtful is known before.
+fn planned(command: &str, notes: V) -> Result<Event, BusError> {
+    let body = obj([("domain", text(DOMAIN)), ("command", text(command)), ("notes", notes)]);
+    Ok(Event::new(EventType::new(OPERATION)?, body))
+}
+
 /// What every command that draws needs.
 struct Shared {
     viewer: Interactive,
@@ -394,13 +431,20 @@ impl Shared {
         with_legend: bool,
         state: &dyn StateView,
         ctx: &HandlerCtx,
+        read: &mut Option<Snapshot>,
     ) -> Result<Subject, HandlerError> {
         if let Some(field) = field {
-            let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
-            let snapshot = host.snapshot(state, ctx.cancel())?;
+            // Reading the project repeats its comparisons, so once is enough for all parts.
+            let snapshot = match read {
+                Some(snapshot) => snapshot,
+                None => {
+                    let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
+                    read.insert(host.snapshot(state, ctx.cancel())?)
+                }
+            };
             let field = Uuid::parse(field).map_err(|_| bad("unknown_field"))?;
-            let placed = placed::of(field, &snapshot, &self.poses, state, ctx)?.ok_or_else(|| missing(DELETED))?;
-            return Ok(field_subject(field, with_legend, &snapshot, placed, ctx)?);
+            let placed = placed::of(field, snapshot, &self.poses, state, ctx)?.ok_or_else(|| missing(DELETED))?;
+            return Ok(field_subject(field, with_legend, snapshot, placed, ctx)?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
@@ -531,7 +575,9 @@ impl Animation {
             return Err(bad("more fields than frames").into());
         }
         let legend = args.flag("legend")?;
-        let mut parts = fields.iter().map(|f| self.0.subject(*f, legend, state, ctx)).collect::<Result<Vec<_>, _>>()?;
+        let mut read = None;
+        let mut parts =
+            fields.iter().map(|f| self.0.subject(*f, legend, state, ctx, &mut read)).collect::<Result<Vec<_>, _>>()?;
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
@@ -547,9 +593,9 @@ impl Animation {
                 anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
             }
         };
+        let notes = notes_of(&parts);
         if dry_run {
-            // Nothing is rendered or stored, so there is no digest to report.
-            return Ok((vec![], Some(obj([("frame_count", V::Num(f64::from(count)))]))));
+            return Ok((vec![planned(RENDER_ANIMATION, notes)?], None));
         }
         let host = self.0.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
         let blobs = host.store().blobs();
@@ -642,6 +688,7 @@ impl Animation {
         let mut result = BTreeMap::from([
             ("manifest_digest".to_owned(), text(manifest.as_str())),
             ("frame_count".to_owned(), V::Num(f64::from(count))),
+            ("notes".to_owned(), notes),
         ]);
         if !segments.is_empty() {
             result.insert("recording_id".into(), text(&recording.to_string()));

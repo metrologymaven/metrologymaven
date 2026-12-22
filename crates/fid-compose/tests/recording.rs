@@ -432,19 +432,25 @@ fn an_idle_person_costs_segments_but_neither_memory_nor_silence() {
     let V::Str(recording) = &id else { panic!() };
     let out = slow.0.lock().unwrap().take().unwrap();
     // One waits already, from the start.
-    let kept: Vec<bool> = (0..FEED + 2).map(|i| out.send(track_segment(recording, &format!("view {i}")))).collect();
+    let mut busy = track_segments(recording, "busy", FEED + 3);
+    let last = busy.pop().unwrap();
+    let kept: Vec<bool> = busy.into_iter().map(|s| out.send(s)).collect();
     assert_eq!(kept.iter().filter(|k| **k).count(), FEED - 1);
+    // There is no room, but a viewport that has nothing in the queue still gets one segment in.
+    assert!(out.send(track_segment(recording, "other")));
+    assert!(!out.send(track_segments(recording, "other", 2).remove(1)));
     send(&mut t, READ, obj(&[]));
-    assert!(out.send(track_segment(recording, "view after")), "there is room again");
+    assert!(out.send(last), "there is room again");
     // A capture command that fails for its own reason says it as well.
     let failed = send(&mut t, "capture.take_screenshot@1", obj(&[("width", V::Num(1.)), ("height", V::Num(1.))]));
     assert!(format!("{failed:?}").contains("is lost: the program did not store"), "{failed:?}");
     drop(out);
     let stopped = result(send(&mut t, STOP, obj(&[])));
-    assert!(matches!(&stopped["missing"], V::Arr(m) if m.len() == 3), "{stopped:?}");
+    assert!(matches!(&stopped["missing"], V::Arr(m) if m.len() == 4), "{stopped:?}");
+    assert_eq!(stopped["missing_total"], V::Num(4.));
     let checked = result(send(&mut t, "capture.verify_media@1", obj(&[("recording", id.clone())])));
-    assert!(matches!(&checked["gaps"], V::Arr(g) if g.len() == 3), "{checked:?}");
-    assert!(matches!(&checked["segments"], V::Arr(g) if g.len() == FEED + 1), "{checked:?}");
+    assert!(matches!(&checked["gaps"], V::Arr(g) if g.len() == 4), "{checked:?}");
+    assert!(matches!(&checked["segments"], V::Arr(g) if g.len() == FEED + 2), "{checked:?}");
     drop(t);
     drop(dir);
     std::fs::remove_dir_all(base).unwrap();
@@ -454,9 +460,15 @@ fn an_idle_person_costs_segments_but_neither_memory_nor_silence() {
 #[derive(Default)]
 struct Slow(Mutex<Option<SegmentSender>>);
 fn track_segment(recording: &str, viewport: &str) -> Segment {
+    track_segments(recording, viewport, 1).remove(0)
+}
+fn track_segments(recording: &str, viewport: &str, count: usize) -> Vec<Segment> {
     let mut sampler = Sampler::new(recording.into(), viewport.into(), 0);
-    sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
-    Segment::Track { viewport: viewport.into(), segment: sampler.finish().unwrap().unwrap() }
+    let one = |i: usize| {
+        sampler.sample(i as u64 * 1_000_000_000, &fid_view::state::default_view_state(64, 48)).unwrap();
+        Segment::Track { viewport: viewport.into(), segment: sampler.finish().unwrap().unwrap() }
+    };
+    (0..count).map(one).collect()
 }
 impl SessionObserver for Slow {
     fn source(&self) -> SourceKind {

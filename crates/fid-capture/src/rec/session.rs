@@ -2,11 +2,14 @@
 //! offer to take part in one. The commands are in `fid-compose` (`capture/session.rs`).
 use super::policy::MediaKind;
 use crate::track::sample::TrackSegment;
-use std::sync::{
-    mpsc::{sync_channel, Receiver, SyncSender, TrySendError},
-    Arc, Mutex, PoisonError,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        mpsc::{channel, Receiver, RecvTimeoutError, SendError, Sender},
+        Arc, Mutex, PoisonError,
+    },
+    time::Duration,
 };
-use std::time::Duration;
 
 /// How long a stop waits for all observers together.
 pub const FLUSH: Duration = Duration::from_secs(5);
@@ -99,45 +102,100 @@ pub struct Lost {
     pub seq: u32,
     pub why: String,
 }
-pub type LostList = Arc<Mutex<Vec<Lost>>>;
+/// The lost segments of a host. The first ones are named, and all are counted.
+#[derive(Debug, Default)]
+pub struct Losses {
+    pub named: Vec<Lost>,
+    /// How many each recording lost, the named ones included.
+    pub total: BTreeMap<String, u64>,
+}
+impl Losses {
+    pub fn total_of(&self, recording: &str) -> u64 {
+        self.total.get(recording).copied().unwrap_or(0)
+    }
+}
+pub type LostList = Arc<Mutex<Losses>>;
 /// Most lost segments that are named. A recording that loses more has long been useless.
-const MAX_LOST: usize = 1000;
+pub const MAX_LOST: usize = 1000;
 
 /// Notes a loss. This is the only way for a segment to go, so none goes silently.
 pub fn note_lost(list: &LostList, recording: &str, segment: &Segment, why: &str) {
-    let mut list = list.lock().unwrap_or_else(PoisonError::into_inner);
-    if list.len() < MAX_LOST {
+    let mut list = locked(list);
+    let total = list.total.entry(recording.to_owned()).or_default();
+    *total = total.saturating_add(1);
+    if list.named.len() < MAX_LOST {
         let (source, seq) = (segment.source(), segment.seq());
-        list.push(Lost { recording: recording.to_owned(), source, seq, why: why.to_owned() });
+        list.named.push(Lost { recording: recording.to_owned(), source, seq, why: why.to_owned() });
     }
 }
 
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Finished segments of one source that may wait for the host. While its person does nothing the host
-/// takes none, so this is also what an idle recording holds in memory: 80 seconds of video.
+/// takes none, so this is also what an idle recording holds in memory: 80 seconds of video. When this
+/// many wait, each viewport that has none among them may still add one: at a stop every viewport
+/// finishes its last segment at the same moment.
 pub const FEED: usize = 8;
+
+/// How many segments of each viewport wait.
+type Waiting = Arc<Mutex<BTreeMap<String, usize>>>;
 
 /// Where an observer puts finished segments. When the last clone is dropped the source is done.
 #[derive(Debug, Clone)]
 pub struct SegmentSender {
     recording: String,
-    to: SyncSender<Segment>,
+    to: Sender<Segment>,
+    waiting: Waiting,
     lost: LostList,
 }
-impl SegmentSender {
-    pub fn new(recording: &str, lost: &LostList) -> (Self, Receiver<Segment>) {
-        let (to, from) = sync_channel(FEED);
-        (Self { recording: recording.to_owned(), to, lost: Arc::clone(lost) }, from)
-    }
-    /// Never waits. `false`: the segment is lost, because the host has not taken the ones before it.
-    /// That is noted, and the host says it with its next answer.
-    pub fn send(&self, segment: Segment) -> bool {
-        match self.to.try_send(segment) {
-            Ok(()) => true,
-            Err(TrySendError::Full(s) | TrySendError::Disconnected(s)) => {
-                note_lost(&self.lost, &self.recording, &s, "the program did not store the segments before it in time");
-                false
+/// Where the host takes them.
+#[derive(Debug)]
+pub struct SegmentReceiver {
+    from: Receiver<Segment>,
+    waiting: Waiting,
+}
+impl SegmentReceiver {
+    pub fn recv_timeout(&self, wait: Duration) -> Result<Segment, RecvTimeoutError> {
+        let segment = self.from.recv_timeout(wait)?;
+        let (mut waiting, source) = (locked(&self.waiting), segment.source());
+        if let Some(n) = waiting.get_mut(&source) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                waiting.remove(&source);
             }
         }
+        Ok(segment)
+    }
+}
+impl SegmentSender {
+    pub fn new(recording: &str, lost: &LostList) -> (Self, SegmentReceiver) {
+        // The channel itself has no limit; `send` keeps to that of FEED.
+        let (to, from) = channel();
+        let waiting = Waiting::default();
+        let receiver = SegmentReceiver { from, waiting: Arc::clone(&waiting) };
+        (Self { recording: recording.to_owned(), to, waiting, lost: Arc::clone(lost) }, receiver)
+    }
+    /// Never waits for the host. `false`: the segment is lost, because the host has not taken the ones
+    /// before it. That is noted, and the host says it with its next answer.
+    pub fn send(&self, segment: Segment) -> bool {
+        let source = segment.source();
+        let mut waiting = locked(&self.waiting);
+        let refused = if waiting.values().sum::<usize>() >= FEED && waiting.contains_key(&source) {
+            segment
+        } else {
+            match self.to.send(segment) {
+                Ok(()) => {
+                    *waiting.entry(source).or_default() += 1;
+                    return true;
+                }
+                Err(SendError(segment)) => segment,
+            }
+        };
+        drop(waiting);
+        note_lost(&self.lost, &self.recording, &refused, "the program did not store the segments before it in time");
+        false
     }
 }
 
@@ -146,9 +204,47 @@ pub trait SessionObserver: Send + Sync {
     fn source(&self) -> SourceKind;
     /// The start entry is committed. Must return at once. Every segment goes to `out` as soon as it is
     /// finished. The host takes them with every call of its person, so a host whose person may be idle
-    /// asks for the status now and then: more than [`FEED`] waiting segments are lost.
+    /// asks for the status now and then: segments beyond [`FEED`] are lost.
     fn started(&self, session: &RecordingSession, out: SegmentSender);
     /// The recording is about to stop: sample nothing more, send what remains and drop the sender. May
     /// return before that is done.
     fn stopping(&self, recording: &str);
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn segment(viewport: usize, seq: u32) -> Segment {
+        let segment = TrackSegment { seq, bytes: vec![], digest: fid_types::Digest::from_bytes([0; 32]) };
+        Segment::Track { viewport: viewport.to_string(), segment }
+    }
+
+    #[test]
+    fn at_a_stop_every_viewport_gets_its_last_segment_in() {
+        let lost = LostList::default();
+        let (out, from) = SegmentSender::new("r", &lost);
+        assert!((0..3 * FEED).all(|v| out.send(segment(v, 0))));
+        assert!(!out.send(segment(1, 1)), "a second one waits for room");
+        for v in 0..3 * FEED {
+            assert_eq!(from.recv_timeout(Duration::ZERO).unwrap(), segment(v, 0));
+        }
+        assert!((0..FEED as u32).all(|n| out.send(segment(1, 2 + n))));
+        assert!(!out.send(segment(1, 99)));
+        drop(from);
+        assert!(!out.send(segment(2, 1)), "nobody takes it any more");
+        assert_eq!(locked(&lost).total_of("r"), 3);
+    }
+
+    #[test]
+    fn losses_beyond_the_named_ones_are_counted() {
+        let lost = LostList::default();
+        for n in 0..MAX_LOST as u32 + 7 {
+            note_lost(&lost, if n % 2 == 0 { "a" } else { "b" }, &segment(0, n), "why");
+        }
+        let lost = locked(&lost);
+        assert_eq!(lost.named.len(), MAX_LOST);
+        assert_eq!((lost.total_of("a"), lost.total_of("b"), lost.total_of("c")), (504, 503, 0));
+    }
 }

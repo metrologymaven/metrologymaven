@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 mod common;
 use common::*;
-use fid_bus_api::PortKind;
+use fid_bus_api::{ApiReply, BusCall, BusPort, PortKind};
 use fid_canon::CValue as V;
 use fid_capture::rec::policy::{Permission, Policy, Recording, RecordingPolicy};
 use fid_compose::{Composition, InProcessHost, ProjectRef};
@@ -16,7 +16,7 @@ use fid_io_reg::{Budget, Principal};
 use fid_project::Uuid;
 use fid_store::{OpenMode, Store};
 use fid_surface::{Envelope, Outcome};
-use fid_types::Digest;
+use fid_types::{CommandId, Digest};
 use std::path::{Path, PathBuf};
 
 fn n(v: f64) -> V {
@@ -487,6 +487,9 @@ fn corner(path: &Path, side: usize, lift: impl Fn(f64, f64) -> f64, moved: [f64;
     std::fs::write(path, tmf::write(&[item], None).unwrap()).unwrap();
 }
 fn files(base: &Path) -> Track {
+    tracker(files_host(base).into_transport())
+}
+fn files_host(base: &Path) -> InProcessHost {
     let root = |id: &str, kind: &str, path: PathBuf| {
         obj(&[("id", text(id)), ("kind", text(kind)), ("path", text(path.to_str().unwrap()))])
     };
@@ -494,7 +497,7 @@ fn files(base: &Path) -> Track {
     let roots = fid_bus::policy::fs::Roots::from_value(&roots).unwrap();
     let mut h = host(plain_host(), PortKind::Cli, roots);
     h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    tracker(h.into_transport())
+    h
 }
 fn done(base: &Path, command: &str, params: V) -> V {
     // A new process each time, as on the command line: nothing is kept but the journal.
@@ -707,68 +710,111 @@ fn a_field_whose_alignment_is_deleted_is_not_drawn() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
+/// Every kind of doubt, by dry runs: they compute the notes without an adapter.
 #[test]
-#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
-fn a_doubtful_alignment_is_said_in_the_picture_and_the_manifest() {
+fn what_is_doubtful_about_an_alignment_is_said() {
     let base = temp_dir("capture-doubt");
-    let dir = new_project(&base);
-    let (nominal, scan, [(typed, _), (fine, _), (narrow, _)]) = compared(&base);
+    new_project(&base);
+    let (nominal, scan, [(typed, _), (fine, _), _]) = compared(&base);
     let both = (scan.as_str(), nominal.as_str());
+    let said = |field: &str| notes(&base, &[("field", text(field))]);
+    assert_eq!(said(&fine), [""; 0], "a best fit of this scan raises no question");
+    assert_eq!(said(&typed), ["alignment from typed numbers"]);
+    assert_eq!(said(&field_in(&base, both, "none", 0.002).0), ["not aligned"]);
+    let rough = rough_field(&base, both);
+    assert_eq!(said(&rough), ["rough alignment", "alignment from typed numbers"]);
+    // All parts of a sequence.
+    let two = V::Arr(vec![text(&rough), text(&typed), text(&fine)]);
+    assert_eq!(notes(&base, &[("fields", two)]), ["rough alignment", "alignment from typed numbers"]);
+
+    // A frame that was taken from the alignment, and the alignment itself, which then moves.
+    let below = alignment_of(&base, &fine);
+    let taken = obj(&[("name", text("taken")), ("mode", text("from_alignment")), ("source", text(&below))]);
+    let taken = text_at(&done(&base, "align.create_frame@1", taken), &["id"]).unwrap();
+    let in_frame = field_in(&base, both, &taken, 0.002).0;
+    assert_eq!(said(&in_frame), [""; 0]);
+    let parent = alignment_of(&base, &typed);
+    done(&base, "align.set_parent@1", obj(&[("alignment", text(&below)), ("parent", text(&parent))]));
+    assert_eq!(said(&fine), ["alignment outdated"]);
+    assert_eq!(said(&in_frame), ["alignment no longer usable"]);
+    // The alignment is gone. The frame is still there, and still not to be trusted.
+    done(&base, "align.delete_alignment@1", obj(&[("alignment", text(&below)), ("mode", text("re_parent"))]));
+    assert_eq!(said(&in_frame), ["alignment no longer usable"]);
+    std::fs::remove_dir_all(base).unwrap();
+}
+fn notes(base: &Path, what: &[(&str, V)]) -> Vec<String> {
+    let mut shown = vec![("start_view", text("fit:top"))];
+    shown.extend(what.iter().cloned());
+    let command = CommandId::parse(RENDER).unwrap();
+    let mut port = files_host(base).into_port();
+    let reply = port.call(&BusCall { command, params: turntable(4., &shown), dry_run: true });
+    let ApiReply::DryRun { result: V::Obj(result) } = reply else { panic!("{reply:?}") };
+    let V::Arr(events) = &result["events"] else { panic!("{result:?}") };
+    find(&events[0], "notes").map(words).unwrap()
+}
+fn find<'a>(v: &'a V, key: &str) -> Option<&'a V> {
+    let V::Obj(o) = v else { return None };
+    o.get(key).or_else(|| o.values().find_map(|v| find(v, key)))
+}
+fn words(v: &V) -> Vec<String> {
+    let V::Arr(list) = v else { panic!("{v:?}") };
+    list.iter().map(|v| text_at(v, &[]).unwrap()).collect()
+}
+/// The field after a quick alignment by four typed pairs.
+fn rough_field(base: &Path, both: (&str, &str)) -> String {
     let pair = |p: [f64; 3]| {
         let at = |moved: [f64; 3]| V::Arr((0..3).map(|k| n(p[k] + moved[k])).collect());
         obj(&[("measured", at([0.0004, -0.0006, 0.0003])), ("reference", at([0.; 3]))])
     };
     let pairs = [[0.; 3], [0.04, 0., 0.], [0., 0.04, 0.], [0., 0., -0.01]].map(pair).to_vec();
     let quick = obj(&[("pairs", V::Arr(pairs)), ("preset", text("quick"))]);
-    let quick = text_at(&done(&base, "align.run_pick_pairs@1", quick), &["alignment"]).unwrap();
-    let rough = field_in(&base, both, &quick, 0.002).0;
-    let raw = field_in(&base, both, "none", 0.002).0;
+    let quick = text_at(&done(base, "align.run_pick_pairs@1", quick), &["alignment"]).unwrap();
+    field_in(base, both, &quick, 0.002).0
+}
 
-    // What the picture says is what the manifest says, with the legend and without it.
-    let said = |field: &str| -> Vec<String> {
-        let words = |v: &V| -> Vec<String> {
-            let V::Arr(list) = v else { panic!("{v:?}") };
-            list.iter().map(|v| text_at(v, &[]).unwrap()).collect()
-        };
-        let mut notes = vec![];
-        for legend in [true, false] {
-            let e = send(&mut files(&base), SHOT, picture(Some(field), legend));
-            assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-            let result = e.result.unwrap();
-            let of = |key: &str| object(&dir, &text_at(&result, &[key]).unwrap());
-            let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_doubtful_alignment_is_said_in_the_picture_and_the_manifest() {
+    let base = temp_dir("capture-said");
+    let dir = new_project(&base);
+    let (nominal, scan, [(typed, _), (fine, _), _]) = compared(&base);
+    let rough = rough_field(&base, (&scan, &nominal));
+    let shot = |params: V| {
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let V::Obj(result) = e.result.unwrap() else { panic!() };
+        let of = |key: &str| object(&dir, &text_at(&result[key], &[]).unwrap());
+        let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
+        let mut reader = png::Decoder::new(std::io::Cursor::new(of("image_digest"))).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        let yellow = rgba.chunks_exact(4).filter(|p| p[..3] == [0xFF, 0xD2, 0x4A]).count();
+        let notes = words(&result["notes"]);
+        assert_eq!(yellow > 40, !notes.is_empty(), "{yellow} pixels for {notes:?}");
+        (notes, m)
+    };
+    for legend in [true, false] {
+        for (field, warnings) in [(&fine, vec![]), (&rough, vec!["coarse_alignment", "alignment_without_inputs"])] {
+            let (notes, m) = shot(picture(Some(field), legend));
+            assert_eq!(notes.len(), warnings.len());
+            let V::Obj(on) = &m["alignment"] else { panic!() };
+            assert_eq!(
+                (words(&on["warnings"]), &on["state"]),
+                (warnings.iter().map(|w| w.to_string()).collect(), &text("current"))
+            );
+            assert_eq!(on["alignment"], text(&alignment_of(&base, field)));
             if legend {
                 let V::Obj(shown) = &m["legend"] else { panic!() };
-                notes = shown.get("notes").map(words).unwrap_or_default();
+                assert_eq!(shown.get("notes").map(words).unwrap_or_default(), notes);
             }
-            let mut reader = png::Decoder::new(std::io::Cursor::new(of("image_digest"))).read_info().unwrap();
-            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-            reader.next_frame(&mut rgba).unwrap();
-            let yellow = rgba.chunks_exact(4).filter(|p| p[..3] == [0xFF, 0xD2, 0x4A]).count();
-            assert_eq!(yellow > 40, !notes.is_empty(), "{yellow} pixels for {notes:?}, legend {legend}");
-            let V::Obj(on) = &m["alignment"] else { panic!() };
-            assert!(notes.len() >= words(&on["warnings"]).len());
         }
-        notes
-    };
-    assert_eq!(said(&fine), [""; 0], "a best fit of this scan raises no question");
-    assert_eq!(said(&typed), ["alignment from typed numbers"]);
-    assert_eq!(said(&raw), ["not aligned"]);
-    assert_eq!(said(&rough), ["rough alignment", "alignment from typed numbers"]);
-    // The alignment moves after the comparison.
-    let (below, parent) = (alignment_of(&base, &fine), alignment_of(&base, &typed));
-    done(&base, "align.set_parent@1", obj(&[("alignment", text(&below)), ("parent", text(&parent))]));
-    assert_eq!(said(&fine), ["alignment outdated"]);
-    // Without a field, the picture has the colours that the viewport chose, and says whose they are.
-    let e = send(&mut files(&base), SHOT, picture(None, false));
-    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
-    let V::Obj(m) =
-        fid_canon::parse(&object(&dir, &text_at(&e.result.unwrap(), &["manifest_digest"]).unwrap())).unwrap()
-    else {
-        panic!()
-    };
+    }
+    // Without a field, the picture has the colours that the viewport chose, on the scan where it was
+    // measured. It says so, unless the alignment leaves the scan there.
+    let (notes, m) = shot(picture(None, false));
     let V::Obj(on) = &m["alignments"] else { panic!() };
-    assert_eq!(on.keys().collect::<Vec<_>>(), [[&typed, &fine, &rough, &raw, &narrow].into_iter().max().unwrap()]);
+    assert_eq!(on.len(), 1);
+    assert_eq!(notes.contains(&"shown where it was measured".to_owned()), !on.contains_key(&typed), "{notes:?}");
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -814,8 +860,8 @@ fn the_part_has_exactly_the_colours_of_the_legend() {
 
 /// How a published sequence can be made again by a build without a video encoder. There is no replay
 /// command yet, so this runs the recorded commands: in the same project, with the parameters that the
-/// journal has, every frame and the manifest are the same bytes. In a new project the results are the
-/// same too, but the software draws new IDs, and the legend prints a digest that depends on them.
+/// journal has, every frame and the manifest are the same bytes. In a new project the software draws new
+/// IDs, which the manifest names, and the frames are the same bytes again.
 #[test]
 #[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn a_recorded_sequence_is_made_again_without_an_encoder() {
@@ -855,7 +901,7 @@ fn a_recorded_sequence_is_made_again_without_an_encoder() {
     });
     let [(plain, legend, rows), (plain_2, legend_2, rows_2)] = made;
     assert_eq!((plain, rows), (plain_2, rows_2), "the same geometry, colours and counts");
-    assert_ne!(legend, legend_2, "the digest of the result is printed in the legend");
+    assert_eq!(legend, legend_2, "nothing in the picture depends on the IDs of the project");
 }
 
 trait Rows {

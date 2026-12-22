@@ -48,11 +48,12 @@ impl Screenshot {
             // Refused rather than left out: the picture would not show what was asked for.
             return Err(bad("labels are not drawn yet").into());
         }
-        let mut subject = self.0.subject(args.text("field")?, overlays.flag("legend")?, state, ctx)?;
+        let mut subject = self.0.subject(args.text("field")?, overlays.flag("legend")?, state, ctx, &mut None)?;
         let store = self.0.views(state)?;
         let view = self.0.view(args.text("view")?.unwrap_or("main"), &store, &subject, size)?;
+        let notes = super::notes_of([&subject]);
         if dry_run {
-            return Ok((vec![], None));
+            return Ok((vec![super::planned(TAKE_SCREENSHOT, notes)?], None));
         }
         let host = self.0.scan.as_ref().ok_or_else(|| missing("no project store"))?;
         subject.draw_legend(&view)?;
@@ -84,11 +85,13 @@ impl Screenshot {
             ("command", text(TAKE_SCREENSHOT)),
             ("image_digest", text(image.as_str())),
             ("manifest_digest", text(manifest.as_str())),
+            ("notes", notes.clone()),
             ("blob_refs", V::Arr(vec![text(image.as_str()), text(manifest.as_str())])),
         ]);
         let result = obj([
             ("image_digest", text(image.as_str())),
             ("manifest_digest", text(manifest.as_str())),
+            ("notes", notes),
             // The clock of the journal. The entry's own time is set when it is committed.
             ("mono_ns", text(&crate::host_time().mono_ns.to_string())),
         ]);

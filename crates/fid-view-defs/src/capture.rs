@@ -93,6 +93,16 @@ fn def(d: Spec) -> Result<CommandDef, DefError> {
 fn unattached() -> V {
     field("string", "Why media could not be attached to the journal. Absent when all of it was.")
 }
+fn notes() -> V {
+    obj([
+        ("type", s("array")),
+        (
+            "description",
+            s("What is doubtful about the picture, such as a rough or outdated alignment. It is drawn too."),
+        ),
+        ("items", field("string", "Note.")),
+    ])
+}
 fn animation() -> Spec {
     let segment = record(
         &["seq", "segment", "manifest"],
@@ -166,6 +176,7 @@ fn animation() -> Spec {
                 ("frame_count", count(1., 3600., "Stored frames.")),
                 ("recording_id", field("string", "Recording the video segments belong to.")),
                 ("segments", obj([("type", s("array")), ("items", segment)])),
+                ("notes", notes()),
                 ("unattached", unattached()),
             ],
         ),
@@ -211,6 +222,7 @@ fn screenshot() -> Spec {
             &["image_digest", "manifest_digest", "mono_ns"],
             [
                 ("unattached", unattached()),
+                ("notes", notes()),
                 ("image_digest", field("string", "SHA-256 of the stored PNG.")),
                 ("manifest_digest", field("string", "SHA-256 of the image manifest.")),
                 ("mono_ns", field("string", "Monotonic time of the journal's clock, in nanoseconds.")),
@@ -343,6 +355,10 @@ fn stop() -> Spec {
                             ),
                         ),
                     ]),
+                ),
+                (
+                    "missing_total",
+                    count(1., 4_294_967_295., "All lost segments. The list names the first thousand of them."),
                 ),
                 (
                     "unfinished",

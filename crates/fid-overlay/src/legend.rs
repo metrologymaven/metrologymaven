@@ -10,7 +10,7 @@ use fid_geo_frame::LengthUnit;
 use fid_num::kdec::Decimal;
 use fid_render::{glyph::panel::Panel, scene::idtab::IdTable};
 use fid_report_pdf::text::{bundled_font_bytes, bundled_manifest, LoadedFont, OUTLINE_UNITS};
-use fid_scan_cmp::band::Binned;
+use fid_scan_cmp::{band::Binned, DevStatus};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use fid_view_state::{
@@ -50,6 +50,9 @@ pub struct Legend {
     pub palette: String,
     pub field: Digest,
     pub spec: Digest,
+    /// Of the samples and the colour map without any ID. It is printed, so whoever repeats an example in
+    /// a project of their own gets the same picture; `field` and `spec` depend on the IDs of the project.
+    pub content: Digest,
     /// What is doubtful about the values as a whole, such as a rough alignment. Drawn below the title.
     pub notes: Vec<String>,
 }
@@ -103,8 +106,15 @@ fn plain(d: &Decimal) -> Option<String> {
 }
 
 impl Legend {
-    /// `bands` is the kernel's result for the field and the edges of `spec`.
-    pub fn new(spec: &ColorMapSpec, catalogue: &Catalogue, bands: &Binned, field: Digest) -> Result<Self, Error> {
+    /// `bands` is the kernel's result for the field and the edges of `spec`. `samples` is the digest of what
+    /// was measured where, from [`samples`].
+    pub fn new(
+        spec: &ColorMapSpec,
+        catalogue: &Catalogue,
+        bands: &Binned,
+        field: Digest,
+        samples: Digest,
+    ) -> Result<Self, Error> {
         let input = spec.input();
         let set = spec::to_band_set(spec).map_err(|_| Error::Stale)?;
         if bands.band_set_digest != set.digest() || bands.field_digest != field {
@@ -124,6 +134,8 @@ impl Legend {
             rows.push(Row { colour: rgb(colour)?, lower, upper: edges.get(i).cloned(), count: band.count });
         }
         rows.reverse();
+        let mut content = spec.content_json().map_err(|_| Error::Stale)?;
+        content.extend(samples.as_str().bytes());
         Ok(Self {
             unit: input.display_unit.symbol().to_owned(),
             rows,
@@ -132,6 +144,7 @@ impl Legend {
             palette: format!("{}@{}", input.palette.id, input.palette.version),
             field,
             spec: spec.digest(),
+            content: Digest::from_bytes(digest_bytes(&content).0),
             notes: Vec::new(),
         })
     }
@@ -154,6 +167,7 @@ impl Legend {
             .collect();
         let mut out = BTreeMap::from([
             ("colormap".into(), text(self.spec.as_str())),
+            ("content".into(), text(self.content.as_str())),
             ("field".into(), text(self.field.as_str())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
             ("no_data_colour".into(), hex(self.no_data_colour)),
@@ -171,6 +185,27 @@ impl Legend {
         let bytes = to_canonical_bytes(&self.to_value()).map_err(|_| Error::Stale)?;
         Ok(Digest::from_bytes(digest_bytes(&bytes).0))
     }
+}
+
+/// The digest of samples: where each one is shown, its value and its status. The digests of pieces are
+/// hashed again, so the memory it takes does not grow with the scan.
+pub fn samples<E>(all: impl IntoIterator<Item = Result<([f64; 3], f64, DevStatus), E>>) -> Result<Digest, E> {
+    const PIECE: usize = 33 * 4096;
+    let (mut piece, mut digests) = (Vec::with_capacity(PIECE), Vec::new());
+    for sample in all {
+        let (at, value, status) = sample?;
+        for x in at.into_iter().chain([value]) {
+            // Adding zero makes negative zero positive.
+            piece.extend((x + 0.).to_le_bytes());
+        }
+        piece.push(status as u8);
+        if piece.len() >= PIECE {
+            digests.extend(digest_bytes(&piece).0);
+            piece.clear();
+        }
+    }
+    digests.extend(digest_bytes(&piece).0);
+    Ok(Digest::from_bytes(digest_bytes(&digests).0))
 }
 
 /// Points without a value: a grey that no palette holds, never a band colour.
@@ -320,7 +355,7 @@ pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mu
     let small = size * 0.78;
     let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
     let notes = lines(&legend.notes, pen, size, inner_width(size))?;
-    let height = size * (5.4 + NOTE_STEP * notes.len() as f64) + step * (legend.rows.len() + 1) as f64 + small * 5.4;
+    let height = size * (5.4 + NOTE_STEP * notes.len() as f64) + step * (legend.rows.len() + 1) as f64 + small * 4.05;
     let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
     let right = left + size * (WIDTH - 0.9);
     panel.rect([left, top, size * WIDTH, height], linear(PANEL));
@@ -359,11 +394,7 @@ pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mu
     pen.write(&mut panel, &grouped(legend.no_data), [right, base], size, count)?;
     y += step + small * 1.9;
     let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
-    for line in [
-        format!("palette {}", legend.palette),
-        format!("result {}", short(legend.field)),
-        format!("colour map {}", short(legend.spec)),
-    ] {
+    for line in [format!("palette {}", legend.palette), format!("content {}", short(legend.content))] {
         pen.write(&mut panel, &line, [inner, y], small, quiet)?;
         y += small * 1.35;
     }

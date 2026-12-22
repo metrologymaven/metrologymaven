@@ -20,7 +20,10 @@ use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort};
 use fid_canon::CValue as V;
 use fid_capture::rec::{
     policy::{RecordingPolicy, UtcInstant},
-    session::{note_lost, LostList, RecordingSession, Segment, SegmentSender, SessionObserver, SourceKind, FLUSH},
+    session::{
+        note_lost, LostList, RecordingSession, Segment, SegmentReceiver, SegmentSender, SessionObserver, SourceKind,
+        FLUSH,
+    },
 };
 use fid_capture::track::sample;
 use fid_capture_video::encode::MAX_SEGMENT_BYTES;
@@ -40,7 +43,7 @@ const SAYS_MISSING: [&str; 6] =
 use std::{
     collections::BTreeMap,
     fmt,
-    sync::{mpsc::Receiver, Arc, Mutex, OnceLock, PoisonError, Weak},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::{Duration, Instant},
 };
 
@@ -48,7 +51,7 @@ use std::{
 struct Feed {
     recording: String,
     source: SourceKind,
-    segments: Receiver<Segment>,
+    segments: SegmentReceiver,
 }
 /// A segment that is not in the journal yet, and why not. It is tried again at every call.
 struct Held {
@@ -274,12 +277,17 @@ impl Session {
         // What the entry does not list as missing, nobody can find out later.
         let lost = locked(&self.live.lost);
         let missing = lost
+            .named
             .iter()
             .filter(|l| l.recording == session.id)
             .map(|l| obj([("source", text(&l.source)), ("seq", V::Num(l.seq.into())), ("why", text(&l.why))]));
         let missing: Vec<_> = missing.collect();
         if !missing.is_empty() {
             out.insert("missing".into(), V::Arr(missing));
+        }
+        let total = lost.total_of(&session.id);
+        if total > 0 {
+            out.insert("missing_total".into(), V::Num(total.min(u32::MAX.into()) as f64));
         }
         let feeds = locked(&self.live.feeds);
         let unfinished = feeds.iter().filter(|f| f.recording == session.id).map(|f| text(f.source.as_str()));
@@ -482,10 +490,22 @@ impl Live {
         let running = self.flag.recording_id();
         let said = !matches!(reply, ApiReply::Failed(_));
         let mut why: Vec<String> = Vec::new();
-        locked(&self.lost).retain(|l| {
+        let mut lost = locked(&self.lost);
+        // More than are named: how many there are in all.
+        for (recording, total) in &lost.total {
+            let named = lost.named.iter().filter(|l| l.recording == *recording).count() as u64;
+            if *total > named {
+                why.push(format!(
+                    "recording {recording}: {total} segments are lost in all, of which {named} are named"
+                ));
+            }
+        }
+        lost.named.retain(|l| {
             why.push(format!("recording {}: {} segment {} is lost: {}", l.recording, l.source, l.seq, l.why));
             !said || running.as_ref() == Some(&l.recording)
         });
+        lost.total.retain(|recording, _| !said || running.as_ref() == Some(recording));
+        drop(lost);
         why.extend(locked(&self.held).iter().map(|h| {
             let (source, seq) = (h.segment.source(), h.segment.seq());
             format!("recording {}: {source} segment {seq} waits: {}", h.recording, h.why)

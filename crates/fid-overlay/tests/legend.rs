@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
 const FIELD: Digest = Digest::from_bytes([7; 32]);
+const SAMPLES: Digest = Digest::from_bytes([5; 32]);
 
 fn map(json: &str) -> (ColorMapSpec, Catalogue) {
     let shipped = || Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
@@ -41,7 +42,7 @@ fn bins(spec: &ColorMapSpec, field: Digest) -> Binned {
 #[test]
 fn rows_are_the_committed_edges_and_the_kernel_counts() {
     let (spec, catalogue) = map(FIVE);
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD).unwrap();
+    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
     let row = |colour, lower: Option<&str>, upper: Option<&str>, count| Row {
         colour,
         lower: lower.map(Into::into),
@@ -62,19 +63,19 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
     assert!(l.rows.iter().all(|r| r.colour != l.no_data_colour), "no value never looks like a band");
     // Exact in every decimal unit, whatever the notation of the edge.
     let (spec, catalogue) = map(&FIVE.replace("\"0.0005\"", "\"5.0e-4\"").replace("\"mm\"", "\"um\""));
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD).unwrap();
+    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
     assert_eq!(l.rows[0].lower.as_deref(), Some("+500"));
     let (spec, catalogue) = map(&FIVE.replace("\"mm\"", "\"in\""));
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD), Err(Error::Unit));
+    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES), Err(Error::Unit));
 }
 
 #[test]
 fn a_result_of_another_field_or_map_is_refused() {
     let (spec, catalogue) = map(FIVE);
     let other = Digest::from_bytes([8; 32]);
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, other), FIELD), Err(Error::Stale));
+    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, other), FIELD, SAMPLES), Err(Error::Stale));
     let (wide, _) = map(&FIVE.replace("0.0005", "0.0009"));
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&wide, FIELD), FIELD), Err(Error::Stale));
+    assert_eq!(Legend::new(&spec, &catalogue, &bins(&wide, FIELD), FIELD, SAMPLES), Err(Error::Stale));
 }
 
 #[test]
@@ -88,7 +89,7 @@ fn the_drawn_panel_shows_the_exact_colours_and_stays_inside_the_picture() {
         Err(e) => panic!("{e:?}"),
     };
     let (spec, catalogue) = map(FIVE);
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD).unwrap();
+    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
     let pen = Pen::new().unwrap();
     for size in [[1280u32, 720u32], [640, 360], [720, 1280]] {
         let mut view = default_view_state(size[0], size[1]);
@@ -127,7 +128,7 @@ fn text_that_a_font_lacks_is_an_error_not_a_gap() {
 #[test]
 fn notes_are_broken_into_lines_and_belong_to_the_content() {
     let (spec, catalogue) = map(FIVE);
-    let mut l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD).unwrap();
+    let mut l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
     let plain = l.digest().unwrap();
     l.notes = vec!["rough alignment".into(), "alignment that a warning with a very long name is about".into()];
     assert_ne!(l.digest().unwrap(), plain);
