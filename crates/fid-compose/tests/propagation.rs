@@ -424,11 +424,11 @@ fn a_program_propagates_the_result_of_its_own_run() {
     let steps = [
         step(1, "import.results_csv", import, ""),
         step(2, "unc.propagate_lpu", c01, r#""bind":"found","#),
-        step(3, "unc.propagate_mcm", &monte, ""),
+        step(3, "unc.propagate_mcm", &monte, r#""bind":"random","#),
     ]
     .join(",");
     let group = step(4, "project.create_group", r#""name":{"literal":"own value"}"#, "");
-    let own = r#"found.value == \"0.010007\" and found.unit == \"si:m\""#;
+    let own = r#"found.value == \"0.010007\" and random.value == found.value and found.unit == \"si:m\""#;
     let check = format!(
         r#"{{"branches":[{{"body":[{group}],"cond":"{own}"}}],"else_body":[],"kind":"if","step_id":"{}"}}"#,
         id(5)

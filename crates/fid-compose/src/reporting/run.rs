@@ -37,11 +37,10 @@ impl RunPart {
         remarks.extend(said.filter_map(|(id, remark)| Some((id.ok()?, remark?.to_owned()))));
         // What a step of the run calculated from such a scan is no more of this part than the scan.
         for (_, event) in view.project_events().get(run.before..).unwrap_or_default() {
-            let of = crate::scan::worked_on(event.body()).iter().find_map(|scan| remarks.get(scan).cloned());
-            if let Some(remark) = of {
-                let made = crate::scan::outputs(event.body()).into_iter();
-                remarks.extend(made.map(|id| (id, calculated(&remark))));
-            }
+            let of: Vec<Option<String>> =
+                crate::scan::worked_on(event.body()).iter().map(|scan| remarks.get(scan).cloned()).collect();
+            let made = crate::scan::outputs(event.body());
+            remarks.extend(handed_on(&of, &made));
         }
         Ok(RunPart { run, features: listed(features), remarks })
     }
@@ -113,8 +112,32 @@ fn listed(mut all: Vec<Made>) -> Vec<Made> {
     all
 }
 
+/// How the remark ends of what is certainly not of this part.
+const NOT_MEASURED: &str = "Not measured on this part.";
+/// Of what the caller chose.
+const NAMED: &str = "Named for this run.";
 /// Of a scan that is older than the run.
 const BEFORE: &str = "In the project before the run. It is of this part only if somebody named it for the run.";
+
+/// The remarks of what a step `made` from the scans with the remarks `of`. A step that makes one scan of each
+/// gives them in the order of its scans; else the one that says most against it holds for all.
+fn handed_on(of: &[Option<String>], made: &[Uuid]) -> Vec<(Uuid, String)> {
+    let worst = of.iter().flatten().max_by_key(|remark| {
+        if remark.contains(NOT_MEASURED) {
+            3
+        } else if remark.contains(BEFORE) {
+            2
+        } else {
+            u8::from(!remark.contains(NAMED))
+        }
+    });
+    let each = of.len() == made.len();
+    let one = |(i, id): (usize, &Uuid)| {
+        let remark = if each { of.get(i)?.as_ref() } else { worst };
+        Some((*id, calculated(remark?)))
+    };
+    made.iter().enumerate().filter_map(one).collect()
+}
 
 /// The remark of what was calculated from a scan with this one.
 fn calculated(remark: &str) -> String {
@@ -130,7 +153,7 @@ fn calculated(remark: &str) -> String {
 fn origin(e: &Made) -> Option<&'static str> {
     match e.origin {
         Origin::Program => Some("Part of the program, such as a nominal. Not measured on this part."),
-        Origin::Caller => Some("Named for this run."),
+        Origin::Caller => Some(NAMED),
         Origin::Run if e.same_outside => {
             Some("Follows from values written into the program. Not measured on this part.")
         }
@@ -217,6 +240,22 @@ fn numbers(value: &CValue) -> Result<(String, String), BusError> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Several scans that are placed together keep each its own remark; what is made of all of them has the one
+    /// that says most.
+    #[test]
+    fn a_remark_goes_to_what_was_made_from_its_scan() {
+        let [a, b] = [1, 2].map(Uuid::from_u128);
+        let shared = format!("Part of the program. {NOT_MEASURED}");
+        let from = |remark: &str| calculated(remark);
+        let own = [None, Some(BEFORE.to_owned())];
+        assert_eq!(handed_on(&own, &[a, b]), [(b, from(BEFORE))]);
+        let both = [Some(NAMED.to_owned()), Some(shared.clone())];
+        assert_eq!(handed_on(&both, &[a, b]), [(a, from(NAMED)), (b, from(&shared))]);
+        assert_eq!(handed_on(&both, &[a]), [(a, from(&shared))]);
+        assert_eq!(handed_on(&own, &[a]), [(a, from(BEFORE))]);
+        assert!(handed_on(&[None, None], &[a]).is_empty() && handed_on(&[], &[a]).is_empty());
+    }
 
     /// An element without a valid value comes before all others, has no number, not even an old one, and the
     /// first lines count it. No command of this version leaves one, so no run can show it.

@@ -4639,3 +4639,51 @@ fn a_batch_writes_a_report_for_every_part_that_was_measured() {
     assert!(read("SN-4").is_err() && entries(&dir).len() == before, "nothing started");
     assert!(words_of(&read("SN-1").unwrap()).contains("0.0123"), "the first report is untouched");
 }
+
+/// D-125 with an alignment: the comparison of the run names the alignment that the run made, with every doubt
+/// about it, and is counted among the comparisons of the run alone.
+#[test]
+fn a_report_of_a_run_says_what_is_open_about_its_alignment() {
+    let base = two_parts("programs-report-alignment");
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    go(&mut t, "import.mesh_3mf@1", &[("source", s("root:in/cube.3mf"))]);
+    let cube = meshes(&mut t).remove(0);
+    let report = text(&go(&mut t, "report.create_report@1", &[("title", s("Cube"))]).1, "report_id");
+    go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+    let points = [("coordinates", s("0 0 0; 1 0 0; 0 1 0; 1 1 0")), ("name", s("scan")), ("unit", s("mm"))];
+    let (from, made) = go(&mut t, "geo.create_point_set@1", &points);
+    let scan = text(&made, "element");
+    let matrix = ARGUMENTS.iter().find(|(c, _)| *c == "align.set_matrix").unwrap().1;
+    let CValue::Obj(matrix) = parse(matrix.as_bytes()).unwrap() else { panic!() };
+    let placed = done(send(&mut t, "align.set_matrix@1", CValue::Obj(matrix)));
+    let alignment = text(&placed, "alignment");
+    let compare = |t: &mut Track, alignment: &str| {
+        let args = [
+            ("actual", s(&scan)),
+            ("alignment", s(alignment)),
+            ("max_angle", CValue::Num(3.0)),
+            ("max_distance", CValue::Num(0.2)),
+            ("method", s("shortest")),
+            ("nominal", s(&cube)),
+        ];
+        go(t, "compare.surface_cad@1", &args)
+    };
+    compare(&mut t, "none");
+    compare(&mut t, &alignment);
+    let export = [("name", s("cube.html")), ("resolved", s(&report)), ("root", s("root:work"))];
+    let (to, _) = go(&mut t, "report.export_html@1", &export);
+    let shared = CValue::Arr(vec![s(&cube), s(&report)]);
+    let (id, digest) = program_of(&mut t, &from, &to, &[("shared", shared)]);
+    let digest = lifted(&mut t, &id, &digest);
+    let ran = trial(&mut t, &id, &digest, &[]);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let file = format!("cube-{}.html", text(&ran, "run_id"));
+    let shown = words_of(&std::fs::read(base.join(file)).unwrap());
+    assert!(shown.contains("Scan comparison 2 of 2") && !shown.contains("of 4"), "{shown}");
+    for expected in ["made from numbers only", "None. The scan was compared in the coordinates", "Remark on the scan"] {
+        assert!(shown.contains(expected), "{expected}: {shown}");
+    }
+    assert!(!shown.contains(&alignment), "the alignment of the recorded part: {shown}");
+}
