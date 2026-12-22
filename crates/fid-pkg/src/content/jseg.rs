@@ -17,7 +17,8 @@
 //! unchanged.
 //!
 //! The source is not trusted to be intact. Every entry must follow its predecessor and match
-//! its stored hash, and every body must match its commitment; otherwise nothing is exported.
+//! its stored hash, every body must match its commitment, and a body that is gone must be marked as
+//! redacted; otherwise nothing is exported, so a damaged journal cannot pass for a redacted one.
 //! Only entries in the chosen range are read.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +72,7 @@ pub struct SourceEntry {
     pub header: CValue,
     /// `{"salts": {field: hex}, field: body, ...}`, or `None` when nothing was detached.
     pub payload: Option<CValue>,
-    /// Fields marked as redacted. Their bodies may be absent already.
+    /// Fields marked as redacted. Their bodies may be absent already; no other committed field may.
     pub redacted: BTreeSet<String>,
 }
 
@@ -222,6 +223,15 @@ impl Walk<'_> {
             return Err(bad("the entry does not link to the one before it"));
         }
 
+        let held = match &entry.payload {
+            Some(CValue::Obj(fields)) => Some(fields),
+            _ => None,
+        };
+        let lost = |f: &&&str| !entry.redacted.contains(**f) && !held.is_some_and(|h| h.contains_key(**f));
+        if let Some(field) = FIELDS.iter().filter(|f| committed(header, f)).find(lost) {
+            return Err(bad(&format!("the body of {field} is missing and not marked as redacted")));
+        }
+
         let mut line = BTreeMap::new();
         if let Some(payload) = entry.payload {
             line.insert("payload".to_owned(), CValue::Obj(shipped(header, payload, &entry.redacted, &bad)?));
@@ -265,19 +275,33 @@ fn shipped(
     Ok(fields)
 }
 
-/// The header's commitment to a detachable field (CORE.JRN.ENTRY).
-fn commitment(header: &BTreeMap<String, CValue>, field: &str) -> Option<Digest> {
+/// The detachable fields of an entry (CORE.JRN.ENTRY).
+const FIELDS: [&str; 6] = ["identity", "on_behalf_of", "reason", "args", "events", "upgrade_identity"];
+
+/// What the header holds as its commitment to a detachable field.
+fn commit_value<'a>(header: &'a BTreeMap<String, CValue>, field: &str) -> Option<&'a CValue> {
     let nested = |object: &str, key: &str| match header.get(object) {
-        Some(CValue::Obj(o)) => digest(o, key),
+        Some(CValue::Obj(o)) => o.get(key),
         _ => None,
     };
     match field {
         "identity" => nested("principal", "commit"),
         "on_behalf_of" => nested("principal", "on_behalf_of_commit"),
-        "reason" => digest(header, "reason_commit"),
+        "reason" => header.get("reason_commit"),
         "args" => nested("command", "args_commit"),
         "events" => nested("command", "events_commit"),
         "upgrade_identity" => nested("upgrade", "identity_commit"),
+        _ => None,
+    }
+}
+
+fn committed(header: &BTreeMap<String, CValue>, field: &str) -> bool {
+    !matches!(commit_value(header, field), None | Some(CValue::Null))
+}
+
+fn commitment(header: &BTreeMap<String, CValue>, field: &str) -> Option<Digest> {
+    match commit_value(header, field) {
+        Some(CValue::Str(s)) => Digest::parse(s).ok(),
         _ => None,
     }
 }

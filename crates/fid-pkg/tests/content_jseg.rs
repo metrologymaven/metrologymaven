@@ -257,6 +257,17 @@ fn a_damaged_journal_is_never_exported() {
     obj_mut(j.entries[14].payload.as_mut().unwrap()).insert("note".into(), CValue::Str("secret".into()));
     rejected(&j, &[12, 16], "entry 15: a payload field has no commitment");
 
+    // A body that is gone is damage unless it is marked as redacted, one field or all of them.
+    let mut j = small();
+    let payload = obj_mut(j.entries[14].payload.as_mut().unwrap());
+    payload.remove("reason").unwrap();
+    obj_mut(payload.get_mut("salts").unwrap()).remove("reason").unwrap();
+    rejected(&j, &[12, 16], "entry 15: the body of reason is missing and not marked as redacted");
+    j.entries[14].redacted.insert("reason".into());
+    choose(&j, &j.refs(&[12, 16])).unwrap();
+    j.entries[14].payload = None;
+    rejected(&j, &[12, 16], "is missing and not marked as redacted");
+
     let mut j = small();
     let refs = j.refs(&[12, 16]);
     j.entries.remove(12);
