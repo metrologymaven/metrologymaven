@@ -67,6 +67,7 @@ P0 (CLI and journal tutorials), then one child per app (INSPECT, PROBE, NETWORK,
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
 | [OUTR.CONTENT.TUT.CHECK](check/NODE.md) | Tutorial coverage and step-output check (leaf) | 001 002 004 005 | none |
+| [OUTR.CONTENT.TUT.START](start/NODE.md) | From installation to the first report: a page that runs (leaf) | 004 005 | none |
 | [OUTR.CONTENT.TUT.CORE](core/NODE.md) | First steps: CLI, journal, replay and verification (leaf) | 002 003 004 005 | none |
 | [OUTR.CONTENT.TUT.REPORT](report/NODE.md) | Report app tutorial: a transcription inspection report (leaf) | 001 003 004 005 | none |
 | [OUTR.CONTENT.TUT.INSPECT](inspect/NODE.md) | Inspect app tutorial: scan-to-CAD inspection (leaf) | 001 003 004 005 | none |
