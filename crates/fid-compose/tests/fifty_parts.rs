@@ -50,8 +50,7 @@ fn fifty_parts_from_a_file_to_a_control_chart() {
     let import =
         "import results-csv --source root:src/parts.csv --map root:src/map.json --source-software CMM --create-missing true";
     pc.fid(&import.split(' ').collect::<Vec<_>>());
-    let def = r#"{"name":"Fifty parts","source":{"runs":"all"},"order":"run-time"}"#;
-    let set = text_at(&pc.fid(&["stats", "save-dataset", "--def", def]), &["id"]).unwrap();
+    let set = text_at(&pc.fid(&["stats", "save-dataset", "--name", "Fifty parts"]), &["id"]).unwrap();
     let summary = pc.fid(&["stats", "compute-summary", "--dataset", &set]);
     let capability = ["stats", "compute-capability", "--dataset", &set, "--subgroup", "individuals", "--estimator"];
     let capability = pc.fid(&[&capability[..], &["mrbar_d2@1"]].concat());

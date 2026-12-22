@@ -6,7 +6,7 @@ mod views;
 
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError, SideEffect};
-use schema::{id, obj, record, source_id, strings, text};
+use schema::{closed, id, obj, record, source_id, strings, text};
 
 fn command(
     name: &str,
@@ -55,11 +55,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         command(
             "save_dataset",
             "Save data set",
-            "Save a named selection of project runs or a saved catalog query.",
+            "Save which results belong together and in which order. Give the parts one by one, or the whole definition.",
             W2,
             &[],
-            record([("def", schema::definition())]),
-            schema::definition_ref(),
+            schema::save_params(),
+            schema::saved(),
         )?,
         command(
             "list_dataset",
@@ -91,10 +91,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         command(
             "compute_dataset",
             "Materialise a data set",
-            "Read ordered values and exclusions from a saved ID or an inline definition.",
+            "Read the ordered values and what is excluded, of a saved data set or of a definition that is not saved.",
             R1,
             &[],
-            record([("dataset", schema::dataset_arg())]),
+            closed([("dataset", id()), ("def", schema::definition())], &["dataset", "def"]),
             schema::dataset(),
         )?,
         command(
@@ -162,7 +162,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         )?,
     ];
     defs.extend(views::definitions()?);
-    Ok(defs)
+    fid_registry::explain(defs, include_bytes!("help.json"))
 }
 
 #[cfg(test)]

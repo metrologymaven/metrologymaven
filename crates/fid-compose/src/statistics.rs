@@ -60,6 +60,7 @@ fn refusal(e: &DispatchError) -> BusError {
         | "stats.times_not_comparable"
         | "stats.nominals_differ"
         | "stats.rows_unclear"
+        | "stats.order_unknown"
         | "stats.limits_invalid"
         | "stats.frozen_subgroup_mismatch"
         | "stats.frozen_unit_mismatch"
@@ -103,7 +104,12 @@ fn query_of(session: &StatsSession, params: &CValue) -> Option<String> {
             Some(CValue::Str(id)) => id,
             _ => return None,
         },
-        (inline, None) => return given(inline).or_else(|| given(params.get("def"))),
+        (_, None) => {
+            return match params.get("query") {
+                Some(CValue::Str(id)) => Some(id.clone()),
+                _ => given(params.get("def")),
+            }
+        }
         _ => return None,
     };
     match &session.definitions.get(saved).ok()?.source {
@@ -150,7 +156,10 @@ fn whole_names(
                     *to = format!("{word}:{}", project.piece(id)?);
                 }
             }
-            ("def" | "dataset", CValue::Obj(def)) => definition(project, def)?,
+            ("def", CValue::Obj(def)) => definition(project, def)?,
+            // The options of `save_dataset` in place of `def`.
+            ("chars", ids) if !from_catalog && !all(ids) => names(Some(ids), |id| project.characteristic(id))?,
+            ("stages", ids) => names(Some(ids), |id| project.stage(id))?,
             ("dashboard", CValue::Obj(dashboard)) if !from_catalog => {
                 if let Some(CValue::Arr(tiles)) = dashboard.get_mut("tiles") {
                     for tile in tiles {
@@ -174,6 +183,11 @@ fn definition(project: &Project, def: &mut Params) -> Result<(), BusError> {
         names(source.get_mut("stages"), |id| project.stage(id))?;
     }
     names(def.get_mut("chars"), |id| project.characteristic(id))
+}
+
+/// The one word that stands for all characteristics.
+fn all(ids: &CValue) -> bool {
+    matches!(ids, CValue::Arr(items) if matches!(items.as_slice(), [CValue::Str(only)] if only == "all"))
 }
 
 fn names(list: Option<&mut CValue>, whole: impl Fn(&str) -> Result<String, BusError>) -> Result<(), BusError> {

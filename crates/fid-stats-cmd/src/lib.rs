@@ -13,6 +13,7 @@ pub mod dispatch;
 pub mod freeze;
 pub mod invoke;
 mod registry;
+mod save;
 pub mod stored;
 pub mod view;
 

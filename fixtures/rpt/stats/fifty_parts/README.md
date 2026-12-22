@@ -47,13 +47,13 @@ What the program says beside the indices:
 
 ## The commands
 
-The project folder is approved as `root:work`, the folder with the two files as `root:src`. Use the ID that `save-dataset` answers in place of `$SET`.
+The project folder is approved as `root:work`, the folder with the two files as `root:src`. Use the ID that `save-dataset` answers in place of `$SET`. The answer also says that the values are in the order of the times in the file, because every one of them has a time.
 
 ```sh
 export FID_PROJECT=root:work/p
 fid project create-project --target root:work/p --label "Fifty parts"
 fid import results-csv --source root:src/parts.csv --map root:src/map.json --source-software CMM --create-missing true
-fid stats save-dataset --def '{"name":"Fifty parts","source":{"runs":"all"},"order":"run-time"}'
+fid stats save-dataset --name "Fifty parts"
 fid stats compute-summary --dataset $SET --json > answers/summary.json
 fid stats compute-capability --dataset $SET --subgroup individuals --estimator mrbar_d2@1 --json > answers/capability.json
 fid stats build-control-chart --dataset $SET --char Bore --chart imr --json > answers/chart-bore.json

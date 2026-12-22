@@ -1,0 +1,138 @@
+{
+  "shared": {
+    "char": "The characteristic, by its name or its ID.",
+    "chart": "The kind of control chart: imr for single values, xbar-r or xbar-s for the means of groups of values.",
+    "dataset": "The ID of a saved data set. `fid stats list-dataset` shows the IDs.",
+    "min_subgroups": "With fewer groups than this there are no limits. For imr each value is a group of its own.",
+    "record": "The ID of one result. `fid stats compute-dataset` shows the IDs."
+  },
+  "commands": {
+    "stats.build_chart": {
+      "params": {
+        "kind": "trend plots the values one after the other; histogram counts how many fall into each class.",
+        "order": "The order of the values in a trend, if it is to differ from that of the data set: by stage, by the measuring time or by part.",
+        "rule": "How a histogram gets its classes: sturges@1 works them out from the number of values, fixed_count@1:8 makes eight, fixed_width@1:0.002:25 makes classes 0.002 wide that start at 25."
+      },
+      "example": {"dataset": "DATASET_ID", "char": "Bore", "kind": "histogram"}
+    },
+    "stats.build_control_chart": {
+      "params": {
+        "ignore_frozen": "Compute the limits anew even if frozen ones are in force.",
+        "rule_set": "What counts as a signal: beyond_limits@1 marks only points outside the limits, the other two also look for runs and trends.",
+        "subgroup": "How the values are put into groups: individuals, fixed:5 for five values after each other, piece:5 for the five values of each part. X-bar charts need fixed or piece."
+      },
+      "example": {"dataset": "DATASET_ID", "char": "Bore", "chart": "imr"}
+    },
+    "stats.compare_parts": {
+      "params": {
+        "a": "The part to compare, by its name or ID.",
+        "b": "The part whose values are subtracted from those of the first."
+      },
+      "example": {"dataset": "DATASET_ID", "a": "P01", "b": "P02"}
+    },
+    "stats.compare_reference": {
+      "params": {
+        "piece": "The part to compare, by its name or ID.",
+        "reference": "What its values are compared with: a part by its name, or a run that has only one part."
+      },
+      "example": {"dataset": "DATASET_ID", "piece": "P02", "reference": "P01"}
+    },
+    "stats.compute_capability": {
+      "params": {
+        "estimator": "How the spread within the groups is estimated, for Cp and Cpk: from ranges (rbar_d2@1), standard deviations (sbar_c4@1), moving ranges of single values (mrbar_d2@1) or all groups together (pooled_sd@1). Without it only Pp and Ppk are computed.",
+        "min_n": "With fewer values than this there are no indices.",
+        "subgroup": "How the values are put into groups for Cp and Cpk: individuals, fixed:5 for five values after each other, piece:5 for the five values of each part."
+      },
+      "example": {"dataset": "DATASET_ID", "subgroup": "individuals", "estimator": "mrbar_d2@1"}
+    },
+    "stats.compute_dataset": {
+      "params": {
+        "def": "In place of the ID, a whole definition as save-dataset takes it, to look at the values without saving anything."
+      },
+      "example": {"dataset": "DATASET_ID"}
+    },
+    "stats.compute_limits": {
+      "example": {"dataset": "DATASET_ID", "char": "Bore", "chart": "imr"}
+    },
+    "stats.compute_summary": {
+      "example": {"dataset": "DATASET_ID"}
+    },
+    "stats.exclude_dataset": {
+      "params": {
+        "reason": "Why the result is left out. It is shown wherever the data set is used."
+      },
+      "example": {
+        "dataset": "DATASET_ID",
+        "record": "RESULT_ID",
+        "reason": "Chip under the part"
+      }
+    },
+    "stats.freeze_limits": {
+      "params": {
+        "expect": "Freeze only if the limits still have this digest, which compute-limits shows."
+      },
+      "example": {"dataset": "DATASET_ID", "char": "Bore", "chart": "imr"}
+    },
+    "stats.list_dashboard": {"example": {}},
+    "stats.list_dataset": {"example": {}},
+    "stats.open_dashboard": {
+      "params": {
+        "dashboard": "The ID of the dashboard. `fid stats list-dashboard` shows the IDs."
+      },
+      "example": {"dashboard": "DASHBOARD_ID"}
+    },
+    "stats.reinclude_dataset": {
+      "example": {
+        "dataset": "DATASET_ID",
+        "record": "RESULT_ID"
+      }
+    },
+    "stats.save_dashboard": {
+      "params": {
+        "dashboard": "The dashboard: its name, the ID of its data set, and its tiles, each with a title, a kind and what that kind needs. With an ID it replaces the dashboard of that ID."
+      },
+      "example": {
+        "dashboard": {
+          "name": "Bore and flatness",
+          "dataset": "DATASET_ID",
+          "tiles": [
+            {"title": "Summary", "kind": "SUMMARY_TABLE", "params": {}},
+            {
+              "title": "Bore",
+              "kind": "CONTROL_CHART",
+              "chars": ["Bore"],
+              "params": {"chart": "imr", "subgroup": "individuals", "rules": "beyond_limits@1"}
+            }
+          ]
+        }
+      }
+    },
+    "stats.save_dataset": {
+      "params": {
+        "chars": "Only these characteristics, by name or ID; all of them if left out.",
+        "def": "The whole definition in one piece, in place of the other options. It has to state the order.",
+        "id": "The ID of a saved data set that is to be replaced; a new one if left out.",
+        "name": "A name for the data set, so that you find it again.",
+        "order": "The order of the values: run-time for the times that the files state, part-sequence for the order of the rows, or stage. If it is left out and every value has a time of its own, it is run-time; if not, the command asks.",
+        "query": "The ID of a saved query over all registered projects, in place of runs and stages.",
+        "rows_are": "What several values of one characteristic in one file are, if the file does not say it: pieces if each is of another part, repeats if one part was measured several times.",
+        "runs": "Only these runs, by ID; all of them if left out.",
+        "stages": "Only these stages, by name or ID."
+      },
+      "example": {"name": "Fifty parts", "order": "run-time"}
+    },
+    "stats.step_dataset": {
+      "params": {
+        "current": "The part you are looking at. Without it you are at the first one.",
+        "move": "Where to go: first, prev, next, last, or piece: and the name of a part, for example piece:P07."
+      },
+      "example": {"dataset": "DATASET_ID", "current": "P01", "move": "next"}
+    },
+    "stats.unfreeze_limits": {
+      "params": {
+        "char": "The characteristic whose frozen limits are no longer to be used, by its name or its ID."
+      },
+      "example": {"char": "Bore", "chart": "imr"}
+    }
+  }
+}

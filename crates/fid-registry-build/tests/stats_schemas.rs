@@ -45,7 +45,7 @@ fn statistics_declarations_match_the_wire() {
         ("exclude_dataset", r#"{"dataset":"$id","record":"r2","reason":"Recheck"}"#),
         ("compute_summary", r#"{"dataset":"$id"}"#),
         ("reinclude_dataset", r#"{"dataset":"$id","record":"r2"}"#),
-        ("compute_dataset", r#"{"dataset":$def}"#),
+        ("compute_dataset", r#"{"def":$def}"#),
         ("step_dataset", r#"{"dataset":"$id","move":"first"}"#),
         ("compare_parts", r#"{"dataset":"$id","a":"r1","b":"r2"}"#),
         ("compare_reference", r#"{"dataset":"$id","piece":"r1","reference":"r2"}"#),

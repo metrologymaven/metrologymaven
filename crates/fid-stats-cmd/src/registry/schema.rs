@@ -124,9 +124,30 @@ pub(super) fn order() -> CValue {
     choice(&["stage", "run-time", "part-sequence"])
 }
 
-/// Keep the union visible to the surface projector, which reads the outer type.
-pub(super) fn dataset_arg() -> CValue {
-    obj([("type", strings(&["string", "object"])), ("anyOf", CValue::Arr(vec![id(), definition()]))])
+/// One definition, or its parts one by one. Which of them go together is said by the command, in words.
+pub(super) fn save_params() -> CValue {
+    let fields = [
+        ("def", definition()),
+        ("name", untrusted(200)),
+        ("id", id()),
+        ("runs", selection()),
+        ("stages", selection()),
+        ("query", id()),
+        ("chars", selection()),
+        ("order", order()),
+        ("rows_are", choice(&["pieces", "repeats"])),
+    ];
+    closed(fields.clone(), &fields.map(|(name, _)| name))
+}
+
+/// What was saved, and every choice that the caller did not state.
+pub(super) fn saved() -> CValue {
+    let taken = record([
+        ("option", choice(&["chars", "order", "rows_are", "runs"])),
+        ("value", nullable(kind("string"))),
+        ("reason", kind("string")),
+    ]);
+    record([("id", id()), ("def_digest", digest()), ("defaults", array(taken))])
 }
 
 pub(super) fn definition_ref() -> CValue {

@@ -236,7 +236,7 @@ fn no_index_without_enough_values_or_one_tolerance() {
     assert_eq!((number(&row(&all, "Mixed"), &["n"]), at(&row(&all, "Mixed"), &["pp"])), (29.0, &s("NOT_APPLICABLE")));
     // An import has no time of measurement. No order is made up for it.
     let def = obj(&[("name", s("t")), ("source", obj(&[("runs", s("all"))])), ("order", s("run-time"))]);
-    let data = lab.ok("stats.compute_dataset@1", &[("dataset", def)]);
+    let data = lab.ok("stats.compute_dataset@1", &[("def", def)]);
     assert!(list(&data, &["chars", "0", "entries"]).is_empty());
     assert_eq!(at(&data, &["chars", "0", "excluded", "0", "reason"]), &s("MISSING_ORDER_KEY"));
 }
@@ -882,4 +882,86 @@ fn the_program_goes_from_a_file_to_a_capability_index() {
     assert_eq!(list(&shown, &["location", "points"]).len(), 25);
     let (code, refused) = pc.try_fid(&["stats", "compute-summary", "--dataset", "nothing"]);
     assert_eq!((code, refused.error.is_some()), (4, true));
+}
+
+/// Options and a whole definition store the same data set. What the program took by itself stands in the
+/// answer, and it takes the order of time only where the file knows it.
+#[test]
+fn a_data_set_is_saved_with_plain_options() {
+    let lab = Lab::new("stats-options");
+    let why = lab.refused("stats.save_dataset@1", &[("name", s("early"))]);
+    assert!(why.contains("stats.order_unknown") && why.contains("no results yet"), "{why}");
+    let row = |part: &str, char: &str, time: &str| format!("{part};{char};25.0;mm;24;26;;{time}");
+    let file = |name: &str, rows: &[String]| {
+        lab.import(name, &format!("part;char;value;unit;lower;upper;status;time\n{}\n", rows.join("\n")));
+    };
+    let hour = |h: i32| format!("2026-03-01T{h:02}:00:00Z");
+    let save = |params: &[(&str, CValue)]| lab.ok("stats.save_dataset@1", params);
+    let words = |all: &[&str]| CValue::Arr(all.iter().map(|w| s(w)).collect());
+    file("timed.csv", &[row("P1", "Timed", &hour(9)), row("P2", "Timed", &hour(8))]);
+
+    let name = ("name", s("all"));
+    let plain = save(std::slice::from_ref(&name));
+    let taken: Vec<_> = list(&plain, &["defaults"])
+        .iter()
+        .map(|d| (text_at(d, &["option"]).unwrap(), at(d, &["value"]).clone(), text_at(d, &["reason"]).unwrap()))
+        .collect();
+    let all = |option: &str, reason: &str| (option.to_owned(), s("all"), reason.to_owned());
+    assert_eq!(
+        taken,
+        [
+            all("runs", "every run of the project"),
+            all("chars", "every characteristic that has results"),
+            ("order".into(), s("run-time"), "in the order of the times that the source states".into()),
+            ("rows_are".into(), CValue::Null, "no file leaves open whether its values are of several pieces".into()),
+        ]
+    );
+    let set = text_at(&plain, &["id"]).unwrap();
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+    assert!(text_at(at(&data, &["chars", "0", "entries", "0"]), &["piece"]).unwrap().ends_with(":P2"), "{data:?}");
+
+    // The same data set as a definition, under the same ID, and with every option said.
+    let def =
+        obj(&[("id", s(&set)), ("name", s("all")), ("source", obj(&[("runs", s("all"))])), ("order", s("run-time"))]);
+    let whole = save(&[("def", def.clone())]);
+    assert_eq!(at(&whole, &["def_digest"]), at(&plain, &["def_digest"]));
+    let said = [
+        name.clone(),
+        ("id", s(&set)),
+        ("runs", words(&["all"])),
+        ("chars", words(&["all"])),
+        ("order", s("run-time")),
+    ];
+    let said = save(&said);
+    assert_eq!(at(&said, &["def_digest"]), at(&plain, &["def_digest"]));
+    assert_eq!(list(&said, &["defaults"]).len(), 1, "{said:?}");
+
+    let refused = |params: &[(&str, CValue)], says: &[&str]| {
+        let why = lab.refused("stats.save_dataset@1", params);
+        assert!(says.iter().all(|part| why.contains(part)), "{why}");
+    };
+    refused(&[name.clone(), ("def", def)], &["not both", "`name`"]);
+    refused(&[("order", s("stage"))], &["needs a name"]);
+    refused(&[name.clone(), ("query", s(&set)), ("runs", words(&["all"]))], &["saved query"]);
+    refused(&[name.clone(), ("chars", words(&["Nothing"]))], &["Nothing"]);
+
+    // Files that do not know the order of their values, one characteristic for each.
+    file("tie.csv", &[row("P1", "Tie", &hour(9)), row("P2", "Tie", &hour(9))]);
+    file("open.csv", &[row("P1", "Open", &hour(9)), row("P2", "Open", "")]);
+    file("zones.csv", &[row("P1", "Zones", &hour(9)), row("P2", "Zones", "2026-03-01T09:30:00")]);
+    let char = |id: &str| ("chars", words(&[id]));
+    refused(&[name.clone(), char("Tie")], &["stats.order_unknown", "the same time", "part-sequence"]);
+    refused(&[name.clone(), char("Open")], &["stats.order_unknown", "not every value"]);
+    refused(&[name.clone(), char("Zones")], &["stats.order_unknown", "time zone"]);
+    refused(std::slice::from_ref(&name), &["stats.order_unknown"]);
+    save(&[name.clone(), char("Timed")]);
+    save(&[name.clone(), char("Tie"), ("order", s("part-sequence"))]);
+
+    let dfq = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 Series\nK2142/1 mm\nK0001/1 1\nK0001/1 2\n";
+    fs::write(lab.0.join("in/s.dfq"), dfq).unwrap();
+    lab.ok("import.results_aqdef@1", &[("source", s("root:src/s.dfq")), ("create_missing", CValue::Bool(true))]);
+    let series = [name, char("Series"), ("order", s("part-sequence"))];
+    refused(&series, &["stats.rows_unclear", "`rows_are`", "`pieces`", "`repeats`"]);
+    let saved = save(&[&series[..], &[("rows_are", s("pieces"))]].concat());
+    assert_eq!(list(&saved, &["defaults"]).len(), 1, "{saved:?}");
 }

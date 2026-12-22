@@ -189,7 +189,7 @@ fn catalog_records_both_heads_and_snapshot_even_when_stale() {
     assert_eq!(set.catalog_snapshot.as_deref(), Some("snapshot-8"));
     assert_eq!(set.chars[0].excluded, vec![("second".into(), ExclusionReason::Stale)]);
     let wire = StatsSession::default()
-        .invoke_mcp(&s, "stats_compute_dataset", format!(r#"{{"dataset":{query}}}"#).as_bytes(), None)
+        .invoke_mcp(&s, "stats_compute_dataset", format!(r#"{{"def":{query}}}"#).as_bytes(), None)
         .unwrap();
     assert_eq!(attr(&parse(&wire).unwrap(), "digest"), &text(set.digest.as_str()));
     s.catalogs.get_mut("saved").unwrap().source.records[0].catalog_status = None;

@@ -484,7 +484,6 @@ fn every_parameter_of_the_workspace_can_be_read() {
             "report.add_block@1 payload",
             "settings.set_admin_value@1 value",
             "settings.set_value@1 value",
-            "stats.compute_dataset@1 dataset",
             "view.set_viewports@1 layout",
             "view.set_viewports@1 sync"
         ]

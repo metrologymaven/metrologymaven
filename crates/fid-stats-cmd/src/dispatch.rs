@@ -10,7 +10,7 @@ use crate::dashboard::{Dashboard, DashboardStore};
 use crate::dataset::{DataError, Materialised, Snapshot, DEFAULT_MAX_CANDIDATES};
 use crate::definition::{DataSetDef, DataSetSource, DefinitionStore, OrderKey};
 use crate::freeze::FrozenStore;
-use crate::invoke::{obj, response, subgroup_mode, text};
+use crate::invoke::{response, subgroup_mode, text};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_stats::{compute_limits, ChartType, ComputeLimits, EstimatorId, SubgroupMode};
 use fid_types::Digest;
@@ -63,7 +63,7 @@ forward_error!(
     fid_canon::CanonError
 );
 
-fn bad(field: &'static str) -> DispatchError {
+pub(crate) fn bad(field: &'static str) -> DispatchError {
     DispatchError { code: "bad_params", detail: format!("bad_params: {field}") }
 }
 fn string<'a>(p: &'a Params, key: &'static str) -> Result<&'a str, DispatchError> {
@@ -114,11 +114,12 @@ fn allowed(command: &str) -> Result<&'static [&'static str], DispatchError> {
         "build_control_chart" => &["dataset", "char", "chart", "subgroup", "rule_set", "ignore_frozen"],
         "list_dashboard" => &[],
         "save_dashboard" | "open_dashboard" => &["dashboard"],
-        "save_dataset" => &["def"],
+        "save_dataset" => &["def", "chars", "id", "name", "order", "query", "rows_are", "runs", "stages"],
         "list_dataset" => &[],
         "exclude_dataset" => &["dataset", "record", "reason"],
         "reinclude_dataset" => &["dataset", "record"],
-        "compute_dataset" | "compute_summary" => &["dataset"],
+        "compute_dataset" => &["dataset", "def"],
+        "compute_summary" => &["dataset"],
         "compute_limits" => &["dataset", "char", "chart", "subgroup", "min_subgroups"],
         "freeze_limits" => &["dataset", "char", "chart", "subgroup", "min_subgroups", "expect"],
         "unfreeze_limits" => &["char", "chart"],
@@ -156,46 +157,12 @@ fn cli_params(command: &str, args: &[&str]) -> Result<Params, DispatchError> {
             "min_subgroups" | "min_n" => CValue::Num(f64::from(v.parse::<u32>().map_err(|_| bad("integer"))?)),
             "def" => parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?,
             "dashboard" if command == "save_dashboard" => parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?,
-            "dataset" if command == "compute_dataset" && v.trim_start().starts_with('{') => {
-                parse_with_limits(v.as_bytes(), MAX_REQUEST, MAX_DEPTH)?
-            }
+            "runs" | "stages" | "chars" if command == "save_dataset" => CValue::Arr(v.split(',').map(text).collect()),
             _ => text(v),
         };
         if params.insert(key, value).is_some() {
             return Err(bad("repeated option"));
         }
-    }
-    if command == "save_dataset" && !params.contains_key("def") {
-        let list = |s: &str| CValue::Arr(s.split(',').map(text).collect());
-        let selection = |s: &str| if s == "all" { text("all") } else { list(s) };
-        if params.keys().any(|k| !matches!(k.as_str(), "name" | "id" | "chars" | "order" | "runs" | "stages" | "query"))
-        {
-            return Err(bad("save option"));
-        }
-        let source = if let Some(q) = optional(&params, "query")? {
-            if params.contains_key("runs") || params.contains_key("stages") {
-                return Err(bad("source"));
-            }
-            obj([("query", text(q))])
-        } else {
-            let mut fields = Params::new();
-            fields.insert("runs".into(), selection(string(&params, "runs")?));
-            if let Some(stages) = optional(&params, "stages")? {
-                fields.insert("stages".into(), list(stages));
-            }
-            CValue::Obj(fields)
-        };
-        let mut def = Params::new();
-        def.insert("name".into(), text(string(&params, "name")?));
-        def.insert("source".into(), source);
-        def.insert("order".into(), text(string(&params, "order")?));
-        if let Some(id) = optional(&params, "id")? {
-            def.insert("id".into(), text(id));
-        }
-        if let Some(chars) = optional(&params, "chars")? {
-            def.insert("chars".into(), selection(chars));
-        }
-        params = Params::from([("def".into(), CValue::Obj(def))]);
     }
     Ok(params)
 }
@@ -328,8 +295,8 @@ impl StatsSession {
             }
             "save_dataset" => {
                 let w = write()?;
-                let def = DataSetDef::parse(p.get("def").ok_or_else(|| bad("def"))?)?;
-                self.definitions.save(def, source, w.new_id, w.principal)?
+                let (def, defaults) = crate::save::request(p, source)?;
+                crate::save::answer(self.definitions.save(def, source, w.new_id, w.principal)?, defaults)
             }
             "list_dataset" => self.definitions.list()?,
             "exclude_dataset" | "reinclude_dataset" => {
@@ -347,9 +314,10 @@ impl StatsSession {
                 }
             }
             "compute_dataset" => {
-                let set = match p.get("dataset") {
-                    Some(v @ CValue::Obj(_)) => source.materialise(&DataSetDef::parse(v)?, DEFAULT_MAX_CANDIDATES)?,
-                    _ => data()?,
+                let set = match (p.get("dataset"), p.get("def")) {
+                    (None, Some(def)) => source.materialise(&DataSetDef::parse(def)?, DEFAULT_MAX_CANDIDATES)?,
+                    (Some(_), None) => data()?,
+                    _ => return Err(bad("give the ID of a saved data set as `dataset`, or a definition as `def`")),
                 };
                 set.to_json()
             }

@@ -60,7 +60,10 @@ fn ac_rpt_stats_dset_def__1() -> Test {
     let snapshot = fixture()?;
     let args = ["save-dataset", "--name", "bore trend", "--runs", "all", "--order", "part-sequence", "--json"];
     let result = session.invoke_cli(&snapshot, &args, Some(WriteContext { principal: "operator", new_id: A }))?;
-    assert_eq!(parse(&result)?, parse(format!(r#"{{"id":"{A}","def_digest":"{REFERENCE}"}}"#).as_bytes())?);
+    let taken = r#"[{"option":"chars","value":"all","reason":"every characteristic that has results"},
+        {"option":"rows_are","value":null,"reason":"no file leaves open whether its values are of several pieces"}]"#;
+    let saved = format!(r#"{{"id":"{A}","def_digest":"{REFERENCE}","defaults":{taken}}}"#);
+    assert_eq!(parse(&result)?, parse(saved.as_bytes())?);
     let list = session.invoke_cli(&snapshot, &["list-dataset", "--json"], None)?;
     assert_eq!(list, session.invoke_mcp(&snapshot, "stats_list_dataset", b"{}", None)?);
     let store = session.definitions;
