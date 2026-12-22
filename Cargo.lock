@@ -1968,12 +1968,14 @@ dependencies = [
  "fid-filter",
  "fid-fit",
  "fid-geo-cmd",
+ "fid-kci",
  "fid-kernel",
  "fid-project",
  "fid-project-cmd",
  "fid-registry",
  "fid-solv",
  "fid-types",
+ "fid-vreplay",
 ]
 
 [[package]]
