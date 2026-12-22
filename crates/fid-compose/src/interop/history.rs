@@ -689,7 +689,8 @@ impl Groups {
                     );
                 }
                 // Its unit above all: the table is read by the reading, whatever its own lines say.
-                if !by.same_way(reading) {
+                // The decimal mark is settled below by the tables that belong to it.
+                if !by.same_way(&Reading { decimal: None, ..reading.clone() }) {
                     return Err(format!(
                         "it does not fit the reading of these headings ({}); import it by itself",
                         reading.other_than(&by)

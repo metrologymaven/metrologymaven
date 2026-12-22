@@ -640,3 +640,21 @@ fn a_table_in_inch_does_not_become_one_in_mm() {
         assert_eq!(stored, [("B".into(), "mm".into()), ("D".into(), "mm".into())]);
     }
 }
+
+/// The table that gives the reading can be left out itself. Its decimal mark is not that of the others then.
+#[test]
+fn a_shown_folder_can_be_stored_whatever_its_decimal_marks() {
+    let command = "stats.import_history@1";
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM")), ("skip_faulty", Bool(true))];
+    for (i, [b, e]) in [["10,01", "10.02"], ["10.01", "10,02"]].into_iter().enumerate() {
+        let h = History::new(&format!("history-marks-{i}"));
+        for (name, row) in [("a", "A;5;".to_owned()), ("b", format!("B;{b};OK")), ("e", format!("D;{e};"))] {
+            h.write(&format!("{name}.csv"), &format!("Units: mm\nFeature;Actual;Result\n{row}\n"));
+        }
+        let seen = h.0.ok(command, &folder);
+        let readings = list(&seen, &["readings"]).iter().map(|k| at(k, &["reading"]).clone()).collect();
+        let done = h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
+        assert_eq!(files(&done, "faulty"), files(&seen, "faulty"));
+        assert_eq!(files(&done, "imported"), ["a.csv", "e.csv"], "{seen:?}");
+    }
+}
