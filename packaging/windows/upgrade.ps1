@@ -18,6 +18,14 @@ function Find([string]$Dist) {
     Assert ($msi.Count -eq 1) "expected one MSI of $Package in $Dist"
     @{ Path = $msi[0].FullName; Version = [regex]::Match($msi[0].Name, "^metrologymaven-$Package-(\d.*)-windows-").Groups[1].Value }
 }
+# The versions of the package that Windows Installer knows, for this user and for the machine.
+function Installed {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $ask = { param($Name, $Values) $installer.GetType().InvokeMember($Name, 'GetProperty', $null, $installer, $Values) }
+    foreach ($code in (& $ask 'Products' $null)) {
+        if ((& $ask 'ProductInfo' @($code, 'ProductName')) -eq "Metrology Maven $Package") { & $ask 'ProductInfo' @($code, 'VersionString') }
+    }
+}
 $from = Find $Old
 $to = Find $New
 Assert ($from.Version -ne $to.Version) "both packages are version $($from.Version)"
@@ -41,8 +49,8 @@ foreach ($scope in 'user', 'machine') {
         $said = (& $exe --version) -join ' '
         Assert ($said -match "^$([regex]::Escape("$Package $Version"))(\D|$)") "expected $Version, the program says: $said"
         Assert ((Get-ItemProperty $key).version -eq $Version) "the registry says $((Get-ItemProperty $key).version), not $Version"
-        $listed = @(Get-ItemProperty "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" | Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq "Metrology Maven $Package" })
-        Assert ($listed.Count -eq 1 -and $listed[0].DisplayVersion -eq $Version) "installed programs: $(($listed | ForEach-Object DisplayVersion) -join ', ')"
+        $listed = @(Installed)
+        Assert ($listed.Count -eq 1 -and $listed[0] -eq $Version) "Windows Installer lists: $($listed -join ', ')"
         $entries = @([Environment]::GetEnvironmentVariable('PATH', $target) -split ';' | Where-Object { $_.TrimEnd('\') -eq (Split-Path $exe) })
         Assert ($entries.Count -eq 1) "PATH has the program folder $($entries.Count) times"
         if ($Package -eq 'fid') {
@@ -58,6 +66,7 @@ foreach ($scope in 'user', 'machine') {
     Check $to.Version
     $code = Msi '/x' $to.Path; Assert ($code -eq 0) "removal: $code"
     Assert (-not (Test-Path $base) -and -not (Test-Path $key)) 'something is left after the removal'
+    Assert (@(Installed).Count -eq 0) 'Windows Installer still lists it'
     Assert ([Environment]::GetEnvironmentVariable('PATH', $target).Trim(';') -eq "$path".Trim(';')) 'PATH is not as before'
     "upgrade.ps1: $Package $($from.Version) to $($to.Version), $scope`: passed"
 }
