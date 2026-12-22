@@ -6,6 +6,7 @@
 //! deterministic `D0` outputs across native CLI and `wasm32-wasip1`.
 
 pub mod form_spc;
+pub mod gdt_unc;
 pub mod inspect;
 pub mod mesh_io;
 pub mod mesh_scan;

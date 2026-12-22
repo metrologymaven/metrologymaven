@@ -761,6 +761,11 @@ def workbench_page(d):
 <div class="card"><h3>6. 3D Cross-Section Slicer + DXF</h3><p>Slice meshes with single, parallel or radial planes via <code>fid-scan-sect</code> and export 2D contours directly as CAD R12 <code>.dxf</code> or <code>.csv</code>.</p></div>
 <div class="card"><h3>7. Trim-Edge &amp; Burr Lab (D-028)</h3><p>Compare Projected Silhouette vs Tangency Break edge estimators across rounded, chamfered and burred sheet edges via <code>fid-scan-edge</code>.</p></div>
 <div class="card"><h3>8. Point-Cloud → Mesh Polygonizer</h3><p>Triangulate 3D point clouds via tangent-plane Delaunay fans and manifold stitching (<code>fid-scan-poly</code>), then download <code>.stl</code> or <code>.obj</code>.</p></div>
+<div class="card"><h3>9. ASME vs ISO GD&amp;T</h3><p>Compare ASME Y14.5-2018 vs ISO 1101 / ISO 8015 semantics backed by the canonical Dialect Mapping Table (<code>fid-gps::dmt</code>).</p></div>
+<div class="card"><h3>10. FCF &amp; MMC Bonus</h3><p>Evaluate True Position under RFS, MMC or LMC with exact Virtual Condition, Resultant Condition, Datum B MMB shift and <code>fid-gps</code> cylindrical zones.</p></div>
+<div class="card"><h3>11. Bolt Patterns (PLTZF/FRTZF)</h3><p>Evaluate multi-hole bolt circles and grids for Datum-Locked PLTZF vs floating SE(2) best-fit FRTZF with per-hole MMC bonus and Form 3 CSV export.</p></div>
+<div class="card"><h3>12. GUM vs Monte Carlo</h3><p>Propagate thermal + CMM uncertainty via linear GUM LPU and 4,000-trial seeded Philox Monte Carlo with JCGM 101 validation (<code>fid-kunc</code>).</p></div>
+<div class="card"><h3>13. ISO 14253-1 Risk Lab</h3><p>Compare Simple Acceptance, ISO 14253-1 and ILAC G8 guard bands across global PFA/PFR risk and operating characteristic curves (<code>fid-kdec</code>).</p></div>
 </div>
 </div>
 </section>
@@ -770,11 +775,12 @@ def workbench_page(d):
 <p class="muted">Every JSON result, PDF byte, DXF contour and Result Package SHA-256 produced in your browser matches the native Rust executable bit for bit (determinism class D0).</p>
 <pre><code>echo '{{"op":"workbench.inspect_part","params":{{"preset":"manifold_pass"}}}}' | cargo run -q -p fid-guide-wasm
 echo '{{"op":"workbench.mesh_inspect","params":{{"preset":"defective_bracket"}}}}' | cargo run -q -p fid-guide-wasm
-echo '{{"op":"workbench.section_slice","params":{{"preset":"flange_ring","mode":"parallel","axis":"z","count":4}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
+echo '{{"op":"workbench.unc_budget","params":{{"preset":"cmm_aluminum","temp_dist":"arcsine"}}}}' | cargo run -q -p fid-guide-wasm
+echo '{{"op":"workbench.decision_risk","params":{{"guard_r":1.0}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+<p class="muted">Backed by pure-Rust crates: <code>fid-fit</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
-    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, minimum-zone form, SPC and package verification.", body, d,
-                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n')
+    return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 reports, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, ASME/ISO GD&T, MMC bonus & bolt patterns, GUM+MCM uncertainty, ISO 14253-1 risk, minimum-zone form, SPC and package verification.", body, d,
+                extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n')
 
 
 def not_found(d):
