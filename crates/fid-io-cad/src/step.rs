@@ -271,7 +271,8 @@ impl Reader for StepReader {
         }
 
         let numbers: BTreeSet<u64> = build.bodies.iter().map(|b| b.entity).collect();
-        let tree = read_products(&file, &header, &numbers).map_err(|e| sink.reject(e.code(), None, [e.to_string()]))?;
+        let tree = read_products(&file, &header, &numbers, sink.source().budget_mut())
+            .map_err(|e| sink.reject(e.code(), None, [e.to_string()]))?;
         for s in &tree.skipped {
             listed.drop("cad.instance", s.occurrence, s.cause, "")?;
         }
@@ -291,6 +292,15 @@ impl Reader for StepReader {
         let map = sink.add_part(&entity_map(&build, &source)?)?;
         sink.declare("step_entity_map", UntrustedText::new(map.as_str()));
 
+        let mut missing: BTreeMap<u64, u64> = BTreeMap::new();
+        for o in build.omitted.iter().filter(|o| build.incomplete.contains(&o.body)) {
+            *missing.entry(o.body).or_default() += 1;
+        }
+        for (body, n) in missing.iter().filter(|(b, _)| numbers.contains(b)) {
+            let what = format!("{n} of its faces could not be read, so it cannot be measured against");
+            listed.warn("body_incomplete", *body, &what)?;
+        }
+
         let mut placed = BTreeSet::new();
         for i in &tree.instances {
             let Some(part) = tree.parts.get(&i.part) else { continue };
@@ -308,7 +318,7 @@ impl Reader for StepReader {
                     part: i.part,
                     path: i.path.clone(),
                     placement: Some(i.world).filter(|w| *w != Rigid::IDENTITY),
-                    incomplete: build.incomplete.contains(entity),
+                    missing_faces: missing.get(entity).copied().unwrap_or(0),
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
                 let name = name.cloned().unwrap_or_else(|| UntrustedText::new(&format!("body {entity}")));

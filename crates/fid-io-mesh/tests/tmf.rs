@@ -120,3 +120,16 @@ fn registered() {
     );
     fs::remove_dir_all(&out).unwrap();
 }
+/// A small package that stands for millions of parts is refused before it takes much memory.
+#[test]
+fn components_do_not_multiply_without_limit() {
+    let mut limits = budget();
+    let e = read(&fs::read(dir().join("component_bomb.3mf")).unwrap(), None, false, &mut limits).unwrap_err();
+    assert_eq!((e.code, e.limit), ("limit_exceeded", Some("elements")));
+    assert!(limits.alloc_used() < 512 << 20, "{}", limits.alloc_used());
+    let status = fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if let Some(peak) = status.lines().find(|l| l.starts_with("VmHWM")) {
+        let kib: u64 = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(kib < 512 << 10, "{peak}");
+    }
+}

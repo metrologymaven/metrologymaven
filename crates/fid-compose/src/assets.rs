@@ -89,6 +89,17 @@ impl Reference {
     }
 }
 
+/// A distance to a body without some of its faces is the distance to another shape.
+fn incomplete(doc: &CadDoc) -> BusError {
+    let faces = if doc.missing_faces == 1 { "1 face" } else { &format!("{} faces", doc.missing_faces) };
+    let text = format!(
+        "cad_body_incomplete: {faces} of body #{} could not be read from its STEP file, so a result on it would be \
+         wrong. The import report names what is missing. Export the part again, or repair the file, and import that.",
+        doc.entity
+    );
+    BusError::Precondition(PreconditionReason::False, Detail::new(&text))
+}
+
 fn unit_of(symbol: &str) -> Option<LengthUnit> {
     LengthUnit::ALL.into_iter().find(|u| u.symbol() == symbol)
 }
@@ -107,7 +118,15 @@ pub(crate) fn reference(
     let Some(CValue::Obj(slots)) = member(entity.body, &["slots"]) else { return Err(corrupt("element slots")) };
     let digest = match stage {
         Some(s) => slots.get(&s.to_string()).and_then(|slot| word(slot, &["digest"])),
-        None => slots.values().find_map(|slot| word(slot, &["digest"])),
+        // Every live stage has a slot, and an import fills the one of its own stage only.
+        None => {
+            let mut filled = slots.values().filter_map(|slot| word(slot, &["digest"]));
+            let one = filled.next();
+            if filled.next().is_some() {
+                return Err(corrupt("an imported element with a value in more than one stage"));
+            }
+            one
+        }
     };
     let Some(digest) = digest else {
         let text = format!("element {element} has no current value in the active stage");
@@ -189,6 +208,8 @@ impl Assets {
         }
     }
 
+    /// The geometry of an import. Every command that reads imported geometry gets it here, so a CAD
+    /// body with missing faces is refused here for all of them.
     pub fn load(&self, view: &dyn StateView, r: &Reference, cancel: &CancelToken) -> Result<Asset, BusError> {
         if let Some(asset) = known(&self.elements, r) {
             return Ok(asset);
@@ -198,6 +219,10 @@ impl Assets {
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new("cancelled")));
         }
         if CadDoc::is(&bytes) {
+            let doc = CadDoc::from_bytes(&bytes).ok_or_else(|| corrupt("CAD document"))?;
+            if doc.missing_faces > 0 {
+                return Err(incomplete(&doc));
+            }
             let stored = |b: &cad::BlobRef| self.store.blobs().read_object(&b.address, b.bytes);
             let (doc, body) = cad::read(&bytes, |b| stored(b).map_err(|e| e.to_string())).map_err(storage)?;
             let asset = Asset::Cad(Arc::new(body));

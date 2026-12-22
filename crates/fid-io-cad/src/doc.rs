@@ -39,8 +39,9 @@ pub struct CadDoc {
     pub path: Vec<u64>,
     /// From the coordinates of the part to those of the file, when they differ.
     pub placement: Option<Rigid>,
-    /// Whether some of its faces could not be read.
-    pub incomplete: bool,
+    /// How many of its faces could not be read. Without them the body has another shape: a distance to
+    /// it is wrong wherever a missing face is the nearest one, so whoever measures on it refuses it.
+    pub missing_faces: u64,
 }
 
 /// Why a payload does not give a body.
@@ -113,8 +114,8 @@ impl CadDoc {
             let all = p.r().into_iter().flatten().chain(p.t()).map(|x| CValue::Num(x + 0.0));
             o.insert("placement".into(), CValue::Arr(all.collect()));
         }
-        if self.incomplete {
-            o.insert("incomplete".into(), CValue::Bool(true));
+        if self.missing_faces > 0 {
+            o.insert("missing_faces".into(), number(&self.missing_faces));
         }
         fid_canon::to_canonical_bytes(&CValue::Obj(o)).ok()
     }
@@ -143,10 +144,9 @@ impl CadDoc {
             part: number(get(&v, "part"))?,
             path: path.iter().map(|v| number(Some(v))).collect::<Option<_>>()?,
             placement,
-            incomplete: match get(&v, "incomplete") {
-                None => false,
-                Some(CValue::Bool(b)) => *b,
-                Some(_) => return None,
+            missing_faces: match get(&v, "missing_faces") {
+                None => 0,
+                given => number(given)?,
             },
         })
     }

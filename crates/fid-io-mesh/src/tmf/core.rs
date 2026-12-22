@@ -26,6 +26,10 @@ pub struct Model {
     /// Foreign optional elements and attributes skipped by this core reader.
     pub ignored_extensions: u64,
 }
+/// Most placed meshes of one package, and most frames on the way to all of them.
+const MAX_ITEMS: usize = 100_000;
+const MAX_FRAMES: usize = 1_000_000;
+
 struct Component {
     object: u32,
     frame: Transform,
@@ -273,7 +277,8 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
     if build.is_empty() {
         return Err("malformed".into());
     }
-    let mut items = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    let mut placed = 0;
     for root in &build {
         let mut pending = vec![(root, vec![], BTreeSet::new())];
         while let Some((link, mut frames, mut visited)) = pending.pop() {
@@ -287,6 +292,11 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
             budget.charge_elements(1, Position::byte(0))?;
             frames.push(link.frame);
             if let Some(mesh) = &obj.mesh {
+                // A few objects that hold each other several times stand for any number of items.
+                placed += frames.len();
+                if items.len() >= MAX_ITEMS || placed > MAX_FRAMES {
+                    return Err(Error::limit("elements"));
+                }
                 budget.charge_alloc(160 + frames.len() as u64 * 96, Position::byte(0))?;
                 items.push(Item { object: link.object, geometry: Arc::clone(mesh), frames });
             } else {

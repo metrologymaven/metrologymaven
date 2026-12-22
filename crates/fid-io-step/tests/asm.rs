@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use fid_geo_frame::Rigid;
-use fid_io_reg::UntrustedText;
+use fid_io_reg::{Budget, LimitRequest, Principal, UntrustedText};
 use fid_io_step::asm::{IMPLICIT_PART, PLACEMENT_UNSUPPORTED};
 use fid_io_step::{
     build_brep, parse, read_products, resolve_header, AsmError, BrepBuild, BrepOptions, HeaderOptions, ProductTree,
@@ -18,11 +18,16 @@ fn text(name: &str) -> String {
 }
 
 fn read(text: &str) -> Result<(BrepBuild, ProductTree), AsmError> {
+    let limits = LimitRequest::default().wall_ms(600_000);
+    read_within(text, &mut Budget::new(Principal::Script, &limits).unwrap())
+}
+
+fn read_within(text: &str, budget: &mut Budget) -> Result<(BrepBuild, ProductTree), AsmError> {
     let file = parse(text.as_bytes()).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
     let brep = build_brep(&file, &header, &BrepOptions::new([7; 32])).unwrap();
     let bodies = brep.bodies.iter().map(|b| b.entity).collect();
-    read_products(&file, &header, &bodies).map(|t| (brep, t))
+    read_products(&file, &header, &bodies, budget).map(|t| (brep, t))
 }
 
 fn entities(text: &str, start: &str) -> Vec<u64> {
@@ -157,4 +162,60 @@ fn an_occurrence_of_no_product_is_malformed() {
     let (_, tree) = read(&t.replacen(line, "", 1)).unwrap();
     assert_eq!((tree.skipped[0].occurrence, tree.skipped[0].cause), (use_1, "placement_missing"));
     assert_eq!(tree.instances.len(), 2);
+}
+
+/// Parts one above the other, each of the last `twice` levels holding the next part twice.
+fn tower(levels: usize, twice: usize) -> String {
+    use std::fmt::Write as _;
+    let ring = text("asm/cycle.stp");
+    let (head, rest) = ring.split_once("#8=PRODUCT").unwrap();
+    let context = &rest[rest.find("#9001=").unwrap()..];
+    let mut out = head.to_string();
+    let part = |i: usize| 10_000 + 10 * i;
+    for i in 0..levels {
+        let n = part(i);
+        let _ = write!(
+            out,
+            "#{}=PRODUCT('p','p','',(#2));#{}=PRODUCT_DEFINITION_FORMATION('','',#{});#{}=PRODUCT_DEFINITION('design','',#{},#3);\
+             #{}=PRODUCT_DEFINITION_SHAPE('','',#{});#{}=SHAPE_REPRESENTATION('p',(#7),#9005);#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n",
+            n, n + 1, n, n + 2, n + 1, n + 3, n + 2, n + 4, n + 5, n + 3, n + 4
+        );
+    }
+    let _ = writeln!(out, "#8=ITEM_DEFINED_TRANSFORMATION('','',#7,#7);");
+    let mut n = 1_000_000;
+    for i in 1..levels {
+        let (above, below) = (part(i - 1), part(i));
+        for _ in 0..if i + twice >= levels { 2 } else { 1 } {
+            let _ = write!(
+                out,
+                "#{n}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u','u','',#{},#{},$);#{}=PRODUCT_DEFINITION_SHAPE('','',#{n});\
+                 #{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#8)SHAPE_REPRESENTATION_RELATIONSHIP());\
+                 #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});\n",
+                above + 2, below + 2, n + 1, n + 2, below + 4, above + 4, n + 3, n + 2, n + 1
+            );
+            n += 10;
+        }
+    }
+    out + context
+}
+
+/// A small file that stands for millions of parts is refused before it takes much memory, and every
+/// instance counts against the limits of the import.
+#[test]
+fn a_small_file_with_countless_instances_is_refused_early() {
+    let (_, tree) = read(&tower(12, 10)).unwrap();
+    assert_eq!(tree.instances.len(), 2 + (2..=1024).filter(|n: &usize| n.is_power_of_two()).sum::<usize>());
+
+    let bomb = tower(250, 25);
+    assert!(bomb.len() < 250_000, "{}", bomb.len());
+    assert_eq!(read(&bomb).unwrap_err().code(), "limit_exceeded");
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    if let Some(peak) = status.lines().find(|l| l.starts_with("VmHWM")) {
+        let kib: u64 = peak.split_whitespace().nth(1).unwrap().parse().unwrap();
+        assert!(kib < 512 << 10, "{peak}");
+    }
+
+    let small = LimitRequest::default().alloc(100_000);
+    let refused = read_within(&tower(12, 10), &mut Budget::new(Principal::Script, &small).unwrap()).unwrap_err();
+    assert_eq!(refused, AsmError::LimitExceeded { bound: "alloc" });
 }

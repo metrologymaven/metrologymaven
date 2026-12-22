@@ -42,3 +42,9 @@ make('cycle', extra='<object id="2"><components><component objectid="2"/></compo
      build='<item objectid="2"/>')
 
 make('optional', extra='<ex:optional xmlns:ex="urn:example"><item objectid="99"/></ex:optional>')
+
+# A few objects that stand for 2^22 parts: one component a level at the top, then two a level.
+levels = range(2, 64)
+chain = ''.join(f'<object id="{i}"><components>' + f'<component objectid="{i - 1}"/>' * (2 if i < 24 else 1)
+                + '</components></object>' for i in levels)
+make('component_bomb', extra=chain, build='<item objectid="63"/>')

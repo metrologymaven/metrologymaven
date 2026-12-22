@@ -83,7 +83,7 @@ fn ac1_ac2_ac8_a_cube_keeps_its_file_its_numbers_and_its_ids() {
     let made = bench.payloads(&plan);
     let [(cube, body)] = made.as_slice() else { panic!("{} bodies", made.len()) };
     assert_eq!(body.faces().len(), 6);
-    assert!(cube.placement.is_none() && !cube.incomplete && cube.path.is_empty());
+    assert!(cube.placement.is_none() && cube.missing_faces == 0 && cube.path.is_empty());
     let file = std::fs::read(fixtures().join("brep/cube_ap242.stp")).unwrap();
     assert_eq!(bench.blobs.blobs[&cube.source.address], file);
     assert!(plan.parts().contains(&cube.source.address) && plan.parts().contains(&cube.body.address));

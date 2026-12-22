@@ -47,7 +47,7 @@ use std::fmt;
 
 use fid_geo_frame::{Rigid, Transform};
 use fid_geo_nurbs::Placement;
-use fid_io_reg::UntrustedText;
+use fid_io_reg::{Budget, IoError, Position, UntrustedText};
 
 use crate::geom::place::{axis2_3d, cross, dot, orthonormal, point3, raw_direction, unit};
 use crate::geom::read::{arg, get, real, reference};
@@ -59,7 +59,7 @@ pub const IMPLICIT_PART: u64 = 0;
 /// Most occurrences on one path.
 pub const MAX_DEPTH: usize = 256;
 /// Most instances of one file.
-pub const MAX_INSTANCES: usize = 1_000_000;
+pub const MAX_INSTANCES: usize = 100_000;
 /// Largest departure from orthonormal axes in a transformation operator (REQ-003).
 pub const ORTHONORMAL_TOL: f64 = 1e-9;
 
@@ -74,7 +74,7 @@ pub enum AsmError {
     /// A product or placement entity has the wrong parameters; `assembly_cycle` when the
     /// occurrence `at` lies on a cycle.
     Malformed { at: u64, what: &'static str },
-    /// More than [`MAX_INSTANCES`] instances or [`MAX_DEPTH`] levels.
+    /// More than [`MAX_INSTANCES`] instances, [`MAX_DEPTH`] levels or what the budget has.
     LimitExceeded { bound: &'static str },
 }
 
@@ -160,6 +160,15 @@ impl From<Fail> for AsmError {
     }
 }
 
+impl From<IoError> for AsmError {
+    fn from(e: IoError) -> Self {
+        match e {
+            IoError::LimitExceeded { limit, .. } => AsmError::LimitExceeded { bound: limit.as_str() },
+            _ => AsmError::LimitExceeded { bound: "budget" },
+        }
+    }
+}
+
 struct Rep<'a> {
     name: &'a Param,
     items: BTreeSet<u64>,
@@ -210,14 +219,20 @@ struct Tables<'a> {
 }
 
 /// Reads the product structure of `file`. `bodies` are the entity numbers of the bodies
-/// `IO.CAD.STEP.BREP` built.
-pub fn read_products(file: &P21File, header: &StepHeaderInfo, bodies: &BTreeSet<u64>) -> Result<ProductTree, AsmError> {
+/// `IO.CAD.STEP.BREP` built. A few parts that hold each other several times stand for any number of
+/// instances, so each instance and its path is charged to `budget` before it is kept.
+pub fn read_products(
+    file: &P21File,
+    header: &StepHeaderInfo,
+    bodies: &BTreeSet<u64>,
+    budget: &mut Budget,
+) -> Result<ProductTree, AsmError> {
     let t = tables(file, header)?;
     let mut tree = ProductTree::default();
     if t.definitions.is_empty() && t.mapped.is_empty() {
         let all = PartDef { bodies: bodies.iter().copied().collect(), ..PartDef::default() };
         tree.parts.insert(IMPLICIT_PART, all);
-        return walk(tree, &BTreeMap::new());
+        return walk(tree, &BTreeMap::new(), budget);
     }
 
     // The representations of every part.
@@ -278,7 +293,7 @@ pub fn read_products(file: &P21File, header: &StepHeaderInfo, bodies: &BTreeSet<
         }
     }
     tree.skipped.sort_by_key(|s| s.occurrence);
-    walk(tree, &occurrences)
+    walk(tree, &occurrences, budget)
 }
 
 /// Adds every representation reachable over `links` that nothing else claims.
@@ -563,7 +578,11 @@ fn rigid_of(t: Transform) -> Result<Rigid, &'static str> {
 }
 
 /// Checks the part graph for cycles and lists every instance.
-fn walk(mut tree: ProductTree, occurrences: &BTreeMap<u64, Vec<Occurrence>>) -> Result<ProductTree, AsmError> {
+fn walk(
+    mut tree: ProductTree,
+    occurrences: &BTreeMap<u64, Vec<Occurrence>>,
+    budget: &mut Budget,
+) -> Result<ProductTree, AsmError> {
     let below = |part: u64| occurrences.get(&part).map(Vec::as_slice).unwrap_or_default();
     // Three colours, over every occurrence whether or not it can be placed.
     let mut done: BTreeSet<u64> = BTreeSet::new();
@@ -600,20 +619,25 @@ fn walk(mut tree: ProductTree, occurrences: &BTreeMap<u64, Vec<Occurrence>>) -> 
         let first = InstanceRec { path: Vec::new(), part: root, placement: Rigid::IDENTITY, world: Rigid::IDENTITY };
         let mut stack = vec![first];
         while let Some(here) = stack.pop() {
-            if tree.instances.len() >= MAX_INSTANCES {
-                return Err(AsmError::LimitExceeded { bound: "instances" });
-            }
             if here.path.len() >= MAX_DEPTH {
                 return Err(AsmError::LimitExceeded { bound: "assembly_depth" });
             }
             for o in below(here.part).iter().rev() {
                 let Ok(placement) = o.placement else { continue };
+                // Those waiting count too: with `here` they are at least two more.
+                if tree.instances.len() + stack.len() + 2 > MAX_INSTANCES {
+                    return Err(AsmError::LimitExceeded { bound: "instances" });
+                }
+                let size = std::mem::size_of::<InstanceRec>() + (here.path.len() + 1) * std::mem::size_of::<u64>();
+                budget.charge_elements(1, Position::byte(0))?;
+                budget.charge_alloc(size as u64, Position::byte(0))?;
                 let world = Transform::Rigid(here.world)
                     .compose(&Transform::Rigid(placement))
                     .map_err(|_| "")
                     .and_then(rigid_of)
                     .map_err(|_| AsmError::Malformed { at: o.number, what: "placement" })?;
-                let mut path = here.path.clone();
+                let mut path = Vec::with_capacity(here.path.len() + 1);
+                path.extend_from_slice(&here.path);
                 path.push(o.number);
                 stack.push(InstanceRec { path, part: o.child, placement, world });
             }
