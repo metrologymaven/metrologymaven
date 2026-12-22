@@ -3,7 +3,8 @@
 use super::expan::*;
 use super::*;
 
-const FIXTURE: &str = include_str!("../../../../fixtures/num/pred-expan-v1/cases.txt");
+/// Read, not included: the scan of KRN.MAN.MANI.IMPL refuses files outside the crate, and `env!`.
+const FIXTURE: &str = "fixtures/num/pred-expan-v1/cases.txt";
 
 /// `2^e` of a normal number.
 fn two(e: i32) -> f64 {
@@ -70,7 +71,8 @@ fn expansion<const N: usize>(parts: &[f64]) -> Expansion<N> {
 #[test]
 fn the_fixture() {
     let mut seen = std::collections::BTreeMap::new();
-    for line in FIXTURE.lines().filter(|l| !l.starts_with('#')) {
+    let text = std::fs::read_to_string(format!("{}/{FIXTURE}", fid_testkit::WORKSPACE_ROOT)).unwrap();
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
         let (op, rest) = line.split_once(' ').unwrap();
         *seen.entry(op).or_insert(0) += 1;
         let (left, want) = rest.split_once(" = ").unwrap_or((rest, ""));
@@ -150,7 +152,7 @@ fn the_fixture() {
             _ => panic!("{line}"),
         }
     }
-    assert_eq!(seen.values().sum::<i32>(), FIXTURE.lines().count() as i32 - 1);
+    assert_eq!(seen.values().sum::<i32>(), text.lines().count() as i32 - 1);
     assert_eq!(seen.len(), 11);
 }
 
