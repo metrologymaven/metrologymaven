@@ -5,6 +5,7 @@ use fid_report::{
     blocks::{table::TableBlockKind, text::*},
     fmt::ValueText,
     style::ovr::Styles,
+    tmpl::starter,
 };
 use fid_report_forms::layout::LayoutError;
 
@@ -39,23 +40,63 @@ impl Book {
             active: None,
         })
     }
-    /// The reports as the events at the head of `view` made them.
-    fn at(view: &dyn StateView, project: Uuid) -> Result<Self, BusError> {
-        let mut book = Self::new(project)?;
-        for old in history(view, "report") {
-            let old = old?;
-            let mut ids = replay(old)?;
-            let value = book.apply(
-                text(old, "command").ok_or_else(|| bad("missing command"))?,
-                field(old, "params")?,
-                &mut ids,
-            )?;
-            verify(old, &value, &ids)?;
+    /// The report that the last entry made or changed.
+    pub(crate) fn last(&self) -> Option<String> {
+        self.active.map(|id| id.uuid().to_string())
+    }
+    /// Runs a template command.
+    fn template(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, ver::VerError> {
+        // The report's stored template or a built-in can be replayed without
+        // external authority. Never grant a replay access to the file system.
+        let env = ver::Env {
+            kinds: &self.kinds,
+            builtins: &self.builtins,
+            roots: &fid_io_reg::RootSet::new(),
+            principal: fid_io_reg::Principal::Script,
+        };
+        ver::execute(cmd, params, &mut self.backend, &env, ids)
+    }
+    /// `report.create_report@1` with a `template`: a name with or without `tmpl:`, or an ID, which means the
+    /// project's own template before a built-in one.
+    fn create_from(&mut self, params: &V, name: &str, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
+        let title = field(params, "title")?.clone();
+        let call = |template: String, builtin: bool| {
+            obj([("template", V::Str(template)), ("builtin", V::Bool(builtin)), ("title", title.clone())])
+        };
+        let full = if name.starts_with("tmpl:") { name.to_owned() } else { format!("tmpl:{name}") };
+        let made = if starter::resolve_starter_name(&full).is_some() {
+            self.template(ver::APPLY_TEMPLATE, &call(full, true), ids)
+        } else if Uuid::parse(name).is_ok() {
+            match self.template(ver::APPLY_TEMPLATE, &call(name.to_owned(), false), ids) {
+                Err(ver::VerError::NotFound { .. }) => {
+                    self.template(ver::APPLY_TEMPLATE, &call(name.to_owned(), true), ids)
+                }
+                made => made,
+            }
+        } else {
+            return Err(no_template(name));
+        };
+        let mut made = made.map_err(|e| match e {
+            ver::VerError::NotFound { .. } => no_template(name),
+            e => refused(e),
+        })?;
+        if let V::Obj(made) = &mut made {
+            made.remove("template");
         }
-        Ok(book)
+        Ok(made)
     }
     fn apply(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
-        let result = match cmd {
+        let result = match (cmd, text(params, "template")) {
+            (doc::CREATE_REPORT, Some(name)) => self.create_from(params, name, ids)?,
+            _ => self.run(cmd, params, ids)?,
+        };
+        if let Some(raw) = text(&result, "report_id").or_else(|| text(params, "report")) {
+            self.active = Some(report_id(raw)?)
+        }
+        Ok(result)
+    }
+    fn run(&mut self, cmd: &str, params: &V, ids: &mut dyn ObservationSource) -> Result<V, BusError> {
+        Ok(match cmd {
             doc::CREATE_REPORT
             | doc::ADD_PAGE
             | doc::ADD_BLOCK
@@ -64,15 +105,7 @@ impl Book {
             | doc::SHOW_REPORT => doc::execute(cmd, params, &mut self.backend, &self.kinds, ids)
                 .map_err(|e| explained(cmd, params, &e))?,
             ver::SAVE_TEMPLATE | ver::APPLY_TEMPLATE | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE => {
-                // The report's stored template or a built-in can be replayed without
-                // external authority. Never grant a replay access to the file system.
-                let env = ver::Env {
-                    kinds: &self.kinds,
-                    builtins: &self.builtins,
-                    roots: &fid_io_reg::RootSet::new(),
-                    principal: fid_io_reg::Principal::Script,
-                };
-                ver::execute(cmd, params, &mut self.backend, &env, ids).map_err(refused)?
+                self.template(cmd, params, ids).map_err(refused)?
             }
             _ => {
                 let id = text(params, "report")
@@ -96,12 +129,18 @@ impl Book {
                 style::commands::execute(cmd, params, &report, styles, &mut self.backend, &self.builtins)
                     .map_err(refused)?
             }
-        };
-        if let Some(raw) = text(&result, "report_id").or_else(|| text(params, "report")) {
-            self.active = Some(report_id(raw)?)
-        }
-        Ok(result)
+        })
     }
+}
+/// The refusal of a template that is not there, with the names that are.
+fn no_template(name: &str) -> BusError {
+    let short = |s: &starter::StarterDescriptor| s.name.trim_start_matches("tmpl:").to_owned();
+    let names = starter::STARTERS.iter().map(short).collect::<Vec<_>>().join(", ");
+    let name = escaped(&name.chars().take(80).collect::<String>());
+    bad(&format!(
+        "report.not_found: there is no template \"{name}\". The built-in ones are {names}. One that this project saved is \
+         named by its ID, which report list-template shows"
+    ))
 }
 /// The refusal of a report command, with what the caller can do about it.
 fn explained(cmd: &str, params: &V, e: &doc::ReportError) -> BusError {
@@ -139,7 +178,8 @@ pub(crate) fn book(project: Uuid, view: &dyn StateView) -> Result<Book, BusError
     book.backend.set_project(project);
     Ok(book)
 }
-/// `args` with the ID of the open project, so that the entry always names it. The caller can leave it out, or
+/// `args` with the ID of the open project, and its name as the title if there is none, so that the entry
+/// always has them. The caller can leave it out, or
 /// give the namespace: `project create-project` returns both.
 fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
     let V::Obj(args) = args else { return Err(bad("the parameters are no object")) };
@@ -155,6 +195,10 @@ fn in_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
     }
     let mut args = args.clone();
     args.insert("project".into(), V::Str(a.project.to_string()));
+    if !args.contains_key("title") {
+        let store = a.scan.as_ref().ok_or_else(|| bad("report.bad_params: missing title"))?.store();
+        args.insert("title".into(), V::Str(fid_project_cmd::lifecycle::read_project_label(store)));
+    }
     Ok(V::Obj(args))
 }
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {

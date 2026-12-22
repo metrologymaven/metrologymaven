@@ -8,6 +8,22 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 
 `--dry-run` shows what was recognised and writes nothing. Leave it out to import. `--create-missing` adds the characteristics that the project does not have yet. `--source-software` says which program the results come from; the table can say it too, in a column `Software`.
 
+## From the table to a PDF
+
+```sh
+fid report create-report --template char-table
+fid report export-pdf
+```
+
+The first command makes a report with one line for each imported characteristic. The second one fills it in and writes it into the approved folder for exports.
+
+- The title of the report is the name of the project, and the file gets its name from the title. `--title` and `--name` say something else.
+- Without `--resolved`, an export takes the report that was made or changed last.
+- `--root root:out` is only needed on a computer with more than one folder for exports.
+- A file that is there already is not replaced. Give another `--name`, or `--overwrite`.
+- `export-html`, `export-spreadsheet` and `export-csv` write the same report for a browser, for Excel and as plain tables.
+- `fid` states no measurement uncertainty and makes no decision for imported values. The report says so.
+
 ## Headings that are recognised
 
 Capital and small letters do not matter. The headings may stand in one of the first 30 rows.

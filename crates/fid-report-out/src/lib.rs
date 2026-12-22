@@ -10,6 +10,7 @@ pub mod balloon_pack;
 pub mod commands;
 pub mod html;
 pub mod meta;
+pub mod names;
 pub mod pdf;
 pub mod sheet;
 pub mod sink;

@@ -42,6 +42,32 @@ pub(crate) fn name(s: &str, max: usize) -> CValue {
 pub(crate) fn resolved() -> CValue {
     CValue::Arr(vec![pattern(Digest::PATTERN), pattern(REPORT_ID)])
 }
+pub(crate) const REPORT_HELP: &str = "The report to export: its ID, and it is filled in now, or the digest of a \
+    report that an earlier export wrote. The report made or changed last if left out.";
+pub(crate) const ROOT_HELP: &str = "Approved export folder, for example root:out. No file name and no folder in it. \
+    The only approved export folder if left out.";
+/// The text of the parameter that names the file.
+pub(crate) fn name_help(extension: &str) -> String {
+    format!(
+        "Name of the file, with or without .{extension}: ASCII letters, digits, '.', '_' and '-'. Made from the title \
+         of the report if left out."
+    )
+}
+/// The name of a file to write. A path stops at the bus. The rest is checked by the command, which says in words
+/// what is wrong.
+pub(crate) fn file_name(description: &str) -> CValue {
+    obj([
+        ("type", text("string")),
+        ("pattern", text(r"^[^/\\]+$")),
+        ("maxLength", number(MAX_EXPORT_NAME_BYTES)),
+        ("description", text(description)),
+    ])
+}
+/// The report that was filled in, in the result of its export.
+pub(crate) fn report_id() -> CValue {
+    let of = "The report that was filled in. Absent for a report that an earlier export wrote.";
+    obj([("type", text("string")), ("pattern", text(REPORT_ID)), ("description", text(of))])
+}
 /// The ID of a command without its major version.
 pub(crate) fn wire_id(id: &str) -> &str {
     id.trim_end_matches("@1")
@@ -59,16 +85,20 @@ pub(crate) fn receipt() -> CValue {
     )
 }
 fn params(workbook: bool) -> CValue {
-    let overwrite = obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
+    let overwrite = obj([
+        ("type", text("boolean")),
+        ("default", CValue::Bool(false)),
+        ("description", text("Replace files of the same names.")),
+    ]);
     let root = obj([
         ("type", text("string")),
         ("pattern", text(ROOT_PARAM)),
         ("path_like", CValue::Bool(true)),
         // Of the files that are written into this folder.
         ("x-extensions", strings(if workbook { &["xlsx"] } else { &["csv", "json"] })),
-        ("description", text("Local export root handle, without a file name or subdirectory.")),
+        ("description", text(ROOT_HELP)),
     ]);
-    let resolved = obj([("type", text("string")), ("oneOf", resolved())]);
+    let resolved = obj([("type", text("string")), ("oneOf", resolved()), ("description", text(REPORT_HELP))]);
     // `--dry-run` is a reserved flag of the workspace CLI.
     let preview = obj([
         ("type", text("boolean")),
@@ -78,15 +108,29 @@ fn params(workbook: bool) -> CValue {
     let mut fields =
         BTreeMap::from([("root", root), ("resolved", resolved), ("overwrite", overwrite), ("preview", preview)]);
     if workbook {
-        fields.insert("name", name(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.xlsx$", MAX_EXPORT_NAME_BYTES));
+        fields.insert("name", file_name(&name_help("xlsx")));
         fields.insert(
             "units",
-            obj([("type", text("string")), ("enum", strings(&["authored", "si"])), ("default", text("authored"))]),
+            obj([
+                ("type", text("string")),
+                ("enum", strings(&["authored", "si"])),
+                ("default", text("authored")),
+                (
+                    "description",
+                    text("Units of the numbers: as they were given (authored), or SI for a report in SI units."),
+                ),
+            ]),
         );
     } else {
-        fields.insert("base", name(NAME, MAX_EXPORT_NAME_BYTES - "-meta.json".len()));
+        fields.insert(
+            "base",
+            file_name(
+                "Start of the names of the files: BASE-01.csv and so on, and BASE-meta.json. ASCII letters, digits, '.', \
+                 '_' and '-'. Made from the title of the report if left out.",
+            ),
+        );
     }
-    closed(fields, &["overwrite", "preview", "units"])
+    closed(fields, &["resolved", "root", "name", "base", "overwrite", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
     let max = if workbook { 1 } else { csv::MAX_TABLES + 1 };
@@ -101,8 +145,9 @@ fn result(workbook: bool) -> CValue {
             ("report", pattern(Digest::PATTERN)),
             ("dry_run", obj([("type", text("boolean"))])),
             ("files", files),
+            ("report_id", report_id()),
         ]),
-        &[],
+        &["report_id"],
     )
 }
 

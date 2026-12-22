@@ -7,6 +7,7 @@
 
 mod about;
 mod data;
+mod defaults;
 mod refusals;
 mod scans;
 
@@ -15,7 +16,7 @@ use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeS
 use crate::ProjectParts;
 use data::Data;
 use fid_bus::{
-    error::{BusError, Detail, InternalReason, PreconditionReason},
+    error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason},
     handler::{
         Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, PreparedFile,
         StateView, ValidParams,
@@ -33,7 +34,7 @@ use fid_report::bind::{
 use fid_report::doc::{show_report, ShowReport};
 use fid_report::fmt::{Catalog, DefaultDecimals};
 use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
-use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
+use fid_report_out::{commands, html, names, pdf, ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
 use fid_store::Store;
 use fid_types::Digest;
@@ -75,6 +76,18 @@ fn trimmed(command: &str) -> &str {
 }
 fn si() -> CValue {
     Str("si".to_owned())
+}
+
+/// The report of the project that was filled in: its ID and its title.
+type Source = Option<(Uuid, String)>;
+
+/// The report to export.
+struct Chosen {
+    report: ResolvedReport,
+    /// Its content, if the journal does not have it yet.
+    content: CValue,
+    /// Absent for a report that an earlier export wrote.
+    source: Source,
 }
 
 /// What to export and where to.
@@ -189,7 +202,7 @@ impl Host {
         view: &dyn StateView,
         ctx: &HandlerCtx,
         params: &GenerateReportParams,
-    ) -> Result<ResolvedReport, BusError> {
+    ) -> Result<(ResolvedReport, Source), BusError> {
         let at = self.state(view)?;
         let now = Digest::from_bytes(view.head().0);
         if params.head.as_deref().is_some_and(|head| head != at.head.as_str() && head != now.as_str()) {
@@ -231,25 +244,31 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, view, &at, self.namespace)
+        Ok((about::add(report, of.clone(), &data, &comparisons, view, &at, self.namespace)?, of))
     }
 
-    /// The report that `resolved` names, and its content if the journal does not have it yet.
-    fn resolve(
-        &self,
-        view: &dyn StateView,
-        ctx: &HandlerCtx,
-        resolved: &str,
-    ) -> Result<(ResolvedReport, CValue), BusError> {
+    /// The report that `resolved` names, or without it the one that was made or changed last.
+    fn resolve(&self, view: &dyn StateView, ctx: &HandlerCtx, resolved: Option<&str>) -> Result<Chosen, BusError> {
+        let last;
+        let resolved = match resolved {
+            Some(resolved) => resolved,
+            None => {
+                last = crate::inspection::book(self.project, view)?.last().ok_or_else(|| {
+                    bad("report.not_found: this project has no report yet. Make one with \
+                         `fid report create-report --template char-table`")
+                })?;
+                &last
+            }
+        };
         if Digest::parse(resolved).is_err() {
             let params = GenerateReportParams { report: Some(resolved.to_owned()), ..Default::default() };
-            let report = self.generate(view, ctx, &params)?;
+            let (report, source) = self.generate(view, ctx, &params)?;
             // The journal keeps the content of a report once.
             let known = self.stored(view, report.digest.as_str())?.is_some();
             let content = if known { Null } else { report.to_content_value() };
-            return Ok((report, content));
+            return Ok(Chosen { report, content, source });
         }
-        self.stored(view, resolved)?.map(|report| (report, Null)).ok_or_else(|| {
+        self.stored(view, resolved)?.map(|report| Chosen { report, content: Null, source: None }).ok_or_else(|| {
             BusError::Precondition(
                 PreconditionReason::False,
                 Detail::new(
@@ -282,28 +301,46 @@ impl Host {
     }
 
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
-        let (report, content) = self.resolve(view, ctx, text(args, "resolved")?)?;
-        let given = text(args, "root")?;
-        let id = given.trim_start_matches("root:").trim_start_matches('/');
+        let extension = self.extension();
+        let table = extension == "csv";
+        // What the call says is checked before the report is filled in, which can take a while.
+        let given = text(args, if table { "base" } else { "name" }).ok();
+        let given = given.map(|name| defaults::given(name, extension)).transpose()?;
+        let id = match text(args, "root") {
+            Ok(root) => root.trim_start_matches("root:").trim_start_matches('/').to_owned(),
+            Err(_) if table => defaults::root(&self.roots, &["csv", "json"])?,
+            Err(_) => defaults::root(&self.roots, &[extension])?,
+        };
+        let Chosen { report, content, source } = self.resolve(view, ctx, text(args, "resolved").ok())?;
+        let stem = match (given, &source) {
+            (Some(stem), _) => stem.to_owned(),
+            (None, Some((_, title))) => names::from_title(title),
+            (None, None) => format!("report-{}", report.digest.hex().get(..8).unwrap_or_default()),
+        };
+        let name = if table { stem } else { format!("{stem}.{extension}") };
         let (root, overwrite) = (format!("root://{id}"), flag(args, "overwrite"));
-        let name = text(args, "name").or_else(|_| text(args, "base"))?;
         // The policy of the bus: the folder is approved for exports and takes this kind of file.
-        let first = if self.def.id == trimmed(csv::EXPORT_CSV) { format!("{name}-meta.json") } else { name.to_owned() };
+        let first = if table { format!("{name}-meta.json") } else { name.clone() };
         match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
-            Err(BusError::Policy(fid_bus::error::PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(defaults::exists(&id, &first)),
             checked => drop(checked?),
         }
         let roots = root_set(&self.roots)?;
         // Every folder in the settings of this computer is a local one.
         let local: BTreeSet<RootId> = self.roots.iter().filter_map(|r| RootId::new(r.id().as_str())).collect();
         let sink = ExportSink::new(&roots, &local);
-        let request = Request { report: &report, root: &root, name, overwrite, si: args.get("units") == Some(&si()) };
+        let request =
+            Request { report: &report, root: &root, name: &name, overwrite, si: args.get("units") == Some(&si()) };
         let dry = dry || flag(args, "preview");
         if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }
         let written = self.write(&request, &sink, who(ctx), dry)?;
-        let result = self.result(&report, &written, dry)?;
+        let mut result = self.result(&report, &written, dry)?;
+        if let (Obj(result), Some((id, _))) = (&mut result, &source) {
+            result.insert("report_id".to_owned(), Str(id.to_string()));
+        }
         let Some((event, file)) = written.prepared else {
             return Ok(HandlerOutcome::with_result(vec![], Some(result)));
         };
@@ -313,6 +350,16 @@ impl Host {
         let mut outcome = HandlerOutcome::with_result(vec![event], Some(result));
         outcome.prepared.push(file);
         Ok(outcome)
+    }
+
+    /// The extension of the files that this command writes.
+    fn extension(&self) -> &'static str {
+        match self.def.id.as_str() {
+            id if id == trimmed(pdf::EXPORT_PDF) => "pdf",
+            id if id == trimmed(html::EXPORT_HTML) => "html",
+            id if id == trimmed(csv::EXPORT_CSV) => "csv",
+            _ => "xlsx",
+        }
     }
 
     /// The files of the export under temporary names, or in a dry run only what they would be.
@@ -383,7 +430,7 @@ impl Host {
         if self.def.id != "report.generate_report" {
             return self.export(view, ctx, args, dry);
         }
-        let report = self.generate(view, ctx, &generate_params(args)?)?;
+        let (report, _) = self.generate(view, ctx, &generate_params(args)?)?;
         let from = &report.provenance;
         let result = obj([
             ("digest", Str(report.digest.as_str().to_owned())),

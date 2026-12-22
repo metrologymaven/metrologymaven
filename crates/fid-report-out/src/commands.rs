@@ -3,8 +3,10 @@
 
 use crate::html::EXPORT_HTML;
 use crate::pdf::EXPORT_PDF;
-use crate::sheet::registry::{closed, name, obj, pattern, receipt, resolved, strings, text, wire_id, ROOT_PARAM};
-use crate::MAX_EXPORT_NAME_BYTES;
+use crate::sheet::registry::{
+    closed, file_name, name_help, obj, pattern, receipt, report_id, resolved, strings, text, wire_id, REPORT_HELP,
+    ROOT_HELP, ROOT_PARAM,
+};
 use fid_canon::CValue;
 use fid_registry::{decl::rt::number, CommandDef, DefError};
 use fid_report_pdf::layout::LayoutWarning;
@@ -25,25 +27,18 @@ fn params(extension: &str) -> CValue {
         ("path_like", CValue::Bool(true)),
         // Of the file that `name` names in this folder.
         ("x-extensions", strings(&[extension])),
-        ("description", text("Approved export folder, for example root:out. No file name and no folder in it.")),
+        ("description", text(ROOT_HELP)),
     ]);
-    let report = obj([
-        ("type", text("string")),
-        ("oneOf", resolved()),
-        (
-            "description",
-            text("A report ID: the report is filled in now. Or the digest of a report that an earlier export wrote."),
-        ),
-    ]);
+    let report = obj([("type", text("string")), ("oneOf", resolved()), ("description", text(REPORT_HELP))]);
     closed(
         BTreeMap::from([
             ("resolved", report),
             ("root", root),
-            ("name", name(&format!(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.{extension}$"), MAX_EXPORT_NAME_BYTES)),
+            ("name", file_name(&name_help(extension))),
             ("overwrite", flag("Replace the file if there is one.")),
             ("preview", flag("Check everything and return the size and SHA-256. Writes no file and no journal entry.")),
         ]),
-        &["overwrite", "preview"],
+        &["resolved", "root", "name", "overwrite", "preview"],
     )
 }
 
@@ -64,7 +59,8 @@ fn result() -> CValue {
         ("warnings", warnings),
     ]);
     result.insert("warning_count", obj([("type", text("integer")), ("minimum", number(0))]));
-    closed(result, &[])
+    result.insert("report_id", report_id());
+    closed(result, &["report_id"])
 }
 
 /// A warning in a result.

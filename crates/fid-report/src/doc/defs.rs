@@ -207,17 +207,33 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             name: "report.create_report",
             title: "Create report",
-            description: "Creates a report with one empty page in the open project, and prints the IDs of both.",
+            description: "Creates a report in the open project and prints the IDs of it and its pages. With `template` \
+                          (char-table, deviation-summary or multistage-table) it has the content of that template, and \
+                          `report export-pdf` writes it as a file. Without, it has one empty page.",
             params: object(
-                &["title"],
+                &[],
                 obj([
+                    (
+                        "template",
+                        obj([
+                            ("type", text("string")),
+                            ("maxLength", num(64)),
+                            (
+                                "description",
+                                text(
+                                    "Template to make the report from: char-table, deviation-summary, multistage-table, or \
+                                     the ID of a template that this project saved. One empty page if absent.",
+                                ),
+                            ),
+                        ]),
+                    ),
                     (
                         "title",
                         obj([
                             ("type", text("string")),
                             ("maxLength", num(MAX_TEXT_BYTES)),
                             ("x-untrusted", CValue::Bool(true)),
-                            ("description", text("Report title; at most 4096 bytes of UTF-8, no NUL.")),
+                            ("description", text("Report title; at most 4096 bytes of UTF-8, no NUL. The name of the project if absent.")),
                         ]),
                     ),
                     ("project", id("The project ID; the open project if absent.")),
