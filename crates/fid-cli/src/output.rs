@@ -166,8 +166,11 @@ fn project_lines(result: &CValue) -> Vec<String> {
     }
 }
 
-/// Replaces control characters (including newlines and escape sequences) so untrusted
-/// text cannot forge extra lines or drive the terminal.
+/// Replaces control characters (including newlines and escape sequences) and the characters that turn the
+/// direction of the text or break a line, so untrusted text cannot forge extra lines, drive the terminal
+/// or show in another order than it has.
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { '\u{fffd}' } else { c }).collect()
+    let turns =
+        |c| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    s.chars().map(|c| if c.is_control() || turns(c) { '\u{fffd}' } else { c }).collect()
 }

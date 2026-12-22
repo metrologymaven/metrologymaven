@@ -234,7 +234,10 @@ fn a_lock_left_by_another_computer_is_explained() {
         (None, &["project", "open-project", "--source", p], ErrorCode::PreconditionFailed),
     ];
     let elsewhere = &["4242 on the computer lab-pc", "at 2025-10-09T08:53:20Z", "close-project"][..];
-    for (left, expected) in [(record("lab-pc"), elsewhere), ("garbled".to_owned(), &["cannot be read"])] {
+    let nameless = &["4242 opened", "without a name of its own (`localhost`)"][..];
+    let locks =
+        [(record("lab-pc"), elsewhere), (record("localhost"), nameless), ("garbled".to_owned(), &["cannot be read"])];
+    for (left, expected) in locks {
         std::fs::write(&lock, &left).unwrap();
         for (project, args, code) in attempts.clone() {
             let (refused, message) = pc.refused(project, args);
@@ -258,7 +261,8 @@ fn a_lock_left_by_another_computer_is_explained() {
         for warnings in [1, 0] {
             let (code, envelope, messages) = pc.fid_with_messages(project, args);
             assert_eq!(code, 0, "{:?}", envelope.error);
-            let shown = messages.lines().filter(|l| l.contains("process 4294967294 on") && l.contains("taken over"));
+            let shown =
+                messages.lines().filter(|l| l.contains("process 4294967294 on") && l.contains("seems to have ended"));
             assert_eq!(shown.count(), warnings, "{args:?}: {messages}");
         }
     }

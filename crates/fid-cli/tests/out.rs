@@ -322,8 +322,8 @@ fn human_rendering() {
 /// The ID of a project is needed as a parameter, so a person does not have to look for it in the JSON.
 #[test]
 fn the_projects_of_a_result_have_a_line_of_their_own() {
-    let row = r#"{"handle":"root:work/p","label":"P\nproject x","project":"01a2"}"#;
-    let line = "project 01a2 in root:work/p: P\u{fffd}project x";
+    let row = r#"{"handle":"root:work/p","label":"P\nproject\u202e x","project":"01a2"}"#;
+    let line = "project 01a2 in root:work/p: P\u{fffd}project\u{fffd} x";
     for (result, lines) in [
         (row.to_owned(), 1),
         (format!(r#"{{"projects":[{row},{row}]}}"#), 2),

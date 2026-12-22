@@ -1,5 +1,6 @@
 //! Linux and macOS: directory handles with the `openat` family, `flock`, `fstatfs`, `uname`.
 
+use super::Drive;
 use rustix::fs::{self as rfs, AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use std::ffi::OsStr;
@@ -174,9 +175,13 @@ impl Dir {
         f.sync_all()
     }
 
-    pub(super) fn is_network(&self) -> io::Result<bool> {
+    pub(super) fn drive(&self) -> io::Result<Drive> {
         let st = rfs::fstatfs(&self.fd)?;
-        Ok(statfs_is_network(&st, || rfs::fstat(&self.fd)))
+        Ok(drive_of(&st, || rfs::fstat(&self.fd)))
+    }
+
+    pub(super) fn is_network(&self) -> io::Result<bool> {
+        Ok(self.drive()? == Drive::OtherComputer)
     }
 
     /// Whether another open file description holds an exclusive `flock` on `name`, probed
@@ -220,36 +225,45 @@ impl Dir {
 }
 
 pub(super) fn path_is_network(path: &Path) -> io::Result<bool> {
-    Ok(statfs_is_network(&rfs::statfs(path)?, || rfs::stat(path)))
+    Ok(drive_of(&rfs::statfs(path)?, || rfs::stat(path)) == Drive::OtherComputer)
+}
+
+fn network_or_not(network: bool) -> Drive {
+    if network {
+        Drive::OtherComputer
+    } else {
+        Drive::ThisComputer
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[allow(clippy::unnecessary_cast)]
-fn statfs_is_network(st: &rfs::StatFs, stat: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
+fn drive_of(st: &rfs::StatFs, stat: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
     /// More than any list of mounts needs.
     const MAX_MOUNTINFO: u64 = 8 * 1024 * 1024;
     let kind = st.f_type as u64;
     if kind & 0xFFFF_FFFF != super::FUSE_MAGIC {
-        return super::is_network_fs_magic(kind);
+        return network_or_not(super::is_network_fs_magic(kind));
     }
-    // One type stands for all FUSE file systems. Which one it is, only the list of mounts says.
-    let (Ok(stat), Ok(list)) = (stat(), File::open("/proc/self/mountinfo")) else { return false };
-    let mut text = Vec::new();
-    if list.take(MAX_MOUNTINFO).read_to_end(&mut text).is_err() {
-        return false;
+    // One type stands for all FUSE file systems. Which one it is, only the list of mounts says. If that or
+    // the device number cannot be read, no mount is found in it.
+    let mut list = Vec::new();
+    if let Ok(file) = File::open("/proc/self/mountinfo") {
+        let _ = file.take(MAX_MOUNTINFO).read_to_end(&mut list);
     }
-    super::is_network_fuse(&String::from_utf8_lossy(&text), rfs::major(stat.st_dev), rfs::minor(stat.st_dev))
+    let (major, minor) = stat().map_or((0, 0), |s| (rfs::major(s.st_dev), rfs::minor(s.st_dev)));
+    super::fuse_drive(&String::from_utf8_lossy(&list), major, minor)
 }
 
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-fn statfs_is_network(st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
+fn drive_of(st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
     let name: Vec<u8> = st.f_fstypename.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
-    super::is_network_fs_name(&String::from_utf8_lossy(&name))
+    network_or_not(super::is_network_fs_name(&String::from_utf8_lossy(&name)))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios")))]
-fn statfs_is_network(_st: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> bool {
-    false
+fn drive_of(_: &rfs::StatFs, _: impl FnOnce() -> rustix::io::Result<rfs::Stat>) -> Drive {
+    network_or_not(false)
 }
 
 impl LockHandle {

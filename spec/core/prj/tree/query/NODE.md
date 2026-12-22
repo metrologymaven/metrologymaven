@@ -26,7 +26,7 @@ updated: 2026-11-17
 
 ## Purpose
 
-The read side of the element tree that every surface and the element explorer use: list elements with filters by type, state, group and stage, with paging, and describe one element in full. Both are R0 and meet a 100,000-element budget.
+The read side of the element tree that every surface and the element explorer use: list elements with filters by type, state, group and stage, with paging, and describe one element in full. Both are R0. The target is 100,000 elements in the time of REQ-003.
 
 ## Scope
 
@@ -71,7 +71,7 @@ The read side of the element tree that every surface and the element explorer us
 
 ## Open questions
 
-- None.
+- **REQ-003 has no evidence, although the leaf is `built_in`:** not measured on reference hardware. AC-2 shows that the work grows with the number of elements and not faster. It does not show the time. The measurement belongs on the list for the first release.
 
 ## Children
 

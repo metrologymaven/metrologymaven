@@ -2,9 +2,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_store::layout::{
-    format_text, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name, is_network_fuse,
+    format_text, fuse_drive, host_name, is_network_folder, is_network_fs_magic, is_network_fs_name,
     is_network_windows_path, is_store_name, is_uuid, lock_text, parse_format, parse_lock_info, parse_storage_writers,
-    path_chars, user_cache_dir, windows_verbatim, CREATED_ENTRIES, MAX_PATH_CHARS,
+    path_chars, user_cache_dir, windows_verbatim, Drive, CREATED_ENTRIES, MAX_PATH_CHARS,
 };
 use fid_store::{Area, HexName, LockInfo, OpenMode, ProjectLocation, StoreError, StoreWarning};
 use std::io::{BufRead, BufReader, Write};
@@ -540,9 +540,16 @@ fn req008_network_fs_classification() {
                   38 35 0:42 / /mnt/dav rw - fuse https://dav.example/ rw\n\
                   39 35 0:43 / /mnt/own rw - fuse.gocryptfs /home/ada/crypt rw\n\
                   40 35 1:40 / /mnt/disk rw - ext4 /dev/sda1 rw\n";
-    let network: Vec<u32> = (39..45).filter(|minor| is_network_fuse(mounts, 0, *minor)).collect();
-    assert_eq!(network, [40, 42]);
-    assert!(!is_network_fuse(mounts, 1, 40) && !is_network_fuse("", 0, 40));
+    let unknown = |name: &str| Drive::Unknown(name.to_owned());
+    let expected =
+        [(40, Drive::OtherComputer), (41, Drive::ThisComputer), (42, Drive::OtherComputer), (43, unknown("gocryptfs"))];
+    for (minor, drive) in expected {
+        assert_eq!(fuse_drive(mounts, 0, minor), drive);
+    }
+    // Not in the list, or the list cannot be read: nobody knows.
+    for (list, major, minor) in [(mounts, 0, 44), (mounts, 1, 40), ("", 0, 40)] {
+        assert_eq!(fuse_drive(list, major, minor), unknown("fuse"));
+    }
     assert!(is_network_windows_path(r"\\?\UNC\srv\share\p"));
     assert!(is_network_windows_path(r"\\srv\share\p"));
     assert!(!is_network_windows_path(r"\\?\C:\Users\p"));

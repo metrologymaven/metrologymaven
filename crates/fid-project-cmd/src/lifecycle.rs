@@ -35,7 +35,7 @@ use fid_project::lifecycle::{
 use fid_project::{ContainerKind, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_store::cas::{BlobStore, CasError, PutOpts};
-use fid_store::layout::Published;
+use fid_store::layout::{is_nameless, Published};
 use fid_store::schema::SchemaError;
 use fid_store::{CopyTarget, OpenMode, Store, StoreError, StoreWarning, TxnError, Value};
 use fid_types::{Determinism, Digest as StoreDigest, SideEffect};
@@ -524,6 +524,14 @@ pub fn lock_advice(e: &StoreError) -> Option<String> {
     const BY_HAND: &str = "a person makes sure that no computer has the project open, copies the project folder to a \
                            safe place, and deletes the file `lock` in it";
     match e {
+        StoreError::LockedElsewhere(i) if is_nameless(&i.host) => Some(format!(
+            "Process {} opened the project for writing at {}, on a computer without a name of its own (`{}`), which \
+             can be this one or a different one. If no computer has the project open, the lock is left over: \
+             {BY_HAND}. If the computer has a name of its own, fid clears such a lock there without help",
+            i.pid,
+            format_utc_rfc3339(i.started),
+            i.host
+        )),
         StoreError::LockedElsewhere(i) => Some(format!(
             "Process {} on the computer {} opened the project for writing at {}. Whether it still has the project \
              open cannot be seen from this computer. Close the project there. If the program ended there without \
@@ -541,16 +549,21 @@ pub fn lock_advice(e: &StoreError) -> Option<String> {
     }
 }
 
-/// What a person has to know if the lock of a program that did not close the project was taken over.
+/// What a person has to know about the write lock that was taken.
 pub fn lock_warning(w: &StoreWarning) -> String {
-    let StoreWarning::StaleLockTaken(i) = w;
-    format!(
-        "process {} on {}, which opened this project for writing at {}, ended without closing it; its lock was taken \
-         over. If a different computer has the same name, make sure that it does not have the project open",
-        i.pid,
-        i.host,
-        format_utc_rfc3339(i.started)
-    )
+    match w {
+        StoreWarning::StaleLockTaken(i) => format!(
+            "process {} on {}, which opened this project for writing at {}, seems to have ended without closing it; \
+             its lock was taken over. If a different computer has the same name, make sure that it does not have the \
+             project open",
+            i.pid,
+            i.host,
+            format_utc_rfc3339(i.started)
+        ),
+        StoreWarning::UnknownDrive(name) => {
+            format!("the program does not know this kind of drive ({name}); do not open the project from two computers")
+        }
+    }
 }
 
 fn store_error_to_bus(e: StoreError) -> BusError {
