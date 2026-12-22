@@ -55,6 +55,9 @@ const TICK: Duration = Duration::from_millis(16);
 /// Frames in a row that may fail before the application gives up.
 const MAX_FAULTS: u32 = 5;
 
+/// Tries in a row to give a picture to a window system that is busy.
+const MAX_MISSED: u32 = 20;
+
 enum Output {
     Gpu(Box<GpuPresenter>),
     Cpu(Box<CpuPresenter>),
@@ -78,6 +81,8 @@ struct App {
     frame: Option<Frame>,
     /// A picture was given to the window system.
     presented: bool,
+    /// Pictures in a row that it did not take.
+    missed: u32,
     /// Counts the paintings, so that the panels are sent to the GPU once each.
     painted: u64,
     /// The panels must be painted again.
@@ -124,6 +129,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         shown: None,
         frame: None,
         presented: false,
+        missed: 0,
         painted: 0,
         dirty: true,
         mods: Mods::default(),
@@ -219,9 +225,17 @@ impl App {
                     let targets = self.view.targets().zip(slot);
                     let over = slot.map(|s| self.session.over_view(s, scale)).unwrap_or_default();
                     match gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
-                        Ok(true) => self.presented = true,
-                        // The window system was busy: the picture comes with the next try.
-                        Ok(false) => shown.window.request_redraw(),
+                        Ok(true) => (self.presented, self.missed) = (true, 0),
+                        // The window system was busy: the picture comes with the next try. A window that is
+                        // covered stays so for long, and gets it with the next event.
+                        Ok(false) => {
+                            self.missed += 1;
+                            if self.missed < MAX_MISSED {
+                                shown.window.request_redraw();
+                            } else if self.options.until_first.is_some() {
+                                return Err(DesktopError::Window("the window system took no picture".into()));
+                            }
+                        }
                         Err(e) => return self.leave_gpu(&e),
                     }
                 }

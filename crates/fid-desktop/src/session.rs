@@ -1144,7 +1144,10 @@ impl Session {
             self.remark("cancelled", &said);
         }
         // What was typed is not lost: the form comes back, with what the bus says about it.
-        if waited.form && failed && self.dialog.is_none() {
+        // After a fault of the program nobody knows whether it was done, and a form that is ready to be sent
+        // again invites to do it twice.
+        let unsure = reply.error.as_ref().is_some_and(|e| e.code == ErrorCode::InternalError);
+        if waited.form && failed && !unsure && self.dialog.is_none() {
             self.dialogs.refused(reply, self.text.as_ref());
             self.show_dialog(dialog::FORM);
         } else if waited.form && self.dialog.is_none() {

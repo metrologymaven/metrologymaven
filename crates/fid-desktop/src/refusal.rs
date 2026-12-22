@@ -16,6 +16,9 @@ pub(crate) enum Cause {
     Leftover,
     /// It may be read, and reading needs a small file that may not be made there.
     NeedsCopy,
+    /// It has a form that this program did not give it. Looking at it with another program is enough for
+    /// that, so the project can be sound.
+    Changed,
     /// What it holds is certainly not what was written. Only this leads to a copy from the backup.
     Damaged,
     /// The record of what was done does not check out; the project can still be read.
@@ -69,7 +72,7 @@ fn known(code: &str, import_only: bool) -> Option<Cause> {
         "format_invalid" => Cause::FormatInvalid,
         "leftover_journal" => Cause::Leftover,
         "read_only_unavailable" => Cause::NeedsCopy,
-        "schema_invalid" | "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
+        "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
         _ => return None,
     })
 }
@@ -111,8 +114,16 @@ impl Cause {
             Self::Denied
         } else if says(&["does not exist", "root is not available"]) {
             Self::Missing
-        } else if says(&["image is malformed", "is not a database", "database is corrupt: ", "quick_check: "]) {
+        } else if says(&[
+            "image is malformed",
+            "is not a database",
+            "database is corrupt: ",
+            "quick_check: ",
+            "has no root page",
+        ]) {
             Self::Damaged
+        } else if says(&["schema_invalid: "]) || code == "schema_invalid" {
+            Self::Changed
         } else {
             Self::Unknown
         }
@@ -127,6 +138,7 @@ impl Cause {
             Self::FormatInvalid => "format_invalid",
             Self::Leftover => "leftover",
             Self::NeedsCopy => "needs_copy",
+            Self::Changed => "changed",
             Self::Damaged => "damaged",
             Self::Broken => "broken",
             Self::LockUnclear => "lock_unclear",
@@ -212,11 +224,16 @@ mod tests {
             ("false", "network_fs_unsupported: write opens need a local disk", Cause::Network),
             ("append_failed", &journal("schema_too_new: database is at version 9"), Cause::Newer),
             ("layout_too_new", "layout_too_new: layout 9, this build supports up to 3", Cause::Newer),
-            ("append_failed", &journal("schema_invalid: x"), Cause::Damaged),
+            ("append_failed", &journal("schema_invalid: x"), Cause::Changed),
             (
                 "append_failed",
                 &journal("schema_invalid: leftover rollback journal project.db-journal"),
                 Cause::Leftover,
+            ),
+            (
+                "append_failed",
+                &journal("schema_invalid: unexpected table sqlite_stat1 (expected the schema of version 3)"),
+                Cause::Changed,
             ),
             ("append_failed", &journal("schema_invalid: quick_check: row 4 missing"), Cause::Damaged),
             ("append_failed", &journal("schema_invalid: database is corrupt: x"), Cause::Damaged),
@@ -271,6 +288,7 @@ mod tests {
             (Cause::FormatInvalid, "the data is still there"),
             (Cause::Leftover, "Keep that file with the project"),
             (Cause::NeedsCopy, "Copy the whole folder"),
+            (Cause::Changed, "This project may be sound"),
             (Cause::Damaged, "Rename its folder to keep it"),
             (Cause::Unknown, "This project may be sound. Leave it as it is"),
         ];

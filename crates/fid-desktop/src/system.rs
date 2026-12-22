@@ -12,8 +12,14 @@ pub enum Screen {
     Own,
 }
 
-/// Finds the window system that a window can be opened on, as far as that can be told before.
+/// Finds the window system that a window can be opened on, as far as that can be told before. It is asked
+/// once.
 pub fn ready() -> Result<Screen, DesktopError> {
+    static FOUND: std::sync::OnceLock<Result<Screen, DesktopError>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(find).clone()
+}
+
+fn find() -> Result<Screen, DesktopError> {
     #[cfg(target_os = "linux")]
     {
         let value = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
@@ -36,8 +42,9 @@ pub fn ready() -> Result<Screen, DesktopError> {
             };
             match lacks {
                 None => return Ok(screen),
-                // The last one that was tried is the one that a person can do something about.
-                Some(why) => said = Some(why),
+                // A library that is missing can be installed; that the other one has no screen says less.
+                Some(why) if said.is_none() || !missing.is_empty() => said = Some(why),
+                Some(_) => {}
             }
         }
         Err(said.unwrap_or_else(|| no_screen("")))
@@ -98,13 +105,28 @@ mod linux {
 
     /// Whether the X server answers and can do what the window needs.
     pub fn check_server() -> Result<(), DesktopError> {
-        // Its ports begin at 6000, and the library adds without a look at the largest one.
         let name = std::env::var("DISPLAY").unwrap_or_default();
-        let number = name.rsplit(':').next().and_then(|n| n.split('.').next()).and_then(|n| n.parse::<u32>().ok());
-        if number.is_none_or(|n| n > u32::from(u16::MAX) - 6000) {
-            return Err(no_screen(&format!("DISPLAY is {name}")));
-        }
-        let (server, _) = x11rb::connect(None).map_err(|e| no_screen(&e.to_string()))?;
+        let Some(place) = place(&name) else { return Err(no_screen(&format!("DISPLAY is {name}"))) };
+        // A server that was stopped, or whose tunnel is gone, takes the connection and never answers.
+        let (tell, answer) = std::sync::mpsc::channel();
+        let asking = std::thread::Builder::new().name("screen".into()).spawn(move || tell.send(ask(&place)));
+        asking.map_err(|e| no_screen(&e.to_string()))?;
+        answer.recv_timeout(PATIENCE).unwrap_or_else(|_| Err(no_screen(&format!("no answer from {name}"))))
+    }
+
+    /// How long the X server may take to answer.
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The place of a screen as the library for it reads it. `unix:0` is the same as `:0`.
+    fn place(name: &str) -> Option<String> {
+        let name = name.strip_prefix("unix:").map_or_else(|| name.to_string(), |rest| format!(":{rest}"));
+        // Its ports begin at 6000, and the library adds without a look at the largest one.
+        let number = name.rsplit(':').next()?.split('.').next()?.parse::<u32>().ok()?;
+        (name.contains(':') && number <= u32::from(u16::MAX) - 6000).then_some(name)
+    }
+
+    fn ask(place: &str) -> Result<(), DesktopError> {
+        let (server, _) = x11rb::connect(Some(place)).map_err(|e| no_screen(&e.to_string()))?;
         let mut lacks = Vec::new();
         for name in EXTENSIONS {
             let asked = server.query_extension(name.as_bytes()).map_err(|e| no_screen(&e.to_string()))?;
@@ -205,6 +227,17 @@ mod linux {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_screen_can_be_named_in_several_ways() {
+            let same = [(":0", ":0"), ("unix:0", ":0"), ("unix:1.0", ":1.0"), ("host:10.0", "host:10.0")];
+            for (name, is) in same {
+                assert_eq!(place(name).as_deref(), Some(is));
+            }
+            for name in ["", "0", "nothing", ":", ":x", ":59536", "host:"] {
+                assert_eq!(place(name), None, "{name}");
+            }
+        }
 
         #[test]
         fn what_is_missing_is_named_with_the_command_that_installs_it() {

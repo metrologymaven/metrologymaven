@@ -62,6 +62,19 @@ fn a_screen_server_that_lacks_something_is_named() {
     assert!(out.status.code() == Some(1) && said.contains("lacks what it needs: RANDR."), "{said}");
 }
 
+/// A server that was stopped takes the connection and says nothing.
+#[test]
+fn a_screen_that_never_answers_is_given_up() {
+    let silent = (59_000..59_500).find_map(|n| Some((n, std::net::TcpListener::bind(("127.0.0.1", n)).ok()?)));
+    let (port, _silent) = silent.unwrap();
+    let started = std::time::Instant::now();
+    let out = program().env("DISPLAY", format!("127.0.0.1:{}", port - 6000)).output().unwrap();
+    no_fault(&out);
+    let said = text(&out.stderr);
+    assert!(out.status.code() == Some(1) && said.contains("There is no screen here"), "{said}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+}
+
 #[test]
 fn it_says_its_version_without_a_screen() {
     let out = program().arg("--version").output().unwrap();
@@ -76,7 +89,9 @@ fn it_can_end_with_its_first_picture_also_without_a_graphics_driver() {
         let mut run = program();
         // A Wayland session that has ended leaves its name behind.
         run.envs(driver.map(|_| ("WAYLAND_DISPLAY", "wayland-77")));
-        run.env("DISPLAY", &screen.1).arg("--exit-after-first-frame");
+        // Both name the same screen; the second is what a container is often given.
+        let name = driver.map_or_else(|| screen.1.clone(), |_| format!("unix{}", screen.1));
+        run.env("DISPLAY", name).arg("--exit-after-first-frame");
         // Settings and recent projects of whoever runs the test stay out of it.
         run.env("HOME", &screen.2).env("XDG_CONFIG_HOME", &screen.2).env("XDG_DATA_HOME", &screen.2);
         for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
