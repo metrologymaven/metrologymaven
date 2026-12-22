@@ -81,6 +81,8 @@ pub const NAMED: &[(&str, &[(&str, &str)])] = &[
     ("stages", STAGES),
     ("working_plane", FRAMES),
     ("geo.apply_transform.to", FRAMES),
+    ("geo.resolve_transform.from", FRAMES),
+    ("geo.resolve_transform.to", FRAMES),
 ];
 const FRAMES: &[(&str, &str)] = &[("align.create_frame", "name"), ("geo.create_frame", "name")];
 const GROUPS: &[(&str, &str)] = &[("geo.create_group", "name"), ("geo.rename_group", "name")];

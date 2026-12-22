@@ -646,7 +646,7 @@ fn a_scan_comparison_is_in_the_report() {
     let normals =
         first(pc.done(&["cloud", "orient-normals", "--cloud", &normals, "--mode", "propagate", "--axis", "z"]));
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
-    let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001"]].concat()));
+    let compared = first(pc.done(&[&compare[..], &["--max-distance", "0.001m"]].concat()));
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);
@@ -721,7 +721,7 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
     }
     let on = text(&pc.done(&argv), &["alignment"]);
     let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
-    pc.done(&[&compare[..], &["--max-distance", "0.001", "--alignment", &on]].concat());
+    pc.done(&[&compare[..], &["--max-distance", "0.001m", "--alignment", &on]].concat());
 
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
     let report = text(&made, &["report_id"]);

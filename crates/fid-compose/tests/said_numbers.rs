@@ -20,6 +20,7 @@ const OPEN: &[(&str, &str, &str)] = &[
     ("import.score_fidelity", "", "IO closes it: counts of entities"),
     ("mesh.", "", "SCAN closes it"),
     ("migrate.", "", "MIG closes it: forms of another program"),
+    ("program.", "", "PROG closes it: steps and findings; no result is a length"),
     ("rdl.", "", "TRUST closes it: test data and their verdicts"),
     ("report.", "", "RPT closes it"),
     ("request.", "", "AGENT closes it: answers without numbers"),

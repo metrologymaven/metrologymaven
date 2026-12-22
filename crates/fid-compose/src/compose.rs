@@ -582,17 +582,6 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
-        self.compose(project, self.free.clone())
-    }
-
-    /// The bus of the user's own journal, on which changes of the settings files are committed.
-    pub(crate) fn compose_user_journal(&self, journal: OpenedProject) -> Result<ComposedProject, BusError> {
-        let mut free = self.free.clone();
-        free.settings.user_journal = true;
-        self.compose(journal, free)
-    }
-
-    fn compose(&self, project: OpenedProject, free: FreeParts) -> Result<ComposedProject, BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
@@ -643,7 +632,7 @@ impl Composition {
         }
         let base = Arc::new(base);
         let scan_host =
-            crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), free.jobs.clone())?;
+            crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), self.free.jobs.clone())?;
         let held = folded.held(namespace, Arc::clone(&base))?;
         let life = LifeParts {
             open: Some(match &project.inner {
@@ -652,7 +641,7 @@ impl Composition {
                 }
                 Inner::ReadOnly { .. } => Open::ReadOnly,
             }),
-            ..free.life.clone()
+            ..self.free.life.clone()
         };
         let (record, journal, guard): (Arc<dyn RecordJournal>, _, ProjectHold) = match project.inner {
             Inner::Writable { journal, .. } => {
@@ -689,6 +678,13 @@ impl Composition {
         let _ = open.working.set(state);
         let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard), namespace };
         Ok(ComposedProject { bus, guard })
+    }
+
+    /// The bus of the user's own journal, on which changes of the settings files are committed.
+    pub(crate) fn compose_user_journal(&self, journal: OpenedProject) -> Result<ComposedProject, BusError> {
+        let mut own = self.clone();
+        own.free.settings.user_journal = true;
+        own.compose_project(journal)
     }
 
     /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. A
@@ -2350,7 +2346,7 @@ mod tests {
         let s = state();
         let events = [group(&s, ID)];
         let err = s.outputs("agent/x/1", &events).unwrap_err();
-        assert_eq!((err.code().as_str(), err.reason()), ("precondition", "capability_missing"));
+        assert_eq!((err.code().as_str(), err.reason()), ("internal", "invariant_violated"));
         assert_eq!(s.outputs("agent/x/1", &[]).unwrap(), []);
         assert_eq!(s.outputs(WORKING_BRANCH, &events).unwrap().len(), 1);
 

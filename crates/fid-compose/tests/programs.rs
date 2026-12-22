@@ -2114,7 +2114,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id query radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -2177,7 +2177,7 @@ fn a_step_this_build_cannot_run_is_a_check_error() {
     let (from, to) = record(&mut t);
     let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
     let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
-    for (command, code) in [("geo.convert_units", "command_unavailable"), ("program.run", "command_not_allowed")] {
+    for (command, code) in [("mesh.invert_normals", "command_unavailable"), ("program.run", "command_not_allowed")] {
         let step = [("args", obj(&[])), ("command", s(command)), ("kind", s("invoke")), ("major", CValue::Num(1.0))];
         let more = [("at", s("main:0")), ("steps", CValue::Arr(vec![obj(&step)]))];
         let edited = done(edit(&mut t, "insert_steps", &id, &digest, &more));
@@ -3728,7 +3728,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 103] = [
+const ARGUMENTS: [(&str, &str); 118] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3808,6 +3808,24 @@ const ARGUMENTS: [(&str, &str); 103] = [
     ("export.results_piweb", r#"{"stages":"active","target_dir":"root:work/{run}"}"#),
     ("fit.ls_circle2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
     ("fit.ls_line2", r#"{"element":"$E","name":"N","plane_normal":[0,0,1]}"#),
+    ("geo.apply_transform", r#"{"element":"$E","to":"$F"}"#),
+    ("geo.build_index", r#"{"element":"$E","kind":"point"}"#),
+    ("geo.combine_selection", r#"{"a":"$SEL","b":"$SEL","op":"union"}"#),
+    ("geo.convert_units", r#"{"text":"1","unit":"in","to_unit":"mm"}"#),
+    (
+        "geo.create_frame",
+        r#"{"name":"N","parent":"$F","translation":[{"text":"1","unit":"mm"},{"text":"0","unit":"mm"},{"text":"0","unit":"mm"}]}"#,
+    ),
+    ("geo.delete_frame", r#"{"frame":"$F"}"#),
+    ("geo.describe_element", r#"{"element":"$E"}"#),
+    ("geo.describe_selection", r#"{"selection":"$SEL"}"#),
+    ("geo.grow_selection", r#"{"radius":{"text":"1","unit":"m"},"selection":"$SEL"}"#),
+    ("geo.query_box", r#"{"element":"$E","max":[1,1,1],"min":[0,0,0]}"#),
+    ("geo.query_knn", r#"{"element":"$E","k":1,"points":[[0,0,0]]}"#),
+    ("geo.query_radius", r#"{"element":"$E","points":[[0,0,0]],"radius":"1m"}"#),
+    ("geo.query_selection", r#"{"query":{"domain":"points","v":1,"where":{"all":{}}},"target":"$E"}"#),
+    ("geo.reevaluate_selection", r#"{"selection":"$SEL"}"#),
+    ("geo.resolve_transform", r#"{"from":"$F","to":"world"}"#),
     ("geo.assign_group", r#"{"group":"$G"}"#),
     ("geo.assign_layer", r#"{"layer":"$LY"}"#),
     ("geo.build_lod", r#"{"element":"$M"}"#),
@@ -3873,8 +3891,9 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     let mut make = |out: &mut Vec<(String, String)>, name: &str, command: &str, args: &str| {
         let made = send(t, command, given(args, out));
         let made = done(made);
-        let id =
-            ["element", "id", "alignment", "group", "page_id", "report_id"].iter().find_map(|k| text_at(&made, &[k]));
+        let id = ["selection", "element", "id", "alignment", "group", "page_id", "report_id"]
+            .iter()
+            .find_map(|k| text_at(&made, &[k]));
         out.push((format!("${name}"), id.unwrap_or_else(|| panic!("{name}: {made:?}"))));
     };
     let points = r#"{"coordinates":"0 0 0; 1 0 0; 0 1 0; 1 1 0; 2 1 0; 0 0 1","name":"A","unit":"mm"}"#;
@@ -3898,6 +3917,11 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     make(&mut out, "AL", "align.set_matrix@1", matrix);
     make(&mut out, "AG", "align.create_group@1", r#"{"members":["$E"],"name":"Shared"}"#);
     make(&mut out, "G", "geo.create_group@1", r#"{"name":"Shared"}"#);
+    let whole = r#"{"query":{"domain":"points","v":1,"where":{"all":{}}},"target":"$E"}"#;
+    make(&mut out, "SEL", "geo.query_selection@1", whole);
+    let mm = r#"{"text":"1","unit":"mm"}"#;
+    let frame = format!(r#"{{"name":"Shared frame","parent":"world","translation":[{mm},{mm},{mm}]}}"#);
+    make(&mut out, "F", "geo.create_frame@1", &frame);
     make(&mut out, "LY", "geo.create_layer@1", r#"{"name":"Layer"}"#);
     make(&mut out, "REP", "report.create_report@1", r#"{"project":"$PROJ","title":"T"}"#);
     make(&mut out, "PAGE", "report.add_page@1", r#"{"report":"$REP"}"#);
