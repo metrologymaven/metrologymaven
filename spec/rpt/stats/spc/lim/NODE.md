@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats compute-limits]
 mcp: [stats_compute_limits]
 journal: [stats.compute_limits@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # RPT.STATS.SPC.LIM: Control-limit calculation
@@ -88,6 +88,8 @@ Computes centre lines and control limits for X̄-R, X̄-s and individuals/moving
 ## Open questions
 
 - **Expert choice (flagged):** the default minimum number of subgroups (20 here [unverified]) and whether R̄-based or s̄-based limits are the default for n ≥ 10 [unverified].
+- **Not marked built (2026-12-22):** the command `stats.compute_limits@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Limits of zero width.** Repeated equal readings, for example from a gauge that is too coarse, give a dispersion of zero and three equal limits. `stats.compute_limits@1` returns them without a warning (`crates/fid-stats/src/limits.rs`). They cannot be frozen, and a control chart over them fails with `stats.bad_lines`.
 
 ## Children
 

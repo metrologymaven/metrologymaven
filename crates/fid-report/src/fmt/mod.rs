@@ -69,6 +69,7 @@
 // see crates/fid-report/clippy.toml.
 #![allow(clippy::disallowed_types)]
 
+pub(crate) mod agree;
 mod catalog;
 mod locale;
 mod model;

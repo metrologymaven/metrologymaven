@@ -4,6 +4,7 @@
 //!   validator hook (spec node `OUTR.BENCH.RUN.RECIPE`).
 //! - [`asset_check`]: outreach attribution and font-origin check (spec node
 //!   `OUTR.BRAND.ASSET.ATTR`).
+//! - [`cap_check`]: page claims against release parity rows (spec node `OUTR.SITE.CLAIM`).
 //! - [`metrics::def`]: adoption metric definitions, source list and no-telemetry guard (spec node
 //!   `OUTR.COMM.METRIC.DEF`).
 //! - [`metrics::snap`]: append-only metric snapshot store and quarterly values (spec node
@@ -27,6 +28,7 @@
 //!   `OUTR.BRAND.GUIDE.DRESS`).
 //! - [`guide_check`]: brand-guideline family-name token check and publish guard (spec node
 //!   `OUTR.BRAND.GUIDE.NAME`).
+//! - [`mig_map`]: generate and verify migration guide tables against release traces (OUTR.CONTENT.MIG.MAP).
 //! - [`moderation`]: private moderation log check and quarterly counts (spec node
 //!   `OUTR.COMM.MOD`).
 //! - [`ref_pages`]: generated CLI, MCP and Python reference pages and their drift check (spec
@@ -61,6 +63,7 @@ pub mod launch_gate;
 pub mod launch_plan;
 pub mod link_check;
 pub mod metrics;
+pub mod mig_map;
 pub mod moderation;
 pub mod normalise;
 pub mod qa;

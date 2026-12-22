@@ -18,10 +18,13 @@
 //! - [`space`]: `space-check` (`UX.TOKENS.SPACE`).
 //! - [`icons_prov`]: `icons-prov` and `icons-registry` (`UX.ICONS.PROV`).
 //! - [`page`]: `page-check` (`UX.REPORT.PAGE`).
+//! - [`report_style`]: `report-style-check` (`UX.REPORT.STYLE`).
+//! - [`chart_style`]: `chart-style-check` (`UX.REPORT.CHART`).
 //! - [`glyph`]: `glyph-distinct` (`UX.ICONS.CLASS`).
 //! - [`comp`]: `comp-check` (`UX.COMP.SCHEMA`).
 //! - [`pattern`]: `pattern-check` (`UX.PATTERN.SCHEMA`).
 
+pub mod chart_style;
 pub mod color;
 pub mod comp;
 pub mod finding;
@@ -35,6 +38,8 @@ pub mod palettes;
 pub mod pattern;
 pub mod pkg;
 pub mod princ;
+pub mod print;
+pub mod report_style;
 pub mod research;
 pub mod review;
 pub mod screens;

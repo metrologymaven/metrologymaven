@@ -68,7 +68,7 @@ The arrangement operations of a page designer: align a selection of blocks to an
 
 ## Open questions
 
-- None yet.
+- **Not marked built (2026-12-22):** the commands `report.align_block_layout@1`, `report.group_block_layout@1`, `report.order_block_layout@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project report layout adapter). The library functions and their tests exist.
 
 ## Children
 
