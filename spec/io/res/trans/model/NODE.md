@@ -55,6 +55,9 @@ The one definition of how a third-party result becomes a platform record. A `Tra
 - **REQ-IO.RES.TRANS.MODEL-009** Where the caller of an import gives a unit, each row that states none shall get it, its result shall say so (`unit_given`) while `as_reported.unit` stays null, and the answer of the import shall say how many rows got it.
 - **REQ-IO.RES.TRANS.MODEL-010** If rows state no unit and the caller gives none, then the import shall keep them without a unit and warn with `unit_not_stated` and their number.
 - **REQ-IO.RES.TRANS.MODEL-011** If the caller gives a unit, every row states one and none of them is the given one, then the import shall fail with `unit_unused` and commit nothing.
+- **REQ-IO.RES.TRANS.MODEL-012** If a table has a column whose header names units and its map does not read it, then an import with a given unit shall fail with `unit_column_unread`, and one without shall name the column in the warning.
+- **REQ-IO.RES.TRANS.MODEL-013** The import of a table shall name every column with a header that the map does not read (`columns_not_read`).
+- **REQ-IO.RES.TRANS.MODEL-014** Every answer of the statistics over such results and the report of an export shall count the values whose unit was given.
 
 ## Acceptance criteria
 
