@@ -4,9 +4,10 @@ use crate::interop::bad;
 use fid_bus::error::BusError;
 use fid_bus::handler::{CancelToken, HandlerError, StateView};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
-use fid_project::Uuid;
+use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::DeviationField;
+use std::collections::BTreeMap;
 
 /// What is known, and what it is.
 pub(super) type Facts = Vec<(String, String)>;
@@ -32,12 +33,38 @@ fn alignment(id: &str) -> String {
     }
 }
 
-fn facts(id: &Uuid, actual: &Uuid, field: &DeviationField) -> Result<Facts, BusError> {
+/// The name that a person gave the element. What was calculated has none: then what it is, with the start of
+/// its ID to tell it from others.
+fn name(tree: &Tree, id: &Uuid, element: Option<&Element>) -> String {
+    let named = tree.element(id).map(|e| e.name().as_untrusted_str().trim()).filter(|name| !name.is_empty());
+    if let Some(name) = named {
+        return name.to_owned();
+    }
+    let what = match element {
+        Some(Element::Cloud(_)) => "points calculated in this project",
+        Some(Element::Mesh(_) | Element::DerivedMesh(_)) => "mesh calculated in this project",
+        Some(Element::Cad { .. }) => "CAD model without a name",
+        Some(Element::Field { .. } | Element::Alignment { .. }) => "element without a name",
+        None => "not in the project any more",
+    };
+    let id = id.to_string();
+    format!("{what} ({})", id.split('-').next().unwrap_or(&id))
+}
+
+fn facts(
+    actual: &Uuid,
+    field: &DeviationField,
+    elements: &BTreeMap<Uuid, Element>,
+    tree: &Tree,
+) -> Result<Facts, BusError> {
     let stats = field.stats().map_err(|_| bad("the deviations cannot be summed up"))?;
     let from = field.provenance();
+    let reference = elements.iter().find(|(_, element)| element.digest() == from.nominal_digest);
+    let reference = reference
+        .map_or_else(|| "not in the project any more".to_owned(), |(id, element)| name(tree, id, Some(element)));
     let what = [
-        ("Comparison", id.to_string()),
-        ("Scan", actual.to_string()),
+        ("Scan", name(tree, actual, elements.get(actual))),
+        ("Reference", reference),
         ("Points compared", stats.valid.to_string()),
         ("Points without a match", stats.no_match.to_string()),
         ("Points left out", stats.excluded.to_string()),
@@ -53,13 +80,19 @@ fn facts(id: &Uuid, actual: &Uuid, field: &DeviationField) -> Result<Facts, BusE
 }
 
 /// Every comparison at the head of `view`, in the order of their IDs.
-pub(super) fn read(host: &crate::scan::Host, view: &dyn StateView, stop: &CancelToken) -> Result<Vec<Facts>, BusError> {
+pub(super) fn read(
+    host: &crate::scan::Host,
+    view: &dyn StateView,
+    tree: &Tree,
+    stop: &CancelToken,
+) -> Result<Vec<Facts>, BusError> {
     let state = host.snapshot(view, stop).map_err(|e| match e {
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     })?;
-    let fields = state.project.elements.iter().filter_map(|(id, element)| match element {
-        Element::Field { actual, field } => Some(facts(id, actual, field)),
+    let elements = &state.project.elements;
+    let fields = elements.values().filter_map(|element| match element {
+        Element::Field { actual, field } => Some(facts(actual, field, elements, tree)),
         _ => None,
     });
     fields.collect()

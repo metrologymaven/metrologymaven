@@ -13,7 +13,6 @@ use fid_bus::unit::Normalised;
 use fid_bus::validate::{Compiled, Hooks, RefLookup};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_gdt::chars::dprof::CharId;
-use fid_kdec::{NotDecidableReason, Outcome};
 use fid_project::{Bits, IdError, ObservationSource, Uuid};
 use fid_replay::ReplayOutcome;
 use fid_report::balloon::auto_text::SheetRect;
@@ -30,6 +29,7 @@ use fid_report::doc::{
 };
 use fid_report::fmt::Catalog;
 use fid_report::layout::frame::BlockFrame;
+use fid_report::tmpl::slot::Outcome;
 use fid_store::cas::BlobRef;
 
 type Map = BTreeMap<String, CValue>;
@@ -120,7 +120,7 @@ impl World {
             "CONFORMS" => Outcome::Conforms,
             "NONCONFORMS" => Outcome::Nonconforms,
             "INDETERMINATE" => Outcome::Indeterminate,
-            "NOT_DECIDABLE" => Outcome::NotDecidable(NotDecidableReason::LabelOnly),
+            "NOT_DECIDABLE" => Outcome::NotDecidable,
             other => panic!("{other}"),
         };
         let outcomes =

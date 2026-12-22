@@ -96,15 +96,20 @@ fn text(v: &CValue, path: &[&str]) -> String {
     text_at(v, path).unwrap_or_else(|| panic!("{path:?}: {v:?}"))
 }
 
-/// The lines of every page as a reader sees them, joined by blanks: a table may break a long text.
-fn pdf_words(bytes: &[u8]) -> String {
+/// The lines of each page as a reader sees them, joined by blanks: a table may break a long text.
+fn pdf_pages(bytes: &[u8]) -> Vec<String> {
     let sheet = SheetId::new(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001)).unwrap();
-    let mut words = Vec::new();
+    let mut pages = Vec::new();
     for page in 0.. {
         let Ok(read) = extract_pdf_page(sheet, bytes, page, false) else { break };
-        words.extend(read.map.runs.iter().map(|r| r.text.untrusted_value().as_str().to_owned()));
+        let words: Vec<_> = read.map.runs.iter().map(|r| r.text.untrusted_value().as_str().to_owned()).collect();
+        pages.push(words.join(" ").split_whitespace().collect::<Vec<_>>().join(" "));
     }
-    words.join(" ").split_whitespace().collect::<Vec<_>>().join(" ")
+    pages
+}
+
+fn pdf_words(bytes: &[u8]) -> String {
+    pdf_pages(bytes).join(" ")
 }
 
 /// The text of the cells and paragraphs of an HTML file, in order.
@@ -137,42 +142,163 @@ const ROWS: [[&str; 6]; 3] = [
 /// The columns of `HEADER`, all of which the file has.
 const COLUMNS: [&str; 7] = ["characteristic_id", "nominal", "actual", "lower_limit", "upper_limit", "unit", "status"];
 
-fn results_file(pc: &Computer) {
+/// The file `in/<name>.csv` with `rows`, whose columns are those of `HEADER`, and the map that reads it.
+fn write_file(pc: &Computer, name: &str, rows: &[String]) {
     let columns: Vec<String> =
-        COLUMNS.iter().map(|c| format!(r#"{{"field":"{c}","header":"{c}","required":true}}"#)).collect();
+        COLUMNS.iter().map(|c| format!(r#"{{"field":"{c}","header":"{c}","required":{}}}"#, *c == "actual")).collect();
     let map = format!(
         r#"{{"schema":"colmap@1","id":"shop.results","version":"1.0.0","layout":"long","dialect":{{"delimiter":"comma","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"}},"columns":[{}]}}"#,
         columns.join(",")
     );
     std::fs::write(pc.base.join("in/map.json"), map).unwrap();
-    let mut csv = format!("{HEADER}\n");
-    for [name, nominal, actual, lower, upper, status] in ROWS {
-        csv.push_str(&format!("{name},{nominal},{actual},{lower},{upper},mm,{status}\n"));
+    std::fs::write(pc.base.join(format!("in/{name}.csv")), format!("{HEADER}\n{}\n", rows.join("\n"))).unwrap();
+}
+
+fn results_file(pc: &Computer) {
+    let rows = ROWS.map(|[name, nominal, actual, lower, upper, status]| {
+        format!("{name},{nominal},{actual},{lower},{upper},mm,{status}")
+    });
+    write_file(pc, "results", &rows);
+}
+
+fn import(pc: &Computer, name: &str, more: &[&str]) {
+    let source = format!("root:in/{name}.csv");
+    let import = ["import", "results-csv", "--source", &source, "--map", "root:in/map.json"];
+    let from = ["--source-software", "Shop CMM", "--source-version", "4.2", "--create-missing", "true"];
+    pc.done(&[&import[..], &from, more].concat());
+}
+
+/// The table of characteristics with the title "Housing".
+fn new_report(pc: &Computer) -> String {
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Housing"]);
+    text(&made, &["report_id"])
+}
+
+/// The PDF, the HTML and the tables of the report `id` as a reader sees them, written as `name`.
+fn all_formats(pc: &Computer, id: &str, name: &str) -> [(&'static str, String); 4] {
+    let export = |command: &str, option: &str, file: &str| {
+        pc.done(&["report", command, "--resolved", id, "--root", "root:out", option, file]);
+    };
+    export("export-pdf", "--name", &format!("{name}.pdf"));
+    export("export-html", "--name", &format!("{name}.html"));
+    export("export-csv", "--base", name);
+    export("export-spreadsheet", "--name", &format!("{name}.xlsx"));
+    let out = pc.base.join("out");
+    let mut tables: Vec<PathBuf> = std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().path()).collect();
+    tables.retain(|p| {
+        let file = p.file_name().unwrap().to_str().unwrap();
+        file.starts_with(&format!("{name}-")) && file.ends_with(".csv")
+    });
+    tables.sort();
+    let book = std::fs::read(out.join(format!("{name}.xlsx"))).unwrap();
+    let budget = fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).unwrap();
+    let book = fid_io_res::csv::xlsx::read(&book, budget).unwrap();
+    let rows = book.sheets.iter().flat_map(|sheet| sheet.table().into_values());
+    let cells: Vec<String> = rows
+        .map(|row| row.values().map(|cell| cell.value().unwrap_or("").to_owned()).collect::<Vec<_>>().join(" "))
+        .collect();
+    let html = std::fs::read_to_string(out.join(format!("{name}.html"))).unwrap();
+    [
+        ("PDF", pdf_words(&std::fs::read(out.join(format!("{name}.pdf"))).unwrap())),
+        ("HTML", html_texts(&html).join(" ")),
+        ("CSV", tables.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>().join("\n")),
+        ("XLSX", cells.join("\n")),
+    ]
+}
+
+/// The file of the CSV export `base` whose first row or title has `mark`.
+fn csv_with(pc: &Computer, base: &str, mark: &str) -> String {
+    let files = (1..).map_while(|n| std::fs::read_to_string(pc.base.join(format!("out/{base}-{n:02}.csv"))).ok());
+    files.into_iter().find(|t| t.lines().take(2).any(|line| line.contains(mark))).unwrap_or_else(|| panic!("{mark}"))
+}
+
+/// The numbers with a decimal point in `shown`.
+fn decimals(shown: &str) -> Vec<&str> {
+    let words = shown.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'));
+    words
+        .filter(|w| w.split_once('.').is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('.')))
+        .collect()
+}
+
+/// A value on a limit is shown with the digits of the file in every format, in millimetres and in inches.
+#[test]
+fn values_on_a_limit_keep_the_digits_of_the_file() {
+    let pc = Computer::new("limit-report");
+    let mut rows = Vec::new();
+    let mut numbers = std::collections::BTreeSet::from(["0.000".to_owned(), "0.0000".to_owned()]);
+    for n in 0..40_i64 {
+        let (low, high, inch) = (12_460 + n, 25_010 + n, 9_840 + n);
+        let [low, high] = [low, high].map(millimetres);
+        let inch = format!("0.{inch:04}");
+        rows.push(format!("L{n},{low},{low},{low},,mm,OK"));
+        rows.push(format!("U{n},{high},{high},,{high},mm,OK"));
+        rows.push(format!("I{n},{inch},{inch},,{inch},in,OK"));
+        numbers.extend([low, high, inch]);
     }
-    std::fs::write(pc.base.join("in/results.csv"), csv).unwrap();
+    write_file(&pc, "limits", &rows);
+    import(&pc, "limits", &[]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "limits") {
+        assert!(!shown.contains("maximum precision"), "{format}: {shown}");
+        let found: std::collections::BTreeSet<&str> = decimals(&shown).into_iter().collect();
+        for number in &numbers {
+            assert!(found.contains(number.as_str()), "{format}: {number} is missing");
+        }
+        // Versions and hashes aside, no number has other digits than the file.
+        let long: Vec<_> = found.iter().filter(|n| n.split_once('.').unwrap().1.len() > 4).collect();
+        assert!(long.is_empty(), "{format}: {long:?}");
+    }
+}
+
+/// A row that the import left out is named near the top of every format, with what the file says in it.
+#[test]
+fn rows_that_were_not_imported_are_named() {
+    let pc = Computer::new("skipped-report");
+    let rows =
+        ["C1,25.000,25.012,24.980,25.020,mm,OK", "C2,8.000,--fail--,7.975,8.025,mm,NOK", "C3,5.000,,4.9,5.1,mm,"];
+    write_file(&pc, "skip", &rows.map(str::to_owned));
+    import(&pc, "skip", &["--skip-bad-rows", "true"]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "skip") {
+        for fact in ["C2", "--fail--", "NOK", "C3"] {
+            assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+        }
+        let results = shown.find("25.012").unwrap();
+        assert!(shown.find("--fail--").unwrap() < results, "{format}: {shown}");
+        if ["PDF", "HTML"].contains(&format) {
+            assert!(shown.contains("2 rows of the source files were not imported"), "{format}: {shown}");
+        }
+    }
+}
+
+/// An export changes nothing in the project, so one undo takes back what was done before it.
+#[test]
+fn undo_passes_over_an_export() {
+    let pc = Computer::new("undo-report");
+    let report = new_report(&pc);
+    results_file(&pc);
+    write_file(&pc, "wrong", &["C1,25.000,99.999,24.980,25.020,mm,NOK".to_owned()]);
+    import(&pc, "wrong", &[]);
+    for (format, shown) in all_formats(&pc, &report, "wrong") {
+        assert!(shown.contains("99.999"), "{format}: {shown}");
+    }
+    pc.done(&["journal", "undo"]);
+    for (format, shown) in all_formats(&pc, &report, "none") {
+        assert!(!shown.contains("99.999"), "{format}: {shown}");
+    }
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    for (format, shown) in all_formats(&pc, &report, "right") {
+        assert!(shown.contains("25.012") && !shown.contains("99.999"), "{format}: {shown}");
+    }
+    // The files stay where they are, and the wrong import can be redone from where it was undone.
+    assert!(pc.base.join("out/wrong.pdf").exists());
 }
 
 #[test]
 fn imported_results_become_a_pdf_and_an_html_report() {
     let pc = Computer::new("first-report");
     results_file(&pc);
-    pc.done(&[
-        "import",
-        "results-csv",
-        "--source",
-        "root:in/results.csv",
-        "--map",
-        "root:in/map.json",
-        "--source-software",
-        "Shop CMM",
-        "--source-version",
-        "4.2",
-        "--create-missing",
-        "true",
-    ]);
-
-    let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Housing"]);
-    let report = text(&made, &["report_id"]);
+    import(&pc, "results", &[]);
+    let report = new_report(&pc);
     let before = pc.entries();
     let preview = pc.done(&["report", "generate-report", "--report", &report]);
     assert_eq!(text(&preview, &["digest"]).len(), "sha256:".len() + 64);
@@ -254,12 +380,12 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         .into_iter()
         .map(str::to_owned)
         .collect());
-    let csv = std::fs::read_to_string(pc.base.join("out/housing-01.csv")).unwrap();
+    let csv = csv_with(&pc, "housing", "Deviation");
     for ([name, nominal, actual, lower, upper, _], line) in ROWS.into_iter().zip(csv.lines().skip(1)) {
         let deviation = millimetres(micrometres(actual) - micrometres(nominal));
         let numbers = format!(",{name},{nominal},{lower},{upper},");
         assert!(line.contains(&numbers), "{line}");
-        assert!(line.contains(&format!(",{actual},{deviation},not evaluated,not decidable (label_only),")), "{line}");
+        assert!(line.contains(&format!(",{actual},{deviation},not evaluated,not decidable (taken over from another program and not decided here),")), "{line}");
     }
     let sheet = run(export("export-spreadsheet", &digest, "housing.xlsx", &[]));
     assert_eq!(text(&sheet, &["report"]), digest);
@@ -277,8 +403,117 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         pc.refused(&args.iter().map(String::as_str).collect::<Vec<_>>());
     }
     let names: Vec<_> = std::fs::read_dir(pc.base.join("out")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    // PDF, HTML, three tables with their description, and the workbook.
-    assert_eq!(names.len(), 7, "{names:?}");
+    // PDF, HTML, five tables (what stands out, results, source, files, about) with their description, and the
+    // workbook.
+    assert_eq!(names.len(), 9, "{names:?}");
+}
+
+/// Page 1 says how many values are outside, which ones, and what the report is about. Every page has its
+/// number, and what holds for all values is said once.
+#[test]
+fn the_first_page_says_what_stands_out() {
+    let pc = Computer::new("first-page");
+    let mut rows: Vec<String> = (0..60).map(|n| format!("A{n},5.000,5.001,4.990,5.010,mm,OK")).collect();
+    rows.push("Z9,8.000,8.031,7.975,8.025,mm,NOK".to_owned());
+    // The file says that it is in order, and it is not.
+    rows.push("Z10,8.000,8.032,7.975,8.025,mm,OK".to_owned());
+    write_file(&pc, "many", &rows);
+    import(&pc, "many", &[]);
+    let id = new_report(&pc);
+    pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "a.pdf"]);
+    pc.done(&["report", "export-html", "--resolved", &id, "--root", "root:out", "--name", "a.html"]);
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/a.pdf")).unwrap());
+    assert!(pages.len() > 1);
+    let first = &pages[0];
+    for fact in [
+        "Housing",
+        "Project: ",
+        "Part: not named in the source file",
+        "Measured: the source file does not say when",
+        "Imported: 20",
+        "State of the project: 20",
+        "2 of 62 values are outside their limits.",
+        "This report does not decide whether a value conforms.",
+        "Z9 8.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
+        "Z10 8.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
+    ] {
+        assert!(first.contains(fact), "{fact}: {first}");
+    }
+    // The heading of the template stands over its table, after what stands out.
+    let order = ["Housing", "Project: ", "Outside the limits", "Characteristic Table", "Nominal and limits"];
+    let at = order.map(|text| first.find(text).unwrap_or_else(|| panic!("{text}: {first}")));
+    assert!(at.is_sorted(), "{at:?}: {first}");
+    for (n, page) in pages.iter().enumerate() {
+        assert!(page.contains(&format!("Page {} of {}", n + 1, pages.len())), "{page}");
+    }
+    let html = std::fs::read_to_string(pc.base.join("out/a.html")).unwrap();
+    let cells = html_texts(&html);
+    for shown in [&pages.join(" "), &cells.join(" ")] {
+        assert!(shown.contains("8.031 mm, above max"), "{shown}");
+        assert!(shown.contains("Default stage"), "{shown}");
+        assert!(!shown.contains("Stage 1"), "{shown}");
+    }
+    // The facts about the report have no titles, and no empty row in their place.
+    assert!(!html.contains("<th scope=\"col\"></th>"), "{html}");
+    // Neither line of a characteristic repeats what holds for all of them.
+    let once = |text: &str| cells.iter().filter(|c| c.contains(text)).count();
+    assert_eq!(
+        (once("Uncertainty of every value: not evaluated."), once("Decision of every value: not decidable (")),
+        (1, 1),
+        "{cells:?}"
+    );
+    assert!(html.contains(r#"<td class="w t s">8.031 mm, above max [a]</td>"#), "{html}");
+    assert!(!html.contains("Page 1 of 1"));
+}
+
+/// Limits that contradict each other are shown as such, and the other rows of the file are there.
+#[test]
+fn a_row_with_contradicting_limits_does_not_stop_the_report() {
+    let pc = Computer::new("contradiction");
+    let rows = ["C1,25.000,25.012,24.980,25.020,mm,OK", "C2,8.000,8.001,8.025,7.975,mm,OK"];
+    write_file(&pc, "wrong", &rows.map(str::to_owned));
+    import(&pc, "wrong", &[]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "wrong") {
+        assert!(shown.contains("limits contradict each other"), "{format}: {shown}");
+        assert!(shown.contains("8.001") && shown.contains("25.012"), "{format}: {shown}");
+        if matches!(format, "PDF" | "HTML") {
+            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file.";
+            assert!(shown.contains(why), "{format}: {shown}");
+        }
+    }
+}
+
+/// Exports in between change nothing, so the same report is the same file. A new value makes another one.
+#[test]
+fn a_report_stays_the_same_until_the_project_changes() {
+    let pc = Computer::new("same-report");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let id = new_report(&pc);
+    let export = |name: &str| {
+        let made = pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", name]);
+        (text(&made, &["report"]), text(&made, &["file", "sha256"]))
+    };
+    let first = export("1.pdf");
+    all_formats(&pc, &id, "between");
+    assert_eq!(export("2.pdf"), first);
+    write_file(&pc, "more", &["C1,25.000,25.013,24.980,25.020,mm,OK".to_owned()]);
+    import(&pc, "more", &[]);
+    assert_ne!(export("3.pdf").0, first.0);
+}
+
+/// A person sees on the page that a character has no glyph, and that a page was left empty.
+#[test]
+fn what_the_pdf_cannot_show_is_said_on_the_page() {
+    let pc = Computer::new("glyphs");
+    write_file(&pc, "names", &["\u{5b54}\u{5f84},25.000,25.012,24.980,25.020,mm,OK".to_owned()]);
+    import(&pc, "names", &[]);
+    let id = new_report(&pc);
+    pc.done(&["report", "add-page", "--report", &id]);
+    pc.done(&["report", "export-pdf", "--resolved", &id, "--root", "root:out", "--name", "g.pdf"]);
+    let pages = pdf_pages(&std::fs::read(pc.base.join("out/g.pdf")).unwrap());
+    assert!(pages[0].contains("a box stands for each of them: U+5B54, U+5F84."), "{}", pages[0]);
+    assert!(pages.iter().any(|p| p.contains("This page of the report is empty.")), "{pages:?}");
 }
 
 /// The deviation summary of the same file: how many results have which outcome, and none is listed as
@@ -287,9 +522,7 @@ fn imported_results_become_a_pdf_and_an_html_report() {
 fn a_deviation_summary_counts_what_was_not_decided() {
     let pc = Computer::new("summary-report");
     results_file(&pc);
-    let import = ["import", "results-csv", "--source", "root:in/results.csv", "--map", "root:in/map.json"];
-    let from = ["--source-software", "Shop CMM", "--source-version", "4.2", "--create-missing", "true"];
-    pc.done(&[&import[..], &from].concat());
+    import(&pc, "results", &[]);
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Housing"]);
     let report = text(&made, &["report_id"]);
     for (command, name) in [("export-pdf", "s.pdf"), ("export-html", "s.html"), ("export-spreadsheet", "s.xlsx")] {
@@ -309,14 +542,15 @@ fn a_deviation_summary_counts_what_was_not_decided() {
         ] {
             assert!(shown.contains(fact), "{fact}: {shown}");
         }
-        let undecided = shown.split("not decidable (label_only)").nth(1).unwrap();
+        let undecided =
+            shown.split("not decidable (taken over from another program and not decided here)").nth(1).unwrap();
         let count = undecided.split_whitespace().find(|word| word.bytes().all(|b| b.is_ascii_digit()));
         assert_eq!(count, Some("3"), "{shown}");
     }
-    let csv = String::from_utf8(file("s-01.csv")).unwrap();
+    let csv = csv_with(&pc, "s", "conforms,0");
     let lines: Vec<_> = csv.lines().collect();
     assert_eq!(lines[1..4], ["conforms,0,", "nonconforms,0,", "indeterminate,0,"], "{csv}");
-    assert!(lines[4].starts_with("not decidable (label_only),3,"), "{csv}");
+    assert!(lines[4].starts_with("not decidable (taken over from another program and not decided here),3,"), "{csv}");
 }
 
 /// The deviations of three points from a flat scan are their heights over it.
@@ -351,8 +585,8 @@ fn a_scan_comparison_is_in_the_report() {
     for shown in [pdf_words(&file("cover.pdf")), html] {
         for fact in [
             "Cover",
-            &compared,
-            &scan,
+            "Scan scan",
+            "Reference points calculated in this project (",
             "Points compared 3",
             "Points without a match 0",
             "Smallest deviation -0.0100 mm",
@@ -364,6 +598,9 @@ fn a_scan_comparison_is_in_the_report() {
             "Nobody has signed this project",
         ] {
             assert!(shown.contains(fact), "{fact}: {shown}");
+        }
+        for id in [&compared, &scan] {
+            assert!(!shown.contains(id.as_str()), "{id}: {shown}");
         }
         for decided in ["CONFORMS", "Pass", "PASS", "Fail", "FAIL"] {
             assert!(!shown.contains(decided), "{decided}: {shown}");

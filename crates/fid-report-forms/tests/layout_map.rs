@@ -683,7 +683,7 @@ impl FormNumericFormatter for Provisional {
             id: id.to_string(),
             value: SiValue::new(1.0),
             basis: fid_gdt::chars::record::EvaluationBasis::Points,
-            decision: &decision,
+            decision: (&decision).into(),
             statement: &statement,
             acceptance: None,
             transcription: None,

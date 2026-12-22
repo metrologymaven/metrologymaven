@@ -917,6 +917,77 @@ fn a_result_without_an_uncertainty_is_shown_and_not_decided() {
     assert!(bracket_changed(&|_| String::new(), &lost, &[]).is_err());
 }
 
+/// A record that says why nothing was decided never stops the report, whatever its uncertainty and its rule are.
+/// The report shows the words for that very reason. A reason that it does not know is no other reason: it says
+/// "not decided", with the code beside it. Nothing of it is a decision.
+#[test]
+fn every_reason_for_no_decision_is_shown_as_what_it_is() {
+    use fid_gdt::chars::record::NotDecidableReason;
+
+    let of_first = |text: &str| text.contains(r#""measurand":"bracket C01"#) && text.contains("019a9a9b-0003-7001");
+    let known = NotDecidableReason::ALL.iter().map(|r| r.wire());
+    let by_rules = fid_types::REASONS.iter().map(|(code, _)| *code);
+    let codes: BTreeSet<&str> = known.chain(by_rules).chain(["from_a_newer_program", "odd <b>\u{202e}code"]).collect();
+    let none = r#"{"claimed":false,"class":"UEC-0","declared_input":false,"expanded":null,"interval":null,"method":null,"statement":null,"u_std":null,"uec0_reason":"u_missing","uncharacterized_input":false,"unit":null}"#;
+    for code in codes {
+        for rule in [Some("dr:simple-acceptance@1"), Some("dr:as-reported-by-source@1"), None] {
+            for evaluated in [true, false] {
+                let undecided = |text: String| {
+                    if !of_first(&text) {
+                        return text;
+                    }
+                    let CValue::Obj(mut record) = parse(text.as_bytes()).unwrap() else { panic!("a record") };
+                    let text = |s: &str| CValue::Str(s.to_owned());
+                    let decision = BTreeMap::from([
+                        ("basis".to_owned(), CValue::Null),
+                        ("outcome".to_owned(), text("NOT_DECIDABLE")),
+                        ("reason".to_owned(), text(code)),
+                        ("rule".to_owned(), rule.map_or(CValue::Null, text)),
+                        ("source".to_owned(), text("gdt_not_decidable")),
+                    ]);
+                    record.insert("decision".to_owned(), CValue::Obj(decision));
+                    if !evaluated {
+                        record.insert("uncertainty".to_owned(), parse(none.as_bytes()).unwrap());
+                    }
+                    String::from_utf8(to_canonical_bytes(&CValue::Obj(record)).unwrap()).unwrap()
+                };
+                let case = format!("{code}, rule {rule:?}, uncertainty {evaluated}");
+                let report =
+                    bracket_changed(&|_| String::new(), &undecided, &[]).unwrap_or_else(|e| panic!("{case}: {e}"));
+                let rows = report.pages.iter().flat_map(|p| &p.blocks).filter_map(|b| match &b.payload {
+                    CValue::Obj(o) => o.get("rows"),
+                    _ => None,
+                });
+                let row = rows.flat_map(arr).find(|row| st(row, "name") == "C01").unwrap();
+                let cell = &arr(get(row, "cells"))[0];
+                assert_eq!(st(get(cell, "measured"), "canonical"), "11.001", "{case}");
+                let decision = get(cell, "decision");
+                assert_eq!(st(decision, "outcome"), "NOT_DECIDABLE", "{case}");
+                let labels: Vec<_> = arr(get(decision, "labels")).iter().map(|l| format!("{l:?}")).collect();
+                match fid_types::reason_text(code) {
+                    Some(words) => assert_eq!(st(decision, "text"), format!("not decidable ({words})"), "{case}"),
+                    None => {
+                        assert_eq!(st(decision, "text"), "not decided", "{case}");
+                        let start = code.split(' ').next().unwrap();
+                        assert!(
+                            labels.iter().any(|l| l.contains(&format!("reason code: {start}"))),
+                            "{case}: {labels:?}"
+                        );
+                        assert!(!labels.iter().any(|l| l.contains('\u{202e}')), "{case}: {labels:?}");
+                    }
+                }
+                match rule {
+                    Some(rule) => assert_eq!(st(decision, "rule"), rule, "{case}"),
+                    None => assert_eq!(get(decision, "rule"), &CValue::Null, "{case}"),
+                }
+                // The counts have a row for it too.
+                bracket_changed(&|_| String::new(), &undecided, &["--template", DEVIATION_SUMMARY_NAME])
+                    .unwrap_or_else(|e| panic!("{case}: {e}"));
+            }
+        }
+    }
+}
+
 /// Limits that cannot be read are no limits that are absent.
 #[test]
 fn limits_that_cannot_be_read_are_refused() {

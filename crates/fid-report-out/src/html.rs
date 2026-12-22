@@ -18,7 +18,7 @@ use fid_types::Digest;
 /// The command of this export.
 pub const EXPORT_HTML: &str = "report.export_html@1";
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
-const RENDERER: (&str, &str) = ("html", "1.0.0");
+const RENDERER: (&str, &str) = ("html", "1.1.0");
 /// Errors of the export: the blocks are read as for the PDF, and the file is written as every export is.
 pub type HtmlExportError = PdfExportError;
 
@@ -27,7 +27,7 @@ body{font:14px/1.4 sans-serif;color:#111;background:#fff;margin:2em auto;max-wid
 h1{font-size:1.4em}table{border-collapse:collapse;margin:1em 0}\
 th,td{border:1px solid #888;padding:.25em .6em;text-align:left;vertical-align:top}\
 thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
-.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}}";
+.s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}}";
 
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]
@@ -62,7 +62,9 @@ fn escaped(text: &str) -> String {
 }
 
 fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown) {
-    let class = if shown.whole { "w t" } else { "t" };
+    let whole = if shown.whole { "w " } else { "" };
+    let strong = if shown.strong { " s" } else { "" };
+    let class = format!("{whole}t{strong}");
     out.push_str(&format!("<{tag}{attributes} class=\"{class}\">{}</{tag}>", escaped(&shown.text)));
 }
 
@@ -74,11 +76,14 @@ fn notes(out: &mut String, notes: &[String]) {
 
 /// The rows of a group are one `tbody`. The name at its head spans the rows that leave theirs empty.
 fn table(out: &mut String, table: &Table) {
-    out.push_str("<table>\n<thead><tr>");
-    for title in &table.titles {
-        cell(out, "th", " scope=\"col\"", title);
+    out.push_str("<table>\n");
+    if table.titles.iter().any(|title| !title.text.is_empty()) {
+        out.push_str("<thead><tr>");
+        for title in &table.titles {
+            cell(out, "th", " scope=\"col\"", title);
+        }
+        out.push_str("</tr></thead>\n");
     }
-    out.push_str("</tr></thead>\n");
     for group in &table.groups {
         let rest = group.get(1..).unwrap_or(&[]);
         let spans = !rest.is_empty() && rest.iter().all(|row| row.first().is_some_and(|c| c.text.is_empty()));
@@ -113,6 +118,8 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
         for block in &page.blocks {
             let id = block.id.to_string();
             match read(&id, block.kind.as_str(), &block.payload, report.digest.as_str())? {
+                // A single page needs no number, and a printer gives it another one.
+                Content::Text { parts, .. } if report.pages.len() == 1 && parts.contains(&Part::PageCount) => {}
                 Content::Text { parts, heading, notes: of_text } => {
                     let text: String = parts
                         .iter()

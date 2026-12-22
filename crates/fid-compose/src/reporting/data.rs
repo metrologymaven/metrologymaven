@@ -7,7 +7,8 @@
 //! its own ([`Imported`]).
 //!
 //! A value that cannot be shown exactly as a quantity (no unit, a unit that reports do not know, a number in
-//! another form) has no row in the table of results. It is only in the table of the file.
+//! another form or with more than [`MAX_DIGITS`] digits, limits that contradict each other) has no row in the
+//! table of results. It is only in the table of the file, which has the texts of the file.
 
 use crate::interop::{bad, fields, get, payload, text, Fields};
 use fid_bus::error::BusError;
@@ -24,18 +25,68 @@ use fid_report::fmt::{Characteristic, LimitSet, LimitUnit, SiValue, ValueKind};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Decimals of so many digits have a binary number of their own, which gives the digits back.
+const MAX_DIGITS: u32 = 15;
+
+/// Where a value is, as its file states the value and the limits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    Inside,
+    Above,
+    Below,
+    NoLimits,
+    /// The lower limit is above the upper one.
+    Contradiction,
+    Unknown,
+}
+
+impl Place {
+    pub(super) fn words(self) -> &'static str {
+        match self {
+            Place::Inside => "inside",
+            Place::Above => "above the upper limit",
+            Place::Below => "below the lower limit",
+            Place::NoLimits => "no limits in the file",
+            Place::Contradiction => "limits contradict each other",
+            Place::Unknown => "cannot be compared",
+        }
+    }
+}
+
 /// What the source file says about one value.
 pub(super) struct Imported {
     pub name: String,
+    pub part: Option<String>,
     pub stage: Uuid,
     pub value: String,
     pub limits: String,
-    pub side: &'static str,
-    pub status: String,
-    pub uncertainty: String,
-    pub source: String,
+    pub place: Place,
+    pub status: Option<String>,
+    pub uncertainty: Option<String>,
+    pub measured: Option<String>,
+    /// Its file, as an index into [`Data::files`].
+    pub file: usize,
     /// Whether the table of results has the value too.
     pub shown: bool,
+}
+
+/// A row of a source file that the import left out.
+pub(super) struct Skipped {
+    pub at: String,
+    pub characteristic: Option<String>,
+    pub value: Option<String>,
+    pub status: Option<String>,
+    pub why: String,
+}
+
+/// A file from which results were imported.
+pub(super) struct SourceFile {
+    pub software: String,
+    pub sha256: String,
+    pub imported_at: String,
+    /// The first rows that were left out, and how many there are.
+    pub skipped: Vec<Skipped>,
+    pub skipped_count: usize,
 }
 
 pub(super) struct Data {
@@ -44,6 +95,7 @@ pub(super) struct Data {
     /// Label of every stage that is not removed, in project order.
     pub stages: Vec<(Uuid, String)>,
     pub imported: Vec<Imported>,
+    pub files: Vec<SourceFile>,
     /// The namespace of the IDs that are made here.
     namespace: Uuid,
     project: Uuid,
@@ -84,7 +136,7 @@ fn unit(symbol: &str) -> Option<Unit> {
 impl Unit {
     /// `number` in metres, radians or 1. Degrees stay degrees.
     fn scaled(&self, number: &str) -> Option<Decimal> {
-        let number = Decimal::parse(number.trim().strip_prefix('+').unwrap_or(number.trim())).ok()?;
+        let number = decimal(number)?;
         let (digits, power) = self.factor;
         let factor = Decimal::new(false, digits, 0).ok()?;
         number.mul(&factor).ok()?.shift10(power).ok()
@@ -118,6 +170,8 @@ struct Found {
     stage: Uuid,
     requirement: Requirement,
     decimals: usize,
+    /// Digits before the point of the longest number.
+    whole: u32,
     /// Bits of the value in SI units.
     bits: u64,
     result: Fields,
@@ -174,22 +228,80 @@ fn quantity(result: &Fields, name: &str, stage: Uuid) -> Result<Option<Found>, B
     let Some((symbol, unit)) = optional(value, "unit").and_then(|s| Some((s, unit(s)?))) else { return Ok(None) };
     let number = text(value, "text")?;
     let asked = ["nominal", "lower_limit", "upper_limit"].map(|key| optional(reported, key).map(str::to_owned));
-    if asked.iter().flatten().any(|n| unit.scaled(n).is_none()) {
+    if asked.iter().flatten().any(|n| unit.scaled(n).is_none()) || contradict(reported) {
         return Ok(None);
     }
     let Some(si) = unit.si(number) else { return Ok(None) };
-    let decimals = asked.iter().flatten().map(String::as_str).chain([number]).filter_map(decimal_places).max();
+    let numbers = || asked.iter().flatten().map(String::as_str).chain([number]);
+    let decimals = numbers().filter_map(decimal_places).max();
+    let whole = numbers().filter_map(|n| whole_digits(&decimal(n)?)).max().unwrap_or(0);
     let [nominal, lower, upper] = asked;
     Ok(Some(Found {
         stage,
         requirement: Requirement { name: name.to_owned(), unit: symbol.to_owned(), nominal, lower, upper, copy: 0 },
         decimals: decimals.unwrap_or(0),
+        whole,
         bits: si.to_bits(),
         result: result.clone(),
     }))
 }
 
-fn imported(result: &Fields, record: &Fields, name: &str, stage: Uuid) -> Result<Imported, BusError> {
+fn decimal(number: &str) -> Option<Decimal> {
+    Decimal::parse(number.trim().strip_prefix('+').unwrap_or(number.trim())).ok()
+}
+
+/// How many digits `number` has before its point. Zeros in front do not count.
+fn whole_digits(number: &Decimal) -> Option<u32> {
+    let digits = i32::try_from(number.coeff().checked_ilog10().map_or(0, |n| n + 1)).ok()?;
+    u32::try_from((digits + number.exp10()).max(0)).ok()
+}
+
+/// Whether the lower limit is above the upper one.
+fn contradict(reported: &Fields) -> bool {
+    let limit = |key| optional(reported, key).and_then(decimal);
+    matches!((limit("lower_limit"), limit("upper_limit")), (Some(lower), Some(upper)) if lower > upper)
+}
+
+fn skipped(row: &CValue) -> Result<Skipped, BusError> {
+    let row = fields(row)?;
+    let said = |key| optional(row, key).map(str::to_owned);
+    let why = match (text(row, "column")?, text(row, "reason")?) {
+        ("actual", _) if said("value").is_none() => "it has no value".to_owned(),
+        ("actual", _) => "the value is not a number".to_owned(),
+        ("", "characteristic_not_found") => "the project does not have this characteristic".to_owned(),
+        ("", "missing_characteristic") => "it names no characteristic".to_owned(),
+        ("", reason) => reason.replace('_', " "),
+        (column, _) => format!("nothing readable in the column for the {}", column.replace('_', " ")),
+    };
+    Ok(Skipped {
+        at: text(row, "at")?.to_owned(),
+        characteristic: said("characteristic"),
+        value: said("value"),
+        status: said("status"),
+        why,
+    })
+}
+
+fn source_file(record: &Fields) -> Result<SourceFile, BusError> {
+    let rows = match record.get("skipped_rows") {
+        Some(CValue::Arr(rows)) => rows.iter().map(skipped).collect::<Result<Vec<_>, _>>()?,
+        _ => vec![],
+    };
+    let count = match record.get("skipped_row_count") {
+        Some(CValue::U64(n)) => usize::try_from(*n).unwrap_or(usize::MAX),
+        Some(CValue::Num(n)) => *n as usize,
+        _ => 0,
+    };
+    Ok(SourceFile {
+        software: format!("{} {}", text(record, "source_software")?, text(record, "source_version")?),
+        sha256: text(record, "file_sha256")?.to_owned(),
+        imported_at: text(record, "imported_at")?.to_owned(),
+        skipped_count: count.max(rows.len()),
+        skipped: rows,
+    })
+}
+
+fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imported, BusError> {
     let value = fields(get(result, "value")?)?;
     let reported = fields(get(result, "as_reported")?)?;
     let unit = optional(value, "unit");
@@ -197,24 +309,25 @@ fn imported(result: &Fields, record: &Fields, name: &str, stage: Uuid) -> Result
     let limit = |key, word| optional(reported, key).map(|n| format!("{word} {}", with_unit(n)));
     let limits: Vec<String> =
         [limit("lower_limit", "min"), limit("upper_limit", "max")].into_iter().flatten().collect();
-    let side = match (text(result, "side")?, limits.is_empty()) {
-        ("INSIDE", _) => "inside",
-        ("ABOVE_UPPER", _) => "above the upper limit",
-        ("BELOW_LOWER", _) => "below the lower limit",
-        (_, true) => "no limits in the file",
-        _ => "cannot be compared",
+    let place = match (text(result, "side")?, limits.is_empty()) {
+        _ if contradict(reported) => Place::Contradiction,
+        ("INSIDE", _) => Place::Inside,
+        ("ABOVE_UPPER", _) => Place::Above,
+        ("BELOW_LOWER", _) => Place::Below,
+        (_, true) => Place::NoLimits,
+        _ => Place::Unknown,
     };
-    let file = text(record, "file_sha256")?;
-    let short = file.get(..19).unwrap_or(file);
     Ok(Imported {
         name: name.to_owned(),
+        part: optional(result, "part").map(str::to_owned),
         stage,
         value: with_unit(text(value, "text")?),
         limits: limits.join(", "),
-        side,
-        status: optional(reported, "status").unwrap_or("none").to_owned(),
-        uncertainty: optional(reported, "uncertainty").unwrap_or("none").to_owned(),
-        source: format!("{} {}, file {short}", text(record, "source_software")?, text(record, "source_version")?),
+        place,
+        status: optional(reported, "status").map(str::to_owned),
+        uncertainty: optional(reported, "uncertainty").map(str::to_owned),
+        measured: optional(reported, "measured_at").map(str::to_owned),
+        file,
         shown: false,
     })
 }
@@ -274,8 +387,13 @@ fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
 }
 
 impl Data {
-    pub(super) fn read(view: &dyn StateView, tree: &Tree, namespace: Uuid, project: Uuid) -> Result<Data, BusError> {
-        let head = super::head(view);
+    pub(super) fn read(
+        view: &dyn StateView,
+        tree: &Tree,
+        head: &Digest,
+        namespace: Uuid,
+        project: Uuid,
+    ) -> Result<Data, BusError> {
         let mut runs: Vec<Uuid> = Vec::new();
         let mut stages = Vec::new();
         let mut labels = Vec::new();
@@ -297,7 +415,7 @@ impl Data {
         let runs = runs.into_iter().zip(0..).map(|(id, start_ms)| RunItem { id, start_ms }).collect();
         let mut data = Data {
             model: MemoryModel {
-                head: JournalHead::new(head),
+                head: JournalHead::new(*head),
                 characteristics: vec![],
                 elements: vec![],
                 stages,
@@ -307,17 +425,32 @@ impl Data {
             metadata: MemoryGenMetadata::default(),
             stages: labels,
             imported: vec![],
+            files: vec![],
             namespace,
             project,
             entities: BTreeMap::new(),
             statements: BTreeMap::new(),
         };
-        data.results(view, tree, &head)?;
+        data.results(view, tree, head)?;
         Ok(data)
     }
 
     fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
         let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
+        let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
+        // A file whose rows were all left out has a record and no result.
+        for id in tree.tree_order() {
+            let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcription_record") else {
+                continue;
+            };
+            for digest in element.slots().iter().filter(|(stage, _)| live.contains(stage)).filter_map(|(_, s)| s.digest)
+            {
+                if let std::collections::btree_map::Entry::Vacant(new) = files.entry(digest) {
+                    new.insert(self.files.len());
+                    self.files.push(source_file(fields(payload(view, &digest)?)?)?);
+                }
+            }
+        }
         let mut found = Vec::new();
         let mut taken: BTreeSet<(Uuid, Requirement)> = BTreeSet::new();
         for id in tree.tree_order() {
@@ -328,35 +461,50 @@ impl Data {
                 let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
                 let result = fields(payload(view, &digest)?)?;
                 let of_record = fields(get(result, "record")?)?;
-                let record = Digest::parse(text(of_record, "digest")?).map_err(bad)?;
-                let record = fields(payload(view, &record)?)?;
+                let digest = Digest::parse(text(of_record, "digest")?).map_err(bad)?;
+                let record = fields(payload(view, &digest)?)?;
+                let file = match files.get(&digest) {
+                    Some(file) => *file,
+                    None => {
+                        files.insert(digest, self.files.len());
+                        self.files.push(source_file(record)?);
+                        self.files.len() - 1
+                    }
+                };
                 let name = name(result)?;
-                let mut as_in_file = imported(result, record, &name, *stage)?;
                 if let Some(mut one) = quantity(result, &name, *stage)? {
                     while !taken.insert((*stage, one.requirement.clone())) {
                         one.requirement.copy += 1;
                     }
-                    as_in_file.shown = true;
-                    found.push((one, record));
+                    found.push((one, record, self.imported.len()));
                 }
-                self.imported.push(as_in_file);
+                self.imported.push(imported(result, file, &name, *stage)?);
+            }
+        }
+        // All values of a row get the same decimals. Where that is more digits than a binary number gives
+        // back, none of them is shown as a quantity.
+        let mut digits: BTreeMap<Requirement, (usize, u32)> = BTreeMap::new();
+        for (one, ..) in &found {
+            let (decimals, whole) = digits.entry(one.requirement.clone()).or_default();
+            (*decimals, *whole) = ((*decimals).max(one.decimals), (*whole).max(one.whole));
+        }
+        digits.retain(|_, (decimals, whole)| *decimals + *whole as usize <= MAX_DIGITS as usize);
+        found.retain(|(one, ..)| digits.contains_key(&one.requirement));
+        for (.., i) in &found {
+            if let Some(imported) = self.imported.get_mut(*i) {
+                imported.shown = true;
             }
         }
         let position: BTreeMap<Uuid, usize> = self.stages.iter().enumerate().map(|(i, (id, _))| (*id, i)).collect();
-        self.imported.sort_by_cached_key(|i| (natural(&i.name), position.get(&i.stage).copied()));
+        self.imported.sort_by_cached_key(|i| (i.file, natural(&i.name), position.get(&i.stage).copied()));
 
-        let mut decimals: BTreeMap<Requirement, usize> = BTreeMap::new();
-        for (one, _) in &found {
-            let most = decimals.entry(one.requirement.clone()).or_default();
-            *most = (*most).max(one.decimals);
-        }
         let mut characteristics = BTreeMap::new();
-        for (requirement, decimals) in decimals {
+        for (requirement, (decimals, _)) in digits {
             let (id, item) = self.characteristic(&requirement, decimals)?;
             self.model.characteristics.push(item);
             characteristics.insert(requirement, id);
         }
-        for (one, record) in found {
+        for (one, record, _) in found {
             let Some(characteristic) = characteristics.get(&one.requirement) else { continue };
             self.result(&one, record, *characteristic, head)?;
         }

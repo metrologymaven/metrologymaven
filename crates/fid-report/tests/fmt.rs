@@ -148,7 +148,7 @@ fn rec<'a>(id: &str, value: f64, d: &'a Decision, st: &'a UncertaintyStatement) 
         id: id.to_owned(),
         value: SiValue::new(value),
         basis: EvaluationBasis::Points,
-        decision: d,
+        decision: d.into(),
         statement: st,
         acceptance: None,
         transcription: None,
@@ -524,7 +524,7 @@ fn ac5_transcribed_gauge_and_uec0_labels() {
     assert_eq!(
         texts,
         [
-            "not decidable (label_only)",
+            "not decidable (taken over from another program and not decided here)",
             "dr:as-reported-by-source@1",
             "uncertainty not evaluated",
             "transcribed: VendorX unknown"
@@ -777,12 +777,12 @@ fn outcome_text_and_catalog() {
     let d = decision(Some("dr:guard-band(r=1)@1"), Outcome::Nonconforms, &st);
     let o = fmt_outcome(&rec("r-out", 0.0, &d, &st), &cat).unwrap();
     assert!(o.text().labels.is_empty());
-    assert_eq!(o.outcome(), Outcome::Nonconforms);
+    assert_eq!(o.outcome(), Some(Outcome::Nonconforms));
     assert_eq!(o.text().text, "nonconforms");
     assert_eq!(o.text().rule_text, Some("dr:guard-band(r=1)@1"));
     let nd = decision(None, Outcome::NotDecidable(NotDecidableReason::RuleMissing), &st);
     let o = fmt_outcome(&rec("r-nd", 0.0, &nd, &st), &cat).unwrap();
-    assert_eq!(o.text().text, "not decidable (rule_missing)");
+    assert_eq!(o.text().text, "not decidable (no decision rule was set)");
     assert!(o.rule().is_none());
     assert!(matches!(Catalog::new(vec![("report.nope".into(), "x".into())]), Err(CatalogError::UnknownKey(_))));
     assert!(matches!(
@@ -795,6 +795,15 @@ fn outcome_text_and_catalog() {
     ));
     assert_eq!(cat.text("report.label.claimed"), "claimed");
     assert_eq!(cat.text("report.unknown"), "report.unknown");
+    // The words for a reason can be translated, and a code without words is not shown.
+    let de = Catalog::new(vec![("report.reason.rule_missing".into(), "keine Entscheidungsregel".into())]).unwrap();
+    assert_eq!(
+        fmt_outcome(&rec("r-nd", 0.0, &nd, &st), &de).unwrap().text().text,
+        "not decidable (keine Entscheidungsregel)"
+    );
+    assert_eq!(cat.reason("something_new"), "the reason is not known to this version of the program");
+    let typo = Catalog::new(vec![("report.reason.rule_mising".into(), "x".into())]);
+    assert!(matches!(typo, Err(CatalogError::UnknownKey(_))));
 }
 
 // ------------------------------------------------------------------ AC-11
@@ -975,6 +984,66 @@ fn a_limit_is_never_shown_as_another_one() {
     let d = decision(Some("dr:simple-acceptance@1"), Outcome::Nonconforms, &st);
     let v = fmt_value(&rec("r", 0.010_018, &d, &st), &c, &x).unwrap();
     assert_eq!((v.text().canonical, v.side()), ("10.02", Side::Above));
+}
+
+/// The nearest binary number of the decimal `text` in SI units, as every reader of a file makes it.
+fn si_of(text: &str) -> f64 {
+    dec(text).to_f64().unwrap()
+}
+
+/// REQ-017: a value whose decimals are those of a limit lies on it. Its binary number is mostly a little
+/// above or below the decimals, and that must neither add digits nor move it to the other side.
+#[test]
+fn a_value_on_a_limit_is_shown_as_the_limit() {
+    on_a_limit(37);
+}
+
+/// The same for each of them, which takes minutes without optimization.
+#[test]
+#[ignore = "minutes in a debug build; the test above takes every 37th"]
+fn every_value_on_a_limit_is_shown_as_the_limit() {
+    on_a_limit(1);
+}
+
+fn on_a_limit(step: u32) {
+    let cat = Catalog::english();
+    let x = ctx(en(), &cat);
+    let st = stmt("uec1_spec_derived.json");
+    let undecided = decision(None, Outcome::NotDecidable(NotDecidableReason::RuleMissing), &st);
+    let mut seen = 0;
+    let mut check = |kind, unit, decimals: u8, shown: &str, limit: &str, of: LimitUnit, value: f64| {
+        for (lower, upper) in [(None, Some(limit)), (Some(limit), None), (Some(limit), Some(limit))] {
+            let c = ch("C", kind, unit, Some(decimals), Some(limits(lower, upper, of)));
+            let v = fmt_value(&rec("r", value, &undecided, &st), &c, &x).unwrap();
+            assert_eq!((v.text().canonical, v.side(), v.digits_added()), (shown, Side::Within, 0), "{limit}");
+            assert!(v.markers().is_empty() && v.warnings().is_empty(), "{limit}: {:?}", v.markers());
+            seen += 1;
+        }
+    };
+    // Every thousandth of 0 to 40 mm, and of 0 to 4 in in ten-thousandths, with `step`.
+    for n in (0..=40_000_u32).step_by(step as usize) {
+        let (mm, m) = (format!("{}.{:03}", n / 1000, n % 1000), format!("{n}e-6"));
+        check(ValueKind::Length, Unit::Mm, 3, &mm, &m, LimitUnit::Si, si_of(&m));
+        let (inch, m) = (format!("{}.{:04}", n / 10_000, n % 10_000), format!("{}e-8", u64::from(n) * 254));
+        check(ValueKind::Length, Unit::In, 4, &inch, &m, LimitUnit::Si, si_of(&m));
+    }
+    for n in (0..=36_000_u32).step_by(step as usize) {
+        let deg = format!("{}.{:02}", n / 100, n % 100);
+        let rad = si_of(&deg) * (std::f64::consts::PI / 180.0);
+        check(ValueKind::Angle, Unit::Deg, 2, &deg, &deg, LimitUnit::Deg, rad);
+        let one = format!("{}.{:03}", n / 1000, n % 1000);
+        check(ValueKind::Scalar, Unit::One, 3, &one, &one, LimitUnit::Si, si_of(&one));
+    }
+    assert_eq!(seen, 3 * 2 * (40_000 / step + 36_000 / step + 2));
+
+    // The next decimal beyond the limit is beyond it, and a value that was decided to be beyond it as well.
+    let c = ch("C", ValueKind::Length, Unit::Mm, Some(3), Some(limits(None, Some("0.02502"), LimitUnit::Si)));
+    let v = fmt_value(&rec("r", si_of("0.025021"), &undecided, &st), &c, &x).unwrap();
+    assert_eq!((v.text().canonical, v.side()), ("25.021", Side::Above));
+    let next = f64::from_bits(si_of("0.02502").to_bits() + 1);
+    let v = fmt_value(&rec("r", next, &undecided, &st), &c, &x).unwrap();
+    assert_eq!(v.side(), Side::Above);
+    assert!(dec(v.text().canonical) > dec("25.02"));
 }
 
 /// REQ-009: without authored decimals each unit has a default, and in another unit the last digit is worth no

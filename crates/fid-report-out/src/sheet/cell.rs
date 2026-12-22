@@ -13,6 +13,7 @@
 use fid_canon::CValue;
 use fid_num::fmt::Unit;
 use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
+use fid_report_pdf::layout::content::outside;
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -123,12 +124,20 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         return Err(SheetError::UnitsMismatch);
     }
     let blocks = report.pages.iter().flat_map(|p| &p.blocks).filter(|b| b.kind.as_str() == "table");
-    let tables = blocks.enumerate().map(|(i, block)| {
+    let grids = blocks.map(|block| {
         let refused = |reason| SheetError::UnsupportedBlock { block: Some(block.id.to_string()), reason };
-        let (header, rows) = grid(block).map_err(refused)?.into_cells();
-        Ok(SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows })
+        Ok((block, grid(block).map_err(refused)?))
     });
-    let tables = tables.collect::<Result<Vec<_>, _>>()?;
+    let mut grids = grids.collect::<Result<Vec<_>, _>>()?;
+    // A table without a row says nothing, unless the report has no other one.
+    if grids.iter().any(|(_, grid)| !grid.rows.is_empty()) {
+        grids.retain(|(_, grid)| !grid.rows.is_empty());
+    }
+    let tables = grids.into_iter().enumerate().map(|(i, (block, grid))| {
+        let (header, rows) = grid.into_cells();
+        SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows }
+    });
+    let tables: Vec<_> = tables.collect();
     if tables.is_empty() {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "no table" });
     }
@@ -321,6 +330,9 @@ fn by_stage(payload: &Object) -> Result<Grid, Refusal> {
             }
             let mut notes = Notes::default();
             out.push(optional(of_stage, "measured", &mut notes, value)?);
+            if let Some(CValue::Obj(measured)) = of_stage.get("measured") {
+                outside(measured).into_iter().for_each(|words| notes.add(words));
+            }
             out.push(optional(of_stage, "deviation", &mut notes, value)?);
             out.push(optional(of_stage, "uncertainty", &mut notes, cell)?);
             out.push(optional(of_stage, "decision", &mut notes, outcome)?);

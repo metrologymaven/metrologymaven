@@ -14,6 +14,7 @@ use fid_types::Digest;
 
 use super::catalog::Catalog;
 use super::locale::LocaleRules;
+use crate::doc::Untrusted;
 
 // ------------------------------------------------------------------ inputs
 
@@ -224,6 +225,80 @@ impl InterpretationStatus {
     }
 }
 
+/// What a record says about its decision.
+#[derive(Debug, Clone, Copy)]
+pub enum RecordDecision<'a> {
+    /// The result of a decision rule, `NOT_DECIDABLE` with a reason of the rules included.
+    Rule(&'a Decision),
+    /// `NOT_DECIDABLE` with another reason. It is shown as what it is and never as a reason of the rules,
+    /// which would say something else.
+    Undecided {
+        /// The reason code of the record; it can come from a newer program.
+        code: &'a str,
+        /// The rule that is bound, if any.
+        rule: Option<&'a RuleRef>,
+    },
+}
+
+impl<'a> From<&'a Decision> for RecordDecision<'a> {
+    fn from(decision: &'a Decision) -> Self {
+        RecordDecision::Rule(decision)
+    }
+}
+
+impl<'a> RecordDecision<'a> {
+    /// The outcome of a rule. `None` for a record without one, which is `NOT_DECIDABLE`.
+    pub fn outcome(self) -> Option<Outcome> {
+        match self {
+            RecordDecision::Rule(decision) => Some(decision.outcome()),
+            RecordDecision::Undecided { .. } => None,
+        }
+    }
+    /// The outcome on the wire.
+    pub fn wire(self) -> &'static str {
+        self.outcome().map_or(NOT_DECIDABLE, Outcome::wire)
+    }
+    /// The reason code of `NOT_DECIDABLE`.
+    pub fn reason(self) -> Option<&'a str> {
+        match self {
+            RecordDecision::Rule(decision) => decision.outcome().reason().map(|reason| reason.wire()),
+            RecordDecision::Undecided { code, .. } => Some(code),
+        }
+    }
+    /// The bound rule.
+    pub fn rule(self) -> Option<&'a RuleRef> {
+        match self {
+            RecordDecision::Rule(decision) => decision.rule(),
+            RecordDecision::Undecided { rule, .. } => rule,
+        }
+    }
+    /// The digest of the uncertainty statement that the decision rests on.
+    pub(crate) fn statement(self) -> Option<Digest> {
+        match self {
+            RecordDecision::Rule(decision) => decision.basis().map(|basis| basis.statement()),
+            RecordDecision::Undecided { .. } => None,
+        }
+    }
+    /// What a reader has to see of it, before the rule.
+    pub(crate) fn labels(self) -> Vec<Label> {
+        match self {
+            RecordDecision::Rule(decision) => vec![Label::Outcome(decision.outcome())],
+            RecordDecision::Undecided { code, .. } if fid_types::reason_text(code).is_some() => {
+                vec![Label::Undecided(Some(code.to_owned()))]
+            }
+            // Nobody can know from a code without words what it means, so it is a detail.
+            RecordDecision::Undecided { code: "", .. } => vec![Label::Undecided(None)],
+            RecordDecision::Undecided { code, .. } => {
+                let code = Untrusted::text(code).map_or_else(|_| "not readable".to_owned(), |code| code.escaped());
+                vec![Label::Undecided(None), Label::ReasonCode(code)]
+            }
+        }
+    }
+}
+
+/// `NOT_DECIDABLE` on the wire.
+pub(crate) const NOT_DECIDABLE: &str = "NOT_DECIDABLE";
+
 /// A value of record as `RPT.MODEL.BIND` resolves it from a `value_binding@1`: the stored
 /// result's value in SI units, its evaluation basis and decision, and the stored uncertainty
 /// statement the binding names. `acceptance` holds the acceptance limits the decision used
@@ -237,8 +312,8 @@ pub struct ValueRecord<'a> {
     pub value: SiValue,
     /// The evaluation basis.
     pub basis: EvaluationBasis,
-    /// The decision.
-    pub decision: &'a Decision,
+    /// The decision, or why there is none.
+    pub decision: RecordDecision<'a>,
     /// The stored uncertainty statement.
     pub statement: &'a UncertaintyStatement,
     /// The acceptance limits of a guard-banded decision.
@@ -406,6 +481,10 @@ pub enum Label {
     ProvisionalInterpretation,
     /// The decision outcome.
     Outcome(Outcome),
+    /// Nothing was decided, for the reason with this code. `None` if this version has no words for it.
+    Undecided(Option<String>),
+    /// A reason code without words (escaped untrusted text), beside [`Label::Undecided`].
+    ReasonCode(String),
     /// The decision rule.
     Rule(RuleRef),
     /// The uncertainty evidence class (UEC-0 is shown as "not evaluated", never a number).
@@ -440,10 +519,15 @@ impl Label {
                     Outcome::NotDecidable(_) => "report.outcome.not_decidable",
                 };
                 match o.reason() {
-                    Some(r) => format!("{} ({})", catalog.text(key), r.wire()),
+                    Some(r) => format!("{} ({})", catalog.text(key), catalog.reason(r.wire())),
                     None => catalog.text(key).to_owned(),
                 }
             }
+            Label::Undecided(Some(code)) => {
+                format!("{} ({})", catalog.text("report.outcome.not_decidable"), catalog.reason(code))
+            }
+            Label::Undecided(None) => catalog.text("report.outcome.not_decided").to_owned(),
+            Label::ReasonCode(code) => format!("{}: {code}", catalog.text("report.label.reason_code")),
             Label::Rule(r) => r.to_string(),
             // Beside a value, "not evaluated" alone could be read as said of the value.
             Label::Uec(EvidenceClass::Uec0) => catalog.text("report.label.uncertainty_not_evaluated").to_owned(),
@@ -647,7 +731,7 @@ impl ValueText {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OutcomeText {
-    pub(crate) outcome: Outcome,
+    pub(crate) outcome: Option<Outcome>,
     pub(crate) rule: Option<RuleRef>,
     pub(crate) text: String,
     pub(crate) rule_text: Option<String>,
@@ -672,8 +756,9 @@ impl OutcomeText {
     pub fn text(&self) -> ShownOutcome<'_> {
         ShownOutcome { text: &self.text, rule_text: self.rule_text.as_deref(), labels: &self.labels }
     }
-    /// The outcome.
-    pub fn outcome(&self) -> Outcome {
+    /// The outcome. `None` if the record says that nothing was decided for a reason that is not one of the
+    /// rules' own; it counts as `NOT_DECIDABLE`.
+    pub fn outcome(&self) -> Option<Outcome> {
         self.outcome
     }
     /// The rule, if any.

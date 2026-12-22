@@ -32,15 +32,17 @@ pub struct Shown {
     pub text: String,
     /// Not to be broken between two characters, only at a space: half a number would be another number.
     pub whole: bool,
+    /// In bold type, as a value outside its limits is. Its text says so too.
+    pub strong: bool,
 }
 
 impl Shown {
     fn name(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: false }
+        Shown { text: text.to_owned(), whole: false, strong: false }
     }
 
     fn whole(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: true }
+        Shown { text: text.to_owned(), whole: true, strong: false }
     }
 }
 
@@ -187,7 +189,55 @@ fn is_plain(name: &str) -> bool {
     name.split(' ').all(|word| !word.is_empty() && word.chars().all(plain))
 }
 
-/// A table with four rows for each characteristic and one column for each stage.
+/// The words for a value that its formatter found outside its limits.
+pub fn outside(value: &Object) -> Option<&'static str> {
+    match optional_text(value, "side") {
+        Some("above") => Some("above max"),
+        Some("below") => Some("below min"),
+        _ => None,
+    }
+}
+
+/// What `of` gives for every result of the rows, if that is one and the same text.
+fn same<'a>(rows: &[&'a Object], of: impl Fn(&'a Object) -> Option<&'a str>) -> Option<&'a str> {
+    let mut found = None;
+    for cell in rows.iter().filter_map(|row| list(row, "cells").ok()).flatten() {
+        let cell = object(cell).ok()?;
+        if cell.contains_key("status") {
+            continue;
+        }
+        let text = of(cell)?;
+        if *found.get_or_insert(text) != text {
+            return None;
+        }
+    }
+    found
+}
+
+/// The heads of the columns of the stages. A label that two of them have gets the ID below it, as has a stage
+/// of a report without labels.
+fn stage_titles(payload: &Object, stages: &[CValue]) -> Result<Vec<Shown>, Refusal> {
+    let labels = match payload.get("stage_labels") {
+        Some(CValue::Arr(labels)) if labels.len() == stages.len() => labels.as_slice(),
+        Some(_) => return Err("another number of labels than of stages"),
+        None => &[],
+    };
+    let mut titles = Vec::new();
+    for (i, stage) in stages.iter().enumerate() {
+        let CValue::Str(id) = stage else { return Err("a stage that is no text") };
+        titles.push(Shown::name(&match labels.get(i) {
+            Some(CValue::Str(label)) if labels.iter().filter(|l| *l == &labels[i]).count() == 1 => label.clone(),
+            Some(CValue::Str(label)) => format!("{label}\n{id}"),
+            Some(_) => return Err("a label that is no text"),
+            None => format!("Stage {}\n{id}", i + 1),
+        }));
+    }
+    Ok(titles)
+}
+
+/// A table with a row for each result of a characteristic and one column for each stage. What the uncertainty
+/// or the decision of every result is, if none was evaluated or decided, stands below the table once and has
+/// no row.
 fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     let stages = list(payload, "stages")?;
     let rows = list(payload, "rows")?.iter().map(object).collect::<Result<Vec<_>, _>>()?;
@@ -205,10 +255,28 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     let absent: Vec<_> = columns.into_iter().filter(|(key, _)| is_absent(key)).collect();
     let nominal = if limits { "Nominal and limits" } else { "Nominal" };
     let mut titles: Vec<Shown> = ["Characteristic", nominal, "Result"].map(Shown::name).into();
-    for (i, stage) in stages.iter().enumerate() {
-        let CValue::Str(id) = stage else { return Err("a stage that is no text") };
-        titles.push(Shown::name(&format!("Stage {}\n{id}", i + 1)));
-    }
+    titles.extend(stage_titles(payload, stages)?);
+    let no_uncertainty = same(&rows, |cell| {
+        let uncertainty = object(cell.get("uncertainty")?).ok()?;
+        (optional_text(uncertainty, "kind")? == "uncertainty_not_evaluated")
+            .then(|| optional_text(uncertainty, "text"))?
+    });
+    let no_decision = same(&rows, |cell| {
+        let decision = object(cell.get("decision")?).ok()?;
+        // What the reader has to see of the decision stands with the value as well.
+        let with_value = labels(object(cell.get("measured")?).ok()?).ok()?;
+        let of_decision = labels(decision).ok()?.into_iter().chain(optional_text(decision, "rule"));
+        let nothing_lost = of_decision.into_iter().all(|label| with_value.contains(&label));
+        (nothing_lost && optional_text(decision, "outcome")? == "NOT_DECIDABLE")
+            .then(|| optional_text(decision, "text"))?
+    });
+    let kept: Vec<usize> = (0..RESULTS.len())
+        .filter(|i| match RESULTS[*i].0 {
+            "uncertainty" => no_uncertainty.is_none(),
+            "decision" => no_decision.is_none(),
+            _ => true,
+        })
+        .collect();
     let mut notes = Notes::default();
     let mut groups = Vec::new();
     for row in rows {
@@ -227,6 +295,11 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
             required[1] = shown(of_row, "lower", "min ", &mut notes)?;
             required[2] = shown(of_row, "upper", "max ", &mut notes)?;
         }
+        if kept.len() < 3 {
+            // One row for the nominal value and one for both limits.
+            let limits = [&required[1], &required[2]].map(String::as_str);
+            required[1] = limits.into_iter().filter(|l| !l.is_empty()).collect::<Vec<_>>().join(", ");
+        }
         let mut group: Vec<Vec<Shown>> = RESULTS
             .iter()
             .zip(&required)
@@ -241,14 +314,24 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
             if member(of_stage, "stage_id")? != stage {
                 return Err("a cell of another stage than its column");
             }
-            let results = stage_results(of_stage, &mut notes)?;
-            for (row, shown) in group.iter_mut().zip(results) {
-                row.push(Shown::whole(&shown));
+            let results = stage_results(of_stage, &kept, &mut notes)?;
+            let strong = match of_stage.get("measured") {
+                Some(CValue::Obj(measured)) => outside(measured).is_some(),
+                _ => false,
+            };
+            for (i, (row, shown)) in group.iter_mut().zip(results).enumerate() {
+                row.push(Shown { strong: strong && i == 0, ..Shown::whole(&shown) });
+            }
+            if let Some(name) = group.first_mut().and_then(|row| row.first_mut()).filter(|_| strong) {
+                name.strong = true;
             }
         }
-        groups.push(group);
+        groups.push(kept.iter().filter_map(|i| group.get(*i).cloned()).collect());
     }
     let mut notes = notes.texts;
+    let said = [("Uncertainty", no_uncertainty), ("Decision", no_decision)];
+    let said = said.into_iter().filter_map(|(what, is)| Some(format!("{what} of every value: {}.", is?)));
+    notes.splice(0..0, said.collect::<Vec<_>>());
     notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
     let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
     Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
@@ -262,7 +345,8 @@ fn shown(o: &Object, key: &str, word: &str, notes: &mut Notes) -> Result<String,
     }
 }
 
-fn stage_results(of_stage: &Object, notes: &mut Notes) -> Result<[String; 4], Refusal> {
+/// The texts of the rows that are `kept`.
+fn stage_results(of_stage: &Object, kept: &[usize], notes: &mut Notes) -> Result<[String; 4], Refusal> {
     let mut shown: [String; 4] = Default::default();
     if of_stage.contains_key("status") {
         if RESULTS.iter().any(|(key, _)| of_stage.get(*key).is_some_and(|v| v != &CValue::Null)) {
@@ -272,11 +356,13 @@ fn stage_results(of_stage: &Object, notes: &mut Notes) -> Result<[String; 4], Re
         shown[0] = text(of_stage, "status")?.to_owned();
         return Ok(shown);
     }
-    for (shown, (key, _)) in shown.iter_mut().zip(RESULTS) {
+    for (i, (shown, (key, _))) in shown.iter_mut().zip(RESULTS).enumerate() {
         *shown = match (key, member(of_stage, key)?) {
+            _ if !kept.contains(&i) => String::new(),
             (_, CValue::Null) => String::new(),
             ("uncertainty", v) => cell(v, notes)?.text,
             ("decision", v) => outcome(v, notes)?,
+            ("measured", v) => value_and(v, outside(object(v)?), notes, None)?,
             (_, v) => value(v, notes, None)?,
         };
     }
@@ -305,8 +391,9 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
 /// A cell with its `kind`.
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
     let o = object(v)?;
+    let strong = o.get("strong") == Some(&CValue::Bool(true));
     let whole = match text(o, "kind")? {
-        "text" => return Ok(Shown::name(text(o, "text")?)),
+        "text" => return Ok(Shown { strong, ..Shown::name(text(o, "text")?) }),
         // The words of a source file about a value, with its number as the file has it.
         "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
         "value" => value(member(o, "value")?, notes, None)?,
@@ -314,11 +401,16 @@ fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
         "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?))?,
         _ => return Err("unknown kind of cell"),
     };
-    Ok(Shown::whole(&whole))
+    Ok(Shown { strong, ..Shown::whole(&whole) })
 }
 
 /// The digits as the formatter wrote them, with their unit, markers and the sign of their labels.
 fn value(v: &CValue, notes: &mut Notes, class: Option<&str>) -> Result<String, Refusal> {
+    value_and(v, None, notes, class)
+}
+
+/// The value with its unit and markers, `words` about it, and the signs of its labels.
+fn value_and(v: &CValue, words: Option<&str>, notes: &mut Notes, class: Option<&str>) -> Result<String, Refusal> {
     let o = object(v)?;
     let mut shown = text(o, "display")?.to_owned();
     // The unit of a plain number is written as `1`.
@@ -329,6 +421,9 @@ fn value(v: &CValue, notes: &mut Notes, class: Option<&str>) -> Result<String, R
     let markers = list(o, "markers")?.iter().map(|m| text(object(m)?, "text")).collect::<Result<Vec<_>, _>>()?;
     if !markers.is_empty() {
         shown = format!("{shown} ({})", markers.join("; "));
+    }
+    if let Some(words) = words {
+        shown = format!("{shown}, {words}");
     }
     let mut labels = labels(o)?;
     labels.extend(class.filter(|c| !labels.contains(c)));

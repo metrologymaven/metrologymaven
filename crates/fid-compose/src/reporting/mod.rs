@@ -7,6 +7,7 @@
 
 mod about;
 mod data;
+mod refusals;
 mod scans;
 
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
@@ -22,6 +23,7 @@ use fid_bus::{
 };
 use fid_canon::CValue::{self, Arr, Bool, Null, Obj, Str};
 use fid_io_reg::{Principal, RootId};
+use fid_journal_cmd::UndoSource;
 use fid_project::Uuid;
 use fid_registry::{CommandDef, DefError};
 use fid_report::bind::{
@@ -32,7 +34,9 @@ use fid_report::fmt::{Catalog, DefaultDecimals};
 use fid_report_out::sheet::{command::ExportResult, csv, xlsx};
 use fid_report_out::{commands, html, pdf, ExportReceipt, ExportSink};
 use fid_report_pdf::layout::{LayoutWarning, Setup};
+use fid_store::Store;
 use fid_types::Digest;
+use refusals::refused;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -46,8 +50,17 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub(crate) fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
-fn head(view: &dyn StateView) -> Digest {
-    Digest::from_bytes(view.head().0)
+
+/// The state of the project that a report shows. An export changes nothing in it, so every export of the same
+/// report is the same report, however many files were written in between.
+struct State {
+    /// The last entry of the journal that changed something.
+    head: Digest,
+    /// When that entry was made.
+    time: Option<String>,
+    /// The name of the project.
+    label: String,
+    project: Uuid,
 }
 fn flag(o: &Fields, key: &str) -> bool {
     o.get(key) == Some(&Bool(true))
@@ -88,6 +101,7 @@ struct Host {
     scan: Option<Arc<crate::scan::Host>>,
     namespace: Uuid,
     project: Uuid,
+    undo: Arc<dyn UndoSource>,
 }
 
 struct Placed<T, E>(T, fn(T) -> Result<(), E>);
@@ -134,21 +148,56 @@ fn generate_params(args: &Fields) -> Result<GenerateReportParams, BusError> {
     })
 }
 
+/// When the entry `hash` was made, as the journal has it.
+fn entry_time(store: &Store, hash: &Digest) -> Result<Option<String>, BusError> {
+    let header: Option<Vec<u8>> = store
+        .read(|conn| {
+            let mut found = conn.prepare("SELECT CAST(header AS BLOB) FROM entries WHERE stream = ?1 AND hash = ?2")?;
+            let mut rows = found.query_map([crate::RECORD_STREAM, hash.as_str()], |row| row.get(0))?;
+            rows.next().transpose()
+        })
+        .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string())))?;
+    let header = header.and_then(|bytes| fid_canon::parse(&bytes).ok());
+    let utc = header
+        .as_ref()
+        .and_then(|h| Some(text(fields(get(fields(h).ok()?, "time").ok()?).ok()?, "utc").ok()?.to_owned()));
+    Ok(utc)
+}
+
 impl Host {
+    fn state(&self, view: &dyn StateView) -> Result<State, BusError> {
+        let mut head = Digest::from_bytes(view.head().0);
+        let tree = self.undo.tree().map_err(|e| fid_journal_cmd::undo_bus_error(&e))?;
+        // A session header or an undo stands for the state that it leads to.
+        if let Some(at) = tree.entry_path(head).ok().and_then(|path| path.last().copied()) {
+            head = at;
+            while let Some(node) = tree.node(&head).filter(|node| node.passed_over) {
+                let Some(parent) = node.parent else { break };
+                head = parent;
+            }
+        }
+        let store = self.scan.as_ref().map(|host| host.store());
+        let time = store.map(|store| entry_time(store, &head)).transpose()?.flatten();
+        let label = store.map(fid_project_cmd::lifecycle::read_project_label).unwrap_or_default();
+        Ok(State { head, time, label, project: self.project })
+    }
+
     fn generate(
         &self,
         view: &dyn StateView,
         ctx: &HandlerCtx,
         params: &GenerateReportParams,
     ) -> Result<ResolvedReport, BusError> {
-        if params.head.as_deref().is_some_and(|head| head != self::head(view).as_str()) {
+        let at = self.state(view)?;
+        let now = Digest::from_bytes(view.head().0);
+        if params.head.as_deref().is_some_and(|head| head != at.head.as_str() && head != now.as_str()) {
             return Err(BusError::Precondition(
                 PreconditionReason::False,
                 Detail::new("a report can only be filled in at the current head; leave out head"),
             ));
         }
         let state = self.tree.as_ref().ok_or_else(|| bad("no project tree"))?(view)?;
-        let data = Data::read(view, state.tree(), self.namespace, self.project)?;
+        let data = Data::read(view, state.tree(), &at.head, self.namespace, self.project)?;
         let book = crate::inspection::book(self.project, view)?;
         let (resolvers, catalog, mut scratch) = (ResolverRegistry::new(), Catalog::english(), MemoryScratch::new());
         let mut env = GenerateCmdEnv {
@@ -169,7 +218,7 @@ impl Host {
         };
         let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
         let comparisons = match &self.scan {
-            Some(host) => scans::read(host, view, ctx.cancel())?,
+            Some(host) => scans::read(host, view, state.tree(), ctx.cancel())?,
             None => vec![],
         };
         let of = match params.report.as_deref().map(Uuid::parse) {
@@ -180,7 +229,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, view, self.namespace)
+        about::add(report, of, &data, &comparisons, view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.
@@ -193,9 +242,24 @@ impl Host {
         if Digest::parse(resolved).is_err() {
             let params = GenerateReportParams { report: Some(resolved.to_owned()), ..Default::default() };
             let report = self.generate(view, ctx, &params)?;
-            let content = report.to_content_value();
+            // The journal keeps the content of a report once.
+            let known = self.stored(view, report.digest.as_str())?.is_some();
+            let content = if known { Null } else { report.to_content_value() };
             return Ok((report, content));
         }
+        self.stored(view, resolved)?.map(|report| (report, Null)).ok_or_else(|| {
+            BusError::Precondition(
+                PreconditionReason::False,
+                Detail::new(
+                    "report.resolved_not_found: no earlier export in this project wrote a report with this digest; \
+                     give the ID of the report instead",
+                ),
+            )
+        })
+    }
+
+    /// The report that an earlier export kept under this digest.
+    fn stored(&self, view: &dyn StateView, resolved: &str) -> Result<Option<ResolvedReport>, BusError> {
         for (_, event) in view.project_events().iter().rev() {
             let Ok(body) = fields(event.body()) else { continue };
             if body.get("inspection") != Some(&Str(OUTPUT.to_owned())) {
@@ -209,13 +273,10 @@ impl Host {
                 if report.digest.as_str() != resolved {
                     return Err(bad("report.resolved_invalid: the stored report has another digest"));
                 }
-                return Ok((report, Null));
+                return Ok(Some(report));
             }
         }
-        Err(BusError::Precondition(
-            PreconditionReason::False,
-            Detail::new("report.resolved_not_found: no earlier export wrote a report with this digest"),
-        ))
+        Ok(None)
     }
 
     fn export(&self, view: &dyn StateView, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
@@ -261,9 +322,9 @@ impl Host {
         if id == trimmed(pdf::EXPORT_PDF) {
             let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
             if dry {
-                return pdf::check(&request, sink, who).map(plan).map_err(bad);
+                return pdf::check(&request, sink, who).map(plan).map_err(|e| refused(report, e));
             }
-            let file = pdf::prepare(&request, sink, who).map_err(bad)?;
+            let file = pdf::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
             return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
@@ -271,30 +332,30 @@ impl Host {
         if id == trimmed(html::EXPORT_HTML) {
             let request = html::HtmlRequest { report, root, name, overwrite };
             if dry {
-                return html::check(&request, sink, who).map(plan).map_err(bad);
+                return html::check(&request, sink, who).map(plan).map_err(|e| refused(report, e));
             }
-            let file = html::prepare(&request, sink, who).map_err(bad)?;
+            let file = html::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
             return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
         }
         if id == trimmed(csv::EXPORT_CSV) {
             let request = csv::CsvRequest { report, root, base: name, overwrite, si };
-            let files = csv::check(&request, sink, who).map_err(bad)?;
+            let files = csv::check(&request, sink, who).map_err(|e| refused(report, e))?;
             if dry {
                 return Ok(Written { files, warnings: vec![], prepared: None });
             }
-            let staged = csv::prepare(&request, sink, who).map_err(bad)?;
+            let staged = csv::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let event = staged.event();
             let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
             return Ok(Written { files, warnings: vec![], prepared });
         }
         let request = xlsx::XlsxRequest { report, root, name, overwrite, si };
-        let files = vec![xlsx::check(&request, sink, who).map_err(bad)?];
+        let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, e))?];
         if dry {
             return Ok(Written { files, warnings: vec![], prepared: None });
         }
-        let staged = xlsx::prepare(&request, sink, who).map_err(bad)?;
+        let staged = xlsx::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
         let event = staged.event();
         Ok(Written { files, warnings: vec![], prepared: Some((event, placed(staged, |f| f.place().map(drop)))) })
     }
@@ -369,6 +430,7 @@ fn register(
             scan: parts.scan.clone(),
             namespace: parts.namespace,
             project: parts.project,
+            undo: Arc::clone(&parts.undo),
         };
         set.register(def, Box::new(host))?;
     }

@@ -879,7 +879,7 @@ pub fn resolve_table_cells(
     let header: Vec<String> = payload.columns.iter().map(|c| c.effective_header().to_string()).collect();
     let mut out_rows = Vec::new();
     for row in rows {
-        let outcome = row.result.map(|rec| filter_outcome_of(rec.decision.outcome()));
+        let outcome = row.result.map(|rec| rec.decision.outcome().map_or(Outcome::NotDecidable, filter_outcome_of));
         if !payload.filter.matches(outcome, row.tags) {
             continue;
         }

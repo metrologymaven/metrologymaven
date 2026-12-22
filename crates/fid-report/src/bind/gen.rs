@@ -35,13 +35,13 @@ use crate::doc::defs::ID_PATTERN;
 use crate::doc::kind::{BlockKind, PayloadError};
 use crate::doc::model::parse_canonical_uuid;
 use crate::doc::{
-    Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, Op, Report, ReportBackend, ReportError, ReportEvent,
-    ReportId, StoredReport, TemplateRef, MAX_REPLAY_EVENTS,
+    Block, BlockId, BlockKindId, CanonicalJson, KindRegistry, Op, PageId, Report, ReportBackend, ReportError,
+    ReportEvent, ReportId, StoredReport, TemplateRef, MAX_REPLAY_EVENTS,
 };
 use crate::fmt::{
     self as rpt_fmt, Catalog, Characteristic, DefaultDecimals, FmtContext, FmtError, GaugeId, InterpretationStatus,
-    LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, SiValue, UnitOverride, ValueKind, ValueRecord,
-    ValueText,
+    LimitSet, LimitUnit, LocaleError, LocaleRules, OutcomeText, RecordDecision, SiValue, UnitOverride, ValueKind,
+    ValueRecord, ValueText,
 };
 use crate::tmpl::format::{
     parse_template, serialise as serialise_template, Template, TemplateBlock, TemplateId, TemplateJson, TemplatePage,
@@ -1019,10 +1019,63 @@ struct LoadedResult {
     value: SiValue,
     unit: QuantityUnit,
     basis: fid_gdt::chars::record::EvaluationBasis,
-    decision: Decision,
+    decision: LoadedDecision,
     statement: UncertaintyStatement,
     interpretation: InterpretationStatus,
     kernel_version: Option<String>,
+}
+
+/// What the record says about its decision.
+enum LoadedDecision {
+    Rule(Decision),
+    Undecided { code: String, rule: Option<RuleRef> },
+}
+
+impl LoadedDecision {
+    fn of(
+        ev: &super::journal::Evidence,
+        statement: &UncertaintyStatement,
+        rule_catalog: &RuleCatalog,
+    ) -> Result<LoadedDecision, GenError> {
+        let bound = ev.rule().map(RuleRef::parse).transpose();
+        let bound = bound.map_err(|_| GenError::StoreInvalid("decision rule ref"))?;
+        let rule = bound.as_ref().map(|r| rule_catalog.resolve(r)).transpose();
+        let basis =
+            (ev.decision_source() == "unc" || bound.is_some()).then(|| EvidenceBasis::of(statement)).transpose();
+        let decide = |outcome| -> Result<Decision, GenError> {
+            let rule = rule.as_ref().map_err(|_| GenError::StoreInvalid("decision rule unknown"))?;
+            let basis = basis.as_ref().map_err(|_| GenError::StoreInvalid("decision evidence basis"))?;
+            Decision::new(rule.as_ref(), outcome, basis.clone())
+                .map_err(|_| GenError::StoreInvalid("decision construct"))
+        };
+        let outcome = match ev.outcome() {
+            RecordOutcome::Conforms => DecOutcome::Conforms,
+            RecordOutcome::Nonconforms => DecOutcome::Nonconforms,
+            RecordOutcome::Indeterminate => DecOutcome::Indeterminate,
+            RecordOutcome::NotDecidable => {
+                // GD&T has another code for the same reason. Every other code of its own stays what it is, and
+                // so does one that the rules would not give for this record.
+                let code = match (ev.reason(), &bound) {
+                    (Some("no_rule_bound"), None) => NotDecidableReason::RuleMissing.wire(),
+                    (code, _) => code.unwrap_or_default(),
+                };
+                let of_rules = NotDecidableReason::from_wire(code);
+                let of_rules = of_rules.and_then(|reason| decide(DecOutcome::NotDecidable(reason)).ok());
+                return Ok(match of_rules {
+                    Some(decision) => LoadedDecision::Rule(decision),
+                    None => LoadedDecision::Undecided { code: code.to_owned(), rule: bound },
+                });
+            }
+        };
+        decide(outcome).map(LoadedDecision::Rule)
+    }
+
+    fn shown(&self) -> RecordDecision<'_> {
+        match self {
+            LoadedDecision::Rule(decision) => decision.into(),
+            LoadedDecision::Undecided { code, rule } => RecordDecision::Undecided { code, rule: rule.as_ref() },
+        }
+    }
 }
 
 /// Why the record has no uncertainty.
@@ -1071,38 +1124,7 @@ fn load_result(
         None => return Err(GenError::StoreInvalid("result_missing_statement")),
     };
     let ev = rv.evidence();
-    let rule = match ev.rule() {
-        Some(r) => {
-            let rr = RuleRef::parse(r).map_err(|_| GenError::StoreInvalid("decision rule ref"))?;
-            Some(rule_catalog.resolve(&rr).map_err(|_| GenError::StoreInvalid("decision rule unknown"))?)
-        }
-        None => None,
-    };
-    let outcome = match ev.outcome() {
-        RecordOutcome::Conforms => DecOutcome::Conforms,
-        RecordOutcome::Nonconforms => DecOutcome::Nonconforms,
-        RecordOutcome::Indeterminate => DecOutcome::Indeterminate,
-        RecordOutcome::NotDecidable => {
-            let reason = if rule.is_none() {
-                NotDecidableReason::RuleMissing
-            } else {
-                match ev.reason() {
-                    Some("label_only") => NotDecidableReason::LabelOnly,
-                    Some("u_missing" | "unc_no_decision") => NotDecidableReason::UMissing,
-                    Some("pdf_unavailable") => NotDecidableReason::PdfUnavailable,
-                    _ => NotDecidableReason::RuleMissing,
-                }
-            };
-            DecOutcome::NotDecidable(reason)
-        }
-    };
-    let basis = if ev.decision_source() == "unc" || ev.rule().is_some() {
-        Some(EvidenceBasis::of(&statement).map_err(|_| GenError::StoreInvalid("decision evidence basis"))?)
-    } else {
-        None
-    };
-    let decision =
-        Decision::new(rule.as_ref(), outcome, basis).map_err(|_| GenError::StoreInvalid("decision construct"))?;
+    let decision = LoadedDecision::of(ev, &statement, rule_catalog)?;
     let interpretation = InterpretationStatus::of_result(&rv);
 
     // Optional kernel_version extracted from the stored canonical record bytes.
@@ -1160,6 +1182,7 @@ pub fn outcome_text_to_value(ot: &OutcomeText) -> CValue {
     let labels: Vec<CValue> = shown.labels.iter().map(|l| CValue::Str(l.text.clone())).collect();
     obj([
         ("labels", CValue::Arr(labels)),
+        ("outcome", CValue::Str(ot.outcome.map_or("NOT_DECIDABLE", DecOutcome::wire).to_string())),
         ("rule", shown.rule_text.map_or(CValue::Null, |r| CValue::Str(r.to_string()))),
         ("text", CValue::Str(shown.text.to_string())),
     ])
@@ -1656,7 +1679,7 @@ fn resolve_authored_block(
                             id: lr.id.to_string(),
                             value: lr.value,
                             basis: lr.basis,
-                            decision: &lr.decision,
+                            decision: lr.decision.shown(),
                             statement: &lr.statement,
                             acceptance: None,
                             transcription: if lr.basis == fid_gdt::chars::record::EvaluationBasis::ResultsOnly {
@@ -1820,13 +1843,23 @@ fn generate_from_template(
 
     // Group expanded blocks by expanded page UUID preserving first-seen page order.
     let mut page_order: Vec<Uuid> = Vec::new();
+    let mut sources: Vec<PageId> = Vec::new();
     let mut page_buckets: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
     for (idx, eb) in expanded.iter().enumerate() {
         let bucket = page_buckets.entry(eb.page).or_insert_with(|| {
             page_order.push(eb.page);
+            sources.push(eb.source_page);
             Vec::new()
         });
         bucket.push(idx);
+    }
+
+    // An empty page has no blocks to expand, but it is a page of the report.
+    let place = |page: &PageId| template.pages.iter().position(|p| p.id == *page);
+    for (i, page) in template.pages.iter().enumerate().filter(|(_, page)| page.blocks.is_empty()) {
+        let at = sources.iter().rposition(|source| place(source) < Some(i)).map_or(0, |last| last + 1);
+        page_order.insert(at, page.id.uuid());
+        sources.insert(at, page.id);
     }
 
     let mut pages = Vec::with_capacity(page_order.len());
@@ -2071,13 +2104,16 @@ fn outcome_counts(table: &CValue, catalog: &Catalog) -> Result<CValue, GenError>
             } else {
                 let decision = object(cell.get("decision").ok_or_else(invalid)?)?;
                 let text = req_str(&decision, "text")?;
-                let place = decided.iter().position(|known| *known == text);
-                if place.is_none() && !text.starts_with(undecidable) {
-                    return Err(invalid());
-                }
+                let place = match req_str(&decision, "outcome")? {
+                    "CONFORMS" => 0,
+                    "NONCONFORMS" => 1,
+                    "INDETERMINATE" => 2,
+                    "NOT_DECIDABLE" => decided.len(),
+                    _ => return Err(invalid()),
+                };
                 let mut labels = items(&decision, "labels")?;
                 labels.extend(decision.get("rule").filter(|rule| *rule != &CValue::Null).cloned());
-                ((place.unwrap_or(decided.len()), text.to_owned()), labels)
+                ((place, text.to_owned()), labels)
             };
             let (counts, seen) = tallies.entry(key).or_insert_with(none);
             *counts.get_mut(at).ok_or_else(invalid)? += 1;
@@ -2227,7 +2263,7 @@ fn resolve_expanded_table(
                         id: lr.id.to_string(),
                         value: lr.value,
                         basis: lr.basis,
-                        decision: &lr.decision,
+                        decision: lr.decision.shown(),
                         statement: &lr.statement,
                         acceptance: None,
                         transcription: if lr.basis == fid_gdt::chars::record::EvaluationBasis::ResultsOnly {

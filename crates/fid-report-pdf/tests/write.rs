@@ -14,7 +14,7 @@ const GOLDEN: &[u8] = include_bytes!("../../../fixtures/rpt/output/pdf/bracket_3
 const META: &str = include_str!("../../../fixtures/rpt/output/sheet/bracket-meta.json");
 
 fn digest() -> Digest {
-    Digest::parse("sha256:cb1dbfc5a67d3804289be372b1e5201cadc270823eda55ebf908d7a0318706a4").unwrap()
+    Digest::parse("sha256:feac9be153f4e573cce6b2851ef3cab3b7e3602de7f5353d8e97811cf6073862").unwrap()
 }
 
 fn find(file: &[u8], part: &str) -> usize {
@@ -36,7 +36,7 @@ fn ac1_the_bracket_report_gives_the_recorded_file() {
     assert!(file == GOLDEN, "the file has changed");
     // AC-3: the ID is the digest's first half, and there is no date.
     assert!(file.ends_with(b"%%EOF\n"));
-    let id = "/ID [<cb1dbfc5a67d3804289be372b1e5201c> <cb1dbfc5a67d3804289be372b1e5201c>]";
+    let id = "/ID [<feac9be153f4e573cce6b2851ef3cab3> <feac9be153f4e573cce6b2851ef3cab3>]";
     assert_eq!([find(&file, id), find(&file, "Date"), find(&file, "(D:")], [1, 0, 0]);
 }
 

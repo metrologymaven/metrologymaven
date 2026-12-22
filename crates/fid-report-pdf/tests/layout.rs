@@ -414,6 +414,9 @@ fn frame_width_controls_wrapping_and_missing_glyphs_keep_their_block() {
     assert_eq!(placed(page, "wide").items.len(), 1);
     assert!(page.boxes.iter().all(|b| b.clip));
     assert_eq!(layout.warnings, [LayoutWarning::GlyphMissing { block: "glyph".into(), code_point: 0x4e2d }]);
+    // The text about it touches no frame.
+    assert_eq!(layout.pages.len(), 2);
+    assert!(shown(&layout.pages[1]).join(" ").contains("a box stands for each of them: U+4E2D."));
 }
 
 #[test]
@@ -1069,6 +1072,15 @@ fn a_table_can_start_anywhere() {
     }
 }
 
+/// A table of facts has no titles, and no empty row in their place.
+#[test]
+fn a_table_without_titles_starts_with_its_first_row() {
+    let rows = [vec!["Signed".to_owned(), "No".to_owned()]];
+    let height = |titles: &[&str]| placed(&lay(&report(&[&[table("t", titles, &rows)]])).pages[0], "t").rect.height;
+    let (without, with) = (height(&["", ""]), height(&["Fact", "Value"]));
+    assert!(without > 0 && with - without > 3_000, "{without} {with}");
+}
+
 /// Each kind of uncertainty is shown, and what is unknown is refused.
 #[test]
 fn every_kind_of_cell_is_shown_or_refused() {
@@ -1082,7 +1094,8 @@ fn every_kind_of_cell_is_shown_or_refused() {
         laid(&report(&[&[block("t", "table", &table)]]), &Setup::default()).map(|l| shown(&l.pages[0]))
     };
     let shown_with = |kind: &str, text: &str| of(&format!(r#"{{"kind":"{kind}","text":"{text}"}}"#)).unwrap();
-    assert!(shown_with("uncertainty_not_evaluated", "not evaluated").contains(&"not evaluated".to_owned()));
+    assert!(shown_with("uncertainty_not_evaluated", "not evaluated")
+        .contains(&"Uncertainty of every value: not evaluated.".to_owned()));
     assert!(shown_with("uncertainty_class", "UEC-3").contains(&"UEC-3".to_owned()));
     for unknown in [r#"{"kind":"new","text":"x"}"#, r#"{"text":"x"}"#, r#""x""#, r#"{"kind":"uncertainty"}"#] {
         assert!(matches!(of(unknown), Err(LayoutError::UnsupportedBlock { .. })), "{unknown}");
