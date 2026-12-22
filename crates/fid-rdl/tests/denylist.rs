@@ -1,34 +1,31 @@
 //! `UNC.RDL.LINT` AC-1, AC-2 and AC-5 against `fixtures/rdl/lint/`. AC-3 and AC-4, which need the
 //! lint, are in `crates/fid-knp1-lint/tests/rdl_canary.rs`.
-#![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
 use fid_rdl::denylist::denylist;
 use fid_rdl::RdlDataset;
-use std::path::PathBuf;
-use std::process::Command;
 
-fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rdl/lint")
-}
+// Compiled in, so that the comparison runs on wasm32 as well.
+const RECORDS: [&[u8]; 3] = [
+    include_bytes!("../../../fixtures/rdl/lint/records/b_plane.json"),
+    include_bytes!("../../../fixtures/rdl/lint/records/g_circle.json"),
+    include_bytes!("../../../fixtures/rdl/lint/records/o_sphere.json"),
+];
+const EXPECTED: &str = include_str!("../../../fixtures/rdl/lint/expected_denylist.json");
 
 fn records() -> Vec<RdlDataset> {
-    let mut paths: Vec<_> = std::fs::read_dir(fixtures().join("records")).unwrap().map(|e| e.unwrap().path()).collect();
-    paths.sort();
-    paths.iter().map(|p| RdlDataset::from_json(&std::fs::read(p).unwrap()).unwrap()).collect()
+    RECORDS.iter().map(|b| RdlDataset::from_json(b).unwrap()).collect()
 }
 
-/// AC-1, and AC-5 as far as one machine can show it: the bytes are those an independent script
-/// wrote, so every platform has to give them.
+/// AC-1, and AC-5 on each platform this runs on: the bytes are those an independent script wrote.
 #[test]
-fn ac1_the_list_is_that_of_the_reference_script() {
+fn ac1_ac5_the_list_is_that_of_the_reference_script() {
     let mut records = records();
-    let want = std::fs::read_to_string(fixtures().join("expected_denylist.json")).unwrap();
-    assert_eq!(String::from_utf8(denylist(&records).unwrap()).unwrap(), want);
+    assert_eq!(String::from_utf8(denylist(&records).unwrap()).unwrap(), EXPECTED);
     records.reverse();
     records.extend(records.clone());
-    assert_eq!(String::from_utf8(denylist(&records).unwrap()).unwrap(), want);
+    assert_eq!(String::from_utf8(denylist(&records).unwrap()).unwrap(), EXPECTED);
 }
 
 #[test]
@@ -53,8 +50,11 @@ fn ac2_common_values_are_left_out_and_others_are_written_in_full() {
     assert_eq!((strings(&o["ids"]).len(), strings(&o["files"]).len(), values.len()), (3, 2, 4));
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[test]
 fn the_tool_writes_the_file_or_nothing() {
+    use std::{path::PathBuf, process::Command};
+    let fixtures = || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rdl/lint");
     let base = std::env::temp_dir().join(format!("fid-rdl-denylist-{}", std::process::id()));
     std::fs::create_dir_all(base.join("bad")).unwrap();
     let out = base.join("rdl-denylist.json");

@@ -40,19 +40,32 @@ const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 struct Running<'a> {
     kernel: &'a dyn RunningKernel,
     manifest: Option<Digest>,
+    ctx: &'a HandlerCtx,
 }
 
 impl<'a> Running<'a> {
-    fn new(kernel: &'a dyn RunningKernel, source: &dyn ReleaseManifestSource) -> Running<'a> {
-        // Only a manifest that is that of this kernel names it.
-        let manifest = bind_release_manifest(source, kernel).ok().map(|m| m.manifest_digest());
-        Running { kernel, manifest }
+    /// A program without a release manifest is no release, and its record says `null`. A manifest that
+    /// is there but not that of this kernel is an error, not a kernel without one.
+    fn new(
+        kernel: &'a dyn RunningKernel,
+        source: &dyn ReleaseManifestSource,
+        ctx: &'a HandlerCtx,
+    ) -> Result<Running<'a>, BusError> {
+        let manifest = match source.release_manifest() {
+            Err(_) => None,
+            Ok(_) => Some(bind_release_manifest(source, kernel).map_err(|e| not_now(&e))?.manifest_digest()),
+        };
+        Ok(Running { kernel, manifest, ctx })
     }
 }
 
 impl SelfTestKernel for Running<'_> {
     fn manifest_digest(&self) -> Option<Digest> {
         self.manifest
+    }
+
+    fn cancelled(&self) -> bool {
+        self.ctx.cancel().is_cancelled()
     }
 
     fn artifact_digest(&self) -> Option<Digest> {
@@ -86,7 +99,7 @@ fn selftest_error(e: &SelfTestError) -> BusError {
         SelfTestError::ReleaseNotFound => unknown(e),
         SelfTestError::ReleaseInvalid(_) => artifact(e),
         SelfTestError::SubsetInvalid(_) | SelfTestError::UnknownMpeTable => invalid(e),
-        SelfTestError::Journal(_) | SelfTestError::Internal(_) => failed(e),
+        SelfTestError::Cancelled | SelfTestError::Journal(_) | SelfTestError::Internal(_) => failed(e),
     }
 }
 
@@ -171,7 +184,7 @@ impl SelfTest {
         let name = text("release").unwrap_or_else(|| BUILTIN_RELEASE.to_owned());
         let chosen = text("subset").map(|h| selection(&h, &self.def, ctx, &self.roots)).transpose()?;
         let mut journal = Pending::default();
-        let kernel = Running::new(inputs.running_kernel(), inputs.manifest_source());
+        let kernel = Running::new(inputs.running_kernel(), inputs.manifest_source(), ctx)?;
         let mut call = SelfTestCtx {
             kernel: &kernel,
             release: release(inputs, &name)?,
@@ -180,7 +193,10 @@ impl SelfTest {
             dry_run,
         };
         let params = SelfTestParams { release: Some(name), subset: text("subset"), mpe_table: text("mpe_table") };
-        let record = selftest::run_selftest(&mut call, params).map_err(|e| selftest_error(&e))?;
+        let record = selftest::run_selftest(&mut call, params).map_err(|e| match e {
+            SelfTestError::Cancelled => HandlerError::Cancelled,
+            e => selftest_error(&e).into(),
+        })?;
         let events = journal.0.into_iter().map(|body| Ok(Event::new(EventType::new(RUN_SELFTEST)?, body)));
         Ok((events.collect::<Result<_, BusError>>()?, record.0.to_value()))
     }

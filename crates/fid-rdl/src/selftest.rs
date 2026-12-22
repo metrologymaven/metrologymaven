@@ -89,6 +89,8 @@ pub enum SelfTestError {
     SubsetInvalid(String),
     /// The limits are not a table of this program.
     UnknownMpeTable,
+    /// The run was stopped. There is no record of a part of it.
+    Cancelled,
     /// The journal did not take the record.
     Journal(String),
     /// A broken invariant (a bug).
@@ -103,6 +105,7 @@ impl SelfTestError {
             SelfTestError::ReleaseInvalid(_) => "release_invalid",
             SelfTestError::SubsetInvalid(_) => "subset_invalid",
             SelfTestError::UnknownMpeTable => "unknown_mpe_table",
+            SelfTestError::Cancelled => "cancelled",
             SelfTestError::Journal(_) => "journal_failed",
             SelfTestError::Internal(_) => "internal",
         }
@@ -150,6 +153,10 @@ pub trait SelfTestKernel {
     fn artifact_digest(&self) -> Option<Digest>;
     /// Runs the algorithm of `aim` (`fit.<feature>.ls`) with its default parameters on points in m.
     fn evaluate(&self, aim: &str, points: &[Vec3]) -> Result<Answer, String>;
+    /// Whether the run shall stop. It is asked before each case.
+    fn cancelled(&self) -> bool {
+        false
+    }
 }
 
 // ------------------------------------------------------------------ comparison
@@ -581,6 +588,9 @@ pub fn run(
     }
     let mut cases = Vec::with_capacity(members.len());
     for (id, digest) in &members {
+        if kernel.cancelled() {
+            return Err(SelfTestError::Cancelled);
+        }
         let record = open_member(&release, files, id, digest)?;
         cases.push(run_case(kernel, &record, |path| {
             files.read(path, MAX_POINTS_BYTES).map_err(|e| SelfTestError::ReleaseInvalid(format!("{id}: {e}")))

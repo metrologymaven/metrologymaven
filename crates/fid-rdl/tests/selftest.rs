@@ -328,3 +328,26 @@ fn the_limit_is_met_exactly() {
     assert!(!by(1.001e-8).passed());
     assert!(!by(f64::NAN).passed());
 }
+
+#[test]
+fn a_stopped_run_leaves_no_record() {
+    struct Stops(ByReference, std::cell::Cell<u32>);
+    impl SelfTestKernel for Stops {
+        fn manifest_digest(&self) -> Option<Digest> {
+            None
+        }
+        fn artifact_digest(&self) -> Option<Digest> {
+            None
+        }
+        fn evaluate(&self, aim: &str, points: &[[f64; 3]]) -> Result<Answer, String> {
+            self.1.set(self.1.get() + 1);
+            self.0.evaluate(aim, points)
+        }
+        fn cancelled(&self) -> bool {
+            self.1.get() == 5
+        }
+    }
+    let k = Stops(right(), std::cell::Cell::new(0));
+    assert_eq!(run(&k, BUILTIN_RELEASE, &mini(), None).unwrap_err().code(), "cancelled");
+    assert_eq!(k.1.get(), 5);
+}
