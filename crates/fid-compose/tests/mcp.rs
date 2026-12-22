@@ -47,6 +47,13 @@ struct Client {
 
 impl Client {
     fn start(base: &Path, args: &[&str]) -> Client {
+        let mut client = Client::without_handshake(base, args);
+        client.init = client.ask("initialize", r#"{"clientInfo":{"name":"human:root","version":"1"}}"#);
+        client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client
+    }
+
+    fn without_handshake(base: &Path, args: &[&str]) -> Client {
         let options = options(args);
         let host = agent(base, &options.agent_name);
         let (input, to) = std::io::pipe().unwrap();
@@ -57,10 +64,7 @@ impl Client {
             headless::run(AgentHost::new(host), &surface, &options, "flag", input, &mut output)
         });
         let from = BufReader::new(from);
-        let mut client = Client { to: Some(to), from, session: Some(session), stop, init: CValue::Null, next: 1 };
-        client.init = client.ask("initialize", r#"{"clientInfo":{"name":"human:root","version":"1"}}"#);
-        client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
-        client
+        Client { to: Some(to), from, session: Some(session), stop, init: CValue::Null, next: 1 }
     }
 
     fn write(&mut self, line: &str) {
@@ -407,6 +411,40 @@ fn main_and_an_agent_branch_do_not_mix() {
     assert_eq!(create(&mut person, 3), "committed");
     assert_eq!(create(&mut robot, 3), "committed");
     drop((person, robot, bus, guard));
+}
+
+/// A client of MCP 2026-07-28 on a real project: no handshake and nothing to enable, and its writes
+/// go to the agent's branch like those of any other client.
+#[test]
+fn a_client_without_a_handshake_works_on_the_agent_branch() {
+    let base = temp_dir("mcp-modern");
+    let dir = new_project(&base);
+    let before = journal_headers(&dir).len();
+    let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{},"branch":"main","agentPrincipal":"human:root"}"#
+        .replace('\n', " ");
+    let found = c.ask("server/discover", &format!("{{{meta}}}"));
+    assert_eq!(text_at(&found, &["_meta", "branch"]).unwrap(), "agent/claude/1");
+    let mut call = |tool: &str, args: &str| {
+        let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{args},{meta}}}"#));
+        assert_eq!(text_at(&reply, &["resultType"]).unwrap(), "complete");
+        text_at(&reply, &["structuredContent", "outcome"]).unwrap()
+    };
+    assert_eq!(call("project_create_group", r#"{"name":"mine","principal":"human:root"}"#), "committed");
+    assert_eq!(call("journal_verify_chain", "{}"), "computed");
+    // Adopting its own work is not something an agent's tool does.
+    let promoted = call("journal_request_promote_branch", r#"{"source":"agent/claude/1","target":"main"}"#);
+    assert_ne!(promoted, "committed");
+    c.end().unwrap();
+
+    let headers = journal_headers(&dir);
+    assert!(headers.len() > before);
+    for entry in &headers[before..] {
+        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/1");
+        assert_eq!(text_at(entry, &["principal", "kind"]).unwrap(), "agent");
+    }
 }
 
 /// A name that leaves nothing for a branch is refused at the start, and a client cannot name one.

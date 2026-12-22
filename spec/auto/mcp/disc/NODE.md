@@ -91,6 +91,7 @@ Makes every projectable command a server profile serves reachable even though on
 
 ## Open questions
 
+- **AC-7 is not met:** `fid tools ...` does not exist. The four commands are only in the surface that `fid mcp` builds for itself; the command line needs them in the workspace registry, which changes the manifest digest. `StandaloneDisclosure` has the behaviour. All other criteria have passing tests, so `built_in` waits for this one.
 - Domain name `tools` is chosen here (the `mcp` name would collide with the `fid mcp` host subcommand, and `agent` is the AGENT domain's namespace). `CORE.REG` should confirm no other node claims `tools`.
 - Cross-domain: `registry.list_commands@1` and `registry.describe_command@1` (`CORE.REG.QRY`, R0) are themselves exposed on MCP and return M1, S1 and A0 commands, which conflicts with REQ-AUTO.MCP-002 ("no server shall list or describe" them). Either `CORE.REG.QRY` filters by principal kind or `AUTO.MCP.SRV` profiles must exclude the `registry` domain; this node does not reuse them.
 - Client support for list-changed notifications varies [unverified]; for clients without it, the agent must reconnect to see enabled tools. A W1/W2 dispatcher fallback is not offered (CONSTITUTION §3.1).

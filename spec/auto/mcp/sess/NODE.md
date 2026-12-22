@@ -12,6 +12,7 @@ claimed_by:
 satisfies: [REQ-AUTO.MCP-009, REQ-AUTO.MCP-011, REQ-AUTO.MCP-013]
 covers: []
 depends_on: [AUTO.MCP.PROJ, AUTO.SURF.JOBS, CORE.BUS]
+built_in: [fid-mcp]
 side_effect: R0
 determinism: N
 cli: [fid mcp]
@@ -90,7 +91,9 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 
 ## Open questions
 
-- None.
+- **AC-10 evidence** (2026-12-22, by hand): `fixtures/mcp/interop.py` with the official Python client 2.4.0, and the official TypeScript client 2.6.0, against the debug `fid mcp` on a project. Each spoke 2026-07-28 by default and 2025-11-25 when told to, listed tools and completed calls. A client of 2025-06-18 is covered by the project's own test only.
+- **Conformance:** `make_modern.py --schema` checks the expected answers of AC-6 against the published JSON Schema (13 of 13). The schema is not kept in this repository.
+- A command inside the bus cannot be interrupted, so a cancelled one that has begun still commits to the agent's branch. That needs a cancellation token in `CORE.BUS`.
 
 ## Children
 

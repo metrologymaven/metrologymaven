@@ -296,3 +296,5 @@ fixtures/journal/golden/** -text
 fixtures/pkg/content/redacted/** -text
 # AGENT.REDTEAM.VERDICT run sets: digested and compared byte for byte by make_fixtures.py --check.
 fixtures/agent/redteam/verdict/** -text
+# AUTO.MCP.SESS transcripts of revision 2026-07-28: compared byte for byte by make_modern.py --check.
+fixtures/mcp/modern*.jsonl -text
