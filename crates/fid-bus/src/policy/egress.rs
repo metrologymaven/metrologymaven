@@ -84,7 +84,7 @@ use fid_journal::EntryTime;
 use fid_registry::{CommandDef, DefError, Network};
 use fid_store::cas::{BlobStore, CasError, ChunkManifest, CHUNK_SIZE};
 use fid_store::settings::{
-    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
+    machine_settings_file, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
     SettingsRegistry, Sources,
 };
 use fid_types::{Digest, SideEffect};
@@ -571,16 +571,14 @@ impl Destinations {
     }
 
     /// The production path: reads [`DESTINATIONS_KEY`] from this machine's real settings
-    /// files, located by `fid_store::settings::machine_config_dir` (Windows
-    /// `%ProgramData%`, macOS `/Library/Application Support`, other Unix `/etc`, then
-    /// `fiducial/settings.json`) and `user_config_dir` for the user scope, whose values of
-    /// this key are ignored. Fails closed when the machine folder cannot be located; the
-    /// caller then uses [`Destinations::default`] (none).
+    /// files, located by `fid_store::settings::machine_settings_file` (never through the
+    /// environment, which a caller controls) and `user_config_dir` for the user scope, whose values of
+    /// this key are ignored. Fails closed when the machine settings may not be read (always so on
+    /// Windows for now); the caller then uses [`Destinations::default`] (none).
     pub fn from_machine_settings() -> Result<(Destinations, Vec<SettingWarning>), DestinationsError> {
         let os = std::env::consts::OS;
         let env = |k: &str| std::env::var_os(k);
-        let machine_path = machine_config_dir(os, env)
-            .ok_or_else(|| DestinationsError("the machine settings folder is unknown".into()))?;
+        let machine_path = machine_settings_file().map_err(|e| DestinationsError(e.to_string()))?;
         // The user scope may not hold this key; when its folder is unknown, an empty path is
         // read as a missing file.
         let user_path = user_config_dir(os, env).unwrap_or_default();

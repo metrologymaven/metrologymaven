@@ -45,7 +45,7 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
+use fid_store::settings::{machine_settings_file, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
@@ -239,11 +239,12 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
 }
 
 /// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
-/// unreadable setting gives no roots, so every handle is refused (fail closed).
+/// unreadable setting, or a file that may not be read ([`machine_settings_file`]), gives no roots, so
+/// every handle is refused (fail closed).
 pub fn roots_from_settings() -> Roots {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
+    let (Some(user), Ok(machine)) = (user_config_dir(os, env), machine_settings_file()) else {
         return Roots::default();
     };
     let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {

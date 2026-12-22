@@ -37,6 +37,7 @@ use fid_project::SystemSource;
 use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
 use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
+use fid_store::settings::{machine_settings_file, MachineSettingsRefused};
 use fid_store::Store;
 use std::fmt;
 use std::fs::TryLockError;
@@ -170,21 +171,23 @@ fn event(name: &str, body: CValue) -> Result<Event, BusError> {
     Ok(Event::new(EventType::new(name)?, body))
 }
 
+fn no_root(file: Result<PathBuf, MachineSettingsRefused>) -> String {
+    match file {
+        Ok(file) => format!(
+            "no folder is approved on this computer; an administrator approves one with the setting bus.fs_roots in \
+             {} (docs/cli/first-project.md)",
+            file.display()
+        ),
+        Err(refused) => format!("no folder can be approved on this computer: {refused}"),
+    }
+}
+
 /// A refusal because no folder is approved yet says who can approve one, and where: without that a
 /// first project cannot be made. Every other error stays as it is.
 pub(crate) fn with_first_root_hint(e: BusError, roots: &Roots) -> BusError {
     match e {
         BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() => {
-            let os = std::env::consts::OS;
-            let file = fid_store::settings::machine_config_dir(os, |k| std::env::var_os(k));
-            let file = file.map_or_else(|| "the machine settings file".to_owned(), |p| p.display().to_string());
-            BusError::Policy(
-                PolicyReason::BadRoot,
-                Detail::new(&format!(
-                    "no folder is approved on this computer; an administrator approves one with the setting \
-                     bus.fs_roots in {file} (docs/cli/first-project.md)"
-                )),
-            )
+            BusError::Policy(PolicyReason::BadRoot, Detail::new(&no_root(machine_settings_file())))
         }
         e => e,
     }
@@ -390,4 +393,23 @@ pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusErr
 pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     free(set, &parts.free)?;
     register(set, &OF_A_PROJECT, &parts.free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On a system where the machine settings are not read, the refusal does not send the reader to the
+    /// administrator for something that would have no effect.
+    #[test]
+    fn a_first_project_says_why_no_folder_can_be_approved() {
+        let file = PathBuf::from("/base/fiducial/settings.json");
+        assert!(no_root(Ok(file.clone())).contains("bus.fs_roots in /base/fiducial/settings.json"));
+        let text = no_root(Err(MachineSettingsRefused::OwnerUnchecked(file)));
+        let e = BusError::Policy(PolicyReason::BadRoot, Detail::new(&text));
+        let shown = format!("{e:?}");
+        assert!(shown.contains("/base/fiducial/settings.json are not used on Windows yet"), "{shown}");
+        assert!(shown.contains("an administrator can write them"), "cut off: {shown}");
+        assert!(!shown.contains("approves one"), "{shown}");
+    }
 }

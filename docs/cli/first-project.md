@@ -10,7 +10,9 @@ Choose the folder that will hold your projects, and create it. Then add it to th
 |---|---|
 | Linux | `/etc/fiducial/settings.json` |
 | macOS | `/Library/Application Support/fiducial/settings.json` |
-| Windows | `%ProgramData%\fiducial\settings.json` |
+| Windows | `C:\ProgramData\fiducial\settings.json`, or where Windows itself has its program data folder. The variable `ProgramData` does not change it. **Not used yet**, see below |
+
+**Windows:** `fid` does not read this file yet, so no folder can be approved there and no project can be made. An ordinary user can create that folder too, and `fid` cannot yet check who did.
 
 ```json
 {

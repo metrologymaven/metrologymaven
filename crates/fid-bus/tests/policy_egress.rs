@@ -1240,7 +1240,9 @@ fn destinations_come_from_the_machine_settings_file() {
 
     // On a CI runner there is no machine settings file: the result is empty or an error,
     // never a destination from anywhere else.
-    if let Ok((d, _)) = Destinations::from_machine_settings() {
+    let real = Destinations::from_machine_settings();
+    assert!(!cfg!(windows) || real.is_err(), "on Windows the file is not read while its owner is unchecked");
+    if let Ok((d, _)) = real {
         assert!(d.lookup("upload").map_or(true, |x| x.target() != UPLOAD_URL), "nothing from the test files");
     }
 }

@@ -58,7 +58,10 @@ pub use commands::{
     SettingsCtx, SettingsJournal, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
 };
 pub use decl::{DeclError, SettingDecl, SettingSource, SettingsRegistry, MANIFEST_FORMAT};
-pub use files::{machine_config_dir, user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
+pub use files::{
+    machine_config_dir, machine_settings_file, user_config_dir, FileStore, MachineSettingsRefused, FILE_FORMAT,
+    MAX_FILE_BYTES, SETTINGS_FILE,
+};
 pub use resolve::{resolve, Resolved, Sources};
 pub use table::{decode_record, encode_record, stage_project_value, ProjectTable, ProjectValues, Staged};
 

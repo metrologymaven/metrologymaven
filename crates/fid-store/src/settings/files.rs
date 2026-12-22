@@ -50,15 +50,78 @@ pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Opti
     Some(base.join(APP_DIR).join(SETTINGS_FILE))
 }
 
-/// The machine settings file for `os`: Windows `%ProgramData%`; macOS
-/// `/Library/Application Support`; other Unix `/etc`; then `fiducial/settings.json`.
-pub fn machine_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let base = match os {
-        "windows" => env("ProgramData").map(PathBuf::from).and_then(|p| absolute(os, p)),
-        "macos" | "ios" => Some(PathBuf::from("/Library/Application Support")),
-        _ => Some(PathBuf::from("/etc")),
-    }?;
-    Some(base.join(APP_DIR).join(SETTINGS_FILE))
+/// The machine settings file of this computer: Windows, `fiducial/settings.json` in the folder that
+/// the system gives as its `ProgramData` folder; macOS, in `/Library/Application Support`; other
+/// Unix, in `/etc`. `None` if Windows does not name the folder, and then there are no machine
+/// settings and nothing that they would allow.
+///
+/// It takes no environment lookup, because the file holds what only an administrator may decide: the
+/// approved folders and the destinations that data may be sent to. A caller who can set a variable
+/// of the process must not be able to point it at a file of their own.
+///
+/// This only names the file. What reads it takes [`machine_settings_file`].
+pub fn machine_config_dir() -> Option<PathBuf> {
+    Some(machine_base()?.join(APP_DIR).join(SETTINGS_FILE))
+}
+
+/// Why the machine settings are not read. The text is for a person, and names the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MachineSettingsRefused {
+    /// The system does not say where the folder is.
+    UnknownFolder,
+    /// Nothing here can tell who may write the file. On Windows a user who is no administrator may
+    /// create a folder in the `ProgramData` folder, so the file may be their own.
+    OwnerUnchecked(PathBuf),
+}
+
+impl std::fmt::Display for MachineSettingsRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            MachineSettingsRefused::UnknownFolder => {
+                f.write_str("the system does not say where the machine settings are, so none are used")
+            }
+            MachineSettingsRefused::OwnerUnchecked(path) => write!(
+                f,
+                "the machine settings {} are not used on Windows yet: this version cannot check that only an \
+                 administrator can write them",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MachineSettingsRefused {}
+
+/// The machine settings file to read, if what it says can be trusted to come from an administrator.
+/// On Linux and macOS its folder is one that only an administrator can write. On Windows that has to
+/// be checked for each file, and until the check exists the answer is a refusal, also for a file that
+/// is in order.
+pub fn machine_settings_file() -> Result<PathBuf, MachineSettingsRefused> {
+    readable(std::env::consts::OS, machine_config_dir())
+}
+
+fn readable(os: &str, file: Option<PathBuf>) -> Result<PathBuf, MachineSettingsRefused> {
+    let file = file.ok_or(MachineSettingsRefused::UnknownFolder)?;
+    if os == "windows" {
+        return Err(MachineSettingsRefused::OwnerUnchecked(file));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn machine_base() -> Option<PathBuf> {
+    use known_folders::{get_known_folder_path, KnownFolder};
+    get_known_folder_path(KnownFolder::ProgramData).filter(|p| p.is_absolute())
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn machine_base() -> Option<PathBuf> {
+    Some(PathBuf::from("/Library/Application Support"))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+fn machine_base() -> Option<PathBuf> {
+    Some(PathBuf::from("/etc"))
 }
 
 /// What reading a settings file gave.
@@ -282,4 +345,28 @@ pub(crate) fn value_bytes(v: &CValue) -> Result<Vec<u8>, String> {
         return Err(format!("value is larger than {MAX_VALUE_BYTES} bytes"));
     }
     Ok(b)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_settings_are_not_read_where_their_owner_is_unknown() {
+        let file = PathBuf::from("/base/fiducial/settings.json");
+        assert_eq!(readable("linux", Some(file.clone())), Ok(file.clone()));
+        assert_eq!(readable("macos", Some(file.clone())), Ok(file.clone()));
+        let refused = readable("windows", Some(file.clone())).unwrap_err();
+        assert_eq!(refused, MachineSettingsRefused::OwnerUnchecked(file));
+        assert!(refused.to_string().contains("/base/fiducial/settings.json are not used on Windows yet"));
+        assert_eq!(readable("linux", None), Err(MachineSettingsRefused::UnknownFolder));
+        assert_eq!(readable("windows", None), Err(MachineSettingsRefused::UnknownFolder));
+    }
+
+    /// The real answer on this system. On Windows this holds until the owner is checked.
+    #[test]
+    fn machine_settings_of_this_system() {
+        assert_eq!(machine_settings_file().is_ok(), !cfg!(windows));
+    }
 }
