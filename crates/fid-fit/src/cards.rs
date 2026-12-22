@@ -625,6 +625,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
   "A side or a requested corner arc without enough points: UnderSampled with the number of the segment.",
   "A free corner radius that is not positive or reaches half the width (a slot): ill_conditioned (measure corner_radius).",
   "Rounded corners fitted as sharp ones, or the reverse: large residuals at the corners.",
@@ -643,6 +644,7 @@ references = [
 determinism = "D0"
 input_arity = "1"
 failure_modes = [
+  "Points near a corner can count for either segment, so there can be several local minima. Above a root mean square distance of 0.001 of the shorter half side the fit starts again from twelve neighbouring shapes, at most four rounds; that is evidence and no proof of the least sum.",
   "A side or an end without enough points: UnderSampled with the number of the segment.",
   "A nearly round slot, whose direction is undefined: ill_conditioned (measure length_over_width).",
   "Outliers far beyond the outline shift the bounding boxes of the start and pull the fit, as in every least-squares fit.",
