@@ -312,6 +312,8 @@ pub struct CliTree {
     /// The result schemas of the manifest by command ID, for the units of the readable output
     /// ([`crate::units`]). They are not part of the file; a tree without them shows fewer units.
     pub results: Arc<BTreeMap<String, CValue>>,
+    /// The parameters that mean an entity, from the same manifest ([`crate::names`]).
+    pub refs: Arc<crate::names::Refs>,
     /// The units of the readable text, those of the user (`I18N.UNITS.PREF`).
     pub units: Units,
     /// The columns of the terminal that the answer goes to; `None` for a pipe or a file ([`crate::show`]).
@@ -336,15 +338,21 @@ impl CliTree {
         let CValue::Obj(mut top) = manifest else { return Err(bad("the manifest is not an object")) };
         let Some(CValue::Arr(commands)) = top.remove("commands") else { return Err(bad("there are no commands")) };
         let mut results = BTreeMap::new();
+        let mut refs = BTreeMap::new();
         for command in commands {
             let CValue::Obj(mut c) = command else { return Err(bad("a command is not an object")) };
+            if let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(schema)) =
+                (c.get("id"), c.get("major"), c.get("params_schema"))
+            {
+                refs.insert(format!("{id}@{major}"), crate::names::refs_of(schema));
+            }
             if let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(schema)) =
                 (c.remove("id"), c.remove("major"), c.remove("result_schema"))
             {
                 results.insert(format!("{id}@{major}"), schema);
             }
         }
-        Ok(CliTree { results: Arc::new(results), ..self })
+        Ok(CliTree { results: Arc::new(results), refs: Arc::new(refs), ..self })
     }
 
     /// Looks up a command by `(domain, verb-object)`.
@@ -596,6 +604,7 @@ pub fn build(p: &Projection) -> Result<(CliTree, Vec<CommandId>), CliTreeError> 
         manifest_digest: p.manifest_digest,
         domains,
         results: Arc::default(),
+        refs: Arc::default(),
         units: Units::default(),
         terminal: None,
     };
@@ -630,7 +639,15 @@ pub fn parse_tree(bytes: &[u8]) -> Result<CliTree, CliTreeError> {
         }
         domains.insert(dom.clone(), cmds);
     }
-    Ok(CliTree { schema, manifest_digest, domains, results: Arc::default(), units: Units::default(), terminal: None })
+    Ok(CliTree {
+        schema,
+        manifest_digest,
+        domains,
+        results: Arc::default(),
+        refs: Arc::default(),
+        units: Units::default(),
+        terminal: None,
+    })
 }
 
 /// Result of resolving CLI arguments against a [`CliTree`].

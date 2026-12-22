@@ -22,6 +22,7 @@ pub mod exit;
 pub mod gate;
 mod geo_args;
 mod help;
+pub mod names;
 pub mod output;
 mod scan_args;
 pub mod show;

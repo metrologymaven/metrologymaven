@@ -381,7 +381,7 @@ fn label(key: &str) -> String {
     sanitize(key).split('_').enumerate().map(word).collect::<Vec<_>>().join(" ")
 }
 
-fn is_id(s: &str) -> bool {
+pub(crate) fn is_id(s: &str) -> bool {
     s.len() == 36
         && s.bytes()
             .enumerate()

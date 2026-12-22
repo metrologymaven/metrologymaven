@@ -376,7 +376,7 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         transport.as_mut(),
         invocation,
         &view,
-        (json, reserved.si, reserved.ids),
+        (json, &reserved),
         (d.version, d.timeout),
         argv,
         clock,

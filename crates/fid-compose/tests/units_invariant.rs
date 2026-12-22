@@ -8,7 +8,7 @@ mod computer;
 
 use common::text_at;
 use computer::Computer;
-use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_surface::ErrorCode;
 
 const MAP: &str = r#"{"schema":"colmap@1","id":"example.results","version":"1.0.0","layout":"long",
@@ -129,27 +129,6 @@ fn no_unit_changes_a_value_or_a_decision() {
     }
 }
 
-/// The parameters of the one call in the project whose text has `part`, as the journal keeps them.
-fn kept(pc: &Computer, part: &str) -> String {
-    fn walk(dir: &std::path::Path, found: &mut Vec<String>, part: &str) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(&path, found, part);
-            } else {
-                let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
-                found.extend(Some(text).filter(|t| t.contains(part)));
-            }
-        }
-    }
-    let mut found = vec![];
-    walk(&pc.base.join("work/p/blobs"), &mut found, part);
-    assert_eq!(found.len(), 1, "{found:?}");
-    // Without the IDs and salts, which are new in each project.
-    let CValue::Obj(mut call) = parse(found.remove(0).as_bytes()).unwrap() else { panic!() };
-    json(&call.remove("args").unwrap())
-}
-
 /// `I18N.UNITS.INPUT` AC-1 to AC-3.
 #[test]
 fn what_is_typed_stays_as_it_was_typed() {
@@ -162,7 +141,7 @@ fn what_is_typed_stays_as_it_was_typed() {
         let (code, why) = pc.no(&[&point[..], &["--x", "1", "--y", "0", "--z", "0"]].concat());
         assert!(code == ErrorCode::UsageError && why.contains("Say the unit: 1mm or 1in"), "{why}");
         assert_eq!(pc.entries(), before);
-        kept(&pc, "1.000")
+        pc.kept("1.000")
     };
     let typed = entry(("in", "rad"));
     assert!(typed.contains(r#"{"unit":"in","value":"1.000"}"#), "{typed}");

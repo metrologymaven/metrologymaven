@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-cli]
 satisfies: [REQ-AUTO.CLI-010]
 covers: []
 depends_on: [AUTO.CLI.DISPATCH, AUTO.CLI.TARGET, CORE.PRJ.TREE]

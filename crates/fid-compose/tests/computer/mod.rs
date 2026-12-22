@@ -159,16 +159,50 @@ impl Computer {
         text
     }
 
-    /// [`Computer::read`] of a command whose `--params -` reads `document`.
-    pub fn read_with(&self, document: &str, args: &[&str]) -> String {
+    fn with_document(&self, document: &str, args: &[&str]) -> std::process::Output {
         use std::io::Write;
         let mut command = self.command(Some("root:work/p"), &[args, &["--params", "-"]].concat());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(document.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// [`Computer::read`] of a command whose `--params -` reads `document`.
+    pub fn read_with(&self, document: &str, args: &[&str]) -> String {
+        let out = self.with_document(document, args);
         let (text, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "{args:?}: {text}{err}");
         text
+    }
+
+    /// What such a command says that is refused.
+    pub fn refused_with(&self, document: &str, args: &[&str]) -> String {
+        let out = self.with_document(document, args);
+        assert!(!out.status.success(), "{args:?}");
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    }
+
+    /// The parameters of the one call in the project whose text has `part`, as the journal keeps them,
+    /// without the IDs and salts of the entry, which are new in each project.
+    pub fn kept(&self, part: &str) -> String {
+        fn walk(dir: &Path, found: &mut Vec<String>, part: &str) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found, part);
+                } else {
+                    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                    let call = fid_canon::parse(text.as_bytes()).ok();
+                    let args = call.and_then(|c| if let CValue::Obj(mut c) = c { c.remove("args") } else { None });
+                    let args = args.map(|a| String::from_utf8(fid_canon::to_canonical_bytes(&a).unwrap()).unwrap());
+                    found.extend(args.filter(|t| t.contains(part)));
+                }
+            }
+        }
+        let mut found = vec![];
+        walk(&self.base.join("work/p/blobs"), &mut found, part);
+        assert_eq!(found.len(), 1, "{found:?}");
+        found.remove(0)
     }
 
     /// What a person sees of a command on that project at a terminal of 110 columns.

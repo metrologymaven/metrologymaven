@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use fid_canon::CValue;
 use fid_surface::jobs::{
-    BusEvent, BusRequest, BusTransport, KeySource, MonotonicClock, ProgressSubscriber, SendError, State, Tracker,
+    BusEvent, BusRequest, BusTransport, KeySource, MonotonicClock, ProgressSubscriber, SendError, State, Tracker, Uuid,
 };
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode, JsonTypes};
@@ -122,6 +122,7 @@ fn filter_tree(tree: &CliTree, keep: impl Fn(&CliCommand, &CliMajor) -> bool) ->
         manifest_digest: tree.manifest_digest,
         domains,
         results: tree.results.clone(),
+        refs: tree.refs.clone(),
         units: tree.units,
         terminal: tree.terminal,
     }
@@ -473,6 +474,8 @@ pub struct ReservedFlags {
     pub si: bool,
     /// IDs in the tables of the readable output ([`crate::show`]).
     pub ids: bool,
+    /// The parameters that were typed, and not given in a JSON document.
+    pub typed: BTreeSet<String>,
 }
 
 /// What the pre-send steps hand to the tracker (Design: `Invocation`).
@@ -725,6 +728,7 @@ pub fn prepare(
         }
     }
     let typed: BTreeSet<String> = values.keys().cloned().collect();
+    reserved.typed.clone_from(&typed);
     if let Some(source) = &reserved.params {
         let doc = match parser.read_params(source) {
             Ok(d) => d,
@@ -829,24 +833,36 @@ pub fn run<C: MonotonicClock, K: KeySource>(
     let (invocation, form, view) = match prepare(d.tree, kind, argv, d.args, d.gate) {
         Prepared::Render { outcome, tree } => return crate::render_outcome(&tree, d.version, outcome, stdout, stderr),
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
-        Prepared::Send { invocation, json, view, reserved } => (invocation, (json, reserved.si, reserved.ids), view),
+        Prepared::Send { invocation, json, view, reserved } => (invocation, (json, reserved), view),
     };
-    deliver(target, invocation, &view, form, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
+    deliver(
+        target,
+        invocation,
+        &view,
+        (form.0, &form.1),
+        (d.version, d.timeout),
+        argv,
+        clock,
+        keys,
+        progress,
+        stdout,
+        stderr,
+    )
 }
 
 /// The send and the answer of a prepared invocation over `target`, which is open. The answer is JSON,
-/// or readable text, if wanted in SI and with IDs. `of` is the
+/// or readable text as `flags` say. `of` is the
 /// version of the program and the deadline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
     target: &mut dyn TargetTransport,
-    invocation: Invocation,
+    mut invocation: Invocation,
     view: &CliTree,
-    (json, si, ids): (bool, bool, bool),
+    (json, flags): (bool, &ReservedFlags),
     of: (&str, Duration),
     argv: &[String],
     clock: C,
-    keys: K,
+    mut keys: K,
     progress: &mut dyn ProgressSubscriber,
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
@@ -866,15 +882,77 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             ));
         }
     }
+    let refs = view.refs.get(id.as_str());
+    if crate::names::asks(refs, &flags.typed, &invocation.params) {
+        let all = match all_elements(target, &clock, &mut keys, timeout) {
+            Ok(all) => all,
+            // For example that no project is open: the answer is that of the lookup, to this command.
+            Err(mut refused) => {
+                refused.command_id = id.as_str().to_string();
+                return Output::new(json, stdout, stderr).finish(&target.advice().on(*refused));
+            }
+        };
+        match crate::names::resolve(refs, &flags.typed, &mut invocation.params, &all) {
+            Ok(said) => {
+                let mut out = Output::new(json, stdout, stderr);
+                said.iter().for_each(|line| out.log(line));
+            }
+            Err(why) => {
+                return Output::new(json, stdout, stderr).finish(&usage(&id, format!("{why}; nothing was run")))
+            }
+        }
+    }
     let envelope = send(target, clock, keys, progress, invocation, timeout);
     let envelope = target.advice().on(envelope);
     if is_absent_answer(&envelope) {
         let (outcome, tree) = absent_refusal(view, &id, argv);
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
-    let people = view.terminal.map(|width| People { width, ids, next: next_step(view, &envelope) });
+    let people = view.terminal.map(|width| People { width, ids: flags.ids, next: next_step(view, &envelope) });
     let out = Output::new(json, stdout, stderr).for_people(people);
-    if si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)
+    if flags.si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)
+}
+
+/// The elements of the open project, for the names that were typed.
+fn all_elements<C: MonotonicClock, K: KeySource>(
+    target: &mut dyn TargetTransport,
+    clock: &C,
+    keys: &mut K,
+    timeout: Duration,
+) -> Result<Vec<crate::names::Element>, Box<Envelope>> {
+    /// Lends the clock and the keys, which the call itself needs too.
+    struct Lent<T>(T);
+    impl<C: MonotonicClock> MonotonicClock for Lent<&C> {
+        fn now(&self) -> Duration {
+            self.0.now()
+        }
+    }
+    impl<K: KeySource> KeySource for Lent<&mut K> {
+        fn next_key(&mut self) -> Uuid {
+            self.0.next_key()
+        }
+    }
+    let broken = |why: &str| Box::new(Envelope::failed(crate::names::LIST, ErrorCode::InternalError, why, None));
+    let Ok(command_id) = CommandId::parse(crate::names::LIST) else { return Err(broken("no such command")) };
+    let mut all = Vec::new();
+    let mut params = BTreeMap::new();
+    loop {
+        let list = Invocation { command_id: command_id.clone(), params: CValue::Obj(params.clone()), dry_run: false };
+        let answer = send(target, Lent(clock), Lent(&mut *keys), &mut (), list, timeout);
+        if answer.error.is_some() {
+            return Err(Box::new(answer));
+        }
+        let page = answer.result.as_ref().and_then(crate::names::elements);
+        let Some((page, next)) = page else { return Err(broken("the elements could not be listed")) };
+        all.extend(page);
+        // A token that does not go on would never end.
+        match next.map(CValue::Str) {
+            Some(next) if params.get("page_token") != Some(&next) => {
+                params.insert("page_token".to_string(), next);
+            }
+            _ => return Ok(all),
+        }
+    }
 }
 
 /// REQ-001: exactly one invocation through the tracker; waits for its final envelope.
