@@ -185,6 +185,8 @@ pub enum NotDecidableReason {
     ExclusionNotAccepted,
     /// A rule is bound, but another face is near and which side the points are on was not measured.
     SideNotMeasured,
+    /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
+    PointsSwapped,
 }
 
 impl NotDecidableReason {
@@ -200,6 +202,7 @@ impl NotDecidableReason {
             NotDecidableReason::TooFewPointsLeft => "too_few_points_left",
             NotDecidableReason::ExclusionNotAccepted => "exclusion_not_accepted",
             NotDecidableReason::SideNotMeasured => "side_not_measured",
+            NotDecidableReason::PointsSwapped => "points_swapped",
         }
     }
 
@@ -231,6 +234,9 @@ impl NotDecidableReason {
             NotDecidableReason::SideNotMeasured => {
                 "Another face of the part is near this place, and the program only guessed which side the measured \
                  points are on."
+            }
+            NotDecidableReason::PointsSwapped => {
+                "A measured point is missing on this face and another face has one too many, so that one can belong here."
             }
         }
     }

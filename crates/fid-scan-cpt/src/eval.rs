@@ -52,6 +52,12 @@ const HELP_SIDE: &str =
      the position of the scanner with cloud orient-normals --origin, use a scan file with normals, scan again \
      with a scanner that stores its position, or use a smaller search radius";
 
+/// What helps where a point can have come from this face to another.
+const HELP_SWAPPED: &str =
+    "look at the points that points_outside.swapped names: each lies on another face where this one has a hole. If \
+     it is an outlier, exclude it by name with a reason; else scan the place again, or give the position of the \
+     scanner with cloud orient-normals --origin";
+
 pub(crate) struct Item {
     pub char: CharId,
     /// The element that holds the latest result: the characteristic's own ID.
@@ -613,6 +619,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                             doubt = Some(NotDecidableReason::PointsOutsideTolerance);
                         } else if item.outside.as_ref().is_some_and(|o| o.side_guessed) {
                             doubt = Some(NotDecidableReason::SideNotMeasured);
+                        } else if beside.is_some_and(|o| o.swapped > 0) {
+                            doubt = Some(NotDecidableReason::PointsSwapped);
                         } else if left_out.is_some_and(|l| l.by != Principal::Human) {
                             doubt = Some(NotDecidableReason::ExclusionNotAccepted);
                         }
@@ -655,6 +663,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             }
             Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE),
             Some(NotDecidableReason::SideNotMeasured) => Some(HELP_SIDE),
+            Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED),
             _ => None,
         };
         let record = match left_out {

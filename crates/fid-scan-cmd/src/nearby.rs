@@ -66,7 +66,7 @@ pub struct Outside {
 impl Outside {
     /// Whether everything that was measured around the place speaks for the value there.
     pub fn proves(&self) -> bool {
-        self.count == 0 && !self.nothing_here && !self.gap && !self.side_guessed
+        self.count == 0 && !self.nothing_here && !self.gap && !self.side_guessed && self.swapped == 0
     }
 }
 /// The widest gap between the points of a face that still counts as measured, for a search radius.
@@ -668,6 +668,7 @@ impl Project {
                 let guessed = !sided && normals.iter().any(|(id, _)| id != root && self.side_guessed(*id));
                 let bare = !sided && later.is_empty();
                 let span = span(points);
+                let left_out = |i: u64| excluded.iter().any(|e| e.element == *root && (e.first..=e.last).contains(&i));
                 let source = Source { project: self, points, index, span, to, back, own, later: &later, guessed };
                 for ((probe, allowed), (found, cover)) in probes.iter().zip(out.iter_mut().zip(&mut covers)) {
                     let look = Look {
@@ -713,7 +714,7 @@ impl Project {
                             }
                         };
                         found.total += 1;
-                        if excluded.iter().any(|e| e.element == *root && (e.first..=e.last).contains(&i)) {
+                        if left_out(i) {
                             found.excluded += 1;
                             continue;
                         }
@@ -728,6 +729,11 @@ impl Project {
                         }
                     }
                     for p in swapped(&here, &others, basis.0) {
+                        if left_out(p.index) {
+                            found.total += 1;
+                            found.excluded += 1;
+                            continue;
+                        }
                         found.swapped += 1;
                         if found.swapped_points.len() < NAMED {
                             found.swapped_points.push((*root, p.index));

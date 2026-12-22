@@ -545,6 +545,15 @@ fn a_point_that_changed_its_face_is_named() {
         let swapped = field(field(row(&report, &point), "points_outside"), "swapped");
         assert!(num(field(swapped, "count")) >= 1., "{:?}", row(&report, &point));
         let named = format!("{}:{dent}", id(2));
-        assert!(list(field(swapped, "points")).iter().any(|p| string(p) == named), "{swapped:?}");
+        let points = list(field(swapped, "points"));
+        assert!(points.iter().any(|p| string(p) == named), "{swapped:?}");
+        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "points_swapped"));
+        assert!(string(field(row(&report, &point), "help")).contains("exclude it by name"));
+        // A person who looked at it can leave it out, and that is said.
+        let names: Vec<&str> = points.iter().map(string).collect();
+        let line = format!("{EVALUATE} {point} --actual {guessed} --excluded {}", names.join(","));
+        let report = w.run(&format!("{line} --exclusion-reason outlier")).unwrap();
+        assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
+        assert!(!matches!(field(row(&report, &point), "points_left_out"), V::Null));
     }
 }

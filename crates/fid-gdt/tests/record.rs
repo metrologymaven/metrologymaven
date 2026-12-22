@@ -299,6 +299,7 @@ fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
         (NotDecidableReason::TooFewPointsLeft, "too_few_points_left"),
         (NotDecidableReason::ExclusionNotAccepted, "exclusion_not_accepted"),
         (NotDecidableReason::SideNotMeasured, "side_not_measured"),
+        (NotDecidableReason::PointsSwapped, "points_swapped"),
     ] {
         let r = base().doubt(&rule, reason).finish().unwrap();
         assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));

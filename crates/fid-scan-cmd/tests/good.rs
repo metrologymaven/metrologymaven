@@ -128,6 +128,45 @@ fn study(walls: &[f64], noises: &[f64]) {
     }
 }
 
+/// What guessed normals cannot show: one point on the other face of a wall thicker than the reach, taken
+/// from this face. The search radius is so large that the hole it leaves is narrower than a gap. Counts the places that are still called good, by how regular the points lie.
+#[test]
+fn a_lone_point_on_the_other_face_is_seen_where_the_points_are_regular() {
+    let size = [0.02, 0.015, 0.003];
+    let mut rng = Rng(5);
+    for (jitter, most) in [(0., 0), (0.1, 0), (0.4, 3), (1., PLACES)] {
+        let mut at_places = Vec::new();
+        let (mut points, n) = (Vec::new(), (size[0] / STEP) as usize);
+        let rows = (size[1] / STEP) as usize;
+        for z in [size[2], 0.] {
+            for i in 0..n * rows {
+                let mut at = |i: usize| (i as f64 + 0.5 + jitter * (rng.uniform() - 0.5)) * STEP;
+                let (x, y) = (at(i % n), at(i / n));
+                points.push([x, y, z + 2e-6 * rng.normal()]);
+            }
+        }
+        for k in 0..PLACES {
+            let i = (10 + 11 * (k % 10)) + n * (12 + 14 * (k / 10));
+            let [x, y, _] = points[i];
+            at_places.push(Probe {
+                position: turned([x, y, size[2]]),
+                direction: turned([0., 0., 1.]),
+                search_radius: 0.002,
+                max_angle: std::f64::consts::FRAC_PI_4,
+            });
+            points[i][2] = 1e-6;
+        }
+        let mut p = Project::default();
+        p.elements.insert(id(1), nominal(size));
+        p.elements.insert(id(3), cloud(&points.iter().map(|q| turned(*q)).collect::<Vec<_>>()));
+        let guess = cli(&mut p, &format!("cloud estimate-normals --cloud {} --k 12", id(3))).unwrap().0[0];
+        let guess = cli(&mut p, &format!("cloud orient-normals --cloud {guess} --propagate --axis z")).unwrap().0[0];
+        let good = decided(&p, guess, &at_places);
+        println!("jitter {jitter}: {good} of {PLACES} lone points still called good");
+        assert!(good <= most, "{jitter}: {good}");
+    }
+}
+
 /// One triangle of an imported mesh is the wrong way round: the places beside it have no value, and the
 /// rest of the part is decided.
 #[test]
