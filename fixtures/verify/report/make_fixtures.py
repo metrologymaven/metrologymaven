@@ -337,6 +337,12 @@ def summary(r):
         o.append("replay      " + y["status"].replace("_", " "))
     else:
         o.append("replay      %s, %s, REP-1 %s" % (y["status"], count(len(y["results"]), "result", "results"), y["rep1_version"]))
+        # A kernel that is not the verifier's own says nothing about its maker.
+        origin = y.get("kernel", {}).get("origin")
+        if origin is None:
+            o.append("  no kernel was found")
+        elif origin != "bundled":
+            o.append("  the kernel is from the %s: nothing here says who made it" % origin)
         o += listed(["%s: %s%s" % (x["outcome"], safe(x["record_id"]), " (%s)" % safe(x["reason"]) if "reason" in x else "")
                      for x in y["results"] if x["outcome"] in ("DIVERGENT", "NOT_REPLAYABLE")])
     if r["limitations"]:

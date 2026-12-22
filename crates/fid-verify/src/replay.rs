@@ -1,0 +1,474 @@
+//! `verify.replay@1`: computes the results of a Result Package again and compares them (spec node `TRUST.REPLAY.RUN`).
+//! All of the work is in `fid_vreplay::run`; here are the command, its report and `fid-verify replay`.
+
+use crate::cli::Output;
+use crate::command::{error_bytes, VerifyError};
+use crate::report::{count, list, object, safe, text, ReplayKernel, ReplayStatus, TOOL_NAME, TOOL_VERSION};
+use fid_canon::{to_canonical_bytes, CValue};
+use fid_pkg::reader::{PackageOpener, PackageReader, PackageSource, ReadError};
+use fid_registry::{fid_command, fid_commands, FidSchema};
+use fid_types::Digest;
+use fid_vreplay::compare::{Rep1, MAX_TABLE_BYTES};
+use fid_vreplay::kart::{default_cache_dir, OfflineArtifactSource, Origin};
+use fid_vreplay::run::{run as run_package, Options, Replayed};
+use fid_vreplay::select::{MemberInfo, PackageError, PackageView, SelectError};
+use std::fmt::Write as _;
+use std::io::Read;
+use std::time::Duration;
+
+/// Command ID.
+pub const COMMAND_ID: &str = "verify.replay@1";
+/// MCP tool name.
+pub const MCP_TOOL: &str = "verify_replay";
+/// The first word of the command line.
+pub const SUBCOMMAND: &str = "replay";
+/// The folder with kernels beside the program.
+const KERNELS: &str = "kernels";
+
+/// Parameters of `verify.replay@1`.
+#[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplayParams {
+    #[fid(
+        description = "Handle of the Result Package (a file path on the CLI, a host-issued handle on MCP).",
+        min_length = 1,
+        max_length = 4096
+    )]
+    pub package: String,
+    #[fid(
+        description = "Handle of a REP-1 table (the bounds for EQUIVALENT) to use instead of the released one, which is in the program.",
+        min_length = 1,
+        max_length = 4096
+    )]
+    pub rep1_table: Option<String>,
+    #[fid(
+        pattern = "^[1-9][0-9]{0,6}(KiB|MiB|GiB)$",
+        description = "Most memory for the kernel, up to 4GiB. Default 1GiB."
+    )]
+    pub memory_limit: Option<String>,
+    #[fid(
+        pattern = "^(0|[1-9][0-9]{0,6})(ms|s)$",
+        description = "Most time for all calculations together. What is not compared by then is NOT_REPLAYABLE with BUDGET. Default 120s."
+    )]
+    pub time_budget: Option<String>,
+}
+
+/// Something that a replay does not show.
+#[derive(FidSchema, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayLimit {
+    #[fid(rename = "only_results_checked")]
+    OnlyResultsChecked,
+    #[fid(rename = "kernel_from_package")]
+    KernelFromPackage,
+    #[fid(rename = "kernel_from_cache")]
+    KernelFromCache,
+    #[fid(rename = "rep1_table_not_released")]
+    Rep1TableNotReleased,
+}
+
+impl ReplayLimit {
+    /// Wire string; stable.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReplayLimit::OnlyResultsChecked => "only_results_checked",
+            ReplayLimit::KernelFromPackage => "kernel_from_package",
+            ReplayLimit::KernelFromCache => "kernel_from_cache",
+            ReplayLimit::Rep1TableNotReleased => "rep1_table_not_released",
+        }
+    }
+
+    /// Text for people; may be reworded.
+    pub fn text(self) -> &'static str {
+        match self {
+            ReplayLimit::OnlyResultsChecked => {
+                "only value, uncertainty, decision and status of the results were compared: not what was measured or by which standard, and neither signatures nor the journal chain"
+            }
+            ReplayLimit::KernelFromPackage => {
+                "the kernel came with the package: the results agree with that program, and nothing here says who made it"
+            }
+            ReplayLimit::KernelFromCache => {
+                "the kernel came from the store of this computer, by the digest that the package names, and not with this verifier"
+            }
+            ReplayLimit::Rep1TableNotReleased => "the REP-1 table is not the released one",
+        }
+    }
+}
+
+/// A limit as the report holds it.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct ReplayLimitEntry {
+    #[fid(description = "For programs; stable.")]
+    pub code: ReplayLimit,
+    #[fid(description = "For people; may be reworded.")]
+    pub text: String,
+}
+
+/// The outcome of one result.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct ReplayedResult {
+    pub record_id: String,
+    pub outcome: ReplayStatus,
+    #[fid(description = "The first field that decided the outcome.")]
+    pub first_diff: Option<String>,
+    pub reason: Option<String>,
+    #[fid(description = "What is behind the reason, if there is more to say.")]
+    pub detail: Option<String>,
+    #[fid(description = "The value is within its bound of the decision limit (informative).")]
+    pub marginal: bool,
+}
+
+/// What `verify.replay@1` found.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[fid(description = "The results of a Result Package, computed again.")]
+pub struct ReplayReport {
+    #[fid(description = "The worst outcome of the results; NOT_REPLAYABLE if there is none.")]
+    pub package_outcome: ReplayStatus,
+    #[fid(description = "One entry per result, in the order of the package.")]
+    pub results: Vec<ReplayedResult>,
+    #[fid(description = "The kernel that computed. Absent if none was found.")]
+    pub kernel: Option<ReplayKernel>,
+    #[fid(description = "How many kernel calls the results need.")]
+    pub calls: u32,
+    #[fid(description = "How many of them gave the output that the journal has.")]
+    pub calls_same: u32,
+    pub rep1_version: String,
+    #[fid(pattern = "^sha256:[0-9a-f]{64}$")]
+    pub rep1_sha256: String,
+    #[fid(
+        description = "0 for IDENTICAL or EQUIVALENT, 4 for DIVERGENT, 8 for NOT_REPLAYABLE: as in the report of verify.package@1."
+    )]
+    pub exit_code: u8,
+    #[fid(description = "What this replay does not show, each at most once.")]
+    pub limitations: Vec<ReplayLimitEntry>,
+}
+
+// ------------------------------------------------------------------ running
+
+/// The package as the replay reads it.
+struct View<'a>(&'a mut PackageReader<Box<dyn PackageSource>>);
+
+impl PackageView for View<'_> {
+    fn evidence_tier(&self) -> String {
+        self.0.manifest().evidence_tier.as_str().to_string()
+    }
+
+    fn kernel_manifest_digest(&self) -> Digest {
+        self.0.manifest().kernel_manifest_digest
+    }
+
+    fn members(&self) -> Vec<MemberInfo> {
+        let info = |m: &fid_pkg::Member| MemberInfo { path: m.path.as_str().to_string(), sha256: m.sha256 };
+        self.0.manifest().members.iter().map(info).collect()
+    }
+
+    fn read_member(&mut self, path: &str, max_bytes: u64) -> Result<Option<Vec<u8>>, PackageError> {
+        let error = |e: ReadError| PackageError { code: e.code().to_string(), detail: e.to_string() };
+        self.0.read_member(path, max_bytes).map_err(error)
+    }
+}
+
+/// Kernels beside the program, and those the user has stored. Nothing is fetched.
+fn kernels() -> OfflineArtifactSource {
+    let beside = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(KERNELS)));
+    OfflineArtifactSource::with_dirs(beside, default_cache_dir())
+}
+
+/// Replays an opened package.
+pub(crate) fn replay_reader(
+    reader: &mut PackageReader<Box<dyn PackageSource>>,
+    rep1: &Rep1,
+    options: &Options,
+) -> Result<Replayed, SelectError> {
+    run_package(&mut View(reader), &kernels(), rep1, options)
+}
+
+/// The number before one of `units`, times its factor.
+fn measure(s: &str, units: &[(&str, u64)]) -> Option<u64> {
+    // A longer unit is before one that it ends with.
+    let (number, factor) = units.iter().find_map(|(u, f)| Some((s.strip_suffix(u)?, *f)))?;
+    let plain = (1..=7).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit());
+    let plain = plain && (number == "0" || !number.starts_with('0'));
+    number.parse::<u64>().ok().filter(|_| plain)?.checked_mul(factor)
+}
+
+fn options(p: &ReplayParams) -> Result<Options, VerifyError> {
+    let wrong = |m: &str| VerifyError::Params(m.to_string());
+    let memory = |s: &String| {
+        measure(s, &[("KiB", 1 << 10), ("MiB", 1 << 20), ("GiB", 1 << 30)])
+            .filter(|b| (1..=4 << 30).contains(b))
+            .ok_or_else(|| wrong("memory_limit is a whole number with KiB, MiB or GiB, up to 4GiB"))
+    };
+    let time = |s: &String| {
+        measure(s, &[("ms", 1), ("s", 1000)])
+            .map(Duration::from_millis)
+            .ok_or_else(|| wrong("time_budget is a whole number with ms or s, like 90s"))
+    };
+    Ok(Options {
+        memory_limit: p.memory_limit.as_ref().map(memory).transpose()?,
+        time_budget: p.time_budget.as_ref().map(time).transpose()?,
+        clock: None,
+    })
+}
+
+fn table(ctx: &dyn PackageOpener, handle: Option<&str>) -> Result<Rep1, VerifyError> {
+    let malformed = |e: fid_vreplay::compare::CompareError| VerifyError::Table(e.to_string());
+    let Some(handle) = handle else { return Rep1::embedded().map_err(malformed) };
+    let open = |e: String| VerifyError::Open(format!("REP-1 table: {e}"));
+    let mut bytes = Vec::new();
+    let source = ctx.open_package(handle).map_err(|e| open(e.to_string()))?;
+    // One byte more than allowed, so that a longer table is refused and not cut.
+    source.take(MAX_TABLE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| open(e.to_string()))?;
+    Rep1::load(&bytes).map_err(malformed)
+}
+
+#[fid_command(
+    id = "verify.replay",
+    major = 1,
+    title = "Replay package",
+    description = "Computes the results of a Result Package again from its points and compares value, uncertainty, decision and status with the package. The kernel runs without files, network, clock or environment, with limits on memory and time. Each result is IDENTICAL, EQUIVALENT, DIVERGENT or NOT_REPLAYABLE with a reason. Does not check signatures or the journal chain; verify.package does. Works offline.",
+    side_effect = R1,
+    mcp_projection = Exposed,
+    determinism = D0,
+    idempotency = Natural,
+    fs_effect = ReadRoot,
+    undo = NotUndoable,
+    preconditions = [],
+    effects = [],
+    algorithms = [],
+    exposure = [Cli, Mcp],
+    lifecycle(state = "active", since = "2026-12-22"),
+    web = Unavailable,
+    web_note = "Packages and kernels are opened from the local file system, which the web build cannot reach.",
+)]
+pub fn replay_package(ctx: &dyn PackageOpener, params: ReplayParams) -> Result<ReplayReport, VerifyError> {
+    let options = options(&params)?;
+    let rep1 = table(ctx, params.rep1_table.as_deref())?;
+    let mut reader = crate::command::open_package(ctx, &params.package)?;
+    let replayed = replay_reader(&mut reader, &rep1, &options).map_err(VerifyError::Replay)?;
+    Ok(report(&replayed))
+}
+
+fid_commands![replay_package];
+
+fn report(r: &Replayed) -> ReplayReport {
+    let whole = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    let result = |(r, detail): (&fid_vreplay::compare::ResultOutcome, &Option<String>)| ReplayedResult {
+        record_id: r.record_id.clone(),
+        outcome: ReplayStatus::of(r.outcome),
+        first_diff: r.first_diff.map(|f| f.as_str().to_string()),
+        reason: r.reason.as_ref().map(|r| r.to_wire()),
+        detail: detail.clone(),
+        marginal: r.marginal,
+    };
+    let origin = match r.kernel {
+        Some((_, Origin::Package)) => Some(ReplayLimit::KernelFromPackage),
+        Some((_, Origin::Cache)) => Some(ReplayLimit::KernelFromCache),
+        Some((_, Origin::Bundled)) | None => None,
+    };
+    let table = (!r.package.rep1_production).then_some(ReplayLimit::Rep1TableNotReleased);
+    let limits = [Some(ReplayLimit::OnlyResultsChecked), origin, table];
+    let package_outcome = ReplayStatus::of(r.package.outcome);
+    ReplayReport {
+        package_outcome,
+        results: r.package.results.iter().zip(&r.details).map(result).collect(),
+        kernel: r.kernel.map(|(d, o)| ReplayKernel { digest: d.to_string(), origin: o.as_str().to_string() }),
+        calls: whole(r.calls),
+        calls_same: whole(r.calls_same),
+        rep1_version: r.package.rep1_version.clone(),
+        rep1_sha256: r.package.rep1_digest.to_string(),
+        exit_code: package_outcome.exit_bit(),
+        limitations: limits
+            .into_iter()
+            .flatten()
+            .map(|l| ReplayLimitEntry { code: l, text: l.text().to_string() })
+            .collect(),
+    }
+}
+
+// ------------------------------------------------------------------ writing
+
+impl ReplayReport {
+    /// The JSON value.
+    pub fn to_value(&self) -> CValue {
+        let result = |r: &ReplayedResult| {
+            object([
+                ("record_id", Some(text(&r.record_id))),
+                ("outcome", Some(text(r.outcome.as_str()))),
+                ("first_diff", r.first_diff.as_deref().map(text)),
+                ("reason", r.reason.as_deref().map(text)),
+                ("detail", r.detail.as_deref().map(text)),
+                ("marginal", Some(CValue::Bool(r.marginal))),
+            ])
+        };
+        let limit =
+            |l: &ReplayLimitEntry| object([("code", Some(text(l.code.as_str()))), ("text", Some(text(&l.text)))]);
+        object([
+            ("package_outcome", Some(text(self.package_outcome.as_str()))),
+            ("results", Some(CValue::Arr(self.results.iter().map(result).collect()))),
+            ("kernel", self.kernel.as_ref().map(ReplayKernel::to_value)),
+            ("calls", Some(CValue::Num(f64::from(self.calls)))),
+            ("calls_same", Some(CValue::Num(f64::from(self.calls_same)))),
+            ("rep1_version", Some(text(&self.rep1_version))),
+            ("rep1_sha256", Some(text(&self.rep1_sha256))),
+            ("exit_code", Some(CValue::Num(f64::from(self.exit_code)))),
+            ("limitations", Some(CValue::Arr(self.limitations.iter().map(limit).collect()))),
+        ])
+    }
+
+    /// Canonical JSON (RFC 8785), without a final newline.
+    ///
+    /// # Errors
+    /// When the value has no canonical form, which a report always has.
+    pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, fid_canon::CanonError> {
+        to_canonical_bytes(&self.to_value())
+    }
+
+    /// A summary for people, in plain ASCII.
+    pub fn summary(&self) -> String {
+        let mut out = String::new();
+        let o = &mut out;
+        let _ = writeln!(o, "{TOOL_NAME} {TOOL_VERSION}, replay");
+        let _ = writeln!(o, "{} (exit code {})", self.package_outcome.as_str(), self.exit_code);
+        let _ = match &self.kernel {
+            Some(k) => writeln!(o, "kernel      {}, origin: {}", k.digest, k.origin),
+            None => writeln!(o, "kernel      none"),
+        };
+        let calls = count(self.calls as usize, "call", "calls");
+        let _ = writeln!(o, "journal     {} of {calls} gave the output that it has", self.calls_same);
+        let _ = writeln!(o, "results     {}, REP-1 {}", self.results.len(), safe(&self.rep1_version));
+        // What is wrong first, so that a long list cannot hide it.
+        let mut all: Vec<_> = self.results.iter().collect();
+        all.sort_by_key(|r| match r.outcome {
+            ReplayStatus::Divergent => 0,
+            ReplayStatus::Identical | ReplayStatus::Equivalent => 2,
+            _ => 1,
+        });
+        list(
+            o,
+            all.iter().map(|r| {
+                let field = r.first_diff.as_deref().map(|f| format!(", {f}")).unwrap_or_default();
+                let why = r.reason.as_deref().map(|r| format!(" ({})", safe(r))).unwrap_or_default();
+                let detail = r.detail.as_deref().map(|d| format!(": {}", safe(d))).unwrap_or_default();
+                format!("{}: {}{field}{why}{detail}", r.outcome.as_str(), safe(&r.record_id))
+            }),
+        );
+        let _ = writeln!(o, "limitations");
+        for l in &self.limitations {
+            let _ = writeln!(o, "  - {}", l.text);
+        }
+        out
+    }
+}
+
+/// The MCP tool: `Ok` holds the canonical report, `Err` a canonical `{"error": {...}}` object.
+pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+    if tool != MCP_TOOL {
+        return Err(error_bytes("mcp.unknown_tool", None, "unknown tool"));
+    }
+    let mut p = ReplayParams::default();
+    for (k, v) in crate::command::read_params(params)? {
+        let CValue::Str(v) = v else {
+            return Err(VerifyError::Params("every parameter is a string".to_string()).to_canonical_bytes());
+        };
+        match k.as_str() {
+            "package" => p.package = v,
+            "rep1_table" => p.rep1_table = Some(v),
+            "memory_limit" => p.memory_limit = Some(v),
+            "time_budget" => p.time_budget = Some(v),
+            _ => return Err(VerifyError::Params("unknown parameter".to_string()).to_canonical_bytes()),
+        }
+    }
+    let report = replay_package(opener, p).map_err(|e| e.to_canonical_bytes())?;
+    report.to_canonical_bytes().map_err(|e| VerifyError::Write(e.to_string()).to_canonical_bytes())
+}
+
+const USAGE: &str =
+    "usage: fid-verify replay <package> [--rep1-table <file>] [--memory-limit <size>] [--time-budget <time>] [--json]\n";
+const HELP: &str = "\
+Computes the results of a Result Package again from its points and compares them. Works offline. Does not check
+signatures or the journal chain: `fid-verify <package> --replay` does all of it.
+
+  --rep1-table <file>    other bounds for EQUIVALENT than the released ones
+  --memory-limit <size>  most memory for the kernel, like 512MiB; default 1GiB, at most 4GiB
+  --time-budget <time>   most time for all calculations, like 90s or 500ms; default 120s
+  --json                 print the whole report as JSON, or the error
+  --                     what follows is the package, even if it begins with a hyphen
+
+The kernel is a WebAssembly module that has the digest the package names. It is looked for in the package, in the
+folder `kernels` beside this program and in the store of the user. On every system it runs in an interpreter inside
+this program, which gives it no file, network, clock, random number or environment variable; the operating system
+adds no protection. A kernel from the package shows that the package agrees with itself, not who made the kernel.
+
+A package that is itself named `replay` is checked with: fid-verify ./replay
+
+Exit code: 0 the same results; 4 other results; 8 not all could be computed again. 64 damaged or malformed file, 65
+wrong arguments or a file that cannot be opened, 70 other error.
+";
+
+/// `fid-verify replay` with `args`, the words after it.
+pub fn run(opener: &dyn PackageOpener, args: &[&str]) -> Output {
+    let json = args.split(|a| *a == "--").next().unwrap_or_default().contains(&"--json");
+    let failed = |e: &VerifyError| crate::cli::failure(e, json);
+    if let ["--help" | "-h"] = args {
+        return Output { code: 0, stdout: format!("{USAGE}\n{HELP}").into_bytes(), stderr: Vec::new() };
+    }
+    let p = match read_args(args) {
+        Ok(p) => p,
+        Err(why) => {
+            let mut out = failed(&VerifyError::Params(why));
+            if !json {
+                out.stderr.extend_from_slice(USAGE.as_bytes());
+            }
+            return out;
+        }
+    };
+    let report = match replay_package(opener, p) {
+        Ok(r) => r,
+        Err(e) => return failed(&e),
+    };
+    let stdout = match json {
+        false => report.summary().into_bytes(),
+        true => match report.to_canonical_bytes() {
+            Ok(b) => [&b[..], b"\n"].concat(),
+            Err(e) => return failed(&VerifyError::Write(e.to_string())),
+        },
+    };
+    Output { code: report.exit_code, stdout, stderr: Vec::new() }
+}
+
+fn read_args(args: &[&str]) -> Result<ReplayParams, String> {
+    let mut p = ReplayParams::default();
+    let mut package = None;
+    let (mut json, mut only_names) = (false, false);
+    let mut it = args.iter().copied();
+    while let Some(a) = it.next() {
+        let slot = match a {
+            _ if only_names || !a.starts_with('-') => {
+                if package.replace(a).is_some() {
+                    return Err("more than one package".to_string());
+                }
+                continue;
+            }
+            "--" => {
+                only_names = true;
+                continue;
+            }
+            "--json" if !std::mem::replace(&mut json, true) => continue,
+            "--json" => return Err("--json is there twice".to_string()),
+            "--rep1-table" => &mut p.rep1_table,
+            "--memory-limit" => &mut p.memory_limit,
+            "--time-budget" => &mut p.time_budget,
+            _ => return Err(format!("unknown option {a}")),
+        };
+        match it.next() {
+            Some(v) if !v.starts_with('-') => {
+                if slot.replace(v.to_string()).is_some() {
+                    return Err(format!("{a} is there twice"));
+                }
+            }
+            _ => return Err(format!("{a} needs a value")),
+        }
+    }
+    p.package = package.ok_or("no package given")?.to_string();
+    Ok(p)
+}

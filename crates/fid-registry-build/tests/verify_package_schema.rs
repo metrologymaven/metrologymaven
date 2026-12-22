@@ -74,3 +74,25 @@ fn the_list_of_files_fits_its_schema() {
     let files = list::list_files(&Roots::open(&[golden]).unwrap(), list::ListParams::default()).unwrap();
     result.evaluate(&fid_canon::parse(&files.to_canonical_bytes()).unwrap(), &NoHooks).map_err(|f| f.message).unwrap();
 }
+
+/// The same for `verify.replay@1` (TRUST.REPLAY.RUN).
+#[test]
+fn the_replay_fits_its_schema() {
+    use fid_verify::replay;
+    let def = replay::declarations().remove(0).def;
+    let params = Compiled::compile(&def.params_schema).unwrap();
+    let result = Compiled::compile(&def.result_schema).unwrap();
+    let parse = |b: &[u8]| fid_canon::parse(b).unwrap();
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/replay/run");
+    let mut handles = HandleTable::new();
+    for name in ["points", "no-kernel", "claims", "limits", "trap"] {
+        handles.insert(name, dir.join(format!("{name}.zip")));
+        let p = format!(r#"{{"memory_limit":"512MiB","package":"{name}","time_budget":"90s"}}"#);
+        params.evaluate(&parse(p.as_bytes()), &NoHooks).map_err(|f| f.message).unwrap();
+        let report = parse(&replay::invoke_mcp(&handles, replay::MCP_TOOL, p.as_bytes()).unwrap());
+        result.evaluate(&report, &NoHooks).map_err(|f| format!("{name}: {} {}", f.pointer, f.message)).unwrap();
+    }
+    for p in ["{}", r#"{"package":"p","time_budget":"90"}"#, r#"{"package":"p","memory_limit":"0KiB"}"#] {
+        assert!(params.evaluate(&parse(p.as_bytes()), &NoHooks).is_err(), "{p}");
+    }
+}

@@ -291,7 +291,7 @@ impl ReplayStatus {
         }
     }
 
-    fn of(outcome: fid_rep::Outcome) -> ReplayStatus {
+    pub(crate) fn of(outcome: fid_rep::Outcome) -> ReplayStatus {
         match outcome {
             fid_rep::Outcome::Identical => ReplayStatus::Identical,
             fid_rep::Outcome::Equivalent => ReplayStatus::Equivalent,
@@ -301,7 +301,7 @@ impl ReplayStatus {
     }
 
     /// The bit this status adds to the exit code.
-    fn exit_bit(self) -> u8 {
+    pub(crate) fn exit_bit(self) -> u8 {
         match self {
             ReplayStatus::Divergent => EXIT_DIVERGENT,
             ReplayStatus::NotReplayable | ReplayStatus::NotAvailable => EXIT_NOT_REPLAYED,
@@ -574,12 +574,12 @@ pub fn compose<C: Checks>(
 
 // ------------------------------------------------------------------ JSON
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.to_string())
 }
 
 /// An object of the fields that are present.
-fn object<const N: usize>(fields: [(&str, Option<CValue>); N]) -> CValue {
+pub(crate) fn object<const N: usize>(fields: [(&str, Option<CValue>); N]) -> CValue {
     CValue::Obj(fields.into_iter().filter_map(|(k, v)| v.map(|v| (k.to_string(), v))).collect::<BTreeMap<_, _>>())
 }
 
@@ -595,6 +595,12 @@ fn from_trust(v: &Value) -> CValue {
     }
 }
 
+impl ReplayKernel {
+    pub(crate) fn to_value(&self) -> CValue {
+        object([("digest", Some(text(&self.digest))), ("origin", Some(text(&self.origin)))])
+    }
+}
+
 impl ReplaySection {
     fn to_value(&self) -> CValue {
         let result = |r: &ReplayResult| {
@@ -606,10 +612,9 @@ impl ReplaySection {
                 ("marginal", Some(CValue::Bool(r.marginal))),
             ])
         };
-        let kernel = |k: &ReplayKernel| object([("digest", Some(text(&k.digest))), ("origin", Some(text(&k.origin)))]);
         object([
             ("status", Some(text(self.status.as_str()))),
-            ("kernel", self.kernel.as_ref().map(kernel)),
+            ("kernel", self.kernel.as_ref().map(ReplayKernel::to_value)),
             ("rep1_version", self.rep1_version.as_deref().map(text)),
             ("rep1_digest", self.rep1_digest.as_deref().map(text)),
             ("rep1_production", self.rep1_production.map(CValue::Bool)),
@@ -687,7 +692,7 @@ pub fn schema() -> CValue {
 // ------------------------------------------------------------------ summary
 
 /// A text from the package as printable ASCII, at most [`SUMMARY_CHARS`] characters of it.
-fn safe(s: &str) -> String {
+pub(crate) fn safe(s: &str) -> String {
     let mut out: String = s.chars().take(SUMMARY_CHARS).flat_map(char::escape_default).collect();
     if s.chars().nth(SUMMARY_CHARS).is_some() {
         out.push_str("...");
@@ -700,12 +705,12 @@ fn notes(n: &[String]) -> String {
     n.iter().map(|n| format!(" [{}]", safe(n))).collect()
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The first lines of a list, and how many more there are.
-fn list(out: &mut String, lines: impl ExactSizeIterator<Item = String>) {
+pub(crate) fn list(out: &mut String, lines: impl ExactSizeIterator<Item = String>) {
     let n = lines.len();
     for l in lines.take(SUMMARY_ENTRIES) {
         let _ = writeln!(out, "  {l}");
@@ -821,6 +826,15 @@ impl VerificationReport {
             count(results.len(), "result", "results"),
             safe(self.replay.rep1_version.as_deref().unwrap_or("-")),
         );
+        match self.replay.kernel.as_ref().map(|k| k.origin.as_str()) {
+            None => {
+                let _ = writeln!(o, "  no kernel was found");
+            }
+            Some("bundled") => {}
+            Some(origin) => {
+                let _ = writeln!(o, "  the kernel is from the {origin}: nothing here says who made it");
+            }
+        }
         let bad: Vec<_> = results.iter().filter(|r| r.outcome.exit_bit() != 0).collect();
         list(
             o,

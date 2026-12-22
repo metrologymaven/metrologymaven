@@ -7,7 +7,7 @@
 {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"C:\\x"},"name":"verify_check_chain"}}
 {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:7/points.zip"},"name":"verify_check_signature"}}
 {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"root":"/"},"name":"verify_list_files"}}
-{"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"verify_replay"}}
+{"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"verify_fetch_kernel"}}
 {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:0/points.zip","roots":["/"]},"name":"verify_package"}}
 {"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:0/points.zip","trust_root":"root:0/index.json"},"name":"verify_package"}}
 {"id":9007199254740993,"jsonrpc":"2.0","method":"ping"}

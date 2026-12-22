@@ -1,8 +1,9 @@
 //! The program `fid-verify` (spec node `TRUST.VERIFY.CLI`); all of it is in [`fid_verify::cli`] and, after the word
-//! `mcp`, in [`fid_verify::mcp`].
+//! `mcp`, in [`fid_verify::mcp`] and, after `replay`, in
+//! [`fid_verify::replay`].
 
 use fid_pkg::reader::FileOpener;
-use fid_verify::{cli, mcp};
+use fid_verify::{cli, mcp, replay};
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
@@ -14,6 +15,7 @@ fn main() -> ExitCode {
     }
     let json = args.iter().any(|a| a == "--json");
     let mut out = match args.iter().map(|a| a.to_str()).collect::<Option<Vec<&str>>>() {
+        Some(args) if args.first() == Some(&replay::SUBCOMMAND) => replay::run(&FileOpener, &args[1..]),
         Some(args) => cli::run(&FileOpener, cli::PROGRAM, &args),
         None => cli::usage_error(cli::PROGRAM, "an argument is not Unicode text", json),
     };

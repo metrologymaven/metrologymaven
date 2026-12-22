@@ -134,7 +134,7 @@ fn plain(v: &CValue) -> CValue {
     }
 }
 
-/// AC-1 and REQ-001. `verify_replay` is missing until its command exists (`TRUST.REPLAY.RUN`).
+/// AC-1 and REQ-001.
 #[test]
 fn ac1_only_the_reading_tools_are_listed() {
     let ask = format!("{HELLO}\n{}\n", r#"{"id":1,"jsonrpc":"2.0","method":"tools/list"}"#);
@@ -145,12 +145,12 @@ fn ac1_only_the_reading_tools_are_listed() {
     let CValue::Arr(tools) = at(&list, "result.tools") else { panic!() };
     let names: Vec<&str> = tools.iter().map(|t| s(at(t, "name"))).collect();
     let checks = ["verify_check_chain", "verify_check_signature", "verify_inspect_package"];
-    assert_eq!(names, [&checks[..], &["verify_list_files", "verify_package"]].concat());
+    assert_eq!(names, [&checks[..], &["verify_list_files", "verify_package", "verify_replay"]].concat());
     for tool in tools {
         assert_eq!(at(tool, "annotations.readOnlyHint"), &CValue::Bool(true));
         // REQ-003 and REQ-007: no parameter speaks of the folders, or of whom to trust.
         let params: Vec<&str> = obj(at(tool, "inputSchema.properties")).keys().map(String::as_str).collect();
-        let known = ["after", "as_of", "fail_fast", "package", "replay"];
+        let known = ["after", "as_of", "fail_fast", "memory_limit", "package", "replay", "time_budget"];
         assert!(params.iter().all(|p| known.contains(p)), "{params:?}");
         assert!(!format!("{:?}", obj(at(tool, "inputSchema")).get("required")).contains("trust"));
         assert_eq!(at(tool, "inputSchema.additionalProperties"), &CValue::Bool(false));
@@ -272,6 +272,34 @@ fn a_package_cannot_bring_its_own_trust() {
     assert_ne!(verdict(&mut c), "PASS");
     let mut c = Client::trusting(&[&folder.0], &[("--trust-root", both.to_str().unwrap())]);
     assert_eq!(verdict(&mut c), "PASS");
+}
+
+/// AC-1 of TRUST.VERIFY.MCP and AC-5 of TRUST.REPLAY.RUN: the replay through the server is that of the command line. A
+/// file with looser bounds, which a folder could hold, cannot be chosen.
+#[test]
+fn the_replay_is_that_of_the_command_line() {
+    let folder = fixture("replay/run");
+    let mut c = Client::trusting(&[&folder], &[]);
+    let mut outcomes = std::collections::BTreeSet::new();
+    for name in ["points.zip", "tampered-value.zip", "trap.zip", "claims.zip", "limits.zip"] {
+        let package = ("package", handle(&format!("root:0/{name}")));
+        let budget = ("time_budget", CValue::Str("60s".into()));
+        let r = c.call("verify_replay", &[package.clone(), budget]);
+        let got = to_canonical_bytes(&plain(at(&r, "structuredContent.result"))).unwrap();
+        let path = folder.join(name);
+        let want = program(&["replay", path.to_str().unwrap(), "--json"]).output().unwrap().stdout;
+        assert_eq!([&got[..], b"\n"].concat(), want, "{name}");
+        outcomes.insert(s(at(&r, "structuredContent.result.package_outcome")).to_string());
+
+        let r = c.call("verify_replay", &[package.clone(), ("rep1_table", handle("root:0/expect.json"))]);
+        assert_eq!(at(&r, "isError"), &CValue::Bool(true));
+        assert!(format!("{r:?}").contains("a client cannot choose the REP-1 table"));
+    }
+    assert_eq!(outcomes.len(), 3, "{outcomes:?}");
+    // What a package calls its results stands as data.
+    let r = c.call("verify_replay", &[("package", handle("root:0/points.zip"))]);
+    let CValue::Arr(results) = at(&r, "structuredContent.result.results") else { panic!() };
+    assert_eq!(at(&results[0], "record_id.untrusted"), &CValue::Bool(true));
 }
 
 /// AC-3, and whatever else a client may say, against a transcript.

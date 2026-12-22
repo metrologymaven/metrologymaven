@@ -12,6 +12,8 @@ use fid_chain::links::{self, ChainReport, CheckChainError};
 use fid_pkg::reader::{inspect_reader, PackageOpener, PackageReader, PackageSource, ReadError};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 use fid_sign_core::troot::{self, CheckError, SignatureReport, TrustFiles};
+use fid_vreplay::compare::Rep1;
+use fid_vreplay::select::SelectError;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -76,6 +78,10 @@ pub enum VerifyError {
     Signatures(CheckError),
     /// The chain check failed.
     Chain(CheckChainError),
+    /// The replay needs a file of the package that is damaged or malformed.
+    Replay(SelectError),
+    /// `rep1.malformed`: the REP-1 table cannot be used.
+    Table(String),
     /// There is a report, but it cannot be written.
     Write(String),
 }
@@ -89,6 +95,8 @@ impl VerifyError {
             VerifyError::Package(e) => e.code(),
             VerifyError::Signatures(e) => e.code(),
             VerifyError::Chain(e) => e.code(),
+            VerifyError::Replay(e) => e.code(),
+            VerifyError::Table(_) => "rep1.malformed",
             VerifyError::Write(_) => "report.io",
         }
     }
@@ -101,6 +109,9 @@ impl VerifyError {
             VerifyError::Package(e) => Some(e.reason()),
             VerifyError::Signatures(e) => e.reason(),
             VerifyError::Chain(e) => e.reason(),
+            VerifyError::Replay(e) if e.code() == "pkg.io" => Some("io"),
+            VerifyError::Replay(e) => e.reason(),
+            VerifyError::Table(_) => None,
             VerifyError::Write(_) => Some("io"),
         }
     }
@@ -149,6 +160,8 @@ impl fmt::Display for VerifyError {
             VerifyError::Package(e) => write!(f, "{e}"),
             VerifyError::Signatures(e) => write!(f, "{e}"),
             VerifyError::Chain(e) => write!(f, "{e}"),
+            VerifyError::Replay(e) => write!(f, "{e}"),
+            VerifyError::Table(m) => write!(f, "{m}"),
             VerifyError::Write(m) => write!(f, "report.io (io): cannot write the report: {m}"),
         }
     }
@@ -183,10 +196,32 @@ impl Checks for PackageChecks<'_> {
         links::check_reader(&mut self.reader, Some(&self.trust.inputs())).map_err(VerifyError::Chain)
     }
 
-    /// `TRUST.REPLAY.RUN` is not built.
+    /// With the released REP-1 table and the limits of `verify.replay@1`.
     fn replay(&mut self) -> Result<Option<ReplayRun>, VerifyError> {
-        Ok(None)
+        let rep1 = Rep1::embedded().map_err(|e| VerifyError::Table(e.to_string()))?;
+        let r = crate::replay::replay_reader(&mut self.reader, &rep1, &fid_vreplay::run::Options::default())
+            .map_err(VerifyError::Replay)?;
+        Ok(Some(ReplayRun { package: r.package, kernel: r.kernel }))
     }
+}
+
+fn check_handle(handle: &str) -> Result<(), VerifyError> {
+    match handle.len() {
+        1..=MAX_HANDLE_BYTES => Ok(()),
+        _ => Err(VerifyError::Params("the package handle must be 1 to 4096 bytes".to_string())),
+    }
+}
+
+pub(crate) fn open_package(
+    ctx: &dyn PackageOpener,
+    handle: &str,
+) -> Result<PackageReader<Box<dyn PackageSource>>, VerifyError> {
+    check_handle(handle)?;
+    // Some systems open a folder like a file and fail at the first read.
+    ctx.open_package(handle).and_then(PackageReader::open).map_err(|e| match e {
+        ReadError::Io(m) => VerifyError::Open(format!("package: {m}")),
+        e => VerifyError::Package(e),
+    })
 }
 
 /// An error of reading the trust files; one that cannot be opened is a fault of the request.
@@ -201,7 +236,7 @@ fn trust_error(e: CheckError) -> VerifyError {
     id = "verify.package",
     major = 1,
     title = "Verify package",
-    description = "Runs every check of a Result Package (files against the manifest, signatures against offline trust files, journal chain with checkpoints and result links, and on request the replay of the results, which this version reports as not_available) and returns one report with a verdict (PASS, FAIL or ERROR), an exit code and the known limitations of the run. Works offline and never reads a clock.",
+    description = "Runs every check of a Result Package (files against the manifest, signatures against offline trust files, journal chain with checkpoints and result links, and on request the replay of the results) and returns one report with a verdict (PASS, FAIL or ERROR), an exit code and the known limitations of the run. Works offline and never reads a clock.",
     side_effect = R1,
     mcp_projection = Exposed,
     determinism = D0,
@@ -217,9 +252,7 @@ fn trust_error(e: CheckError) -> VerifyError {
     web_note = "Packages and trust files are opened from the local file system, which the web build cannot reach.",
 )]
 pub fn verify_package(ctx: &dyn PackageOpener, params: VerifyParams) -> Result<VerificationReport, VerifyError> {
-    if params.package.is_empty() || params.package.len() > MAX_HANDLE_BYTES {
-        return Err(VerifyError::Params("the package handle must be 1 to 4096 bytes".to_string()));
-    }
+    check_handle(&params.package)?;
     let trust = TrustFiles::load(
         ctx,
         params.trust_root.as_deref(),
@@ -228,11 +261,7 @@ pub fn verify_package(ctx: &dyn PackageOpener, params: VerifyParams) -> Result<V
         params.as_of.as_deref(),
     )
     .map_err(trust_error)?;
-    // Some systems open a folder like a file and fail at the first read.
-    let mut reader = ctx.open_package(&params.package).and_then(PackageReader::open).map_err(|e| match e {
-        ReadError::Io(m) => VerifyError::Open(format!("package: {m}")),
-        e => VerifyError::Package(e),
-    })?;
+    let mut reader = open_package(ctx, &params.package)?;
     let package = inspect_reader(&mut reader);
     let intact = package.all_ok();
     let mode = if params.fail_fast == Some(true) { Mode::FailFast } else { Mode::Full };
@@ -248,6 +277,19 @@ pub fn verify_package(ctx: &dyn PackageOpener, params: VerifyParams) -> Result<V
 
 fid_commands![verify_package];
 
+/// The parameters of a tool, or the error.
+pub(crate) fn read_params(params: &[u8]) -> Result<BTreeMap<String, CValue>, Vec<u8>> {
+    let bad = |m: &str| VerifyError::Params(m.to_string()).to_canonical_bytes();
+    if params.len() > MAX_PARAMS_BYTES {
+        return Err(bad("parameters too large"));
+    }
+    match fid_canon::parse_with_limits(params, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH) {
+        Ok(CValue::Obj(o)) => Ok(o),
+        Ok(_) => Err(bad("parameters must be an object")),
+        Err(e) => Err(bad(&format!("parameters are not JSON: {}", e.code()))),
+    }
+}
+
 /// The MCP tool: `Ok` holds the canonical report (equal to the `--json` output of the program
 /// without its newline), `Err` a canonical `{"error": {...}}` object.
 pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
@@ -255,14 +297,8 @@ pub fn invoke_mcp(opener: &dyn PackageOpener, tool: &str, params: &[u8]) -> Resu
         return Err(error_bytes("mcp.unknown_tool", None, "unknown tool"));
     }
     let bad = |m: &str| VerifyError::Params(m.to_string()).to_canonical_bytes();
-    if params.len() > MAX_PARAMS_BYTES {
-        return Err(bad("parameters too large"));
-    }
-    let v = fid_canon::parse_with_limits(params, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH)
-        .map_err(|e| bad(&format!("parameters are not JSON: {}", e.code())))?;
-    let CValue::Obj(o) = v else { return Err(bad("parameters must be an object")) };
     let mut p = VerifyParams::default();
-    for (k, v) in o {
+    for (k, v) in read_params(params)? {
         let slot = match (k.as_str(), v) {
             ("replay", CValue::Bool(b)) => {
                 p.replay = Some(b);
