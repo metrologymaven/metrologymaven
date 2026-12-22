@@ -19,7 +19,7 @@ determinism: D0
 cli: [fid settings list-values, fid settings set-value, fid settings reset-value, fid settings set-admin-value]
 mcp: [settings_list_values, settings_set_value, settings_reset_value]
 journal: [settings.set_value@1, settings.reset_value@1, settings.set_admin_value@1]
-updated: 2026-11-19
+updated: 2026-12-22
 ---
 
 # CORE.STO.SET: Settings model, scopes and settings commands
@@ -37,10 +37,10 @@ One typed settings system for the whole platform. Each setting is declared by it
 
 - **REQ-CORE.STO.SET-001** Every setting shall be declared with a key matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, a schema using the registry keyword dialect, a default that validates against it, a non-empty set of allowed scopes from `project`, `user` and `machine`, an admin flag and its owning domain.
 - **REQ-CORE.STO.SET-002** If a stored value fails its setting's schema, then the storage layer shall use the next scope or the default and record a warning naming the key and scope in the Activity Log.
-- **REQ-CORE.STO.SET-003** When a value is read, the storage layer shall resolve it across the allowed scopes in the order project, user, machine, default, and shall report which scope supplied it.
+- **REQ-CORE.STO.SET-003** When a value is read, the storage layer shall resolve it across the allowed scopes in the order project, user, machine, default, after a value that the administrator locked (`PLAT.DEPLOY.MCONF`, D-112), and shall report which scope supplied it.
 - **REQ-CORE.STO.SET-004** Every change of a setting value shall be a registry command executed through the bus, and no API outside these commands shall write a setting.
 - **REQ-CORE.STO.SET-005** `settings.set_value@1` and `settings.reset_value@1` shall be class W2, and if the key is declared with the admin flag, then they shall fail with `admin_setting` and change nothing.
-- **REQ-CORE.STO.SET-006** Admin-flagged keys shall change only through `settings.set_admin_value@1`, which shall be class A0, never projected to MCP, and shall commit only for a human principal.
+- **REQ-CORE.STO.SET-006** `settings.set_admin_value@1` shall be class A0, never projected to MCP, and shall be open to a human principal only; on the machine settings of the computer it shall change nothing and answer with the file and the line that an administrator writes by hand (D-101, D-112 rule 9).
 - **REQ-CORE.STO.SET-007** `settings.list_values@1` shall be class R0 and return, for each key, the effective value, its source scope, the default, the allowed scopes and the admin flag, sorted by key.
 - **REQ-CORE.STO.SET-008** A project-scope change shall commit to the project's Record Journal, and a user- or machine-scope change shall commit to the per-user settings journal, which uses the same entry format and hash chain.
 - **REQ-CORE.STO.SET-009** If an agent principal sets or resets a user- or machine-scope value, then the command shall fail with `policy`; agent changes to project-scope values commit to the agent's branch.
@@ -51,7 +51,7 @@ One typed settings system for the whole platform. Each setting is declared by it
 - **AC-1** Given fixture declarations `fixtures/core/sto/set/decls.json` (a length setting in mm allowed in project and user scope, a boolean user setting, an admin machine setting), when `fid settings list-values --json` runs on a fresh install, then every key reports its default from scope `default`.
 - **AC-2** Given a user value 0.5 mm and a project value 0.2 mm for the length key, when read in that project, then the value is 0.2 mm from `project`; outside any project it is 0.5 mm from `user`.
 - **AC-3** (error path) Given a user settings file where the length key holds a string, when read, then the default is used and one warning names the key and scope.
-- **AC-4** (error path) Given `fid settings set-value net.allowed_roots ...` on the admin key, then it fails with `admin_setting` and nothing is journaled; `fid settings set-admin-value` by a human-upgraded CLI session succeeds and the per-user or machine journal holds one A0 entry.
+- **AC-4** (error path) Given `fid settings set-value net.allowed_roots ...` on the admin key, then it fails with `admin_setting` and nothing is journaled; the message names the machine settings file and the line to write there; `settings.set_admin_value@1` by a confirmed person says the same and changes nothing on the machine settings of the computer.
 - **AC-5** (agent) Given an MCP agent session, then no `settings_set_admin_value` tool exists; `settings_set_value` on a user-scope key fails with `policy`; on a project-scope key it commits to the agent branch.
 - **AC-6** Given a project-scope change, then the project's Record Journal holds one `settings.set_value@1` entry; given a user-scope change, the per-user settings journal holds one and the project journal none.
 - **AC-7** (replay) Given the journal of AC-6, when replayed in exact mode, then the outcome is `IDENTICAL`.
@@ -82,7 +82,7 @@ One typed settings system for the whole platform. Each setting is declared by it
 
 - **Resolved (where non-project changes are journaled):** a per-user settings journal (REQ-008). `CORE.JRN.STREAM` and `CORE.JRN.CHAIN` must accept a journal store that lives in the user configuration directory rather than in a project (cross-node follow-up).
 - `CORE.STO.PRIV` classes `settings.set_telemetry_consent@1` as W3, while CONSTITUTION §3.1 (D-031) says a user's own consent is W2, journaled; PRIV should be reconciled (not this node's file).
-- Machine-scope files may need OS administrator rights to write; this leaf reports `scope_not_writable` and leaves elevation to `PLAT.DEPLOY.MCONF`.
+- The machine file is written by hand with administrator rights (D-101, D-112 rule 9); a change of it reports `scope_not_writable` with the line to write.
 - **Applied (#275 review, maintainer decisions):**
   - `settings_current` has no branch column and serves the working branch only. A project-scope change on any other branch (an agent's `agent/<client>/<n>`) is journaled on that branch but never staged into `settings_current`, so it never changes what a person on the working branch reads. **Limit:** until per-branch reads exist (`CORE.JRN.BR`), an agent cannot read back its own project overrides, and such a change reports no `previous` value.
   - A setting declared `admin: true` may not allow `project` scope (`admin_project_scope` at declaration). A stored project row for a key that does not allow project scope, admin keys included, is ignored with a `scope_not_allowed` warning.

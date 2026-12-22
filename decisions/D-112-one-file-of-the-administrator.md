@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-112: One file of the administrator
 
-**Status: ACCEPTED with the changes of the independent reviewer, 2026-12-22. Not built yet.** `PLAT.DEPLOY.MCONF` is built as its leaf says and stays without `built_in` until this is built.
+**Status: ACCEPTED with the changes of the independent reviewer, 2026-12-22, and built.** Rules 6 and 9 were made clearer when it was built. Not built: Windows (rule 7).
 
 ## Question
 
@@ -47,10 +47,12 @@ Option A.
 3. **No lock is lost.** A program that does not know the format of the machine file does not start. Today another format counts as unreadable and the defaults apply, so an older program would run without the locks. **This has to be in before the first release**, also when the rest is not.
 4. **Mistakes.** The program does not start when the file cannot be read, when it has a top-level key that is not known (`loked`), when anything in `locked` is wrong, or when `values` has a wrong value for a setting of the administrator. Any other wrong value in `values` is ignored with a warning, as today.
 5. **What the message says.** The file stops the program for everybody on the computer. So it names the file and the key, and what an administrator has to do.
-6. **Who may write it.** The one owner check of D-101 in `fid-store`: on Linux and macOS, root owns every level of the folder, nobody else can write it, and no level is a link. It is used as it is and not written again. A file that fails it is not used, and the program does not start, because it cannot know what was to be locked.
+6. **Who may write it.** The one owner check of D-101 in `fid-store`: on Linux and macOS, root owns every level of the folder, nobody else can write it, and no level is a link. It is used as it is and not written again. A file that fails it is not used, and the program does not start, because it cannot know what was to be locked. The same holds for a folder that others can change, also when no file is in it: somebody could have removed one. A file or folder that does not exist is the normal case.
+   - **What still runs** in every case of rules 3 to 6 is what a person needs to see and mend it: the help, the version, `fid doctor`, `settings.list_values@1` and `settings.show_privacy@1`. This replaces the sentence "other commands go on" of D-101, point 3.
+   - Where no file is read yet (rule 7), commands go on as D-101 says.
 7. **Windows.** The folder is the one of D-101 below Program Files, asked from the system and never taken from a variable. No file is read there until the test of that place has passed.
 8. **One command shows what holds.** `settings.list_values@1` already gives each value and where it comes from, with `managed` for a locked one. It should also name the file and its SHA-256, to people only.
-9. **Changing it.** `settings.set_admin_value@1` gets `lock: true`, still for a confirmed person only.
+9. **Changing it.** By hand only, as D-101 says: no command writes the file. `settings.set_admin_value@1` and `settings.set_value@1` answer with the file, the line to write and that administrator rights are needed. The first proposal, a parameter `lock: true`, contradicted D-101.
 10. **What is kept from `fid-policy`:** the checks of values and the tests. The TOML reader goes. No release has read a `policy.toml`, so there is nothing to migrate.
 
 If comments matter to administrators, a key `description` beside the two tables is enough; `policy.toml` has the same as `[meta]`.
@@ -63,4 +65,4 @@ If comments matter to administrators, a key `description` beside the two tables 
 
 ## Decision
 
-Option A with the rules above. Accepted under D-052 after the review of an independent agent, 2026-12-22. To update: `PLAT.DEPLOY.MCONF` and `CORE.STO.SET`.
+Option A with the rules above. Accepted under D-052 after the review of an independent agent, 2026-12-22. `PLAT.DEPLOY.MCONF` and `CORE.STO.SET` are updated.
