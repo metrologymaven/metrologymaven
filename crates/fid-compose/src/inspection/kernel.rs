@@ -135,7 +135,7 @@ pub(super) fn dispatch(a: &Adapter, _: &dyn StateView, p: &V, _: &HandlerCtx, _:
             if !ir.slots.iter().map(|s| s.input.id()).eq(ids.iter().copied()) {
                 return Err(bad("formula inputs"));
             }
-            let algo = Formula::new(ir.clone()).map_err(invalid)?;
+            let algo = Formula::new(ir.clone()).map_err(|e| bad(e.code()))?;
             run(&algo, algo.params())
         }
         "construct.auto_from_cad@1" => {

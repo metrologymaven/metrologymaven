@@ -11,6 +11,7 @@
 //!   `report.set_image_block@1`).
 
 pub mod chart;
+pub mod examples;
 pub mod table;
 pub mod text;
 pub mod view;

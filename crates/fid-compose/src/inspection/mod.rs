@@ -54,8 +54,8 @@ impl fmt::Debug for Inputs {
 fn bad(s: &str) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(s))
 }
-fn invalid<T: fmt::Debug>(e: T) -> BusError {
-    bad(&format!("{e:?}"))
+fn invalid<T: fmt::Display>(e: T) -> BusError {
+    bad(&e.to_string())
 }
 fn text<'a>(v: &'a V, k: &str) -> Option<&'a str> {
     match field(v, k).ok()? {
@@ -115,6 +115,8 @@ struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
     namespace: Uuid,
+    /// Reads the identity of the project.
+    scan: Option<Arc<crate::scan::Host>>,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<std::path::PathBuf>,
@@ -167,6 +169,7 @@ fn register(
                 command,
                 inputs: p.free.inspection.clone(),
                 namespace: p.namespace,
+                scan: p.scan.clone(),
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),

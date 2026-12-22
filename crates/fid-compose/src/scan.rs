@@ -104,6 +104,13 @@ impl rebin::Command for Snapshot {
     }
 }
 
+impl Host {
+    /// The identity record of the project, read from its journal.
+    pub(crate) fn identity(&self) -> Result<fid_project::lifecycle::Identity, BusError> {
+        fid_project_cmd::lifecycle::read_store_identity(&self.store)
+    }
+}
+
 impl Snapshot {
     /// Enqueue the active colour map on the native R1 command scheduler.
     /// Return the request token so callers can match a late completion to

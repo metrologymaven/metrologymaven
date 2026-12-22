@@ -30,6 +30,15 @@ impl QueryError {
         }
     }
 }
+impl std::fmt::Display for QueryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(why) => write!(f, "{}: {why}", self.code()),
+            _ => f.write_str(self.code()),
+        }
+    }
+}
+impl std::error::Error for QueryError {}
 impl From<rusqlite::Error> for QueryError {
     fn from(_: rusqlite::Error) -> Self {
         Self::Unavailable

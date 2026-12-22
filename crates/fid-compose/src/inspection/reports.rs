@@ -57,7 +57,9 @@ impl Book {
             | doc::ADD_BLOCK
             | doc::REMOVE_PAGE
             | doc::REMOVE_BLOCK
-            | doc::SHOW_REPORT => doc::execute(cmd, params, &mut self.backend, &self.kinds, ids).map_err(invalid)?,
+            | doc::SHOW_REPORT => {
+                doc::execute(cmd, params, &mut self.backend, &self.kinds, ids).map_err(|e| refused(cmd, params, &e))?
+            }
             ver::SAVE_TEMPLATE | ver::APPLY_TEMPLATE | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE => {
                 // The report's stored template or a built-in can be replayed without
                 // external authority. Never grant a replay access to the file system.
@@ -105,10 +107,47 @@ pub(crate) fn documents(
 ) -> Result<(ver::MemoryTemplateBackend, doc::KindRegistry), BusError> {
     Book::at(view, project).map(|book| (book.backend, book.kinds))
 }
+/// The refusal of a report command, with what the caller can do about it.
+fn refused(cmd: &str, params: &V, e: &doc::ReportError) -> BusError {
+    use fid_report::blocks::examples;
+    let example = text(params, "kind").and_then(examples::of).filter(|_| cmd == doc::ADD_BLOCK);
+    let hint = match (e, example) {
+        (doc::ReportError::NotFound(id), _) => {
+            return bad(&format!(
+                "{}: the open project has no report, page or block {id} where this call names it",
+                e.code()
+            ))
+        }
+        (doc::ReportError::UnknownBlockKind(_), _) => format!("; the kinds are {}", examples::kinds()),
+        (doc::ReportError::PageNotEmpty(_), _) => "; it holds blocks, and `force` removes them with it".to_owned(),
+        (_, Some(e)) => format!("; a payload of a {} block is for example {}", e.kind, e.payload),
+        _ => String::new(),
+    };
+    bad(&format!("{e}{hint}"))
+}
+/// The parameters of `report.create_report@1` without the project, after a check that it is the open one. A
+/// person knows its ID from `project.create_project@1`, which is not the namespace that the reports are under.
+fn of_open_project(a: &Adapter, args: &V) -> Result<V, BusError> {
+    let V::Obj(args) = args else { return Err(bad("the parameters are not an object")) };
+    let mut args = args.clone();
+    if let Some(V::Str(id)) = args.remove("project") {
+        let is = |own: Uuid| own.to_string() == id;
+        let own = a.scan.as_ref().and_then(|s| s.identity().ok()).map(|i| i.project());
+        if !is(a.namespace) && !own.is_some_and(is) {
+            let own = own.unwrap_or(a.namespace);
+            return Err(bad(&format!(
+                "report.not_found: {id} is not the open project, which is {own}; leave `project` out"
+            )));
+        }
+    }
+    Ok(V::Obj(args))
+}
 pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, _: bool) -> Reply {
+    let cmd = a.command.as_str();
+    let open = (cmd == doc::CREATE_REPORT).then(|| of_open_project(a, args)).transpose()?;
+    let args = open.as_ref().unwrap_or(args);
     let mut book = Book::at(view, a.namespace)?;
     let mut ids = Recording::new(SystemSource);
-    let cmd = a.command.as_str();
     let result = book.apply(cmd, args, &mut ids)?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
         || matches!(field(args, "dry_run"), Ok(V::Bool(true)))

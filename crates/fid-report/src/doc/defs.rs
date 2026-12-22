@@ -5,6 +5,7 @@
 
 use super::model::{obj, MAX_PAYLOAD_DEPTH};
 use super::text::MAX_TEXT_BYTES;
+use crate::blocks::examples;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 use fid_types::Digest;
@@ -132,16 +133,16 @@ fn report_schema() -> CValue {
     )
 }
 
-struct Spec {
+struct Spec<'a> {
     name: &'static str,
     title: &'static str,
-    description: &'static str,
+    description: &'a str,
     params: CValue,
     result: CValue,
     write: bool,
 }
 
-fn def(s: Spec) -> Result<CommandDef, DefError> {
+fn def(s: Spec<'_>) -> Result<CommandDef, DefError> {
     let event = format!("{}@1", s.name);
     CommandDef::from_value(obj([
         ("id", text(s.name)),
@@ -173,6 +174,11 @@ fn def(s: Spec) -> Result<CommandDef, DefError> {
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let report = || id("The report.");
     let empty = || object(&[], obj([]));
+    let add_block = format!(
+        "Appends a block to a page, or inserts it after a sibling block. A payload is a JSON object, and its form \
+         depends on the kind:{}",
+        examples::help()
+    );
     let summary = object(
         &["pages", "report_digest", "report_id", "title"],
         obj([
@@ -203,7 +209,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             title: "Create report",
             description: "Creates a report with a new UUIDv7 ID and one empty page.",
             params: object(
-                &["title", "project"],
+                &["title"],
                 obj([
                     (
                         "title",
@@ -214,7 +220,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                             ("description", text("Report title; at most 4096 bytes of UTF-8, no NUL.")),
                         ]),
                     ),
-                    ("project", id("The open project.")),
+                    (
+                        "project",
+                        nullable_id("The open project, if it is to be checked: the ID that create-project printed."),
+                    ),
                 ]),
             ),
             result: summary,
@@ -246,20 +255,28 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         Spec {
             name: "report.add_block",
             title: "Add block",
-            description: "Appends a block to a page, or inserts it after a sibling block.",
+            description: &add_block,
             params: object(
                 &["report", "page", "kind", "payload"],
                 obj([
                     ("report", report()),
                     ("page", id("The page.")),
                     ("after", nullable_id("Sibling block to insert after.")),
-                    ("kind", obj([("type", text("string")), ("pattern", text(KIND_PATTERN))])),
+                    (
+                        "kind",
+                        obj([
+                            ("type", text("string")),
+                            ("pattern", text(KIND_PATTERN)),
+                            ("description", text(&format!("One of {}.", examples::kinds()))),
+                        ]),
+                    ),
                     (
                         "payload",
                         obj([(
                             "description",
                             text(&format!(
-                                "Kind-specific payload, at most 65536 canonical bytes and {MAX_PAYLOAD_DEPTH} levels."
+                                "What the block holds, as a JSON object of the form that its kind has (the text of the command \
+                                 shows one of each); at most 65536 canonical bytes and {MAX_PAYLOAD_DEPTH} levels."
                             )),
                         )]),
                     ),

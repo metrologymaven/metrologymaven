@@ -74,12 +74,17 @@ impl Computer {
 
     /// The result of a step that takes its parameters as JSON.
     pub fn fid_with(&self, args: &[&str], params: &str) -> CValue {
+        let (code, envelope) = self.try_fid_with(args, params);
+        assert_eq!(code, 0, "{args:?}: {envelope:?}");
+        envelope.result.unwrap_or(CValue::Null)
+    }
+
+    /// The same, for a step that may be refused.
+    pub fn try_fid_with(&self, args: &[&str], params: &str) -> (i32, Envelope) {
         let file = self.base.join("params.json");
         std::fs::write(&file, params).unwrap();
         let input = std::fs::File::open(file).unwrap();
-        let (code, envelope) = self.run(&[args, &["--params", "-"]].concat(), input.into());
-        assert_eq!(code, 0, "{args:?}: {envelope:?}");
-        envelope.result.unwrap_or(CValue::Null)
+        self.run(&[args, &["--params", "-"]].concat(), input.into())
     }
 
     /// The project `root:work/p`.

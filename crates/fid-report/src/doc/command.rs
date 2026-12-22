@@ -19,7 +19,8 @@ use std::collections::BTreeMap;
 
 // ------------------------------------------------------------------ params
 
-/// `report.create_report@1` parameters: `{title: string, project: uuid}`.
+/// `report.create_report@1` parameters: `{title: string, project?: uuid | null}`. Without
+/// `project` it is that of the backend.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateReport {
     pub title: Untrusted<Text>,
@@ -90,14 +91,15 @@ fn opt_id_param(o: &BTreeMap<String, CValue>, key: &'static str) -> Result<Optio
 }
 
 impl CreateReport {
-    pub fn from_value(v: &CValue) -> Result<CreateReport, ReportError> {
+    /// `open` is the project of the backend, which a caller need not name.
+    pub fn from_value(v: &CValue, open: Uuid) -> Result<CreateReport, ReportError> {
         let o = params(v, &["title", "project"])?;
         let title = match o.get("title") {
             Some(CValue::Str(s)) => Untrusted::text(s)?,
             Some(_) => return Err(ReportError::BadParams("title is not a string")),
             None => return Err(ReportError::BadParams("missing title")),
         };
-        Ok(CreateReport { title, project: id_param(o, "project")? })
+        Ok(CreateReport { title, project: opt_id_param(o, "project")?.unwrap_or(open) })
     }
 }
 
@@ -337,7 +339,10 @@ pub fn execute(
 ) -> Result<CValue, ReportError> {
     let id = |k: &str, u: Uuid| obj([(k, CValue::Str(u.to_string()))]);
     match command {
-        CREATE_REPORT => summary_value(&create_report(backend, kinds, ids, &CreateReport::from_value(params)?)?),
+        CREATE_REPORT => {
+            let create = CreateReport::from_value(params, backend.project())?;
+            summary_value(&create_report(backend, kinds, ids, &create)?)
+        }
         ADD_PAGE => Ok(id("page_id", add_page(backend, kinds, ids, &AddPage::from_value(params)?)?.uuid())),
         REMOVE_PAGE => remove_page(backend, kinds, &RemovePage::from_value(params)?).map(|()| obj([])),
         ADD_BLOCK => Ok(id("block_id", add_block(backend, kinds, ids, &AddBlock::from_value(params)?)?.uuid())),
