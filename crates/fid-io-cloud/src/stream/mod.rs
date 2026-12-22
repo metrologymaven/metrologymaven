@@ -11,6 +11,7 @@ mod sink;
 mod source;
 
 pub use select::{AttributeId, AttributeSelection, AttributeType, FormatCapabilities, SelectionError};
+pub(crate) use sink::record_bytes;
 pub(crate) use sink::TempDir;
 pub use sink::{PointBatch, PointSink, ScanKey, SinkConfig, StagedCloud};
 pub use source::{CloudBatch, CloudSource, Column};

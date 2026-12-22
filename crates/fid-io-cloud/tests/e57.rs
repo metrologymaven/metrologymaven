@@ -375,6 +375,38 @@ fn hostile_files_are_refused() {
     }
 }
 
+/// Each scan alone claims no more points than the file could hold, but all of them together do.
+#[test]
+fn many_scans_without_data_are_refused_together() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("sum", &[&command]);
+    let same = FieldKind::Integer { minimum: Some(5), maximum: Some(5) };
+    let scan = || Made {
+        name: "s",
+        pose: None,
+        fields: vec![("cartesianX", same), ("cartesianY", same), ("cartesianZ", same)],
+        columns: (0..3).map(|_| FieldColumn::I64(vec![5; 10])).collect(),
+    };
+    let scans: Vec<Made> = (0..30).map(|_| scan()).collect();
+    let bytes = file_with(&scans, |s| s.points.records = 100_000);
+    assert!(bytes.len() < 370_000, "{}", bytes.len());
+    bench.put("many.e57", &bytes);
+    let e = bench.prepare(&command, &params("many.e57")).unwrap_err();
+    let said = format!("{e} {e:?}");
+    for part in ["more_points_than_data", "3000000 points in 30 scans", r#"options.scans = [\"0\"]"#] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(bench.blobs.blobs.is_empty());
+    let ours = format!("fid-cloud-{}-", std::process::id());
+    let left = std::fs::read_dir(std::env::temp_dir()).unwrap();
+    assert!(!left.flatten().any(|f| f.file_name().to_string_lossy().starts_with(&ours)));
+    // Only the chosen scans count, so that the advice helps.
+    let mut one = params("many.e57");
+    one.options = obj([("scans", CValue::Arr(vec![text("0")]))]);
+    let plan = bench.prepare(&command, &one).unwrap();
+    assert_eq!(read(&bench, &plan)[0].1.len(), 100_000);
+}
+
 #[test]
 fn the_damaged_files_of_the_format_crate_are_refused() {
     let command = import_command().unwrap();

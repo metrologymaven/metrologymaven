@@ -6,7 +6,7 @@
 
 use crate::doc::{self, CloudMeta, Entity, Pose, WORLD};
 use crate::spool::Spool;
-use crate::stream::{AttributeId, PointBatch, PointSink, ScanKey, SinkConfig};
+use crate::stream::{record_bytes, AttributeId, PointBatch, PointSink, ScanKey, SinkConfig};
 use fid_canon::CValue;
 use fid_geo_ooc::{ChannelSet, PointAttrs};
 use fid_io_e57::cvec::{CvecError, CvecOptions, CvecReader, FieldColumn, FieldPrecision, RecordBatch};
@@ -363,6 +363,32 @@ fn unnamed(file: &str, index: usize) -> String {
     format!("{file} scan {index}").trim_start().to_string()
 }
 
+/// Refuses more points than the file can hold, over all scans to import, before one is read. A field with
+/// one possible value takes no room in the file, so a file can claim any number of points; a real point
+/// has at least one bit.
+fn room(scans: &[ScanDesc], given: &Given, sink: &mut StageSink<'_, '_>) -> Result<(), IoError> {
+    let file = sink.source().bytes_hashed();
+    let most = SinkConfig::default().most_bytes(file);
+    let fits = |points: u64, bytes: u64| points / 8 <= file && bytes <= most;
+    let (mut points, mut bytes, mut chosen, mut single) = (0u64, 0u64, 0u64, None);
+    for (index, scan) in scans.iter().enumerate().filter(|(i, s)| given.picks(*i, s)) {
+        // A scan whose fields are wrong is refused with its reason when it is read.
+        let channels = Fields::of(scan, given).map_or(ChannelSet::EMPTY, |(f, _)| f.channels);
+        let (n, size) = (scan.points.records, scan.points.records.saturating_mul(record_bytes(channels)));
+        (points, bytes, chosen) = (points.saturating_add(n), bytes.saturating_add(size), chosen + 1);
+        single = single.or(fits(n, size).then_some(index));
+    }
+    if fits(points, bytes) {
+        return Ok(());
+    }
+    let claim = format!("{points} points in {chosen} scans, for a file of {file} bytes");
+    let mut details = vec!["reason: more_points_than_data".to_string(), claim];
+    if let Some(index) = single.filter(|_| chosen > 1) {
+        details.push(format!("choose single scans, by number: options.scans = [\"{index}\"]"));
+    }
+    Err(sink.reject("malformed", None, details))
+}
+
 fn code(name: &'static str) -> Result<Code, IoError> {
     Code::new(name).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
 }
@@ -401,6 +427,7 @@ impl Reader for E57Reader {
             return Err(sink.reject("scan_not_found", None, [missing.clone()]));
         }
 
+        room(xml.scans(), &given, sink)?;
         let mut points = PointSink::new(WORLD, SinkConfig::default());
         let mut found: BTreeMap<ScanKey, Entity> = BTreeMap::new();
         for (index, scan) in xml.scans().iter().enumerate().filter(|(i, s)| given.picks(*i, s)) {
@@ -423,11 +450,6 @@ impl Reader for E57Reader {
                 let details = [format!("reason: {reason}"), format!("scan: {index}")];
                 sink.reject("malformed", None, details.into_iter().chain(record.map(|r| format!("record: {r}"))))
             };
-            // Fields with one possible value take no room in the file, so a file could claim any number of
-            // points. A real point has at least one bit.
-            if scan.points.records / 8 > sink.source().bytes_hashed() {
-                return Err(refuse(sink, "more_points_than_data", None));
-            }
             let (fields, unread) = Fields::of(scan, &given).map_err(|reason| refuse(sink, reason, None))?;
             if !unread.is_empty() {
                 report.warn(&code("fields_not_imported")?, None, &about(unread.join(", ")));

@@ -3,7 +3,7 @@ use fid_geo_ooc::{
     to_chunks, ChannelSet, ChunkManifest, ChunkStore, ChunkWriter, CloudHeader, LayoutParams, PointAttrs, WriterConfig,
 };
 use fid_geo_types::{Aabb, AttributeSet, FrameRef, PointBuffer, PointCloud};
-use fid_io_reg::{Budget, IoError, Position};
+use fid_io_reg::{Budget, IoError, LimitKind, Position};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -28,12 +28,25 @@ pub struct SinkConfig {
     pub memory_bytes: u64,
     /// The cap on the memory that the chunks of a scan in a temporary file are made in.
     pub cap_bytes: u64,
+    /// Bytes of points that any import may have, however small its file is.
+    pub small_file_bytes: u64,
 }
 impl Default for SinkConfig {
     fn default() -> SinkConfig {
-        SinkConfig { memory_bytes: 64 << 20, cap_bytes: 1 << 30 }
+        SinkConfig { memory_bytes: 64 << 20, cap_bytes: 1 << 30, small_file_bytes: 1 << 30 }
     }
 }
+impl SinkConfig {
+    /// The most bytes of points for `read` bytes of file. The points of a file can take more room than
+    /// the file, but a file that makes them thousands of times larger is there to fill the disk.
+    pub fn most_bytes(&self, read: u64) -> u64 {
+        self.small_file_bytes.max(read.saturating_mul(POINTS_PER_FILE))
+    }
+}
+
+/// Bytes of points for each byte of the file. A point in memory has 24 to 65 bytes, and the scans of
+/// real instruments have noise, which no coding brings below about a byte.
+const POINTS_PER_FILE: u64 = 64;
 
 /// One scan in the chunk store. Nothing refers to its chunks until the import commits.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,6 +97,8 @@ pub struct PointSink {
     frame: FrameRef,
     scans: Vec<Scan>,
     resident: u64,
+    /// Bytes of points so far, in memory or not.
+    total: u64,
     charged: u64,
     dir: Option<TempDir>,
 }
@@ -100,7 +115,7 @@ fn io(at: Position) -> impl Fn(std::io::Error) -> IoError {
 
 impl PointSink {
     pub fn new(frame: FrameRef, config: SinkConfig) -> PointSink {
-        PointSink { config, frame, scans: Vec::new(), resident: 0, charged: 0, dir: None }
+        PointSink { config, frame, scans: Vec::new(), resident: 0, total: 0, charged: 0, dir: None }
     }
 
     /// Starts a scan whose points all carry `channels`.
@@ -131,7 +146,8 @@ impl PointSink {
         self.resident
     }
 
-    /// Adds `batch` to the end of `scan`. Batches of several scans may alternate.
+    /// Adds `batch` to the end of `scan`. Batches of several scans may alternate. `at` is how far the
+    /// file has been read: see [`SinkConfig::most_bytes`].
     pub fn push(
         &mut self,
         scan: ScanKey,
@@ -147,6 +163,11 @@ impl PointSink {
         let count = batch.points.len() as u64;
         budget.charge_elements(count, at)?;
         let added = count.saturating_mul(record_bytes(target.channels));
+        let most = self.config.most_bytes(at.byte);
+        self.total = self.total.saturating_add(added);
+        if self.total > most {
+            return Err(IoError::LimitExceeded { limit: LimitKind::Bytes, value: most, at });
+        }
         self.resident = self.resident.saturating_add(added);
         if self.resident > self.charged {
             budget.charge_alloc(self.resident - self.charged, at)?;
@@ -260,7 +281,7 @@ impl PointSink {
 }
 
 /// Bytes of a record of [`put`]: a point of the layout without its index.
-fn record_bytes(channels: ChannelSet) -> u64 {
+pub(crate) fn record_bytes(channels: ChannelSet) -> u64 {
     channels.record_bytes() - 8
 }
 

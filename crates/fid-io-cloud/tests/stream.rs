@@ -1,4 +1,5 @@
-//! `IO.CLOUD.STREAM`: AC-2, AC-4, AC-5, AC-6, the sink half of AC-3, and AC-1 (ignored: 10^8 points).
+//! `IO.CLOUD.STREAM`: AC-2, AC-4, AC-5, AC-6, the sink half of AC-3, and a cap on the points for a
+//! file of a given size. AC-1 (10^8 points) is not here.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -10,7 +11,7 @@ use fid_io_cloud::stream::{
     AttributeId, AttributeSelection, AttributeType, CloudSource, Column, FormatCapabilities, PointBatch, PointSink,
     SelectionError, SinkConfig,
 };
-use fid_io_reg::{Budget, IoError, LimitRequest, Position, Principal};
+use fid_io_reg::{Budget, IoError, LimitKind, LimitRequest, Position, Principal};
 
 const FRAME: FrameRef = FrameRef::from_bytes([0; 16]);
 const AT: Position = Position::byte(0);
@@ -90,6 +91,29 @@ fn ac3_a_dropped_sink_leaves_no_file() {
     assert!(dir.is_dir());
     drop(sink);
     assert!(!dir.exists());
+}
+
+/// Whatever reads the file: a small one cannot fill the disk with points.
+#[test]
+fn a_file_has_room_for_so_many_points() {
+    let config = SinkConfig { memory_bytes: 1 << 12, small_file_bytes: 1 << 16, ..SinkConfig::default() };
+    let batch = PointBatch { points: vec![[1.0; 3]; 1000], attrs: vec![] };
+    // 65536 bytes hold 2730 points of 24 bytes, and 64 times 2000 bytes hold 5333.
+    for (read, held) in [(0, 2), (1000, 2), (2000, 5)] {
+        let (mut sink, mut b) = (PointSink::new(FRAME, config), budget());
+        let at = Position::byte(read);
+        // The points of all scans count.
+        let scans = [sink.begin_scan(ChannelSet::EMPTY), sink.begin_scan(ChannelSet::EMPTY)];
+        for i in 0..held {
+            sink.push(scans[i % 2], &batch, &mut b, at).unwrap();
+        }
+        let value = config.most_bytes(read);
+        let e = sink.push(scans[0], &batch, &mut b, at).unwrap_err();
+        assert_eq!(e, IoError::LimitExceeded { limit: LimitKind::Bytes, value, at });
+        let dir = sink.spill_dir().expect("the points are in a file").to_path_buf();
+        drop(sink);
+        assert!(!dir.exists());
+    }
 }
 
 #[test]
