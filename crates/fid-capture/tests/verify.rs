@@ -233,3 +233,24 @@ fn a_segment_that_was_made_but_never_attached_is_a_gap() {
     assert_eq!((r.faults(), gaps(&r)), ((1, vec![]), vec![V::Num(1.), V::Num(2.)]));
     r.end();
 }
+
+/// A journal can be written by anybody. The number of gaps that are listed is bounded in all.
+#[test]
+fn many_small_jumps_do_not_add_up_to_an_endless_list() {
+    let r = recording("jumps", &[0, 1, 2, 3, 4, 5], &[]);
+    let mut prev = fid_journal::GENESIS_PREV;
+    for i in 1..=4u64 {
+        let args = BTreeMap::from([
+            ("recording_id".to_owned(), text(REC)),
+            ("source".to_owned(), text("viewport")),
+            ("seq".to_owned(), V::Num(i as f64 * 40_000.)),
+            ("segment".to_owned(), text(r.video[0].as_str())),
+        ]);
+        let e = entry(i, prev, "capture.attach_segment", V::Obj(args), vec![]);
+        prev = e.header.hash;
+        commit(&r.store, &e);
+    }
+    let result = verify_recording(&r.store, "record", REC);
+    assert!(matches!(&result, Err(VerifyError::Storage(why)) if why.contains("jump")), "{result:?}");
+    r.end();
+}

@@ -659,10 +659,10 @@ impl BusPort for ScopedPort {
         }
         let (live, policy) = self.composition.recording();
         let reply = crate::capture::session::call(&mut self.port, live, policy, call);
-        let mut failed = None;
+        let mut failed = Vec::new();
         for next in crate::capture::attachments(call, &reply) {
             if let ApiReply::Failed(error) = self.port.call(&next) {
-                failed.get_or_insert(error);
+                failed.push(error);
             }
         }
         crate::capture::session::unattached(reply, failed)

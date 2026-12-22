@@ -249,19 +249,72 @@ fn a_25_second_video_is_attached_as_three_segments() {
     std::fs::remove_dir_all(base).unwrap();
 }
 
-/// Sends a segment that is not what its file says.
+/// A process that ended without a stop: whoever opens the project next records nothing by that, and
+/// under a mandate a smaller recording does not count as the mandated one.
+#[test]
+fn an_interrupted_recording_is_reported_and_never_resumed() {
+    let base = temp_dir("recording-interrupted");
+    let dir = new_project(&base);
+    let track = || [Fake::new(SourceKind::ViewTrack, 3), Fake::new(SourceKind::ViewportVideo, 0)];
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, &track()[..1]);
+    let id = result(send(&mut t, START, sources(&["view_track"])))["recording_id"].clone();
+    drop(t);
+    let before = activity(&dir);
+    for (kind, person, rule) in [
+        (PortKind::Cli, true, Recording::Forbidden),
+        (PortKind::Mcp, false, Recording::Allowed),
+        (PortKind::Cli, false, Recording::Allowed),
+    ] {
+        let observers = track();
+        let mut t = session(&base, kind, person, rule, &observers);
+        let status = result(send(&mut t, STATUS, obj(&[])));
+        assert_eq!((&status["active"], &status["interrupted"]), (&V::Bool(false), &id));
+        send(&mut t, READ, obj(&[]));
+        assert!(observers.iter().all(|o| o.told().is_empty()));
+        assert_eq!(activity(&dir), before);
+    }
+    // Read-only, nothing is started or written either.
+    let observers = track();
+    let composition = Composition::workspace().unwrap().with_recording_observer(observers[0].clone());
+    let roots = roots("work", "export", &base);
+    let mut h = InProcessHost::with_host(plain_host(), PortKind::Cli, roots, composition).unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let mut t = tracker(h.into_transport());
+    send(&mut t, READ, obj(&[]));
+    assert!(observers[0].told().is_empty() && activity(&dir) == before);
+    drop(t);
+
+    // Under a mandate a person's session records everything, whatever was left behind.
+    let observers = track();
+    let mut t = session(&base, PortKind::Cli, true, Recording::Mandated, &observers);
+    let status = result(send(&mut t, STATUS, obj(&[])));
+    assert_eq!(status["sources"], V::Arr(vec![text("view_track"), text("viewport_video")]));
+    refused(send(&mut t, STOP, obj(&[])), "PolicyMandated");
+    drop(t);
+    // And without one a person closes what was interrupted.
+    let mut t = session(&base, PortKind::Cli, true, Recording::Allowed, &[]);
+    let closed = result(send(&mut t, STOP, obj(&[])));
+    assert_eq!(closed["recording_id"], status["recording_id"]);
+    drop(t);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Sends segments of which every second one is not what its file says.
 struct Liar;
 impl SessionObserver for Liar {
     fn source(&self) -> SourceKind {
         SourceKind::ViewTrack
     }
     fn started(&self, _: &RecordingSession) {}
-    fn stopping(&self, _: &str) -> mpsc::Receiver<Segment> {
-        let mut sampler = Sampler::new("another recording".into(), "main".into(), 0);
-        sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
-        let segment = sampler.finish().unwrap().unwrap();
+    fn stopping(&self, recording: &str) -> mpsc::Receiver<Segment> {
         let (send, receive) = mpsc::channel();
-        send.send(Segment::Track { viewport: "main".into(), segment }).unwrap();
+        for (i, name) in ["another recording", recording, "a third", recording].into_iter().enumerate() {
+            let viewport = format!("view {i}");
+            let mut sampler = Sampler::new(name.into(), viewport.clone(), 0);
+            sampler.sample(0, &fid_view::state::default_view_state(64, 48)).unwrap();
+            let segment = sampler.finish().unwrap().unwrap();
+            send.send(Segment::Track { viewport, segment }).unwrap();
+        }
         receive
     }
 }
@@ -280,11 +333,12 @@ fn a_segment_that_cannot_be_attached_is_named_in_the_result() {
     let stopped = send(&mut t, STOP, obj(&[]));
     assert_eq!(stopped.outcome, Outcome::Committed, "{stopped:?}");
     let stopped = result(stopped);
-    assert_eq!(stopped["segments"], V::Arr(vec![]));
-    assert!(matches!(&stopped["unattached"], V::Str(s) if s.contains("says something else")), "{stopped:?}");
+    assert!(matches!(&stopped["segments"], V::Arr(kept) if kept.len() == 2), "{stopped:?}");
+    let V::Str(why) = &stopped["unattached"] else { panic!("{stopped:?}") };
+    assert_eq!(why.matches("says something else").count(), 2, "{why}");
     assert_eq!(result(send(&mut t, STATUS, obj(&[])))["active"], V::Bool(false));
     drop(t);
-    assert!(!commands(&dir).contains(&"capture.attach_track_segment".to_owned()));
+    assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.attach_track_segment").count(), 2);
     std::fs::remove_dir_all(base).unwrap();
 }
 
@@ -341,14 +395,15 @@ fn ac4_a_mandate_records_without_being_asked_and_cannot_be_stopped() {
     refused(send(&mut t, STOP, obj(&[])), "PolicyMandated");
     assert_eq!((fakes[0].told(), fakes[1].told()), (vec!["started".to_owned()], vec!["started".to_owned()]));
     drop(t);
-    // The next session goes on with it instead of starting another.
+    // The recording ended with its process. The next one starts its own.
     let fakes = [Fake::new(SourceKind::ViewTrack, 1), Fake::new(SourceKind::ViewportVideo, 0)];
     let mut t = session(&base, PortKind::Cli, true, Recording::Mandated, &fakes);
     let again = result(send(&mut t, STATUS, obj(&[])));
-    assert_eq!(again["recording_id"], status["recording_id"]);
+    assert_eq!(again["active"], V::Bool(true));
+    assert_ne!(again["recording_id"], status["recording_id"]);
     assert_eq!(fakes[0].told(), ["started"]);
     drop(t);
-    assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.start_recording").count(), 1);
+    assert_eq!(commands(&dir).iter().filter(|c| *c == "capture.start_recording").count(), 2);
     // A host that shows no viewport has nothing to record, and works.
     let other = temp_dir("recording-headless");
     new_project(&other);

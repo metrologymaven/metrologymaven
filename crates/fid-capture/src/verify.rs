@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The commands whose entries attach a segment, by ID without the major version.
 const ATTACH: [&str; 2] = ["capture.attach_segment", "capture.attach_track_segment"];
-/// Longest run of missing numbers that is listed: 11 days of ten-second segments.
-const MAX_GAP: u32 = 100_000;
+/// Most missing numbers that are listed, all sources together: 11 days of ten-second segments.
+const MAX_GAPS: usize = 100_000;
 /// The command that makes a video of its own.
 const ANIMATION: &str = "capture.render_animation";
 /// Source of a view-track segment, whose entry names a viewport instead.
@@ -90,14 +90,17 @@ pub fn verify_recording(store: &Store, stream: &str, recording: &str) -> Result<
     for (source, seqs) in seen {
         let mut next = 0;
         for &seq in &seqs {
-            if seq.saturating_sub(next) > MAX_GAP {
+            if seq.saturating_sub(next) as usize > MAX_GAPS - gaps.len() {
                 return Err(VerifyError::Storage(format!("segment numbers jump from {next} to {seq}")));
             }
             gaps.extend((next..seq).map(|s| row([("source", text(source)), ("seq", V::Num(f64::from(s)))])));
             next = seq.saturating_add(1);
         }
         let last = made.iter().filter(|(s, seq)| s == source && *seq >= next);
-        gaps.extend(last.map(|(_, seq)| row([("source", text(source)), ("seq", V::Num(f64::from(*seq)))])));
+        gaps.extend(
+            last.take(MAX_GAPS - gaps.len())
+                .map(|(_, seq)| row([("source", text(source)), ("seq", V::Num(f64::from(*seq)))])),
+        );
     }
     Ok(row([("chain", text("ok")), ("segments", V::Arr(segments)), ("gaps", V::Arr(gaps))]))
 }

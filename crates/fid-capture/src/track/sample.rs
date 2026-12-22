@@ -145,11 +145,31 @@ pub struct Track {
     pub states: Vec<(u64, Vec<u8>)>,
 }
 
-/// Reads a segment and rebuilds the state at each of its keyframes.
-pub fn read(bytes: &[u8]) -> Result<Track, TrackError> {
-    parse(bytes).ok_or(TrackError::Malformed)
+/// Recording, viewport and sequence number of a segment that is well formed throughout.
+pub type Head = (String, String, u32);
+
+/// Checks a whole segment and says what it belongs to. Holds one state at a time.
+pub fn check(bytes: &[u8]) -> Result<Head, TrackError> {
+    parse(bytes, |_, _| Some(())).ok_or(TrackError::Malformed)
 }
-fn parse(bytes: &[u8]) -> Option<Track> {
+
+/// Reads a segment and rebuilds the state at each of its keyframes. The states of a large view
+/// are much larger than the file: for a segment from elsewhere use [`check`] or [`visit`].
+pub fn read(bytes: &[u8]) -> Result<Track, TrackError> {
+    let mut states = vec![];
+    let head = visit(bytes, |time, state| {
+        states.push((time, to_canonical_bytes(state).ok()?));
+        Some(())
+    })?;
+    let (recording, viewport, seq) = head;
+    Ok(Track { recording, viewport, seq, states })
+}
+
+/// Shows every keyframe with its state, in time order, until `see` returns `None`.
+pub fn visit(bytes: &[u8], see: impl FnMut(u64, &V) -> Option<()>) -> Result<Head, TrackError> {
+    parse(bytes, see).ok_or(TrackError::Malformed)
+}
+fn parse(bytes: &[u8], mut see: impl FnMut(u64, &V) -> Option<()>) -> Option<Head> {
     let V::Obj(o) = parse_with_limits(bytes, MAX_SEGMENT_BYTES, MAX_DEPTH + 8).ok()? else { return None };
     let text = |o: &BTreeMap<String, V>, k: &str| if let Some(V::Str(s)) = o.get(k) { Some(s.clone()) } else { None };
     if text(&o, "format")? != FORMAT {
@@ -164,16 +184,17 @@ fn parse(bytes: &[u8]) -> Option<Track> {
         return None;
     }
     let mut state = o.get("base")?.clone();
-    let mut states: Vec<(u64, Vec<u8>)> = Vec::with_capacity(keyframes.len());
+    let mut last = None;
     for k in keyframes {
         let V::Obj(k) = k else { return None };
         let time: u64 = text(k, "mono_ns")?.parse().ok()?;
-        if states.last().is_some_and(|(before, _)| *before >= time) {
+        if last.is_some_and(|before: u64| before >= time) {
             return None;
         }
         let V::Arr(ops) = k.get("ops")? else { return None };
         state = apply(&state, &ops.iter().map(Op::from_value).collect::<Option<Vec<_>>>()?)?;
-        states.push((time, to_canonical_bytes(&state).ok()?));
+        last = Some(time);
+        see(time, &state)?;
     }
-    Some(Track { recording: text(&o, "recording_id")?, viewport: text(&o, "viewport")?, seq, states })
+    Some((text(&o, "recording_id")?, text(&o, "viewport")?, seq))
 }

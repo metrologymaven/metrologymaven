@@ -527,7 +527,6 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
-        let operations = Arc::clone(&held.operations);
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -580,7 +579,6 @@ impl Composition {
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
-        self.free.live.opened(&operations);
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook {

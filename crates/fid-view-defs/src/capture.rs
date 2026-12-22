@@ -344,6 +344,13 @@ fn status() -> Spec {
             &["active", "sources", "segment_count", "mandated"],
             [
                 ("active", field("boolean", "Whether a recording is active.")),
+                (
+                    "interrupted",
+                    field(
+                        "string",
+                        "Recording that its process never stopped. It is over; stopping it closes its entry.",
+                    ),
+                ),
                 ("mandated", field("boolean", "Whether the policy mandates recording.")),
                 ("sources", sources(0.)),
                 ("segment_count", count(0., 9e15, "Segments attached so far.")),

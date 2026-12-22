@@ -710,11 +710,8 @@ impl Handler for AttachTrack {
         let host = self.0.as_ref().ok_or_else(|| missing("no project store"))?;
         let max = sample::MAX_SEGMENT_BYTES as u64;
         let raw = host.store().blobs().read_object(&segment, max).map_err(|_| missing("UnknownMedia"))?;
-        let track = sample::read(&raw).map_err(|_| bad("bad view track"))?;
-        if track.recording != args.need("recording_id")?
-            || track.viewport != args.need("viewport")?
-            || track.seq != args.size("seq")?
-        {
+        let (recording, viewport, seq) = sample::check(&raw).map_err(|_| bad("bad view track"))?;
+        if recording != args.need("recording_id")? || viewport != args.need("viewport")? || seq != args.size("seq")? {
             return Err(bad("the view track says something else").into());
         }
         let mut body = args.0.clone();

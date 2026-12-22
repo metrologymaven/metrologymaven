@@ -18,7 +18,6 @@ determinism: D0
 cli: []
 mcp: []
 journal: [capture.attach_track_segment@1]
-built_in: [fid-capture, fid-compose]
 updated: 2026-11-17
 ---
 
@@ -70,6 +69,7 @@ While a recording with source `view_track` is active, samples each viewport's Vi
 
 ## Open questions
 
+- The sampler, the format and the attach command exist in `fid-capture` and `fid-compose`, and AC-1 to AC-5 have tests. The leaf stays open because no host has a `view_track` observer yet: the desktop application must read its viewports ten times a second and register one (`Composition::with_recording_observer`).
 - Highlight sets live in `VIZ.VIEW.CAMERA` (open); if they are not part of ViewState, the sampler needs a second read; assumed to be in ViewState here.
 
 ## Children

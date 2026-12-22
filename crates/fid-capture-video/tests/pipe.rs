@@ -170,3 +170,21 @@ fn an_early_end_names_its_reason() {
     feed(&mut p, 1, FrameMeta::default());
     assert_eq!(p.stop(), (vec![], Some(StopReason::StorageFull)));
 }
+
+/// The frame that closes a segment may be the one that cannot be encoded, as after a change of size.
+#[test]
+fn a_full_segment_survives_the_failure_of_the_frame_that_closed_it() {
+    let shelf = Shelf::default();
+    let mut p = start(Fake { fail_at: Some(SEGMENT_NS), ..Fake::default() }, &shelf);
+    feed(&mut p, 0, FrameMeta::default());
+    feed(&mut p, 5, FrameMeta::default());
+    feed(&mut p, SEGMENT_NS, FrameMeta::default());
+    let (digests, stopped) = p.stop();
+    assert_eq!((digests.len(), stopped), (1, Some(StopReason::Encode(EncodeError::FrameSizeChanged))));
+    assert_eq!(times(&shelf.kept.lock().unwrap()[0]), [0, 5]);
+    // Nothing at all could be encoded: there is no segment, and that is not another error.
+    let shelf = Shelf::default();
+    let mut p = start(Fake { fail_at: Some(7), ..Fake::default() }, &shelf);
+    feed(&mut p, 7, FrameMeta::default());
+    assert_eq!(p.stop(), (vec![], Some(StopReason::Encode(EncodeError::FrameSizeChanged))));
+}

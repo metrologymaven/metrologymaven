@@ -1,10 +1,14 @@
 //! Recordings (`VIZ.CAPTURE.REC.SESSION`): `capture.start_recording@1`, `capture.stop_recording@1`
 //! and `capture.get_recording_status@1`.
 //!
-//! Whether a recording is active is a fact of the journal: the last start entry has no stop entry
-//! yet. The commands only read and write that. What must happen around them (observers, the
-//! Activity Log flag, storing segments) is done by [`call`], on the port that made the call and only
-//! after the entry is committed, so a refused or dry call changes nothing.
+//! A recording belongs to the process that started it: its observers, its clock and its policy are
+//! that process's. When the process ends without a stop, the recording is over, and the journal has
+//! a start entry without a stop entry. Another process never goes on with it. It reports it as
+//! interrupted, and a person may still stop it, which lists what had been attached.
+//!
+//! What must happen around the commands (observers, the Activity Log flag, storing segments) is done
+//! by [`call`], on the port that made the call and only after the entry is committed, so a refused or
+//! dry call changes nothing.
 use super::{allowed, bad, missing, storage, Args, DOMAIN, OPERATION};
 use crate::sources::ProjectParts;
 use fid_bus::{
@@ -57,11 +61,8 @@ impl Live {
     fn offers(&self, kind: SourceKind) -> bool {
         self.observers.iter().any(|o| o.source() == kind)
     }
-    /// The project is open. A recording that an earlier process left active goes on.
-    pub(crate) fn opened(&self, events: &[(fid_canon::Digest, Arc<Event>)]) {
-        if let Some(session) = active(events) {
-            self.begin(&session);
-        }
+    fn runs(&self, session: &RecordingSession) -> bool {
+        self.flag.recording_id().as_deref() == Some(&session.id)
     }
     fn begin(&self, session: &RecordingSession) {
         self.flag.set_recording(true, Some(&session.id));
@@ -80,8 +81,8 @@ fn body(event: &Event) -> Option<(&str, &BTreeMap<String, V>)> {
     Some((args.need("command").ok()?, body))
 }
 
-/// The recording whose start entry has no stop entry.
-fn active(events: &[(fid_canon::Digest, Arc<Event>)]) -> Option<RecordingSession> {
+/// The last recording whose start entry has no stop entry, whether it still runs or not.
+fn unfinished(events: &[(fid_canon::Digest, Arc<Event>)]) -> Option<RecordingSession> {
     let mut found = None;
     for (_, event) in events {
         match body(event) {
@@ -136,7 +137,7 @@ impl Session {
         Self { id, policy: parts.free.capture_policy, live, ids: Arc::clone(&parts.ids) }
     }
 
-    fn start(&self, args: &Args, view: &dyn StateView) -> Result<V, BusError> {
+    fn start(&self, args: &Args) -> Result<V, BusError> {
         let Some(V::Arr(asked)) = args.0.get("sources") else { return Err(bad("InvalidParams")) };
         let mut sources = Vec::new();
         for s in asked {
@@ -147,7 +148,7 @@ impl Session {
         for kind in &sources {
             allowed(&self.policy, kind.medium())?;
         }
-        if active(view.project_events()).is_some() {
+        if self.live.flag.is_recording() {
             return Err(missing("AlreadyRecording"));
         }
         // A recording that nothing feeds would be a false statement in the journal.
@@ -181,8 +182,8 @@ impl Session {
     }
 
     fn stop(&self, view: &dyn StateView) -> Result<V, BusError> {
-        let session = active(view.project_events()).ok_or_else(|| missing("NotRecording"))?;
-        if self.policy.current().mandated() {
+        let session = unfinished(view.project_events()).ok_or_else(|| missing("NotRecording"))?;
+        if self.live.runs(&session) && self.policy.current().mandated() {
             return Err(mandated());
         }
         Ok(obj([
@@ -193,14 +194,19 @@ impl Session {
     }
 
     fn status(&self, view: &dyn StateView) -> V {
-        let session = active(view.project_events());
+        let session = unfinished(view.project_events());
+        let runs = session.as_ref().is_some_and(|s| self.live.runs(s));
         let mut out = BTreeMap::from([
-            ("active".to_owned(), V::Bool(session.is_some())),
+            ("active".to_owned(), V::Bool(runs)),
             ("mandated".to_owned(), V::Bool(self.policy.current().mandated())),
             ("sources".to_owned(), V::Arr(vec![])),
             ("segment_count".to_owned(), V::Num(0.)),
         ]);
         if let Some(s) = session {
+            if !runs {
+                out.insert("interrupted".into(), text(&s.id));
+                return V::Obj(out);
+            }
             let count = attached(view.project_events(), &s.id).len();
             out.insert("sources".into(), V::Arr(s.sources.iter().map(|k| text(k.as_str())).collect()));
             out.insert("segment_count".into(), V::Num(count as f64));
@@ -222,7 +228,7 @@ impl Handler for Session {
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let args = Args::of(p.value())?;
         let result = match self.id.as_str() {
-            START_RECORDING => self.start(&args, view)?,
+            START_RECORDING => self.start(&args)?,
             STOP_RECORDING => self.stop(view)?,
             _ => return Ok((vec![], Some(self.status(view)))),
         };
@@ -255,16 +261,16 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
         }
     }
     let command = asked.command.as_str();
-    let mut failed = None;
+    let mut failed = Vec::new();
     if person && !asked.dry_run && matches!(command, STOP_RECORDING | GET_RECORDING_STATUS) {
         if let Some(recording) = live.flag.recording_id() {
             for segment in live.observers.iter().flat_map(|o| o.ready()) {
-                failed = failed.or(attach(port, live, &recording, segment).err());
+                failed.extend(attach(port, live, &recording, segment).err());
             }
         }
         let late = std::mem::take(&mut *live.late.lock().unwrap_or_else(PoisonError::into_inner));
         for (recording, rest) in late {
-            failed = failed.or(drain(port, live, recording, rest, Instant::now()).err());
+            failed.extend(drain(port, live, recording, rest, Instant::now()));
         }
     }
     if command == STOP_RECORDING && person && !asked.dry_run {
@@ -279,7 +285,7 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
             let rest: Vec<_> = live.observers.iter().map(|o| o.stopping(&recording)).collect();
             let deadline = Instant::now() + FLUSH;
             for r in rest {
-                failed = failed.or(drain(port, live, recording.clone(), r, deadline).err());
+                failed.extend(drain(port, live, recording.clone(), r, deadline));
             }
         }
     }
@@ -300,11 +306,14 @@ pub(crate) fn call(port: &mut dyn BusPort, live: &Live, policy: &RecordingPolicy
 
 /// The call is done, so it is not reported as failed: a caller would repeat it, and have the work
 /// twice. Its result says that media is missing instead, and why.
-pub(crate) fn unattached(reply: ApiReply, why: Option<ApiError>) -> ApiReply {
-    let Some(why) = why else { return reply };
+pub(crate) fn unattached(reply: ApiReply, why: Vec<ApiError>) -> ApiReply {
+    if why.is_empty() {
+        return reply;
+    }
     let add = |result: Option<V>| {
         let Some(V::Obj(mut o)) = result else { return result };
-        o.insert("unattached".into(), text(&format!("{}: {}", why.reason(), why.detail())));
+        let each: Vec<_> = why.iter().map(|e| format!("{}: {}", e.reason(), e.detail())).collect();
+        o.insert("unattached".into(), text(&each.join("; ")));
         Some(V::Obj(o))
     };
     match reply {
@@ -315,21 +324,23 @@ pub(crate) fn unattached(reply: ApiReply, why: Option<ApiError>) -> ApiReply {
 }
 
 /// Attaches what the observer still sends until the deadline; the rest waits for the next call.
+/// One segment that is refused does not cost the ones behind it.
 fn drain(
     port: &mut dyn BusPort,
     live: &Live,
     recording: String,
     rest: Receiver<Segment>,
     deadline: Instant,
-) -> Result<(), ApiError> {
+) -> Vec<ApiError> {
     use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+    let mut failed = Vec::new();
     loop {
         match rest.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(segment) => attach(port, live, &recording, segment)?,
-            Err(Disconnected) => return Ok(()),
+            Ok(segment) => failed.extend(attach(port, live, &recording, segment).err()),
+            Err(Disconnected) => return failed,
             Err(Timeout) => {
                 live.late.lock().unwrap_or_else(PoisonError::into_inner).push((recording, rest));
-                return Ok(());
+                return failed;
             }
         }
     }

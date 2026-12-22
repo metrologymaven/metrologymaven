@@ -102,11 +102,13 @@ pub struct SegmentWriter<E> {
     seq: u32,
     last: Option<u64>,
     open: Option<Rows>,
+    /// Closed by a frame that then could not be encoded; the next `finish` hands it over.
+    closed: Option<Finished>,
 }
 
 impl<E: SegmentEncoder> SegmentWriter<E> {
     pub fn new(encoder: E, params: EncodeParams, recording: String, source: Source) -> Self {
-        Self { encoder, params, recording, source, seq: 0, last: None, open: None }
+        Self { encoder, params, recording, source, seq: 0, last: None, open: None, closed: None }
     }
 
     /// Returns the segment that this frame closed, if it closed one.
@@ -117,11 +119,17 @@ impl<E: SegmentEncoder> SegmentWriter<E> {
         let full =
             self.open.as_ref().and_then(|r| r.times.first()).is_some_and(|&first| frame.mono_ns - first >= SEGMENT_NS);
         let done = if full { self.finish()? } else { None };
+        let encoded = match &self.open {
+            Some(_) => self.encoder.push(frame),
+            None => self.encoder.begin(self.params).and_then(|()| self.encoder.push(frame)),
+        };
+        if let Err(e) = encoded {
+            self.closed = done;
+            return Err(e.into());
+        }
         if self.open.is_none() {
-            self.encoder.begin(self.params)?;
             self.open = Some(Rows::default());
         }
-        self.encoder.push(frame)?;
         if let Some(rows) = &mut self.open {
             rows.times.push(frame.mono_ns);
             rows.drops.extend(meta.dropped_before);
@@ -131,8 +139,12 @@ impl<E: SegmentEncoder> SegmentWriter<E> {
         Ok(done)
     }
 
-    /// Closes the open segment, if there is one.
+    /// Closes the open segment, if there is one. After a push that failed, this is the segment
+    /// before that frame.
     pub fn finish(&mut self) -> Result<Option<Finished>, PushError> {
+        if let Some(closed) = self.closed.take() {
+            return Ok(Some(closed));
+        }
         let Some(rows) = self.open.take() else { return Ok(None) };
         let segment = self.encoder.finish()?;
         let manifest = self.manifest(&rows, &segment).ok_or(PushError::Manifest)?;
