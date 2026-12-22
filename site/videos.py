@@ -472,7 +472,7 @@ def table(title: str, p: dict, fps: int) -> str:
     begin, end = p.get("first_frame", 0) / fps, (p.get("first_frame", 0) + p["frame_count"]) / fps
     head = f"<h3>{e(title)}, {begin:g} to {end:g} s</h3>" if title else ""
     return f"""{head}<div class="tbl"><table><thead><tr><th>Deviation ({e(p["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>
-<p class="muted">From the frame manifest of this video. Colours: palette <span class="mono">{e(p["legend"]["palette"])}</span>. Content <span class="mono digest">{e(p["legend"]["content"])}</span>: a digest of the measured values and of what the legend says. The same result gives the same digest in any project. Result <span class="mono digest">{e(p["field_digest"])}</span>: the comparison in this very project.</p>"""
+<p class="muted">From the frame manifest of this video. Colours: palette <span class="mono">{e(p["legend"]["palette"])}</span>. Content <span class="mono digest">{e(p["legend"]["content"])}</span>: a digest of the measured points, their values and the colour map. The same result gives the same digest in any project. Result <span class="mono digest">{e(p["field_digest"])}</span>: the comparison in this very project.</p>"""
 
 
 def detail(v: dict, page, fcf, d) -> tuple[str, str]:
