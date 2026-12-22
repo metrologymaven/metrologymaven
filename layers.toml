@@ -72,7 +72,6 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-view-defs" = "model"
 # Declaration macros (CORE.REG.DEF.MACRO): proc-macro crate used through fid-registry.
 "fid-registry-macros" = "model"
-# Managed policy file (PLAT.DEPLOY.MCONF): over fid-canon and fid-types, below the settings layer.
 "fid-store" = "model"
 # PLAT.GPU.POLICY schemas and validators, below the tool layer for PLAT.GPU.DETECT (fid-platform re-exports them).
 "fid-gpu-policy" = "model"

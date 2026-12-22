@@ -644,6 +644,11 @@ fn plan(
     // 2. Admin flag (REQ-005, REQ-006).
     let admin_command = command == SET_ADMIN_VALUE;
     if decl.admin() && !admin_command {
+        if let Some(v) = value {
+            // Whoever follows the answer must not write a value that stops every command.
+            validate_value(decl.schema(), v)
+                .map_err(|e| SettingsError::Validation(format!("value fails the schema of {key} {e}")))?;
+        }
         return Err(SettingsError::AdminSetting(format!(
             "{key} is an admin setting: {}",
             ctx.machine.by_hand(key, value)
@@ -806,9 +811,11 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
             .filter(|w| w.key.as_deref() == Some(r.key.as_str()))
             .map(|w| IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail: None })
             .collect();
-        // Of a file that is not read nobody knows what it says about this key, unless a policy decides.
+        // Of a file that is not read nobody knows what it says about this key, unless it is locked.
         for w in warnings.iter().filter(|w| w.key.is_none() && w.reason == WarningReason::Unreadable) {
-            if r.source != Source::Managed && decl.allows(w.scope) {
+            // A lock holds whatever scopes the key allows.
+            let locked = w.scope == Scope::Machine && ctx.machine.locks_unknown().is_some();
+            if r.source != Source::Managed && (locked || decl.allows(w.scope)) {
                 let detail = if w.scope == Scope::Machine { ctx.machine.refusal() } else { None };
                 let detail = detail.map(|d| d.chars().take(1024).collect());
                 ignored.push(IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail });

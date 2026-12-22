@@ -40,7 +40,7 @@ sudo chown root /etc/fiducial /etc/fiducial/settings.json
 sudo chmod go-w /etc/fiducial /etc/fiducial/settings.json
 ```
 
-If the file cannot be used, no command runs, because `fid` cannot know what the administrator wanted. `fid settings list-values`, `fid doctor` and the help still work, and the message says what is wrong.
+If the file cannot be used, no command runs, because `fid` cannot know what the administrator wanted. `fid settings list-values`, `fid doctor` and the help still work, and the message says what is wrong. After a change, run `fid settings list-values` to see that the file is used.
 
 ### Settings that nobody may change
 
@@ -61,6 +61,7 @@ An administrator can lock settings for everybody on the computer. Write them und
 
 - What is in `values` is a default for the computer. A user can change it where the setting allows that; the approved folders are a setting that only the administrator sets.
 - What is in `locked` holds before everything else. `fid settings list-values` shows such a setting with the source `managed` and names the file.
+- To lock something in a file with the format `fid-settings/1`, change the format to `fid-settings/2` too.
 - A setting can be in one of the two only. A name that is no setting, or a wrong value in `locked`, stops `fid` with a message that names it.
 
 **Windows:** this version does not read the settings file on Windows, because it cannot check yet that only an administrator can change it. So `fid` cannot create or open a project there. A file in `C:\ProgramData` will not be used later either: ordinary users can put files there.

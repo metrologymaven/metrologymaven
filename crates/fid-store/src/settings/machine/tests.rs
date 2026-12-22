@@ -193,20 +193,42 @@ mod unix {
     }
 }
 
-/// A refused file is no empty one: it gives nothing, says so with its reason, and keeps the policy.
+/// A refused file is no empty one: it gives nothing, and says so with its reason.
 #[test]
-fn a_refused_store_has_the_reason_and_the_policy_and_nothing_else() {
+fn a_refused_store_has_the_reason_and_nothing_else() {
     let why = MachineSettingsRefused::NotOnlyAdministrators("/base/fiducial".into());
-    let policy = [("a.locked".to_string(), CValue::Bool(true))].into();
-    let store = FileStore::refused(&why).with_managed(policy);
-    assert_eq!(store.refusal(), Some(why.to_string().as_str()));
+    let store = FileStore::refused(&why);
+    assert_eq!((store.refusal(), store.locks_unknown()), (Some(&*why.to_string()), Some(&*why.to_string())));
     let loaded = store.load();
-    assert!(loaded.unreadable && loaded.values.is_empty());
-    assert_eq!((store.managed("a.locked"), store.managed("a.b")), (Some(&CValue::Bool(true)), None));
+    assert!(loaded.unreadable && loaded.values.is_empty() && store.all_managed().is_empty());
     let e = store.check_writable(("a.b", None)).unwrap_err().to_string();
     assert!(e.contains(&why.to_string()), "{e}");
     assert!(store.write_value("a.b", Some(&CValue::Bool(true))).is_err());
     assert_eq!(FileStore::read_already("/x".into(), None).unwrap().refusal(), None);
+    // Where no file is read yet, nothing is locked.
+    assert_eq!(FileStore::refused(&MachineSettingsRefused::UnknownFolder).locks_unknown(), None);
+}
+
+/// What a link leads to is a text of somebody else.
+#[test]
+fn a_link_cannot_write_to_the_terminal() {
+    let e = MachineSettingsRefused::Link("/x".into(), Some("/a\u{1b}[2J".into())).to_string();
+    assert!(!e.contains('\u{1b}') && e.contains("a link to /a"), "{e}");
+}
+
+/// Following the answer word for word gives a file that can be used.
+#[test]
+fn what_an_administrator_is_told_to_write_can_be_read() {
+    let store = FileStore::read_already("/etc/fiducial/settings.json".into(), None).unwrap();
+    let said = store.by_hand("a.b", Some(&CValue::Num(4.0)));
+    for part in
+        [r#"the line "a.b": 4 goes into "values""#, r#""format": "fid-settings/2""#, "in /etc/fiducial/settings.json:"]
+    {
+        assert!(said.contains(part), "{said}");
+    }
+    assert!(read_text(r#"{"format": "fid-settings/2", "values": {}, "locked": {"a.b": 4}}"#).is_ok());
+    let said = store.by_hand("a.b", None);
+    assert!(said.contains(r#"the line "a.b" is taken out"#) && !said.contains("locked"), "{said}");
 }
 
 fn read_text(text: &str) -> Result<FileStore, MachineSettingsRefused> {
@@ -232,17 +254,18 @@ fn a_file_says_what_is_locked_and_nothing_is_passed_over() {
     for (text, what) in [
         (r#"{"format":"fid-settings/3","locked":{"a.b":1}}"#, r#"the format "fid-settings/3", which"#),
         (r#"{"format":"fid-settings/2","loked":{"a.b":1}}"#, r#"the member "loked", which"#),
-        (
-            r#"{"format":"fid-settings/1","values":{},"locked":{}}"#,
-            r#"the member "locked" in the format fid-settings/1"#,
-        ),
+        (r#"{"format":"fid-settings/1","values":{},"locked":{}}"#, r#""locked" needs "format": "fid-settings/2", and"#),
         (r#"{"format":"fid-settings/2","values":{"a.b":1},"locked":{"a.b":1}}"#, "a.b is in \"values\" and in"),
         (r#"{"format":"fid-settings/2","locked":[]}"#, "\"locked\" is not a list of settings"),
         (r#"{"format":"fid-settings/2","values":5}"#, "\"values\" is not a list of settings"),
         (r#"{"format":"fid-settings/2","locked":{"A b":1}}"#, "\"A b\" in \"locked\" is not the name"),
         (r#"{"format":"fid-settings/2","description":5}"#, "\"description\" is not a text"),
-        (r#"{"format":"fid-settings/2","locked":{"a.b":1,"a.b":2}}"#, "it is not a settings file"),
-        (r#"{"values":{"a.b":1}}"#, "it is not a settings file"),
+        (
+            r#"{"format":"fid-settings/2","locked":{"a.b":1,"a.b":2}}"#,
+            r#"it is not a settings file: "a.b" is there twice"#,
+        ),
+        ("{\n \"format\": \"fid-settings/2\",\n}", "it is not a settings file: line 3 is not JSON"),
+        (r#"{"values":{"a.b":1}}"#, r#"it is not a settings file: it has no "format""#),
         ("", "it is not a settings file"),
         ("[]", "it is not a settings file"),
     ] {
@@ -250,7 +273,7 @@ fn a_file_says_what_is_locked_and_nothing_is_passed_over() {
         assert!(e.contains(what) && e.starts_with("/etc/fiducial/settings.json "), "{text}: {e}");
     }
     let deep = format!(r#"{{"format":"fid-settings/2","locked":{{"a.b":{}1{}}}}}"#, "[".repeat(9999), "]".repeat(9999));
-    assert!(said(&deep).contains("it is not a settings file"));
+    assert!(said(&deep).contains("nested too deep"));
     let many: Vec<String> = (0..=crate::settings::MAX_SETTINGS).map(|i| format!("\"a.k{i}\":1")).collect();
     assert!(
         said(&format!(r#"{{"format":"fid-settings/2","locked":{{{}}}}}"#, many.join(","))).contains("has more than")
@@ -265,7 +288,6 @@ fn a_file_that_is_not_used_stops_the_program() {
     let stops = [
         R::NotOnlyAdministrators(p.clone()),
         R::Link(p.clone(), None),
-        R::NotSettings(p.clone()),
         R::OtherFormat(p.clone(), "x".into()),
         R::Rule(p.clone(), "x".into()),
         R::Unreadable(p.clone(), io::ErrorKind::Other),

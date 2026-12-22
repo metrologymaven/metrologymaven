@@ -148,6 +148,13 @@ impl Computer {
         String::from_utf8(self.process(None, args).stdout).unwrap()
     }
 
+    /// What a command without a project says beside its result.
+    pub fn warned(&self, args: &[&str]) -> String {
+        let out = self.process(None, args);
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
+    }
+
     /// The refusal of a command on that project.
     pub fn no(&self, args: &[&str]) -> (ErrorCode, String) {
         self.refused(Some("root:work/p"), args)

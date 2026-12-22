@@ -5,7 +5,7 @@
 //! The rules in the file are checked against the settings that this program declares. If the file is
 //! there and is not used, because of what is in it or because others can change it, nobody can tell what
 //! was to be locked. Then no command runs but those that a person needs to see and mend that ([`READS`]);
-//! the help, the version and `fid doctor` do not come here at all. A file or folder that does not exist
+//! the help, the version, `fid doctor`, `fid canon` and `fid ctrl` use no setting and do not come here. A file or folder that does not exist
 //! is the normal case.
 //!
 //! What is locked holds for whatever reads a setting in this program ([`FileStore::machine`]), and nobody
@@ -14,6 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::policy::fs::{check_roots_value, Roots, ROOTS_KEY};
+use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
 use fid_store::privacy::TELEMETRY_CONSENT_KEY;
@@ -22,14 +23,14 @@ use fid_store::settings::{user_config_dir, FileStore, MachineSettingsRefused, Sc
 use crate::host::HostError;
 
 /// The code of the [`HostError`] when a machine file that is not used stops the program.
-pub const POLICY_FILE_ERROR: &str = "policy_file";
+pub const MACHINE_SETTINGS_ERROR: &str = "machine_settings";
 
 /// The commands that run although the machine file is not used.
 const READS: [&str; 4] =
     ["doctor.run_check@1", "doctor.show_report@1", "settings.list_values@1", "settings.show_privacy@1"];
 
 /// What the schema of a setting does not say; the reader of it would refuse the value later.
-fn further(key: &str, value: &CValue) -> Result<(), String> {
+pub(crate) fn further(key: &str, value: &CValue) -> Result<(), String> {
     // Consent is given by the person whose data it is.
     let off = |v: &CValue| matches!(v, CValue::Obj(o) if o.get("consent") == Some(&CValue::Bool(false)));
     if key == TELEMETRY_CONSENT_KEY && !off(value) {
@@ -51,6 +52,8 @@ pub(crate) struct Administrator {
     pub stop: Option<Stop>,
     /// There is a machine file on a system where none is read yet.
     pub not_read: bool,
+    /// What in the file is ignored, for a person.
+    pub ignored: Vec<String>,
 }
 
 /// See [`Administrator::stop`].
@@ -58,40 +61,48 @@ pub(crate) struct Administrator {
 pub(crate) struct Stop(String);
 
 impl Stop {
-    /// The refusal of `command`, if it may not run.
-    pub fn refuses(&self, command: &str) -> Option<BusError> {
-        (!READS.contains(&command))
-            .then(|| BusError::Precondition(PreconditionReason::False, Detail::new(&self.text())))
+    /// The refusal of `command`, if it may not run on a port of this kind.
+    pub fn refuses(&self, command: &str, port: PortKind) -> Option<BusError> {
+        let refused = || BusError::Precondition(PreconditionReason::False, Detail::new(&self.text(port)));
+        (!READS.contains(&command)).then(refused)
     }
 
-    pub fn error(&self) -> HostError {
-        HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail: self.text(), holder: None }
+    pub fn error(&self, port: PortKind) -> HostError {
+        HostError::Store { code: MACHINE_SETTINGS_ERROR.to_string(), detail: self.text(port), holder: None }
     }
 
-    fn text(&self) -> String {
-        format!("{} No command runs until then but fid doctor and fid settings list-values; nothing was run", self.0)
+    fn text(&self, port: PortKind) -> String {
+        // The reason can say where a link leads, and an agent is not told where the folders of a person are.
+        let why = match port {
+            PortKind::Mcp => "The machine settings file is not used; an administrator can see why.",
+            PortKind::Cli | PortKind::Python | PortKind::Control => &self.0,
+        };
+        format!("{why} Until that is mended no command runs but fid settings list-values; nothing was run")
     }
 }
 
 impl Administrator {
     /// An error only if the program itself is broken.
     pub fn read() -> Result<Administrator, HostError> {
+        let mut ignored = Vec::new();
         let checked = match FileStore::machine() {
             // Without a file there is nothing to check, and the settings need not be collected.
             Ok(machine) if machine.has_content() => {
                 let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
                 let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
                 let settings = fid_registry_build::workspace_settings(&catalogue).map_err(|e| internal(&e))?;
+                let path = machine.path().display();
+                ignored.extend(machine.ignored_names(&settings).iter().map(|what| format!("{path}: {what}")));
                 machine.check_rules(&settings, &further).map(|()| machine)
             }
             read => read,
         };
         Ok(match checked {
-            Ok(machine) => Administrator { machine, stop: None, not_read: false },
+            Ok(machine) => Administrator { machine, stop: None, not_read: false, ignored },
             Err(why) => {
                 let machine = FileStore::refused(&why);
                 let not_read = matches!(why, MachineSettingsRefused::NotChecked(_)) && machine.path().exists();
-                Administrator { machine, stop: why.stops().then(|| Stop(why.to_string())), not_read }
+                Administrator { machine, stop: why.stops().then(|| Stop(why.to_string())), not_read, ignored }
             }
         })
     }

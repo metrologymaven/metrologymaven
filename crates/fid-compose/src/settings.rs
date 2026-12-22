@@ -51,6 +51,9 @@ use crate::sources::{FreeParts, ProjectParts};
 /// The events of a changed setting; they have the names of their commands.
 pub(crate) const EVENTS: [&str; 4] = [SET_VALUE, RESET_VALUE, SET_ADMIN_VALUE, SET_TELEMETRY_CONSENT];
 
+/// Why there is no consent when the machine settings are not used.
+const REASON_LOCKS_UNKNOWN: &str = "machine_settings_not_used";
+
 /// The settings files of the user and of the computer.
 #[derive(Debug, Clone)]
 pub struct SettingsFiles {
@@ -64,7 +67,9 @@ pub struct SettingsFiles {
 type Journaled = BTreeMap<(Scope, String), Option<CValue>>;
 
 impl SettingsFiles {
-    /// The files at these paths. Only the program that owns the process may name them.
+    /// The files at these paths. Only the program that owns the process may name them. The machine file is
+    /// read without the owner check and without locks: a program for people takes the files of
+    /// [`InProcessHost::for_process`](crate::InProcessHost::for_process).
     pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
         let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
         Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)?, journal: None })
@@ -330,7 +335,11 @@ impl Command {
             if command == SHOW_PRIVACY {
                 let params = ShowPrivacyParams::from_value(params).map_err(refusal)?;
                 let mut shown = privacy::show_privacy(&ctx, params).map_err(refusal)?;
-                if shown.consent {
+                if files.machine.locks_unknown().is_some() {
+                    // The administrator may have switched it off.
+                    shown.consent = false;
+                    shown.reason = Some(REASON_LOCKS_UNKNOWN.to_string());
+                } else if shown.consent {
                     // Only a person gives consent, and then there is an entry. Off, when in doubt: the
                     // file alone could be the work of any program, or older than a withdrawal.
                     let key = (Scope::User, TELEMETRY_CONSENT_KEY.to_string());
@@ -397,6 +406,21 @@ impl Command {
                     rows.iter_mut().for_each(without_paths);
                 }
                 return Ok((Vec::new(), list_to_value(&rows)));
+            }
+            // Before the answer that tells an administrator what to write.
+            if let CValue::Obj(o) = params {
+                if let (Some(CValue::Str(key)), Some(value)) = (o.get("key"), o.get("value")) {
+                    let rule = self.registry.get(key).is_some_and(|d| d.admin());
+                    if rule
+                        && settings::validate_value(self.registry.get(key).map_or(&CValue::Null, |d| d.schema()), value)
+                            .is_ok()
+                    {
+                        crate::managed::further(key, value).map_err(|why| {
+                            let d = format!("validation: the value of {key} is not valid: {why}");
+                            BusError::Validation(ValidationReason::Schema, Detail::new(&d))
+                        })?;
+                    }
+                }
             }
             plan_change(&ctx, command, params).map_err(refusal)?
         };
@@ -552,10 +576,11 @@ mod tests {
             allowed_scopes: vec![Scope::Machine],
             admin: true,
             ignored: Some(vec![ignored]),
-            locked_by: None,
+            locked_by: Some(settings::LockedBy { file: "/etc/x".into(), sha256: "sha256:0".into() }),
             journal: None,
         };
         without_paths(&mut row);
+        assert_eq!(row.locked_by, None);
         let detail = row.ignored.unwrap().remove(0).detail.unwrap();
         assert!(detail.contains("is not used") && !detail.contains("ada"), "{detail}");
     }

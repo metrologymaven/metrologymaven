@@ -10,13 +10,14 @@
 //! }
 //! ```
 //!
-//! A file of format 1 is one without `locked`. Nothing in the file is passed over: a member, a format or a
-//! rule that this version cannot follow is a refusal that names it.
+//! A file of format 1 is one without `locked`. A member, a format or a rule that this version cannot follow
+//! is a refusal that names it. A default in `values` that is no setting, or has a wrong value, is ignored,
+//! and whoever reads the file says so ([`Content::ignored`]).
 
 use super::super::check::validate_value;
 use super::super::files::{value_bytes, FILE_FORMAT, MAX_FILE_BYTES};
 use super::super::{is_valid_key, SettingsRegistry, MAX_SETTINGS};
-use fid_canon::{digest_bytes, parse_with_limits, CValue};
+use fid_canon::{digest_bytes, parse_with_limits, CValue, CanonError};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 
@@ -39,8 +40,6 @@ pub(crate) struct Content {
 /// Why the content is not used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Fault {
-    /// No settings file at all.
-    NotSettings,
     /// Something of another version, in words.
     Unknown(String),
     /// A mistake, in words.
@@ -48,7 +47,7 @@ pub(crate) enum Fault {
 }
 
 /// On one line and short: the file is not to be trusted with the terminal.
-fn shown(s: &str) -> String {
+pub(crate) fn shown(s: &str) -> String {
     s.chars().flat_map(char::escape_debug).take(80).collect()
 }
 
@@ -64,16 +63,36 @@ fn table(o: &mut BTreeMap<String, CValue>, name: &str) -> Result<BTreeMap<String
 /// Reads the bytes of a machine file.
 pub(crate) fn read(bytes: &[u8]) -> Result<Content, Fault> {
     let most = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
-    let Ok(CValue::Obj(mut o)) = parse_with_limits(bytes, most, MAX_DEPTH) else { return Err(Fault::NotSettings) };
-    let Some(CValue::Str(format)) = o.remove("format") else { return Err(Fault::NotSettings) };
+    let not_settings = |why: String| Fault::Rule(format!("it is not a settings file: {why}"));
+    let mut o = match parse_with_limits(bytes, most, MAX_DEPTH) {
+        Ok(CValue::Obj(o)) => o,
+        Ok(_) => return Err(not_settings("its content is not in {}".to_string())),
+        Err(CanonError::Syntax(at)) => {
+            let line = bytes.iter().take(at).filter(|b| **b == b'\n').count().saturating_add(1);
+            return Err(not_settings(format!("line {line} is not JSON, or something before it is missing")));
+        }
+        Err(CanonError::DuplicateKey(key)) => {
+            return Err(not_settings(format!("\"{}\" is there twice", shown(&key))));
+        }
+        Err(CanonError::InvalidUtf8) => return Err(not_settings("it is not text in UTF-8".to_string())),
+        Err(CanonError::InputLimit) => return Err(not_settings("it is too large or nested too deep".to_string())),
+        Err(CanonError::NonFiniteNumber) => return Err(not_settings("a number in it is too large".to_string())),
+    };
+    let Some(CValue::Str(format)) = o.remove("format") else {
+        return Err(not_settings(format!("it has no \"format\": \"{MACHINE_FORMAT}\"")));
+    };
     let members: &[&str] = match format.as_str() {
         FILE_FORMAT => &["values"],
         MACHINE_FORMAT => &["values", "locked", "description"],
         _ => return Err(Fault::Unknown(format!("the format \"{}\"", shown(&format)))),
     };
     if let Some(extra) = o.keys().find(|k| !members.contains(&k.as_str())) {
-        let hint = if extra == "locked" { format!(" in the format {FILE_FORMAT}") } else { String::new() };
-        return Err(Fault::Unknown(format!("the member \"{}\"{hint}", shown(extra))));
+        if ["locked", "description"].contains(&extra.as_str()) {
+            return Err(Fault::Rule(format!(
+                "\"{extra}\" needs \"format\": \"{MACHINE_FORMAT}\", and the file has \"{FILE_FORMAT}\""
+            )));
+        }
+        return Err(Fault::Unknown(format!("the member \"{}\"", shown(extra))));
     }
     if !matches!(o.get("description"), None | Some(CValue::Str(_))) {
         return Err(Fault::Rule("\"description\" is not a text".to_string()));
@@ -114,6 +133,16 @@ impl Content {
             }
         }
         Ok(())
+    }
+
+    /// The names in `values` that are no settings, in words; they are ignored.
+    pub fn ignored(&self, registry: &SettingsRegistry) -> Vec<String> {
+        let unknown = self.values.keys().filter(|k| registry.get(k).is_none());
+        let mut out: Vec<String> = unknown.map(|k| format!("there is no setting {k}; it is ignored")).collect();
+        if self.malformed_keys > 0 {
+            out.push(format!("{} names in \"values\" cannot be names of settings; ignored", self.malformed_keys));
+        }
+        out
     }
 }
 

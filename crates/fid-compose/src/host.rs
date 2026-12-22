@@ -321,6 +321,7 @@ pub struct InProcessHost {
     /// Why only a few commands run.
     stop: Option<Stop>,
     machine_not_read: bool,
+    machine_ignored: Vec<String>,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -341,7 +342,7 @@ impl InProcessHost {
     ///
     /// If the machine file is there and is not used, every command is refused with the reason but those
     /// that a person needs to see and mend that (`PLAT.DEPLOY.MCONF`), and no project opens
-    /// ([`crate::POLICY_FILE_ERROR`]).
+    /// ([`crate::MACHINE_SETTINGS_ERROR`]).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
         let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
@@ -364,6 +365,7 @@ impl InProcessHost {
         session = session.with_settings_files(files)?;
         session.stop = computer.stop;
         session.machine_not_read = computer.not_read;
+        session.machine_ignored = computer.ignored;
         Ok(session)
     }
 
@@ -398,7 +400,18 @@ impl InProcessHost {
             catalog_settings: None,
             stop: None,
             machine_not_read: false,
+            machine_ignored: Vec::new(),
         })
+    }
+
+    /// Whether no command runs but those that show a person why ([`InProcessHost::for_process`]).
+    pub fn is_stopped(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    /// What in the machine settings is ignored, for a person to read.
+    pub fn machine_ignored(&self) -> &[String] {
+        &self.machine_ignored
     }
 
     /// Whether there is a machine file on a system where none is read yet (Windows, D-101): whoever
@@ -515,7 +528,7 @@ impl InProcessHost {
             )));
         }
         if let Some(stop) = &self.stop {
-            return Err(stop.error());
+            return Err(stop.error(self.kind));
         }
         let Some(port) = self.port.as_ref() else { return Err(HostError::Bus(self.closed.clone())) };
         let raw = matches!(project, ProjectRef::RawPath(_));
@@ -598,7 +611,7 @@ impl InProcessHost {
 
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
         if let Some(stop) = &self.stop {
-            return Err(stop.error());
+            return Err(stop.error(self.kind));
         }
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
@@ -740,7 +753,9 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
-        if let Some(refused) = self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str())) {
+        if let Some(refused) =
+            self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str(), self.port.channel().kind))
+        {
             return ApiReply::Failed(
                 to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
             );

@@ -12,7 +12,7 @@
 //! as a whole is never overwritten by a command (`scope_not_writable`), so a person can repair
 //! it by hand without losing the other values.
 
-use super::machine::content::{self, Content};
+use super::machine::content::{self, Content, MACHINE_FORMAT};
 use super::SettingsRegistry;
 use super::{
     is_valid_key, MachineSettingsRefused, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS,
@@ -103,7 +103,11 @@ enum Origin {
     /// The machine file, read already; empty if there was none. The path only names it.
     Read(Arc<Content>),
     /// Nothing, because the file is not used, with the reason. It counts as unreadable.
-    Refused(String),
+    Refused {
+        why: String,
+        /// Whether it can lock settings that nobody knows of now.
+        locks: bool,
+    },
 }
 
 /// The values that an administrator locked (`PLAT.DEPLOY.MCONF`, D-112), by key.
@@ -167,7 +171,7 @@ impl FileStore {
             Origin::Read(content) => {
                 content.check(registry, further).map_err(|what| MachineSettingsRefused::Rule(self.path.clone(), what))
             }
-            Origin::Path | Origin::Refused(_) => Ok(()),
+            Origin::Path | Origin::Refused { .. } => Ok(()),
         }
     }
 
@@ -181,7 +185,7 @@ impl FileStore {
     pub fn file_digest(&self) -> Option<Digest> {
         match &self.origin {
             Origin::Read(content) => content.digest,
-            Origin::Path | Origin::Refused(_) => None,
+            Origin::Path | Origin::Refused { .. } => None,
         }
     }
 
@@ -191,15 +195,31 @@ impl FileStore {
     /// (D-101).
     pub fn refused(why: &MachineSettingsRefused) -> FileStore {
         let path = super::machine_config_dir().unwrap_or_default();
-        let origin = Origin::Refused(why.to_string());
+        let origin = Origin::Refused { why: why.to_string(), locks: why.stops() };
         FileStore { scope: Scope::Machine, path, origin, managed: Arc::default() }
     }
 
     /// Why the file of [`FileStore::refused`] is not used.
     pub fn refusal(&self) -> Option<&str> {
         match &self.origin {
-            Origin::Refused(why) => Some(why),
+            Origin::Refused { why, .. } => Some(why),
             Origin::Path | Origin::Read(_) => None,
+        }
+    }
+
+    /// The names in the file of [`FileStore::machine`] that are no settings, in words.
+    pub fn ignored_names(&self, registry: &SettingsRegistry) -> Vec<String> {
+        match &self.origin {
+            Origin::Read(content) => content.ignored(registry),
+            Origin::Path | Origin::Refused { .. } => Vec::new(),
+        }
+    }
+
+    /// Why nobody can tell which settings are locked, if that is so. Then no value is sure to be in force.
+    pub fn locks_unknown(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Refused { why, locks: true } => Some(why),
+            _ => None,
         }
     }
 
@@ -226,7 +246,7 @@ impl FileStore {
                 let Content { values, malformed_keys, .. } = content.as_ref();
                 return Loaded { values: values.clone(), malformed_keys: *malformed_keys, unreadable: false };
             }
-            Origin::Refused(_) => Err(()),
+            Origin::Refused { .. } => Err(()),
         };
         let bytes = match bytes {
             Ok(Some(b)) => b,
@@ -304,19 +324,12 @@ impl FileStore {
         Ok(created)
     }
 
-    /// How a machine setting is changed: no command does it (D-101, D-112 rule 9).
+    /// How a machine setting is changed: no command does it (D-101, D-112 rule 9). `value` has passed the
+    /// schema of the setting.
     pub(crate) fn by_hand(&self, key: &str, value: Option<&CValue>) -> String {
         let value = value.and_then(|v| to_canonical_bytes(v).ok()).and_then(|b| String::from_utf8(b).ok());
-        let line = match value.as_deref() {
-            Some(v) if v.len() <= 200 => format!("the line \"{key}\": {v} is written to"),
-            Some(_) => format!("the line \"{key}\": with this value is written to"),
-            None => format!("the line \"{key}\" is taken out of"),
-        };
-        format!(
-            "no command changes the machine settings. An administrator does it by hand, with administrator rights: \
-             {line} \"values\" in {}, or to \"locked\" if nobody may change it. See docs/cli/first-project.md.",
-            self.path.display()
-        )
+        let value = value.map(|v| if v.len() > 200 { "(this value)".to_string() } else { v });
+        by_hand(&self.path, key, value.as_deref())
     }
 
     /// Brings the file up to a committed change of its scope. An entry comes only from the
@@ -353,6 +366,22 @@ impl FileStore {
         sync_dir(dir);
         Ok(())
     }
+}
+
+/// What to write into the machine file at `path` for the setting `key`; without a value, what to take out.
+pub fn by_hand(path: &Path, key: &str, value: Option<&str>) -> String {
+    let what = match value {
+        Some(v) => format!(
+            "the line \"{key}\": {v} goes into \"values\". To lock the setting for everybody, it goes into \"locked\" \
+             instead, not into both, and the file needs \"format\": \"{MACHINE_FORMAT}\""
+        ),
+        None => format!("the line \"{key}\" is taken out, if it is there"),
+    };
+    format!(
+        "no command changes the machine settings. An administrator does it by hand, with administrator rights, in \
+         {}: {what}. See docs/cli/first-project.md.",
+        path.display()
+    )
 }
 
 /// Removes directories [`FileStore::check_writable`] created, deepest first; only empty ones

@@ -45,6 +45,9 @@ fn main() -> ExitCode {
     if fid_doctor::cmd::is_cli(&args) {
         return doctor(&args);
     }
+    if args.len() >= 2 && args[0] == "settings" && args[1] == "set-admin-value" {
+        return by_hand(&args);
+    }
     let full = match workspace_tree() {
         Ok(t) => t,
         Err(e) => {
@@ -136,6 +139,20 @@ fn main() -> ExitCode {
     }
 }
 
+/// `settings.set_admin_value@1` is hidden from everybody who has not confirmed, and changes nothing: an
+/// administrator writes the file (D-112 rule 9). Whoever looks for it is told so and not "unknown command".
+fn by_hand(args: &[String]) -> ExitCode {
+    let key = args.iter().skip_while(|a| *a != "--key").nth(1).filter(|k| fid_store::settings::is_valid_key(k));
+    let path = fid_store::settings::machine_config_dir().unwrap_or_default();
+    let said = fid_store::settings::by_hand(&path, key.map_or("<setting>", String::as_str), Some("<value>"));
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{said}");
+        return ExitCode::SUCCESS;
+    }
+    let json = args.iter().any(|a| a == "--json");
+    emit(json, &Envelope::failed("settings.set_admin_value@1", ErrorCode::PolicyRefused, &said, None))
+}
+
 /// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
 /// so that it works when they do not.
 fn doctor(args: &[String]) -> ExitCode {
@@ -175,6 +192,9 @@ impl HandleReader for CliInputs {
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(|host| {
+        for what in host.machine_ignored() {
+            eprintln!("warning: {what}");
+        }
         if host.machine_file_not_read() {
             eprintln!(
                 "warning: there is a machine settings file, but this version reads none on Windows; it locks NOTHING"

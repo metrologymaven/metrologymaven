@@ -45,8 +45,6 @@ pub enum MachineSettingsRefused {
     NotOnlyAdministrators(PathBuf),
     /// This file or folder is a link, and where it points, if that can be read.
     Link(PathBuf, Option<PathBuf>),
-    /// The file can be read, but it is not a settings file.
-    NotSettings(PathBuf),
     /// A settings file of a format that this version does not know, or with a member that its format
     /// does not have (D-112 rule 3).
     OtherFormat(PathBuf, String),
@@ -74,16 +72,13 @@ impl fmt::Display for MachineSettingsRefused {
             MachineSettingsRefused::Link(p, target) => {
                 write!(f, "{} is not used: it is a link", p.display())?;
                 if let Some(t) = target {
-                    write!(f, " to {}", t.display())?;
+                    write!(f, " to {}", content::shown(&t.display().to_string()))?;
                 }
                 write!(f, ". The administrator has to put a real file or folder there. {SEE}")
             }
-            MachineSettingsRefused::NotSettings(p) => {
-                write!(f, "{} is not used: it is not a settings file as fid reads it. {SEE}", p.display())
-            }
             MachineSettingsRefused::OtherFormat(p, what) => write!(
                 f,
-                "{} has {what}, which this version of fid does not know. It can hold rules for everybody on this \
+                "{} is not used: it has {what}, which this version of fid does not know. It can hold rules for everybody on this \
                  computer, so fid does not go on without them. An administrator has to install the version of fid \
                  that the file is for, or correct the file. {SEE}",
                 p.display()
@@ -109,7 +104,6 @@ impl MachineSettingsRefused {
 
     pub(super) fn of(path: PathBuf, fault: content::Fault) -> MachineSettingsRefused {
         match fault {
-            content::Fault::NotSettings => MachineSettingsRefused::NotSettings(path),
             content::Fault::Unknown(what) => MachineSettingsRefused::OtherFormat(path, what),
             content::Fault::Rule(what) => MachineSettingsRefused::Rule(path, what),
         }

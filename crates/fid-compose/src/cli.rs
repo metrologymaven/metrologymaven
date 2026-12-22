@@ -69,6 +69,10 @@ impl Connector for HostConnector {
     }
 
     fn open(mut self: Box<Self>, project: ProjectRef, mode: OpenMode) -> Result<Box<dyn TargetTransport>, OpenError> {
+        // Every call then gets the reason, and the settings can be read also when a project is named.
+        if self.host.is_stopped() {
+            return Ok(self.without_project());
+        }
         let project = match project {
             ProjectRef::Handle(handle) => host::ProjectRef::Handle(handle),
             // A person types a path as seen from the folder they are in.
@@ -86,6 +90,9 @@ impl Connector for HostConnector {
     }
 
     fn open_settings(self: Box<Self>) -> Result<Box<dyn TargetTransport>, OpenError> {
+        if self.host.is_stopped() {
+            return Ok(self.without_project());
+        }
         let transport = self.host.into_settings_transport().map_err(open_error)?;
         Ok(Box::new(Session { transport, kind: TargetKind::None }))
     }
