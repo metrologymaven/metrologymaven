@@ -13,8 +13,9 @@
 //!    the centre of the curve on that of the points, each refined on [`START_POINTS`] points. A curve that
 //!    is nearly symmetric has several that are nearly as good, and the one with the least squares need not
 //!    have the narrowest zone: every place whose root mean square is within [`NEARLY`] times the least one
-//!    is searched, at most [`MAX_PLACES`]. Among equal zones the first place counts, so a symmetric curve
-//!    is turned as little as possible. [`MzCurve::places`] says how many there were.
+//!    is searched, at most [`MAX_PLACES`]: the place as it is given and the best of the others. Among equal zones the first place counts, so a symmetric curve
+//!    is turned as little as possible. [`MzCurve::places`] says how many there were, and
+//!    [`MzCurve::left_out`] how many were not searched to the end; with one of these the fit is marked.
 //! 4. **Play.** A curve that can move along itself has no place. Let the normals of the points resist the
 //!    three motions (shifts, and a turn on the scale of the part) by the root mean square of their share:
 //!    below 1 / [`MAX_PLAY`] for some motion the curve is refused (`ill_conditioned`, measure `play`), as a
@@ -27,7 +28,8 @@
 //! With [`Placement::Fixed`] the nominal stays where it is given and nothing is searched.
 //!
 //! With a certificate four contacts prove that no place near this one is better. **Nothing proves that no
-//! other place is.** Starts about the best place that end elsewhere set `local_optimum_only`.
+//! other place is.** Starts about the best place that end elsewhere set `local_optimum_only`, and so does a place that was
+//! left out.
 //!
 //! D0 for a seed.
 
@@ -136,10 +138,13 @@ pub struct MzCurve {
     pub certificate: Option<Certificate>,
     /// Least-squares places that were searched.
     pub places: u32,
+    /// Places that were good enough to be searched and gave nothing: beyond [`MAX_PLACES`], or refused
+    /// (coverage, play, solver) while another one was not.
+    pub left_out: u32,
     /// Starts about the best place that ended, and those with the width of the best one.
     pub starts: u32,
     pub agreed: u32,
-    /// Some start ended with another width.
+    /// Some start ended with another width, or a place was left out.
     pub local_optimum_only: bool,
     /// Part of the nominal's length within the gate of a point, at the start of the search.
     pub coverage: f64,
@@ -319,8 +324,8 @@ impl NllsProblem for Squares<'_> {
 }
 
 /// Step 3 for points `q`: shifts and angles, from the shift `given` of the nominal as it is, the first
-/// place first.
-fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<Vec<[f64; 3]>, FitError> {
+/// place first, and how many of the places that are good enough are left out.
+fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<(Vec<[f64; 3]>, u32), FitError> {
     let some: Vec<V2> = q.iter().step_by(q.len().div_ceil(START_POINTS)).copied().collect();
     let coarse = nlls::NllsConfig { max_iter: 30, ..params.nlls };
     let problem = Squares { q: &some, curve };
@@ -340,21 +345,27 @@ fn starts(q: &[V2], curve: &Curve, given: V2, params: &FitParams) -> Result<Vec<
     }
     // A perfect profile leaves the rounding only.
     let limit = NEARLY * NEARLY * least + 1e-24 * some.len() as f64;
-    let mut out: Vec<[f64; 3]> = Vec::new();
-    for (_, x) in all.into_iter().filter(|(cost, _)| *cost <= limit) {
-        let same = |y: &[f64; 3]| -> Result<bool, FitError> {
+    // The best ones count, so in the order of their costs; the place as it is given is always one.
+    let mut good: Vec<(usize, f64, [f64; 3])> =
+        all.into_iter().enumerate().filter(|(_, (c, _))| *c <= limit).map(|(k, (c, x))| (k, c, x)).collect();
+    good.sort_by(|a, b| (a.0 != 0).cmp(&(b.0 != 0)).then(a.1.total_cmp(&b.1)).then(a.0.cmp(&b.0)));
+    let mut out: Vec<(usize, [f64; 3])> = Vec::new();
+    let mut left = 0u32;
+    for (k, _, x) in good {
+        let mut new = true;
+        for (_, y) in &out {
             let turn = f::sin(0.5 * (x[2] - y[2]))?.abs();
-            Ok(turn < 1e-3 && (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-3)
-        };
-        let mut new = out.len() < MAX_PLACES;
-        for y in &out {
-            new = new && !same(y)?;
+            new = new && !(turn < 1e-3 && (x[0] - y[0]).abs() < 1e-3 && (x[1] - y[1]).abs() < 1e-3);
         }
-        if new {
-            out.push(x);
+        if new && out.len() < MAX_PLACES {
+            out.push((k, x));
+        } else if new {
+            left = left.saturating_add(1);
         }
     }
-    Ok(out)
+    // Among equal zones the first place counts: the given one, then that with the least turn.
+    out.sort_by_key(|(k, _)| *k);
+    Ok((out.into_iter().map(|(_, x)| x).collect(), left))
 }
 
 /// The place of the least squares near `x`, with its play (step 4) checked.
@@ -503,7 +514,7 @@ pub fn fit_mz_curve(
     let [u, v, _] = map.forward([g[0], g[1], 0.0])?;
     let points: Vec<V2> = q.chunks_exact(3).filter_map(|p| Some([*p.first()?, *p.get(1)?])).collect();
 
-    let places = if free { starts(&points, &curve, [u, v], &lp)? } else { vec![[u, v, 0.0]] };
+    let (places, mut left_out) = if free { starts(&points, &curve, [u, v], &lp)? } else { (vec![[u, v, 0.0]], 0) };
     let gate = map.forward_length(options.gate)?;
     let size = cheb::size(q)?;
     let mut best: Option<Tried> = None;
@@ -523,7 +534,10 @@ pub fn fit_mz_curve(
                 }
             }
             // The first place is the one that a user expects an answer about.
-            Err(e) => refused = refused.or(Some(e)),
+            Err(e) => {
+                refused = refused.or(Some(e));
+                left_out = left_out.saturating_add(1);
+            }
         }
     }
     let Some(Tried { found, at: m, start, covered, .. }) = best else {
@@ -538,7 +552,7 @@ pub fn fit_mz_curve(
     }
     let (starts, agreed) = found.as_ref().map_or((0, 0), |f| (f.ended, f.agreed));
     let (critical_points, certified) = found.map_or((Vec::new(), None), |f| (f.band.contacts, f.band.certified));
-    let local_optimum_only = agreed < starts;
+    let local_optimum_only = agreed < starts || left_out > 0;
     let mut certificate = certified.map(|c| c.into_certificate());
     if let Some(c) = certificate.as_mut().filter(|_| local_optimum_only) {
         c.set_local_optimum_only().map_err(|_| failed("cert_flag"))?;
@@ -563,6 +577,7 @@ pub fn fit_mz_curve(
         critical_points,
         certificate,
         places: if free { searched } else { 0 },
+        left_out,
         starts,
         agreed,
         local_optimum_only,

@@ -580,6 +580,34 @@ fn nearly_symmetric_curves() {
     }
 }
 
+/// 24 equal lobes, and one small bump that tells them apart: more places are nearly as good than are
+/// searched. The best of them is searched, wherever the part lies, and the fit says that others were not.
+#[test]
+fn more_places_than_are_searched() {
+    let r = |a: f64| 1.0 + 0.03 * (24.0 * a).cos() + 0.006 * (0.5 + 0.5 * a.cos()).powi(20);
+    let nominal = Nominal {
+        corners: (0..720).map(|i| TAU * f64::from(i) / 720.0).map(|a| [r(a) * a.cos(), r(a) * a.sin()]).collect(),
+        closed: true,
+    };
+    let options = CurveOptions { starts: 3, ..CurveOptions::new(0.1) };
+    for k in 0..24 {
+        let turn = TAU * f64::from(k) / 24.0 + 0.01;
+        let p: Vec<f64> = (0..400)
+            .flat_map(|i| {
+                let a = f64::from(i) * 2.399_963_229_728_653;
+                let r = r(a) + 0.001 * (f64::from(i) * 1.7).sin();
+                [r * (a + turn).cos(), r * (a + turn).sin(), 0.0]
+            })
+            .collect();
+        let m = fit_mz_curve(&PointsView::new(&p, None).unwrap(), &mz(), &nominal, &options, None).unwrap();
+        assert!((0.5 * (m.turn - turn)).sin().abs() < 2e-3, "{k}: {} instead of {turn}", m.turn);
+        // The form is 0.002 wide, and the corners cut each lobe by up to 0.00016. A wrong place gives 0.007.
+        assert!(m.width < 0.0024, "{k}: {}", m.width);
+        assert_eq!(m.places, 12, "{k}");
+        assert!(m.left_out > 0 && m.local_optimum_only, "{k}: {}", m.left_out);
+    }
+}
+
 /// Curves that move along themselves, and a gate that is wide by mistake.
 #[test]
 fn curves_with_play() {
