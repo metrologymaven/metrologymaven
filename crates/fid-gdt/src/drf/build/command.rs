@@ -289,6 +289,23 @@ fn fit_schema(cylinder: bool) -> CValue {
             ]),
         );
         props.push(("cross_check", obj([("anyOf", CValue::Arr(vec![check, typed("null")]))])));
+        // Only for a cylinder that is free to turn about the normal of the first datum.
+        let says = format!(
+            "^({}[0-9]{{1,2}}\\.[0-9]{{2}}{}|{})$",
+            super::LEAN_SAYS[0],
+            super::LEAN_SAYS[1],
+            super::LEAN_UNKNOWN
+        );
+        props.push((
+            "axis_lean",
+            closed(
+                &["angle", "says"],
+                obj([
+                    ("angle", obj([("anyOf", CValue::Arr(vec![hex_pattern(), typed("null")]))])),
+                    ("says", pattern(&says)),
+                ]),
+            ),
+        ));
         props.push(("gap", hex_pattern()));
         props.push(("optimum", obj([("type", text("string")), ("enum", strs(&super::OPTIMA))])));
         props.push(("seed", obj([("anyOf", CValue::Arr(vec![typed("integer"), typed("null")]))])));

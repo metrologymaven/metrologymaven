@@ -16,7 +16,7 @@ use fid_gps::drf::bore_sim::{
 };
 use fid_gps::drf::build::SimGeometry;
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
-use fid_gps::drf::plane_sim::{Orientation, SimError};
+use fid_gps::drf::plane_sim::{AxisLean, Orientation, SimError};
 use std::f64::consts::TAU;
 
 const R: f64 = 0.01;
@@ -147,6 +147,41 @@ fn a_refused_held_cylinder_says_why() {
     }
 }
 
+/// The oracle of the lean, by its definition: axes square to z are turned by more than `most` and moved, each to where
+/// a search finds the least form, and none has a form as small as that about the axis of `m`.
+fn no_other_axis_beyond(q: &[f64], m: &HeldCylinder, most: f64, case: usize) {
+    let form = |turn: f64, across: f64, up: f64| {
+        let a = m.direction[1].atan2(m.direction[0]) + turn;
+        let (mut lo, mut hi) = (f64::INFINITY, 0.0_f64);
+        for p in q.chunks_exact(3) {
+            let w = [p[0] - m.point[0], p[1] - m.point[1], p[2] - m.point[2] - up];
+            let r = (a.cos() * w[1] - a.sin() * w[0] - across).hypot(w[2]);
+            (lo, hi) = (lo.min(r), hi.max(r));
+        }
+        hi - lo
+    };
+    let own = form(0.0, 0.0, 0.0);
+    for turn in [most * 1.02, -most * 1.02, most * 1.5, -most * 1.5] {
+        let (mut best, mut at, mut step) = (form(turn, 0.0, 0.0), [0.0, 0.0], 0.004 * most);
+        while step > 1e-10 {
+            let mut better = false;
+            for (x, y) in
+                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
+            {
+                let next = [at[0] + x * step, at[1] + y * step];
+                let f = form(turn, next[0], next[1]);
+                if f < best {
+                    (best, at, better) = (f, next, true);
+                }
+            }
+            if !better {
+                step /= 2.0;
+            }
+        }
+        assert!(best > own, "{case}: turned by {turn}, form {best} against {own}");
+    }
+}
+
 /// Lying shafts with few points on a short length: the smallest cylinder can turn far away from the shaft. Such a one is
 /// refused with the reason, and every accepted axis is near the planted one (the second review of 526054693).
 #[test]
@@ -159,7 +194,7 @@ fn a_short_shaft_with_few_points() {
         (x >> 11) as f64 / (1u64 << 53) as f64
     };
     let hold = Hold::Across { normal: [0.0, 0.0, 1.0], near: [1.0, 0.0, 0.0], height: None };
-    let (mut loose, mut dense) = (0, 0);
+    let (mut loose, mut dense, mut said, mut widest) = (0, 0, 0, 0.0_f64);
     for k in 0..400 {
         // Mostly few points; now and then 100, all of which have to do.
         let n = if k % 40 == 0 { 100 } else { [8, 12][k % 2] };
@@ -171,11 +206,24 @@ fn a_short_shaft_with_few_points() {
             q.extend([long * u(), r * a.cos(), 0.03 + r * a.sin()]);
         }
         match simulate_held("L", CylinderSide::External, &q, &hold, None) {
-            Ok((m, _, _)) => {
+            Ok((m, ev, _)) => {
                 // Four times the form over the length, which the points do not fill, and the error of their own axis.
                 let turn = m.direction[1].abs().asin();
                 assert!(turn < 8.0 * 5e-6 / long, "{k}: {turn} rad");
                 dense += usize::from(n == 100);
+                // The planted shaft fits nearly as well, so the reported bound has to reach it.
+                match ev.lean {
+                    AxisLean::UpTo(most) => {
+                        assert!(turn <= most, "{k}: {turn} rad, said {most}");
+                        said += 1;
+                        widest = widest.max(most);
+                        if k % 8 < 2 {
+                            no_other_axis_beyond(&q, &m, most, k);
+                        }
+                    }
+                    AxisLean::Unknown => assert!(n < 100, "{k}"),
+                    AxisLean::NotAsked => panic!("{k}"),
+                }
             }
             Err(e) => {
                 assert_eq!(e.code(), "flagged_fit", "{k}: {e}");
@@ -184,7 +232,7 @@ fn a_short_shaft_with_few_points() {
             }
         }
     }
-    assert!(loose > 0 && dense == 10, "{loose} {dense}");
+    assert!(loose > 0 && dense == 10 && said > 200 && widest > 0.01, "{loose} {dense} {said} {widest}");
 }
 
 /// Holds with a place: the hole of the frame at its basic distance from a parallel axis, and at its basic place.

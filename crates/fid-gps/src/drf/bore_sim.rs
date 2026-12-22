@@ -26,7 +26,8 @@
 //! not about the feature: with a radius or a form that differs by more than [`HELD_FORM`] from the least-squares
 //! radius of the points seen along the start axis; and one that is free to turn and has a form of more than
 //! [`HELD_LOOSE`] times that about the points' own least-squares axis, because a few points let the envelope turn away
-//! from the feature. A held axis cannot follow a feature that is not where the hold
+//! from the feature. An accepted one says how far its axis may lean ([`AxisLean`]): with few points on a short feature
+//! that can be much, and the least form does not show it. A held axis cannot follow a feature that is not where the hold
 //! puts it.
 
 use fid_fit::axis_span::{held_axis_span, mcc_axis_span, mic_axis_span, AxisSpan};
@@ -44,7 +45,7 @@ use super::cyl_sim::{
     accept_cylinder, cylinder_digest, cylinder_params, fit_error, CylinderSide, Identity, MCC_SEED, PROVEN_ABS,
     PROVEN_REL,
 };
-use super::plane_sim::{DatumEvidence, Orientation, SimError, V3};
+use super::plane_sim::{AxisLean, DatumEvidence, Orientation, SimError, V3};
 use crate::dmt::AlgId;
 
 /// The seed of every bore fit (recorded in the evidence).
@@ -66,6 +67,9 @@ pub const HELD_FORM: f64 = 0.2;
 /// least-squares axis that is turned as the hold allows \[unverified\]. With more the axis went where the points do not
 /// put it: a few of them do not stop the envelope from turning.
 pub const HELD_LOOSE: f64 = 4.0;
+
+/// The largest lean that is given as a bound, radians \[unverified\]. The bound neglects the square of the angle.
+pub const LEAN_MOST: f64 = 0.1;
 
 /// The algorithm ID of the bore simulator, `fit.cylinder.mi@1.0.0` (`fid-fit`'s ID).
 pub fn mic_algorithm_id() -> String {
@@ -122,6 +126,7 @@ pub fn accept_bore(label: &str, m: &MicCylinder, fixed: bool) -> Result<(FitResu
         cross_check_work: Some(work),
         seed: Some(MIC_SEED),
         gap: m.gap,
+        lean: AxisLean::NotAsked,
         proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
     };
     Ok((accepted, ev))
@@ -226,6 +231,7 @@ pub fn accept_held(
         // It draws no random starts.
         seed: None,
         gap: m.gap,
+        lean: AxisLean::NotAsked,
         proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * form,
     };
     Ok((accepted, ev))
@@ -264,9 +270,58 @@ fn own_form(label: &str, pts: &PointsView<'_>, normal: V3) -> Result<f64, SimErr
     Ok(hi - lo)
 }
 
-/// Refuses a held cylinder that is free to turn and whose axis went where its points do not put it ([`HELD_LOOSE`]).
-fn accept_turn(label: &str, m: &HeldCylinder, pts: &PointsView<'_>) -> Result<(), SimError> {
-    let Hold::Across { normal, .. } = m.hold else { return Ok(()) };
+/// How far an axis may lean from that of `m` about `normal` if the points show no more form about it than `form`, the
+/// form about `m`.
+///
+/// Turning the axis by a small `q` and moving it changes the distance of a point from it by `q t s + a s + b k + c`:
+/// `t` is its place along the axis, `s` and `k` the parts of its direction from the axis along the turn and along the
+/// normal. Both sets of distances have a range of at most `form`, so the change has one of at most `2 form`, and a set
+/// of numbers has a standard deviation of at most half its range. That of the change is at least `q` times what is left
+/// of `t s` after the best `a`, `b` and `c`. So `q` is at most `form` over that rest.
+fn lean(label: &str, m: &HeldCylinder, normal: V3, form: f64, pts: &PointsView<'_>) -> Result<AxisLean, SimError> {
+    let error = |e| fit_error(label, e);
+    let dot = |a: &V3, b: &V3| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    let (d, n) = (m.direction, unit_direction(normal).map_err(error)?);
+    let side = [n[1] * d[2] - n[2] * d[1], n[2] * d[0] - n[0] * d[2], n[0] * d[1] - n[1] * d[0]];
+    // The columns `s`, `k` and `t s`, less what the ones before leave no doubt of.
+    let mut columns: [Vec<f64>; 3] = Default::default();
+    for q in pts.xyz().chunks_exact(3) {
+        let w = [q[0] - m.point[0], q[1] - m.point[1], q[2] - m.point[2]];
+        let (x, y) = (dot(&w, &side), dot(&w, &n));
+        let r = fid_num::f::sqrt(x * x + y * y).map_err(|e| error(e.into()))?;
+        let (s, k) = if r > 0.0 { (x / r, y / r) } else { (0.0, 0.0) };
+        for (column, v) in columns.iter_mut().zip([s, k, dot(&w, &d) * s]) {
+            column.push(v);
+        }
+    }
+    let count = pts.len() as f64;
+    let sum = |v: &mut dyn Iterator<Item = f64>| v.fold(0.0, |a, b| a + b);
+    for k in 0..3 {
+        let (before, rest) = columns.split_at_mut(k);
+        let Some(v) = rest.first_mut() else { continue };
+        // Twice, so that the rounding of the first round goes too.
+        for _ in 0..2 {
+            let mean = sum(&mut v.iter().copied()) / count;
+            v.iter_mut().for_each(|x| *x -= mean);
+            for u in before.iter() {
+                let own = sum(&mut u.iter().map(|x| x * x));
+                if own > 1e-12 * count {
+                    let by = sum(&mut u.iter().zip(v.iter()).map(|(a, b)| a * b)) / own;
+                    v.iter_mut().zip(u).for_each(|(x, a)| *x -= by * a);
+                }
+            }
+        }
+    }
+    let rest = fid_num::f::sqrt(sum(&mut columns[2].iter().map(|x| x * x)) / count).map_err(|e| error(e.into()))?;
+    // The gap is what the form itself may be off by, and the rest is for rounding.
+    let most = (form + m.gap) * (1.0 + 1e-9);
+    Ok(if most <= LEAN_MOST * rest { AxisLean::UpTo(most / rest) } else { AxisLean::Unknown })
+}
+
+/// Refuses a held cylinder that is free to turn and whose axis went where its points do not put it ([`HELD_LOOSE`]), and
+/// says of an accepted one how far its axis may lean.
+fn accept_turn(label: &str, m: &HeldCylinder, pts: &PointsView<'_>) -> Result<AxisLean, SimError> {
+    let Hold::Across { normal, .. } = m.hold else { return Ok(AxisLean::NotAsked) };
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for r in &m.residuals {
         lo = if *r < lo { *r } else { lo };
@@ -274,7 +329,7 @@ fn accept_turn(label: &str, m: &HeldCylinder, pts: &PointsView<'_>) -> Result<()
     }
     let (form, own) = (hi - lo, own_form(label, pts, normal)?);
     if form <= HELD_LOOSE * own + PROVEN_ABS {
-        return Ok(());
+        return lean(label, m, normal, form, pts);
     }
     Err(SimError::HeldFit {
         label: label.to_owned(),
@@ -295,8 +350,8 @@ pub fn simulate_held(
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = held(label, side, &pts, hold)?;
     let orientation = if matches!(hold, Hold::Across { .. }) { Orientation::AboutZ } else { Orientation::Fixed };
-    let (_, ev) = accept_held(label, &m, orientation)?;
-    accept_turn(label, &m, &pts)?;
+    let (_, mut ev) = accept_held(label, &m, orientation)?;
+    ev.lean = accept_turn(label, &m, &pts)?;
     let span = held_axis_span(&pts, &m, projected).map_err(|e| fit_error(label, e))?;
     Ok((m, ev, span))
 }
@@ -325,8 +380,8 @@ pub(super) fn across_z(
 ) -> Result<(V3, V3, DatumEvidence, AlgId), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = held(label, side, &pts, &Hold::Across { normal: z, near: nominal, height: None })?;
-    let (_, ev) = accept_held(label, &m, Orientation::AboutZ)?;
-    accept_turn(label, &m, &pts)?;
+    let (_, mut ev) = accept_held(label, &m, Orientation::AboutZ)?;
+    ev.lean = accept_turn(label, &m, &pts)?;
     let id = m.algorithm.to_string();
     let alg = AlgId::parse(&id).map_err(|_| SimError::UnsupportedSimulator { alg: id })?;
     Ok((m.point, m.direction, ev, alg))

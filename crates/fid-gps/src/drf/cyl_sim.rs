@@ -52,8 +52,8 @@
 use super::bore_sim::{across_z, simulate_bore};
 use super::build::{build_drf, DatumKind, Dof, DrfError, SimGeometry, SimulatedDatum, MAX_DATUMS, UNIT_TOL};
 use super::plane_sim::{
-    about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, Ctx, DatumEvidence,
-    MeasuredDrf, Orientation, SimError, V3,
+    about_z, cross, norm, parallel, perpendicular, plane_of, reject, sign_toward, unit, variant_of, AxisLean, Ctx,
+    DatumEvidence, MeasuredDrf, Orientation, SimError, V3,
 };
 use crate::dmt::{AlgId, DmtKey};
 use fid_fit::contract::{Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
@@ -256,6 +256,7 @@ pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(Fit
         cross_check_work,
         seed: Some(MCC_SEED),
         gap: m.gap,
+        lean: AxisLean::NotAsked,
         proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
     };
     Ok((accepted, ev))

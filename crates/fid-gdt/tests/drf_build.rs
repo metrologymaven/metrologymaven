@@ -1067,11 +1067,19 @@ fn a_lying_shaft_is_a_datum_and_its_document_conforms() {
         said.starts_with("proven") && said.contains("within the searched region") && said.contains("axis"),
         "{said}"
     );
+    // And how far the axis may lean, as a number and in words that give no less.
+    let lean = obj(&fit["axis_lean"]);
+    let bits = u64::from_str_radix(st(&lean["angle"]).trim_start_matches("0x"), 16).unwrap();
+    let (degrees, says) = (f64::from_bits(bits).to_degrees(), st(&lean["says"]));
+    let shown: f64 =
+        says.strip_prefix("the axis may lean by up to ").unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!(degrees > 0.0 && shown >= degrees && shown < degrees + 0.0101, "{says} for {degrees}");
     // An upright one is proven without a region.
     let built = w.build(&mut DrfStore::new(), H, &["B"], false).unwrap();
     let document = fid_canon::parse(built.drf_bytes()).unwrap();
     let said = st(&obj(&obj(&arr(&obj(&document)["datums"])[0])["fit"])["optimum"]).to_owned();
     assert!(!said.contains("region"), "{said}");
+    assert!(!obj(&obj(&arr(&obj(&document)["datums"])[0])["fit"]).contains_key("axis_lean"));
 }
 
 /// The cylindrical documents conform to the published schemas, and the schema is not vacuous

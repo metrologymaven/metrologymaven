@@ -85,7 +85,7 @@ use fid_canon::CValue;
 use fid_gps::dmt::{AlgId, DmtRow, DmtTable, OperatorKind};
 use fid_gps::drf::build::{Dof, DofSet, Precedence, SimGeometry};
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
-use fid_gps::drf::plane_sim::{DatumEvidence, SimError};
+use fid_gps::drf::plane_sim::{AxisLean, DatumEvidence, SimError};
 use fid_gps::resolve::Resolution;
 use fid_io_reg::Principal;
 use fid_types::Digest;
@@ -654,11 +654,32 @@ fn optimum(e: &DatumEvidence) -> &'static str {
     }
 }
 
+/// What the document says when the points give no bound for the lean of an axis.
+pub(crate) const LEAN_UNKNOWN: &str = "the measured points do not show how far the axis may lean: measure more points, all around and over a longer part of the feature";
+/// The sentence with a bound, before and after the degrees.
+pub(crate) const LEAN_SAYS: [&str; 2] =
+    ["the axis may lean by up to ", " degrees: another one that far away fits the measured points as well"];
+
+/// The member `axis_lean` of a cylinder that is free to turn about the normal of the first plane: the bound in radians,
+/// `null` if there is none, and the same in words, in degrees rounded up to hundredths.
+fn axis_lean(lean: AxisLean) -> Option<CValue> {
+    let (angle, says) = match lean {
+        AxisLean::NotAsked => return None,
+        AxisLean::Unknown => (CValue::Null, LEAN_UNKNOWN.to_owned()),
+        AxisLean::UpTo(q) => {
+            let hundredths = (q.to_degrees() * 100.0).ceil();
+            (s(&hex(q)), format!("{}{:.2}{}", LEAN_SAYS[0], hundredths / 100.0, LEAN_SAYS[1]))
+        }
+    };
+    Some(obj([("angle", angle), ("says", s(&says))]))
+}
+
 /// The `fit` object of a datum row. A cylinder's also holds `cross_check` (for a free
 /// direction `{outcome: passed, caps, full_tests, depth}`, the global cross-check and its
 /// work; `null` for a fixed one), `gap` (metres: how much smaller another envelope could be),
 /// `optimum` (the same in words, [`OPTIMA`]) and `seed`, `null` for a
-/// cylinder held square to the first datum (`about_z`), which draws none and has no certificate; a plane's has none of them, so planar documents are
+/// cylinder held square to the first datum (`about_z`), which draws none and has no certificate, and has `axis_lean`
+/// (how far its axis may lean) instead; a plane's has none of them, so planar documents are
 /// unchanged.
 fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
     let mut v = obj([
@@ -688,6 +709,9 @@ fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
             m.insert("gap".to_owned(), s(&hex(e.gap)));
             m.insert("optimum".to_owned(), s(optimum(e)));
             m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
+            if let Some(v) = axis_lean(e.lean) {
+                m.insert("axis_lean".to_owned(), v);
+            }
         }
     }
     v

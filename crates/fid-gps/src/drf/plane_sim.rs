@@ -167,6 +167,19 @@ pub struct DatumEvidence {
     /// Whether that gap is too small to matter (`cyl_sim::PROVEN_REL`); for planes, whether the optimum is
     /// more than a strict local one. It says nothing about the position of an axis.
     pub proven: bool,
+    /// For a cylinder held square to a plane and free to turn: how far its axis may lean.
+    pub lean: AxisLean,
+}
+
+/// How far another axis, about which the points show no more form than about the reported one, may lean from it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AxisLean {
+    /// A plane, or a cylinder that is not free to turn about the normal of a first plane.
+    NotAsked,
+    /// At most this, in radians.
+    UpTo(f64),
+    /// The points do not say: no bound of at most [`super::bore_sim::LEAN_MOST`].
+    Unknown,
 }
 
 /// The evidence of a simulated plane (the name before cylinders were added).
@@ -481,6 +494,7 @@ impl Ctx<'_> {
             cross_check_work: None,
             seed: None,
             gap: 0.0,
+            lean: AxisLean::NotAsked,
             proven: optimality != "strict_local",
         };
         Ok((ev, encoded))
