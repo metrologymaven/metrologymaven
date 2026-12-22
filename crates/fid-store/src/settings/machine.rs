@@ -46,6 +46,10 @@ pub enum MachineSettingsRefused {
     Link(PathBuf, Option<PathBuf>),
     /// The file can be read, but it is not a settings file.
     NotSettings(PathBuf),
+    /// A settings file of a format that this version does not know, or with a member that its format
+    /// does not have. It can hold rules that this version does not see, so no program may go on as if
+    /// there were none (D-112 rule 3).
+    OtherFormat(PathBuf, String),
     /// This file or folder is there, but cannot be read or checked.
     Unreadable(PathBuf, io::ErrorKind),
 }
@@ -75,6 +79,13 @@ impl fmt::Display for MachineSettingsRefused {
             MachineSettingsRefused::NotSettings(p) => {
                 write!(f, "{} is not used: it is not a settings file as fid reads it. {SEE}", p.display())
             }
+            MachineSettingsRefused::OtherFormat(p, what) => write!(
+                f,
+                "{} has {what}, which this version of fid does not know. It can hold rules for everybody on this \
+                 computer, so fid does not go on without them. An administrator has to install the version of fid \
+                 that the file is for, or correct the file. {SEE}",
+                p.display()
+            ),
             MachineSettingsRefused::Unreadable(p, why) => {
                 write!(f, "{} is not used: it cannot be read ({why}). {SEE}", p.display())
             }

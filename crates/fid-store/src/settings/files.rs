@@ -137,7 +137,14 @@ impl FileStore {
         let (path, bytes) = super::machine::read()?;
         let store = FileStore::read_already(path, bytes);
         if store.load().unreadable {
-            return Err(MachineSettingsRefused::NotSettings(store.path));
+            let other = match &store.origin {
+                Origin::Bytes(Some(bytes)) => other_format(bytes),
+                _ => None,
+            };
+            return Err(match other {
+                Some(what) => MachineSettingsRefused::OtherFormat(store.path, what),
+                None => MachineSettingsRefused::NotSettings(store.path),
+            });
         }
         Ok(store)
     }
@@ -335,6 +342,22 @@ fn decode(bytes: &[u8]) -> Option<Loaded> {
         }
     }
     Some(out)
+}
+
+/// What makes these bytes a settings file of another format than [`FILE_FORMAT`], in words; `None` if
+/// they are none at all.
+fn other_format(bytes: &[u8]) -> Option<String> {
+    // On one line and short: the file is not to be trusted with the terminal.
+    let shown = |s: &str| s.chars().flat_map(char::escape_debug).take(80).collect::<String>();
+    let usize_max = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
+    let CValue::Obj(o) = parse_with_limits(bytes, usize_max, MAX_FILE_DEPTH).ok()? else { return None };
+    match o.get("format") {
+        Some(CValue::Str(f)) if f != FILE_FORMAT => return Some(format!("the format \"{}\"", shown(f))),
+        Some(CValue::Str(_)) => {}
+        _ => return None,
+    }
+    let extra = o.keys().find(|k| !["format", "values"].contains(&k.as_str()))?;
+    Some(format!("the member \"{}\"", shown(extra)))
 }
 
 /// Reads at most [`MAX_FILE_BYTES`]; `Ok(None)` when the file does not exist.

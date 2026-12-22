@@ -385,3 +385,28 @@ fn a_policy_counts_without_a_home() {
     let row = rows.iter().find(|r| text_at(r, &["key"]).as_deref() == Some("stats.catalog_path")).unwrap();
     assert_eq!(text_at(row, &["value"]), shared.to_str().map(str::to_owned));
 }
+
+/// D-112 rule 3: a machine file of a newer version can hold locks that this version does not know. So
+/// no command runs, instead of all of them without the locks.
+#[test]
+fn a_machine_file_of_another_format_stops_the_program() {
+    let pc = Computer::new("machine-format");
+    let values = r#""values":{"bus.fs_roots":[]}"#;
+    for (text, said) in [
+        (format!(r#"{{"format":"fid-settings/2",{values},"locked":{{}}}}"#), "\"fid-settings/2\""),
+        (format!(r#"{{"format":"fid-\u001b[2Jsettings/9",{values}}}"#), "does not know"),
+        (format!(r#"{{"format":"fid-settings/1",{values},"locked":{{"report.grid_pitch":25}}}}"#), "\"locked\""),
+        (format!(r#"{{"format":"fid-settings/1",{values},"loked":{{}}}}"#), "\"loked\""),
+    ] {
+        pc.administer("settings.json", &text);
+        for command in [&CREATE[..], &LIST, &["registry", "list-commands"]] {
+            let (code, message) = pc.refused(None, command);
+            assert_eq!(code, ErrorCode::PreconditionFailed, "{text}: {message}");
+            assert!(message.contains("/etc/fiducial/settings.json") && message.contains(said), "{text}: {message}");
+            assert!(message.contains("administrator has to") && message.contains("nothing was run"), "{message}");
+            assert!(!message.contains('\u{1b}'), "{message:?}");
+        }
+    }
+    pc.administer("settings.json", &format!(r#"{{"format":"fid-settings/1",{values}}}"#));
+    pc.done(None, &LIST);
+}

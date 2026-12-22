@@ -66,10 +66,14 @@ pub(crate) struct Administrator {
 }
 
 impl Administrator {
-    /// An error if there is a policy that cannot be used.
+    /// An error if there is a policy that cannot be used, or if the machine settings are of a version
+    /// that may hold locks this one does not know (D-112 rule 3).
     pub fn read() -> Result<Administrator, HostError> {
         let policy = managed_policy()?;
-        let machine = FileStore::machine().unwrap_or_else(|why| FileStore::refused(&why));
+        let machine = match FileStore::machine() {
+            Err(why @ MachineSettingsRefused::OtherFormat(..)) => return Err(stopped(why.to_string())),
+            read => read.unwrap_or_else(|why| FileStore::refused(&why)),
+        };
         let machine = machine.with_managed(policy.locked().clone());
         Ok(Administrator { policy, machine })
     }
@@ -97,18 +101,22 @@ impl Administrator {
     }
 }
 
+/// The program must not start.
+fn stopped(detail: String) -> HostError {
+    HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail, holder: None }
+}
+
 /// The policy of this computer; one that locks nothing without a policy file.
 pub fn managed_policy() -> Result<ManagedPolicy, HostError> {
-    let failed = |detail: String| HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail, holder: None };
     let (path, bytes) = match read_machine_file(POLICY_FILE) {
         Ok((path, Some(bytes))) => (path, bytes),
         Ok((_, None)) => return Ok(ManagedPolicy::default()),
-        Err(why) => return without_policy(&why).ok_or_else(|| failed(format!("the policy file: {why}"))),
+        Err(why) => return without_policy(&why).ok_or_else(|| stopped(format!("the policy file: {why}"))),
     };
     let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
     let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
     let settings = fid_registry_build::workspace_settings(&catalogue).map_err(|e| internal(&e))?;
-    ManagedPolicy::parse(&bytes, &Declared(settings)).map_err(|fault| failed(PolicyError { path, fault }.to_string()))
+    ManagedPolicy::parse(&bytes, &Declared(settings)).map_err(|fault| stopped(PolicyError { path, fault }.to_string()))
 }
 
 /// The policy where the check refused the file or a folder on the way to it, if the program can go on.
