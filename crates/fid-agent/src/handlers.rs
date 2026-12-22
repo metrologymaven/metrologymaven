@@ -10,7 +10,8 @@ use crate::propose::{BriefError, ProposalBrief, ATTACH_BRIEF};
 use crate::show::{show_brief, Attached, SHOW_BRIEF};
 use crate::{command_defs, COMPUTE_IMPACT};
 use fid_bus::error::{
-    BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason, ValidationReason,
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+    ValidationReason,
 };
 use fid_bus::handler::{
     EntityId, Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams,
@@ -138,9 +139,17 @@ struct Read {
     named: BTreeMap<Digest, EntityId>,
 }
 
-fn read(source: &dyn ProposalSource, branch: &str) -> Result<Read, BusError> {
+fn read(source: &dyn ProposalSource, branch: &str, ctx: &HandlerCtx, max_rows: u64) -> Result<Read, BusError> {
     let Read { mut rows, mut attached, mut named } = Read::default();
     source.visit(&mut |entry| {
+        if ctx.cancel().is_cancelled() {
+            return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("the caller has cancelled")));
+        }
+        // The diff refuses more than this as well, but only when all of it is in memory.
+        if rows.len() as u64 >= max_rows {
+            let why = format!("the journal has more than {max_rows} entries");
+            return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new(&why)));
+        }
         let h = &entry.header;
         let header = to_canonical_bytes(&h.to_value()).map_err(|_| invariant("a verified header has no bytes"))?;
         let seq = i64::try_from(h.seq).map_err(|_| invariant("a sequence number is out of range"))?;
@@ -156,6 +165,10 @@ fn read(source: &dyn ProposalSource, branch: &str) -> Result<Read, BusError> {
                     Some(CValue::Arr(events)) => events.first().and_then(|e| field(e, "body")),
                     _ => None,
                 };
+                // Only the newest brief is looked at; of the others it matters where they are.
+                if let Some(older) = attached.last_mut() {
+                    older.brief = None;
+                }
                 attached.push(Attached {
                     seq,
                     bound_head: event.and_then(|b| text(b, "bound_head")).and_then(|d| Digest::parse(d).ok()),
@@ -222,7 +235,10 @@ impl AgentHandler {
         if branches.get(name).is_none() {
             return Err(impact_bus_error(&ImpactError::UnknownBranch(name.chars().take(120).collect())));
         }
-        let Read { rows, attached, named } = read(self.source.as_ref(), name)?;
+        let token = ctx.cancel().clone();
+        let cancel: CancelFlag = Arc::new(move || token.is_cancelled());
+        let opts = DiffOptions { cancel: Some(cancel), ..DiffOptions::for_caller(ctx.principal().kind()) };
+        let Read { rows, attached, named } = read(self.source.as_ref(), name, ctx, opts.max_entries)?;
         // The branch it was made from is the one it can be promoted to.
         let from = branches.get(name).and_then(|b| b.created_from);
         let target = from.and_then(|f| rows.iter().find(|r| r.hash == f.as_str())).map_or(MAIN, |r| r.branch.as_str());
@@ -232,9 +248,6 @@ impl AgentHandler {
         let classes: &dyn CommandClasses = self.classes.as_ref();
         let project =
             ImpactProject { stream: &stream, rows: &rows, branches: &branches, objects: &objects, commands: classes };
-        let token = ctx.cancel().clone();
-        let cancel: CancelFlag = Arc::new(move || token.is_cancelled());
-        let opts = DiffOptions { cancel: Some(cancel), ..DiffOptions::for_caller(ctx.principal().kind()) };
         let made = if self.command == SHOW_BRIEF {
             show_brief(&project, name, &attached, &opts).map(|s| s.to_value())
         } else {

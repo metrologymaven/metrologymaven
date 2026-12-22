@@ -589,3 +589,27 @@ fn agent_names() {
     assert_eq!(host("a\nb").unwrap_err().reason(), "name");
     assert!(host("Claude Code").is_ok());
 }
+
+/// AGENT.PROPOSE.SHOW AC-5 through the server: the texts of the agent come back marked, and the verdict plain.
+#[test]
+fn a_brief_comes_back_marked() {
+    let base = temp_dir("mcp-brief");
+    new_project(&base);
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/p", "--server", "inspect"]);
+    let made = c.run("project.create_group@1", r#"{"name":"one"}"#);
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let own = text_at(&c.init, &["_meta", "branch"]).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose/brief-valid.json");
+    let brief = std::fs::read_to_string(file).unwrap();
+    let made = c.run("agent.attach_brief@1", &format!(r#"{{"branch":"{own}","brief":{brief}}}"#).replace('\n', ""));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let shown = c.run("agent.show_brief@1", &format!(r#"{{"branch":"{own}"}}"#)).result.unwrap();
+    assert_eq!(text_at(&shown, &["verdict"]).unwrap(), "complete");
+    let CValue::Obj(o) = &shown else { panic!() };
+    let CValue::Obj(brief) = &o["brief"] else { panic!() };
+    let marked = |v: &CValue| matches!(v, CValue::Obj(o) if o.get("untrusted") == Some(&CValue::Bool(true)));
+    assert!(marked(&brief["goal"]) && marked(&brief["model"]), "{brief:?}");
+    let CValue::Arr(steps) = &brief["rationale"] else { panic!() };
+    assert!(!steps.is_empty() && steps.iter().all(marked), "{steps:?}");
+    c.end().unwrap();
+}

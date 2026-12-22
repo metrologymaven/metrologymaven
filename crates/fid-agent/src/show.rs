@@ -50,7 +50,7 @@ pub struct Attached {
     pub seq: i64,
     /// The head just before it. `None` if its content was removed.
     pub bound_head: Option<Digest>,
-    /// The brief as it was given. `None` if its content was removed.
+    /// The brief as it was given. `None` if its content was removed, or for one that is not the newest.
     pub brief: Option<CValue>,
 }
 

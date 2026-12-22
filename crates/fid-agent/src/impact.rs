@@ -87,7 +87,7 @@ pub const CLI_COMPUTE_IMPACT: &str = "compute-impact";
 /// MCP tool name.
 pub const MCP_COMPUTE_IMPACT: &str = "agent_compute_impact";
 /// Wire schema of a [`ProposalImpact`].
-pub const IMPACT_SCHEMA: &str = "fid.proposal-impact/1";
+pub const IMPACT_SCHEMA: &str = "fid.proposal-impact/2";
 /// Largest object read as a possible ResultRecord, in bytes (`fid_gdt`'s label reader bound).
 pub const MAX_RECORD_BYTES: usize = 16 * 1024 * 1024;
 /// Deepest JSON nesting of a ResultRecord.
@@ -685,6 +685,9 @@ pub struct ProposalImpact {
     pub added: u32,
     pub removed: u32,
     pub entry_count: u32,
+    /// Entities that the branch changed and that are no ResultRecords, so they are not in `characteristics`:
+    /// geometry, names, and also results that were imported and not computed here.
+    pub other_changes: u32,
     pub classes: BTreeSet<SideEffect>,
 }
 
@@ -704,7 +707,7 @@ impl ProposalImpact {
         Some(if any { Label::Provisional } else { Label::SignedOff })
     }
 
-    /// The wire form (`fid.proposal-impact/1`).
+    /// The wire form (`fid.proposal-impact/2`).
     pub fn to_value(&self) -> CValue {
         let head = |d: Option<Digest>| d.map_or(CValue::Null, |d| text(d.as_str()));
         let moves =
@@ -714,6 +717,7 @@ impl ProposalImpact {
             ("branch", text(&self.branch)),
             ("characteristics", CValue::Arr(self.characteristics.iter().map(ImpactRow::to_value).collect())),
             ("classes", CValue::Arr(self.classes.iter().map(|c| text(c.as_str())).collect())),
+            ("other_changes", count(self.other_changes)),
             ("entry_count", count(self.entry_count)),
             ("interpretation", text(self.interpretation().map_or("none", Label::as_str))),
             ("moves", moves),
@@ -807,13 +811,29 @@ fn entries_of(
 
 /// The row of one delta, `None` when it is not listed.
 pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<ImpactRow>, ImpactError> {
+    Ok(match effect_of(project, d)? {
+        Effect::Listed(row) => Some(*row),
+        Effect::None | Effect::Other => None,
+    })
+}
+
+/// What a delta means for the results.
+enum Effect {
+    /// Not of this branch, or a record that says the same as before.
+    None,
+    /// The branch changed something that is no ResultRecord.
+    Other,
+    Listed(Box<ImpactRow>),
+}
+
+fn effect_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Effect, ImpactError> {
     if d.source_commands.is_empty() {
-        return Ok(None);
+        return Ok(Effect::None);
     }
     let old = d.target_digest.map(|x| read_record(project.objects, x).map(|r| (x, r))).transpose()?;
     let new = d.source_digest.map(|x| read_record(project.objects, x).map(|r| (x, r))).transpose()?;
     let (old, new) = match (old, new) {
-        (None | Some((_, None)), None | Some((_, None))) => return Ok(None),
+        (None | Some((_, None)), None | Some((_, None))) => return Ok(Effect::Other),
         (Some((x, None)), Some((_, Some(_)))) | (Some((_, Some(_))), Some((x, None))) => {
             return Err(invalid(x, "a record replaced by an object that is not a record"))
         }
@@ -828,14 +848,14 @@ pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<Imp
             }
             let flags = (o.value != n.value, o.interpretation != n.interpretation, o.evidence != n.evidence);
             if !(flags.0 || flags.1 || flags.2 || o.outcome != n.outcome || o.uec != n.uec || o.stage != n.stage) {
-                return Ok(None);
+                return Ok(Effect::None);
             }
             (Change::Changed, flags, n.characteristic.clone())
         }
-        (None, None) => return Ok(None),
+        (None, None) => return Ok(Effect::Other),
     };
     let (value_changed, interpretation_changed, evidence_changed) = flags;
-    Ok(Some(ImpactRow {
+    Ok(Effect::Listed(Box::new(ImpactRow {
         id: d.id.clone(),
         characteristic,
         change,
@@ -844,7 +864,7 @@ pub fn row_of(project: &ImpactProject<'_>, d: &EntityDelta) -> Result<Option<Imp
         value_changed,
         interpretation_changed,
         evidence_changed,
-    }))
+    })))
 }
 
 /// `agent.compute_impact@1` (module documentation, Pinned rules).
@@ -890,9 +910,16 @@ fn impact_through(
 
     let mut characteristics = Vec::new();
     let mut moves = [[0u32; 4]; 4];
-    let (mut added, mut removed) = (0u32, 0u32);
+    let (mut added, mut removed, mut other_changes) = (0u32, 0u32, 0u32);
     for d in deltas {
-        let Some(row) = row_of(project, d)? else { continue };
+        let row = match effect_of(project, d)? {
+            Effect::Listed(row) => *row,
+            Effect::Other => {
+                bump(&mut other_changes, "count of other changes")?;
+                continue;
+            }
+            Effect::None => continue,
+        };
         match (&row.change, &row.old, &row.new) {
             (Change::Added, _, _) => bump(&mut added, "added count")?,
             (Change::Removed, _, _) => bump(&mut removed, "removed count")?,
@@ -918,6 +945,7 @@ fn impact_through(
         added,
         removed,
         entry_count,
+        other_changes,
         classes,
     })
 }
@@ -1128,6 +1156,7 @@ pub fn result_schema() -> CValue {
             "entry_count",
             "interpretation",
             "moves",
+            "other_changes",
             "outcomes",
             "removed",
             "schema",
@@ -1140,6 +1169,13 @@ pub fn result_schema() -> CValue {
             ("branch", described(pattern(NAME_PATTERN, 100.0), "The branch.")),
             ("characteristics", array(row_schema(), MAX_ROWS, "Changed characteristics, sorted by entity ID.")),
             ("classes", array(one_of(&classes), 11.0, "Side-effect classes of the branch's commands, in class order.")),
+            (
+                "other_changes",
+                counter(
+                    "Entities the branch changed that are no result records and are not listed, among them imported \
+                     results. Only with 0 does an empty list mean that nothing changes.",
+                ),
+            ),
             ("entry_count", counter("Command entries on the branch since its fork point.")),
             (
                 "interpretation",
@@ -1171,7 +1207,8 @@ pub fn compute_impact_command_def() -> Result<CommandDef, DefError> {
                 "Computes from the branch diff against its promotion target which characteristics an agent \
                  branch would change in value, decision outcome or uncertainty class, the decision-move matrix, \
                  the command count and side-effect classes since the fork point, and both heads. Reports stored \
-                 values only and changes nothing.",
+                 values only and changes nothing. Imported results and all other entities are not listed but \
+                 counted as other changes.",
             ),
         ),
         ("params_schema", params_schema()),

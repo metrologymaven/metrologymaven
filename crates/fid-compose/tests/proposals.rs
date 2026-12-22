@@ -187,8 +187,8 @@ fn found(v: &CValue, marked: bool, out: &mut Vec<bool>) {
 }
 
 /// D-103: a request may carry any text of an agent, so whatever shows one says whose text it is: in the
-/// proposal the parameters stand under `untrusted`, and the list of requests names the agent as requester and gives
-/// no text of it at all.
+/// proposal the parameters stand under `untrusted`. The list of requests has no handler here yet; what stands
+/// below for it (it names the agent as requester and gives no text unmarked) runs from the day it has one.
 #[test]
 fn a_shown_request_says_that_its_text_is_from_an_agent() {
     let base = temp_dir("brief-request");
@@ -223,4 +223,29 @@ fn a_shown_request_says_that_its_text_is_from_an_agent() {
     let mut texts = Vec::new();
     found(result, false, &mut texts);
     assert!(texts.iter().all(|marked| *marked), "{result:?}");
+}
+
+/// What is no result record is not listed. The impact has to say that there is something.
+#[test]
+fn an_empty_impact_does_not_hide_other_changes() {
+    let base = temp_dir("brief-imported");
+    new_project(&base);
+    let mut t = agent(&base, "claude");
+    group(&mut t, "one");
+    let impact = |t: &mut Track| {
+        let made = send(t, "agent.compute_impact@1", obj(&[("branch", s("agent/claude/1"))]));
+        let CValue::Obj(o) = made.result.unwrap_or_else(|| panic!("{:?}", made.error)) else { panic!() };
+        (o["characteristics"].clone(), o["other_changes"].clone())
+    };
+    let none = CValue::Arr(vec![]);
+    assert_eq!(impact(&mut t), (none.clone(), CValue::Num(1.0)));
+    let points = CValue::Arr(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+            .iter()
+            .map(|p| CValue::Arr(p.iter().map(|n| CValue::Num(*n)).collect()))
+            .collect(),
+    );
+    let made = send(&mut t, "geo.create_point_set@1", obj(&[("name", s("measured")), ("points", points)]));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    assert_eq!(impact(&mut t), (none, CValue::Num(2.0)));
 }
