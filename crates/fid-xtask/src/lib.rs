@@ -83,6 +83,7 @@ pub mod fmt;
 pub mod kernel_allow;
 pub mod licence_check;
 pub mod lint_gate;
+pub mod page_run;
 pub mod plat_deploy_netlist;
 pub mod plat_gpu_invar;
 pub mod plat_matrix_tiers;

@@ -1,5 +1,7 @@
 # Your first project
 
+New here? [From installation to the first report](first-report.md) takes you through one small job.
+
 `fid` reads and writes only in folders that the administrator of the computer has approved. So there is one step to do once, with administrator rights, before the first project.
 
 ## 1. Approve a folder
