@@ -9,13 +9,13 @@ phase: P0
 size: XL
 owners: []
 claimed_by:
-satisfies: [REQ-CORE-002, REQ-CORE-004, REQ-CORE-009]
+satisfies: [REQ-CORE-002, REQ-CORE-004, REQ-CORE-009, REQ-CORE-010]
 covers: []
 depends_on: [CORE.REG, CORE.JRN, CORE.JOB]
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # CORE.BUS: Command bus
@@ -67,6 +67,7 @@ The only path by which any surface changes state. The bus takes a command ID, pa
 - **REQ-CORE.BUS-014** When an authored literal with a unit is normalised to SI, the bus shall record the literal as entered and perform exactly one rounding.
 - **REQ-CORE.BUS-015** The bus shall add no more than 1 ms median overhead per R0 command on reference hardware [unverified until measured].
 - **REQ-CORE.BUS-016** Every state-changing path in the product shall pass through the bus; a crate-graph check shall fail the build if any crate other than the bus and storage crates can reach mutable project state.
+- **REQ-CORE.BUS-017** While a call runs in the process of its caller, the bus shall hand each step that the handler tells to the sink that the caller gave with the call, by one mechanism for every surface (D-124).
 
 ## Interfaces
 
@@ -104,3 +105,4 @@ Alternatives considered:
 | CORE.BUS.LINT | No-side-doors crate-graph check (leaf) | 016 | none |
 | CORE.BUS.API | Bus API crate: the call types and port trait surfaces see (leaf) | 001 016 | none |
 | CORE.BUS.PORT | In-process bus port: sessions, human upgrade and calls (leaf) | 001 002 | none |
+| CORE.BUS.WATCH | Steps of a running call (leaf) | 017 | none |

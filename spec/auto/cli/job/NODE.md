@@ -11,68 +11,83 @@ owners: []
 claimed_by:
 satisfies: [REQ-AUTO.CLI-006]
 covers: []
-depends_on: [AUTO.SURF.JOBS, AUTO.CLI.OUT]
+depends_on: [AUTO.SURF.JOBS, AUTO.CLI.OUT, CORE.BUS.WATCH]
 side_effect: R0
 determinism: N
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # AUTO.CLI.JOB: Terminal progress and interrupt-to-cancel
 
 ## Purpose
 
-Shows job progress on stderr while a long command runs and turns a user interrupt into a cancellation request, then reports how the job really ended. A second interrupt detaches without waiting, and the exit code says the outcome is unknown.
+Shows on the terminal what a command does while it runs, and turns Ctrl+C into the wish to stop. It shows the progress events of `AUTO.SURF.JOBS` (D-124), whether the command runs in this process, in the running app or as a job, and sets the cancel flag of the call (D-093). A second Ctrl+C ends the program without waiting, and the exit code says that the outcome is unknown.
 
 ## Scope
 
 **In:**
-- Progress bar or line on stderr when stderr is a terminal; periodic plain lines otherwise
-- First interrupt (Ctrl-C, SIGINT, console control event): request cancellation and wait
-- Second interrupt: stop waiting and exit with the `no_reply` code
-- `--wait-timeout <seconds>` for scripted use
+- One line on standard error, only on a terminal
+- First interrupt (Ctrl+C, SIGINT, console control event): ask to stop and wait
+- Second interrupt: end with the `no_reply` code
 
 **Out:**
+- The steps and their sentence (`CORE.BUS.WATCH`)
+- Where a call stops (D-093)
 - Invocation tracking and timeout classification (`AUTO.SURF.JOBS`)
 - Job cancellation semantics (`CORE.JOB`)
 
 ## Requirements
 
-- **REQ-AUTO.CLI.JOB-001** While a job runs and stderr is a terminal, the CLI shall show its fraction and stage label on stderr, updated at least once per second.
-- **REQ-AUTO.CLI.JOB-002** When the user interrupts once, the CLI shall request cancellation through the tracker and wait for the final job state, then exit 5 if cancelled or with the code of the actual outcome otherwise.
-- **REQ-AUTO.CLI.JOB-003** When the user interrupts a second time, the CLI shall stop waiting and exit 7 (`no_reply`) printing the job ID.
-- **REQ-AUTO.CLI.JOB-004** The CLI shall never exit 0 after an interrupt unless the final job state is committed or computed.
+- **REQ-AUTO.CLI.JOB-001** While a command runs for more than 2 s and standard error is a terminal, the CLI shall show the sentence of the last step on one line of standard error, written over at least once and at most 5 times per second.
+- **REQ-AUTO.CLI.JOB-002** When the user interrupts once while a command runs, the CLI shall ask the command to stop, say that it stops after this step and that a second Ctrl+C ends at once, and wait for its end; it shall then exit 5 and say `Stopped. The project was not changed.` if the command was cancelled and says nothing else about what stays, or exit with the code of the real outcome otherwise.
+- **REQ-AUTO.CLI.JOB-003** When the user interrupts a second time, the CLI shall end at once with exit code 7 (`no_reply`), name the job if there is one, and say that the journal shows whether the command was carried out and that the files of an export have to be checked.
+- **REQ-AUTO.CLI.JOB-004** The CLI shall never exit 0 after an interrupt unless the final state is committed, computed or dry_run.
+- **REQ-AUTO.CLI.JOB-005** If standard error is not a terminal, or `--json` is given, then the CLI shall write no progress and nothing about an interrupt but the final outcome.
+- **REQ-AUTO.CLI.JOB-006** While a command that has told no step runs for more than 2 s, the CLI shall show `Still working` with the seconds since its start, and it shall add them to the sentence of a step that has not changed for 10 s, as in `Reading results: 12,000 of 100,000 (30 s)`.
+- **REQ-AUTO.CLI.JOB-007** When the command ends, the CLI shall clear the line before it writes the answer, and the line shall not delay the end of the program by more than 20 ms.
+- **REQ-AUTO.CLI.JOB-008** The CLI shall cut the line to one column less than the terminal is wide, so that it never becomes two.
+- **REQ-AUTO.CLI.JOB-009** The time shall count from the moment when the project is opened or the call begins, and not while the program reads standard input or waits for an answer of a person.
+- **REQ-AUTO.CLI.JOB-010** If the user interrupts before the call begins, then the CLI shall end at once with exit code 5, and nothing shall have run.
+- **REQ-AUTO.CLI.JOB-011** While a command runs, the program shall hold no lock on standard output or standard error, so that the line and the interrupt can always be written.
 
 ## Acceptance criteria
 
 - **AC-1** Given the fake bus job `J1` that publishes progress every 200 ms and honours cancel after 300 ms, when the test harness sends one interrupt, then `job.cancel_job@1` is sent once and the CLI exits 5.
-- **AC-2** Given a job that commits before the cancel is processed, when interrupted once, then the CLI exits 0 and prints the journal entry hash.
-- **AC-3** Given a job that ignores cancel, when interrupted twice, then the CLI exits 7 and stderr names `J1`.
-- **AC-4** Given stderr not a terminal, then progress is written as plain lines no more than once per second.
+- **AC-2** Given a command that commits before the wish to stop is seen, when interrupted once, then the CLI exits 0 and prints the journal entry hash.
+- **AC-3** Given a job that ignores cancel, when interrupted twice, then the CLI exits 7 and standard error names `J1`; given a test command in this process that does so, then the CLI exits 7 and names the journal.
+- **AC-4** Given the program on a pseudo terminal and a test command that tells steps for 3 s, then the output holds sentences with rising counts, not more than 5 for each second, the line is cleared before the answer, and with standard error in a file or with `--json` that file holds no progress.
+- **AC-5** Given a clock of the test and a command that tells nothing, when 1.9 s have passed, then nothing is shown; after 2 s and after 30 s the line is `Still working (2 s)` and `Still working (30 s)`. Given a step that stays the same for 10 s, then its sentence ends with the seconds.
+- **AC-6** Given the program and a command that tells steps, when it gets one real SIGINT after the first line (Unix), then it exits 5, says that the project was not changed, and the journal has as many entries as before.
+- **AC-7** Given a terminal 20 columns wide and a longer sentence, then no line longer than 19 columns is written; given an unknown width, then none longer than 79.
+- **AC-8** Given the program that waits for parameters on standard input or for the answer to a question, when it gets one SIGINT, then it ends with exit code 5 and has written no progress.
+- **AC-9** Given a command that ends after 50 ms, then the program is not slower than without the line by more than 20 ms.
 
 ## Design
 
-- **Registry command(s):** uses `job.cancel_job@1` (W1) via `AUTO.SURF.JOBS`.
-- **Data structures:** `InterruptState { None, CancelRequested, Detached }`.
-- **Algorithm:** install a handler (Unix SIGINT, Windows console control handler) that writes to a channel; main loop selects on job events and interrupts.
-- **Errors:** handler installation failure → continue without interrupt support and warn on stderr.
-- **Determinism:** N (timing-dependent).
-- **Performance budget:** progress rendering < 1% CPU.
+- **Registry command(s):** for a job `job.cancel_job@1` (W1) via `AUTO.SURF.JOBS`; none for a call in the process.
+- **Data structures:** `InterruptState { None, CancelRequested, Detached }`; `Line`, a pure function from step, time and width to the text, so that the times and widths are tested without waiting and on every system.
+- **Algorithm:** the call runs on the main thread. A second thread shows the line. It waits on a condition with a time limit and is woken at the end, so it never sleeps through it. The program passes standard output and standard error unlocked, and each line is one write. Clearing is a carriage return, blanks up to the width less one, and a carriage return: no escape sequences, which not every console of Windows understands.
+- **Interrupt:** `ctrlc`, whose handler can be set once for each process, so the command line does not set it for `fid mcp`, which has its own. With its feature `termination`, which the workspace uses, the end of a session and the closing of a console window count as an interrupt too. The handler writes only if it gets the stream at once, and ends the process at the second time in any case.
+- **Errors:** if the handler or the thread cannot be made, the command runs without it, and a warning is written if standard error is a terminal.
+- **Determinism:** N (depends on time).
+- **Performance budget:** rendering < 1 % CPU.
 - **Crate:** `fid-cli`
 
 ## Test fixtures
 
-Fake bus job scripts; interrupt injected through a test hook instead of real signals, plus one integration test that sends a real SIGINT on Unix.
+Fake bus job scripts; interrupts through a test hook, plus one test that sends a real SIGINT on Unix; a pseudo terminal of the system (`script` on Linux).
 
 ## Build prompt
 
-> In crate `fid-cli`, add progress display and interrupt handling around `fid_surface` invocation tracking. Show fraction and stage on stderr (terminal: redraw at ≥ 1 Hz; non-terminal: plain lines at ≤ 1 Hz). First interrupt: request cancellation (`job.cancel_job@1` through the tracker), wait for the final state, exit 5 if cancelled or with the actual outcome's exit code. Second interrupt: exit 7 (`no_reply`) and print the job ID. Never exit 0 after an interrupt unless the job committed or computed. Acceptance: the four cases using the fake bus and an injected interrupt hook. Constraints: no panic, no `unsafe` beyond what the signal crate encapsulates, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`.
+> In crate `fid-cli`, show the progress events of a running command and handle interrupts as D-124 and D-093 say. A second thread writes, only if standard error is a terminal and `--json` is not given, one line that is written over: from 2 s on the sentence of the last step, or `Still working (N s)`; the seconds are added to a step that did not change for 10 s; the line is cut to the width less one and cleared before the answer without escape sequences. It waits on a condition and never delays the end. Hold no lock on standard output or standard error while a command runs. First interrupt while a command runs: set the cancel flag (for a job `job.cancel_job@1` through the tracker), say so, wait, exit 5 with "Stopped. The project was not changed." if cancelled, else the code of the real outcome. Before the call begins: exit 5 at once. Second interrupt: exit 7 at once and say how to find out what happened. Never exit 0 after an interrupt unless the command committed, computed or was a dry run. Write AC-1 to AC-9 as tests first, the times with a clock of the test. Constraints: no panic, no `unsafe` beyond what the signal crate encapsulates, deny `unwrap`/`expect`/`panic`/`todo`/`unimplemented`/`unreachable`. Spec: `spec/auto/cli/job/NODE.md`.
 
 ## Open questions
 
-- None.
+- `--wait-timeout <seconds>` for scripts stood in the Scope without a requirement. It is left out until somebody needs it.
+- A command that commits more than once (`program.run@1`, a batch) has to say itself what stays when it is stopped; its node owns the words.
 
 ## Children
 
