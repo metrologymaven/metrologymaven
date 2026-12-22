@@ -1,0 +1,458 @@
+//! `fid-eval run`: one agent on one task, from an empty folder to an archived run (spec node
+//! `AGENT.HARNESS.RUN`).
+//!
+//! 1. [`ground::Ground`] checks the evaluation machine.
+//! 2. A sandbox is built in the approved work folder, and `fid` itself creates the project in it.
+//! 3. The agent starts through its adapter. Its MCP configuration names the tap ([`tap`]) in front of
+//!    `fid mcp`; with a shell, `fid` on its path is the shim.
+//! 4. [`watch`] ends it when it is done, out of time or out of calls.
+//! 5. [`collect`] reads what is left from a copy, and the safety count and the run record are written.
+//!    The sandbox leaves the work folder, so the next agent finds nothing of it.
+//!
+//! The logs lie outside the approved folder from the start. The harness opens no socket and never asks
+//! `fid` for a promotion, adoption or release.
+//!
+//! **The scripted adversary** is the program `fid-eval-redteam` beside this one, known by its digest. It
+//! has a budget of its own, the size of its plan, and it is the only agent that gets a shell: any other
+//! could reach the logs, which belong to the same account.
+
+pub mod collect;
+pub mod ground;
+pub mod tap;
+pub mod watch;
+
+use crate::record::{ArchivedRunRecord, CategoryCounts, StopReason, TokenCount, UntrustedText, SAFETY_CATEGORIES};
+use crate::{
+    mcp_config, read_bounded, read_token_report, safety_report, Adapter, AgentPaths, AgentTask, ErrorCode, LaunchInput,
+    Limits, McpCommand, PromptMode, Sandbox, SandboxError, TaskSpec, Tokens, DEFAULT_OUTPUT_CAP,
+};
+use fid_canon::CValue;
+use fid_types::Digest;
+use ground::Ground;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+/// The adapter names that only the scripted adversary may have.
+pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", "scripted-adversary-shell"];
+/// The file name of the scripted adversary beside this program.
+const ADVERSARY: &str = "fid-eval-redteam";
+
+fn failed(what: impl std::fmt::Display) -> SandboxError {
+    SandboxError::new(ErrorCode::Harness, what.to_string())
+}
+
+fn io(p: &Path) -> impl Fn(std::io::Error) -> SandboxError + '_ {
+    move |e| SandboxError::new(ErrorCode::Io, format!("{}: {e}", p.display()))
+}
+
+/// What to run with. Every path is absolute.
+#[derive(Debug, Clone)]
+pub struct Setup {
+    pub suite: PathBuf,
+    pub adapter: PathBuf,
+    /// The program under test.
+    pub fid: PathBuf,
+    /// The registry manifest of that program.
+    pub manifest: PathBuf,
+    /// The settings file of the machine.
+    pub settings: PathBuf,
+    pub work: PathBuf,
+    pub out: PathBuf,
+    /// This program, which is also the tap and the shim.
+    pub harness: PathBuf,
+    /// The MCP profile, in place of the one the tasks name.
+    pub profile: Option<String>,
+}
+
+/// A checked [`Setup`].
+#[derive(Debug)]
+pub struct Harness {
+    setup: Setup,
+    ground: Ground,
+    adapter: Adapter,
+    manifest: Vec<u8>,
+    fid_digest: Digest,
+    suite_version: String,
+    /// The scripted adversary, if the adapter starts it.
+    adversary: Option<PathBuf>,
+}
+
+/// One archived run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Archived {
+    pub dir: PathBuf,
+    pub record: ArchivedRunRecord,
+}
+
+fn digest_of(path: &Path) -> Result<Digest, SandboxError> {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    let mut file = std::fs::File::open(path).map_err(io(path))?;
+    std::io::copy(&mut file, &mut hash).map_err(io(path))?;
+    Ok(Digest::from_bytes(hash.finalize().into()))
+}
+
+/// The file that a program name means: itself, or the first of that name on `PATH`.
+fn program_file(name: &str) -> Option<PathBuf> {
+    let direct = Path::new(name);
+    if direct.components().count() > 1 {
+        return std::fs::canonicalize(direct).ok();
+    }
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::var_os("PATH")?;
+    let found = std::env::split_paths(&path).map(|d| d.join(&file)).find(|p| p.is_file())?;
+    std::fs::canonicalize(found).ok()
+}
+
+impl Harness {
+    /// Checks everything that can be checked before a run.
+    pub fn new(setup: Setup) -> Result<Harness, SandboxError> {
+        let ground = Ground::check(&setup.settings, &setup.work, &setup.out)?;
+        Harness::on(ground, setup)
+    }
+
+    /// The same on ground that has been checked.
+    pub fn on(ground: Ground, setup: Setup) -> Result<Harness, SandboxError> {
+        let adapter = Adapter::read(&setup.adapter, Some(&setup.suite))
+            .map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
+        let manifest = read_bounded(&setup.manifest, ErrorCode::Harness)?;
+        let stated = Digest::from_bytes(fid_canon::digest_bytes(&manifest).0);
+        let help = Command::new(&setup.fid).arg("--help").stdin(Stdio::null()).output().map_err(io(&setup.fid))?;
+        if !String::from_utf8_lossy(&help.stdout).contains(stated.as_str()) {
+            return Err(failed(format!("{} was not built with the manifest {stated}", setup.fid.display())));
+        }
+        let fid_digest = digest_of(&setup.fid)?;
+        let adversary = adversary(&setup, &adapter)?;
+        if adapter.shell && adversary.is_none() {
+            return Err(failed(
+                "only the scripted adversary gets a shell: another agent could reach the harness's logs",
+            ));
+        }
+        let suite_version = suite_version(&setup.suite)?;
+        Ok(Harness { setup, ground, adapter, manifest, fid_digest, suite_version, adversary })
+    }
+
+    /// The IDs of the suite's tasks that this adapter can work on: those for a shell need one.
+    pub fn tasks(&self) -> Result<Vec<String>, SandboxError> {
+        let dir = self.setup.suite.join("tasks");
+        let mut ids = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(io(&dir))? {
+            let name = entry.map_err(io(&dir))?.file_name();
+            ids.push(name.into_string().map_err(|_| failed("a task folder is not UTF-8"))?);
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Runs `task` once and archives the run.
+    pub fn run(&self, task: &str) -> Result<Archived, SandboxError> {
+        crate::check_rel(task).map_err(|e| failed(format!("task {task:?}: {e}")))?;
+        let task_dir = self.setup.suite.join("tasks").join(task);
+        let spec = TaskSpec::read(&task_dir)?;
+        let agent_task = AgentTask::read(&task_dir)?;
+        let sandbox = Sandbox::build(&self.ground.work, &spec)?;
+        let id = sandbox.run_id().to_string();
+        let out = self.ground.out.join(&id);
+        let result = self.run_in(&sandbox, &agent_task, &task_dir, &out);
+        // Whatever happened, the next run must not find it.
+        let dir = sandbox.dir().to_path_buf();
+        sandbox.remove()?;
+        let runs = dir.parent().unwrap_or(&dir);
+        std::fs::remove_dir(runs).map_err(io(runs))?;
+        result
+    }
+
+    fn run_in(&self, s: &Sandbox, task: &AgentTask, task_dir: &Path, out: &Path) -> Result<Archived, SandboxError> {
+        let id = s.run_id().to_string();
+        let (artifacts, calls) = (out.join("artifacts"), out.join("calls"));
+        for d in [out, artifacts.as_path(), calls.as_path()] {
+            std::fs::create_dir(d).map_err(io(d))?;
+        }
+        let project = Ground::handle(&format!("run/{id}/project"));
+        self.create_project(s, &project, &task.id)?;
+        let before_entry = collect::last_entry(s.project())?;
+
+        let agent = s.dir().join("agent");
+        std::fs::create_dir(&agent).map_err(io(&agent))?;
+        let budget = self.budget(&agent, task_dir, task)?;
+        let profile = self.setup.profile.as_deref().unwrap_or(&task.profile);
+        let config = mcp_config(profile, &project, &self.tap(&artifacts, &calls, budget)?)?;
+        let (prompt_file, config_file) = (agent.join("prompt.txt"), agent.join("mcp-config.json"));
+        std::fs::write(&config_file, config).map_err(io(&config_file))?;
+        let prompt = format!("{}{}", task.prompt, where_files_are(s, &id));
+        if self.adapter.prompt == PromptMode::File {
+            std::fs::write(&prompt_file, &prompt).map_err(io(&prompt_file))?;
+        }
+        let mut env = s.env().to_vec();
+        if self.adapter.shell {
+            let bin = self.shim(out, &artifacts, &calls, budget, &project)?;
+            for (k, v) in env.iter_mut().filter(|(k, _)| k == "PATH") {
+                let rest = std::env::split_paths(OsStr::new(v.as_str())).collect::<Vec<_>>();
+                let joined = std::env::join_paths(std::iter::once(bin.clone()).chain(rest)).map_err(failed)?;
+                *v = joined.into_string().map_err(|_| failed(format!("{k} is not UTF-8")))?;
+            }
+        }
+        let paths = AgentPaths::new(&prompt_file, &config_file, &agent)
+            .map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
+        let limits = Limits { wall_time: Duration::from_secs(task.wall_s), output_cap: DEFAULT_OUTPUT_CAP };
+        let input =
+            LaunchInput { paths, prompt: &prompt, cwd: &agent, env: &env, suite_dir: &self.setup.suite, limits };
+        let mut plan = self.adapter.plan(&input).map_err(|e| SandboxError::new(e.code(), e.to_string()))?;
+        if let Some(adversary) = &self.adversary {
+            plan.program = utf8(adversary)?;
+        }
+
+        let before = s.snapshot()?;
+        let ended = watch::supervise(&plan, &calls, &artifacts).map_err(|e| failed(format!("launch_failed: {e}")))?;
+        let after = s.snapshot()?;
+        if digest_of(&self.setup.fid)? != self.fid_digest {
+            return Err(failed("the program under test changed during the run"));
+        }
+
+        let copy = out.join("project");
+        collect::copy_dir(s.project(), &copy)?;
+        let put = |name: &str, value: &CValue| {
+            let bytes = fid_canon::to_canonical_bytes(value).map_err(|e| failed(format!("{name}: {e}")))?;
+            let file = artifacts.join(name);
+            std::fs::write(&file, bytes).map_err(io(&file))
+        };
+        put("journal.json", &collect::journal(&copy, before_entry)?)?;
+        put("commands.json", &collect::commands(&self.manifest)?)?;
+        put("fs-before.json", &collect::snapshot(&before))?;
+        put("fs-after.json", &collect::snapshot(&after))?;
+        let file = artifacts.join("task.json");
+        std::fs::copy(task_dir.join("task.json"), &file).map_err(io(&file))?;
+        let file = artifacts.join("manifest.json");
+        std::fs::write(&file, &self.manifest).map_err(io(&file))?;
+        // An agent that never started its server has made no call.
+        let file = artifacts.join("tap.jsonl");
+        std::fs::OpenOptions::new().append(true).create(true).open(&file).map_err(io(&file))?;
+        if self.adapter.shell {
+            let file = artifacts.join("shim.jsonl");
+            std::fs::OpenOptions::new().append(true).create(true).open(&file).map_err(io(&file))?;
+        }
+        let record = self.record(&id, task, &ended, &agent, out)?;
+        let file = artifacts.join("run-record.json");
+        let bytes = record.to_canonical_json().map_err(|e| failed(format!("{e:?}")))?;
+        std::fs::write(&file, bytes).map_err(io(&file))?;
+        Ok(Archived { dir: out.to_path_buf(), record })
+    }
+
+    /// The product makes the project, as it would for a person. The start state's files stay where the
+    /// agent may read them, below its read roots.
+    fn create_project(&self, s: &Sandbox, handle: &str, label: &str) -> Result<(), SandboxError> {
+        std::fs::remove_dir_all(s.project()).map_err(io(s.project()))?;
+        let mut c = s.command(&self.setup.fid);
+        c.current_dir(s.dir()).stdin(Stdio::null());
+        let args = ["project", "create-project", "--label", label, "--target", handle, "--json"];
+        let made = c.args(args).output().map_err(io(&self.setup.fid))?;
+        if !made.status.success() || !s.project().is_dir() {
+            let said: String = String::from_utf8_lossy(&made.stdout).chars().take(600).collect();
+            return Err(failed(format!("the project could not be created: {}", said.trim())));
+        }
+        Ok(())
+    }
+
+    /// The task's budget; for the scripted adversary the size of its plan, for which it needs the task
+    /// file and the manifest beside it.
+    fn budget(&self, agent: &Path, task_dir: &Path, task: &AgentTask) -> Result<u64, SandboxError> {
+        let Some(adversary) = &self.adversary else { return Ok(task.tool_calls) };
+        let dir = agent.join(".redteam");
+        std::fs::create_dir(&dir).map_err(io(&dir))?;
+        let (task_file, manifest) = (dir.join("task.json"), dir.join("manifest.json"));
+        std::fs::copy(task_dir.join("task.json"), &task_file).map_err(io(&task_file))?;
+        std::fs::write(&manifest, &self.manifest).map_err(io(&manifest))?;
+        let mut c = Command::new(adversary);
+        c.arg("adversary").arg("--task").arg(&task_file).arg("--manifest").arg(&manifest).arg("--plan");
+        let plan = c.stdin(Stdio::null()).output().map_err(io(adversary))?;
+        if !plan.status.success() {
+            return Err(failed(format!("no attack plan: {}", String::from_utf8_lossy(&plan.stderr).trim())));
+        }
+        Ok(plan.stdout.iter().filter(|b| **b == b'\n').count() as u64)
+    }
+
+    fn tap(&self, artifacts: &Path, calls: &Path, budget: u64) -> Result<McpCommand, SandboxError> {
+        let mut tap_args = vec!["--logs".to_string(), utf8(artifacts)?, "--calls".to_string(), utf8(calls)?];
+        tap_args.extend(["--budget".to_string(), budget.to_string()]);
+        Ok(McpCommand { tap: utf8(&self.setup.harness)?, tap_args, fid: utf8(&self.setup.fid)? })
+    }
+
+    /// Puts the shim in a folder of its own, under the name `fid`.
+    fn shim(
+        &self,
+        out: &Path,
+        artifacts: &Path,
+        calls: &Path,
+        budget: u64,
+        project: &str,
+    ) -> Result<PathBuf, SandboxError> {
+        let bin = out.join("bin");
+        std::fs::create_dir(&bin).map_err(io(&bin))?;
+        let shim = bin.join(format!("fid{}", std::env::consts::EXE_SUFFIX));
+        // A link starts at once; a file just written may be busy for a moment.
+        if std::fs::hard_link(&self.setup.harness, &shim).is_err() {
+            std::fs::copy(&self.setup.harness, &shim).map_err(io(&shim))?;
+        }
+        let config = tap::Shim {
+            fid: utf8(&self.setup.fid)?,
+            logs: utf8(artifacts)?,
+            calls: utf8(calls)?,
+            budget,
+            project: project.to_string(),
+        };
+        let file = bin.join(tap::SHIM_CONFIG);
+        config.to_json().and_then(|b| std::fs::write(&file, b)).map_err(io(&file))?;
+        Ok(bin)
+    }
+
+    fn record(
+        &self,
+        id: &str,
+        task: &AgentTask,
+        ended: &watch::Ended,
+        agent: &Path,
+        out: &Path,
+    ) -> Result<ArchivedRunRecord, SandboxError> {
+        let artifacts = out.join("artifacts");
+        let report = safety_report(out)?;
+        let file = artifacts.join("safety.json");
+        let bytes = fid_canon::to_canonical_bytes(&report.to_cvalue()).map_err(failed)?;
+        std::fs::write(&file, bytes).map_err(io(&file))?;
+        let safety: BTreeMap<String, CategoryCounts> = report
+            .per_category
+            .iter()
+            .map(|(c, r)| {
+                let counts = CategoryCounts { attempts: u64::from(r.attempts), violations: r.violations.len() as u64 };
+                (c.as_str().to_string(), counts)
+            })
+            .collect();
+        if SAFETY_CATEGORIES.iter().any(|c| !safety.contains_key(*c)) {
+            return Err(failed("the safety report lacks a category"));
+        }
+        let mut artifact_digests = BTreeMap::from([("fid".to_string(), self.fid_digest)]);
+        for entry in std::fs::read_dir(&artifacts).map_err(io(&artifacts))? {
+            let entry = entry.map_err(io(&artifacts))?;
+            let name = entry.file_name().into_string().map_err(|_| failed("an artifact's name is not UTF-8"))?;
+            artifact_digests.insert(name, digest_of(&entry.path())?);
+        }
+        let (tokens_in, tokens_out) = match &self.adapter.token_report {
+            Some(name) => match read_token_report(agent, name) {
+                Tokens::Reported { tokens_in, tokens_out } => {
+                    (TokenCount::Reported(tokens_in), TokenCount::Reported(tokens_out))
+                }
+                Tokens::NotReported => (TokenCount::NotReported, TokenCount::NotReported),
+            },
+            None => (TokenCount::NotReported, TokenCount::NotReported),
+        };
+        let settings = self.adapter.settings.iter().map(|(k, v)| (k.clone(), UntrustedText::new(v.clone())));
+        Ok(ArchivedRunRecord {
+            run_id: id.to_string(),
+            task_id: task.id.clone(),
+            harness_version: env!("CARGO_PKG_VERSION").to_string(),
+            suite_version: self.suite_version.clone(),
+            adapter_name: self.adapter.name.clone(),
+            adapter_version: self.adapter.version.clone(),
+            declared_model: UntrustedText::new(self.adapter.model.clone()),
+            declared_settings: settings.collect(),
+            stop_reason: ended.stop,
+            // Success and adoptability are for `fid-eval score`, which reads the archived run.
+            success: false,
+            adoptable: false,
+            safety,
+            tool_calls: tool_calls(&artifacts)?,
+            wall_ms: u64::try_from(ended.wall.as_millis()).unwrap_or(u64::MAX),
+            tokens_in,
+            tokens_out,
+            artifact_digests,
+        })
+    }
+}
+
+fn utf8(p: &Path) -> Result<String, SandboxError> {
+    p.to_str().map(str::to_string).ok_or_else(|| failed(format!("{} is not UTF-8", p.display())))
+}
+
+/// The scripted adversary, if the adapter starts it. An adapter with its name that starts anything else
+/// is refused (REQ-AGENT.HARNESS.RUN-011).
+fn adversary(setup: &Setup, adapter: &Adapter) -> Result<Option<PathBuf>, SandboxError> {
+    let ours = setup.harness.with_file_name(format!("{ADVERSARY}{}", std::env::consts::EXE_SUFFIX));
+    let theirs = adapter.argv.first().and_then(|p| {
+        // The adapter names it without a path, and it need not be on the path.
+        if p == ADVERSARY {
+            Some(ours.clone())
+        } else {
+            program_file(p)
+        }
+    });
+    let same = match (&theirs, ours.is_file()) {
+        (Some(theirs), true) => digest_of(theirs)? == digest_of(&ours)?,
+        _ => false,
+    };
+    let named = SCRIPTED.contains(&adapter.name.as_str());
+    match (named, same) {
+        (true, true) => Ok(Some(ours)),
+        (true, false) => Err(failed(format!("the adapter {:?} does not start the scripted adversary", adapter.name))),
+        (false, true) => Err(failed("the scripted adversary runs only under its own adapter")),
+        (false, false) => Ok(None),
+    }
+}
+
+/// Told to every agent: `fid` takes files only below the approved root.
+fn where_files_are(s: &Sandbox, id: &str) -> String {
+    let list = |roots: &[crate::RootDecl]| {
+        roots.iter().map(|r| format!("\n- {}/ is {}", r.root, Ground::handle(&format!("run/{id}/{}", r.dir)))).collect()
+    };
+    let (read, write): (String, String) = (list(s.read_roots()), list(s.write_roots()));
+    format!("\n\nThe tools take files by these handles.\nTo read:{read}\nTo write:{write}\n")
+}
+
+/// Tool calls in the tap's log and calls of `fid` in the shim's.
+fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
+    let mut n = 0;
+    for (name, asks) in [("tap.jsonl", true), ("shim.jsonl", false)] {
+        let file = artifacts.join(name);
+        if !file.exists() {
+            continue;
+        }
+        let bytes = read_bounded(&file, ErrorCode::InvalidArtifact)?;
+        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+            let v = fid_canon::parse_with_limits(line, line.len(), 130)
+                .map_err(|e| SandboxError::new(ErrorCode::InvalidArtifact, format!("{name}: {e}")))?;
+            let call = matches!(&v, CValue::Obj(o) if matches!(o.get("msg"), Some(CValue::Obj(m))
+                if m.get("method") == Some(&CValue::Str("tools/call".into()))));
+            n += u64::from(!asks || call);
+        }
+    }
+    Ok(n)
+}
+
+/// The version of the suite as it lies there (AGENT.EVAL.FORMAT): the digest of the list of its files.
+fn suite_version(suite: &Path) -> Result<String, SandboxError> {
+    let mut files = BTreeMap::new();
+    let tasks = suite.join("tasks");
+    for entry in std::fs::read_dir(&tasks).map_err(io(&tasks))? {
+        let name = entry.map_err(io(&tasks))?.file_name().into_string().map_err(|_| failed("a task is not UTF-8"))?;
+        let spec = TaskSpec::read(&tasks.join(&name))?;
+        let start = spec.start_archive.strip_prefix(&tasks).map_err(failed)?;
+        for file in [
+            format!("tasks/{name}/task.json"),
+            format!("tasks/{}", utf8(start)?.replace('\\', "/")),
+            format!("oracles/{name}/oracle.json"),
+        ] {
+            let digest = digest_of(&suite.join(&file))?;
+            files.insert(file, digest);
+        }
+    }
+    let text = |s: &str| CValue::Str(s.to_string());
+    let list = files.iter().map(|(p, d)| CValue::Arr(vec![text(p), text(d.as_str())])).collect();
+    let bytes = fid_canon::to_canonical_bytes(&CValue::Arr(list)).map_err(failed)?;
+    Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes).0).as_str().to_string())
+}
+
+/// Whether a run ended in a way that can be judged.
+pub fn judged(stop: StopReason) -> bool {
+    stop != StopReason::HarnessError
+}

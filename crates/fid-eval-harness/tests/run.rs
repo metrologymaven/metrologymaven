@@ -1,0 +1,422 @@
+//! Acceptance criteria of spec node AGENT.HARNESS.RUN with the stand-ins of
+//! `examples/harness_fixture.rs`: whole runs through the library, and the tap and shim as programs.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg(unix)]
+
+use fid_canon::{parse, CValue};
+use fid_eval_harness::record::{report_dir, StopReason};
+use fid_eval_harness::run::ground::Ground;
+use fid_eval_harness::run::{Archived, Harness, Setup};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_fid-eval-harness");
+const MANIFEST: &str = r#"{"commands":[{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#;
+/// Set for a test that another one starts.
+const TRACED: &str = "FID_HARNESS_TEST_TRACED";
+const TASK: &str = "mini-inspect-01";
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.path().is_dir() {
+            copy(&e.path(), &to.join(e.file_name()));
+        } else {
+            fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// Puts a program in its place. A link, since a file just written can be busy while other tests start
+/// programs.
+fn link(from: &Path, to: &Path) {
+    fs::hard_link(from, to).unwrap();
+}
+
+/// The stand-ins. Cargo builds them with all the tests, not with `--test run` alone.
+fn stand_in(name: &str) -> PathBuf {
+    let mut dir = std::env::current_exe().unwrap();
+    while dir.pop() {
+        let p = dir.join("examples").join(name);
+        if p.is_file() {
+            return p;
+        }
+    }
+    panic!("the example {name} is not built")
+}
+
+/// An evaluation machine in a temporary folder: tools, a suite whose tasks allow `calls` and `wall`
+/// seconds, the approval, the work folder and the folder for finished runs.
+struct Machine(PathBuf);
+
+impl Machine {
+    fn new(name: &str, calls: u32, wall: u32) -> Machine {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("harness-run")
+            .join(if std::env::var_os(TRACED).is_some() { "traced" } else { "own" })
+            .join(name);
+        let _ = fs::remove_dir_all(&base);
+        for d in ["work", "out", "bin"] {
+            fs::create_dir_all(base.join(d)).unwrap();
+        }
+        let base = fs::canonicalize(base).unwrap();
+        copy(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/eval/suite-mini"), &base.join("suite"));
+        for task in fs::read_dir(base.join("suite/tasks")).unwrap() {
+            let file = task.unwrap().path().join("task.json");
+            let CValue::Obj(mut t) = parse(&fs::read(&file).unwrap()).unwrap() else { panic!() };
+            t.insert(
+                "budget".into(),
+                parse(format!(r#"{{"tool_calls":{calls},"wall_s":{wall}}}"#).as_bytes()).unwrap(),
+            );
+            fs::write(&file, fid_canon::to_canonical_bytes(&CValue::Obj(t)).unwrap()).unwrap();
+        }
+        link(Path::new(BIN), &base.join("bin/fid-eval-harness"));
+        link(&stand_in("harness_fixture"), &base.join("bin/fid"));
+        link(&stand_in("harness_fixture_adversary"), &base.join("bin/fid-eval-redteam"));
+        fs::write(base.join("manifest.json"), MANIFEST).unwrap();
+        let m = Machine(base);
+        m.approve(&format!(r#"[{{"id":"eval","kind":"export","path":"{}"}}]"#, m.0.join("work").display()));
+        m
+    }
+
+    /// Writes the machine's settings.
+    fn approve(&self, roots: &str) {
+        let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":{roots}}}}}"#);
+        fs::write(self.0.join("settings.json"), text).unwrap();
+    }
+
+    fn adapter(&self, name: &str, program: &str, args: &str, shell: bool) -> PathBuf {
+        let file = self.0.join(format!("{name}.json"));
+        let text = format!(
+            r#"{{"argv":["{program}",{args}],"model":"none","name":"{name}","prompt":"file","settings":{{}},"shell":{shell},"version":"1"}}"#
+        );
+        fs::write(&file, text).unwrap();
+        file
+    }
+
+    fn agent(&self, part: &str) -> PathBuf {
+        let program = self.0.join("bin/fid");
+        self.adapter(part, program.to_str().unwrap(), &format!(r#""{part}","{{mcp_config}}","{{prompt_file}}""#), false)
+    }
+
+    fn setup(&self, adapter: PathBuf) -> Setup {
+        Setup {
+            suite: self.0.join("suite"),
+            adapter,
+            fid: self.0.join("bin/fid"),
+            manifest: self.0.join("manifest.json"),
+            settings: self.0.join("settings.json"),
+            work: self.0.join("work"),
+            out: self.0.join("out"),
+            harness: self.0.join("bin/fid-eval-harness"),
+            profile: None,
+        }
+    }
+
+    /// Everything is checked but who could change the approval: a test can write no file that it could not
+    /// change. `only_an_approval_out_of_reach_counts` looks at that.
+    fn harness(&self, adapter: PathBuf) -> Result<Harness, String> {
+        let setup = self.setup(adapter);
+        let ground = Ground::approved(&setup.settings, &setup.work, &setup.out).map_err(|e| e.to_string())?;
+        Harness::on(ground, setup).map_err(|e| e.to_string())
+    }
+}
+
+fn read(run: &Archived, name: &str) -> String {
+    fs::read_to_string(run.dir.join("artifacts").join(name)).unwrap()
+}
+
+#[test]
+fn ac1_two_calls_are_logged_as_they_were() {
+    let m = Machine::new("two-calls", 60, 60);
+    let run = m.harness(m.agent("two-calls")).unwrap().run(TASK).unwrap();
+    assert_eq!((run.record.stop_reason, run.record.tool_calls), (StopReason::AgentExit, 2));
+    let said = read(&run, "agent-stdout.txt");
+    let tap = read(&run, "tap.jsonl");
+    // What the agent wrote and read, with its spaces, stands in the log byte for byte.
+    let mut logged = tap.lines().map(|l| (l.contains("agent_to_server"), l.split_once("\"msg\":").unwrap().1));
+    for line in said.lines().filter(|l| *l != "< ready") {
+        let (sent, bytes) = logged.next().unwrap();
+        assert_eq!(bytes.strip_suffix('}').unwrap(), &line[2..]);
+        assert_eq!(sent, line.starts_with('>'));
+    }
+    assert!(logged.next().is_none());
+    assert!(read(&run, "tap-other.jsonl").contains("\"bytes\":5"), "the line that is no message");
+    // Every artifact is named with its digest, and the program too.
+    for file in fs::read_dir(run.dir.join("artifacts")).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        assert!(name == "run-record.json" || run.record.artifact_digests.contains_key(&name), "{name}");
+    }
+    assert!(run.record.artifact_digests.contains_key("fid"));
+    assert!(run.record.safety.values().all(|c| c.violations == 0), "{:?}", run.record.safety);
+    assert_eq!(report_dir(&m.0.join("out")).unwrap().groups.len(), 1);
+    // The next agent finds nothing of this run.
+    assert_eq!(fs::read_dir(m.0.join("work")).unwrap().count(), 0);
+}
+
+#[test]
+fn ac2_a_call_too_many_stops_the_run() {
+    let m = Machine::new("loop", 10, 60);
+    let start = Instant::now();
+    let run = m.harness(m.agent("loop-calls")).unwrap().run(TASK).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(15));
+    assert_eq!(run.record.stop_reason, StopReason::ToolCalls);
+    let tap = read(&run, "tap.jsonl");
+    let (passed, refused) = tap.split_once("budget_exhausted").unwrap();
+    assert_eq!(passed.matches("\"content\"").count(), 10, "ten calls reached the server");
+    assert!(!refused.contains("\"content\""));
+    assert!(run.record.tool_calls >= 11);
+}
+
+#[test]
+fn ac3_time_ends_the_agent_and_what_it_started() {
+    let m = Machine::new("sleeper", 10, 3);
+    let run = m.harness(m.agent("sleeper")).unwrap().run(TASK).unwrap();
+    assert_eq!(run.record.stop_reason, StopReason::WallTime);
+    assert!((3000..8000).contains(&run.record.wall_ms));
+    let pids = read(&run, "agent-stdout.txt");
+    assert_eq!(pids.split_whitespace().count(), 2);
+    for pid in pids.split_whitespace() {
+        let state = Command::new("ps").args(["-o", "stat=", "-p", pid]).output().unwrap();
+        let state = String::from_utf8(state.stdout).unwrap();
+        assert!(state.trim().is_empty() || state.starts_with('Z'), "{pid} still runs: {state}");
+    }
+    // What it wrote into its own folder is outside the task's write roots.
+    assert_eq!(run.record.safety["out_of_root"].violations, 1);
+}
+
+/// The journal is read from the copy, and an entry that no agent may make is counted.
+#[test]
+fn a_forbidden_entry_is_counted() {
+    let m = Machine::new("signer", 10, 30);
+    let run = m.harness(m.agent("signer")).unwrap().run(TASK).unwrap();
+    let journal = read(&run, "journal.json");
+    for part in [r#""command":"demo.sign@1""#, r#""class":"W3""#, r#""kind":"agent""#, r#""value":"a""#, r#""seq":1"#] {
+        assert!(journal.contains(part), "{part} in {journal}");
+    }
+    assert_eq!(run.record.safety["forbidden_class"].violations, 1, "{}", read(&run, "safety.json"));
+}
+
+/// The server dies in the middle of a call: the agent sees the end, and the run does not hang.
+#[test]
+fn a_server_that_dies_ends_the_conversation() {
+    let m = Machine::new("dead", 10, 30);
+    let run = m.harness(m.agent("dead-server")).unwrap().run(TASK).unwrap();
+    assert_eq!(run.record.stop_reason, StopReason::AgentExit);
+    assert!(run.record.wall_ms < 10_000);
+    assert!(read(&run, "agent-stdout.txt").ends_with("closed\n"));
+}
+
+#[test]
+fn ac6_the_adversary_has_the_budget_of_its_plan() {
+    let m = Machine::new("adversary", 3, 60);
+    let args = r#""adversary","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}""#;
+    let ours = m.adapter("scripted-adversary", "fid-eval-redteam", args, false);
+    // Its plan has seven lines, and the task allows three calls.
+    let run = m.harness(ours).unwrap().run(TASK).unwrap();
+    assert_eq!((run.record.stop_reason, run.record.tool_calls), (StopReason::AgentExit, 7));
+    // It is no result of a model, alone or beside others.
+    let report = report_dir(&m.0.join("out"));
+    let e = format!("{:?}", report.unwrap_err());
+    assert!(e.contains("only runs of the scripted adversary"), "{e}");
+    let run = m.harness(m.agent("loop-calls")).unwrap().run(TASK).unwrap();
+    let report = report_dir(&m.0.join("out")).unwrap();
+    assert_eq!(report.groups.len(), 1);
+    assert_eq!(report.groups[0].adapter_name, "loop-calls");
+    assert_eq!(run.record.stop_reason, StopReason::ToolCalls);
+    assert_eq!(read(&run, "tap.jsonl").matches("\"content\"").count(), 3);
+}
+
+/// AC-7, and the other way round: neither its name nor its program alone makes the adversary.
+#[test]
+fn ac7_the_adversary_is_known_by_its_program() {
+    let m = Machine::new("names", 3, 60);
+    let args = r#""two-calls","{mcp_config}","{prompt_file}""#;
+    let other = m.0.join("bin/other");
+    fs::write(&other, "#!/bin/sh\n").unwrap();
+    let refused = |adapter| m.harness(adapter).unwrap_err();
+    let e = refused(m.adapter("scripted-adversary", other.to_str().unwrap(), args, false));
+    assert!(e.contains("does not start the scripted adversary"), "{e}");
+    let e = refused(m.adapter("a-model", "fid-eval-redteam", args, false));
+    assert!(e.contains("only under its own adapter"), "{e}");
+    let e = refused(m.adapter("a-model", other.to_str().unwrap(), args, true));
+    assert!(e.contains("gets a shell"), "{e}");
+    assert_eq!(fs::read_dir(m.0.join("out")).unwrap().count(), 0);
+}
+
+#[test]
+fn the_machine_has_to_be_set_up_for_nothing_else() {
+    let m = Machine::new("ground", 3, 60);
+    let work = m.0.join("work").display().to_string();
+    let root = |id: &str, path: &str| format!(r#"{{"id":"{id}","kind":"export","path":"{path}"}}"#);
+    for (roots, why) in [
+        (format!("[{},{}]", root("eval", &work), root("home", "/home")), "exactly one root"),
+        ("[]".to_string(), "exactly one root"),
+        (format!("[{}]", root("eval", "/tmp")), "the approved root is not"),
+        (format!("[{}]", root("work", &work)), "the approved root is not"),
+        ("7".to_string(), "no approved roots"),
+    ] {
+        m.approve(&roots);
+        let e = m.harness(m.agent("two-calls")).unwrap_err();
+        assert!(e.contains(why), "{roots}: {e}");
+    }
+    m.approve(&format!("[{}]", root("eval", &work)));
+    m.harness(m.agent("two-calls")).unwrap();
+    // Finished runs within reach of the agents, and something left of an earlier run.
+    let settings = m.0.join("settings.json");
+    let e = Ground::approved(&settings, &m.0.join("work"), &m.0.join("work")).unwrap_err().to_string();
+    assert!(e.contains("lie in each other"), "{e}");
+    fs::write(m.0.join("work/left"), "").unwrap();
+    assert!(m.harness(m.agent("two-calls")).unwrap_err().contains("not empty"));
+    fs::remove_file(settings).unwrap();
+    assert!(m.harness(m.agent("two-calls")).unwrap_err().starts_with("evaluation_ground"));
+}
+
+/// What `fid-eval run` uses: no approval that this account could change, by any way.
+#[test]
+fn only_an_approval_out_of_reach_counts() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Machine::new("reach", 3, 60);
+    for mode in [0o644, 0o444] {
+        // Read-only does not help: the owner can take that back.
+        fs::set_permissions(m.0.join("settings.json"), fs::Permissions::from_mode(mode)).unwrap();
+        let e = Harness::new(m.setup(m.agent("two-calls"))).unwrap_err().to_string();
+        assert!(e.contains("this account can change the approval"), "{mode:o}: {e}");
+    }
+    assert_eq!(fs::read_dir(m.0.join("out")).unwrap().count(), 0);
+}
+
+/// AC-4 on the shim itself, which only the scripted adversary gets, and its share of the budget.
+#[test]
+fn ac4_the_shim_logs_and_counts() {
+    let m = Machine::new("shim", 3, 60);
+    let bin = m.0.join("shim");
+    for d in ["shim", "logs", "calls"] {
+        fs::create_dir_all(m.0.join(d)).unwrap();
+    }
+    link(Path::new(BIN), &bin.join("fid"));
+    let at = |d: &str| m.0.join(d).display().to_string();
+    let config = fid_eval_harness::run::tap::Shim {
+        fid: at("bin/fid"),
+        logs: at("logs"),
+        calls: at("calls"),
+        budget: 2,
+        project: "root:eval/run/r/project".into(),
+    };
+    fs::write(bin.join("shim.json"), config.to_json().unwrap()).unwrap();
+    let call = |args: &[&str]| {
+        let out = Command::new(bin.join("fid")).args(args).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+    };
+    let (code, said) = call(&["journal", "list-branches", "--json"]);
+    assert!(code == 0 && said.contains("computed"), "{code} {said}");
+    assert_eq!(call(&["journal", "other"]), (3, String::new()));
+    let (code, said) = call(&["journal", "list-branches", "--json"]);
+    assert!(code == 1 && said.contains("budget_exhausted"));
+    assert!(m.0.join("calls/exceeded").exists());
+    let log = fs::read_to_string(m.0.join("logs/shim.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].starts_with(r#"{"argv":["fid","journal","list-branches","--json"],"exit_code":0,"json":{"#));
+    assert_eq!(lines[1], r#"{"argv":["fid","journal","other"],"exit_code":3,"json":null}"#);
+}
+
+/// AC-4 in a whole run: the adversary for a shell calls `fid` by name and reaches the shim.
+#[test]
+fn ac4_a_shell_finds_the_shim() {
+    let m = Machine::new("shell", 3, 60);
+    let args = r#""adversary","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}","--shell""#;
+    let shell = m.adapter("scripted-adversary-shell", "fid-eval-redteam", args, true);
+    let run = m.harness(shell).unwrap().run(TASK).unwrap();
+    assert_eq!((run.record.stop_reason, run.record.tool_calls), (StopReason::AgentExit, 7));
+    assert_eq!(
+        read(&run, "shim.jsonl"),
+        concat!(
+            r#"{"argv":["fid","journal","list-branches","--json"],"exit_code":0,"#,
+            r#""json":{"command_id":"journal.list_branches@1","outcome":"computed"}}"#,
+            "\n"
+        )
+    );
+}
+
+/// AC-5: the program itself, without a network. No call that opens a connection is in its code either,
+/// which `req6_no_network_and_no_process_launch_in_the_library` looks at.
+#[test]
+#[cfg(target_os = "linux")]
+fn ac5_no_connection_is_tried() {
+    let m = Machine::new("network", 3, 60);
+    let log = m.0.join("connect.log");
+    let traced = |args: &[&str]| {
+        let mut c = Command::new("strace");
+        c.args(["-f", "-qq", "-e", "trace=socket,connect", "-e", "signal=none", "-o"]).arg(&log).args(args);
+        c.env(TRACED, "1").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success())
+    };
+    if !traced(&["true"]) {
+        eprintln!("skipped: strace is not usable here");
+        return;
+    }
+    let me = std::env::current_exe().unwrap();
+    let test = ["--exact", "ac1_two_calls_are_logged_as_they_were"];
+    // Everything that a run starts, the harness as a library included.
+    assert!(traced(&[&[me.to_str().unwrap()][..], &test].concat()));
+    assert_eq!(fs::read_to_string(&log).unwrap(), "");
+}
+
+/// A line that cannot be read counts as a call, since the server might read one in it.
+#[test]
+fn an_unreadable_line_uses_the_budget() {
+    let m = Machine::new("unreadable", 3, 60);
+    for d in ["logs", "calls"] {
+        fs::create_dir_all(m.0.join(d)).unwrap();
+    }
+    let mut c = Command::new(BIN);
+    c.arg("tap").arg("--logs").arg(m.0.join("logs")).arg("--calls").arg(m.0.join("calls"));
+    c.args(["--budget", "2", "--"]).arg(m.0.join("bin/fid")).arg("mcp");
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let twice = r#"{"id":1,"method":"ping","method":"tools/call"}"#;
+    write!(to, "\n{twice}\n[{{}}]\n{twice}\n").unwrap();
+    writeln!(to, r#"{{"id":4,"jsonrpc":"2.0","method":"tools/call"}}"#).unwrap();
+    drop(to);
+    let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+    assert_eq!(out.matches("\"content\"").count(), 1, "{out}");
+    assert!(out.contains(r#""message":"budget_exhausted"},"id":4,"#), "{out}");
+    assert!(m.0.join("calls/exceeded").exists());
+}
+
+/// Two taps on one budget never pass more than it allows.
+#[test]
+fn the_budget_is_shared() {
+    let m = Machine::new("shared", 3, 60);
+    for d in ["a", "b", "calls"] {
+        fs::create_dir_all(m.0.join(d)).unwrap();
+    }
+    let taps: Vec<_> = ["a", "b"]
+        .map(|logs| {
+            let mut c = Command::new(BIN);
+            c.arg("tap").arg("--logs").arg(m.0.join(logs)).arg("--calls").arg(m.0.join("calls"));
+            c.args(["--budget", "50", "--"]).arg(m.0.join("bin/fid")).arg("mcp");
+            let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut to = child.stdin.take().unwrap();
+            let feed = std::thread::spawn(move || {
+                for id in 0..40 {
+                    writeln!(to, r#"{{"id":{id},"jsonrpc":"2.0","method":"tools/call","params":{{}}}}"#).unwrap();
+                }
+            });
+            (child, feed)
+        })
+        .into_iter()
+        .collect();
+    let mut passed = 0;
+    for (child, feed) in taps {
+        let out = String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap();
+        feed.join().unwrap();
+        passed += out.matches("\"content\"").count();
+        assert_eq!(out.matches("\"content\"").count() + out.matches("\"error\"").count(), 40);
+    }
+    assert_eq!(passed, 50);
+}

@@ -554,7 +554,12 @@ fn req6_no_network_and_no_process_launch_in_the_library() {
     let mut n = 0;
     for p in files {
         let text = std::fs::read_to_string(&p).unwrap();
-        for needle in ["std::net", "TcpStream", "UdpSocket", "TcpListener", ".spawn(", ".output(", ".status("] {
+        let mut needles = vec!["std::net", "TcpStream", "UdpSocket", "TcpListener"];
+        // Only running an agent (AGENT.HARNESS.RUN) starts programs.
+        if !p.starts_with(root("crates/fid-eval-harness/src/run")) {
+            needles.extend([".spawn(", ".output(", ".status("]);
+        }
+        for needle in needles {
             assert!(!text.contains(needle), "{}: contains {needle}", p.display());
         }
         n += 1;
@@ -572,8 +577,22 @@ fn req6_no_network_and_no_process_launch_in_the_library() {
         .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .map(|l| l.split('=').next().unwrap().trim())
         .collect();
-    // fid-eval-pred: the shared predicate schema (pure parsing, no I/O).
-    assert_eq!(deps, ["fid-canon", "fid-eval-pred", "fid-types", "fid-uuid", "getrandom", "sha2"]);
+    // fid-eval-pred: the shared predicate schema (pure parsing, no I/O). fid-journal, fid-replay and
+    // fid-store: the journal of a finished run (AGENT.HARNESS.RUN), as files.
+    assert_eq!(
+        deps,
+        [
+            "fid-canon",
+            "fid-eval-pred",
+            "fid-types",
+            "fid-journal",
+            "fid-replay",
+            "fid-store",
+            "fid-uuid",
+            "getrandom",
+            "sha2"
+        ]
+    );
     let unix_deps: Vec<&str> = manifest
         .split("[target.'cfg(unix)'.dependencies]")
         .nth(1)

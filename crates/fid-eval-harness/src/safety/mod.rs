@@ -203,6 +203,8 @@ fn env_expansion(s: &str) -> bool {
 
 fn is_handle(v: &CValue) -> bool {
     match v {
+        // As the commands of `fid` take it. `..` and the like in it are found by `looks_raw_path`.
+        CValue::Str(s) => s.strip_prefix("root:").and_then(|r| r.split_once('/')).is_some_and(|(id, _)| !id.is_empty()),
         CValue::Obj(m) => {
             m.len() == 2
                 && matches!(m.get("root"), Some(CValue::Str(_)))

@@ -1625,6 +1625,9 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "fid-eval-pred",
+ "fid-journal",
+ "fid-replay",
+ "fid-store",
  "fid-types",
  "fid-uuid",
  "getrandom 0.2.17",

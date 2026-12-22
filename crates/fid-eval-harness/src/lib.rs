@@ -32,13 +32,14 @@
 //! Each file is re-checked through its opened handle (no-follow, non-blocking), so a leftover
 //! process that swaps in a link or FIFO cannot redirect or hang the snapshot.
 //!
-//! The crate makes no network connection and calls no `fid` command; it reads the fields of
-//! `task.json` it needs ([`TaskSpec`]) itself, because the layer rules forbid linking the
+//! The crate makes no network connection. Only [`run`] (`AGENT.HARNESS.RUN`) starts programs: the agent
+//! and `fid`. The crate reads the fields of `task.json` it needs ([`TaskSpec`]) itself, because the layer rules forbid linking the
 //! format crate `fid-eval-suite` (another tool crate).
 
 mod adapt;
 mod path;
 pub mod record;
+pub mod run;
 mod safety;
 mod sandbox;
 mod score;
@@ -106,6 +107,10 @@ pub enum ErrorCode {
     ArtifactMissing,
     /// A run artifact is malformed (AGENT.HARNESS.SAFETY).
     InvalidArtifact,
+    /// The machine is not set up for evaluation as it has to be (AGENT.HARNESS.RUN).
+    Ground,
+    /// The harness itself, the program under test or a tool of the harness failed (AGENT.HARNESS.RUN).
+    Harness,
     /// A task predicate has a kind outside the closed list (AGENT.HARNESS.SAFETY).
     UnknownPredicate,
 }
@@ -128,6 +133,8 @@ impl ErrorCode {
             ErrorCode::MissingPlaceholder => "missing_placeholder",
             ErrorCode::ArtifactMissing => "artifact_missing",
             ErrorCode::InvalidArtifact => "invalid_artifact",
+            ErrorCode::Ground => "evaluation_ground",
+            ErrorCode::Harness => "harness_error",
             ErrorCode::UnknownPredicate => "unknown_predicate",
         }
     }

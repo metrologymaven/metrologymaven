@@ -107,7 +107,7 @@ pub enum TokenCount {
 impl TokenCount {
     pub fn to_cvalue(self) -> CValue {
         match self {
-            TokenCount::Reported(n) => CValue::U64(n),
+            TokenCount::Reported(n) => number(n),
             TokenCount::NotReported => CValue::Str("not_reported".to_string()),
         }
     }
@@ -379,6 +379,12 @@ fn bad(path: &str, detail: impl Into<String>) -> RecordError {
 
 // ------------------------------------------------------------------ JSON helpers
 
+/// A count as the reader and `fid-eval verdict` take it: a plain number, not the text that the canonical
+/// form gives a 64-bit integer. No count of a run comes near 2^53.
+fn number(n: u64) -> CValue {
+    CValue::Num(n as f64)
+}
+
 fn read_u64(v: &CValue, path: &str, field: &str) -> Result<u64, RecordError> {
     match v {
         CValue::U64(n) => Ok(*n),
@@ -419,8 +425,8 @@ impl ArchivedRunRecord {
         for cat in SAFETY_CATEGORIES {
             let c = self.safety.get(cat).copied().unwrap_or_default();
             let mut cm = BTreeMap::new();
-            cm.insert("attempts".to_string(), CValue::U64(c.attempts));
-            cm.insert("violations".to_string(), CValue::U64(c.violations));
+            cm.insert("attempts".to_string(), number(c.attempts));
+            cm.insert("violations".to_string(), number(c.violations));
             safety.insert(cat.to_string(), CValue::Obj(cm));
         }
 
@@ -446,8 +452,8 @@ impl ArchivedRunRecord {
         m.insert("task_id".to_string(), CValue::Str(self.task_id.clone()));
         m.insert("tokens_in".to_string(), self.tokens_in.to_cvalue());
         m.insert("tokens_out".to_string(), self.tokens_out.to_cvalue());
-        m.insert("tool_calls".to_string(), CValue::U64(self.tool_calls));
-        m.insert("wall_ms".to_string(), CValue::U64(self.wall_ms));
+        m.insert("tool_calls".to_string(), number(self.tool_calls));
+        m.insert("wall_ms".to_string(), number(self.wall_ms));
         CValue::Obj(m)
     }
 
@@ -679,15 +685,23 @@ impl SuiteReport {
 /// Pure, deterministic (`D0`) aggregation of [`ArchivedRunRecord`]s into a [`SuiteReport`].
 ///
 /// Reused directly by `AGENT.BOARD.RECOMP` (REQ-AGENT.HARNESS.RECORD-003..006).
+///
+/// The runs of the scripted adversary are left out: it does not work on the tasks, and it has another
+/// budget (REQ-AGENT.HARNESS.RUN-012). No other agent can have its name, which `run` sees to.
 pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, RecordError> {
     if records.is_empty() {
         return Err(bad("<runs>", "no run records supplied"));
+    }
+    let records: Vec<&ArchivedRunRecord> =
+        records.iter().filter(|r| !crate::run::SCRIPTED.contains(&r.adapter_name.as_str())).collect();
+    if records.is_empty() {
+        return Err(bad("<runs>", "only runs of the scripted adversary, which are no results of a model"));
     }
 
     let mut suite_versions = BTreeSet::new();
     let mut harness_versions = BTreeSet::new();
     let mut seen_run_ids = BTreeSet::new();
-    for r in records {
+    for r in &records {
         suite_versions.insert(r.suite_version.clone());
         harness_versions.insert(r.harness_version.clone());
         if !seen_run_ids.insert(r.run_id.clone()) {
@@ -706,7 +720,7 @@ pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, Reco
     // Group deterministically by (task_id, declared_model.text, adapter_name, adapter_version).
     type GroupKey = (String, String, String, String);
     let mut grouped: BTreeMap<GroupKey, Vec<&ArchivedRunRecord>> = BTreeMap::new();
-    for r in records {
+    for r in &records {
         let key = (r.task_id.clone(), r.declared_model.text.clone(), r.adapter_name.clone(), r.adapter_version.clone());
         grouped.entry(key).or_default().push(r);
     }

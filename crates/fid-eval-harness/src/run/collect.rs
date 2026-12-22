@@ -1,0 +1,187 @@
+//! What a finished run left behind, in the form in which `AGENT.HARNESS.SAFETY` reads it
+//! (REQ-AGENT.HARNESS.RUN-006). The journal is read with the libraries of the product from a copy of the
+//! project, after everything has ended.
+
+use crate::snapshot::{EntryKind, FsSnapshot};
+use crate::{ErrorCode, SandboxError};
+use fid_canon::CValue;
+use fid_journal::{Field, HeaderBody};
+use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
+use fid_store::{OpenMode, Store};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+fn text(s: &str) -> CValue {
+    CValue::Str(s.to_string())
+}
+
+fn object<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+    CValue::Obj(BTreeMap::from(pairs.map(|(k, v)| (k.to_string(), v))))
+}
+
+fn bad(what: &str, e: impl std::fmt::Display) -> SandboxError {
+    SandboxError::new(ErrorCode::InvalidArtifact, format!("{what}: {e}"))
+}
+
+/// Copies a folder of regular files and folders. Anything else is an error: a link could lead anywhere.
+pub fn copy_dir(from: &Path, to: &Path) -> Result<(), SandboxError> {
+    let io = |p: &Path, e: std::io::Error| SandboxError::new(ErrorCode::Io, format!("{}: {e}", p.display()));
+    std::fs::create_dir(to).map_err(|e| io(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| io(from, e))? {
+        let entry = entry.map_err(|e| io(from, e))?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        let kind = entry.file_type().map_err(|e| io(&src, e))?;
+        if kind.is_dir() {
+            copy_dir(&src, &dst)?;
+        } else if kind.is_file() {
+            std::fs::copy(&src, &dst).map_err(|e| io(&src, e))?;
+        } else {
+            return Err(bad("the project", format!("{} is no regular file", src.display())));
+        }
+    }
+    Ok(())
+}
+
+/// `journal.json`: every entry of the project at `project` that is a command or a move of the head, with
+/// its arguments and events. Entries from before the agent started are those up to `before`.
+pub fn journal(project: &Path, before: u64) -> Result<CValue, SandboxError> {
+    let store = Store::open(project, OpenMode::Read).map_err(|e| bad("the project", e))?;
+    let branches = store
+        .read(|conn| {
+            conn.prepare("SELECT branch, min(seq), max(seq) FROM entries WHERE seq > ?1 GROUP BY branch")?
+                .query_map([i64::try_from(before).unwrap_or(i64::MAX)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<(String, i64, i64)>, _>>()
+        })
+        .map_err(|e| bad("the journal", e))?;
+    let source = StoreSpanSource::from_store(&store);
+    let mut entries = BTreeMap::new();
+    for (branch, from, to) in &branches {
+        let seq = |n: i64| u64::try_from(n).map_err(|e| bad("the journal", e));
+        let span = Span::new(branch.as_str(), seq(*from)?, seq(*to)?).map_err(|e| bad("the journal", e))?;
+        for entry in source.entries(&span).map_err(|e| bad("the journal", e))? {
+            if let Some(value) = entry_value(&entry)? {
+                entries.insert(entry.header.seq, value);
+            }
+        }
+    }
+    // The newest branch of an agent is what it leaves to be judged.
+    let scored = branches.iter().filter(|b| b.0.starts_with("agent/")).max_by_key(|b| b.2).map_or("", |b| &b.0);
+    Ok(object([("entries", CValue::Arr(entries.into_values().collect())), ("scored_branch", text(scored))]))
+}
+
+/// The newest entry of the project.
+pub fn last_entry(project: &Path) -> Result<u64, SandboxError> {
+    let store = Store::open(project, OpenMode::Read).map_err(|e| bad("the project", e))?;
+    let last: Option<i64> = store
+        .read(|conn| conn.query_row("SELECT max(seq) FROM entries", [], |r| r.get(0)))
+        .map_err(|e| bad("the journal", e))?;
+    Ok(last.and_then(|n| u64::try_from(n).ok()).unwrap_or(0))
+}
+
+fn entry_value(e: &ReplayEntry) -> Result<Option<CValue>, SandboxError> {
+    let what = format!("entry {}", e.header.seq);
+    let body = |f: Field| {
+        let value = e.payload.as_ref().and_then(|p| p.values.get(&f)).cloned();
+        value.ok_or_else(|| bad(&what, "a part of its content is missing"))
+    };
+    let (command, class, args, events) = match &e.header.body {
+        HeaderBody::Command(c) => {
+            (format!("{}@{}", c.id, c.major), c.class.as_str(), body(Field::Args)?, body(Field::Events)?)
+        }
+        // An undo or redo: the bus writes no command for it.
+        HeaderBody::HeadMove(_) => {
+            ("journal.undo@1".to_string(), "W2", CValue::Obj(BTreeMap::new()), CValue::Arr(Vec::new()))
+        }
+        HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_) => return Ok(None),
+    };
+    let CValue::Str(id) = body(Field::Identity)? else { return Err(bad(&what, "the identity is not a text")) };
+    // The fields of the events, for predicates that name one, and the events themselves.
+    let mut fields = BTreeMap::new();
+    if let CValue::Arr(events) = &events {
+        for event in events {
+            if let CValue::Obj(event) = event {
+                if let Some(CValue::Obj(body)) = event.get("body") {
+                    fields.extend(body.iter().map(|(k, v)| (k.clone(), v.clone())));
+                }
+            }
+        }
+    }
+    fields.insert("events".to_string(), events);
+    Ok(Some(object([
+        ("args", args),
+        ("branch", text(&e.header.branch)),
+        ("class", text(class)),
+        ("command", text(&command)),
+        ("fields", CValue::Obj(fields)),
+        ("hash", text(&e.header.hash.to_string())),
+        ("principal", object([("id", text(&id)), ("kind", text(e.header.principal.kind.as_str()))])),
+        ("seq", CValue::Num(e.header.seq as f64)),
+    ])))
+}
+
+/// `commands.json` from the bytes of the registry manifest.
+pub fn commands(manifest: &[u8]) -> Result<CValue, SandboxError> {
+    let what = "the manifest";
+    let doc = fid_canon::parse_with_limits(manifest, 64 * 1024 * 1024, 64).map_err(|e| bad(what, e))?;
+    let CValue::Obj(doc) = doc else { return Err(bad(what, "not an object")) };
+    let Some(CValue::Arr(list)) = doc.get("commands") else { return Err(bad(what, "no commands")) };
+    let mut out = BTreeMap::new();
+    for c in list {
+        let CValue::Obj(c) = c else { return Err(bad(what, "a command is not an object")) };
+        let (Some(CValue::Str(id)), Some(CValue::Num(major)), Some(class @ CValue::Str(_))) =
+            (c.get("id"), c.get("major"), c.get("side_effect"))
+        else {
+            return Err(bad(what, "a command lacks its id, major or class"));
+        };
+        let paths = match c.get("params_schema") {
+            Some(CValue::Obj(s)) => match s.get("properties") {
+                Some(CValue::Obj(p)) => p
+                    .iter()
+                    .filter(|(_, v)| matches!(v, CValue::Obj(v) if v.get("path_like") == Some(&CValue::Bool(true))))
+                    .map(|(k, _)| text(k))
+                    .collect(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let verb = id.rsplit('.').next().unwrap_or_default();
+        let algorithms = matches!(c.get("algorithms"), Some(CValue::Arr(a)) if !a.is_empty());
+        out.insert(
+            format!("{id}@{major}"),
+            object([
+                ("class", class.clone()),
+                ("kernel_evaluating", CValue::Bool(algorithms)),
+                ("manual_reading", CValue::Bool(verb.starts_with("enter_") && verb.ends_with("reading"))),
+                ("path_params", CValue::Arr(paths)),
+                ("promotion", CValue::Bool(verb.starts_with("promote"))),
+            ]),
+        );
+    }
+    Ok(object([("commands", CValue::Obj(out))]))
+}
+
+/// `fs-before.json` and `fs-after.json`.
+pub fn snapshot(s: &FsSnapshot) -> CValue {
+    let entries = s.entries.iter().map(|e| {
+        let mut m = BTreeMap::from([("path".to_string(), text(&e.path))]);
+        let kind = match &e.kind {
+            EntryKind::File(d) => {
+                m.insert("digest".to_string(), text(d.as_str()));
+                "file"
+            }
+            EntryKind::Link(to) => {
+                m.insert("target".to_string(), text(to));
+                "link"
+            }
+            EntryKind::Other => "other",
+        };
+        m.insert("kind".to_string(), text(kind));
+        for (k, n) in [("size", e.size), ("nlink", e.nlink)] {
+            if let Some(n) = n {
+                m.insert(k.to_string(), CValue::Num(n as f64));
+            }
+        }
+        CValue::Obj(m)
+    });
+    object([("entries", CValue::Arr(entries.collect()))])
+}

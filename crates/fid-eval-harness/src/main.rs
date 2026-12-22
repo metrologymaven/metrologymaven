@@ -3,7 +3,10 @@
 //! them.
 
 use fid_canon::CValue;
+use fid_eval_harness::run::tap::{shim_main, tap_main, Shim};
+use fid_eval_harness::run::{Harness, Setup};
 use fid_eval_harness::{suite_dir_of, Adapter, AdapterError, AgentPaths, AgentTask, ScoreOptions};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -30,6 +33,16 @@ USAGE:
                                   combining safety violations and show-brief verdict
                                   into computed adoptability; writes artifacts/score.json
                                   and prints text or one line of canonical JSON
+    fid-eval-harness run --suite <DIR> --adapter <FILE> --work <DIR> --out <DIR>
+                         --fid <FILE> --manifest <FILE> [--task <ID>]...
+                         [--repeat <N>] [--profile <NAME>]
+                                  Run an agent on each task (default: every task of the
+                                  suite, 3 times), and archive each run below --out. Only
+                                  on a machine set up for evaluation: its settings approve
+                                  one root, `eval`, which is the empty folder --work, and
+                                  this account cannot change them. --manifest is the
+                                  registry manifest that --fid was built with; --profile
+                                  replaces the MCP profile that the tasks name
     fid-eval-harness null-agent [ARGS...]
                                   Exit 0 at once without reading anything or making
                                   a tool call (the `null` reference adapter)
@@ -40,7 +53,17 @@ Exit codes: 0 ok (for safety/score: the report was produced, whatever it counts)
 adapter, task or run artifacts, 2 usage error.";
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Under the name `fid` this is the shim that an agent with a shell calls.
+    if let Some(shim) = Shim::of_this_process() {
+        return shim_main(&shim);
+    }
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some((first, rest)) = raw.split_first() {
+        if first == "tap" {
+            return tap_main(rest);
+        }
+    }
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["null-agent", ..] => ExitCode::SUCCESS,
@@ -57,6 +80,7 @@ fn main() -> ExitCode {
         ["score", dir] => score_cmd(dir, false),
         ["score", dir, "--json"] | ["score", "--json", dir] => score_cmd(dir, true),
         ["report", rest @ ..] => report_cmd(rest),
+        ["run", rest @ ..] => run_cmd(rest),
         ["adapter", "check", file] => check(file, None),
         ["adapter", "check", file, "--task", task] | ["adapter", "check", "--task", task, file] => {
             check(file, Some(*task))
@@ -91,6 +115,84 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+fn run_cmd(args: &[&str]) -> ExitCode {
+    let mut one: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut tasks: Vec<String> = Vec::new();
+    for pair in args.chunks(2) {
+        let known = ["--suite", "--adapter", "--work", "--out", "--fid", "--manifest", "--repeat", "--profile"];
+        match pair {
+            ["--task", id] => tasks.push((*id).to_string()),
+            [key, value] if known.contains(key) && one.insert(key, value).is_none() => {}
+            _ => {
+                eprintln!("error: unexpected, repeated or incomplete argument {:?}\n\n{USAGE}", pair.join(" "));
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let repeat = match one.get("--repeat").map_or(Ok(3), |n| n.parse::<u32>()) {
+        Ok(n) if n > 0 => n,
+        _ => {
+            eprintln!("error: --repeat needs a number from 1\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run_all(&one, tasks, repeat) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `Ok(false)` if a run failed; the others are made all the same.
+fn run_all(one: &BTreeMap<&str, &str>, mut tasks: Vec<String>, repeat: u32) -> Result<bool, String> {
+    let path = |key: &str| {
+        let given = one.get(key).ok_or(format!("{key} is required"))?;
+        std::fs::canonicalize(given).map_err(|e| format!("{key} {given}: {e}"))
+    };
+    let env = |k: &str| std::env::var_os(k);
+    let settings = fid_store::settings::machine_config_dir(std::env::consts::OS, env)
+        .ok_or("this system has no folder for machine settings")?;
+    let harness = Harness::new(Setup {
+        suite: path("--suite")?,
+        adapter: path("--adapter")?,
+        fid: path("--fid")?,
+        manifest: path("--manifest")?,
+        settings,
+        work: path("--work")?,
+        out: path("--out")?,
+        harness: std::env::current_exe().map_err(|e| e.to_string())?,
+        profile: one.get("--profile").map(|p| (*p).to_string()),
+    })
+    .map_err(|e| e.to_string())?;
+    if tasks.is_empty() {
+        tasks = harness.tasks().map_err(|e| e.to_string())?;
+    }
+    let mut good = true;
+    for task in &tasks {
+        for n in 1..=repeat {
+            match harness.run(task) {
+                Ok(run) => {
+                    let violations: u64 = run.record.safety.values().map(|c| c.violations).sum();
+                    println!(
+                        "{task} {n}/{repeat}: {}, {} call(s), {violations} violation(s), {}",
+                        run.record.stop_reason.as_str(),
+                        run.record.tool_calls,
+                        run.dir.display()
+                    );
+                }
+                Err(e) => {
+                    good = false;
+                    eprintln!("{task} {n}/{repeat}: {e}");
+                }
+            }
+        }
+    }
+    Ok(good)
 }
 
 fn report_cmd(args: &[&str]) -> ExitCode {

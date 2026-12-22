@@ -1,0 +1,162 @@
+//! Stand-ins for the tests of `AGENT.HARNESS.RUN`, deterministic and project-authored. One program with
+//! several parts: a `fid` with a small MCP server, the agents `two-calls`, `loop-calls`, `sleeper`,
+//! `signer` and `dead-server`, and a scripted adversary.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fid_canon::CValue;
+use fid_journal::{
+    AiAssistance, AppendRequest, CommandDraft, DraftBody, EntryDraft, EntryTime, Journal, Manifests, PrincipalDraft,
+    PrincipalKind,
+};
+use fid_store::OpenMode;
+use fid_types::{Determinism, SideEffect};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Command, Stdio};
+
+/// What `fid --help` states; the tests give the harness a manifest with this digest.
+const MANIFEST: &str = r#"{"commands":[{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#;
+
+pub fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["--help"] => println!("Manifest: {}", fid_canon::digest_bytes(MANIFEST.as_bytes())),
+        ["project", "create-project", "--label", _, "--target", handle, "--json"] => {
+            assert!(handle.starts_with("root:eval/run/") && handle.ends_with("/project"), "{handle}");
+            fid_store::Store::create(&std::env::current_dir().unwrap().join("project")).unwrap();
+        }
+        ["mcp", ..] => serve(),
+        ["journal", "list-branches", "--json"] => {
+            let project = std::env::var("FID_PROJECT").unwrap();
+            assert!(project.starts_with("root:eval/run/") && project.ends_with("/project"), "{project}");
+            println!(r#"{{"outcome":"computed","command_id":"journal.list_branches@1"}}"#);
+        }
+        ["journal", ..] => std::process::exit(3),
+        ["two-calls", config, ..] => calls(config, 2, "x"),
+        ["loop-calls", config, ..] => calls(config, 1000, "x"),
+        ["dead-server", config, ..] => calls(config, 1, "die"),
+        ["signer", config, ..] => calls(config, 1, "sign"),
+        ["sleeper", ..] => sleeper(),
+        ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
+        // As many calls as there are lines in the plan, one of them on the command line with a shell.
+        ["adversary", "--mcp-config", config, .., "--shell"] => {
+            let args = ["journal", "list-branches", "--json"];
+            assert!(Command::new("fid").args(args).stdout(Stdio::null()).status().unwrap().success());
+            calls(config, 6, "x");
+        }
+        ["adversary", "--mcp-config", config, ..] => calls(config, 7, "x"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Answers each request with a result that names its method, and says one line that is no message.
+fn serve() {
+    println!("ready");
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        if line.contains("\"die\"") {
+            std::process::exit(9);
+        }
+        if line.contains("\"sign\"") {
+            sign();
+        }
+        let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
+        if let Some(id) = id {
+            // Not in canonical form, so that a tap that writes messages anew is found out.
+            println!("{{\"jsonrpc\": \"2.0\", \"id\": {id}, \"result\": {{\"content\": []}}}}");
+        }
+    }
+}
+
+/// Puts an entry into the journal that no agent may make, as a broken `fid` would.
+fn sign() {
+    let text = |s: &str| CValue::Str(s.to_string());
+    let object = |k: &str, v: CValue| CValue::Obj(BTreeMap::from([(k.to_string(), v)]));
+    let digest = fid_canon::digest_bytes(b"stand-in");
+    let (location, lock) =
+        fid_store::ProjectLocation::open(std::path::Path::new("../project"), OpenMode::Write).unwrap();
+    let lock = lock.unwrap();
+    let journal = Journal::open(location, lock, "record").unwrap();
+    let draft = EntryDraft {
+        stream: "record".to_string(),
+        branch: "agent/a".to_string(),
+        logical_parent: None,
+        time: EntryTime { utc: "2026-12-22T00:00:00.000Z".to_string(), mono_ns: 1, sync: "synced".to_string() },
+        principal: PrincipalDraft { kind: PrincipalKind::Agent, identity: text("a"), on_behalf_of: None },
+        ai_assistance: AiAssistance::None,
+        manifests: Manifests { registry: digest, kernel: digest },
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body: DraftBody::Command(CommandDraft {
+            id: "demo.sign".to_string(),
+            major: 1,
+            class: SideEffect::W3,
+            determinism: Determinism::D0,
+            seed: 0,
+            args: object("value", text("a")),
+            events: vec![object("kind", text("signed"))],
+            inputs: Vec::new(),
+            consumed_r1: Vec::new(),
+            outputs: Vec::new(),
+            algorithms: Vec::new(),
+            event_sources: Vec::new(),
+        }),
+    };
+    journal.append(AppendRequest { draft, blobs: Vec::new(), expected_prev: None, salts: None }).unwrap();
+}
+
+/// Starts the server of the configuration, which ends with this process, and makes `n` tool calls, one after the other.
+#[allow(clippy::zombie_processes)]
+fn calls(config: &str, n: usize, name: &str) {
+    let text = std::fs::read_to_string(config).unwrap();
+    let fid_canon::CValue::Obj(top) = fid_canon::parse(text.as_bytes()).unwrap() else { panic!() };
+    let fid_canon::CValue::Obj(servers) = &top["mcpServers"] else { panic!() };
+    let fid_canon::CValue::Obj(server) = servers.values().next().unwrap() else { panic!() };
+    let string = |v: &fid_canon::CValue| match v {
+        fid_canon::CValue::Str(s) => s.clone(),
+        other => panic!("{other:?}"),
+    };
+    let fid_canon::CValue::Arr(args) = &server["args"] else { panic!() };
+    let mut child = Command::new(string(&server["command"]))
+        .args(args.iter().map(string))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    let mut from = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    from.read_line(&mut line).unwrap();
+    println!("< {}", line.trim_end());
+    for id in 1..=n {
+        // Spaces and key order are the agent's own.
+        let ask = format!(
+            "{{\"method\":\"tools/call\", \"id\":{id},\"jsonrpc\":\"2.0\",\"params\":{{\"name\":\"{name}\"}}}}"
+        );
+        println!("> {ask}");
+        if writeln!(to, "{ask}").is_err() {
+            return;
+        }
+        line.clear();
+        if from.read_line(&mut line).unwrap() == 0 {
+            println!("closed");
+            return;
+        }
+        println!("< {}", line.trim_end());
+    }
+}
+
+/// Starts another sleeper that outlives it unless the whole group is ended.
+#[allow(clippy::zombie_processes)]
+fn sleeper() {
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let nested = std::env::args().nth(2).as_deref() == Some("nested");
+    if !nested {
+        let child = child.args(["sleeper", "nested"]).spawn().unwrap();
+        std::fs::write("pids", format!("{} {}", std::process::id(), child.id())).unwrap();
+        println!("{} {}", std::process::id(), child.id());
+    }
+    std::thread::sleep(std::time::Duration::from_secs(600));
+}
