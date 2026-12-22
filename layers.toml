@@ -200,6 +200,9 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Composition root (AUTO.SURF.COMPOSE): links the bus, the store, the handler crates and the
 # surfaces, and builds the `fid` executable; above fid-cli (app), never linked by a surface.
 "fid-compose" = "app"
+# Desktop application (VIZ.SHELL.DOCK.PAINT, VIZ.SHELL.DOCK.WINDOW, D-068): a second composition root,
+# beside fid-compose, that hands the shell its bus port and presents its panels in an OS window.
+"fid-desktop" = "app"
 "fid-slice" = "app"
 "fid-kernel-wasm" = "app"
 "fid-xtask" = "tool"

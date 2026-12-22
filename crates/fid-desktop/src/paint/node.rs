@@ -1,0 +1,329 @@
+//! Layout of the nodes of a panel by their role.
+use super::*;
+use fid_shell::{AxRole, UiRole};
+
+/// The parts a node is drawn as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Table,
+    Tree,
+    List,
+    Group,
+    Leaf,
+}
+
+fn kind(node: &UiNode) -> Kind {
+    match node.role {
+        UiRole::Table => Kind::Table,
+        UiRole::Tree => Kind::Tree,
+        _ if node.children.is_empty() => Kind::Leaf,
+        _ if node.ax.role_override == Some(AxRole::List) => Kind::List,
+        _ => Kind::Group,
+    }
+}
+
+/// What a leaf shows: a value of record shows its value.
+pub(super) fn text(node: &UiNode) -> &str {
+    match (&node.ax.role_override, &node.ax.value) {
+        (Some(AxRole::ValueOfRecord), Some(v)) if !v.is_empty() => v,
+        _ => &node.label,
+    }
+}
+
+pub(super) fn is_button(node: &UiNode) -> bool {
+    node.role == UiRole::Button && node.ax.role_override != Some(AxRole::ListItem)
+}
+pub(super) fn is_chip(node: &UiNode) -> bool {
+    node.role == UiRole::Status && node.border.is_some()
+}
+
+impl Painter<'_> {
+    /// The nodes of a panel in its body, scrolled. A viewport slot takes the height that the
+    /// other nodes leave. Returns the size of the content.
+    pub(super) fn panel(&mut self, panel: &PanelContent, body: Rect) -> [f32; 2] {
+        let d = self.dims;
+        let slot = panel.nodes.iter().find(|n| n.is_viewport_slot);
+        // The tab shows the title.
+        let first = panel.nodes.first().is_some_and(|n| n.role == UiRole::Heading && n.label == panel.title);
+        let nodes = &panel.nodes[usize::from(first)..];
+        if first {
+            if let (Some(node), Some(tab)) = (panel.nodes.first(), self.hits.last().map(|h| h.rect)) {
+                self.bounds.insert(node.widget_id.clone(), tab);
+            }
+        }
+        if let Some(slot) = slot {
+            let rest: Vec<&UiNode> = nodes.iter().filter(|n| !n.is_viewport_slot).collect();
+            let inner = Rect::new(body.x + d.pad, body.y, (body.w - 2. * d.pad).max(0.), body.h);
+            let used = if rest.is_empty() { 0. } else { self.stack(&rest, inner, body) + d.gap };
+            let rect = Rect { y: body.y + used, h: (body.h - used).max(0.), ..body };
+            self.canvas.punch(rect, body);
+            self.place(slot, rect, body);
+            if let (Some(panel), false) = (self.panel.clone(), rect.is_empty()) {
+                self.viewports.push(ViewportSlot { panel, widget: slot.widget_id.clone(), rect });
+            }
+            return [body.w, body.h];
+        }
+        let nodes: Vec<&UiNode> = nodes.iter().collect();
+        let x = body.x + d.pad;
+        let inner = Rect::new(x, body.y - panel.scroll[1], (body.w - 2. * d.pad).max(0.), body.h);
+        self.scroll_x = panel.scroll[0];
+        self.widest = 0.;
+        let height = self.stack(&nodes, inner, body) + d.pad;
+        let width = self.widest.max(body.w);
+        self.scrollbar(body, height, panel.scroll[1]);
+        [width, height]
+    }
+
+    fn scrollbar(&mut self, body: Rect, content: f32, offset: f32) {
+        if content <= body.h + 1. {
+            return;
+        }
+        let w = (6. * self.dims.unit).round();
+        let track = Rect::new(body.right() - w, body.y, w, body.h);
+        let h = (body.h * body.h / content).max(2. * w);
+        let at = (offset / (content - body.h)).clamp(0., 1.) * (body.h - h);
+        let ink = self.colour(UiStyleToken::BorderStrong);
+        self.canvas.round(Rect::new(track.x, track.y + at, w - self.dims.unit, h), w / 2., ink, body);
+    }
+
+    /// Blocks one under the other. Leaves in a row share lines. Returns the height used.
+    pub(super) fn stack(&mut self, nodes: &[&UiNode], area: Rect, clip: Rect) -> f32 {
+        let d = self.dims;
+        let mut y = area.y + d.gap;
+        for node in nodes {
+            let rect = Rect::new(area.x, y, area.w, 0.);
+            y += self.block(node, rect, clip) + d.gap;
+        }
+        y - area.y - d.gap
+    }
+
+    fn block(&mut self, node: &UiNode, at: Rect, clip: Rect) -> f32 {
+        let d = self.dims;
+        let h = match kind(node) {
+            Kind::Table => self.table(node, at, clip),
+            Kind::Tree => {
+                let mut y = at.y;
+                for item in &node.children {
+                    self.tree_item(item, Rect { y, h: d.row, ..at }, clip);
+                    y += d.row;
+                }
+                y - at.y
+            }
+            Kind::List => {
+                let mut y = at.y;
+                let line = self.colour(UiStyleToken::BorderSubtle);
+                for item in &node.children {
+                    let h = if item.children.is_empty() {
+                        self.leaf_node(item, Rect { y, h: d.row, ..at }, clip);
+                        d.row
+                    } else {
+                        self.block(item, Rect { y, ..at }, clip) + d.gap
+                    };
+                    self.canvas.fill(Rect::new(at.x, y + h - 1., at.w, 1.), line, clip);
+                    y += h + 1.;
+                }
+                y - at.y
+            }
+            Kind::Group if node.children.iter().all(|c| c.children.is_empty()) => {
+                let leaves: Vec<&UiNode> = node.children.iter().collect();
+                self.wrap(&leaves, at, clip)
+            }
+            Kind::Group => {
+                let inner: Vec<&UiNode> = node.children.iter().collect();
+                self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
+            }
+            Kind::Leaf if is_button(node) || is_chip(node) => self.wrap(&[node], at, clip),
+            Kind::Leaf if node.interactive => {
+                self.leaf_node(node, Rect { h: d.row, ..at }, clip);
+                d.row
+            }
+            Kind::Leaf => return self.paragraph(node, at, clip),
+        };
+        if kind(node) != Kind::Leaf {
+            self.place(node, Rect { h, ..at }, clip);
+        }
+        h
+    }
+
+    /// The natural width of a leaf.
+    pub(super) fn natural(&self, node: &UiNode) -> f32 {
+        let d = self.dims;
+        let w = self.fonts.width(self.face(node), d.font, text(node)).ceil();
+        if is_button(node) {
+            (w + 2. * d.pad).max(d.row)
+        } else if is_chip(node) {
+            w + 2. * d.pad
+        } else {
+            w
+        }
+    }
+
+    pub(super) fn face(&self, node: &UiNode) -> Face {
+        match node.role {
+            UiRole::Heading | UiRole::ColumnHeader => Face::Bold,
+            _ => Face::Regular,
+        }
+    }
+
+    /// Leaves side by side, on as many lines as they need.
+    fn wrap(&mut self, nodes: &[&UiNode], at: Rect, clip: Rect) -> f32 {
+        let d = self.dims;
+        let (mut x, mut y) = (at.x, at.y);
+        for (i, node) in nodes.iter().enumerate() {
+            let w = self.natural(node).min(at.w);
+            // The last text takes the rest of its line instead of a new one.
+            let rest = at.right() - x;
+            let cut = !node.interactive && !is_chip(node) && rest >= w.min(160. * d.unit);
+            if x > at.x && w > rest && !cut {
+                x = at.x;
+                y += d.row + d.gap;
+            }
+            let w = w.min(at.right() - x);
+            self.leaf_node(node, Rect::new(x, y, w, d.row), clip);
+            x += w + if i + 1 < nodes.len() { d.pad } else { 0. };
+        }
+        y + d.row - at.y
+    }
+
+    /// Text that may take several lines.
+    fn paragraph(&mut self, node: &UiNode, at: Rect, clip: Rect) -> f32 {
+        let d = self.dims;
+        let face = self.face(node);
+        let ink = self.ink(node);
+        let mut lines = vec![String::new()];
+        for word in text(node).split_whitespace() {
+            let Some(line) = lines.last_mut() else { continue };
+            let next = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if line.is_empty() || self.fonts.width(face, d.font, &next) <= at.w {
+                *line = next;
+            } else {
+                lines.push(word.to_string());
+            }
+        }
+        let mut y = at.y;
+        for line in &lines {
+            self.label(line, face, d.font, Rect { y, h: d.line, ..at }, ink, clip);
+            y += d.line;
+        }
+        self.place(node, Rect { h: y - at.y, ..at }, clip);
+        y - at.y
+    }
+
+    fn ink(&self, node: &UiNode) -> Rgb8 {
+        self.colour(if node.ax.disabled { UiStyleToken::TextMuted } else { node.fg })
+    }
+
+    /// One leaf in a given rectangle.
+    pub(super) fn leaf_node(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
+        self.place(node, rect, clip);
+        if rect.intersect(clip).is_empty() {
+            return;
+        }
+        if node.role == UiRole::TreeItem {
+            return self.tree_item(node, rect, clip);
+        }
+        let d = self.dims;
+        let ink = self.ink(node);
+        let hover = node.interactive && self.look.hover == Some(node.widget_id.as_str());
+        let field = node.ax.role_override == Some(AxRole::TextField);
+        let mut inner = rect;
+        if is_button(node) || is_chip(node) || field {
+            let bounds = if is_chip(node) { chip(rect, d) } else { rect.inset(d.unit) };
+            let radius = if is_chip(node) { bounds.h / 2. } else { 4. * d.unit };
+            let edge = self.colour(node.border.unwrap_or(UiStyleToken::BorderSubtle));
+            let under = match (hover, field) {
+                (true, _) | (_, true) => UiStyleToken::SurfaceSunken,
+                _ => node.bg,
+            };
+            self.canvas.round(bounds, radius, edge, clip);
+            let fill = self.colour(under);
+            self.canvas.round(bounds.inset(d.unit.max(1.)), radius - d.unit, fill, clip);
+            inner = Rect::new(rect.x + d.pad, rect.y, (rect.w - 2. * d.pad).max(0.), rect.h);
+        } else if hover || node.ax.selected == Some(true) {
+            let under = if hover { UiStyleToken::SurfaceSunken } else { UiStyleToken::BrandSubtle };
+            let fill = self.colour(under);
+            self.canvas.fill(rect, fill, clip);
+        }
+        let face = self.face(node);
+        self.label(text(node), face, d.font, inner, ink, clip);
+    }
+
+    fn tree_item(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
+        if rect.intersect(clip).is_empty() {
+            return;
+        }
+        let d = self.dims;
+        if !self.bounds.contains_key(&node.widget_id) {
+            self.place(node, rect, clip);
+        }
+        let selected = node.ax.selected == Some(true);
+        let hover = self.look.hover == Some(node.widget_id.as_str());
+        if selected || hover {
+            let under = if selected { UiStyleToken::BrandSubtle } else { UiStyleToken::SurfaceSunken };
+            let fill = self.colour(under);
+            self.canvas.fill(rect, fill, clip);
+        }
+        let level = node.ax.position.as_ref().and_then(|p| p.level).unwrap_or(1).clamp(1, 32);
+        let step = 14. * d.unit;
+        let x = rect.x + d.pad / 2. + (level - 1) as f32 * step;
+        if let Some(open) = node.ax.expanded {
+            self.chevron(Rect::new(x, rect.y, step, rect.h), open, clip);
+        }
+        let ink = self.ink(node);
+        let at = x + step + d.unit * 2.;
+        let inner = Rect::new(at, rect.y, (rect.right() - at).max(0.), rect.h);
+        self.label(text(node), Face::Regular, d.font, inner, ink, clip);
+        // Chips and actions that belong to the item stand at its right end.
+        let mut right = rect.right();
+        for child in node.children.iter().rev() {
+            let w = self.natural(child);
+            right -= w + d.gap;
+            self.leaf_node(child, Rect::new(right, rect.y, w, rect.h), clip);
+        }
+    }
+
+    /// A small triangle that points right, or down when the item is open.
+    fn chevron(&mut self, cell: Rect, open: bool, clip: Rect) {
+        let ink = self.colour(UiStyleToken::TextSecondary);
+        let half = (4. * self.dims.unit).round().max(2.);
+        let (cx, cy) = ((cell.x + cell.w / 2.).round(), (cell.y + cell.h / 2.).round());
+        for i in 0..half as u32 {
+            let i = i as f32;
+            let len = 2. * (half - i);
+            let bar = if open {
+                Rect::new(cx - half + i, cy - half / 2. + i, len, 1.)
+            } else {
+                Rect::new(cx - half / 2. + i, cy - half + i, 1., len)
+            };
+            self.canvas.fill(bar, ink, clip);
+        }
+    }
+
+    /// A one-line strip across the window: the bar above or below the dock area.
+    pub(super) fn strip(&mut self, nodes: &[UiNode], rect: Rect) -> f32 {
+        let d = self.dims;
+        let fill = self.colour(UiStyleToken::SurfaceRaised);
+        let line = self.colour(UiStyleToken::BorderSubtle);
+        self.canvas.fill(rect, fill, rect);
+        let mut leaves = Vec::new();
+        for node in nodes {
+            table::leaves(node, &mut leaves);
+            self.place(node, rect, rect);
+        }
+        let mut x = rect.x + d.pad;
+        for node in leaves {
+            let w = self.natural(node).min((rect.right() - x).max(0.));
+            self.leaf_node(node, Rect::new(x, rect.y + (rect.h - d.row) / 2., w, d.row), rect);
+            x += w + d.pad;
+        }
+        let edge = if rect.y > 0. { rect.y } else { rect.bottom() - 1. };
+        self.canvas.fill(Rect::new(rect.x, edge, rect.w, 1.), line, rect);
+        rect.h
+    }
+}
+
+/// The pill inside the line of a chip.
+fn chip(rect: Rect, d: Dims) -> Rect {
+    let h = d.line.min(rect.h);
+    Rect::new(rect.x, rect.y + ((rect.h - h) / 2.).round(), rect.w, h)
+}

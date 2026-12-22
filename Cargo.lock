@@ -1437,6 +1437,7 @@ dependencies = [
  "fid-report",
  "fid-report-forms",
  "fid-scan-cmd",
+ "fid-scan-cmp",
  "fid-scan-preview",
  "fid-store",
  "fid-surface",
@@ -1554,6 +1555,17 @@ version = "0.0.1"
 dependencies = [
  "fid-canon",
  "toml",
+]
+
+[[package]]
+name = "fid-desktop"
+version = "0.0.1"
+dependencies = [
+ "fid-report-pdf",
+ "fid-shell",
+ "fid-types",
+ "png",
+ "swash",
 ]
 
 [[package]]
@@ -6145,6 +6157,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "swash"
+version = "0.2.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6f621388fa1ef631c2d6e6349da3c850ef3a06df6b8c883b4ae7073046cde8e"
+dependencies = [
+ "skrifa",
+ "yazi",
+ "zeno",
+]
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7423,6 +7446,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
 
 [[package]]
+name = "yazi"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac366ea532fa8ee6a992cec9dea525b1dc284e69702f36c2ab5fbebadc81ec86"
+
+[[package]]
 name = "yoke"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7466,6 +7495,12 @@ dependencies = [
  "x11",
  "xcb",
 ]
+
+[[package]]
+name = "zeno"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
 
 [[package]]
 name = "zerocopy"

@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-desktop]
 satisfies: [REQ-VIZ.SHELL.DOCK-006]
 covers: []
 depends_on: [VIZ.SHELL.DOCK.HOST, VIZ.SHELL.THEME.TOKENS, VIZ.SHELL.A11Y.AXTREE]
