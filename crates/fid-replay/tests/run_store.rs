@@ -1296,3 +1296,38 @@ fn w3_sec_1_sqlite_untrusted_branch_kind_truncation_blob_types_and_gap_dos() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// A store that lacks part of the span is refused, even when a later entry still exists, so a
+/// "highest entry" lookup could not have noticed the gap.
+#[test]
+fn a_store_that_does_not_hold_the_whole_span_is_refused() {
+    let e1 = build_journal_entry_raw(1, GENESIS_PREV, "main", None, "k1", "v1");
+    let e2 = build_journal_entry_raw(2, e1.header.hash, "main", Some(e1.header.hash), "k2", "v2");
+    let e3 = build_journal_entry_raw(3, e2.header.hash, "main", Some(e2.header.hash), "k3", "v3");
+    for (tag, held, from, to, ok) in [
+        ("cover-tail", vec![&e1, &e2], 1, 3, false),
+        ("cover-hole-at-end", vec![&e1, &e3], 1, 2, false),
+        ("cover-none", vec![], 1, 3, false),
+        ("cover-past-head", vec![&e1, &e2, &e3], 1, u64::MAX, false),
+        ("cover-from-too-large", vec![&e1, &e2, &e3], u64::MAX, u64::MAX, false),
+        ("cover-all", vec![&e1, &e2, &e3], 1, 3, true),
+        ("cover-part", vec![&e1, &e2, &e3], 2, 3, true),
+    ] {
+        let dir = temp_dir(tag);
+        let proj = dir.join("proj");
+        {
+            let store = Store::create(&proj).unwrap();
+            for e in held {
+                insert_raw_entry(&store, e, None, None, None, None);
+            }
+        }
+        let ro = Store::open(&proj, OpenMode::Read).unwrap();
+        let res = StoreSpanSource::from_store(&ro).entries(&Span::new("main", from, to).unwrap());
+        if ok {
+            assert_eq!(res.unwrap().len() as u64, to - from + 1, "{tag}");
+        } else {
+            assert!(matches!(res, Err(RunError::SpanInvalid(_))), "{tag}: {res:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -5,7 +5,7 @@ mod files;
 pub(crate) mod formats;
 mod forms;
 pub(crate) mod imports;
-mod records;
+pub(crate) mod records;
 use crate::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},

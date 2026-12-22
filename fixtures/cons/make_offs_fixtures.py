@@ -63,8 +63,8 @@ def dec_unit(a):
 
 def dec_canon(a):
     u = dec_unit(a)
-    for c in u:
-        if c != 0:
+    for c in reversed(u):
+        if abs(c) >= 0.4375:
             if c < 0:
                 return (-u[0], -u[1], -u[2])
             break

@@ -235,8 +235,8 @@ def dec_eig(m):
 def dec_sign(v):
     norm = sum(x * x for x in v).sqrt()
     v = [x / norm for x in v]
-    for x in v:
-        if x != 0:
+    for x in reversed(v):
+        if abs(x) >= 0.4375:
             return [-y for y in v] if x < 0 else v
     return v
 
@@ -389,8 +389,8 @@ def unit(d):
 
 
 def sign_norm(u):
-    for x in u:
-        if x != 0.0:
+    for x in reversed(u):
+        if abs(x) >= 0.4375:
             if x < 0:
                 u = [-y for y in u]
             break

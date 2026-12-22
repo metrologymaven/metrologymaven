@@ -1,0 +1,33 @@
+[package]
+name = "fid-dec"
+description = "Metrology Maven decision commands: which rule applies to a characteristic and what it decides (UNC.DEC.DEFAULT), and the audited binding, change and adoption of rules (UNC.DEC.BIND)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+# Bus-derived principals and the class check. Layer engine.
+fid-bus = { path = "../fid-bus" }
+# Canonical JSON of events and results. Layer model.
+fid-canon = { path = "../fid-canon" }
+# The decision rules, their catalog, evaluation and risk. Layer kernel.
+fid-kdec = { path = "../fid-kdec" }
+# Uncertainty statements. Layer kernel.
+fid-kunc = { path = "../fid-kunc" }
+# Exact decimals of the limits. Layer num.
+fid-num = { path = "../fid-num" }
+# Command declarations through the registry macros. Layer model.
+fid-registry = { path = "../fid-registry" }
+# Exact-replay outcome classes. Layer engine.
+fid-replay = { path = "../fid-replay" }
+# The agent-branch predicate. Layer model.
+fid-store = { path = "../fid-store" }
+# Shared digests. Layer num.
+fid-types = { path = "../fid-types" }
+# The results of a project and the declared uncertainties. Layer engine.
+fid-unc = { path = "../fid-unc" }
+
+[lints]
+workspace = true

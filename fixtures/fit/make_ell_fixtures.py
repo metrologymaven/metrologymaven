@@ -57,7 +57,7 @@ Output lines (hex = 16 lowercase hex digits of an IEEE-754 double):
   start_c <3> start_d <3> start_a start_b start_sse start_ratio  algebraic start
   expect start | <error code fields>
   end
-Directions are unit and sign-normalised (first non-zero component positive).
+Directions are unit and sign-normalised (last component of at least 7/16 is positive).
 """
 
 import random
@@ -194,7 +194,7 @@ def rounded(p):
 
 
 def sign_norm(n):
-    k = next(k for k in range(3) if n[k] != 0)
+    k = next(k for k in (2, 1, 0) if abs(n[k]) >= 0.4375)
     return [-x for x in n] if n[k] < 0 else n
 
 

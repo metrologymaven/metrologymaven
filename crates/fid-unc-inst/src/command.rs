@@ -1,5 +1,5 @@
 //! The three instrument-model commands, declared with the registry macros, with their CLI and
-//! MCP entry points.
+//! MCP entry points. The fourth, `unc.derive_instrument_model@1`, is in [`crate::mpe::command`].
 //!
 //! | Command | Class | Journal | MCP |
 //! |---|---|---|---|
@@ -14,7 +14,7 @@
 //!
 //! **Import** (REQ-001 .. 003). In order, each step fail-closed and committing nothing: the
 //! bus class check, the author-kind rule (people, agents and scripts), the branch rule (a
-//! person writes off agent branches, an agent or script only on its agent branch); the file
+//! person or a script writes off agent branches, an agent only on its agent branch); the file
 //! read through the import-handle seam (an approved import root, never a raw path; at most
 //! [`MAX_INPUT_BYTES`]); the document read ([`InstrumentModel::parse`]: `schema_invalid`,
 //! `missing_unit`, `invalid_range`, `missing_source`); the version rule (the same id stored
@@ -38,6 +38,7 @@
 
 use crate::event::{BindEvent, DeviceFacts, ImportEvent, InstEvent, BIND_INSTRUMENT_MODEL, IMPORT_INSTRUMENT_MODEL};
 use crate::model::{InstrumentModel, MAX_INPUT_BYTES};
+use crate::mpe::command::read_derivation;
 use crate::store::{
     read_back, BindTarget, DeviceEvidence, InstrumentBinding, InstrumentStore, ModelSelector, StoredInstrumentModel,
 };
@@ -246,6 +247,10 @@ pub struct ShowResult {
         untrusted = true
     )]
     pub canonical: String,
+    #[fid(
+        description = "For a model derived from a datasheet, the derivation record (RFC 8785 JSON text): the mapping table, each term with its clause and MPE, and the highest evidence class."
+    )]
+    pub derivation: Option<String>,
 }
 
 impl ShowResult {
@@ -254,6 +259,9 @@ impl ShowResult {
         let mut o = BTreeMap::new();
         o.insert("author_kind".to_owned(), text(self.author_kind.as_str()));
         o.insert("canonical".to_owned(), text(&self.canonical));
+        if let Some(d) = &self.derivation {
+            o.insert("derivation".to_owned(), text(d));
+        }
         o.insert("digest".to_owned(), text(&self.digest));
         o.insert("model".to_owned(), text(&self.model));
         CValue::Obj(o)
@@ -303,11 +311,11 @@ impl BindResult {
     }
 }
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.to_owned())
 }
 
-fn canonical(v: &CValue) -> Result<Vec<u8>, InstError> {
+pub(crate) fn canonical(v: &CValue) -> Result<Vec<u8>, InstError> {
     to_canonical_bytes(v).map_err(|_| InstError::Internal { reason: "a result has no canonical form" })
 }
 
@@ -317,17 +325,18 @@ fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), InstEr
     fid_bus::policy::class::authorise_class(principal, def).map_err(|e| InstError::PolicyRefused { reason: e.reason() })
 }
 
-/// A person writes off agent branches; an agent or script only on an agent branch.
+/// An agent writes only on an agent branch; a person or a script only off one (CONSTITUTION §3,
+/// W2). It is the rule of the bus router, checked again here.
 pub(crate) fn branch_allowed(kind: AuthorKind, branch: &str) -> Result<(), InstError> {
-    match (kind == AuthorKind::Human, is_agent_branch(branch)) {
-        (true, true) => Err(InstError::PolicyRefused { reason: "agent_branch" }),
-        (false, false) => Err(InstError::PolicyRefused { reason: "not_agent_branch" }),
-        (true, false) | (false, true) => Ok(()),
+    match (kind == AuthorKind::Agent, is_agent_branch(branch)) {
+        (false, true) => Err(InstError::PolicyRefused { reason: "agent_branch" }),
+        (true, false) => Err(InstError::PolicyRefused { reason: "not_agent_branch" }),
+        (true, true) | (false, false) => Ok(()),
     }
 }
 
 /// The caller rules of a write: class, author kind, branch.
-fn authorise_write(principal: &Principal, branch: &str, def: &CommandDef) -> Result<AuthorKind, InstError> {
+pub(crate) fn authorise_write(principal: &Principal, branch: &str, def: &CommandDef) -> Result<AuthorKind, InstError> {
     authorise_class(principal, def)?;
     let kind = AuthorKind::of(principal.kind()).ok_or(InstError::PolicyRefused { reason: "author_kind" })?;
     branch_allowed(kind, branch)?;
@@ -364,6 +373,7 @@ pub(crate) fn stored_from(e: &ImportEvent, entry: u64) -> StoredInstrumentModel 
         blob: e.blob,
         author_kind: e.author_kind,
         imported_entry: entry,
+        derivation: None,
     }
 }
 
@@ -493,6 +503,7 @@ fn show(ctx: &mut InstCtx<'_>, id: &str) -> Result<ShowResult, InstError> {
         digest: model.digest().as_str().to_owned(),
         author_kind: stored.author_kind,
         canonical,
+        derivation: read_derivation(stored, ctx.blobs)?,
     })
 }
 
@@ -605,7 +616,7 @@ pub fn import_instrument_model(ctx: &mut InstCtx<'_>, params: ImportParams) -> R
     id = "unc.show_instrument_model",
     major = 1,
     title = "Show instrument model",
-    description = "Returns an imported instrument model by id, with its stored canonical bytes re-verified against its digest. Its source citation is untrusted text.",
+    description = "Returns a stored instrument model by id, with its canonical bytes re-verified against its digest, and the derivation record of a model derived from a datasheet. Its source citation is untrusted text.",
     side_effect = R0,
     mcp_projection = Exposed,
     determinism = D0,
@@ -649,7 +660,7 @@ fid_commands![import_instrument_model, show_instrument_model, bind_instrument_mo
 
 /// The command definitions, for the registry build (`fid-registry-build` `SOURCES`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(declarations().into_iter().map(|d| d.def).collect())
+    Ok(declarations().into_iter().chain(crate::mpe::command::declarations()).map(|d| d.def).collect())
 }
 
 // ------------------------------------------------------------------ parameter readers

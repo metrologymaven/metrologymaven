@@ -1,8 +1,8 @@
 //! The registry build step over the crates on main (spec node CORE.REG.MAN, Design "Build
 //! step" and "Quantity catalogue"). Expected errors and the merged catalogue are hand-labelled
 //! from the `fid-jobs` schemas and fragment (`crates/fid-jobs/src/commands.rs`: `timeout` is
-//! `x-quantity: "time"`, `progress` is `x-quantity: "dimensionless"`) and from the GEO.FRAME
-//! catalogue fixture, not taken from a run.
+//! `x-quantity: "time"`, `progress` is `x-quantity: "dimensionless"`), the dimensionless
+//! coefficient in `fid-stats-cmd` and the GEO.FRAME catalogue fixture.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
@@ -78,9 +78,24 @@ fn workspace_builds_against_the_merged_catalogue() {
 
 /// Fail-closed: without the domain fragments the kinds stay unknown, as typed VAL errors.
 #[test]
-fn geo_frame_alone_still_refuses_the_job_kinds() {
+fn geo_frame_alone_still_refuses_the_domain_kinds() {
     let mut expected = vec![
+        unknown("align.compare_alignments", "/result_schema/properties/scale_ratio/x-quantity"),
         unknown("align.create_frame", "/params_schema/properties/rotation/items/items/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/max_excluded_fraction/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/outlier_robust/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/outlier_sigma/x-quantity"),
+        unknown("align.run_bestfit", "/params_schema/properties/weights/items/x-quantity"),
+        unknown("align.run_bestfit_features", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_bestfit_features", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_elements", "/params_schema/properties/objective_rel_tol/x-quantity"),
+        unknown("align.run_elements", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_point_pairs", "/params_schema/properties/pairs/items/properties/weight/x-quantity"),
+        unknown("align.run_point_pairs", "/result_schema/properties/scale/x-quantity"),
+        unknown("align.run_point_pairs", "/result_schema/properties/scale_ppm/x-quantity"),
+        unknown("align.run_prealign", "/params_schema/properties/symmetry/properties/axis/items/x-quantity"),
+        unknown("align.run_prealign", "/params_schema/properties/up/items/x-quantity"),
         unknown("compare.surface_actual", "/params_schema/properties/min_valid_normal_fraction/x-quantity"),
         unknown("cloud.estimate_normals", "/params_schema/properties/rank_threshold/x-quantity"),
         unknown("cloud.register_global", "/params_schema/properties/min_overlap/x-quantity"),
@@ -100,6 +115,12 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("view.pick_point", "/result_schema/properties/uv/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/polygon/items/items/x-quantity"),
         unknown("view.resolve_lasso", "/params_schema/properties/radius/x-quantity"),
+        unknown("stats.compare_parts", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compare_reference", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compute_capability", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compute_limits", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.compute_summary", "/result_schema/$defs/coefficient/x-quantity"),
+        unknown("stats.step_dataset", "/result_schema/$defs/coefficient/x-quantity"),
     ];
     expected.sort();
     let (features, mut got): (Vec<_>, Vec<_>) = errors(build_workspace(&geo()).unwrap_err())
@@ -245,28 +266,16 @@ fn the_workspace_catalogue_digest_is_pinned() {
     );
 }
 
-/// Every crate but those that need the quantity kinds of `fid-jobs`.
-fn without_jobs() -> Vec<Source> {
-    SOURCES
-        .iter()
-        .copied()
-        .filter(|s| {
-            !["fid-jobs", "fid-fit-cmd", "fid-align", "fid-construct-cmd", "fid-geo-cmd", "fid-pick", "fid-scan-cmd"]
-                .contains(&s.krate)
-        })
-        .collect()
-}
-
 #[test]
-fn every_other_crate_exports_deterministically_and_checks() {
-    let sources = without_jobs();
-    let a = build(&sources, &geo()).unwrap();
-    let mut reversed = sources.clone();
+fn all_crates_export_deterministically_and_check() {
+    let catalogue = workspace_catalogue().unwrap();
+    let a = build(&SOURCES, &catalogue).unwrap();
+    let mut reversed = SOURCES;
     reversed.reverse();
-    let b = build(&reversed, &geo()).unwrap();
+    let b = build(&reversed, &catalogue).unwrap();
     assert_eq!(a, b);
-    assert_eq!(check_manifest(&a.bytes, &geo()).unwrap(), a.digest);
-    let n: usize = sources.iter().map(|s| (s.defs)().unwrap().len()).sum();
+    assert_eq!(check_manifest(&a.bytes, &catalogue).unwrap(), a.digest);
+    let n: usize = SOURCES.iter().map(|s| (s.defs)().unwrap().len()).sum();
     assert_eq!(a.definitions.len(), n);
     let CValue::Obj(top) = parse(&a.bytes).unwrap() else { panic!() };
     let Some(CValue::Arr(commands)) = top.get("commands") else { panic!() };
@@ -281,7 +290,8 @@ fn every_other_crate_exports_deterministically_and_checks() {
         })
         .collect();
     assert!(ids.iter().any(|i| i == SHOW_MANIFEST));
-    assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(geo().digest().to_string())));
+    assert!(ids.iter().any(|i| i == fid_stats_cmd::COMPUTE_LIMITS));
+    assert_eq!(top.get("quantity_catalogue_digest"), Some(&CValue::Str(catalogue.digest().to_string())));
 }
 
 #[test]

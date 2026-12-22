@@ -73,3 +73,29 @@ fn workspace_manifest_has_no_collision_and_only_the_known_properties_without_a_f
     let want: Vec<(String, String)> = KNOWN.iter().map(|(m, p)| ((*m).to_string(), (*p).to_string())).collect();
     assert_eq!(got, want, "the properties without a flag changed; rename a new one or update KNOWN");
 }
+
+/// Whoever looks for the model commands finds out there why they refuse, before writing a model.
+#[test]
+fn the_help_of_unc_says_when_models_can_be_stored() {
+    let export = build_workspace(&workspace_catalogue().unwrap()).unwrap();
+    let tree = parse_tree(&emit(&project(&export.bytes).unwrap()).unwrap().bytes).unwrap();
+    let help = tree.render_domain_help("unc").unwrap();
+    let note = help.split("\nNOTE:\n").nth(1).unwrap();
+    for part in [
+        "create-model",
+        "validate-model",
+        "kernel_manifest_unset",
+        "reviewed reference data",
+        "nothing is stored",
+        "bind-model",
+        "adopt-model",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    // It names commands that exist.
+    for verb in ["create-model", "validate-model", "bind-model", "adopt-model", "declare-uncertainty"] {
+        assert!(note.contains(verb), "{verb}");
+        assert!(tree.find("unc", verb).is_some(), "{verb}");
+    }
+    assert!(!tree.render_domain_help("rdl").unwrap().contains("NOTE:"));
+}

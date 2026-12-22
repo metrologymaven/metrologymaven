@@ -97,8 +97,9 @@ fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     let params = ImportParams::from_value(&Obj(params), generic).map_err(import_refused)?;
     let (reg, roots) = (formats()?, root_set(&host.roots)?);
+    let stop = ctx.cancel().flag();
     let mut env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
-    env.cancel = ctx.cancel().flag();
+    env.cancel = stop.as_deref();
     let project = assets(host)?;
     let mut blobs = imports::Stored::new(project.store());
     let command: Box<dyn ImportRun> = match host.id.as_str() {
@@ -223,8 +224,9 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
     };
     let source = geometry(host, view, tree, ctx, id)?;
     let (reg, roots) = (formats()?, root_set(&host.roots)?);
+    let stop = ctx.cancel().flag();
     let mut env = ExportEnv::new(&reg, &roots, who(ctx));
-    env.cancel = ctx.cancel().flag();
+    env.cancel = stop.as_deref();
     let refused = |e: fid_io_reg::env::export::ExportError| bad(format!("{}: {e}", e.code()));
     let mesh = |s: Staged| match s {
         Staged::Mesh(m) => Ok(m),
@@ -257,8 +259,9 @@ pub(crate) fn import_3mf(host: &Host, tree: &Tree, ctx: &HandlerCtx, params: &CV
     let mut reg = fid_io_reg::Registry::new();
     tmf::register(&mut reg).map_err(bad)?;
     let roots = root_set(&host.roots)?;
+    let stop = ctx.cancel().flag();
     let mut env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
-    env.cancel = ctx.cancel().flag();
+    env.cancel = stop.as_deref();
     let project = assets(host)?;
     let mut blobs = imports::Stored::new(project.store());
     let plan = tmf::prepare(&env, params, Some(&mut blobs)).map_err(crate::quality_io::diagnostic)?;

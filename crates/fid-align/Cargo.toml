@@ -35,6 +35,12 @@ fid-geo-types = { path = "../fid-geo-types" }
 fid-gps = { path = "../fid-gps" }
 # The kernel's algorithm ID `module.feature.method@major.minor.patch` (KRN.MAN.CARD). Layer kernel.
 fid-kci = { path = "../fid-kci" }
+# Fitted features as inputs of a 3-2-1 or a feature best-fit (KRN.LSQ). Layer kernel.
+fid-fit = { path = "../fid-fit" }
+# The outlier policies a surface best-fit applies (KRN.OUT.POL). Layer kernel.
+fid-filter = { path = "../fid-filter" }
+# CAD bodies as references of a surface best-fit (GEO.CAD). Layer kernel.
+fid-geo-cad = { path = "../fid-geo-cad" }
 # UUIDv7 assignment through the recorded observation source (CORE.PRJ.CONT). Layer model.
 fid-project = { path = "../fid-project" }
 # Command definitions of the two read commands, built through the registry's field rules

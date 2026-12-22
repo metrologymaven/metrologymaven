@@ -10,6 +10,9 @@
 //!   journal.
 //! - [`command`]: `unc.import_instrument_model@1` (W2), `unc.show_instrument_model@1` (R0)
 //!   and `unc.bind_instrument_model@1` (W2) with their CLI and MCP surfaces.
+//! - [`mpe`]: the mapping tables from specification terms to contributors, and
+//!   `unc.derive_instrument_model@1` (W2), which makes a model from a datasheet
+//!   (`UNC.INST.MPE.DERIVE`).
 //! - [`event`]: the journal events. [`mod@replay`]: exact replay.
 //!
 //! # Declared, not measured (D-045)
@@ -33,6 +36,8 @@
 pub mod command;
 pub mod event;
 pub mod model;
+pub mod mpe;
+pub mod observation;
 pub mod range;
 pub mod replay;
 pub mod store;
@@ -44,9 +49,12 @@ pub use command::{
     SHOW_INSTRUMENT_MODEL,
 };
 pub use event::{
-    BadEvent, BindEvent, DeviceFacts, ImportEvent, InstEvent, BIND_INSTRUMENT_MODEL, IMPORT_INSTRUMENT_MODEL,
+    BadEvent, BindEvent, DeriveEvent, DeviceFacts, ImportEvent, InstEvent, BIND_INSTRUMENT_MODEL,
+    DERIVE_INSTRUMENT_MODEL, IMPORT_INSTRUMENT_MODEL,
 };
 pub use model::{InstrumentModel, ModelError, ModelKind, Param, RangeAxis, SiUnit, UntrustedString};
+pub use mpe::command::{derive_instrument_model, DeriveCtx, DeriveParams, DeriveResult, MpeMaps};
+pub use mpe::{Derived, MpeError, MpeMap};
 pub use range::{
     check_range, BoundSide, ContextError, NotCheckedReason, ObservationContext, Observed, RangeBound, RangeVerdict,
 };
@@ -83,6 +91,8 @@ pub enum InstError {
     /// The document is not a valid instrument model (`schema_invalid`, `missing_unit`,
     /// `invalid_range`, `missing_source`).
     Model(ModelError),
+    /// The mapping table or the datasheet values do not give a model (`UNC.INST.MPE.DERIVE`).
+    Mpe(MpeError),
     /// The id is imported with another digest.
     VersionConflict { model: String, stored: Box<Digest>, given: Box<Digest> },
     /// No imported model has this id.
@@ -109,6 +119,15 @@ impl From<ModelError> for InstError {
     }
 }
 
+impl From<MpeError> for InstError {
+    fn from(e: MpeError) -> InstError {
+        match e {
+            MpeError::Model(e) => InstError::Model(e),
+            e => InstError::Mpe(e),
+        }
+    }
+}
+
 impl InstError {
     /// Stable code.
     pub fn code(&self) -> &'static str {
@@ -117,6 +136,7 @@ impl InstError {
             InstError::PolicyRefused { .. } => "policy_refused",
             InstError::FileUnreadable { .. } => "file_unreadable",
             InstError::Model(e) => e.code(),
+            InstError::Mpe(e) => e.code(),
             InstError::VersionConflict { .. } => "version_conflict",
             InstError::ModelNotFound { .. } => "model_not_found",
             InstError::DigestMismatch { .. } => "digest_mismatch",
@@ -161,6 +181,7 @@ impl fmt::Display for InstError {
             | InstError::BlobStore { detail }
             | InstError::Journal { detail } => write!(f, "{code}: {detail}"),
             InstError::Model(e) => write!(f, "{e}"),
+            InstError::Mpe(e) => write!(f, "{e}"),
             InstError::VersionConflict { model, stored, given } => {
                 write!(f, "{code}: {model} is stored as {stored}, not {given}")
             }

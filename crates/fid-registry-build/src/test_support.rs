@@ -64,7 +64,6 @@ pub fn all_defs() -> Result<Vec<(String, CommandDef)>, String> {
     }
     let mut extra = |krate: &str, ds: Vec<CommandDef>| defs.extend(ds.into_iter().map(|d| (krate.to_string(), d)));
     extra("fid-bus (egress)", fid_bus::policy::egress::command_defs().map_err(|e| err("fid-bus (egress)", e))?);
-    extra("fid-rdl", fid_rdl::command_defs().map_err(|e| err("fid-rdl", e))?);
     extra(
         "fid-gdt",
         vec![

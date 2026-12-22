@@ -1,0 +1,54 @@
+{
+  "schema": "rdl-dataset/v1",
+  "id": "rdl:G/fit.circle2.ls/seed1/0001",
+  "tier": "G",
+  "aim": "fit.circle2.ls",
+  "inputs": [
+    {
+      "digest": "sha256:8a39178d327e72a92d3b9800e55c5e95930f7ef61605464fe8cb43899abd1367",
+      "unit": "m",
+      "role": "points"
+    }
+  ],
+  "reference": {
+    "outputs": [
+      {
+        "name": "radius",
+        "kind": "length",
+        "value_hex": "0x3fbf9add37469512",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "centre_x",
+        "kind": "length",
+        "value_hex": "0xbf00000000000000",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "centre_y",
+        "kind": "length",
+        "value_hex": "0x0000000000000000",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      },
+      {
+        "name": "form",
+        "kind": "length",
+        "value_hex": "0x3f30000000000000",
+        "test_uncertainty_hex": "0x3cd203af9ee75616"
+      }
+    ],
+    "precision_digits": 30
+  },
+  "cross_check": [],
+  "provenance": {
+    "source": "synthetic",
+    "method": "invented for the lint"
+  },
+  "licence": "CC-BY-4.0",
+  "visibility": "public",
+  "generator": {
+    "id": "fid-rdl-gen",
+    "version": "1.0.0",
+    "seed": "1"
+  }
+}

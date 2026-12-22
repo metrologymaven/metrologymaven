@@ -292,8 +292,7 @@ impl Assets {
         };
         let payload: Vec<u64> = (0..mesh.triangle_count()).collect();
         let bvh = PrimitiveBvh::build(&mesh, &payload, 1).map_err(storage)?;
-        let digest = fid_geo_types::digest_mesh(&mesh).into();
-        let surface = Arc::new(Surface { digest, frame: mesh.frame(), mesh: (*mesh).clone(), bvh });
+        let surface = Arc::new(Surface { digest: r.digest, frame: mesh.frame(), mesh: (*mesh).clone(), bvh });
         keep(&self.surfaces, r, r.bytes, &surface);
         Ok(surface)
     }

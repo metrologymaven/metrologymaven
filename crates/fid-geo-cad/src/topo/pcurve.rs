@@ -390,6 +390,17 @@ impl<'a> Surf<'a> {
         Ok([a2 <= SING2 * b2, b2 <= SING2 * a2])
     }
 
+    /// `[|Su|, |Sv|]` at `uv`, `None` when the surface or a length cannot be evaluated.
+    pub(crate) fn speeds(&self, uv: [f64; DIM]) -> Option<[f64; DIM]> {
+        let [u, v] = self.param(uv);
+        let d = match self {
+            Surf::A(a) => a.eval(u, v, 1),
+            Surf::N(n) => n.eval(u, v, 1),
+        };
+        let d = d.ok()?;
+        Some([dist3(d.su?, [0.0; 3])?, dist3(d.sv?, [0.0; 3])?])
+    }
+
     /// Accepted inversion `(uv, distance)`, or the fault and the best known distance.
     fn invert(&self, q: [f64; 3]) -> Result<([f64; DIM], f64), (InversionFault, Option<f64>)> {
         match self {

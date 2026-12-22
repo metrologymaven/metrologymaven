@@ -22,6 +22,7 @@ The toy kernel:
     solver-limits.json        a toy solver-limits file, in the format of
                               crates/fid-solv/solver-limits.json (KRN.SOLV.CONIC.WRAP)
     rdl-release.json          a frozen RDL release of two toy data sets (UNC.RDL.FREEZE.SET)
+    rdl-freeze.json           the event that froze it, from the candidate (UNC.RDL.FREEZE.CMD)
     rdl-candidate.json        the same data sets as rdl-release-0.1.0-candidate.1: refused
     rdl-rc.json               the same as rdl-release-0.1.0-rc.1: refused
     native-gate.toml          the committed native_gate policy (`measured-only`)
@@ -157,6 +158,7 @@ CONFIG = (
     b'replay_runtime = "wasm-runtime.toml"\n'
     b'solver_limits = "solver-limits.json"\n'
     b'rdl_release = "rdl-release.json"\n'
+    b'rdl_freeze = "rdl-freeze.json"\n'
     b'native_gate_policy = "native-gate.toml"\n'
     b'allowlist = ["kfit", "kgeo", "knum", "kstat", "vext"]\n'
     b"\n"
@@ -313,6 +315,10 @@ def build():
     for part in ("candidate", "rc"):
         early = dict(release, name=f"rdl-release-0.1.0-{part}.1")
         out[f"rdl-{part}.json"] = canon(dict(early, suite_digest=sha(canon(early))))
+        if part == "candidate":
+            source = {"name": early["name"], "suite_digest": sha(canon(early))}
+            out["rdl-freeze.json"] = canon({"release": dict(release, suite_digest=suite), "schema": "rdl-freeze/v1",
+                                            "source": source})
 
     # Source tree: every tracked file except the generated constant.
     source = canon({

@@ -104,7 +104,7 @@ fn ac6_real_release_dir() {
     }
     // Only steps whose tool exists today are `available`; flipping a planned step fails here.
     let available: Vec<&str> = steps.iter().filter(|s| s.status == Status::Available).map(|s| s.id.as_str()).collect();
-    assert_eq!(available, ["tag-validate", "sbom", "gates-summary", "gates-publication", "sums"]);
+    assert_eq!(available, ["tag-validate", "sbom", "gates-summary", "sbom-signed", "gates-publication", "sums"]);
     // Every gate in exactly the step that the spec page names; a step that drops one fails here.
     let listed: Vec<(&str, Vec<&str>)> = steps
         .iter()
@@ -147,7 +147,10 @@ fn ac6_real_release_dir() {
             "gates-summary",
             "notes",
             "sign-approval",
+            "sign-programs",
+            "package-signed",
             "os-sign",
+            "sbom-signed",
             "gates-publication",
             "sums",
             "sign-statements",

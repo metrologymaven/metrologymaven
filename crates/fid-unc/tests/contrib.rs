@@ -143,6 +143,28 @@ fn ac1_expand_example_validates_prefixes_and_matches_expected_digest() {
     assert_eq!(sub.digest().as_str(), want_sha.trim());
 }
 
+/// REQ-002: a source that was supplied is never dropped. That of a parameter which the template
+/// does not use has no input node, so it stands beside the model, and the model is the same.
+#[test]
+fn the_source_of_a_parameter_without_an_input_node_is_kept() {
+    let (mut params, mut sources) = valid_example_inputs();
+    let plain = expand(&load_contrib("uc_example.json"), "inst1", &params, &sources, &toy_manifest()).unwrap();
+    assert!(plain.parameter_sources().is_empty());
+
+    let Ok(CValue::Obj(mut body)) = parse(load_contrib("uc_example.json").canonical_body_json()) else { panic!() };
+    let Some(CValue::Arr(declared)) = body.get_mut("params") else { panic!() };
+    let Some(CValue::Obj(mut spec)) = declared.last().cloned() else { panic!() };
+    spec.insert("name".to_owned(), CValue::Str("not_in_template".to_owned()));
+    declared.push(CValue::Obj(spec));
+    let contrib = ContributorModel::parse(&to_canonical_bytes(&CValue::Obj(body)).unwrap()).unwrap();
+    params.insert("not_in_template".to_owned(), ParamInput::value(0.25));
+    let source = SourceRef { digest: sha256_digest(b"another certificate"), ..sources["length_in"].clone() };
+    sources.insert("not_in_template".to_owned(), source.clone());
+    let sub = expand(&contrib, "inst1", &params, &sources, &toy_manifest()).unwrap();
+    assert_eq!(sub.parameter_sources(), &BTreeMap::from([("not_in_template".to_owned(), source)]));
+    assert_eq!(sub.digest(), plain.digest());
+}
+
 // ---------------------------------------------------------------------------
 // AC-2: Error paths (out_of_range, source_kind_not_accepted, contributor_invalid
 //       with unknown_operator)

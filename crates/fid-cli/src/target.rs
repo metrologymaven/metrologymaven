@@ -34,6 +34,8 @@ pub const PROJECT_VARIABLE: &str = "FID_PROJECT";
 
 /// The flag that asks for the confirmation by a person.
 const CONFIRM: &str = "--confirm-human";
+/// The read that writes a checkpoint (`CORE.PRJ.CONT.LIFE` REQ-003).
+const CLOSE_PROJECT: &str = "project.close_project@1";
 /// Longest text of the storage layer or of a lock record that a message repeats, in characters.
 const DETAIL_CHARS: usize = 300;
 
@@ -206,7 +208,10 @@ impl OpenError {
                     None => ("another process".to_owned(), CValue::Null),
                 };
                 let m = format!("the project is open for writing in {who}; nothing was run");
-                let d = details([("cli_error", text("locked")), ("holder", named)]);
+                // The reason of the bus for the same refusal by `project.open_project@1`, so that a script
+                // has one name to look for.
+                let reason = ("bus_reason", text("project_locked"));
+                let d = details([reason, ("cli_error", text("locked")), ("holder", named)]);
                 Envelope::failed(id, ErrorCode::Conflict, &m, d)
             }
             OpenError::Store { code, detail } => {
@@ -260,8 +265,10 @@ fn connect(
             .confirm_human()
             .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
     }
-    // The journal takes the confirmation, so also a read opens the project for writing then.
-    let mode = if flags.confirm_human { OpenMode::Write } else { OpenMode::of(class) };
+    // The journal takes the confirmation, so also a read opens the project for writing then. Closing
+    // is a read by class and writes the last checkpoint, which needs the lock (D-083).
+    let writes = flags.confirm_human || id == CLOSE_PROJECT;
+    let mode = if writes { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
         Some(project) => connector.open(project, mode).map_err(|e| Box::new(e.envelope(command)))?,
         None if flags.confirm_human => connector.open_settings().map_err(|e| Box::new(e.envelope(command)))?,

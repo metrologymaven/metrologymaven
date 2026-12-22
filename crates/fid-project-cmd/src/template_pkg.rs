@@ -170,6 +170,7 @@ pub fn open_and_load_template(
 /// - `NotFound` -> `not_found/unknown_entity`
 /// - `Policy` -> exact wire `BusError` code/reason (fallback `policy/outside_root`)
 /// - `Io` -> `internal/storage`
+/// - `Cancelled` -> `cancelled/requested`
 pub fn to_bus_error(e: &TemplateError) -> BusError {
     match e {
         TemplateError::Integrity { .. } => {
@@ -186,6 +187,7 @@ pub fn to_bus_error(e: &TemplateError) -> BusError {
         TemplateError::Policy { code, reason, detail } => BusError::from_wire(code, reason, detail)
             .unwrap_or_else(|| BusError::Policy(PolicyReason::OutsideRoot, Detail::new(detail))),
         TemplateError::Io(msg) => BusError::Internal(InternalReason::Storage, Detail::new(msg)),
+        TemplateError::Cancelled => cancelled_err(),
     }
 }
 
@@ -254,7 +256,9 @@ fn scan_root_folders(
         let name = entry.name().as_untrusted().as_str();
         match rf.open(name) {
             Ok(folder) => {
-                if let Some(summary) = Template::probe_summary(&ReadFolderPackage(&folder)) {
+                let stop = || cancel.is_cancelled();
+                let probed = Template::probe_summary_until(&ReadFolderPackage(&folder), LoadLimits::default(), &stop);
+                if let Some(summary) = probed.map_err(|_| ScanStop::Cancelled)? {
                     if templates.len() >= max_templates {
                         return Err(ScanStop::AggregateLimit);
                     }
@@ -353,6 +357,7 @@ pub fn list_templates_with_limit(
             Err(ScanStop::Root(err)) => return Err(err),
         };
     } else {
+        roots.check_usable()?;
         for root in roots.iter().filter(|r| r.kind() == RootKind::Import) {
             if cancel.is_cancelled() {
                 return Err(cancelled_err());

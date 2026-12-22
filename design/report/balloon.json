@@ -1,0 +1,33 @@
+{
+  "format": "balloon-style@1",
+  "shape": "rounded-rectangle",
+  "number": {
+    "role": "balloon.number",
+    "format": "decimal",
+    "size": "{print.size.balloon-number}"
+  },
+  "outline_weight": "{print.rule.standard}",
+  "leader": {
+    "weight": "{print.rule.hairline}",
+    "terminator": "dot"
+  },
+  "clearance": {
+    "outline": "25%",
+    "between_balloons": "50%",
+    "to_other_leader": "50%"
+  },
+  "states": {
+    "normal": {
+      "outline": "solid",
+      "text": "Normal"
+    },
+    "nonconforming": {
+      "outline": "double",
+      "text": "Nonconforming"
+    },
+    "not_measured": {
+      "outline": "dashed",
+      "text": "Not measured"
+    }
+  }
+}

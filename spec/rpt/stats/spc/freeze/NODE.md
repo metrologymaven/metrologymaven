@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats freeze-limits, fid stats unfreeze-limits]
 mcp: [stats_freeze_limits, stats_unfreeze_limits]
 journal: [stats.freeze_limits@1, stats.unfreeze_limits@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # RPT.STATS.SPC.FREEZE: Frozen control limits
@@ -45,6 +45,7 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
 - **REQ-RPT.STATS.SPC.FREEZE-004** At most one frozen-limits record shall be active per (characteristic, chart type); freezing again shall supersede the previous record, which stays in the journal.
 - **REQ-RPT.STATS.SPC.FREEZE-005** When `stats.unfreeze_limits@1` runs for a characteristic and chart type with active frozen limits, the system shall deactivate them as a journaled W2 command; otherwise it shall fail with `stats.not_frozen`.
 - **REQ-RPT.STATS.SPC.FREEZE-006** `active_limits(char, chart)` shall return the active `FrozenLimits` record or `NONE`, and shall never recompute limits.
+- **REQ-RPT.STATS.SPC.FREEZE-007** If no point could be judged against the computed lines by the check of `RPT.STATS.SPC.RULES`, for example because equal readings give limits of zero width, then the freeze shall fail with `stats.bad_lines` and nothing shall be journaled.
 
 ## Acceptance criteria
 
@@ -53,6 +54,7 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
 - **AC-3** (supersede) Given AC-1's state, when limits are frozen again from a different data set, then `active_limits` returns the new record and the old record is still readable from the journal.
 - **AC-4** (error path) Given 10 subgroups only, when the freeze runs, then it fails with `stats.insufficient_data`.
 - **AC-5** (replay) Given the journal from AC-1 and AC-3, when replayed in exact mode, then the outcome is `IDENTICAL`.
+- **AC-6** (zero width) Given a data set of equal readings, for X̄-R and for I-MR, when the freeze runs, then it fails with `stats.bad_lines`, journals nothing, and limits frozen before stay active.
 
 ## Design
 
@@ -61,7 +63,7 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
   - `stats.unfreeze_limits@1(char: CharId, chart: ChartType) -> ()`, W2.
 - **Data structures:** `FrozenLimits { id: UUIDv7, char, chart, limits: ControlLimits, frozen_by: PrincipalId, active: bool, supersedes: Option<Id> }`, stored as project element type `stats.frozen_limits`.
 - **Algorithm:** recompute through the LIM kernel; compare the canonical digest of the result with `expect`; write the record and flip `active` on the superseded one in the same command.
-- **Errors:** `stats.limits_changed`, `stats.insufficient_data`, `stats.not_frozen`, `stats.dataset_not_found`.
+- **Errors:** `stats.limits_changed`, `stats.insufficient_data`, `stats.bad_lines`, `stats.not_frozen`, `stats.dataset_not_found`.
 - **Determinism:** D0 (stores kernel results; no new arithmetic).
 - **Performance budget:** freeze under 50 ms excluding materialisation [unverified until measured].
 - **Crate:** `fid-stats-cmd`.
@@ -78,7 +80,7 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
 >
 > **Lookup:** `active_limits(char, chart) -> Option<FrozenLimits>`; never recomputes.
 >
-> **Tests:** AC-1 to AC-5 above with `fixtures/rpt/stats/spc_xbar_r_25x5`.
+> **Tests:** AC-1 to AC-6 above with `fixtures/rpt/stats/spc_xbar_r_25x5`.
 >
 > **Constraints:** CONSTITUTION §8; C1; nothing journaled on error. Spec: `spec/rpt/stats/spc/freeze/NODE.md`.
 
@@ -86,6 +88,8 @@ Lets a user fix the control limits of a characteristic and chart type at a momen
 
 - Frozen limits live in the project. Limits shared across projects through the catalog (for example per part number) are not covered and would need `RPT.CATALOG`.
 - Whether freezing should be `human_only` under the Regulated profile (it sets the basis for judging later parts) needs a maintainer view; agent-authored freezes already land on an agent branch.
+- **Not marked built (2026-12-22):** the commands `stats.freeze_limits@1`, `stats.unfreeze_limits@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project frozen-limits store adapter). The library functions and their tests exist.
+- **Limits of zero width.** Repeated equal readings, for example from a gauge that is too coarse, give a dispersion of zero and three equal limits. `stats.compute_limits@1` returns them, a control chart over them fails with `stats.bad_lines`, and since 2026-12-22 they cannot be frozen (REQ-007). An earlier version of this note said that later pieces would be flagged as out of control. That was wrong: the chart failed.
 
 ## Children
 

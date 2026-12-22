@@ -433,11 +433,13 @@ pub fn result_schema() -> CValue {
             ("offset", int(0, None, false)),
         ],
     );
+    let mut properties = vec![("alignment", id), ("page", page), ("summary", summary)];
+    properties.extend(crate::marks::schema());
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
         ("required", texts(&["alignment", "summary"])),
-        ("properties", obj([("alignment", id), ("page", page), ("summary", summary)])),
+        ("properties", CValue::Obj(properties.into_iter().map(|(k, v)| (k.to_string(), v)).collect())),
     ])
 }
 

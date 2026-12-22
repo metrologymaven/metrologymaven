@@ -383,11 +383,17 @@ pub fn result_schema() -> CValue {
         ],
     );
     let report = object(vec![("digest", digest), ("id", id.clone())]);
-    object(vec![
+    let mut out = object(vec![
         ("alignment", id),
         ("conditioning", conditioning),
         ("history", history),
         ("report", report),
         ("warnings", warnings),
-    ])
+    ]);
+    if let CValue::Obj(o) = &mut out {
+        if let Some(CValue::Obj(properties)) = o.get_mut("properties") {
+            properties.extend(crate::marks::schema().map(|(k, v)| (k.to_string(), v)));
+        }
+    }
+    out
 }

@@ -1,7 +1,8 @@
 //! Composition of the inspection command families. Only the host can
 //! supply a project snapshot. Callers cannot supply paths or identity
 //! information in lieu of a verified document.
-mod imported;
+pub(crate) mod align;
+mod elements;
 mod kernel;
 pub(crate) mod registered;
 mod reports;
@@ -15,10 +16,7 @@ pub(crate) const SETTINGS_COMMANDS: [&str; 5] = [
 ];
 
 use crate::sources::ProjectParts;
-use fid_align::{
-    rps_run::{self, Actor, ITERATIVE, VECTOR},
-    workspace,
-};
+use fid_align::{rps_run, workspace};
 use fid_bus::{
     error::{BusError, Detail, ValidationReason},
     handler::{
@@ -27,11 +25,10 @@ use fid_bus::{
     },
 };
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
-use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
+use fid_project::{Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
-pub(crate) use imported::alignment_pose;
 pub use kernel::GeometryInputs;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -44,6 +41,8 @@ pub struct Inputs {
     pub formatter: Option<Arc<dyn FormNumericFormatter + Send + Sync>>,
     pub geometry: GeometryInputs,
     pub catalog: Option<CatalogHost>,
+    /// The kernel, its release manifest, the devices and the reference suites.
+    pub uncertainty: crate::uncertainty::Inputs,
 }
 impl fmt::Debug for Inputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,7 +113,6 @@ type Execute = fn(&Adapter, &dyn StateView, &V, &HandlerCtx, bool) -> Reply;
 struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
-    assets: Option<Arc<crate::assets::Assets>>,
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
@@ -167,7 +165,6 @@ fn register(
             Box::new(Adapter {
                 command,
                 inputs: p.free.inspection.clone(),
-                assets: p.scan.as_ref().map(|s| s.assets()),
                 namespace: p.namespace,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
@@ -178,11 +175,8 @@ fn register(
     }
     Ok(())
 }
-pub(crate) fn align(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
-    register(s, p, workspace::command_defs(), alignment)
-}
 pub(crate) fn catalog(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
-    register(s, p, fid_catalog::commands::definitions(), results::dispatch)
+    register(s, p, fid_catalog::commands::definitions(), own_catalog)
 }
 pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, fid_construct_cmd::compound::command_defs(), kernel::dispatch)
@@ -195,36 +189,14 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, ppap::command_defs(), reports::form)
 }
-fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) -> Reply {
-    let (mut ws, sources) =
-        imported::workspace(&a.inputs, a.assets.as_deref(), v, Some((a.namespace, args)), c.cancel())?;
-    let sources = &sources;
-    let command = a.command.as_str();
-    let id = if matches!(command, ITERATIVE | VECTOR | "align.create_frame@1" | "align.create_group@1") {
-        let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
-        Some(uuid_v7(ms, &bits).map_err(invalid)?)
-    } else {
-        None
-    };
-    let start = ws.journal().len();
-    let result = if matches!(command, ITERATIVE | VECTOR) {
-        let actor = Actor {
-            principal: c.principal().id().as_str(),
-            // An alignment holds a human or an agent (ALN.MODEL.ELEM). A script is not a person, so
-            // what it makes is a proposal that a person adopts; the entry itself names the script.
-            kind: match c.principal().kind() {
-                fid_types::PrincipalKind::Human => fid_align::PrincipalKind::Human,
-                _ => fid_align::PrincipalKind::Agent,
-            },
-        };
-        ws.run_rps(command, id, args, sources, actor)
-    } else {
-        ws.execute(command, id, args)
+/// The commands of the user's results catalog, which covers every project the user registered. An
+/// agent works in one project, so it gets none of it, whichever surface it comes from.
+fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run: bool) -> Reply {
+    if c.principal().kind() == fid_bus::principal::PrincipalKind::Agent {
+        return Err(BusError::Policy(
+            fid_bus::error::PolicyReason::OutsideRoot,
+            Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
+        ));
     }
-    .map_err(|e| bad(&e.code))?;
-    let events = ws.journal()[start..]
-        .iter()
-        .map(|raw| event("ProjectOperation", "alignment", parse(raw).map_err(invalid)?))
-        .collect::<Result<_, _>>()?;
-    Ok((events, result))
+    results::dispatch(a, v, args, c, dry_run)
 }
