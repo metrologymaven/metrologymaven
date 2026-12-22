@@ -615,3 +615,27 @@ fn the_tables_have_no_word_twice_and_the_map_is_deterministic() {
     assert_eq!(o, map(&text));
     assert_eq!((o.file, o.state, o.interpretation), (digest(&text), "read_from_file_not_confirmed", "provisional"));
 }
+
+/// What files of CAD systems have (seen in the NIST MBE PMI test cases), in a file of our own.
+#[test]
+fn ac12_number_formats_and_curves_beside_a_face() {
+    let shown = "#80=VALUE_FORMAT_TYPE_QUALIFIER('NR2 2.3');\n#81=MEASURE_QUALIFICATION('','',#61,(#80));\n\
+                 #82=MEASURE_QUALIFICATION('','',#71,(#80));\n#72=";
+    let m = only(&dia("#72=", shown));
+    assert_eq!(limits(&m), (some("-0.05 mm"), some("0.1 mm"), false));
+    assert_eq!(remarks(&m.remarks), [(80, "value_format", "NR2 2.3".into()), (80, "value_format", "NR2 2.3".into())]);
+    // A thread curve beside the face, and as the only geometry.
+    let text =
+        dia("#20,#32);", "#20,SET_REPRESENTATION_ITEM((#32,#33)));").replace("#40=", "#33=TRIMMED_CURVE('');\n#40=");
+    let m = only(&text);
+    assert_eq!((m.faces.as_slice(), remarks(&m.remarks)), (&[32][..], vec![(33, "other_geometry", "#33".into())]));
+    assert_eq!(features(m.characteristic.parts()).len(), 1);
+    let r = refused(&text.replace("((#32,#33))", "((#33))"));
+    assert_eq!((r.0, r.1), ("no_geometry", 33));
+    let side = file("dim/distance_between.stp")
+        .replace("#20,#31);", "#20,#33);")
+        .replace("#40=", "#33=TRIMMED_CURVE('');\n#40=");
+    assert_eq!((refused(&side).0, refused(&side).1), ("no_geometry", 41));
+    let note = plain(&["theoretical"]).replace("('','theo", "('dimensional note','theo");
+    assert!(map(&note).basics[0].remarks.is_empty());
+}

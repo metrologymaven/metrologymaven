@@ -97,6 +97,8 @@ pub const COMPOSITE_ASPECTS: &[&str] =
 /// Usage entities that tie a shape aspect to geometry (or, for the associations, a
 /// semantic item to a presentation). The attributes sit in the first part named here.
 pub const USAGE_ROOT: &str = "ITEM_IDENTIFIED_REPRESENTATION_USAGE";
+/// The types an identified item list may be written with.
+pub const ITEM_LISTS: &[&str] = &["LIST_REPRESENTATION_ITEM", "SET_REPRESENTATION_ITEM"];
 /// Usage entity names.
 pub const USAGE_NAMES: &[&str] = &[
     "DRAUGHTING_MODEL_ITEM_ASSOCIATION",

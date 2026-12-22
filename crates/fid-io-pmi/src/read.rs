@@ -260,7 +260,12 @@ impl Index {
             }
             if has_any(inst, names::USAGE_NAMES) {
                 let def = req_ref(inst, names::USAGE_ROOT, 2, "usage_definition")?;
-                let items = match attr(inst, names::USAGE_ROOT, 4) {
+                let named = match attr(inst, names::USAGE_ROOT, 4) {
+                    // The set or list of the schema, with its type written out.
+                    Some(Param::Typed(t, list)) if names::ITEM_LISTS.contains(&t.as_str()) => Some(&**list),
+                    other => other,
+                };
+                let items = match named {
                     Some(Param::Ref(x)) => {
                         meter.charge(INDEX_COST.saturating_add(LINK_COST))?;
                         vec![*x]
@@ -577,7 +582,11 @@ impl Ctx<'_> {
         for q in list {
             self.meter.step(1)?;
             match file.data.get(&q) {
-                Some(qi) => self.note(qi, attr(qi, "TYPE_QUALIFIER", 0), Some(measure.number), item)?,
+                // A type qualifier and a number format have one text each.
+                Some(qi) => {
+                    let text = ["TYPE_QUALIFIER", "VALUE_FORMAT_TYPE_QUALIFIER"].into_iter().find(|n| has(qi, n));
+                    self.note(qi, text.and_then(|n| attr(qi, n, 0)), Some(measure.number), item)?
+                }
                 None => self.push(&mut item.link_unresolved, q)?,
             }
         }
@@ -591,7 +600,8 @@ impl Ctx<'_> {
         measure: Option<u64>,
         item: &mut PmiItem,
     ) -> Result<(), PmiError> {
-        let known = has_any(inst, &["DESCRIPTIVE_REPRESENTATION_ITEM", "TYPE_QUALIFIER"]);
+        let known =
+            has_any(inst, &["DESCRIPTIVE_REPRESENTATION_ITEM", "TYPE_QUALIFIER", "VALUE_FORMAT_TYPE_QUALIFIER"]);
         let text = match text {
             Some(Param::Str(t)) if known => Some(t),
             _ => None,

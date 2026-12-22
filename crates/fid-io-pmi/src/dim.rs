@@ -180,7 +180,7 @@ impl Doubt {
 pub struct Remark {
     /// The entity that says it.
     pub entity: u64,
-    /// What it is: `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
+    /// What it is: `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`.
     pub what: &'static str,
     /// The words of the file.
     pub text: UntrustedText,
@@ -480,7 +480,7 @@ fn values(rep: &PmiItem) -> Result<Values<'_>, Refused> {
     for v in &rep.values {
         // The part a value plays: by its name, or by a qualifier.
         let mut parts = Vec::new();
-        for n in rep.notes.iter().filter(|n| n.measure == Some(v.measure) && !has_type(n, TIE)) {
+        for n in rep.notes.iter().filter(|n| n.measure == Some(v.measure) && is_qualifier(n)) {
             match n.text.as_ref().map(word).as_deref() {
                 Some("maximum") => parts.push(2),
                 Some("minimum") => parts.push(1),
@@ -530,9 +530,19 @@ fn has_type(n: &PmiNote, name: &str) -> bool {
 
 /// The entity that ties qualifiers to a value. It is no qualifier itself.
 const TIE: &str = "MEASURE_QUALIFICATION";
+/// How many digits the author wants shown. It says nothing about the value.
+const FORMAT: &str = "VALUE_FORMAT_TYPE_QUALIFIER";
 
-/// The name and the description of what ties a qualifier to a value.
+fn is_qualifier(n: &PmiNote) -> bool {
+    !has_type(n, TIE) && !has_type(n, FORMAT)
+}
+
+/// The number formats, and the name and description of what ties a qualifier to a value.
 fn tie_remarks(notes: &[PmiNote], out: &mut Vec<Remark>) {
+    for n in notes.iter().filter(|n| has_type(n, FORMAT)) {
+        let text = n.text.as_ref().map_or_else(|| joined(&n.types), StepText::to_untrusted);
+        out.push(Remark { entity: n.entity, what: "value_format", text });
+    }
     for n in notes.iter().filter(|n| has_type(n, TIE)) {
         for (what, text) in [("name", &n.name), ("description", &n.text)] {
             out.extend(text.as_ref().map(|t| Remark { entity: n.entity, what, text: t.to_untrusted() }));
@@ -551,7 +561,8 @@ fn once<T>(slot: &mut Option<T>, value: T, entity: u64) -> Result<(), Refused> {
 fn said(rep: &PmiItem) -> Result<Said, Refused> {
     let mut s = Said::default();
     for n in rep.notes.iter().filter(|n| n.measure.is_none()) {
-        if let Some(name) = &n.name {
+        // The usual name of a word says nothing more.
+        if let Some(name) = n.name.as_ref().filter(|t| n.text.is_none() || word(t) != "dimensional note") {
             s.names.push(Remark { entity: n.entity, what: "name", text: name.to_untrusted() });
         }
         let Some(t) = &n.text else {
@@ -716,17 +727,23 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         return Err(Refused { because: other, cause: "companion_not_supported", name });
     }
     let mut kind = kind(item)?;
-    if let Some(&gap) = item.link_gaps.first() {
+    // A gap is a feature without geometry, or geometry that is neither a face nor an edge.
+    let is_other = |e: &u64| item.link_gaps.binary_search(e).is_ok();
+    if let Some(&gap) = item.link_gaps.iter().find(|g| item.links.binary_search(g).is_err()) {
         return refuse(gap, "no_geometry");
     }
-    if item.links.is_empty() {
-        return refuse(n, "no_geometry");
+    let faces: Vec<u64> = item.links.iter().copied().filter(|f| !is_other(f)).collect();
+    if faces.is_empty() {
+        return refuse(item.link_gaps.first().copied().unwrap_or(n), "no_geometry");
     }
     let sides = match between(item) {
         None => None,
         Some(([Some(a), Some(b)], _)) if a != b => {
-            let faces = |f: u64| graph.items.get(&f).map(|i| i.links.clone()).unwrap_or_default();
-            let (first, second) = (faces(a), faces(b));
+            let of = |f: u64| -> Vec<u64> {
+                let links = graph.items.get(&f).map(|i| i.links.as_slice()).unwrap_or_default();
+                links.iter().copied().filter(|f| !is_other(f)).collect()
+            };
+            let (first, second) = (of(a), of(b));
             if let Some((empty, _)) = [(a, &first), (b, &second)].into_iter().find(|(_, f)| f.is_empty()) {
                 return refuse(empty, "no_geometry");
             }
@@ -756,6 +773,11 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
     }
     let mut remarks = own_remarks(item);
     remarks.extend(said.names);
+    remarks.extend(item.link_gaps.iter().map(|&entity| Remark {
+        entity,
+        what: "other_geometry",
+        text: UntrustedText::from_string(format!("#{entity}")),
+    }));
     let read = |v: Option<&PmiValue>| v.map(|v| authored(v, family)).transpose();
     let value = read(values.nominal)?;
     let sized = Limits { lower: read(values.lower)?, upper: read(values.upper)?, as_limits: true };
@@ -773,7 +795,6 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         Some([t]) => Some(*t),
         Some([_, second, ..]) => return refuse(second.entity, "tolerance_conflict"),
     };
-    let faces = item.links.clone();
     let limits = match tolerance {
         Some(t) if has_sizes => return refuse(t.entity, "tolerance_conflict"),
         Some(t) => {
@@ -805,7 +826,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
                 }
                 Some(r) if r.kind == PmiKind::ToleranceValue => {
                     let [lower, upper] = r.values.as_slice() else { return refuse(r.entity, "tolerance_incomplete") };
-                    if let Some(q) = r.notes.iter().find(|n| !has_type(n, TIE)) {
+                    if let Some(q) = r.notes.iter().find(|n| is_qualifier(n)) {
                         let name = q.text.as_ref().map_or_else(|| joined(&q.types), StepText::to_untrusted);
                         return unknown(q.entity, "qualifier_unknown", name);
                     }
