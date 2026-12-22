@@ -95,7 +95,7 @@ pub struct Snapshot {
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
     /// The mapped fields in the order in which their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
-    /// The points that a comparison did not judge because they are too far away, by its field.
+    /// The points that a comparison did not judge, by its field. A field without any is not here.
     pub unjudged: BTreeMap<Uuid, Unjudged>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
@@ -507,16 +507,19 @@ impl Projection<'_> {
         Ok(())
     }
 
-    /// The report of a comparison says how many points it left out as too far away; the field does not.
-    fn keep_unjudged(&mut self, body: &V, result: &V) {
+    /// The report of a comparison says how many points it did not judge, and why; the field does not.
+    fn keep_unjudged(&mut self, result: &V) {
         let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
-        let Some(far) = member(result, "report").and_then(|r| member(r, "not_judged")) else { return };
-        let radius = number(member(body, "params").and_then(|p| member(p, "max_distance")));
-        let (count, farthest) = (number(member(far, "count")), number(member(far, "largest_distance")));
-        let (Some(count), Some(farthest_m), Some(radius_m)) = (count, farthest, radius) else { return };
+        let Some(report) = member(result, "report") else { return };
+        let Some(all) = number(member(report, "no_match")).filter(|n| *n > 0.) else { return };
+        let of_far = |key: &str| member(report, "not_judged").and_then(|f| number(member(f, key)));
+        let (far, farthest_m) = (of_far("count").unwrap_or(0.), of_far("largest_distance").unwrap_or(0.));
         let Some(V::Arr(rows)) = member(result, "outputs") else { return };
-        for field in rows.iter().filter_map(|r| id(r, "element").ok()) {
-            self.unjudged.insert(field, Unjudged { count: count as u64, farthest_m, radius_m });
+        for made in rows.iter().filter_map(|r| id(r, "element").ok()) {
+            let Some(Element::Field { field, .. }) = self.project.elements.get(&made) else { continue };
+            let radius_m = field.provenance().max_distance_m;
+            let unjudged = Unjudged { far: far as u64, farthest_m, radius_m, unmatched: (all - far).max(0.) as u64 };
+            self.unjudged.insert(made, unjudged);
         }
     }
 
@@ -541,7 +544,7 @@ impl Projection<'_> {
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
             same_result(body, &result)?;
-            self.keep_unjudged(body, &result);
+            self.keep_unjudged(&result);
         }
         // At the end, because an event before the deletion may use what it deleted.
         for (_, event) in view.project_events() {

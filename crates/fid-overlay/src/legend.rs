@@ -73,22 +73,40 @@ pub struct Legend {
     pub remarks: Vec<String>,
 }
 
-/// Points that a comparison did not judge, because the nominal is further away than it looked.
+/// Points that a comparison did not judge.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Unjudged {
-    pub count: u64,
-    /// How far the furthest is from the nominal, and how far was looked, in metres.
+    /// Those with no nominal surface within the search distance...
+    pub far: u64,
+    /// ...of them the distance of the furthest, zero without any, and the search distance, in metres.
     pub farthest_m: f64,
     pub radius_m: f64,
+    /// Those with a surface within that distance that does not match: it faces another way, ends there, or has
+    /// no certain side.
+    pub unmatched: u64,
 }
 impl Unjudged {
-    /// To be drawn as what is doubtful: a missing area can be the worst one.
-    pub fn note(&self, unit: LengthUnit) -> Result<String, Error> {
-        let (radius, shown) = length(self.radius_m, unit)?;
-        let radius = if radius.contains('.') { radius.trim_end_matches('0').trim_end_matches('.') } else { &radius };
-        let points = if self.count == 1 { "point" } else { "points" };
-        // Short, so that it fits a small picture too: the largest distance is in the manifest.
-        Ok(format!("{} {points} over {radius} {} away, not judged", grouped(self.count), shown.symbol()))
+    /// What a person can do about those that are too far away.
+    pub const COMPARE_AGAIN: &str = "compare again with a larger search distance";
+
+    pub fn count(&self) -> u64 {
+        self.far.saturating_add(self.unmatched)
+    }
+    /// To be drawn as what is doubtful: a missing area can be the worst one. Short, so that small pictures hold
+    /// them; the largest distance is in the manifest.
+    pub fn notes(&self, unit: LengthUnit) -> Result<Vec<String>, Error> {
+        let points = |n: u64| format!("{} {} not judged", grouped(n), if n == 1 { "point" } else { "points" });
+        let mut out = Vec::new();
+        if self.far > 0 {
+            let (radius, unit) = length(self.radius_m, unit)?;
+            let short = radius.trim_end_matches('0').trim_end_matches('.');
+            let radius = if radius.contains('.') { short } else { &radius };
+            out.push(format!("{}: no surface within {radius} {}", points(self.far), unit.symbol()));
+        }
+        if self.unmatched > 0 {
+            out.push(format!("{}: no matching surface there", points(self.unmatched)));
+        }
+        Ok(out)
     }
 }
 
@@ -138,7 +156,9 @@ impl Facts {
                 "not_judged".into(),
                 self.unjudged.map_or(V::Null, |u| {
                     V::Obj(BTreeMap::from([
-                        ("count".into(), V::Str(u.count.to_string())),
+                        ("count".into(), V::Str(u.count().to_string())),
+                        ("too_far".into(), V::Str(u.far.to_string())),
+                        ("unmatched".into(), V::Str(u.unmatched.to_string())),
                         ("largest_distance_m".into(), V::Num(u.farthest_m)),
                         ("search_radius_m".into(), V::Num(u.radius_m)),
                     ]))
@@ -161,7 +181,7 @@ impl Facts {
             None => format!("{} beyond the scale", judged(self.beyond)),
         }];
         // The note says it when that is why none of them has a value.
-        let said = self.unjudged.is_some_and(|u| u.count == self.no_data);
+        let said = self.unjudged.is_some_and(|u| u.count() == self.no_data);
         if no_data && self.no_data > 0 && !said {
             out.push(format!("{} without a value", of(self.no_data)));
         }

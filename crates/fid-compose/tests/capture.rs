@@ -745,6 +745,10 @@ fn a_field_of_another_stage_is_not_drawn() {
     assert_eq!(journal_headers(&dir).len(), before);
     // A picture of the whole project is still made, and says it.
     // Two elements with five doubts take more room than 320 by 240 pixels have.
+    let command = CommandId::parse(RENDER).unwrap();
+    let params = turntable(4., &[("start_view", text("fit:top"))]);
+    let reply = files_host(&base).into_port().call(&BusCall { command, params, dry_run: true });
+    assert!(format!("{reply:?}").contains("make it larger"), "{reply:?}");
     let large = [("width", n(640.)), ("height", n(480.))];
     assert!(notes(&base, &large).contains(&"data changed since the comparison".to_owned()));
     go(0);
@@ -796,9 +800,10 @@ fn points_that_were_not_judged_are_told_of() {
     corner(&base.join("in/scan.3mf"), 21, |x, _| if x > 0.0301 { 0.0004 } else { 0. }, [0.; 3]);
     let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
     let field = field_in(&base, (&scan, &nominal), "none", 0.0002).0;
-    let far = "105 points over 0.2 mm away, not judged".to_owned();
+    let far = "105 points not judged: no surface within 0.2 mm".to_owned();
     assert!(notes(&base, &[("field", text(&field))]).contains(&far));
-    assert!(notes(&base, &[]).contains(&far));
+    let whole = notes(&base, &[]);
+    assert!(whole.contains(&far) && whole.contains(&"compare again with a larger search distance".to_owned()));
     for (field, legend) in [(Some(field.as_str()), true), (Some(field.as_str()), false), (None, false)] {
         let e = send(&mut files(&base), SHOT, picture(field, legend));
         assert_eq!(e.outcome, Outcome::Committed, "{e:?}");

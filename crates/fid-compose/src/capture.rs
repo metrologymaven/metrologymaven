@@ -48,7 +48,7 @@ use fid_overlay::{
         spec::{self, Catalogue, Mode, Resolution},
     },
     label::draw::{mark, project, written},
-    legend::{self, Facts, Legend, NotePanel, Pen},
+    legend::{self, Facts, Legend, NotePanel, Pen, Unjudged},
 };
 use fid_pick::Target;
 use fid_project::{uuid_v7, Uuid};
@@ -421,8 +421,10 @@ fn field_subject(
     legend.facts.unjudged = state.unjudged.get(&id).copied();
     let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
     let mut said = placed.notes;
-    if let Some(far) = legend.facts.unjudged {
-        said.push(far.note(input.display_unit)?);
+    let mut hints = Vec::new();
+    if let Some(points) = legend.facts.unjudged {
+        said.extend(points.notes(input.display_unit)?);
+        hints.extend((points.far > 0).then(|| Unjudged::COMPARE_AGAIN.to_owned()));
     }
     let target = Target::new(shape.element()?, false).map_err(|_| refuse("InvalidGeometry"))?;
     let targets = BTreeMap::from([(*actual, target)]);
@@ -457,7 +459,7 @@ fn field_subject(
         });
         None
     };
-    Ok(Subject {
+    let mut subject = Subject {
         scene,
         ids,
         colormap: Some(map.digest()),
@@ -467,7 +469,9 @@ fn field_subject(
         mapped: true,
         hints: Vec::new(),
         labels,
-    })
+    };
+    hints.iter().for_each(|h| subject.hint(h));
+    Ok(subject)
 }
 
 /// The map of a field and what `views::interactive::colour` paints with it.
@@ -612,7 +616,7 @@ impl Shared {
         };
         let shown = |(id, _): &(&Uuid, &Vec<Shade>)| coloured(id);
         let mapped = colours.iter().any(|c| shown(&c));
-        let mut notes = None;
+        let (mut notes, mut hints) = (None, Vec::new());
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (mut said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
@@ -636,14 +640,21 @@ impl Shared {
             let named = names.into_iter().zip(facts).map(|(name, (_, _, facts, unit))| (name, facts, unit));
             let named: Vec<_> = named.collect();
             for (name, facts, unit) in &named {
-                let Some(far) = facts.unjudged else { continue };
-                let note = far.note(*unit).map_err(Refusal::from)?;
-                said.push(if named.len() > 1 { format!("{name}: {note}") } else { note });
+                let Some(points) = facts.unjudged else { continue };
+                for note in points.notes(*unit).map_err(Refusal::from)? {
+                    said.push(if named.len() > 1 { format!("{name}: {note}") } else { note });
+                }
+                if points.far > 0 && hints.is_empty() {
+                    hints.push(Unjudged::COMPARE_AGAIN.to_owned());
+                }
             }
             let facts = legend::fact_lines(&named).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen });
         }
-        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, hints: Vec::new(), labels: None })
+        let mut subject =
+            Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, hints: Vec::new(), labels: None };
+        hints.iter().for_each(|h| subject.hint(h));
+        Ok(subject)
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
