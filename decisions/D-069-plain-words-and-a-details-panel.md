@@ -1,0 +1,43 @@
+---
+id: D-069
+title: Plain words in the panels and identifiers in a details panel
+status: proposed
+raised_by: VIZ.SHELL.DOCK.WINDOW (review of the first window)
+blocks: []
+decide_by: before the desktop application is released
+updated: 2026-12-22
+---
+
+# D-069: Plain words in the panels and identifiers in a details panel
+
+## Question
+
+Where does the application show codes, identifiers and digests, and what does it show in their place?
+
+## Context
+
+The first window put `NOT_EVALUATED` on every row of the element tree, named derived elements by the start of their ID, filled the status bar with digests and "unavailable", and drew the nominal body and the source points over the coloured surface. On a real flange scan the result could not be read. `REQ-VIZ.SHELL.DOCK.STATBAR-001` and `REQ-VIZ.SHELL.TREE.ELTREE-004` ask for part of this.
+
+## Options
+
+| Option | For | Against |
+|---|---|---|
+| A. Keep every field in place | No spec change | The window cannot be read by a person who does not know the codes |
+| B. **Words in the panels, everything else in `viz.details`** | The provenance is one click away and complete; the panels say what a person acts on | A digest is no longer visible at all times |
+| C. Leave the codes and digests out | Simplest | Hides provenance |
+
+## Recommendation
+
+Option B.
+
+1. **Words.** An application gives the status words of its message catalogue ("In tolerance", "Out of tolerance"). Codes stay as they are in data, in exports and on the bus.
+2. **Status.** A row shows a status chip only where there is a status. An element that carries no decision has none. Out of date is always shown.
+3. **Names.** An element that a command made is called by what it is, and stands below the element that the chain of commands started from. Rows with the same name in the same place are numbered.
+4. **Status bar.** A host may show the brief bar: display units, slow graphics and a recording. It must then offer the full list, with the reason word for each value that is missing, in the panel `viz.details`. That panel also shows the ID, the command and the inputs of the selected element.
+5. **Colour maps.** What a coloured surface was made from and compared with is left out of the view until it is asked for, because it would cover the colours. The tree marks it as not shown. A body without a colour map next to one with a map is grey, which no palette uses for a deviation.
+
+Not covered: a units preference. No command gives one yet, so the brief bar has no units and the colour key names its own.
+
+## Decision
+
+_Proposed 2026-12-22 by the authoring agent under D-052._ It takes effect when an independent reviewer accepts it (AGENTS.md rule 8). The coordinating session asked for points 1 to 5 after its review of the first window.
