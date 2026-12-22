@@ -4,6 +4,11 @@
 mod common;
 use common::*;
 use fid_bus::policy::fs::Roots;
+use fid_bus::{
+    error::{BusError, Detail, ValidationReason},
+    unit::Normalised,
+    validate::{Compiled, Hooks, RefLookup},
+};
 use fid_bus_api::PortKind;
 use fid_canon::CValue as V;
 use fid_cli::{
@@ -52,10 +57,30 @@ fn call(base: &Path, command: &str, params: &[(&str, V)]) -> Envelope {
         send(&mut open.as_mut().unwrap().1, command, obj(params))
     })
 }
+struct NoHooks;
+
+impl Hooks for NoHooks {
+    fn literal(&self, _: &str, _: &V) -> Result<Normalised, BusError> {
+        Err(BusError::Validation(ValidationReason::UnitMismatch, Detail::new("no quantity literals")))
+    }
+
+    fn entity(&self, _: &str) -> RefLookup {
+        RefLookup::Missing
+    }
+}
+/// `result`, when it is what the registry says about the results of `command`. The next step of a program and an AI
+/// client know only that, so what every call gives has to be promised there.
+fn as_promised(command: &str, result: V) -> V {
+    let defs = fid_align::command_defs().unwrap().into_iter().chain(fid_align::workspace::command_defs().unwrap());
+    let Some(def) = defs.into_iter().find(|d| format!("{}@{}", d.id, d.major) == command) else { return result };
+    let schema = Compiled::compile(&def.result_schema).unwrap();
+    schema.evaluate(&result, &NoHooks).unwrap_or_else(|e| panic!("{command}: {e:?} in {result:?}"));
+    result
+}
 fn done(base: &Path, command: &str, params: &[(&str, V)]) -> V {
     let env = call(base, command, params);
     assert!(matches!(env.outcome, Outcome::Committed | Outcome::Computed), "{command}: {env:?}");
-    env.result.unwrap()
+    as_promised(command, env.result.unwrap())
 }
 /// A refusal that shows `code` and adds nothing to the journal.
 fn refused(base: &Path, command: &str, params: &[(&str, V)], code: &str) {
@@ -106,7 +131,11 @@ fn typed_with(host: fid_compose::InProcessHost, argv: &[&str], input: &str) -> (
 fn ran(base: &Path, argv: &[&str]) -> V {
     let (exit, env) = typed(base, argv);
     assert_eq!(exit, ExitCode::Success, "{:?} {:?}", env.error, argv);
-    env.result.unwrap()
+    let result = env.result.unwrap();
+    if argv.contains(&"--dry-run") {
+        return result;
+    }
+    as_promised(&format!("{}@1", argv[..2].join(".").replace('-', "_")), result)
 }
 
 fn at<'a>(v: &'a V, path: &[&str]) -> &'a V {

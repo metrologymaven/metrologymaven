@@ -453,6 +453,10 @@ impl Workspace {
                 None => local,
             };
             o.insert("root_transform".into(), transform_value(&root));
+            // The name that the result has with all other methods.
+            if let Some(key) = &key {
+                o.insert("alignment".into(), id_value(key));
+            }
         }
         Ok(result)
     }

@@ -256,8 +256,12 @@ impl Run321Commit {
         let r = self.solution.transform.r();
         let t = self.solution.transform.t();
         let row = |x: [f64; 3]| CValue::Arr(vec![CValue::F64Bits(x[0]), CValue::F64Bits(x[1]), CValue::F64Bits(x[2])]);
+        let digest = CValue::Str(self.alignment.digest().as_str().to_owned());
         obj([
-            ("alignment_digest", CValue::Str(self.alignment.digest().as_str().to_owned())),
+            ("alignment", id_value(&self.alignment.id())),
+            ("alignment_digest", digest.clone()),
+            ("digest", digest),
+            ("status", CValue::Str(self.alignment.status().as_str().to_owned())),
             ("command", CValue::Str(RUN_321.to_owned())),
             ("id", id_value(&self.alignment.id())),
             ("origin_world", vec3_hex(self.solution.origin_world)),

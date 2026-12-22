@@ -848,7 +848,11 @@ fn definition(command: V, common: &Fields) -> Option<V> {
     else {
         return None;
     };
-    let gives = c.remove("gives").unwrap_or_else(|| V::Arr(vec![text("report_digest"), text("transform")]));
+    let gives = c.remove("gives").unwrap_or_else(|| {
+        // A program names the new alignment in its later steps, so it has to be promised.
+        let always = ["alignment", "digest", "report_digest", "status", "transform"];
+        V::Arr(always.iter().map(|k| text(k)).collect())
+    });
     for (k, v) in common {
         result.entry(k.clone()).or_insert_with(|| v.clone());
     }

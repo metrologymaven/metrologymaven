@@ -15,7 +15,8 @@
    "type": "string"
   },
   "alignment": {
-   "type": "string"
+   "type": "string",
+   "description": "The new alignment, by ID. In a dry run nothing is stored under it."
   },
   "alignment_digest": {
    "type": "string"

@@ -13,31 +13,39 @@
       ],
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "description": "The name of the frame. No other frame of the project may have it."
         },
         "mode": {
-          "type": "string"
+          "type": "string",
+          "description": "nested: a frame placed by `translate` and `rotation`. from_alignment: the place where the alignment `source` puts the data now; it does not follow later changes of that alignment."
         },
         "parent_frame": {
-          "type": "string"
+          "type": "string",
+          "description": "The named frame, by ID, that this one is placed in. Not together with `parent_alignment`. Without either it is placed in the root frame."
         },
         "parent_alignment": {
-          "type": "string"
+          "type": "string",
+          "description": "The alignment, by ID, that this frame is placed in. Not together with `parent_frame`. Without either it is placed in the root frame."
         },
         "source": {
-          "type": "string"
+          "type": "string",
+          "description": "Mode from_alignment, and required there: the alignment to take the place from, by ID. Refused in mode nested."
         },
         "unit": {
-          "type": "string"
+          "type": "string",
+          "description": "The unit of the plain numbers of this call that are lengths, such as mm or in (default: m). A length that states its own unit keeps it. Leave it out when every length states its own."
         },
         "translate": {
           "type": "array",
           "items": {
             "type": "number",
-            "x-quantity": "length"
+            "x-quantity": "length",
+            "x-unit": "m"
           },
           "minItems": 3,
-          "maxItems": 3
+          "maxItems": 3,
+          "description": "Mode nested: where the origin of the new frame is, [x, y, z] in the frame it is placed in (default: at the origin of that frame). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}. Refused in mode from_alignment."
         },
         "rotation": {
           "type": "array",
@@ -49,14 +57,20 @@
             },
             "minItems": 3,
             "maxItems": 3
-          }
+          },
+          "description": "Mode nested: the rotation matrix as three rows of three numbers. Its columns are the X, Y and Z axes of the new frame, in the frame it is placed in (default: not turned). Refused in mode from_alignment."
         }
       }
     },
     "result_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [],
+      "required": [
+        "digest",
+        "id",
+        "source_changed",
+        "transform"
+      ],
       "properties": {
         "id": {
           "type": "string"
@@ -143,23 +157,30 @@
       ],
       "properties": {
         "name": {
-          "type": "string"
+          "type": "string",
+          "description": "The name of the group: 1 to 256 bytes, not only blanks."
         },
         "members": {
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "The point clouds that are moved together, by ID: at least one. All lie in the same frame, and none is in another group."
         },
         "alignment": {
-          "type": "string"
+          "type": "string",
+          "description": "The alignment, by ID, that places all members. Without it the group is not placed until edit-group sets one."
         }
       }
     },
     "result_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [],
+      "required": [
+        "id",
+        "members",
+        "name"
+      ],
       "properties": {
         "id": {
           "type": "string"
@@ -221,35 +242,44 @@
       ],
       "properties": {
         "group": {
-          "type": "string"
+          "type": "string",
+          "description": "The group to change, by ID. One call makes one change: give exactly one of `add`, `remove`, `rename` and `set_alignment`."
         },
         "add": {
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "The point clouds to put into the group, by ID. They lie in the same frame as the members and are in no other group."
         },
         "remove": {
           "type": "array",
           "items": {
             "type": "string"
-          }
+          },
+          "description": "The members to take out, by ID. The group keeps at least one."
         },
         "rename": {
-          "type": "string"
+          "type": "string",
+          "description": "The new name of the group: 1 to 256 bytes, not only blanks."
         },
         "set_alignment": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "The alignment, by ID, that places all members from now on, or null for none."
         }
       }
     },
     "result_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [],
+      "required": [
+        "id",
+        "members",
+        "name"
+      ],
       "properties": {
         "id": {
           "type": "string"
@@ -311,10 +341,12 @@
       ],
       "properties": {
         "alignment": {
-          "type": "string"
+          "type": "string",
+          "description": "The alignment to delete, by ID."
         },
         "mode": {
-          "type": "string"
+          "type": "string",
+          "description": "What becomes of the alignments, frames and groups that hang on it (default reject). reject: nothing is deleted if there are any, and the refusal names them. cascade: alignments and nested frames below it are deleted too; groups stay without a placement and frames taken from an alignment stay where they are. re_parent: alignments and frames are hung on the parent of the deleted alignment and keep their place, the alignments outdated; groups stay without a placement."
         }
       }
     },
@@ -392,42 +424,58 @@
           "type": "array",
           "items": {
             "type": "object"
-          }
+          },
+          "description": "The points that give the first plane. An array of at least 3 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
         },
         "secondary": {
           "type": "array",
           "items": {
             "type": "object"
-          }
+          },
+          "description": "The points that fix the turn about the normal of the first plane. An array of at least 2 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
         },
         "tertiary": {
           "type": "array",
           "items": {
             "type": "object"
-          }
+          },
+          "description": "The point or points that fix what is left. An array of at least 1 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
         },
         "parent": {
-          "type": "string"
+          "type": "string",
+          "description": "The alignment to start from and to be placed in, by ID. It has to be usable: one that is outdated, ambiguous or did not converge is refused. Without it the start is where the data are and the place is in the root frame."
         },
         "unit": {
-          "type": "string"
+          "type": "string",
+          "description": "The unit of the plain numbers of this call that are lengths, such as mm or in (default: m). A length that states its own unit keeps it. Leave it out when every length states its own."
         },
         "threshold": {
           "type": "number",
-          "x-quantity": "length"
+          "x-quantity": "length",
+          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "x-unit": "m"
         },
         "max_iterations": {
-          "type": "integer"
+          "type": "integer",
+          "description": "The most steps before the run ends as not_converged: 1 to 10000 (default 50)."
         },
         "dry_run": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
         }
       }
     },
     "result_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [],
+      "required": [
+        "alignment",
+        "digest",
+        "id",
+        "report_digest",
+        "status",
+        "transform"
+      ],
       "properties": {
         "id": {
           "type": "string"
@@ -534,6 +582,10 @@
         "root_transform": {
           "type": "object",
           "description": "Where the data go in the root frame: the transforms of all parents and this one."
+        },
+        "alignment": {
+          "type": "string",
+          "description": "The new alignment, by ID; the same as `id`. In a dry run nothing is stored under it."
         }
       }
     },
@@ -579,34 +631,50 @@
           "type": "array",
           "items": {
             "type": "object"
-          }
+          },
+          "description": "The points to hold: an array of objects {\"name\", \"nominal\", \"vector\", \"locked\", \"source\"}. `nominal` is where the point should be, [x, y, z], and `vector` the unit vector along which its deviation counts, both in the root frame. `locked` true: the point takes part in the fit; false: only its deviation is reported. `source` is {\"Hit\": {\"element\": ID}} for a probed hit or a point set with one point, or {\"Surface\": {\"mesh\": ID}} for the place where the line along `vector` meets a mesh. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
         },
         "search_length": {
           "type": "number",
-          "x-quantity": "length"
+          "x-quantity": "length",
+          "description": "How far from the nominal, along the vector and to both sides, a mesh is searched for the point (default 5 mm). For points with a mesh as the source only. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "x-unit": "m"
         },
         "parent": {
-          "type": "string"
+          "type": "string",
+          "description": "The alignment to start from and to be placed in, by ID. It has to be usable: one that is outdated, ambiguous or did not converge is refused. Without it the start is where the data are and the place is in the root frame."
         },
         "unit": {
-          "type": "string"
+          "type": "string",
+          "description": "The unit of the plain numbers of this call that are lengths, such as mm or in (default: m). A length that states its own unit keeps it. Leave it out when every length states its own."
         },
         "threshold": {
           "type": "number",
-          "x-quantity": "length"
+          "x-quantity": "length",
+          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m, or 1 nm when a point is taken from a mesh). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "x-unit": "m"
         },
         "max_iterations": {
-          "type": "integer"
+          "type": "integer",
+          "description": "The most steps before the run ends as not_converged: 1 to 10000 (default 50)."
         },
         "dry_run": {
-          "type": "boolean"
+          "type": "boolean",
+          "description": "Leave it out, or false: true is refused. To try the command without keeping anything, make the call itself a dry run (`--dry-run` on the command line)."
         }
       }
     },
     "result_schema": {
       "type": "object",
       "additionalProperties": false,
-      "required": [],
+      "required": [
+        "alignment",
+        "digest",
+        "id",
+        "report_digest",
+        "status",
+        "transform"
+      ],
       "properties": {
         "id": {
           "type": "string"
@@ -713,6 +781,10 @@
         "root_transform": {
           "type": "object",
           "description": "Where the data go in the root frame: the transforms of all parents and this one."
+        },
+        "alignment": {
+          "type": "string",
+          "description": "The new alignment, by ID; the same as `id`. In a dry run nothing is stored under it."
         }
       }
     },

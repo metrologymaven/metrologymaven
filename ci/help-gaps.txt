@@ -2,7 +2,6 @@
 # The numbers may only go down (crates/fid-xtask/tests/help_gaps.rs). `cargo xtask help-gaps` lists them.
 accept 5
 agent 1
-align 33
 cloud 43
 compare 25
 construct 9
