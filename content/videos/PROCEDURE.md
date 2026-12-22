@@ -36,14 +36,27 @@ Use the external encoder **FFmpeg 7.1.1**, pinned for this procedure and install
 
 Write UTF-8 `captions.vtt` with a `WEBVTT` header, a blank line and cues separated by blank lines. Use `HH:MM:SS.mmm --> HH:MM:SS.mmm` followed by text. Cues must stay in order, never overlap and end within the edited duration. Copy the text in reading order to `transcript.txt`. Paragraph breaks are allowed. Keep each text file under 2 MB.
 
-Have another person on the reviewer roster watch the result and check both files. Record their handle, date and the SHA-256 of the final bytes of each file in `caption-review.toml`. Any change to either file requires a fresh review. Use one handle per line in the roster.
+Have another person on the reviewer roster watch the result and check both files. Record their handle, date and the SHA-256 of the final bytes of each file in `caption-review.toml`. Any change to any file of the package requires a fresh review: `python site/videos.py SLUG` prints all three digests, `package_sha256` over every file except `caption-review.toml`, `replay.toml` and the `verified_release` line. Use one handle per line in the roster.
 
 ```toml
 reviewer = "bob"
 date = "2026-11-17"
 captions_sha256 = "<64 lowercase hex digits>"
 transcript_sha256 = "<64 lowercase hex digits>"
+package_sha256 = "<64 lowercase hex digits>"
 ```
+
+## Record the replay
+
+After the release exists as a tag of this repository, replay the exported journal on that release. Only if the outcome is `IDENTICAL`, add `verified_release` to `video.md` and write `replay.toml`. It has exactly these keys.
+
+```toml
+release = "v0.4.0"
+journal_sha256 = "<64 lowercase hex digits>"
+outcome = "IDENTICAL"
+```
+
+**What the checks cannot see.** `caption-review.toml` and `replay.toml` are statements that a person types. The site build checks that they name existing files, a person on the roster and an existing tag. It cannot check that the review or the replay took place. It also recomputes the hashes of the journal, which shows a change by accident or by hand, but not a journal that somebody rebuilt from the start with matching hashes. Whoever approves the pull request that adds these two files vouches for them.
 
 ## Check the package
 

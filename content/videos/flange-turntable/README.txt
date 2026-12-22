@@ -13,5 +13,7 @@
 | `about.json` | The part of that manifest that the page shows |
 | `source/` | The part, the scan, their generator with the known errors, the commands that were run with their answers, and an independent check of every distance and of the counts |
 
-To run it again, see the head of `source/run.py`. Frames are the same bytes on the same adapter and
+To run it again, see the head of `source/run.py`. The video was encoded by the AV1 encoder
+whose source is in commit 66e560c50. It has since been taken out (decision D-073). Without an encoder, run it with `--fps 0`: the frames and
+all numbers come out the same, only the WebM file is missing. Frames are the same bytes on the same adapter and
 driver; on another graphics adapter they may differ slightly.

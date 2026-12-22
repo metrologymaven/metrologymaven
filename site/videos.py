@@ -103,7 +103,12 @@ def journal_faults(entries: list[dict]) -> list[str]:
         if digest(canonical({k: v for k, v in header.items() if k != "hash"}).encode()) != before:
             out.append(f"Entry {i} of the journal does not have the hash that it states.")
         if "payload" not in x:
-            continue  # Too large for the exported journal; its commitments cannot be opened here.
+            # Only a payload that is too large for the export may be left out, and it is named.
+            left_out = x.get("payload_omitted")
+            if not left_out or int(left_out["bytes"]) <= 1 << 20 or not re.fullmatch(
+                    r"sha256:[0-9a-f]{64}", left_out["sha256"]):
+                out.append(f"The payload of journal entry {i} is missing, and the entry does not say why.")
+            continue
         payload = x["payload"]
         names = [("identity", header["principal"]["commit"])]
         if "command" in header:
@@ -138,6 +143,8 @@ def members(root: Path) -> list[Path]:
 def inconsistent(root: Path, fields: dict) -> list[str]:
     """Where the files of the package contradict each other or the journal."""
     out = []
+    if any(p.name == "__pycache__" or p.is_symlink() for p in root.rglob("*")):
+        out.append("The package holds files that are not listed: __pycache__ or a link.")
     if not fields.get("author"):
         out.append("The manifest names no author, so nobody can tell whether the reviewer is another person.")
 
@@ -254,8 +261,7 @@ def missing(root: Path, fields: dict) -> list[str]:
     else:
         replay = root / "replay.toml"
         r = tomllib.loads(replay.read_text(encoding="utf-8")) if replay.exists() else {}
-        if (r.get("release"), r.get("journal_sha256"), r.get("outcome")) != (
-                release, fields["journal_sha256"], "IDENTICAL"):
+        if r != {"release": release, "journal_sha256": fields["journal_sha256"], "outcome": "IDENTICAL"}:
             out.append("No replay of this journal on that release is recorded.")
     return out
 
@@ -329,6 +335,16 @@ def index(videos: list[dict], page, fcf, d) -> tuple[str, str]:
     return page("/videos/", "Videos", "Videos rendered by the software itself, with the journal and files behind them.", body, d)
 
 
+def left_out(root: Path, fields: dict) -> str:
+    """Says which entries of the journal are there without their data."""
+    entries = [read_canonical(x) for x in (root / fields["journal"]).read_text(encoding="utf-8").splitlines()]
+    names = [f'{x["header"]["seq"]} ({x["header"]["command"]["id"]})' for x in entries if "payload" not in x]
+    if not names:
+        return ""
+    return (f'<p class="muted">The data of journal entries {e(", ".join(names))} is over 1 MiB and is not in the file; '
+            "the entry has its size and SHA-256.</p>")
+
+
 def table(title: str, p: dict, fps: int) -> str:
     """The legend of one result as text: how many scan points are in each band."""
     def band(r: dict) -> str:
@@ -365,7 +381,9 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 {tables}</section>
 <section class="sheet" id="transcript"><h2>Transcript</h2>{transcript}</section>
 <section class="sheet"><h2>Files</h2><ul>{files}<li><a href="{base}/package.zip" download>Everything, as a ZIP</a> (@@PACKAGE_SIZE@@)</li></ul>
-<p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p></section>"""
+<p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p>
+{left_out(root, f)}
+<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. You can: replay the journal yourself.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
 
 
