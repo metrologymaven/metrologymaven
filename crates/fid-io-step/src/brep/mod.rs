@@ -1,985 +1,628 @@
-//! STEP B-rep topology to GEO CAD bodies (spec node `IO.CAD.STEP.BREP`).
+//! STEP topology to GEO CAD bodies (spec node `IO.CAD.STEP.BREP`).
 //!
-//! [`build_brep`] turns the topology of a parsed file into one [`Body`] per
-//! `manifold_solid_brep`, `brep_with_voids` and `shell_based_surface_model`, and one per
-//! `open_shell` nothing else uses. It builds and reports; it never heals:
+//! [`build_bodies`] makes one [`Body`] per solid, per surface model and per free shell of a
+//! parsed file. Faces, loops, edges and vertices keep their entity numbers as imported IDs
+//! (`#123`). Nothing is healed: what cannot be taken over is listed in [`StepBody::omitted`]
+//! with its entity number, type and cause; where the body model cannot hold what the file says,
+//! [`StepBody::adjustments`] says how the body differs; what is wrong with the result stands in
+//! [`StepBody::validation`]. Shape data that belongs to no body is counted by type in
+//! [`BrepBuild::unused`].
 //!
-//! - **Imported IDs.** Every face, edge, vertex, loop and oriented edge keeps its entity
-//!   number, in decimal, as its imported ID. GEO shells take derived IDs only, so a shell's
-//!   entity number is in [`StepBody::shells`], by shell position. The `name` attributes are in
-//!   [`BrepBuild::names`] as untrusted text, by entity number.
-//! - **Omitted faces.** A face that cannot be represented is left out, listed in
-//!   [`BrepBuild::omitted`] with its cause, and its body is in [`BrepBuild::incomplete`].
-//! - **Defects.** [`validate`] runs on every body at the length uncertainty its context
-//!   declares ([`DEFAULT_VALID_TOL_M`] without one); defects and checks that could not be made
-//!   are listed by entity number. Nothing is changed because of them.
-//!
-//! # Orientation (pinned)
-//!
-//! GEO edges run along their curve. An `edge_curve` whose `same_sense` is false (or whose curve
-//! is a `trimmed_curve` against its basis) runs the other way, so its GEO edge goes from the
-//! second vertex to the first and every use of it flips. A bound whose `orientation` is false is
-//! walked backwards with every use flipped. A face whose `same_sense` is false is a `Reversed`
-//! face. An `oriented_closed_shell`, `oriented_open_shell` or `oriented_face` that is false flips
-//! the face and walks its loops backwards, which keeps the material on the same side of them.
-//!
-//! # What a GEO body cannot hold
-//!
-//! The GEO builder refuses loops that do not close through shared vertices, and edges used
-//! other than at most twice in opposite directions within one shell. Such files are common, so:
-//!
-//! - a face with a loop whose consecutive edges do not share a vertex is omitted with cause
-//!   `open_loop`, and the gap is listed as an `open_loop` defect. (A loop that shares its
-//!   vertices but whose *curves* miss each other is kept, and [`validate`] reports it.)
-//! - an edge that breaks the pairing rule is held once per use, on the same curve and
-//!   vertices; the first keeps the entity number. It is listed as `non_manifold_edge` or
-//!   `inconsistent_orientation`.
-//! - a shell is declared closed only when it is a `closed_shell` with all of its faces and
-//!   every edge is paired in it; an unpaired edge of a complete `closed_shell` is listed as a
-//!   `dangling_edge`.
-//! - a `vertex_loop` bounds no area and has no edge: it is not kept (the apex of a cone, or a
-//!   whole sphere, whose face then has no loop).
-//!
-//! # Trimming
-//!
-//! A pcurve is attached when the file gives exactly one for the edge on the face's surface,
-//! in parameters GEO can evaluate at the edge's own parameter; otherwise the coedge has none
-//! and GEO derives the trimming curve from the edge curve. The two pcurves of a `seam_curve`
-//! are never attached: which use each belongs to is a convention this reader has not verified.
-//!
-//! # Determinism (D0)
-//!
-//! Bodies in ascending entity number, everything below in file order, B-trees only.
+//! The walk is by ascending entity number and without recursion. Every edge, face and body asks
+//! the caller whether to stop. The rules for directions, ranges, seams, poles and tolerances are
+//! in the node (Design).
 
+mod body;
 mod edge;
-mod style;
+mod extent;
+mod meta;
+mod surface;
+mod trim;
+
+pub use extent::extent;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 
-use fid_geo_cad::topo::{
-    validate, Body, BodyBuilder, Curve2 as TopoCurve2, Defect as GeoDefect, Frame, Sense, SurfaceDef, SurfaceParams,
-    TopoBuildError, TopologyId, DEFAULT_VALID_TOL_M,
-};
-use fid_geo_nurbs::{AnalyticSurface, NurbsSurface, Placement};
-use fid_io_reg::UntrustedText;
-use fid_uuid::{uuid_v5, Uuid};
+use fid_geo_cad::{Body, ValidationReport};
+use fid_io_reg::{Budget, IoError, Position};
 
-use crate::geom::read::{arg, arity, boolean, get, list, reference, references};
-use crate::geom::{map_geometry, Approx, Fail, GeomError, GeomMap, GeomOptions, GeomWarning, Skipped, SurfaceRef};
-use crate::{P21File, Param, StepHeaderInfo};
+use crate::geom::read::{arg, get, list, part, reference, references};
+use crate::geom::{Approx, Fail, GeomOptions, GeomWarning, Scope, SkipReason};
+use crate::header::StepHeaderInfo;
+use crate::{Instance, P21File, Param, StepText};
 
-use edge::{Bend, EdgeRec};
+/// Smallest and largest tolerance a body is built and checked with, metres. The uncertainty of
+/// the file counts between them.
+pub const MIN_TOLERANCE_M: f64 = 1e-7;
+/// See [`MIN_TOLERANCE_M`].
+pub const MAX_TOLERANCE_M: f64 = 1e-5;
+/// Most faces of one file.
+pub const DEFAULT_MAX_FACES: u64 = 2_000_000;
+/// Most coedges of one file.
+pub const DEFAULT_MAX_COEDGES: u64 = 20_000_000;
 
-/// Namespace of the body IDs: a body's ID is the UUIDv5 of the source digest and its entity
-/// number (big-endian), so the same bytes always give the same bodies.
-pub const BODY_NAMESPACE: Uuid =
-    Uuid::from_bytes([0x6d, 0x0b, 0x2f, 0x0e, 0x5a, 0x53, 0x5c, 0x1f, 0x9c, 0x0e, 0x37, 0x51, 0x8e, 0x5d, 0x21, 0xb4]);
-
-/// Most defects kept per body.
-pub const DEFAULT_MAX_DEFECTS: u64 = 10_000;
-
-/// Caller choices.
+/// Caller choices and limits.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrepOptions {
-    /// SHA-256 of the source bytes; the body IDs are derived from it.
-    pub source: [u8; 32],
-    /// Validation tolerance, metres; `None` takes each context's declared uncertainty.
-    pub tol_m: Option<f64>,
-    /// Most defects kept per body.
-    pub max_defects: u64,
-    /// Options of the geometry mapping.
-    pub geom: GeomOptions,
+    /// How surfaces without a GEO type are approximated.
+    pub geometry: GeomOptions,
+    /// Most faces of all bodies together.
+    pub max_faces: u64,
+    /// Most edge uses of all bodies together.
+    pub max_coedges: u64,
 }
 
-impl BrepOptions {
-    /// The defaults for a source with this digest.
-    pub fn new(source: [u8; 32]) -> BrepOptions {
-        BrepOptions { source, tol_m: None, max_defects: DEFAULT_MAX_DEFECTS, geom: GeomOptions::default() }
+impl Default for BrepOptions {
+    fn default() -> Self {
+        BrepOptions { geometry: GeomOptions::default(), max_faces: DEFAULT_MAX_FACES, max_coedges: DEFAULT_MAX_COEDGES }
     }
 }
 
-/// Why nothing was built.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// Why no body was returned at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrepError {
-    /// A topology entity has the wrong parameters or refers to something it cannot use.
-    Malformed { at: u64, what: &'static str },
-    /// An option is out of range.
-    BadOption { name: &'static str },
+    /// The caller asked to stop.
+    Cancelled,
+    /// A limit of the budget, or one of [`BrepOptions`] (`name`, `limit`).
+    Limit(IoError),
+    /// More faces or edge uses than [`BrepOptions`] allows.
+    TooMany { name: &'static str, limit: u64 },
 }
 
 impl BrepError {
     /// Stable code.
     pub fn code(&self) -> &'static str {
         match self {
-            BrepError::Malformed { .. } => "malformed",
-            BrepError::BadOption { .. } => "bad_option",
+            BrepError::Cancelled => "cancelled",
+            BrepError::Limit(e) => e.code(),
+            BrepError::TooMany { .. } => "limit_exceeded",
         }
     }
 }
 
-impl fmt::Display for BrepError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl std::fmt::Display for BrepError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            BrepError::Malformed { at, what } => write!(f, "malformed: #{at}: {what}"),
-            BrepError::BadOption { name } => write!(f, "bad_option: {name}"),
+            BrepError::Limit(e) => write!(f, "{e}"),
+            BrepError::TooMany { name, limit } => write!(f, "limit_exceeded: more than {limit} {name}"),
+            BrepError::Cancelled => f.write_str(self.code()),
         }
     }
 }
 
 impl std::error::Error for BrepError {}
 
-impl From<GeomError> for BrepError {
-    fn from(e: GeomError) -> Self {
-        match e {
-            GeomError::BadOption { name } => BrepError::BadOption { name },
-        }
-    }
-}
-
-impl From<Fail> for BrepError {
-    fn from(e: Fail) -> Self {
-        match e {
-            Fail::Malformed { at, what } => BrepError::Malformed { at, what },
-            Fail::Dangling { to } => BrepError::Malformed { at: to, what: "undefined_entity" },
-            Fail::Unsupported { at } | Fail::Nurbs { at, .. } | Fail::Geo { at, .. } => {
-                BrepError::Malformed { at, what: "unexpected_entity_type" }
-            }
-            Fail::NonFinite | Fail::DegenerateNormal | Fail::ApproxBudget | Fail::Fit | Fail::BadDomain => {
-                BrepError::Malformed { at: 0, what: "geometry" }
-            }
-        }
-    }
-}
-
-/// Why a face was omitted.
+/// What a body was in the file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Cause {
-    /// `IO.CAD.STEP.GEOM` skipped the surface, curve or point `at`.
-    GeometrySkipped { at: u64 },
-    /// The surface `at` is an approximation over a guessed parameter box.
-    SurfaceDomainUnknown { at: u64 },
-    /// The loop or edge `at` is of a type this reader does not build (a `poly_loop`, ...).
-    UnsupportedTopology { at: u64 },
-    /// The vertices of the edge `at` do not bound an increasing range of its curve.
-    EdgeRange { at: u64 },
-    /// Consecutive edges of the loop `at` do not share a vertex.
-    OpenLoop { at: u64 },
+pub enum BodyKind {
+    /// `manifold_solid_brep`, `brep_with_voids` or `faceted_brep`.
+    Solid,
+    /// `shell_based_surface_model` or `face_based_surface_model`.
+    SurfaceModel,
+    /// A shell that belongs to no solid and no surface model.
+    Shell,
+}
+
+impl BodyKind {
+    /// Stable name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BodyKind::Solid => "solid",
+            BodyKind::SurfaceModel => "surface_model",
+            BodyKind::Shell => "shell",
+        }
+    }
+}
+
+/// Why a face was left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Cause {
+    /// GEOM could not map the geometry.
+    Geometry(Fail),
+    /// GEO refused the converted geometry.
+    GeometryInvalid,
+    /// The edge does not lie between its vertices on its curve.
+    EdgeRange,
+    /// Units that no context gives, or that contexts contradict.
+    Units(SkipReason),
+    /// A topology entity with wrong references.
+    Malformed(Fail),
+    /// The loop is not closed by its vertices.
+    LoopOpen,
 }
 
 impl Cause {
-    /// Stable code.
-    pub fn code(&self) -> &'static str {
+    fn code(self) -> &'static str {
         match self {
-            Cause::GeometrySkipped { .. } => "geometry_skipped",
-            Cause::SurfaceDomainUnknown { .. } => "surface_domain_unknown",
-            Cause::UnsupportedTopology { .. } => "unsupported_topology",
-            Cause::EdgeRange { .. } => "edge_range",
-            Cause::OpenLoop { .. } => "open_loop",
+            Cause::Geometry(_) | Cause::GeometryInvalid | Cause::Units(_) => "geometry_skipped",
+            Cause::EdgeRange => "edge_range",
+            Cause::Malformed(_) => "malformed",
+            Cause::LoopOpen => "loop_open",
         }
     }
 
-    /// The entity that causes it.
-    pub fn entity(&self) -> u64 {
-        match *self {
-            Cause::GeometrySkipped { at }
-            | Cause::SurfaceDomainUnknown { at }
-            | Cause::UnsupportedTopology { at }
-            | Cause::EdgeRange { at }
-            | Cause::OpenLoop { at } => at,
+    /// The code of the reason behind a skipped geometry.
+    fn detail(self) -> &'static str {
+        match self {
+            Cause::Geometry(f) | Cause::Malformed(f) => f.reason().code(),
+            Cause::Units(r) => r.code(),
+            Cause::GeometryInvalid => "geo_invalid",
+            Cause::EdgeRange | Cause::LoopOpen => "",
         }
     }
 }
 
-/// A face that is not in its body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A face, or a shell or body without a face, that is not in the result.
+#[derive(Debug, Clone, PartialEq)]
 pub struct Omitted {
-    /// The body's entity number.
-    pub body: u64,
-    /// The face's entity number.
-    pub face: u64,
-    /// Why.
-    pub cause: Cause,
-}
-
-/// A body-like entity that gave no body.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unbuilt {
-    /// Its entity number.
+    /// The entity that is missing.
     pub entity: u64,
-    /// Its type.
+    /// Its type in the file.
     pub type_name: String,
-    /// `no_faces` (every face was omitted), `unsupported_body`, or the GEO builder's code.
-    pub reason: &'static str,
+    /// `geometry_skipped`, `edge_range`, `loop_open` or `malformed`.
+    pub cause: &'static str,
+    /// The code of GEOM behind the cause (`unsupported`, `nurbs_invalid`, ...), or empty.
+    pub detail: &'static str,
+    /// The entity that is to blame, and its type.
+    pub because: u64,
+    /// See `because`.
+    pub because_type: String,
 }
 
-/// A defect of a built body, by entity number.
+/// How the body differs from the file (closed list, IO.CAD.STEP.BREP Design).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AdjustmentCode {
+    /// Several vertices of the file are one vertex of the body; the value is their distance.
+    VerticesJoined,
+    /// An edge whose ends are one point of its curve was left out of its loops.
+    EdgeWithoutLength,
+    /// An edge with more than two uses, or two in the same direction, became several edges.
+    EdgeSharedByMany,
+    /// An edge used by several shells of the body became one edge per shell.
+    EdgeSharedByShells,
+    /// A closed shell of the file has edges with one use, so the body has it as an open one;
+    /// the value is their number.
+    ShellNotClosed,
+    /// A loop that is one point was left out.
+    VertexLoopLeftOut,
+    /// A face names more than one outer bound, so none is marked.
+    SeveralOuterBounds,
+    /// The edge lies off the surface by more than the default tolerance of GEO.CAD.TOPO.PCURVE;
+    /// it was trimmed at the value given.
+    TrimmedAtTolerance,
+    /// A face or loop used a second time in one body has a derived ID there.
+    EntityUsedTwice,
+}
+
+impl AdjustmentCode {
+    /// Stable code.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AdjustmentCode::VerticesJoined => "vertices_joined",
+            AdjustmentCode::EdgeWithoutLength => "edge_without_length",
+            AdjustmentCode::EdgeSharedByMany => "edge_shared_by_many",
+            AdjustmentCode::EdgeSharedByShells => "edge_shared_by_shells",
+            AdjustmentCode::ShellNotClosed => "shell_not_closed",
+            AdjustmentCode::VertexLoopLeftOut => "vertex_loop_left_out",
+            AdjustmentCode::SeveralOuterBounds => "several_outer_bounds",
+            AdjustmentCode::TrimmedAtTolerance => "trimmed_at_tolerance",
+            AdjustmentCode::EntityUsedTwice => "entity_used_twice",
+        }
+    }
+}
+
+/// One adjustment.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Defect {
-    /// The body's entity number.
-    pub body: u64,
-    /// Stable code, for example `open_loop`.
-    pub code: &'static str,
-    /// The entity it concerns; `None` for one without an entity number.
-    pub entity: Option<u64>,
-    /// The face, for an edge off its surface.
-    pub face: Option<u64>,
-    /// The measured value: metres, or a count of uses.
+pub struct Adjustment {
+    /// What was adjusted.
+    pub code: AdjustmentCode,
+    /// The entity it concerns.
+    pub entity: u64,
+    /// A distance in metres or a number, where the code has one.
     pub value: Option<f64>,
 }
 
-/// A check [`validate`] could not make.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unchecked {
-    /// The body's entity number.
-    pub body: u64,
-    /// The defect code the check would report.
-    pub check: &'static str,
-    /// The entity it could not be made on.
-    pub entity: Option<u64>,
-    /// GEO's reason code.
-    pub reason: &'static str,
-}
-
-/// Colour and layer of a face: untrusted metadata, never an identifier.
+/// Names and display attributes of a face. Untrusted, never an identifier (REQ-005).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FaceMeta {
-    /// RGB, each 0 to 1.
+    /// The `name` attribute, if not empty.
+    pub name: Option<StepText>,
+    /// Red, green and blue as in the file.
     pub colour: Option<[f64; 3]>,
-    /// The layer's name.
-    pub layer: Option<UntrustedText>,
+    /// The layer.
+    pub layer: Option<StepText>,
 }
 
-/// One built body.
+/// One body with what is to be said about it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StepBody {
-    /// The entity number of the solid, surface model or free shell.
+    /// The solid, surface model or shell.
     pub entity: u64,
-    /// The body.
+    /// What it is.
+    pub kind: BodyKind,
+    /// Its `name` attribute, untrusted.
+    pub name: StepText,
+    /// The representation whose item it is, if any (the way to its product).
+    pub representation: Option<u64>,
+    /// The body, in metres.
     pub body: Body,
-    /// Entity number of each shell, by shell position.
-    pub shells: Vec<u64>,
-    /// The tolerance it was validated with, metres.
+    /// The tolerance it was built and checked with, metres.
     pub tolerance_m: f64,
+    /// Faces left out, by entity number. The body is incomplete when there are any.
+    pub omitted: Vec<Omitted>,
+    /// How the body differs from the file, by code and entity.
+    pub adjustments: Vec<Adjustment>,
+    /// The error of each face whose surface is approximated.
+    pub approximations: BTreeMap<u64, Approx>,
+    /// The smallest and largest coordinates, metres; found on B-spline faces by search, so a
+    /// statement for people and not a bound. `None` when nothing could be evaluated.
+    pub extent_m: Option<([f64; 3], [f64; 3])>,
+    /// The defects GEO.CAD.TOPO.VALID found at `tolerance_m`; `Err` holds its code when it could
+    /// not run.
+    pub validation: Result<ValidationReport, &'static str>,
+    /// Names, colours and layers, by the entity number of the face.
+    pub faces: BTreeMap<u64, FaceMeta>,
 }
 
-/// The result of [`build_brep`].
+impl StepBody {
+    /// Whether faces of the file are missing.
+    pub fn incomplete(&self) -> bool {
+        !self.omitted.is_empty()
+    }
+}
+
+/// The result of [`build_bodies`].
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BrepBuild {
     /// The bodies, by ascending entity number.
     pub bodies: Vec<StepBody>,
-    /// Entity numbers of the bodies with an omitted face.
-    pub incomplete: BTreeSet<u64>,
-    /// The omitted faces.
-    pub omitted: Vec<Omitted>,
-    /// Body-like entities that gave no body.
-    pub unbuilt: Vec<Unbuilt>,
-    /// The defects.
-    pub defects: Vec<Defect>,
-    /// Defects beyond [`BrepOptions::max_defects`].
-    pub defects_truncated: u64,
-    /// The checks that could not be made.
-    pub unchecked: Vec<Unchecked>,
-    /// Colour and layer by face entity number.
-    pub metadata: BTreeMap<u64, FaceMeta>,
-    /// Non-empty names by entity number.
-    pub names: BTreeMap<u64, UntrustedText>,
-    /// Coedges with an attached pcurve.
-    pub pcurves_attached: u64,
-    /// Geometry `IO.CAD.STEP.GEOM` skipped.
-    pub skipped: Vec<Skipped>,
-    /// Geometry `IO.CAD.STEP.GEOM` approximated, by surface entity number.
-    pub approximations: BTreeMap<u64, Approx>,
-    /// Geometry warnings.
+    /// Solids, models and shells of which no face could be taken over, with every omission.
+    pub empty: Vec<Omitted>,
+    /// Shape entities that belong to no body, by type.
+    pub unused: BTreeMap<String, u64>,
+    /// Observations of GEOM.
     pub warnings: Vec<GeomWarning>,
 }
 
-impl BrepBuild {
-    /// The body built from this entity.
-    pub fn body(&self, entity: u64) -> Option<&StepBody> {
-        self.bodies.binary_search_by_key(&entity, |b| b.entity).ok().and_then(|i| self.bodies.get(i))
-    }
-}
-
-/// Builds every body of `file`; `header` is its resolved header.
-pub fn build_brep(file: &P21File, header: &StepHeaderInfo, opts: &BrepOptions) -> Result<BrepBuild, BrepError> {
-    if opts.tol_m.is_some_and(|t| !(t.is_finite() && t > 0.0)) {
-        return Err(BrepError::BadOption { name: "tol_m" });
-    }
-    let geom = map_geometry(file, header, &opts.geom)?;
-    let skipped = geom.skipped.iter().map(|s| s.entity).collect();
-    let mut walk = Walk { file, geom: &geom, skipped, angle: angle_factor(header), edges: BTreeMap::new() };
-    let mut out = BrepBuild::default();
-    let contexts = item_contexts(file, header);
-    let mut roots: BTreeMap<u64, Vec<(u64, bool)>> = BTreeMap::new();
-    let mut used: BTreeSet<u64> = BTreeSet::new();
-    for (&n, inst) in &file.data {
-        let [(name, p)] = inst.parts.as_slice() else { continue };
-        let shells = match name.as_str() {
-            "MANIFOLD_SOLID_BREP" => {
-                arity(p, 2, n)?;
-                vec![reference(arg(p, 1, n)?, n)?]
-            }
-            "BREP_WITH_VOIDS" => {
-                arity(p, 3, n)?;
-                let mut s = vec![reference(arg(p, 1, n)?, n)?];
-                s.extend(references(arg(p, 2, n)?, n)?);
-                s
-            }
-            "SHELL_BASED_SURFACE_MODEL" => {
-                arity(p, 2, n)?;
-                references(arg(p, 1, n)?, n)?
-            }
-            "FACETED_BREP"
-            | "FACE_BASED_SURFACE_MODEL"
-            | "GEOMETRIC_CURVE_SET"
-            | "GEOMETRIC_SET"
-            | "CSG_SOLID"
-            | "SWEPT_FACE_SOLID"
-            | "EXTRUDED_FACE_SOLID"
-            | "REVOLVED_FACE_SOLID"
-            | "TESSELLATED_SOLID"
-            | "TESSELLATED_SHELL" => {
-                out.unbuilt.push(Unbuilt {
-                    entity: n,
-                    type_name: name.as_str().to_string(),
-                    reason: "unsupported_body",
-                });
-                continue;
-            }
-            _ => continue,
-        };
-        let mut oriented = Vec::with_capacity(shells.len());
-        for s in shells {
-            let (shell, forward) = walk.oriented_shell(s)?;
-            used.insert(shell);
-            oriented.push((shell, forward));
-        }
-        roots.insert(n, oriented);
-    }
-    for (&n, inst) in &file.data {
-        if let [(name, _)] = inst.parts.as_slice() {
-            if name.as_str() == "OPEN_SHELL" && !used.contains(&n) {
-                roots.insert(n, vec![(n, true)]);
-            }
-        }
-    }
-    for (&n, shells) in &roots {
-        let tol = opts.tol_m.or_else(|| contexts.tolerance(n)).unwrap_or(DEFAULT_VALID_TOL_M);
-        walk.body(n, shells, tol, opts, &mut out)?;
-    }
-    style::attach(file, &roots, &mut out)?;
-    out.skipped = geom.skipped.clone();
-    out.approximations = geom.approximations.clone();
-    out.warnings = geom.warnings.clone();
-    Ok(out)
-}
-
-// ------------------------------------------------------------------ contexts
-
-/// The plane-angle factor, when every context has the same one.
-fn angle_factor(header: &StepHeaderInfo) -> Option<f64> {
-    let mut found: Option<f64> = None;
-    for c in header.contexts.values() {
-        let f = c.angle.map_or(1.0, |a| a.factor_rad());
-        match found {
-            None => found = Some(f),
-            Some(g) if g.to_bits() == f.to_bits() => {}
-            Some(_) => return None,
-        }
-    }
-    found
-}
-
-/// The declared uncertainty of the representation each entity is an item of.
-struct ItemContexts {
-    items: BTreeMap<u64, u64>,
-    tolerance: BTreeMap<u64, f64>,
-}
-
-impl ItemContexts {
-    fn tolerance(&self, body: u64) -> Option<f64> {
-        match self.items.get(&body) {
-            Some(c) => self.tolerance.get(c).copied(),
-            None if self.tolerance.len() == 1 => self.tolerance.values().next().copied(),
-            None => None,
-        }
-    }
-}
-
-fn item_contexts(file: &P21File, header: &StepHeaderInfo) -> ItemContexts {
-    let mut tolerance = BTreeMap::new();
-    for (&n, c) in &header.contexts {
-        if let Some(u) = &c.uncertainty {
-            let t = u.value * u.length_factor_m;
-            if t.is_finite() && t > 0.0 {
-                tolerance.insert(n, t);
-            }
-        }
-    }
-    let mut items = BTreeMap::new();
-    for inst in file.data.values() {
-        for (_, p) in &inst.parts {
-            if let [_, Param::List(refs), Param::Ref(c)] = p.as_slice() {
-                if header.contexts.contains_key(c) {
-                    for r in refs {
-                        if let Param::Ref(r) = r {
-                            items.entry(*r).or_insert(*c);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    ItemContexts { items, tolerance }
-}
-
-// ------------------------------------------------------------------ walking the topology
-
-/// One use of an edge: the oriented edge's number, the edge's number, and whether the use
-/// runs along the edge's curve.
-#[derive(Debug, Clone, Copy)]
-struct Use {
-    oriented: u64,
-    edge: u64,
-    along: bool,
-}
-
-struct LoopRec {
-    entity: u64,
-    outer: bool,
-    uses: Vec<Use>,
-}
-
-struct FaceRec {
-    entity: u64,
-    surface_entity: u64,
-    surface: SurfaceDef,
-    sense: bool,
-    loops: Vec<LoopRec>,
-}
-
-struct ShellRec {
+/// A shell as a body uses it.
+#[derive(Debug, Clone)]
+struct ShellIn {
     entity: u64,
     closed: bool,
-    faces: Vec<FaceRec>,
+    /// The faces with their numbers; `true` when the use turns the face round.
+    faces: Vec<(u64, bool)>,
 }
 
-/// A failure below a face: the file is malformed, or the face cannot be built.
-enum Stop {
-    Error(BrepError),
-    Omit(Cause),
+/// A solid, model or shell to build.
+struct Root {
+    entity: u64,
+    kind: BodyKind,
+    shells: Vec<(u64, bool, bool)>,
 }
 
-impl From<Fail> for Stop {
-    fn from(e: Fail) -> Self {
-        Stop::Error(e.into())
-    }
-}
-
-struct Walk<'a> {
+/// The state of one run.
+struct Run<'a> {
     file: &'a P21File,
-    geom: &'a GeomMap,
-    skipped: BTreeSet<u64>,
-    angle: Option<f64>,
-    edges: BTreeMap<u64, Result<EdgeRec, Cause>>,
+    scope: Scope,
+    opts: &'a BrepOptions,
+    budget: &'a mut Budget,
+    cancel: &'a dyn Fn() -> bool,
+    faces: u64,
+    coedges: u64,
+    warnings: Vec<GeomWarning>,
 }
 
-impl<'a> Walk<'a> {
-    /// The single record of `n`: its type name and parameters.
-    fn record(&self, n: u64) -> Result<(&'a str, &'a [Param]), Fail> {
-        match get(self.file, n)?.parts.as_slice() {
-            [(name, p)] => Ok((name.as_str(), p.as_slice())),
-            _ => Err(Fail::Malformed { at: n, what: "unexpected_entity_type" }),
+impl Run<'_> {
+    /// Charges one step of `bytes` memory at `inst` and asks whether to go on.
+    fn step(&mut self, at: u64, bytes: u64) -> Result<(), BrepError> {
+        if (self.cancel)() {
+            return Err(BrepError::Cancelled);
         }
-    }
-
-    /// A geometry reference that mapping did not deliver: skipped, or not geometry at all.
-    fn missing(&self, geometry: u64, at: u64) -> Stop {
-        if self.skipped.contains(&geometry) {
-            Stop::Omit(Cause::GeometrySkipped { at: geometry })
-        } else {
-            Stop::Error(BrepError::Malformed { at, what: "geometry_reference" })
-        }
-    }
-
-    /// The shell behind `n` and whether it is used as written.
-    fn oriented_shell(&self, n: u64) -> Result<(u64, bool), Fail> {
-        let (name, p) = self.record(n)?;
-        match name {
-            "CLOSED_SHELL" | "OPEN_SHELL" => Ok((n, true)),
-            "ORIENTED_CLOSED_SHELL" | "ORIENTED_OPEN_SHELL" => {
-                arity(p, 4, n)?;
-                let shell = reference(arg(p, 2, n)?, n)?;
-                match self.record(shell)?.0 {
-                    "CLOSED_SHELL" | "OPEN_SHELL" => Ok((shell, boolean(arg(p, 3, n)?, n)?)),
-                    _ => Err(Fail::Malformed { at: n, what: "shell_reference" }),
-                }
-            }
-            _ => Err(Fail::Malformed { at: n, what: "expected_shell" }),
-        }
-    }
-
-    fn name(&self, n: u64, out: &mut BrepBuild) {
-        if out.names.contains_key(&n) {
-            return;
-        }
-        if let Ok((_, [Param::Str(text), ..])) = self.record(n) {
-            if !text.is_empty() {
-                out.names.insert(n, text.to_untrusted());
-            }
-        }
-    }
-
-    fn face(&mut self, n: u64, forward: bool, tol: f64) -> Result<FaceRec, Stop> {
-        let (name, p) = self.record(n)?;
-        if name == "ORIENTED_FACE" {
-            arity(p, 4, n)?;
-            let inner = reference(arg(p, 2, n)?, n)?;
-            if !matches!(self.record(inner)?.0, "ADVANCED_FACE" | "FACE_SURFACE") {
-                return Err(Stop::Omit(Cause::UnsupportedTopology { at: inner }));
-            }
-            let along = boolean(arg(p, 3, n)?, n)?;
-            return self.face(inner, forward == along, tol);
-        }
-        if name != "ADVANCED_FACE" && name != "FACE_SURFACE" {
-            return match name {
-                "FACE" | "SUBFACE" => Err(Stop::Omit(Cause::UnsupportedTopology { at: n })),
-                _ => Err(Fail::Malformed { at: n, what: "expected_face" }.into()),
-            };
-        }
-        arity(p, 4, n)?;
-        let surface_entity = reference(arg(p, 2, n)?, n)?;
-        let same = boolean(arg(p, 3, n)?, n)?;
-        let mut loops = Vec::new();
-        let mut outer_seen = false;
-        for b in references(arg(p, 1, n)?, n)? {
-            let (kind, q) = self.record(b)?;
-            let outer = match kind {
-                "FACE_OUTER_BOUND" => true,
-                "FACE_BOUND" => false,
-                _ => return Err(Fail::Malformed { at: b, what: "expected_face_bound" }.into()),
-            };
-            arity(q, 3, b)?;
-            let lp = reference(arg(q, 1, b)?, b)?;
-            let along = boolean(arg(q, 2, b)?, b)?;
-            let Some(uses) = self.edge_loop(lp, along == forward, tol)? else { continue };
-            // A second outer bound is an error in the file; the first one keeps the mark.
-            loops.push(LoopRec { entity: lp, outer: outer && !outer_seen, uses });
-            outer_seen |= outer;
-        }
-        let surface = self.surface(surface_entity, n, &loops)?;
-        Ok(FaceRec { entity: n, surface_entity, surface, sense: same == forward, loops })
-    }
-
-    /// The uses of an edge loop, in walking order; `None` for a vertex loop.
-    fn edge_loop(&mut self, n: u64, forward: bool, tol: f64) -> Result<Option<Vec<Use>>, Stop> {
-        let (name, p) = self.record(n)?;
-        match name {
-            "EDGE_LOOP" => {}
-            "VERTEX_LOOP" => return Ok(None),
-            "POLY_LOOP" => return Err(Stop::Omit(Cause::UnsupportedTopology { at: n })),
-            _ => return Err(Fail::Malformed { at: n, what: "expected_loop" }.into()),
-        }
-        arity(p, 2, n)?;
-        let mut uses = Vec::new();
-        for item in list(arg(p, 1, n)?, n)? {
-            let oriented = reference(item, n)?;
-            let (kind, q) = self.record(oriented)?;
-            if kind != "ORIENTED_EDGE" {
-                return Err(Fail::Malformed { at: oriented, what: "expected_oriented_edge" }.into());
-            }
-            arity(q, 5, oriented)?;
-            let edge = reference(arg(q, 3, oriented)?, oriented)?;
-            let along = boolean(arg(q, 4, oriented)?, oriented)?;
-            let rec = self.edge(edge, tol)?;
-            uses.push(Use { oriented, edge, along: (along == forward) != rec.flipped });
-        }
-        if uses.is_empty() {
-            return Err(Fail::Malformed { at: n, what: "empty_loop" }.into());
-        }
-        if !forward {
-            uses.reverse();
-        }
-        Ok(Some(uses))
-    }
-
-    /// The GEO surface of a face; an extrusion is rebuilt over the range its edges need.
-    fn surface(&self, n: u64, face: u64, loops: &[LoopRec]) -> Result<SurfaceDef, Stop> {
-        let Some(s) = self.geom.surfaces.get(&n) else { return Err(self.missing(n, face)) };
-        let skipped = |_| Stop::Omit(Cause::GeometrySkipped { at: n });
-        match s {
-            SurfaceRef::Analytic(a) => SurfaceDef::analytic(surface_params(a)).map_err(skipped),
-            SurfaceRef::Nurbs(s) | SurfaceRef::Revolution { nurbs: s, .. } => {
-                SurfaceDef::nurbs(s.clone()).map_err(skipped)
-            }
-            SurfaceRef::Approximated(s) => {
-                if self.geom.approximations.get(&n).is_none_or(|a| a.domain_defaulted) {
-                    return Err(Stop::Omit(Cause::SurfaceDomainUnknown { at: n }));
-                }
-                SurfaceDef::nurbs(s.clone()).map_err(skipped)
-            }
-            SurfaceRef::Extrusion { nurbs, domain_defaulted: false, .. } => {
-                SurfaceDef::nurbs(nurbs.clone()).map_err(skipped)
-            }
-            SurfaceRef::Extrusion { nurbs, .. } => {
-                let bends = loops
-                    .iter()
-                    .flat_map(|l| &l.uses)
-                    .filter_map(|u| self.edges.get(&u.edge).and_then(|e| e.as_ref().ok()))
-                    .map(|e| &e.bend);
-                match extruded(nurbs, bends) {
-                    Some(s) => SurfaceDef::nurbs(s).map_err(skipped),
-                    None => Err(Stop::Omit(Cause::SurfaceDomainUnknown { at: n })),
-                }
-            }
-        }
-    }
-
-    // -------------------------------------------------------------- one body
-
-    fn body(
-        &mut self,
-        n: u64,
-        shells: &[(u64, bool)],
-        tol: f64,
-        opts: &BrepOptions,
-        out: &mut BrepBuild,
-    ) -> Result<(), BrepError> {
-        self.name(n, out);
-        let mut recs: Vec<ShellRec> = Vec::with_capacity(shells.len());
-        let mut defects: Vec<Defect> = Vec::new();
-        let mut seen: BTreeSet<u64> = BTreeSet::new();
-        for &(shell, forward) in shells {
-            self.name(shell, out);
-            let (kind, p) = self.record(shell)?;
-            arity(p, 2, shell)?;
-            let mut rec = ShellRec { entity: shell, closed: kind == "CLOSED_SHELL", faces: Vec::new() };
-            for f in references(arg(p, 1, shell)?, shell)? {
-                self.name(f, out);
-                let made = self.face(f, forward, tol);
-                let made = made.and_then(|face| match self.gap(&face) {
-                    None => Ok(face),
-                    Some((at, value)) => {
-                        defects.push(Defect { body: n, code: "open_loop", entity: Some(at), face: None, value });
-                        Err(Stop::Omit(Cause::OpenLoop { at }))
-                    }
-                });
-                match made {
-                    Ok(face) => {
-                        for e in std::iter::once(face.entity).chain(face.loops.iter().map(|l| l.entity)) {
-                            if !seen.insert(e) {
-                                return Err(BrepError::Malformed { at: e, what: "used_twice" });
-                            }
-                        }
-                        rec.faces.push(face);
-                    }
-                    Err(Stop::Error(e)) => return Err(e),
-                    Err(Stop::Omit(cause)) => {
-                        rec.closed = false;
-                        out.omitted.push(Omitted { body: n, face: f, cause });
-                        out.incomplete.insert(n);
-                    }
-                }
-            }
-            if !rec.faces.is_empty() {
-                recs.push(rec);
-            }
-        }
-        let type_name = || self.record(n).map(|(k, _)| k.to_string()).unwrap_or_default();
-        if recs.is_empty() {
-            out.unbuilt.push(Unbuilt { entity: n, type_name: type_name(), reason: "no_faces" });
-            out.defects.append(&mut defects);
-            return Ok(());
-        }
-        let mut name = opts.source.to_vec();
-        name.extend_from_slice(&n.to_be_bytes());
-        let id = *uuid_v5(&BODY_NAMESPACE, &name).as_bytes();
-        let body = match self.assemble(n, id, &mut recs, tol, &mut defects, out) {
-            Ok(b) => b,
-            Err(e) => {
-                out.unbuilt.push(Unbuilt { entity: n, type_name: type_name(), reason: e.code() });
-                out.defects.append(&mut defects);
-                return Ok(());
-            }
-        };
-        match validate(&body, tol, Some(opts.max_defects)) {
-            Ok(report) => {
-                defects.extend(report.defects.iter().map(|d| defect(n, d)));
-                out.defects_truncated = out.defects_truncated.saturating_add(report.truncated);
-                out.unchecked.extend(report.unchecked.iter().map(|u| Unchecked {
-                    body: n,
-                    check: check_code(u.check),
-                    entity: number(&u.entity),
-                    reason: u.reason,
-                }));
-            }
-            Err(e) => out.unchecked.push(Unchecked { body: n, check: "validation", entity: Some(n), reason: e.code() }),
-        }
-        let keep = usize::try_from(opts.max_defects).unwrap_or(usize::MAX);
-        if defects.len() > keep {
-            out.defects_truncated = out.defects_truncated.saturating_add((defects.len() - keep) as u64);
-            defects.truncate(keep);
-        }
-        out.defects.append(&mut defects);
-        out.bodies.push(StepBody {
-            entity: n,
-            body,
-            shells: recs.iter().map(|s| s.entity).collect(),
-            tolerance_m: tol,
-        });
-        Ok(())
-    }
-
-    /// The first loop of `face` whose edges do not follow each other through shared vertices,
-    /// with the distance between the two vertices.
-    fn gap(&self, face: &FaceRec) -> Option<(u64, Option<f64>)> {
-        let ends = |u: &Use| {
-            let e = self.edges.get(&u.edge)?.as_ref().ok()?;
-            Some(if u.along { (e.start, e.end) } else { (e.end, e.start) })
-        };
-        for l in &face.loops {
-            for (k, u) in l.uses.iter().enumerate() {
-                let next = l.uses.get(k + 1).or(l.uses.first());
-                let (Some((_, end)), Some((start, _))) = (ends(u), next.and_then(ends)) else { continue };
-                if end != start {
-                    let at = |v: u64| self.vertex_point(v).ok();
-                    let d = at(end).zip(at(start)).map(|(a, b)| edge::distance(a, b));
-                    return Some((l.entity, d));
-                }
-            }
-        }
-        None
-    }
-
-    fn assemble(
-        &self,
-        n: u64,
-        id: [u8; 16],
-        shells: &mut [ShellRec],
-        tol: f64,
-        defects: &mut Vec<Defect>,
-        out: &mut BrepBuild,
-    ) -> Result<Body, TopoBuildError> {
-        // How often, in which direction and in which shell every edge is used.
-        let mut uses: BTreeMap<u64, Vec<(usize, bool)>> = BTreeMap::new();
-        for (s, shell) in shells.iter().enumerate() {
-            for u in shell.faces.iter().flat_map(|f| &f.loops).flat_map(|l| &l.uses) {
-                uses.entry(u.edge).or_default().push((s, u.along));
-            }
-        }
-        let mut split: BTreeSet<u64> = BTreeSet::new();
-        for (&edge, u) in &uses {
-            let count = Some(u.len() as f64);
-            let mut bad = |code| defects.push(Defect { body: n, code, entity: Some(edge), face: None, value: count });
-            match u.as_slice() {
-                [(s, _)] => {
-                    if let Some(shell) = shells.get_mut(*s) {
-                        if shell.closed {
-                            bad("dangling_edge");
-                        }
-                    }
-                }
-                [(s, a), (t, b)] if s == t && a != b => {}
-                [(s, a), (t, b)] => {
-                    bad(if s == t && a == b { "inconsistent_orientation" } else { "non_manifold_edge" });
-                    split.insert(edge);
-                }
-                _ => {
-                    bad("non_manifold_edge");
-                    split.insert(edge);
-                }
-            }
-        }
-        for u in uses.values() {
-            let paired = matches!(u.as_slice(), [(s, a), (t, b)] if s == t && a != b);
-            if !paired {
-                for (s, _) in u {
-                    if let Some(shell) = shells.get_mut(*s) {
-                        shell.closed = false;
-                    }
-                }
-            }
-        }
-
-        let mut b = BodyBuilder::new(id);
-        let mut vertices: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut edges: BTreeMap<u64, usize> = BTreeMap::new();
-        let mut oriented: BTreeSet<u64> = BTreeSet::new();
-        for shell in shells.iter() {
-            let mut face_ix = Vec::with_capacity(shell.faces.len());
-            for face in &shell.faces {
-                let mut loop_ix = Vec::with_capacity(face.loops.len());
-                for l in &face.loops {
-                    self.name(l.entity, out);
-                    let mut coedges = Vec::with_capacity(l.uses.len());
-                    for u in &l.uses {
-                        let Some(Ok(e)) = self.edges.get(&u.edge) else { continue };
-                        let known = edges.get(&u.edge).copied();
-                        let ix = match known {
-                            Some(ix) if !split.contains(&u.edge) => ix,
-                            _ => {
-                                let mut vertex = |v: u64, b: &mut BodyBuilder, out: &mut BrepBuild| {
-                                    *vertices.entry(v).or_insert_with(|| {
-                                        self.name(v, out);
-                                        let p = self.vertex_point(v).unwrap_or([f64::NAN; 3]);
-                                        b.add_vertex(p, Some(&v.to_string()))
-                                    })
-                                };
-                                let (start, end) = (vertex(e.start, &mut b, out), vertex(e.end, &mut b, out));
-                                let label = u.edge.to_string();
-                                let first = known.is_none();
-                                if first {
-                                    self.name(u.edge, out);
-                                    if let Some(off) = e.off_curve_m.filter(|d| *d > tol) {
-                                        defects.push(Defect {
-                                            body: n,
-                                            code: "vertex_off_curve",
-                                            entity: Some(u.edge),
-                                            face: None,
-                                            value: Some(off),
-                                        });
-                                    }
-                                }
-                                let label = first.then_some(label.as_str());
-                                let ix = b.add_edge(Some(e.curve.clone()), start, end, e.range, label);
-                                edges.entry(u.edge).or_insert(ix);
-                                ix
-                            }
-                        };
-                        let sense = if u.along { Sense::Same } else { Sense::Reversed };
-                        let pcurve = self.pcurve(e, face.surface_entity, tol);
-                        out.pcurves_attached += u64::from(pcurve.is_some());
-                        // An oriented edge listed twice keeps its number only once.
-                        let label = oriented.insert(u.oriented).then(|| u.oriented.to_string());
-                        coedges.push(b.add_coedge(ix, sense, pcurve, label.as_deref()));
-                    }
-                    loop_ix.push(b.add_loop(coedges, l.outer, Some(&l.entity.to_string())));
-                }
-                let sense = if face.sense { Sense::Same } else { Sense::Reversed };
-                let label = face.entity.to_string();
-                face_ix.push(b.add_face(face.surface.clone(), sense, loop_ix, Some(&label)));
-            }
-            b.add_shell(face_ix, shell.closed);
-        }
-        b.build()
-    }
-
-    /// The pcurve of an edge on a surface, if the file gives exactly one GEO can use.
-    fn pcurve(&self, e: &EdgeRec, surface: u64, tol: f64) -> Option<TopoCurve2> {
-        let factor = e.param_factor?;
-        let mut on = e.pcurves.iter().filter_map(|p| self.geom.pcurves.get(p)).filter(|p| p.surface == surface);
-        let p = on.next()?;
-        if on.next().is_some() || !p.param_exact {
-            return None;
-        }
-        edge::pcurve(&p.curve, factor, e.range, tol)
+        let at = Position::byte(self.file.get(at).map_or(0, |i| i.offset));
+        self.budget.charge_alloc(bytes, at).map_err(BrepError::Limit)?;
+        self.budget.check_wall(at).map_err(BrepError::Limit)
     }
 }
 
-// ------------------------------------------------------------------ helpers
-
-pub(crate) fn frame(p: &Placement) -> Frame {
-    Frame { origin: p.origin(), axis: p.axis(), ref_dir: p.ref_dir() }
+/// The parameters of the part `name` of an entity, simple or complex.
+fn of<'a>(inst: &'a Instance, name: &str) -> Option<&'a [Param]> {
+    part(inst, name).ok().flatten()
 }
 
-fn surface_params(a: &AnalyticSurface) -> SurfaceParams {
-    match a {
-        AnalyticSurface::Plane(s) => SurfaceParams::Plane { frame: frame(s.placement()) },
-        AnalyticSurface::Cylinder(s) => SurfaceParams::Cylinder { frame: frame(s.placement()), radius: s.radius() },
-        AnalyticSurface::Cone(s) => {
-            SurfaceParams::Cone { frame: frame(s.placement()), radius: s.radius(), half_angle: s.half_angle() }
-        }
-        AnalyticSurface::Sphere(s) => SurfaceParams::Sphere { frame: frame(s.placement()), radius: s.radius() },
-        AnalyticSurface::Torus(s) => {
-            let (major_radius, minor_radius) = s.radii();
-            SurfaceParams::Torus { frame: frame(s.placement()), major_radius, minor_radius }
-        }
-    }
+fn is(inst: &Instance, name: &str) -> bool {
+    inst.names().any(|n| n.as_str() == name)
 }
 
-/// An extrusion rebuilt over the `v` range that reaches every one of `bends`, with a margin
-/// of 1 % of the range. The first pass gave it `[0, 1]`, so its two control rows are the
-/// swept curve and the swept curve plus the extrusion vector.
-fn extruded<'b>(s: &NurbsSurface, bends: impl Iterator<Item = &'b Bend>) -> Option<NurbsSurface> {
-    let mut parts = s.clone().into_parts();
-    if parts.n_v != 2 || parts.ctrl.len() != parts.n_u.checked_mul(2)? {
-        return None;
-    }
-    let (&a, &b) = (parts.ctrl.first()?, parts.ctrl.get(1)?);
-    let v = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let len2 = edge::dot(v, v);
-    if !(len2.is_finite() && len2 > 0.0) {
-        return None;
-    }
-    let dot = edge::dot;
-    let mut curve = (f64::INFINITY, f64::NEG_INFINITY);
-    for row in parts.ctrl.chunks_exact(2) {
-        curve = widen(curve, dot(row[0], v));
-    }
-    let mut reach = (f64::INFINITY, f64::NEG_INFINITY);
-    for bend in bends {
-        let (lo, hi) = bend.extent(v);
-        reach = widen(widen(reach, lo), hi);
-    }
-    let (lo, hi) = ((reach.0 - curve.1) / len2, (reach.1 - curve.0) / len2);
-    let margin = 0.01 * (hi - lo);
-    let (lo, hi) = (lo - margin, hi + margin);
-    if !(lo.is_finite() && hi.is_finite() && lo < hi) {
-        return None;
-    }
-    let rows: Vec<[f64; 3]> = parts.ctrl.chunks_exact(2).map(|r| r[0]).collect();
-    parts.ctrl =
-        rows.iter().flat_map(|p| [lo, hi].map(|t| [p[0] + t * v[0], p[1] + t * v[1], p[2] + t * v[2]])).collect();
-    parts.knots_v = vec![lo, lo, hi, hi];
-    NurbsSurface::new(parts).ok()
-}
-
-fn widen(r: (f64, f64), x: f64) -> (f64, f64) {
-    (if x < r.0 { x } else { r.0 }, if x > r.1 { x } else { r.1 })
-}
-
-/// The entity number an imported ID carries.
-pub fn number(id: &TopologyId) -> Option<u64> {
-    match id {
-        TopologyId::Imported(l) => l.as_str().parse().ok(),
-        TopologyId::Derived(_) => None,
-    }
-}
-
-fn check_code(kind: fid_geo_cad::topo::DefectKind) -> &'static str {
-    use fid_geo_cad::topo::DefectKind as K;
-    match kind {
-        K::OpenLoop => "open_loop",
-        K::SelfIntersectingLoop => "self_intersecting_loop",
-        K::DanglingEdge => "dangling_edge",
-        K::NonManifoldEdge => "non_manifold_edge",
-        K::InconsistentOrientation => "inconsistent_orientation",
-        K::EdgeOffSurface => "edge_off_surface",
-        K::PcurveMismatch => "pcurve_mismatch",
-        K::PcurveFailed => "pcurve_failed",
-        K::SeamWinding => "seam_winding",
-    }
-}
-
-fn defect(body: u64, d: &GeoDefect) -> Defect {
-    let value = match d {
-        GeoDefect::OpenLoop { gap_m, .. } => Some(*gap_m),
-        GeoDefect::EdgeOffSurface { deviation_m, .. } | GeoDefect::PcurveMismatch { deviation_m, .. } => {
-            Some(*deviation_m)
-        }
-        GeoDefect::PcurveFailed { best_deviation_m, .. } => Some(*best_deviation_m),
-        GeoDefect::DanglingEdge { uses, .. } | GeoDefect::NonManifoldEdge { uses, .. } => Some(*uses as f64),
-        GeoDefect::SelfIntersectingLoop { .. }
-        | GeoDefect::InconsistentOrientation { .. }
-        | GeoDefect::SeamWinding { .. } => None,
+/// The `name` attribute: the first parameter of a simple entity, or that of the
+/// `REPRESENTATION_ITEM` part of a complex one.
+fn name_of(inst: &Instance) -> StepText {
+    let p = match inst.parts.as_slice() {
+        [(_, p)] => Some(p.as_slice()),
+        _ => of(inst, "REPRESENTATION_ITEM"),
     };
-    Defect {
-        body,
-        code: check_code(d.kind()),
-        entity: number(d.entity()),
-        face: d.second().and_then(number),
-        // An infinite gap means that it could not be measured.
-        value: value.filter(|v| v.is_finite()),
+    match p.and_then(<[Param]>::first) {
+        Some(Param::Str(s)) => s.clone(),
+        _ => StepText::default(),
     }
+}
+
+/// The last parameter of the part `name`: `outer` of a solid, `cfs_faces` of a shell.
+fn last<'a>(inst: &'a Instance, name: &str) -> Option<&'a Param> {
+    of(inst, name).and_then(<[Param]>::last)
+}
+
+const SHELLS: [&str; 2] = ["CLOSED_SHELL", "OPEN_SHELL"];
+
+/// A shell entity: `(shell, closed, turned)` after following oriented shells.
+fn shell_use(file: &P21File, n: u64) -> Result<(u64, bool, bool), Fail> {
+    let mut at = n;
+    let mut turned = false;
+    for _ in 0..8 {
+        let inst = get(file, at)?;
+        let oriented = of(inst, "ORIENTED_CLOSED_SHELL").or_else(|| of(inst, "ORIENTED_OPEN_SHELL"));
+        if let Some(p) = oriented {
+            // The two parameters of their own come last, after the derived ones.
+            let count = p.len();
+            let own = |back: usize| arg(p, count.wrapping_sub(back), at);
+            turned ^= !crate::geom::read::boolean(own(1)?, at)?;
+            at = reference(own(2)?, at)?;
+            continue;
+        }
+        if is(inst, "CLOSED_SHELL") || is(inst, "CONNECTED_FACE_SET") {
+            return Ok((at, is(inst, "CLOSED_SHELL"), turned));
+        }
+        if is(inst, "OPEN_SHELL") {
+            return Ok((at, false, turned));
+        }
+        break;
+    }
+    Err(Fail::Malformed { at, what: "shell" })
+}
+
+/// The solids, models and free shells of the file, by ascending number, and what in them has no
+/// shell that can be read.
+fn roots(file: &P21File) -> (Vec<Root>, Vec<Omitted>) {
+    let mut out: Vec<Root> = Vec::new();
+    let mut bad: Vec<Omitted> = Vec::new();
+    let mut used: BTreeSet<u64> = BTreeSet::new();
+    let mut free: Vec<u64> = Vec::new();
+    for (&n, inst) in &file.data {
+        let mut shells: Vec<Result<u64, Fail>> = Vec::new();
+        let kind = if is(inst, "MANIFOLD_SOLID_BREP") || is(inst, "BREP_WITH_VOIDS") || is(inst, "FACETED_BREP") {
+            // name, outer (and voids) in the simple forms; each part its own in the complex one.
+            let simple = inst.parts.len() == 1;
+            for (name, p) in &inst.parts {
+                let own = if simple { p.get(1..) } else { Some(p.as_slice()) };
+                match name.as_str() {
+                    "MANIFOLD_SOLID_BREP" | "BREP_WITH_VOIDS" | "FACETED_BREP" => {
+                        for q in own.unwrap_or(&[]) {
+                            match q {
+                                Param::List(_) => match references(q, n) {
+                                    Ok(voids) => shells.extend(voids.into_iter().map(Ok)),
+                                    Err(e) => shells.push(Err(e)),
+                                },
+                                other => shells.push(reference(other, n)),
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            BodyKind::Solid
+        } else if let Some(q) =
+            last(inst, "SHELL_BASED_SURFACE_MODEL").or_else(|| last(inst, "FACE_BASED_SURFACE_MODEL"))
+        {
+            match references(q, n) {
+                Ok(list) => shells.extend(list.into_iter().map(Ok)),
+                Err(e) => shells.push(Err(e)),
+            }
+            BodyKind::SurfaceModel
+        } else {
+            if SHELLS.iter().any(|s| is(inst, s))
+                && !is(inst, "ORIENTED_CLOSED_SHELL")
+                && !is(inst, "ORIENTED_OPEN_SHELL")
+            {
+                free.push(n);
+            }
+            continue;
+        };
+        let mut root = Root { entity: n, kind, shells: Vec::new() };
+        if shells.is_empty() {
+            shells.push(Err(Fail::Malformed { at: n, what: "shell" }));
+        }
+        for s in shells {
+            match s.and_then(|s| shell_use(file, s)) {
+                Ok(s) => {
+                    used.insert(s.0);
+                    root.shells.push(s);
+                }
+                Err(e) => bad.push(omission(file, n, Cause::Malformed(e), n)),
+            }
+        }
+        out.push(root);
+    }
+    for n in free {
+        if !used.contains(&n) {
+            if let Ok(s) = shell_use(file, n) {
+                out.push(Root { entity: n, kind: BodyKind::Shell, shells: vec![s] });
+            }
+        }
+    }
+    out.sort_by_key(|r| r.entity);
+    (out, bad)
+}
+
+fn type_of(file: &P21File, n: u64) -> String {
+    file.get(n).map(crate::geom::type_name).unwrap_or_default()
+}
+
+/// The entity a failure of GEOM blames, else `near`.
+fn blamed(f: Fail, near: u64) -> u64 {
+    match f {
+        Fail::Unsupported { at } | Fail::Malformed { at, .. } | Fail::Geo { at, .. } | Fail::Dangling { to: at } => at,
+        Fail::Nurbs { at, .. } if at != 0 => at,
+        _ => near,
+    }
+}
+
+fn omission(file: &P21File, entity: u64, cause: Cause, near: u64) -> Omitted {
+    let because = match cause {
+        Cause::Geometry(f) | Cause::Malformed(f) => blamed(f, near),
+        _ => near,
+    };
+    Omitted {
+        entity,
+        type_name: type_of(file, entity),
+        cause: cause.code(),
+        detail: cause.detail(),
+        because,
+        because_type: type_of(file, because),
+    }
+}
+
+/// The faces of a shell. A face may be given as an oriented face.
+fn shell(file: &P21File, (n, closed, turned): (u64, bool, bool), bad: &mut Vec<Omitted>) -> ShellIn {
+    let mut out = ShellIn { entity: n, closed, faces: Vec::new() };
+    let faces = get(file, n).and_then(|inst| {
+        let p = last(inst, "CLOSED_SHELL")
+            .filter(|_| inst.parts.len() == 1)
+            .or_else(|| last(inst, "OPEN_SHELL").filter(|_| inst.parts.len() == 1))
+            .or_else(|| last(inst, "CONNECTED_FACE_SET"));
+        list(p.ok_or(Fail::Malformed { at: n, what: "shell" })?, n)
+    });
+    let faces = match faces {
+        Ok(f) => f,
+        Err(e) => {
+            bad.push(omission(file, n, Cause::Malformed(e), n));
+            return out;
+        }
+    };
+    for f in faces {
+        let face = reference(f, n).and_then(|at| {
+            let inst = get(file, at)?;
+            match of(inst, "ORIENTED_FACE") {
+                Some(p) => {
+                    let count = p.len();
+                    let face = reference(arg(p, count.wrapping_sub(2), at)?, at)?;
+                    let same = crate::geom::read::boolean(arg(p, count.wrapping_sub(1), at)?, at)?;
+                    Ok((face, turned != !same))
+                }
+                None => Ok((at, turned)),
+            }
+        });
+        match face {
+            Ok(f) => out.faces.push(f),
+            Err(e) => bad.push(omission(file, n, Cause::Malformed(e), n)),
+        }
+    }
+    out
+}
+
+/// The tolerance of the context of each representation, and the representation of each item.
+struct Representations {
+    of_item: BTreeMap<u64, u64>,
+    tolerance: BTreeMap<u64, f64>,
+    default: f64,
+}
+
+fn clamp(value: Option<f64>) -> f64 {
+    match value {
+        Some(v) if v > MAX_TOLERANCE_M => MAX_TOLERANCE_M,
+        Some(v) if v > MIN_TOLERANCE_M => v,
+        _ => MIN_TOLERANCE_M,
+    }
+}
+
+fn representations(file: &P21File, header: &StepHeaderInfo) -> Representations {
+    let of = |c: &crate::UnitContext| clamp(c.uncertainty.as_ref().map(|u| u.value * u.length_factor_m));
+    let mut out = Representations {
+        of_item: BTreeMap::new(),
+        tolerance: BTreeMap::new(),
+        default: header.primary_context().map_or(MIN_TOLERANCE_M, of),
+    };
+    for (&n, inst) in &file.data {
+        for (_, p) in &inst.parts {
+            let [_, Param::List(items), Param::Ref(c)] = p.as_slice() else { continue };
+            let Some(context) = header.contexts.get(c) else { continue };
+            out.tolerance.insert(n, of(context));
+            for i in items {
+                if let Param::Ref(i) = i {
+                    out.of_item.entry(*i).or_insert(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Builds the bodies of `file` (REQ-IO.CAD.STEP.BREP-001 to -009). `header` is the resolved
+/// header of the same file; `body_id` gives the ID of the body of an entity number; `cancel`
+/// says whether to stop.
+pub fn build_bodies(
+    file: &P21File,
+    header: &StepHeaderInfo,
+    opts: &BrepOptions,
+    body_id: &dyn Fn(u64) -> [u8; 16],
+    budget: &mut Budget,
+    cancel: &dyn Fn() -> bool,
+) -> Result<BrepBuild, BrepError> {
+    let scope = Scope::new(file, header);
+    let mut run = Run { file, scope, opts, budget, cancel, faces: 0, coedges: 0, warnings: Vec::new() };
+    run.step(0, 0)?;
+    let reps = representations(file, header);
+    let looks = meta::Looks::read(file);
+    let (roots, mut empty) = roots(file);
+    let mut out = BrepBuild::default();
+    let mut seen: BTreeSet<u64> = BTreeSet::new();
+    for root in &roots {
+        run.step(root.entity, 0)?;
+        let mut omitted: Vec<Omitted> = Vec::new();
+        empty.retain(|o| {
+            let here = o.entity == root.entity;
+            if here {
+                omitted.push(o.clone());
+            }
+            !here
+        });
+        let shells: Vec<ShellIn> = root.shells.iter().map(|&s| shell(file, s, &mut omitted)).collect();
+        let representation = reps.of_item.get(&root.entity).copied();
+        let tolerance = representation.and_then(|r| reps.tolerance.get(&r)).copied().unwrap_or(reps.default);
+        for s in &shells {
+            seen.insert(s.entity);
+            seen.extend(s.faces.iter().map(|f| f.0));
+        }
+        let made = body::build(&mut run, &shells, tolerance, body_id(root.entity), omitted, &mut seen)?;
+        match made {
+            Ok(b) => {
+                let faces = b.faces.iter().map(|&n| (n, looks.face(file, n, root.entity))).collect();
+                let inst = file.get(root.entity);
+                run.step(root.entity, 0)?;
+                out.bodies.push(StepBody {
+                    extent_m: extent(&b.body),
+                    entity: root.entity,
+                    kind: root.kind,
+                    name: inst.map(name_of).unwrap_or_default(),
+                    representation,
+                    body: b.body,
+                    tolerance_m: tolerance,
+                    omitted: b.omitted,
+                    adjustments: b.adjustments,
+                    approximations: b.approximations,
+                    validation: b.validation,
+                    faces,
+                });
+            }
+            Err(mut left) => {
+                let none = Cause::Malformed(Fail::Malformed { at: root.entity, what: "no_face" });
+                out.empty.push(omission(file, root.entity, none, root.entity));
+                out.empty.append(&mut left);
+            }
+        }
+    }
+    out.empty.append(&mut empty);
+    out.unused = meta::unused(file, &seen);
+    out.warnings = run.warnings;
+    out.warnings.sort_by(|a, b| (a.entity, a.code).cmp(&(b.entity, b.code)));
+    out.warnings.dedup_by(|a, b| a.entity == b.entity && a.code == b.code);
+    Ok(out)
 }

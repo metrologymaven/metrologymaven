@@ -9,26 +9,55 @@
 //! What is not a perfect reading is in the report, each with its entity number: skipped geometry,
 //! omitted faces, defects of the topology, approximated surfaces.
 //!
-//! The reader runs in the document process. The isolated worker of `IO.CAD.WORKER` is not built:
-//! the report and the provenance say `sandbox: none`.
+//! The reader runs inside the program ([D-121](../../../decisions/D-121-step-reader-inside-the-program-first.md)):
+//! the isolated worker of `IO.CAD.WORKER` is not built, and the report and the provenance say
+//! `isolation: in_process` and `sandbox: none`. What works on the bytes of the file has a thread of its own with a stack of
+//! [`STACK_BYTES`]. It looks between entities and faces whether the import was cancelled, and a
+//! panic in it ends the import with `reader_crashed` and not the program.
 
 use crate::doc::{self, BlobRef, CadDoc, ELEMENT_TYPE};
 use fid_canon::CValue;
-use fid_geo_cad::TopologyId;
+use fid_geo_cad::{Defect, DefectKind, EntityIx, TopologyId};
 use fid_geo_frame::Rigid;
 use fid_io_reg::detect::{Matcher, Origin, Phase, Signature, VersionRange};
-use fid_io_reg::env::import::{ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::env::import::{Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{ReaderId, ReaderInfo, UnitSource, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::{
     Budget, DetectError, Direction, FormatDescriptor, IoError, LimitKind, LimitRequest, Position, Principal, Registry,
     UntrustedText,
 };
-use fid_io_step::brep::{build_brep, number, BrepBuild, BrepOptions};
-use fid_io_step::{parse_with, read_products, resolve_header, HeaderOptions, P21File, ParseOptions, StepError};
+use fid_io_step::brep::{extent, Adjustment, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
+use fid_io_step::{
+    build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderOptions, P21File, ParseOptions,
+    ProductTree, StepError, StepHeaderInfo,
+};
+use fid_uuid::{uuid_v5, Uuid};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const FORMAT: &str = "cad-step";
+/// Stack of the thread that reads. The reader has no recursion whose depth the file decides.
+pub const STACK_BYTES: usize = 16 << 20;
+/// Namespace of the IDs of bodies.
+pub const BODY_NAMESPACE: Uuid =
+    Uuid::from_bytes([0x6d, 0x0b, 0x2f, 0x0e, 0x5a, 0x53, 0x5c, 0x1f, 0x9c, 0x0e, 0x37, 0x51, 0x8e, 0x5d, 0x21, 0xb4]);
+
+/// The ID of the body of entity `n`: the UUIDv5 of the digest of the file and the number
+/// (big-endian), so the same bytes always give the same bodies.
+pub fn body_id(source: &[u8; 32], n: u64) -> [u8; 16] {
+    let mut name = source.to_vec();
+    name.extend_from_slice(&n.to_be_bytes());
+    *uuid_v5(&BODY_NAMESPACE, &name).as_bytes()
+}
+
+/// The entity number of an imported ID: 12 of `#12`.
+pub fn number(id: &TopologyId) -> Option<u64> {
+    match id {
+        TopologyId::Imported(l) => l.as_str().strip_prefix('#')?.parse().ok(),
+        TopologyId::Derived(_) => None,
+    }
+}
 
 /// Registers the import format.
 pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
@@ -85,30 +114,74 @@ fn code(s: &str) -> Result<Code, IoError> {
     Code::new(&snake).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
 }
 
-fn syntax(sink: &mut StageSink<'_, '_>, e: StepError) -> IoError {
-    let about = e.to_string();
-    match (e, sink.source().budget_mut().check_wall(Position::byte(0))) {
-        (_, Err(late)) => late,
-        (StepError::Reader(e), _) => e,
-        (e, _) => sink.reject(e.code(), e.position(), [about]),
+/// Runs `work` in a thread of its own. A panic in it is [`IoError::ReaderCrashed`].
+fn guarded<T: Send>(work: impl FnOnce() -> T + Send) -> Result<T, IoError> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().name("step-reader".into()).stack_size(STACK_BYTES);
+        let thread =
+            thread.spawn_scoped(scope, work).map_err(|e| IoError::Io { kind: e.kind(), at: Position::byte(0) })?;
+        thread.join().map_err(|_| IoError::ReaderCrashed)
+    })
+}
+
+/// What the file says, before any of it is an element.
+struct Read {
+    file: P21File,
+    header: StepHeaderInfo,
+    build: BrepBuild,
+    tree: ProductTree,
+}
+
+/// Why there is no [`Read`].
+enum Refused {
+    /// The caller cancelled.
+    Cancelled,
+    /// A limit, or a fault of reading.
+    Reader(IoError),
+    /// The file, with a code and what a person needs to know.
+    File(&'static str, Option<Position>, String),
+}
+impl From<StepError> for Refused {
+    fn from(e: StepError) -> Refused {
+        match e {
+            StepError::Reader(e) => Refused::Reader(e),
+            e => Refused::File(e.code(), e.position(), e.to_string()),
+        }
+    }
+}
+impl From<BrepError> for Refused {
+    fn from(e: BrepError) -> Refused {
+        match e {
+            BrepError::Cancelled => Refused::Cancelled,
+            BrepError::Limit(e) => Refused::Reader(e),
+            e => Refused::File(e.code(), None, e.to_string()),
+        }
+    }
+}
+impl From<AsmError> for Refused {
+    fn from(e: AsmError) -> Refused {
+        Refused::File(e.code(), None, e.to_string())
     }
 }
 
-/// The reader's own bounds on what it keeps, as the budget of the import counts them.
-fn parsed(sink: &mut StageSink<'_, '_>, bytes: &[u8], end: Position) -> Result<P21File, IoError> {
-    // The source already counted these bytes against the import, so the parser gets a budget of the
-    // same size of its own, and what it held is counted afterwards.
-    let limits = *sink.source().budget_mut().limits();
-    let request = LimitRequest::default()
-        .bytes(limits.bytes())
-        .elements(limits.elements())
-        .depth(limits.depth())
-        .alloc(limits.alloc())
-        .wall_ms(limits.value(LimitKind::Wall));
-    let mut budget = Budget::new(Principal::Human, &request)?;
-    let file = parse_with(bytes, &mut budget, &ParseOptions::default()).map_err(|e| syntax(sink, e))?;
-    sink.source().budget_mut().charge_alloc(budget.alloc_used(), end)?;
-    Ok(file)
+fn read_file(
+    bytes: &[u8],
+    source: &[u8; 32],
+    options: &HeaderOptions,
+    budget: &mut Budget,
+    stop: &dyn Fn() -> bool,
+) -> Result<Read, Refused> {
+    let file = parse_with(bytes, budget, &ParseOptions::default())?;
+    let header = resolve_header(&file, options).map_err(|e| Refused::File(e.code(), None, e.to_string()))?;
+    let build = build_bodies(&file, &header, &BrepOptions::default(), &|n| body_id(source, n), budget, stop)?;
+    let numbers: BTreeSet<u64> = build.bodies.iter().map(|b| b.entity).collect();
+    // Without a body there is nothing to place, and the report says what the file has instead.
+    let tree =
+        if numbers.is_empty() { ProductTree::default() } else { read_products(&file, &header, &numbers, budget)? };
+    if stop() {
+        return Err(Refused::Cancelled);
+    }
+    Ok(Read { file, header, build, tree })
 }
 
 struct Listed<'a> {
@@ -133,37 +206,101 @@ impl Listed<'_> {
         Ok(())
     }
 
-    fn build(&mut self, b: &BrepBuild) -> Result<(), IoError> {
-        for u in &b.unbuilt {
-            self.drop("cad.body", u.entity, u.reason, &u.type_name)?;
-        }
+    fn omitted(&mut self, o: &Omitted, body: Option<u64>) -> Result<(), IoError> {
+        let kind = if o.type_name.contains("FACE") && !o.type_name.contains("MODEL") { "cad.face" } else { "cad.body" };
+        let of = body.map_or(String::new(), |b| format!("of body #{b}, "));
+        let why = if o.detail.is_empty() { String::new() } else { format!(" ({})", o.detail) };
+        self.drop(kind, o.entity, o.cause, &format!("{of}by #{} {}{why}", o.because, o.because_type))
+    }
+
+    fn adjusted(&mut self, body: u64, a: &Adjustment) -> Result<(), IoError> {
+        let value = match (a.code, a.value) {
+            (_, None) => String::new(),
+            (AdjustmentCode::VerticesJoined, Some(v)) => format!(", {v:e} m apart"),
+            (AdjustmentCode::TrimmedAtTolerance, Some(v)) => format!(", {v:e} m"),
+            (AdjustmentCode::ShellNotClosed, Some(v)) => format!(", {v} open edges"),
+            (_, Some(v)) => format!(", {v}"),
+        };
+        self.warn(a.code.as_str(), a.entity, &format!("in body #{body}{value}"))
+    }
+
+    fn body(&mut self, b: &StepBody) -> Result<(), IoError> {
         for o in &b.omitted {
-            let detail = format!("of body #{}, by #{}", o.body, o.cause.entity());
-            self.drop("cad.face", o.face, o.cause.code(), &detail)?;
+            self.omitted(o, Some(b.entity))?;
         }
-        for s in &b.skipped {
-            self.drop("cad.geometry", s.entity, s.reason.code(), &s.type_name)?;
+        for a in &b.adjustments {
+            self.adjusted(b.entity, a)?;
         }
-        for d in &b.defects {
-            let face = d.face.map_or(String::new(), |f| format!(", face #{f}"));
-            let value = d.value.map_or(String::new(), |v| format!(", {v:e} m"));
-            self.warn(d.code, d.entity.unwrap_or(d.body), &format!("in body #{}{face}{value}", d.body))?;
-        }
-        if b.defects_truncated > 0 {
-            let more = UntrustedText::new(&b.defects_truncated.to_string());
-            self.report.warn(&code("more_defects")?, None, &more);
-        }
-        for u in &b.unchecked {
-            self.warn(u.reason, u.entity.unwrap_or(u.body), &format!("check {} of body #{}", u.check, u.body))?;
-        }
-        for (surface, a) in &b.approximations {
+        for (face, a) in &b.approximations {
             let detail = format!("within {:e} m of the exact surface at {} points", a.max_dev_m, a.samples);
-            self.warn("surface_approximated", *surface, &detail)?;
+            self.warn("surface_approximated", *face, &detail)?;
+        }
+        let checked = match &b.validation {
+            Ok(v) => v,
+            Err(why) => return self.warn(&words(why), b.entity, "the topology was not checked"),
+        };
+        for d in &checked.defects {
+            let face = d.second().and_then(number).map_or(String::new(), |f| format!(", face #{f}"));
+            let value = distance(d).map_or(String::new(), |v| format!(", {v:e} m"));
+            let at = number(d.entity()).unwrap_or(b.entity);
+            self.warn(&words(d.kind().code()), at, &format!("in body #{}{face}{value}", b.entity))?;
+        }
+        if checked.truncated > 0 {
+            self.warn("more_defects", b.entity, &checked.truncated.to_string())?;
+        }
+        for u in &checked.unchecked {
+            let at = number(&u.entity).unwrap_or(b.entity);
+            if u.check == DefectKind::SelfIntersectingLoop {
+                let what = "it is not known which part of its surface belongs to the body, so a comparison that needs this face is refused";
+                self.warn(
+                    "face_inside_undecided",
+                    at,
+                    &format!("in body #{}: {what} ({})", b.entity, words(u.reason)),
+                )?;
+                continue;
+            }
+            self.warn(&words(u.reason), at, &format!("check {} of body #{}", words(u.check.code()), b.entity))?;
+        }
+        Ok(())
+    }
+
+    fn build(&mut self, b: &BrepBuild) -> Result<(), IoError> {
+        for o in &b.empty {
+            self.omitted(o, None)?;
+        }
+        for body in &b.bodies {
+            self.body(body)?;
+        }
+        for (kind, n) in &b.unused {
+            self.report.warn(&code("not_a_body")?, None, &UntrustedText::new(&format!("{n} {kind}")));
         }
         for w in &b.warnings {
             self.warn(w.code, w.entity, &format!("{:e}", w.value))?;
         }
         Ok(())
+    }
+}
+
+/// `OpenLoop` as `open_loop`: the codes of the report are written in one way.
+fn words(code: &str) -> String {
+    let mut out = String::new();
+    for c in code.chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
+
+/// How far a defect is off, if it has a distance that could be measured.
+fn distance(d: &Defect) -> Option<f64> {
+    match d {
+        Defect::OpenLoop { gap_m: v, .. }
+        | Defect::EdgeOffSurface { deviation_m: v, .. }
+        | Defect::PcurveMismatch { deviation_m: v, .. }
+        | Defect::PcurveFailed { best_deviation_m: v, .. } => Some(*v).filter(|v| v.is_finite()),
+        _ => None,
     }
 }
 
@@ -197,6 +334,47 @@ fn entity_map(build: &BrepBuild, source: &BlobRef) -> Result<Vec<u8>, IoError> {
         .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "entity_map" })
 }
 
+/// The boxes around bodies at their places. Turned bodies are measured once for each turn.
+#[derive(Default)]
+struct Sizes(BTreeMap<(u64, [[u64; 3]; 3]), Corners>);
+/// The lowest and the highest corner of a box, in metres.
+type Corners = Option<[[f64; 3]; 2]>;
+/// Whether the kernel does not know which part of a surface belongs to the body, on a face that is
+/// not the whole surface: one that shares an edge with another face. The box around the body
+/// would then be that of the whole surface, which is too large.
+fn cut_somewhere_unknown(b: &StepBody) -> bool {
+    let Ok(checked) = &b.validation else { return true };
+    let mut faces_of: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+    for c in b.body.coedges() {
+        if let Some(l) = b.body.r#loop(c.r#loop()) {
+            faces_of.entry(c.edge()).or_default().insert(l.face());
+        }
+    }
+    let shared = |f: &TopologyId| {
+        let Some(EntityIx::Face(ix)) = b.body.lookup(f) else { return true };
+        faces_of.values().any(|faces| faces.len() > 1 && faces.contains(&ix))
+    };
+    checked.unchecked.iter().any(|u| u.check == DefectKind::SelfIntersectingLoop && shared(&u.entity))
+}
+
+impl Sizes {
+    /// The size of `b` at `place`, without a box when none can be told.
+    fn of(&mut self, b: &StepBody, place: &Rigid) -> ElementSize {
+        let turn = place.r();
+        let own = b.extent_m.map(|(lo, hi)| [lo, hi]).filter(|_| !cut_somewhere_unknown(b));
+        let corners = if own.is_none() || turn == Rigid::IDENTITY.r() {
+            own
+        } else {
+            let measured = || {
+                let turned = Rigid::new(turn, [0.0; 3]).ok().and_then(|r| doc::placed(&b.body, &r).ok());
+                turned.and_then(|t| extent(&t)).map(|(lo, hi)| [lo, hi])
+            };
+            *self.0.entry((b.entity, turn.map(|row| row.map(f64::to_bits)))).or_insert_with(measured)
+        };
+        ElementSize::around(Counted::Faces, b.body.faces().len() as u64, corners.into_iter().flatten())
+    }
+}
+
 impl Reader for StepReader {
     fn format(&self) -> &FormatId {
         &self.format
@@ -225,22 +403,37 @@ impl Reader for StepReader {
         }
         let end = Position::byte(sink.source().bytes_hashed());
         let source = BlobRef { address: sink.add_part(&bytes)?, bytes: bytes.len() as u64 };
-        let file = parsed(sink, &bytes, end)?;
-        drop(bytes);
-
+        // The source counted these bytes against the import, so the reader gets a budget of the same
+        // size of its own, and what it held is counted afterwards.
+        let limits = *sink.source().budget_mut().limits();
+        let request = LimitRequest::default()
+            .bytes(limits.bytes())
+            .elements(limits.elements())
+            .depth(limits.depth())
+            .alloc(limits.alloc())
+            .wall_ms(limits.value(LimitKind::Wall));
+        let mut budget = Budget::new(Principal::Human, &request)?;
         let options = HeaderOptions { unit: sink.caller_unit(), ..HeaderOptions::default() };
-        let header = resolve_header(&file, &options);
-        let unit = header.as_ref().map_err(Clone::clone).and_then(|h| h.provenance_unit(&options));
-        let (header, unit) = match (header, unit) {
-            (Ok(h), Ok(u)) => (h, u),
-            (Err(e), _) | (_, Err(e)) => {
-                return Err(match e.code() {
-                    "unit_required" => IoError::UnitRequired,
-                    "unit_conflict" => IoError::UnitConflict,
-                    other => sink.reject(other, None, [e.to_string()]),
-                })
-            }
+        let flag = sink.cancel_flag();
+        let stop = || flag.is_some_and(|f: &AtomicBool| f.load(Ordering::Acquire));
+        let digest = source.address.to_bytes();
+        let read = guarded(|| read_file(&bytes, &digest, &options, &mut budget, &stop))?;
+        drop(bytes);
+        sink.source().budget_mut().check_wall(end)?;
+        let Read { file, header, build, tree } = match read {
+            Ok(r) => r,
+            Err(Refused::Cancelled) => return Err(IoError::Io { kind: std::io::ErrorKind::Interrupted, at: end }),
+            Err(Refused::Reader(e)) => return Err(e),
+            Err(Refused::File("unit_required", ..)) => return Err(IoError::UnitRequired),
+            Err(Refused::File("unit_conflict", ..)) => return Err(IoError::UnitConflict),
+            Err(Refused::File(code, at, about)) => return Err(sink.reject(code, at, [about])),
         };
+        sink.source().budget_mut().charge_alloc(budget.alloc_used(), end)?;
+        let unit = header.provenance_unit(&options).map_err(|e| match e.code() {
+            "unit_required" => IoError::UnitRequired,
+            "unit_conflict" => IoError::UnitConflict,
+            other => sink.reject(other, None, [e.to_string()]),
+        })?;
         if unit.source() != UnitSource::Caller {
             sink.declare_unit(unit.unit());
         }
@@ -248,6 +441,7 @@ impl Reader for StepReader {
             ("schema", header.schema.as_str()),
             ("unit", unit.unit().symbol()),
             // REQ-IO.CAD-010 asks for a separate process, which is not built.
+            ("isolation", "in_process"),
             ("sandbox", "none"),
         ] {
             report.metadata(code(key)?, &UntrustedText::new(value));
@@ -256,23 +450,18 @@ impl Reader for StepReader {
             }
         }
 
-        let build = build_brep(&file, &header, &BrepOptions::new(source.address.to_bytes()))
-            .map_err(|e| sink.reject(e.code(), None, [e.to_string()]))?;
-        sink.source().budget_mut().check_wall(end)?;
+        let bad = |_| IoError::Malformed { at: end, reason: "header_warning" };
+        header.record_warnings(report).map_err(bad)?;
         let mut listed = Listed { file: &file, report };
-        for w in &header.warnings {
-            listed.warn(w.code, w.entity, &w.authored)?;
-        }
         listed.build(&build)?;
         if build.bodies.is_empty() {
-            let types: BTreeSet<&str> = build.unbuilt.iter().map(|u| u.type_name.as_str()).collect();
-            let types = types.into_iter().map(|t| format!("not supported: {t}"));
+            let empty = build.empty.iter().map(|o| format!("{} #{}: {}", o.type_name, o.entity, o.cause));
+            let types: Vec<String> =
+                empty.chain(build.unused.iter().map(|(kind, n)| format!("no body: {n} {kind}"))).collect();
             return Err(sink.reject("step_no_body", None, types));
         }
 
         let numbers: BTreeSet<u64> = build.bodies.iter().map(|b| b.entity).collect();
-        let tree = read_products(&file, &header, &numbers, sink.source().budget_mut())
-            .map_err(|e| sink.reject(e.code(), None, [e.to_string()]))?;
         for s in &tree.skipped {
             listed.drop("cad.instance", s.occurrence, s.cause, "")?;
         }
@@ -292,23 +481,22 @@ impl Reader for StepReader {
         let map = sink.add_part(&entity_map(&build, &source)?)?;
         sink.declare("step_entity_map", UntrustedText::new(map.as_str()));
 
-        let mut missing: BTreeMap<u64, u64> = BTreeMap::new();
-        for o in build.omitted.iter().filter(|o| build.incomplete.contains(&o.body)) {
-            *missing.entry(o.body).or_default() += 1;
-        }
-        for (body, n) in missing.iter().filter(|(b, _)| numbers.contains(b)) {
+        for b in build.bodies.iter().filter(|b| b.incomplete()) {
+            let n = b.omitted.len();
             let what = format!("{n} of its faces could not be read, so it cannot be measured against");
-            listed.warn("body_incomplete", *body, &what)?;
+            listed.warn("body_incomplete", b.entity, &what)?;
         }
 
+        let bodies: BTreeMap<u64, &StepBody> = build.bodies.iter().map(|b| (b.entity, b)).collect();
+        let mut sizes = Sizes::default();
         let mut placed = BTreeSet::new();
         for i in &tree.instances {
             let Some(part) = tree.parts.get(&i.part) else { continue };
             for entity in &part.bodies {
-                let Some(body) = stored.get(entity) else { continue };
+                let (Some(body), Some(made)) = (stored.get(entity), bodies.get(entity)) else { continue };
                 placed.insert(*entity);
-                let own = build.names.get(entity);
-                let shared = part.name.as_ref();
+                let own = Some(&made.name).filter(|n| !n.is_empty()).map(|n| n.to_untrusted());
+                let shared = part.name.clone();
                 // Several bodies of one part need their own names to be told apart.
                 let name = if part.bodies.len() > 1 { own.or(shared) } else { shared.or(own) };
                 let doc = CadDoc {
@@ -318,14 +506,12 @@ impl Reader for StepReader {
                     part: i.part,
                     path: i.path.clone(),
                     placement: Some(i.world).filter(|w| *w != Rigid::IDENTITY),
-                    missing_faces: missing.get(entity).copied().unwrap_or(0),
+                    missing_faces: made.omitted.len() as u64,
                 };
                 let payload = doc.to_bytes().ok_or(IoError::Malformed { at: end, reason: "cad_document" })?;
-                let name = name.cloned().unwrap_or_else(|| UntrustedText::new(""));
+                let name = name.unwrap_or_else(|| UntrustedText::new(""));
                 sink.add_entity(ELEMENT_TYPE, &name, &payload, end, listed.report)?;
-                if let Some(b) = build.bodies.iter().find(|b| b.entity == *entity) {
-                    sink.size_in_metres(doc::size(&b.body, &i.world));
-                }
+                sink.size_in_metres(sizes.of(made, &i.world));
             }
         }
         for entity in numbers.difference(&placed) {
@@ -347,5 +533,28 @@ impl Reader for StepReader {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_of_the_reader_is_an_error() {
+        assert_eq!(guarded(|| 7), Ok(7));
+        let crashed: Result<(), IoError> = guarded(|| std::panic::resume_unwind(Box::new("a defect")));
+        assert_eq!(crashed, Err(IoError::ReaderCrashed));
+    }
+
+    #[test]
+    fn a_cancelled_import_builds_no_body() {
+        let cube = include_bytes!("../../../fixtures/io/cad/step/brep/cube_ap242.stp");
+        let run = |stop: bool| {
+            let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).ok()?;
+            Some(read_file(cube, &[7; 32], &HeaderOptions::default(), &mut budget, &|| stop))
+        };
+        assert!(matches!(run(true), Some(Err(Refused::Cancelled))));
+        assert!(matches!(run(false), Some(Ok(r)) if r.build.bodies.len() == 1));
     }
 }

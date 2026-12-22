@@ -41,7 +41,7 @@ mod real;
 mod text;
 
 pub use asm::{read_products, AsmError, ProductTree};
-pub use brep::{build_brep, BrepBuild, BrepError, BrepOptions};
+pub use brep::{build_bodies, BrepBuild, BrepError, BrepOptions, StepBody};
 pub use error::{Bound, StepError};
 pub use geom::{map_geometry, GeomError, GeomMap, GeomOptions};
 pub use header::{

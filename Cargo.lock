@@ -1983,7 +1983,6 @@ dependencies = [
  "fid-geo-nurbs",
  "fid-io-reg",
  "fid-io-step",
- "fid-num",
  "fid-project",
  "fid-registry",
  "fid-types",
@@ -2207,7 +2206,6 @@ dependencies = [
  "fid-geo-nurbs",
  "fid-io-reg",
  "fid-num",
- "fid-uuid",
 ]
 
 [[package]]

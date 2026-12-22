@@ -35,12 +35,12 @@
 //! next entity is mapped. [`GeomMap::to_records`] writes the whole result deterministically
 //! (AC-5). There is no recursion deeper than a fixed bound, no `unsafe`, no panic.
 
-mod approx;
-mod curve;
+pub(crate) mod approx;
+pub(crate) mod curve;
 pub(crate) mod place;
 pub(crate) mod read;
 mod record;
-mod surface;
+pub(crate) mod surface;
 
 pub use approx::{INITIAL_SPANS_PER_TURN, MAX_FIT_SPANS, MAX_REFINEMENTS, SAMPLES_PER_SPAN};
 
@@ -182,9 +182,9 @@ pub enum SurfaceRef {
     /// A `surface_of_linear_extrusion`, exact. `v` is STEP's; `u` is STEP's when `param_exact`.
     /// `domain_defaulted`: no caller box, so `v` covers `[0, 1]`.
     Extrusion { nurbs: NurbsSurface, param_exact: bool, domain_defaulted: bool },
-    /// A `surface_of_revolution`, exact geometry. `v` (the angle) is a rational
-    /// reparameterisation, so `param_exact` is false; `u_param_exact` says whether `u` is STEP's.
-    Revolution { nurbs: NurbsSurface, param_exact: bool, u_param_exact: bool },
+    /// A `surface_of_revolution`, exact geometry. `u` (the angle) is a rational
+    /// reparameterisation, so `param_exact` is false; `v_param_exact` says whether `v` is STEP's.
+    Revolution { nurbs: NurbsSurface, param_exact: bool, v_param_exact: bool },
     /// An approximating NURBS (`offset_surface`), over the basis surface's parameters; its error
     /// is in [`GeomMap::approximations`] under the same entity number.
     Approximated(NurbsSurface),
@@ -372,7 +372,7 @@ pub(crate) enum Fail {
 }
 
 impl Fail {
-    fn reason(self) -> SkipReason {
+    pub(crate) fn reason(self) -> SkipReason {
         match self {
             Fail::Unsupported { at } => SkipReason::Unsupported { at },
             Fail::Malformed { at, what } => SkipReason::Malformed { at, what },
@@ -520,7 +520,7 @@ pub(crate) fn classify(inst: &Instance) -> Kind {
 }
 
 /// The type name of an instance for a skip record.
-fn type_name(inst: &Instance) -> String {
+pub(crate) fn type_name(inst: &Instance) -> String {
     let names: Vec<&str> = inst.parts.iter().map(|(p, _)| p.as_str()).collect();
     names.join("+")
 }
@@ -628,6 +628,42 @@ fn assign_contexts(file: &P21File, ctx: &BTreeMap<u64, (Option<Units>, u8)>) -> 
     out
 }
 
+/// The units of every entity of a file, by the representation contexts that reach it.
+pub(crate) struct Scope {
+    assigned: BTreeMap<u64, Assign>,
+    /// Units for entities no representation reaches: those of all 3D contexts, if they agree.
+    fallback: Option<Units>,
+}
+
+impl Scope {
+    pub(crate) fn new(file: &P21File, header: &StepHeaderInfo) -> Scope {
+        let ctx = context_table(file, header);
+        let assigned = assign_contexts(file, &ctx);
+        let mut fallback: Option<Units> = None;
+        let mut agree = true;
+        for (units, dim) in ctx.values() {
+            if let (Some(u), 3) = (units, *dim) {
+                match fallback {
+                    None => fallback = Some(*u),
+                    Some(f) if f == *u => {}
+                    Some(_) => agree = false,
+                }
+            }
+        }
+        Scope { assigned, fallback: if agree { fallback } else { None } }
+    }
+
+    /// The units of entity `n`; `None` for parameter-space data of a pcurve.
+    pub(crate) fn units(&self, n: u64) -> Option<Result<Units, SkipReason>> {
+        match self.assigned.get(&n) {
+            Some(Assign::Param) => None,
+            Some(Assign::One { units }) => Some(Ok(*units)),
+            Some(Assign::Conflict) => Some(Err(SkipReason::ContextConflict)),
+            None => Some(self.fallback.ok_or(SkipReason::NoContext)),
+        }
+    }
+}
+
 // ------------------------------------------------------------------ mapping
 
 /// Maps every geometric entity of `file` (REQ-IO.CAD.STEP.GEOM-001..005). `header` is the
@@ -652,21 +688,7 @@ fn map_selected(
     opts: &GeomOptions,
     include: impl Fn(Kind) -> bool,
 ) -> GeomMap {
-    let ctx = context_table(file, header);
-    let assigned = assign_contexts(file, &ctx);
-    // Units for entities no representation reaches: those of all 3D contexts, if they agree.
-    let mut fallback: Option<Units> = None;
-    let mut agree = true;
-    for (units, dim) in ctx.values() {
-        if let (Some(u), 3) = (units, *dim) {
-            match fallback {
-                None => fallback = Some(*u),
-                Some(f) if f == *u => {}
-                Some(_) => agree = false,
-            }
-        }
-    }
-    let fallback = if agree { fallback } else { None };
+    let scope = Scope::new(file, header);
 
     let mut out = GeomMap::default();
     for (&n, inst) in &file.data {
@@ -674,12 +696,7 @@ fn map_selected(
         if kind == Kind::Other || !include(kind) {
             continue;
         }
-        let units = match assigned.get(&n) {
-            Some(Assign::Param) => continue,
-            Some(Assign::One { units }) => Ok(*units),
-            Some(Assign::Conflict) => Err(SkipReason::ContextConflict),
-            None => fallback.ok_or(SkipReason::NoContext),
-        };
+        let Some(units) = scope.units(n) else { continue };
         let result = match units {
             Ok(units) => map_one(file, inst, kind, units, opts, &mut out).map_err(Fail::reason),
             Err(r) => Err(r),

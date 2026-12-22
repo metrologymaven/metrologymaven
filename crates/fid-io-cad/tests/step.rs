@@ -8,19 +8,21 @@ use fid_canon::{CValue, Digest as CanonDigest};
 use fid_geo_cad::{Body, TopologyId};
 use fid_geo_frame::Rigid;
 use fid_io_cad::doc::{self, CadDoc};
-use fid_io_cad::step::import_command;
+use fid_io_cad::step::{import_command, number};
 use fid_io_reg::env::import::{
     register_import_events, BlobSink, ImportEnv, ImportError, ImportParams, ImportRun, MemoryBlobs, PreparedImport,
 };
 use fid_io_reg::prov::{PrincipalCommit, PrincipalKind};
 use fid_io_reg::roots::{RootAccess, RootId, RootSet};
-use fid_io_reg::{Principal, Registry};
-use fid_io_step::brep::{build_brep, number, BrepOptions};
+use fid_io_reg::{Budget, LimitRequest, Principal, Registry};
+use fid_io_step::{build_bodies, BrepOptions};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, Tree, Uuid};
 use fid_types::Digest;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step")
@@ -38,6 +40,9 @@ impl Bench {
         let mut roots = RootSet::new();
         for part in ["brep", "asm", "hdr", "cmd"] {
             roots.insert(RootId::new(part).unwrap(), RootAccess::Import, fixtures().join(part));
+        }
+        for part in ["occt", "hand"] {
+            roots.insert(RootId::new(part).unwrap(), RootAccess::Import, fixtures().join("brep").join(part));
         }
         let mut reg = Registry::new();
         fid_io_cad::register(&mut reg).unwrap();
@@ -150,7 +155,9 @@ fn a_placed_body_is_the_body_somewhere_else() {
     for name in ["cube_ap242", "block_with_hole", "variants"] {
         let file = fid_io_step::parse(&std::fs::read(fixtures().join(format!("brep/{name}.stp"))).unwrap()).unwrap();
         let header = fid_io_step::resolve_header(&file, &Default::default()).unwrap();
-        for made in build_brep(&file, &header, &BrepOptions::new([7; 32])).unwrap().bodies {
+        let mut budget = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+        let built = build_bodies(&file, &header, &BrepOptions::default(), &|_| [7; 16], &mut budget, &|| false);
+        for made in built.unwrap().bodies {
             let body = made.body;
             let moved = doc::placed(&body, &there).unwrap();
             assert_eq!(moved.ids(), body.ids(), "{name}");
@@ -173,4 +180,163 @@ fn a_placed_body_is_the_body_somewhere_else() {
         }
     }
     assert!(kinds.len() >= 3 && kinds.contains("nurbs"), "{kinds:?}");
+}
+
+/// The number `key` of the part `name` in the reference that the program that wrote the parts gave.
+fn reference(of: &CValue, name: &str, key: &str) -> Vec<f64> {
+    let CValue::Obj(parts) = of else { panic!("reference") };
+    let CValue::Obj(part) = &parts[name] else { panic!("{name}") };
+    match &part[key] {
+        CValue::Num(n) => vec![*n],
+        CValue::Arr(a) => a.iter().map(|v| if let CValue::Num(n) = v { *n } else { panic!("{key}") }).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The whole command over parts of an independent CAD kernel (`brep/occt/README.md`): every solid is an
+/// element, with the faces and the size that kernel gives, and nothing is left out.
+#[test]
+fn parts_of_another_cad_kernel_are_imported_whole() {
+    let text = std::fs::read(fixtures().join("brep/occt/reference.json")).unwrap();
+    let all = fid_canon::parse(&text).unwrap();
+    let CValue::Obj(parts) = &all else { panic!("reference") };
+    let names: Vec<&String> = parts.keys().collect();
+    assert_eq!(names.len(), 60);
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some(name) = names.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut bench = Bench::new(ONE);
+                    let plan = bench.prepare(&format!("root://occt/{name}.stp")).unwrap();
+                    let number = |key: &str| reference(&all, name, key);
+                    let made = bench.payloads(&plan);
+                    assert_eq!(made.len() as f64, number("solids")[0].max(1.0), "{name}");
+                    let faces: usize = made.iter().map(|m| m.1.faces().len()).sum();
+                    assert_eq!(faces as f64, number("faces")[0], "{name}");
+                    assert!(made.iter().all(|m| m.0.missing_faces == 0), "{name}");
+                    assert_eq!(plan.report().dropped_total(), 0, "{name}");
+                    // The kernel cannot tell the inside of these faces. The answer says so, and gives no
+                    // size of a part of a torus rather than that of the whole torus.
+                    let unknown = plan.report().warnings().iter().any(|w| w.code.as_str() == "face_inside_undecided");
+                    let whole = ["sphere", "sphere_tilted", "hollow_sphere", "torus"].contains(&name.as_str());
+                    let part = ["torus_cut", "torus_part"].contains(&name.as_str());
+                    assert_eq!(unknown, whole || part, "{name}");
+                    if part {
+                        assert_eq!(plan.size(0).unwrap().extent, None, "{name}");
+                    } else if made.len() == 1 {
+                        let size = plan.size(0).unwrap().extent.unwrap();
+                        let (lo, hi) = (number("min"), number("max"));
+                        // The size is in the unit of the file, the reference in millimetres.
+                        let unit = &plan.report().metadata()[&fid_io_reg::Code::new("unit").unwrap()];
+                        let mm = [("mm", 1.0), ("in", 25.4), ("m", 1e3)];
+                        let mm = mm.iter().find(|u| *unit.text() == fid_io_reg::UntrustedText::new(u.0)).unwrap().1;
+                        for k in 0..3 {
+                            let want = hi[k] - lo[k];
+                            // The reference has its box larger by 1e-7 mm on every side.
+                            assert!((size[k] * mm - want).abs() <= 1e-6 * want.max(1.0), "{name} {size:?}");
+                        }
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// The files made by hand, each with one trap (`brep/hand/make_cases.py`).
+#[test]
+fn files_with_one_trap_each_are_imported_or_refused_with_the_reason() {
+    let mut names: Vec<String> = std::fs::read_dir(fixtures().join("brep/hand"))
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().into_string().unwrap().strip_suffix(".stp").map(String::from))
+        .collect();
+    names.sort();
+    let mut seen = Vec::new();
+    for name in &names {
+        let mut bench = Bench::new(ONE);
+        seen.push(match bench.prepare(&format!("root://hand/{name}.stp")) {
+            Ok(plan) => {
+                let made = bench.payloads(&plan);
+                let missing: u64 = made.iter().map(|m| m.0.missing_faces).sum();
+                (name.as_str(), made.iter().map(|m| m.1.faces().len()).sum(), missing, "")
+            }
+            Err(e) => (name.as_str(), 0, 0, e.code()),
+        });
+    }
+    assert_eq!(
+        seen,
+        [
+            ("block_with_hole", 7, 0, ""),
+            ("cone_vertex_loop", 2, 0, ""),
+            ("conics", 1, 0, ""),
+            ("cube_ap242", 6, 0, ""),
+            ("faceted", 6, 0, ""),
+            ("loop_apart", 1, 1, ""),
+            ("metres", 6, 0, ""),
+            ("non_manifold", 3, 0, ""),
+            ("offsets", 3, 0, ""),
+            ("open_loop", 2, 0, ""),
+            ("skipped_surface", 5, 1, ""),
+            ("sphere_poles", 1, 0, ""),
+            ("spline_seam", 1, 0, ""),
+            ("swept_lines", 4, 0, ""),
+            ("unsewn", 6, 0, ""),
+            ("void", 12, 0, ""),
+            ("wires", 0, 0, "step_no_body"),
+        ]
+    );
+}
+
+/// `n` cubes in one file: the entities of one, again and again under other numbers.
+fn cubes(n: usize) -> String {
+    let one = std::fs::read_to_string(fixtures().join("brep/cube_ap242.stp")).unwrap();
+    let (head, rest) = one.split_once("DATA;").unwrap();
+    let (data, tail) = rest.split_once("ENDSEC;").unwrap();
+    let mut out = format!("{head}DATA;");
+    for i in 0..n {
+        let mut parts = data.split('#');
+        out.push_str(parts.next().unwrap());
+        for part in parts {
+            let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+            let number: usize = part[..digits].parse().unwrap();
+            out.push_str(&format!("#{}{}", number + i * 10_000, &part[digits..]));
+        }
+    }
+    out + "ENDSEC;" + tail
+}
+
+/// Cancelled in the middle of the work, an import stops soon and has nothing to commit.
+#[test]
+fn a_cancelled_import_stops_between_bodies() {
+    let dir = std::env::temp_dir().join(format!("fid-io-cad-cancel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("many.stp"), cubes(600)).unwrap();
+    let mut bench = Bench::new(ONE);
+    bench.roots.insert(RootId::new("many").unwrap(), RootAccess::Import, dir.clone());
+    let run = |after: Option<Duration>| {
+        let flag = AtomicBool::new(false);
+        let begun = Instant::now();
+        std::thread::scope(|s| {
+            if let Some(after) = after {
+                let flag = &flag;
+                s.spawn(move || {
+                    std::thread::sleep(after);
+                    flag.store(true, Ordering::SeqCst);
+                });
+            }
+            let mut env = bench.env(&bench.tree);
+            env.cancel = Some(&flag);
+            let made = import_command().unwrap().prepare(&env, &ImportParams::new("root://many/many.stp"), None);
+            (made.map(|p| p.report().entity_counts().len()).map_err(|e| e.code().to_string()), begun.elapsed())
+        })
+    };
+    let (whole, takes) = run(None);
+    assert!(whole.is_ok(), "{whole:?}");
+    for part in [4, 2] {
+        let after = takes / part;
+        let (made, ended) = run(Some(after));
+        assert_eq!(made, Err("cancelled".into()));
+        assert!(ended < after + Duration::from_secs(2), "{ended:?} of {takes:?}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

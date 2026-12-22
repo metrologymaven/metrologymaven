@@ -1,264 +1,386 @@
-//! Edges: the curve, its parameter range between the two vertices, and pcurves.
+//! The curve of an edge: resolved to a GEO definition, with the parameter range between its
+//! two vertices (IO.CAD.STEP.BREP, Design: direction and range of an edge).
 
 use core::f64::consts::TAU;
 
-use fid_geo_cad::topo::{Curve2 as TopoCurve2, CurveDef, CurveParams};
-use fid_geo_nurbs::{invert_curve, Curve, InvertError, NurbsCurve};
+use fid_geo_cad::{CurveDef, CurveParams, Frame};
+use fid_geo_nurbs::{
+    invert_curve, AnalyticError, Circle, Curve, Ellipse, InvertError, Line, NurbsCurve, NurbsCurveParts, Placement,
+};
 
-use super::{frame, Cause, Stop, Walk};
-use crate::geom::read::{arg, arity, boolean, reference};
-use crate::geom::{Curve2, CurveRef, Fail};
+use super::Cause;
+use crate::geom::curve::{curve, MAX_BASIS_DEPTH};
+use crate::geom::place::{axis2_3d, axpy, sub};
+use crate::geom::read::{arg, arity, get, real, reference};
+use crate::geom::{classify, CurveRef, Fail, Kind, Units};
+use crate::P21File;
 
-/// Curves followed from a trimmed or surface curve to the one that carries the geometry.
-const MAX_CURVE_DEPTH: usize = 8;
+/// Two vertices of one edge closer than this are one point: the edge goes once round.
+const SAME_POINT_M: f64 = 1e-9;
+/// An edge whose ends are closer than this along its curve has no length.
+const NO_LENGTH_M: f64 = 1e-12;
 
-/// An `edge_curve`, as a GEO edge running along its curve.
+/// The geometry of an edge curve, untrimmed.
 #[derive(Debug, Clone)]
-pub(super) struct EdgeRec {
+pub(crate) enum Shape {
+    Line(Line),
+    Circle(Circle),
+    Ellipse(Ellipse),
+    Nurbs(NurbsCurve),
+    /// `C + f (t^2 X + 2 t Y)`.
+    Parabola {
+        place: Placement,
+        focal: f64,
+    },
+    /// `C + a cosh t X + b sinh t Y`.
+    Hyperbola {
+        place: Placement,
+        a: f64,
+        b: f64,
+    },
+}
+
+/// A resolved edge curve; `reversed` when a trimmed curve on the way runs against its basis.
+#[derive(Debug, Clone)]
+pub(crate) struct EdgeShape {
+    pub shape: Shape,
+    pub reversed: bool,
+}
+
+/// An edge curve over its range. The edge runs from `range[0]` to `range[1]`; `swapped` when
+/// that is from the second vertex to the first.
+#[derive(Debug, Clone)]
+pub(crate) struct Ranged {
     pub curve: CurveDef,
-    /// Vertex entity numbers at the start and end of the range.
-    pub start: u64,
-    pub end: u64,
     pub range: [f64; 2],
-    /// True when the STEP edge runs against the curve.
-    pub flipped: bool,
-    /// The largest distance from a vertex to the curve's end there.
-    pub off_curve_m: Option<f64>,
-    /// GEO parameter over STEP parameter, when pcurves can be used.
-    pub param_factor: Option<f64>,
-    /// The pcurves given with the curve; empty for a seam.
-    pub pcurves: Vec<u64>,
-    /// What is needed to bound the edge in a direction.
-    pub bend: Bend,
+    pub swapped: bool,
 }
 
-/// A superset of an edge, for bounding it.
+/// What came of ranging an edge.
 #[derive(Debug, Clone)]
-pub(super) struct Bend {
-    points: Vec<[f64; 3]>,
-    radius: f64,
+pub(crate) enum Range {
+    Edge(Box<Ranged>),
+    /// The two ends are one point of the curve: a pole, or an edge without length.
+    NoLength,
 }
 
-impl Bend {
-    /// Bounds of `p . d` over the edge.
-    pub fn extent(&self, d: [f64; 3]) -> (f64, f64) {
-        let r = self.radius * dot(d, d).sqrt();
-        self.points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |b, &p| {
-            let x = dot(p, d);
-            super::widen(super::widen(b, x - r), x + r)
-        })
-    }
+pub(crate) fn frame_of(p: &Placement) -> Frame {
+    Frame { origin: p.origin(), axis: p.axis(), ref_dir: p.ref_dir() }
 }
 
-pub(super) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let s = a[0] * b[0] + a[1] * b[1];
-    s + a[2] * b[2]
+pub(crate) fn dist(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let e = sub(a, b);
+    let n = fid_num::f::hypot(e[0], e[1]).and_then(|h| fid_num::f::hypot(h, e[2]));
+    n.unwrap_or(f64::INFINITY)
 }
 
-pub(super) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    dot(d, d).sqrt()
+fn sqrt(x: f64) -> Result<f64, Cause> {
+    fid_num::f::sqrt(x).map_err(|_| Cause::EdgeRange)
 }
 
-/// What follows from an edge's curve entity.
-struct Basis<'g> {
-    curve: &'g CurveRef,
-    /// False when a `trimmed_curve` runs against its basis.
-    forward: bool,
-    trimmed: bool,
-    pcurves: Vec<u64>,
-}
-
-impl<'a> Walk<'a> {
-    /// The point of a `vertex_point`.
-    pub(super) fn vertex_point(&self, n: u64) -> Result<[f64; 3], Stop> {
-        let (name, p) = self.record(n)?;
-        if name != "VERTEX_POINT" {
-            return Err(Fail::Malformed { at: n, what: "expected_vertex_point" }.into());
-        }
-        arity(p, 2, n)?;
-        let point = reference(arg(p, 1, n)?, n)?;
-        self.geom.points.get(&point).copied().ok_or_else(|| self.missing(point, n))
-    }
-
-    /// The edge `n`, built once.
-    pub(super) fn edge(&mut self, n: u64, tol: f64) -> Result<EdgeRec, Stop> {
-        if let Some(known) = self.edges.get(&n) {
-            return known.clone().map_err(Stop::Omit);
-        }
-        let made = match self.make_edge(n, tol) {
-            Ok(e) => Ok(e),
-            Err(Stop::Omit(c)) => Err(c),
-            Err(e) => return Err(e),
-        };
-        self.edges.insert(n, made.clone());
-        made.map_err(Stop::Omit)
-    }
-
-    /// Follows surface curves and trimmed curves down to a line, conic or B-spline.
-    fn basis(&self, curve: u64, edge: u64) -> Result<Basis<'a>, Stop> {
-        let geom = self.geom;
-        let mut out: Option<(bool, bool, Vec<u64>)> = None;
-        let mut at = curve;
-        for _ in 0..MAX_CURVE_DEPTH {
-            let Some(c) = geom.curves.get(&at) else { return Err(self.missing(at, edge)) };
-            let (forward, trimmed, pcurves) = out.take().unwrap_or((true, false, Vec::new()));
-            out = Some(match c {
-                CurveRef::Surface { curve_3d, associated, seam, .. } => {
-                    at = *curve_3d;
-                    (forward, trimmed, if *seam { Vec::new() } else { associated.clone() })
+/// Follows trimmed and surface curves from entity `n` to the curve that carries the geometry.
+pub(crate) fn resolve(file: &P21File, n: u64, units: Units) -> Result<EdgeShape, Fail> {
+    let mut at = n;
+    let mut reversed = false;
+    for _ in 0..MAX_BASIS_DEPTH {
+        let inst = get(file, at)?;
+        let kind = classify(inst);
+        if let [(name, p)] = inst.parts.as_slice() {
+            let conic = |count: usize| -> Result<Placement, Fail> {
+                arity(p, count, at)?;
+                Ok(axis2_3d(file, reference(arg(p, 1, at)?, at)?, units)?.placement)
+            };
+            let size = |i: usize| -> Result<f64, Fail> {
+                let v = real(arg(p, i, at)?, at)? * units.length;
+                if v > 0.0 && v.is_finite() {
+                    Ok(v)
+                } else {
+                    Err(Fail::Malformed { at, what: "conic_size" })
                 }
-                CurveRef::Trimmed(t) => {
-                    at = t.basis;
-                    (forward == t.sense, true, pcurves)
+            };
+            match name.as_str() {
+                "PARABOLA" => {
+                    let place = conic(3)?;
+                    return Ok(EdgeShape { shape: Shape::Parabola { place, focal: size(2)? }, reversed });
                 }
-                curve => return Ok(Basis { curve, forward, trimmed, pcurves }),
-            });
+                "HYPERBOLA" => {
+                    let place = conic(4)?;
+                    return Ok(EdgeShape { shape: Shape::Hyperbola { place, a: size(2)?, b: size(3)? }, reversed });
+                }
+                _ => {}
+            }
         }
-        Err(Stop::Omit(Cause::GeometrySkipped { at: curve }))
+        if matches!(kind, Kind::Unsupported) {
+            return Err(Fail::Unsupported { at });
+        }
+        let shape = match curve(file, inst, kind, units)? {
+            CurveRef::Line { line, .. } => Shape::Line(line),
+            CurveRef::Circle(c) => Shape::Circle(c),
+            CurveRef::Ellipse(e) => Shape::Ellipse(e),
+            CurveRef::Nurbs(c) | CurveRef::Polyline(c) => Shape::Nurbs(c),
+            CurveRef::Trimmed(t) => {
+                at = t.basis;
+                reversed ^= !t.sense;
+                continue;
+            }
+            CurveRef::Surface { curve_3d, .. } => {
+                at = curve_3d;
+                continue;
+            }
+        };
+        return Ok(EdgeShape { shape, reversed });
     }
+    Err(Fail::Unsupported { at })
+}
 
-    fn make_edge(&self, n: u64, tol: f64) -> Result<EdgeRec, Stop> {
-        let (name, p) = self.record(n)?;
-        match name {
-            "EDGE_CURVE" => {}
-            "EDGE" | "SUBEDGE" => return Err(Stop::Omit(Cause::UnsupportedTopology { at: n })),
-            _ => return Err(Fail::Malformed { at: n, what: "expected_edge_curve" }.into()),
+fn nurbs(c: NurbsCurve) -> Result<CurveDef, Cause> {
+    CurveDef::nurbs(c).map_err(|_| Cause::GeometryInvalid)
+}
+
+fn analytic(p: CurveParams) -> Result<CurveDef, Cause> {
+    CurveDef::analytic(p).map_err(|_| Cause::GeometryInvalid)
+}
+
+/// The range of `edge` from vertex point `p` to vertex point `q`. `one_vertex` when both are the
+/// same vertex; `same_sense` is the flag of the `edge_curve`; points within `tol` of an end of a
+/// B-spline are that end.
+pub(crate) fn range(
+    edge: &EdgeShape,
+    p: [f64; 3],
+    q: [f64; 3],
+    one_vertex: bool,
+    same_sense: bool,
+    tol: f64,
+) -> Result<Range, Cause> {
+    let forward = same_sense != edge.reversed;
+    let closed = one_vertex || dist(p, q) <= SAME_POINT_M;
+    let (a, b) = if forward { (p, q) } else { (q, p) };
+    match &edge.shape {
+        Shape::Line(l) => {
+            let t = |x| l.invert(x).map(|f| f.t).map_err(|_| Cause::EdgeRange);
+            let def = analytic(CurveParams::Line { frame: frame_of(l.placement()) })?;
+            Ok(ordered(def, t(p)?, t(q)?))
         }
-        arity(p, 5, n)?;
-        let v1 = reference(arg(p, 1, n)?, n)?;
-        let v2 = reference(arg(p, 2, n)?, n)?;
-        let curve = reference(arg(p, 3, n)?, n)?;
-        let same = boolean(arg(p, 4, n)?, n)?;
-        let (p1, p2) = (self.vertex_point(v1)?, self.vertex_point(v2)?);
-        let basis = self.basis(curve, n)?;
-        let flipped = same != basis.forward;
-        let (start, end, a, b) = if flipped { (v2, v1, p2, p1) } else { (v1, v2, p1, p2) };
-        let skipped = |_: fid_geo_cad::topo::GeomError| Stop::Omit(Cause::GeometrySkipped { at: curve });
-        let bad_range = Stop::Omit(Cause::EdgeRange { at: n });
-        let conic = |t: (f64, f64)| {
-            if start == end {
-                [t.0, t.0 + TAU]
-            } else if t.1 > t.0 {
-                [t.0, t.1]
-            } else {
-                [t.0, t.1 + TAU]
-            }
-        };
-        let foot = |r: Result<fid_geo_nurbs::CurveFoot, fid_geo_nurbs::AnalyticError>| {
-            r.map(|f| f.t).map_err(|_| Stop::Omit(Cause::EdgeRange { at: n }))
-        };
-        let (def, range, factor, bend) = match basis.curve {
-            CurveRef::Line { line, magnitude_m } => {
-                let def = CurveDef::analytic(CurveParams::Line { frame: frame(line.placement()) }).map_err(skipped)?;
-                let range = [foot(line.invert(a))?, foot(line.invert(b))?];
-                (def, range, Some(*magnitude_m), Bend { points: vec![a, b], radius: 0.0 })
-            }
-            CurveRef::Circle(c) => {
-                let params = CurveParams::Circle { frame: frame(c.placement()), radius: c.radius() };
-                let range = conic((foot(c.invert(a))?, foot(c.invert(b))?));
-                let bend = Bend { points: vec![c.placement().origin()], radius: c.radius() };
-                (CurveDef::analytic(params).map_err(skipped)?, range, self.angle, bend)
-            }
-            CurveRef::Ellipse(e) => {
-                let (semi_axis_1, semi_axis_2) = e.semi_axes();
-                let params = CurveParams::Ellipse { frame: frame(e.placement()), semi_axis_1, semi_axis_2 };
-                let range = conic((foot(e.invert(a))?, foot(e.invert(b))?));
-                let radius = if semi_axis_1 > semi_axis_2 { semi_axis_1 } else { semi_axis_2 };
-                let bend = Bend { points: vec![e.placement().origin()], radius };
-                (CurveDef::analytic(params).map_err(skipped)?, range, self.angle, bend)
-            }
-            CurveRef::Nurbs(c) | CurveRef::Polyline(c) => {
-                let Some(range) = nurbs_range(c, a, b, start == end, tol) else { return Err(bad_range) };
-                let bend = Bend { points: c.ctrl().to_vec(), radius: 0.0 };
-                (CurveDef::nurbs(c.clone()).map_err(skipped)?, range, Some(1.0), bend)
-            }
-            CurveRef::Trimmed(_) | CurveRef::Surface { .. } => {
-                return Err(Stop::Omit(Cause::GeometrySkipped { at: curve }))
-            }
-        };
-        if !(range[0].is_finite() && range[1].is_finite() && range[0] < range[1]) {
-            return Err(bad_range);
+        Shape::Circle(c) => {
+            let def = analytic(CurveParams::Circle { frame: frame_of(c.placement()), radius: c.radius() })?;
+            turn(def, a, b, closed, !forward, c.radius(), |x| c.invert(x).map(|f| f.t))
         }
-        let off = [(range[0], a), (range[1], b)]
-            .into_iter()
-            .map(|(t, q)| curve_at(&def, t).map(|p| distance(p, q)))
-            .try_fold(0.0f64, |m, d| d.map(|d| if d > m { d } else { m }));
-        Ok(EdgeRec {
-            curve: def,
-            start,
-            end,
-            range,
-            flipped,
-            off_curve_m: off,
-            // A trimmed curve against its basis runs its parameter backwards.
-            param_factor: factor.filter(|f| f.is_finite() && *f > 0.0 && (!basis.trimmed || basis.forward)),
-            pcurves: basis.pcurves,
-            bend,
-        })
+        Shape::Ellipse(e) => {
+            let (s1, s2) = e.semi_axes();
+            let def =
+                analytic(CurveParams::Ellipse { frame: frame_of(e.placement()), semi_axis_1: s1, semi_axis_2: s2 })?;
+            turn(def, a, b, closed, !forward, s1.max(s2), |x| e.invert(x).map(|f| f.t))
+        }
+        Shape::Nurbs(c) => spline(c, a, b, closed, !forward, tol),
+        Shape::Parabola { place, focal } => {
+            let y = |x| place.to_local(x).map(|l| l[1]).map_err(|_| Cause::EdgeRange);
+            let (t0, t1) = (y(p)? / (2.0 * focal), y(q)? / (2.0 * focal));
+            let (lo, hi) = if t0 <= t1 { (t0, t1) } else { (t1, t0) };
+            let at = |x: f64, y: f64| local(place, x, y);
+            let ctrl = vec![
+                at(focal * lo * lo, 2.0 * focal * lo),
+                at(focal * lo * hi, focal * (lo + hi)),
+                at(focal * hi * hi, 2.0 * focal * hi),
+            ];
+            conic_arc(ctrl, None, t0 > t1)
+        }
+        Shape::Hyperbola { place, a: sa, b: sb } => {
+            let y = |x| place.to_local(x).map(|l| l[1]).map_err(|_| Cause::EdgeRange);
+            let (s0, s1) = (y(p)? / sb, y(q)? / sb);
+            let swapped = s0 > s1;
+            let (s0, s1) = if swapped { (s1, s0) } else { (s0, s1) };
+            let (c0, c1) = (sqrt(1.0 + s0 * s0)?, sqrt(1.0 + s1 * s1)?);
+            // cosh of the difference of the two parameters, and of its half.
+            let full = c0 * c1 - s0 * s1;
+            let d = full + 1.0;
+            let w = sqrt(d / 2.0)?;
+            let at = |x: f64, y: f64| local(place, x, y);
+            let ctrl = vec![at(sa * c0, sb * s0), at(sa * (c0 + c1) / d, sb * (s0 + s1) / d), at(sa * c1, sb * s1)];
+            conic_arc(ctrl, Some(vec![1.0, w, 1.0]), swapped)
+        }
     }
 }
 
-fn curve_at(c: &CurveDef, t: f64) -> Option<[f64; 3]> {
-    match (c.as_analytic(), c.as_nurbs()) {
-        (Some(a), _) => a.eval(t, 0).ok().map(|d| d.p),
-        (None, Some(n)) => n.eval(t, 0).ok().map(|d| d.p),
-        (None, None) => None,
-    }
+fn local(place: &Placement, x: f64, y: f64) -> [f64; 3] {
+    axpy(axpy(place.origin(), x, place.ref_dir()), y, place.y_dir())
 }
 
-/// The range of a B-spline curve from `a` to `b`: an end of the curve that lies within `tol` of
-/// its vertex is taken as it is, anything else is the closest point. `None` when the closest
-/// point cannot be found or the range is not increasing (an edge across the seam of a closed
-/// curve, which one increasing range cannot express).
-fn nurbs_range(c: &NurbsCurve, a: [f64; 3], b: [f64; 3], closed: bool, tol: f64) -> Option<[f64; 2]> {
-    let (lo, hi) = c.domain();
-    let near = |t: f64, q: [f64; 3]| c.eval(t, 0).is_ok_and(|d| distance(d.p, q) <= tol);
-    let foot = |q| match invert_curve(c, q) {
-        Ok(r) => Some(r.t),
-        Err(InvertError::NonConvergence { best }) => Some(best.t),
-        Err(_) => None,
+/// A quadratic Bezier arc over `[0, 1]`.
+fn conic_arc(ctrl: Vec<[f64; 3]>, weights: Option<Vec<f64>>, swapped: bool) -> Result<Range, Cause> {
+    if let [a, _, b] = ctrl.as_slice() {
+        if dist(*a, *b) <= NO_LENGTH_M {
+            return Ok(Range::NoLength);
+        }
+    }
+    let c = NurbsCurve::new(NurbsCurveParts {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+        ctrl,
+        weights,
+        periodic: false,
+    })
+    .map_err(|_| Cause::GeometryInvalid)?;
+    Ok(Range::Edge(Box::new(Ranged { curve: nurbs(c)?, range: [0.0, 1.0], swapped })))
+}
+
+/// The range between two parameters of an open curve in metres; its direction comes from them.
+fn ordered(curve: CurveDef, t0: f64, t1: f64) -> Range {
+    if (t1 - t0).abs() <= NO_LENGTH_M {
+        return Range::NoLength;
+    }
+    let swapped = t0 > t1;
+    let range = if swapped { [t1, t0] } else { [t0, t1] };
+    Range::Edge(Box::new(Ranged { curve, range, swapped }))
+}
+
+/// The range on a circle or an ellipse from `a` counterclockwise to `b`.
+fn turn(
+    curve: CurveDef,
+    a: [f64; 3],
+    b: [f64; 3],
+    closed: bool,
+    swapped: bool,
+    size: f64,
+    invert: impl Fn([f64; 3]) -> Result<f64, AnalyticError>,
+) -> Result<Range, Cause> {
+    let t0 = invert(a).map_err(|_| Cause::EdgeRange)?;
+    let t1 = if closed {
+        t0 + TAU
+    } else {
+        let t = invert(b).map_err(|_| Cause::EdgeRange)?;
+        if t <= t0 {
+            t + TAU
+        } else {
+            t
+        }
     };
-    if closed {
-        // The seam vertex; a vertex elsewhere on the closed curve is off both ends, and is
-        // reported as a vertex off its curve.
-        return Some([lo, hi]);
+    if (t1 - t0) * size <= NO_LENGTH_M {
+        return Ok(Range::NoLength);
     }
-    let t0 = if near(lo, a) { lo } else { foot(a)? };
-    let t1 = if near(hi, b) { hi } else { foot(b)? };
-    (t0 < t1).then_some([t0, t1])
+    Ok(Range::Edge(Box::new(Ranged { curve, range: [t0, t1], swapped })))
 }
 
-/// A mapped pcurve as a GEO pcurve over the edge's own parameter: `factor` is the edge's GEO
-/// parameter over its STEP parameter. A B-spline whose domain meets the edge's range within
-/// `tol` at both ends is stretched onto it, so that rounding never puts an end outside.
-pub(super) fn pcurve(c: &Curve2, factor: f64, range: [f64; 2], tol: f64) -> Option<TopoCurve2> {
-    match c {
-        Curve2::Line { origin, vector } => TopoCurve2::line(*origin, [vector[0] / factor, vector[1] / factor]).ok(),
-        Curve2::Conic { .. } => None,
-        Curve2::Nurbs(n) => {
-            let (lo, hi) = n.domain();
-            let (a, b) = (lo * factor, hi * factor);
-            let mut parts = n.clone().into_parts();
-            if (a - range[0]).abs() <= tol && (b - range[1]).abs() <= tol {
-                let (w, r) = (hi - lo, range[1] - range[0]);
-                for k in &mut parts.knots {
-                    *k = if *k <= lo {
-                        range[0]
-                    } else if *k >= hi {
-                        range[1]
-                    } else {
-                        range[0] + ((*k - lo) / w) * r
-                    };
-                }
-            } else if a <= range[0] && range[1] <= b {
-                for k in &mut parts.knots {
-                    *k *= factor;
-                }
-            } else {
-                return None;
-            }
-            TopoCurve2::nurbs(NurbsCurve::new(parts).ok()?).ok()
+/// The parameter of the point of `c` closest to `x`, certified or not: a gap that is left shows
+/// in the validation of the body.
+fn nearest(c: &NurbsCurve, x: [f64; 3]) -> Result<f64, Cause> {
+    match invert_curve(c, x) {
+        Ok(i) => Ok(i.t),
+        Err(InvertError::NonConvergence { best }) => Ok(best.t),
+        Err(_) => Err(Cause::EdgeRange),
+    }
+}
+
+fn point(c: &NurbsCurve, t: f64) -> Result<[f64; 3], Cause> {
+    c.eval(t, 0).map(|d| d.p).map_err(|_| Cause::EdgeRange)
+}
+
+fn spline(c: &NurbsCurve, a: [f64; 3], b: [f64; 3], one: bool, swapped: bool, tol: f64) -> Result<Range, Cause> {
+    let (d0, d1) = c.domain();
+    let (c0, c1) = (point(c, d0)?, point(c, d1)?);
+    let closed = dist(c0, c1) <= tol;
+    let edge = |curve: NurbsCurve, range: [f64; 2], swapped: bool| -> Result<Range, Cause> {
+        Ok(Range::Edge(Box::new(Ranged { curve: nurbs(curve)?, range, swapped })))
+    };
+    if one {
+        if is_point(c) {
+            return Ok(Range::NoLength);
         }
+        if !closed {
+            return Err(Cause::EdgeRange);
+        }
+        if dist(a, c0) <= tol {
+            return edge(c.clone(), [d0, d1], swapped);
+        }
+        let t = nearest(c, a)?;
+        return edge(twice(c)?, [t, t + (d1 - d0)], swapped);
+    }
+    // The end of the domain that a vertex lies at; on a closed curve both ends are one point.
+    let end = |x: [f64; 3], first: bool| -> Result<f64, Cause> {
+        let (g0, g1) = (dist(x, c0), dist(x, c1));
+        if closed && (g0 <= tol || g1 <= tol) {
+            return Ok(if first { d0 } else { d1 });
+        }
+        if g0 <= tol && g0 <= g1 {
+            Ok(d0)
+        } else if g1 <= tol {
+            Ok(d1)
+        } else {
+            nearest(c, x)
+        }
+    };
+    let (t0, t1) = (end(a, true)?, end(b, false)?);
+    if t0 < t1 {
+        edge(c.clone(), [t0, t1], swapped)
+    } else if t0 == t1 {
+        Ok(Range::NoLength)
+    } else if closed {
+        edge(twice(c)?, [t0, t1 + (d1 - d0)], swapped)
+    } else {
+        // An open curve gives the direction by itself, whatever the flag says.
+        edge(c.clone(), [t1, t0], !swapped)
+    }
+}
+
+/// All control points are one point.
+fn is_point(c: &NurbsCurve) -> bool {
+    c.ctrl().first().is_some_and(|&p| c.ctrl().iter().all(|&q| dist(p, q) <= NO_LENGTH_M))
+}
+
+/// A closed clamped curve run through twice, over `[d0, d1 + (d1 - d0)]`. Exact: the second run
+/// has the control points of the first, its weights scaled so that they meet at the joint.
+fn twice(c: &NurbsCurve) -> Result<NurbsCurve, Cause> {
+    let p = c.clone().into_parts();
+    let (d0, d1) = c.domain();
+    let clamped = |k: &[f64], d: f64| k.iter().all(|&x| x == d);
+    let n = p.knots.len();
+    let (Some(head), Some(tail), Some(body)) =
+        (p.knots.get(..=p.degree), p.knots.get(n.saturating_sub(p.degree + 1)..), p.knots.get(p.degree + 1..))
+    else {
+        return Err(Cause::EdgeRange);
+    };
+    if !clamped(head, d0) || !clamped(tail, d1) {
+        return Err(Cause::EdgeRange);
+    }
+    let period = d1 - d0;
+    let mut knots: Vec<f64> = p.knots.iter().copied().take(n - 1).collect();
+    knots.extend(body.iter().map(|&k| k + period));
+    let mut ctrl = p.ctrl.clone();
+    ctrl.extend(p.ctrl.iter().skip(1));
+    let weights = match &p.weights {
+        None => None,
+        Some(w) => {
+            let (Some(first), Some(last)) = (w.first(), w.last()) else { return Err(Cause::EdgeRange) };
+            let scale = last / first;
+            Some(w.iter().copied().chain(w.iter().skip(1).map(|x| x * scale)).collect())
+        }
+    };
+    NurbsCurve::new(NurbsCurveParts { degree: p.degree, knots, ctrl, weights, periodic: false })
+        .map_err(|_| Cause::EdgeRange)
+}
+
+/// Points whose hull contains the edge.
+pub(crate) fn hull(curve: &CurveDef, range: [f64; 2], out: &mut Vec<[f64; 3]>) {
+    if let Some(c) = curve.as_nurbs() {
+        out.extend_from_slice(c.ctrl());
+        return;
+    }
+    let mut round = |f: &Frame, r: f64| {
+        for k in 0..3 {
+            for s in [-r, r] {
+                let mut p = f.origin;
+                p[k] += s;
+                out.push(p);
+            }
+        }
+    };
+    match curve.params() {
+        Some(CurveParams::Circle { frame, radius }) => round(frame, *radius),
+        Some(CurveParams::Ellipse { frame, semi_axis_1, semi_axis_2 }) => round(frame, semi_axis_1.max(*semi_axis_2)),
+        Some(CurveParams::Line { frame }) => {
+            for t in range {
+                out.push(axpy(frame.origin, t, frame.ref_dir));
+            }
+        }
+        None => {}
     }
 }

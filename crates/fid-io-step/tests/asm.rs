@@ -9,7 +9,7 @@ use fid_geo_frame::Rigid;
 use fid_io_reg::{Budget, LimitRequest, Principal, UntrustedText};
 use fid_io_step::asm::{IMPLICIT_PART, PLACEMENT_UNSUPPORTED};
 use fid_io_step::{
-    build_brep, parse, read_products, resolve_header, AsmError, BrepBuild, BrepOptions, HeaderOptions, ProductTree,
+    build_bodies, parse, read_products, resolve_header, AsmError, BrepBuild, BrepOptions, HeaderOptions, ProductTree,
 };
 
 fn text(name: &str) -> String {
@@ -25,7 +25,9 @@ fn read(text: &str) -> Result<(BrepBuild, ProductTree), AsmError> {
 fn read_within(text: &str, budget: &mut Budget) -> Result<(BrepBuild, ProductTree), AsmError> {
     let file = parse(text.as_bytes()).unwrap();
     let header = resolve_header(&file, &HeaderOptions::default()).unwrap();
-    let brep = build_brep(&file, &header, &BrepOptions::new([7; 32])).unwrap();
+    let mut own = Budget::new(Principal::Script, &LimitRequest::default()).unwrap();
+    let id = |n: u64| std::array::from_fn(|k| n.to_le_bytes().get(k).copied().unwrap_or(7));
+    let brep = build_bodies(&file, &header, &BrepOptions::default(), &id, &mut own, &|| false).unwrap();
     let bodies = brep.bodies.iter().map(|b| b.entity).collect();
     read_products(&file, &header, &bodies, budget).map(|t| (brep, t))
 }
@@ -77,7 +79,7 @@ fn ac1_two_uses_of_one_bolt() {
     // One body, in its own coordinates: the file's times 0.001.
     let solids = entities(&t, "MANIFOLD_SOLID_BREP");
     assert_eq!((&tree.parts[&plate].bodies, &tree.parts[&bolt].bodies), (&vec![solids[0]], &vec![solids[1]]));
-    let body = &brep.body(solids[1]).unwrap().body;
+    let body = &brep.bodies.iter().find(|b| b.entity == solids[1]).unwrap().body;
     let allowed = [-2.0 * 0.001, 2.0 * 0.001];
     assert!(body.vertices().iter().all(|v| allowed.contains(&v.point()[0]) && allowed.contains(&v.point()[1])));
     assert!(body.vertices().iter().any(|v| v.point()[2] == 8.0 * 0.001));

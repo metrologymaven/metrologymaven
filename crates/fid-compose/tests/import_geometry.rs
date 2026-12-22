@@ -586,7 +586,8 @@ fn a_step_file_is_imported_whole_or_not_at_all() {
 
     let made = commit(&base, "import.cad_step@1", &[("source", cube)]);
     assert_eq!(events(&base), before + 1);
-    assert_eq!(text_at(&made, &["metadata", "sandbox", "text"]).as_deref(), Some("none"), "{made:?}");
+    let said = |key: &str| text_at(&made, &["metadata", key, "text"]).unwrap();
+    assert_eq!([said("sandbox"), said("isolation")], ["none", "in_process"], "{made:?}");
     // A plate that holds one bolt twice.
     let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "asm/two_bolts.stp"))]);
     let count = |kind: &str| text_at(&made, &["entity_counts", kind]).unwrap();
@@ -595,6 +596,31 @@ fn a_step_file_is_imported_whole_or_not_at_all() {
     // A face that cannot be read is named with its number.
     let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/skipped_surface.stp"))]);
     assert!(list(&made, "dropped").iter().any(|d| text_at(d, &["kind"]).as_deref() == Some("cad.face")), "{made:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A file that is cut off or has other bytes in it leaves the project as it was.
+#[test]
+fn a_broken_step_file_changes_nothing() {
+    let base = start("import-step-broken");
+    let events = |base: &Path| journal_headers(&base.join("p")).len();
+    let before = events(&base);
+    let whole = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cad/step/brep/occt/plate_fillet.stp");
+    let whole = fs::read(whole).unwrap();
+    let mut wrong = whole.clone();
+    for (i, b) in wrong.iter_mut().enumerate().skip(4000) {
+        if i % 97 == 0 {
+            *b = b')';
+        }
+    }
+    for (name, bytes) in [("cut.stp", &whole[..whole.len() / 2]), ("wrong.stp", &wrong[..])] {
+        fs::write(base.join("in").join(name), bytes).unwrap();
+        let answer = call(&base, "import.cad_step@1", &[("source", s(&format!("root:src/{name}")))]);
+        assert_eq!(answer.outcome, Outcome::Failed, "{name}: {answer:?}");
+        let why = refusal(answer);
+        assert!(why.contains("malformed") || why.contains("truncated"), "{name}: {why}");
+    }
+    assert_eq!(events(&base), before);
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -625,6 +651,43 @@ fn a_body_without_one_of_its_faces_is_not_a_nominal() {
     let refused = refusal(call(&base, "compare.surface_cad@1", &params));
     assert!(refused.contains("cad_body_incomplete") && refused.contains("1 face"), "{refused}");
     assert_eq!(journal_headers(&base.join("p")).len(), before);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// The kernel cannot tell which part of the torus belongs to this body. The import names the face,
+/// and a comparison with it is refused: a distance to a part that is not there would look valid.
+#[test]
+fn a_face_whose_inside_is_unknown_is_named_and_never_compared_with() {
+    let base = start("import-undecided");
+    let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/occt/torus_cut.stp"))]);
+    let named = |w: &&V| text_at(w, &["code"]).as_deref() == Some("face_inside_undecided");
+    assert_eq!(list(&made, "warnings").iter().filter(named).count(), 1, "{made:?}");
+    let nominal = imported(&made);
+    // Two small squares outside the torus, on opposite sides: one is beside the part that is not there.
+    let mut points: Vec<Point> = Vec::new();
+    let mut triangles: Vec<[usize; 3]> = Vec::new();
+    for x in [25.0, -25.0] {
+        let a = points.len();
+        points.extend([[x, -1.0, -1.0], [x, 1.0, -1.0], [x, 1.0, 1.0], [x, -1.0, 1.0]]);
+        triangles.extend([[a, a + 1, a + 2], [a, a + 2, a + 3]]);
+    }
+    fs::write(base.join("in/sides.ply"), ply(&points, &triangles)).unwrap();
+    let mm = ("unit", s("mm"));
+    let actual = imported(&commit(&base, "import.mesh_ply@1", &[("source", s("root:src/sides.ply")), mm.clone()]));
+    let (still, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/still.stl"), stl(&still, &triangles)).unwrap();
+    let still = commit(&base, "import.mesh_stl@1", &[("source", s("root:src/still.stl")), mm]);
+    let alignment = align(&base, &imported(&still));
+    let params = [
+        ("actual", s(&actual)),
+        ("nominal", s(&nominal)),
+        ("alignment", s(&alignment)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.05)),
+        ("max_angle", V::Num(90.0)),
+    ];
+    let answer = call(&base, "compare.surface_cad@1", &params);
+    assert_eq!(answer.outcome, Outcome::Failed, "{answer:?}");
     fs::remove_dir_all(base).unwrap();
 }
 
