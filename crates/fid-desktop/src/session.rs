@@ -767,7 +767,7 @@ impl Session {
     }
 
     /// Shows what runs. A view is named only when it takes long. Returns whether that is news.
-    pub(crate) fn show_running(&mut self) -> bool {
+    pub fn show_running(&mut self) -> bool {
         // A cancel that came before the call began is asked again.
         for w in self.waiting.iter().filter(|w| w.cancelled) {
             self.worker.cancel(w.ticket);
@@ -1127,7 +1127,8 @@ impl Session {
         let alignment = made.and_then(|m| m.from.get(2)).map(ToString::to_string);
         lines.push(match alignment {
             Some(id) => {
-                let name = tree.label(&id).unwrap_or(id);
+                // The tree lists no alignments yet; the line with the inputs has the identifier.
+                let name = tree.label(&id).unwrap_or_else(|| say("desktop.details.alignment_unnamed", &Args::new()));
                 ("alignment", say("desktop.details.alignment_unknown", &Args::new().with_text("name", name)))
             }
             None => ("alignment", say("desktop.details.no_alignment", &Args::new())),
@@ -1899,7 +1900,8 @@ fn fill(
     Some(out)
 }
 
-/// Tree at the left; the 3D view over the results, and the problems with Why? behind them.
+/// The tree at the left with the details below it, which are always seen: they hold what a reader
+/// must know about a result. The 3D view over the results and the problems, with Why? behind them.
 fn default_layout() -> Result<DockTree, DesktopError> {
     let leaf = |id: &str| Ok::<_, DesktopError>(DockTree::single(panel(id)?));
     let split = |axis, ratio_bps, first, second| DockTree::Split {
@@ -1908,11 +1910,12 @@ fn default_layout() -> Result<DockTree, DesktopError> {
         first: Box::new(first),
         second: Box::new(second),
     };
-    let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?, panel(DETAILS_PANEL_ID)?];
+    let tabs = vec![panel(PROBLEMS_PANEL_ID)?, panel(WHY_PANEL_ID)?];
     let beside = DockTree::Leaf { tabs, active: 0 };
     let below = split(SplitAxis::Horizontal, 6500, leaf(RESULTS_PANEL_ID)?, beside);
     let main = split(SplitAxis::Vertical, 6800, leaf(VIEWPORT_PANEL_ID)?, below);
-    Ok(split(SplitAxis::Horizontal, 2600, leaf(TREE_PANEL_ID)?, main))
+    let left = split(SplitAxis::Vertical, 5000, leaf(TREE_PANEL_ID)?, leaf(DETAILS_PANEL_ID)?);
+    Ok(split(SplitAxis::Horizontal, 2600, left, main))
 }
 
 fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, DesktopError> {

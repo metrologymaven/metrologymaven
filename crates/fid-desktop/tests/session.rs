@@ -404,9 +404,14 @@ fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
         assert!(near * 100 >= a.len() / 4 * 98, "{near} of {}", a.len() / 4);
     }
     session.submit("journal.undo@1", obj(&[])).unwrap();
-    // The bar at the bottom shows the journal head, which has moved.
-    let view_only = |rgba: &[u8]| rgba[..1280 * 700 * 4].to_vec();
-    assert_eq!(view_only(&whole), view_only(&shot(&mut session, "clip-undone")));
+    // The details below the tree and the bar at the bottom show the journal head, which has moved.
+    let undone = shot(&mut session, "clip-undone");
+    let left = still(&mut session, &mut View3d::cpu(), [1280, 800]).frame.viewports[0].rect.x as usize;
+    let view_only = |rgba: &[u8]| -> Vec<u8> {
+        let rows = rgba.chunks(1280 * 4).take(700).enumerate();
+        rows.flat_map(|(y, row)| if y < 380 { row } else { &row[left * 4..] }).copied().collect()
+    };
+    assert!(view_only(&whole) == view_only(&undone), "the picture is not as it was");
 }
 
 #[test]
@@ -869,6 +874,14 @@ fn keys_of_scans_with_one_name_say_which_scan() {
         assert_eq!(line("missing"), "Without a value: 0 of 64 points");
         assert_eq!(line("alignment"), "Alignment: none, compared where the parts lie");
         assert!(line("decision").starts_with("Decision: none"));
+        // They are really in the picture: in the part of the panel that is seen, not in a tab behind.
+        let details = shown.frame.panels.iter().find(|(p, _)| p.as_str() == "viz.details").map(|(_, p)| p.body);
+        let body = details.expect("the details are seen");
+        for id in ["unit", "tolerance", "missing", "alignment", "decision"] {
+            let name = format!("viz.details/{id}");
+            let at = shown.frame.bounds.iter().find(|(w, _)| w.as_str() == name).unwrap().1;
+            assert!(at.y >= body.y && at.bottom() <= body.bottom(), "{id}: {at:?} in {body:?}");
+        }
     }
 }
 

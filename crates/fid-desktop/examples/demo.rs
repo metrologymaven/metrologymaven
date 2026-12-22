@@ -74,7 +74,8 @@ fn start_long(session: &mut Session) {
     let params = [("mesh", s(&mesh)), ("max_displacement", V::Num(0.00001)), ("iterations", V::Num(9999.))];
     session.open_form(&command, &params.map(|(k, v)| (k.to_string(), v)).into());
     session.key(Key::Enter, Mods::default());
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    std::thread::sleep(std::time::Duration::from_millis(3100));
+    session.show_running();
 }
 
 fn sheets(project: &Project, made: bool) -> Session {
