@@ -143,8 +143,18 @@ fn gauges_are_taken_over_from_a_list_with_their_origin() {
     let list_of = |v: &CValue, key: &str| list(v, &[key]).to_vec();
     let done = lab
         .ok("unc.import_instrument@1", &take(&format!("{m}CAL-001;hand_gauge;Other;0.01mm;2026-03-01;2027-09-01;\n")));
-    assert_eq!((list_of(&done, "added"), list_of(&done, "kept")), (vec![s("M-7")], vec![s("CAL-001")]));
     assert_eq!(lab.entries(), entries + 1);
+    assert_eq!((list_of(&done, "added"), list_of(&done, "kept")), (vec![s("M-7")], vec![s("CAL-001")]));
+    assert_eq!(list_of(&done, "differs"), [s("CAL-001")]);
+    let same = lab.ok("unc.import_instrument@1", &take(m));
+    assert_eq!((list_of(&same, "kept"), list_of(&same, "differs")), (vec![s("M-7")], vec![]));
+    // Also a row about a gauge that is there already has to make sense.
+    let said = lab.refused("unc.import_instrument@1", &take("CAL-001;nonsense;;0.01mm;2026-03-01;;\n"));
+    assert!(said.contains("line 2: bad_params: kind"), "{said}");
+    std::fs::write(lab.0.join("in/gauges.csv"), "id;kind;resolution;colour\nX;other;1mm;red\n").unwrap();
+    let odd = [("file", s("root:src/gauges.csv")), ("origin", s("x")), ("taken_on", s("2026-12-20"))];
+    let said = lab.refused("unc.import_instrument@1", &odd);
+    assert!(said.contains(r#"no column is called "colour""#), "{said}");
     let state = |id: &str| {
         let all = lab.ok("unc.show_instrument@1", &[("id", s(id))]);
         list(&all, &["history"]).last().unwrap().clone()
@@ -160,6 +170,10 @@ fn gauges_are_taken_over_from_a_list_with_their_origin() {
         (at(&state("CAL-001"), &["cal_due"]), at(&state("CAL-001"), &["name"])),
         (&s("2028-02-01"), &s("Caliper 3"))
     );
+    // A later change for another reason does not stop a newer calibration.
+    lab.ok("unc.update_instrument@1", &[("id", s("M-7")), ("make", s("Acme")), ("effective", s("2026-11-01"))]);
+    let done = lab.ok("unc.import_instrument@1", &take("M-7;hand_gauge;;0.001mm;2026-10-01;2027-10-01;\n"));
+    assert_eq!((list_of(&done, "updated"), at(&state("M-7"), &["effective"])), (vec![s("M-7")], &s("2026-11-01")));
     // A change by hand is no longer that of the list.
     lab.ok("unc.update_instrument@1", &[("id", s("M-7")), ("name", s("M7")), ("effective", s("2026-12-21"))]);
     let CValue::Obj(by_hand) = state("M-7") else { panic!() };

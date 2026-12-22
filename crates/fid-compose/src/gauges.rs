@@ -31,7 +31,10 @@ pub(crate) const EVENTS: [&str; 3] = [ADD_INSTRUMENT, RETIRE_INSTRUMENT, UPDATE_
 fn refused(e: &RegisterError) -> BusError {
     match e {
         RegisterError::EntryNotFound(_) | RegisterError::ProfileNotFound(_) => unknown(e),
-        RegisterError::EntryExists(_) | RegisterError::EffectiveTooEarly(_) | RegisterError::Retired(_) => not_now(e),
+        RegisterError::EntryExists(_)
+        | RegisterError::EffectiveTooEarly(_)
+        | RegisterError::EffectiveTooLate(_)
+        | RegisterError::Retired(_) => not_now(e),
         RegisterError::StoreInvalid(_) => failed(e),
         RegisterError::BadParams(_)
         | RegisterError::InvalidResolution
@@ -54,6 +57,8 @@ pub(crate) fn register_at(view: &dyn StateView) -> Result<InstrumentRegister, Bu
 
 /// Most bytes of a list of gauges.
 const MAX_LIST: u64 = 4 << 20;
+/// Most entries of a list.
+const MAX_ENTRIES: usize = 10_000;
 
 struct Adapter {
     command: String,
@@ -71,8 +76,19 @@ fn entries(bytes: &[u8]) -> Result<Vec<(usize, CValue)>, BusError> {
     let csv = Dialect::new(delimiter, DecimalMark::Point, true, LineEnding::Lf).map_err(failed)?;
     let record = |line: usize, text: &str| csv.decode_record(text).map_err(|_| at(line, "the quotes are not closed"));
     let columns = record(first, header)?;
+    let known = |c: &str| c == "effective" || book::FIELDS.contains(&c);
+    if let Some(other) = columns.iter().map(|c| c.trim()).find(|c| !known(c)) {
+        let shown: String = other.chars().take(40).collect();
+        return Err(at(
+            first,
+            &format!("no column is called {shown:?}; there are {}, effective", book::FIELDS.join(", ")),
+        ));
+    }
     let mut out = Vec::new();
     for (line, text) in lines {
+        if out.len() >= MAX_ENTRIES {
+            return Err(at(line, "a list has at most 10000 entries"));
+        }
         let cells = record(line, text)?;
         if cells.len() != columns.len() {
             return Err(at(line, "it has another number of columns than the first line"));
@@ -116,6 +132,7 @@ impl Adapter {
         let digest = Digest::from_bytes(fid_canon::digest_bytes(&bytes).0);
         let origin = Origin { name: given("origin")?, digest, taken_on: given("taken_on")? };
         let (mut added, mut updated, mut kept, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut differs = Vec::new();
         let mut seen = BTreeSet::new();
         for (line, entry) in entries(&bytes)? {
             if ctx.cancel().is_cancelled() {
@@ -134,14 +151,18 @@ impl Adapter {
             let (list, event) = match taken {
                 Taken::Added(event) => (&mut added, Some((ADD_INSTRUMENT, event))),
                 Taken::Updated(event) => (&mut updated, Some((UPDATE_INSTRUMENT, event))),
-                Taken::Kept => (&mut kept, None),
+                Taken::Kept { differs: false } => (&mut kept, None),
+                Taken::Kept { differs: true } => {
+                    differs.push(id.clone());
+                    (&mut kept, None)
+                }
             };
             list.push(id);
             if let Some((kind, body)) = event {
                 events.push(Event::new(EventType::new(kind)?, body));
             }
         }
-        let lists = [("added", added), ("updated", updated), ("kept", kept)];
+        let lists = [("added", added), ("updated", updated), ("kept", kept), ("differs", differs)];
         let mut result: BTreeMap<_, _> = lists.into_iter().map(|(k, v)| (k.to_owned(), CValue::Arr(v))).collect();
         result.insert("origin_digest".into(), CValue::Str(origin.digest.to_string()));
         Ok((CValue::Obj(result), events))

@@ -120,41 +120,84 @@ fn a_new_calibration_replaces_the_old_one() {
     assert_eq!(field(&rows(&all, "instruments")[0], "calibration"), &CValue::Str("unknown".into()));
 }
 
-/// A mistyped date is corrected with a state that takes the place of the wrong one, which stays to be seen.
+fn digests(b: &mut Bench, id: &str) -> Vec<String> {
+    let shown = b.run(SHOW_INSTRUMENT, &format!(r#"{{"id":"{id}"}}"#)).unwrap();
+    let text = |r: &CValue| if let CValue::Str(d) = field(r, "digest") { d.clone() } else { panic!("{r:?}") };
+    rows(&shown, "history").iter().map(text).collect()
+}
+
+/// A correction states the whole entry anew, so that nothing of the mistake stays. The mistake is still to be
+/// seen, and was never in force.
 #[test]
 fn a_mistake_can_be_corrected() {
     let mut b = Bench::new();
     let typed = r#"{"id":"G3","kind":"other","resolution":"1mm","calibrated_on":"2062-06-01","cal_due":"2063-06-01"}"#;
     b.run(ADD_INSTRUMENT, typed).unwrap();
-    let right = r#"{"id":"G3","calibrated_on":"2026-06-01","cal_due":"2027-06-01""#;
-    assert_eq!(b.run(UPDATE_INSTRUMENT, &format!("{right}}}")).unwrap_err().code(), "effective_too_early");
-    let digest = |b: &mut Bench| {
-        let shown = b.run(SHOW_INSTRUMENT, r#"{"id":"G3"}"#).unwrap();
-        let CValue::Str(d) = field(rows(&shown, "history").last().unwrap(), "digest").clone() else { panic!() };
-        d
-    };
-    let wrong = digest(&mut b);
-    b.run(UPDATE_INSTRUMENT, &format!(r#"{right},"corrects":"{wrong}"}}"#)).unwrap();
+    let update = |more: &str| format!(r#"{{"id":"G3",{more}}}"#);
+    let right = r#""calibrated_on":"2026-06-01","cal_due":"2027-06-01""#;
+    let whole = r#""kind":"other","resolution":"1mm""#;
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &update(right)).unwrap_err().code(), "effective_too_early");
+    let wrong = digests(&mut b, "G3").remove(0);
+    let corrects = |d: &str| format!(r#""corrects":"{d}""#);
+    let part = update(&format!("{right},{}", corrects(&wrong)));
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &part).unwrap_err().code(), "bad_params");
+    b.run(UPDATE_INSTRUMENT, &update(&format!("{whole},{right},{}", corrects(&wrong)))).unwrap();
     assert_eq!(b.calibration("G3", "2026-07-01"), CalibrationStatus::Ok);
-    // The mistake is not in force, not even on its own date.
     assert_eq!(b.calibration("G3", "2062-06-01"), CalibrationStatus::Overdue);
     let shown = b.run(SHOW_INSTRUMENT, r#"{"id":"G3"}"#).unwrap();
     let marks: Vec<_> = rows(&shown, "history").iter().map(|r| field(r, "corrected").clone()).collect();
     assert_eq!(marks, [CValue::Bool(true), CValue::Bool(false)]);
-    // Only the latest state can be corrected, and not to a date before the one that was right.
-    let again = format!(r#"{{"id":"G3","corrects":"{wrong}","name":"x"}}"#);
-    assert_eq!(b.run(UPDATE_INSTRUMENT, &again).unwrap_err().code(), "bad_params");
-    b.run(RETIRE_INSTRUMENT, r#"{"id":"G3","effective":"2026-08-01","reason":"wrong gauge"}"#).unwrap();
-    let retired = digest(&mut b);
-    let early = format!(r#"{{"id":"G3","corrects":"{retired}","effective":"2026-01-01"}}"#);
+    // The same mistake cannot be corrected twice, and a correction has to change something.
+    let now = digests(&mut b, "G3").remove(1);
+    for d in [&wrong, &now] {
+        let same = update(&format!("{whole},{right},{}", corrects(d)));
+        assert_eq!(b.run(UPDATE_INSTRUMENT, &same).unwrap_err().code(), "bad_params");
+    }
+    // A calibration of another gauge is taken back.
+    b.run(UPDATE_INSTRUMENT, &update(r#""calibrated_on":"2026-09-01","cal_due":"2028-01-01","certificate":"K-77""#))
+        .unwrap();
+    let foreign = digests(&mut b, "G3").remove(2);
+    b.run(UPDATE_INSTRUMENT, &update(&format!("{whole},{right},\"effective\":\"2026-09-01\",{}", corrects(&foreign))))
+        .unwrap();
+    assert_eq!(b.calibration("G3", "2027-07-01"), CalibrationStatus::Overdue);
+    // Also a retirement.
+    b.run(RETIRE_INSTRUMENT, r#"{"id":"G3","effective":"2026-10-01","reason":"wrong gauge"}"#).unwrap();
+    let retired = digests(&mut b, "G3").pop().unwrap();
+    let early = update(&format!("{whole},{right},{}", corrects(&retired)));
     assert_eq!(b.run(UPDATE_INSTRUMENT, &early).unwrap_err().code(), "effective_too_early");
-    b.run(UPDATE_INSTRUMENT, &format!(r#"{{"id":"G3","corrects":"{retired}"}}"#)).unwrap();
-    assert!(!b.register.at("G3", "2026-09-01").unwrap().is_retired());
+    b.run(UPDATE_INSTRUMENT, &update(&format!("{whole},\"effective\":\"2026-10-01\",{}", corrects(&retired)))).unwrap();
+    assert!(!b.register.at("G3", "2026-11-01").unwrap().is_retired());
     let mut again = InstrumentRegister::default();
     for (command, event) in &b.journal {
         again.restore(command, event).unwrap();
     }
     assert_eq!(again, b.register);
+}
+
+/// A mistake with a later state behind it: the correction takes its place, and names what came later.
+#[test]
+fn an_old_mistake_can_be_corrected() {
+    let mut b = Bench::new();
+    let typed = r#"{"id":"O1","kind":"other","resolution":"1mm","calibrated_on":"2016-03-01","cal_due":"2027-03-01"}"#;
+    b.run(ADD_INSTRUMENT, typed).unwrap();
+    b.run(UPDATE_INSTRUMENT, r#"{"id":"O1","name":"Gauge","effective":"2026-06-01"}"#).unwrap();
+    let all = digests(&mut b, "O1");
+    let right = |d: &str, on: &str, more: &str| {
+        format!(
+            r#"{{"id":"O1","kind":"other","resolution":"1mm","calibrated_on":"{on}","cal_due":"2027-03-01","corrects":"{d}"{more}}}"#
+        )
+    };
+    let late = right(&all[0], "2026-07-01", "");
+    assert_eq!(b.run(UPDATE_INSTRUMENT, &late).unwrap_err().code(), "effective_too_late");
+    let done = b.run(UPDATE_INSTRUMENT, &right(&all[0], "2026-03-01", "")).unwrap();
+    assert_eq!(rows(&done, "later"), [CValue::Str(all[1].clone())]);
+    assert!(b.register.at("O1", "2020-06-01").is_none());
+    assert_eq!(b.calibration("O1", "2026-04-01"), CalibrationStatus::Ok);
+    b.run(UPDATE_INSTRUMENT, &right(&all[1], "2026-03-01", r#","name":"Gauge","effective":"2026-06-01""#)).unwrap();
+    assert_eq!(b.register.at("O1", "2026-06-01").unwrap().calibrated_on(), Some("2026-03-01"));
+    // A new calibration cannot hide the one before it.
+    let hide = r#"{"id":"O1","calibrated_on":"2026-12-10","cal_due":"2027-12-10","effective":"2026-07-01"}"#;
+    assert_eq!(b.run(UPDATE_INSTRUMENT, hide).unwrap_err().code(), "bad_params");
 }
 
 /// No gauge is calibrated before its calibration.

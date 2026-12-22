@@ -11,8 +11,10 @@
 //! judged by the state of the day it was taken on ([`InstrumentRegister::at`]). A change cannot take effect
 //! before the one that is in the register already.
 //!
-//! **A mistake** is corrected by an update that names the digest of the latest state (`corrects`). The wrong state
-//! stays in the history, is marked as corrected, and is never in force.
+//! **A mistake** is corrected by an update that names the digest of the wrong state (`corrects`) and states the
+//! whole entry anew. Nothing is taken from the wrong state, so nothing of it can stay unseen. The new one takes
+//! its place between the states before and after it. The wrong one stays in the history and is never in force.
+//! A later state that repeats the mistake has to be corrected too, and the answer names the later ones.
 //!
 //! **Dates are given.** No command reads a clock. An entry without a date of its own begins with its
 //! calibration, and without one it says nothing about when it began.
@@ -33,7 +35,7 @@ use fid_num::kdec::Decimal;
 use fid_registry::{CommandDef, DefError, QuantityCatalogue};
 use fid_types::text::is_forbidden_char;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub const ADD_INSTRUMENT: &str = "unc.add_instrument@1";
@@ -74,6 +76,8 @@ pub enum RegisterError {
     TextTooLong(&'static str),
     /// The entry has a state from a later date.
     EffectiveTooEarly(String),
+    /// A correction would begin after the next state.
+    EffectiveTooLate(String),
     /// The entry is retired.
     Retired(String),
     /// A stored event does not follow from the ones before it.
@@ -92,6 +96,7 @@ impl RegisterError {
             Self::ProfileNotFound(_) => "profile_not_found",
             Self::TextTooLong(_) => "text_too_long",
             Self::EffectiveTooEarly(_) => "effective_too_early",
+            Self::EffectiveTooLate(_) => "effective_too_late",
             Self::Retired(_) => "entry_retired",
             Self::StoreInvalid(_) => "store_invalid",
         }
@@ -114,8 +119,13 @@ impl fmt::Display for RegisterError {
             Self::InvalidRange => {
                 write!(f, "{code}: the lower and then the higher end are expected, for example 0mm:150mm, of the kind of the resolution")
             }
-            Self::EffectiveTooEarly(last) => {
-                write!(f, "{code}: the entry has a state from {last}, and a change cannot go before it")
+            Self::EffectiveTooEarly(last) => write!(
+                f,
+                "{code}: the entry has a state from {last}, and a change cannot go before it; give that date or a later \
+                 one as effective, or name the state with corrects if it is wrong"
+            ),
+            Self::EffectiveTooLate(next) => {
+                write!(f, "{code}: the next state of the entry begins on {next}, and a correction cannot begin after it")
             }
         }
     }
@@ -155,8 +165,10 @@ pub struct EntryState {
     fields: Fields,
     /// The digest of the state that this one takes the place of.
     corrects: Option<Digest>,
-    /// A later state took its place. It was never in force.
+    /// Another state took its place. It was never in force.
     corrected: bool,
+    /// Its place in the history. A correction has that of the mistake.
+    place: usize,
     digest: Digest,
 }
 
@@ -178,7 +190,7 @@ impl EntryState {
         ]);
         let digest = digest(&whole).map_err(|_| RegisterError::StoreInvalid("state"))?;
         let digest = Digest::from_bytes(digest.0);
-        Ok(Self { effective: effective.to_owned(), by, fields, corrects, corrected: false, digest })
+        Ok(Self { effective: effective.to_owned(), by, fields, corrects, corrected: false, place: 0, digest })
     }
     /// The first date on which it is in force.
     pub fn effective(&self) -> &str {
@@ -315,6 +327,8 @@ impl RegisterEnv<'_> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstrumentRegister {
     entries: BTreeMap<String, Vec<EntryState>>,
+    /// The IDs as a person reads them, without the difference between `A` and `a`.
+    read: BTreeSet<String>,
 }
 
 /// The change that a command made, as the body of its event.
@@ -349,7 +363,8 @@ fn check_id(id: &str) -> Result<()> {
     }
 }
 
-const FIELDS: [&str; 13] = [
+/// The fields that a command or a list can give.
+pub const FIELDS: [&str; 13] = [
     "id",
     "kind",
     "name",
@@ -381,8 +396,11 @@ pub enum Taken {
     Added(RegisterEvent),
     /// The list has a newer calibration.
     Updated(RegisterEvent),
-    /// The register has the entry already, with this calibration, a newer one, or retired.
-    Kept,
+    /// The register has the entry already, with this calibration, a newer one, or retired. `differs` if the
+    /// list says something else about it.
+    Kept {
+        differs: bool,
+    },
 }
 
 impl InstrumentRegister {
@@ -422,9 +440,19 @@ impl InstrumentRegister {
         };
         let newer = date(given, "calibrated_on")?.is_some_and(|on| get(&last.fields, "calibrated_on") < Some(on));
         if last.is_retired() || !newer {
-            return Ok(Taken::Kept);
+            // The row is read all the same: a shorter interval or a wrong line must not go by in silence.
+            let mut row = Fields::from([("status".into(), text("active"))]);
+            Self::fill(&mut row, given, env)?;
+            let differs = last.is_retired() || row.iter().any(|(k, v)| last.fields.get(k) != Some(v));
+            return Ok(Taken::Kept { differs });
         }
-        let event = self.update(value, env)?;
+        // The entry can have a later state for another reason. Then the calibration counts from there on.
+        let mut given = given.clone();
+        if !given.contains_key("effective") {
+            let on = get(&given, "calibrated_on").unwrap_or_default().max(last.effective.as_str());
+            given.insert("effective".into(), text(on));
+        }
+        let event = self.update(&CValue::Obj(given), env)?;
         Ok(Taken::Updated(origin(self, event, UPDATE_INSTRUMENT)?))
     }
 
@@ -435,7 +463,8 @@ impl InstrumentRegister {
     /// The state of `id` that is in force on `date`, retired entries included. `None` if the register does not
     /// know the entry on that date.
     pub fn at(&self, id: &str, date: &str) -> Option<&EntryState> {
-        self.entries.get(id)?.iter().rev().find(|s| !s.corrected && s.effective.as_str() <= date)
+        let valid = self.entries.get(id)?.iter().filter(|s| !s.corrected && s.effective.as_str() <= date);
+        valid.max_by_key(|s| s.place)
     }
 
     /// Runs one of the five commands. A write returns the event that has to be journaled; the register then
@@ -457,7 +486,14 @@ impl InstrumentRegister {
         self.restore(command, &event)?;
         let CValue::Obj(fields) = &event else { return Err(RegisterError::StoreInvalid("event")) };
         let of = |key: &str| (key.to_owned(), fields.get(key).cloned().unwrap_or(CValue::Null));
-        Ok((CValue::Obj(["id", "effective", "digest"].map(of).into()), Some(event)))
+        let mut result: Fields = ["id", "effective", "digest"].map(of).into();
+        if let (Some(CValue::Str(_)), Some(id)) = (fields.get("corrects"), get(fields, "id")) {
+            let history = self.history(id)?;
+            let place = history.last().map_or(0, |s| s.place);
+            let later = history.iter().filter(|s| !s.corrected && s.place > place);
+            result.insert("later".into(), CValue::Arr(later.map(|s| text(s.digest.as_str())).collect()));
+        }
+        Ok((CValue::Obj(result), Some(event)))
     }
 
     fn event(
@@ -545,7 +581,7 @@ impl InstrumentRegister {
         let id = required(given, "id")?;
         check_id(id)?;
         // Two entries that a person reads as one would be mixed up on the shop floor.
-        if self.entries.keys().any(|k| k.to_lowercase() == id.to_lowercase()) {
+        if self.read.contains(&id.to_lowercase()) {
             return Err(RegisterError::EntryExists(id.to_owned()));
         }
         required(given, "kind")?;
@@ -557,7 +593,8 @@ impl InstrumentRegister {
 
     /// The latest state of an entry that is no mistake.
     fn latest(&self, id: &str) -> Result<&EntryState> {
-        self.history(id)?.iter().rev().find(|s| !s.corrected).ok_or(RegisterError::StoreInvalid("history"))
+        let valid = self.history(id)?.iter().filter(|s| !s.corrected);
+        valid.max_by_key(|s| s.place).ok_or(RegisterError::StoreInvalid("history"))
     }
 
     /// The latest state of an entry that can still be changed.
@@ -572,32 +609,67 @@ impl InstrumentRegister {
     fn update(&self, value: &CValue, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
         let given = params(value, &[&FIELDS[..], &["effective", "corrects"]].concat())?;
         let id = required(given, "id")?;
-        let corrects = match get(given, "corrects") {
-            None => None,
-            Some(d) => Some(Digest::parse(d).map_err(|_| RegisterError::BadParams("corrects"))?),
-        };
-        // Also a retirement can be a mistake.
-        let last = if corrects.is_some() { self.latest(id)? } else { self.open(id)? };
-        if corrects.is_some_and(|d| d != last.digest) {
-            return Err(RegisterError::BadParams("corrects is not the digest of the latest state"));
+        if let Some(wrong) = get(given, "corrects") {
+            return self.correct(id, wrong, given, env);
         }
-        if corrects.is_none() && given.keys().all(|k| matches!(k.as_str(), "id" | "effective")) {
+        let last = self.open(id)?;
+        if given.keys().all(|k| matches!(k.as_str(), "id" | "effective")) {
             return Err(RegisterError::BadParams("nothing to change"));
         }
         let mut state = last.fields.clone();
-        if last.is_retired() {
-            state.insert("status".into(), text("active"));
-            state.remove("reason");
-        }
         // What is changed here does not come from there.
         for key in ORIGIN {
             state.remove(key);
         }
         Self::fill(&mut state, given, env)?;
         let effective = date(given, "effective")?.or(date(given, "calibrated_on")?);
-        // Without a date, a correction is in force from the date of the mistake.
-        let effective = effective.or(corrects.map(|_| last.effective.as_str()));
-        Self::event(id, effective.ok_or(RegisterError::BadParams("effective"))?, state, corrects, env)
+        let effective = effective.ok_or(RegisterError::BadParams("effective"))?;
+        Self::check_start(&state, given, effective)?;
+        Self::event(id, effective, state, None, env)
+    }
+
+    /// Before a new calibration, the one before it counts. A state that is in force earlier would hide it.
+    fn check_start(state: &Fields, given: &Fields, effective: &str) -> Result<()> {
+        let new = given.contains_key("calibrated_on");
+        if new && get(state, "calibrated_on").is_some_and(|on| effective < on) {
+            return Err(RegisterError::BadParams("effective is before the date of the new calibration"));
+        }
+        Ok(())
+    }
+
+    /// The uncorrected states directly before and after `place`.
+    fn beside(&self, id: &str, place: usize) -> Result<[Option<&EntryState>; 2]> {
+        let valid = || self.entries.get(id).into_iter().flatten().filter(|s| !s.corrected);
+        self.history(id)?;
+        Ok([
+            valid().filter(|s| s.place < place).max_by_key(|s| s.place),
+            valid().filter(|s| s.place > place).min_by_key(|s| s.place),
+        ])
+    }
+
+    fn correct(&self, id: &str, wrong: &str, given: &Fields, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
+        let wrong = Digest::parse(wrong).map_err(|_| RegisterError::BadParams("corrects"))?;
+        let mistake = self.history(id)?.iter().find(|s| !s.corrected && s.digest == wrong);
+        let mistake = mistake.ok_or(RegisterError::BadParams(
+            "corrects is not the digest of a state of this entry that is still valid",
+        ))?;
+        if !given.contains_key("kind") || !given.contains_key("resolution") {
+            return Err(RegisterError::BadParams(
+                "a correction states the whole entry anew, as it was added, with kind and resolution",
+            ));
+        }
+        let mut state = Fields::from([("status".into(), text("active"))]);
+        Self::fill(&mut state, given, env)?;
+        let before = self.beside(id, mistake.place)?[0];
+        // Without a date it begins with its calibration, or where the mistake did.
+        let begin = date(given, "effective")?.or(date(given, "calibrated_on")?).unwrap_or(&mistake.effective);
+        if before.is_some() {
+            Self::check_start(&state, given, begin)?;
+        }
+        if state == mistake.fields && begin == mistake.effective {
+            return Err(RegisterError::BadParams("nothing to correct"));
+        }
+        Self::event(id, begin, state, Some(wrong), env)
     }
 
     fn retire(&self, value: &CValue, env: &RegisterEnv<'_>) -> Result<RegisterEvent> {
@@ -626,7 +698,9 @@ impl InstrumentRegister {
         for (id, history) in &self.entries {
             // An entry that is not known yet on that day is listed with what it will be, and says so.
             let state = self.at(id, on);
-            let Some(shown) = state.or(history.iter().find(|s| !s.corrected)) else { continue };
+            let Some(shown) = state.or(history.iter().filter(|s| !s.corrected).min_by_key(|s| s.place)) else {
+                continue;
+            };
             if !wanted(shown, "kind") || !wanted(shown, "status") {
                 continue;
             }
@@ -662,7 +736,7 @@ impl InstrumentRegister {
             Some(CValue::Str(d)) => Some(Digest::parse(d).map_err(|_| bad("corrects"))?),
             Some(_) => return Err(bad("corrects")),
         };
-        let state = EntryState::new(id, effective, (kind.to_owned(), name.to_owned()), fields.clone(), corrects)?;
+        let mut state = EntryState::new(id, effective, (kind.to_owned(), name.to_owned()), fields.clone(), corrects)?;
         if get(e, "digest") != Some(state.digest.as_str()) || !is_date(effective) {
             return Err(bad("the state has another digest"));
         }
@@ -673,23 +747,28 @@ impl InstrumentRegister {
             if self.entries.contains_key(id) {
                 return Err(bad("the entry exists"));
             }
+            self.read.insert(id.to_lowercase());
             self.entries.insert(id.to_owned(), vec![state]);
             return Ok(());
         }
-        let last = if corrects.is_some() { self.latest(id)? } else { self.open(id)? };
-        if corrects.is_some_and(|d| d != last.digest || command != UPDATE_INSTRUMENT) {
-            return Err(bad("corrects"));
-        }
-        // What was there before the mistake still comes first.
-        let before = self.history(id)?.iter().rev().filter(|s| !s.corrected).nth(usize::from(corrects.is_some()));
+        let place = match corrects {
+            None => self.open(id)?.place + 1,
+            Some(wrong) => {
+                let mistake = self.history(id)?.iter().find(|s| !s.corrected && s.digest == wrong);
+                mistake.filter(|_| command == UPDATE_INSTRUMENT).ok_or(bad("corrects"))?.place
+            }
+        };
+        let [before, after] = self.beside(id, place)?;
         if let Some(before) = before.filter(|b| state.effective < b.effective) {
             return Err(RegisterError::EffectiveTooEarly(before.effective.clone()));
         }
+        if let Some(after) = after.filter(|a| state.effective > a.effective) {
+            return Err(RegisterError::EffectiveTooLate(after.effective.clone()));
+        }
+        state.place = place;
         let history = self.entries.entry(id.to_owned()).or_default();
-        if corrects.is_some() {
-            if let Some(mistake) = history.iter_mut().rev().find(|s| !s.corrected) {
-                mistake.corrected = true;
-            }
+        if let Some(mistake) = history.iter_mut().find(|s| !s.corrected && s.place == place) {
+            mistake.corrected = true;
         }
         history.push(state);
         Ok(())

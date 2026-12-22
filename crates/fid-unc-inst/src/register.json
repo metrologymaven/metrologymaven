@@ -250,7 +250,7 @@
     },
     "corrects": {
      "type": "string",
-     "description": "Digest of the latest state, if that was a mistake. It stays in the history, marked as corrected, and this one takes its place.",
+     "description": "Digest of a wrong state of this entry. The other parameters then state the whole entry anew, and nothing is taken from the wrong state. It stays in the history, marked as corrected.",
      "pattern": "^sha256:[0-9a-f]{64}$"
     }
    }
@@ -279,6 +279,14 @@
      "type": "string",
      "description": "Digest of the new state.",
      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "later": {
+     "type": "array",
+     "description": "After a correction: the digests of the later states. One that repeats the mistake has to be corrected too.",
+     "items": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+     }
     }
    }
   },
@@ -937,6 +945,7 @@
    "additionalProperties": false,
    "required": [
     "added",
+    "differs",
     "kept",
     "origin_digest",
     "updated"
@@ -964,6 +973,13 @@
      "type": "string",
      "description": "SHA-256 of the file it was taken over from.",
      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "differs": {
+     "type": "array",
+     "description": "The kept entries about which the list says something else than the register.",
+     "items": {
+      "type": "string"
+     }
     }
    }
   },
