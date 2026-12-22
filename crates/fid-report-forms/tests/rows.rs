@@ -208,7 +208,7 @@ fn ac5_tool_labels_preserve_gauge_software_and_algorithm_sources() {
     assert_eq!(field(&rows[2], "producing_tool"), "gauge G-17");
     assert_eq!(field(&rows[11], "basis"), "RESULTS_ONLY");
     assert_eq!(field(&rows[11], "producing_tool"), "transcribed: FixtureLab 4.2.1");
-    assert!(field(&rows[11], "result").contains("not evaluated"));
+    assert!(field(&rows[11], "result").contains("uncertainty not evaluated"));
     assert_eq!(field(&obj(&proof[11])["decision"], "rule"), "dr:as-reported-by-source@1");
 }
 

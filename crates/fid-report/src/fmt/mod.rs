@@ -343,7 +343,7 @@ pub fn fmt_uncertainty(
     let lbls = labels(record)?;
     let class = record.statement.class();
     if class == fid_kunc::EvidenceClass::Uec0 {
-        return Ok(UncertaintyText::NotEvaluated(Label::Uec(fid_kunc::EvidenceClass::Uec0).text(ctx.catalog)));
+        return Ok(UncertaintyText::NotEvaluated(ctx.catalog.text("report.uec.not_evaluated").to_owned()));
     }
     let class_label = Label::Uec(class).text(ctx.catalog);
     let Some(exp) = record.statement.expanded() else {

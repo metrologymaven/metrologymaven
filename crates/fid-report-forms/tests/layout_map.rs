@@ -710,3 +710,40 @@ impl FormNumericFormatter for Provisional {
             .map_err(|e| LayoutError::FormatterFailed(e.to_string()))
     }
 }
+
+/// Every form prints a result with its unit, markers and labels. The canonical text of the value has none.
+#[test]
+fn a_direct_result_on_a_form_keeps_its_unit_and_its_label() {
+    use fid_report_forms::layout::{
+        fai::{resolve_fai_form, FAI_TEMPLATES},
+        ppap::resolve_ppap_form,
+        printed,
+    };
+    struct Results;
+    impl FieldSource for Results {
+        fn field(&self, _: &FieldId) -> Option<FieldValue> {
+            Some(FieldValue::Result(Uuid::from_u128(7)))
+        }
+        fn rows(&self, _: &FieldId) -> Vec<RowSource> {
+            vec![["balloon", "spec", "part_1", "outcome", "result"]
+                .into_iter()
+                .map(|key| (FieldId::new(key).unwrap(), FieldValue::Result(Uuid::from_u128(7))))
+                .collect()]
+        }
+    }
+    let value = Provisional.format_result(&Uuid::from_u128(7)).unwrap();
+    let expected = printed(&value);
+    assert_ne!(expected, value.text().canonical.to_string());
+    assert!(expected.starts_with("57,3 deg "), "{expected}");
+    assert!(expected.contains("provisional"), "{expected}");
+
+    let ppap = resolve_ppap_form(&[&Results], &Provisional, &["part_1".to_owned()], 6, 25).unwrap();
+    assert!(ppap.fields.values().all(|shown| *shown == expected), "{:?}", ppap.fields);
+    assert_eq!(ppap.column_groups[0].rows[0]["part_1"], expected);
+    for spec in FAI_TEMPLATES {
+        let form = resolve_fai_form(spec, &[&Results], &Provisional, 25).unwrap();
+        assert!(!form.fields.is_empty() && form.fields.values().all(|shown| *shown == expected), "{:?}", form.fields);
+        let mut cells = form.tables.iter().flat_map(|t| &t.rows).flat_map(|r| r.values());
+        assert!(cells.all(|shown| *shown == expected || shown == "not provided"));
+    }
+}

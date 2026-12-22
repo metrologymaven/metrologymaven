@@ -36,7 +36,7 @@ The single place in RPT where a value of record becomes text. It chooses the ker
 - Formatter selection: kind by characteristic type (length, angle, scalar), display unit (authored unit unless the report overrides it), precision (authored decimals, else the per-unit default setting)
 - Conformance-safe call: pass the limits the decision was made against, consume `digits_added`, `tie_at_max_precision` and `undecidable_side` from `KRN.NUM.FMT`
 - Locale presentation: decimal separator, integer grouping and minus sign from the pinned locale data published by `I18N.LOCALE`, applied to the canonical string only
-- Labels: decision outcome and rule ID; UEC display with UEC-0 as "not evaluated"; `transcribed` status with source software and version for `RESULTS_ONLY`; gauge ID for `DIRECT_READING`; `ProvisionalInterpretation` for a record whose interpretation is provisional (D-045)
+- Labels: decision outcome and rule ID; UEC display with UEC-0 as "not evaluated", which beside a value reads "uncertainty not evaluated"; `transcribed` status with source software and version for `RESULTS_ONLY`; gauge ID for `DIRECT_READING`; `ProvisionalInterpretation` for a record whose interpretation is provisional (D-045)
 - Fixed texts as catalog message keys with English fallback
 - The CI rule that forbids float formatting in RPT crates
 

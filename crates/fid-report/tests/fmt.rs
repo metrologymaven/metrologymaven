@@ -523,13 +523,22 @@ fn ac5_transcribed_gauge_and_uec0_labels() {
     let texts: Vec<&str> = v.labels().iter().map(|l| l.text.as_str()).collect();
     assert_eq!(
         texts,
-        ["not decidable (label_only)", "dr:as-reported-by-source@1", "not evaluated", "transcribed: VendorX unknown"]
+        [
+            "not decidable (label_only)",
+            "dr:as-reported-by-source@1",
+            "uncertainty not evaluated",
+            "transcribed: VendorX unknown"
+        ]
     );
     assert_eq!(label_set(&v)[3], Label::Transcribed { software: "VendorX".to_owned(), version: "unknown".to_owned() });
     // The UEC-0 text is the catalog's, never a number; a translation replaces it.
-    let de_cat = Catalog::new(vec![("report.uec.not_evaluated".to_owned(), "nicht bewertet".to_owned())]).unwrap();
+    let de_cat = Catalog::new(vec![(
+        "report.label.uncertainty_not_evaluated".to_owned(),
+        "Unsicherheit nicht bewertet".to_owned(),
+    )])
+    .unwrap();
     let v = fmt_value(&r, &c, &ctx(de(), &de_cat)).unwrap();
-    assert_eq!(v.labels()[2].text, "nicht bewertet");
+    assert_eq!(v.labels()[2].text, "Unsicherheit nicht bewertet");
     assert_eq!(v.text().display, "10,012");
 
     // DIRECT_READING citing gauge G-17.

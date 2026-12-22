@@ -445,7 +445,8 @@ impl Label {
                 }
             }
             Label::Rule(r) => r.to_string(),
-            Label::Uec(EvidenceClass::Uec0) => catalog.text("report.uec.not_evaluated").to_owned(),
+            // Beside a value, "not evaluated" alone could be read as said of the value.
+            Label::Uec(EvidenceClass::Uec0) => catalog.text("report.label.uncertainty_not_evaluated").to_owned(),
             Label::Uec(c) => c.wire().to_owned(),
             Label::Transcribed { software, version } => {
                 format!("{}: {} {}", catalog.text("report.label.transcribed"), software, version)

@@ -10,6 +10,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("report.label.declared_input", "rests on declared input"),
     ("report.label.gauge", "gauge"),
     ("report.label.transcribed", "transcribed"),
+    ("report.label.uncertainty_not_evaluated", "uncertainty not evaluated"),
     ("report.label.uncharacterized_input", "rests on uncharacterized input"),
     ("report.marker.nonconformance", "nonconforming"),
     ("report.marker.rounded", "rounded"),
