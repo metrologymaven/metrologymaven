@@ -52,7 +52,7 @@ A status bar that always tells the user what they are looking at: kernel manifes
 
 - **Registry command(s):** none; reads `view.get_render_info@1`, `registry.show_manifest@1` and the journal head event.
 - **Data structures:** `StatusModel { kernel_digest, manifest_digest, head, units, tier, counts, recording: RecIndicator }` (`RecIndicator` is plain data set by the capture crate through the host slot).
-- **Errors:** missing source shows "unavailable" text, never stale values.
+- **Errors:** missing source shows "unavailable" text, never stale values; a host that lists the fields in a panel of its own may leave out those without a source (D-069).
 - **Determinism:** N (UI).
 - **Performance budget:** under 0.3 ms per frame.
 - **Crate:** `fid-shell` (module `dock::statbar`).

@@ -49,6 +49,10 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-016** When something that a person just asked for is refused, has to wait or fails in the window of a project, the window shall say so in a plain sentence at the control that asked for it, or at the focus, over everything else and until the next action, and shall announce it to assistive technology; after a fault of the program it shall say that it is not certain whether it was done.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-017** If the system has no screen, or lacks a library or an ability of the screen server that the window needs, then the application shall end without a fault and with a sentence that names what is missing and how to install it, on the terminal and, when it was not started from one, in a message of the desktop where one can be shown.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-018** When started with `--exit-after-first-frame`, the application shall give its first picture to the window system, print the time that this took and end with success.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-019** For one selected element with a shape, the details shall name its size in millimetres and, where the project knows them, its number of points and triangles, and shall leave out every field without a source.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-020** The window shall draw the sign of a status as a shape and not as characters in brackets, and shall not do so for a name that comes from a project.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-021** When an input changes the panels and the last picture of the same elements in the same size took longer than 80 ms, the window shall show the panels over that picture before it draws the next one, without any mark that was placed for another camera.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-022** When the project holds a shape that is not hidden and that the view cannot draw, the window shall say so in the view, by name.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-014** While a project is open only for reading, the window shall show a lasting sign of it, also in its title and in the accessibility tree, and shall offer every command that writes as disabled with that reason.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
@@ -71,6 +75,8 @@ The application a person starts. It opens a project through the composition root
 - **AC-15** (error path) Given a project open only for reading, when a greyed action is pressed, then the whole reason stands beside that action, nothing under it takes the pointer, and the next press or key ends it.
 - **AC-16** (error path) Given no screen, one that does not answer, or a system without one of the libraries, when the application starts, then it ends with an exit code of 1 and the sentence, and a missing graphics driver only makes it draw on the CPU.
 - **AC-17** Given a virtual screen, when it starts with `--exit-after-first-frame`, then it prints one line with the time and ends with 0.
+- **AC-18** Given a selected imported mesh, then the details name its size and its number of triangles, and no line says that something is unavailable.
+- **AC-19** Given a picture that takes long, when a row of the tree is pressed, then the next frame shows the row as selected over the old picture, and the one after it the new picture; when the elements have changed, then no old picture is shown.
 
 ## Design
 

@@ -41,8 +41,8 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **REQ-VIZ.SHELL.PALETTE.FORMS-004** Locale-formatted input (for example a decimal comma) shall be normalised to the locale-invariant decimal string before submission, and the submitted payload shall be identical under every UI language.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-005** Field widget IDs shall be `<command id>/<parameter path>`, and every field shall have an accessible name from the parameter's catalog label.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-006** When an entry is missing or wrong, the form shall say so in words with the name of the field directly below that field, and shall mark the field.
-- **REQ-VIZ.SHELL.PALETTE.FORMS-007** Where the application gives the elements that a parameter can take, the form shall offer them by the names that the application shows, filled in with the selected one, and shall submit the ID.
-- **REQ-VIZ.SHELL.PALETTE.FORMS-008** The form shall show the optional parameters behind one control that is closed at first, each with the value that is used without an entry where the application knows it.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-007** Where the application gives the elements that a parameter can take, the form shall offer them by the names that the application shows, filled in where only one can be meant, and shall submit the ID.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-008** The form shall show the optional parameters behind one control that is closed at first, each with the value that is used without an entry where the application knows it; one with an entry shall stay in view when the control is closed.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-009** An empty quantity shall start with the unit that the user has chosen for its kind.
 
 ## Acceptance criteria
@@ -63,6 +63,7 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **Algorithm:** walk schema; map keywords to widgets; validate locally (kind, enum, bounds as given in schema); normalise locale input via the I18N parse function supplied through THEME.L10N; submit via `ShellBus`.
 - **Nested types:** a type is recursive if it contains a reference to itself, directly or through other references. Inside of a value of a recursive type (a compound datum), the next value of that type is one JSON field, and the bus validates it. The field keeps what the schema says about it: title, description, label, default, read-only, write-only and value-of-record marks. A reference back to a recursive type for the same value, be it from the type itself or from an `anyOf` or `not` next to it, is an unsupported construct. A `const` or `enum` next to a reference to a recursive type is left to the bus. A type that does not contain itself always has a full form.
 - **Depth:** at most 64 nested schemas, followed references included. The deepest one compiles and validates on a 1 MiB stack, the main thread's on Windows, also in a build without optimisation. At most 16384 schemas are merged by `allOf`.
+- **Optional parameters:** a command of which nothing but a name is required shows them all, since it needs some of the others. One with an entry that is wrong is shown whatever the control says. A number that is filled in without a unit has the unit of the schema.
 - **Errors:** `UnitKindMismatch`, `UnsupportedConstruct` (CI), bus validation errors shown inline.
 - **Determinism:** D0 (payload from input).
 - **Performance budget:** form for a 50-field command under 5 ms.
