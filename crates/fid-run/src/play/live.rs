@@ -213,7 +213,10 @@ pub struct PlanStep {
     pub group: Option<Arc<str>>,
     /// It asks a person.
     pub person: bool,
-    /// It moves a machine. The program has no words of its own for that, and no field for a warning.
+    /// The author's warning of an operator step. Untrusted text, whole.
+    pub warning: Option<String>,
+    /// It moves a machine. The program has no words of its own for that: the author warns in the operator
+    /// step before it.
     pub moves: bool,
 }
 
@@ -237,7 +240,7 @@ pub fn plan_steps(program: &Program, manifest: &Manifest) -> Vec<PlanStep> {
 fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut Vec<PlanStep>) {
     let mut group = group.cloned();
     for step in steps {
-        let (mut command, mut text, mut moves) = (None, None, false);
+        let (mut command, mut text, mut warning, mut moves) = (None, None, None, false);
         match &step.kind {
             StepKind::Comment { text: t } => {
                 if t.starts_with("##") {
@@ -247,6 +250,7 @@ fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut
             }
             StepKind::Operator { descriptor } => {
                 text = crate::bus::text(descriptor.get("prompt")).map(cut);
+                warning = crate::bus::text(descriptor.get("warning")).map(str::to_owned);
             }
             StepKind::Invoke { command: c, major, args, .. } => {
                 let def = manifest.commands.get(&CommandRef { id: c.clone(), major: *major });
@@ -267,6 +271,7 @@ fn list(steps: &[Step], group: Option<&Arc<str>>, manifest: &Manifest, out: &mut
             title: step_title(&step.kind, manifest),
             text,
             group: group.clone(),
+            warning,
             person: matches!(step.kind, StepKind::Operator { .. }),
             moves,
         });
@@ -570,7 +575,7 @@ mod tests {
     }
 
     fn ask(n: usize) -> String {
-        let d = r#"{"format":"operator-v1","prompt":"Turn it.","fields":[]}"#;
+        let d = r#"{"format":"operator-v1","prompt":"Turn it.","warning":"It is hot.","fields":[]}"#;
         format!(r#"{{"kind":"operator","step_id":"{}","descriptor":{d}}}"#, id(n))
     }
 
@@ -621,6 +626,7 @@ mod tests {
         let steps = plan_steps(&p, &manifest());
         assert_eq!(steps[0].group, None);
         assert!(steps[1..].iter().all(|s| s.group.as_deref() == Some("Datum")));
+        assert_eq!((steps[5].warning.as_deref(), steps[4].warning.as_deref()), (Some("It is hot."), None));
         assert_eq!((steps[5].text.as_deref(), steps[5].person, steps[4].person), (Some("Turn it."), true, false));
     }
 

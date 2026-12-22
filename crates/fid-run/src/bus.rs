@@ -703,6 +703,14 @@ impl Handler for Start {
     }
 }
 
+/// Refuses an outcome that neither lists its steps nor says why not, and one that does both (D-109).
+fn one_list(outcome: &BTreeMap<String, CValue>) -> Result<(), BusError> {
+    if outcome.contains_key("steps") == outcome.contains_key("steps_missing") {
+        return Err(schema(&"an outcome has either steps or steps_missing"));
+    }
+    Ok(())
+}
+
 struct Finalise(Arc<dyn RunProject>);
 
 impl Finalise {
@@ -722,9 +730,7 @@ impl Finalise {
         if *record.principal() != ctx.principal().reference() {
             return Err(BusError::Policy(PolicyReason::NotJobOwner, Detail::new("the run is another principal's")));
         }
-        if o.contains_key("steps") == o.contains_key("steps_missing") {
-            return Err(schema(&"an outcome has either steps or steps_missing"));
-        }
+        one_list(o)?;
         if o.contains_key("failure") && text(o.get("outcome")) != Some("failed") {
             return Err(schema(&"only a failed run has a failure"));
         }
@@ -786,4 +792,16 @@ pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(
         set.register(def, handler)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outcome_lists_its_steps_or_says_why_not() {
+        let check = |keys: &[&str]| one_list(&keys.iter().map(|k| ((*k).to_owned(), CValue::Null)).collect()).is_ok();
+        assert!(check(&["outcome", "steps"]) && check(&["outcome", "steps_missing"]));
+        assert!(!check(&["outcome", "run"]) && !check(&["outcome", "steps", "steps_missing"]));
+    }
 }
