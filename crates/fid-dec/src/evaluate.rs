@@ -18,6 +18,7 @@ use fid_kunc::UncertaintyStatement;
 use fid_num::kdec::Decimal;
 use fid_registry::FidSchema;
 use fid_types::Digest;
+use fid_unc::propagate::InForceRow;
 use fid_unc::results::{shortest, Basis, ResultFacts, Si};
 use fid_unc::uec::{Declarations, InForce};
 use std::collections::BTreeMap;
@@ -107,6 +108,10 @@ pub struct DecisionView {
         description = "What every surface has to show in the same place as the numbers. Missing if there is nothing to say."
     )]
     pub notice: Option<String>,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
 }
@@ -188,6 +193,9 @@ impl DecisionView {
                 ("value", &self.value),
             ],
         );
+        if let Some(c) = &self.calculated_not_used {
+            o.insert("calculated_not_used".to_owned(), c.to_value());
+        }
         if let Some(r) = &self.risk {
             let mut risk = BTreeMap::from([("flags".to_owned(), texts(&r.flags))]);
             put(&mut risk, &[("specific_consumer", &r.specific_consumer), ("specific_producer", &r.specific_producer)]);
@@ -333,7 +341,7 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let InForce { statement, coverage_p, k_assumed } = inputs.declarations.in_force(result)?;
+    let InForce { statement, coverage_p, k_assumed, not_used } = inputs.declarations.in_force(result)?;
     let guard = guard_uncertainty(&statement, coverage_p)?;
     let resolution = resolve(inputs.rules, result)?;
     let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
@@ -384,6 +392,9 @@ pub fn evaluate(
     if k_assumed {
         flags.push("k_assumed".to_owned());
     }
+    if not_used.is_some() {
+        flags.push("calculated_not_used".to_owned());
+    }
     let part_unclear = result.characteristic.part_unclear;
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
@@ -430,6 +441,7 @@ pub fn evaluate(
         flags,
         interpretation: PROVISIONAL.to_owned(),
         notice: fid_unc::propagate::notice_of(&statement),
+        calculated_not_used: not_used.as_ref().map(InForceRow::of),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),

@@ -266,6 +266,16 @@ fn an_unreleased_uncertainty_in_force_says_so() {
     let before = get(&got, "in_force");
     assert_eq!(text(before, "notice"), "calculated by a version that has not been released");
     assert_eq!((texts(before, "marks"), text(before, "U")), (vec!["kernel_unreleased".to_owned()], "3e-6".to_owned()));
+    assert!(matches!(&got, CValue::Obj(o) if !o.contains_key("calculated_not_used")));
+    // With a declaration both are there, in both commands.
+    w.declare("1");
+    let calls = [w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap(), mcm(&w, 7, &[]).unwrap()];
+    for got in calls {
+        assert_eq!(text(get(&got, "in_force"), "U"), "1e-6");
+        let other = get(&got, "calculated_not_used");
+        assert_eq!(text(other, "U"), "3e-6");
+        assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
+    }
 }
 
 /// If the thread that looks at the blocks unwinds, the others end. Before, they waited for it for ever.

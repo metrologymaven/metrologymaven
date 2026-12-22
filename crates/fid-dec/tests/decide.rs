@@ -19,7 +19,7 @@ use fid_registry::{Catalogue, Projection, SideEffect};
 use fid_replay::ReplayOutcome;
 use fid_unc::model_store::RecordedEntry;
 use fid_unc::results::{to_si, Basis, Characteristic, Dialect, Quantity, ResultFacts, Results, ResultsError};
-use fid_unc::uec::Declarations;
+use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_UNCERTAINTY};
 use std::path::Path;
 
 const ISO: &str = "dr:iso14253-1:2017/default@1";
@@ -175,13 +175,36 @@ struct World {
     journal: Journal,
     ids: u32,
     unanswered: bool,
+    declarations: Declarations,
 }
 
 fn book() -> RuleBook {
     RuleBook::new(vec![]).unwrap()
 }
 
+struct NoJournal;
+
+impl DeclareJournal for NoJournal {
+    fn commit(&mut self, _: &DeclareEvent) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl World {
+    /// Declares an uncertainty of `u` um for `id`.
+    fn declare(&mut self, id: &str, u: &str) {
+        let mut ctx = UecCtx {
+            principal: &principal(PrincipalKind::Human),
+            branch: MAIN,
+            results: &Project,
+            catalogue: &Catalogue::geo_frame().unwrap(),
+            declarations: &mut self.declarations,
+            journal: &mut NoJournal,
+        };
+        let params = format!(r#"{{"char":"{id}","U":"{u}","unit":"um","source":"s"}}"#);
+        fid_unc::uec::dispatch(&mut ctx, DECLARE_UNCERTAINTY, &parse(params.as_bytes()).unwrap()).unwrap();
+    }
+
     fn run(&mut self, kind: PrincipalKind, command: &str, params: &str) -> Result<CValue, DecError> {
         self.journal.kind = Some(kind);
         let ids = &mut self.ids;
@@ -196,7 +219,7 @@ impl World {
             principal: &principal(kind),
             branch,
             results: &Project,
-            declarations: &Declarations::default(),
+            declarations: &self.declarations,
             book: &book(),
             rules: &mut self.rules,
             new_id: &mut new_id,
@@ -502,7 +525,17 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
     let e = w.run(PrincipalKind::Script, EXPLAIN_DECISION, r#"{"result":"M-4"}"#).unwrap();
     let [fix] = arr(&e, "fixes") else { panic!("{e:?}") };
     assert_eq!(text(fix, "command"), "unc.declare_uncertainty@1");
-    // Any other statement has no notice.
+    w.declare("M-4", "0.2");
+    let d = asked(&mut w, SIMPLE);
+    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("CONFORMS", "2e-7"));
+    // The one that was not used is there with its value, so the smaller number is not taken without a word.
+    let other = at(&d, "calculated_not_used").unwrap();
+    assert_eq!((text(other, "U"), text(other, "k")), ("3e-6", "2.0"));
+    assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
+    let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+    assert!(flags.contains(&CValue::Str("calculated_not_used".into())), "{flags:?}");
+    // Any other statement has no notice, and passes over nothing.
+    assert!(at(&w.decide_as("M-2", SIMPLE), "calculated_not_used").is_none());
     assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());
 }
 

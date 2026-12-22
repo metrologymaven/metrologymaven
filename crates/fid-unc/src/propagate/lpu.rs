@@ -100,6 +100,10 @@ pub struct PropagateLpuResult {
     )]
     pub in_force: Option<InForceRow>,
     #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
+    #[fid(
         description = "True when the results file says something about the uncertainty of this result that nothing here reads."
     )]
     pub uncertainty_in_file: bool,
@@ -223,6 +227,7 @@ fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<
         marks: prepared.marks(out.y).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by,
         in_force: prepared.in_force.clone(),
+        calculated_not_used: prepared.not_used.clone(),
         uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, Some(&out.sensitivities))?,
         correlation_not_declared: pairs(inputs),
@@ -277,6 +282,7 @@ impl PropagateLpuResult {
             ("lpu_result".to_owned(), self.lpu_result.0.clone()),
         ]);
         out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
+        out.extend(self.calculated_not_used.as_ref().map(|f| ("calculated_not_used".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

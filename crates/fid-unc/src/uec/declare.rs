@@ -250,6 +250,9 @@ pub struct InForce {
     pub coverage_p: Option<f64>,
     /// For a declaration, that nobody gave its coverage factor.
     pub k_assumed: bool,
+    /// For a declaration, the calculated uncertainty that it goes before (D-108). Whoever shows the declared one
+    /// has to show this one too, so that nobody picks the smaller of two without a word.
+    pub not_used: Option<UncertaintyStatement>,
 }
 
 /// The declarations of one branch, rebuilt from its committed events.
@@ -292,7 +295,12 @@ impl Declarations {
 
     /// The uncertainty of `result`, by the same rule.
     pub fn in_force(&self, result: &ResultFacts) -> Result<InForce, UecError> {
-        let plain = |s: &UncertaintyStatement| InForce { statement: s.clone(), coverage_p: None, k_assumed: false };
+        let plain = |s: &UncertaintyStatement| InForce {
+            statement: s.clone(),
+            coverage_p: None,
+            k_assumed: false,
+            not_used: None,
+        };
         // What a program that is not released calculated decides nothing, so it is no reason to pass over what a
         // person states (D-108 rule 4).
         let evaluated = |s: &UncertaintyStatement| {
@@ -306,6 +314,7 @@ impl Declarations {
                 statement: declared.statement.clone(),
                 coverage_p: declared.coverage_p,
                 k_assumed: declared.k_assumed,
+                not_used: result.statement.clone().filter(|s| s.class() != EvidenceClass::Uec0 && !s.is_claimed()),
             });
         }
         if let Some(own) = &result.statement {

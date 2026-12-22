@@ -126,6 +126,10 @@ pub struct PropagateMcmResult {
     )]
     pub in_force: Option<InForceRow>,
     #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
+    #[fid(
         description = "True when the results file says something about the uncertainty of this result that nothing here reads."
     )]
     pub uncertainty_in_file: bool,
@@ -345,6 +349,7 @@ fn report(
         marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
         in_force: prepared.in_force.clone(),
+        calculated_not_used: prepared.not_used.clone(),
         uncertainty_in_file: prepared.reported,
         inputs: rows(prepared, None)?,
         inputs_digest: found.sampling.digest().as_str().to_owned(),
@@ -403,6 +408,7 @@ impl PropagateMcmResult {
             ("mcm_result".to_owned(), self.mcm_result.0.clone()),
         ]);
         out.extend(self.in_force.as_ref().map(|f| ("in_force".to_owned(), f.to_value())));
+        out.extend(self.calculated_not_used.as_ref().map(|f| ("calculated_not_used".to_owned(), f.to_value())));
         CValue::Obj(out)
     }
 }

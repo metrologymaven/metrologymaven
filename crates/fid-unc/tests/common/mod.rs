@@ -31,7 +31,7 @@ use fid_unc::model_store::{
 };
 use fid_unc::propagate::{dispatch, PropagateCtx, PropagateError};
 use fid_unc::results::{Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
-use fid_unc::uec::Declarations;
+use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_UNCERTAINTY};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -308,10 +308,34 @@ pub struct World {
     pub breaks_at: Option<usize>,
     /// The statement that the result has already.
     pub statement: Option<UncertaintyStatement>,
+    pub declarations: Declarations,
     pub cancelled: Box<dyn Fn() -> bool>,
 }
 
+struct NoJournal;
+
+impl DeclareJournal for NoJournal {
+    fn commit(&mut self, _: &DeclareEvent) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl World {
+    /// Declares an uncertainty of `u` um for C-1.
+    pub fn declare(&mut self, u: &str) {
+        let mut ctx = UecCtx {
+            principal: &script(),
+            branch: "main",
+            results: &Project(None),
+            catalogue: &fid_registry::Catalogue::geo_frame().unwrap(),
+            declarations: &mut self.declarations,
+            journal: &mut NoJournal,
+        };
+        let id = "C-1";
+        let params = format!(r#"{{"char":"{id}","U":"{u}","unit":"um","source":"s"}}"#);
+        fid_unc::uec::dispatch(&mut ctx, DECLARE_UNCERTAINTY, &fid_canon::parse(params.as_bytes()).unwrap()).unwrap();
+    }
+
     /// The model, bound to C-1 by a person. The inputs in `mapped` get its value.
     pub fn new(parts: ModelParts, mapped: &[&str]) -> World {
         let model = UncertaintyModel::new(parts).unwrap();
@@ -347,6 +371,7 @@ impl World {
             lent: None,
             breaks_at: None,
             statement: None,
+            declarations: Declarations::default(),
             cancelled: Box::new(|| false),
         }
     }
@@ -356,7 +381,7 @@ impl World {
         let mut ctx = PropagateCtx {
             principal: &script(),
             results: &Project(self.statement.clone()),
-            declarations: &Declarations::default(),
+            declarations: &self.declarations,
             models: &self.models,
             blobs: &self.blobs,
             bindings: &self.bindings,

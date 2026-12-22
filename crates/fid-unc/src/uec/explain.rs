@@ -3,6 +3,7 @@
 //! binary64.
 
 use super::{InForce, UecError};
+use crate::propagate::InForceRow;
 use crate::results::shortest;
 use fid_canon::CValue;
 use fid_kunc::{EvidenceClass, Uec0Reason};
@@ -97,6 +98,10 @@ pub struct Explanation {
     pub method: Option<MethodFacts>,
     #[fid(description = "UEC-1 and above: the largest contributors first.")]
     pub contributors: Vec<ContributorRow>,
+    #[fid(
+        description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated."
+    )]
+    pub calculated_not_used: Option<InForceRow>,
 }
 
 fn text(s: &str) -> CValue {
@@ -157,6 +162,9 @@ impl Explanation {
         if let Some(m) = &self.method {
             o.insert("method".to_owned(), m.to_value());
         }
+        if let Some(c) = &self.calculated_not_used {
+            o.insert("calculated_not_used".to_owned(), c.to_value());
+        }
         CValue::Obj(o)
     }
 }
@@ -197,6 +205,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
         fixes: Vec::new(),
         method: None,
         contributors: Vec::new(),
+        calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
     };
     if class == EvidenceClass::Uec0 {
         let reason = statement.uec0_reason().ok_or(UecError::Internal("UEC-0 without a reason"))?;

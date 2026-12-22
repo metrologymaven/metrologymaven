@@ -177,6 +177,7 @@ struct Prepared {
     estimates: Estimates,
     released: ReleaseManifest,
     in_force: Option<InForceRow>,
+    not_used: Option<InForceRow>,
     /// The file of the result says something about its uncertainty.
     reported: bool,
 }
@@ -233,16 +234,9 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
     if unit != Some(node.unit.as_str()) {
         return Err(PropagateError::UnitDiffers { output: node.id.clone() });
     }
-    let before = ctx.declarations.in_force(&evaluated).map_err(|e| PropagateError::Inputs(e.into()))?.statement;
-    let in_force = (before.class() != EvidenceClass::Uec0).then(|| InForceRow {
-        statement_digest: before.digest().as_str().to_owned(),
-        class: before.class().wire().to_owned(),
-        method: before.method().map(|m| m.wire().to_owned()),
-        u: before.expanded().map(|e| shortest(e.value)),
-        k: before.expanded().map(|e| shortest(e.k)),
-        marks: before.marks().iter().map(|m| m.wire().to_owned()).collect(),
-        notice: notice_of(&before),
-    });
+    let before = ctx.declarations.in_force(&evaluated).map_err(|e| PropagateError::Inputs(e.into()))?;
+    let in_force = (before.statement.class() != EvidenceClass::Uec0).then(|| InForceRow::of(&before.statement));
+    let not_used = before.not_used.as_ref().map(InForceRow::of);
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
     let answered = ctx.bindings.answers_for(ctx.models, &characteristic, &bound.model.digest, Some(&bound.id));
@@ -256,6 +250,7 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
         estimates,
         released,
         in_force,
+        not_used,
         reported: evaluated.uncertainty_reported,
     })
 }
@@ -277,6 +272,8 @@ pub struct InForceRow {
     pub u: Option<String>,
     #[fid(description = "Coverage factor of U.")]
     pub k: Option<String>,
+    #[fid(description = "Standard uncertainty.")]
+    pub u_std: Option<String>,
     #[fid(description = "What is doubtful about it.")]
     pub marks: Vec<String>,
     #[fid(description = "What every surface has to show in the same place as U. Missing if there is nothing to say.")]
@@ -284,8 +281,29 @@ pub struct InForceRow {
 }
 
 impl InForceRow {
-    fn to_value(&self) -> CValue {
-        let maybe = [("method", &self.method), ("U", &self.u), ("k", &self.k), ("notice", &self.notice)];
+    /// What there is to say about `statement`.
+    pub fn of(statement: &UncertaintyStatement) -> InForceRow {
+        InForceRow {
+            statement_digest: statement.digest().as_str().to_owned(),
+            class: statement.class().wire().to_owned(),
+            method: statement.method().map(|m| m.wire().to_owned()),
+            u: statement.expanded().map(|e| shortest(e.value)),
+            k: statement.expanded().map(|e| shortest(e.k)),
+            u_std: statement.u_std().map(shortest),
+            marks: statement.marks().iter().map(|m| m.wire().to_owned()).collect(),
+            notice: notice_of(statement),
+        }
+    }
+
+    /// The JSON value.
+    pub fn to_value(&self) -> CValue {
+        let maybe = [
+            ("method", &self.method),
+            ("U", &self.u),
+            ("k", &self.k),
+            ("u_std", &self.u_std),
+            ("notice", &self.notice),
+        ];
         let mut out = object(&[("statement_digest", &self.statement_digest), ("class", &self.class)], &maybe);
         out.insert("marks".to_owned(), texts(&self.marks));
         CValue::Obj(out)
