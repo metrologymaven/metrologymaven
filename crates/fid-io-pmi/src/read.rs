@@ -453,7 +453,7 @@ impl Ctx<'_> {
             None => None,
         };
         let name = match name {
-            Some(Param::Str(t)) if t.len() > 0 => Some(t),
+            Some(Param::Str(t)) if !t.is_empty() => Some(t),
             _ => None,
         };
         self.meter.charge(VALUE_COST.saturating_add(text).saturating_add(name.map_or(0, |t| len64(t.len()))))?;

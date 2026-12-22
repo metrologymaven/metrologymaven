@@ -698,7 +698,7 @@ fn own_remarks(item: &PmiItem) -> Vec<Remark> {
 
 /// Which list a dimension belongs to.
 enum Mapped {
-    Characteristic(MappedDimension),
+    Characteristic(Box<MappedDimension>),
     Basic(PlainDimension),
     Untoleranced(PlainDimension),
 }
@@ -886,7 +886,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
     };
     let characteristic = Characteristic::new(parts.with_id(id)).map_err(model(n))?;
     characteristic.check_limit_order().map_err(model(n))?;
-    Ok(Mapped::Characteristic(MappedDimension {
+    Ok(Mapped::Characteristic(Box::new(MappedDimension {
         entity: n,
         characteristic,
         value,
@@ -895,7 +895,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         remarks,
         asks,
         doubts,
-    }))
+    })))
 }
 
 /// Charges the entries and texts of an item that a result can hold.
@@ -948,7 +948,7 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         }
         charge_texts(item, &mut meter)?;
         match map(graph, &with, file, item) {
-            Ok(Mapped::Characteristic(m)) => out.characteristics.push(m),
+            Ok(Mapped::Characteristic(m)) => out.characteristics.push(*m),
             Ok(Mapped::Basic(b)) => out.basics.push(b),
             Ok(Mapped::Untoleranced(b)) => out.untoleranced.push(b),
             Err(Refused { because, cause, name }) => {
