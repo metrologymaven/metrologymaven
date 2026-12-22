@@ -78,7 +78,7 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
     for (schema, direction, signatures) in
         [(import, Direction::Import, vec![signature()?]), (export, Direction::Export, Vec::new())]
     {
-        reg.register(FormatDescriptor::new(
+        let format = FormatDescriptor::new(
             FormatId::new(FORMAT).map_err(|_| DetectError::Invalid { field: "format", reason: "LAS" })?,
             VersionRange::new("1", "*")?,
             signatures,
@@ -87,7 +87,12 @@ pub fn register(reg: &mut Registry) -> Result<(), DetectError> {
             Phase::new(1).ok_or(DetectError::Invalid { field: "phase", reason: "LAS" })?,
             Origin::FirstParty,
             direction,
-        )?)?;
+        )?;
+        // Some programs give an uncompressed file this name.
+        reg.register(match direction {
+            Direction::Import => format.with_partly("laz", "LAZ files are compressed: convert it to LAS first")?,
+            Direction::Export => format,
+        })?;
     }
     Ok(())
 }

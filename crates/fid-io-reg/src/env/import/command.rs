@@ -45,7 +45,7 @@ fn import_extensions(reg: &Registry, format: Option<&FormatId>) -> Vec<String> {
         .list(Direction::Import, OriginFilter::Any)
         .into_iter()
         .filter(|d| format.map_or(true, |f| d.id() == f))
-        .flat_map(|d| d.extensions().iter())
+        .flat_map(|d| d.accepted())
         .collect();
     set.into_iter().cloned().collect()
 }

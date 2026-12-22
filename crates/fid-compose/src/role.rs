@@ -1,0 +1,184 @@
+//! Whether points and meshes are the design or a measurement. An import says it, and what a scan command
+//! makes has the role of what it was made from. This is the one place that decides it, for every command,
+//! and the event that made the element keeps it.
+use crate::{
+    assets,
+    interop::{bad, imports::GEOMETRY},
+    scan,
+};
+use fid_bus::{
+    error::{BusError, Detail, PreconditionReason},
+    handler::{EntityId, StateView},
+};
+use fid_canon::CValue as V;
+use fid_geo_cmd::given::POINT_SET_TYPE;
+use fid_io_cad::doc as cad;
+use fid_io_cloud::doc::Role;
+use fid_project::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The key of the role in an event, with [`NOT_STATED`] when nobody said it, and null for a result that is
+/// neither points nor a mesh.
+pub(crate) const KEY: &str = "role";
+const NOT_STATED: &str = "not_stated";
+
+/// The exports of points and meshes. Their events say which file holds which elements.
+pub(crate) const EXPORTS: [&str; 6] = [
+    "export.cloud_ascii@1",
+    "export.cloud_las@1",
+    "export.mesh_3mf@1",
+    "export.mesh_obj@1",
+    "export.mesh_ply@1",
+    "export.mesh_stl@1",
+];
+
+/// What an export says about nominal points, as the code and the text of a warning.
+pub(crate) const NOT_IN_THE_FILE: [(&str, &str); 1] = [(
+    "role_not_in_file",
+    "This is the design and not a measurement, and the file does not say so. This project recognises the file as long \
+     as nobody changes it. Anybody else has to be told.",
+)];
+
+fn member<'a>(v: &'a V, key: &str) -> Option<&'a V> {
+    if let V::Obj(o) = v {
+        o.get(key)
+    } else {
+        None
+    }
+}
+
+/// How an event writes a role.
+pub(crate) fn value(role: Option<Role>) -> V {
+    V::Str(role.map_or(NOT_STATED, Role::as_str).into())
+}
+
+/// The role that the options of an import state, by its provenance.
+fn stated(provenance: &V) -> Option<Role> {
+    match member(member(provenance, "options")?, KEY) {
+        Some(V::Str(role)) => Role::from_wire(role),
+        _ => None,
+    }
+}
+
+/// The roles of the elements at one state of the project.
+pub(crate) struct Roles<'a> {
+    view: &'a dyn StateView,
+    /// What the scan commands made: points and meshes.
+    made: BTreeMap<Uuid, Option<Role>>,
+    /// The digests of the files that this project wrote from the design.
+    files: BTreeSet<String>,
+}
+
+impl<'a> Roles<'a> {
+    pub fn read(view: &'a dyn StateView) -> Result<Roles<'a>, BusError> {
+        let mut roles = Roles { view, made: BTreeMap::new(), files: BTreeSet::new() };
+        for (_, event) in view.project_events() {
+            if EXPORTS.contains(&event.type_id().as_str()) {
+                roles.wrote(event.body())?;
+            }
+            let Some((params, outputs)) = scan::made(event) else { continue };
+            let role = match member(event.body(), KEY) {
+                Some(V::Str(s)) => Role::from_wire(s),
+                // Neither points nor a mesh, such as a field.
+                Some(_) => continue,
+                // An event of an earlier version does not say it.
+                _ => roles.of_sources(params)?,
+            };
+            roles.made.extend(outputs.into_iter().map(|id| (id, role)));
+        }
+        Ok(roles)
+    }
+
+    /// The role of points, a mesh or a CAD body: `Some(None)` when nobody said it, `None` for anything else,
+    /// such as a selection or a field.
+    pub fn of(&self, element: &Uuid) -> Result<Option<Option<Role>>, BusError> {
+        match self.made.get(element) {
+            Some(role) => Ok(Some(*role)),
+            None => self.imported(element),
+        }
+    }
+
+    /// The role of an element that no scan command made. A CAD body is a design. For points it is what their
+    /// import said, or that the file was an export of nominal points of this project.
+    fn imported(&self, element: &Uuid) -> Result<Option<Option<Role>>, BusError> {
+        let Some(entity) = self.view.entity(&EntityId::new(&element.to_string())?) else { return Ok(None) };
+        Ok(match entity.kind {
+            cad::ELEMENT_TYPE => Some(Some(Role::Nominal)),
+            POINT_SET_TYPE => Some(None),
+            kind if GEOMETRY.contains(&kind) => {
+                Some(assets::provenance(self.view, entity.body)?.and_then(|p| self.of_file(p)))
+            }
+            _ => None,
+        })
+    }
+
+    /// The role of what a file holds: what the options of its import say, or else what this project wrote
+    /// into it.
+    fn of_file(&self, provenance: &V) -> Option<Role> {
+        stated(provenance).or_else(|| self.wrote_design(provenance).then_some(Role::Nominal))
+    }
+
+    fn wrote_design(&self, provenance: &V) -> bool {
+        matches!(member(provenance, "sha256"), Some(V::Str(s)) if self.files.contains(s))
+    }
+
+    /// Notes a file that an export wrote from the design.
+    fn wrote(&mut self, export: &V) -> Result<(), BusError> {
+        let (Some(V::Str(sha256)), Some(source)) = (member(export, "sha256"), member(export, "source")) else {
+            return Ok(());
+        };
+        if self.of_sources(source)? == Some(Role::Nominal) {
+            self.files.insert(sha256.clone());
+        }
+        Ok(())
+    }
+
+    /// The role of what a command makes from the elements that `params` names, under whatever key.
+    /// Nominal points among others make a nominal result: it is not what was measured.
+    pub fn of_sources(&self, params: &V) -> Result<Option<Role>, BusError> {
+        let (mut found, mut all) = (None, true);
+        let mut pending = vec![params];
+        while let Some(v) = pending.pop() {
+            match v {
+                V::Obj(o) => pending.extend(o.values()),
+                V::Arr(items) => pending.extend(items),
+                V::Str(s) => {
+                    let Ok(id) = Uuid::parse(s) else { continue };
+                    match self.of(&id)? {
+                        Some(Some(Role::Nominal)) => return Ok(Some(Role::Nominal)),
+                        Some(Some(Role::Actual)) => found = Some(Role::Actual),
+                        Some(None) => all = false,
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(found.filter(|_| all))
+    }
+
+    /// Refuses the design where a command takes a measurement. A comparison with it would report a part
+    /// that nobody measured.
+    pub fn measured(&self, element: &Uuid) -> Result<(), BusError> {
+        if self.of(element)? != Some(Some(Role::Nominal)) {
+            return Ok(());
+        }
+        let text =
+            "nominal_as_actual: this is the design and not a measurement. It is a CAD body, or it was imported as \
+                    nominal, or it was made from points that were imported as nominal. Give the scan as `actual`. If \
+                    the points were measured, import them with the role actual.";
+        Err(BusError::Precondition(PreconditionReason::False, Detail::new(text)))
+    }
+
+    /// The role of what an import brings. Who says that the design was measured is refused.
+    pub fn of_import(&self, provenance: &V) -> Result<Option<Role>, BusError> {
+        let role = self.of_file(provenance);
+        if role == Some(Role::Actual) && self.wrote_design(provenance) {
+            return Err(bad(
+                "nominal_as_actual: this project wrote this file itself, from points that are the design and not a \
+                 measurement. Import it with the role nominal.",
+            ));
+        }
+        Ok(role)
+    }
+}

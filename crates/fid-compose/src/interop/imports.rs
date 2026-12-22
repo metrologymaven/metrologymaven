@@ -6,6 +6,7 @@
 use super::*;
 use crate::assets;
 use base64::prelude::*;
+use fid_io_cloud::doc::Role;
 use fid_io_mesh::tmf;
 use fid_io_reg::env::import::{BlobSink, CasBlobs, ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
@@ -162,22 +163,18 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
 
 /// The import report, with the IDs, kinds and names of the new elements for the commands that use them,
 /// and for points whether they were designed or measured.
-fn result(plan: &PreparedImport, stored: Option<&Stored<'_>>) -> Result<CValue, BusError> {
+fn result(plan: &PreparedImport, role: Option<Role>) -> Result<CValue, BusError> {
     let mut report = plan.report().to_cvalue();
     if let (false, Obj(fields)) = (plan.events().is_empty(), &mut report) {
         let ids = plan.event().entities.iter().take(fid_io_reg::report::MAX_LISTED);
         fields.insert("elements".into(), Arr(ids.map(|id| Str(id.to_string())).collect()));
         let made = plan.events().iter().filter(|e| e.event_type == ELEMENT_CREATED);
-        let made = made.zip(addresses(plan)?).take(fid_io_reg::report::MAX_LISTED).map(|(e, payload)| {
+        let made = made.take(fid_io_reg::report::MAX_LISTED).map(|e| {
             let body = self::fields(&e.body)?;
             let mut item = ["id", "name", "type"]
                 .iter()
                 .map(|k| Ok(((*k).to_string(), get(body, k)?.clone())))
                 .collect::<Result<Fields, BusError>>()?;
-            let role = match stored.and_then(|s| Some((s.store, *s.sizes.get(&payload)?))) {
-                Some((store, bytes)) => assets::role(store, &payload, bytes)?,
-                None => None,
-            };
             if let Some(role) = role {
                 item.insert("role".into(), Str(role.as_str().into()));
             }
@@ -224,9 +221,9 @@ impl BlobSink for Stored<'_> {
 
 /// The commit of an import whose payloads are already in the store. They and the manifest are the
 /// blobs that the journal entry refers to. When there are too many for one entry, it refers to
-/// groups of them.
-pub(crate) fn stored_import(plan: &PreparedImport, stored: &Stored<'_>) -> Reply {
-    let result = result(plan, Some(stored))?;
+/// groups of them. `role` is that of the points and meshes.
+pub(crate) fn stored_import(plan: &PreparedImport, stored: &Stored<'_>, role: Option<Role>) -> Reply {
+    let result = result(plan, role)?;
     if plan.events().is_empty() {
         return Ok(HandlerOutcome::with_result(vec![], Some(result)));
     }

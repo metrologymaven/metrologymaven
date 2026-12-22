@@ -17,7 +17,7 @@ use fid_geo_index::PrimitiveBvh;
 use fid_geo_ooc::{ChannelSet, ChunkStore, OocError};
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
 use fid_io_cad::doc::{self as cad, CadDoc};
-use fid_io_cloud::doc::{self, CloudDoc, Role};
+use fid_io_cloud::doc::{self, CloudDoc};
 use fid_io_mesh::staged::{self, Staged};
 use fid_io_reg::{Budget, Principal};
 use fid_project::Uuid;
@@ -139,12 +139,8 @@ pub(crate) fn reference(
         return Ok(Some(Reference { digest, bytes: 0, unit: LengthUnit::M }));
     }
     let bytes = word(value.body, &["bytes"]).and_then(|s| s.parse().ok()).ok_or_else(|| corrupt("payload size"))?;
-    let provenance = word(entity.body, &["meta", "provenance", "provenance_sha256"])
-        .and_then(|d| EntityId::new(d).ok())
-        .and_then(|d| view.entity(&d))
-        .filter(|p| p.kind == PROVENANCE)
-        .ok_or_else(|| corrupt("import provenance unavailable"))?;
-    let unit = word(provenance.body, &["unit"]).and_then(unit_of).ok_or_else(|| corrupt("import unit"))?;
+    let provenance = provenance(view, entity.body)?.ok_or_else(|| corrupt("import provenance unavailable"))?;
+    let unit = word(provenance, &["unit"]).and_then(unit_of).ok_or_else(|| corrupt("import unit"))?;
     Ok(Some(Reference { digest, bytes, unit }))
 }
 
@@ -183,13 +179,10 @@ impl ChunkStore for Chunks<'_> {
     }
 }
 
-/// Whether the points of a stored payload were designed or measured, when their import said it.
-pub(crate) fn role(store: &Store, digest: &Digest, bytes: u64) -> Result<Option<Role>, BusError> {
-    if bytes > doc::MAX_DOC_BYTES {
-        return Ok(None);
-    }
-    let payload = store.blobs().read_object(digest, bytes).map_err(storage)?;
-    Ok(CloudDoc::from_bytes(&payload).and_then(|d| d.meta.role))
+/// The provenance of the import that made an element.
+pub(crate) fn provenance<'a>(view: &'a dyn StateView, element: &CValue) -> Result<Option<&'a CValue>, BusError> {
+    let Some(digest) = word(element, &["meta", "provenance", "provenance_sha256"]) else { return Ok(None) };
+    Ok(view.entity(&EntityId::new(digest)?).filter(|p| p.kind == PROVENANCE).map(|p| p.body))
 }
 
 /// Reads and keeps the imported geometry of one open project.
@@ -206,19 +199,6 @@ impl Assets {
 
     pub fn store(&self) -> &Store {
         &self.store
-    }
-
-    /// Refuses points that were imported as nominal where a command takes a measurement. A comparison
-    /// with them would report a part that nobody measured.
-    pub fn measured(&self, r: &Reference) -> Result<(), BusError> {
-        // A mesh of an earlier version is not in the store. It has no size here.
-        if r.bytes == 0 || role(&self.store, &r.digest, r.bytes)? != Some(Role::Nominal) {
-            return Ok(());
-        }
-        let text = "nominal_as_actual: these points were imported as nominal, so they are the design and not a \
-                    measurement. Give the scan as `actual`. If the points were measured, import them with the role \
-                    actual.";
-        Err(BusError::Precondition(PreconditionReason::False, Detail::new(text)))
     }
 
     /// The stored bytes of a payload, checked against its address by the store.

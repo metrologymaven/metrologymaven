@@ -93,20 +93,22 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }
     tmf::register(&mut reg).map_err(bad)?;
     if host.id == tmf::IMPORT {
-        return formats::import_3mf(host, tree, ctx, &value);
+        return formats::import_3mf(host, view, tree, ctx, &value);
     }
-    let env = ExportEnv::new(&reg, &roots, who(ctx));
     let p = tmf::export_params(&value).map_err(diagnostic)?;
+    let mut env = ExportEnv::new(&reg, &roots, who(ctx));
+    env.notes = formats::notes(view, &p.source)?;
     let mut budget = Budget::new(who(ctx), &Default::default()).map_err(bad)?;
     let mut items = vec![];
     for id in tmf::export_ids(&p) {
         let id = Uuid::parse(id).map_err(|_| bad("invalid mesh ID"))?;
-        let found = reference(view, &id, Some(&tree.active_stage()))?.ok_or_else(|| bad("mesh not found"))?;
-        let bytes = formats::assets(host)?.payload(view, &found)?;
-        if bytes.get(..8) != Some(b"FID3MF01") {
+        // What a scan command made has no payload of its own.
+        let found = reference(view, &id, Some(&tree.active_stage()))?;
+        let bytes = found.map(|found| formats::assets(host)?.payload(view, &found)).transpose()?;
+        let Some(bytes) = bytes.filter(|b| b.starts_with(b"FID3MF01")) else {
             items.push(tmf::item_of(formats::geometry(host, view, tree, ctx, &id.to_string())?).map_err(diagnostic)?);
             continue;
-        }
+        };
         budget.charge_bytes(bytes.len() as u64).map_err(bad)?;
         items.push(tmf::decode_item(&bytes, &mut budget).map_err(diagnostic)?);
     }

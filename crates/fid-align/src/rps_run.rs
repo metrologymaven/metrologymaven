@@ -17,7 +17,7 @@ use fid_align_solve::{
     rps_vector::*,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
-use fid_dep::{EdgesSet, ElementState};
+use fid_dep::ElementState;
 use fid_fit::contract::FittedFeature;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::Rigid;
@@ -469,9 +469,6 @@ impl Workspace {
         };
         let provenance = Provenance::for_creation(actor.principal, actor.kind).map_err(|_| invalid())?;
         let report = crate::runs::report_reference(prep.output.report(), Some(prep.output.diagnostics()));
-        let mut from: BTreeSet<_> = prep.inputs.iter().map(|r| r.id).collect();
-        from.extend(parent_id);
-        let edges = EdgesSet::from_set(key, &from).map_err(w::graph)?;
         let a = Alignment::assemble(
             key,
             alg,
@@ -497,6 +494,7 @@ impl Workspace {
         event.extend(actor.members());
         let bytes = to_canonical_bytes(&V::Obj(event)).map_err(w::graph)?;
         let mut stage = self.clone();
+        let edges = stage.edges_of(&a)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &a, &edges, prep.output.report())
             .map_err(|e| EditError::new(e.code()))?;
         stage

@@ -3,15 +3,19 @@
 //! the commit makes them reachable: a refused or cancelled import leaves only unreferenced blobs.
 use super::*;
 use crate::assets::{self, Asset, Assets};
+use crate::role::{Roles, NOT_IN_THE_FILE};
 use crate::scan;
 use fid_bus::handler::CancelToken;
 use fid_io_cloud::ascii::{self, CloudExport};
-use fid_io_cloud::{e57, las};
+use fid_io_cloud::{doc::Role, e57, las};
 use fid_io_mesh::{obj, ply, staged::Staged, stl, tmf};
 use fid_io_reg::detect::{list, OriginFilter};
 use fid_io_reg::env::import::{PreparedImport, IMPORT_FILE};
 use fid_io_reg::roots::Direction;
 use fid_scan_cmd::Element;
+
+/// Warnings that an export begins with: code and text.
+type Notes = &'static [(&'static str, &'static str)];
 
 pub(crate) fn generic(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     listings(set, &parts.free.roots)?;
@@ -84,7 +88,7 @@ pub(crate) fn import_refused(e: fid_io_reg::env::import::ImportError) -> BusErro
     BusError::from_wire(family, reason, &detail).unwrap_or_else(|| bad(&e))
 }
 
-fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
+fn import(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
     let mut params = args.clone();
     if dry {
         params.insert("dry_run".into(), Bool(true));
@@ -117,14 +121,14 @@ fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         "format_unknown" if generic => unknown_format(&reg, &params),
         _ => import_refused(e),
     })?;
-    staged(&plan, &blobs)
+    staged(view, &plan, &blobs)
 }
 
 /// Many files do not say what they are. The refusal names the formats of files with that extension,
 /// or all of them when the caller named one that does not exist.
 fn unknown_format(reg: &fid_io_reg::Registry, params: &ImportParams) -> BusError {
     let extension = fid_io_reg::detect::extension_of(&params.source).filter(|_| params.format.is_none());
-    let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.extensions().contains(e));
+    let fits = |d: &&fid_io_reg::FormatDescriptor| extension.as_ref().is_none_or(|e| d.accepts(e));
     let found = reg.list(Direction::Import, OriginFilter::Any).into_iter().filter(fits).map(|d| d.id().as_str());
     let command = |id: &str| fid_io_formats::OWN_COMMAND_ONLY.iter().find(|(f, _)| *f == id).map(|(_, c)| *c);
     let (other, own): (Vec<&str>, Vec<&str>) = found.partition(|id| command(id).is_some());
@@ -152,7 +156,7 @@ fn own_command(format: &str) -> Result<(), BusError> {
 
 /// The commit of an import whose payloads are in the project store. The document model reads QIF
 /// entities as JSON values, so those stay in the event.
-pub(crate) fn staged(plan: &PreparedImport, stored: &imports::Stored<'_>) -> Reply {
+pub(crate) fn staged(view: &dyn StateView, plan: &PreparedImport, stored: &imports::Stored<'_>) -> Reply {
     if plan.event().format.as_str() == cmd::ID && !plan.events().is_empty() {
         let mut blobs = MemoryBlobs::default();
         let store = stored.store.blobs();
@@ -162,7 +166,9 @@ pub(crate) fn staged(plan: &PreparedImport, stored: &imports::Stored<'_>) -> Rep
         }
         return imports::staged_import(plan, blobs);
     }
-    imports::stored_import(plan, stored)
+    let record = plan.event();
+    let role = Roles::read(view)?.of_import(&record.provenance)?;
+    imports::stored_import(plan, stored, role)
 }
 
 /// A mesh or cloud of the project in metres: imported, or made by a scan or mesh command.
@@ -200,6 +206,13 @@ pub(crate) fn geometry(
     }
 }
 
+/// What an export has to say about these elements: whether one of them is the design.
+pub(crate) fn notes(view: &dyn StateView, source: &SourceRef) -> Result<Notes, BusError> {
+    let nominal = Roles::read(view)?.of_sources(&source.to_value())? == Some(Role::Nominal);
+    let notes: Notes = if nominal { &NOT_IN_THE_FILE } else { &[] };
+    Ok(notes)
+}
+
 /// The names of the points of an imported cloud.
 fn labels(host: &Host, view: &dyn StateView, tree: &Tree, id: &str) -> Result<Option<Vec<String>>, BusError> {
     let key = Uuid::parse(id).map_err(|_| bad("invalid element ID"))?;
@@ -227,6 +240,7 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
     let stop = ctx.cancel().flag();
     let mut env = ExportEnv::new(&reg, &roots, who(ctx));
     env.cancel = stop.as_deref();
+    env.notes = notes(view, &params.source)?;
     let refused = |e: fid_io_reg::env::export::ExportError| bad(format!("{}: {e}", e.code()));
     let mesh = |s: Staged| match s {
         Staged::Mesh(m) => Ok(m),
@@ -255,7 +269,7 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
 }
 
 /// `import.mesh_3mf@1` with the same storage as the other meshes.
-pub(crate) fn import_3mf(host: &Host, tree: &Tree, ctx: &HandlerCtx, params: &CValue) -> Reply {
+pub(crate) fn import_3mf(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, params: &CValue) -> Reply {
     let mut reg = fid_io_reg::Registry::new();
     tmf::register(&mut reg).map_err(bad)?;
     let roots = root_set(&host.roots)?;
@@ -265,5 +279,5 @@ pub(crate) fn import_3mf(host: &Host, tree: &Tree, ctx: &HandlerCtx, params: &CV
     let project = assets(host)?;
     let mut blobs = imports::Stored::new(project.store());
     let plan = tmf::prepare(&env, params, Some(&mut blobs)).map_err(crate::quality_io::diagnostic)?;
-    staged(&plan, &blobs)
+    staged(view, &plan, &blobs)
 }

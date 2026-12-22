@@ -5,6 +5,7 @@ use crate::{
     assets::{self, Asset, Assets, Reference},
     compose::invariant,
     inspection::align::Poses,
+    role::{self, Roles},
     scan_mesh, ProjectParts,
 };
 use fid_bus::error::{BusError, Detail, PreconditionReason};
@@ -463,6 +464,13 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// Whether a result has points or a mesh, which are the design or a measurement.
+    fn made_geometry(&self, result: &V) -> bool {
+        let V::Arr(outputs) = output_rows(result) else { return false };
+        let mut made = outputs.iter().filter_map(|o| self.project.elements.get(&id(o, "element").ok()?));
+        made.any(|e| matches!(e, Element::Cloud(_) | Element::Mesh(_) | Element::DerivedMesh(_)))
+    }
+
     fn preview(&self, raw: &[u8], publish: bool) -> Result<V, HandlerError> {
         use fid_scan_preview::{Error, Preview, Query};
         let failure = |e: Error| match e {
@@ -749,6 +757,16 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The parameters of a scan command and the elements it made; `None` for any other event.
+pub(crate) fn made(event: &Event) -> Option<(&V, Vec<Uuid>)> {
+    let body = event.body();
+    if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
+        return None;
+    }
+    let Some(V::Arr(outputs)) = member(body, "project_outputs") else { return None };
+    Some((member(body, "params")?, outputs.iter().filter_map(|o| id(o, "element").ok()).collect()))
+}
+
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
 pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     if string(body, "domain").ok() != Some(DOMAIN) {
@@ -865,6 +883,10 @@ impl Command {
             state.poll()?;
             return Ok((vec![], Some(report)));
         }
+        let roles = Roles::read(view)?;
+        if let Ok(actual) = id(params, "actual") {
+            roles.measured(&actual)?;
+        }
         let mut bindings = state.bindings(view, params)?;
         let evaluated = self.evaluated(host, view, params, ctx)?;
         let params = evaluated.as_ref().map_or(params, |e| &e.params);
@@ -925,6 +947,10 @@ impl Command {
                 ("bindings", bindings),
                 ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("result_digest", digest(&result)?),
+                (
+                    role::KEY,
+                    if state.made_geometry(&result) { role::value(roles.of_sources(params)?) } else { V::Null },
+                ),
             ]);
             events.push(Event::new(EventType::new(OPERATION)?, body));
         }

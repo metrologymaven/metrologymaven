@@ -36,6 +36,7 @@ mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
+mod role;
 pub mod scan;
 mod scan_mesh;
 mod sources;

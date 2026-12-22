@@ -1273,7 +1273,7 @@ fn choose_format(
         let by_ext: Vec<&FormatId> = reg
             .list(Direction::Import, crate::detect::OriginFilter::Any)
             .into_iter()
-            .filter(|d| d.extensions().contains(&ext))
+            .filter(|d| d.accepts(&ext))
             .map(|d| d.id())
             .collect();
         if !by_ext.is_empty() && !by_ext.contains(&named) {

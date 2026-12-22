@@ -38,7 +38,7 @@ fn root<'a>(roots: &'a Roots, name: Option<&str>) -> Result<&'a Root, BusError> 
 }
 
 /// Why no import reads a file, or `None`.
-fn obstacle(entry: &Entry, handle: &str, formats: &[&str], root: &Root) -> Option<String> {
+fn obstacle(entry: &Entry, handle: &str, formats: &[&str], advice: Option<&str>, root: &Root) -> Option<String> {
     let name = entry.path.last().map_or("", String::as_str);
     Some(match entry.kind {
         EntryKind::Link(LinkTo::Outside) => "a link that leads out of the folder; it is not followed".into(),
@@ -57,6 +57,7 @@ fn obstacle(entry: &Entry, handle: &str, formats: &[&str], root: &Root) -> Optio
             Some(ext) if root.extensions().is_some_and(|all| !all.contains(&ext)) => {
                 format!("files with the extension {} are not approved in this folder", ext.as_str())
             }
+            Some(_) if advice.is_some() => advice?.into(),
             Some(ext) if formats.is_empty() => format!("no import reads files with the extension {}", ext.as_str()),
             Some(_) => return None,
         },
@@ -149,7 +150,9 @@ fn list(roots: &Roots, folder: Option<&str>, recursive: bool) -> Result<CValue, 
         let extension = fid_io_reg::detect::extension_of(name);
         let formats = import.iter().filter(|d| extension.as_ref().is_some_and(|e| d.extensions().contains(e)));
         let formats: Vec<&str> = formats.map(|d| d.id().as_str()).collect();
-        let why = obstacle(entry, &handle, &formats, root);
+        let partly = import.iter().flat_map(|d| d.partly()).find(|(e, _)| Some(e) == extension.as_ref());
+        let advice = partly.map(|(_, advice)| advice.as_str()).filter(|_| formats.is_empty());
+        let why = obstacle(entry, &handle, &formats, advice, root);
         let above = if above.is_empty() { format!("root:{id}") } else { format!("root:{id}/{}", above.join("/")) };
         let mut item = Fields::from([("name".into(), Str(name.clone())), ("folder".into(), Str(above))]);
         match (why, formats.as_slice()) {

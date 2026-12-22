@@ -1,0 +1,362 @@
+//! The design is no measurement, whatever a command makes from it (`role`). On the composed bus.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
+
+mod common;
+
+use common::*;
+use fid_bus::policy::fs::Roots;
+use fid_bus_api::PortKind;
+use fid_canon::CValue as V;
+use fid_compose::{ProjectRef, UNWIRED};
+use fid_store::OpenMode;
+use fid_surface::{Envelope, Outcome};
+use std::fs;
+use std::path::PathBuf;
+
+fn s(t: &str) -> V {
+    V::Str(t.into())
+}
+fn list<'a>(v: &'a V, key: &str) -> &'a [V] {
+    let V::Obj(fields) = v else { panic!("{v:?}") };
+    let V::Arr(items) = &fields[key] else { panic!("{key}: {v:?}") };
+    items
+}
+
+/// A project with an import folder `src` and an export folder `work`.
+struct Bench {
+    base: PathBuf,
+    bus: Track,
+}
+impl Bench {
+    fn new(name: &str) -> Bench {
+        let base = temp_dir(name);
+        new_project(&base);
+        fs::create_dir(base.join("in")).unwrap();
+        let root =
+            |dir: PathBuf, id, kind| obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))]);
+        let roots = V::Arr(vec![root(base.clone(), "work", "export"), root(base.join("in"), "src", "import")]);
+        let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap());
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        Bench { base, bus: tracker(h.into_transport()) }
+    }
+    fn call(&mut self, command: &str, params: &[(&str, V)]) -> Envelope {
+        send(&mut self.bus, command, obj(params))
+    }
+    fn commit(&mut self, command: &str, params: &[(&str, V)]) -> V {
+        let answer = self.call(command, params);
+        assert_eq!(answer.outcome, Outcome::Committed, "{command}: {answer:?}");
+        answer.result.unwrap()
+    }
+    fn refusal(&mut self, command: &str, params: &[(&str, V)]) -> String {
+        let answer = self.call(command, params);
+        assert_eq!(answer.outcome, Outcome::Failed, "{command}: {answer:?}");
+        answer.error.unwrap().message
+    }
+    /// The points in millimetres as a table with a stated role.
+    fn points(&mut self, name: &str, role: &str, points: &[[f64; 3]]) -> String {
+        let rows: String = points.iter().map(|[x, y, z]| format!("{x},{y},{z}\n")).collect();
+        fs::write(self.base.join(format!("in/{name}.csv")), format!("x,y,z\n{rows}")).unwrap();
+        let options = obj(&[("role", s(role)), ("map", s("x=x,y=y,z=z"))]);
+        let source = s(&format!("root:src/{name}.csv"));
+        let made = self.commit("import.cloud_ascii@1", &[("source", source), ("unit", s("mm")), ("options", options)]);
+        element(&made)
+    }
+    /// Writes an element to a file and moves it into the import folder.
+    fn export(&mut self, format: &str, element: &str, file: &str) -> V {
+        let mut params = vec![("target", s(&format!("root:work/{file}")))];
+        match format {
+            "mesh_3mf" => params.push(("meshes", V::Arr(vec![s(element)]))),
+            _ => params.push(("source", s(element))),
+        }
+        if format != "cloud_las" && format != "mesh_3mf" {
+            params.push(("options", obj(&[("unit", s("mm"))])));
+        }
+        if format == "mesh_3mf" {
+            params.push(("unit", s("mm")));
+        }
+        let report = self.commit(&format!("export.{format}@1"), &params);
+        fs::rename(self.base.join(file), self.base.join("in").join(file)).unwrap();
+        report
+    }
+    /// Whether a comparison refuses `element` as the measured side for its role.
+    fn refused_as_actual(&mut self, element: &str) -> bool {
+        let params = [
+            ("actual", s(element)),
+            ("reference", s(element)),
+            ("method", s("shortest")),
+            ("max_distance", V::Num(0.001)),
+        ];
+        let answer = self.call("compare.surface_actual@1", &params);
+        answer.error.is_some_and(|e| e.message.contains("nominal_as_actual"))
+    }
+}
+impl Drop for Bench {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.base);
+    }
+}
+/// The first element that an import or a scan command made.
+fn element(result: &V) -> String {
+    elements(result).remove(0)
+}
+fn elements(result: &V) -> Vec<String> {
+    let V::Obj(fields) = result else { panic!("{result:?}") };
+    match (fields.get("outputs"), fields.get("elements")) {
+        (Some(V::Arr(made)), _) => made.iter().map(|o| text_at(o, &["element"]).unwrap()).collect(),
+        (_, Some(V::Arr(made))) => {
+            made.iter().map(|id| if let V::Str(id) = id { id.clone() } else { panic!() }).collect()
+        }
+        _ => vec![text_at(result, &["element"]).unwrap()],
+    }
+}
+
+/// A plate of 24 × 24 points, 1 mm apart, with a window in it: a hole to fill.
+fn part() -> Vec<[f64; 3]> {
+    let plate = (0..576).map(|i| [f64::from(i % 24), f64::from(i / 24), 0.0]);
+    let plate = plate.filter(|p| !((9.0..14.0).contains(&p[0]) && (9.0..14.0).contains(&p[1])));
+    plate.collect()
+}
+/// Three faces of a corner.
+fn corner() -> Vec<[f64; 3]> {
+    let mut points = Vec::new();
+    for axis in 0..3 {
+        for i in 1..13 {
+            for j in 1..13 {
+                let mut p = [0.0; 3];
+                (p[(axis + 1) % 3], p[(axis + 2) % 3]) = (f64::from(i), f64::from(j));
+                points.push(p);
+            }
+        }
+    }
+    points
+}
+
+/// The scan commands that make a cloud or a mesh, each with what it is given: `$cloud`, `$normals`
+/// (a cloud with normals), `$mesh`, `$corners` (three clouds with normals).
+const MAKERS: &[(&str, &str)] = &[
+    ("cloud.estimate_normals@1", r#"{"cloud":"$cloud","k":12}"#),
+    ("cloud.orient_normals@1", r#"{"cloud":"$normals","mode":"propagate","axis":"z"}"#),
+    ("cloud.register_global@1", r#"{"scans":["$corners"]}"#),
+    ("cloud.remove_outliers@1", r#"{"cloud":"$cloud","method":"statistical","k":8,"multiplier":3}"#),
+    ("cloud.subsample_count@1", r#"{"cloud":"$cloud","target":100}"#),
+    ("cloud.subsample_curvature@1", r#"{"cloud":"$cloud","min_spacing":0.001,"max_spacing":0.003}"#),
+    ("cloud.subsample_grid@1", r#"{"cloud":"$cloud","spacing":0.002}"#),
+    ("cloud.subsample_random@1", r#"{"cloud":"$cloud","seed":1,"target":100}"#),
+    ("geo.convert_chunks@1", r#"{"element":"$cloud","to":"chunked","max_chunk_points":100}"#),
+    ("mesh.fill_hole@1", r#"{"mesh":"$mesh","loop_id":0}"#),
+    ("mesh.fill_holes@1", r#"{"mesh":"$mesh","max_perimeter":0.03}"#),
+    ("mesh.polygonize_cloud@1", r#"{"cloud":"$normals","resolution":0.0005,"max_gap":0.0015}"#),
+    ("mesh.remove_noise@1", r#"{"mesh":"$mesh","min_triangles":2}"#),
+    ("mesh.remove_spikes@1", r#"{"mesh":"$mesh","threshold":3}"#),
+    ("mesh.smooth@1", r#"{"mesh":"$mesh","max_displacement":0.0001}"#),
+];
+/// The imports that make a cloud, a mesh or a body. A cloud table has to state the role, a body is the
+/// design, and of the others the project knows only the files that it wrote itself.
+const IMPORTS: &[&str] = &[
+    "import.cad_step@1",
+    "import.cloud_ascii@1",
+    "import.cloud_e57@1",
+    "import.cloud_las@1",
+    "import.file@1",
+    "import.mesh_3mf@1",
+    "import.mesh_obj@1",
+    "import.mesh_ply@1",
+    "import.mesh_stl@1",
+];
+/// Commands of these domains that make neither a cloud nor a mesh, or only one that a person types in,
+/// for which nobody states a role.
+const OTHERS: &[&str] = &[
+    "geo.assign_group@1",
+    "geo.assign_layer@1",
+    "geo.create_group@1",
+    "geo.create_layer@1",
+    "geo.create_point_set@1",
+    "geo.delete_group@1",
+    "geo.delete_layer@1",
+    "geo.extract_nominal@1",
+    "geo.hide_layer@1",
+    "geo.rename_group@1",
+    "geo.rename_layer@1",
+    "geo.show_layer@1",
+    "import.qif_json@1",
+    "import.results_aqdef@1",
+    "import.results_csv@1",
+];
+
+/// The exports of clouds and meshes with the file that the test below writes and reads again.
+const EXPORTS: &[(&str, &str)] = &[
+    ("export.cloud_ascii@1", "table.csv"),
+    ("export.cloud_las@1", "copy.las"),
+    ("export.mesh_3mf@1", "copy.3mf"),
+    ("export.mesh_obj@1", "copy.obj"),
+    ("export.mesh_ply@1", "copy.ply"),
+    ("export.mesh_stl@1", "copy.stl"),
+];
+
+/// A new command that makes a cloud or a mesh has to be in [`MAKERS`] or [`IMPORTS`], where the test below
+/// runs it. A new export of one has to be in [`EXPORTS`].
+#[test]
+fn every_command_that_makes_geometry_is_known_here() {
+    let mut bench = Bench::new("role-commands");
+    let answer = bench.call("registry.list_commands@1", &[]).result.unwrap();
+    let (mut writes, mut exports) = (Vec::new(), Vec::new());
+    for command in list(&answer, "commands") {
+        let id = format!("{}@1", text_at(command, &["id"]).unwrap());
+        let writing = !text_at(command, &["side_effect"]).unwrap().starts_with('R');
+        if !writing || UNWIRED.iter().any(|(unwired, _)| *unwired == id) {
+            continue;
+        }
+        if id.starts_with("export.cloud_") || id.starts_with("export.mesh_") {
+            exports.push(id);
+        } else if ["cloud", "geo", "import", "mesh", "scan"].contains(&id.split('.').next().unwrap()) {
+            writes.push(id);
+        }
+    }
+    writes.sort();
+    let mut known: Vec<&str> = MAKERS.iter().map(|(id, _)| id).chain(IMPORTS).chain(OTHERS).copied().collect();
+    known.sort_unstable();
+    assert_eq!(writes, known);
+    assert_eq!(exports, EXPORTS.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+}
+
+#[test]
+fn what_is_made_from_the_design_is_the_design() {
+    let mut bench = Bench::new("role-derived");
+    let mut sources = Vec::new();
+    // The project does not take the same points twice, so each import is of others.
+    let beside = |points: Vec<[f64; 3]>, by: f64| -> Vec<_> { points.iter().map(|p| p.map(|x| x + by)).collect() };
+    for (role, by) in [("nominal", 0.0), ("actual", 0.05)] {
+        let cloud = bench.points(&format!("part-{role}"), role, &beside(part(), by));
+        let normals = bench.commit("cloud.estimate_normals@1", &[("cloud", s(&cloud)), ("k", V::Num(12.0))]);
+        let up = [("cloud", s(&element(&normals))), ("mode", s("propagate")), ("axis", s("z"))];
+        let normals = element(&bench.commit("cloud.orient_normals@1", &up));
+        let mesh = [("cloud", s(&normals)), ("resolution", V::Num(0.0005)), ("max_gap", V::Num(0.0015))];
+        let mesh = element(&bench.commit("mesh.polygonize_cloud@1", &mesh));
+        // Three scans of one corner, each a little beside the one before.
+        let corners = [0.0, 0.01, 0.02].map(|more| {
+            let scan = bench.points(&format!("corner-{role}-{more}"), role, &beside(corner(), by + more));
+            element(&bench.commit("cloud.estimate_normals@1", &[("cloud", s(&scan)), ("k", V::Num(8.0))]))
+        });
+        sources.push((cloud, normals, mesh, corners));
+    }
+    for (command, template) in MAKERS {
+        for (of, (cloud, normals, mesh, corners)) in sources.iter().enumerate() {
+            let corners = corners.join("\",\"");
+            let names = [("$cloud", cloud), ("$normals", normals), ("$mesh", mesh), ("$corners", &corners)];
+            let text = names.iter().fold(template.to_string(), |t, (k, v)| t.replace(k, v));
+            let answer = send(&mut bench.bus, command, fid_canon::parse(text.as_bytes()).unwrap());
+            assert_eq!(answer.outcome, Outcome::Committed, "{command}: {answer:?}");
+            let made = elements(&answer.result.unwrap());
+            assert!(!made.is_empty(), "{command}");
+            for element in made {
+                assert_eq!(bench.refused_as_actual(&element), of == 0, "{command}");
+            }
+        }
+    }
+    // One of the scans is the design, so none of the registered ones counts as measured.
+    let scans = vec![s(&sources[1].3[0]), s(&sources[0].3[1]), s(&sources[1].3[2])];
+    let mixed = bench.commit("cloud.register_global@1", &[("scans", V::Arr(scans))]);
+    assert_eq!(elements(&mixed).len(), 3);
+    for made in elements(&mixed) {
+        assert!(bench.refused_as_actual(&made));
+    }
+}
+
+/// The refusal stays when the points have been used before.
+#[test]
+fn a_command_on_the_design_does_not_make_it_a_measurement() {
+    let mut bench = Bench::new("role-again");
+    let design = bench.points("part", "nominal", &part());
+    assert!(bench.refused_as_actual(&design));
+    bench.commit("cloud.subsample_grid@1", &[("cloud", s(&design)), ("spacing", V::Num(0.002))]);
+    assert!(bench.refused_as_actual(&design));
+}
+
+#[test]
+fn a_file_that_the_project_wrote_from_the_design_comes_back_as_the_design() {
+    let mut bench = Bench::new("role-files");
+    let design = bench.points("part", "nominal", &part());
+    let normals = bench.commit("cloud.estimate_normals@1", &[("cloud", s(&design)), ("k", V::Num(12.0))]);
+    let params = [("cloud", s(&element(&normals))), ("resolution", V::Num(0.0005)), ("max_gap", V::Num(0.0015))];
+    let mesh = element(&bench.commit("mesh.polygonize_cloud@1", &params));
+    let table = ("export.cloud_ascii@1", "table.csv");
+    let files = EXPORTS.iter().filter(|e| **e != table).chain(&[("export.mesh_ply@1", "points.ply")]);
+    for (command, file) in files {
+        let format = command.strip_prefix("export.").unwrap().strip_suffix("@1").unwrap();
+        let points = format.starts_with("cloud_") || *file == "points.ply";
+        let source = if points { &design } else { &mesh };
+        let report = bench.export(format, source, file);
+        let warned = list(&report, "warnings").iter().any(|w| {
+            text_at(w, &["code"]).as_deref() == Some("role_not_in_file")
+                && text_at(w, &["detail", "text"]).is_some_and(|t| t.contains("the file does not say so"))
+        });
+        assert!(warned, "{file}: {report:?}");
+        let mut params = vec![("source", s(&format!("root:src/{file}")))];
+        if !["cloud_las", "mesh_3mf"].contains(&format) {
+            params.push(("unit", s("mm")));
+        }
+        let back = bench.commit(&format!("import.{format}@1"), &params);
+        assert_eq!(text_at(&list(&back, "created")[0], &["role"]).as_deref(), Some("nominal"), "{file}");
+        assert!(bench.refused_as_actual(&element(&back)), "{file}");
+        // And what is made from it.
+        if format == "cloud_las" {
+            let params = [("cloud", s(&element(&back))), ("spacing", V::Num(0.002))];
+            let sample = element(&bench.commit("cloud.subsample_grid@1", &params));
+            assert!(bench.refused_as_actual(&sample));
+        }
+    }
+    // A table has to state the role. For this file it can only be one.
+    let params = [("cloud", s(&design)), ("spacing", V::Num(0.003))];
+    let sample = element(&bench.commit("cloud.subsample_grid@1", &params));
+    bench.export("cloud_ascii", &sample, "table.csv");
+    let import = |role: &str| {
+        let options = obj(&[("role", s(role)), ("map", s("x=x,y=y,z=z"))]);
+        [("source", s("root:src/table.csv")), ("unit", s("mm")), ("options", options)]
+    };
+    let said = bench.refusal("import.cloud_ascii@1", &import("actual"));
+    assert!(said.contains("nominal_as_actual") && said.contains("wrote this file itself"), "{said}");
+    bench.commit("import.cloud_ascii@1", &import("nominal"));
+    // Measured points go out without a warning, and come back without a role.
+    let other: Vec<[f64; 3]> = part().iter().map(|[x, y, z]| [*x, *y, z + 0.01]).collect();
+    let measured = bench.points("other", "actual", &other);
+    let report = bench.export("cloud_las", &measured, "measured.las");
+    assert!(list(&report, "warnings").is_empty(), "{report:?}");
+    let back = bench.commit("import.cloud_las@1", &[("source", s("root:src/measured.las"))]);
+    assert_eq!(text_at(&list(&back, "created")[0], &["role"]), None);
+    assert!(!bench.refused_as_actual(&element(&back)));
+    // A file that was changed since is not recognised: its content is all that there is to go by.
+    let path = bench.base.join("in/copy.obj");
+    let changed = format!("# seen by somebody\n{}", fs::read_to_string(&path).unwrap());
+    fs::write(path, changed).unwrap();
+    let back = bench.commit("import.mesh_obj@1", &[("source", s("root:src/copy.obj")), ("unit", s("mm"))]);
+    assert_eq!(text_at(&list(&back, "created")[0], &["role"]), None);
+}
+
+/// Some programs name an uncompressed LAS file `.laz`. A compressed one gets the advice what to do.
+#[test]
+fn a_laz_file_is_read_or_gets_advice() {
+    let mut bench = Bench::new("role-laz");
+    let cloud = bench.points("scan", "actual", &part());
+    bench.export("cloud_las", &cloud, "copy.las");
+    fs::copy(bench.base.join("in/copy.las"), bench.base.join("in/plain.laz")).unwrap();
+    bench.commit("import.cloud_las@1", &[("source", s("root:src/plain.laz"))]);
+    let said = bench.refusal("import.file@1", &[("source", s("root:src/plain.laz"))]);
+    assert!(said.contains("already imported"), "{said}");
+    let mut bytes = fs::read(bench.base.join("in/copy.las")).unwrap();
+    bytes[104] |= 0x80;
+    fs::write(bench.base.join("in/small.laz"), bytes).unwrap();
+    for command in ["import.cloud_las@1", "import.file@1"] {
+        let said = bench.refusal(command, &[("source", s("root:src/small.laz"))]);
+        assert!(
+            said.contains("container_unsupported") && said.contains("convert it to LAS first"),
+            "{command}: {said}"
+        );
+    }
+    // It is not listed as a format that works.
+    let V::Arr(formats) = bench.call("import.list_formats@1", &[]).result.unwrap() else { panic!() };
+    assert!(!formats.iter().any(|f| list(f, "extensions").contains(&s("laz"))), "{formats:?}");
+    let files = bench.call("import.list_files@1", &[]).result.unwrap();
+    let small = list(&files, "files").iter().find(|f| text_at(f, &["name"]).as_deref() == Some("small.laz")).unwrap();
+    assert_eq!(text_at(small, &["kind"]).as_deref(), Some("not_readable"));
+    assert!(text_at(small, &["reason"]).unwrap().contains("convert it to LAS first"), "{small:?}");
+}
