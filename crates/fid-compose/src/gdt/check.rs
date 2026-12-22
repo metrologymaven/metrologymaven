@@ -12,10 +12,11 @@ use fid_gdt::chars::model::charac::AnalysisMode;
 use fid_gdt::chars::model::enums::{AngleAnalysisMode, DistanceAnalysisMode};
 use fid_gdt::chars::model::{Characteristic, CharacteristicKind, QifKind};
 use fid_gdt::chars::record::{ResultRecord, ResultStore};
+use fid_gdt::conform::{self, Extent, Face, Orientation, Reference, Tube};
 use fid_gdt::dim::{angle, linear, ptdev, radial, scalar};
 use fid_gdt::drf::build::BuildInputs;
-use fid_gdt::drf::datum::DatumModel;
-use fid_gdt::evidence::{self, enough, Evidence, Range, Spread};
+use fid_gdt::drf::datum::{DatumModel, FeatureType};
+use fid_gdt::evidence::{self, enough, Evidence, Spread, SAME_PLACE};
 use fid_gdt::{decide, form, loc, requirement};
 use fid_geo_frame::xform::Rigid;
 use fid_gps::dim::angle::ElementDirectionKind as Kind;
@@ -110,14 +111,19 @@ impl Check<'_> {
     pub fn run(&self, params: &BTreeMap<String, CValue>) -> Result<Done, BusError> {
         self.right_kind(params)?;
         let mut params = params.clone();
+        let stated = Stated::take(&mut params, self.command)?;
+        if stated.separate && self.principal != Principal::Human {
+            let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
+            return Err(refuse("needs_person", m));
+        }
         let mut done = match self.command {
-            linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => self.linear(&params),
+            linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => self.linear(&params, &stated),
             angle::EVAL_ANGLE_COMMAND => self.angle(&params),
-            radial::EVAL_DIAMETER_COMMAND | radial::EVAL_RADIUS_COMMAND => self.radial(&mut params),
+            radial::EVAL_DIAMETER_COMMAND | radial::EVAL_RADIUS_COMMAND => self.radial(&mut params, &stated),
             ptdev::EVAL_DEVIATION_COMMAND => self.deviation(&params),
             scalar::EVAL_SCALAR_COMMAND => self.scalar(&params),
-            _ if self.located() => self.located_check(&params),
-            _ => self.form(&params),
+            _ if self.located() => self.located_check(&params, &stated),
+            _ => self.form(&params, &stated),
         }?;
         // What the evaluator and the rule say about themselves goes with the result.
         for of in [Some(&done.result), member(&done.result, "form")] {
@@ -133,9 +139,24 @@ impl Check<'_> {
         let record = (done.record)(Digest::TOMBSTONE)?;
         let row = record.dmt_row().and_then(|k| self.state.rules.table().get(k.as_str()));
         done.evidence.limitations = row.map(|r| r.limitations().to_vec()).unwrap_or_default();
+        if let Some(proof) = &mut done.evidence.proof {
+            if !stated.sizes.is_empty() {
+                let who = match self.principal {
+                    Principal::Human => "a person",
+                    Principal::Agent => "an agent",
+                    Principal::Script => "a script",
+                };
+                proof.note(format!(
+                    "The sizes of the surfaces were stated by {who} with this check, so after the measurement."
+                ));
+            }
+            if stated.separate {
+                proof.note("A person declared that the feature and the datum are two faces.".to_owned());
+            }
+        }
         let char = self.characteristic(&params)?;
         if let CValue::Obj(o) = &mut done.result {
-            o.extend(done.evidence.members(char).map(|(k, v)| (k.to_owned(), v)));
+            o.extend(done.evidence.members(char).into_iter().map(|(k, v)| (k.to_owned(), v)));
         }
         Ok(done)
     }
@@ -205,7 +226,7 @@ impl Check<'_> {
         ))
     }
 
-    fn linear(&self, params: &BTreeMap<String, CValue>) -> Result<Done, BusError> {
+    fn linear(&self, params: &BTreeMap<String, CValue>, stated: &Stated) -> Result<Done, BusError> {
         let refused = |e: linear::EvalError| refuse(e.code(), &e);
         let mut store = linear::LinearStore::new();
         let mut names: BTreeSet<&str> = ["a", "b"].iter().filter_map(|k| named(params, k)).collect();
@@ -244,7 +265,10 @@ impl Check<'_> {
         let mut evidence = Evidence::default();
         if self.command == linear::EVAL_DISTANCE_COMMAND {
             self.distance_evidence(params, &elements, &mut evidence)?;
-        } else if let Some(id) = named(params, "points") {
+        } else {
+            evidence.leaves_open("greatest_extent_only");
+        }
+        if let Some(id) = named(params, "points") {
             enough(&self.points(id)?, 2, Spread::Any).map_err(|e| refuse(e.code, &e))?;
         }
         if let Some(id) = measurand.and_then(|m| text_of(m, "frame")) {
@@ -267,10 +291,20 @@ impl Check<'_> {
             .event()
             .map(|e| e.to_canonical_bytes())
             .transpose())?;
-        if self.command == linear::EVAL_CALIPER_COMMAND {
-            // The greatest extent bounds the least from above and from nowhere else.
-            let high = value(&done)?;
-            evidence.range = Some(Range { low: f64::NEG_INFINITY, high, code: "least_size_unknown" });
+        let pair = pair(params);
+        if let ([a, b], true) = (pair.as_slice(), self.command == linear::EVAL_DISTANCE_COMMAND) {
+            let of = |id: &str| elements.get(id).filter(|e| matches!(e.feature(), Some(F::Plane { .. })))?.points();
+            if let (Some(p), Some(q)) = (of(a), of(b)) {
+                let opposite = matches!(
+                    self.characteristic(params)?.parts().kind,
+                    CharacteristicKind::Qif(QifKind::Thickness | QifKind::Width)
+                );
+                let face = |name, points, of| Face { name, points, extent: stated.of(of) };
+                let (a, b) = (face("face a", p, "a"), face("face b", q, "b"));
+                evidence.proof = Some(conform::between(&a, &b, opposite, value(&done)?));
+            } else {
+                evidence.leaves_open("points_are_no_faces");
+            }
         }
         done.evidence = evidence;
         Ok(done)
@@ -302,12 +336,7 @@ impl Check<'_> {
             None if measurand != "3d" => evidence.leaves_open("measurand_not_stated"),
             _ => {}
         }
-        let mut names: Vec<&str> = ["a", "b"].iter().filter_map(|k| named(params, k)).collect();
-        if let Some(CValue::Arr(a)) = params.get("elements") {
-            names.extend(a.iter().filter_map(|e| if let CValue::Str(s) = e { Some(s.as_str()) } else { None }));
-        }
-        let pair: Vec<&Element> = names.iter().filter_map(|n| elements.get(n)).collect();
-        for e in &pair {
+        for e in pair(params).iter().filter_map(|n| elements.get(n)) {
             match e.feature() {
                 Some(F::Line3 { .. }) => evidence.leaves_open("line_ends_unknown"),
                 Some(f) if evidence::has_axis(f) => evidence.leaves_open("least_squares_axis"),
@@ -315,20 +344,6 @@ impl Check<'_> {
                 _ => {}
             }
         }
-        // Between two faces: every measured point of the one from the plane of the other.
-        let mut range: Option<(f64, f64)> = None;
-        if let [a, b] = pair.as_slice() {
-            for (points, plane) in [(a, b), (b, a)] {
-                let (Some(F::Plane { .. }), Some(F::Plane { p, n })) = (points.feature(), plane.feature()) else {
-                    continue;
-                };
-                let of = points.points().and_then(|q| evidence::from_plane(q, *p, *n));
-                if let Some((low, high)) = of {
-                    range = Some(range.map_or((low, high), |(l, h)| (l.min(low), h.max(high))));
-                }
-            }
-        }
-        evidence.range = range.map(|(low, high)| Range { low, high, code: "size_varies" });
         Ok(())
     }
 
@@ -380,12 +395,11 @@ impl Check<'_> {
             .event()
             .map(|e| e.to_canonical_bytes())
             .transpose())?;
-        evidence.angle(value(&done)?);
         done.evidence = evidence;
         Ok(done)
     }
 
-    fn radial(&self, params: &mut BTreeMap<String, CValue>) -> Result<Done, BusError> {
+    fn radial(&self, params: &mut BTreeMap<String, CValue>, stated: &Stated) -> Result<Done, BusError> {
         let refused = |e: radial::EvalError| refuse(e.code(), &e);
         let mut features = radial::RadialFeatures::new();
         let mut measured = Points::new();
@@ -417,6 +431,9 @@ impl Check<'_> {
                 return Err(refuse("characteristic_kind_mismatch", &m));
             }
             enough(points, least, spread).map_err(|e| refuse(e.code, &e))?;
+            if kind == "circle2" {
+                in_plane(points)?;
+            }
             measured = points.clone();
             features.insert(&id, &fit, flat(points)).map_err(refused)?;
             if !params.contains_key("variant") {
@@ -434,20 +451,14 @@ impl Check<'_> {
         let done = radial::command::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
         let mut evidence = Evidence::default();
         if let Ok(done) = &done {
-            let times = if self.command == radial::EVAL_DIAMETER_COMMAND { 2.0 } else { 1.0 };
-            match evidence::about(done.value().feature(), &measured) {
-                Some(round) => {
-                    // The least and the greatest circle about this centre through a point: what fits
-                    // in the feature is no smaller than the one, and what goes around it no larger
-                    // than the other.
-                    let (low, high) = round.radii;
-                    evidence.range = Some(Range { low: times * low, high: times * high, code: "size_varies" });
-                    // A radius is often that of a fillet, which is a part of a circle.
-                    if !round.all_round && self.command == radial::EVAL_DIAMETER_COMMAND {
-                        evidence.leaves_open("part_of_circle_only");
-                    }
+            match (done.value().feature(), self.command) {
+                (F::Cylinder { p, d, r }, radial::EVAL_DIAMETER_COMMAND) => {
+                    evidence.proof = Some(conform::diameter(&measured, (*p, *d), stated.tube(), 2.0 * r));
                 }
-                None => evidence.leaves_open("points_not_checked"),
+                (F::Circle2 { .. } | F::Circle3 { .. }, radial::EVAL_DIAMETER_COMMAND) => {
+                    evidence.leaves_open("section_only");
+                }
+                _ => {}
             }
         }
         let mut done = done!(done, radial::Evaluated::to_cvalue, |d: &radial::Evaluated| d
@@ -462,7 +473,7 @@ impl Check<'_> {
         let refused = |e: ptdev::EvalError| refuse(e.code(), &e);
         let mut store = ptdev::PtDevStore::new();
         let mut evidence = Evidence::default();
-        let mut most = 0.0;
+        evidence.leaves_open("alignment_unknown");
         let nominal = decide::nominal(self.characteristic(params)?);
         if nominal.is_some_and(|(d, _)| d.coeff() != 0) {
             let m = "a deviation is compared with limits about 0, and the characteristic has another nominal; use check.eval_distance, or a characteristic with the nominal 0";
@@ -478,15 +489,6 @@ impl Check<'_> {
                     let m = "the nominal was fitted to the points that are measured against it; give the feature as the drawing has it";
                     return Err(refuse("nominal_is_measured", m));
                 }
-            }
-            match (points.feature(), nominal.feature(), points.points()) {
-                // The place of a plane says nothing about how it leans; its points do.
-                (Some(F::Plane { .. }), Some(F::Plane { p, n }), Some(q)) => {
-                    most = evidence::from_plane(q, *p, *n).map_or(most, |(_, high)| high);
-                }
-                (Some(f), ..) if evidence::has_axis(f) => evidence.leaves_open("least_squares_axis"),
-                (Some(F::Plane { .. } | F::Line3 { .. }), ..) => evidence.leaves_open("points_not_checked"),
-                _ => {}
             }
         }
         if let Some(id) = named(params, "frame") {
@@ -545,8 +547,6 @@ impl Check<'_> {
             .event()
             .map(|e| e.to_canonical_bytes())
             .transpose())?;
-        let high = value(&done)?.abs().max(most);
-        evidence.range = Some(Range { low: -high, high, code: "deviation_side_unknown" });
         done.evidence = evidence;
         Ok(done)
     }
@@ -580,7 +580,7 @@ impl Check<'_> {
         Ok(done)
     }
 
-    fn form(&self, params: &BTreeMap<String, CValue>) -> Result<Done, BusError> {
+    fn form(&self, params: &BTreeMap<String, CValue>, stated: &Stated) -> Result<Done, BusError> {
         let mut store = linear::LinearStore::new();
         let mut names: BTreeSet<&str> = named(params, "points").into_iter().collect();
         let sections: Vec<&str> = match params.get("sections") {
@@ -591,12 +591,7 @@ impl Check<'_> {
         };
         names.extend(&sections);
         let mut evidence = Evidence::default();
-        // How many points each line or section has that a rule cuts, only the evaluator knows.
-        if self.command == form::EVAL_STRAIGHTNESS_COMMAND
-            || (self.command == form::EVAL_ROUNDNESS_COMMAND && sections.is_empty())
-        {
-            evidence.leaves_open("points_not_checked");
-        }
+        let mut cuts = Vec::with_capacity(sections.len());
         let (least, spread) = match self.command {
             form::EVAL_CYLINDRICITY_COMMAND => (6, Spread::Space),
             form::EVAL_STRAIGHTNESS_COMMAND => (3, Spread::Any),
@@ -606,10 +601,8 @@ impl Check<'_> {
             let mut points = self.points(id)?;
             enough(&points, least, spread).map_err(|e| refuse(e.code, &e))?;
             if let Some(i) = sections.iter().position(|s| *s == id) {
+                cuts.push(points.clone());
                 points = level_section(&points, i, &KrnFitProvider).map_err(|e| refuse(e.code(), &e))?;
-                if !evidence::section_goes_round(&points) {
-                    evidence.leaves_open("part_of_circle_only");
-                }
             }
             store.insert_point_set(id, points).map_err(|e| refuse(e.code(), &e))?;
         }
@@ -624,22 +617,42 @@ impl Check<'_> {
         };
         let done = form::command::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
         let mut done = done!(done, form::Evaluated::to_value, |d: &form::Evaluated| d.event())?;
-        if self.command == form::EVAL_CYLINDRICITY_COMMAND {
-            let reference = member(&done.result, "form").and_then(|f| member(f, "reference"));
-            let vector = |k: &str| reference.and_then(|r| member(r, k)).and_then(exact3);
-            let round = match (vector("p"), vector("d"), named(params, "points")) {
-                (Some(p), Some(d), Some(id)) => evidence::about(&F::Cylinder { p, d, r: 0.0 }, &self.points(id)?),
-                _ => None,
-            };
-            if !round.is_some_and(|r| r.all_round) {
-                evidence.leaves_open("part_of_circle_only");
+        let of = member(&done.result, "form");
+        let flag = |k: &str| {
+            let flags = of.and_then(|f| member(f, "flags"));
+            matches!(flags, Some(CValue::Arr(a)) if a.contains(&text(k)))
+        };
+        // Whether the value is the proven smallest zone of the points.
+        let least = of.and_then(|f| text_of(f, "association")) == Some("minimum_zone") && !flag("local_optimum_only");
+        let value = value(&done)?;
+        match (self.command, named(params, "points")) {
+            (form::EVAL_FLATNESS_COMMAND, Some(id)) => {
+                let face = Face { name: "the face", points: &self.points(id)?, extent: stated.of("points") };
+                evidence.proof = Some(conform::flatness(&face, value, least));
             }
+            (form::EVAL_CYLINDRICITY_COMMAND, Some(id)) => {
+                let reference = of.and_then(|f| member(f, "reference"));
+                let vector = |k: &str| reference.and_then(|r| member(r, k)).and_then(exact3);
+                if let (Some(p), Some(d)) = (vector("p"), vector("d")) {
+                    let by = match of.and_then(|f| text_of(f, "association")) {
+                        _ if least => Reference::Least,
+                        Some("least_squares") => Reference::LeastSquares,
+                        _ => Reference::Unknown,
+                    };
+                    let points = self.points(id)?;
+                    evidence.proof = Some(conform::cylindricity(&points, (p, d), stated.tube(), value, by));
+                }
+            }
+            (form::EVAL_ROUNDNESS_COMMAND, None) => {
+                evidence.proof = Some(conform::roundness(&cuts, stated.tube(), value, least));
+            }
+            _ => {}
         }
         done.evidence = evidence;
         Ok(done)
     }
 
-    fn located_check(&self, params: &BTreeMap<String, CValue>) -> Result<Done, BusError> {
+    fn located_check(&self, params: &BTreeMap<String, CValue>, stated: &Stated) -> Result<Done, BusError> {
         let branch = Branch::for_principal(self.principal);
         let not_found = |id: &str| refuse("not_found", id);
         let id = named(params, "char").unwrap_or_default();
@@ -698,7 +711,43 @@ impl Check<'_> {
         let inputs = loc::EvalInputs { frame, characteristic: char, size, store: &store };
         let done = loc::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
         let mut evidence = Evidence::default();
-        if done.as_ref().is_ok_and(|d| d.computed().payload.element == LocElement::Axis) {
+        let element = done.as_ref().ok().map(|d| (d.computed().payload.element, d.computed().payload.value_si));
+        if let Some((LocElement::Surface, value)) = element {
+            let angle = match self.command {
+                loc::EVAL_PARALLELISM_COMMAND => Some(0.0),
+                loc::EVAL_PERPENDICULARITY_COMMAND => Some(std::f64::consts::FRAC_PI_2),
+                // That of the call has to be that of the drawing.
+                loc::EVAL_ANGULARITY_COMMAND => decide::nominal(char)
+                    .filter(|(_, unit)| *unit == "si:rad")
+                    .and_then(|(d, _)| d.to_f64().ok())
+                    .filter(|a| match params.get("basic_angle").and_then(|v| member(v, "deg")) {
+                        Some(CValue::Num(deg)) => (deg.to_radians() - a).abs() < 1e-9,
+                        _ => false,
+                    }),
+                _ => None,
+            };
+            let model = self.state.datums.get(plan);
+            let datums: Vec<_> = labels.iter().filter_map(|l| model?.datum(self.principal, l)).collect();
+            if let ([datum], [label], Some(angle), Some(id)) =
+                (datums.as_slice(), labels.as_slice(), angle, named(params, "points"))
+            {
+                let (points, of_datum) = (self.points(id)?, self.points(datum.feature_ref().as_str())?);
+                if datum.feature_type() == FeatureType::Plane {
+                    let name = format!("datum {label}");
+                    let face = Face { name: "the face", points: &points, extent: stated.of("points") };
+                    let datum = Face { name: &name, points: &of_datum, extent: stated.of(label) };
+                    let to = Orientation { angle, separate: stated.separate };
+                    evidence.proof = Some(conform::orientation(&face, &datum, to, value));
+                }
+            } else {
+                evidence.leaves_open(match angle {
+                    None => "angle_not_in_characteristic",
+                    Some(_) if labels.len() > 1 => "several_datums",
+                    Some(_) => "no_proof_yet",
+                });
+            }
+        }
+        if element.is_some_and(|(e, _)| e == LocElement::Axis) {
             if !params.contains_key("ends") {
                 evidence.leaves_open("axis_ends_unknown");
             }
@@ -723,6 +772,119 @@ impl Check<'_> {
     fn tool(&self) -> String {
         self.command.split('@').next().unwrap_or_default().replace('.', "_")
     }
+}
+
+/// What the caller states about the surfaces, beside the parameters of the evaluator.
+struct Stated {
+    sizes: BTreeMap<String, Extent>,
+    waves: usize,
+    separate: bool,
+}
+
+impl Stated {
+    /// Takes it out of the parameters, which the evaluator does not know.
+    fn take(params: &mut BTreeMap<String, CValue>, command: &str) -> Result<Stated, BusError> {
+        let bad = |m: &str| refuse("bad_params", m);
+        let id = command.split('@').next().unwrap_or_default();
+        let known = conform::params(id);
+        for k in [conform::SURFACES, conform::WAVES_PER_TURN, conform::SEPARATE_FACES] {
+            if params.contains_key(k) && !known.iter().any(|(name, _)| *name == k) {
+                return Err(bad(&format!("this check has no {k}")));
+            }
+        }
+        let mut sizes = BTreeMap::new();
+        let given = match params.remove(conform::SURFACES) {
+            None => Vec::new(),
+            Some(CValue::Arr(a)) => a,
+            Some(_) => return Err(bad("surfaces must be a list")),
+        };
+        for one in &given {
+            let of = text_of(one, "of").ok_or_else(|| bad("each of surfaces must say what it is `of`"))?;
+            let mm = |k: &str| match member(one, k).map(|v| member(v, "mm")) {
+                None => Ok(None),
+                Some(Some(CValue::Num(x))) if x.is_finite() && *x > 0.0 && *x < 1e6 => Ok(Some(x * 1e-3)),
+                Some(_) => Err(bad(&format!("the {k} of a surface must be a number greater than 0 under mm"))),
+            };
+            let empty = match member(one, "empty_fields") {
+                None => 0,
+                Some(CValue::Num(x)) if (0..=conform::MAX_EMPTY).any(|n| n as f64 == *x) => *x as usize,
+                Some(_) => return Err(bad(&format!("empty_fields must be 0 to {}", conform::MAX_EMPTY))),
+            };
+            let tube = matches!(
+                command,
+                radial::EVAL_DIAMETER_COMMAND | form::EVAL_ROUNDNESS_COMMAND | form::EVAL_CYLINDRICITY_COMMAND
+            );
+            let extent = match (tube, mm("length")?, mm("width")?, mm("diameter")?) {
+                (true, Some(length), None, None) => Extent::Tube { length },
+                (true, ..) => return Err(bad("a cylinder has a length and nothing else")),
+                (false, Some(length), Some(width), None) => Extent::Rect { length, width, empty },
+                (false, None, None, Some(diameter)) => Extent::Disc { diameter, empty },
+                _ => return Err(bad("a face has a length and a width, or a diameter")),
+            };
+            if sizes.insert(of.to_owned(), extent).is_some() {
+                return Err(bad(&format!("the size of {of} is stated twice")));
+            }
+        }
+        // A size for something that is not measured here would change nothing without a word.
+        let mut expected: BTreeSet<&str> =
+            ["a", "b", "points", "feature", "sections"].into_iter().filter(|k| params.contains_key(*k)).collect();
+        if params.contains_key("elements") {
+            expected.extend(["a", "b"]);
+        }
+        let label = |of: &str| {
+            known.iter().any(|(k, _)| *k == conform::SEPARATE_FACES) && of.chars().all(|c| c.is_ascii_uppercase())
+        };
+        if let Some(of) = sizes.keys().find(|of| !expected.contains(of.as_str()) && !label(of)) {
+            return Err(bad(&format!("there is no surface {of} in this check")));
+        }
+        let waves = match params.remove(conform::WAVES_PER_TURN) {
+            None => conform::WAVES,
+            Some(CValue::Num(x)) if (1..=conform::MAX_WAVES).any(|n| n as f64 == x) => x as usize,
+            Some(_) => return Err(bad(&format!("waves_per_turn must be 1 to {}", conform::MAX_WAVES))),
+        };
+        let separate = match params.remove(conform::SEPARATE_FACES) {
+            None => false,
+            Some(CValue::Bool(b)) => b,
+            Some(_) => return Err(bad("separate_faces must be true or false")),
+        };
+        Ok(Stated { sizes, waves, separate })
+    }
+
+    fn of(&self, surface: &str) -> Option<Extent> {
+        self.sizes.get(surface).copied()
+    }
+
+    fn tube(&self) -> Tube {
+        let length =
+            self.sizes.values().find_map(|e| if let Extent::Tube { length } = e { Some(*length) } else { None });
+        Tube { length, waves: self.waves }
+    }
+}
+
+/// The two elements of a distance: `a` and `b`, or the two of `elements`.
+fn pair(params: &BTreeMap<String, CValue>) -> Vec<&str> {
+    let mut names: Vec<&str> = ["a", "b"].iter().filter_map(|k| named(params, k)).collect();
+    if let Some(CValue::Arr(a)) = params.get("elements") {
+        names.extend(a.iter().filter_map(|e| if let CValue::Str(s) = e { Some(s.as_str()) } else { None }));
+    }
+    names
+}
+
+/// Refuses points for a circle in the plane XY that are not in one plane of that direction: seen from
+/// above a tilted oval can be round.
+fn in_plane(points: &Points) -> Result<(), BusError> {
+    // What a lean of this height does to the size, in metres.
+    const SEEN: f64 = 1e-7;
+    let span = |k: usize| {
+        let (l, h) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| (l.min(p[k]), h.max(p[k])));
+        h - l
+    };
+    let (up, wide) = (span(2), span(0).max(span(1)));
+    if up > SAME_PLACE && up * up > 2.0 * wide * SEEN {
+        let m = format!("the points are {:.3} mm apart along Z, so they are no circle in the plane XY; use ls_circle3, or fit a cylinder to three sections", up * 1e3);
+        return Err(refuse("points_not_in_plane", &m));
+    }
+    Ok(())
 }
 
 /// The text at `k`.

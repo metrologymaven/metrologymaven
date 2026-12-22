@@ -77,6 +77,22 @@ impl Bench {
         self.not_proven(&char, &result, unit, code);
     }
 
+    /// The check gives `value`, and the decision is `outcome`; without one, `code` is the reason.
+    #[track_caller]
+    fn decided(
+        &mut self,
+        body: &str,
+        command: &str,
+        more: Params<'_>,
+        value: f64,
+        (outcome, code): (&str, Option<&str>),
+    ) {
+        let (char, result) = self.check(body, command, more);
+        measured(&result, value, "mm");
+        let d = self.decide(&char, "mm");
+        assert_eq!((id(&d, "outcome").as_str(), text_at(&d, &["reason"]).as_deref()), (outcome, code), "{d:?}");
+    }
+
     #[track_caller]
     fn not_proven(&mut self, char: &str, result: &CValue, unit: &str, code: &str) {
         let d = self.decide(char, unit);
@@ -85,17 +101,11 @@ impl Bench {
         for v in [result, &d] {
             let CValue::Arr(gaps) = member(v, &["not_proven"]) else { panic!("{v:?}") };
             let gap = gaps.iter().find(|g| id(g, "code") == code).unwrap_or_else(|| panic!("no {code} in {gaps:?}"));
-            assert!(id(gap, "text").len() > 40, "{gap:?}");
+            // What is not known, and what to do about it.
+            assert!(id(gap, "text").len() > 30 && id(gap, "next").len() > 15, "{gap:?}");
             let CValue::Arr(l) = member(v, &["limitations"]) else { panic!("{v:?}") };
             assert!(l.contains(&s("agent_draft_unreviewed")), "{l:?}");
         }
-    }
-
-    #[track_caller]
-    fn conforms(&mut self, body: &str, command: &str, more: Params<'_>, unit: &str) {
-        let (char, _) = self.check(body, command, more);
-        let d = self.decide(&char, unit);
-        assert_eq!(id(&d, "outcome"), "CONFORMS", "{d:?}");
     }
 }
 
@@ -193,10 +203,18 @@ fn a_part_of_a_circle_does_not_show_roundness() {
     let arc = [(1.0, 0.0), (0.8, 0.6), (0.8, -0.6), (0.96, 0.28), (0.96, -0.28)];
     let one = b.points(&arc.map(|(x, y)| [30.0 + 5.01 * x, 20.0 + 5.01 * y, 0.0]));
     let sections = [("sections", CValue::Arr(vec![s(&one)]))];
-    b.undecided(&form("Circularity", "0.012"), "check.eval_roundness@1", &sections, 0.0, "part_of_circle_only");
+    let round = form("Circularity", "0.012");
+    b.undecided(&round, "check.eval_roundness@1", &sections, 0.0, "too_few_sections");
+    let all: Vec<_> = [1.0, 10.0, 19.0]
+        .map(|z| b.points(&arc.map(|(x, y)| [30.0 + 5.01 * x, 20.0 + 5.01 * y, z])))
+        .iter()
+        .map(|p| s(p))
+        .collect();
+    let sections = [("sections", CValue::Arr(all)), sizes(&[("sections", &[20.0])])];
+    b.undecided(&round, "check.eval_roundness@1", &sections, 0.0, "part_of_circle_only");
     let half = |z: f64| ring(z, |_| 5.01).into_iter().filter(|p| p[0] > 29.9).collect::<Vec<_>>();
     let wall = b.points(&[half(0.0), half(10.0), half(20.0)].concat());
-    let points = [("points", s(&wall))];
+    let points = [("points", s(&wall)), sizes(&[("points", &[20.0])])];
     b.undecided(&form("Cylindricity", "0.012"), "check.eval_cylindricity@1", &points, 0.0, "part_of_circle_only");
 }
 
@@ -210,10 +228,25 @@ fn a_mean_size_does_not_hide_an_oval() {
     let points = b.points(&oval);
     let circle = [("feature", s(&points)), ("variant", s("ls_circle3"))];
     let bore = size("Diameter", "10", "0", "0.030");
-    b.undecided(&bore, "check.eval_diameter@1", &circle, 10.01, "size_varies");
-    b.undecided(&size("Radius", "5", "0", "0.015"), "check.eval_radius@1", &circle, 5.005, "size_varies");
-    // Limits that hold every point hold the size.
-    b.conforms(&size("Diameter", "10", "-0.1", "0.11"), "check.eval_diameter@1", &circle, "mm");
+    b.undecided(&bore, "check.eval_diameter@1", &circle, 10.01, "section_only");
+    b.undecided(&size("Radius", "5", "0", "0.015"), "check.eval_radius@1", &circle, 5.005, "no_proof_yet");
+    // The same hole in three sections. The widest gap of 53 degrees between two points makes 0.045 mm
+    // from the mean radius at the points 0.075 mm between them, when the hole has up to two waves.
+    let r = |i: usize| [5.05, 4.96, 5.05, 4.96, 5.005, 5.005, 5.005, 5.005][i];
+    let wall = b.points(&[ring(1.0, r), ring(10.0, r), ring(19.0, r)].concat());
+    let mut wall = vec![("feature", s(&wall)), ("variant", s("ls_cylinder")), sizes(&[("feature", &[20.0])])];
+    let command = "check.eval_diameter@1";
+    b.decided(&bore, command, &wall, 10.01, ("NOT_DECIDABLE", Some("part_of_circle_only")));
+    wall.push(("waves_per_turn", CValue::Num(2.0)));
+    b.decided(&bore, command, &wall, 10.01, ("NOT_DECIDABLE", Some("range_not_within")));
+    b.decided(
+        &size("Diameter", "10", "-0.1", "0.11"),
+        command,
+        &wall,
+        10.01,
+        ("NOT_DECIDABLE", Some("range_not_within")),
+    );
+    b.decided(&size("Diameter", "10", "-0.2", "0.2"), command, &wall, 10.01, ("CONFORMS", None));
     // Three points are always on a circle, and those of a section beside the middle of a sphere are
     // on a smaller one.
     let three = b.points(&oval[..3]);
@@ -233,8 +266,11 @@ fn an_angle_is_not_taken_for_its_supplement() {
     let wall = b.fitted("plane", &grid(|u, v| [-10.0 * v * sine, 10.0 * u, 10.0 * v * cosine]));
     let of = [("a", s(&floor)), ("b", s(&wall))];
     let below = ANGLE.replace(r#""max":{"text":"0.5""#, r#""max":{"text":"0""#);
-    b.undecided(&below, "check.eval_angle@1", &of, 89.6, "angle_side_unknown");
-    b.conforms(ANGLE, "check.eval_angle@1", &of, "deg");
+    // Neither is decided, also not that the wall is bad: it is good for 90 -0/+0.5 degrees.
+    let above = ANGLE.replace(r#""min":{"text":"-0.5""#, r#""min":{"text":"0""#);
+    for body in [below.as_str(), above.as_str(), ANGLE] {
+        b.undecided(body, "check.eval_angle@1", &of, 89.6, "no_proof_yet");
+    }
     b.refused(ANGLE, "check.eval_angle@1", &[("a", s(&wall)), ("b", s(&wall))], "same_element");
 }
 
@@ -251,8 +287,16 @@ fn a_distance_between_faces_holds_at_every_point_of_them() {
     // 20 mm times the cosine of that.
     let value = 20.0 / (1.0f64 + 0.002 * 0.002).sqrt();
     let plate = size("Thickness", "20", "-0.05", "0.05");
-    b.undecided(&plate, "check.eval_distance@1", &of, value, "size_varies");
-    b.conforms(&size("Thickness", "20", "-0.11", "0.11"), "check.eval_distance@1", &of, "mm");
+    b.undecided(&plate, "check.eval_distance@1", &of, value, "extent_unknown");
+    // With the size of both faces, and U = 4 um that grows by a half on the way to the corners.
+    let of = [&of[..], &[sizes(&[("a", &[100.0, 60.0]), ("b", &[100.0, 60.0])])]].concat();
+    for (min, max, outcome) in [
+        ("-0.05", "0.05", ("NONCONFORMS", None)),
+        ("-0.098", "0.098", ("NOT_DECIDABLE", Some("range_not_within"))),
+        ("-0.12", "0.12", ("CONFORMS", None)),
+    ] {
+        b.decided(&size("Thickness", "20", min, max), "check.eval_distance@1", &of, value, outcome);
+    }
     let same = [("a", s(&bottom)), ("b", s(&bottom)), space.clone()];
     b.refused(&plate, "check.eval_distance@1", &same, "same_element");
     // A distance in space of 130 mm is 50 mm seen along z.
@@ -276,13 +320,15 @@ fn the_greatest_width_is_not_the_least() {
     let along = ("direction", numbers(&[0.6, 0.8, 0.0]));
     let width = size("Width", "10", "-0.05", "0.05");
     let of = [("points", s(&block)), along.clone()];
-    b.undecided(&width, "check.eval_caliper@1", &of, 10.0, "least_size_unknown");
+    b.undecided(&width, "check.eval_caliper@1", &of, 10.0, "greatest_extent_only");
     let once = b.points(&[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]);
     b.refused(&width, "check.eval_caliper@1", &[("points", s(&once)), along], "too_few_points");
 }
 
 /// A surface 0.08 mm to one side of its nominal plane, and -0.03 to +0.1 mm allowed. The value has no
-/// sign, and neither has the normal of a fitted plane.
+/// sign, and neither has the normal of a fitted plane. Nor does anybody know what the coordinates were
+/// aligned to: after a best fit of the part on these points the deviation is smaller. So there is no
+/// decision whatever the limits are.
 #[test]
 fn a_deviation_does_not_say_to_which_side() {
     let mut b = Bench::new("gdt-side");
@@ -291,8 +337,11 @@ fn a_deviation_does_not_say_to_which_side() {
         let p = b.points(&grid(|u, v| [50.0 * u, 30.0 * v, z]));
         let of = [("points", s(&p)), ("nominals", s(&nominal)), ("frame", s("world"))];
         let one_side = size("DistanceFrom", "0", "-0.03", "0.1");
-        b.undecided(&one_side, "check.eval_deviation@1", &of, 0.08, "deviation_side_unknown");
-        b.conforms(&size("DistanceFrom", "0", "-0.1", "0.1"), "check.eval_deviation@1", &of, "mm");
+        let both = size("DistanceFrom", "0", "-0.1", "0.1");
+        let narrow = size("DistanceFrom", "0", "-0.01", "0.01");
+        for body in [one_side, both, narrow] {
+            b.undecided(&body, "check.eval_deviation@1", &of, 0.08, "alignment_unknown");
+        }
     }
 }
 
@@ -407,8 +456,13 @@ fn a_cylindrical_datum_says_whether_it_is_a_hole() {
 #[test]
 fn a_value_does_not_answer_a_question_that_came_later() {
     let mut b = Bench::new("gdt-later");
-    let hole = b.points(&[ring(2.0, |_| 5.01), ring(18.0, |_| 5.01)].concat());
-    let of = [("feature", s(&hole)), ("variant", s("ls_cylinder"))];
+    let hole = b.points(&[ring(2.0, |_| 5.01), ring(10.0, |_| 5.01), ring(18.0, |_| 5.01)].concat());
+    let of = [
+        ("feature", s(&hole)),
+        ("variant", s("ls_cylinder")),
+        ("waves_per_turn", CValue::Num(2.0)),
+        sizes(&[("feature", &[16.0])]),
+    ];
     let (char, _) = b.check(DIAMETER, "check.eval_diameter@1", &of);
     assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "CONFORMS");
     // Other limits are a question that the same value answers.
@@ -425,6 +479,85 @@ fn a_value_does_not_answer_a_question_that_came_later() {
         ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))])),
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("certificate of the machine")),
+        ("uncertainty_of", s("this_value")),
     ];
     refused(&mut b.t, "check.decide_result@1", &params, "unsupported_requirement");
+}
+
+/// The inputs of the last review that got a CONFORMS: other points on the face of the datum, one end
+/// of a leaning top, two single points, a tilted oval seen from above, and an uncertainty of 1 mm.
+#[test]
+fn the_parts_of_the_review_get_no_pass() {
+    let mut b = Bench::new("gdt-review");
+    let whole: &[f64] = &[100.0, 60.0];
+    let faces = sizes(&[("points", whole), ("A", whole)]);
+    let parallel = located("Parallelism", "0.050", "planar", "A", None);
+    // The face of datum A at other places, half a micrometre off.
+    let again = b.points(&grid(|u, v| [1.0 + 48.0 * u, 1.0 + 29.0 * v, 0.0005]));
+    let of = [("points", s(&again)), faces.clone()];
+    let command = "check.eval_parallelism@1";
+    let (char, _) = b.check(&parallel, command, &of);
+    let d = b.decide(&char, "mm");
+    assert_eq!(id(&d, "reason"), "same_surface_as_datum", "{d:?}");
+    // A person says that it is another pad. With an uncertainty of 1 mm that is no pass either.
+    let two = [&of[..], &[("separate_faces", CValue::Bool(true))]].concat();
+    let (char, result) = b.check(&parallel, command, &two);
+    assert!(format!("{result:?}").contains("A person declared that the feature and the datum are two faces"));
+    assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "CONFORMS");
+    let mut params = vec![
+        ("char", s(&char)),
+        ("run", s(&b.run)),
+        ("rule", s("dr:simple-acceptance@1")),
+        ("expanded_uncertainty", obj(&[("mm", CValue::Num(1.0))])),
+        ("coverage_factor", CValue::Num(2.0)),
+        ("basis", s("a guess")),
+        ("uncertainty_of", s("this_value")),
+    ];
+    let d = ok(&mut b.t, "check.decide_result@1", &params);
+    assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", "uncertainty_too_large"));
+    // An uncertainty that is that of a point, or of nobody knows what, decides nothing.
+    params[3] = ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))]));
+    for of in [Some("single_point"), None] {
+        params.truncate(6);
+        params.extend(of.map(|of| ("uncertainty_of", s(of))));
+        let d = ok(&mut b.t, "check.decide_result@1", &params);
+        assert_eq!(id(&d, "reason"), "uncertainty_of_something_else", "{of:?}");
+    }
+    // The top leans by 40 um over the part, and 10 mm of it show 4 um.
+    let patch = b.points(&grid(|u, v| [5.0 * u, 5.0 * v, 20.0 + 0.0004 * 5.0 * u]));
+    let of = [("points", s(&patch)), faces];
+    let (char, result) = b.check(&located("Parallelism", "0.012", "planar", "A", None), command, &of);
+    b.not_proven(&char, &result, "mm", "surface_not_covered");
+    // Two points of a wedge have a distance, and the wedge has no thickness.
+    let (p, q) = (b.points(&[[50.0, 30.0, 0.0]]), b.points(&[[50.0, 30.0, 20.0]]));
+    let of = [("a", s(&p)), ("b", s(&q)), ("measurand", json(r#"{"kind":"3d"}"#))];
+    b.undecided(&size("Thickness", "20", "-0.05", "0.05"), "check.eval_distance@1", &of, 20.0, "points_are_no_faces");
+    // 10.77 x 10 mm, tilted so that it is round when it is seen along Z.
+    // The part stands in the world turned about Z only, so it is that there as well.
+    let tilted: Vec<_> = ring(0.0, |_| 5.0).iter().map(|[x, y, _]| [*x, *y, 0.4 * (x - 30.0)]).collect();
+    let oval = b.points(&tilted);
+    let of = [("feature", s(&oval)), ("variant", s("ls_circle2"))];
+    b.refused(DIAMETER, "check.eval_diameter@1", &of, "points_not_in_plane");
+    // What a check does not know is not passed over.
+    let hole = b.points(&[ring(2.0, |_| 5.01), ring(10.0, |_| 5.01), ring(18.0, |_| 5.01)].concat());
+    let of = |more: (&'static str, CValue)| [("feature", s(&hole)), ("variant", s("ls_cylinder")), more];
+    b.refused(DIAMETER, "check.eval_diameter@1", &of(sizes(&[("points", &[18.0])])), "no surface points");
+    b.refused(DIAMETER, "check.eval_diameter@1", &of(sizes(&[("feature", whole)])), "/surfaces/0/width");
+}
+
+/// Only a person declares that two faces in one plane are two.
+#[test]
+fn a_program_does_not_declare_two_faces() {
+    let base = temp_dir("gdt-pads");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let Part { plan, run, .. } = part(&mut t);
+    adopt(&mut t, &plan);
+    define_faces(&mut t, &plan);
+    drop(t);
+    let mut t = open(&base, false);
+    let char = characteristic(&mut t, &plan, "pad", &located("Parallelism", "0.050", "planar", "A", None));
+    let pad = given(&mut t, "pad", &grid(|u, v| [1.0 + 48.0 * u, 1.0 + 29.0 * v, 0.0005]));
+    let of = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), ("separate_faces", CValue::Bool(true))];
+    refused(&mut t, "check.eval_parallelism@1", &of, "needs_person");
 }

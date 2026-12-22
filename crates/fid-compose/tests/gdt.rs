@@ -113,6 +113,22 @@ fn grid(at: impl Fn(f64, f64) -> [f64; 3]) -> Vec<[f64; 3]> {
     (0..9).map(|i| at(f64::from(i % 3), f64::from(i / 3))).collect()
 }
 
+/// The size of each surface of a check, in mm: one number for a cylinder and two for a face.
+fn sizes(of: &[(&str, &[f64])]) -> (&'static str, CValue) {
+    let one = |(name, size): &(&str, &[f64])| {
+        let mm = |v: &f64| obj(&[("mm", CValue::Num(*v))]);
+        let keys = ["length", "width"].iter().zip(*size).map(|(k, v)| (*k, mm(v)));
+        obj(&keys.chain([("of", s(name))]).collect::<Vec<_>>())
+    };
+    ("surfaces", CValue::Arr(of.iter().map(one).collect()))
+}
+
+/// Gives the characteristic another tolerance; no value depends on it.
+fn set_tolerance(t: &mut Track, char: &str, text: &str) {
+    let set = format!(r#"[{{"path":"fcf/segments/0/tolerance","value":{{"text":"{text}","unit":"mm"}}}}]"#);
+    ok(t, "gdt.edit_characteristic@1", &[("char", s(char)), ("set", json(&set))]);
+}
+
 struct Part {
     plan: String,
     revision: String,
@@ -176,7 +192,7 @@ fn points_to_datums_to_results_to_decisions() {
     let left = given(&mut t, "left", &grid(|u, v| [0.0, 30.0 * u, 10.0 * v]));
     // The top: a chequerboard of +5 and -5 um. No tilt makes a slab of less than 10 um hold it.
     let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.005 * (1.0 - 2.0 * ((u + v) % 2.0))]));
-    // A hole of diameter 10.020 mm at (30, 20), as exact points of a 3-4-5 circle at two heights.
+    // A hole of diameter 10.020 mm at (30, 20), as exact points of a 3-4-5 circle at three heights.
     let (mut wall, mut ring) = (Vec::new(), Vec::new());
     for (x, y) in [
         (5.01, 0.0),
@@ -189,7 +205,7 @@ fn points_to_datums_to_results_to_decisions() {
         (4.008, -3.006),
     ] {
         ring.push([30.0 + x, 20.0 + y, 2.0]);
-        wall.extend([2.0, 18.0].map(|z| [30.0 + x, 20.0 + y, z]));
+        wall.extend([2.0, 10.0, 18.0].map(|z| [30.0 + x, 20.0 + y, z]));
     }
     let wall = given(&mut t, "hole", &wall);
     // The section at the bottom, fitted by itself.
@@ -210,10 +226,29 @@ fn points_to_datums_to_results_to_decisions() {
         "characteristic_kind_mismatch",
     );
 
-    let flat_params = [("char", s(&flat)), run_p.clone(), ("points", s(&top))];
-    measured(&ok(&mut t, "check.eval_flatness@1", &flat_params), 0.010, "mm");
+    let flat_params = [("char", s(&flat)), run_p.clone(), ("points", s(&top)), sizes(&[("points", &[100.0, 60.0])])];
+    let result = ok(&mut t, "check.eval_flatness@1", &flat_params);
+    measured(&result, 0.010, "mm");
+    // What it was judged on, who said so, and the plain fact about the points.
+    let on = format!("{:?}", member(&result, &["judged_on"]));
+    for part in ["100.0000 x 60.0000 mm", "from 9 points", "by a person with this check, so after the measurement"] {
+        assert!(on.contains(part), "{on}");
+    }
+    assert_eq!(
+        (number(&result, &["points_in_limits", "measured"]), number(&result, &["points_in_limits", "outside"])),
+        (9.0, 0.0)
+    );
     // The diameter of the hole from its points, with the cylinder that the call names.
-    let cylinder = [("char", s(&diameter)), run_p.clone(), ("feature", s(&wall)), ("variant", s("ls_cylinder"))];
+    // Its eight points in each section are enough for a hole that is known to be no more than oval. It
+    // is 16 mm long between its chamfers.
+    let cylinder = [
+        ("char", s(&diameter)),
+        run_p.clone(),
+        ("feature", s(&wall)),
+        ("variant", s("ls_cylinder")),
+        ("waves_per_turn", CValue::Num(2.0)),
+        sizes(&[("feature", &[16.0])]),
+    ];
     let result = ok(&mut t, "check.eval_diameter@1", &cylinder);
     measured(&result, 10.020, "mm");
     // The same characteristic in another run, on the fitted circle and with the fit it was made by.
@@ -249,7 +284,9 @@ fn points_to_datums_to_results_to_decisions() {
     near(member(&shown, &["axes", "z"]), [0.0, 0.0, -1.0]);
     near(member(&shown, &["axes", "y"]), [0.8, -0.6, 0.0]);
 
-    // Decisions: 10 um within 12 um, but not with 3 um held back for the uncertainty.
+    // Decisions with U = 3 um. The points are 10 um from the lowest to the highest, but between them
+    // and at the edges the top can be worse: a surface of the second degree through a chequerboard,
+    // with what the points are off it, is 20 um high, and the uncertainty comes on top.
     let decide = |t: &mut Track, char: &str, rule: &str| {
         let params = [
             ("char", s(char)),
@@ -258,14 +295,26 @@ fn points_to_datums_to_results_to_decisions() {
             ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.003))])),
             ("coverage_factor", CValue::Num(2.0)),
             ("basis", s("certificate of the machine")),
+            ("uncertainty_of", s("this_value")),
         ];
         let d = ok(t, "check.decide_result@1", &params);
         assert_eq!(id(&d, "interpretation"), "provisional");
         assert_eq!(member(&d, &["claimed"]), CValue::Bool(true));
         id(&d, "outcome")
     };
-    assert_eq!(decide(&mut t, &flat, "dr:simple-acceptance@1"), "CONFORMS");
-    assert_eq!(decide(&mut t, &flat, "dr:guard-band(r=1)@1"), "NONCONFORMS");
+    let (simple, guard) = ("dr:simple-acceptance@1", "dr:guard-band(r=1)@1");
+    for (tolerance, rule, want) in [
+        ("0.012", simple, "NOT_DECIDABLE"),
+        ("0.040", simple, "CONFORMS"),
+        ("0.040", guard, "CONFORMS"),
+        // The points alone need 10 um, and 3 um of that can be the uncertainty.
+        ("0.008", simple, "NOT_DECIDABLE"),
+        ("0.006", simple, "NONCONFORMS"),
+        ("0.012", guard, "NOT_DECIDABLE"),
+    ] {
+        set_tolerance(&mut t, &flat, tolerance);
+        assert_eq!(decide(&mut t, &flat, rule), want, "{tolerance} {rule}");
+    }
     assert_eq!(decide(&mut t, &diameter, "dr:guard-band(r=1)@1"), "CONFORMS");
 
     // The record itself decides nothing, and it is the same after the project was closed.
@@ -443,6 +492,13 @@ fn outcome(t: &mut Track, char: &str, run: &str) -> String {
     id(&decision(t, char, run, "mm"), "outcome")
 }
 
+/// There is no decision, and why.
+#[track_caller]
+fn open_because(t: &mut Track, char: &str, run: &str, code: &str) {
+    let d = decision(t, char, run, "mm");
+    assert_eq!((id(&d, "outcome").as_str(), id(&d, "reason").as_str()), ("NOT_DECIDABLE", code), "{d:?}");
+}
+
 /// The decision with simple acceptance and an expanded uncertainty of 0.004 `unit` at k = 2.
 fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
     let params = [
@@ -452,6 +508,7 @@ fn decision(t: &mut Track, char: &str, run: &str, unit: &str) -> CValue {
         ("expanded_uncertainty", obj(&[(unit, CValue::Num(0.004))])),
         ("coverage_factor", CValue::Num(2.0)),
         ("basis", s("certificate of the machine")),
+        ("uncertainty_of", s("this_value")),
     ];
     let d = ok(t, "check.decide_result@1", &params);
     assert_eq!(id(&d, "interpretation"), "provisional");
@@ -479,21 +536,31 @@ fn orientation_and_position_in_the_datum_frame() {
     let bump = |u: f64, v: f64| 0.005 * (1.0 - 2.0 * ((u + v) % 2.0));
     let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + bump(u, v)]));
     let char = characteristic(&mut t, &plan, "top", &located("Parallelism", "0.010", "planar", "A", None));
-    let params = [("char", s(&char)), run_p.clone(), ("points", s(&top))];
+    let whole = sizes(&[("points", &[100.0, 60.0]), ("A", &[100.0, 60.0])]);
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&top)), whole.clone()];
     let result = ok(&mut t, "check.eval_parallelism@1", &params);
     measured(&result, 0.010, "mm");
     assert_eq!(id(&result, "frame"), "drf");
     payload_is_valid(&result);
     assert_eq!(member(&result, &["datum_mobility", "within_envelope"]), CValue::Bool(true));
-    // A value on the limit is within it, whatever the last bit of the measured value is.
+    // The value is on the limit, and that is not enough for the whole face with U = 4 um. The worst
+    // that it can be is 20 um for the surface through these points, and the uncertainty some times
+    // over: at the edges of the face and by the lean of the datum.
+    open_because(&mut t, &char, &run, "range_not_within");
+    set_tolerance(&mut t, &char, "0.050");
     assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
 
     // A top that rises 40 um over 60 mm has a flatness of 0 and a parallelism of 40 um.
     let slope = given(&mut t, "slope", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
-    let char = characteristic(&mut t, &plan, "slope", &located("Parallelism", "0.030", "planar", "ABC", None));
-    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope))];
+    let char = characteristic(&mut t, &plan, "slope", &located("Parallelism", "0.020", "planar", "A", None));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope)), whole];
     measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.040, "mm");
     assert_eq!(outcome(&mut t, &char, &run), "NONCONFORMS");
+    // In a frame of three datums the value is the same, and no proof is worked out yet.
+    let char = characteristic(&mut t, &plan, "slope", &located("Parallelism", "0.020", "planar", "ABC", None));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope))];
+    measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.040, "mm");
+    open_because(&mut t, &char, &run, "several_datums");
 
     // A face at 30 degrees to A, which faces the front and up.
     let (cos, sin) = (0.75f64.sqrt(), 0.5);
@@ -512,7 +579,8 @@ fn orientation_and_position_in_the_datum_frame() {
     refused(&mut t, "check.eval_angularity@1", &params, "direction is needed");
     params.push(("direction", xyz([0.0, 0.5, -0.866])));
     measured(&ok(&mut t, "check.eval_angularity@1", &params), 0.010, "mm");
-    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+    // The angle is that of the call. The characteristic states none, so nobody can say it is right.
+    open_because(&mut t, &char, &run, "angle_not_in_characteristic");
 
     // A hole through the block of 20 mm whose axis leans 0.6 mrad: over the 16 mm between the probed
     // sections that is 9.6 um sideways, and over the whole hole 12 um, which is the diameter of the
@@ -589,12 +657,12 @@ fn two_parts_with_the_same_names_stay_apart() {
     let (one, two) = (part(&mut t), part(&mut t));
     adopt(&mut t, &one.plan);
     set_spec(&mut t, &two.plan);
-    // C01 is a parallelism to A of 0.030 mm on the first part and of 0.050 mm on the second.
+    // C01 is a parallelism to A of 0.020 mm on the first part and of 0.050 mm on the second.
     let c01 = |tolerance: &str| {
         located("Parallelism", tolerance, "planar", "A", None)
             .replace(r#""definition":{}"#, r#""definition":{"designator":"C01","name":"C01"}"#)
     };
-    let tight = characteristic(&mut t, &one.plan, "C01", &c01("0.030"));
+    let tight = characteristic(&mut t, &one.plan, "C01", &c01("0.020"));
     let loose = characteristic(&mut t, &two.plan, "C01", &c01("0.050"));
     assert_ne!(tight, loose);
     // The datum A of the second part leans by the 40 um that the measured face rises.
@@ -614,6 +682,8 @@ fn two_parts_with_the_same_names_stay_apart() {
     }
     let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
     let of = |char: &str, run: &str| [("char", s(char)), ("run", s(run)), ("points", s(&top))];
+    let whole = sizes(&[("points", &[100.0, 60.0]), ("A", &[100.0, 60.0])]);
+    let sized = |char: &str, run: &str| [&of(char, run)[..], std::slice::from_ref(&whole)].concat();
     // A name is not an ID, and a run of one part does not take a characteristic of the other.
     refused(&mut t, "check.eval_parallelism@1", &of("C01", &one.run), "not_found");
     refused(&mut t, "check.eval_parallelism@1", &of(&loose, &one.run), "run_of_another_plan");
@@ -625,7 +695,7 @@ fn two_parts_with_the_same_names_stay_apart() {
     refused(&mut t, "check.eval_parallelism@1", &of(&wrong, &one.run), "characteristic_of_another_plan");
     refused(&mut t, "check.eval_parallelism@1", &of(&wrong, &two.run), "characteristic_of_another_plan");
 
-    let checked = ok(&mut t, "check.eval_parallelism@1", &of(&right, &one.run));
+    let checked = ok(&mut t, "check.eval_parallelism@1", &sized(&right, &one.run));
     assert_eq!(id(&checked, "char"), tight);
     measured(&checked, 0.040, "mm");
     // The second part has no result yet, whatever the first has.
@@ -633,7 +703,7 @@ fn two_parts_with_the_same_names_stay_apart() {
     for (char, run) in [(&loose, &two.run), (&loose, &one.run), (&tight, &two.run)] {
         refused(&mut t, "gdt.get_result@1", &query(char, run), "result_not_found");
     }
-    measured(&ok(&mut t, "check.eval_parallelism@1", &of(&loose, &two.run)), 0.0, "mm");
+    measured(&ok(&mut t, "check.eval_parallelism@1", &sized(&loose, &two.run)), 0.0, "mm");
     assert_eq!(outcome(&mut t, &tight, &one.run), "NONCONFORMS");
     assert_eq!(outcome(&mut t, &right, &one.run), "NONCONFORMS");
     for command in ["gdt.get_result@1", "gdt.edit_characteristic@1"] {

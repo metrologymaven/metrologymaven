@@ -13,12 +13,13 @@
 //! are the only limits that are rounded (pi/180 to 30 digits). A result within [`ON_LIMIT`] of a
 //! limit is on it, and conforms.
 //!
-//! The value alone does not make a part conform: what [`crate::evidence`] leaves open turns a
-//! CONFORMS into NOT_DECIDABLE, with the reason in words, and for the axis of a hole or shaft a
-//! NONCONFORMS too.
+//! The value alone does not decide: CONFORMS and NONCONFORMS both need a proof about the whole feature
+//! ([`crate::conform`]), and without one the answer is NOT_DECIDABLE, with the reason and the next step
+//! in words.
 
 use crate::chars::model::charac::Target;
 use crate::chars::model::{Characteristic, ToleranceLimits, Wire};
+use crate::conform::{self, Question};
 use crate::evidence::{self, Evidence};
 use crate::rules::{definition, Shape};
 use fid_canon::CValue;
@@ -202,7 +203,14 @@ pub struct DecideRequest<'a> {
     pub coverage_factor: f64,
     /// Where the uncertainty comes from, in the caller's words.
     pub basis: &'a str,
+    /// What the uncertainty is that of: [`THIS_VALUE`], or something else that is not enough.
+    pub uncertainty_of: Option<&'a str>,
 }
+
+/// The uncertainty is that of the value that is decided on.
+pub const THIS_VALUE: &str = "this_value";
+/// What a caller can say about the uncertainty.
+const UNCERTAINTY_OF: [&str; 4] = [THIS_VALUE, "size", "single_point", "machine"];
 
 /// `value`, or if it is on a limit ([`ON_LIMIT`]) or on the limit of what a guard band of `r` times
 /// the expanded uncertainty accepts, a value just within it.
@@ -221,6 +229,8 @@ fn on_limit(value: f64, expanded: f64, tolerance: &Tolerance, rule: &DecisionRul
         None => value,
     })
 }
+
+const NOT_DECIDABLE: &str = "NOT_DECIDABLE";
 
 /// Decides `value` (SI units) against the limits of `char`. `bonus` is what a material condition
 /// adds to the tolerance of its frame, in metres. `person` says whether a person or a program states
@@ -286,48 +296,67 @@ pub fn decide(
         evaluate(&input).map_err(|e| refused(e.code(), &e))
     };
     let record = at(value)?;
-    let mut gaps = proof.gaps.clone();
-    if let Some(range) = &proof.range {
-        // Each of them has to pass the same rule.
-        if !range.all(&tolerance, |v| at(v).is_ok_and(|r| r.outcome().accepts())) {
-            gaps.push(range.gap(&tolerance.unit));
-        }
+    if req.uncertainty_of.is_some_and(|of| !UNCERTAINTY_OF.contains(&of)) {
+        return Err(bad("uncertainty_of"));
     }
+    let bits = |d: &Option<Decimal>| d.as_ref().map(Decimal::to_f64).transpose().map_err(numeric);
+    let numbers = (bits(&tolerance.lsl)?, bits(&tolerance.usl)?);
+    let question = Question {
+        limits: numbers,
+        u: expanded,
+        of_this_value: req.uncertainty_of == Some(THIS_VALUE),
+        open: &proof.gaps,
+    };
+    let kernel = record.outcome();
+    let mut accept = |v: f64| at(v).is_ok_and(|r| r.outcome().accepts());
+    // The words for the outcome come from the evidence, so there is no other way to them.
+    let (outcome, gaps) = match (&proof.proof, kernel.reason()) {
+        // What the kernel cannot decide by itself keeps its own reason.
+        (_, Some(_)) => (NOT_DECIDABLE, proof.open()),
+        (None, None) => (NOT_DECIDABLE, proof.open()),
+        (Some(p), None) => match conform::prove(p, &question, &mut accept) {
+            Ok(evidence) => (evidence.outcome(), Vec::new()),
+            Err(gaps) => match conform::refute(p, &question) {
+                Some(evidence) => (evidence.outcome(), Vec::new()),
+                None => (NOT_DECIDABLE, gaps),
+            },
+        },
+    };
     let limit = |d: &Option<Decimal>| match d {
         None => Ok(CValue::Null),
         Some(d) => d.to_f64().map(|v| readable(v, &tolerance.unit)).map_err(numeric),
-    };
-    let outcome = record.outcome();
-    // What the kernel cannot decide by itself keeps its own reason.
-    let open = match outcome.reason() {
-        Some(_) => None,
-        None if outcome.accepts() => gaps.first(),
-        None => gaps.iter().find(|g| g.of_value()),
     };
     let kernel_flags = record.flags().iter().map(|f| f.wire().to_owned());
     let mut flags: Vec<String> = kernel_flags.chain(proof.flags.iter().cloned()).collect();
     flags.sort();
     flags.dedup();
-    let (probability, reason) = match open {
-        Some(gap) => (CValue::Null, text(gap.code)),
-        None => (
-            record.p_conformance().map_or(CValue::Null, CValue::Num),
-            outcome.reason().map_or(CValue::Null, |r| text(r.wire())),
-        ),
+    let reason = match (kernel.reason(), gaps.first()) {
+        (Some(r), _) => text(r.wire()),
+        (None, Some(gap)) => text(gap.code),
+        (None, None) => CValue::Null,
     };
+    // The probability is that of the value alone, so it goes only with a decision that agrees with it.
+    let probability = match outcome {
+        NOT_DECIDABLE => CValue::Null,
+        _ => record.p_conformance().map_or(CValue::Null, CValue::Num),
+    };
+    let [judged_on, points] = proof.facts(Some(numbers));
     Ok(obj([
         ("basis", text(req.basis)),
         ("claimed", CValue::Bool(record.decision().is_claimed())),
         ("coverage_factor", CValue::Num(req.coverage_factor)),
         ("expanded_uncertainty", readable(expanded, &tolerance.unit)),
         ("flags", CValue::Arr(flags.iter().map(|f| text(f)).collect())),
+        judged_on,
         ("limitations", CValue::Arr(proof.limitations.iter().map(|l| text(l)).collect())),
         ("lower_limit", limit(&tolerance.lsl)?),
         ("not_proven", evidence::gaps_value(&gaps)),
-        ("outcome", text(if open.is_some() { "NOT_DECIDABLE" } else { outcome.wire() })),
+        ("outcome", text(outcome)),
+        points,
         ("probability_conforming", probability),
         ("reason", reason),
         ("rule", text(&rule.rule_ref().to_string())),
+        ("uncertainty_of", req.uncertainty_of.map_or(CValue::Null, text)),
         ("upper_limit", limit(&tolerance.usl)?),
         ("value", readable(value, &tolerance.unit)),
     ]))
@@ -373,7 +402,7 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 }
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 18] = [
+const RESULT: [(&str, &[&str]); 21] = [
     ("basis", &["string"]),
     ("char", &["string"]),
     ("claimed", &["boolean"]),
@@ -381,15 +410,18 @@ const RESULT: [(&str, &[&str]); 18] = [
     ("expanded_uncertainty", &["object"]),
     ("flags", &["array"]),
     ("interpretation", &["string"]),
+    ("judged_on", &["array"]),
     ("label", &["string"]),
     ("limitations", &["array"]),
     ("lower_limit", &["object", "null"]),
     ("not_proven", &["array"]),
     ("outcome", &["string"]),
+    ("points_in_limits", &["object", "null"]),
     ("probability_conforming", &["number", "null"]),
     ("reason", &["string", "null"]),
     ("rule", &["string"]),
     ("run", &["string"]),
+    ("uncertainty_of", &["string", "null"]),
     ("upper_limit", &["object", "null"]),
     ("value", &["object"]),
 ];
@@ -410,6 +442,14 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("expanded_uncertainty", measured_schema(&["object"], &["deg", "mm"])),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
         ("run", words(128, "The inspection run.")),
+        (
+            "uncertainty_of",
+            obj([
+                ("description", text("What the uncertainty is that of. Only that of this value, a form or a direction included, leads to a decision; that of a size, of a single point or of the machine does not say how far this value can be off.")),
+                ("enum", strs(&UNCERTAINTY_OF)),
+                ("type", text("string")),
+            ]),
+        ),
     ]);
     let object = |required: CValue, properties: CValue| {
         obj([
@@ -431,7 +471,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     definition(Shape {
         id: DECIDE_COMMAND,
         title: "Decide on a result",
-        description: "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded, and the answer is marked as claimed. A value within the limits whose check leaves something open is NOT_DECIDABLE, and not_proven says why and what to do.",
+        description: "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded, and the answer is marked as claimed. CONFORMS and NONCONFORMS both need a proof about the whole feature; without one the answer is NOT_DECIDABLE, and not_proven says why and what to do next.",
         params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
         result: object(CValue::Arr(RESULT.iter().map(|(k, _)| text(k)).collect()), result),
         class: "R1",
@@ -454,14 +494,30 @@ mod tests {
         "max":{"text":"0.10","unit":"mm"},"min":{"text":"-0.050","unit":"mm"}}}},"id":"c32",
         "kind":{"qif":"Diameter"},"nominal":{"target":{"length":{"text":"25.400","unit":"mm"}}}}"#;
 
-    fn outcome(c: &str, mm: f64, rule: &str, u: f64) -> (String, CValue) {
-        let req = DecideRequest { rule, expanded_uncertainty: (u * 1e-3, "mm"), coverage_factor: 2.0, basis: "test" };
-        let CValue::Obj(o) = decide(&char(c), mm * 1e-3, None, true, &req, &Evidence::default()).unwrap() else {
-            panic!()
-        };
+    fn asked(rule: &str, u: f64) -> DecideRequest<'_> {
+        let expanded_uncertainty = (u * 1e-3, "mm");
+        DecideRequest {
+            rule,
+            expanded_uncertainty,
+            coverage_factor: 2.0,
+            basis: "test",
+            uncertainty_of: Some(THIS_VALUE),
+        }
+    }
+
+    /// The outcome and its reason for a value in mm that holds between `low` and `high` mm.
+    fn of(c: &str, (low, mm, high): (f64, f64, f64), bonus: Option<f64>, req: &DecideRequest<'_>) -> (String, CValue) {
+        let proof = conform::numbers_only(c == FLAT, mm * 1e-3, (low * 1e-3, high * 1e-3));
+        let proof = Evidence { proof: Some(proof), ..Evidence::default() };
+        let CValue::Obj(o) = decide(&char(c), mm * 1e-3, bonus, true, req, &proof).unwrap() else { panic!() };
         assert_eq!(o["claimed"], CValue::Bool(true));
         let CValue::Str(s) = &o["outcome"] else { panic!() };
-        (s.clone(), o["probability_conforming"].clone())
+        assert_eq!(s == "NOT_DECIDABLE", o["reason"] != CValue::Null, "{o:?}");
+        (s.clone(), o["reason"].clone())
+    }
+
+    fn outcome(c: &str, mm: f64, rule: &str, u: f64) -> String {
+        of(c, (mm, mm, mm), None, &asked(rule, u)).0
     }
 
     /// Limits by hand: 25.400 - 0.050 = 25.350 and 25.400 + 0.10 = 25.500, exactly.
@@ -474,77 +530,94 @@ mod tests {
         assert_eq!((t.lsl, t.usl), (None, Some(Decimal::parse("0.00005").unwrap())));
     }
 
-    /// Flatness limit 0.050 mm and U = 4 um. The value alone passes up to 0.050 mm; with a guard band
-    /// of 1 U it passes up to 0.046 mm. A rule on a probability gets no answer: nobody stated the
-    /// distribution behind a declared uncertainty, and the kernel does not take it as normal.
+    /// Flatness limit 0.050 mm and U = 4 um: a tolerance zone is kept with U to spare whatever the
+    /// rule, so up to 0.046 mm, and a bad place is proven from 0.054 mm on. Between 25.350 and
+    /// 25.500 mm simple acceptance passes the limits themselves, and a guard band of 1 U holds 4 um
+    /// back at each. A rule on a probability gets no answer: nobody stated the distribution behind a
+    /// declared uncertainty, and the kernel does not take it as normal.
     #[test]
     fn the_rule_decides_and_the_answer_is_marked_as_claimed() {
         let (simple, guard) = ("dr:simple-acceptance@1", "dr:guard-band(r=1)@1");
-        for (mm, by_value, guarded) in
-            [(0.045, "CONFORMS", "CONFORMS"), (0.047, "CONFORMS", "NONCONFORMS"), (0.051, "NONCONFORMS", "NONCONFORMS")]
-        {
-            assert_eq!(outcome(FLAT, mm, simple, 4.0).0, by_value, "{mm}");
-            assert_eq!(outcome(FLAT, mm, guard, 4.0).0, guarded, "{mm}");
+        let (yes, no, open) = ("CONFORMS", "NONCONFORMS", "NOT_DECIDABLE");
+        for (c, mm, by_value, guarded) in [
+            (FLAT, 0.045, yes, yes),
+            // On a limit it conforms, whichever side the binary number is on; 2 nm beyond, it does not.
+            (FLAT, 0.046, yes, yes),
+            (FLAT, 0.046_002, open, open),
+            (FLAT, 0.0539, open, open),
+            (FLAT, 0.0541, no, no),
+            (BORE, 25.350, yes, open),
+            (BORE, 25.349_998, open, open),
+            (BORE, 25.354, yes, yes),
+            (BORE, 25.353_998, yes, open),
+            (BORE, 25.496, yes, yes),
+            (BORE, 25.500, yes, open),
+            (BORE, 25.500_002, open, open),
+            (BORE, 25.5041, no, no),
+            (BORE, 25.3459, no, no),
+        ] {
+            assert_eq!(outcome(c, mm, simple, 4.0), by_value, "{mm}");
+            assert_eq!(outcome(c, mm, guard, 4.0), guarded, "{mm}");
         }
-        // On a limit it conforms, whichever side the binary number is on; 2 nm beyond, it does not.
-        for (mm, u, rule) in [(0.05, 4.0, simple), (0.046, 4.0, guard), (0.047, 3.0, guard), (0.049, 1.0, guard)] {
-            assert_eq!(outcome(FLAT, mm, rule, u).0, "CONFORMS", "{mm}");
-            assert_eq!(outcome(FLAT, mm + 2e-6, rule, u).0, "NONCONFORMS", "{mm}");
-        }
-        for (mm, beyond) in [(25.35, -2e-6), (25.5, 2e-6)] {
-            assert_eq!(outcome(BORE, mm, simple, 4.0).0, "CONFORMS", "{mm}");
-            assert_eq!(outcome(BORE, mm + beyond, simple, 4.0).0, "NONCONFORMS", "{mm}");
-        }
-        assert_eq!(outcome(BORE, 25.349, simple, 4.0).0, "NONCONFORMS");
-        assert_eq!(outcome(BORE, 25.351, simple, 4.0).0, "CONFORMS");
         // A bonus of 0.02 mm moves the limit from 0.05 to 0.07 mm.
-        let req =
-            DecideRequest { rule: simple, expanded_uncertainty: (4e-3, "mm"), coverage_factor: 2.0, basis: "test" };
-        for (mm, want) in [(0.069, "CONFORMS"), (0.07, "CONFORMS"), (0.071, "NONCONFORMS")] {
-            let CValue::Obj(o) = decide(&char(FLAT), mm * 1e-3, Some(2e-5), true, &req, &Evidence::default()).unwrap()
-            else {
-                panic!()
-            };
-            assert_eq!(o["outcome"], text(want), "{mm}");
+        for (mm, want) in [(0.066, yes), (0.067, open), (0.0739, open), (0.0741, no)] {
+            assert_eq!(of(FLAT, (mm, mm, mm), Some(2e-5), &asked(simple, 4.0)).0, want, "{mm}");
         }
-        let iso = "dr:iso14253-1:2017/default@1";
-        assert_eq!(outcome(FLAT, 0.040, iso, 4.0), ("NOT_DECIDABLE".to_owned(), CValue::Null));
+        assert_eq!(outcome(FLAT, 0.040, "dr:iso14253-1:2017/default@1", 4.0), open);
+        // Between the limits of the bore, 0.15 mm apart, there is room for U = 0.075 mm and no more.
+        assert_eq!(outcome(BORE, 25.4, simple, 75.0), yes);
+        assert_eq!(of(BORE, (25.4, 25.4, 25.4), None, &asked(simple, 76.0)).1, text("uncertainty_too_large"));
     }
 
-    /// 25.351 to 25.499 mm within 25.350 to 25.500 mm conforms, but not with 4 um held back at each
-    /// end; an open question leaves a bad value bad, but
-    /// for that about the axis, which can be off either way.
+    /// The whole feature has to pass, at both ends of what it can be.
     #[test]
     fn what_the_check_leaves_open_is_never_a_pass() {
-        let range = |low, high| Some(evidence::Range { low, high, code: "size_varies" });
+        let (simple, guard) = ("dr:simple-acceptance@1", "dr:guard-band(r=1)@1");
+        for (range, rule, outcome, reason) in [
+            ((25.351, 25.4, 25.499), simple, "CONFORMS", CValue::Null),
+            ((25.351, 25.4, 25.499), guard, "NOT_DECIDABLE", text("uncertainty_too_large")),
+            ((25.349, 25.4, 25.499), simple, "NOT_DECIDABLE", text("range_not_within")),
+            ((f64::NAN, 25.4, 25.499), simple, "NOT_DECIDABLE", text("not_proven")),
+            ((25.349, 25.4, 25.7), simple, "NONCONFORMS", CValue::Null),
+        ] {
+            assert_eq!(of(BORE, range, None, &asked(rule, 4.0)), (outcome.to_owned(), reason), "{range:?} {rule}");
+        }
+        // Without a proof, with a reason of the check, or without a word about the uncertainty there is
+        // no decision either way.
         let mut axis = Evidence::default();
         axis.leaves_open("least_squares_axis");
-        let whole = |low: f64, high: f64| Evidence { range: range(low * 1e-3, high * 1e-3), ..Evidence::default() };
-        let (simple, guard) = ("dr:simple-acceptance@1", "dr:guard-band(r=1)@1");
-        for (mm, rule, proof, outcome, reason) in [
-            (25.4, simple, whole(25.351, 25.499), "CONFORMS", CValue::Null),
-            (25.4, guard, whole(25.351, 25.499), "NOT_DECIDABLE", text("size_varies")),
-            (25.4, simple, whole(25.349, 25.499), "NOT_DECIDABLE", text("size_varies")),
-            (25.4, simple, whole(f64::NEG_INFINITY, 25.499), "NOT_DECIDABLE", text("size_varies")),
-            (25.4, simple, axis.clone(), "NOT_DECIDABLE", text("least_squares_axis")),
-            (25.6, simple, axis.clone(), "NOT_DECIDABLE", text("least_squares_axis")),
-            (25.6, simple, whole(25.349, 25.7), "NONCONFORMS", CValue::Null),
-        ] {
-            let req = DecideRequest { rule, expanded_uncertainty: (4e-3, "mm"), coverage_factor: 2.0, basis: "t" };
-            let CValue::Obj(o) = decide(&char(BORE), mm * 1e-3, None, true, &req, &proof).unwrap() else { panic!() };
-            assert_eq!((&o["outcome"], &o["reason"]), (&text(outcome), &reason), "{mm} {rule} {proof:?}");
+        let known = |mm: f64| Some(conform::numbers_only(false, mm * 1e-3, (mm * 1e-3, mm * 1e-3)));
+        for mm in [25.4, 25.6] {
+            let open = Evidence { proof: known(mm), ..axis.clone() };
+            let whole = Evidence { proof: known(mm), ..Evidence::default() };
+            let size = DecideRequest { uncertainty_of: Some("size"), ..asked(simple, 4.0) };
+            let silent = DecideRequest { uncertainty_of: None, ..size };
+            for (proof, req, reason) in [
+                (&Evidence::default(), asked(simple, 4.0), "no_proof_yet"),
+                (&axis, asked(simple, 4.0), "least_squares_axis"),
+                (&open, asked(simple, 4.0), "least_squares_axis"),
+                (&whole, size, "uncertainty_of_something_else"),
+                (&whole, silent, "uncertainty_of_something_else"),
+            ] {
+                let CValue::Obj(o) = decide(&char(BORE), mm * 1e-3, None, true, &req, proof).unwrap() else { panic!() };
+                assert_eq!((&o["outcome"], &o["reason"]), (&text("NOT_DECIDABLE"), &text(reason)), "{mm}");
+                assert_eq!(o["probability_conforming"], CValue::Null);
+            }
         }
     }
 
     #[test]
     fn what_cannot_be_decided_is_refused() {
-        let req =
-            |rule, unit, u| DecideRequest { rule, expanded_uncertainty: (u, unit), coverage_factor: 2.0, basis: "t" };
+        let req = |rule, unit, u| DecideRequest { expanded_uncertainty: (u, unit), ..asked(rule, 1.0) };
         let code =
             |r: DecideRequest<'_>| decide(&char(FLAT), 1e-5, None, true, &r, &Evidence::default()).unwrap_err().code();
         assert_eq!(code(req("dr:simple-acceptance@1", "deg", 1.0)), "bad_params");
         assert_eq!(code(req("dr:simple-acceptance@1", "mm", 0.0)), "bad_params");
         assert_eq!(code(req("dr:none@1", "mm", 1.0)), "bad_rule");
+        assert_eq!(
+            code(DecideRequest { uncertainty_of: Some("all"), ..asked("dr:simple-acceptance@1", 1.0) }),
+            "bad_params"
+        );
         assert_eq!(command_def().unwrap().id, "check.decide_result");
     }
 }

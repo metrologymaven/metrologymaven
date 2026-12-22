@@ -55,6 +55,7 @@
 //! Nothing here panics on any input: every outcome is a returned `Result`.
 
 pub mod chars;
+pub mod conform;
 pub mod decide;
 pub use chars::interp::{requires_provisional_label, requires_provisional_label_bytes};
 pub mod dim;
@@ -149,6 +150,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             add_member(&mut def.result_schema, "measured", measured, true);
             for (name, schema) in evidence::schemas() {
                 add_member(&mut def.result_schema, name, schema, true);
+            }
+            for (name, schema) in conform::params(&def.id) {
+                add_member(&mut def.params_schema, name, schema, false);
             }
         }
     }

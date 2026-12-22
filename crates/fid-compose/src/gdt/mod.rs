@@ -611,6 +611,10 @@ impl Call<'_> {
             expanded_uncertainty: self.quantity("expanded_uncertainty")?,
             coverage_factor: self.number("coverage_factor")?,
             basis: self.str("basis")?,
+            uncertainty_of: match self.params.get("uncertainty_of") {
+                None => None,
+                Some(_) => Some(self.str("uncertainty_of")?),
+            },
         };
         let person = self.principal == Principal::Human;
         let mut out =

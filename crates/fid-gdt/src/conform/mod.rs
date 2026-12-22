@@ -1,0 +1,592 @@
+//! What has to be proven before anybody is told CONFORMS or NONCONFORMS.
+//!
+//! CONFORMS does not follow from a value within the limits. It follows from a [`ConformEvidence`],
+//! which has no public field and which only [`prove`] makes, when every row below is there. Whatever
+//! is missing is a [`Gap`] with a reason and the next step in words, and then the answer is
+//! NOT_DECIDABLE. NONCONFORMS needs a [`NonconformEvidence`] in the same way, from [`refute`].
+//!
+//! | Row | What has to be there |
+//! |---|---|
+//! | datum | A surface other than the feature. When the points of the feature lie in the datum, somebody has to declare that these are two faces. |
+//! | extent | The size of each surface, stated; at least 9 points that reach 90 % of it, or to 2 mm from its edges, with one in each ninth that is not stated as empty. For a cylinder at least 3 sections, of which the outer ones reach 80 % of its length. |
+//! | kind | A size needs two faces or a whole cylinder. |
+//! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. |
+//! | shape | The points say how the surface leans, bends and twists, or how a section is lobed, and with that the value is worked out for the whole surface. The worst of that has to be within the limits. |
+//!
+//! What this can prove: flatness, the orientation of a face to one plane, the distance of two faces,
+//! and the diameter, roundness and cylindricity of a whole cylinder. Every other check gives no
+//! [`Proof`], and so never CONFORMS nor NONCONFORMS.
+//!
+//! Three assumptions stay, and every result names them ([`Proof::judged_on`]): between its points a
+//! face is of the second degree but for what the points themselves are off it; a section has no more
+//! than [`WAVES`] waves in a turn, or as many as the caller states; and the stated size is right.
+//! Every number here is provisional: nobody has reviewed these rules.
+
+mod face;
+mod round;
+
+pub use face::{between, flatness, orientation, Face, Orientation};
+pub use round::{cylindricity, diameter, roundness, Reference, Tube};
+
+use fid_canon::CValue;
+
+/// A point or a direction.
+pub type V3 = [f64; 3];
+
+/// Waves in a turn that a section can have when the caller states no other number.
+pub const WAVES: usize = 5;
+/// The most waves that a caller can state.
+pub const MAX_WAVES: usize = 15;
+/// How many ninths of a face can be stated as empty.
+pub const MAX_EMPTY: usize = 4;
+/// The greatest factor by which the error of a point may grow on the way to the edge.
+pub const MAX_GAIN: f64 = 5.0;
+
+/// What the limits, which are exact, and the values, which are not, can differ by.
+const ROUNDING: f64 = crate::decide::ON_LIMIT;
+
+/// The size of a surface, as somebody stated it, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extent {
+    /// A face of this length and width, of whose ninths so many have no surface.
+    Rect {
+        /// Along.
+        length: f64,
+        /// Across.
+        width: f64,
+        /// Ninths without a surface: a hole, or the notch of an L.
+        empty: usize,
+    },
+    /// A round face; its middle and eight sectors around it are its ninths.
+    Disc {
+        /// Across.
+        diameter: f64,
+        /// Ninths without a surface; the middle of a ring is one.
+        empty: usize,
+    },
+    /// A cylinder.
+    Tube {
+        /// Along its axis.
+        length: f64,
+    },
+}
+
+/// A number that grows with the uncertainty: `at + per_u * U`, in metres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Lin {
+    pub at: f64,
+    pub per_u: f64,
+}
+
+impl Lin {
+    fn with(self, u: f64) -> f64 {
+        self.at + self.per_u * u
+    }
+}
+
+/// Something that is not known, so that there is no decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// The stable code, which is the reason of a decision.
+    pub code: &'static str,
+    /// What is not known.
+    pub text: String,
+    /// What to do to get a decision.
+    pub next: String,
+}
+
+impl Gap {
+    /// A gap in these words.
+    pub fn of(code: &'static str, text: impl Into<String>, next: impl Into<String>) -> Gap {
+        Gap { code, text: text.into(), next: next.into() }
+    }
+}
+
+/// What the points of a check prove about the whole feature. Only the functions of this module make
+/// one, and none of them can leave a missing row out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proof {
+    /// The limits go from 0 to the tolerance.
+    zone: bool,
+    /// The least and the greatest value over the whole feature.
+    whole: Option<(Lin, Lin)>,
+    /// At some place the size is surely no greater than the first, and at some place surely no less
+    /// than the second. For a zone the second is the value that the points alone need.
+    places: (Option<Lin>, Option<Lin>),
+    missing: Vec<Gap>,
+    /// How far the points reach beyond the stated size.
+    beyond: f64,
+    /// The greatest distance of a point of the feature from the surface of its datum.
+    off_datum: Option<f64>,
+    judged_on: Vec<String>,
+    /// The value at each point: from the middle of the zone, or a size.
+    points: Vec<f64>,
+    /// The value of the check.
+    value: f64,
+}
+
+/// What a decision is about.
+#[derive(Debug, Clone, Copy)]
+pub struct Question<'a> {
+    /// The limits in metres.
+    pub limits: (Option<f64>, Option<f64>),
+    /// The expanded uncertainty in metres.
+    pub u: f64,
+    /// Whether it was stated for this value, and not for a point, a size or the machine.
+    pub of_this_value: bool,
+    /// What the check itself leaves open.
+    pub open: &'a [Gap],
+}
+
+/// That a part conforms. Only [`prove`] makes one.
+#[derive(Debug)]
+pub struct ConformEvidence(());
+
+impl ConformEvidence {
+    /// The outcome that this is the evidence for.
+    pub fn outcome(&self) -> &'static str {
+        "CONFORMS"
+    }
+}
+
+/// That a part does not conform. Only [`refute`] makes one.
+#[derive(Debug)]
+pub struct NonconformEvidence(());
+
+impl NonconformEvidence {
+    /// The outcome that this is the evidence for.
+    pub fn outcome(&self) -> &'static str {
+        "NONCONFORMS"
+    }
+}
+
+fn mm(x: f64) -> String {
+    // Without the sign of a zero.
+    let s = format!("{:.4}", x * 1e3);
+    if s == "-0.0000" {
+        s[1..].to_owned()
+    } else {
+        s
+    }
+}
+
+fn not_of_this_value() -> Gap {
+    Gap::of(
+        "uncertainty_of_something_else",
+        "The uncertainty is not stated for this value. That of a diameter, of one point or of the machine is often far smaller than that of a form or a direction.",
+        "State the uncertainty of this characteristic, with uncertainty_of = this_value.",
+    )
+}
+
+/// What stands against either decision.
+fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
+    let mut gaps = q.open.to_vec();
+    if !q.of_this_value {
+        gaps.push(not_of_this_value());
+    }
+    if proof.beyond > q.u {
+        let text = format!("The points reach {} mm beyond the size that was stated for the surface.", mm(proof.beyond));
+        gaps.push(Gap::of(
+            "size_contradicted",
+            text,
+            "State the size of the surface as it is, or take the points of another surface out.",
+        ));
+    }
+    let zone = q.limits.1.unwrap_or(0.0);
+    if proof.off_datum.is_some_and(|d| d <= zone + q.u) {
+        gaps.push(Gap::of(
+            "same_surface_as_datum",
+            "The points lie in the surface of the datum itself. They can be the same surface, which is always in order with itself, or a second pad in the same plane.",
+            "If these are two separate faces, a person states that with separate_faces; else measure the other face.",
+        ));
+    }
+    gaps
+}
+
+/// The evidence that the whole feature is within the limits, or everything that is missing, the most
+/// important first. `accept` is the decision rule for one value.
+pub fn prove(
+    proof: &Proof,
+    q: &Question<'_>,
+    accept: &mut dyn FnMut(f64) -> bool,
+) -> Result<ConformEvidence, Vec<Gap>> {
+    let mut gaps = against(proof, q);
+    gaps.extend(proof.missing.iter().cloned());
+    let u_ok = q.u.is_finite() && q.u > 0.0;
+    let one_sided = |v: f64, spare: f64| {
+        q.limits.0.is_none_or(|l| v - spare >= l - ROUNDING) && q.limits.1.is_none_or(|h| v + spare <= h + ROUNDING)
+    };
+    // The way between two limits; a zone or a single limit has none.
+    let width = match q.limits {
+        (Some(l), Some(h)) if !proof.zone => Some(h - l),
+        _ => None,
+    };
+    let spare = if width.is_some() { 0.0 } else { q.u };
+    let fits = width.is_none_or(|w| 2.0 * q.u <= w + ROUNDING) && q.limits.1.is_none_or(|h| !proof.zone || q.u <= h);
+    if !(u_ok && fits) {
+        let text = format!("The uncertainty of {} mm is too large for this tolerance.", mm(q.u));
+        gaps.push(Gap::of("uncertainty_too_large", text, "Measure with a smaller uncertainty."));
+    }
+    match proof.whole {
+        // The builders say what is missing; this is for one that forgot to.
+        None if gaps.is_empty() => gaps.push(Gap::of(
+            "not_proven",
+            "Nothing is known about the whole feature.",
+            "Measure more of the feature.",
+        )),
+        None => {}
+        Some((low, high)) => {
+            let ends = [low.with(q.u), high.with(q.u)];
+            let ok = |v: f64, accept: &mut dyn FnMut(f64) -> bool| v.is_finite() && accept(v) && one_sided(v, spare);
+            // The value of the check is within what holds for the whole, but nothing rests on that.
+            let all = [proof.value, ends[0], ends[1]];
+            if !all.iter().all(|v| ok(*v, accept)) {
+                gaps.push(cause(proof, (low, high), q, spare, accept));
+            }
+        }
+    }
+    if gaps.is_empty() {
+        Ok(ConformEvidence(()))
+    } else {
+        Err(gaps)
+    }
+}
+
+/// Why the range is not within the limits.
+fn cause(
+    proof: &Proof,
+    (low, high): (Lin, Lin),
+    q: &Question<'_>,
+    spare: f64,
+    accept: &mut dyn FnMut(f64) -> bool,
+) -> Gap {
+    let (a, b) = (low.with(q.u), high.with(q.u));
+    let within = |v: f64| q.limits.0.is_none_or(|l| v >= l - ROUNDING) && q.limits.1.is_none_or(|h| v <= h + ROUNDING);
+    if !(a.is_finite() && b.is_finite()) {
+        return Gap::of(
+            "not_proven",
+            "The value over the whole surface could not be worked out.",
+            "Measure more of the feature.",
+        );
+    }
+    if [proof.value, low.at, high.at].iter().all(|v| within(*v)) {
+        // Only the uncertainty takes it out.
+        let text = if [proof.value, a, b].iter().all(|v| accept(*v)) {
+            format!("The value is within the limits, but the uncertainty of {} mm does not fit in between. With only one limit, or with a tolerance zone, the value has to keep the whole uncertainty away from the limit.", mm(spare))
+        } else {
+            format!("With the uncertainty of {} mm the value can be between {} and {} mm over the whole surface, and not all of that is accepted. Between the points and beyond them the uncertainty counts more than once.", mm(q.u), mm(a), mm(b))
+        };
+        return Gap::of(
+            "uncertainty_too_large",
+            text,
+            "Measure with a smaller uncertainty, or with more points and nearer to the edges.",
+        );
+    }
+    let text = format!(
+        "Over the whole surface the value can be between {} and {} mm, and not all of that is within the limits.",
+        mm(a),
+        mm(b)
+    );
+    let next = if within(proof.value) {
+        "Measure more points, and nearer to the edges or ends; that makes the range smaller unless the part is like that."
+    } else {
+        "The value is outside the limits, but by less than what is not known. Measure with a smaller uncertainty, and nearer to the edges or ends."
+    };
+    Gap::of("range_not_within", text, next)
+}
+
+/// The evidence that some place of the feature is outside the limits by more than the uncertainty.
+/// That needs no coverage of the feature: one bad place is enough. What the place is measured from, a
+/// datum or the other face, has to be known as a whole.
+pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
+    if !against(proof, q).is_empty() || !(q.u.is_finite() && q.u > 0.0) {
+        return None;
+    }
+    let (small, large) = proof.places;
+    let too_small = small.zip(q.limits.0).is_some_and(|(p, l)| p.with(q.u) < l);
+    let too_large = large.zip(q.limits.1).is_some_and(|(p, h)| p.with(q.u) > h);
+    (too_small || too_large).then_some(NonconformEvidence(()))
+}
+
+impl Proof {
+    /// What the result rests on, in words.
+    pub fn judged_on(&self) -> &[String] {
+        &self.judged_on
+    }
+
+    /// What is missing whatever the limits and the uncertainty are.
+    pub fn missing(&self) -> &[Gap] {
+        &self.missing
+    }
+
+    /// Adds who stated the sizes, or another sentence that every reader has to see.
+    pub fn note(&mut self, sentence: String) {
+        self.judged_on.push(sentence);
+    }
+
+    /// The least and the greatest value over the whole feature with this uncertainty.
+    pub fn range(&self, u: f64) -> Option<(f64, f64)> {
+        self.whole.map(|(a, b)| (a.with(u), b.with(u)))
+    }
+
+    /// How many points there are and how many of them are outside `limits` as they were measured. This
+    /// is no decision.
+    pub fn points_outside(&self, limits: (Option<f64>, Option<f64>)) -> (usize, usize) {
+        let outside = if self.zone {
+            let half = limits.1.unwrap_or(f64::INFINITY) / 2.0;
+            if self.value <= 2.0 * half + ROUNDING {
+                0
+            } else {
+                self.points.iter().filter(|x| x.abs() > half + ROUNDING).count().max(1)
+            }
+        } else {
+            let (l, h) = (limits.0.unwrap_or(f64::NEG_INFINITY), limits.1.unwrap_or(f64::INFINITY));
+            self.points.iter().filter(|x| **x < l - ROUNDING || **x > h + ROUNDING).count()
+        };
+        (self.points.len(), outside)
+    }
+
+    /// The plain fact about the points, for a result.
+    pub fn points_value(&self, limits: (Option<f64>, Option<f64>)) -> CValue {
+        let (n, k) = self.points_outside(limits);
+        let text = if k == 0 {
+            format!("All {n} measured points are within the limits. This is no decision about the part.")
+        } else {
+            format!("{k} of {n} measured points are outside the limits. This is no decision about the part.")
+        };
+        let items =
+            [("measured", CValue::Num(n as f64)), ("outside", CValue::Num(k as f64)), ("text", CValue::Str(text))];
+        CValue::Obj(items.map(|(k, v)| (k.to_owned(), v)).into())
+    }
+}
+
+/// The name of the parameter with the sizes of the surfaces.
+pub const SURFACES: &str = "surfaces";
+/// The name of the parameter with the most waves in a turn.
+pub const WAVES_PER_TURN: &str = "waves_per_turn";
+/// The name of the parameter that says that the feature is not the datum.
+pub const SEPARATE_FACES: &str = "separate_faces";
+
+/// The parameters that the check `id` takes beside those of its evaluator.
+pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
+    let text = |s: &str| CValue::Str(s.to_owned());
+    let obj = |items: Vec<(&str, CValue)>| CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
+    let count = |d: &str, least: usize, most: usize| {
+        obj(vec![
+            ("description", text(d)),
+            ("maximum", CValue::Num(most as f64)),
+            ("minimum", CValue::Num(least as f64)),
+            ("type", text("integer")),
+            ("x-quantity", text("dimensionless")),
+            ("x-unit", text("1")),
+        ])
+    };
+    let (faces, tube, datum) = match id {
+        "check.eval_flatness" | "check.eval_distance" => (true, false, false),
+        "check.eval_parallelism" | "check.eval_perpendicularity" | "check.eval_angularity" => (true, false, true),
+        "check.eval_diameter" | "check.eval_roundness" | "check.eval_cylindricity" => (false, true, false),
+        _ => return Vec::new(),
+    };
+    let length = || crate::decide::measured_schema(&["object"], &["mm"]);
+    let mut size = vec![
+        ("length", length()),
+        (
+            "of",
+            obj(vec![
+                ("description", text("The surface: the parameter that names it, or the label of a datum.")),
+                ("maxLength", CValue::Num(32.0)),
+                ("type", text("string")),
+            ]),
+        ),
+    ];
+    if faces {
+        size.push(("diameter", length()));
+        size.push(("width", length()));
+        size.push((
+            "empty_fields",
+            count(
+                "How many of the nine fields of the surface have no material: a hole, or the notch of an L.",
+                0,
+                MAX_EMPTY,
+            ),
+        ));
+    }
+    let surfaces = obj(vec![
+        ("description", text("How large each surface is on the part: length and width of a face or its diameter, the length of a cylinder. Without it there is no decision, because nobody knows how much of the surface was measured.")),
+        ("items", obj(vec![
+            ("additionalProperties", CValue::Bool(false)),
+            ("properties", obj(size)),
+            ("required", CValue::Arr(vec![text("of")])),
+            ("type", text("object")),
+        ])),
+        ("maxItems", CValue::Num(8.0)),
+        ("type", text("array")),
+    ]);
+    let mut out = vec![(SURFACES, surfaces)];
+    if tube {
+        out.push((WAVES_PER_TURN, count("The most waves in a turn that the part can have: 2 is an oval, and a centreless grinder often makes 3 or 5. More waves need more points in each section. Without it: 5.", 1, MAX_WAVES)));
+    }
+    if datum {
+        out.push((
+            SEPARATE_FACES,
+            obj(vec![
+                ("description", text("The feature and the datum are two faces, though their points lie in one plane.")),
+                ("type", text("boolean")),
+            ]),
+        ));
+    }
+    out
+}
+
+/// A proof that says no more than its numbers, for the tests of the decision alone.
+#[cfg(test)]
+pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> Proof {
+    let lin = |at, per_u| Lin { at, per_u };
+    let whole = Some((lin(low, 0.0), lin(high, 0.0)));
+    Proof { whole, places: (Some(lin(low, 1.0)), Some(lin(high, -1.0))), ..face::empty(zone, value, 1) }
+}
+
+/// The sentence that every result has.
+pub(crate) fn between_points(n: usize) -> String {
+    format!("Nothing is known about the surface between the {n} measured points.")
+}
+
+// ------------------------------------------------------------------ vectors
+
+pub(crate) fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+pub(crate) fn dot(a: V3, b: V3) -> f64 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+
+pub(crate) fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+pub(crate) fn root(x: f64) -> f64 {
+    fid_num::f::sqrt(x.max(0.0)).unwrap_or(f64::NAN)
+}
+
+pub(crate) fn unit(v: V3) -> Option<V3> {
+    let l = root(dot(v, v));
+    (l.is_finite() && l > 0.0).then(|| v.map(|x| x / l))
+}
+
+/// Two directions square to the unit vector `d` and to each other.
+pub(crate) fn across(d: V3) -> Option<(V3, V3)> {
+    let k = (0..3).min_by(|a, b| d[*a].abs().total_cmp(&d[*b].abs())).unwrap_or(0);
+    let mut e = [0.0; 3];
+    e[k] = 1.0;
+    let u = unit(cross(d, e))?;
+    Some((u, cross(d, u)))
+}
+
+/// The inverse of a symmetric matrix of size `N`, by elimination with pivots, or `None` when it has
+/// none that can be trusted.
+pub(crate) fn inverse<const N: usize>(mut a: [[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    let mut inv = [[0.0; N]; N];
+    for (i, row) in inv.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
+    let scale = a.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for c in 0..N {
+        let p = (c..N).max_by(|i, j| a[*i][c].abs().total_cmp(&a[*j][c].abs()))?;
+        a.swap(c, p);
+        inv.swap(c, p);
+        let d = a[c][c];
+        if !(d.is_finite() && d.abs() > 1e-9 * scale) {
+            return None;
+        }
+        for k in 0..N {
+            a[c][k] /= d;
+            inv[c][k] /= d;
+        }
+        for r in 0..N {
+            let f = a[r][c];
+            if r != c && f != 0.0 {
+                for k in 0..N {
+                    a[r][k] -= f * a[c][k];
+                    inv[r][k] -= f * inv[c][k];
+                }
+            }
+        }
+    }
+    Some(inv)
+}
+
+/// A direction of greatest and one of least extent of the points about their centre: the axes of the
+/// covariance, by Jacobi's rotations. The least comes last.
+pub(crate) fn principal(points: &[V3]) -> Option<(V3, [V3; 3])> {
+    let n = points.len() as f64;
+    let o = [0, 1, 2].map(|k| points.iter().map(|p| p[k]).sum::<f64>() / n);
+    let mut a = [[0.0; 3]; 3];
+    for p in points {
+        let q = sub(*p, o);
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += q[i] * q[j];
+            }
+        }
+    }
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..24 {
+        for (p, q) in [(0, 1), (0, 2), (1, 2)] {
+            // Less than this turns nothing, and its square would be too large for a number.
+            if a[p][q].abs() <= 1e-18 * (a[p][p].abs() + a[q][q].abs()) {
+                continue;
+            }
+            let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+            let t = theta.signum() / (theta.abs() + root(theta * theta + 1.0));
+            let c = 1.0 / root(t * t + 1.0);
+            let s = t * c;
+            for row in &mut a {
+                let (x, y) = (row[p], row[q]);
+                row[p] = c * x - s * y;
+                row[q] = s * x + c * y;
+            }
+            for k in 0..3 {
+                let (x, y) = (a[p][k], a[q][k]);
+                a[p][k] = c * x - s * y;
+                a[q][k] = s * x + c * y;
+            }
+            // The rows of `v` are the axes.
+            for k in 0..3 {
+                let (x, y) = (v[p][k], v[q][k]);
+                v[p][k] = c * x - s * y;
+                v[q][k] = s * x + c * y;
+            }
+        }
+    }
+    let mut order = [0, 1, 2];
+    order.sort_by(|i, j| a[*j][*j].total_cmp(&a[*i][*i]));
+    let axes = order.map(|i| v[i]);
+    axes.iter().flatten().chain(&o).all(|x| x.is_finite()).then_some((o, axes))
+}
+
+/// The extrapolation of `values` at the heights `z` by a curve of the second degree: for each of
+/// `at` the weight of every value.
+pub(crate) fn parabola(z: &[f64], at: &[f64]) -> Option<Vec<Vec<f64>>> {
+    let (lo, hi) = z.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), x| (l.min(*x), h.max(*x)));
+    let (mid, half) = ((lo + hi) / 2.0, (hi - lo) / 2.0);
+    let phi = |x: f64| {
+        let t = (x - mid) / half;
+        [1.0, t, t * t]
+    };
+    let mut m = [[0.0; 3]; 3];
+    for x in z {
+        let p = phi(*x);
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] += p[i] * p[j];
+            }
+        }
+    }
+    let inv = inverse(m)?;
+    let weights = |x: &f64| {
+        let w = inv.map(|row| dot(row, phi(*x)));
+        z.iter().map(|zi| dot(w, phi(*zi))).collect()
+    };
+    Some(at.iter().map(weights).collect())
+}

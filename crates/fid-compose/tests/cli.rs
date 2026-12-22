@@ -527,5 +527,20 @@ fn headless_a_position_as_typed() {
     let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
     // Outside the tolerance by its value, but nothing says yet how far the fitted axis can be off.
     assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("NOT_DECIDABLE"), "{decided:?}");
-    assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("least_squares_axis"), "{decided:?}");
+    // The first thing to do is to state the ends of the hole; the axis stays open after that too.
+    assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("axis_ends_unknown"), "{decided:?}");
+    assert!(format!("{decided:?}").contains("least_squares_axis"), "{decided:?}");
+
+    // The flatness of the bottom, with the size of the face and an uncertainty that is stated for this
+    // value: a person who types this gets a decision.
+    let body = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
+    let made = run(&["gdt", "create-characteristic", "--plan", &plan, "--characteristic", body]);
+    let char = text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap();
+    let of_char = ["--char", &char, "--run", &of_run];
+    let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
+    run(&[&["check", "eval-flatness", "--points", &faces[0].1, size], &of_char[..]].concat());
+    let decided = run(&[&decide[..], &of_char[..], &uncertainty[..], &["--uncertainty-of", "this_value"]].concat());
+    assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("CONFORMS"), "{decided:?}");
+    let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
+    assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("uncertainty_of_something_else"), "{decided:?}");
 }
