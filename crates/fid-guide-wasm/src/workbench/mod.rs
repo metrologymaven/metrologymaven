@@ -12,6 +12,7 @@ pub mod geom_ops;
 pub mod inspect;
 pub mod mesh_io;
 pub mod mesh_scan;
+pub mod msa_cal_ops;
 pub mod scan;
 pub mod trust_ops;
 pub mod verify;
