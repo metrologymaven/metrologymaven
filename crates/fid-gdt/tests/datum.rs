@@ -403,7 +403,7 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         active_label_pattern(&st, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{no_governing_spec}"
     );
-    st.set_plan_default(&dp, H, "block-1", Some(spec_for(&r.to_string()))).unwrap();
+    st.set_plan_default(&dp, "block-1", Some(spec_for(&r.to_string()))).unwrap();
     let p = active_label_pattern(&st, &dp, H, "block-1").unwrap();
     assert_eq!(p.as_str(), "[A-H]{1,2}");
     assert_eq!(active_label_pattern(&st, &dp, A, "block-1").unwrap(), p);
@@ -412,14 +412,14 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         "label_pattern_unavailable{bad_plan_id}"
     );
     // The tenant default applies to plans without their own default.
-    st.set_tenant_default(&dp, H, Some(spec_for(&r.to_string()))).unwrap();
+    st.set_tenant_default(&dp, Some(spec_for(&r.to_string()))).unwrap();
     assert_eq!(active_label_pattern(&st, &dp, H, "plan-2").unwrap(), p);
 
     // A profile without the key fails closed.
     let doc = br#"{"schema":"fid.defaults-profile/1","dialect":"asme","edition":"y14.5-2018","version":"1.1.0","keys":{"placeholder.synthetic":true}}"#;
     let r2 = dp.publish(parse_profile(doc, &vocab()).unwrap(), H, "root://imports/x.json", false).unwrap();
     let mut st2 = SpecState::new();
-    st2.set_plan_default(&dp, H, "block-1", Some(spec_for(&r2.reference().to_string()))).unwrap();
+    st2.set_plan_default(&dp, "block-1", Some(spec_for(&r2.reference().to_string()))).unwrap();
     assert_eq!(
         active_label_pattern(&st2, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{key_missing}"
@@ -434,7 +434,7 @@ fn the_label_pattern_comes_from_the_plans_active_defaults_profile() {
         let r3 =
             dp.publish(parse_profile(doc.as_bytes(), &vocab()).unwrap(), H, "root://imports/y.json", false).unwrap();
         let mut st3 = SpecState::new();
-        st3.set_plan_default(&dp, H, "block-1", Some(spec_for(&r3.reference().to_string()))).unwrap();
+        st3.set_plan_default(&dp, "block-1", Some(spec_for(&r3.reference().to_string()))).unwrap();
         assert_eq!(active_label_pattern(&st3, &dp, H, "block-1").unwrap_err().to_string(), want);
     }
 }
@@ -446,7 +446,7 @@ fn an_agent_published_profile_is_not_active_for_a_person() {
     let r = dp.publish(doc, A, "root://imports/datum_profile.json", false).unwrap().reference().clone();
     // A person cannot even make it a plan default, so it never becomes their active profile.
     let mut st = SpecState::new();
-    assert!(st.set_plan_default(&dp, H, "block-1", Some(spec_for(&r.to_string()))).is_err());
+    assert!(st.set_plan_default(&dp, "block-1", Some(spec_for(&r.to_string()))).is_err());
     assert_eq!(
         active_label_pattern(&st, &dp, H, "block-1").unwrap_err().to_string(),
         "label_pattern_unavailable{no_governing_spec}"

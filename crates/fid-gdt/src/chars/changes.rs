@@ -2,13 +2,12 @@
 //!
 //! The state of a branch is the same for everybody who reads it, so a program can change a
 //! tolerance that a person relies on. Whoever reads a characteristic, a datum or a result is
-//! therefore told what was changed last, by whom, and whether a person has confirmed it. The caller
+//! therefore told what was changed last, by whom, and whether a person gave that value. The caller
 //! takes who and when from the journal; this module says what.
 
 use super::model::{Characteristic, Wire};
 use crate::decide;
 use fid_canon::CValue;
-use fid_io_reg::Principal;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One field that an edit changed. The values are as they were typed, such as `0.030 mm`; `None`
@@ -116,18 +115,12 @@ pub fn is_wider(old: &Characteristic, new: &Characteristic) -> bool {
     before.unit != after.unit || upper || lower || (!conditions.is_empty() && conditions != material(old))
 }
 
-/// How a change is told. That of a program is not confirmed by anybody, unless it brings back what a
-/// person gave (`back`).
-pub fn note(by: Principal, created: bool, back: bool, wider: bool) -> String {
+/// How a change is told: `who` as in `a script`, and whether it brings back what a person gave (`back`).
+pub fn note(who: &str, created: bool, back: bool, wider: bool) -> String {
     let did = if created { "created" } else { "changed" };
-    if by == Principal::Human {
-        return format!("{did} by a person");
-    }
-    if back {
-        return format!("{did} by a program, back to what a person gave");
-    }
+    let back = if back { ", back to what a person gave" } else { "" };
     let wider = if wider { "the tolerance is wider than before: " } else { "" };
-    format!("{wider}{did} by a program, not confirmed by a person")
+    format!("{wider}{did} by {who}{back}")
 }
 
 fn text(s: &str) -> CValue {
@@ -149,7 +142,10 @@ pub fn schema() -> CValue {
     };
     let members = vec![
         ("by", of(&["string"], "human, script or agent.")),
-        ("confirmed", of(&["boolean"], "Whether a person gave the value.")),
+        (
+            "confirmed",
+            of(&["boolean"], "Whether a person gave the value. If not, that is no fault and holds nothing up."),
+        ),
         ("entry", of(&["string"], "The journal entry of the change.")),
         ("field", of(&["string"], "What was changed.")),
         ("new", of(&["string", "null"], "The value since.")),
@@ -157,6 +153,7 @@ pub fn schema() -> CValue {
         ("old", of(&["string", "null"], "The value before.")),
         ("person", of(&["string", "null"], "The value that a person gave last.")),
         ("subject", of(&["string"], "The characteristic as <plan>/<ID>, or the datum as <plan>/datum <label>.")),
+        ("who", of(&["string"], "The same in words; an assistant with its name, if it gave one.")),
         ("what", of(&["string"], "tolerance, datum, modifier, rules or other.")),
         ("when", of(&["string", "null"], "The time of the entry, in UTC.")),
         ("wider", of(&["boolean"], "Whether more parts pass than with what a person gave.")),
@@ -169,7 +166,7 @@ pub fn schema() -> CValue {
         ("type", text("object")),
     ]);
     obj(vec![
-        ("description", text("The last change of each field. Changes that no person has confirmed come first, a wider tolerance before all others.")),
+        ("description", text("The last change of each field. Values that no person gave come first, a wider tolerance before all others.")),
         ("items", item),
         ("type", text("array")),
     ])
@@ -219,10 +216,11 @@ mod tests {
     }
 
     #[test]
-    fn the_change_of_a_program_is_not_confirmed() {
-        assert_eq!(note(Principal::Script, false, false, false), "changed by a program, not confirmed by a person");
-        assert!(note(Principal::Agent, false, false, true).starts_with("the tolerance is wider"));
-        assert_eq!(note(Principal::Human, true, false, false), "created by a person");
-        assert!(note(Principal::Script, false, true, false).ends_with("back to what a person gave"));
+    fn a_change_says_who_made_it() {
+        assert_eq!(note("a script", false, false, false), "changed by a script");
+        assert_eq!(note("a person", true, false, false), "created by a person");
+        let wider = "the tolerance is wider than before: changed by the assistant claude";
+        assert_eq!(note("the assistant claude", false, false, true), wider);
+        assert!(note("a script", false, true, false).ends_with("back to what a person gave"));
     }
 }

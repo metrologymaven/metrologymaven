@@ -1,5 +1,5 @@
 //! Who changed what last (D-105). Everybody reads the same characteristics and datums, so whoever
-//! relies on one is told what a program changed since a person last gave it.
+//! relies on one is told what a script or an assistant changed since a person last gave it, and who did.
 
 use super::{obj, text};
 use fid_bus::error::BusError;
@@ -14,11 +14,19 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The field of the row that says that something was created.
 const CREATED: &str = "created";
 
+/// Who made a change, and the entry that has it.
+#[derive(Debug, Clone)]
+pub(super) struct Author {
+    pub by: Principal,
+    /// The same in words, for an assistant with its name.
+    pub who: String,
+    pub entry: Digest,
+}
+
 /// The last change of one field.
 #[derive(Debug, Clone)]
 struct Change {
-    by: Principal,
-    entry: Digest,
+    author: Author,
     what: &'static str,
     old: Option<String>,
     new: Option<String>,
@@ -29,7 +37,7 @@ struct Change {
 
 impl Change {
     fn confirmed(&self) -> bool {
-        self.by == Principal::Human || self.person.as_ref() == Some(&self.new)
+        self.author.by == Principal::Human || self.person.as_ref() == Some(&self.new)
     }
 
     /// What a person looks at first comes first.
@@ -69,23 +77,16 @@ pub(super) fn datum_name(plan: &str, label: &str) -> String {
 impl History {
     /// Notes that `old` became `new`. `whole` says that the author gave everything and not only what
     /// is different.
-    pub fn note(
-        &mut self,
-        name: String,
-        (by, entry): (Principal, Digest),
-        whole: bool,
-        old: Option<&CValue>,
-        new: &CValue,
-    ) {
+    pub fn note(&mut self, name: String, author: Author, whole: bool, old: Option<&CValue>, new: &CValue) {
         let subject = self.subjects.entry(name).or_default();
-        let person = by == Principal::Human;
+        let person = author.by == Principal::Human;
         if whole && person {
             subject.fields.clear();
         }
         let Some(old) = old else {
             if !person {
                 let what = "other";
-                let made = Change { by, entry, what, old: None, new: None, person: None, wider: false };
+                let made = Change { author, what, old: None, new: None, person: None, wider: false };
                 subject.fields.insert(CREATED.to_owned(), made);
             }
             return;
@@ -98,7 +99,8 @@ impl History {
                 None if subject.fields.contains_key(CREATED) => None,
                 None => Some(d.old.clone()),
             };
-            let change = Change { by, entry, what: d.what, old: d.old, new: d.new, person: given, wider: false };
+            let author = author.clone();
+            let change = Change { author, what: d.what, old: d.old, new: d.new, person: given, wider: false };
             subject.fields.insert(d.field, change);
         }
     }
@@ -117,7 +119,7 @@ impl History {
         }
     }
 
-    /// The changes of `names`, those that need a person first, and the lines that say so. Reads the
+    /// The changes of `names`, those that no person gave first, and the lines that say so. Reads the
     /// times from the journal.
     pub fn of(&self, names: &[String], entries: &dyn EntrySource) -> Result<(CValue, Vec<String>), BusError> {
         let mut rows: Vec<(&String, &String, &Change)> = Vec::new();
@@ -126,23 +128,20 @@ impl History {
             rows.extend(fields.into_iter().flatten().map(|(field, change)| (name, field, change)));
         }
         rows.sort_by_key(|(name, field, change)| (change.rank(), *name, *field));
-        let times = times(rows.iter().map(|(.., c)| c.entry).collect(), entries)?;
+        let times = times(rows.iter().map(|(.., c)| c.author.entry).collect(), entries)?;
         let optional = |v: Option<&String>| v.map_or(CValue::Null, |v| text(v));
         let mut lines = Vec::new();
-        let mut made = 0_usize;
         let rows = rows.into_iter().map(|(name, field, c)| {
             let created = field == CREATED;
-            let note = changes::note(c.by, created, c.confirmed(), c.wider);
-            if created {
-                made += 1;
-            } else if !c.confirmed() {
+            let note = changes::note(&c.author.who, created, c.author.by != Principal::Human && c.confirmed(), c.wider);
+            if !created && !c.confirmed() {
                 let shown = |v: &Option<String>| v.clone().unwrap_or_else(|| "none".to_owned());
                 lines.push(format!("{name}: {field} was {} and is {}; {note}", shown(&c.old), shown(&c.new)));
             }
             obj([
-                ("by", text(c.by.as_str())),
+                ("by", text(c.author.by.as_str())),
                 ("confirmed", CValue::Bool(c.confirmed())),
-                ("entry", text(c.entry.as_str())),
+                ("entry", text(c.author.entry.as_str())),
                 ("field", text(field)),
                 ("new", optional(c.new.as_ref())),
                 ("note", text(&note)),
@@ -150,15 +149,12 @@ impl History {
                 ("person", optional(c.person.as_ref().and_then(Option::as_ref))),
                 ("subject", text(name)),
                 ("what", text(c.what)),
-                ("when", optional(times.get(&c.entry))),
+                ("when", optional(times.get(&c.author.entry))),
+                ("who", text(&c.author.who)),
                 ("wider", CValue::Bool(c.wider)),
             ])
         });
         let rows = CValue::Arr(rows.collect());
-        if made > 0 {
-            let which = if made == 1 { "one of these was".to_owned() } else { format!("{made} of these were") };
-            lines.push(format!("{which} created by a program, not confirmed by a person"));
-        }
         Ok((rows, lines))
     }
 

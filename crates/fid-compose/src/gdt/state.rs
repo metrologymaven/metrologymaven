@@ -6,7 +6,7 @@
 //! of a check. The state is made by running the records again in their
 //! order, so a journal that no longer gives the same records is refused.
 
-use super::history::{char_name, datum_name, History};
+use super::history::{char_name, datum_name, Author, History};
 use super::{failed, obj, refuse, text, text_of};
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, EventType, StateView};
@@ -17,6 +17,7 @@ use fid_gdt::chars::dprof::{Branch, CharId, ProfileContent};
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::record::{ResultStore, RunId};
 use fid_gdt::chars::spec::{plan, SET_COMMAND};
+use fid_gdt::conform::Who;
 use fid_gdt::drf::build::{DrfEvent, DrfStore, BUILD_COMMAND};
 use fid_gdt::drf::datum::{self, DatumModel, DEFINE_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
@@ -59,6 +60,8 @@ pub(super) struct State {
     pub rules: RuleSet,
     /// The digest of the adopted table.
     pub in_use: Option<Digest>,
+    /// Who accepted them for this project, in words.
+    pub rules_by: Option<String>,
     pub gdt: GdtState,
     pub datums: BTreeMap<String, DatumModel>,
     /// The stated direction of each datum, by plan and label.
@@ -124,6 +127,7 @@ impl State {
         Ok(State {
             rules: RuleSet::shipped().map_err(|e| failed("rules", &e))?,
             in_use: None,
+            rules_by: None,
             gdt: GdtState::default(),
             datums: BTreeMap::new(),
             directions: BTreeMap::new(),
@@ -181,6 +185,8 @@ impl State {
         let record = &record;
         let by = text_of(record, "principal").and_then(parse_principal);
         let by = by.ok_or_else(|| failed(kind, &"no principal"))?;
+        let who = who_did(context, by);
+        let author = Author { by, who: who.clone(), entry };
         let bytes = to_canonical_bytes(record).map_err(|e| failed(kind, &e))?;
         let identical = |outcome: fid_replay::ReplayOutcome| {
             if outcome == fid_replay::ReplayOutcome::Identical {
@@ -194,6 +200,7 @@ impl State {
                 self.rules = rules::adopted(record).map_err(|e| failed(kind, &e))?;
                 self.rules.install(&mut self.gdt.dprof).map_err(|e| failed(kind, &e))?;
                 self.in_use = Some(self.rules.table().digest());
+                self.rules_by = Some(who);
                 Ok(())
             }
             plan::SET_PLAN_COMMAND => {
@@ -208,7 +215,7 @@ impl State {
                 let old = old.map(|c| c.to_value());
                 let name = char_name(new.plan().as_str(), id.as_str());
                 let after = new.characteristic();
-                self.history.note(name.clone(), (by, entry), whole, old.as_ref(), &after.to_value());
+                self.history.note(name.clone(), author, whole, old.as_ref(), &after.to_value());
                 self.history.compare(&name, after);
                 Ok(())
             }
@@ -220,7 +227,7 @@ impl State {
                     let under = |v: &CValue| obj([("rules", v.clone())]);
                     let name = char_name(of.plan().as_str(), id.as_str());
                     let old = under(part(record, "old")?);
-                    self.history.note(name, (by, entry), false, Some(&old), &under(part(record, "new")?));
+                    self.history.note(name, author, false, Some(&old), &under(part(record, "new")?));
                 }
                 Ok(())
             }
@@ -245,7 +252,7 @@ impl State {
                 let old = part(record, "old")?;
                 let old = before.filter(|_| *old != CValue::Null).map(|d| whole(old, &d));
                 let new = whole(datum, &direction);
-                self.history.note(datum_name(&plan, &label), (by, entry), true, old.as_ref(), &new);
+                self.history.note(datum_name(&plan, &label), author, true, old.as_ref(), &new);
                 Ok(())
             }
             BUILD_COMMAND => {
@@ -323,6 +330,23 @@ impl State {
             return Ok(());
         }
         Err(refuse("rules_not_adopted", &"this project has no evaluation rules yet"))
+    }
+}
+
+/// The member of the context of an event that says in words who made it.
+pub(super) const WHO: &str = "who";
+
+/// Who made the event with this context, in words. Events from before D-072 name the kind only.
+pub(super) fn who_did(context: &CValue, by: Principal) -> String {
+    text_of(context, WHO).unwrap_or(who_is(by).words()).to_owned()
+}
+
+/// The kind of whoever states something.
+pub(super) fn who_is(by: Principal) -> Who {
+    match by {
+        Principal::Human => Who::Person,
+        Principal::Script => Who::Script,
+        Principal::Agent => Who::Agent,
     }
 }
 

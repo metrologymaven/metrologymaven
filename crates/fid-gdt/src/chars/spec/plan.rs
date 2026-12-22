@@ -39,7 +39,7 @@ pub fn set_plan_spec(
 ) -> Result<CValue, SpecError> {
     let new = requested(req)?;
     let old = PlanId::parse(req.char).and_then(|p| specs.plan_default(&p).cloned());
-    specs.set_plan_default(dprof, principal, req.char, Some(new.clone()))?;
+    specs.set_plan_default(dprof, req.char, Some(new.clone()))?;
     Ok(obj([
         ("branch", text(Branch::Working.as_str())),
         ("command", text(SET_PLAN_COMMAND)),
@@ -76,7 +76,7 @@ pub fn apply_plan_event(specs: &mut SpecState, dprof: &DprofState, event: &CValu
     Ok(())
 }
 
-/// `gdt.set_governing_spec@1` and [`SET_PLAN_COMMAND`], both W2; the second is for people only.
+/// `gdt.set_governing_spec@1` and [`SET_PLAN_COMMAND`], both W2.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let id = |d: &str| {
         obj([
@@ -147,7 +147,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: params("char", "The characteristic."),
             result: result("char"),
             class: "W2",
-            human_only: false,
         })?,
         definition(Shape {
             id: SET_PLAN_COMMAND,
@@ -156,7 +155,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: params("plan", "The plan."),
             result: result("plan"),
             class: "W2",
-            human_only: true,
         })?,
     ])
 }

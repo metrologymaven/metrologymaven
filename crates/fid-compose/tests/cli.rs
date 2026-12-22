@@ -461,27 +461,16 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// The command line on one project. Each command is a session of its own.
-///
-/// `person` is a host that says yes to every confirmation. The shipped program has none (D-072), so
-/// what a test does with it is no proof of what a person can do with that program today.
+/// The command line on one project. Each command is a session of its own, as the shipped program runs it:
+/// nobody confirms that a person types.
 struct Typed(std::path::PathBuf);
 
 impl Typed {
-    fn call(&self, person: bool, argv: &[&str]) -> fid_canon::CValue {
-        let host = host(
-            if person { confirming_host() } else { plain_host() },
-            PortKind::Cli,
-            roots("work", "export", &self.0),
-        );
-        let confirm: &[&str] = if person { &["--confirm-human"] } else { &[] };
-        let (exit, envelope) = fid(host, &[argv, &["--project", "root:work/p"], confirm].concat());
+    fn run(&self, argv: &[&str]) -> fid_canon::CValue {
+        let host = host(plain_host(), PortKind::Cli, roots("work", "export", &self.0));
+        let (exit, envelope) = fid(host, &[argv, &["--project", "root:work/p"]].concat());
         assert_eq!(exit, ExitCode::Success, "{argv:?} {envelope:?}");
         envelope.result.unwrap()
-    }
-
-    fn run(&self, argv: &[&str]) -> fid_canon::CValue {
-        self.call(false, argv)
     }
 
     fn id(&self, field: &str, argv: &[&str]) -> String {
@@ -519,9 +508,9 @@ fn hole(fid: &Typed) -> Hole {
     let shown = fid.run(&["gdt", "show-rules"]);
     let (table, profile) =
         (text_at(&shown, &["table_digest"]).unwrap(), text_at(&shown, &["defaults_profile"]).unwrap());
-    fid.call(true, &["gdt", "adopt-rules", "--table-digest", &table]);
+    fid.run(&["gdt", "adopt-rules", "--table-digest", &table]);
     let of_plan = ["--plan", &plan, "--dialect", "ASME", "--defaults-profile", &profile];
-    fid.call(true, &[&["gdt", "set-plan-spec", "--standards", "std:asme:y14.5:2018"], &of_plan[..]].concat());
+    fid.run(&[&["gdt", "set-plan-spec", "--standards", "std:asme:y14.5:2018"], &of_plan[..]].concat());
 
     // A bottom, a front and a left face in millimetre steps.
     let face =
@@ -569,8 +558,8 @@ fn mm(v: &fid_canon::CValue, path: &[&str]) -> f64 {
     *x
 }
 
-/// GD&T as typed: a person adopts the rules and gives the plan its standard, and then a script
-/// measures the position of a hole and decides on it. The person is one of the test ([`Typed`]).
+/// GD&T as typed: the rules are adopted, the plan gets its standard, the position of a hole is measured and
+/// decided on.
 #[test]
 fn headless_a_position_as_typed() {
     let base = temp_dir("cli-gdt");
@@ -591,7 +580,7 @@ fn headless_a_position_as_typed() {
     assert!(format!("{decided:?}").contains("least_squares_axis"), "{decided:?}");
 
     // The flatness of the bottom, with the size of the face and an uncertainty that is stated for this
-    // value: a person who types this gets a decision.
+    // value: whoever types this gets a decision.
     let body = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
     let flat = fid.characteristic(&h.plan, body);
     let of = ["--char", &flat, "--run", &h.run];
@@ -613,10 +602,8 @@ fn headless_a_position_as_typed() {
 }
 
 /// Results of checks are in the list and in the catalog, from sessions that open the project anew.
-/// This needs the confirming host of the tests ([`Typed`]): it does not show that the shipped program
-/// gives a result, which it cannot yet.
 #[test]
-fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
+fn headless_results_are_listed_and_catalogued() {
     use fid_canon::CValue;
     let base = temp_dir("cli-results");
     new_project(&base);
@@ -760,8 +747,6 @@ fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
         (Some("NOT_DECIDABLE"), CValue::Num(1.0))
     );
 
-    // An agent changes the tolerance and checks on its own branch: neither the list nor the catalog of
-    // the others has it.
     let status = || {
         let refreshed = send(&mut session(), "stats.reindex_catalog@1", CValue::Obj(Default::default()));
         assert_eq!(refreshed.outcome, Outcome::Committed, "{refreshed:?}");
@@ -771,27 +756,16 @@ fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
         let of = |e: &CValue| (text_at(e, &["record_id"]).unwrap(), text_at(e, &["record_status"]).unwrap());
         entries.iter().map(of).collect::<std::collections::BTreeMap<_, _>>()
     };
-    let before = status();
-    let set = r#"[{"path":"fcf/segments/0/tolerance","value":{"text":"0.020","unit":"mm"}}]"#;
-    let edit = fid_canon::parse(format!(r#"{{"char":"{flat}","set":{set}}}"#).as_bytes()).unwrap();
-    let check = format!(r#"{{"char":"{flat}","points":"{top}","run":"{}"}}"#, h.run);
-    let mut agent = host(plain_host(), PortKind::Mcp, roots("work", "export", &base));
-    agent.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), fid_store::OpenMode::Write).unwrap();
-    let mut agent = tracker(agent.into_transport());
-    assert_eq!(send(&mut agent, "gdt.edit_characteristic@1", edit).outcome, Outcome::Committed);
-    let checked = send(&mut agent, "check.eval_flatness@1", fid_canon::parse(check.as_bytes()).unwrap());
-    assert_eq!(checked.outcome, Outcome::Committed, "{checked:?}");
-    drop(agent);
-    assert_eq!(status(), before);
-    assert_eq!(rows_of(&fid.run(&["gdt", "list-results", "--run", &h.run])), rows);
+    assert_eq!(status().len(), 2);
 
-    // The same on the branch of everybody: the list says which result is out of date and what was
-    // changed, and after the next check the old one is superseded in both.
-    fid.run(&["gdt", "edit-characteristic", "--char", &flat, "--set", &set[1..set.len() - 1]]);
+    // After a change the list says which result is out of date and what was changed, and after the next
+    // check the old one is superseded in both.
+    let set = r#"{"path":"fcf/segments/0/tolerance","value":{"text":"0.020","unit":"mm"}}"#;
+    fid.run(&["gdt", "edit-characteristic", "--char", &flat, "--set", set]);
     let listed = fid.run(&["gdt", "list-results", "--run", &h.run]);
     let said = format!("{listed:?}");
     assert!(said.contains("one result was made with an old value"), "{said}");
-    assert!(said.contains("the tolerance is wider than before: changed by a program"), "{said}");
+    assert!(said.contains("the tolerance is wider than before: changed by a script"), "{said}");
     let old = &rows_of(&listed)[0];
     assert_eq!((text_at(old, &["upper"]).as_deref(), member(old, "outdated")), (Some("0.012"), CValue::Bool(true)));
     let new = fid.run(&[&["check", "eval-flatness"], &of_flat[..], &["--points", &top]].concat());
@@ -804,18 +778,16 @@ fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
     assert_eq!(after[&text_at(&new, &["result"]).unwrap()], "active");
 }
 
-/// Without a person the refusal of a check says what is missing, who gives it, and that this program
-/// cannot take it yet. This is what the shipped program answers.
+/// The refusal of a check in a new project says what is missing and which commands give it.
 #[test]
-fn headless_a_check_without_a_person_says_what_is_missing() {
-    let base = temp_dir("cli-no-person");
+fn headless_a_check_without_rules_says_what_is_missing() {
+    let base = temp_dir("cli-no-rules");
     new_project(&base);
     let argv = ["check", "eval-flatness", "--char", "c", "--run", "r", "--points", "p", "--project", "root:work/p"];
     let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, roots("work", "export", &base)), &argv);
     assert_ne!(exit, ExitCode::Success);
     let said = format!("{envelope:?}");
-    for part in ["rules_not_adopted", "only a person", "gdt.adopt_rules", "gdt.set_plan_spec", "no way yet to confirm"]
-    {
+    for part in ["rules_not_adopted", "gdt.adopt_rules", "gdt.set_plan_spec"] {
         assert!(said.contains(part), "{part}: {said}");
     }
 }

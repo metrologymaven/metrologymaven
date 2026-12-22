@@ -308,7 +308,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             ),
             result: object(&["resolution"], vec![("resolution", any("The outcome, with the rule and its steps."))]),
             class: "R1",
-            human_only: false,
         })?,
         definition(Shape {
             id: GET_DMT_ROW_COMMAND,
@@ -317,7 +316,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: object(&["key"], vec![("key", string(256, "The key of the rule, as gdt.show_rules prints it."))]),
             result: object(&["row"], vec![("row", any("The rule."))]),
             class: "R0",
-            human_only: false,
         })?,
     ])
 }

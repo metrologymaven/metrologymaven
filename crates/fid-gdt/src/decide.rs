@@ -466,7 +466,7 @@ const RESULT: [(&str, &[&str]); 27] = [
 /// the parameters, and `check.record_decision@1` (W2), which keeps the same decision.
 pub fn command_defs() -> Result<[CommandDef; 2], DefError> {
     let try_it = shaped(DECIDE_COMMAND, "Decide on a result", "Compares a result with the limits of its characteristic under a decision rule and a stated uncertainty. Nothing is recorded; check.record_decision does the same and records it. The answer is marked as claimed. CONFORMS and NONCONFORMS both need a proof about the whole feature; without one the answer is NOT_DECIDABLE, and not_proven says why and what to do next.", "R1")?;
-    let keep = shaped(RECORD_DECISION_COMMAND, "Record the decision on a result", "Works out the decision on a result as check.decide_result does and records it for lists and reports, with the rule, the limits, the uncertainty, what was stated and who asked. It counts for this result only: after another check or a change of the characteristic it is out of date. Earlier decisions stay visible. What an agent records is a proposal until a person or a script records the same.", "W2")?;
+    let keep = shaped(RECORD_DECISION_COMMAND, "Record the decision on a result", "Works out the decision on a result as check.decide_result does and records it for lists and reports, with the rule, the limits, the uncertainty, what was stated and who asked. It counts for this result only: after another check or a change of the characteristic it is out of date. Earlier decisions stay visible.", "W2")?;
     Ok([try_it, keep])
 }
 
@@ -531,7 +531,6 @@ fn shaped(
         params: object(strs(&["basis", "char", "coverage_factor", "expanded_uncertainty", "rule", "run"]), params),
         result: object(CValue::Arr(RESULT.iter().map(|(k, _)| text(k)).collect()), result),
         class,
-        human_only: false,
     })
 }
 

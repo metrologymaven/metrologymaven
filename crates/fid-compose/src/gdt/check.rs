@@ -112,7 +112,6 @@ impl Check<'_> {
         self.right_kind(params)?;
         let mut params = params.clone();
         let stated = Stated::take(&mut params, self.command)?;
-        stated.allowed(self.principal)?;
         let mut done = match self.command {
             linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => self.linear(&params, &stated),
             angle::EVAL_ANGLE_COMMAND => self.angle(&params),
@@ -137,14 +136,10 @@ impl Check<'_> {
         let row = record.dmt_row().and_then(|k| self.state.rules.table().get(k.as_str()));
         done.evidence.limitations = row.map(|r| r.limitations().to_vec()).unwrap_or_default();
         if stated.one_setup {
-            done.evidence.from_one_setup(if self.principal == Principal::Human { Who::Person } else { Who::Script });
+            done.evidence.from_one_setup(who_is(self.principal));
         }
         if let Some(proof) = &mut done.evidence.proof {
-            let who = match self.principal {
-                Principal::Human => "a person",
-                Principal::Agent => "an agent",
-                Principal::Script => "a script",
-            };
+            let who = who_is(self.principal).words();
             if let Some(waves) = stated.waves {
                 proof.note(format!(
                     "That the part has up to {waves} waves per turn was stated by {who}. Whether it has more is not checked."
@@ -156,7 +151,9 @@ impl Check<'_> {
                 ));
             }
             if stated.separate {
-                proof.note("A person declared that the feature and the datum are two faces.".to_owned());
+                proof.note(format!(
+                    "That the feature and the datum are two faces was stated by {who}. The program cannot check it."
+                ));
             }
         }
         let char = self.characteristic(&params)?;
@@ -863,21 +860,6 @@ impl Stated {
         Ok(Stated { sizes, waves, separate, one_setup })
     }
 
-    /// Nothing in the points shows any of these, so not everybody can state them.
-    fn allowed(&self, by: Principal) -> Result<(), BusError> {
-        if self.separate && by != Principal::Human {
-            let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
-            return Err(refuse("needs_person", m));
-        }
-        // A script says what whoever wrote it knows about the measurement, as it does for U.
-        if self.one_setup && by == Principal::Agent {
-            let m =
-                "an agent cannot declare that all points are from one setup, because nothing in the points shows it";
-            return Err(refuse("needs_person", m));
-        }
-        Ok(())
-    }
-
     fn of(&self, surface: &str) -> Option<Extent> {
         self.sizes.get(surface).copied()
     }
@@ -985,28 +967,6 @@ fn raw(params: &BTreeMap<String, CValue>) -> Result<Vec<u8>, BusError> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    /// On the bus an agent does not get this far, because it has no branch to write on yet.
-    #[test]
-    fn who_can_state_what_the_points_do_not_show() {
-        for (stated, allowed) in [
-            (None, [true, true, true]),
-            (Some(conform::ONE_SETUP), [true, true, false]),
-            (Some(conform::SEPARATE_FACES), [true, false, false]),
-        ] {
-            let mut params: BTreeMap<String, CValue> =
-                stated.map(|k| (k.to_owned(), CValue::Bool(true))).into_iter().collect();
-            let taken = Stated::take(&mut params, loc::EVAL_PARALLELISM_COMMAND).unwrap();
-            assert!(params.is_empty());
-            for (by, yes) in [Principal::Human, Principal::Script, Principal::Agent].into_iter().zip(allowed) {
-                let said = taken.allowed(by);
-                assert_eq!(said.is_ok(), yes, "{stated:?} {by:?}");
-                if !yes {
-                    assert!(format!("{:?}", said.unwrap_err()).contains("needs_person"), "{stated:?} {by:?}");
-                }
-            }
-        }
-    }
 
     /// Every part can be oval.
     #[test]

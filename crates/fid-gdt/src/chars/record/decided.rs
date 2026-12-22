@@ -6,8 +6,7 @@
 //! characteristic asks for, and it never moves to another result.
 //!
 //! None is overwritten: a reader sees the one in force and every earlier one of the same
-//! characteristic and run. What an agent records is a proposal. It decides nothing until a person or a
-//! script records the same.
+//! characteristic and run, each with who asked for it.
 
 use super::list::short;
 use crate::chars::dprof::store::parse_principal;
@@ -55,6 +54,8 @@ pub struct Decision {
     pub entry: Digest,
     /// Who asked for it.
     pub by: Principal,
+    /// The same in words, for an assistant with its name.
+    pub who: String,
     pub run: String,
     pub char: String,
     /// The digest of the result that it is about.
@@ -81,23 +82,19 @@ pub fn event(by: Principal, record: &CValue, digest: &Digest, command: &str, ans
 
 impl Decision {
     /// The decision in this record of a journal entry, or `None` if the record is not sound.
-    pub fn read(body: &CValue, entry: Digest) -> Option<Decision> {
+    pub fn read(body: &CValue, entry: Digest, who: &str) -> Option<Decision> {
         let answer = get(body, "answer")?;
         str_of(answer, "outcome")?;
         str_of(answer, "rule")?;
         Some(Decision {
             entry,
             by: parse_principal(str_of(body, "principal")?)?,
+            who: who.to_owned(),
             run: str_of(body, "run")?.to_owned(),
             char: str_of(body, "char")?.to_owned(),
             result: Digest::parse(str_of(body, "result")?).ok()?,
             body: body.clone(),
         })
-    }
-
-    /// Whether only an agent asked for it.
-    pub fn is_proposal(&self) -> bool {
-        self.by == Principal::Agent
     }
 
     /// The record in the journal.
@@ -159,6 +156,7 @@ impl Decision {
             ("unit", unit),
             ("upper", self.number("upper_limit").0),
             ("when", when.map_or(CValue::Null, |w| text(w))),
+            ("who", text(&self.who)),
         ])
     }
 }
@@ -178,22 +176,20 @@ pub fn decide_row(
         (_, Some(CValue::Bool(true))) => Some("changed_after_decision"),
         _ => None,
     };
-    let last = all.iter().rposition(|d| d.result == *digest && !d.is_proposal());
+    let last = all.iter().rposition(|d| d.result == *digest);
     let force = last.filter(|_| ended.is_none());
     let state = |i: usize, d: &Decision| match d {
         _ if Some(i) == force => "in_force",
         d if d.result != *digest || ended.is_some() => "out_of_date",
-        d if d.is_proposal() => "proposal",
         _ => "replaced",
     };
     let mut order: Vec<usize> = (0..all.len()).rev().collect();
     order.sort_by_key(|i| Some(*i) != force);
     let decided = last.and_then(|i| all.get(i));
     let others = || all.iter().enumerate().filter(|(i, _)| Some(*i) != last).map(|(_, d)| d);
-    let before = others().any(|d| decided.map_or(!d.is_proposal(), |now| !now.agrees(d)));
-    let changed = others().any(|d| {
-        d.result == *digest && !d.is_proposal() && decided.is_some_and(|now| now.said("rule") != d.said("rule"))
-    });
+    let before = others().any(|d| decided.is_none_or(|now| !now.agrees(d)));
+    let changed =
+        others().any(|d| d.result == *digest && decided.is_some_and(|now| now.said("rule") != d.said("rule")));
     let shown = order.iter().take(MOST_SHOWN).filter_map(|i| {
         let d = all.get(*i)?;
         Some(d.shown(state(*i, d), times.get(&d.entry)))
@@ -222,9 +218,7 @@ pub fn decide_row(
         }
         (Some(_), Some(why)) => new.extend([("decision", text(STALE)), ("reason", text(why)), ("rule", CValue::Null)]),
         (None, _) if undecided => {
-            let proposed = ended.is_none() && all.iter().any(|d| d.result == *digest);
-            let why = if proposed { "only_proposed_by_agent" } else { "not_decided_yet" };
-            new.extend([("decision", text(NOT_EVALUATED)), ("reason", text(why))]);
+            new.extend([("decision", text(NOT_EVALUATED)), ("reason", text("not_decided_yet"))]);
         }
         (None, _) => {}
     }
@@ -245,7 +239,7 @@ pub(super) fn none() -> [(&'static str, CValue); 4] {
 }
 
 /// The members of a stored decision in a row, with what they mean and whether they can be null.
-pub(super) const SHOWN: [(&str, bool, &str); 20] = [
+pub(super) const SHOWN: [(&str, bool, &str); 21] = [
     ("algorithm", true, "The method that gave the value."),
     ("basis", false, "Where the uncertainty comes from, in the words of whoever stated it."),
     ("by", false, "Who asked for the decision: human, script or agent."),
@@ -253,19 +247,20 @@ pub(super) const SHOWN: [(&str, bool, &str); 20] = [
     ("entry", false, "The journal entry of the decision."),
     ("kernel_version", true, "The version of the kernel that gave the value."),
     ("lower", true, "The lower limit that was used, a decimal text."),
-    (STATED_BY, true, "Who stated that all points are from one setup: person or script."),
+    (STATED_BY, true, "Who stated that all points are from one setup: person, script or agent."),
     ("outcome", false, "CONFORMS, NONCONFORMS, INDETERMINATE or NOT_DECIDABLE."),
     ("point_error", true, "How far a measured point can be from the surface, in mm, a decimal text."),
     ("point_error_basis", true, "Where the error of a point comes from."),
     ("reason", true, "Why there was no decision, as a code."),
     ("result", false, "The digest of the result that was decided on."),
     ("rule", false, "The decision rule."),
-    ("state", false, "in_force; replaced by a later decision on the same result; proposal of an agent, which decides nothing; or out_of_date, because the result was replaced, voided or changed."),
+    ("state", false, "in_force; replaced by a later decision on the same result; or out_of_date, because the result was replaced, voided or changed."),
     ("uncertainty", true, "The expanded uncertainty that was stated, a decimal text."),
     ("uncertainty_of", true, "What the uncertainty is that of."),
     ("unit", true, "The unit of the limits and the uncertainty."),
     ("upper", true, "The upper limit that was used, with the bonus, a decimal text."),
     ("when", true, "When it was recorded."),
+    ("who", false, "The same as by in words; an assistant with its name, if it gave one."),
 ];
 
 #[cfg(test)]
@@ -289,7 +284,7 @@ mod tests {
             ("rule", text(rule)),
         ]);
         let body = event(by, &record, &digest(result), "check.eval_flatness@1", answer);
-        Decision::read(&body, digest(n)).unwrap()
+        Decision::read(&body, digest(n), by.as_str()).unwrap()
     }
 
     fn row(status: &str, outdated: bool) -> CValue {
@@ -332,19 +327,17 @@ mod tests {
         use Principal::{Agent, Human, Script};
         let first = decision(1, Script, 100, GUARD, "NOT_DECIDABLE");
         let second = decision(2, Human, 100, SIMPLE, "CONFORMS");
-        let proposal = decision(3, Agent, 100, SIMPLE, "CONFORMS");
+        let agents = decision(3, Agent, 100, SIMPLE, "CONFORMS");
         let earlier = decision(4, Human, 99, SIMPLE, "NONCONFORMS");
         let is = |all: &[&Decision]| {
             let all: Vec<Decision> = all.iter().map(|d| (*d).clone()).collect();
             read(&all, "active", false)
         };
         assert_eq!(is(&[]), want("NOT_EVALUATED", "not_decided_yet", &[], false, false));
-        assert_eq!(is(&[&proposal]), want("NOT_EVALUATED", "only_proposed_by_agent", &["proposal"], false, false));
         assert_eq!(is(&[&second]), want("CONFORMS", "", &["in_force"], false, false));
-        // A proposal of the same that a person then records is no attempt of its own.
-        assert_eq!(is(&[&proposal, &second]), want("CONFORMS", "", &["in_force", "proposal"], false, false));
-        // A later proposal pushes nothing aside.
-        assert_eq!(is(&[&second, &proposal]), want("CONFORMS", "", &["in_force", "proposal"], false, false));
+        // That of an agent counts like any other (D-072), and the same said twice is no other attempt.
+        assert_eq!(is(&[&agents]), want("CONFORMS", "", &["in_force"], false, false));
+        assert_eq!(is(&[&second, &agents]), want("CONFORMS", "", &["in_force", "replaced"], false, false));
         // Another rule until it fits: both are seen.
         assert_eq!(is(&[&first, &second]), want("CONFORMS", "", &["in_force", "replaced"], true, true));
         // A decision on the result before is not taken over, and is seen.
@@ -361,11 +354,11 @@ mod tests {
         }
     }
 
-    /// Many later proposals do not hide the decision in force.
+    /// Many attempts do not hide the one in force, nor that there were others.
     #[test]
     fn the_one_in_force_is_always_shown() {
-        let mut all = vec![decision(1, Principal::Human, 100, SIMPLE, "CONFORMS")];
-        all.extend((2..60).map(|n| decision(n, Principal::Agent, 100, GUARD, "NOT_DECIDABLE")));
+        let mut all: Vec<_> = (2..60).map(|n| decision(n, Principal::Agent, 100, GUARD, "NOT_DECIDABLE")).collect();
+        all.push(decision(1, Principal::Human, 100, SIMPLE, "CONFORMS"));
         let (outcome, _, states, before, _) = read(&all, "active", false);
         assert_eq!((outcome.as_str(), states.len(), states[0].as_str()), ("CONFORMS", MOST_SHOWN, "in_force"));
         assert!(before, "an agent that tries rules is seen");
@@ -377,7 +370,7 @@ mod tests {
         for k in ["answer", "char", "principal", "result", "run"] {
             let CValue::Obj(mut o) = good.body().clone() else { return };
             o.remove(k);
-            assert_eq!(Decision::read(&CValue::Obj(o), digest(1)), None, "{k}");
+            assert_eq!(Decision::read(&CValue::Obj(o), digest(1), "a person"), None, "{k}");
         }
     }
 }

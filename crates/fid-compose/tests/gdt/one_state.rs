@@ -110,7 +110,8 @@ fn a_person_sees_what_a_program_changed() {
     let of = |k: &str| id(change, k);
     assert_eq!((of("old"), of("new"), of("person")), ("0.012 mm".into(), "0.050 mm".into(), "0.012 mm".into()));
     assert_eq!((of("by"), of("what")), ("script".into(), "tolerance".into()));
-    assert_eq!(of("note"), "the tolerance is wider than before: changed by a program, not confirmed by a person");
+    assert_eq!(of("note"), "the tolerance is wider than before: changed by a script");
+    assert_eq!(of("who"), "a script");
     assert!(flag(change, "wider") && !flag(change, "confirmed"));
     assert!(of("when").ends_with('Z') && of("entry").starts_with("sha256:"));
     assert!(lines[0].contains("was 0.012 mm and is 0.050 mm"), "{lines:?}");
@@ -152,7 +153,7 @@ fn a_wider_tolerance_does_not_hide_behind_a_second_edit() {
     edit(&mut t, &c.char, "0.012");
     let (tolerance, changes, lines) = c.listed(&mut t);
     assert_eq!((tolerance.as_str(), lines), ("0.012", vec![]));
-    assert_eq!(id(&changes[0], "note"), "changed by a program, back to what a person gave");
+    assert_eq!(id(&changes[0], "note"), "changed by a script, back to what a person gave");
     assert!(flag(&changes[0], "confirmed") && !flag(&changes[0], "wider"));
 }
 
@@ -286,5 +287,5 @@ fn a_result_in_another_frame_is_not_decided() {
     let new = ok(&mut t, "check.eval_parallelism@1", &params);
     assert!(id(&new, "supersedes").starts_with("sha256:"));
     let line = notice(&new).into_iter().find(|l| l.contains("datum A")).unwrap();
-    assert!(line.contains(&tilted) && line.ends_with("not confirmed by a person"), "{line}");
+    assert!(line.contains(&tilted) && line.ends_with("changed by a script"), "{line}");
 }

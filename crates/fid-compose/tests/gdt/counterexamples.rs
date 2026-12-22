@@ -547,7 +547,7 @@ fn the_parts_of_the_review_get_no_pass() {
     // A person says that it is another pad. With an uncertainty of 1 mm that is no pass either.
     let two = [&of[..], &[("separate_faces", CValue::Bool(true))]].concat();
     let (char, result) = b.check(&parallel, command, &two);
-    assert!(format!("{result:?}").contains("A person declared that the feature and the datum are two faces"));
+    assert!(format!("{result:?}").contains("That the feature and the datum are two faces was stated by a person"));
     assert_eq!(id(&b.decide(&char, "mm"), "outcome"), "CONFORMS");
     let mut params = vec![
         ("char", s(&char)),
@@ -595,9 +595,9 @@ fn the_parts_of_the_review_get_no_pass() {
     b.refused(DIAMETER, "check.eval_diameter@1", &of(sizes(&[("feature", whole)])), "/surfaces/0/width");
 }
 
-/// Only a person declares that two faces in one plane are two.
+/// A script can state what the points do not show, and the result says that a script did.
 #[test]
-fn a_program_does_not_declare_two_faces() {
+fn a_program_states_what_the_points_do_not_show() {
     let base = temp_dir("gdt-pads");
     new_project(&base);
     let mut t = open(&base, true);
@@ -609,7 +609,9 @@ fn a_program_does_not_declare_two_faces() {
     let char = characteristic(&mut t, &plan, "pad", &located("Parallelism", "0.050", "planar", "A", None));
     let pad = given(&mut t, "pad", &grid(|u, v| [1.0 + 48.0 * u, 1.0 + 29.0 * v, 0.0005]));
     let of = |k: &'static str| [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), (k, CValue::Bool(true))];
-    refused(&mut t, "check.eval_parallelism@1", &of("separate_faces"), "needs_person");
+    let two = ok(&mut t, "check.eval_parallelism@1", &of("separate_faces"));
+    let on = format!("{:?}", member(&two, &["judged_on"]));
+    assert!(on.contains("two faces was stated by a script. The program cannot check it."), "{on}");
     // That nothing was moved is what whoever wrote the script knows, and the result says that a script
     // stated it. Without a word about it there would be no decision.
     let result = ok(&mut t, "check.eval_parallelism@1", &of("one_setup"));
@@ -632,7 +634,7 @@ fn a_program_does_not_declare_two_faces() {
     for v in [&result, &decided, &stored] {
         assert_eq!(id(v, "one_setup_stated_by"), "script");
         let on = format!("{:?}", member(v, &["judged_on"]));
-        assert!(on.contains("was stated by a script, not confirmed by a person"), "{on}");
+        assert!(on.contains("was stated by a script, not by a person"), "{on}");
         assert!(on.contains("a dent, a scratch or a wave between the points is not seen"), "{on}");
     }
     let run = id(&ok(&mut t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");

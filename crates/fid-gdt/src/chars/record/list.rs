@@ -12,6 +12,7 @@ use crate::chars::list::notice_schema;
 use crate::chars::model::{Characteristic, CharacteristicKind, Wire};
 use crate::decide::{self, readable};
 use crate::evidence::{self, STATED_BY};
+use crate::rules::{self, ACCEPTED_BY};
 use fid_canon::CValue;
 use fid_num::kdec::Decimal;
 use fid_registry::{CommandDef, DefError};
@@ -169,7 +170,7 @@ fn asked(char: &Characteristic, bonus: Option<f64>, value: Option<(f64, &str)>) 
 
 /// What a reader has to know before the number of a row is used. A program that does not know one of
 /// them shows the number all the same, and says that it has a note that this version does not know.
-pub const MARKS: [(&str, &str); 14] = [
+pub const MARKS: [(&str, &str); 15] = [
     ("claimed", "the result rests on a claim that nothing here has checked"),
     (
         "decided_before",
@@ -178,7 +179,8 @@ pub const MARKS: [(&str, &str); 14] = [
     ("declared_input", "an input of the uncertainty was declared by somebody"),
     ("imported", "the result was read from the file of another program"),
     ("kernel_unreleased", "the program that calculated it is not a released one"),
-    ("one_setup_by_script", "a script stated that all points are from one setup, and no person confirmed it"),
+    ("one_setup_by_agent", "an assistant stated that all points are from one setup, and not a person"),
+    ("one_setup_by_script", "a script stated that all points are from one setup, and not a person"),
     ("outdated", "the characteristic, its datums or the rules were changed after the check"),
     ("part_unknown", "nobody said which part was measured"),
     ("provisional", "the rules behind the result were not reviewed"),
@@ -195,6 +197,7 @@ pub fn mark(row: &mut CValue) {
     let is = |k: &str| at(row, &[k]) == Some(&CValue::Bool(true));
     let says = |k: &str, v: &str| matches!(at(row, &[k]), Some(CValue::Str(s)) if s == v);
     let on = |mark: &str| match mark {
+        "one_setup_by_agent" => says(STATED_BY, "agent"),
         "one_setup_by_script" => says(STATED_BY, "script"),
         "part_unknown" => says("part", NOT_KNOWN),
         "superseded" | "voided" => says("status", mark),
@@ -404,6 +407,7 @@ fn row_schema() -> CValue {
             ("rule", maybe("The decision rule.")),
             ("rule_changed_after_measurement", yes(said("rule_changed_after_measurement"))),
             ("run", maybe("The run.")),
+            (ACCEPTED_BY, rules::accepted_by_schema(true)),
             ("stage", types(&["string"], "The stage that the measured elements are in.")),
             ("status", types(&["string"], "active, voided or superseded.")),
             ("uncertainty", maybe("The expanded uncertainty of the value, a decimal text. Null when none is known.")),
@@ -516,6 +520,7 @@ mod tests {
         let yes = || CValue::Bool(true);
         for (name, _) in MARKS {
             let member = match name {
+                "one_setup_by_agent" => (STATED_BY, text("agent")),
                 "one_setup_by_script" => (STATED_BY, text("script")),
                 "part_unknown" => ("part", text(NOT_KNOWN)),
                 "superseded" | "voided" => ("status", text(name)),

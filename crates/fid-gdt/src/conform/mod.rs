@@ -254,7 +254,7 @@ fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
         gaps.push(Gap::of(
             "same_surface_as_datum",
             "The points lie in the surface of the datum itself. They can be the same surface, which is always in order with itself, or a second pad in the same plane.",
-            "If these are two separate faces, a person states that with separate_faces; else measure the other face.",
+            "If these are two separate faces, state that with separate_faces; else measure the other face.",
         ));
     }
     gaps
@@ -438,29 +438,40 @@ pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
     (too_small || too_large).then(|| NonconformEvidence { worst: worst.map(|(_, at)| *at) })
 }
 
-/// Who stated something about a measurement that the program cannot check. An agent is not here.
+/// Who stated something about a measurement that the program cannot check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Who {
     Person,
     Script,
+    Agent,
 }
 
 impl Who {
-    /// `person` or `script`.
+    /// `person`, `script` or `agent`.
     pub fn code(self) -> &'static str {
         match self {
             Who::Person => "person",
             Who::Script => "script",
+            Who::Agent => "agent",
+        }
+    }
+
+    /// `a person`, `a script` or `an assistant`.
+    pub fn words(self) -> &'static str {
+        match self {
+            Who::Person => "a person",
+            Who::Script => "a script",
+            Who::Agent => "an assistant",
         }
     }
 
     /// That all points are from one setup, and who stated it.
     pub fn sentence(self) -> String {
-        let by = match self {
-            Who::Person => "a person",
-            Who::Script => "a script, not confirmed by a person",
-        };
-        format!("That all points are from one setup and were not moved, best-fitted or scaled was stated by {by}. The program cannot check it.")
+        let person = if self == Who::Person { "" } else { ", not by a person" };
+        format!(
+            "That all points are from one setup and were not moved, best-fitted or scaled was stated by {}{person}. The program cannot check it.",
+            self.words()
+        )
     }
 }
 
@@ -477,7 +488,7 @@ impl Proof {
 
     /// `who` states that every point of the check was measured in one setup of the part and is as the
     /// machine gave it: not moved, best-fitted or scaled. Nothing in the points can show that, and
-    /// without it there is no decision. An agent may not state it.
+    /// without it there is no decision.
     pub fn from_one_setup(&mut self, who: Who) {
         self.one_setup = Some(who);
         self.note(who.sentence());

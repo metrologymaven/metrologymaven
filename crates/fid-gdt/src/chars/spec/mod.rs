@@ -19,7 +19,7 @@
 //!   byte for byte).
 //!
 //! The defaults profiles themselves, their store and their branch rules come from
-//! [`super::dprof`]: a governing spec may only name a profile that a person published or adopted. No floating point is used anywhere (D0), and nothing here panics.
+//! [`super::dprof`]: a governing spec may only name a profile that a person published or that was adopted. No floating point is used anywhere (D0), and nothing here panics.
 
 pub mod event;
 pub mod plan;
@@ -113,8 +113,6 @@ pub enum SpecError {
         /// The characteristic as given.
         char: String,
     },
-    /// `human_only`: only a human principal may do this.
-    HumanOnly,
     /// `bad_request{reason}`: a malformed command parameter.
     BadRequest {
         /// Static reason.
@@ -149,7 +147,6 @@ impl SpecError {
             SpecError::CharUnknown { .. } => "char_unknown",
             SpecError::CharExists { .. } => "char_exists",
             SpecError::CharCaseConflict { .. } => "char_case_conflict",
-            SpecError::HumanOnly => "human_only",
             SpecError::BadRequest { .. } => "bad_request",
             SpecError::ProjectInvalid { .. } => "project_invalid",
             SpecError::Event { .. } => "event_invalid",

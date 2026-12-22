@@ -260,7 +260,7 @@ fn the_gate_checks_the_store_it_is_given() {
 fn ac6_changing_the_plan_default_leaves_existing_characteristics_unchanged() {
     let (mut st, mut dp, _) = ac1();
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    st.set_plan_default(&dp, H, "plan-1", Some(iso.clone())).unwrap();
+    st.set_plan_default(&dp, "plan-1", Some(iso.clone())).unwrap();
     let still = st.require_governing_spec(H, "flat-1", &dp).unwrap();
     assert_eq!(still.dialect(), Dialect::Asme);
     assert_eq!(still.defaults_profile().to_string(), asme_ref());
@@ -273,14 +273,14 @@ fn ac6_changing_the_plan_default_leaves_existing_characteristics_unchanged() {
 fn req005_changing_the_tenant_default_leaves_existing_characteristics_unchanged() {
     let (mut st, mut dp) = load("plan_asme.fidproj");
     let asme = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Explicit);
-    st.set_tenant_default(&dp, H, Some(asme)).unwrap();
+    st.set_tenant_default(&dp, Some(asme)).unwrap();
     let c = st.create_characteristic(&mut dp, H, "plan-2", "t-1", false).unwrap();
     assert_eq!(c.spec().unwrap().inherited_from(), InheritedFrom::Tenant);
     let e = c.event().unwrap();
     assert_eq!(e.inherited_from(), InheritedFrom::Tenant);
     assert_eq!(e.plan().unwrap().as_str(), "plan-2");
     let iso = spec_of(Dialect::Iso, &[ISO_STD], &iso_ref(), InheritedFrom::Explicit);
-    st.set_tenant_default(&dp, H, Some(iso)).unwrap();
+    st.set_tenant_default(&dp, Some(iso)).unwrap();
     assert_eq!(st.require_governing_spec(H, "t-1", &dp).unwrap().dialect(), Dialect::Asme);
     // The plan default wins over the tenant default.
     let c = st.create_characteristic(&mut dp, H, "plan-1", "p-1", false).unwrap();
@@ -345,23 +345,23 @@ fn dprof_ac6_agent_profiles_are_refused_until_adopted() {
     let agent_ref = publish_doc(&mut dp, A, &read("dprof", "asme_placeholder_1.1.0.json"));
     let r = agent_ref.to_string();
     let (st0, dp0) = (st.clone(), dp.clone());
-    // Not even the agent selects it before a person has read it (D-105).
+    // Nobody selects it before it is adopted (D-105).
     for who in [H, A] {
         let e = set(&mut st, &mut dp, who, "flat-1", "ASME", &[ASME_STD], &r).unwrap_err();
         assert_eq!(e.code(), "defaults_profile_unknown");
         assert_eq!((&st, &dp), (&st0, &dp0));
     }
-    // A human cannot set a plan default to it either; after adoption, both work.
+    // Nor is it the default of a plan; after adoption, both work.
     let agent_spec = spec_of(Dialect::Asme, &[ASME_STD], &r, InheritedFrom::Explicit);
     assert_eq!(
-        st.set_plan_default(&dp, H, "plan-1", Some(agent_spec.clone())).unwrap_err().code(),
+        st.set_plan_default(&dp, "plan-1", Some(agent_spec.clone())).unwrap_err().code(),
         "defaults_profile_unknown"
     );
-    dp.adopt(H, &agent_ref).unwrap();
+    dp.adopt(&agent_ref).unwrap();
     let a = set(&mut st, &mut dp, A, "flat-1", "ASME", &[ASME_STD], &r).unwrap();
     assert_eq!((a.branch(), a.event().unwrap().branch()), (Branch::Working, Branch::Working));
     assert_eq!(st.require_governing_spec(H, "flat-1", &dp).unwrap().defaults_profile(), &agent_ref);
-    st.set_plan_default(&dp, H, "plan-1", Some(agent_spec)).unwrap();
+    st.set_plan_default(&dp, "plan-1", Some(agent_spec)).unwrap();
 }
 
 #[test]
@@ -376,9 +376,6 @@ fn a_person_and_an_agent_have_the_same_characteristics() {
         assert_eq!((again("flat-1").code(), again("agent-1").code()), ("char_exists", "char_exists"));
         assert_eq!(again("AGENT-1").code(), "char_case_conflict");
     }
-    // Defaults are human-only.
-    assert_eq!(st.set_plan_default(&dp, A, "plan-1", None).unwrap_err(), SpecError::HumanOnly);
-    assert_eq!(st.set_tenant_default(&dp, Principal::Script, None).unwrap_err(), SpecError::HumanOnly);
 }
 
 // ------------------------------------------------------------------ case-only duplicates
@@ -395,7 +392,7 @@ fn case_only_duplicates_are_refused() {
     let e = st.create_characteristic(&mut dp, H, "PLAN-1", "x-1", false).unwrap_err();
     assert_eq!(e, SpecError::BadRequest { reason: "plan_case_conflict" });
     let asme = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Explicit);
-    assert_eq!(st.set_plan_default(&dp, H, "Plan-1", Some(asme)).unwrap_err().reason(), Some("plan_case_conflict"));
+    assert_eq!(st.set_plan_default(&dp, "Plan-1", Some(asme)).unwrap_err().reason(), Some("plan_case_conflict"));
 }
 
 #[test]
@@ -571,15 +568,12 @@ fn dry_runs_change_nothing_and_journal_nothing() {
 fn defaults_must_be_explicit_and_resolve_on_the_working_branch() {
     let (mut st, dp) = load("plan_asme.fidproj");
     let planned = spec_of(Dialect::Asme, &[ASME_STD], &asme_ref(), InheritedFrom::Plan);
-    assert_eq!(
-        st.set_plan_default(&dp, H, "plan-2", Some(planned)).unwrap_err().reason(),
-        Some("default_not_explicit")
-    );
+    assert_eq!(st.set_plan_default(&dp, "plan-2", Some(planned)).unwrap_err().reason(), Some("default_not_explicit"));
     let modified = spec_of(Dialect::Asme, &[ASME_STD], &asme_mod_ref(), InheritedFrom::Explicit);
-    let e = st.set_tenant_default(&dp, H, Some(modified)).unwrap_err();
+    let e = st.set_tenant_default(&dp, Some(modified)).unwrap_err();
     assert_eq!(e.code(), "defaults_profile_digest_mismatch");
-    assert_eq!(st.set_plan_default(&dp, H, "plan 2", None).unwrap_err().reason(), Some("bad_plan_id"));
-    st.set_plan_default(&dp, H, "plan-1", None).unwrap();
+    assert_eq!(st.set_plan_default(&dp, "plan 2", None).unwrap_err().reason(), Some("bad_plan_id"));
+    st.set_plan_default(&dp, "plan-1", None).unwrap();
     assert!(st.plan_default(&PlanId::parse("plan-1").unwrap()).is_none());
     assert!(st.tenant_default().is_none());
 }
@@ -738,7 +732,6 @@ fn events_round_trip_strictly() {
 
 #[test]
 fn errors_display_their_code() {
-    assert_eq!(SpecError::HumanOnly.to_string(), "human_only");
     assert_eq!(SpecError::BadProfileRef.to_string(), "bad_profile_ref");
     assert_eq!(SpecError::GoverningSpecMissing { field: "standards" }.to_string(), "governing_spec_missing{standards}");
     assert_eq!(SpecError::CharExists { char: "a\"b".into() }.to_string(), "char_exists{a\\\"b}");

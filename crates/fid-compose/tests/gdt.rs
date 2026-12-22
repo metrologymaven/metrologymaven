@@ -420,22 +420,20 @@ fn every_check_gives_the_value_worked_out_by_hand() {
     check(&mut t, "DistanceFrom", "check.eval_deviation@1", &off, 0.05, "mm");
 }
 
-/// What the command line can do by itself: read the rules, and nothing that needs a person.
+/// What the command line does by itself, from the rules to a result, and a dry run writes nothing.
 #[test]
-fn a_program_does_not_adopt_rules_and_a_dry_run_writes_nothing() {
+fn a_program_adopts_the_rules_and_a_dry_run_writes_nothing() {
     let base = temp_dir("gdt-program");
     let dir = new_project(&base);
     let mut t = open(&base, false);
-    let shown = ok(&mut t, "gdt.show_rules@1", &[]);
-    let e = send(&mut t, "gdt.adopt_rules@1", obj(&[("table_digest", s(&id(&shown, "table_digest")))]));
-    assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
-    drop(t);
-    let mut t = open(&base, true);
+    let accepted = |v: &CValue| member(v, &["rules_accepted_by"]);
+    assert_eq!(accepted(&ok(&mut t, "gdt.show_rules@1", &[])), CValue::Null);
     let Part { plan, run, .. } = part(&mut t);
     adopt(&mut t, &plan);
     drop(t);
-    // With the rules in place a program makes characteristics and checks them.
-    let mut t = open(&base, false);
+    // Whoever opens the project later reads who accepted the rules, here and with each result.
+    let mut t = open(&base, true);
+    assert_eq!(accepted(&ok(&mut t, "gdt.show_rules@1", &[])), s("a script"));
     let flat = characteristic(&mut t, &plan, "flatness", FLATNESS);
     let points = given(&mut t, "p", &grid(|u, v| [u, v, 0.0]));
     let before = journal_headers(&dir).len();
@@ -447,9 +445,14 @@ fn a_program_does_not_adopt_rules_and_a_dry_run_writes_nothing() {
     assert_eq!(dry.outcome, Outcome::DryRun, "{dry:?}");
     // It shows the event that it would write.
     assert!(format!("{:?}", dry.result.unwrap()).contains("check.eval_flatness@1"));
-    refused(&mut t, "gdt.get_result@1", &[("char", s(&flat)), ("run", s(&run))], "result_not_found");
-    drop(t);
     assert_eq!(journal_headers(&dir).len(), before);
+    refused(&mut t, "gdt.get_result@1", &[("char", s(&flat)), ("run", s(&run))], "result_not_found");
+    let result = ok(&mut t, "check.eval_flatness@1", &params);
+    assert_eq!(accepted(&result), s("a script"));
+    measured(&result, 0.0, "mm");
+    let listed = ok(&mut t, "gdt.list_results@1", &[]);
+    let CValue::Arr(rows) = member(&listed, &["results"]) else { panic!("{listed:?}") };
+    assert_eq!(rows.iter().map(accepted).collect::<Vec<_>>(), [s("a script")]);
 }
 
 /// A characteristic with datums: `size` of a hole at maximum material, if it has one.

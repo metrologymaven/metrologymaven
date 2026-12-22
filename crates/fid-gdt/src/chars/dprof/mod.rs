@@ -10,7 +10,7 @@
 //!   profile records the vocabulary's digest, and the store keeps it (pinned at publish).
 //! - [`store`]: the project-local profile store and per-characteristic profile bindings,
 //!   with the two W2 commands `gdt.publish_defaults_profile@1` (REQ-002, 003, 004, 006)
-//!   and `gdt.repoint_defaults_profile@1` (REQ-005), human adoption of agent-branch
+//!   and `gdt.repoint_defaults_profile@1` (REQ-005), adoption of agent-branch
 //!   profiles, and a canonical snapshot for persistence.
 //! - [`event`]: the journal events of both commands (canonical JSON, strict reader).
 //! - [`replay`]: exact replay of those events (`IDENTICAL` when every re-derived event
@@ -102,8 +102,6 @@ pub enum DprofError {
         /// The characteristic.
         char: String,
     },
-    /// `human_only`: only a human principal may do this.
-    HumanOnly,
     /// `bad_vocabulary{reason}`: the key vocabulary itself is invalid.
     BadVocabulary {
         /// Static reason.
@@ -137,7 +135,6 @@ impl DprofError {
             DprofError::BadRequest { .. } => "bad_request",
             DprofError::CharUnknown { .. } => "char_unknown",
             DprofError::CharExists { .. } => "char_exists",
-            DprofError::HumanOnly => "human_only",
             DprofError::BadVocabulary { .. } => "bad_vocabulary",
             DprofError::Store { .. } => "store_invalid",
             DprofError::Event { .. } => "event_invalid",

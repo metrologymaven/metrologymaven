@@ -354,21 +354,17 @@ impl SpecState {
         Ok(SetSpec { char: id, old, new, branch, dry_run, event: Some(event) })
     }
 
-    /// Sets (`Some`) or clears (`None`) the default governing spec of `plan`. Human only
-    /// (`human_only`); then `bad_request{bad_plan_id}`, `bad_request{plan_case_conflict}`,
+    /// Sets (`Some`) or clears (`None`) the default governing spec of `plan`. Anybody may do it
+    /// (D-072). Checks, in order: `bad_request{bad_plan_id}`, `bad_request{plan_case_conflict}`,
     /// `bad_request{default_not_explicit}` (a default's origin is `explicit`), the profile on
     /// the working branch (`defaults_profile_digest_mismatch`, `defaults_profile_unknown`),
     /// `bad_request{too_many_plans}`. Never changes an existing characteristic (REQ-005).
     pub fn set_plan_default(
         &mut self,
         store: &DprofState,
-        principal: Principal,
         plan: &str,
         spec: Option<GoverningSpec>,
     ) -> Result<(), SpecError> {
-        if principal != Principal::Human {
-            return Err(SpecError::HumanOnly);
-        }
         let plan = PlanId::parse(plan).ok_or_else(|| SpecError::bad_request("bad_plan_id"))?;
         if self.plans_ci.get(&lower(plan.as_str())).is_some_and(|k| *k != plan) {
             return Err(SpecError::bad_request("plan_case_conflict"));
@@ -389,17 +385,9 @@ impl SpecState {
         Ok(())
     }
 
-    /// Sets or clears the tenant default. Human only; the same spec checks as
+    /// Sets or clears the tenant default. The same spec checks as
     /// [`Self::set_plan_default`]. Never changes an existing characteristic (REQ-005).
-    pub fn set_tenant_default(
-        &mut self,
-        store: &DprofState,
-        principal: Principal,
-        spec: Option<GoverningSpec>,
-    ) -> Result<(), SpecError> {
-        if principal != Principal::Human {
-            return Err(SpecError::HumanOnly);
-        }
+    pub fn set_tenant_default(&mut self, store: &DprofState, spec: Option<GoverningSpec>) -> Result<(), SpecError> {
         if let Some(s) = &spec {
             check_default(store, s)?;
         }

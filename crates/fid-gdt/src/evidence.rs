@@ -307,7 +307,7 @@ pub fn schemas() -> [(&'static str, CValue); 5] {
         (
             STATED_BY,
             obj(vec![
-                ("description", text("Who stated that all points are from one setup and were not moved: person or script. Null when nobody did, and then there is no decision.")),
+                ("description", text("Who stated that all points are from one setup and were not moved: person, script or agent. Null when nobody did, and then there is no decision.")),
                 ("type", CValue::Arr(vec![text("string"), text("null")])),
             ]),
         ),

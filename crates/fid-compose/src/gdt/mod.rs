@@ -76,12 +76,9 @@ fn text_of<'a>(v: &'a CValue, k: &str) -> Option<&'a str> {
 }
 
 /// What every check needs first, for whoever is refused without it.
-const WHAT_IS_NEEDED: &str = "A check needs two things that only a person can give, not a script or an agent: \
+const WHAT_IS_NEEDED: &str = "A check needs two things first: \
     the evaluation rules of the project (gdt.adopt_rules, after reading gdt.show_rules) and the standard that \
     the plan follows (gdt.set_plan_spec).";
-/// Added while no way to confirm a person is shipped (D-072).
-const NOT_IN_THIS_VERSION: &str =
-    " This version of the program has no way yet to confirm that a person is giving them, so its checks give no result.";
 
 /// A refusal by a command of `fid-gdt`: a fault of the call, or of the state of the project. The
 /// message starts with the stable code.
@@ -91,9 +88,6 @@ fn refuse(code: &str, e: &(impl fmt::Display + ?Sized)) -> BusError {
     if ["governing_spec_missing", "label_pattern_unavailable", "rules_not_adopted"].contains(&code) {
         detail.push_str(". ");
         detail.push_str(WHAT_IS_NEEDED);
-        if crate::PRESENCE_PROVIDERS.is_empty() {
-            detail.push_str(NOT_IN_THIS_VERSION);
-        }
     }
     let of_call = code.starts_with("bad_")
         || code.starts_with("malformed")
@@ -157,11 +151,25 @@ fn without_plan(view: &dyn StateView, params: &BTreeMap<String, CValue>) -> Resu
     Ok(Some(text(char)))
 }
 
+/// Who makes a call, in words. The name of an assistant is what its program says of itself, and only
+/// letters, digits and `-` of it.
+fn who(principal: &fid_bus::Principal, kind: Principal) -> String {
+    let words = state::who_is(kind).words();
+    if kind != Principal::Agent {
+        return words.to_owned();
+    }
+    let said = principal.self_asserted().and_then(|s| s.as_untrusted().client_name());
+    let name = principal.client_id().map(|c| c.as_str()).or(said);
+    let name = name.and_then(|n| fid_bus::reduce_client_name(n).ok());
+    name.map_or_else(|| words.to_owned(), |n| format!("the assistant {n}"))
+}
+
 /// One call on the state of the project.
 struct Call<'a> {
     view: &'a dyn StateView,
     params: BTreeMap<String, CValue>,
     principal: Principal,
+    who: String,
     dry_run: bool,
     namespace: Uuid,
     ids: &'a SharedSource,
@@ -222,7 +230,8 @@ impl Adapter {
             params.insert("char".to_owned(), char);
         }
         let (ids, entries, tree) = (&self.ids, &*self.entries, self.tree.as_ref());
-        let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids, entries, tree };
+        let who = who(c.principal(), principal);
+        let call = Call { view, params, principal, who, dry_run, namespace: self.namespace, ids, entries, tree };
         let (events, result) = call.run(&self.command)?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&result)?)))
     }
@@ -287,6 +296,14 @@ impl Call<'_> {
         }
     }
 
+    /// The record of this call for the project journal, with who made it.
+    fn journaled(&self, command: &str, record: &[u8], mut context: CValue) -> Result<Event, BusError> {
+        if let CValue::Obj(o) = &mut context {
+            o.insert(state::WHO.to_owned(), text(&self.who));
+        }
+        journaled(command, record, context)
+    }
+
     fn str(&self, k: &str) -> Result<&str, BusError> {
         match self.params.get(k) {
             Some(CValue::Str(s)) => Ok(s),
@@ -324,7 +341,7 @@ impl Call<'_> {
     fn show_rules(&self) -> Reply {
         let state = State::read(self.view)?;
         let shipped = RuleSet::shipped().map_err(|e| failed("rules", &e))?;
-        Ok((Vec::new(), shipped.to_value(state.in_use)))
+        Ok((Vec::new(), shipped.to_value(state.in_use, state.rules_by.as_deref())))
     }
 
     fn adopt_rules(&self) -> Reply {
@@ -337,10 +354,11 @@ impl Call<'_> {
             ("defaults_profile", text(&set.profile().reference().to_string())),
             ("dry_run", CValue::Bool(self.dry_run)),
             ("interpretation", text("provisional")),
+            (rules::ACCEPTED_BY, text(&self.who)),
             ("table_digest", text(set.table().digest().as_str())),
         ]);
         let bytes = to_canonical_bytes(&event).map_err(|e| failed("event", &e))?;
-        Ok((vec![journaled(rules::ADOPT_COMMAND, &bytes, obj([]))?], result))
+        Ok((vec![self.journaled(rules::ADOPT_COMMAND, &bytes, obj([]))?], result))
     }
 
     /// `gdt.set_governing_spec@1`, and `gdt.set_plan_spec@1` when `of_plan`.
@@ -396,7 +414,7 @@ impl Call<'_> {
             ("governing_spec", spec.unwrap_or(CValue::Null)),
             (key, text(id)),
         ]);
-        Ok((vec![journaled(command, &event, obj([]))?], result))
+        Ok((vec![self.journaled(command, &event, obj([]))?], result))
     }
 
     fn create(&self) -> Reply {
@@ -410,7 +428,7 @@ impl Call<'_> {
         let params = CValue::Obj(self.params.clone());
         let done = state.gdt.execute_create(&mut env, self.principal, &params, self.dry_run).map_err(refused)?;
         let event = done.planned().canonical_bytes().map_err(refused)?;
-        Ok((vec![journaled(cmds::CREATE_COMMAND, &event, obj([]))?], done.to_value()))
+        Ok((vec![self.journaled(cmds::CREATE_COMMAND, &event, obj([]))?], done.to_value()))
     }
 
     fn edit(&self) -> Reply {
@@ -419,7 +437,7 @@ impl Call<'_> {
         let params = CValue::Obj(self.params.clone());
         let done = state.gdt.execute_edit(self.principal, &params, self.dry_run).map_err(refused)?;
         let event = done.planned().canonical_bytes().map_err(refused)?;
-        Ok((vec![journaled(cmds::EDIT_COMMAND, &event, obj([]))?], done.to_value()))
+        Ok((vec![self.journaled(cmds::EDIT_COMMAND, &event, obj([]))?], done.to_value()))
     }
 
     fn list_characteristics(&self) -> Reply {
@@ -548,7 +566,7 @@ impl Call<'_> {
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
         }
         let context = obj([("direction", CValue::Arr(direction.map(CValue::Num).to_vec()))]);
-        Ok((vec![journaled(DEFINE_COMMAND, &event, context)?], result))
+        Ok((vec![self.journaled(DEFINE_COMMAND, &event, context)?], result))
     }
 
     fn build_drf(&self) -> Reply {
@@ -584,7 +602,7 @@ impl Call<'_> {
         if let CValue::Obj(o) = &mut result {
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
         }
-        Ok((vec![journaled(BUILD_COMMAND, &event, obj([]))?], result))
+        Ok((vec![self.journaled(BUILD_COMMAND, &event, obj([]))?], result))
     }
 
     fn get_drf(&self) -> Reply {
@@ -683,7 +701,7 @@ impl Call<'_> {
                 ("supersedes", supersedes.clone()),
             ]);
             result_id = Some(id).filter(|_| !self.dry_run);
-            events.push(journaled(command, &done.event, context)?);
+            events.push(self.journaled(command, &done.event, context)?);
         }
         let (changes, notice) = state.history.of(&names_of(&state, &char), self.entries)?;
         let mut result = fid_gdt::with_measured(done.result);
@@ -693,6 +711,7 @@ impl Call<'_> {
             o.insert("existing".to_owned(), existing);
             o.insert("notice".to_owned(), lines(&notice));
             o.insert("part".to_owned(), text(&place.part()));
+            o.insert(rules::ACCEPTED_BY.to_owned(), accepted_by(&state));
             o.extend(result_id.map(|id| ("result".to_owned(), text(&id))));
             o.insert("supersedes".to_owned(), supersedes);
         }
@@ -839,6 +858,7 @@ impl Call<'_> {
             for k in ["char", "interpretation", "label", "run"] {
                 o.insert(k.to_owned(), text(text_of(&result, k).unwrap_or_default()));
             }
+            o.insert(rules::ACCEPTED_BY.to_owned(), accepted_by(&state));
             o.insert("point_error_basis".to_owned(), basis.map_or(CValue::Null, text));
         }
         Ok(Decided { answer: out, changes, notice, changed })
@@ -868,23 +888,22 @@ impl Call<'_> {
             return Err(refuse("result_of_an_earlier_version", m));
         };
         let body = wire(&decided::event(self.principal, &record, &digest, &command, decided.answer.clone()))?;
-        let proposal = self.principal == Principal::Agent;
         let all = results::decisions(self.view)?;
         let of_this = all.get(&(run.to_owned(), char.to_owned())).map_or(&[][..], Vec::as_slice);
-        if of_this.iter().rev().find(|d| d.is_proposal() == proposal).is_some_and(|d| *d.body() == body) {
+        if of_this.last().is_some_and(|d| *d.body() == body) {
             return Ok((Vec::new(), decided.reply(true, "This decision was stored before; nothing was added.")));
         }
         if self.dry_run {
             return Ok((Vec::new(), decided.reply(false, "Nothing was stored, because this was a dry run.")));
         }
-        let note = if proposal {
-            "Stored as the proposal of an agent. It decides nothing until a person or a script records the same."
-        } else {
-            "Stored. It counts for this result until the check runs again, the characteristic changes or a later decision takes its place."
-        };
+        let note = "Stored. It counts for this result until the check runs again, the characteristic changes or a later decision takes its place.";
         let bytes = to_canonical_bytes(&body).map_err(|e| failed("decision", &e))?;
-        Ok((vec![journaled(RECORD_DECISION_COMMAND, &bytes, obj([]))?], decided.reply(true, note)))
+        Ok((vec![self.journaled(RECORD_DECISION_COMMAND, &bytes, obj([]))?], decided.reply(true, note)))
     }
+}
+
+fn accepted_by(state: &State) -> CValue {
+    state.rules_by.as_deref().map_or(CValue::Null, text)
 }
 
 fn lines(notice: &[String]) -> CValue {

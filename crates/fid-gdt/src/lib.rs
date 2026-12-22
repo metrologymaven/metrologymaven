@@ -43,7 +43,7 @@
 //! - [`loc`] (`GDT.LOC`): parallelism, perpendicularity, angularity and the position of one feature
 //!   in the datum reference frame that the characteristic names;
 //! - [`requirement`]: what a tolerance frame asks for, and what in it no check evaluates;
-//! - [`rules`]: the draft rules the program ships and their adoption by a person (D-071);
+//! - [`rules`]: the draft rules the program ships and their adoption (D-071);
 //! - [`chars::record::decided`]: `check.record_decision@1`, the same decision kept in the project.
 //! - [`decide`]: `check.decide_result@1`, a result against the limits of its characteristic under a
 //!   stated uncertainty (D-071);
@@ -175,6 +175,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         }
         if def.id.starts_with("check.") {
             add_member(&mut def.result_schema, "changes", chars::changes::schema(), true);
+            add_member(&mut def.result_schema, rules::ACCEPTED_BY, rules::accepted_by_schema(true), true);
             add_member(&mut def.result_schema, "notice", chars::list::notice_schema(), true);
         }
     }

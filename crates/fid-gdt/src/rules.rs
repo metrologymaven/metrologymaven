@@ -1,11 +1,11 @@
-//! The rule set a project evaluates with, and how a person takes it on
+//! The rule set a project evaluates with, and how it is taken on
 //! ([D-071](../../../decisions/D-071-shipped-draft-gdt-rules.md)).
 //!
 //! The program ships one operator table and one defaults profile that an agent wrote
-//! (`dmt/drafts/`). D-045 rule 4 says such a draft is never evaluated until a person proposes it
-//! again, so a new project has no rules at all. [`SHOW_COMMAND`] lists the shipped draft with its
-//! digest. [`ADOPT_COMMAND`] is that second proposal: only a person can run it, and only by naming
-//! the digest they read. Its event holds the whole table and profile, so the project keeps the
+//! (`dmt/drafts/`). A project does not use a draft that nobody accepted for it, so a new one has no
+//! rules at all. [`SHOW_COMMAND`] lists the shipped draft with its digest. [`ADOPT_COMMAND`] accepts it
+//! by that digest. A person, a script or an agent can do it (D-072), and every result says who did. Its
+//! event holds the whole table and profile, so the project keeps the
 //! rules it was evaluated with when a later version ships others.
 //!
 //! Adopting is not a sign-off. No register names these rows, so every result they give says
@@ -29,6 +29,8 @@ use std::fmt;
 pub const SHOW_COMMAND: &str = "gdt.show_rules@1";
 /// Command ID of the adoption, also its event type.
 pub const ADOPT_COMMAND: &str = "gdt.adopt_rules@1";
+/// Who accepted the rules of the project, in words.
+pub const ACCEPTED_BY: &str = "rules_accepted_by";
 /// Since when the commands of the rule set and the plan spec exist.
 const LIFECYCLE_SINCE: &str = "2026-12-22";
 /// The author named for the shipped rows: they were written by an agent and no person proposed them.
@@ -42,8 +44,6 @@ const SHIPPED_PROFILE: &str = include_str!("../../../dmt/drafts/asme-y14.5-2018.
 pub enum RulesError {
     /// The table or the profile cannot be read.
     Malformed { what: &'static str, detail: String },
-    /// Only a person can adopt.
-    HumanOnly,
     /// The digest given is not the one of the shipped table.
     DigestMismatch { shipped: Digest },
     /// The project already evaluates with these rules.
@@ -59,7 +59,6 @@ impl RulesError {
     pub fn code(&self) -> &'static str {
         match self {
             RulesError::Malformed { .. } => "malformed_rules",
-            RulesError::HumanOnly => "human_only",
             RulesError::DigestMismatch { .. } => "rules_digest_mismatch",
             RulesError::AlreadyAdopted => "rules_already_adopted",
             RulesError::Conflict { .. } => "rules_conflict",
@@ -76,7 +75,7 @@ impl fmt::Display for RulesError {
             RulesError::DigestMismatch { shipped } => write!(f, "{c}{{shipped: {}}}", shipped.as_str()),
             RulesError::Conflict { detail } => write!(f, "{c}{{{}}}", detail.escape_debug()),
             RulesError::Event { reason } => write!(f, "{c}{{{reason}}}"),
-            RulesError::HumanOnly | RulesError::AlreadyAdopted => f.write_str(c),
+            RulesError::AlreadyAdopted => f.write_str(c),
         }
     }
 }
@@ -113,8 +112,8 @@ impl RuleSet {
         RuleSet::from_values(&read("table", SHIPPED_TABLE)?, &read("profile", SHIPPED_PROFILE)?, false)
     }
 
-    /// Reads a table and its profile. `adopted` says whether a person proposed the rows again; if
-    /// not, every evaluation with them is refused (`rule_not_admitted`).
+    /// Reads a table and its profile. `adopted` says whether the project accepted them; if not,
+    /// every evaluation with them is refused (`rule_not_admitted`).
     fn from_values(table: &CValue, profile: &CValue, adopted: bool) -> Result<RuleSet, RulesError> {
         let bad = |what, detail: String| RulesError::Malformed { what, detail };
         let table = DmtTable::from_value(table).map_err(|e| bad("table", e.to_string()))?;
@@ -137,14 +136,15 @@ impl RuleSet {
     pub fn profile(&self) -> &ProfileDoc {
         &self.profile
     }
-    /// What an evaluation reads the rows' status from: no signed register, and the record of who
-    /// proposed the rows.
+    /// What an evaluation reads the rows' status from: no signed register, and whether the rows are a
+    /// draft still.
     pub fn register(&self) -> &RegisterView {
         &self.register
     }
 
-    /// The result of [`SHOW_COMMAND`]. `in_use` is the digest of the table the project adopted.
-    pub fn to_value(&self, in_use: Option<Digest>) -> CValue {
+    /// The result of [`SHOW_COMMAND`]. `in_use` is the digest of the table the project adopted, and
+    /// `by` who accepted it.
+    pub fn to_value(&self, in_use: Option<Digest>, by: Option<&str>) -> CValue {
         let rows = self.table.rows().values().map(|row| {
             let clauses = row.clauses().iter().map(|c| {
                 obj([
@@ -163,6 +163,7 @@ impl RuleSet {
             ])
         });
         obj([
+            (ACCEPTED_BY, by.map_or(CValue::Null, text)),
             ("adopted", CValue::Bool(in_use == Some(self.table.digest()))),
             ("defaults_profile", text(&self.profile.reference().to_string())),
             ("interpretation", text("provisional")),
@@ -174,21 +175,20 @@ impl RuleSet {
     }
 
     /// Puts the profile where the project's characteristics can select it, as an agent's profile
-    /// that a person adopted.
+    /// that was adopted.
     pub fn install(&self, dprof: &mut DprofState) -> Result<(), RulesError> {
         let conflict = |e: crate::chars::dprof::DprofError| RulesError::Conflict { detail: e.to_string() };
         dprof.publish(self.profile.clone(), Principal::Agent, "shipped", false).map_err(conflict)?;
-        dprof.adopt(Principal::Human, &self.profile.reference()).map_err(conflict)
+        dprof.adopt(&self.profile.reference()).map_err(conflict)
     }
 }
 
-/// The proposals of the rows: one by the agent that wrote them, and one by the person who adopted
-/// them. The entry hashes only have to differ; the project's own journal proves the adoption.
+/// The rows as proposals of the agent that wrote them, which are never evaluated, or none once the
+/// project has accepted the rows. The journal of the project says who did.
 fn register(table: &DmtTable, adopted: bool) -> Result<RegisterView, RulesError> {
-    let who: &[(&str, &str)] =
-        if adopted { &[("agent", DRAFT_AUTHOR), ("human", "adopter")] } else { &[("agent", DRAFT_AUTHOR)] };
     let mut entries = Vec::new();
-    for (kind, id) in who {
+    if !adopted {
+        let (kind, id) = ("agent", DRAFT_AUTHOR);
         for row in table.rows().values() {
             let hash = fid_canon::digest_bytes(format!("{kind} {} {}", table.digest().as_str(), row.key()).as_bytes());
             entries.push(obj([
@@ -208,12 +208,9 @@ fn register(table: &DmtTable, adopted: bool) -> Result<RegisterView, RulesError>
     Ok(RegisterView::none(&journal))
 }
 
-/// Checks an adoption and gives its event: `human_only`, then `rules_digest_mismatch` when
+/// Checks an adoption and gives its event: `rules_digest_mismatch` when
 /// `table_digest` is not the shipped table's, then `rules_already_adopted`.
 pub fn adopt(principal: Principal, table_digest: &str, in_use: Option<Digest>) -> Result<CValue, RulesError> {
-    if principal != Principal::Human {
-        return Err(RulesError::HumanOnly);
-    }
     let shipped = RuleSet::shipped()?;
     let digest = shipped.table.digest();
     if table_digest != digest.as_str() {
@@ -251,8 +248,8 @@ pub fn adopted(event: &CValue) -> Result<RuleSet, RulesError> {
     if get("command")? != ADOPT_COMMAND {
         return Err(bad("unknown_command"));
     }
-    if parse_principal(get("principal")?) != Some(Principal::Human) || get("branch")? != Branch::Working.as_str() {
-        return Err(bad("human_only"));
+    if parse_principal(get("principal")?).is_none() || get("branch")? != Branch::Working.as_str() {
+        return Err(bad("bad_principal"));
     }
     let (Some(table), Some(profile)) = (o.get("table"), o.get("profile")) else { return Err(bad("bad_keys")) };
     let set = RuleSet::from_values(table, profile, true)?;
@@ -265,9 +262,17 @@ pub fn adopted(event: &CValue) -> Result<RuleSet, RulesError> {
     Ok(set)
 }
 
+/// The schema of [`ACCEPTED_BY`]; `maybe` when a project can have no rules.
+pub fn accepted_by_schema(maybe: bool) -> CValue {
+    obj([
+        ("description", text("Who accepted the evaluation rules for this project: a person, a script, or an assistant, by the name that it gives itself. It does not mean that anybody reviewed them.")),
+        ("type", if maybe { strs(["string", "null"]) } else { text("string") }),
+    ])
+}
+
 const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 
-/// `gdt.show_rules@1` (R0) and `gdt.adopt_rules@1` (W2, only a person).
+/// `gdt.show_rules@1` (R0) and `gdt.adopt_rules@1` (W2).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let string = || obj([("type", text("string"))]);
     let flag = || obj([("type", text("boolean"))]);
@@ -297,8 +302,18 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ]),
     );
     let show = object(
-        &["adopted", "defaults_profile", "interpretation", "review", "rows", "rules_in_use", "table_digest"],
+        &[
+            "adopted",
+            "defaults_profile",
+            "interpretation",
+            "review",
+            "rows",
+            ACCEPTED_BY,
+            "rules_in_use",
+            "table_digest",
+        ],
         obj([
+            (ACCEPTED_BY, accepted_by_schema(true)),
             ("adopted", flag()),
             ("defaults_profile", string()),
             ("interpretation", string()),
@@ -309,8 +324,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ]),
     );
     let adopt = object(
-        &["defaults_profile", "dry_run", "interpretation", "table_digest"],
+        &["defaults_profile", "dry_run", "interpretation", ACCEPTED_BY, "table_digest"],
         obj([
+            (ACCEPTED_BY, accepted_by_schema(false)),
             ("defaults_profile", string()),
             ("dry_run", flag()),
             ("interpretation", string()),
@@ -327,16 +343,14 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             params: object(&[], obj([])),
             result: show,
             class: "R0",
-            human_only: false,
         })?,
         definition(Shape {
             id: ADOPT_COMMAND,
             title: "Adopt the GD&T rules",
-            description: "Takes the shipped draft rules into the project, so characteristics can be evaluated. Only a person can do this. Results stay labelled provisional.",
+            description: "Takes the shipped draft rules into the project, so characteristics can be evaluated. The rules are a draft that no expert has reviewed: results stay labelled provisional and say who accepted the rules.",
             params: adopt_params,
             result: adopt,
             class: "W2",
-            human_only: true,
         })?,
     ])
 }
@@ -349,7 +363,6 @@ pub(crate) struct Shape {
     pub params: CValue,
     pub result: CValue,
     pub class: &'static str,
-    pub human_only: bool,
 }
 
 /// The registry definition of `s`: exact, no files, no network, on the CLI and MCP. A W2 command
@@ -364,12 +377,12 @@ pub(crate) fn definition(s: Shape) -> Result<CommandDef, DefError> {
         ("effects", if writes { strs([s.id]) } else { CValue::Arr(Vec::new()) }),
         ("exposure", strs(["cli", "mcp"])),
         ("fs_effect", text("none")),
-        ("human_only", CValue::Bool(s.human_only)),
+        ("human_only", CValue::Bool(false)),
         ("id", text(s.id.split('@').next().unwrap_or(s.id))),
         ("idempotency", text("none")),
         ("lifecycle", obj([("since", text(LIFECYCLE_SINCE)), ("state", text("active"))])),
         ("major", CValue::Num(1.0)),
-        ("mcp_projection", text(if s.human_only { "request_only" } else { "exposed" })),
+        ("mcp_projection", text("exposed")),
         ("network", text("none")),
         ("params_schema", s.params),
         ("preconditions", CValue::Arr(Vec::new())),
@@ -397,24 +410,24 @@ mod tests {
         assert_eq!(command_defs().unwrap().len(), 2);
     }
 
-    /// D-045 rule 4: only a person can take the draft on, and only the draft they name.
+    /// Whoever takes the draft on has to name it, and the record says who did (D-072).
     #[test]
-    fn only_a_person_adopts_what_they_read() {
+    fn everybody_can_adopt_the_rules_that_they_name() {
         let digest = RuleSet::shipped().unwrap().table().digest();
-        for who in [Principal::Agent, Principal::Script] {
-            assert_eq!(adopt(who, digest.as_str(), None), Err(RulesError::HumanOnly));
-        }
         let other = Digest::from_bytes([3; 32]);
         assert_eq!(adopt(Principal::Human, other.as_str(), None), Err(RulesError::DigestMismatch { shipped: digest }));
         assert_eq!(adopt(Principal::Human, digest.as_str(), Some(digest)), Err(RulesError::AlreadyAdopted));
-        let event = adopt(Principal::Human, digest.as_str(), None).unwrap();
-        let set = adopted(&event).unwrap();
-        assert_eq!(set.table().digest(), digest);
-        let mut dprof = DprofState::new();
-        set.install(&mut dprof).unwrap();
-        assert!(dprof.resolve(Branch::Working, &set.profile().reference()).unwrap().adopted());
-        let CValue::Obj(mut o) = event else { panic!() };
-        o.insert("principal".to_owned(), text("agent"));
-        assert!(matches!(adopted(&CValue::Obj(o)), Err(RulesError::Event { reason: "human_only" })));
+        for who in [Principal::Human, Principal::Agent, Principal::Script] {
+            let event = adopt(who, digest.as_str(), None).unwrap();
+            let set = adopted(&event).unwrap();
+            assert_eq!(set.table().digest(), digest);
+            let mut dprof = DprofState::new();
+            set.install(&mut dprof).unwrap();
+            assert!(dprof.resolve(Branch::Working, &set.profile().reference()).unwrap().adopted());
+            let CValue::Obj(mut o) = event else { panic!() };
+            assert_eq!(o.get("principal"), Some(&text(who.as_str())));
+            o.insert("principal".to_owned(), text("nobody"));
+            assert!(matches!(adopted(&CValue::Obj(o)), Err(RulesError::Event { reason: "bad_principal" })));
+        }
     }
 }

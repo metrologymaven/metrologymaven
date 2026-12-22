@@ -72,7 +72,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
     definition(Shape {
         id: LIST_CHARACTERISTICS_COMMAND,
         title: "List characteristics",
-        description: "Lists the characteristics and datums of the project as everybody sees them, and says for each who changed it last and whether a person has confirmed the change.",
+        description: "Lists the characteristics and datums of the project as everybody sees them, and says for each who changed it last and what it was before.",
         params: closed(params, Vec::new()),
         result: whole(vec![
             ("characteristics", list(characteristic, "The characteristics, by plan and ID.")),
@@ -80,6 +80,5 @@ pub fn command_def() -> Result<CommandDef, DefError> {
             ("notice", notice_schema()),
         ]),
         class: "R0",
-        human_only: false,
     })
 }

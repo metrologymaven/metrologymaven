@@ -7,7 +7,7 @@
 //!
 //! **Adoption (REQ-006).** One thing depends on who did it: a profile that a program published
 //! stays on [`Branch::Agent`], with its author, and no characteristic can select it until a
-//! person adopts it ([`DprofState::adopt`]). That is a permission, not a view.
+//! anybody adopts it ([`DprofState::adopt`]). That is a permission, not a view.
 //!
 //! **Uniqueness (per branch, C5).** One digest per (dialect, edition, version) on each
 //! branch: a version taken on the same branch with another digest is `profile_immutable`,
@@ -44,7 +44,7 @@ const MAX_STORE_DEPTH: usize = 6;
 pub enum Branch {
     /// The state that everybody reads and writes.
     Working,
-    /// Profiles that a program published and no person has adopted. Entries that were written before
+    /// Profiles that a program published and nobody has adopted. Entries that were written before
     /// D-105 also name it for the other changes of a program.
     Agent,
 }
@@ -124,7 +124,7 @@ impl StoredProfile {
         self.author
     }
 
-    /// Whether this working-branch entry came from a human adopting an agent-branch
+    /// Whether this working-branch entry came from adopting an agent-branch
     /// profile (always `false` on the agent branch).
     pub fn adopted(&self) -> bool {
         self.adopted
@@ -483,15 +483,12 @@ impl DprofState {
 
     /// Adopts an agent-branch profile so working-branch characteristics may select it: the
     /// profile is copied onto the working branch with its agent provenance and
-    /// `adopted: true`. Checks, in order: human only (`human_only`); the reference names
+    /// `adopted: true`. Anybody may do it (D-072). Checks, in order: the reference names
     /// an agent-branch profile with that digest (`defaults_profile_unknown`); the working
     /// branch holds that version with another digest (`adopt_conflict`). If the working
     /// branch already holds the identical profile, nothing changes. Under D-037 this runs
     /// as an item of the H2 release batch, which journals it.
-    pub fn adopt(&mut self, principal: Principal, r: &ProfileRef) -> Result<(), DprofError> {
-        if principal != Principal::Human {
-            return Err(DprofError::HumanOnly);
-        }
+    pub fn adopt(&mut self, r: &ProfileRef) -> Result<(), DprofError> {
         let agent = match self.profiles.get(&(Branch::Agent, r.id().clone())) {
             Some(p) if p.doc.digest() == r.digest() => p.clone(),
             _ => return Err(DprofError::unknown_ref(&r.to_string())),

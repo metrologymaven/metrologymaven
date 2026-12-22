@@ -162,7 +162,7 @@ fn a_profile_of_an_agent_is_chosen_only_after_adoption_and_then_holds_for_everyb
         assert_eq!(printed(&resolve_chain(&st, &dp, who, &pos, Some(&t))), before);
     }
     // Adoption alone does not point the characteristic at it.
-    dp.adopt(H, &r).unwrap();
+    dp.adopt(&r).unwrap();
     assert_eq!(printed(&resolve_chain(&st, &dp, H, &pos, Some(&t))), before);
     st.set_governing_spec(&mut dp, A, &req, false).unwrap();
     for who in [H, A] {

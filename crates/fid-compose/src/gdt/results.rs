@@ -8,8 +8,8 @@
 //! so there is one form of a result and none of its fields is worked out again.
 
 use super::history::times;
-use super::state::{is_check, unwrap, State};
-use super::{asked, failed, lines, names_of, obj, refuse, text, text_of, Call, Reply};
+use super::state::{is_check, unwrap, who_did, State};
+use super::{accepted_by, asked, failed, lines, names_of, obj, refuse, text, text_of, Call, Reply};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue;
@@ -17,11 +17,13 @@ use fid_catalog::{
     CatalogEntryRow, CatalogText, DecisionOutcome, EntryStatus, EntryValue, EvaluationBasis, EvidenceLabels,
     Interpretation, RecordStatus, UecClass,
 };
+use fid_gdt::chars::dprof::store::parse_principal;
 use fid_gdt::chars::dprof::{Branch, CharId};
 use fid_gdt::chars::record::decided::{decide_row, Decision, RECORD_DECISION_COMMAND};
 use fid_gdt::chars::record::list::{self, NOT_KNOWN};
 use fid_gdt::decide::{self, Tolerance};
 use fid_gdt::evidence::{JUDGED_ON, STATED_BY};
+use fid_gdt::rules::ACCEPTED_BY;
 use fid_inbox::EntrySource;
 use fid_num::kdec::Decimal;
 use fid_project::{Container, ContainerKind, Hierarchy, Uuid};
@@ -112,10 +114,15 @@ pub(crate) fn is_decision(kind: &str) -> bool {
     kind == RECORD_DECISION_COMMAND
 }
 
-/// The digest of the result that the decision in this entry is about, and whether it is only a proposal.
-pub(crate) fn decided_on(body: &CValue, entry: Digest) -> Option<(Digest, bool)> {
-    let decision = Decision::read(unwrap(body).ok()?.0, entry)?;
-    Some((decision.result, decision.is_proposal()))
+/// The digest of the result that the decision in this entry is about.
+pub(crate) fn decided_on(body: &CValue, entry: Digest) -> Option<Digest> {
+    Some(decision(body, entry)?.result)
+}
+
+fn decision(body: &CValue, entry: Digest) -> Option<Decision> {
+    let (record, context) = unwrap(body).ok()?;
+    let by = text_of(record, "principal").and_then(parse_principal)?;
+    Decision::read(record, entry, &who_did(context, by))
 }
 
 /// The decisions of the project by run and characteristic, in the order they were made.
@@ -123,7 +130,7 @@ pub(super) fn decisions(view: &dyn StateView) -> Result<BTreeMap<(String, String
     let mut out: BTreeMap<_, Vec<Decision>> = BTreeMap::new();
     for (hash, event) in view.project_events() {
         if is_decision(event.type_id().as_str()) {
-            let decision = Decision::read(unwrap(event.body())?.0, Digest::from_bytes(hash.0));
+            let decision = decision(event.body(), Digest::from_bytes(hash.0));
             let decision = decision.ok_or_else(|| failed("event", "a decision that cannot be read"))?;
             out.entry((decision.run.clone(), decision.char.clone())).or_default().push(decision);
         }
@@ -241,8 +248,10 @@ pub struct ProjectResult {
     pub digest: Digest,
     /// The journal entry that has it. For an imported result, which came with others, its digest.
     entry: Digest,
-    /// Who stated that all points of the check are from one setup: `person`, `script`, or nobody.
+    /// Who stated that all points of the check are from one setup: `person`, `script`, `agent`, or nobody.
     pub one_setup_stated_by: Option<String>,
+    /// Who accepted the evaluation rules for the project, in words. That is no review of the rules.
+    pub rules_accepted_by: Option<String>,
     /// What a material condition added to the tolerance, in metres. `limits` does not have it.
     pub bonus: Option<f64>,
     /// The nominal value and the limits of the characteristic as it was when the check ran, in the SI
@@ -485,6 +494,7 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
                     ("outdated", CValue::Bool(false)),
                     ("part", text(text_of(body, "part").filter(|p| !p.is_empty()).unwrap_or(NOT_KNOWN))),
                     ("plan", CValue::Null),
+                    (ACCEPTED_BY, CValue::Null),
                     ("run", run.as_deref().map_or(CValue::Null, text)),
                     ("stage", text(&stage)),
                     ("status", text(status)),
@@ -500,6 +510,7 @@ fn imported(view: &dyn StateView, tree: &crate::TreeSnapshot) -> Result<Vec<Proj
                 record: body.clone(),
                 digest,
                 one_setup_stated_by: None,
+                rules_accepted_by: None,
                 bonus: None,
                 nominal: None,
                 limits: None,
@@ -545,6 +556,7 @@ fn checked_row(
             (STATED_BY, at(context, &[STATED_BY]).cloned().unwrap_or(CValue::Null)),
             ("part", text(optional(context, &["part"])?.unwrap_or(NOT_KNOWN))),
             ("plan", text(&plan)),
+            (ACCEPTED_BY, accepted_by(state)),
             ("run", text(&run)),
             ("stage", text(&stage)),
             ("status", text(status)),
@@ -559,6 +571,7 @@ fn checked_row(
         digest,
         entry,
         one_setup_stated_by: own(STATED_BY),
+        rules_accepted_by: state.rules_by.clone(),
         bonus,
         nominal: decide::nominal(stored),
         limits: decide::limits(stored).ok(),
