@@ -14,7 +14,7 @@ use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_dec::coverage::{guard_uncertainty, GuardU};
 use fid_dec::resolve::RuleBook;
 use fid_dec::*;
-use fid_kunc::{Expanded, Uec0Reason, UncertaintyStatement};
+use fid_kunc::{Expanded, Mark, Uec0Reason, UncertaintyStatement};
 use fid_registry::{Catalogue, Projection, SideEffect};
 use fid_replay::ReplayOutcome;
 use fid_unc::model_store::RecordedEntry;
@@ -27,6 +27,9 @@ const SIMPLE: &str = "dr:simple-acceptance@1";
 const GUARD: &str = "dr:guard-band(r=1)@1";
 const MAIN: &str = "main";
 const AGENT_BRANCH: &str = "agent/claude-client/1";
+
+/// The binding of `uec1_lpu_marks.json`, which people answer for.
+const ANSWERED: &str = "0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b";
 
 struct TestChannel(ChannelKind, Identity, SessionKey);
 
@@ -66,16 +69,25 @@ fn stored(name: &str) -> UncertaintyStatement {
     UncertaintyStatement::parse_canonical(std::fs::read(file).unwrap().trim_ascii_end()).unwrap()
 }
 
+/// `uec1_lpu_marks.json` with another binding and other marks.
+fn marked(binding: &str, marks: Vec<Mark>) -> UncertaintyStatement {
+    let mut parts = stored("uec1_lpu_marks.json").to_parts();
+    parts.binding = Some(binding.into());
+    parts.marks = marks;
+    UncertaintyStatement::new(parts).unwrap()
+}
+
 /// F-1 (ISO GPS), P-1 (ASME), X-1 (no dialect), N-1 (ISO GPS, without uncertainty) and D-1 (ISO
 /// GPS, declared uncertainty) have a result with their own ID; T-1 is transcribed with the status
-/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; B-1 has a value that is no number.
+/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; neither are M-1 to M-3, whose statements ([`marked`]) name marks or a binding; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 11] = ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "N-1", "P-1", "T-1", "X-1"];
+const IDS: [&str; 14] =
+    ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "M-1", "M-2", "M-3", "N-1", "P-1", "T-1", "X-1"];
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
-        Ok(IDS.iter().filter(|id| **id != "L-1").map(|id| (*id).to_owned()).collect())
+        Ok(IDS.iter().filter(|id| **id != "L-1" && !id.starts_with('M')).map(|id| (*id).to_owned()).collect())
     }
 
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
@@ -98,6 +110,10 @@ impl Results for Project {
         })
     }
 
+    fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+        self.result(characteristic)
+    }
+
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
         let characteristic = self.characteristic(id).map_err(|_| ResultsError::ResultNotFound)?;
         if characteristic.results.is_empty() {
@@ -111,6 +127,10 @@ impl Results for Project {
         };
         Ok(ResultFacts {
             id: id.to_owned(),
+            digest: fid_types::Digest::from_bytes([0; 32]),
+            part: String::new(),
+            measurement: String::new(),
+            uncertainty_reported: false,
             characteristic,
             value: mm(if id == "B-1" { "n/a" } else { "0.009" }),
             quantity: Some(Quantity::Length),
@@ -118,6 +138,9 @@ impl Results for Project {
             statement: match id {
                 "N-1" | "T-1" => None,
                 "D-1" => Some(stored("uec1_declared.json")),
+                "M-1" => Some(stored("uec1_lpu_marks.json")),
+                "M-2" => Some(marked(ANSWERED, vec![Mark::ReachesBelowZero])),
+                "M-3" => Some(marked("another-binding", vec![])),
                 _ => Some(stored("uec2_lpu.json")),
             },
             missing: Uec0Reason::UMissing,
@@ -168,7 +191,7 @@ impl World {
         let branch = if kind == PrincipalKind::Agent { AGENT_BRANCH } else { MAIN };
         let unanswered = self.unanswered;
         let mut ctx = DecCtx {
-            model_answered: &|_, _| !unanswered,
+            model_answered: &|_, _, binding| !unanswered && binding.is_none_or(|b| b == ANSWERED),
             principal: &principal(kind),
             branch,
             results: &Project,
@@ -434,6 +457,26 @@ fn what_nobody_answers_for_is_flagged_and_not_released() {
     assert!(flags(&w.decide_as("D-1", SIMPLE)).is_empty());
 }
 
+/// D-089: what is doubtful about the inputs of an uncertainty is shown with the decision and holds back its
+/// release, except values below zero. The binding that the statement names is the one that is asked for.
+#[test]
+fn marks_of_the_uncertainty_hold_back_a_release() {
+    let mut w = World::default();
+    let of = |w: &mut World, id: &str| {
+        let d = w.decide(id);
+        let flags: Vec<String> =
+            arr(&d, "flags").iter().map(|f| if let CValue::Str(f) = f { f.clone() } else { panic!() }).collect();
+        let known = |f: &String| Mark::from_wire(f).is_some() || f == "model_not_answered_for";
+        (text(&d, "outcome").to_owned(), yes(&d, "releasable"), flags.into_iter().filter(known).collect::<Vec<_>>())
+    };
+    w.person(CHANGE_RULE, &format!(r#"{{"chars":["M-1","M-2","M-3"],"rule":"{SIMPLE}","reason":"x"}}"#)).unwrap();
+    let conforms = || "CONFORMS".to_owned();
+    let all = ["correlation_not_declared", "reaches_below_zero", "value_uncertainty_unknown"];
+    assert_eq!(of(&mut w, "M-1"), (conforms(), false, all.map(str::to_owned).to_vec()));
+    assert_eq!(of(&mut w, "M-2"), (conforms(), true, vec!["reaches_below_zero".to_owned()]));
+    assert_eq!(of(&mut w, "M-3"), (conforms(), false, vec!["model_not_answered_for".to_owned()]));
+}
+
 #[test]
 fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_a_person() {
     for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
@@ -545,6 +588,10 @@ fn a_change_too_large_for_one_event_is_refused() {
             c.results = (0..60_000).map(|i| format!("{i:0>250}")).collect();
             Ok(c)
         }
+        fn result_beside(&self, characteristic: &str, _: &ResultFacts) -> Result<ResultFacts, ResultsError> {
+            self.result(characteristic)
+        }
+
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Project.result("F-1")
         }
@@ -554,7 +601,7 @@ fn a_change_too_large_for_one_event_is_refused() {
     }
     let (mut rules, mut journal) = (Rules::default(), Journal::default());
     let mut ctx = DecCtx {
-        model_answered: &|_, _| true,
+        model_answered: &|_, _, _| true,
         principal: &principal(PrincipalKind::Human),
         branch: MAIN,
         results: &Many,
@@ -640,7 +687,7 @@ fn an_agent_chooses_rules_on_its_own_branch_only() {
     ] {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
-            model_answered: &|_, _| true,
+            model_answered: &|_, _, _| true,
             principal: &principal(kind),
             branch,
             results: &Project,

@@ -82,7 +82,7 @@ Connects a validated Uncertainty Model version to the characteristics of a plan,
 ## Open questions
 
 - **Every input is named** ([D-088](../../../../decisions/D-088-every-model-input-is-in-the-map.md)): an input that keeps what the model declares is mapped to `model`. AC-1 was corrected; it left out the thermal input, which REQ-002 refuses.
-- **What a mapped value does in propagation** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (proposed, provisional). This leaf only stores the map, and refuses one value for two inputs (`value_used_twice`).
+- **What a mapped value does in propagation** is [D-089](../../../../decisions/D-089-mapped-value-replaces-the-mean.md) (accepted 2026-12-22, provisional). This leaf only stores the map, and refuses a value for an input whose distribution ends at exactly zero (`one_sided_distribution_mapped`) and one value for two inputs (`value_used_twice`).
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
 - Whether adoption should instead be a generic CORE.JRN promotion of the agent branch that contains the model is for CORE to confirm; this leaf keeps an explicit digest-level adoption so the release gate has one fact to check.
 

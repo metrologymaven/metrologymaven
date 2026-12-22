@@ -1,0 +1,9 @@
+{
+  "format": "fid-rail@1",
+  "steps": [
+    {"id": "import", "title": "rail.step.import", "done_when": "type = mesh, point_set", "start": "import.mesh_3mf@1"},
+    {"id": "align", "title": "rail.step.align", "done_when": "type = alignment", "start": "align.run_rps_vector@1"},
+    {"id": "inspect", "title": "rail.step.inspect", "done_when": "type = result and status = CONFORMS, NONCONFORMS, INDETERMINATE, NOT_DECIDABLE", "start": "compare.surface_actual@1"},
+    {"id": "report", "title": "rail.step.report", "done_when": "type = report", "start": "report.create_report@1"}
+  ]
+}

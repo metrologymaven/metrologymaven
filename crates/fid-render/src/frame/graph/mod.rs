@@ -161,6 +161,11 @@ impl WgpuSource {
         self.backends
     }
 
+    /// The instance, to create the surface of a window that its devices present to.
+    pub fn instance(&self) -> Option<&wgpu::Instance> {
+        self.instance.as_ref()
+    }
+
     /// The backends this source never requests.
     pub fn excluded(&self) -> &ProbeExclusions {
         &self.excluded

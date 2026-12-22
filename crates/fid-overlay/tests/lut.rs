@@ -25,6 +25,8 @@ use std::collections::BTreeSet;
 mod common;
 use common::TestDispatch;
 
+/// The colour that no palette has (D-094), not the band around zero.
+const NO_DATA_RGBA: [u8; 4] = [0x30, 0x30, 0x30, 255];
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
 fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned) {
     let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
@@ -50,7 +52,10 @@ fn setup(values: &[f64], status: &[DevStatus], continuous: bool) -> (Lut, Binned
 fn software() -> Option<Renderer> {
     match Renderer::new(true) {
         Ok(r) => Some(r),
-        Err(HeadlessError::NoAdapter) if !cfg!(windows) => None,
+        Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of the colour map").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }
@@ -72,7 +77,7 @@ fn stepped_500_kernel_probes_match_reference_swatches_and_gpu() {
     let swatches =
         [[1, 70, 140, 255], [103, 163, 224, 255], [245, 245, 245, 255], [225, 153, 86, 255], [135, 61, 2, 255]];
     assert_eq!(lut.swatches()[..5], swatches);
-    let expected = |i: usize| if bins.bins[i] == NO_DATA { swatches[2] } else { swatches[bins.bins[i] as usize] };
+    let expected = |i: usize| if bins.bins[i] == NO_DATA { NO_DATA_RGBA } else { swatches[bins.bins[i] as usize] };
     let view = ortho(640, 640);
     let sprites = positions
         .iter()
@@ -116,14 +121,20 @@ fn stepped_500_kernel_probes_match_reference_swatches_and_gpu() {
 
 #[test]
 fn rounded_values_never_override_kernel_outliers_or_no_data() {
+    // The kernel puts a value at the lowest edge into the outer bin; it is not beyond the range.
+    probe_ramp(1., 3);
+    probe_ramp(-1., 0);
+}
+
+fn probe_ramp(side: f64, bin: u16) {
     let end = 0.0004_f64;
     let high = f64::from_bits(end.to_bits() + 1);
     assert!(high > end && f64::from(high as f32) < end);
-    let values = [high, -high, end, 0.];
+    let values = [high, -high, side * end, 0.];
     let mut status = [DevStatus::Valid; 4];
     status[3] = DevStatus::Excluded;
     let (lut, bins) = setup(&values, &status, true);
-    assert_eq!(bins.bins, [4, 0, 3, NO_DATA]);
+    assert_eq!(bins.bins, [4, 0, bin, NO_DATA]);
     let positions = [[-1., 0., 0.], [-0.35, 0., 0.], [0.35, 0., 0.], [1., 0., 0.]];
     let (chunk, material) = lut.continuous(&bins, &positions, &values).unwrap();
     let Some(mut r) = software() else {
@@ -144,9 +155,8 @@ fn rounded_values_never_override_kernel_outliers_or_no_data() {
         )
         .unwrap();
     let palette = lut.swatches();
-    for (i, &base) in
-        [palette[palette.len() - 2], palette[0], palette[palette.len() - 2], [245, 245, 245, 255]].iter().enumerate()
-    {
+    let at_edge = if side > 0. { palette[palette.len() - 2] } else { palette[0] };
+    for (i, &base) in [palette[palette.len() - 2], palette[0], at_edge, NO_DATA_RGBA].iter().enumerate() {
         let mut dark = 0;
         let mut solid = 0;
         for (k, &id) in image.ids.iter().enumerate() {

@@ -164,82 +164,50 @@ fn opt_str(s: Option<&str>) -> CValue {
 
 // ------------------------------------------------------------------ decision
 
-/// Why GDT records `NOT_DECIDABLE` itself (REQ-GDT.CHAR.RECORD-003, -011).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum NotDecidableReason {
-    /// No decision rule is bound to the characteristic.
-    NoRuleBound,
-    /// A rule is bound, but UNC returned no decision.
-    UncNoDecision,
-    /// A rule is bound, but an earlier step changed the shape of the data too much for it.
-    ShapeChanged,
-    /// A rule is bound, but the pose of the data is in doubt or not known.
-    DoubtfulRegistration,
-    /// A rule is bound, but measured points beside the evaluated place are outside the tolerance.
-    PointsOutsideTolerance,
-    /// A rule is bound, but data was removed that this kind of value is not checked against.
-    PointsNotChecked,
-    /// A rule is bound, but too much of the data at the evaluated place was left out.
-    TooFewPointsLeft,
-    /// A rule is bound, but an agent or a script left data out and no person has accepted that.
-    ExclusionNotAccepted,
-    /// A rule is bound, but another face is near and which side the points are on was not measured.
-    SideNotMeasured,
-    /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
-    PointsSwapped,
+/// Makes [`NotDecidableReason`] with its list and its wire names from one table, so that none can be missing.
+macro_rules! reasons {
+    ($($(#[$doc:meta])* $name:ident = $wire:literal,)+) => {
+        /// Why GDT records `NOT_DECIDABLE` itself (REQ-GDT.CHAR.RECORD-003, -011). What it means in plain words
+        /// is in [`fid_types::reason_text`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum NotDecidableReason {
+            $($(#[$doc])* $name,)+
+        }
+
+        impl NotDecidableReason {
+            /// Every reason, in declaration order.
+            pub const ALL: &'static [NotDecidableReason] = &[$(NotDecidableReason::$name),+];
+
+            /// The wire name.
+            pub const fn wire(self) -> &'static str {
+                match self {
+                    $(NotDecidableReason::$name => $wire,)+
+                }
+            }
+        }
+    };
 }
-
-impl NotDecidableReason {
-    /// The wire name.
-    pub const fn wire(self) -> &'static str {
-        match self {
-            NotDecidableReason::NoRuleBound => "no_rule_bound",
-            NotDecidableReason::UncNoDecision => "unc_no_decision",
-            NotDecidableReason::ShapeChanged => "shape_changed",
-            NotDecidableReason::DoubtfulRegistration => "doubtful_registration",
-            NotDecidableReason::PointsOutsideTolerance => "points_outside_tolerance",
-            NotDecidableReason::PointsNotChecked => "points_not_checked",
-            NotDecidableReason::TooFewPointsLeft => "too_few_points_left",
-            NotDecidableReason::ExclusionNotAccepted => "exclusion_not_accepted",
-            NotDecidableReason::SideNotMeasured => "side_not_measured",
-            NotDecidableReason::PointsSwapped => "points_swapped",
-        }
-    }
-
-    /// The reason in one plain sentence.
-    pub const fn sentence(self) -> &'static str {
-        match self {
-            NotDecidableReason::NoRuleBound => "No decision rule is set for this characteristic.",
-            NotDecidableReason::UncNoDecision => "The decision rule gave no decision.",
-            NotDecidableReason::ShapeChanged => {
-                "An earlier step, such as smoothing or meshing, changed the shape of the scan too much for a decision \
-                 at this tolerance."
-            }
-            NotDecidableReason::DoubtfulRegistration => {
-                "It is in doubt or not known how well the scans are placed to each other."
-            }
-            NotDecidableReason::PointsOutsideTolerance => {
-                "The value is within the tolerance, but measured points in line with it are not."
-            }
-            NotDecidableReason::PointsNotChecked => {
-                "An earlier step removed or cut measured data, and this kind of value is not checked against what \
-                 was removed. Measure it on the unprocessed data."
-            }
-            NotDecidableReason::TooFewPointsLeft => {
-                "So many of the measured points at this place were left out that the rest proves nothing."
-            }
-            NotDecidableReason::ExclusionNotAccepted => {
-                "An agent or a script left measured points out, and no person has accepted that."
-            }
-            NotDecidableReason::SideNotMeasured => {
-                "Another face of the part is near this place, and the program only guessed which side the measured \
-                 points are on."
-            }
-            NotDecidableReason::PointsSwapped => {
-                "A measured point is missing on this face and another face has one too many, so that one can belong here."
-            }
-        }
-    }
+reasons! {
+    /// No decision rule is bound to the characteristic.
+    NoRuleBound = "no_rule_bound",
+    /// A rule is bound, but UNC returned no decision.
+    UncNoDecision = "unc_no_decision",
+    /// A rule is bound, but an earlier step changed the shape of the data too much for it.
+    ShapeChanged = "shape_changed",
+    /// A rule is bound, but the pose of the data is in doubt or not known.
+    DoubtfulRegistration = "doubtful_registration",
+    /// A rule is bound, but measured points beside the evaluated place are outside the tolerance.
+    PointsOutsideTolerance = "points_outside_tolerance",
+    /// A rule is bound, but data was removed that this kind of value is not checked against.
+    PointsNotChecked = "points_not_checked",
+    /// A rule is bound, but too much of the data at the evaluated place was left out.
+    TooFewPointsLeft = "too_few_points_left",
+    /// A rule is bound, but an agent or a script left data out and no person has accepted that.
+    ExclusionNotAccepted = "exclusion_not_accepted",
+    /// A rule is bound, but another face is near and which side the points are on was not measured.
+    SideNotMeasured = "side_not_measured",
+    /// A rule is bound, but a point is missing on the evaluated face and one too many on another.
+    PointsSwapped = "points_swapped",
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -174,7 +174,11 @@ fn flag(p: &mut Fields, key: &'static str) -> Result<bool, CommandError> {
 impl Request {
     fn parse(command: &str, mut p: Fields) -> Result<Self, CommandError> {
         let resolved = Resolved::parse(&string(&mut p, "resolved")?)?;
-        let handle = string(&mut p, "root")?;
+        let mut handle = string(&mut p, "root")?;
+        // The short form of a handle, as every command takes it.
+        if let Some(id) = handle.strip_prefix("root:").filter(|id| !id.starts_with("//")) {
+            handle = format!("root://{id}");
+        }
         let root = ExportRoot::parse(&handle)?;
         if root.to_string() != handle {
             return Err(ExportError::RawPathForbidden.into());

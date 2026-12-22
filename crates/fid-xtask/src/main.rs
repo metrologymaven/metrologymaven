@@ -96,6 +96,8 @@ fn main() -> ExitCode {
         Some("kernel-allow") => kernel_allow(&args[1..]),
         Some("datasets-check" | "data") => datasets_check(&args),
         Some("bench") => fid_xtask::bench::cli(&args[1..]),
+        Some("help-gaps") => fid_xtask::help_gaps::cli(&args[1..]),
+        Some("page-run") => fid_xtask::page_run::cli(&args[1..]),
         Some("bots-check") => bots_check(&args[1..]),
         Some("ci-plan") => fid_xtask::ci_plan::cli(&args[1..]),
         Some("bot-blocking") => bot_blocking(&args[1..]),
@@ -189,6 +191,17 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "sign-check" | "presign-digest")) => {
+            fid_xtask::rel::sign::cli(&args[1..])
+        }
+        Some("rel")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("custody-check" | "approvers-check" | "approval-record")
+            ) =>
+        {
+            fid_xtask::rel::custody::cli(&args[1..])
+        }
         Some("rel") if args.get(1).map(String::as_str) == Some("reg-check") => fid_xtask::rel::reg::run(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-plan") => fid_xtask::rel::pkgplan::plan(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-gate") => fid_xtask::rel::pkgplan::gate(&args[2..]),
@@ -229,7 +242,11 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::sbom_complete::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
+            eprintln!("{}", fid_xtask::help_gaps::USAGE);
+            eprintln!("{}", fid_xtask::page_run::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::sign::USAGE);
+            eprintln!("{}", fid_xtask::rel::custody::USAGE);
             eprintln!("{}", fid_xtask::rel::channel::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);

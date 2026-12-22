@@ -13,6 +13,8 @@ on:
       - "crates/fid-xtask/src/rel/pkg/**"
       - "crates/fid-xtask/src/rel/pkg_*"
       - "crates/fid-xtask/src/rel/pkg_*/**"
+      - "crates/fid-xtask/src/page_run.rs"
+      - "docs/cli/first-report.md"
       - "crates/fid-install/**"
       - "Cargo.lock"
       - "fixtures/rel/pkg*/**"
@@ -56,7 +58,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -89,6 +91,10 @@ jobs:
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
           done
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do packaging/linux/page.sh "$image" dist target/debug/fid-xtask; done
       - name: Build the same commit as the next version
         run: &next packaging/next-version.sh dist-next
       - name: Upgrade the real programs to the next version
@@ -183,6 +189,9 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Follow the page for the first report with the installed program
+        shell: pwsh
+        run: ./packaging/windows/page.ps1 -Dist dist -Xtask target/debug/fid-xtask.exe
       - name: Build the same commit as the next version
         run: *next
       - name: Upgrade the real programs to the next version
@@ -233,6 +242,16 @@ jobs:
           smoke "$share/stub" fid-verify fid-verify --self-check
           smoke "$share/dist" fid fid --version
           smoke "$share/dist" fid-verify fid-verify --version
+      - name: Follow the page for the first report with the installed program
+        run: |
+          set -euo pipefail
+          share=$(mktemp -d /tmp/mm-page.XXXXXX)
+          cp -R dist packaging docs target/debug/fid-xtask "$share"
+          chmod -R a+rX "$share"
+          page="$share/docs/cli/first-report.md" folder=/Users/mmsmoke/metrology
+          sudo "$share/fid-xtask" page-run --page "$page" --folder "$folder" --settings
+          cd /tmp
+          sudo -u mmsmoke -H "$share/packaging/macos/page.sh" "$share/dist" "$share/fid-xtask" "$page" "$folder"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:

@@ -151,7 +151,7 @@ pub(super) fn phased(
                 }
             }
             for corners in [[i, i + 2, i + 1], [i + 1, i + 2, i + 3]] {
-                mesh.triangles.push(Triangle { id, corners, colour: stroke.colour });
+                mesh.triangles.push(Triangle { id, corners, colour: stroke.colour, paint: Default::default() });
             }
         }
         cursor += cycle;

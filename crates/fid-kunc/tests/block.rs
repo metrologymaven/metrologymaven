@@ -35,6 +35,7 @@ use fid_kunc::prop::mcm::block::{
     FAIL_BAD_OUTPUT, FAIL_NON_FINITE,
 };
 use fid_kunc::prop::mcm::McmError;
+use fid_kunc::prop::Estimates;
 use fid_num::{f, rng};
 use fid_types::Digest;
 
@@ -1029,4 +1030,67 @@ fn block_bytes_are_pinned_per_target() {
         std::fs::write(format!("{FIX}crate_bits.txt"), &text).unwrap();
     }
     assert_eq!(text, String::from_utf8(read("crate_bits.txt")).unwrap());
+}
+
+// ------------------------------------------------------------------ given estimates
+
+/// The plan at the expectations is the plan of the model, to the byte. At other estimates every draw is
+/// moved, the plan names the estimates, and the model stays the stored one.
+#[test]
+fn a_plan_at_estimates() {
+    let k = Kernel::compiled().build();
+    let v = chain3();
+    let plan = SamplingPlan::new(&v).unwrap();
+    let means = Estimates::of_means(&v).unwrap();
+    let same = SamplingPlan::at(&v, &means).unwrap();
+    assert_eq!((same.canonical_json(), same.digest()), (plan.canonical_json(), plan.digest()));
+    let model = BlockModel::prepare(&v, &manifest(), &k).unwrap();
+    let block = |plan: &SamplingPlan| run_block(&model, plan, &spec_for(&v, plan, 7, 0, 200)).unwrap();
+    assert_eq!(canon(&block(&same)), canon(&block(&plan)));
+
+    let x: Vec<f64> = means.values().iter().map(|x| x + 0.5).collect();
+    let every = |x: &[f64]| Estimates::new(&v, &x.iter().map(|x| Some(*x)).collect::<Vec<_>>()).unwrap();
+    let moved = SamplingPlan::at(&v, &every(&x)).unwrap();
+    // Mapped to the expectation is mapped as well.
+    assert_ne!(SamplingPlan::at(&v, &every(means.values())).unwrap().digest(), plan.digest());
+    assert_eq!(moved.model_digest(), v.model().digest());
+    assert_ne!(moved.digest(), plan.digest());
+    let bits: Vec<String> = x.iter().map(|x| format!("\"{:016x}\"", x.to_bits())).collect();
+    let doc = std::str::from_utf8(moved.canonical_json()).unwrap();
+    assert!(doc.contains(&format!("\"estimates\":[{}]", bits.join(","))), "{doc}");
+    assert_ne!(canon(&block(&moved)), canon(&block(&plan)));
+    // A block of the one plan is not run with the other.
+    let wrong = run_block(&model, &moved, &spec_for(&v, &plan, 7, 0, 10)).unwrap_err();
+    assert_eq!(wrong, McmError::BlockSpecMismatch { field: "inputs_digest" });
+    let other = fixture_model("linear2.json");
+    let e = SamplingPlan::at(&other, &means).unwrap_err();
+    assert_eq!(e, McmError::BlockSpecMismatch { field: "estimates" });
+}
+
+/// The draws themselves: of a rectangular input alone, and of two correlated ones, each is the draw of the
+/// stored distribution plus the difference.
+#[test]
+fn a_draw_moves_by_the_difference() {
+    let k = Kernel::compiled().build();
+    for v in [
+        fixture_model("linear2.json"),
+        valid(&UncertaintyModel::new(correlated(input("v", Distribution::rect(m(-1.0), m(2.0)).unwrap()))).unwrap()),
+    ] {
+        let means = Estimates::of_means(&v).unwrap();
+        let model = BlockModel::prepare(&v, &manifest(), &k).unwrap();
+        let sum = |e: &Estimates| {
+            let plan = SamplingPlan::at(&v, e).unwrap();
+            run_block(&model, &plan, &spec_for(&v, &plan, 3, 0, 100)).unwrap().values.remove(0)
+        };
+        let before = sum(&means);
+        // The operators are linear, so moving one input moves every output by the same amount.
+        for i in 0..means.values().len() {
+            let mut x = vec![None; means.values().len()];
+            x[i] = Some(means.values()[i] + 1024.0);
+            let after = sum(&Estimates::new(&v, &x).unwrap());
+            let by = after[0] - before[0];
+            assert!(by.abs() > 1.0, "input {i}: {by}");
+            assert!(after.iter().zip(&before).all(|(a, b)| (a - b - by).abs() < 1e-9), "input {i}");
+        }
+    }
 }

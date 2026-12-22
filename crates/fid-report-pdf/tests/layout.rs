@@ -199,28 +199,47 @@ fn ac5_clipping_one_frame_preserves_the_other_boxes_and_reports_its_id() {
     assert!(encoded.contains(r#""block":"fixed","code":"report.block_overflow""#));
 }
 
+/// REQ-007: a frame that would cut a value or its note refuses the text. The value would stay on the page
+/// and "claimed" or "provisional" would not.
 #[test]
 fn frame_height_is_compared_to_full_line_height_including_label_notes() {
-    let measured = value("5.123", "mm", &[], &["claimed"]);
-    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"value","value":{measured}}}]}}"#);
-    let at_height = |height| {
-        let measured = framed(block("value", "text", &payload), 0, 0, 8_000, height);
-        laid(&report(&[&[measured]]), &Setup::default()).unwrap()
+    let text_of = |labels: &[&str]| {
+        let measured = value("5.123", "mm", &[], labels);
+        format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"value","value":{measured}}}]}}"#)
+    };
+    let payload = text_of(&["claimed"]);
+    let at = |payload: &str, height| {
+        let measured = framed(block("value", "text", payload), 0, 0, 8_000, height);
+        laid(&report(&[&[measured]]), &Setup::default())
     };
     // A body line plus a small note uses 4,800 + 3,100 micrometres.
-    let exact = at_height(790);
+    let exact = at(&payload, 790).unwrap();
     assert!(exact.warnings.is_empty());
     assert_eq!(shown(&exact.pages[0]), ["5.123 mm [a]", "[a] claimed"]);
     sound(&exact, &PageSetup::default());
+    assert_eq!(shown(&at(&text_of(&[]), 480).unwrap().pages[0]), ["5.123 mm"]);
+    let provisional = text_of(&["provisional"]);
+    for (payload, height) in [(&payload, 100), (&payload, 480), (&payload, 789), (&provisional, 480)] {
+        match at(payload, height).unwrap_err() {
+            LayoutError::UnsupportedBlock { block, reason } => {
+                assert_eq!(block, "value");
+                assert_eq!(reason, "the text has a value and does not fit into its designer frame");
+            }
+            other => panic!("{other}"),
+        }
+    }
+    let err = at(&text_of(&[]), 479).unwrap_err();
+    assert!(matches!(err, LayoutError::UnsupportedBlock { block, .. } if block == "value"));
+
+    // Text without a value is clipped, and partly visible ink stays even if the baseline is below the clip.
     for height in [100, 345, 480, 789] {
-        let layout = at_height(height);
-        let b = placed(&layout.pages[0], "value");
-        assert_eq!(b.rect.height, height * 10);
-        assert!(b.clip);
-        assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "value".into() }]);
-        // Preserve partially visible ink even if the baseline is below the clip.
+        let clipped = framed(words("words", "first\\nsecond"), 0, 0, 8_000, height);
+        let layout = laid(&report(&[&[clipped]]), &Setup::default()).unwrap();
+        let b = placed(&layout.pages[0], "words");
+        assert_eq!((b.rect.height, b.clip), (height * 10, true));
+        assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "words".into() }]);
         if height <= 480 {
-            assert_eq!(shown(&layout.pages[0]), ["5.123 mm [a]"]);
+            assert_eq!(shown(&layout.pages[0]), ["first"]);
         }
     }
     // Framing must not bypass validation of a missing labels member.
@@ -395,6 +414,23 @@ fn frame_width_controls_wrapping_and_missing_glyphs_keep_their_block() {
     assert_eq!(placed(page, "wide").items.len(), 1);
     assert!(page.boxes.iter().all(|b| b.clip));
     assert_eq!(layout.warnings, [LayoutWarning::GlyphMissing { block: "glyph".into(), code_point: 0x4e2d }]);
+    // The text about it touches no frame.
+    assert_eq!(layout.pages.len(), 2);
+    assert!(shown(&layout.pages[1]).join(" ").contains("a box stands for each of them: U+4E2D."));
+}
+
+/// The page sends nobody to the HTML export for a character that it does not show either.
+#[test]
+fn the_text_about_boxes_says_what_another_export_shows() {
+    for (text, says) in [
+        ("\u{4e2d}", "U+4E2D. The HTML export shows them."),
+        (r"a\tb\u202e", "U+0009, U+202E. They control how a text is set and are no letters or signs."),
+        (r"a\t\u4e2d", "U+0009, U+4E2D. The HTML export shows them, except those that only control how a text is set."),
+    ] {
+        let layout = lay(&report(&[&[words("w", text)]]));
+        let page = shown(&layout.pages[0]).join(" ");
+        assert!(page.contains(says), "{text:?}: {page}");
+    }
 }
 
 #[test]
@@ -1050,6 +1086,15 @@ fn a_table_can_start_anywhere() {
     }
 }
 
+/// A table of facts has no titles, and no empty row in their place.
+#[test]
+fn a_table_without_titles_starts_with_its_first_row() {
+    let rows = [vec!["Signed".to_owned(), "No".to_owned()]];
+    let height = |titles: &[&str]| placed(&lay(&report(&[&[table("t", titles, &rows)]])).pages[0], "t").rect.height;
+    let (without, with) = (height(&["", ""]), height(&["Fact", "Value"]));
+    assert!(without > 0 && with - without > 3_000, "{without} {with}");
+}
+
 /// Each kind of uncertainty is shown, and what is unknown is refused.
 #[test]
 fn every_kind_of_cell_is_shown_or_refused() {
@@ -1063,7 +1108,8 @@ fn every_kind_of_cell_is_shown_or_refused() {
         laid(&report(&[&[block("t", "table", &table)]]), &Setup::default()).map(|l| shown(&l.pages[0]))
     };
     let shown_with = |kind: &str, text: &str| of(&format!(r#"{{"kind":"{kind}","text":"{text}"}}"#)).unwrap();
-    assert!(shown_with("uncertainty_not_evaluated", "not evaluated").contains(&"not evaluated".to_owned()));
+    assert!(shown_with("uncertainty_not_evaluated", "not evaluated")
+        .contains(&"Uncertainty of every value: not evaluated.".to_owned()));
     assert!(shown_with("uncertainty_class", "UEC-3").contains(&"UEC-3".to_owned()));
     for unknown in [r#"{"kind":"new","text":"x"}"#, r#"{"text":"x"}"#, r#""x""#, r#"{"kind":"uncertainty"}"#] {
         assert!(matches!(of(unknown), Err(LayoutError::UnsupportedBlock { .. })), "{unknown}");

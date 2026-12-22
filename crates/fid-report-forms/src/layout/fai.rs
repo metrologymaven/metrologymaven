@@ -7,8 +7,8 @@
 //! revision and clause numbers (`AS9102 Rev C`). Zero floating-point types or arithmetic.
 
 use crate::layout::map::{
-    resolve_form_field_block, Citation, FieldMap, FormFieldPayload, FormKind, FormLayoutInfo, FormLayoutRegistry,
-    FormNumericFormatter, FormTemplateEntry, LayoutError, ResolvedFormFieldValue, FORM_FIELD_KIND,
+    printed, resolve_form_field_block, Citation, FieldMap, FormFieldPayload, FormKind, FormLayoutInfo,
+    FormLayoutRegistry, FormNumericFormatter, FormTemplateEntry, LayoutError, ResolvedFormFieldValue, FORM_FIELD_KIND,
 };
 use fid_canon::{digest_bytes as canon_sha256, parse_with_limits, to_canonical_bytes, CValue};
 use fid_report::bind::{FieldId, FieldSource, FieldValue};
@@ -240,7 +240,7 @@ pub fn resolve_fai_form(
                     let rf = resolve_form_field_block(block.id(), &payload, &field_map, sources, formatter)?;
                     let rendered = match rf.value {
                         ResolvedFormFieldValue::Text(t) => t.untrusted_value().as_str().to_string(),
-                        ResolvedFormFieldValue::Formatted(vt) => vt.text().canonical.to_string(),
+                        ResolvedFormFieldValue::Formatted(vt) => printed(&vt),
                         ResolvedFormFieldValue::Missing => {
                             warnings.push(rf.field_id.as_str().to_string());
                             NOT_PROVIDED.to_string()
@@ -276,9 +276,7 @@ pub fn resolve_fai_form(
                             let cell_str = match row.get(&col_fid) {
                                 None => NOT_PROVIDED.to_string(),
                                 Some(FieldValue::Text(t)) => t.untrusted_value().as_str().to_string(),
-                                Some(FieldValue::Result(id)) => {
-                                    formatter.format_result(id)?.text().canonical.to_string()
-                                }
+                                Some(FieldValue::Result(id)) => printed(&formatter.format_result(id)?),
                             };
                             out_row.insert(col.clone(), cell_str);
                         }
