@@ -53,6 +53,24 @@ pub const UNCERTAINTY_REEXPRESSED: &str = "step_uncertainty_reexpressed";
 /// Relative difference above which a conversion-based length unit's file factor is
 /// reported (REQ-IO.CAD.STEP.HDR-002).
 pub const LENGTH_FACTOR_TOLERANCE: f64 = 1e-12;
+/// Relative difference up to which a conversion-based unit's file factor is that of a known unit,
+/// written with fewer digits. The survey foot differs from the foot by twice as much.
+pub const LENGTH_FACTOR_ROUNDING: f64 = 1e-6;
+/// The names of conversion-based length units (REQ-IO.CAD.STEP.HDR-006).
+const LENGTH_NAMES: &[(&str, StepLengthUnit)] = &[
+    ("INCH", StepLengthUnit::In),
+    ("FOOT", StepLengthUnit::Ft),
+    ("METRE", StepLengthUnit::M),
+    ("METER", StepLengthUnit::M),
+    ("CENTIMETRE", StepLengthUnit::Cm),
+    ("CENTIMETER", StepLengthUnit::Cm),
+    ("MILLIMETRE", StepLengthUnit::Mm),
+    ("MILLIMETER", StepLengthUnit::Mm),
+    ("MICROMETRE", StepLengthUnit::Um),
+    ("MICROMETER", StepLengthUnit::Um),
+    ("NANOMETRE", StepLengthUnit::Nm),
+    ("NANOMETER", StepLengthUnit::Nm),
+];
 /// Relative difference above which a conversion-based degree's file factor is reported.
 pub const ANGLE_FACTOR_TOLERANCE: f64 = 1e-6;
 /// The f64 nearest to pi/180, the radians in one degree.
@@ -293,6 +311,8 @@ pub enum WarningDetail {
     /// A conversion-based unit's file factor was replaced by the exact one, written as a
     /// decimal (`0.0254`, `0.3048`) or `pi/180`.
     ExactFactor(&'static str),
+    /// The name of the unit is not known; its factor is that of this unit.
+    ByFactor(StepLengthUnit),
     /// An override moved a context's uncertainty from the file's unit to the effective one.
     Reexpressed {
         /// The file's unit.
@@ -309,7 +329,7 @@ pub enum WarningDetail {
 pub struct HeaderWarning {
     /// The conversion-based unit's entity number, or the context's for a re-expression.
     pub entity: u64,
-    /// `length_factor_mismatch`, `angle_factor_mismatch` or [`UNCERTAINTY_REEXPRESSED`].
+    /// `length_factor_mismatch`, `angle_factor_mismatch`, `length_unit_by_factor` or [`UNCERTAINTY_REEXPRESSED`].
     pub code: &'static str,
     /// The authored factor or uncertainty token of the file.
     pub authored: Arc<str>,
@@ -428,6 +448,17 @@ pub enum HeaderError {
         /// The unit's (or context's) entity number.
         entity: u64,
     },
+    /// A conversion-based length unit whose name says another unit than its factor.
+    UnitContradiction {
+        /// The unit's entity number.
+        entity: u64,
+        /// The name as written.
+        name: UntrustedText,
+        /// The factor as written.
+        factor: Arc<str>,
+        /// The unit that the factor is given in.
+        base: StepLengthUnit,
+    },
     /// The header or a unit structure breaks the rules this reader checks.
     Malformed {
         /// The instance concerned, if any.
@@ -452,6 +483,7 @@ impl HeaderError {
             HeaderError::UnitRequired { .. } => "unit_required",
             HeaderError::UnitConflict { .. } => "unit_conflict",
             HeaderError::UnitUnsupported { .. } => "step_unit_unsupported",
+            HeaderError::UnitContradiction { .. } => "step_unit_contradiction",
             HeaderError::Malformed { .. } => "malformed",
             HeaderError::LimitExceeded { .. } => "limit_exceeded",
         }
@@ -462,7 +494,7 @@ impl HeaderError {
         match self {
             HeaderError::UnitRequired { context } => *context,
             HeaderError::UnitConflict { context } => Some(*context),
-            HeaderError::UnitUnsupported { entity } => Some(*entity),
+            HeaderError::UnitUnsupported { entity } | HeaderError::UnitContradiction { entity, .. } => Some(*entity),
             HeaderError::Malformed { entity, .. } => *entity,
             HeaderError::SchemaUnsupported { .. } | HeaderError::LimitExceeded { .. } => None,
         }
@@ -476,6 +508,10 @@ impl fmt::Display for HeaderError {
             HeaderError::SchemaUnsupported { raw } => {
                 let shown = raw.as_display().to_string();
                 write!(f, ": \"{}\"", shown.replace('"', "\\\""))
+            }
+            HeaderError::UnitContradiction { entity, name, factor, base } => {
+                let name = name.as_display().to_string().replace('"', "\\\"");
+                write!(f, ": the unit #{entity} is named \"{name}\", but the file gives it {factor} {}", base.symbol())
             }
             HeaderError::LimitExceeded { bound, value } => write!(f, ": bound {} = {value}", bound.as_str()),
             HeaderError::Malformed { entity: Some(n), reason } => write!(f, ": {reason} (#{n})"),
@@ -789,13 +825,6 @@ impl<'f> Walk<'f> {
                     _ => return Err(bad(Some(base_n), "conversion_base_not_si")),
                 };
                 if up.is_length {
-                    let unit = if word.eq_ignore_ascii_case("INCH") {
-                        StepLengthUnit::In
-                    } else if word.eq_ignore_ascii_case("FOOT") {
-                        StepLengthUnit::Ft
-                    } else {
-                        return Err(HeaderError::UnitUnsupported { entity: n });
-                    };
                     let base_unit = match base {
                         Kind::Length(u) => u,
                         _ => return Err(bad(Some(n), "conversion_base_kind")),
@@ -803,15 +832,33 @@ impl<'f> Walk<'f> {
                     if value <= 0.0 {
                         return Err(bad(Some(factor), "conversion_factor_not_positive"));
                     }
-                    let exact = unit.factor_m();
-                    if relative_difference(value * base_unit.factor_m(), exact) > LENGTH_FACTOR_TOLERANCE {
-                        self.warnings.insert(HeaderWarning {
-                            entity: n,
-                            code: "length_factor_mismatch",
-                            authored,
-                            detail: WarningDetail::ExactFactor(unit.factor_decimal()),
-                            offset: inst.offset,
-                        });
+                    let file_factor = value * base_unit.factor_m();
+                    let off = |u: StepLengthUnit| relative_difference(file_factor, u.factor_m());
+                    let mut warn = |code, detail| {
+                        let authored = Arc::clone(&authored);
+                        self.warnings.insert(HeaderWarning { entity: n, code, authored, detail, offset: inst.offset });
+                    };
+                    let named = LENGTH_NAMES.iter().find(|(name, _)| word.eq_ignore_ascii_case(name));
+                    let unit = if let Some(&(_, unit)) = named {
+                        if off(unit) > LENGTH_FACTOR_ROUNDING {
+                            let name = name.to_untrusted();
+                            return Err(HeaderError::UnitContradiction {
+                                entity: n,
+                                name,
+                                factor: authored,
+                                base: base_unit,
+                            });
+                        }
+                        unit
+                    } else {
+                        let by_factor =
+                            LENGTH_NAMES.iter().map(|&(_, u)| u).find(|&u| off(u) <= LENGTH_FACTOR_ROUNDING);
+                        let Some(unit) = by_factor else { return Err(HeaderError::UnitUnsupported { entity: n }) };
+                        warn("length_unit_by_factor", WarningDetail::ByFactor(unit));
+                        unit
+                    };
+                    if off(unit) > LENGTH_FACTOR_TOLERANCE {
+                        warn("length_factor_mismatch", WarningDetail::ExactFactor(unit.factor_decimal()));
                     }
                     Ok(Kind::Length(unit))
                 } else {
@@ -1336,6 +1383,14 @@ impl StepHeaderInfo {
             let detail = match w.detail {
                 WarningDetail::ExactFactor(exact) => {
                     format!("#{}: file factor {} replaced by exact {}", w.entity, w.authored, exact)
+                }
+                WarningDetail::ByFactor(unit) => {
+                    format!(
+                        "#{}: unit with an unknown name read as {} by its factor {}",
+                        w.entity,
+                        unit.symbol(),
+                        w.authored
+                    )
                 }
                 WarningDetail::Reexpressed { from, to } => format!(
                     "#{}: uncertainty {} re-expressed from {} to {} (unit override)",
