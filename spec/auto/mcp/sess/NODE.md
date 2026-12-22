@@ -57,7 +57,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **REQ-AUTO.MCP.SESS-013** When a long-running command is called by revision 2026-07-28 and no extension says otherwise, the server shall answer the request with its final result, after progress notifications if the client supplied a progress token.
 - **REQ-AUTO.MCP.SESS-014** When a client opens `subscriptions/listen`, the server shall acknowledge it with the notification types it honours, which are none; if 16 are open, then it shall answer a further one with -32602.
 - **REQ-AUTO.MCP.SESS-015** When a client cancels a call by revision 2026-07-28 whose command the bus runs as a job, the server shall request cancellation of that job.
-- **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next tool result shall carry a warning that names its command and its journal entry or request.
+- **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next result of a call that reaches the bus shall carry a warning that names its command and its journal entry or request.
 
 ## Acceptance criteria
 
