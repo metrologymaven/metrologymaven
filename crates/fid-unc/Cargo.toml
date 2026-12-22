@@ -21,6 +21,8 @@ fid-kci = { path = "../fid-kci" }
 # Uncertainty Model types, canonical form, digest and validation (UNC.MODEL.GRAPH.SCHEMA,
 # UNC.MODEL.GRAPH.CHECK). Layer kernel.
 fid-kunc = { path = "../fid-kunc" }
+# Exact decimals of values and limits (KRN.NUM.CMP). Layer num.
+fid-num = { path = "../fid-num" }
 # Command declarations through the registry macros (CORE.REG.DEF.MACRO). Layer model.
 fid-registry = { path = "../fid-registry" }
 # Exact-replay outcome classes (CORE.RPL). Layer engine.
