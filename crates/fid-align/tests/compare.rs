@@ -39,10 +39,14 @@ fn every_pair_matches_the_exact_reference() {
     let doc = fid_canon::parse(&std::fs::read(file).unwrap()).unwrap();
     let V::Arr(cases) = at(&doc, "cases") else { panic!() };
     assert_eq!(cases.len(), 11);
+    let mut bits = Vec::new();
     for c in cases {
         let V::Str(name) = at(c, "name") else { panic!() };
         let (a, b) = (side(at(c, "a")), side(at(c, "b")));
         let got = compare(&a, &b, vec3(at(c, "at"))).unwrap();
+        let numbers = got.translation_m.into_iter().chain([got.translation_length_m, got.rotation_angle_rad]);
+        let numbers = numbers.chain(got.rotation_axis.into_iter().flatten()).chain(got.scale_ratio);
+        bits.extend(numbers.flat_map(f64::to_le_bytes));
         let near = |x: f64, y: f64, what: &str| {
             let tol = 1e-15 + 1e-15 * y.abs();
             assert!((x - y).abs() <= tol, "{name} {what}: {x:e} is not {y:e}, off by {:e}", (x - y).abs());
@@ -76,6 +80,11 @@ fn every_pair_matches_the_exact_reference() {
     assert_eq!(
         compare(&Transform::IDENTITY, &Transform::IDENTITY, [f64::NAN, 0., 0.]).unwrap_err().code(),
         "nan_input"
+    );
+    // AC-5: written on x86-64, checked on aarch64 too.
+    assert_eq!(
+        fid_canon::digest_bytes(&bits).to_string(),
+        "sha256:fb321a9d5ac9c04179fddc8ae03ab35da8fff033a112b8ba88101ce3040c6816"
     );
 }
 

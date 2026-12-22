@@ -305,6 +305,16 @@ impl Elements {
         }
     }
 
+    /// The element whose points a feature was fitted to; `None` for anything that is no fit.
+    pub(super) fn fitted_to(&self, view: &dyn StateView, r: &fid_align::ElementRef) -> Option<Uuid> {
+        let entity = view.entity(&EntityId::new(r.digest.as_str()).ok()?)?;
+        let V::Obj(o) = entity.body else { return None };
+        if entity.kind != FEATURE_VALUE_KIND {
+            return None;
+        }
+        o.get("input").and_then(|i| text(i, "element")).and_then(|s| Uuid::parse(s).ok())
+    }
+
     /// How a definition finds `id` again: by name and type, or by its ID when it is not in the tree.
     pub(super) fn describe(&self, view: &dyn StateView, id: &Uuid) -> Option<Selector> {
         let tree = self.tree(view).ok()?;

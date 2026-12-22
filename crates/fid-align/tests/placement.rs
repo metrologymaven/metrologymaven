@@ -300,3 +300,101 @@ fn a_run_can_be_repeated() {
     w.execute("align.delete_alignment@1", None, &json(&format!(r#"{{"alignment":"{}","mode":"cascade"}}"#, first)))
         .unwrap();
 }
+
+/// What keeps a rough parent's place in some direction is rough: locks, a working plane, open directions.
+#[test]
+fn what_is_held_at_a_rough_place_is_rough() {
+    let s = sources();
+    let mut w = Workspace::default();
+    let find = |c: &str| calls().into_iter().find(|(command, _)| *command == c).unwrap().1;
+    let quick = format!(r#"{{{},"preset":"quick"}}"#, find(PICK_PAIRS));
+    w.run_solver(PICK_PAIRS, Some(key(1)), &json(&quick), &s, ACTOR).unwrap();
+    let one = format!(r#"{{"measured":"{}","nominal":"{}","priority":1}}"#, key(0x20), key(0x30));
+    let (fit, pairs, planes) = (find(BESTFIT_CMD), find(RUN_POINT_PAIRS), find(FEATURES_CMD));
+    let below = [
+        (BESTFIT_CMD, fit.clone(), false),
+        (BESTFIT_CMD, format!(r#"{fit},"dof_locks":["tx"]"#), true),
+        (RUN_POINT_PAIRS, format!(r#"{pairs},"dof_locks":["rz"]"#), true),
+        (FEATURES_CMD, format!(r#"{planes},"dof_locks":["tz"]"#), true),
+        (ELEMENTS_CMD, find(ELEMENTS_CMD), false),
+        (ELEMENTS_CMD, format!(r#""pairs":[{one}]"#), true),
+    ];
+    for (n, (command, p, rough)) in below.into_iter().enumerate() {
+        let k = 0x40 + n as u8;
+        let call = json(&format!(r#"{{{p},"parent":"{}"}}"#, key(1)));
+        w.run_solver(command, Some(key(k)), &call, &s, ACTOR).unwrap();
+        assert_eq!(w.is_coarse(key(k)), rough, "{command} {p}");
+    }
+    // Without a parent there is nothing rough to hold.
+    w.run_solver(BESTFIT_CMD, Some(key(0x50)), &json(&format!(r#"{{{fit},"dof_locks":["tx"]}}"#)), &s, ACTOR).unwrap();
+    assert!(!w.is_coarse(key(0x50)));
+}
+
+/// Deleting an alignment does not clean what was made from it: a frame keeps its doubt, and a matrix that
+/// moves up keeps its roughness.
+#[test]
+fn a_doubt_outlives_the_alignment_it_comes_from() {
+    let s = sources();
+    let mut w = Workspace::default();
+    let find = |c: &str| calls().into_iter().find(|(command, _)| *command == c).unwrap().1;
+    // One iteration is not enough: not_converged.
+    let cut = format!(r#"{{{},"max_iterations":1}}"#, find(BESTFIT_CMD));
+    w.run_solver(BESTFIT_CMD, Some(key(1)), &json(&cut), &s, ACTOR).unwrap();
+    assert_eq!(w.model.get(&key(1)).unwrap().status().as_str(), "not_converged");
+    let quick = format!(r#"{{{},"preset":"quick"}}"#, find(PICK_PAIRS));
+    w.run_solver(PICK_PAIRS, Some(key(2)), &json(&quick), &s, ACTOR).unwrap();
+    matrix(&mut w, 3, "\"5\"", Some(2));
+    matrix(&mut w, 4, "\"5\"", None);
+    let frame = |w: &mut Workspace, n: u8, p: String| {
+        w.execute("align.create_frame@1", Some(key(n)), &json(&format!(r#"{{"name":"f{n}",{p}}}"#))).unwrap();
+    };
+    frame(&mut w, 0x60, format!(r#""mode":"from_alignment","source":"{}""#, key(1)));
+    frame(&mut w, 0x61, format!(r#""mode":"nested","parent_alignment":"{}""#, key(2)));
+    frame(&mut w, 0x62, format!(r#""mode":"nested","parent_frame":"{}""#, key(0x60)));
+    frame(&mut w, 0x63, format!(r#""mode":"from_alignment","source":"{}""#, key(4)));
+    let doubt = |w: &Workspace| {
+        [0x60, 0x61, 0x62, 0x63].map(|n| {
+            let d = w.frame_doubt(key(n));
+            (d.status.map(|s| s.as_str()), d.coarse)
+        })
+    };
+    let bad = Some("not_converged");
+    let expected = [(bad, false), (None, true), (bad, false), (None, false)];
+    assert_eq!(doubt(&w), expected);
+    let delete = |w: &mut Workspace, n: u8, mode: &str| {
+        let p = format!(r#"{{"alignment":"{}","mode":"{mode}"}}"#, key(n));
+        w.execute("align.delete_alignment@1", None, &json(&p)).unwrap();
+    };
+    delete(&mut w, 1, "reject");
+    delete(&mut w, 2, "re_parent");
+    delete(&mut w, 4, "reject");
+    assert_eq!(doubt(&w), expected, "the frames know it still");
+    assert!(w.is_coarse(key(3)), "the matrix is where the rough alignment had it");
+}
+
+/// A run below a parent from a build that stored the root pose as a relative one is not usable any more.
+#[test]
+fn a_misplaced_run_of_an_earlier_build_is_outdated() {
+    let s = sources();
+    let mut w = Workspace::default();
+    matrix(&mut w, ROUGH, "\"250\"", None);
+    for (n, (command, p)) in calls().into_iter().enumerate() {
+        if ![RUN_321, PICK_PAIRS, RUN_POINT_PAIRS].contains(&command) {
+            continue;
+        }
+        let k = 0x40 + n as u8;
+        let mut live = w.clone();
+        live.run_solver(command, Some(key(k)), &json(&format!(r#"{{{p},"parent":"{}"}}"#, key(ROUGH))), &s, ACTOR)
+            .unwrap();
+        for old in [false, true] {
+            let V::Obj(mut event) = parse(live.journal().last().unwrap()).unwrap() else { panic!() };
+            if let (true, Some(V::Obj(result))) = (old, event.get_mut("result")) {
+                result.remove("root_transform").unwrap();
+            }
+            let mut opened = w.clone();
+            opened.restore_run(&fid_canon::to_canonical_bytes(&V::Obj(event)).unwrap()).unwrap();
+            let status = opened.model.get(&key(k)).unwrap().status().as_str();
+            assert_eq!(status, if old { "outdated" } else { "ok" }, "{command}");
+        }
+    }
+}

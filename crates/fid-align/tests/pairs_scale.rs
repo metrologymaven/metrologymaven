@@ -87,7 +87,7 @@ fn every_scale_is_recovered_and_recorded() {
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
         digest_bytes(&all).to_string(),
-        "sha256:53d5b1ed0be6fafe669ebe288a06728bc1df07340094d1d6a84c6744bac80efa"
+        "sha256:0603e665a99607cc98377b16285cbb51c6ef412a3383f6a9986fe6658f3d2a0d"
     );
 }
 

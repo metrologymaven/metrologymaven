@@ -127,10 +127,14 @@ fn a_lower_level_disturbs_no_higher_one() {
         assert!((a - b).abs() <= 1e-12, "{a:e} {b:e}");
     }
     let two = solve(&all[..2], KeepParent);
-    for (a, b) in deviations(&all[1], &two.pose).iter().zip(deviations(&all[1], &three.pose)) {
-        // The turn about the nominal axis takes the noise of the measured axis along.
-        assert!((a - b).abs() <= 2e-5, "{a:e} {b:e}");
+    // The turn about the nominal axis takes the residual offset and tilt of the measured axis round with it
+    // (D-085). Their lengths stay.
+    let (a, b) = (deviations(&all[1], &two.pose), deviations(&all[1], &three.pose));
+    for pair in [0, 2] {
+        let length = |d: &[f64]| d[pair].hypot(d[pair + 1]);
+        assert!((length(&a) - length(&b)).abs() <= 1e-12, "{a:?} {b:?}");
     }
+    assert!(a[2].hypot(a[3]) > 1e-6, "the measured axis has a tilt to carry");
     assert_eq!(dofs(&three), [(3, 3, false), (4, 2, false), (3, 1, false)]);
     assert!(near(&three.pose, &planted(&doc), 5e-4), "{:?}", three.pose);
     assert!(!near(&two.pose, &three.pose, 1e-3), "the point turns the part");
@@ -263,7 +267,7 @@ fn the_command_records_the_degrees_of_freedom() {
     assert_eq!(again.journal(), w.journal());
     assert_eq!(
         digest_bytes(&w.journal()[0]).to_string(),
-        "sha256:fc4d56a6010c32024de1e5a53833fb3a3716b576b4218925d92d175da15e0e4b"
+        "sha256:c3e02b6932515cb4de99a5c2da2eaef094f2f51d762eceeb585f707b4c408edb"
     );
 
     // AC-2 and the refusals of the command.
@@ -372,4 +376,14 @@ fn a_part_with_errors_keeps_what_the_higher_level_reached() {
         accumulate(&features, KeepParent).unwrap().free_count()
     };
     assert_eq!((free(0.0), free(1e-6)), (1, 0));
+
+    // A nominal axis that a file rounds to 1e-7 rad counts like that too, and the result warns.
+    let doc = file("plane_cyl_point");
+    let mut rounded = pairs(&doc, "pairs");
+    if let N::Cylinder { axis, .. } = &mut rounded[1].pair.nominal {
+        *axis = [1e-7, 0., 1.];
+    }
+    let out = solve(&rounded, KeepParent);
+    assert_eq!((dofs(&out)[2].1, out.warnings.as_slice()), (0, &["near_rank_threshold"][..]));
+    assert!(solve(&pairs(&doc, "pairs"), KeepParent).warnings.is_empty());
 }

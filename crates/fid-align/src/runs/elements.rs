@@ -126,6 +126,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("not_converged_level".into(), out.stopped_level().map_or(V::Null, |l| V::Num(f64::from(l)))),
         ("components".into(), V::Arr(out.labels.iter().map(|l| text(l.as_str())).collect())),
         ("record_digest".into(), text(value_digest(&record)?.as_str())),
+        ("warnings".into(), V::Arr(out.warnings.iter().map(|w| text(w)).collect())),
         ("record".into(), record),
     ]);
     Ok(Solved {

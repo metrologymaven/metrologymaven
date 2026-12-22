@@ -99,6 +99,33 @@ impl Run {
         }
     }
 }
+/// The event with which an earlier build saved the only run of `w`.
+fn old_save(w: &Workspace, params: &str) -> Vec<u8> {
+    let a = w.model.iter().next().unwrap();
+    let V::Obj(run) = parse(&w.journal()[0]).unwrap() else { panic!() };
+    let text = |t: &str| V::Str(t.into());
+    let mut definition = std::collections::BTreeMap::from([
+        ("name".to_string(), text("typed")),
+        ("command".into(), run["command"].clone()),
+        ("algorithm".into(), text(&a.algorithm().to_string())),
+        ("params".into(), run["params"].clone()),
+        ("inputs".into(), V::Arr(vec![])),
+        ("parent".into(), text("root")),
+        ("source".into(), text(&a.id().to_string())),
+        ("source_digest".into(), text(a.digest().as_str())),
+    ]);
+    let digest = text(&digest_bytes(&to_canonical_bytes(&V::Obj(definition.clone())).unwrap()).to_string());
+    definition.insert("digest".into(), digest.clone());
+    let result = [("name".to_string(), text("typed")), ("digest".into(), digest), ("inputs".into(), V::Num(0.0))];
+    let event = [
+        ("command".to_string(), text(SAVE_ALIGNMENT)),
+        ("entity".into(), V::Null),
+        ("params".into(), json(params)),
+        ("result".into(), V::Obj(result.into())),
+        ("definition".into(), V::Obj(definition)),
+    ];
+    to_canonical_bytes(&V::Obj(event.into())).unwrap()
+}
 fn json(s: &str) -> V {
     parse(s.as_bytes()).unwrap()
 }
@@ -274,6 +301,14 @@ fn a_definition_holds_no_measured_data() {
     let three = r#"{"mode":"three_points","points":[[0,0,0],[1,0,0],[0,1,0]]}"#;
     w.run_solver(RUN_321, Some(key(6)), &json(three), &s, ACTOR).unwrap();
     assert_eq!(save(&mut w, &one, 6, "typed").unwrap_err().code, "measured_literal");
+
+    // A project in which an earlier build saved such a definition still opens.
+    let run = w.journal().iter().find(|e| String::from_utf8_lossy(e).contains("three_points")).unwrap().clone();
+    let mut old = Workspace::default();
+    old.replay_run(&run, &s).unwrap();
+    let params = format!(r#"{{"alignment":"{}","name":"typed"}}"#, key(6));
+    old.replay(&old_save(&old, &params)).unwrap();
+    assert!(old.definitions().contains_key("typed"));
 
     // Data that have no name are always the same data, so the next part has to be bound.
     let top = one.key("top");

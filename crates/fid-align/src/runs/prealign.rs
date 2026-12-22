@@ -240,7 +240,9 @@ pub fn prealign(
     let outcome = filter_candidates(&list, &hints, choice).map_err(|e| refused(e.code(), &e.to_string()))?;
     let taken = outcome.candidates().first().copied().ok_or_else(|| EditError::new("no_candidate"))?;
     let report = distances(&a, target, reference, &taken.candidate.pose, cancel)?;
-    if best > POOR_RMS * a.voxel_size() {
+    // The pose that is taken is the one to judge: a hint or the caller may have passed over the best.
+    let rms = scored.candidates.get(taken.index).map_or(best, |c| c.trimmed_rms_m);
+    if rms > POOR_RMS * a.voxel_size() {
         warnings.push(POOR_FIT);
     }
     let samples = (a.samples().len(), b.samples().len());
@@ -382,7 +384,9 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("selected".into(), ranks(outcome.selected())),
         ("record_digest".into(), text(value_digest(&record)?.as_str())),
         ("record".into(), record),
-        ("warnings".into(), V::Arr(set.warnings.iter().map(|w| text(w)).collect())),
+        ("warnings".into(), V::Arr(set.warnings.iter().chain(&[super::COARSE_WARNING]).map(|w| text(w)).collect())),
+        // The pose is found on one sample for each voxel: a start for a fit.
+        ("coarse".into(), V::Bool(true)),
         ("provisional".into(), V::Bool(true)),
     ]);
     let status = match outcome.kind() {

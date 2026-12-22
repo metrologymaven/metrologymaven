@@ -327,6 +327,12 @@ impl Workspace {
         result.insert("algorithm".into(), text(solved.algorithm));
         result.insert("status".into(), text(solved.status.as_str()));
         result.insert("transform".into(), shown(&solved.local));
+        // With a parent the stored transform is only the last step; this is where the data go.
+        let root = match &place.parent {
+            Some(parent) => parent.compose(&solved.local).map_err(graph)?,
+            None => solved.local,
+        };
+        result.insert("root_transform".into(), shown(&root));
         result.insert("report_digest".into(), text(report.digest.as_str()));
         let Some(key) = key else { return Ok(V::Obj(result)) };
 
@@ -401,11 +407,17 @@ impl Workspace {
         let key = id(field(&o, "entity")?)?;
         let command = string(field(&o, "command")?)?;
         let V::Obj(p) = field(&o, "params")? else { return Err(invalid()) };
-        let a = Alignment::from_value(field(&o, "alignment")?).map_err(aligned)?;
+        let mut a = Alignment::from_value(field(&o, "alignment")?).map_err(aligned)?;
         if !is_run(command) || a.id() != key || a.params().recipe() != Some(value_digest(&V::Obj(p.clone()))?) {
             return Err(EditError::new("replay_mismatch"));
         }
         let place = Place::from_value(field(&o, "place")?)?;
+        // Events without `root_transform` are from builds in which these commands stored the root pose as if it
+        // were relative to the parent. Such an alignment has to be made again.
+        let old = !matches!(field(&o, "result")?, V::Obj(r) if r.contains_key("root_transform"));
+        if old && a.parent().is_some() && matches!(command, crate::RUN_321 | crate::RUN_POINT_PAIRS | PICK_PAIRS) {
+            a = a.with_status(AlignmentStatus::Outdated, None).map_err(aligned)?;
+        }
         let mut stage = self.clone();
         let edges = stage.edges_of(&a)?;
         stage.model.insert_stored(a).map_err(aligned)?;
@@ -473,20 +485,39 @@ impl Workspace {
 
     /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.
     ///
-    /// A fit below a rough parent is not rough: it starts there and finds its own place in the root. But a
-    /// stated matrix and an alignment that was moved below another parent are where that parent puts them.
+    /// A fit below a rough parent is not rough when it finds its whole place itself. It is when it keeps
+    /// something of the parent's place: locked or open directions, a working plane. So are a stated matrix and
+    /// an alignment that was moved below another parent, because they are where that parent puts them.
     pub fn is_coarse(&self, key: Uuid) -> bool {
+        let rough = |r: &V| matches!(r, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true)));
+        self.along_what_places(key, |k, result| self.rough.contains(&k) || rough(result))
+    }
+
+    /// Whether `key` stands on a search whose best pose left the scan far from its reference.
+    pub fn is_poor_fit(&self, key: Uuid) -> bool {
+        let poor = |r: &V| match r {
+            V::Obj(o) => matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT))),
+            _ => false,
+        };
+        self.along_what_places(key, |_, result| poor(result))
+    }
+
+    /// Whether `is` holds for `key` or for an alignment above it that has a part in its place.
+    fn along_what_places(&self, key: Uuid, is: impl Fn(Uuid, &V) -> bool) -> bool {
         let mut next = Some(key);
         // The hierarchy is acyclic and at most as deep as the model is large.
         for _ in 0..=self.model.len() {
             let Some(key) = next else { return false };
-            let Some((command, params, result)) = self.runs.get(&key) else { return false };
-            if matches!(result, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true))) {
+            let Some((command, params, result)) = self.runs.get(&key) else { return self.rough.contains(&key) };
+            if is(key, result) {
                 return true;
             }
             let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
             let moved = optional(params.get("parent")).ok().flatten() != parent;
-            next = parent.filter(|_| moved || command == crate::SET_MATRIX);
+            let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
+            let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
+            let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+            next = parent.filter(|_| moved || held || command == crate::SET_MATRIX);
         }
         false
     }
@@ -572,7 +603,7 @@ impl Workspace {
             stage.states.insert(item.id, state);
             // The figures of the first run are not those of this one. What it was stays.
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
-                result.retain(|k, _| k == "coarse");
+                result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
             }
             let parent = stage.composed(stage.model.get(&item.id).and_then(|a| a.parent().map(|p| p.id)))?;
             if let Some(recipe) = stage.recipes.get_mut(&item.id) {

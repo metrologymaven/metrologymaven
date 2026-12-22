@@ -194,6 +194,9 @@ pub struct ElemOutput {
     pub per_pair: Vec<PairDof>,
     /// The names of the directions that stay as the start has them.
     pub free_dof: Vec<String>,
+    /// `near_rank_threshold`: nominals that are nearly parallel, coaxial or square, perhaps by rounding in a file,
+    /// count as if they were not, and lower priorities may be held by that.
+    pub warnings: Vec<&'static str>,
     /// One entry per deviation component: `input` the pair, `item` the component.
     pub report: ResidualReport,
     pub labels: Vec<DevLabel>,
@@ -622,6 +625,11 @@ pub fn solve_elements(
         levels,
         per_pair,
         free_dof: account.free_names().into_iter().map(str::to_string).collect(),
+        warnings: if account.warnings().iter().any(|w| matches!(w, DofWarning::NearRankThreshold { .. })) {
+            vec!["near_rank_threshold"]
+        } else {
+            Vec::new()
+        },
         report: builder.finish().map_err(ElemError::Report)?,
         labels,
         history,

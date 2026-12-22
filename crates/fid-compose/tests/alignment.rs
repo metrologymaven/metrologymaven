@@ -750,7 +750,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let scan = given(&base, "scan", &points);
         let pair = |i: usize| obj(&[("measured", point(moved.apply(corner(i)))), ("reference", point(corner(i)))]);
         let pairs = V::Arr([0, 1, 2, 6].map(pair).to_vec());
-        let made = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs)]);
+        let made = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs.clone())]);
         let id = text_at(&made, &["alignment"]).unwrap();
         let fit =
             [("measured", s("scan")), ("reference", s(REFERENCE)), ("parent", s(&id)), ("metric", s("point_to_plane"))];
@@ -788,6 +788,43 @@ fn a_comparison_is_made_in_the_active_alignment() {
         assert_eq!(text_at(used, &["chosen"]).as_deref(), Some("active"));
         assert_eq!(text_at(used, &["digest"]), text_at(&made, &["digest"]));
 
+        assert_eq!(at(used, &["warnings"]), &V::Arr(vec![s("alignment_without_inputs")]), "typed points name no part");
+        // The best-fit was made from this scan, so it raises no question; another scan does.
+        let fine = text_at(&near, &["id"]).unwrap();
+        let warned = |scan: &str, alignment: &str| {
+            let argv = ["compare", "surface-cad", "--actual", scan, "--nominal", &part, "--method", "shortest"];
+            let more = ["--max-distance", "5 mm", "--max-angle", "180 deg", "--alignment", alignment];
+            at(&ran(&base, &[&argv[..], &more].concat()), &["report", "alignment", "warnings"]).clone()
+        };
+        assert_eq!(warned(&scan, &fine), V::Arr(vec![]));
+        let second = self::given(&base, "second part", &points[..20]);
+        assert_eq!(warned(&second, &fine), V::Arr(vec![s("actual_not_an_input")]));
+        // A quick pick is a rough place, and every result in it says so, the bins too (ALN.PRE.PAIRS REQ-006).
+        let quick = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs.clone()), ("preset", s("quick"))]);
+        let quick = text_at(&quick, &["alignment"]).unwrap();
+        let rough = ran(&base, &[&compare[..], &["--alignment", &quick]].concat());
+        let coarse = |v: &V| arr(at(v, &["warnings"])).contains(&s("coarse_alignment"));
+        assert!(coarse(at(&rough, &["report", "alignment"])));
+        let field = |result: &V| text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
+        let bins = |field: &str| ran(&base, &["compare", "surface-bin", "--field", field, "--bands", "0,0.00001"]);
+        let shown = bins(&field(&rough));
+        assert!(coarse(at(&shown, &["alignment"])), "{shown:?}");
+        assert_eq!(at(&shown, &["alignment_state"]), &s("current"));
+        // The distances depend on their alignment: a deletion lists them, and with cascade takes them along.
+        says(&["align", "delete-alignment", "--alignment", &quick], &field(&rough));
+        // A frame taken from an alignment that did not converge stays refused when that is gone.
+        let cut = [("measured", s("scan")), ("reference", s(REFERENCE)), ("metric", s("point_to_plane"))];
+        let cut = [&cut[..], &[("parent", s(&id)), ("max_iterations", V::Num(1.0))]].concat();
+        let cut = text_at(&done(&base, "align.run_bestfit@1", &cut), &["alignment"]).unwrap();
+        let argv = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &cut];
+        let taken = text_at(&ran(&base, &argv), &["id"]).unwrap();
+        for _ in 0..2 {
+            says(&[&compare[..], &["--alignment", &taken]].concat(), "alignment_not_usable");
+            call(&base, "align.delete_alignment@1", &[("alignment", s(&cut))]);
+        }
+        done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
+        says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,0.00001"], "field_not_found");
+
         // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
         // make it usable; the earlier result itself stays.
         let matrix = "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1";
@@ -806,6 +843,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         assert_eq!((at(row, &["active"]), at(row, &["rms_m"])), (&V::Bool(false), &V::Null));
         says(&[&compare[..], &["--alignment", &id]].concat(), "alignment_not_usable");
         assert_eq!(hits(&aligned), points.len() as f64);
+        assert_eq!(at(&bins(&field(&aligned)), &["alignment_state"]), &s("outdated"));
         // A frame that hangs on it is no way round, neither below it nor taken from it.
         for how in [["--mode", "nested", "--parent-alignment"], ["--mode", "from_alignment", "--source"]] {
             let frame = ran(&base, &[&["align", "create-frame", "--name", how[1]][..], &how, &[&id]].concat());

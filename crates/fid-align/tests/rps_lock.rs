@@ -89,7 +89,7 @@ fn six_locks_are_met_and_the_pose_is_the_planted_one() {
     // AC-5: the event in every byte, computed on x86-64 and checked on aarch64 too.
     assert_eq!(
         fid_canon::digest_bytes(&w.journal()[0]).to_string(),
-        "sha256:69af2195ac7d4b6de29fd7b83e8a6394d3edce10445d218c9b25f87a173a6dd7"
+        "sha256:f24782fe99afa3a381cecb682064bf0035e3a7f4e2fa1d15c8f2369b15e7a663"
     );
 
     // AC-2: a seventh lock is one too many, but can be balanced.
@@ -185,4 +185,25 @@ fn locks_follow_their_frame() {
     p.insert("rps_frame".into(), V::Str("nowhere".into()));
     let e = w.run_solver(LOCKS_CMD, Some(key(3)), &V::Obj(p), &sources, ACTOR).unwrap_err();
     assert_eq!(e.code, "frame_not_found");
+}
+
+/// REQ-007: a slot whose nominal lies farther from the hole than it was measured cannot be reached by any turn.
+/// The run ends at its limit and says so; the alignment is there, but not usable.
+#[test]
+fn locks_that_cannot_be_met_do_not_converge() {
+    let point = |name: &str, m: &str, n: &str, locks: &str| {
+        format!(r#"{{"name":"{name}","measured":{m},"nominal":{n},"locks":[{locks}]}}"#)
+    };
+    let points = [
+        point("hole", "[0,0,0]", "[0,0,0]", r#""x","y""#),
+        point("slot", "[1,0,0]", "[0.5,1.2,0]", r#""y""#),
+        point("s1", "[0,0,0]", "[0,0,0]", r#""z""#),
+        point("s2", "[1,0,0]", "[0.5,1.2,0]", r#""z""#),
+        point("s3", "[0,1,0]", "[-1,0.4,0]", r#""z""#),
+    ];
+    let p = parse(format!(r#"{{"points":[{}]}}"#, points.join(",")).as_bytes()).unwrap();
+    let mut w = Workspace::default();
+    let made = run(&mut w, &p).unwrap();
+    assert_eq!(at(&made, "status"), &V::Str("not_converged".into()), "{made:?}");
+    assert_eq!(num(at(&made, "iterations")), 50.0);
 }

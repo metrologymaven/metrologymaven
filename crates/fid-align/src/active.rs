@@ -7,7 +7,7 @@
 
 use crate::{
     element::{id_value, obj, transform_value},
-    runs::COARSE_WARNING,
+    runs::{COARSE_WARNING, POOR_FIT},
     workspace::{graph, id, invalid, missing, string, EditError, Fields, Workspace, R},
     AlignmentStatus,
 };
@@ -29,16 +29,21 @@ pub struct AlignmentStamp {
     pub root_transform_digest: Digest,
     /// A rough start (ALN.PRE.PAIRS REQ-006): the result carries [`COARSE_WARNING`].
     pub coarse: bool,
+    /// The automatic search left the scan far from its reference: the result carries [`POOR_FIT`].
+    pub poor_fit: bool,
 }
 
 impl AlignmentStamp {
     /// The warnings the result has to show.
     pub fn warnings(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
         if self.coarse {
-            vec![COARSE_WARNING]
-        } else {
-            Vec::new()
+            out.push(COARSE_WARNING);
         }
+        if self.poor_fit {
+            out.push(POOR_FIT);
+        }
+        out
     }
     pub fn to_value(&self) -> V {
         obj([
@@ -90,6 +95,7 @@ impl Workspace {
             status: a.status(),
             root_transform_digest: Digest::from_bytes(digest.0),
             coarse: self.is_coarse(key),
+            poor_fit: self.is_poor_fit(key),
         })
     }
 }

@@ -355,6 +355,9 @@ fn a_foreign_scan_shows_and_a_cancelled_run_ends() {
     let good = sources(&scan(&bracket(), 6000, 9, 0.0), bracket());
     let made = w.run_solver(PREALIGN_CMD, Some(key(4)), &call(""), &good, ACTOR).unwrap();
     assert!(!format!("{:?}", at(&made, "warnings")).contains("poor_fit"), "{made:?}");
+    // It is found on samples of a voxel each: a start for a fit, not a place to judge the part in.
+    assert!(w.is_coarse(key(4)) && w.stamp(key(4)).unwrap().coarse);
+    assert!(format!("{:?}", w.stamp(key(3)).unwrap().warnings()).contains("poor_fit"));
     s.cancel = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
     let events = w.journal().len();
     assert_eq!(w.run_solver(PREALIGN_CMD, Some(key(5)), &call(""), &s, ACTOR).unwrap_err().code, "cancelled");

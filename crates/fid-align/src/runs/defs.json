@@ -30,7 +30,8 @@
    ]
   },
   "transform": {
-   "type": "object"
+   "type": "object",
+   "description": "Relative to the parent alignment, or to the root without one. To enter it again with set-matrix, name the same parent."
   },
   "rms_m": {
    "type": [
@@ -53,6 +54,10 @@
   },
   "n_rejected": {
    "type": "integer"
+  },
+  "root_transform": {
+   "type": "object",
+   "description": "Where the data go in the root frame: the transforms of all parents and this one."
   }
  },
  "commands": [
@@ -462,7 +467,7 @@
   {
    "id": "align.run_elements",
    "title": "Align elements by priority",
-   "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so it never disturbs them. Reports what each pair fixes and what stays free.",
+   "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so what they reached stays, but for turned residual errors of a part that does not fit exactly (D-085). Reports what each pair fixes and what stays free.",
    "algorithms": [
     "align.elements.priority_lsq@1.0.0"
    ],
@@ -572,6 +577,12 @@
     },
     "record_digest": {
      "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    }
   },
@@ -1059,6 +1070,9 @@
      }
     },
     "provisional": {
+     "type": "boolean"
+    },
+    "coarse": {
      "type": "boolean"
     }
    }

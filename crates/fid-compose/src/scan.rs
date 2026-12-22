@@ -437,6 +437,13 @@ impl Projection<'_> {
                 return Err(mismatch());
             }
         }
+        // At the end, because an event before the deletion may use what it deleted.
+        for (_, event) in view.project_events() {
+            for gone in deleted_with(event.body()) {
+                self.project.elements.remove(&gone);
+                self.maps.remove(&gone);
+            }
+        }
         Ok(())
     }
 
@@ -726,6 +733,28 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The results of a scan event and the alignment or frame of the project they were evaluated in.
+pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
+    if string(body, "domain").ok() != Some(DOMAIN) {
+        return Vec::new();
+    }
+    let Some(record) = member(body, "alignment") else { return Vec::new() };
+    let on = id(record, "alignment").or_else(|_| id(record, "frame"));
+    let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
+    outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
+fn deleted_with(body: &V) -> Vec<Uuid> {
+    let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
+    match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
+        Some(V::Arr(list)) => {
+            list.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None }).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// What a call that places points is evaluated in.
 struct Evaluated {
     /// The parameters with the alignment that applies, or `none`.
@@ -766,7 +795,8 @@ impl Command {
             let record = obj([("alignment", text(&id.to_string())), ("chosen", text("given"))]);
             return Ok(Some(Evaluated { params: params.clone(), bound: None, record }));
         }
-        let placed = if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle)? };
+        let placed =
+            if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, id(params, "actual").ok())? };
         Ok(Some(match placed {
             Some(p) => Evaluated {
                 params: with(&p.id.to_string()),
@@ -883,9 +913,21 @@ impl Command {
             events.push(Event::new(EventType::new(OPERATION)?, body));
         }
         // The report says what the points were placed with, after the digest that replay checks.
-        if let (Some(e), V::Obj(o)) = (evaluated, &mut result) {
-            if let Some(V::Obj(report)) = o.get_mut("report") {
-                report.insert("alignment".into(), e.record);
+        if let (Some(e), V::Obj(o)) = (&evaluated, &mut result) {
+            match o.get_mut("report") {
+                Some(V::Obj(report)) => report.insert("alignment".into(), e.record.clone()),
+                _ => o.insert("alignment".into(), e.record.clone()),
+            };
+        }
+        // Bins of a field say what the field was placed with, and whether that still holds.
+        if self.id == fid_scan_cmd::SURFACE_BIN {
+            let field = id(params, "field")?;
+            let of = |e: &Event| evaluated_in(e.body()).iter().any(|(result, _)| *result == field);
+            let made = view.project_events().iter().rev().find(|(_, e)| of(e));
+            if let (Some((_, e)), V::Obj(o)) = (made, &mut result) {
+                o.insert("alignment".into(), member(e.body(), "alignment").cloned().unwrap_or(V::Null));
+                let state = self.poses.state_of(view, ctx, field)?;
+                o.insert("alignment_state".into(), state.map_or(V::Null, text));
             }
         }
         Ok((events, Some(result)))

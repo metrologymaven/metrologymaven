@@ -798,5 +798,9 @@ fn a_tighter_threshold_costs_few_solves() {
         let worst = locked.map(|(r, _)| r.deviation_m.unwrap().abs()).fold(0.0f64, |m, d| if d > m { d } else { m });
         seen.push((threshold, out.last_iteration(), worst));
     }
-    assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1));
+    let solves: Vec<_> = seen.iter().map(|s| s.1).collect();
+    assert_eq!(solves, [3, 3, 4, 5, 5, 6, 6, 7]);
+    for ((threshold, _, worst), most) in seen.iter().zip([2.2e-9, 2.2e-9, 5e-11, 2e-13, 2e-13, 1e-14, 1e-14, 1e-15]) {
+        assert!(*worst <= most, "{threshold:e}: {worst:e}");
+    }
 }

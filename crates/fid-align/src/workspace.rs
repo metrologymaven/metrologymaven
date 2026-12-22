@@ -4,7 +4,7 @@ pub mod adapter;
 use crate::{
     element::{id_value, obj, parse_id, transform_value},
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
-    AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
+    Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
@@ -106,6 +106,25 @@ pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
 pub struct NamedFrame {
     pub frame: Frame,
     pub source: Option<ElementRef>,
+    /// What was doubtful about the alignments behind it when the last of them was deleted.
+    pub doubt: Doubt,
+}
+/// Why the place of a frame must not be used, or only as a rough one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Doubt {
+    /// The status of an alignment behind it that is not `ok`.
+    pub status: Option<AlignmentStatus>,
+    pub coarse: bool,
+    pub poor_fit: bool,
+}
+impl Doubt {
+    fn and(self, other: Doubt) -> Doubt {
+        Doubt {
+            status: self.status.or(other.status),
+            coarse: self.coarse || other.coarse,
+            poor_fit: self.poor_fit || other.poor_fit,
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct AlignmentGroup {
@@ -138,6 +157,8 @@ pub struct Workspace {
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
     /// The definition an alignment was recalled from, `{name, digest}`.
     pub(crate) recalled: BTreeMap<Uuid, V>,
+    /// Alignments that a rough one placed which is deleted since.
+    pub(crate) rough: BTreeSet<Uuid>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -149,21 +170,52 @@ impl Workspace {
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
     }
-    /// The alignments that a frame depends on: those above it and the one it was taken from.
-    pub fn alignments_of_frame(&self, key: Uuid) -> Vec<Uuid> {
-        let (mut out, mut next, mut seen) = (Vec::new(), vec![key], BTreeSet::new());
+    /// A frame with all frames and alignments above it and the alignments they were taken from.
+    fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
+        let (mut next, mut seen) = (vec![key], BTreeSet::new());
         while let Some(k) = next.pop() {
-            if !seen.insert(k) {
-                continue;
-            }
-            if self.model.get(&k).is_some() {
-                out.push(k);
+            if !seen.insert(k) || self.model.get(&k).is_some() {
                 continue;
             }
             next.extend(self.edges.inputs_of(&k).into_iter().flatten().copied());
             next.extend(self.frame(k).and_then(|f| f.source.as_ref()).map(|s| s.id));
         }
+        seen
+    }
+    /// What is doubtful about the place of a frame: of every alignment it stands on now, and of those that
+    /// are deleted since.
+    pub fn frame_doubt(&self, key: Uuid) -> Doubt {
+        let mut out = Doubt::default();
+        for above in self.behind(key) {
+            if let Some(a) = self.model.get(&above) {
+                let status = Some(a.status()).filter(|s| *s != AlignmentStatus::Ok);
+                out = out.and(Doubt { status, coarse: self.is_coarse(above), poor_fit: self.is_poor_fit(above) });
+            } else if let Some(f) = self.frame(above) {
+                out = out.and(f.doubt);
+            }
+        }
         out
+    }
+    /// The elements that the place of `key`, an alignment or a frame, was found from, over all parents.
+    pub fn data_behind(&self, key: Uuid) -> Vec<ElementRef> {
+        let mut out: Vec<ElementRef> = Vec::new();
+        let mut next: Vec<Uuid> = self.behind(key).into_iter().collect();
+        while let Some(k) = next.pop() {
+            let Some(a) = self.model.get(&k) else { continue };
+            out.extend(a.inputs().iter().filter(|r| self.model.get(&r.id).is_none()));
+            next.extend(a.parent().map(|p| p.id));
+        }
+        out.sort_by_key(|r| r.id);
+        out.dedup_by_key(|r| r.id);
+        out
+    }
+    /// Registers a result of another domain that was evaluated in `on`, an alignment or a frame: it is a
+    /// dependent then, which a deletion lists and a change marks.
+    pub fn add_result(&mut self, result: Uuid, on: Uuid) -> R<()> {
+        if self.model.get(&on).is_none() && !self.frames.contains_key(&on) {
+            return Ok(());
+        }
+        self.set_edges(result, [on])
     }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
         let f = self.frame(key).ok_or_else(missing)?;
@@ -324,7 +376,7 @@ impl Workspace {
         };
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source });
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
         Ok(obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
@@ -449,6 +501,9 @@ impl Workspace {
         if !matches!(mode, "reject" | "cascade" | "re_parent") {
             return Err(invalid());
         }
+        // What stays has to know afterwards what it was made from.
+        let frames: Vec<_> = self.frames.keys().map(|f| (*f, self.frame_doubt(*f))).collect();
+        let rough: Vec<_> = self.model.iter().map(Alignment::id).filter(|k| self.is_coarse(*k)).collect();
         let direct = self.edges.dependents(&key).map_err(graph)?;
         if mode == "reject" && !direct.is_empty() {
             return Err(EditError::with(
@@ -543,6 +598,14 @@ impl Workspace {
                 }
             }
         }
+        for (f, doubt) in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                frame.doubt = frame.doubt.and(doubt);
+            }
+        }
+        self.rough.retain(|k| !deleted.contains(k));
+        let lost: Vec<_> = rough.into_iter().filter(|k| self.model.get(k).is_some() && !self.is_coarse(*k)).collect();
+        self.rough.extend(lost);
         self.tree()?;
         Ok(obj([("deleted", list(deleted)), ("cleared", list(cleared)), ("moved", list(moved))]))
     }

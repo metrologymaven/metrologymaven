@@ -241,10 +241,10 @@ impl Workspace {
     /// `align.save_alignment@1` with `{alignment, name, replace?}`. `describe` says how an element is
     /// found again. An error stores nothing.
     pub fn save_alignment(&mut self, params: &V, describe: &dyn Fn(&Uuid) -> Option<Selector>) -> R<V> {
-        self.save(params, &mut |_, key| describe(key))
+        self.save(params, false, &mut |_, key| describe(key))
     }
 
-    fn save(&mut self, params: &V, describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>) -> R<V> {
+    fn save(&mut self, params: &V, replayed: bool, describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let (source, name) = (id(field(p, "alignment")?)?, string(field(p, "name")?)?);
         let replace = match p.get("replace") {
@@ -264,11 +264,12 @@ impl Workspace {
         used.remove("parent");
         used.remove("dry_run");
         let mut used = V::Obj(used);
-        if let Some(k) = index_param(&used) {
+        // What was accepted once stays: a rule that came later must not close an old project.
+        if let Some(k) = index_param(&used).filter(|_| !replayed) {
             let why = "counts the points of one element, which another part does not share; use features or point sets";
             return Err(EditError::with("index_selection", text(&format!("{k} {why}"))));
         }
-        if measured_literal(&used) {
+        if !replayed && measured_literal(&used) {
             let why = "measured coordinates belong to one part; make points or features of them and align to those";
             return Err(EditError::with("measured_literal", text(why)));
         }
@@ -440,7 +441,7 @@ impl Workspace {
             let made = AlignmentDefinition::from_value(field(o, "definition")?)?;
             let mut stage = self.clone();
             let mut inputs = made.inputs.iter();
-            let result = stage.save(params, &mut |role, _| {
+            let result = stage.save(params, true, &mut |role, _| {
                 inputs.next().filter(|(r, _)| r == role).map(|(_, selector)| selector.clone())
             })?;
             if stage.journal.last().map(Vec::as_slice) != Some(event) {
