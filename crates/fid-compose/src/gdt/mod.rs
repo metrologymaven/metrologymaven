@@ -114,6 +114,26 @@ fn is_container(view: &BusView<'_>, id: &str, kind: ContainerKind) -> bool {
         .unwrap_or(false)
 }
 
+/// The characteristic of a call that names it as `<plan>/<ID>`, without the plan. It has to be the
+/// plan of that characteristic, so a mixed-up part is refused before anything is read or changed. The
+/// ID alone is that of one characteristic of the project, so no plan has to be guessed without one.
+fn without_plan(
+    view: &dyn StateView,
+    principal: Principal,
+    params: &BTreeMap<String, CValue>,
+) -> Result<Option<CValue>, BusError> {
+    let Some(CValue::Str(given)) = params.get("char") else { return Ok(None) };
+    let Some((plan, char)) = given.split_once('/') else { return Ok(None) };
+    let state = State::read(view)?;
+    let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
+    let stored = state.gdt.get(Branch::for_principal(principal), &id).ok_or_else(|| refuse("not_found", given))?;
+    if stored.plan().as_str() != plan {
+        let m = format!("characteristic {char} is of plan {}, not of plan {plan}", stored.plan().as_str());
+        return Err(refuse("characteristic_of_another_plan", &m));
+    }
+    Ok(Some(text(char)))
+}
+
 /// One call on the state of the project.
 struct Call<'a> {
     view: &'a dyn StateView,
@@ -145,9 +165,12 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let CValue::Obj(params) = p else { return Err(refuse("bad_params", "params is not an object").into()) };
-        let params = params.clone();
+        let mut params = params.clone();
         let principal = parse_principal(c.principal().kind().as_str())
             .ok_or_else(|| refuse("bad_principal", c.principal().kind().as_str()))?;
+        if let Some(char) = without_plan(view, principal, &params)? {
+            params.insert("char".to_owned(), char);
+        }
         let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids: &self.ids };
         let (events, result) = call.run(&self.command)?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&result)?)))

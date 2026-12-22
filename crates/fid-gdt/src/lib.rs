@@ -71,12 +71,17 @@ pub mod rules;
 use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 
+/// A characteristic of a call on the bus: its ID, with or without its plan before it.
+const CHAR_PATTERN: &str =
+    "^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/)?[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$";
+
 /// Every command of this crate that is in the product, as a host offers them.
 ///
 /// The host resolves a few things that the commands themselves take from their caller, so two
 /// definitions gain a member here. `gdt.define_datum@1` takes the `plan` that the datum belongs to
 /// and the nominal `direction` of its feature, and can go without `faces` where there is no CAD
-/// model. None takes `dry_run`, which a call on the bus has for every command. Each check gives `measured`, its value as a decimal number under the key `mm`, `deg` or
+/// model. A characteristic can be given as `<plan>/<ID>`, which the host reads. None takes `dry_run`,
+/// which a call on the bus has for every command. Each check gives `measured`, its value as a decimal number under the key `mm`, `deg` or
 /// `number`, beside the exact one ([`with_measured`]).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = rules::command_defs()?;
@@ -110,6 +115,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         if let CValue::Obj(schema) = &mut def.params_schema {
             if let Some(CValue::Obj(properties)) = schema.get_mut("properties") {
                 properties.remove("dry_run");
+                if let Some(CValue::Obj(char)) = properties.get_mut("char") {
+                    char.insert("pattern".to_owned(), text(CHAR_PATTERN));
+                    char.insert("description".to_owned(), text("The characteristic: its ID, or <plan>/<ID>."));
+                }
             }
         }
         if def.id == "gdt.define_datum" {

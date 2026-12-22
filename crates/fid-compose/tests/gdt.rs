@@ -597,7 +597,15 @@ fn two_parts_with_the_same_names_stay_apart() {
     refused(&mut t, "check.eval_parallelism@1", &of(&loose, &one.run), "run_of_another_plan");
     refused(&mut t, "check.eval_parallelism@1", &of(&tight, &two.run), "run_of_another_plan");
 
-    measured(&ok(&mut t, "check.eval_parallelism@1", &of(&tight, &one.run)), 0.040, "mm");
+    // An ID with its plan before it is taken, and with the plan of the other part refused.
+    let with = |plan: &str, char: &str| format!("{plan}/{char}");
+    let (right, wrong) = (with(&one.plan, &tight), with(&two.plan, &tight));
+    refused(&mut t, "check.eval_parallelism@1", &of(&wrong, &one.run), "characteristic_of_another_plan");
+    refused(&mut t, "check.eval_parallelism@1", &of(&wrong, &two.run), "characteristic_of_another_plan");
+
+    let checked = ok(&mut t, "check.eval_parallelism@1", &of(&right, &one.run));
+    assert_eq!(id(&checked, "char"), tight);
+    measured(&checked, 0.040, "mm");
     // The second part has no result yet, whatever the first has.
     let query = |char: &str, run: &str| [("char", s(char)), ("run", s(run))];
     for (char, run) in [(&loose, &two.run), (&loose, &one.run), (&tight, &two.run)] {
@@ -605,6 +613,15 @@ fn two_parts_with_the_same_names_stay_apart() {
     }
     measured(&ok(&mut t, "check.eval_parallelism@1", &of(&loose, &two.run)), 0.0, "mm");
     assert_eq!(outcome(&mut t, &tight, &one.run), "NONCONFORMS");
+    assert_eq!(outcome(&mut t, &right, &one.run), "NONCONFORMS");
+    for command in ["gdt.get_result@1", "gdt.edit_characteristic@1"] {
+        let more = if command.starts_with("gdt.edit") {
+            ("set", json(r#"[{"path":"fcf/segments/0/tolerance","value":{"text":"9","unit":"mm"}}]"#))
+        } else {
+            ("run", s(&one.run))
+        };
+        refused(&mut t, command, &[("char", s(&wrong)), more], "characteristic_of_another_plan");
+    }
     assert_eq!(outcome(&mut t, &loose, &two.run), "CONFORMS");
 
     // The size that gives a bonus, and a frame, are of the same plan as the characteristic.
