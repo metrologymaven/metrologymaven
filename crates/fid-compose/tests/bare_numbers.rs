@@ -191,7 +191,9 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
             let plain = p.accepts.without_null().names();
             let named = words.iter().chain(&more).any(|w| p.name.contains(w)) || short.contains(&p.name.as_str());
             let unit_or_count = p.name.ends_with("_unit") || matches!(plain.as_slice(), ["integer"] | ["boolean"]);
-            // What is inside of these has a schema, or is on the lists of `fid_cli::written`.
+            // What is inside of these has a schema, or is on the lists of `fid_cli::written`. The places on a
+            // drawing (`report.*_balloon`) are counts of hundredths of a millimetre, and no command of these is
+            // in the program yet.
             let inside = p.items.as_ref().map_or(p.accepts, |i| i.accepts);
             let nested = inside.names().iter().any(|n| ["array", "object"].contains(n));
             if named && !nested && !declared && !unit_or_count {
@@ -354,6 +356,34 @@ fn a_length_in_typed_json_has_its_unit() {
         assert!(run("0").is_ok(), "{argv:?}");
         assert!(run("\"one\"").unwrap_err().contains("such as 0.1mm"), "{argv:?}");
     }
+    // A step of a program, where the command says what a number is, or the name of the argument.
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let edit = |verb: &str, flag: &str, json: &str| {
+        sent(&["program", verb, "--program", id, "--expected-digest", &digest, "--at", "main:0", flag, json])
+    };
+    let step = |x: &str| {
+        let args = format!(r#""args":{{"k":{{"literal":3}},"x":{{"literal":{x}}}}}"#);
+        format!(r#"{{{args},"command":"construct.build_point","kind":"invoke","major":1}}"#)
+    };
+    assert!(edit("edit-insert-steps", "--steps", &step("25.4")).unwrap_err().contains("25.4mm"));
+    assert!(edit("edit-insert-steps", "--steps", &step("\"25.4mm\"")).unwrap().contains(r#""value":"25.4""#));
+    let patch = |x: &str| {
+        let json = format!(r#"{{"args":{{"k":{{"literal":3}},"x":{{"literal":{x}}}}}}}"#);
+        sent(&[
+            "program",
+            "edit-update-step",
+            "--program",
+            id,
+            "--expected-digest",
+            &digest,
+            "--step",
+            id,
+            "--patch",
+            &json,
+        ])
+    };
+    assert!(patch("25.4").unwrap_err().contains("25.4mm"), "{:?}", patch("25.4"));
+    assert!(patch(r#"{"unit":"mm","value":"25.4"}"#).is_ok());
     // What the schema does not describe.
     let rps = |more: &[&str]| {
         let point = r#"{"measured":[1,0,0],"nominal":[0,0,0],"normal":[0,0,1]}"#;

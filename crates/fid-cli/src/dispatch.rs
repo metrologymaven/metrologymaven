@@ -753,9 +753,8 @@ pub fn prepare(
     }
     // Only what was typed: a number in the document is in the units of the schema.
     let said: BTreeSet<String> = typed.difference(&reserved.read).cloned().collect();
-    let checked = crate::written::check(command_id.as_str(), &said, &mut values).and_then(|()| {
-        crate::written::typed(command_id.as_str(), &said, view.params.get(command_id.as_str()), &mut values)
-    });
+    let checked = crate::written::check(command_id.as_str(), &said, &mut values)
+        .and_then(|()| crate::written::typed(command_id.as_str(), &said, &view.params, &mut values));
     if let Err(why) = checked {
         return refused(usage(&command_id, why));
     }

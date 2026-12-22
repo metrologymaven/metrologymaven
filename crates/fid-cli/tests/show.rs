@@ -433,3 +433,28 @@ fn what_a_command_ran_can_fail() {
 fn an_id_as_a_key_is_whole() {
     assert!(shown(&computed(&format!(r#"{{"{ONE}":{{"a":1}}}}"#)), 100, false, None).contains(ONE));
 }
+
+/// AC-15: the transform of a frame that stands in another one is not in metres.
+#[test]
+fn a_frame_in_a_frame_says_whose_units_these_are() {
+    let event = |args: &str| {
+        let transform = r#"{"r":[[1,0,0],[0,1,0],[0,0,1]],"scale":null,"t":[2,0,0]}"#;
+        let body = format!(
+            r#"{{"events":[{{"body":{{"args":{{{args}"transform":{transform}}}}},"type":"geo.set_transform@1"}}]}}"#
+        );
+        Envelope {
+            result: Some(parse(body.as_bytes()).unwrap()),
+            ..Envelope::bare("geo.set_transform@1", Outcome::DryRun)
+        }
+    };
+    let world = shown(&event(r#""parent":"00000000-0000-0000-0000-000000000000","#), 120, false, None);
+    assert!(world.contains("T: [2000, 0, 0] mm"), "{world}");
+    for args in [String::new(), format!(r#""parent":"{ONE}","#)] {
+        let said = shown(&event(&args), 120, false, None);
+        assert!(said.contains("T: [2, 0, 0] in units of the frame"), "{said}");
+    }
+    // The matrix into such a frame has numbers that no metre is meant by.
+    let matrix = r#"{"matrix":[["39.3","0","0","-0.03"]],"to_metres_per_unit":"0.0254","translation_m":[-0.001]}"#;
+    let said = shown(&computed(matrix), 120, false, None);
+    assert!(said.contains("Numbers: a length without a unit is in units of the frame"), "{said}");
+}

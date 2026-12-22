@@ -499,7 +499,7 @@ impl CliTree {
             out.push_str("    (none)\n");
         }
         major.params.iter().for_each(|p| out.push_str(&crate::help::heading(p)));
-        out.push_str(crate::help::unit_note(major));
+        out.push_str(crate::help::unit_note(major, None));
         out
     }
 

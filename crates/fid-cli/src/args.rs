@@ -261,6 +261,9 @@ pub(crate) fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>)
     };
     // Not where the manifest declares another unit for the kind than this program knows.
     let pure = kind == PURE.0 && matches!(declared_unit, None | Some("1"));
+    if let Some((_, unit)) = split_quantity(raw) {
+        crate::written::ascii(unit).map_err(|why| format!("{}: {why}", shown(raw)))?;
+    }
     match split_quantity(raw).map(|(value, unit)| (value, if unit.is_empty() && pure { PURE.1 } else { unit })) {
         Some((value, "")) => match without_unit(value, kind) {
             Ok(unit) => Ok(sent(value, unit)),
