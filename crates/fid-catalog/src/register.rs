@@ -9,10 +9,8 @@ use fid_io_reg::{Principal, RootHandle};
 use fid_project::{ObservationSource, Uuid};
 pub const REGISTER: &str = "stats.register_catalog@1";
 pub const UNREGISTER: &str = "stats.unregister_catalog@1";
-pub const COMMANDS: [(&str, &str, &str); 2] = [
-    (REGISTER, "fid stats register-catalog", "stats_register_catalog"),
-    (UNREGISTER, "fid stats unregister-catalog", "stats_unregister_catalog"),
-];
+pub const COMMANDS: [(&str, &str); 2] =
+    [(REGISTER, "fid stats register-catalog"), (UNREGISTER, "fid stats unregister-catalog")];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Registered { project: Uuid, handle: CatalogText },
