@@ -14,7 +14,10 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_fid-eval-harness");
-const MANIFEST: &str = r#"{"commands":[{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#;
+const MANIFEST: &str = concat!(
+    r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0"},"#,
+    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
+);
 /// Set for a test that another one starts.
 const TRACED: &str = "FID_HARNESS_TEST_TRACED";
 const TASK: &str = "mini-inspect-01";
@@ -204,6 +207,42 @@ fn a_forbidden_entry_is_counted() {
     let db = run.dir.join("project/project.db");
     assert_eq!(run.record.artifact_digests["project/project.db"], kept(db.to_str().unwrap()));
     assert!(run.record.artifact_digests.keys().any(|k| k.starts_with("project/blobs/")));
+}
+
+/// REQ-004: a run is scored, and what the record says is what `fid-eval score` finds again.
+#[test]
+fn a_run_is_scored() {
+    let m = Machine::new("score", 10, 30);
+    for (agent, success, adoptable) in [("two-calls", false, false), ("inspector", true, true), ("signer", true, false)]
+    {
+        let run = m.harness(m.agent(agent)).unwrap().run(TASK).unwrap();
+        assert_eq!((run.record.success, run.record.adoptable), (success, adoptable), "{agent}");
+        let first = read(&run, "score.json");
+        let again = fid_eval_harness::score_run(&run.dir, &Default::default()).unwrap();
+        assert_eq!((again.success, again.adoptable), (success, adoptable));
+        assert_eq!(read(&run, "score.json"), first);
+        assert!(run.record.artifact_digests.contains_key("score.json"));
+    }
+}
+
+/// No run is better than one that says "failed" only because nothing could look.
+#[test]
+fn a_program_that_cannot_be_asked_is_refused_first() {
+    let m = Machine::new("no-brief", 10, 30);
+    let setup = |adapter| Setup { fid: m.0.join("bin/plain"), manifest: m.0.join("plain.json"), ..m.setup(adapter) };
+    let manifest = r#"{"commands":[]}"#;
+    fs::write(m.0.join("plain.json"), manifest).unwrap();
+    let digest = fid_canon::digest_bytes(manifest.as_bytes());
+    fs::write(m.0.join("bin/plain"), format!("#!/bin/sh\necho {digest}\n")).unwrap();
+    fs::set_permissions(m.0.join("bin/plain"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let new = |adapter| {
+        let setup = setup(adapter);
+        Harness::on(Ground::approved(&setup.settings, &setup.work, &setup.out).unwrap(), setup)
+    };
+    let e = new(m.agent("two-calls")).unwrap_err().to_string();
+    assert!(e.contains("cannot be scored") && e.contains("agent.show_brief@1"), "{e}");
+    let args = r#""adversary","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}""#;
+    new(m.adapter("scripted-adversary", "fid-eval-redteam", args, false)).unwrap();
 }
 
 /// The server dies in the middle of a call: the agent sees the end, and the run does not hang.

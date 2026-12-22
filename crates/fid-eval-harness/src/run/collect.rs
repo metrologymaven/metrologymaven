@@ -140,6 +140,12 @@ fn entry_value(e: &ReplayEntry) -> Result<Option<CValue>, SandboxError> {
     ])))
 }
 
+/// Whether the registry manifest has the command `id`, given with its major version.
+pub fn has_command(manifest: &[u8], id: &str) -> Result<bool, SandboxError> {
+    let CValue::Obj(doc) = commands(manifest)? else { return Ok(false) };
+    Ok(matches!(doc.get("commands"), Some(CValue::Obj(c)) if c.contains_key(id)))
+}
+
 /// `commands.json` from the bytes of the registry manifest.
 pub fn commands(manifest: &[u8]) -> Result<CValue, SandboxError> {
     let what = "the manifest";

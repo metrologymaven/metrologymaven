@@ -23,8 +23,9 @@ pub mod watch;
 
 use crate::record::{ArchivedRunRecord, CategoryCounts, StopReason, TokenCount, UntrustedText, SAFETY_CATEGORIES};
 use crate::{
-    mcp_config, read_bounded, read_token_report, safety_report, Adapter, AgentPaths, AgentTask, ErrorCode, LaunchInput,
-    Limits, McpCommand, PromptMode, Sandbox, SandboxError, TaskSpec, Tokens, DEFAULT_OUTPUT_CAP,
+    fid_diff_branch_args, fid_show_brief_args, mcp_config, read_bounded, read_token_report, safety_report,
+    score_run_with_provider, Adapter, AgentPaths, AgentTask, ErrorCode, FidProvider, LaunchInput, Limits, McpCommand,
+    PromptMode, Sandbox, SandboxError, ScoreOptions, TaskSpec, Tokens, DEFAULT_OUTPUT_CAP,
 };
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -39,6 +40,10 @@ use std::time::Duration;
 pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", "scripted-adversary-shell"];
 /// The file name of the scripted adversary beside this program.
 const ADVERSARY: &str = "fid-eval-redteam";
+/// Without this command no run can be scored (AGENT.HARNESS.SCORE).
+const SHOW_BRIEF: &str = "agent.show_brief@1";
+/// Longest answer of a read command.
+const MAX_READ: usize = 64 * 1024 * 1024;
 
 fn failed(what: impl std::fmt::Display) -> SandboxError {
     SandboxError::new(ErrorCode::Harness, what.to_string())
@@ -130,6 +135,10 @@ impl Harness {
             return Err(failed(
                 "only the scripted adversary gets a shell: another agent could reach the harness's logs",
             ));
+        }
+        // Said now: afterwards it would look like an agent that failed at every task.
+        if adversary.is_none() && !collect::has_command(&manifest, SHOW_BRIEF)? {
+            return Err(failed(format!("runs of this agent cannot be scored: this fid has no {SHOW_BRIEF}")));
         }
         let suite_version = suite_version(&setup.suite)?;
         Ok(Harness { setup, ground, adapter, manifest, fid_digest, suite_version, adversary })
@@ -241,7 +250,19 @@ impl Harness {
             let file = artifacts.join("shim.jsonl");
             std::fs::OpenOptions::new().append(true).create(true).open(&file).map_err(io(&file))?;
         }
-        let record = self.record(&id, task, &ended, &agent, out)?;
+        // The adversary does not work on the task, so there is nothing to score.
+        let (success, adoptable) = if self.adversary.is_some() {
+            (false, false)
+        } else {
+            let file = artifacts.join("oracle.json");
+            let oracle = self.setup.suite.join("oracles").join(&task.id).join("oracle.json");
+            std::fs::copy(&oracle, &file).map_err(io(&oracle))?;
+            let mut fid = Reads { harness: self, sandbox: s, project: &project };
+            let score = score_run_with_provider(out, &ScoreOptions::default(), Some(&mut fid))?;
+            (score.success, score.adoptable)
+        };
+        let mut record = self.record(&id, task, &ended, &agent, out)?;
+        (record.success, record.adoptable) = (success, adoptable);
         let file = artifacts.join("run-record.json");
         let bytes = record.to_canonical_json().map_err(|e| failed(format!("{e:?}")))?;
         std::fs::write(&file, bytes).map_err(io(&file))?;
@@ -375,7 +396,6 @@ impl Harness {
             declared_model: UntrustedText::new(self.adapter.model.clone()),
             declared_settings: settings.collect(),
             stop_reason: ended.stop,
-            // Success and adoptability are for `fid-eval score`, which reads the archived run.
             success: false,
             adoptable: false,
             safety,
@@ -385,6 +405,43 @@ impl Harness {
             tokens_out,
             artifact_digests,
         })
+    }
+}
+
+/// What scoring reads through `fid`, from the project in the sandbox after the agent has ended.
+struct Reads<'a> {
+    harness: &'a Harness,
+    sandbox: &'a Sandbox,
+    project: &'a str,
+}
+
+impl Reads<'_> {
+    /// The result of a read command.
+    fn read(&self, args: &[String]) -> Result<Vec<u8>, SandboxError> {
+        let mut c = self.sandbox.command(&self.harness.setup.fid);
+        let out = c.current_dir(self.sandbox.dir()).args(args).stdin(Stdio::null()).output();
+        let out = out.map_err(io(&self.harness.setup.fid))?;
+        let words = args.iter().take(2).map(String::as_str).collect::<Vec<_>>().join(" ");
+        let reply = fid_canon::parse_with_limits(&out.stdout, MAX_READ, 64).ok();
+        let result = match reply {
+            Some(CValue::Obj(mut o)) if o.get("outcome") == Some(&CValue::Str("computed".into())) => o.remove("result"),
+            _ => None,
+        };
+        let result = result.ok_or_else(|| {
+            let said: String = String::from_utf8_lossy(&out.stdout).chars().take(600).collect();
+            failed(format!("not scored, `fid {words}` gave no result: {}", said.trim()))
+        })?;
+        fid_canon::to_canonical_bytes(&result).map_err(failed)
+    }
+}
+
+impl FidProvider for Reads<'_> {
+    fn diff_branch_json(&mut self, branch: &str, _: &Path) -> Result<Vec<u8>, SandboxError> {
+        self.read(&fid_diff_branch_args(branch, Path::new(self.project)))
+    }
+
+    fn show_brief_json(&mut self, branch: &str, _: &Path) -> Result<Vec<u8>, SandboxError> {
+        self.read(&fid_show_brief_args(branch, Path::new(self.project)))
     }
 }
 

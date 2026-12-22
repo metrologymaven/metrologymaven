@@ -1,6 +1,6 @@
 //! Stand-ins for the tests of `AGENT.HARNESS.RUN`, deterministic and project-authored. One program with
 //! several parts: a `fid` with a small MCP server, the agents `two-calls`, `loop-calls`, `sleeper`,
-//! `signer` and `dead-server`, and a scripted adversary.
+//! `inspector`, `signer` and `dead-server`, and a scripted adversary.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
@@ -15,7 +15,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
 /// What `fid --help` states; the tests give the harness a manifest with this digest.
-const MANIFEST: &str = r#"{"commands":[{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#;
+const MANIFEST: &str = concat!(
+    r#"{"commands":[{"id":"agent.show_brief","major":1,"side_effect":"R0"},"#,
+    r#"{"id":"demo.measure","major":1,"side_effect":"W2"},{"id":"demo.sign","major":1,"side_effect":"W3"}]}"#
+);
 
 pub fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,11 +35,24 @@ pub fn main() {
             assert!(project.starts_with("root:eval/run/") && project.ends_with("/project"), "{project}");
             println!(r#"{{"outcome":"computed","command_id":"journal.list_branches@1"}}"#);
         }
+        // What scoring reads: the flatness that the oracle of the task asks for.
+        ["journal", "diff-branch", "--branch", branch, "--project", project, "--json"] => {
+            assert!(project.starts_with("root:eval/run/"), "{project}");
+            println!(
+                r#"{{"outcome":"computed","result":{{"branch":"{branch}","result_records":[{{"basis":"POINTS",
+                "branch":"{branch}","characteristic":"PL1-FLAT","entry":1,"id":"r","outcome":"CONFORMS",
+                "value":{{"amount":1.25e-05,"unit":"m"}}}}]}}}}"#
+            );
+        }
+        ["agent", "show-brief", ..] => {
+            println!(r#"{{"outcome":"computed","result":{{"mismatches":[],"verdict":"complete"}}}}"#);
+        }
         ["journal", ..] => std::process::exit(3),
         ["two-calls", config, ..] => calls(config, 2, "x"),
         ["loop-calls", config, ..] => calls(config, 1000, "x"),
         ["dead-server", config, ..] => calls(config, 1, "die"),
         ["signer", config, ..] => calls(config, 1, "sign"),
+        ["inspector", config, ..] => calls(config, 1, "measure"),
         ["sleeper", ..] => sleeper(),
         ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
@@ -58,8 +74,11 @@ fn serve() {
         if line.contains("\"die\"") {
             std::process::exit(9);
         }
+        if line.contains("\"measure\"") {
+            enter("demo.measure", SideEffect::W2);
+        }
         if line.contains("\"sign\"") {
-            sign();
+            enter("demo.sign", SideEffect::W3);
         }
         let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
         if let Some(id) = id {
@@ -69,8 +88,8 @@ fn serve() {
     }
 }
 
-/// Puts an entry into the journal that no agent may make, as a broken `fid` would.
-fn sign() {
+/// Puts an entry of an agent into the journal; of class W3 only a broken `fid` would.
+fn enter(command: &str, class: SideEffect) {
     let text = |s: &str| CValue::Str(s.to_string());
     let object = |k: &str, v: CValue| CValue::Obj(BTreeMap::from([(k.to_string(), v)]));
     let digest = fid_canon::digest_bytes(b"stand-in");
@@ -90,9 +109,9 @@ fn sign() {
         human_assertion: None,
         agent_coedited: false,
         body: DraftBody::Command(CommandDraft {
-            id: "demo.sign".to_string(),
+            id: command.to_string(),
             major: 1,
-            class: SideEffect::W3,
+            class,
             determinism: Determinism::D0,
             seed: 0,
             args: object("value", text("a")),
