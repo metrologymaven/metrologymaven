@@ -22,7 +22,7 @@ interpretation: provisional
 1. **A proposal gives way to a person.** What a script or an agent attaches or declares never goes before what a person declared or attached, whichever came last. A declared proposal also does not go before a calculated uncertainty, whoever calculated it. The answer shows both (`calculated_not_used`, `proposed`). A person takes a proposal over by attaching or declaring the same.
 2. **A guard band after a Monte Carlo run** uses the distance from the value to the farther end of the 95 % interval as U, with the flag `u_from_interval`.
 3. **A probability from a normal distribution that nobody compared with trials releases nothing.** It is shown with the flag `normal_assumed`. `unc.compare_methods@1` is the comparison.
-4. **The choice of the method looks at the shapes of the inputs** (`not_normal`): if they, or the curvature of the model, can move an end of the 95 % interval by more than half the tolerance of the comparison, the Monte Carlo method is used at once. One rule covers a dominant input that is not normal, several of them together, an output that leans, and a curved model.
+4. **The choice of the method looks at the shapes of the inputs** (`not_normal`): if they, or the curvature of the model, can move an end of the 95 % interval by more than half the tolerance of the comparison, the Monte Carlo method is used at once. The shift of the mean by many small curved terms counts too, for up to `sqrt(n r / 2)` standard uncertainties with n inputs and the relative change r of the variance. One rule covers a dominant input that is not normal, several of them together, an output that leans, and a curved model.
 
 ## Why
 
