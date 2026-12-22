@@ -7,7 +7,7 @@
 //! the limitations of the rule.
 
 use crate::chars::model::Characteristic;
-use crate::conform::Proof;
+use crate::conform::{Proof, Who};
 use crate::decide::limits;
 use fid_canon::CValue;
 use fid_fit::contract::FittedFeature as F;
@@ -198,6 +198,8 @@ pub struct Evidence {
     pub flags: Vec<String>,
     /// The limitations of the rule that the check followed.
     pub limitations: Vec<String>,
+    /// Who stated that all of the points are from one setup.
+    one_setup: Option<Who>,
 }
 
 fn list(items: &[String]) -> CValue {
@@ -232,14 +234,25 @@ impl Evidence {
         gaps
     }
 
-    /// `judged_on` and `points`, which a result and a decision show whatever they say.
-    pub fn facts(&self, limits: Option<(Option<f64>, Option<f64>)>) -> [(&'static str, CValue); 2] {
+    /// `who` stated that all of the points are from one setup ([`Proof::from_one_setup`]).
+    pub fn from_one_setup(&mut self, who: Who) {
+        self.one_setup = Some(who);
+        if let Some(proof) = &mut self.proof {
+            proof.from_one_setup(who);
+        }
+    }
+
+    /// What a result and a decision show whatever they say, and what is stored with the result.
+    pub fn facts(&self, limits: Option<(Option<f64>, Option<f64>)>) -> [(&'static str, CValue); 3] {
         let judged_on = match &self.proof {
             Some(p) => p.judged_on().to_vec(),
-            None => vec!["Nothing is known about the surface between the measured points.".to_owned()],
+            None => std::iter::once("Nothing is known about the surface between the measured points.".to_owned())
+                .chain(self.one_setup.map(Who::sentence))
+                .collect(),
         };
+        let by = self.one_setup.map_or(CValue::Null, |w| CValue::Str(w.code().to_owned()));
         let points = self.proof.as_ref().zip(limits).map_or(CValue::Null, |(p, l)| p.points_value(l));
-        [("judged_on", list(&judged_on)), ("points_in_limits", points)]
+        [(JUDGED_ON, list(&judged_on)), (STATED_BY, by), ("points_in_limits", points)]
     }
 
     /// The members of the result of a check of `char` that say what it rests on.
@@ -252,8 +265,13 @@ impl Evidence {
     }
 }
 
+/// What a result rests on, in words.
+pub const JUDGED_ON: &str = "judged_on";
+/// Who stated that all points are from one setup, as a code.
+pub const STATED_BY: &str = "one_setup_stated_by";
+
 /// The schemas of what [`Evidence::members`] gives.
-pub fn schemas() -> [(&'static str, CValue); 4] {
+pub fn schemas() -> [(&'static str, CValue); 5] {
     let obj = |items: Vec<(&str, CValue)>| CValue::Obj(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     let text = |s: &str| CValue::Str(s.to_owned());
     let string = || obj(vec![("type", text("string"))]);
@@ -287,7 +305,14 @@ pub fn schemas() -> [(&'static str, CValue); 4] {
     ]);
     [
         (
-            "judged_on",
+            STATED_BY,
+            obj(vec![
+                ("description", text("Who stated that all points are from one setup and were not moved: person or script. Null when nobody did, and then there is no decision.")),
+                ("type", CValue::Arr(vec![text("string"), text("null")])),
+            ]),
+        ),
+        (
+            JUDGED_ON,
             obj(vec![
                 ("description", text("What the result rests on: the stated sizes and who stated them, and what is not seen.")),
                 ("items", string()),

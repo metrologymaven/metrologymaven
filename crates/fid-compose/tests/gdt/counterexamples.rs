@@ -601,7 +601,7 @@ fn a_program_does_not_declare_two_faces() {
     let base = temp_dir("gdt-pads");
     new_project(&base);
     let mut t = open(&base, true);
-    let Part { plan, run, .. } = part(&mut t);
+    let Part { plan, run, revision } = part(&mut t);
     adopt(&mut t, &plan);
     define_faces(&mut t, &plan);
     drop(t);
@@ -613,8 +613,32 @@ fn a_program_does_not_declare_two_faces() {
     // That nothing was moved is what whoever wrote the script knows, and the result says that a script
     // stated it. Without a word about it there would be no decision.
     let result = ok(&mut t, "check.eval_parallelism@1", &of("one_setup"));
-    let on = format!("{:?}", member(&result, &["judged_on"]));
-    assert!(on.contains("A script stated, and the program did not check, that all points are from one setup"), "{on}");
+    let of = [("char", s(&char)), ("run", s(&run))];
+    let u = CValue::Obj([("mm".to_owned(), CValue::Num(0.001))].into());
+    let more = [
+        ("rule", s("dr:simple-acceptance@1")),
+        ("expanded_uncertainty", u.clone()),
+        ("coverage_factor", CValue::Num(2.0)),
+        ("basis", s("test")),
+        ("uncertainty_of", s("this_value")),
+        ("point_error", u),
+    ];
+    let decided = ok(&mut t, "check.decide_result@1", &[&of[..], &more].concat());
+    // The statement is stored with the result, and whoever opens the project later reads it there, in
+    // words and as one field. The next check does not take it over.
+    drop(t);
+    let mut t = open(&base, false);
+    let stored = ok(&mut t, "gdt.get_result@1", &of);
+    for v in [&result, &decided, &stored] {
+        assert_eq!(id(v, "one_setup_stated_by"), "script");
+        let on = format!("{:?}", member(v, &["judged_on"]));
+        assert!(on.contains("was stated by a script, not confirmed by a person"), "{on}");
+        assert!(on.contains("a dent, a scratch or a wave between the points is not seen"), "{on}");
+    }
+    let run = id(&ok(&mut t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
+    let next = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad))];
+    let next = ok(&mut t, "check.eval_parallelism@1", &next);
+    assert_eq!(member(&next, &["one_setup_stated_by"]), CValue::Null);
 }
 
 /// A plate whose top was measured in a second setup and best-fitted: it lies on its nominal place

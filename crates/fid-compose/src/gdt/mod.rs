@@ -26,7 +26,7 @@ use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
 use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND};
 use fid_gdt::drf::build::{self, BuildInputs, FeaturePoints, BUILD_COMMAND, GET_COMMAND};
 use fid_gdt::drf::datum::{self, active_label_pattern, FeatureType, DEFINE_COMMAND};
-use fid_gdt::evidence::Evidence;
+use fid_gdt::evidence::{Evidence, JUDGED_ON, STATED_BY};
 use fid_gdt::requirement;
 use fid_gdt::resolve::{self, CharacteristicRef, CHAR_SCHEMA, GET_DMT_ROW_COMMAND, RESOLVE_CHAIN_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
@@ -538,7 +538,14 @@ impl Call<'_> {
         if let CValue::Obj(o) = &mut result {
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
         }
-        let context = obj([("params", CValue::Obj(self.params.clone())), ("stage", text(&stage.to_string()))]);
+        // What the result rests on is stored with it, and not only shown.
+        let shown = |k: &str| if let CValue::Obj(o) = &result { o.get(k).cloned() } else { None };
+        let context = obj([
+            (JUDGED_ON, shown(JUDGED_ON).unwrap_or(CValue::Null)),
+            (STATED_BY, shown(STATED_BY).unwrap_or(CValue::Null)),
+            ("params", CValue::Obj(self.params.clone())),
+            ("stage", text(&stage.to_string())),
+        ]);
         Ok((vec![journaled(command, &done.event, context)?], result))
     }
 
@@ -567,12 +574,23 @@ impl Call<'_> {
         if self.params.contains_key("stage") {
             return Err(refuse("result_not_found", "the results of this project are of whole runs"));
         }
-        let (_, _, record) = self.again(self.str("run")?, self.str("char")?)?;
+        let (run, char) = (self.str("run")?, self.str("char")?);
+        let (_, _, record) = self.again(run, char)?;
         let mut store = ResultStore::new();
         store.commit(self.principal, record).map_err(|e| refuse(e.code(), &e))?;
         let bytes = record::invoke_mcp(&store, self.principal, GET_RESULT_MCP, &self.raw()?)
             .map_err(|e| refuse(e.code(), &e))?;
-        Ok((Vec::new(), parsed(&bytes)?))
+        // What the check stored about what its result rests on. The first checks did not store it.
+        let mut result = parsed(&bytes)?;
+        let at = find_check(self.view, self.principal, run, char)?.map(|(at, ..)| at);
+        let event = at.and_then(|at| self.view.project_events().get(at));
+        if let (CValue::Obj(o), Some((_, event))) = (&mut result, event) {
+            let (_, context) = unwrap(event.body())?;
+            let stored = |k: &str| if let CValue::Obj(c) = context { c.get(k).cloned() } else { None };
+            o.insert(JUDGED_ON.to_owned(), stored(JUDGED_ON).unwrap_or_else(|| CValue::Arr(Vec::new())));
+            o.insert(STATED_BY.to_owned(), stored(STATED_BY).unwrap_or(CValue::Null));
+        }
+        Ok((Vec::new(), result))
     }
 
     /// Refuses a result of a characteristic that asks for something else since. Only its limits may

@@ -419,7 +419,7 @@ impl Surface {
         };
         let holes = if empty > 0 { format!(", {empty} of its nine fields stated as empty") } else { String::new() };
         self.judged_on = Some(format!(
-            "{name} was judged as {shape}{holes}, from {} points. Lean, bow and twist only: a wave between the points is not seen.",
+            "{name} was judged as {shape}{holes}, from {} points. Lean, bow and twist only: a dent, a scratch or a wave between the points is not seen.",
             self.local.len()
         ));
         if self.local.len() < LEAST {
@@ -601,7 +601,7 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         loose: 0.0,
         beyond: 0.0,
         others: Vec::new(),
-        one_setup: false,
+        one_setup: None,
         off_datum: None,
         judged_on: vec![between_points(points)],
         points: Vec::new(),

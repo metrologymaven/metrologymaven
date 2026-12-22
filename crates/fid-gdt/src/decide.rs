@@ -356,7 +356,7 @@ pub fn decide(
         NOT_DECIDABLE => CValue::Null,
         _ => record.p_conformance().map_or(CValue::Null, CValue::Num),
     };
-    let [judged_on, points] = proof.facts(Some(numbers));
+    let [judged_on, stated_by, points] = proof.facts(Some(numbers));
     Ok(obj([
         ("advice", advice.map_or(CValue::Null, |a| text(&a))),
         ("basis", text(req.basis)),
@@ -365,6 +365,7 @@ pub fn decide(
         ("expanded_uncertainty", readable(expanded, &tolerance.unit)),
         ("flags", CValue::Arr(flags.iter().map(|f| text(f)).collect())),
         judged_on,
+        stated_by,
         ("limitations", CValue::Arr(proof.limitations.iter().map(|l| text(l)).collect())),
         ("lower_limit", limit(&tolerance.lsl)?),
         ("not_proven", evidence::gaps_value(&gaps)),
@@ -420,7 +421,7 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 }
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 23] = [
+const RESULT: [(&str, &[&str]); 24] = [
     ("advice", &["string", "null"]),
     ("basis", &["string"]),
     ("char", &["string"]),
@@ -434,6 +435,7 @@ const RESULT: [(&str, &[&str]); 23] = [
     ("limitations", &["array"]),
     ("lower_limit", &["object", "null"]),
     ("not_proven", &["array"]),
+    (evidence::STATED_BY, &["string", "null"]),
     ("outcome", &["string"]),
     ("point_error", &["object", "null"]),
     ("points_in_limits", &["object", "null"]),

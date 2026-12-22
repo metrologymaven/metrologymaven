@@ -317,6 +317,24 @@ impl Plate {
         plate
     }
 
+    fn fault(&self) -> &'static str {
+        match (self.dent[3] != 0.0, self.wave.1 != 0.0, self.cubic != [0.0; 2]) {
+            (true, ..) => FAULTS[0],
+            (_, true, _) => FAULTS[1],
+            (.., true) => FAULTS[2],
+            _ => FAULTS[4],
+        }
+    }
+
+    /// How far the points of a measurement are from the best face of the second degree.
+    fn rest(&self, points: &[V3]) -> f64 {
+        let row = |p: &V3| {
+            let (x, y) = (2.0 * p[0] / self.size[0], 2.0 * p[1] / self.size[1]);
+            (p[2], vec![1.0, x, y, x * x, x * y, y * y])
+        };
+        rest(&points.iter().map(row).collect::<Vec<_>>())
+    }
+
     fn at(&self, x: f64, y: f64) -> f64 {
         let c = self.degree2;
         let mut h = c[1] * x + c[2] * y + c[3] * x * x + c[4] * x * y + c[5] * y * y;
@@ -682,6 +700,32 @@ impl Bore {
         r + deep * (-(around + (z - high).powi(2)) / (w * w)).exp()
     }
 
+    fn fault(&self) -> &'static str {
+        match (self.dent[3] != 0.0, self.waves.iter().any(|w| w.0 > 5.0)) {
+            (true, _) => FAULTS[0],
+            (_, true) => FAULTS[1],
+            _ => FAULTS[4],
+        }
+    }
+
+    /// How far the points of a measurement are from the best cylinder with waves up to five, each with
+    /// taper and barrel.
+    fn rest(&self, points: &[V3]) -> f64 {
+        let row = |p: &V3| {
+            let (a, z) = (p[1].atan2(p[0]), 2.0 * p[2] / self.length);
+            let around = (0..=5).flat_map(|n| {
+                let turn = f64::from(n) * a;
+                if n == 0 {
+                    vec![1.0]
+                } else {
+                    vec![turn.cos(), turn.sin()]
+                }
+            });
+            ((p[0].hypot(p[1]) - self.radius) * 1e3, around.flat_map(|c| [c, c * z, c * z * z]).collect())
+        };
+        rest(&points.iter().map(row).collect::<Vec<_>>())
+    }
+
     /// Everything over an angle and a height.
     fn top(&self, f: &dyn Fn(f64, f64) -> f64) -> (V2, f64) {
         // Six places for each wave, and the best of them is looked at closely.
@@ -852,6 +896,11 @@ struct Tally {
     /// Parts that passed with a limit just below what is true, or failed with one just above.
     sharp_pass: usize,
     sharp_fail: usize,
+    /// For each fault the bad parts, those that passed, and those of them of which the points show by
+    /// more than the error of a point that the part does not keep to the assumptions.
+    faults: [[usize; 3]; 5],
+    /// All parts that passed, and those of them of which the points show the same.
+    passed: [usize; 2],
     /// The least that the bound was, as a part of what is true, and how far below at the most.
     ratio: f64,
     short: f64,
@@ -870,6 +919,8 @@ const NONE: Tally = Tally {
     false_fail: 0,
     sharp_pass: 0,
     sharp_fail: 0,
+    faults: [[0; 3]; 5],
+    passed: [0; 2],
     ratio: f64::INFINITY,
     short: 0.0,
 };
@@ -892,6 +943,36 @@ struct Case {
     /// Whether it was measured all over with a small error.
     well: bool,
     name: String,
+    /// What is wrong with the part that the assumptions leave out, and how far its points are from the
+    /// best surface that keeps to them.
+    fault: &'static str,
+    rest: f64,
+}
+
+/// The kinds of [`Case::fault`]. What stands first counts where a part has several.
+const FAULTS: [&str; 5] = ["dent", "wave", "cubic", "stated too small", "tilted cuts or leaning errors"];
+
+/// The fault of a part from those of its surfaces, and from the part of its size that was stated.
+fn fault(of: [&'static str; 2], wrong: f64) -> &'static str {
+    let first = FAULTS.iter().find(|f| of.contains(f)).copied().unwrap_or(FAULTS[4]);
+    if first == FAULTS[4] && wrong < 1.0 {
+        FAULTS[3]
+    } else {
+        first
+    }
+}
+
+/// How far `rows` are at the most from the best sum of their numbers by least squares.
+fn rest(rows: &[Row]) -> f64 {
+    let n = rows[0].1.len();
+    let of = |i: usize, j: usize| rows.iter().map(|r| r.1[i] * r.1[j]).sum::<f64>();
+    // With fewer rows than numbers some of these are free, and a little weight on each holds them.
+    let most = (0..n).map(|i| of(i, i)).fold(0.0, f64::max);
+    let m = (0..n).map(|i| (0..n).map(|j| of(i, j) + if i == j { 1e-10 * most } else { 0.0 }).collect()).collect();
+    let b = (0..n).map(|i| rows.iter().map(|r| r.1[i] * r.0).sum()).collect();
+    let Some(x) = solve(m, b) else { return 0.0 };
+    let off = |r: &Row| (r.0 - r.1.iter().zip(&x).map(|(a, b)| a * b).sum::<f64>()).abs();
+    rows.iter().map(off).fold(0.0, f64::max)
 }
 
 impl Case {
@@ -966,6 +1047,18 @@ impl Tally {
         // By how much the worst place is outside: surely, and at the most.
         let outside = |t: V2| l.map_or(f64::NEG_INFINITY, |l| l - t[0]).max(h.map_or(f64::NEG_INFINITY, |h| t[1] - h));
         let (surely, most) = (outside(c.truth), outside(c.within));
+        // A best surface by least squares can be further from the points than the nearest one is, so this
+        // is a count and no proof.
+        let shown = c.rest > c.error() + TINY;
+        if v == Verdict::Conforms {
+            self.passed[0] += 1;
+            self.passed[1] += usize::from(shown);
+        }
+        if surely > spare {
+            let k = FAULTS.iter().position(|f| *f == c.fault).unwrap();
+            let one = [true, v == Verdict::Conforms, v == Verdict::Conforms && shown].map(usize::from);
+            self.faults[k].iter_mut().zip(one).for_each(|(a, b)| *a += b);
+        }
         let width = l.zip(h).map_or(h.unwrap_or(0.0), |(l, h)| h - l);
         if most <= 0.0 {
             self.good += 1;
@@ -1008,6 +1101,9 @@ impl Tally {
         self.false_fail += b.false_fail;
         self.sharp_pass += b.sharp_pass;
         self.sharp_fail += b.sharp_fail;
+        let of = |t: &Tally| t.faults.concat().into_iter().chain(t.passed).collect::<Vec<_>>();
+        let more = of(b);
+        self.faults.iter_mut().flatten().chain(&mut self.passed).zip(more).for_each(|(a, b)| *a += b);
         self.ratio = self.ratio.min(b.ratio);
         self.short = self.short.max(b.short);
     }
@@ -1075,6 +1171,7 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
             let by = square([truth.at[0], truth.at[1]]);
             let truth = Zone { low: truth.low * by, high: truth.high * by, ..truth };
             let name = format!("{part:?} {p:?}");
+            let (fault, rest) = (fault([part.fault(); 2], wrong), part.rest(&p));
             let (truth, within) = ([0.0, truth.low], [0.0, truth.high]);
             Case {
                 proof,
@@ -1087,6 +1184,8 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 zone: true,
                 well: how.well(),
                 name,
+                fault,
+                rest,
             }
         }
         1 | 6 | 7 => {
@@ -1111,7 +1210,8 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
             let range = [0.0, truth];
             let well = how.well() && how_d.well();
             let (truth, within) = ([0.0, truth], [0.0, within]);
-            Case { proof, truth, within, range, limits: zone_limit(low), u, point, zone: true, well, name }
+            let (fault, rest) = (fault([part.fault(), datum.fault()], wrong), part.rest(&p).max(datum.rest(&q)));
+            Case { proof, truth, within, range, limits: zone_limit(low), u, point, zone: true, well, name, fault, rest }
         }
         2 => {
             let size = size(d);
@@ -1148,7 +1248,8 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
             let limits = about(d, truth, near, 20_000.0);
             let truth = truth.map(|t| t + 20_000.0);
             let well = how.well() && how_h.well();
-            Case { proof, truth, within: truth, range: truth, limits, u, point, zone: false, well, name }
+            let (fault, rest) = (fault([low.fault(), high.fault()], wrong), low.rest(&p).max(high.rest(&q)));
+            Case { proof, truth, within: truth, range: truth, limits, u, point, zone: false, well, name, fault, rest }
         }
         _ => {
             let part = Bore::some(d, wild);
@@ -1161,6 +1262,7 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 rings.iter().map(|r| r.iter().map(|p| p[2]).sum::<f64>() / r.len() as f64).collect();
             let name = format!("{part:?} {} points a section at {heights:?} mm", rings[0].len());
             let least = d.chance(0.5);
+            let (fault, rest) = (fault([part.fault(); 2], wrong), part.rest(&rings.concat()));
             // The axis in space, from its place at the middle to that at the end.
             let laid = |a: &[f64]| {
                 let half = part.length / 2.0;
@@ -1212,7 +1314,20 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 let of = |f: fn(&Zone) -> f64| [0.0, zones.iter().map(f).fold(0.0, f64::max)];
                 let (truth, within) = (of(|z| z.low), of(|z| z.high));
                 let limits = zone_limit(truth[1]);
-                return Case { proof, truth, within, range: truth, limits, u, point, zone: true, well, name };
+                return Case {
+                    proof,
+                    truth,
+                    within,
+                    range: truth,
+                    limits,
+                    u,
+                    point,
+                    zone: true,
+                    well,
+                    name,
+                    fault,
+                    rest,
+                };
             }
             let points = rings.concat();
             let (axis, seen, least) = part.axis(&points, least);
@@ -1225,7 +1340,7 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 let limits = about(d, [l, h], near, nominal);
                 let range = [nominal + 2.0 * range.0, nominal + 2.0 * range.1];
                 let truth = [nominal + l, nominal + h];
-                Case { proof, truth, within: truth, range, limits, u, point, zone: false, well, name }
+                Case { proof, truth, within: truth, range, limits, u, point, zone: false, well, name, fault, rest }
             } else {
                 let by = if least { Reference::Least } else { Reference::LeastSquares };
                 // The fit of a cylinder proves its zone to be the narrowest only so far.
@@ -1234,7 +1349,20 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case {
                 let best = part.cylindricity();
                 let (truth, within) = ([0.0, best.low], [0.0, best.high]);
                 let range = [0.0, range.1 - range.0];
-                Case { proof, truth, within, range, limits: zone_limit(best.low), u, point, zone: true, well, name }
+                Case {
+                    proof,
+                    truth,
+                    within,
+                    range,
+                    limits: zone_limit(best.low),
+                    u,
+                    point,
+                    zone: true,
+                    well,
+                    name,
+                    fault,
+                    rest,
+                }
             }
         }
     }
@@ -1340,7 +1468,10 @@ fn the_truth_of_shapes_that_are_known() {
 
 #[test]
 fn no_part_within_the_assumptions_gets_a_false_answer() {
-    for (t, name) in search(parts(24_000), false).iter().zip(NAMES) {
+    let all = search(parts(24_000), false);
+    let count = |k: usize| all.iter().map(|t| t.passed[k]).sum::<usize>();
+    println!("within the assumptions: {} parts passed, and the points of {} show a fault", count(0), count(1));
+    for (t, name) in all.iter().zip(NAMES) {
         assert_eq!((t.sharp_pass, t.sharp_fail, t.false_pass, t.false_fail), (0, 0, 0, 0), "{name}");
         // Neither is any bound below what is true of the part.
         assert!(t.short < TINY, "{name}: {t:?}");
@@ -1362,6 +1493,12 @@ fn parts_beyond_the_assumptions_are_counted() {
     let all = search(parts(24_000) / 2, true);
     let (passed, bad) = all.iter().fold((0, 0), |(p, b), t| (p + t.false_pass, b + t.bad));
     println!("beyond the assumptions: {passed} false CONFORMS among {bad} bad parts");
+    let mut sum = NONE;
+    all.iter().for_each(|t| sum.add(t));
+    for (name, [bad, passed, shown]) in FAULTS.iter().zip(sum.faults) {
+        println!("  {name:30} {bad:6} bad parts, {passed:3} passed, {shown:3} of them with points that show it");
+    }
+    println!("  of {} parts that passed the points of {} show a fault", sum.passed[0], sum.passed[1]);
     for (t, name) in all.iter().zip(NAMES) {
         assert!(
             t.false_fail == 0

@@ -5,7 +5,7 @@
 //! shape is known.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
-use fid_gdt::conform::{self, Extent, Face, Orientation, Proof, Question, Reference, Tube};
+use fid_gdt::conform::{self, Extent, Face, Orientation, Proof, Question, Reference, Tube, Who};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 #[path = "conform/search.rs"]
@@ -40,7 +40,7 @@ fn judged(
     point: Option<f64>,
 ) -> (Verdict, Vec<&'static str>) {
     let mut proof = proof.clone();
-    proof.from_one_setup("A person");
+    proof.from_one_setup(Who::Person);
     raw(&proof, limits, u, of_this_value, point)
 }
 
@@ -453,7 +453,7 @@ fn a_decision_needs_the_error_of_a_point() {
     };
     assert!(conform::refute(&p, &q).is_none(), "nobody has stated that the points are from one setup");
     let mut p = p;
-    p.from_one_setup("A person");
+    p.from_one_setup(Who::Person);
     let advice = conform::refute(&p, &q).unwrap().advice();
     assert!(advice.contains("measure it once more") && advice.contains("burr"), "{advice}");
     assert!(advice.contains("x 10.030, y 0.000, z 0.000 mm"), "{advice}");
@@ -530,7 +530,7 @@ fn a_refusal_names_what_would_help_the_most() {
     let hole = |n: usize, heights: &[f64], off: f64| {
         let points: Vec<V3> = heights.iter().flat_map(|z| ring(n, *z, off)).collect();
         let mut p = conform::diameter(&points, AXIS, tube(30.0), 0.02);
-        p.from_one_setup("A person");
+        p.from_one_setup(Who::Person);
         p
     };
     let next = |p: &Proof, limit: f64, u: f64, point: f64| {
@@ -580,7 +580,7 @@ fn a_taper_is_no_roundness() {
         for u in [0.0001, 0.001] {
             for tolerance in [0.0001, 0.0003, 0.0005, 0.00085] {
                 let mut p = conform::roundness(&bore(0.0, 0.95), tube(40.0), 0.00095 * MM, turn);
-                p.from_one_setup("A person");
+                p.from_one_setup(Who::Person);
                 assert_ne!(verdict(&p, (None, Some(tolerance)), u, true).0, Verdict::Nonconforms, "{tolerance} {u}");
             }
         }

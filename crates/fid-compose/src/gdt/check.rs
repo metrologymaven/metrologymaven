@@ -12,7 +12,7 @@ use fid_gdt::chars::model::charac::AnalysisMode;
 use fid_gdt::chars::model::enums::{AngleAnalysisMode, DistanceAnalysisMode};
 use fid_gdt::chars::model::{Characteristic, CharacteristicKind, QifKind};
 use fid_gdt::chars::record::{ResultRecord, ResultStore};
-use fid_gdt::conform::{self, Extent, Face, Orientation, Reference, Tube};
+use fid_gdt::conform::{self, Extent, Face, Orientation, Reference, Tube, Who};
 use fid_gdt::dim::{angle, linear, ptdev, radial, scalar};
 use fid_gdt::drf::build::BuildInputs;
 use fid_gdt::drf::datum::{DatumModel, FeatureType};
@@ -136,10 +136,10 @@ impl Check<'_> {
         let record = (done.record)(Digest::TOMBSTONE)?;
         let row = record.dmt_row().and_then(|k| self.state.rules.table().get(k.as_str()));
         done.evidence.limitations = row.map(|r| r.limitations().to_vec()).unwrap_or_default();
+        if stated.one_setup {
+            done.evidence.from_one_setup(if self.principal == Principal::Human { Who::Person } else { Who::Script });
+        }
         if let Some(proof) = &mut done.evidence.proof {
-            if stated.one_setup {
-                proof.from_one_setup(if self.principal == Principal::Human { "A person" } else { "A script" });
-            }
             let who = match self.principal {
                 Principal::Human => "a person",
                 Principal::Agent => "an agent",

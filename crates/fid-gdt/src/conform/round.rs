@@ -399,7 +399,7 @@ fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried>
         return None;
     };
     proof.judged_on.push(format!(
-        "The cylinder was judged over a length of {} mm in {} sections. Between them it is taken to have taper and barrel only: an S-shaped bend, a step or a groove is not seen{}. It covers waves up to {waves} per turn.",
+        "The cylinder was judged over a length of {} mm in {} sections. Between them it is taken to have taper and barrel only: an S-shaped bend, a step or a groove is not seen{}. A dent or a scratch between the points is not seen either. It covers waves up to {waves} per turn.",
         mm(length),
         sections.len(),
         if sections.len() == LEAST { ", and with three sections none of these shows at all" } else { " unless a section lies in it" }

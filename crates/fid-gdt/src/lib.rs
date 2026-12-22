@@ -145,6 +145,13 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 }
             }
         }
+        if def.id == "gdt.get_result" {
+            for (name, schema) in evidence::schemas() {
+                if [evidence::JUDGED_ON, evidence::STATED_BY].contains(&name) {
+                    add_member(&mut def.result_schema, name, schema, true);
+                }
+            }
+        }
         if def.id.starts_with("check.eval_") {
             let measured = decide::measured_schema(&["object"], &["deg", "mm", "number"]);
             add_member(&mut def.result_schema, "measured", measured, true);

@@ -123,8 +123,8 @@ pub struct Proof {
     missing: Vec<Gap>,
     /// Other ways to measure, in words, and what `whole` would be with them.
     others: Vec<(String, (Lin, Lin))>,
-    /// Somebody stated that all of the points are from one setup ([`Proof::from_one_setup`]).
-    one_setup: bool,
+    /// Who stated that all of the points are from one setup ([`Proof::from_one_setup`]).
+    one_setup: Option<Who>,
     /// By which part of itself a zone can be wider than the narrowest, for all that the fit proves.
     loose: f64,
     /// How far the points reach beyond the stated size.
@@ -418,7 +418,7 @@ fn helps(
 /// That needs no coverage of the feature: one bad place is enough. What the place is measured from, a
 /// datum or the other face, has to be known as a whole.
 pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
-    if !proof.one_setup || !against(proof, q).is_empty() || !(q.u.is_finite() && q.u > 0.0) {
+    if proof.one_setup.is_none() || !against(proof, q).is_empty() || !(q.u.is_finite() && q.u > 0.0) {
         return None;
     }
     let (small, large) = proof.places;
@@ -438,6 +438,32 @@ pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
     (too_small || too_large).then(|| NonconformEvidence { worst: worst.map(|(_, at)| *at) })
 }
 
+/// Who stated something about a measurement that the program cannot check. An agent is not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Who {
+    Person,
+    Script,
+}
+
+impl Who {
+    /// `person` or `script`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Who::Person => "person",
+            Who::Script => "script",
+        }
+    }
+
+    /// That all points are from one setup, and who stated it.
+    pub fn sentence(self) -> String {
+        let by = match self {
+            Who::Person => "a person",
+            Who::Script => "a script, not confirmed by a person",
+        };
+        format!("That all points are from one setup and were not moved, best-fitted or scaled was stated by {by}. The program cannot check it.")
+    }
+}
+
 impl Proof {
     /// What the result rests on, in words.
     pub fn judged_on(&self) -> &[String] {
@@ -452,16 +478,14 @@ impl Proof {
     /// `who` states that every point of the check was measured in one setup of the part and is as the
     /// machine gave it: not moved, best-fitted or scaled. Nothing in the points can show that, and
     /// without it there is no decision. An agent may not state it.
-    pub fn from_one_setup(&mut self, who: &str) {
-        self.one_setup = true;
-        self.note(format!(
-            "{who} stated, and the program did not check, that all points are from one setup and were not moved, best-fitted or scaled."
-        ));
+    pub fn from_one_setup(&mut self, who: Who) {
+        self.one_setup = Some(who);
+        self.note(who.sentence());
     }
 
     /// The gap of a check for which nobody has stated that.
     pub fn setup(&self) -> Option<Gap> {
-        (!self.one_setup).then(setup_unknown)
+        self.one_setup.is_none().then(setup_unknown)
     }
 
     /// Adds who stated the sizes, or another sentence that every reader has to see.
@@ -594,7 +618,7 @@ pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> P
     let whole = Some((lin(low, 0.0), lin(high, 0.0)));
     Proof {
         whole,
-        one_setup: true,
+        one_setup: Some(Who::Person),
         places: (Some(lin(low, 1.0)), Some(lin(high, -1.0))),
         ..face::empty(zone, value, 1)
     }
