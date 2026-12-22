@@ -1592,6 +1592,25 @@ enum Stage3Exec {
     Egress(Box<crate::policy::egress::Cleared>),
 }
 
+/// The parameter that says the same as [`Invocation::dry_run`].
+const DRY_RUN: &str = "dry_run";
+
+/// A call of a command that can write, with `dry_run` among its parameters, as the call that the flag makes: a
+/// person who tries something out must not write, whichever way they say it (REQ-CORE.BUS.PIPE.STAGE-016).
+/// `None` if the parameters do not ask for it.
+fn said_in_the_parameters(inv: &Invocation) -> Result<Option<Invocation>, BusError> {
+    let CValue::Obj(params) = &inv.params else { return Ok(None) };
+    match params.get(DRY_RUN) {
+        Some(CValue::Bool(said)) if *said || inv.dry_run => {
+            let mut params = params.clone();
+            params.remove(DRY_RUN);
+            Ok(Some(Invocation { params: CValue::Obj(params), dry_run: true, ..inv.clone() }))
+        }
+        None | Some(CValue::Bool(_)) => Ok(None),
+        Some(_) => Err(BusError::Validation(ValidationReason::Schema, Detail::new("dry_run has to be true or false"))),
+    }
+}
+
 impl Bus {
     /// The answer of a dry run, if the handler has one that holds for it.
     fn dry_answer(&self, inv: &Invocation, result: Option<CValue>) -> Option<CValue> {
@@ -1781,6 +1800,8 @@ impl Bus {
         let def = resolved.def();
         // 2. validate
         self.enter(at, Stage::Validate)?;
+        let trial = if is_read(def.side_effect) { None } else { said_in_the_parameters(inv)? };
+        let inv = trial.as_ref().unwrap_or(inv);
         let validated = resolved.validate_value(&inv.params, call.view).map_err(BusError::from)?;
         let read = is_read(def.side_effect);
         if read {

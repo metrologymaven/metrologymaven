@@ -147,11 +147,29 @@ impl Run {
             other => !matches!(other, Obj(_)),
         };
         self.ran.insert(id.to_owned());
+        self.try_out(&path, &example);
         if !example.values().all(plain) {
             let text = String::from_utf8(fid_canon::to_canonical_bytes(&Obj(example)).unwrap()).unwrap();
             return self.pc.fid_with(&path, &text);
         }
         self.pc.fid(&path.into_iter().chain(flags.iter().map(String::as_str)).collect::<Vec<_>>())
+    }
+
+    /// The same call as a trial, said in its parameters: it can work or be refused, and writes nothing.
+    fn try_out(&self, path: &[&str], example: &BTreeMap<String, CValue>) {
+        let state = || {
+            let work = self.pc.base.join("work");
+            let mut files: Vec<_> = std::fs::read_dir(&work).unwrap().map(|e| e.unwrap().file_name()).collect();
+            files.sort();
+            (journal_headers(&work.join("p")).len(), files)
+        };
+        let before = state();
+        let mut trial = example.clone();
+        trial.insert("dry_run".into(), CValue::Bool(true));
+        let text = String::from_utf8(fid_canon::to_canonical_bytes(&Obj(trial)).unwrap()).unwrap();
+        let (_, reply) = self.pc.try_fid_with(path, &text);
+        assert!(!matches!(reply.outcome, fid_surface::Outcome::Committed), "{path:?}: {reply:?}");
+        assert_eq!(state(), before, "{path:?} wrote as a trial: {reply:?}");
     }
 
     fn file(&self, from: PathBuf, name: &str) {

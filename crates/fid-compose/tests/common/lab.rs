@@ -58,7 +58,8 @@ impl Lab {
         t.take(id).unwrap().envelope
     }
 
-    fn session(&self) -> Track {
+    /// One session, for a test that makes many calls.
+    pub fn session(&self) -> Track {
         let root = |dir: &Path, id: &str, kind: &str| {
             obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
         };
