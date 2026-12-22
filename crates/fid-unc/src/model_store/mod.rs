@@ -371,6 +371,16 @@ impl ModelStore {
         }
     }
 
+    /// Takes over a committed event when a host rebuilds the store of a branch from its journal.
+    /// The bytes are read back and re-verified ([`read_back`]) and must be of the model the event
+    /// names. The model is not validated against the running release manifest: a store stays
+    /// readable after a kernel update, and [`resolve`] refuses a model the new kernel cannot use.
+    pub fn restore(&mut self, event: &CreateModelEvent, entry: u64, blobs: &dyn ModelBlobs) -> Result<(), StoreError> {
+        let stored = command::stored_from(event, entry);
+        read_back(&stored, blobs)?;
+        self.insert(stored)
+    }
+
     /// Adds a version after its event was committed. A key or digest that is already
     /// stored is never overwritten (`internal`: the command checks before committing).
     pub(crate) fn insert(&mut self, stored: StoredModel) -> Result<(), StoreError> {

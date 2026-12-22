@@ -9,6 +9,7 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
+built_in: [fid-unc-inst]
 satisfies: [REQ-UNC.INST.PORT-001, REQ-UNC.INST.PORT-004, REQ-UNC.INST.PORT-005]
 covers: [SA.UNC.01]
 depends_on: [UNC.INST.SCHEMA, UNC.INST.PORT.SPH, UNC.INST.PORT.ARM, UNC.INST.PORT.OPT, KRN.NUM]

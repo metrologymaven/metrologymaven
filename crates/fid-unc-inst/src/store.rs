@@ -13,7 +13,10 @@
 //! REQ-CORE.RPL.RECON.FOLD-008 does not apply (see [`crate::replay`] for how replay still binds
 //! each event to its journal entry's principal kind and branch).
 
+use crate::command::{binding_from, stored_from};
+use crate::event::InstEvent;
 use crate::model::{split_id, InstrumentModel};
+use crate::mpe::command::{read_derivation, stored_from_derive};
 use crate::InstError;
 use fid_kci::kci::sha256_digest;
 use fid_types::Digest;
@@ -33,6 +36,8 @@ pub struct StoredInstrumentModel {
     pub author_kind: AuthorKind,
     /// The journal entry that imported it.
     pub imported_entry: u64,
+    /// For a model derived from a datasheet, the table, the values and the record it came from.
+    pub derivation: Option<BlobKey>,
 }
 
 /// What a model is bound to.
@@ -135,6 +140,26 @@ impl InstrumentStore {
         match selector.digest {
             Some(d) if d != stored.digest => Err(InstError::mismatch(d, stored.digest)),
             _ => Ok(stored),
+        }
+    }
+
+    /// Takes over a committed event when a host rebuilds the store of a branch from its journal.
+    /// An imported model's bytes are read back and re-verified ([`read_back`]); a binding must name
+    /// an imported model.
+    pub fn restore(&mut self, event: &InstEvent, entry: u64, blobs: &dyn ModelBlobs) -> Result<(), InstError> {
+        match event {
+            InstEvent::Import(e) => {
+                let stored = stored_from(e, entry);
+                read_back(&stored, blobs)?;
+                self.insert_model(stored)
+            }
+            InstEvent::Bind(e) => self.set_binding(binding_from(e, entry)),
+            InstEvent::Derive(e) => {
+                let stored = stored_from_derive(e, entry);
+                read_back(&stored, blobs)?;
+                read_derivation(&stored, blobs)?;
+                self.insert_model(stored)
+            }
         }
     }
 

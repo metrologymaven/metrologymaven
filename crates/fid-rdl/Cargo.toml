@@ -19,6 +19,7 @@ fid-canon = { path = "../fid-canon" }
 fid-types = { path = "../fid-types" }
 # Command definitions of the two read commands through the registry's field rules
 # (CORE.REG.DEF). Layer model.
+fid-num = { path = "../fid-num" }
 fid-registry = { path = "../fid-registry" }
 # The shared result envelope printed by `--json` and returned over MCP (AUTO.SURF.ENV).
 # Layer services, the same layer as this crate.

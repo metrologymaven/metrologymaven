@@ -417,6 +417,11 @@ fn agent_statements_are_proposals() {
     assert_eq!(err(p.clone()), StmtError::ClassMismatch { field: "provenance.proposal" });
     p.provenance.proposal = true;
     UncertaintyStatement::new(p.clone()).unwrap();
+    // Nobody has answered for what a script says either.
+    p.provenance.principal_kind = Some(PrincipalKind::Script);
+    UncertaintyStatement::new(p.clone()).unwrap();
+    p.provenance.proposal = false;
+    assert_eq!(err(p), StmtError::ClassMismatch { field: "provenance.proposal" });
     let mut q = complete(EvidenceClass::Uec1, Method::Lpu);
     q.provenance.adopted_by = Some("person:b".into());
     assert_eq!(err(q), StmtError::ClassMismatch { field: "provenance.proposal" });
@@ -685,7 +690,9 @@ impl Gen {
         if self.coin() {
             pv.adopted_by = Some(self.token("person:"));
         }
-        pv.proposal = pv.principal_kind == Some(PrincipalKind::Agent) || pv.adopted_by.is_some() || self.coin();
+        pv.proposal = matches!(pv.principal_kind, Some(PrincipalKind::Agent | PrincipalKind::Script))
+            || pv.adopted_by.is_some()
+            || self.coin();
         if self.coin() {
             pv.supersedes = Some(self.digest());
         }
