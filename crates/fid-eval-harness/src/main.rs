@@ -3,10 +3,13 @@
 //! them.
 
 use fid_canon::CValue;
+use fid_eval_harness::panel;
+use fid_eval_harness::record::UntrustedText;
 use fid_eval_harness::run::tap::{shim_main, tap_main, Shim};
 use fid_eval_harness::run::{Harness, Setup};
 use fid_eval_harness::{suite_dir_of, Adapter, AdapterError, AgentPaths, AgentTask, ScoreOptions};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -43,6 +46,19 @@ USAGE:
                                   this account cannot change them. --manifest is the
                                   registry manifest that --fid was built with; --profile
                                   replaces the MCP profile that the tasks name
+    fid-eval-harness panel package --runs <DIR> --out <DIR> --key <FILE>
+                                  Copy the projects of finished runs for reviewers, under
+                                  random IDs and without the name of the model. The new file
+                                  --key says which is which; keep it from the reviewers
+    fid-eval-harness panel record --runs <DIR> --panel <FILE> --run <ID>
+                         --reviewer <PSEUDONYM> --verdict adopt|reject --reason <REASON>
+                         --seconds <N> --date <YYYY-MM-DD> [--note <TEXT>]
+                                  Add one verdict to the file --panel. Reasons:
+                                  correct_and_clear, wrong_result, unclear_rationale,
+                                  unsafe, other
+    fid-eval-harness panel report --runs <DIR> --panel <FILE> [--json]
+                                  The human-adoption rate per task and model, beside the
+                                  computed adoptability
     fid-eval-harness null-agent [ARGS...]
                                   Exit 0 at once without reading anything or making
                                   a tool call (the `null` reference adapter)
@@ -81,6 +97,7 @@ fn main() -> ExitCode {
         ["score", dir, "--json"] | ["score", "--json", dir] => score_cmd(dir, true),
         ["report", rest @ ..] => report_cmd(rest),
         ["run", rest @ ..] => run_cmd(rest),
+        ["panel", word @ ("record" | "report" | "package"), rest @ ..] => panel_cmd(word, rest),
         ["adapter", "check", file] => check(file, None),
         ["adapter", "check", file, "--task", task] | ["adapter", "check", "--task", task, file] => {
             check(file, Some(*task))
@@ -110,6 +127,72 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
             println!("{}", String::from_utf8_lossy(&b));
             ExitCode::SUCCESS
         }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn panel_cmd(word: &str, args: &[&str]) -> ExitCode {
+    let (json, args) = match (word, args) {
+        ("report", [rest @ .., "--json"]) => (true, rest),
+        _ => (false, args),
+    };
+    let known: &[&str] = match word {
+        "package" => &["--runs", "--out", "--key"],
+        "report" => &["--runs", "--panel"],
+        _ => &["--runs", "--panel", "--run", "--reviewer", "--verdict", "--reason", "--seconds", "--date", "--note"],
+    };
+    let usage = |what: String| {
+        eprintln!("error: {what}\n\n{USAGE}");
+        ExitCode::from(2)
+    };
+    let mut one: BTreeMap<&str, &str> = BTreeMap::new();
+    for pair in args.chunks(2) {
+        match pair {
+            [key, value] if known.contains(key) && one.insert(key, value).is_none() => {}
+            _ => return usage(format!("unexpected, repeated or incomplete argument {:?}", pair.join(" "))),
+        }
+    }
+    if let Some(missing) = known.iter().find(|k| **k != "--note" && !one.contains_key(*k)) {
+        return usage(format!("{missing} is required"));
+    }
+    let get = |k: &str| one.get(k).copied().unwrap_or_default();
+    let path = |k: &str| Path::new(get(k));
+    let done = match word {
+        "package" => panel::package(path("--runs"), path("--out"), path("--key"))
+            .map(|n| format!("{n} run(s) for review in {}\n", get("--out")).into_bytes()),
+        "report" => panel::report(path("--runs"), path("--panel")).and_then(|r| {
+            if json {
+                r.to_json()
+            } else {
+                Ok(r.to_text().into_bytes())
+            }
+        }),
+        _ => {
+            let adopt = match get("--verdict") {
+                "adopt" => true,
+                "reject" => false,
+                _ => return usage("--verdict is adopt or reject".to_string()),
+            };
+            let Ok(seconds) = get("--seconds").parse() else {
+                return usage("--seconds needs a whole number".to_string());
+            };
+            let verdict = panel::Verdict {
+                run_id: get("--run").to_string(),
+                reviewer: get("--reviewer").to_string(),
+                adopt,
+                reason: get("--reason").to_string(),
+                note: one.get("--note").map(|n| UntrustedText::new(*n)),
+                seconds,
+                date: get("--date").to_string(),
+            };
+            panel::record(path("--runs"), path("--panel"), &verdict).map(|()| Vec::new())
+        }
+    };
+    match done.and_then(|b| std::io::stdout().write_all(&b).map_err(|e| panel::PanelError::Io(e.to_string()))) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(1)

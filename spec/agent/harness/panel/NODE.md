@@ -18,7 +18,8 @@ determinism: D0
 cli: [fid-eval panel record, fid-eval panel report]
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
+built_in: [fid-eval-harness]
 ---
 
 # AGENT.HARNESS.PANEL: Human reviewer panel verdicts
@@ -71,6 +72,8 @@ Project-authored verdict files and archived runs under `fixtures/agent/harness/p
 
 ## Open questions
 
+- The commands take `--runs <dir>`, the panel file, and the date from the organiser; the program reads no clock. `panel package --runs <dir> --out <dir> --key <file>` makes the review package.
+- Blinding looks for the declared model and the adapter name as whole words in every file and refuses the package if it finds one. A family name alone, or a name inside a compressed blob, is not found.
 - Recruiting reviewers (practising metrologists) is a community task outside this leaf.
 
 ## Children

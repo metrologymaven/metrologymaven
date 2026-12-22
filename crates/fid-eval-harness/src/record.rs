@@ -792,6 +792,12 @@ pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, Reco
 /// and `<runs_dir>/<run>/artifacts/run-record.json`, sorted deterministically, refusing symlinks),
 /// parses each boundedly, and aggregates them into a [`SuiteReport`].
 pub fn report_dir(runs_dir: &Path) -> Result<SuiteReport, RecordError> {
+    let records: Vec<ArchivedRunRecord> = read_runs(runs_dir)?.into_iter().map(|(_, r)| r).collect();
+    aggregate_runs(&records)
+}
+
+/// The run records below `runs_dir`, each with its file.
+pub(crate) fn read_runs(runs_dir: &Path) -> Result<Vec<(PathBuf, ArchivedRunRecord)>, RecordError> {
     let paths = discover_run_records(runs_dir)?;
     let mut records = Vec::with_capacity(paths.len());
     for p in paths {
@@ -805,9 +811,10 @@ pub fn report_dir(runs_dir: &Path) -> Result<SuiteReport, RecordError> {
         }
         let bytes =
             fs::read(&p).map_err(|e| RecordError::Io { detail: format!("cannot read {}: {e}", p.display()) })?;
-        records.push(ArchivedRunRecord::from_json(&bytes, &p.display().to_string())?);
+        let record = ArchivedRunRecord::from_json(&bytes, &p.display().to_string())?;
+        records.push((p, record));
     }
-    aggregate_runs(&records)
+    Ok(records)
 }
 
 fn discover_run_records(runs_dir: &Path) -> Result<Vec<PathBuf>, RecordError> {
