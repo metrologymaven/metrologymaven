@@ -68,6 +68,8 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
         assert!(message.contains("/etc/fiducial/settings.json: the line \"bus.fs_roots\": <value>"), "{message}");
     }
     assert!(pc.shown(&["settings", "set-admin-value", "--help"]).contains("no command changes the machine settings"));
+    let short = pc.refused(None, &["settings", "set-admin-value@1", "--key=bus.fs_roots"]).1;
+    assert!(short.contains("the line \"bus.fs_roots\": <value>"), "{short}");
     // A value that would stop every command is not one to write.
     for bad in ["5", r#"[{"id":"work","kind":"export","path":"work"}]"#] {
         let (code, message) = no(&["set-value", "--key", "bus.fs_roots", "--scope", "machine", "--value", bad]);
@@ -241,6 +243,9 @@ fn stopped(pc: &Computer, said: &str) {
     ] {
         refuses(pc, project, command, said);
     }
+    // Nobody is asked to confirm it either.
+    let (_, message) = pc.refused(Some("root:work/p"), &["project", "create-group", "--name", "g", "--confirm-human"]);
+    assert!(message.contains(said), "{said}: {message}");
     // The settings can be read, also when a project is named, and every row says that it may be locked.
     for project in [None, Some("root:work/p")] {
         let CValue::Arr(rows) = pc.done(project, &["settings", "list-values"]).1 else { panic!() };

@@ -132,3 +132,23 @@ impl Administrator {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// What runs while the file is refused, and that an agent is not told where a link leads.
+    #[test]
+    fn a_stop_refuses_all_but_the_reads() {
+        let stop = Stop("/etc/fiducial is not used: it is a link to /home/ada/cfg.".to_string());
+        for port in [PortKind::Cli, PortKind::Mcp, PortKind::Python, PortKind::Control] {
+            assert!(READS.iter().all(|c| stop.refuses(c, port).is_none()));
+            let refused = stop.refuses("project.create_group@1", port).unwrap();
+            let text = refused.detail().as_untrusted_str().to_string();
+            assert_eq!(text.contains("ada"), port != PortKind::Mcp, "{text}");
+            assert!(text.contains("not used") && text.contains("nothing was run"), "{text}");
+            assert_eq!(format!("{:?}", stop.error(port)).contains("ada"), port != PortKind::Mcp);
+        }
+    }
+}

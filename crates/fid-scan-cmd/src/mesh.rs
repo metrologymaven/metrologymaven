@@ -1,5 +1,4 @@
-//! Native mesh-operation adapters. Area thresholds use exact decimal
-//! strings in square metres, as the workspace has no canonical area unit.
+//! Native mesh-operation adapters. Area thresholds are exact decimal strings in square metres.
 use super::*;
 use fid_scan_mesh::{
     edit::{Action, Params},

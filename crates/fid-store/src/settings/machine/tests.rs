@@ -221,12 +221,16 @@ fn a_link_cannot_write_to_the_terminal() {
 fn what_an_administrator_is_told_to_write_can_be_read() {
     let store = FileStore::read_already("/etc/fiducial/settings.json".into(), None).unwrap();
     let said = store.by_hand("a.b", Some(&CValue::Num(4.0)));
-    for part in
-        [r#"the line "a.b": 4 goes into "values""#, r#""format": "fid-settings/2""#, "in /etc/fiducial/settings.json:"]
-    {
-        assert!(said.contains(part), "{said}");
+    assert!(said.contains("in /etc/fiducial/settings.json:"), "{said}");
+    // The line and the format, cut out of the answer.
+    let line = said.split("the line ").nth(1).and_then(|t| t.split(" goes into").next()).unwrap();
+    let format = said.split("The file needs ").nth(1).and_then(|t| t.split(". See").next()).unwrap();
+    for table in ["values", "locked"] {
+        assert!(said.contains(&format!("goes into \"{table}\"")), "{said}");
+        let store = read_text(&format!("{{{format}, \"{table}\": {{{line}}}}}")).unwrap();
+        let four = CValue::Num(4.0);
+        assert_eq!(store.managed("a.b").cloned().or(store.stored("a.b")), Some(four), "{table}");
     }
-    assert!(read_text(r#"{"format": "fid-settings/2", "values": {}, "locked": {"a.b": 4}}"#).is_ok());
     let said = store.by_hand("a.b", None);
     assert!(said.contains(r#"the line "a.b" is taken out"#) && !said.contains("locked"), "{said}");
 }

@@ -372,8 +372,9 @@ impl FileStore {
 pub fn by_hand(path: &Path, key: &str, value: Option<&str>) -> String {
     let what = match value {
         Some(v) => format!(
-            "the line \"{key}\": {v} goes into \"values\". To lock the setting for everybody, it goes into \"locked\" \
-             instead, not into both, and the file needs \"format\": \"{MACHINE_FORMAT}\""
+            "the line \"{key}\": {v} goes into \"values\", in place of the line that is there for this setting. To \
+             lock it for everybody it goes into \"locked\" instead, and not into both. The file needs \
+             \"format\": \"{MACHINE_FORMAT}\""
         ),
         None => format!("the line \"{key}\" is taken out, if it is there"),
     };

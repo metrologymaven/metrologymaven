@@ -4,6 +4,7 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_cli::units::{readable, Units};
 use fid_cli::Output;
+use fid_num::fmt::Unit;
 use fid_surface::Envelope;
 
 fn json(text: &str) -> CValue {
@@ -73,7 +74,8 @@ fn a_result_without_a_schema_is_read_by_its_own_names() {
         (r#"{"value":{"text":"0,0100","unit":"mm"}}"#, r#"{"value":{"text":"0,0100","unit":"mm"}}"#),
         (r#"{"unit":"m","value":"12.70"}"#, r#"{"unit":"m","value":"12.70"}"#),
         (r#"{"unit":"in","value":1}"#, r#"{"unit":"in","value":1}"#),
-        (r#"{"area_m2":1,"n":[],"none_m":null}"#, r#"{"area_m2":1,"n":[],"none_m":null}"#),
+        (r#"{"area_m2":1,"n":[],"none_m":null}"#, r#"{"area":"1000000 mm^2","n":[],"none_m":null}"#),
+        (r#"{"a":{"unit":"m2","value":0.000005}}"#, r#"{"a":"5 mm^2"}"#),
     ] {
         assert_eq!(shown(result, None), want, "{result}");
     }
@@ -165,4 +167,29 @@ fn the_deviations_of_an_alignment_are_lengths() {
         seen += 1;
     }
     assert_eq!(seen, 2);
+}
+
+/// An area is the square of a length: in every unit, in a frame with a scale, and in a choice that a text
+/// decides.
+#[test]
+fn an_area_is_counted_in_squares() {
+    const AREA: &str = r#"{"type":"number","x-quantity":"area","x-unit":"m2"}"#;
+    let schema = format!(r#"{{"properties":{{"a":{AREA}}}}}"#);
+    let schema = parse(schema.as_bytes()).unwrap();
+    // One square inch is 0.00064516 square metres.
+    let one = parse(br#"{"a":0.00064516}"#).unwrap();
+    for (length, want) in
+        [(Unit::M, "0.00064516 m^2"), (Unit::Mm, "645.16 mm^2"), (Unit::Um, "645160000 um^2"), (Unit::In, "1 in^2")]
+    {
+        let read = readable(&one, Some(&schema), Units { length, angle: Unit::Deg });
+        let CValue::Obj(o) = &read else { panic!() };
+        assert_eq!(o["a"], CValue::Str(want.to_string()));
+    }
+    let scaled = format!(r#"{{"properties":{{"a":{AREA}}}}}"#);
+    assert!(shown(r#"{"a":1,"metres_per_unit":"0.0254"}"#, Some(&scaled)).contains(r#""a":"645.16 mm^2""#));
+    let choice = format!(
+        r#"{{"anyOf":[{{"properties":{{"by":{{"enum":["x","y"]}},"v":{LENGTH}}}}},{{"properties":{{"by":{{"enum":["z"]}},"v":{AREA}}}}}]}}"#
+    );
+    assert_eq!(shown(r#"{"by":"y","v":0.001}"#, Some(&choice)), r#"{"by":"y","v":"1 mm"}"#);
+    assert_eq!(shown(r#"{"by":"z","v":0.001}"#, Some(&choice)), r#"{"by":"z","v":"1000 mm^2"}"#);
 }

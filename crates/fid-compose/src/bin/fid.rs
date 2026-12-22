@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     if fid_doctor::cmd::is_cli(&args) {
         return doctor(&args);
     }
-    if args.len() >= 2 && args[0] == "settings" && args[1] == "set-admin-value" {
+    if names_command(&args, fid_store::settings::SET_ADMIN_VALUE) {
         return by_hand(&args);
     }
     let full = match workspace_tree() {
@@ -139,18 +139,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// Whether the arguments begin with the path of the command `id` (`domain.some_verb@1`).
+fn names_command(args: &[String], id: &str) -> bool {
+    let id = id.split('@').next().unwrap_or(id).replace('_', "-");
+    let verb = args.get(1).and_then(|a| a.split('@').next());
+    matches!((args.first(), verb, id.split_once('.')), (Some(d), Some(v), Some((domain, name))) if d == domain && v == name)
+}
+
 /// `settings.set_admin_value@1` is hidden from everybody who has not confirmed, and changes nothing: an
 /// administrator writes the file (D-112 rule 9). Whoever looks for it is told so and not "unknown command".
 fn by_hand(args: &[String]) -> ExitCode {
-    let key = args.iter().skip_while(|a| *a != "--key").nth(1).filter(|k| fid_store::settings::is_valid_key(k));
+    let after = args.iter().skip_while(|a| *a != "--key").nth(1).map(String::as_str);
+    let key = after.or_else(|| args.iter().find_map(|a| a.strip_prefix("--key=")));
+    let key = key.filter(|k| fid_store::settings::is_valid_key(k));
     let path = fid_store::settings::machine_config_dir().unwrap_or_default();
-    let said = fid_store::settings::by_hand(&path, key.map_or("<setting>", String::as_str), Some("<value>"));
+    let said = fid_store::settings::by_hand(&path, key.unwrap_or("<setting>"), Some("<value>"));
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{said}");
         return ExitCode::SUCCESS;
     }
     let json = args.iter().any(|a| a == "--json");
-    emit(json, &Envelope::failed("settings.set_admin_value@1", ErrorCode::PolicyRefused, &said, None))
+    emit(json, &Envelope::failed(fid_store::settings::SET_ADMIN_VALUE, ErrorCode::PolicyRefused, &said, None))
 }
 
 /// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,

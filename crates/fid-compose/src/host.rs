@@ -411,6 +411,17 @@ impl InProcessHost {
         self.stop.is_some()
     }
 
+    /// The refusal of whatever changes something, while [`InProcessHost::is_stopped`].
+    pub(crate) fn check_running(&self) -> Result<(), ApiError> {
+        match self.stop.as_ref().map(|s| s.error(self.kind)) {
+            Some(HostError::Store { detail, .. }) => {
+                let refused = BusError::Precondition(PreconditionReason::False, Detail::new(&detail));
+                Err(to_api_error(&refused, ApiStage::Session).unwrap_or_else(|_| self.closed.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// What in the machine settings is ignored, for a person to read.
     pub fn machine_ignored(&self) -> &[String] {
         &self.machine_ignored

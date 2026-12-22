@@ -61,6 +61,8 @@ impl Connector for HostConnector {
     }
 
     fn confirm_human(&mut self) -> Result<(), ApiError> {
+        // Nobody is asked to confirm what cannot run; the reason is the answer.
+        self.host.check_running()?;
         self.host.confirm_human()
     }
 

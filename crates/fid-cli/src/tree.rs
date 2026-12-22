@@ -396,7 +396,7 @@ impl CliTree {
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
         out.push_str(
-            "Without --json, lengths and angles that a command declares are shown in mm and deg; a number\nwithout a unit is SI. --si shows all of them in SI, with every digit\nof the stored number; in mm and deg there are 15 digits.\n\n",
+            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2 and\ndeg; a number without a unit is SI. --si shows all of them in SI, with every digit of the stored number; in mm and deg there are 15 digits.\n\n",
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
