@@ -95,7 +95,9 @@
 //! **Disagreement.** [`pcurve_disagreement`] evaluates an imported pcurve at the
 //! [`DISAGREEMENT_SAMPLES`] = 33 parameters `t0 + ((t1 - t0) * k) / 32` (`t_32 = t1`) of its
 //! edge range and returns the largest 3-D distance between the surface image and the edge
-//! curve.
+//! curve. Where a pcurve runs beyond the end of a spline surface by no more than 1/1024 of the
+//! parameter range, the surface is taken at its end, and the length by which the pcurve is beyond
+//! it, by the first derivatives there, is added. Farther out there is no image.
 //!
 //! # Determinism (D0, KNP-1)
 //!
@@ -123,6 +125,10 @@ pub const INITIAL_SAMPLES: usize = 17;
 pub const MAX_DEPTH: u32 = 32;
 /// REQ-003: most segments of a derived polyline.
 pub const MAX_SEGMENTS: usize = 65_536;
+/// How far beyond the end of a spline surface a pcurve may run, as a part of the parameter range,
+/// for [`pcurve_disagreement`] to say how far that is in metres. CAD systems were seen to round by
+/// up to 5e-6.
+const PAST_REL: f64 = 1.0 / 1024.0;
 /// REQ-005: parameters at which an imported pcurve is compared with its edge curve.
 pub const DISAGREEMENT_SAMPLES: usize = 33;
 /// Singular-direction threshold on squared derivative lengths (2^-80).
@@ -393,6 +399,39 @@ impl<'a> Surf<'a> {
             Surf::A(a) => a.eval(u, v, 0)?.p,
             Surf::N(n) => n.eval(u, v, 0)?.p,
         })
+    }
+
+    /// The point at the place of the domain closest to `uv`, and how far `uv` lies beyond it in
+    /// metres, by the first derivatives there. A system that writes a pcurve along a side of a
+    /// spline surface rounds it, so that it lies a little outside. More than [`PAST_REL`] of the
+    /// range is no rounding: the point does not exist.
+    fn point_within(&self, uv: [f64; DIM]) -> Result<([f64; 3], f64), EvalError> {
+        let Surf::N(n) = self else { return Ok((self.point(uv)?, 0.0)) };
+        let at = self.param(uv);
+        let (du, dv) = n.domain();
+        let into = |x: f64, (lo, hi): (f64, f64)| {
+            if x < lo {
+                lo
+            } else if x > hi {
+                hi
+            } else {
+                x
+            }
+        };
+        let inner = [into(at[0], du), into(at[1], dv)];
+        if inner == at {
+            return Ok((self.point(uv)?, 0.0));
+        }
+        let far = |i: usize, (lo, hi): (f64, f64)| larger(at[i] - inner[i], inner[i] - at[i]) > PAST_REL * (hi - lo);
+        if far(0, du) || far(1, dv) {
+            return Ok((self.point(uv)?, 0.0));
+        }
+        let e = n.eval(inner[0], inner[1], 1)?;
+        let (Some(su), Some(sv)) = (e.su, e.sv) else { return Err(EvalError::Inconsistent) };
+        let past = |d: [f64; 3], i: usize| {
+            dist3(d, [0.0; 3]).map_or(f64::INFINITY, |n| n * larger(at[i] - inner[i], inner[i] - at[i]))
+        };
+        Ok((e.p, past(su, 0) + past(sv, 1)))
     }
 
     /// Singular directions at `uv` (see the module docs).
@@ -1034,9 +1073,9 @@ pub fn pcurve_disagreement(body: &Body, coedge: CoedgeIx) -> Result<f64, Disagre
         let t = grid(t0, t1, k, DISAGREEMENT_SAMPLES - 1);
         let uv = pcurve_point(p, t).map_err(DisagreementError::PcurveEval)?;
         let q = curve_point(c, t).map_err(DisagreementError::CurveEval)?;
-        let sp = s.point(uv).map_err(DisagreementError::SurfaceEval)?;
+        let (sp, past) = s.point_within(uv).map_err(DisagreementError::SurfaceEval)?;
         let d = dist3(sp, q).ok_or(DisagreementError::SurfaceEval(EvalError::NonFinite))?;
-        worst = larger(worst, d);
+        worst = larger(worst, d + past);
     }
     Ok(worst)
 }
@@ -1067,6 +1106,34 @@ mod tests {
             accept_nurbs(Err(InvertError::NonFiniteQuery)),
             Err((InversionFault::Error("NonFiniteQuery"), None))
         );
+    }
+
+    #[test]
+    fn a_closed_spline_surface_has_no_end_to_run_beyond() {
+        // A square tube, 1 m wide and high; closed in u, from z = 0 to 1 m in v.
+        let ring = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let s = NurbsSurface::new(fid_geo_nurbs::NurbsSurfaceParts {
+            degree_u: 1,
+            degree_v: 1,
+            knots_u: vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0],
+            knots_v: vec![0.0, 0.0, 1.0, 1.0],
+            n_u: 5,
+            n_v: 2,
+            ctrl: ring.iter().flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]).collect(),
+            weights: None,
+            periodic_u: true,
+            periodic_v: false,
+        })
+        .unwrap();
+        let s = Surf::N(&s);
+        let by = 2f64.powi(-20);
+        // Across the seam the point is the one on the other side of it, and nothing is forgiven.
+        assert_eq!(s.point_within([1.0 + by, 0.5]), Ok(([4.0 * by, 0.0, 0.5], 0.0)));
+        assert_eq!(s.point_within([1.125, 0.5]), Ok(([0.5, 0.0, 0.5], 0.0)));
+        // The open direction ends; one unit of v is 1 m.
+        assert_eq!(s.point_within([0.125, 1.0 + by]), Ok(([0.5, 0.0, 1.0], by)));
+        assert_eq!(s.point_within([0.125, 0.5]), Ok(([0.5, 0.0, 0.5], 0.0)));
+        assert!(s.point_within([0.125, 1.25]).is_err());
     }
 
     #[test]
