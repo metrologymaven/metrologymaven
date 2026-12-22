@@ -160,6 +160,28 @@ fn a_shown_value_has_the_units_of_the_command_that_made_it() {
     let mut wanted = std::collections::BTreeSet::new();
     made.for_each(|(_, schema)| units(schema, "", &mut wanted));
     assert!(wanted.len() > 20, "{wanted:?}");
+    // What a call was given has other names in the value.
+    for given in ["constraints.plane.point[] length", "constraints.radius length", "thresholds.min_coverage angle"] {
+        wanted.insert(format!(".params.{given}"));
+    }
+    for (name, quantity) in given_numbers() {
+        wanted.insert(format!(".params.values.{name} {quantity}"));
+    }
     let missing: Vec<_> = wanted.difference(&known).collect();
     assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// The numbers with a unit that the construct commands take by name, besides the thresholds.
+fn given_numbers() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for def in fid_construct_cmd::command_defs().unwrap() {
+        let CValue::Obj(schema) = &def.params_schema else { panic!() };
+        let CValue::Obj(params) = &schema["properties"] else { panic!() };
+        for (name, param) in params.iter().filter(|(name, _)| !name.ends_with("_threshold")) {
+            let quantity = text_at(param, &["x-quantity"]).filter(|q| q != "dimensionless");
+            out.extend(quantity.map(|q| (name.clone(), q)));
+        }
+    }
+    assert!(out.iter().any(|(name, _)| name == "half_angle"), "{out:?}");
+    out
 }

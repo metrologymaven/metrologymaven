@@ -145,8 +145,9 @@ impl<'s> Walk<'s> {
         out
     }
 
-    /// What the schemas say that the number is. Two that disagree say nothing.
-    fn quantity(&self, schemas: &[&CValue]) -> Option<Quantity> {
+    /// What the number is: by the schemas, or, when they say nothing about it, `otherwise`. Two that
+    /// disagree, and a quantity that is neither a length nor an angle, are no such quantity.
+    fn quantity(&self, schemas: &[&CValue], otherwise: Option<Quantity>) -> Option<Quantity> {
         let mut found = schemas.iter().filter_map(|s| {
             match (str_of(member(s, "x-quantity"))?, str_of(member(s, "x-unit")).unwrap_or_default()) {
                 ("length", "m" | "") => Some(Some(Quantity::Length)),
@@ -154,7 +155,7 @@ impl<'s> Walk<'s> {
                 _ => Some(None),
             }
         });
-        let first = found.next()?;
+        let Some(first) = found.next() else { return otherwise };
         first.filter(|_| found.all(|q| q == first))
     }
 
@@ -180,11 +181,11 @@ impl<'s> Walk<'s> {
         if depth > MAX_DEPTH {
             return v.clone();
         }
-        let said = self.quantity(schemas).or(named);
+        let said = self.quantity(schemas, named);
         match v {
             CValue::Arr(items) => {
                 let each: Vec<_> = items.iter().enumerate().map(|(i, x)| (x, self.of_item(schemas, i, x))).collect();
-                let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity(s).or(said)?));
+                let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity(s, said)?));
                 // Numbers of one quantity are one text, `[0, 50, 0] mm`: a unit behind each is hard to read.
                 let all: Option<Vec<_>> = each.iter().map(one).collect();
                 if let Some(text) = all.and_then(|all| self.list(&all, metres)) {
@@ -199,13 +200,13 @@ impl<'s> Walk<'s> {
 
     fn object(&self, o: &BTreeMap<String, CValue>, schemas: &[&'s CValue], metres: f64, depth: usize) -> CValue {
         let scale = match o.get("metres_per_unit") {
+            None => 1.0,
             Some(CValue::Num(x)) => *x,
-            // Nobody knows the scale, so no length in here is one in metres.
-            Some(CValue::Null) => f64::NAN,
-            Some(CValue::Str(x)) => x.parse().unwrap_or(1.0),
-            _ => 1.0,
+            Some(CValue::Str(x)) => x.parse().unwrap_or(f64::NAN),
+            Some(_) => f64::NAN,
         };
-        let metres = if scale.is_infinite() || scale <= 0.0 { metres } else { metres * scale };
+        // Without a scale that can be read, no length in here is known in metres, and it stays bare.
+        let metres = if scale.is_finite() && scale > 0.0 { metres * scale } else { f64::NAN };
         if let Some(pair) = self.pair(o, metres, depth) {
             return pair;
         }

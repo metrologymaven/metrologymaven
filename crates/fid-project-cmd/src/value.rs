@@ -213,7 +213,23 @@ fn value_schema() -> CValue {
     let measured =
         [some(&distances, &length), some(&["angle", "angle_to_normal"], &angle), some(&["at"], &|| list(length()))];
     let measured = || with(measured.concat());
-    let thresholds = || with([some(&["angular_threshold"], &angle), some(&["distance_threshold"], &length)].concat());
+    // What a call was given stands in the value under other names than in the call.
+    let given =
+        [some(&["distance", "length", "radius", "width", "x", "y", "z"], &length), some(&["half_angle"], &angle)];
+    let plane = || with(some(&["point"], &|| list(length())));
+    let constraints = [some(&["radius"], &length), some(&["plane"], &plane)];
+    let thresholds = || {
+        with(
+            [
+                some(&["angular_threshold"], &angle),
+                some(&["distance_threshold"], &length),
+                some(&["constraints"], &|| with(constraints.concat())),
+                some(&["thresholds"], &|| with(some(&["min_coverage"], &angle))),
+                some(&["values"], &|| with(given.concat())),
+            ]
+            .concat(),
+        )
+    };
     let points =
         vec![("kind".to_string(), obj([("const", text("point_set"))])), ("points".to_string(), list(list(length())))];
     let made = vec![
@@ -225,8 +241,12 @@ fn value_schema() -> CValue {
         ("residuals".to_string(), list(length())),
         ("stats".to_string(), with(some(&["max", "mean", "min", "rms", "std_dev"], &length))),
     ];
-    let related =
-        vec![("angle".to_string(), angle()), ("diagnostics".to_string(), measured()), ("length".to_string(), length())];
+    let related = vec![
+        ("angle".to_string(), angle()),
+        ("params".to_string(), thresholds()),
+        ("diagnostics".to_string(), measured()),
+        ("length".to_string(), length()),
+    ];
     obj([
         ("type", text("object")),
         (

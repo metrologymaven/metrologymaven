@@ -84,6 +84,8 @@ fn a_result_without_a_schema_is_read_by_its_own_names() {
     let marked = r#"{"properties":{"note":{"type":"object","x-untrusted":true}}}"#;
     assert_eq!(shown(r#"{"note":{"batch_m":7}}"#, Some(marked)), r#"{"note":{"batch_m":7}}"#);
     // A quantity without a unit is SI, as every number of this program.
+    let torn = format!(r#"{{"properties":{{"x_m":{{"anyOf":[{LENGTH},{ANGLE}]}},"n_m":{RATIO}}}}}"#);
+    assert_eq!(shown(r#"{"n_m":1,"x_m":1}"#, Some(&torn)), r#"{"n_m":1,"x_m":1}"#);
     let bare = r#"{"properties":{"d":{"items":{"type":["number","null"],"x-quantity":"length"}}}}"#;
     assert_eq!(shown(r#"{"d":[0.001,null]}"#, Some(bare)), r#"{"d":["1 mm",null]}"#);
 }
@@ -98,6 +100,10 @@ fn a_frame_with_a_scale_counts() {
     );
     // Nobody knows the scale: the length stays a bare number, and is not called millimetres.
     assert!(shown(&result(r#""metres_per_unit":null,"#), Some(&schema)).contains(r#""value":{"p":2,"t":"0 deg"}"#));
+    for unreadable in [r#""x""#, "0", "-1", "true", r#""inf""#] {
+        let text = shown(&result(&format!(r#""metres_per_unit":{unreadable},"#)), Some(&schema));
+        assert!(text.contains(r#""value":{"p":2,"#), "{unreadable}: {text}");
+    }
     assert_eq!(shown(&result(""), Some(&schema)), r#"{"value":{"p":"2000 mm","t":"0 deg"}}"#);
 }
 

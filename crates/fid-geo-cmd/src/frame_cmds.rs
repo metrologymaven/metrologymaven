@@ -139,7 +139,7 @@ impl AuthoredLengthSpec {
         let Some(Unit::Length(lu)) = Unit::from_symbol(&self.unit) else {
             return Err(GeoCmdError::BadQuantity(format!("unknown length unit {}", kept(&self.unit))));
         };
-        AuthoredQuantity::parse(&self.text, Unit::Length(lu)).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))
+        AuthoredQuantity::parse(&self.text, Unit::Length(lu)).map_err(|e| GeoCmdError::BadQuantity(e.to_string()))
     }
 }
 
@@ -741,7 +741,7 @@ pub fn convert_units(
     let run = || -> Result<ConvertUnitsResult, GeoCmdError> {
         let unit = Unit::from_symbol(unit_sym)
             .ok_or_else(|| GeoCmdError::BadQuantity(format!("unknown unit {}", kept(unit_sym))))?;
-        let q = AuthoredQuantity::parse(text_in, unit).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))?;
+        let q = AuthoredQuantity::parse(text_in, unit).map_err(|e| GeoCmdError::BadQuantity(e.to_string()))?;
         let formatted = match to_unit_sym {
             None => None,
             Some(ts) => {
@@ -1454,7 +1454,7 @@ pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
         "arcsec" | "″" => Unit::Angle(AngleUnit::Arcsec),
         _ => return Err(GeoCmdError::BadQuantity(kept(s))),
     };
-    let q = AuthoredQuantity::parse(num, unit).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))?;
+    let q = AuthoredQuantity::parse(num, unit).map_err(|e| GeoCmdError::BadQuantity(e.to_string()))?;
     Ok(q.si())
 }
 
@@ -1483,7 +1483,7 @@ fn map_xform_err(e: XformError) -> GeoCmdError {
         XformError::NotOrthonormal { .. }
         | XformError::Improper { .. }
         | XformError::NotUnit { .. }
-        | XformError::ZeroAxis => GeoCmdError::NotOrthonormal(format!("{e:?}")),
+        | XformError::ZeroAxis => GeoCmdError::NotOrthonormal(e.to_string()),
         XformError::BadScale => GeoCmdError::BadParams("bad scale"),
         XformError::NonFinite => GeoCmdError::BadParams("non-finite transform"),
         XformError::Numeric(_) => GeoCmdError::BadParams("numeric transform error"),
@@ -1494,9 +1494,7 @@ fn map_frame_err(e: FrameError) -> GeoCmdError {
     match e {
         FrameError::UnknownFrame { id } => GeoCmdError::UnknownFrame(frame_uuid(id).to_string()),
         FrameError::Cycle { frames } => GeoCmdError::Cycle(frames.into_iter().map(frame_uuid).collect()),
-        FrameError::BadTransform { .. } | FrameError::Handedness { .. } => {
-            GeoCmdError::NotOrthonormal(format!("{e:?}"))
-        }
+        FrameError::BadTransform { .. } | FrameError::Handedness { .. } => GeoCmdError::NotOrthonormal(e.to_string()),
         FrameError::HasChildren { id, .. } => GeoCmdError::FrameInUse { frame: frame_uuid(id), refs: Vec::new() },
         FrameError::DuplicateName { .. } => GeoCmdError::BadParams("duplicate frame name"),
         FrameError::DuplicateId { id } => GeoCmdError::IdCollision(frame_uuid(id)),

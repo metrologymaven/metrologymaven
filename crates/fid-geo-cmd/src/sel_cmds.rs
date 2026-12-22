@@ -398,7 +398,7 @@ pub fn resolve_selection(
             let bvh = match (target_elem, domain) {
                 (GeometryElement::Mesh(mesh), Domain::Triangles) => {
                     let payload: Vec<u64> = (0..mesh.triangle_count()).collect();
-                    Some(PrimitiveBvh::build(mesh, &payload, 1).map_err(|e| GeoCmdError::Index(format!("{e:?}")))?)
+                    Some(PrimitiveBvh::build(mesh, &payload, 1).map_err(|e| GeoCmdError::Index(e.to_string()))?)
                 }
                 _ => None,
             };
@@ -525,7 +525,7 @@ pub fn grow_or_shrink_selection(
         GrowParam::Radius(len) => {
             let unit = Unit::from_symbol(&len.unit)
                 .ok_or_else(|| GeoCmdError::BadQuantity(format!("unknown length unit {}", kept(&len.unit))))?;
-            let q = AuthoredQuantity::parse(&len.text, unit).map_err(|e| GeoCmdError::BadQuantity(format!("{e:?}")))?;
+            let q = AuthoredQuantity::parse(&len.text, unit).map_err(|e| GeoCmdError::BadQuantity(e.to_string()))?;
             if !matches!(unit, Unit::Length(_)) {
                 return Err(GeoCmdError::BadQuantity(format!("unit {} is not a length", kept(&len.unit))));
             }
@@ -1436,7 +1436,7 @@ fn parse_camera_value(v: &CValue) -> Result<Camera, GeoCmdError> {
     };
     let r = [parse_f64_vec3(&r_rows[0])?, parse_f64_vec3(&r_rows[1])?, parse_f64_vec3(&r_rows[2])?];
     let t = parse_f64_vec3(o.get("view_t").ok_or_else(|| GeoCmdError::BadCamera("missing view_t".to_owned()))?)?;
-    let view = Rigid::new(r, t).map_err(|e| GeoCmdError::BadCamera(format!("{e:?}")))?;
+    let view = Rigid::new(r, t).map_err(|e| GeoCmdError::BadCamera(e.to_string()))?;
     Ok(Camera { view, proj, viewport: (vw, vh) })
 }
 
@@ -1648,9 +1648,11 @@ pub(crate) fn from_sel_entity(id: SelEntityId) -> EntityId {
 fn map_sel_err(e: SelError) -> GeoCmdError {
     match e {
         SelError::StaleSelection { .. } => GeoCmdError::StaleSelection(Uuid::from_bytes([0u8; 16])),
-        SelError::ElementMismatch { .. } => GeoCmdError::ElementMismatch(format!("{e:?}")),
+        SelError::ElementMismatch { .. } => {
+            GeoCmdError::ElementMismatch("the two selections are on different elements".to_owned())
+        }
         SelError::DomainMismatch { .. } | SelError::SetDomainMismatch { .. } => {
-            GeoCmdError::DomainMismatch(format!("{e:?}"))
+            GeoCmdError::DomainMismatch(e.to_string())
         }
         SelError::TopologyCountRequired { domain } => {
             GeoCmdError::DomainMismatch(format!("this cannot be done with a selection of {domain}"))
@@ -1660,7 +1662,7 @@ fn map_sel_err(e: SelError) -> GeoCmdError {
         SelError::TooManyIndices { count, limit } => {
             GeoCmdError::TooManyIndices { count: count as usize, max: limit as usize }
         }
-        other => GeoCmdError::Selection(format!("{other:?}")),
+        other => GeoCmdError::Selection(other.to_string()),
     }
 }
 

@@ -675,8 +675,10 @@ fn make_journal(root: &Path) -> Result<(), HostError> {
         let _ = std::fs::remove_dir_all(&new);
         // Another process was first, and its journal is as good.
         if !root.join(fid_store::layout::FORMAT_FILE).is_file() {
-            let why = "the folder in its place holds something that is no journal; look at it and move it away";
-            return moved.map_err(|e| failed(&format!("{}: {why} ({e})", root.display())));
+            // The whole path would show the name of the user.
+            let name = root.file_name().unwrap_or_default().to_string_lossy();
+            let why = "in your settings folder holds something that is no journal; look at it and move it away";
+            return moved.map_err(|e| failed(&format!("the folder {name} {why} ({e})")));
         }
     }
     Ok(())

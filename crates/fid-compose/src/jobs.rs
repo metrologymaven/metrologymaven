@@ -279,8 +279,14 @@ impl StagedFold for StagedCancel<'_> {
     fn install(self: Box<Self>) -> Result<(), BusError> {
         let mut cancelled = self.pool.cancelled.lock().map_err(|_| poisoned())?;
         for job in self.jobs {
-            // One that has ended meanwhile, or is forgotten, needs nothing more.
-            let _ = self.pool.jobs()?.cancel(job);
+            let jobs = self.pool.jobs()?;
+            // One that has ended meanwhile, or is forgotten, needs nothing more. One that goes on although
+            // the journal says that it was stopped is a fault, and is not kept quiet.
+            if let Err(e) = jobs.cancel(job) {
+                if jobs.status(job).is_ok_and(|now| !now.state.is_terminal()) {
+                    return Err(invariant(&format!("the job {job} could not be stopped: {e:?}")));
+                }
+            }
             cancelled.insert(job);
         }
         Ok(())
