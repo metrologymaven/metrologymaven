@@ -7,7 +7,7 @@
 //!    `kernel.manifest.core_digest@1.0.0` ([`running_core_digest`]): no inputs, empty
 //!    parameters, no seed. The answer is the ASCII `sha256:<hex>` the artifact was built with
 //!    (a compiled-in constant; `KRN.MAN.MANI.GEN`). A kernel without that constant (every
-//!    build until the first release: `fid-kernel-wasm`'s committed `MANIFEST_CORE_DIGEST` is
+//!    build until the first release: `fid-kernel`'s committed `MANIFEST_CORE_DIGEST` is
 //!    `None`) answers `manifest_core_digest_unset`, which is `kernel_manifest_unset` here:
 //!    nothing can be validated or stored. Any other kernel error, a result for another
 //!    algorithm, with inputs, a seed, an output that does not hash to its digest, or an output
@@ -36,10 +36,10 @@ use fid_types::Digest;
 ///
 /// **Host trust.** The answer to `kernel.manifest.core_digest@1.0.0` is the anchor of AC-6, so
 /// the host must wire the kernel's own compiled-in core digest: the table built with the
-/// `fid-kernel-wasm` constant `MANIFEST_CORE_DIGEST` (or the assembly crate that replaces it),
-/// or the kernel artifact itself. It must never derive that digest from the release manifest
-/// file (for example by parsing the file and attaching its `core_digest` to a table): that
-/// would make the check compare the file with itself and accept any manifest.
+/// `fid-kernel` constant `MANIFEST_CORE_DIGEST` (or the assembly crate that replaces it), or the
+/// kernel artifact itself. It must never derive that digest from the release manifest file (for
+/// example by parsing the file and attaching its `core_digest` to a table): that would make the
+/// check compare the file with itself and accept any manifest.
 pub trait RunningKernel {
     /// Evaluates one kernel call.
     fn evaluate(&self, call: &KernelCall) -> Result<KernelResult, KernelError>;
