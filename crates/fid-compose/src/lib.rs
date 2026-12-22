@@ -51,6 +51,7 @@ pub use compose::{
 };
 pub use fid_bus::port::CallCanceller;
 pub use fid_overlay::cmap::shade::{MAP_BACKGROUND, NO_DATA_COLOURS};
+pub use gdt::{project_result, project_results, ProjectResult, ProjectResults};
 pub use host::{
     open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
     HostPort, HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,

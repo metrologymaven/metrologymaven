@@ -5,7 +5,8 @@
 mod common;
 
 use common::{
-    confirming_host, detail, host, journal_headers, lock_record, new_project, plain_host, roots, temp_dir, text_at,
+    confirming_host, detail, host, journal_headers, lock_record, new_project, plain_host, roots, send, temp_dir,
+    text_at, tracker,
 };
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
@@ -460,79 +461,129 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// GD&T as typed: a person adopts the rules and gives the plan its standard, and then a script
-/// measures the position of a hole and decides on it. Each command is a session of its own.
-#[test]
-fn headless_a_position_as_typed() {
-    let base = temp_dir("cli-gdt");
-    new_project(&base);
-    let call = |person: bool, argv: &[&str]| -> fid_canon::CValue {
-        let host =
-            host(if person { confirming_host() } else { plain_host() }, PortKind::Cli, roots("work", "export", &base));
+/// The command line on one project. Each command is a session of its own.
+///
+/// `person` is a host that says yes to every confirmation. The shipped program has none (D-072), so
+/// what a test does with it is no proof of what a person can do with that program today.
+struct Typed(std::path::PathBuf);
+
+impl Typed {
+    fn call(&self, person: bool, argv: &[&str]) -> fid_canon::CValue {
+        let host = host(
+            if person { confirming_host() } else { plain_host() },
+            PortKind::Cli,
+            roots("work", "export", &self.0),
+        );
         let confirm: &[&str] = if person { &["--confirm-human"] } else { &[] };
         let (exit, envelope) = fid(host, &[argv, &["--project", "root:work/p"], confirm].concat());
         assert_eq!(exit, ExitCode::Success, "{argv:?} {envelope:?}");
         envelope.result.unwrap()
-    };
-    let run = |argv: &[&str]| call(false, argv);
-    let id = |field: &str, argv: &[&str]| text_at(&run(argv), &[field]).unwrap();
-    let part = id("part", &["project", "create-part", "--label", "P"]);
-    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
-    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
-    let of_run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    }
 
-    let shown = run(&["gdt", "show-rules"]);
-    let (table, profile) =
-        (text_at(&shown, &["table_digest"]).unwrap(), text_at(&shown, &["defaults_profile"]).unwrap());
-    call(true, &["gdt", "adopt-rules", "--table-digest", &table]);
-    let of_plan = ["--plan", &plan, "--dialect", "ASME", "--defaults-profile", &profile];
-    call(true, &[&["gdt", "set-plan-spec", "--standards", "std:asme:y14.5:2018"], &of_plan[..]].concat());
+    fn run(&self, argv: &[&str]) -> fid_canon::CValue {
+        self.call(false, argv)
+    }
 
-    // A bottom, a front and a left face in millimetre steps, and a hole that is 0.05 mm off.
-    let points = |name: &str, p: Vec<[f64; 3]>| {
+    fn id(&self, field: &str, argv: &[&str]) -> String {
+        text_at(&self.run(argv), &[field]).unwrap()
+    }
+
+    fn points(&self, name: &str, p: Vec<[f64; 3]>) -> String {
         let rows: Vec<String> = p.iter().map(|[x, y, z]| format!("--points=[{x},{y},{z}]")).collect();
         let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-        id("element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
-    };
+        self.id("element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
+    }
+
+    fn characteristic(&self, plan: &str, body: &str) -> String {
+        let made = self.run(&["gdt", "create-characteristic", "--plan", plan, "--characteristic", body]);
+        text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap()
+    }
+}
+
+/// A plan with adopted rules, its run, and a hole whose axis is 0.05 mm off its place.
+struct Hole {
+    plan: String,
+    run: String,
+    position: String,
+    points: String,
+    /// The points of the bottom face.
+    bottom: String,
+}
+
+fn hole(fid: &Typed) -> Hole {
+    let part = fid.id("part", &["project", "create-part", "--label", "P"]);
+    let revision = fid.id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = fid.id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = fid.id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+
+    let shown = fid.run(&["gdt", "show-rules"]);
+    let (table, profile) =
+        (text_at(&shown, &["table_digest"]).unwrap(), text_at(&shown, &["defaults_profile"]).unwrap());
+    fid.call(true, &["gdt", "adopt-rules", "--table-digest", &table]);
+    let of_plan = ["--plan", &plan, "--dialect", "ASME", "--defaults-profile", &profile];
+    fid.call(true, &[&["gdt", "set-plan-spec", "--standards", "std:asme:y14.5:2018"], &of_plan[..]].concat());
+
+    // A bottom, a front and a left face in millimetre steps.
     let face =
         |at: fn(f64, f64) -> [f64; 3]| (0..9).map(|i| at(f64::from(i % 3) * 0.01, f64::from(i / 3) * 0.01)).collect();
     let faces = [
-        ("A", points("bottom", face(|u, v| [u, v, 0.0])), ["--direction=0", "--direction=0", "--direction=-1"]),
-        ("B", points("front", face(|u, v| [u, 0.0, v])), ["--direction=0", "--direction=-1", "--direction=0"]),
-        ("C", points("left", face(|u, v| [0.0, u, v])), ["--direction=-1", "--direction=0", "--direction=0"]),
+        ("A", fid.points("bottom", face(|u, v| [u, v, 0.0])), ["--direction=0", "--direction=0", "--direction=-1"]),
+        ("B", fid.points("front", face(|u, v| [u, 0.0, v])), ["--direction=0", "--direction=-1", "--direction=0"]),
+        ("C", fid.points("left", face(|u, v| [0.0, u, v])), ["--direction=-1", "--direction=0", "--direction=0"]),
     ];
     for (label, feature, direction) in &faces {
         let datum = ["--label", label, "--feature", feature, "--feature-type", "plane"];
-        run(&[&["gdt", "define-datum"], &datum[..], &direction[..]].concat());
+        fid.run(&[&["gdt", "define-datum"], &datum[..], &direction[..]].concat());
     }
     let ring = [(0.003, 0.0), (-0.003, 0.0), (0.0, 0.003), (0.0, -0.003), (0.0018, 0.0024), (-0.0018, -0.0024)];
-    let hole = [0.002, 0.018].iter().flat_map(|z| ring.map(|(x, y)| [0.01003 + x, 0.01004 + y, *z])).collect();
-    let hole = points("hole", hole);
+    let wall = [0.002, 0.018].iter().flat_map(|z| ring.map(|(x, y)| [0.01003 + x, 0.01004 + y, *z])).collect();
+    let points = fid.points("hole", wall);
     let datum = |label: &str, rank: &str| {
         format!(
             r#"{{"datum":{{"datum":{{"component":"ACTUAL","label":"{label}","material":"NONE"}}}},"precedence":{{"known":"{rank}"}}}}"#
         )
     };
     let body = format!(
-        r#"{{"definition":{{}},"fcf":{{"segments":[{{"datums":[{},{},{}],"material":"NONE","tolerance":{{"text":"0.08","unit":"mm"}},"zone_shape":{{"diametrical":{{}}}}}}],"symbol":"Position"}},"kind":{{"qif":"Position"}}}}"#,
+        r#"{{"definition":{{"designator":"2"}},"fcf":{{"segments":[{{"datums":[{},{},{}],"material":"NONE","tolerance":{{"text":"0.08","unit":"mm"}},"zone_shape":{{"diametrical":{{}}}}}}],"symbol":"Position"}},"kind":{{"qif":"Position"}}}}"#,
         datum("A", "PRIMARY"),
         datum("B", "SECONDARY"),
         datum("C", "TERTIARY")
     );
-    let made = run(&["gdt", "create-characteristic", "--plan", &plan, "--characteristic", &body]);
-    let char = text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap();
+    let position = fid.characteristic(&plan, &body);
+    let [(_, bottom, _), ..] = faces;
+    Hole { plan, run, position, points, bottom }
+}
 
-    let of_char = ["--char", &char, "--run", &of_run];
-    let place = ["--points", &hole, "--true-position", r#"{"mm":[10,-10,0]}"#];
-    let result = run(&[&["check", "eval-position"], &of_char[..], &place[..]].concat());
-    let fid_canon::CValue::Obj(o) = &result else { panic!() };
-    let fid_canon::CValue::Obj(measured) = &o["measured"] else { panic!("{o:?}") };
-    let fid_canon::CValue::Num(mm) = measured["mm"] else { panic!("{o:?}") };
-    assert!((mm - 0.1).abs() < 1e-9, "{mm}");
+fn check_position(fid: &Typed, h: &Hole) -> fid_canon::CValue {
+    let of = ["--char", &h.position, "--run", &h.run, "--points", &h.points];
+    fid.run(&[&["check", "eval-position"], &of[..], &["--true-position", r#"{"mm":[10,-10,0]}"#]].concat())
+}
+
+/// A number under `mm` at `path`.
+fn mm(v: &fid_canon::CValue, path: &[&str]) -> f64 {
+    let found = path.iter().chain(&["mm"]).try_fold(v, |v, k| match v {
+        fid_canon::CValue::Obj(o) => o.get(*k),
+        _ => None,
+    });
+    let Some(fid_canon::CValue::Num(x)) = found else { panic!("no {path:?} in {v:?}") };
+    *x
+}
+
+/// GD&T as typed: a person adopts the rules and gives the plan its standard, and then a script
+/// measures the position of a hole and decides on it. The person is one of the test ([`Typed`]).
+#[test]
+fn headless_a_position_as_typed() {
+    let base = temp_dir("cli-gdt");
+    new_project(&base);
+    let fid = Typed(base);
+    let h = hole(&fid);
+    let result = check_position(&fid, &h);
+    assert!((mm(&result, &["measured"]) - 0.1).abs() < 1e-9, "{result:?}");
     assert_eq!(text_at(&result, &["interpretation"]).as_deref(), Some("provisional"));
     let uncertainty = ["--expanded-uncertainty", r#"{"mm":0.004}"#, "--coverage-factor", "2", "--basis", "certificate"];
     let decide = ["check", "decide-result", "--rule", "dr:simple-acceptance@1"];
-    let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
+    let of = ["--char", &h.position, "--run", &h.run];
+    let decided = fid.run(&[&decide[..], &of[..], &uncertainty[..]].concat());
     // Outside the tolerance by its value, but nothing says yet how far the fitted axis can be off.
     assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("NOT_DECIDABLE"), "{decided:?}");
     // The first thing to do is to state the ends of the hole; the axis stays open after that too.
@@ -542,22 +593,204 @@ fn headless_a_position_as_typed() {
     // The flatness of the bottom, with the size of the face and an uncertainty that is stated for this
     // value: a person who types this gets a decision.
     let body = r#"{"definition":{},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
-    let made = run(&["gdt", "create-characteristic", "--plan", &plan, "--characteristic", body]);
-    let char = text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap();
-    let of_char = ["--char", &char, "--run", &of_run];
+    let flat = fid.characteristic(&h.plan, body);
+    let of = ["--char", &flat, "--run", &h.run];
     let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
-    run(&[&["check", "eval-flatness", "--points", &faces[0].1, size, "--one-setup"], &of_char[..]].concat());
-    let decided = run(&[
-        &decide[..],
-        &of_char[..],
-        &uncertainty[..],
-        &["--uncertainty-of", "this_value", "--point-error", r#"{"mm":0.002}"#],
-    ]
-    .concat());
+    fid.run(&[&["check", "eval-flatness", "--points", &h.bottom, size, "--one-setup"], &of[..]].concat());
+    let decided = fid.run(
+        &[
+            &decide[..],
+            &of[..],
+            &uncertainty[..],
+            &["--uncertainty-of", "this_value", "--point-error", r#"{"mm":0.002}"#],
+        ]
+        .concat(),
+    );
     assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("CONFORMS"), "{decided:?}");
-    let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
+    let decided = fid.run(&[&decide[..], &of[..], &uncertainty[..]].concat());
     assert_eq!(text_at(&decided, &["reason"]).as_deref(), Some("uncertainty_of_something_else"), "{decided:?}");
-    std::fs::remove_dir_all(&base).unwrap();
+    std::fs::remove_dir_all(&fid.0).unwrap();
+}
+
+/// Results of checks are in the list and in the catalog, from sessions that open the project anew.
+/// This needs the confirming host of the tests ([`Typed`]): it does not show that the shipped program
+/// gives a result, which it cannot yet.
+#[test]
+fn headless_results_are_listed_and_catalogued_with_the_confirming_test_host() {
+    use fid_canon::CValue;
+    let base = temp_dir("cli-results");
+    new_project(&base);
+    let fid = Typed(base.clone());
+    let h = hole(&fid);
+    // A chequerboard of +5 and -5 um: no tilt makes a slab of less than 10 um hold it.
+    let top = (0..9).map(|i| (i % 3, i / 3)).map(|(u, v)| {
+        let up = if (u + v) % 2 == 0 { 5e-6 } else { -5e-6 };
+        [f64::from(u) * 0.01, f64::from(v) * 0.01, 0.02 + up]
+    });
+    let top = fid.points("top", top.collect());
+    let flat = r#"{"definition":{"designator":"1"},"fcf":{"segments":[{"tolerance":{"text":"0.012","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#;
+    let flat = fid.characteristic(&h.plan, flat);
+    let of_flat = ["--char", &flat, "--run", &h.run];
+    let flatness = fid.run(&[&["check", "eval-flatness", "--one-setup"], &of_flat[..], &["--points", &top]].concat());
+    let position = check_position(&fid, &h);
+
+    let rows_of = |v: &CValue| match v {
+        CValue::Obj(o) => match &o["results"] {
+            CValue::Arr(rows) => rows.clone(),
+            _ => panic!(),
+        },
+        _ => panic!(),
+    };
+    let listed = fid.run(&["gdt", "list-results", "--run", &h.run]);
+    let rows = rows_of(&listed);
+    assert_eq!(rows.len(), 2, "{listed:?}");
+    let member = |v: &CValue, k: &str| if let CValue::Obj(o) = v { o[k].clone() } else { panic!() };
+    // Not all of the points are stated to be of one setup, by a script or by anybody, but for the first.
+    let both = ["kernel_unreleased", "part_unknown", "provisional", "uncertainty_unknown"];
+    let first = ["kernel_unreleased", "one_setup_by_script", "part_unknown", "provisional", "uncertainty_unknown"];
+    let expected =
+        [("1", &flat, "0.01", "0.012", &flatness, &first[..]), ("2", &h.position, "0.1", "0.08", &position, &both[..])];
+    assert_eq!(member(&listed, "complete"), CValue::Bool(true));
+    for (k, want) in [("results_total", 2.0), ("left_out", 0.0)] {
+        assert_eq!(member(&listed, k), CValue::Num(want), "{k}");
+    }
+    for (row, (label, char, value, upper, result, marks)) in rows.iter().zip(expected) {
+        let is = |path: &[&str], want: &str| assert_eq!(text_at(row, path).as_deref(), Some(want), "{path:?} {row:?}");
+        // As the window of the application reads them.
+        is(&["value"], value);
+        is(&["upper"], upper);
+        is(&["unit"], "mm");
+        for k in ["lower", "nominal", "uncertainty", "uncertainty_calculated", "uncertainty_kind"] {
+            assert_eq!(member(row, k), CValue::Null, "{k} {row:?}");
+        }
+        for (k, want) in [("claimed", false), ("kernel_unreleased", true), ("outdated", false), ("provisional", true)] {
+            assert_eq!(member(row, k), CValue::Bool(want), "{k} {row:?}");
+        }
+        assert_eq!(member(row, "marks"), CValue::Arr(marks.iter().map(|m| CValue::Str((*m).to_owned())).collect()));
+        is(&["id"], &text_at(result, &["result"]).unwrap());
+        is(&["label"], label);
+        is(&["characteristic"], &format!("{}/{char}", h.plan));
+        is(&["decision"], "NOT_DECIDABLE");
+        is(&["uncertainty_class"], "UEC-0");
+        is(&["uncertainty_reason"], "u_missing");
+        is(&["basis"], "POINTS");
+        is(&["status"], "active");
+        // Nobody has said which part the points are of, and the plan does not say it either.
+        is(&["part"], "not known");
+        // The digest is that of the record as it is read back, without what is stored beside it.
+        let mut record = fid.run(&["gdt", "get-result", "--char", char, "--run", &h.run]);
+        for k in ["judged_on", "one_setup_stated_by"] {
+            let CValue::Obj(o) = &mut record else { panic!() };
+            assert_eq!(o.remove(k).unwrap(), member(row, k), "{k}");
+        }
+        let bytes = fid_canon::to_canonical_bytes(&record).unwrap();
+        is(&["digest"], &format!("sha256:{}", fid_canon::digest_bytes(&bytes)).replace("sha256:sha256:", "sha256:"));
+    }
+
+    let one = fid.run(&["gdt", "list-results", "--id", &text_at(&rows[1], &["id"]).unwrap()]);
+    assert_eq!(rows_of(&one), rows[1..]);
+
+    // Page by page, the same rows; and a token of another list is refused, not read as the start.
+    let first = fid.run(&["gdt", "list-results", "--limit", "1"]);
+    let token = text_at(&first, &["next_page_token"]).unwrap();
+    let second = fid.run(&["gdt", "list-results", "--limit", "1", "--page-token", &token]);
+    assert_eq!(text_at(&second, &["next_page_token"]), None);
+    assert_eq!([rows_of(&first), rows_of(&second)].concat(), rows);
+    for page in [&first, &second] {
+        assert_eq!(member(page, "complete"), CValue::Bool(false));
+        assert_eq!(member(page, "results_total"), CValue::Num(2.0));
+    }
+
+    // The catalog of the user holds both, without a value, because nothing says how good it is.
+    let session = || {
+        let h = host(plain_host(), PortKind::Cli, roots("work", "export", &base))
+            .with_catalog_settings(base.join("settings"));
+        tracker(h.into_transport())
+    };
+    let project = fid_canon::parse(br#"{"project":"root://work/p"}"#).unwrap();
+    let registered = send(&mut session(), "stats.register_catalog@1", project);
+    assert_eq!(registered.outcome, Outcome::Committed, "{registered:?}");
+    let page = send(&mut session(), "stats.query_results@1", CValue::Obj(Default::default()));
+    assert_eq!(page.outcome, Outcome::Computed, "{page:?}");
+    let Some(CValue::Obj(page)) = page.result else { panic!() };
+    let CValue::Arr(entries) = &page["entries"] else { panic!() };
+    assert_eq!(entries.len(), 2, "{page:?}");
+    for row in &rows {
+        let id = text_at(row, &["id"]).unwrap();
+        let entry = entries.iter().find(|e| text_at(e, &["record_id"]).as_ref() == Some(&id));
+        let entry = entry.unwrap_or_else(|| panic!("no {id} in {entries:?}"));
+        let is = |k: &str, want: &str| assert_eq!(text_at(entry, &[k]).as_deref(), Some(want), "{k} {entry:?}");
+        is("characteristic", &text_at(row, &["char"]).unwrap());
+        is("plan", &h.plan);
+        is("run", &h.run);
+        is("part", "unknown");
+        is("decision_outcome", "NOT_DECIDABLE");
+        is("uec_class", "UEC-0");
+        is("evaluation_basis", "POINTS");
+        is("interpretation", "provisional");
+        is("record_status", "active");
+        let CValue::Obj(o) = entry else { panic!() };
+        assert_eq!(o["value"], CValue::Null);
+    }
+
+    // An agent changes the tolerance and checks on its own branch: neither the list nor the catalog of
+    // the others has it.
+    let status = || {
+        let refreshed = send(&mut session(), "stats.reindex_catalog@1", CValue::Obj(Default::default()));
+        assert_eq!(refreshed.outcome, Outcome::Committed, "{refreshed:?}");
+        let page = send(&mut session(), "stats.query_results@1", CValue::Obj(Default::default()));
+        let Some(CValue::Obj(page)) = page.result else { panic!() };
+        let CValue::Arr(entries) = &page["entries"] else { panic!() };
+        let of = |e: &CValue| (text_at(e, &["record_id"]).unwrap(), text_at(e, &["record_status"]).unwrap());
+        entries.iter().map(of).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = status();
+    let set = r#"[{"path":"fcf/segments/0/tolerance","value":{"text":"0.020","unit":"mm"}}]"#;
+    let edit = fid_canon::parse(format!(r#"{{"char":"{flat}","set":{set}}}"#).as_bytes()).unwrap();
+    let check = format!(r#"{{"char":"{flat}","points":"{top}","run":"{}"}}"#, h.run);
+    let mut agent = host(plain_host(), PortKind::Mcp, roots("work", "export", &base));
+    agent.open_project(fid_compose::ProjectRef::Handle("root:work/p".to_string()), fid_store::OpenMode::Write).unwrap();
+    let mut agent = tracker(agent.into_transport());
+    assert_eq!(send(&mut agent, "gdt.edit_characteristic@1", edit).outcome, Outcome::Committed);
+    let checked = send(&mut agent, "check.eval_flatness@1", fid_canon::parse(check.as_bytes()).unwrap());
+    assert_eq!(checked.outcome, Outcome::Committed, "{checked:?}");
+    drop(agent);
+    assert_eq!(status(), before);
+    assert_eq!(rows_of(&fid.run(&["gdt", "list-results", "--run", &h.run])), rows);
+
+    // The same on the branch of everybody: the list says which result is out of date and what was
+    // changed, and after the next check the old one is superseded in both.
+    fid.run(&["gdt", "edit-characteristic", "--char", &flat, "--set", &set[1..set.len() - 1]]);
+    let listed = fid.run(&["gdt", "list-results", "--run", &h.run]);
+    let said = format!("{listed:?}");
+    assert!(said.contains("one result was made with an old value"), "{said}");
+    assert!(said.contains("the tolerance is wider than before: changed by a program"), "{said}");
+    let old = &rows_of(&listed)[0];
+    assert_eq!((text_at(old, &["upper"]).as_deref(), member(old, "outdated")), (Some("0.012"), CValue::Bool(true)));
+    let new = fid.run(&[&["check", "eval-flatness"], &of_flat[..], &["--points", &top]].concat());
+    let all = rows_of(&fid.run(&["gdt", "list-results", "--run", &h.run]));
+    let shown: Vec<_> = all.iter().map(|r| text_at(r, &["status"]).unwrap()).collect();
+    assert_eq!(shown, ["superseded", "active", "active"]);
+    let after = status();
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[&text_at(&flatness, &["result"]).unwrap()], "superseded");
+    assert_eq!(after[&text_at(&new, &["result"]).unwrap()], "active");
+}
+
+/// Without a person the refusal of a check says what is missing, who gives it, and that this program
+/// cannot take it yet. This is what the shipped program answers.
+#[test]
+fn headless_a_check_without_a_person_says_what_is_missing() {
+    let base = temp_dir("cli-no-person");
+    new_project(&base);
+    let argv = ["check", "eval-flatness", "--char", "c", "--run", "r", "--points", "p", "--project", "root:work/p"];
+    let (exit, envelope) = fid(host(plain_host(), PortKind::Cli, roots("work", "export", &base)), &argv);
+    assert_ne!(exit, ExitCode::Success);
+    let said = format!("{envelope:?}");
+    for part in ["rules_not_adopted", "only a person", "gdt.adopt_rules", "gdt.set_plan_spec", "no way yet to confirm"]
+    {
+        assert!(said.contains(part), "{part}: {said}");
+    }
 }
 
 /// VIZ.VIEW.VISIB.CMD AC-1, AC-2 and AC-4 on the project bus: the same call as typed on the command

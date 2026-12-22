@@ -93,6 +93,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend([
         chars::list::command_def()?,
         chars::record::command_def()?,
+        chars::record::list::list_command_def()?,
         dmt_flow::status::command_def()?,
         drf::datum::command::command_def()?,
         drf::build::build_command_def()?,
@@ -165,6 +166,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             for (name, schema) in repeated_schemas() {
                 add_member(&mut def.result_schema, name, schema, true);
             }
+            let member = |d: &str| {
+                CValue::Obj([("description", text(d)), ("type", text("string"))].map(|(k, v)| (k.to_owned(), v)).into())
+            };
+            add_member(&mut def.result_schema, "part", member("The part that was measured, or: not known."), true);
+            add_member(&mut def.result_schema, "result", member("The ID of the result; a dry run has none."), false);
         }
         if def.id.starts_with("check.") {
             add_member(&mut def.result_schema, "changes", chars::changes::schema(), true);

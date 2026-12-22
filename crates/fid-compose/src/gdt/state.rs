@@ -70,6 +70,8 @@ pub(super) struct State {
     pub results: ResultStore,
     /// The last change of every field.
     pub history: History,
+    /// The plan of each characteristic that a person created.
+    theirs: BTreeMap<String, String>,
 }
 
 /// Profiles come into a project only with the rules, never by an event of their own.
@@ -116,9 +118,9 @@ impl State {
         State::until(view, view.project_events().len())
     }
 
-    /// The state after the first `n` events.
-    pub fn until(view: &dyn StateView, n: usize) -> Result<State, BusError> {
-        let mut state = State {
+    /// The state of `view` before its first event.
+    pub fn start(view: &dyn StateView) -> Result<State, BusError> {
+        Ok(State {
             rules: RuleSet::shipped().map_err(|e| failed("rules", &e))?,
             in_use: None,
             gdt: GdtState::default(),
@@ -128,24 +130,29 @@ impl State {
             drf_plans: BTreeMap::new(),
             results: ResultStore::new(),
             history: History::default(),
-        };
-        let theirs = plans_of_persons(view, n)?;
+            theirs: plans_of_persons(view)?,
+        })
+    }
+
+    /// The state after the first `n` events.
+    pub fn until(view: &dyn StateView, n: usize) -> Result<State, BusError> {
+        let mut state = State::start(view)?;
         for (hash, event) in view.project_events().iter().take(n) {
-            let kind = event.type_id().as_str();
-            if EVENTS.contains(&kind) {
-                state.apply(kind, event.body(), Digest::from_bytes(hash.0), &theirs)?;
-            }
+            state.take(event, Digest::from_bytes(hash.0))?;
         }
         Ok(state)
     }
 
-    fn apply(
-        &mut self,
-        kind: &str,
-        body: &CValue,
-        entry: Digest,
-        theirs: &BTreeMap<String, String>,
-    ) -> Result<(), BusError> {
+    /// The state after one more event, which may be of another crate.
+    pub fn take(&mut self, event: &Event, entry: Digest) -> Result<(), BusError> {
+        let kind = event.type_id().as_str();
+        if EVENTS.contains(&kind) {
+            self.apply(kind, event.body(), entry)?;
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, kind: &str, body: &CValue, entry: Digest) -> Result<(), BusError> {
         let (record, context) = unwrap(body)?;
         let (mut record, layered) = one_layer(record);
         if layered && CHANGES.contains(&kind) {
@@ -154,7 +161,7 @@ impl State {
         if layered {
             let id = text_of(&record, "char").or_else(|| text_of(part(&record, "characteristic").ok()?, "id"));
             let id = id.unwrap_or_default().to_owned();
-            let plan = theirs.get(&id);
+            let plan = self.theirs.get(&id);
             if kind == cmds::CREATE_COMMAND && plan.is_some_and(|p| Some(p.as_str()) != text_of(&record, "plan")) {
                 self.history.apart.insert(id.clone());
             }
@@ -314,11 +321,13 @@ impl State {
         if self.in_use.is_some() {
             return Ok(());
         }
-        Err(refuse(
-            "rules_not_adopted",
-            &"this project has no evaluation rules yet; read them with gdt.show_rules, then a person runs gdt.adopt_rules",
-        ))
+        Err(refuse("rules_not_adopted", &"this project has no evaluation rules yet"))
     }
+}
+
+/// Whether an event is that of a check, and so holds a result.
+pub(crate) fn is_check(kind: &str) -> bool {
+    kind.starts_with("check.eval_") && EVENTS.contains(&kind)
 }
 
 /// The check that gives the result of `char` in `run`, which is the last one: its place, its command
@@ -330,7 +339,7 @@ pub(super) fn find_check(
 ) -> Result<Option<(usize, String, Digest)>, BusError> {
     for (i, (hash, event)) in view.project_events().iter().enumerate().rev() {
         let kind = event.type_id().as_str();
-        if !(kind.starts_with("check.eval_") && EVENTS.contains(&kind)) {
+        if !is_check(kind) {
             continue;
         }
         let (record, _) = unwrap(event.body())?;
@@ -341,11 +350,11 @@ pub(super) fn find_check(
     Ok(None)
 }
 
-/// The plan of each characteristic that a person created in the first `n` events. A program could
-/// use the same imported ID in another plan before D-105, because neither saw the other.
-fn plans_of_persons(view: &dyn StateView, n: usize) -> Result<BTreeMap<String, String>, BusError> {
+/// The plan of each characteristic that a person created. A program could use the same imported ID in
+/// another plan before D-105, because neither saw the other.
+fn plans_of_persons(view: &dyn StateView) -> Result<BTreeMap<String, String>, BusError> {
     let mut out = BTreeMap::new();
-    for (_, event) in view.project_events().iter().take(n) {
+    for (_, event) in view.project_events() {
         if event.type_id().as_str() == cmds::CREATE_COMMAND {
             let (record, _) = unwrap(event.body())?;
             let id = text_of(part(record, "characteristic")?, "id");

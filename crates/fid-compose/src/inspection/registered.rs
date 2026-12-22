@@ -135,6 +135,24 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
                     }
                     continue;
                 }
+                // The checks of an agent stay on its branch, and must not replace a result of the
+                // working branch here either.
+                kind if crate::gdt::is_check(kind)
+                    && (entry.header.branch != crate::WORKING_BRANCH || !crate::gdt::has_record(v)) =>
+                {
+                    continue
+                }
+                kind if crate::gdt::is_check(kind) => {
+                    let (result, digest) =
+                        crate::gdt::catalog_row(id, v, hash, entry.header.seq, &entry.header.time.utc)
+                            .ok_or_else(corrupt)?;
+                    let record = result.record_id.clone();
+                    records.push(record.clone());
+                    changes.push(Change::Commit(Box::new(result)));
+                    changes.push(Change::Output { record, digest });
+                    changes.extend(crate::gdt::replaced(v).map(|old| Change::Supersede(CatalogText::new(old))));
+                    continue;
+                }
                 kind @ ("import.results_csv@1" | "import.results_aqdef@1") => {
                     fid_catalog::index::transcription_changes(id, kind, v)?
                 }

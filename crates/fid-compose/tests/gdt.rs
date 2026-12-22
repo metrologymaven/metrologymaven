@@ -774,3 +774,57 @@ fn an_imported_identity_is_of_one_part() {
     ok(&mut t, "gdt.create_characteristic@1", &make(&one.plan));
     refused(&mut t, "gdt.create_characteristic@1", &make(&two.plan), "id_collision");
 }
+
+/// A result names its part when its elements are in a stage of the run, and an edit of the
+/// characteristic afterwards shows in the list, which keeps the limits that the check was made with.
+#[test]
+fn a_result_in_a_stage_names_its_part() {
+    let base = temp_dir("gdt-part");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let Part { plan, revision, run } = part(&mut t);
+    adopt(&mut t, &plan);
+    let char = characteristic(&mut t, &plan, "flatness", FLATNESS);
+    let face = grid(|u, v| [50.0 * u, 30.0 * v, 0.005 * (1.0 - 2.0 * ((u + v) % 2.0))]);
+    let loose = given(&mut t, "loose", &face);
+    let of = |points: &str, run: &str| [("char", s(&char)), ("run", s(run)), ("points", s(points))];
+    let row = |t: &mut Track, i: usize| {
+        let CValue::Arr(rows) = member(&ok(t, "gdt.list_results@1", &[]), &["results"]) else { panic!() };
+        rows.get(i).cloned()
+    };
+    assert_eq!(row(&mut t, 0), None);
+    let before = ok(&mut t, "check.eval_flatness@1", &of(&loose, &run));
+    assert_eq!(id(&before, "part"), "not known");
+
+    let again = id(&ok(&mut t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
+    let stage = id(&ok(&mut t, "project.add_stage@1", &[("run", s(&again)), ("label", s("serial 7"))]), "stage");
+    ok(&mut t, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let staged = given(&mut t, "staged", &face);
+    let result = ok(&mut t, "check.eval_flatness@1", &of(&staged, &again));
+    let named = id(&result, "part");
+    assert_ne!(named, "not known");
+    let found = row(&mut t, 1).unwrap();
+    assert_eq!((id(&found, "part"), id(&found, "stage"), id(&found, "run")), (named, stage, again));
+    assert_eq!(member(&found, &["outdated"]), CValue::Bool(false));
+
+    let wider = json(r#"[{"path":"fcf/segments/0/tolerance","value":{"text":"9","unit":"mm"}}]"#);
+    ok(&mut t, "gdt.edit_characteristic@1", &[("char", s(&char)), ("set", wider)]);
+    let found = row(&mut t, 1).unwrap();
+    assert_eq!(member(&found, &["outdated"]), CValue::Bool(true));
+    assert_eq!(id(&found, "upper"), "0.012");
+    // The nominal, the deviation and both limits of a dimension: 10 mm, +0.020 mm, 10 to 10.030 mm.
+    let size = characteristic(&mut t, &plan, "size", DIAMETER);
+    let ring: Vec<[f64; 3]> = [(5.01, 0.0), (-5.01, 0.0), (0.0, 5.01), (0.0, -5.01), (3.006, 4.008), (-3.006, -4.008)]
+        .iter()
+        .flat_map(|(x, y)| [2.0, 18.0].map(|z| [30.0 + x, 20.0 + y, z]))
+        .collect();
+    let ring = given(&mut t, "ring", &ring);
+    let of_size =
+        [("char", s(&size)), ("run", s(&id(&found, "run"))), ("feature", s(&ring)), ("variant", s("ls_cylinder"))];
+    ok(&mut t, "check.eval_diameter@1", &of_size);
+    let found = row(&mut t, 2).unwrap();
+    for (k, want) in [("nominal", "10"), ("value", "10.02"), ("deviation", "0.02"), ("lower", "10"), ("upper", "10.03")]
+    {
+        assert_eq!(id(&found, k), want, "{k} {found:?}");
+    }
+}

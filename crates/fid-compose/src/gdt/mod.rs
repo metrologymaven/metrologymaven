@@ -8,6 +8,7 @@
 mod check;
 mod elements;
 mod history;
+mod results;
 mod state;
 
 use crate::sources::ProjectParts;
@@ -24,6 +25,7 @@ use fid_gdt::chars::dprof::{Branch, CharId, ProfileRef};
 use fid_gdt::chars::list::LIST_CHARACTERISTICS_COMMAND;
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::qpid::QpidAssigner;
+use fid_gdt::chars::record::list::{self, LIST_RESULTS_COMMAND};
 use fid_gdt::chars::record::{self, ResultStore, GET_RESULT_COMMAND, GET_RESULT_MCP};
 use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
 use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND};
@@ -36,16 +38,19 @@ use fid_gdt::rules::{self, RuleSet};
 use fid_gps::drf::nominal::square_nominals;
 use fid_inbox::EntrySource;
 use fid_io_reg::Principal;
-use fid_project::{Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
+use fid_project::{uuid_v7, Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
 use fid_project_cmd::{BusView, SharedSource};
 use fid_types::Digest;
 use history::{char_name, datum_name, times};
+use results::Placement;
 use state::{find_check, journaled, one_layer, unwrap, State};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-pub(crate) use state::EVENTS;
+pub(crate) use results::{catalog_row, has_record, replaced};
+pub use results::{project_result, project_results, ProjectResult, ProjectResults};
+pub(crate) use state::{is_check, EVENTS};
 
 /// The commands of `fid-gdt` that the project has no input for yet.
 pub(crate) const UNWIRED: [&str; 2] = ["check.eval_minmax@1", "gdt.export_rule_status@1"];
@@ -69,11 +74,26 @@ fn text_of<'a>(v: &'a CValue, k: &str) -> Option<&'a str> {
     }
 }
 
+/// What every check needs first, for whoever is refused without it.
+const WHAT_IS_NEEDED: &str = "A check needs two things that only a person can give, not a script or an agent: \
+    the evaluation rules of the project (gdt.adopt_rules, after reading gdt.show_rules) and the standard that \
+    the plan follows (gdt.set_plan_spec).";
+/// Added while no way to confirm a person is shipped (D-072).
+const NOT_IN_THIS_VERSION: &str =
+    " This version of the program has no way yet to confirm that a person is giving them, so its checks give no result.";
+
 /// A refusal by a command of `fid-gdt`: a fault of the call, or of the state of the project. The
 /// message starts with the stable code.
 fn refuse(code: &str, e: &(impl fmt::Display + ?Sized)) -> BusError {
     let message = e.to_string();
-    let detail = if message.starts_with(code) { message } else { format!("{code}: {message}") };
+    let mut detail = if message.starts_with(code) { message } else { format!("{code}: {message}") };
+    if ["governing_spec_missing", "label_pattern_unavailable", "rules_not_adopted"].contains(&code) {
+        detail.push_str(". ");
+        detail.push_str(WHAT_IS_NEEDED);
+        if crate::PRESENCE_PROVIDERS.is_empty() {
+            detail.push_str(NOT_IN_THIS_VERSION);
+        }
+    }
     let of_call = code.starts_with("bad_")
         || code.starts_with("malformed")
         || code.starts_with("invalid_")
@@ -145,6 +165,7 @@ struct Call<'a> {
     namespace: Uuid,
     ids: &'a SharedSource,
     entries: &'a dyn EntrySource,
+    tree: Option<&'a crate::TreeSnapshot>,
 }
 
 type Reply = Result<(Vec<Event>, CValue), BusError>;
@@ -155,6 +176,8 @@ struct Adapter {
     namespace: Uuid,
     ids: SharedSource,
     entries: Arc<dyn EntrySource>,
+    /// The tree of the project; absent only when checking coverage.
+    tree: Option<crate::TreeSnapshot>,
 }
 
 impl Adapter {
@@ -175,8 +198,8 @@ impl Adapter {
         if let Some(char) = without_plan(view, &params)? {
             params.insert("char".to_owned(), char);
         }
-        let (ids, entries) = (&self.ids, &*self.entries);
-        let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids, entries };
+        let (ids, entries, tree) = (&self.ids, &*self.entries, self.tree.as_ref());
+        let call = Call { view, params, principal, dry_run, namespace: self.namespace, ids, entries, tree };
         let (events, result) = call.run(&self.command)?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&result)?)))
     }
@@ -212,8 +235,8 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         if UNWIRED.contains(&command.as_str()) {
             continue;
         }
-        let (ids, entries) = (Arc::clone(&parts.ids), Arc::clone(&parts.entries));
-        set.register(def, Box::new(Adapter { command, namespace: parts.namespace, ids, entries }))?;
+        let (ids, entries, tree) = (Arc::clone(&parts.ids), Arc::clone(&parts.entries), parts.tree.clone());
+        set.register(def, Box::new(Adapter { command, namespace: parts.namespace, ids, entries, tree }))?;
     }
     Ok(())
 }
@@ -234,6 +257,7 @@ impl Call<'_> {
             BUILD_COMMAND => self.build_drf(),
             GET_COMMAND => self.get_drf(),
             GET_RESULT_COMMAND => self.get_result(),
+            LIST_RESULTS_COMMAND => self.list_results(),
             DECIDE_COMMAND => self.decide(),
             _ => self.check(command),
         }
@@ -549,7 +573,7 @@ impl Call<'_> {
     /// The stage whose values a check in `run` of `char` reads. The run has to be one of the plan
     /// that the characteristic is in, and an active stage has to be one of that run: anything else
     /// would put the measurements of one part against the tolerances of another.
-    fn stage_of(&self, state: &State, run: &str, char: &str) -> Result<Uuid, BusError> {
+    fn stage_of(&self, state: &State, run: &str, char: &str) -> Result<Placement, BusError> {
         let view = BusView(self.view);
         let id = Uuid::parse(run).map_err(|_| refuse("run_not_found", run))?;
         let Ok(Container::Run(found)) = Hierarchy::new(&view).expect(&id, ContainerKind::Run, "run") else {
@@ -568,7 +592,7 @@ impl Call<'_> {
                 let m = format!("the active stage is of run {}; set a stage of run {run} active first", s.run());
                 Err(refuse("stage_of_another_run", &m))
             }
-            _ => Ok(active),
+            of_run => Placement::new(self.view, &found, active, of_run.is_some()),
         }
     }
 
@@ -576,7 +600,8 @@ impl Call<'_> {
         let state = State::read(self.view)?;
         state.need_rules()?;
         let run = self.str("run")?;
-        let stage = self.stage_of(&state, run, self.str("char")?)?;
+        let place = self.stage_of(&state, run, self.str("char")?)?;
+        let stage = place.stage;
         let check = Check { view: self.view, state: &state, stage, principal: self.principal, command };
         let done = check.run(&self.params)?;
         let char = CharId::parse(self.str("char")?).ok_or_else(|| refuse("bad_params", "char"))?;
@@ -593,6 +618,8 @@ impl Call<'_> {
         };
         let mut events = Vec::new();
         let (mut existing, mut supersedes) = (CValue::Null, CValue::Null);
+        // The ID of the result: of the one that is there, or a new one that may replace another.
+        let (mut result_id, mut replaces) = (None, CValue::Null);
         if let Some((before, entry)) = earlier {
             let (before, context) = unwrap(before.body())?;
             if text_of(context, "inputs") == Some(inputs.as_str()) {
@@ -606,19 +633,32 @@ impl Call<'_> {
                     ("entry", text(entry.as_str())),
                     ("when", when.map_or(CValue::Null, |w| text(&w))),
                 ]);
+                result_id = text_of(context, "id").map(str::to_owned);
             } else {
                 supersedes = text(entry.as_str());
+                replaces = text_of(context, "id").map_or(CValue::Null, text);
             }
         }
         if existing == CValue::Null {
-            let context = obj([
+            // The hash of the entry is not known yet; whoever reads the entry has it.
+            let record = list::uncommitted(&(done.record)(Digest::TOMBSTONE)?).map_err(|e| failed("record", &e))?;
+            let id = {
+                let mut ids = self.ids.lock().map_err(|_| failed("ids", "the source of IDs is lost"))?;
+                let (ms, bits) = ids.draw_v7().map_err(|e| failed("ids", &e))?;
+                uuid_v7(ms, &bits).map_err(|e| failed("ids", &e))?.to_string()
+            };
+            let context = place.context([
+                ("bonus", fid_gdt::loc::bonus_of(&done.result).map_or(CValue::Null, CValue::F64Bits)),
+                ("id", text(&id)),
+                ("inputs", text(inputs.as_str())),
                 (JUDGED_ON, judged_on),
                 (STATED_BY, stated_by),
-                ("inputs", text(inputs.as_str())),
                 ("params", CValue::Obj(self.params.clone())),
-                ("stage", text(&stage.to_string())),
+                ("record", record),
+                ("replaces", replaces),
                 ("supersedes", supersedes.clone()),
             ]);
+            result_id = Some(id).filter(|_| !self.dry_run);
             events.push(journaled(command, &done.event, context)?);
         }
         let (changes, notice) = state.history.of(&names_of(&state, &char), self.entries)?;
@@ -628,6 +668,8 @@ impl Call<'_> {
             o.insert("dry_run".to_owned(), CValue::Bool(self.dry_run));
             o.insert("existing".to_owned(), existing);
             o.insert("notice".to_owned(), lines(&notice));
+            o.insert("part".to_owned(), text(&place.part()));
+            o.extend(result_id.map(|id| ("result".to_owned(), text(&id))));
             o.insert("supersedes".to_owned(), supersedes);
         }
         Ok((events, result))

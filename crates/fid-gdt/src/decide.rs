@@ -24,7 +24,8 @@ use crate::evidence::{self, Evidence};
 use crate::rules::{definition, Shape};
 use fid_canon::CValue;
 use fid_geo_frame::units::{AngleUnit, LengthUnit, Unit};
-use fid_kdec::eval::{evaluate, EvalInput, Tolerance, DEFAULT_WARN_RATIO};
+pub use fid_kdec::eval::Tolerance;
+use fid_kdec::eval::{evaluate, EvalInput, DEFAULT_WARN_RATIO};
 use fid_kdec::{Catalog, DecisionRule, RuleParams, RuleRef};
 use fid_kunc::{EvidenceClass, Expanded, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
 use fid_kunc::{Provenance, UncertaintyStatement};
@@ -50,6 +51,14 @@ pub enum DecideError {
 }
 
 impl DecideError {
+    /// Why there are no limits, or the code of another refusal.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            DecideError::NoLimits { reason } => reason,
+            _ => self.code(),
+        }
+    }
+
     /// The stable code.
     pub fn code(&self) -> &'static str {
         match self {
