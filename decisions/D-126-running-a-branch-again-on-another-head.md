@@ -29,7 +29,9 @@ Somebody approves the work of a branch, but its target has moved on. The command
 8. **Whose name.** A draft names the principal of the source entry, because a handler may put it in an event, and because it is that principal's work. That a person adopted it is in the entry of the promotion. A draft grants nothing: the commit stage takes one only as part of a promotion that a person has confirmed.
 9. **What a draft lacks.** Time, salts and sequence come from the commit stage. So does the logical parent: the drafts are in order, the first belongs on the target head and each other on the one before it.
 
-10. **The inputs are compared.** The draft has the replay record of the new run. If it read anything else than recorded, that is a conflict, also if the result is the same. If the draft is of another command, for another principal or with other arguments, the program is wrong and there is no result.
+10. **The inputs are compared.** The draft has the replay record of the new run. If it read anything else than recorded, or its record has another context (namespace, policy), that is a conflict, also if the result is the same. If the draft is of another command, for another principal or with other arguments, the program is wrong and there is no result.
+   - The result that is compared is everything the entry says of what the command did: events and the stage that each came from, outputs with their values, decisions, the digests that it names as inputs, algorithms and determinism.
+   - An entry can say that its arguments were chosen after a reading (`consumed_r1`, D-031). The reading was one of the branch, and the target may give another. The command runs, the draft keeps the digests of the readings, and the step is marked `used_a_reading`, so that the person is told.
 11. **A second promotion.** An agent goes on working on its branch after its first proposal was accepted, so this is the normal case. A command that the target has taken over already does not run again and gives no draft; the result lists it with the entry on the target. For that, an entry that the commit stage writes from a draft says where it comes from: `promoted_from`, the source head, and `promoted_entry`, the source entry (`CORE.JRN.ENTRY` REQ-023).
    - A copy may be copied again, from a trial branch to main. So two entries count as the same work if they lead to the same first entry along `promoted_entry`.
    - Only copies on the target since the common ancestor count. If somebody has undone one there, it is not on the path of the target, and the command runs again as a normal step.
@@ -39,8 +41,8 @@ Somebody approves the work of a branch, but its target has moved on. The command
    - A command of the branch that was undone on the target, itself or as a copy, runs and is marked `undone_on_target`: the promotion would bring it back.
    - A command that was undone on the branch and that the target still has stays there: a promotion adds and does not undo. The result lists it as `kept`.
    Only undos on the two branches themselves count, not those on others that they were started from.
-13. **What the person is shown, in words**: the steps with another result (5), those that were undone on the target (12), what stays behind (2), what is taken over already (11) and what the target keeps (12). `RebaseResult::to_show` says whether there is any of it. Without it the person may just as well think that the target gets what the branch shows.
-14. **Limits.** 10,000 steps, and 256 MiB for all drafts together, since they are in memory until they are written.
+13. **What the person is shown, in words**: the steps with another result (5), those that were undone on the target (12) or chosen after a reading of the branch (10), what stays behind (2), what is taken over already (11) and what the target keeps (12). `RebaseResult::to_show` says whether there is any of it. Without it the person may just as well think that the target gets what the branch shows.
+14. **Limits.** 10,000 steps, and 256 MiB for all drafts together, since they are in memory until they are written. The steps that were taken over before count as well, because the ancestor does not move: a branch that has given its target 10,000 commands is at its end, and the next work belongs on a new one.
 
 ## What this changes in D-107
 
