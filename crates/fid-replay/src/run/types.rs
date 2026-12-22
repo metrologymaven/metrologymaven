@@ -254,6 +254,27 @@ impl Span {
         Ok(span)
     }
 
+    /// Refuses a source that does not physically hold every sequence number of this span.
+    ///
+    /// `first` and `last` are the lowest and highest physical sequence numbers, on any branch,
+    /// that the scan of this span itself read. They must come from that scan: a separate
+    /// "journal head" lookup would miss entries deleted just before `to_seq`. Without this
+    /// check a truncated journal replays as `IDENTICAL` over the entries that are left.
+    pub(crate) fn verify_coverage(&self, first: Option<u64>, last: Option<u64>) -> Result<(), RunError> {
+        let start = self.from_seq.max(FIRST_SEQ);
+        match (first, last) {
+            (Some(f), Some(l)) if f == start && l == self.to_seq => Ok(()),
+            (Some(f), Some(l)) => Err(RunError::SpanInvalid(format!(
+                "span {}..={} is not fully present: the source holds entries {f}..={l}",
+                self.from_seq, self.to_seq
+            ))),
+            _ => Err(RunError::SpanInvalid(format!(
+                "span {}..={} is not fully present: the source holds none of its entries",
+                self.from_seq, self.to_seq
+            ))),
+        }
+    }
+
     /// Re-validates this span (called fail-closed before iterating any entries).
     pub fn validate(&self) -> Result<(), RunError> {
         if self.branch.trim().is_empty() {
@@ -1049,6 +1070,9 @@ impl ReplayRun {
 
     /// Aggregates step outcomes via `CORE.RPL.CLASS` and gates the span via
     /// [`ObservationSource::gate_span`] when supplied.
+    ///
+    /// A cancelled run or a run without steps did not compare the whole span, so it is at best
+    /// `NOT_REPLAYABLE`; the outcomes of the completed steps stay available per step.
     pub fn aggregate_outcome(
         &self,
         table: &dyn ToleranceTable,
@@ -1056,7 +1080,10 @@ impl ReplayRun {
     ) -> Result<ReplayOutcome, ClassifyError> {
         let outcomes: Vec<ReplayOutcome> =
             self.classify_all(table, observations)?.into_iter().map(|r| r.outcome).collect();
-        let agg = aggregate(&outcomes);
+        let mut agg = aggregate(&outcomes);
+        if self.cancelled || self.steps.is_empty() {
+            agg = agg.max(ReplayOutcome::NotReplayable);
+        }
         Ok(match observations {
             Some(obs) => obs.gate_span(agg),
             None => agg,
