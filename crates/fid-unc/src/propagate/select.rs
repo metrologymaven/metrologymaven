@@ -6,6 +6,8 @@
 //! - `nonsmooth_operator`: an operator on the way to the output matches [`NONSMOOTH_OPS`];
 //! - the code of the engine, such as `no_derivative`: it cannot say how the output changes with the inputs;
 //! - `second_order_needed` or `use_mcm`: the model is not close enough to a straight line (`UNC.PROP.NLIN`);
+//! - `not_normal`: the shapes of the inputs move an end of the interval by more than half the tolerance of the
+//!   comparison below, for example one large rectangle or two equal ones ([`super::shape`]);
 //! - `near_zero`: a value that cannot be negative is less than three standard uncertainties above zero, and
 //!   `est-policy@1` then discloses the bias, which only trials show;
 //! - `not_validated`, only for `unc.compare_methods@1`: the two coverage intervals differ by more than half a unit
@@ -14,10 +16,6 @@
 //! **What a failed validation means.** The ends of a run scatter with the seed. A run that stops when they are just
 //! stable to the tolerance fails one in ten good straight lines, because they are compared with the same tolerance. So
 //! a comparison goes on until they scatter by less than a third of it, and fails less than one in a hundred.
-//!
-//! **What the rule does not see.** A straight line says nothing about the shape of the distribution. With one
-//! rectangular input that is larger than all others, linear propagation is chosen though a comparison would fail; its
-//! U is then larger than needed. That is why a decision by a probability is not released without the comparison.
 //!
 //! **The policy `est-policy@1`.** The value of a result is that of the model at the measured values and never the
 //! mean of the trials. The bias is disclosed and corrects nothing.
@@ -31,13 +29,15 @@
 
 use super::lpu::{self, PropagateLpuResult};
 use super::mcm::{self, PropagateMcmResult};
-use super::{bad, object, only, prepare, texts, Document, InForceRow, Prepared, PropagateCtx, PropagateError};
+use super::{bad, object, only, prepare, shape, texts, Document, InForceRow, Prepared, PropagateCtx, PropagateError};
 use crate::results::{shortest, MAX_ID_BYTES};
 use crate::uec::not_evaluated;
 use fid_canon::CValue;
+use fid_kunc::dist::coverage_factor;
 use fid_kunc::model::{InputSourceKind, UncertaintyModel};
 use fid_kunc::prop::estimates::NON_NEGATIVE_KINDS;
 use fid_kunc::prop::lpu::comb::{CombError, LpuOutput, LpuResult, PROFILE_VERSION};
+use fid_kunc::prop::mcm::adapt::{tolerance, DEFAULT_N_DIG};
 use fid_kunc::prop::nlin::NlinOutcome;
 use fid_kunc::prop::propagate::LpuError;
 use fid_kunc::prop::rank::{rank, RankInput};
@@ -187,24 +187,17 @@ pub(super) struct Selection {
 fn no_line(e: &PropagateError) -> Option<&'static str> {
     match e {
         PropagateError::Engine(LpuError::Comb(
-            c @ (CombError::Tangent { .. } | CombError::Num(_) | CombError::DofMissing { .. } | CombError::TooLarge),
+            c @ (CombError::Tangent { .. } | CombError::Num(_) | CombError::TooLarge),
         )) => Some(c.code()),
         _ => None,
     }
 }
 
-fn validated(
-    ctx: &PropagateCtx<'_>,
-    prepared: &Prepared,
-    y: f64,
-    found: &mcm::Found,
-) -> Result<Validation, PropagateError> {
-    let (k, u_p) = match lpu::covering(ctx, prepared) {
-        Ok(found) => found,
-        Err(e) => return no_line(&e).map(Validation::none).ok_or(e),
-    };
+fn validated(out: &LpuOutput, found: &mcm::Found) -> Result<Validation, PropagateError> {
+    // That of the normal distribution, also with degrees of freedom: a decision takes the flag as leave to use one.
+    let k = coverage_factor(mcm::COVERAGE_P, None).map_err(|_| PropagateError::Internal("coverage factor"))?;
     let s = &found.run.summary;
-    let asked = ValidateInput::new(y, u_p, mcm::COVERAGE_P, s.sym.low, s.sym.high, s.sym.p, s.u);
+    let asked = ValidateInput::new(out.y, k * out.u_c, mcm::COVERAGE_P, s.sym.low, s.sym.high, s.sym.p, s.u);
     Ok(match validate_lpu(&asked) {
         Ok(v) => Validation {
             validated: v.validated,
@@ -249,6 +242,13 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
         if !linear.lpu_reportable() {
             why.push(linear.verdict.wire().to_owned());
         }
+        let parts = out.sensitivities.iter().zip(&prepared.inputs.inputs).map(|(c, i)| c * i.u);
+        let parts: Vec<f64> = parts.collect();
+        let off = shape::off_normal(prepared.model.model(), &parts, out.u_c) * out.u_c;
+        // Without a tolerance there is no standard uncertainty, which the linearity has said already.
+        if tolerance(out.u_c, DEFAULT_N_DIG).is_ok_and(|t| off > t.delta() / 2.0) {
+            why.push("not_normal".to_owned());
+        }
         if non_negative && out.y < CLEAR_OF_ZERO * out.u_c {
             why.push("near_zero".to_owned());
         }
@@ -262,7 +262,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
         }
         if kind == Kind::Compared {
             let compared = match &line {
-                Some((_, _, out)) => validated(ctx, &prepared, out.y, &run)?,
+                Some((_, _, out)) => validated(out, &run)?,
                 // The code of the engine is the last one, because nothing was looked at after it.
                 None => Validation::none(why.last().map_or("no_line", String::as_str)),
             };
@@ -484,7 +484,7 @@ pub struct SelectResult {
     #[fid(description = "The statement in short.")]
     pub uncertainty: Option<InForceRow>,
     #[fid(
-        description = "Why the method is MCM and not LPU: nonsmooth_operator, no_derivative, second_order_needed, use_mcm, near_zero or not_validated."
+        description = "Why the method is MCM and not LPU: nonsmooth_operator, no_derivative, second_order_needed, use_mcm, not_normal, near_zero or not_validated."
     )]
     pub why: Vec<String>,
     #[fid(

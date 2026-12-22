@@ -14,6 +14,7 @@ pub mod attach;
 pub mod lpu;
 pub mod mcm;
 pub mod select;
+mod shape;
 mod trials;
 
 pub use attach::{replay, Attached, CommitEvent, CommitJournal, PROPAGATE_COMMIT};

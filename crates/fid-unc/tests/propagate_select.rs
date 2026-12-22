@@ -13,7 +13,9 @@ use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStat
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 use fid_unc::propagate::select::{is_nonsmooth, COMPARE_METHODS, PROPAGATE_AUTO};
-use fid_unc::propagate::{replay, Attached, CommitEvent, PropagateError, PROPAGATE_COMMIT, PROPAGATE_MCM};
+use fid_unc::propagate::{
+    replay, Attached, CommitEvent, PropagateError, PROPAGATE_COMMIT, PROPAGATE_LPU, PROPAGATE_MCM,
+};
 
 const V: f64 = 0.010004;
 
@@ -133,10 +135,10 @@ fn the_comparison_of_the_two_methods() {
     let q = |value| Quantity { value, unit: M };
     let rect = Distribution::rect(q(-1e-6), q(1e-6)).unwrap();
     let w = World::new(budget(&[("a", "length", normal(0.0, 1e-9, M)), ("b", "length", rect)]), &["a"]);
-    assert_eq!(statement(&auto(&w)).method(), Some(Method::Lpu), "the line is straight");
+    assert_eq!(statement(&auto(&w)).method(), Some(Method::Mcm), "the choice looks at the shapes");
     let got = ask(&w, COMPARE_METHODS, 7).unwrap();
     assert_eq!(get(&got, "lpu_validated_by_mc"), &CValue::Bool(false));
-    assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_validated".into()], Some(Method::Mcm)));
+    assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
     let ends = statement(&got).interval().unwrap();
     assert!((ends.high - ends.low - 1.9e-6).abs() < 2e-8, "{ends:?}");
 
@@ -186,9 +188,9 @@ fn few_readings_without_their_number_are_held_back() {
         let mut inside = 0;
         for _ in 0..1500 {
             let (mean, s) = readings.mean(n);
-            let got = auto(&repeated(distribution(s)));
-            assert_eq!(texts(get(&got, "uncertainty"), "marks"), marks);
-            inside += u32::from(mean.abs() <= number(get(&got, "uncertainty"), "U"));
+            let got = repeated(distribution(s)).call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+            assert_eq!(texts(&got, "marks"), marks);
+            inside += u32::from(mean.abs() <= number(&got, "U"));
         }
         f64::from(inside) / 1500.0
     };
@@ -383,4 +385,50 @@ fn a_good_straight_line_does_not_fail_by_chance() {
     let failed = (0..30)
         .filter(|seed| get(&ask(&w, COMPARE_METHODS, *seed).unwrap(), "lpu_validated_by_mc") != &CValue::Bool(true));
     assert_eq!(failed.count(), 0);
+}
+
+/// AC-H2 on inputs that are not normal: whatever is propagated linearly passes the comparison. The first is the
+/// counterexample that was found on 2026-12-22.
+#[test]
+fn what_is_propagated_linearly_passes_the_comparison() {
+    let q = |value| Quantity { value, unit: M };
+    let one = |value| Quantity { value, unit: UnitCode::One };
+    let rect = |half: f64| Distribution::rect(q(-half), q(half)).unwrap();
+    let n = |u| normal(0.0, u, M);
+    let t = |s, nu| Distribution::scaled_t(q(0.0), q(s), one(nu)).unwrap();
+    let v = 3f64.sqrt() * 1e-7;
+    let cases: [(&str, Vec<Distribution>, Method); 12] = [
+        // Their excess is zero together, and the comparison fails all the same.
+        ("shapes that cancel", vec![t(1e-7 * (7.0 / 9.0_f64).sqrt(), 9.0), rect(v)], Method::Mcm),
+        ("one large rectangle", vec![n(1e-9), rect(1e-6)], Method::Mcm),
+        ("two equal rectangles", vec![n(1e-9), rect(5e-7), rect(5e-7)], Method::Mcm),
+        ("half a rectangle", vec![n(3e-7), rect(5.2e-7)], Method::Mcm),
+        ("an arcsine", vec![n(1e-7), Distribution::arcsine(q(-4e-7), q(4e-7)).unwrap()], Method::Mcm),
+        ("a trapezoid", vec![n(1e-9), Distribution::trap(q(-1e-6), q(1e-6), one(0.5)).unwrap()], Method::Mcm),
+        ("a leaning triangle", vec![n(1e-9), Distribution::tri(q(-1e-6), q(2e-6), q(-1e-6)).unwrap()], Method::Mcm),
+        ("few readings", vec![n(1e-8), t(1e-7, 4.5)], Method::Mcm),
+        ("very few readings", vec![n(1e-8), t(1e-7, 3.0)], Method::Mcm),
+        ("many readings", vec![n(1e-7), t(1e-7, 200.0)], Method::Lpu),
+        ("a small rectangle", vec![n(3e-7), rect(1e-7)], Method::Lpu),
+        ("normal", vec![n(3e-7), n(2e-7)], Method::Lpu),
+    ];
+    for (name, inputs, method) in cases {
+        let ids = ["a", "b", "c"];
+        let inputs: Vec<_> = ids.iter().zip(inputs).map(|(id, d)| (*id, "length", d)).collect();
+        let w = World::new(budget(&inputs), &["a"]);
+        let got = auto(&w);
+        let compared = get(&ask(&w, COMPARE_METHODS, 7).unwrap(), "lpu_validated_by_mc") == &CValue::Bool(true);
+        assert!(statement(&got).method() != Some(Method::Lpu) || compared, "{name}: LPU, and the comparison fails");
+        assert_eq!(statement(&got).method(), Some(method), "{name}");
+        assert_eq!(texts(&got, "why") == ["not_normal"], method == Method::Mcm, "{name}");
+    }
+    // The Monte Carlo engine cannot draw rectangles that go together, so there the line is all there is.
+    let of = |r: f64| {
+        let mut parts =
+            budget(&[("a", "length", n(2e-7)), ("b", "length", rect(2.4e-7)), ("c", "length", rect(2.4e-7))]);
+        let matrix = vec![vec![1.0, r], vec![r, 1.0]];
+        parts.correlations.push(CorrelationGroup { inputs: vec!["b".into(), "c".into()], matrix });
+        texts(&auto(&World::new(parts, &["a"])), "why")
+    };
+    assert!(of(0.95).is_empty());
 }

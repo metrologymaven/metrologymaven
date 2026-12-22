@@ -200,17 +200,6 @@ pub(super) fn run(ctx: &PropagateCtx<'_>, prepared: &Prepared) -> Result<(LpuRes
     })
 }
 
-/// `k` and `U` for the coverage probability of a Monte Carlo run (0.95), to compare the two with each other. The
-/// `k = 2` of the profile claims no probability.
-pub(super) fn covering(ctx: &PropagateCtx<'_>, prepared: &Prepared) -> Result<(f64, f64), PropagateError> {
-    let lpu = with_engine(ctx, prepared, |engine| {
-        let profile = &LpuProfile::WELCH_SATTERTHWAITE;
-        propagate_lpu_at(&prepared.model, engine, &prepared.estimates, &[], profile).map_err(PropagateError::Engine)
-    })?;
-    let out = lpu.outputs.get(prepared.output).ok_or(PropagateError::Internal("output"))?;
-    Ok((out.k, out.u_expanded))
-}
-
 fid_commands![propagate_lpu];
 
 pub(super) fn command_defs() -> Vec<CommandDef> {
