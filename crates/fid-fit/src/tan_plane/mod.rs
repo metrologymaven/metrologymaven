@@ -681,7 +681,8 @@ fn candidate(
     let mut contacts = contract_alloc(prob.len())?;
     // The active set is sorted by (point, side), so the side-0 points come out ascending.
     contacts.extend(certified.certificate().active_set().iter().filter(|l| l.side == 0).map(|l| l.point));
-    let objective = map.inverse_length(k * certified.value())?;
+    // An exactly flat face can give -0, which the report that this is looked up in writes as 0.
+    let objective = map.inverse_length(k * certified.value())? + 0.0;
     let feature = FittedFeature::Plane { p: point, n };
     Ok(Found { certified, cand: CandidateSet { contacts, objective, feature }, depths, max_violation, worst })
 }

@@ -604,3 +604,16 @@ fn ac5_output_bits_pinned() {
     }
     assert_eq!(h.finish(), OUTPUT_PIN, "output bits changed on {}", std::env::consts::ARCH);
 }
+
+/// Four corner hits on an exactly flat square: the objective is a zero, whatever its sign. This was
+/// refused with `invalid_params`.
+#[test]
+fn four_points_of_a_flat_square_have_a_tangent_plane() {
+    let xyz = [0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.05, 0.0, 0.05, 0.05, 0.0];
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let side = MaterialSide::outward([0.0, 0.0, 1.0]).unwrap();
+    let tp = TanPlaneParams::new(Some(TanVariant::ExternalMinimax), side, 1e-12, 1e-9);
+    let r = fit_tan_plane(&pts, &FitParams::new(Method::Tangential), &tp, Some(1)).unwrap();
+    assert_eq!(r.objective.to_bits(), 0);
+    assert_eq!(normal(&r), [0.0, 0.0, 1.0]);
+}
