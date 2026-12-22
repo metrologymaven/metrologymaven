@@ -468,6 +468,9 @@ impl Workspace {
         *self = stage;
         let mut result = result;
         self.answer_name(key, &mut result);
+        if command == BESTFIT_CMD {
+            self.answer_other_poses(key, &mut result);
+        }
         Ok(result)
     }
 
@@ -596,15 +599,17 @@ impl Workspace {
     /// when it is `ok`, or not there.
     pub fn why_unusable(&self, key: Uuid) -> Option<String> {
         let status = self.model.get(&key)?.status();
-        let (command, _, result) =
+        let (command, params, result) =
             self.runs.get(&key).map_or((None, None, None), |(c, p, r)| (Some(c), Some(p), Some(r)));
         let typed = self.typed_command(key).unwrap_or_default();
         let advice = match result {
             Some(V::Obj(r)) => r.get("advice").and_then(|a| string(a).ok()),
             _ => None,
         };
-        let said = advice.map_or_else(String::new, |a| format!(" ({a})"));
-        let fit = command.is_some_and(|c| c == BESTFIT_CMD || c == FEATURES_CMD);
+        let said = advice.map_or_else(String::new, |a| format!(": {a}"));
+        // What the solver says comes first. Larger tolerances help where it has nothing better, or says so itself.
+        let fit = command.is_some_and(|c| c == BESTFIT_CMD || c == FEATURES_CMD)
+            && advice.is_none_or(|a| a.contains("tolerance") || a.contains("max_iterations"));
         Some(match status {
             AlignmentStatus::Ok => return None,
             AlignmentStatus::Ambiguous => format!(
@@ -612,11 +617,30 @@ impl Workspace {
                  `--candidate-index 0` for the best one, or with the number of another one in `candidates`, or tell \
                  it which way is up with `--up` and `--up-tolerance`"
             ),
-            AlignmentStatus::NotConverged if fit => format!(
-                "it is not_converged: the fit did not settle{said}. Run `{typed}` with larger tolerances, for example \
-                 `--translation-tol 0.0001mm --rotation-tol 0.0001deg`, which is far below what a scan can tell"
-            ),
-            AlignmentStatus::NotConverged => format!("it is not_converged: the calculation did not settle{said}"),
+            AlignmentStatus::NotConverged if fit => {
+                // Above what the run had, and never below what a scan can tell.
+                let wider = |k: &str, least: f64| {
+                    let had = params.and_then(|p| number(p, k).ok().flatten()).unwrap_or(0.0);
+                    (10.0 * had).max(least)
+                };
+                let (t, r) = (wider("translation_tol", 1e-7) * 1e3, wider("rotation_tol", 2e-6).to_degrees());
+                let steps = if advice.is_some_and(|a| a.contains("max_iterations")) {
+                    " and a larger `--max-iterations`, for example 200"
+                } else {
+                    ""
+                };
+                // Without the last digits, which say nothing.
+                let plain = |x: f64| format!("{x:.6}").trim_end_matches('0').trim_end_matches('.').to_string();
+                format!(
+                    "it is not_converged: the fit did not settle{said}. Run `{typed}` with larger tolerances, for \
+                     example `--translation-tol {}mm --rotation-tol {}deg`{steps}",
+                    plain(t),
+                    plain(r)
+                )
+            }
+            AlignmentStatus::NotConverged => {
+                format!("it is not_converged: the fit did not settle{said}. Then run `{typed}` again")
+            }
             AlignmentStatus::Outdated => {
                 format!("it is outdated; run `{typed}` again, because something it was made from has changed")
             }
@@ -671,14 +695,23 @@ impl Workspace {
         for _ in 0..=self.model.len() {
             let Some(key) = next else { break };
             out.push(key);
-            let Some((command, params, result)) = self.runs.get(&key) else { break };
-            let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
-            let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
-            let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+            if !self.runs.contains_key(&key) {
+                break;
+            }
             let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
-            next = parent.filter(|_| held || command == crate::SET_MATRIX || self.was_moved(key));
+            next = parent.filter(|_| self.keeps_its_parent(key) || self.was_moved(key));
         }
         out
+    }
+
+    /// Whether the run of `key` left some of its place to the parent: by locks, in 2D, where nothing held a direction,
+    /// or because it was stated on top of it.
+    pub(crate) fn keeps_its_parent(&self, key: Uuid) -> bool {
+        let Some((command, params, result)) = self.runs.get(&key) else { return false };
+        let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
+        let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
+        let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
+        held || command == crate::SET_MATRIX
     }
 
     /// Exact replay: solves again and refuses an event that is not the same in every byte.
@@ -725,7 +758,11 @@ impl Workspace {
         }
         let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
-            return Err(EditError::new("report_changed"));
+            return Err(EditError::said(
+                "report_changed",
+                "the report that belongs to this alignment cannot be made again from the elements. Run the method \
+                 again to get one",
+            ));
         }
         self.reports.insert(report.id, solved.report).map_err(aligned)?;
         if let Some(d) = solved.diagnostics {
@@ -782,6 +819,8 @@ impl Workspace {
             if let Some((_, _, V::Obj(result))) = stage.runs.get_mut(&item.id) {
                 result.retain(|k, _| matches!(k.as_str(), "coarse" | "free_dof" | "warnings"));
             }
+            // Neither are the other poses of a search.
+            stage.remember(item.id);
             let parent = stage.composed(stage.model.get(&item.id).and_then(|a| a.parent().map(|p| p.id)))?;
             if let Some(recipe) = stage.recipes.get_mut(&item.id) {
                 recipe.place = Place { parent, lock: lock_frame(&recipe.params, &tree)? };

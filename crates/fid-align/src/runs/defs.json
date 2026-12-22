@@ -12,7 +12,7 @@
   },
   "alignment": {
    "type": "string",
-   "description": "The new alignment, by ID. In a dry run nothing is stored under it."
+   "description": "The new alignment, by ID."
   },
   "alignment_digest": {
    "type": "string"
@@ -416,6 +416,21 @@
      "type": "array",
      "items": {
       "type": "string"
+     }
+    },
+    "other_poses": {
+     "type": "object",
+     "description": "Only when nobody looked whether the part also fits in another way: state not_searched, and in text what does. get-alignment shows what a search found.",
+     "properties": {
+      "state": {
+       "type": "string",
+       "enum": [
+        "not_searched"
+       ]
+      },
+      "text": {
+       "type": "string"
+      }
      }
     }
    }

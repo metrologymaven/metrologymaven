@@ -681,8 +681,6 @@ impl Hooks for ResultHooks<'_> {
     }
 }
 
-/// Checks the limits of a parsed document iteratively, stopping at the first one exceeded,
-/// then refuses number forms JSON text does not produce.
 /// Makes every `-0` of `root` a `0`. The depth is bounded, because the document was scanned before.
 fn one_zero(root: &mut CValue) {
     match root {
@@ -693,6 +691,8 @@ fn one_zero(root: &mut CValue) {
     }
 }
 
+/// Checks the limits of a parsed document iteratively, stopping at the first one exceeded,
+/// then refuses number forms JSON text does not produce.
 fn prescan(root: &CValue) -> Result<(), ValidationError> {
     let mut elements = 0usize;
     let mut stack: Vec<(&CValue, usize)> = vec![(root, 0)];

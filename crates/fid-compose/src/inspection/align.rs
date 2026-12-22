@@ -62,6 +62,7 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         v => to_canonical_bytes(v).map_or_else(|_| String::new(), |b| format!(": {}", String::from_utf8_lossy(&b))),
     };
     let next = match fid_align::words::words(&e.code) {
+        _ if e.said => String::new(),
         Some(words) => format!(": {words}"),
         // A detail in words says it already.
         None if why.split_whitespace().count() > 5 => String::new(),

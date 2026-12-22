@@ -338,7 +338,12 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let known = crate::ElementLookup::digest_of(call.sources, &reference).ok_or_else(|| missing(&reference))?;
     let surface = call.sources.surfaces.as_ref().and_then(|s| s.get(&reference));
     // A CAD body needs the tessellation of whole bodies (GEO.CAD.TESS.BODY), which does not exist yet.
-    let surface = surface.ok_or_else(|| EditError::with("unsupported_reference", id_value(&reference)))?;
+    let surface = surface.ok_or_else(|| {
+        let why =
+            "the search needs a mesh as the reference, and this element is none. Import the nominal shape as a mesh, \
+                   for example from an STL file, or start from picked points with `fid align run-pick-pairs`";
+        EditError::said("unsupported_reference", why)
+    })?;
     let params = PrealignParams {
         seed: integer(p, "seed")?.unwrap_or(0),
         k: count(p, "k_candidates", 1 << 20)?.unwrap_or(8) as usize,

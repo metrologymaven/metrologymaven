@@ -8,23 +8,35 @@
 
 use crate::{
     element::{id_value, obj},
+    rps_run::{ITERATIVE, VECTOR},
     runs::PREALIGN_CMD,
-    workspace::{optional, text, Fields, Workspace},
+    runs::{BESTFIT_CMD, ELEMENTS_CMD, FEATURES_CMD},
+    workspace::{optional, text, vector, Fields, Workspace},
 };
-use fid_align_solve::pre_ambig::{DEFAULT_SCORE_REL_TOL, SCORE_ABS_FLOOR, SCORE_REL_FLOOR};
+use fid_align_solve::pre_ambig::{
+    DEFAULT_POSE_ROTATION_TOL, DEFAULT_POSE_TRANSLATION_TOL, DEFAULT_SCORE_REL_TOL, SCORE_ABS_FLOOR, SCORE_REL_FLOOR,
+};
 use fid_canon::CValue as V;
 use fid_uuid::Uuid;
+use std::collections::{BTreeSet, VecDeque};
 
 /// The part fits in another way about as well as in this one, so the distances alone do not show that it is right.
 pub const FITS_ANOTHER_WAY: &str = "fits_another_way";
 
+/// What `not_searched` means and what to do about it.
+pub const NOBODY_LOOKED: &str =
+    "Nobody looked whether the part also fits in another way. `fid align run-prealign` does, \
+                                 with a mesh as the reference; a best-fit with that alignment as its `--parent` takes \
+                                 over what it finds";
+
 /// One run, kept when its alignment is deleted.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Past {
-    /// The alignment it started from.
-    start: Option<Uuid>,
-    /// What the search found, for a search.
-    search: Option<Search>,
+    /// The alignments that have a part in where it is: the one a fit started from, one whose place it kept or was
+    /// given on top of, and those it was put below later. For a frame what it was taken from and what it hangs on.
+    follows: Vec<Uuid>,
+    /// What the search found, for a search. `Some(None)` when its list is not known any more.
+    search: Option<Option<Search>>,
     warnings: Vec<String>,
 }
 
@@ -68,6 +80,18 @@ pub enum OtherPoses {
 }
 
 impl Search {
+    fn another(&self) -> bool {
+        self.others.iter().any(|p| p.fits_as_well)
+    }
+
+    /// Who chose the pose. Nobody did where the search found one only, or left it open.
+    fn chosen_by(&self) -> V {
+        if self.outcome != "chosen_by_user" {
+            return V::Null;
+        }
+        obj([("principal", text(&self.by.0)), ("kind", text(self.by.1))])
+    }
+
     fn read(result: &Fields, by: (String, &'static str)) -> Option<Search> {
         let V::Arr(rows) = result.get("candidates")? else { return None };
         let num = |o: &Fields, k: &str| match o.get(k) {
@@ -87,17 +111,23 @@ impl Search {
         let mut poses = rows.iter().map(pose).collect::<Option<Vec<_>>>()?;
         // The rule of the search itself, whose list begins with the best.
         let best = poses.first()?.score;
-        let near = (DEFAULT_SCORE_REL_TOL.max(SCORE_REL_FLOOR) * best.abs()).max(SCORE_ABS_FLOOR);
-        // The search compared the poses too, and found the best to be the only one.
-        let alone = result.get("outcome") == Some(&text("unique"));
-        poses.iter_mut().for_each(|p| p.fits_as_well = !alone && best - p.score <= near);
-        let taken = match result.get("selected") {
-            Some(V::Arr(a)) => match a.first() {
-                Some(V::Num(x)) => *x as u64,
-                _ => return None,
-            },
-            _ => return None,
+        let first = poses.first()?.root_transform.clone();
+        let listed = |v: Option<&V>| match v {
+            Some(V::Arr(a)) => {
+                a.iter().filter_map(|x| if let V::Num(x) = x { Some(*x as u64) } else { None }).collect()
+            }
+            _ => Vec::new(),
         };
+        let near = (DEFAULT_SCORE_REL_TOL.max(SCORE_REL_FLOOR) * best.abs()).max(SCORE_ABS_FLOOR);
+        // The search has decided it by score and pose, and says which ones: unless the caller chose, when it names that
+        // one only. Then the rule is applied here.
+        let selected = listed(result.get("selected"));
+        let chosen = result.get("outcome") == Some(&text("chosen_by_user"));
+        for p in &mut poses {
+            let alike = || best - p.score <= near && (p.rank == 0 || differs(&first, &p.root_transform));
+            p.fits_as_well = if chosen { alike() } else { selected.contains(&p.rank) };
+        }
+        let taken = *selected.first()?;
         let (mut mine, others): (Vec<_>, Vec<_>) = poses.into_iter().partition(|p| p.rank == taken);
         let record = result.get("record").and_then(|r| if let V::Obj(o) = r { Some(o) } else { None });
         let Some(V::Str(outcome)) = result.get("outcome") else { return None };
@@ -109,6 +139,27 @@ impl Search {
             others,
         })
     }
+}
+
+/// Whether two poses `{r, t}` differ by more than the tolerances of the search.
+fn differs(a: &V, b: &V) -> bool {
+    let read = |v: &V| {
+        let V::Obj(o) = v else { return None };
+        let V::Arr(r) = o.get("r")? else { return None };
+        let [x, y, z] = &r[..] else { return None };
+        let [x, y, z] = [x, y, z].map(|v| vector(v).ok());
+        Some(([x?, y?, z?], vector(o.get("t")?).ok()?))
+    };
+    let (Some((ra, ta)), Some((rb, tb))) = (read(a), read(b)) else { return true };
+    let trace: f64 = ra.iter().flatten().zip(rb.iter().flatten()).map(|(x, y)| x * y).sum();
+    let far = ta.iter().zip(tb).any(|(x, y)| (x - y).abs() > DEFAULT_POSE_TRANSLATION_TOL);
+    // The trace is 1 + 2 cos of the angle between them, and 1 - x^2 / 2 is below cos x.
+    let tol = DEFAULT_POSE_ROTATION_TOL;
+    far || trace < 3.0 - tol * tol
+}
+
+fn not_searched() -> V {
+    obj([("state", text("not_searched")), ("text", text(NOBODY_LOOKED))])
 }
 
 impl OtherPose {
@@ -135,39 +186,53 @@ impl Workspace {
             _ => Vec::new(),
         };
         let by = (a.provenance().principal().to_string(), a.provenance().kind().as_str());
-        let search = (command == PREALIGN_CMD).then(|| Search::read(result, by)).flatten();
-        let start = optional(params.get("parent")).ok().flatten();
-        self.past.insert(key, Past { start, search, warnings });
+        let search = (command == PREALIGN_CMD).then(|| Search::read(result, by));
+        let parent = optional(params.get("parent")).ok().flatten();
+        // For the others the parent is only what the place is written in.
+        let starts = [BESTFIT_CMD, FEATURES_CMD, ELEMENTS_CMD, ITERATIVE, VECTOR].contains(&command.as_str());
+        let follows = parent.filter(|_| search.is_none() && (starts || self.keeps_its_parent(key)));
+        // When it runs again, what moved it since still has a part in its place.
+        let follows = self.past.get(&key).map_or_else(|| follows.into_iter().collect(), |p| p.follows.clone());
+        self.past.insert(key, Past { follows, search, warnings });
     }
 
-    /// `key` and what it started from, from the last run back to the first.
+    /// The same for a frame that was taken from or hangs on `follows`.
+    pub(crate) fn remember_frame(&mut self, key: Uuid, follows: impl IntoIterator<Item = Uuid>) {
+        self.past.insert(key, Past { follows: follows.into_iter().collect(), search: None, warnings: Vec::new() });
+    }
+
+    /// `key` was put below another parent, which places it now.
+    pub(crate) fn remember_move(&mut self, key: Uuid) {
+        let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+        if let (Some(past), Some(parent)) = (self.past.get_mut(&key), parent) {
+            past.follows.push(parent);
+        }
+    }
+
+    /// `key` and all that has a part in where it is, from the last back to the first.
     fn runs_behind(&self, key: Uuid) -> Vec<(Uuid, &Past)> {
-        let (mut out, mut next) = (Vec::new(), Some(key));
-        // A run can only name one that was there before it.
-        while let Some((k, past)) = next.and_then(|k| Some((k, self.past.get(&k)?))) {
-            if out.len() > self.past.len() {
-                break;
+        let (mut out, mut next, mut seen) = (Vec::new(), VecDeque::from([key]), BTreeSet::new());
+        while let Some(k) = next.pop_front() {
+            if let Some(past) = self.past.get(&k).filter(|_| seen.insert(k)) {
+                out.push((k, past));
+                next.extend(&past.follows);
             }
-            out.push((k, past));
-            // A search looks everywhere, so what it stood on has no part in what it found.
-            next = past.start.filter(|_| past.search.is_none());
         }
         out
     }
 
-    /// The alignments that say what the alignment or the frame `key` is worth: itself, or those a frame stands on.
-    fn judged(&self, key: Uuid) -> Vec<Uuid> {
-        if self.model.get(&key).is_some() || self.frame(key).is_none() {
-            return vec![key];
-        }
-        self.behind_frame(key).into_iter().filter(|k| self.frame(*k).is_none()).collect()
+    /// The search that says most about `behind`: one that found another way before others.
+    fn search_in<'a>(behind: &[(Uuid, &'a Past)]) -> Option<(Uuid, Option<&'a Search>)> {
+        let all = || behind.iter().filter_map(|(k, p)| Some((*k, p.search.as_ref()?.as_ref())));
+        all().find(|(_, s)| s.is_some_and(Search::another)).or_else(|| all().next())
     }
 
-    /// Other positions in which the part fits, as far as anybody looked.
+    /// Other positions in which the part fits, as far as anybody looked, for an alignment or a frame.
     pub fn other_poses(&self, key: Uuid) -> OtherPoses {
         let behind = self.runs_behind(key);
-        match behind.iter().find_map(|(k, p)| Some((*k, p.search.as_ref()?))) {
-            Some((search, found)) => OtherPoses::Searched { search, others: found.others.clone() },
+        match Self::search_in(&behind) {
+            Some((search, Some(found))) => OtherPoses::Searched { search, others: found.others.clone() },
+            Some((_, None)) => OtherPoses::NotStated,
             None if behind.is_empty() => OtherPoses::NotStated,
             None => OtherPoses::NotSearched,
         }
@@ -175,33 +240,36 @@ impl Workspace {
 
     /// Whether the part is known to fit in another way about as well, for an alignment or a frame.
     pub fn fits_another_way(&self, key: Uuid) -> bool {
-        self.judged(key).into_iter().any(|k| match self.other_poses(k) {
-            OtherPoses::Searched { others, .. } => others.iter().any(|p| p.fits_as_well),
-            _ => false,
-        })
+        matches!(Self::search_in(&self.runs_behind(key)), Some((_, Some(found))) if found.another())
+    }
+
+    /// Adds to the answer of a best-fit that nobody looked for other poses, where that is so.
+    pub(crate) fn answer_other_poses(&self, key: Uuid, answer: &mut V) {
+        if let (V::Obj(o), OtherPoses::NotSearched) = (answer, self.other_poses(key)) {
+            o.insert("other_poses".into(), not_searched());
+        }
     }
 
     /// What `key` says about itself, for every reader: `{state, other_poses, uncertainty, warnings}`. What is not
     /// known is said to be so and never left out.
     pub fn statement(&self, key: Uuid) -> V {
         let behind = self.runs_behind(key);
-        let found = behind.iter().find_map(|(k, p)| Some((*k, p.search.as_ref()?)));
+        let found = Self::search_in(&behind);
         let other_poses = match (found, behind.is_empty()) {
-            (Some((search, s)), _) => obj([
+            (Some((search, Some(s))), _) => obj([
                 ("state", text("searched")),
                 ("search", id_value(&search)),
                 ("outcome", text(&s.outcome)),
-                ("chosen_by", obj([("principal", text(&s.by.0)), ("kind", text(s.by.1))])),
+                ("chosen_by", s.chosen_by()),
                 ("removed_by_hints", V::Num(s.removed_by_hints)),
                 ("taken", s.taken.as_ref().map_or(V::Null, OtherPose::to_value)),
                 ("others", V::Arr(s.others.iter().map(OtherPose::to_value).collect())),
             ]),
-            (None, true) => obj([("state", text("not_stated"))]),
-            (None, false) => obj([("state", text("not_searched"))]),
+            (Some((_, None)), _) | (None, true) => obj([("state", text("not_stated"))]),
+            (None, false) => not_searched(),
         };
         let said = behind.iter().flat_map(|(k, p)| p.warnings.iter().map(move |w| (w.as_str(), *k)));
-        let another =
-            found.filter(|(_, s)| s.others.iter().any(|p| p.fits_as_well)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
+        let another = found.filter(|(_, s)| s.is_some_and(Search::another)).map(|(k, _)| (FITS_ANOTHER_WAY, k));
         let warning = |(code, by): (&str, Uuid)| {
             obj([
                 ("code", text(code)),

@@ -570,6 +570,32 @@ fn the_active_alignment_and_a_comparison() {
     let list = if let V::Arr(rows) = &list { rows.clone() } else { arr(at(&list, &["alignments"])).to_vec() };
     let names: Vec<_> = list.iter().map(|r| text_at(r, &["name"]).unwrap()).collect();
     assert_eq!(names, ["Matrix 1", "Matrix 2", "Matrix 3", "Matrix 4", "Part 7"]);
+    // What a refusal says is true, and following it helps.
+    let says = |argv: &[&str], words: &[&str], not: &[&str]| {
+        let (exit, env) = typed(&base, argv);
+        let message = env.error.map_or_else(String::new, |e| e.message);
+        assert!(exit != ExitCode::Success && words.iter().all(|w| message.contains(w)), "{words:?}: {message}");
+        assert!(not.iter().all(|w| !message.contains(w)), "{message}");
+    };
+    ran(&base, &["align", "create-frame", "--name", "table", "--mode", "nested"]);
+    let pair = |p: &str| format!(r#"{{"measured":[{p}],"reference":[{p}]}}"#);
+    let pairs = ["0,0,0", "1,0,0", "0,1,0", "0,0,1"].map(pair);
+    let mut locked = vec!["align", "run-point-pairs", "--dof-locks", "rz"];
+    locked.extend(pairs.iter().flat_map(|p| ["--pairs", p.as_str()]));
+    says(
+        &[&locked[..], &["--lock-frame", "nope"]].concat(),
+        &["frame_not_found", "by its name and not by its ID"],
+        &[],
+    );
+    ran(&base, &[&locked[..], &["--lock-frame", "table"]].concat());
+    says(&["align", "create-frame", "--name", "", "--mode", "nested"], &["invalid_name", "1 to 255"], &["rotation"]);
+    let save = ["align", "save-alignment", "--alignment", &first, "--name"];
+    says(&[&save[..], &["my jig"]].concat(), &["invalid_name", "1 to 128"], &["256"]);
+    ran(&base, &[&save[..], &["jig"]].concat());
+    says(&[&save[..], &["jig"]].concat(), &["name_exists", "--replace"], &[]);
+    let jog = ["align", "recall-alignment", "--name", "jog"];
+    says(&jog, &["not_found", "The saved ones are: jig"], &["list-frames"]);
+
     let taken = [("mode", s("nested")), ("name", s("Part 7"))];
     refused(&base, "align.create_frame@1", &taken, "frame_name_exists");
 

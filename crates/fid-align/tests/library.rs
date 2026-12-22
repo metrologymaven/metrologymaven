@@ -363,4 +363,21 @@ fn a_recalled_alignment_is_called_after_the_method() {
     assert_eq!(recall(&mut w, run, 4, asked).unwrap_err().code, "name_exists");
     let again = replay_all(&w, &run.sources);
     assert_eq!([1, 2, 3].map(|n| again.alignment_name(key(n)).unwrap()), ["3-2-1 alignment 1", "block321 1", "Part 7"]);
+    // An earlier version wrote no names. What it recalled is called after the method as well.
+    let mut old = Workspace::default();
+    for event in w.journal() {
+        let V::Obj(mut o) = parse(event).unwrap() else { panic!() };
+        let V::Str(command) = o["command"].clone() else { panic!() };
+        o.remove("name");
+        let bytes = to_canonical_bytes(&V::Obj(o)).unwrap();
+        if runs::is_run(&command) {
+            old.restore_run(&bytes).unwrap();
+        } else {
+            old.replay(&bytes).unwrap();
+        }
+    }
+    assert_eq!(
+        [1, 2, 3].map(|n| old.alignment_name(key(n)).unwrap()),
+        ["3-2-1 alignment 1", "block321 1", "block321 2"]
+    );
 }

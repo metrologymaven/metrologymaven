@@ -7,6 +7,7 @@
 use crate::element::id_value;
 use crate::workspace::{string, text, EditError, Workspace, R};
 use fid_canon::CValue as V;
+use fid_geo_frame::tree::WORLD_NAME;
 use fid_uuid::Uuid;
 use std::collections::BTreeMap;
 
@@ -64,12 +65,14 @@ impl Workspace {
 
     /// Whether an alignment or a named frame has the name.
     pub fn name_taken(&self, name: &str) -> bool {
-        self.names.values().any(|n| n == name) || self.frames().any(|(_, f)| f.frame.name == name)
+        // As the frames compare theirs. The name of the root frame is not free either.
+        let mut all = self.names.values().chain(self.frames().map(|(_, f)| &f.frame.name));
+        name.eq_ignore_ascii_case(WORLD_NAME) || all.any(|n| n.eq_ignore_ascii_case(name))
     }
 
     /// Refuses a name for a new frame that an alignment has. A journal that has such a frame opens all the same.
     pub fn free_for_a_frame(&self, name: &str) -> Result<(), EditError> {
-        if self.names.values().any(|n| n == name) {
+        if self.names.values().any(|n| n.eq_ignore_ascii_case(name)) {
             return Err(EditError::with("frame_name_exists", text(name)));
         }
         Ok(())
@@ -84,7 +87,7 @@ impl Workspace {
                 "a name has 1 to {MAX_ALIGNMENT_NAME_BYTES} bytes, no blank at its ends, no control character, and is \
                  not an ID"
             );
-            return Err(EditError::with("invalid_name", text(&why)));
+            return Err(EditError::said("invalid_name", &why));
         }
         if self.name_taken(name) {
             return Err(EditError::with("name_exists", text(name)));
@@ -97,18 +100,20 @@ impl Workspace {
         // `base` alone counts as the first.
         let number = |n: &str| match n.strip_prefix(base)? {
             "" => Some(1),
-            rest => rest.strip_prefix(' ')?.parse::<u64>().ok(),
+            rest => rest.strip_prefix(' ')?.parse::<u32>().ok(),
         };
         let frames = self.frames().map(|(_, f)| f.frame.name.as_str());
         let last = self.names.values().map(String::as_str).chain(frames).filter_map(number).max().unwrap_or(0);
-        format!("{base} {}", last.saturating_add(1))
+        let next = (u64::from(last) + 1..).map(|n| format!("{base} {n}")).find(|n| !self.name_taken(n));
+        next.unwrap_or_default()
     }
 
     /// Gives `key` the name that its event has. Two branches can have given the same name before one was merged into
     /// the other; then the later one in the journal is told apart by a number, because a name must not close a project.
     pub(crate) fn takes_name(&mut self, key: Uuid, event: &BTreeMap<String, V>, command: &str) -> R<()> {
+        let saved = self.recalled.get(&key).and_then(|d| if let V::Obj(d) = d { d.get("name") } else { None });
         let name = match event.get("name").map(string).transpose()? {
-            None => self.numbered(kind(command)),
+            None => self.numbered(saved.map(string).transpose()?.unwrap_or_else(|| kind(command))),
             Some(name) if self.name_taken(name) => self.numbered(name),
             Some(name) => name.to_owned(),
         };

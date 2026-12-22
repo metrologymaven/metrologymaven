@@ -11,9 +11,10 @@ pub fn words(code: &str) -> Option<&'static str> {
              `fid align list-frames` show the IDs there are"
         }
         "element_not_found" | "element_missing" | "input_missing" => {
-            "no element of the project has this ID or name. `fid project list-elements` shows the elements"
+            "the project has no element with this ID or name, or it is of a kind that this parameter does not take. \
+             `fid project list-elements` shows the elements and their kinds"
         }
-        "frame_not_found" => "no named frame has this ID. `fid align list-frames` shows the frames",
+        "frame_not_found" => "no named frame has this name. A frame is named here by its name and not by its ID; `fid align list-frames` shows them",
         "invalid_params" | "bad_params" => {
             "a parameter is missing, not known, or has a value that is not possible, also together with the others. The \
              command with `--help` says what each one takes"
@@ -22,7 +23,6 @@ pub fn words(code: &str) -> Option<&'static str> {
             "no alignment is active in the project. Choose one with `fid align set-active --alignment ID`"
         }
         "frame_name_exists" | "name_exists" => "this name is taken in the project. Choose another one",
-        "invalid_name" => "this cannot be a name. Give 1 to 256 bytes that are not only blanks",
         "digest_mismatch" => {
             "what is there now is not what the digest was taken from. Look at it again with \
              `fid align list-alignments` or `fid align list-frames` and give the digest shown there"
@@ -60,12 +60,13 @@ pub fn words(code: &str) -> Option<&'static str> {
              in the same frame"
         }
         "invalid_frame" => {
-            "no frame can be made of these numbers. The rows of `rotation` have to be of length 1 and at right angles, \
+            "no frame can be made of this. The rows of `rotation` have to be of length 1 and at right angles, \
              without a mirror"
         }
 
         // Points, pairs and features.
-        "too_few_pairs" | "insufficient_points" | "insufficient_data" => {
+        "insufficient_data" => "that is too little for a search. Take the whole scan, or a smaller `--voxel-size`",
+        "too_few_pairs" | "insufficient_points" => {
             "that is too little to fix the part. Three points that are not on one line are the least; give more"
         }
         "insufficient_group_points" => {
@@ -131,7 +132,7 @@ pub fn words(code: &str) -> Option<&'static str> {
         }
         "all_dof_locked" => "everything is locked, so nothing is left to fit. Leave at least one direction free",
         "mixed_weights" => "some points have a weight and others have none. Give all of them one, or none",
-        "bad_weight" | "invalid_weight" => "a weight has to be a number above 0. Leave a point out instead of giving it 0",
+        "bad_weight" | "invalid_weight" => "a weight has to be a finite number and not below 0",
 
         // Best-fit to a surface.
         "unsupported_reference" => {
@@ -164,7 +165,10 @@ pub fn words(code: &str) -> Option<&'static str> {
              `--up-tolerance`"
         }
         "candidate_out_of_range" => "the list has no candidate of this number. It begins with 0; choose a listed one",
-        "invalid_hints" => "a hint cannot be used. `up` is a direction and needs `up_tolerance`, an angle above 0",
+        "invalid_hints" => {
+            "a hint cannot be used. `up` is a direction and goes with `up_tolerance`, an angle; a symmetry has an order of \
+             2 or more; `roi` numbers points of the scan"
+        },
         "invalid_voxel_size" => {
             "the grid does not suit the size of the reference. Leave `voxel_size` out, and it is chosen from the size"
         }
@@ -259,6 +263,7 @@ mod tests {
             options.extend(params.keys().map(|k| format!("--{}", k.replace('_', "-"))));
         }
         let told = include_str!("words.rs").split("mod tests").next().unwrap().replace("\\\n", " ");
+        let told = told + crate::statement::NOBODY_LOOKED;
         for typed in told.split('`').skip(1).step_by(2) {
             let words: Vec<&str> = typed.split_whitespace().collect();
             if let ["fid", "align", command, ..] = words.as_slice() {

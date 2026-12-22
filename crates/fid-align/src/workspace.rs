@@ -11,7 +11,7 @@ use crate::{
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
-use fid_geo_frame::{AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigid, Unit};
+use fid_geo_frame::{tree::MAX_NAME_BYTES, AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigid, Unit};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,13 +23,19 @@ pub(crate) type R<T> = Result<T, EditError>;
 pub struct EditError {
     pub code: String,
     pub detail: V,
+    /// The detail says in words what is wrong and what helps, so that nothing has to be added to it.
+    pub said: bool,
 }
 impl EditError {
+    /// A refusal that `why` explains to a person.
+    pub(crate) fn said(code: &str, why: &str) -> Self {
+        Self { code: code.into(), detail: text(why), said: true }
+    }
     pub(crate) fn new(code: &str) -> Self {
-        Self { code: code.into(), detail: V::Null }
+        Self { code: code.into(), detail: V::Null, said: false }
     }
     pub(crate) fn with(code: &str, detail: V) -> Self {
-        Self { code: code.into(), detail }
+        Self { code: code.into(), detail, said: false }
     }
 }
 pub(crate) fn invalid() -> EditError {
@@ -422,6 +428,11 @@ impl Workspace {
     }
     fn create_frame(&mut self, key: Uuid, p: &Fields, actor: Option<&Actor<'_>>) -> R<V> {
         let name = string(field(p, "name")?)?;
+        if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
+            let why =
+                format!("the name of a frame has 1 to {MAX_NAME_BYTES} bytes and no control character, such as a tab");
+            return Err(EditError::said("invalid_name", &why));
+        }
         let mut tree = self.tree()?;
         if tree.find_by_name(name).is_some() {
             return Err(EditError::new("frame_name_exists"));
@@ -460,7 +471,7 @@ impl Workspace {
                         [vector(a)?, vector(b)?, vector(c)?]
                     }
                 };
-                (Transform::Rigid(Rigid::new(rotation, t).map_err(|_| invalid())?), None)
+                (Transform::Rigid(Rigid::new(rotation, t).map_err(|_| EditError::new("invalid_frame"))?), None)
             }
             "from_alignment" => {
                 if p.contains_key("translate") || p.contains_key("rotation") {
@@ -490,6 +501,7 @@ impl Workspace {
         }
         self.lineage.take(key, behind.iter().copied());
         self.set_edges(key, owner)?;
+        self.remember_frame(key, source.iter().map(|s| s.id).chain(owner));
         let creator = actor.map(|a| (a.principal.to_string(), a.kind));
         if let Some(a) = actor {
             self.custody.insert(key, Custody { session: a.session, ..Default::default() });
@@ -616,6 +628,7 @@ impl Workspace {
         let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
         let commit = commit.map_err(failed)?;
         self.changed(params.alignment, actor, before.ok_or_else(missing)?, None)?;
+        self.remember_move(params.alignment);
         Ok(commit.result.to_value())
     }
     fn delete(&mut self, p: &Fields, actor: Option<&Actor<'_>>, outdated: &BTreeSet<Uuid>) -> R<V> {

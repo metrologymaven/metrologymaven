@@ -57,7 +57,7 @@ fn a_name_is_given_or_comes_from_the_method_and_is_there_once() {
     let frame = json(r#"{"name":"table","mode":"nested"}"#);
     w.execute("align.create_frame@1", Some(key(9)), &frame).unwrap();
     let before = w.journal().len();
-    for taken in ["Matrix 1", "Pr\u{fc}fling links", "table"] {
+    for taken in ["Matrix 1", "matrix 1", "Pr\u{fc}fling links", "table", "TABLE", "world"] {
         assert_eq!(matrix(&mut w, Some(5), Some(taken)).unwrap_err(), "name_exists");
         // Also when nothing would be stored.
         assert_eq!(matrix(&mut w, None, Some(taken)).unwrap_err(), "name_exists");
@@ -77,6 +77,18 @@ fn a_name_is_given_or_comes_from_the_method_and_is_there_once() {
     let gone = json(&format!(r#"{{"alignment":"{}"}}"#, key(2)));
     w.execute_by("align.delete_alignment@1", None, &gone, Some(&ACTOR), &BTreeSet::new()).unwrap();
     assert_eq!(matrix(&mut w, Some(5), Some("Pr\u{fc}fling links")).unwrap(), "Pr\u{fc}fling links");
+}
+
+/// A number that is no number of this program does not count.
+#[test]
+fn a_very_large_number_is_a_name_like_others() {
+    let mut w = Workspace::default();
+    matrix(&mut w, Some(1), Some("Matrix 18446744073709551615")).unwrap();
+    assert_eq!(matrix(&mut w, Some(2), None).unwrap(), "Matrix 1");
+    matrix(&mut w, Some(3), Some("Matrix 4294967295")).unwrap();
+    assert_eq!(matrix(&mut w, Some(4), None).unwrap(), "Matrix 4294967296");
+    assert!(String::from_utf8_lossy(w.journal().last().unwrap()).contains("Matrix 4294967296"));
+    assert_eq!(matrix(&mut w, Some(5), None).unwrap(), "Matrix 4294967297");
 }
 
 /// The journal of an earlier version, and one into which a branch with the same names was merged.

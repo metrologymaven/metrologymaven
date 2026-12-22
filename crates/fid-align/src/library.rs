@@ -264,10 +264,16 @@ impl Workspace {
             _ => return Err(invalid()),
         };
         if !valid_name(name) {
-            return Err(EditError::with("invalid_name", text("1 to 128 of A-Z, a-z, 0-9, _, . and -, not root")));
+            return Err(EditError::said(
+                "invalid_name",
+                "the name of a saved method has 1 to 128 of the characters A-Z, a-z, 0-9, _, . and -, and is not root",
+            ));
         }
         if self.definitions.contains_key(name) && !replace {
-            return Err(EditError::with("name_exists", text(name)));
+            let why = format!(
+                "{name}: a saved method has this name. Choose another one, or replace it with `--replace true`"
+            );
+            return Err(EditError::said("name_exists", &why));
         }
         let a = self.model.get(&source).ok_or_else(missing)?;
         let (command, used, _) = self.runs.get(&source).ok_or_else(missing)?;
@@ -278,7 +284,7 @@ impl Workspace {
         // What was accepted once stays: a rule that came later must not close an old project.
         if let Some(k) = index_param(&used).filter(|_| !replayed) {
             let why = "counts the points of one element, which another part does not share; use features or point sets";
-            return Err(EditError::with("index_selection", text(&format!("{k} {why}"))));
+            return Err(EditError::said("index_selection", &format!("{k} {why}")));
         }
         if !replayed && measured_literal(&used) {
             let why = "measured coordinates belong to one part; make points or features of them and align to those";
@@ -352,7 +358,8 @@ impl Workspace {
         let name = string(field(p, "name")?)?;
         let d = self.definitions.get(name).ok_or_else(|| {
             let known = self.definitions.keys().take(20).cloned().collect::<Vec<_>>().join(", ");
-            EditError::with("not_found", text(&format!("no definition {name}; saved: {known}")))
+            let known = if known.is_empty() { "none".to_string() } else { known };
+            EditError::said("not_found", &format!("no method is saved as {name}. The saved ones are: {known}"))
         })?;
         if !available(&d.command, &d.algorithm) {
             let why = format!("{} of an earlier version; run the method again and save that as {name}", d.algorithm);
@@ -484,6 +491,13 @@ impl Workspace {
         let link = d.link();
         let mut stage = self.clone();
         stage.recalled.insert(key, link);
+        // The run is the event before this one. In an earlier version it has no name, and it is called after the method.
+        if let Some(V::Obj(run)) = self.journal.last().and_then(|e| fid_canon::parse(e).ok()) {
+            if !run.contains_key("name") {
+                stage.names.remove(&key);
+                stage.takes_name(key, &run, &d.command)?;
+            }
+        }
         stage.journal.push(event.to_vec());
         *self = stage;
         Ok(expected)
