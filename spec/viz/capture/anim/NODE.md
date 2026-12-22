@@ -41,7 +41,7 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/viz/golden-cube`, when `fid capture render-animation --turntable --axis 0,0,0:0,0,1 --angle 360 --frames 36 --width 320 --height 240 --json` runs, then 36 frames are stored and the manifest lists 36 digests and cameras.
+- **AC-1** Given fixture `fixtures/viz/golden-cube`, when `fid capture render-animation --turntable --axis 0,0,0:0,0,1 --angle 360deg --frames 36 --width 320 --height 240 --json` runs, then 36 frames are stored and the manifest lists 36 digests and cameras.
 - **AC-2** Given AC-1 run twice, then the manifest digests are identical.
 - **AC-3** Given frame 9 of AC-1, then its camera equals the start camera rotated by exactly 90° (f64 comparison within 1e-12 m on position).
 - **AC-4** Given a path through NamedViews `front` and `iso` with 10 frames, then the first and last cameras equal the saved cameras exactly.

@@ -51,6 +51,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **REQ-AUTO.CLI.ARGS-007** When a quantity parameter of kind `dimensionless` is given without a unit, the parser shall pass the decimal digits exactly as typed with the unit `1`.
 - **REQ-AUTO.CLI.ARGS-008** When a length, an area or an angle of zero is given without a unit, the parser shall pass the decimal digits exactly as typed with the SI unit of the kind.
 - **REQ-AUTO.CLI.ARGS-009** The parser shall take the unit of a number neither from SI nor from a setting of the user.
+- **REQ-AUTO.CLI.ARGS-010** Where a parameter takes a length, an area or an angle as a text or with its unit in another parameter, the parser shall apply REQ-002, REQ-008 and REQ-009 to it as well.
 
 ## Acceptance criteria
 
@@ -61,7 +62,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **AC-5** (error path) Given a 2 MiB params file, then exit code 2 with `params_too_large`.
 - **AC-6** (error path) Given an integer parameter `count` and `--count 9007199254740993` (2^53 + 1), then exit code 2, the message names `count`, and the fake bus receives nothing.
 - **AC-7** Given a parameter of kind `dimensionless` and the text `0.50`, then the bus receives value `"0.50"` and unit `"1"`.
-- **AC-8** Given each parameter for a length, an area or an angle of every command of the program, then `0.1` alone is refused with what to type, and `0` alone is not refused for its unit.
+- **AC-8** Given each parameter for a length, an area or an angle of every command of the program, then `0.1` alone is refused with what to type, and `0` alone is not refused for its unit; and each other parameter whose name means such a quantity is on the list of those written as a text, or on a list with the reason why it is none.
 
 ## Design
 
@@ -98,6 +99,7 @@ Fixture manifest `fixtures/manifest/cli-args.json` declaring `demo.set_offset@1`
 - **Numbers without a unit (decided with the code):** REQ-003 spoke of every numeric literal. On the bus a number without a unit is a JSON number, which has no trailing zeros, so `1.50` arrives as 1.5. REQ-003 now covers quantities, where the digits carry meaning, and REQ-006 refuses any other number whose value would change. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1.
 - **`--params` reads standard input or a root handle only.** A raw path is refused for every principal. Nothing implements `HandleReader` yet; that belongs to `AUTO.CLI.TARGET`.
 - **No guessed unit (REQ-008 and REQ-009, decided 2026-12-22):** the scan commands took a number alone as metres or radians, so `--spacing 0.1` meant 100 mm. A setting for inches must not change what a script means either. So a unit is always typed. JSON, as in `--params`, stays in the units of its schema.
+- **Quantities as text (REQ-010):** the schema of these parameters does not say what they are, so `fid-cli` has a list of them (`written::WRITTEN`). `mesh.remove_noise@1` takes an area as the bare number of square metres; the parser asks for `m2` and leaves it out of what it sends. JSON typed for a list of points or pairs is JSON, in metres.
 - **Pure numbers (REQ-007, added later):** `--plane-normal "0 1"` was the only way to type a component of a direction. The kind `dimensionless` has one unit in the catalogue, so a number without a unit can mean nothing else. A test fails when the catalogue gives that kind a second unit, or the unit `1` to another kind. The unit still goes to the bus, so the journal holds the same as before. Where a manifest declares another unit for the kind, the number needs its unit. Spec and code change in one PR under the maintainer's waiver of AGENTS rule 1 (2026-12-15).
 
 ## Children

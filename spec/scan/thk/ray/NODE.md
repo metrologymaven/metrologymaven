@@ -53,8 +53,8 @@ Wall thickness of a part scanned on both sides: from each point, cast a ray alon
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (closed mesh of a plate with 2.0, 3.0 and 4.0 mm regions, seed 59), when `fid compare thickness-wall --method ray --max-thickness 0.01 --max-angle 0.35rad --json` runs on the top surface, then points ≥ 2 mm from a step report 2.000, 3.000 and 4.000 mm within 1 µm.
-- **AC-2** Given the same with `--max-thickness 0.0035`, the 4 mm region is `NO_MATCH` and has no values.
+- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (closed mesh of a plate with 2.0, 3.0 and 4.0 mm regions, seed 59), when `fid compare thickness-wall --method ray --max-thickness 10mm --max-angle 0.35rad --json` runs on the top surface, then points ≥ 2 mm from a step report 2.000, 3.000 and 4.000 mm within 1 µm.
+- **AC-2** Given the same with `--max-thickness 3.5mm`, the 4 mm region is `NO_MATCH` and has no values.
 - **AC-3** Given fixture `fixtures/scan/thk_tube_cloud` (oriented cloud of a tube with 1.5 mm wall, both sides, seed 61) and corridor radius 0.2 mm, the median thickness is 1.5 mm ± 20 µm [unverified].
 - **AC-4** Given a mesh with a filled (synthesized) patch on the bottom face, rays hitting it are `NO_MATCH` rather than measured.
 - **AC-5** (error path) Given a cloud without normals, the command fails with `scan.thk.no_normals` and journals nothing.
