@@ -682,3 +682,35 @@ fn a_wrong_row_rebuilds_the_cache_and_one_left_behind_does_not() {
         assert_eq!(now["feature/bore-check"] == want["feature/bore-check"].1, right, "{main}");
     }
 }
+
+/// Reading on from a cursor needs the entry it names, also when nothing follows: a journal that was cut
+/// or rewritten there is no answer to the question what is new.
+#[test]
+fn a_cursor_that_names_another_entry_is_refused() {
+    let (_t, root, j) = project("cursor", 5, 1_893_456_000);
+    drop(j);
+    let store = fid_store::Store::open(&root, OpenMode::Read).unwrap();
+    let hashes: Vec<_> = {
+        let mut all = Vec::new();
+        Journal::visit_verified_store(&store, STREAM, |e| {
+            all.push((e.header.seq, e.header.hash));
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap();
+        all
+    };
+    let new = |after| {
+        let mut count = 0;
+        let read = Journal::visit_verified_range(&store, STREAM, Some(after), i64::MAX, |_| {
+            count += 1;
+            Ok::<(), ()>(())
+        });
+        read.map(|_| count)
+    };
+    let [.., before, last] = hashes[..] else { panic!() };
+    assert_eq!((new(before).unwrap(), new(last).unwrap()), (1, 0));
+    for wrong in [(last.0, before.1), (last.0 + 1, last.1)] {
+        assert!(matches!(new(wrong), Err(JournalError::ChainInvalid(_))), "{wrong:?}");
+    }
+}

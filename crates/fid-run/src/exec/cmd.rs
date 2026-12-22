@@ -61,7 +61,7 @@ use fid_program::stage::{
     computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
 };
 use fid_program::{Program, Uuid7};
-use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
+use fid_registry::{CommandDef, CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -343,15 +343,6 @@ impl Own {
 }
 
 impl TargetBus<'_> {
-    /// The recorded file that a refused step could not open: its folder is gone, or it is no file now.
-    fn lost(&self, def: &CommandDef, args: &BTreeMap<String, CValue>) -> Option<(&'static str, String)> {
-        let files = args.iter().filter(|(name, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, name));
-        files.into_iter().find_map(|(param, v)| {
-            let CValue::Str(file) = v else { return None };
-            self.bus.lost_file(self.target.principal(), def, param, file)
-        })
-    }
-
     /// Whether the command only reads: such a call carries no idempotency key, and the bus refuses
     /// one that does.
     fn reads(&self, command: &CommandId) -> bool {
@@ -420,9 +411,6 @@ impl StepBus for TargetBus<'_> {
                 StepReply::Failed { code: "internal".into(), detail: message("a step was only tried out") }
             }
             Err(ExecError::Bus(e)) => {
-                if let Some((code, what)) = def.and_then(|def| self.lost(def, args)) {
-                    return StepReply::Failed { code: code.to_owned(), detail: message(&what) };
-                }
                 let detail = with_advice(e.to_value(), advice(step.command.name(), args, &e));
                 StepReply::Failed { code: bus_code(&e), detail }
             }

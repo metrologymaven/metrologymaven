@@ -10,15 +10,16 @@
 //!   (`CORE.STO.SQL.SCHEMA`), one `(branch, entry_hash)` row per branch. It can always be
 //!   rebuilt from `entries` ([`Journal::rebuild_heads`]), and the journal always wins: every
 //!   answer of [`Journal::head`] and [`Journal::heads`] is read from `entries` in the same
-//!   read transaction as the cache row, and a cache without rows is
-//!   rebuilt whole, and a missing row or one naming another entry is written again, before the
-//!   journal's answer is returned. Schema v1
+//!   read transaction as the cache row. Before it is returned, the cache is put right: a row that
+//!   an append left behind, naming an earlier entry of its branch, is written alone, and so is the
+//!   first row of a new branch; a cache without rows, or a row naming anything else, is rebuilt
+//!   whole. Schema v1
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
 //!   removed; it is never answered (the journal says there is no head).
 //! - **Rebuild.** One read of `entries` (the last entry of every branch, through the
-//!   `entries_by_branch` index), then one transaction upserting every branch's row, both
+//!   `entries_by_branch` index), then one transaction upserting every row that differs, both
 //!   under the journal's store lock so no append interleaves. At most [`MAX_BRANCHES`]
 //!   branches (`input_limit` beyond).
 //! - **Checkpoint (REQ-001, REQ-002, REQ-005).** Under the store lock: the verified chain
@@ -178,16 +179,21 @@ impl Core<'_> {
         self.check_poison()?;
         let rows = self.read_heads()?;
         let mut txn = self.store.transaction();
-        for (branch, seq, hash, _) in &rows {
+        let mut behind = false;
+        for (branch, seq, hash, cached) in &rows {
             // Checked before writing: the cache only ever names well-formed rows.
             branch_head(branch.clone(), *seq, hash)?;
+            if cached.as_ref() == Some(hash) {
+                continue;
+            }
+            behind = true;
             txn.upsert(
                 "heads",
                 &[("branch", Value::Text(branch.clone()))],
                 &[("entry_hash", Value::Text(hash.clone()))],
             );
         }
-        if rows.is_empty() {
+        if !behind {
             txn.abort();
         } else {
             txn.commit().map_err(|e| failed("write head cache", e))?;

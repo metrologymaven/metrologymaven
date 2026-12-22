@@ -65,7 +65,8 @@ impl Pins {
             let what = format!("no copy of {handle} could be made in the folder tmp of the project: {e}");
             self.refuse(COPY_FAILED, what, e.kind())
         };
-        let limit = pin.size.unwrap_or(u64::MAX);
+        // Some file systems say 0 for a file that has content.
+        let limit = pin.size.filter(|s| *s > 0).unwrap_or(u64::MAX);
         if file.metadata()?.len() > limit {
             return Err(changed());
         }
@@ -78,7 +79,10 @@ impl Pins {
                 Ok(0) => break,
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+                Err(e) => {
+                    self.lost(handle, &e.to_string());
+                    return Err(e);
+                }
             };
             size = size.saturating_add(n as u64);
             if size > limit {
@@ -103,10 +107,12 @@ impl Pins {
         e
     }
 
-    /// The code of a step that cannot open the recorded file `handle` any more; `None` for a file the
-    /// run did not record.
-    pub(crate) fn code(&self, handle: &str) -> Option<&'static str> {
-        self.files.get(handle).map(|p| p.code)
+    /// The file `handle` could not be opened, because of `why`. If the run recorded it, that is a change
+    /// like any other: it is gone, or was replaced in this moment.
+    pub(crate) fn lost(&self, handle: &str, why: &str) {
+        if let Some(pin) = self.files.get(handle) {
+            self.refuse(pin.code, format!("{handle} cannot be read any more: {why}"), io::ErrorKind::NotFound);
+        }
     }
 
     /// The refusal since this was asked last.
@@ -167,8 +173,14 @@ mod tests {
         assert_eq!(code, COPY_FAILED);
         assert!(what.contains("root:in/a.csv") && what.contains("tmp"), "{what}");
 
+        // One that cannot be opened has changed too; a file the run did not record is not its business.
+        pins.lost("root:in/a.csv", "it is gone");
+        assert_eq!(pins.refused().unwrap().0, INPUT_CHANGED);
+        pins.lost("root:in/b.csv", "it is gone");
+        assert_eq!(pins.refused(), None);
+
         // The size is compared before anything is written: the scratch folder is still no folder.
-        File::options().write(true).open(&at).unwrap().set_len(1 << 40).unwrap();
+        std::fs::write(&at, "part 22").unwrap();
         pins.pass("root:in/a.csv", File::open(&at).unwrap()).unwrap_err();
         assert_eq!(pins.refused().unwrap().0, INPUT_CHANGED);
     }

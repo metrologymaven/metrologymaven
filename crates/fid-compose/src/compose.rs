@@ -688,7 +688,9 @@ impl Composition {
                 life: open.life.clone(),
                 roots: match pins.map(Arc::clone) {
                     Some(pins) => {
-                        Arc::new(self.free.roots.guarded(ReadGuard::new(move |handle, file| pins.pass(handle, file))))
+                        let told = Arc::clone(&pins);
+                        let guard = ReadGuard::new(move |handle, file| pins.pass(handle, file));
+                        Arc::new(self.free.roots.guarded(guard.telling(move |handle, why| told.lost(handle, why))))
                     }
                     None => Arc::clone(&self.free.roots),
                 },

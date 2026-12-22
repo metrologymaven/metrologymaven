@@ -247,7 +247,9 @@ impl Batch {
             };
             failed |= state == State::Failed;
             let earlier = tries.iter().take(tries.len().saturating_sub(1));
-            let attempts = earlier.filter_map(|a| if let Attempt::Run(id) = a { Some(*id) } else { None }).collect();
+            // One that was cut off or refused at its start left no run.
+            let ran = |a: &Attempt| if let Attempt::Run(id) = a { runs.contains_key(id).then_some(*id) } else { None };
+            let attempts = earlier.filter_map(ran).collect();
             Entry { index, run_id, state, attempts, error }
         };
         self.attempts.iter().enumerate().map(one).collect()

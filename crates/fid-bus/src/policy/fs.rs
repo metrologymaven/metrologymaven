@@ -562,18 +562,35 @@ impl std::error::Error for RootsError {}
 /// Looks at a file that was opened for reading before anybody gets it, under the handle it was asked
 /// for by, and gives it or another one in its place; an error refuses the read.
 #[derive(Clone)]
-pub struct ReadGuard(Arc<Look>);
+pub struct ReadGuard {
+    look: Arc<Look>,
+    lost: Option<Arc<Lost>>,
+}
 
 type Look = dyn Fn(&str, File) -> std::io::Result<File> + Send + Sync;
+type Lost = dyn Fn(&str, &str) + Send + Sync;
 
 impl ReadGuard {
     pub fn new(look: impl Fn(&str, File) -> std::io::Result<File> + Send + Sync + 'static) -> ReadGuard {
-        ReadGuard(Arc::new(look))
+        ReadGuard { look: Arc::new(look), lost: None }
+    }
+
+    /// Tells `lost` of every file that could not be opened for reading: its handle, and why.
+    #[must_use]
+    pub fn telling(self, lost: impl Fn(&str, &str) + Send + Sync + 'static) -> ReadGuard {
+        ReadGuard { lost: Some(Arc::new(lost)), ..self }
     }
 
     /// What the reader of `handle` gets for the opened `file`.
     pub fn pass(&self, handle: &str, file: File) -> std::io::Result<File> {
-        (self.0)(handle, file)
+        (self.look)(handle, file)
+    }
+
+    /// The file `handle` could not be opened, because of `why`.
+    pub fn lost(&self, handle: &str, why: &str) {
+        if let Some(lost) = &self.lost {
+            lost(handle, why);
+        }
     }
 }
 
@@ -585,7 +602,7 @@ impl fmt::Debug for ReadGuard {
 
 impl PartialEq for ReadGuard {
     fn eq(&self, other: &ReadGuard) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.look, &other.look)
     }
 }
 
@@ -905,7 +922,11 @@ impl ResolvedPath {
         if self.access != Access::Read {
             return Err(invariant("open_read on a write_root path"));
         }
-        let file = open_checked(&self.dir, &self.rel, self.root.is_some())?;
+        let file = open_checked(&self.dir, &self.rel, self.root.is_some()).inspect_err(|e| {
+            if let Some((guard, handle)) = &self.guard {
+                guard.lost(handle, e.detail().as_untrusted_str());
+            }
+        })?;
         match &self.guard {
             Some((guard, handle)) => guard
                 .pass(handle, file)
@@ -1250,7 +1271,11 @@ pub fn resolve(
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-    let mut path = resolve_handle(handle, access, &allowed, roots)?;
+    let mut path = resolve_handle(handle, access, &allowed, roots).inspect_err(|e| {
+        if let Some(guard) = roots.guard.as_ref().filter(|_| access == Access::Read) {
+            guard.lost(value, e.detail().as_untrusted_str());
+        }
+    })?;
     path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
     Ok(path)
 }

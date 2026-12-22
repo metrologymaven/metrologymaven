@@ -326,6 +326,8 @@ type RaceHook = Box<dyn Fn() + Send + Sync>;
 /// Looks at a file opened for import before its reader gets it, under the handle as given, and gives
 /// it or another one in its place; an error refuses the import.
 type ReadGuard = Box<dyn Fn(&str, File) -> io::Result<File> + Send + Sync>;
+/// Hears of a handle that could not be opened for import, and why.
+type LostRead = Box<dyn Fn(&str, &str) + Send + Sync>;
 
 /// The configured roots (read-only here: configuration belongs to CORE settings) and the
 /// resolver.
@@ -333,6 +335,7 @@ type ReadGuard = Box<dyn Fn(&str, File) -> io::Result<File> + Send + Sync>;
 pub struct RootSet {
     roots: BTreeMap<RootId, RootEntry>,
     read_guard: Option<ReadGuard>,
+    lost_read: Option<LostRead>,
     fs_calls: AtomicU64,
     #[cfg(any(test, feature = "test-hooks"))]
     race_hook: Option<RaceHook>,
@@ -364,6 +367,11 @@ impl RootSet {
     /// Puts `guard` before every file that [`RootSet::resolve_import`] opens by a handle.
     pub fn guard_reads(&mut self, guard: impl Fn(&str, File) -> io::Result<File> + Send + Sync + 'static) {
         self.read_guard = Some(Box::new(guard));
+    }
+
+    /// Tells `lost` of every file that [`RootSet::resolve_import`] could not open: its handle, and why.
+    pub fn tell_lost_reads(&mut self, lost: impl Fn(&str, &str) + Send + Sync + 'static) {
+        self.lost_read = Some(Box::new(lost));
     }
 
     /// The configured folder of the export root `id`, or `None` if there is no such root.
@@ -428,6 +436,21 @@ impl RootSet {
     /// Resolves `input` (a handle, or for a human also a raw path) and opens the file for
     /// reading.
     pub fn resolve_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
+        let opened = self.open_import(principal, input)?;
+        let (Some(_), Some(guard)) = (&opened.root, &self.read_guard) else { return Ok(opened) };
+        let file = guard(input, opened.file).map_err(io_err)?;
+        Ok(ImportFile { file, ..opened })
+    }
+
+    fn open_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
+        self.open_import_file(principal, input).inspect_err(|e| {
+            if let Some(lost) = &self.lost_read {
+                lost(input, &e.to_string());
+            }
+        })
+    }
+
+    fn open_import_file(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
         let handle = match RootSet::classify(principal, input)? {
             Some(h) => h,
             None => {
@@ -478,10 +501,6 @@ impl RootSet {
             Err(e) => return Err(self.open_failed(e, &canon, handle.rel.components())),
         };
         let warnings = self.check_file(&file)?;
-        let file = match &self.read_guard {
-            Some(guard) => guard(input, file).map_err(io_err)?,
-            None => file,
-        };
         Ok(ImportFile { file, root: Some(handle.root), path: rel, warnings })
     }
 

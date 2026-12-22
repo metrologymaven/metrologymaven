@@ -27,7 +27,6 @@ use crate::pins::Pins;
 use fid_bus::error::{
     BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
 };
-use fid_bus::policy::fs::resolve;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -40,7 +39,6 @@ use fid_program::interp::RunEvent;
 use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
-use fid_registry::CommandDef;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
@@ -111,19 +109,6 @@ impl RunBus for Session<'_> {
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
         self.pins.refused()
-    }
-
-    fn lost_file(
-        &self,
-        principal: &Principal,
-        def: &CommandDef,
-        param: &str,
-        handle: &str,
-    ) -> Option<(&'static str, String)> {
-        let code = self.pins.code(handle)?;
-        let file = resolve(principal, def, param, handle, &self.composition.free_parts().roots);
-        let e = file.and_then(|f| f.open_read()).err()?;
-        Some((code, format!("{handle} cannot be read any more: {}", e.detail().as_untrusted_str())))
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
@@ -239,9 +224,7 @@ pub(crate) fn run(
         Err(refusal) => return Ok(refusal),
     };
     let version = version_of(&record);
-    let (entry, branch, outcome) = one(&place, port, desk, record)?.map_err(|(code, what)| {
-        BusError::Precondition(PreconditionReason::False, Detail::new(&format!("{code}: {what}")))
-    })?;
+    let (entry, branch, outcome) = one(&place, port, desk, record)??;
     let result = Some(answer(&branch, run_stage(open.namespace(), outcome.run_id), version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
@@ -263,14 +246,14 @@ fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, Api
 }
 
 /// Runs a prepared run to its end, with the port back on the working branch after it.
-/// `Err` inside is the code and the text of a recorded file that was replaced before the run began: then
-/// there is no run.
+/// `Err` inside says why there is no run: what its check allowed was refused at its start, because a file
+/// was replaced or appeared in between.
 fn one(
     place: &Place<'_>,
     port: &mut LocalPort,
     desk: &mut dyn RunDesk,
     record: RunRecord,
-) -> Result<Result<Ran, (&'static str, String)>, BusError> {
+) -> Result<Result<Ran, BusError>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
     let Place { composition, open, working, control } = place;
     let host = open.programs(composition.free_parts(), WORKING_BRANCH);
@@ -338,8 +321,8 @@ fn batch(
         let outcome = match prepared {
             Ok(record) if changed.is_none() => match one(place, port, desk, record)? {
                 Ok(ran) => ran.2.outcome,
-                Err((code, what)) => {
-                    note_down(port, "error", format!("{code}: {what}"))?;
+                Err(e) => {
+                    note_down(port, "error", format!("{e}: {}", e.detail().as_untrusted_str()))?;
                     FinalOutcome::Failed
                 }
             },
@@ -354,6 +337,11 @@ fn batch(
     Ok(ApiReply::Committed { entry, result: Some(batch.to_value(&runs)) })
 }
 
+/// Whether `e` refuses what was asked; every other error is one of the project or the program.
+fn refuses(e: &BusError) -> bool {
+    matches!(e, BusError::Validation(..) | BusError::Policy(..) | BusError::Precondition(..) | BusError::NotFound(..))
+}
+
 type Ran = (EntryHash, String, RunOutcome);
 
 fn steps(
@@ -362,7 +350,7 @@ fn steps(
     principal: &Principal,
     control: &RunControl,
     desk: &mut dyn RunDesk,
-) -> Result<Result<Ran, (&'static str, String)>, BusError> {
+) -> Result<Result<Ran, BusError>, BusError> {
     let host = session.open.programs(session.composition.free_parts(), WORKING_BRANCH);
     let program = {
         let state = state_at(&host, session.open.view()?.as_ref())?;
@@ -381,8 +369,21 @@ fn steps(
     };
     let target = match open_run_target(session, &plan, principal) {
         Ok(target) => target,
-        // The start reads the files again. Whoever replaced one in between is the reason, not the start.
-        Err(e) => return session.refused_file().map(Err).ok_or_else(|| failed(e)),
+        // The start looks at the files again. Whoever changed one in between is the reason, not the start.
+        Err(e) => {
+            return match (session.refused_file(), e) {
+                (Some((code, what)), _) => {
+                    let what = Detail::new(&format!("{code}: {what}"));
+                    Ok(Err(BusError::Precondition(PreconditionReason::False, what)))
+                }
+                (None, fid_run::ExecError::RunSetupFailed { cause: fid_run::SetupCause::Bus(e), .. })
+                    if refuses(&e) =>
+                {
+                    Ok(Err(e))
+                }
+                (None, e) => Err(failed(e)),
+            };
+        }
     };
     let record_id = plan.record.run_id();
     let manifest = host.parsed_manifest()?;

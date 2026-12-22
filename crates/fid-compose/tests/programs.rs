@@ -2714,46 +2714,118 @@ fn a_file_that_changes_during_the_run_stops_it() {
     }
 }
 
-/// Another program writes over a file of the batch all the time. Whenever that hits a row, also between
-/// its check and its start, that row fails with the reason and the others run.
+/// Another program writes over a file of the batch all the time, in place or with a new file under the old
+/// name, or deletes it. Whenever that hits a row, also between its check and its start, that row fails with
+/// the reason and the others run.
 #[test]
 fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let base = two_parts("programs-batch-race");
-    let mut t = open(&base, true);
-    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
-    let param = file_param("input_1", "part1");
-    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
-    let digest = written(&mut t, &base, &doc);
-    done(life(&mut t, "register", WRITTEN, &digest));
-    done(life(&mut t, "release", WRITTEN, &digest));
-    let was = std::fs::read(base.join("in/part2.csv")).unwrap();
-    let (stop, file) = (Arc::new(AtomicBool::new(false)), base.join("in/part2.csv"));
-    let writer = {
-        let stop = Arc::clone(&stop);
-        std::thread::spawn(move || {
-            for i in 0u64.. {
-                let bytes = if i % 2 == 0 { [&was[..], b"\n"].concat() } else { was.clone() };
-                std::fs::write(&file, bytes).unwrap();
-                if stop.load(Ordering::Relaxed) && i % 2 == 1 {
-                    break;
+    for how in ["in place", "renamed", "deleted"] {
+        let base = two_parts("programs-batch-race");
+        let mut t = open(&base, true);
+        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+        let param = file_param("input_1", "part1");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        let stop = Arc::new(AtomicBool::new(false));
+        let writer = {
+            let (stop, base) = (Arc::clone(&stop), base.clone());
+            std::thread::spawn(move || {
+                let file = base.join("in/part2.csv");
+                let mut content = std::fs::read(&file).unwrap();
+                // The first row is done, so the batch has the digests it started with.
+                while !base.join("S0.dfq").exists() && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(3));
+                while !stop.load(Ordering::Relaxed) {
+                    content.push(b'\n');
+                    if how == "renamed" {
+                        std::fs::write(base.join("in/new.tmp"), &content).unwrap();
+                        std::fs::rename(base.join("in/new.tmp"), &file).unwrap();
+                    } else {
+                        std::fs::write(&file, &content).unwrap();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    if how == "deleted" {
+                        std::fs::remove_file(&file).unwrap();
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+            })
+        };
+        let file = |i: usize| input(if i % 3 == 0 { "part1" } else { "part2" });
+        let row = |i: usize| obj(&[file(i), ("serial", s(&format!("S{i}")))]);
+        let ask = obj(&[("bindings", CValue::Arr((0..12).map(row).collect())), ("program", s(WRITTEN))]);
+        let ran = send(&mut t, "program.run_batch@1", ask);
+        stop.store(true, Ordering::Relaxed);
+        writer.join().unwrap();
+        let ran = done(ran);
+        let Some(CValue::Arr(rows)) = field(&ran, "runs") else { panic!() };
+        for (i, row) in rows.iter().enumerate() {
+            let state = text(row, "state");
+            // The second may be done before the writer has begun; the last is not.
+            assert!(state == if i % 3 == 0 { "succeeded" } else { "failed" } || i < 3, "{how} {i}: {row:?}");
+            if let Some(why) = text_at(row, &["error"]) {
+                let named =
+                    why.contains("input_changed: root:in/part2.csv") || why.contains("input_unreadable: input_1");
+                assert!(named, "{how}: {why}");
             }
-        })
-    };
-    let row = |i: usize| obj(&[input(if i % 3 == 0 { "part1" } else { "part2" }), ("serial", s(&format!("S{i}")))]);
-    let ask = obj(&[("bindings", CValue::Arr((0..12).map(row).collect())), ("program", s(WRITTEN))]);
-    let ran = send(&mut t, "program.run_batch@1", ask);
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
-    let ran = done(ran);
-    let Some(CValue::Arr(rows)) = field(&ran, "runs") else { panic!() };
-    for (i, row) in rows.iter().enumerate() {
-        let state = text(row, "state");
-        assert!(state == "succeeded" || (i % 3 != 0 && state == "failed"), "{i}: {row:?}");
-        if let Some(why) = text_at(row, &["error"]) {
-            assert!(why.contains("input_changed: root:in/part2.csv"), "{why}");
+        }
+    }
+}
+
+/// The file goes between the check of a row and its start: right after the batch has noted the run. That row
+/// fails and names the file, the others run, and a resume runs it once the file is back.
+#[test]
+fn a_file_that_goes_before_a_run_starts_fails_its_row_only() {
+    for how in ["deleted", "renamed", "in place"] {
+        let base = two_parts("programs-batch-start");
+        let mut t = open(&base, true);
+        let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+        let param = file_param("input_1", "part1");
+        let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+        let digest = written(&mut t, &base, &doc);
+        done(life(&mut t, "register", WRITTEN, &digest));
+        done(life(&mut t, "release", WRITTEN, &digest));
+        let file = base.join("in/part2.csv");
+        let was = std::fs::read(&file).unwrap();
+        let writer = {
+            let (base, file, other) = (base.clone(), file.clone(), [&was[..], b"\n"].concat());
+            std::fs::write(base.join("in/new.tmp"), &other).unwrap();
+            std::thread::spawn(move || {
+                let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+                let noted =
+                    "SELECT count(*) FROM entries WHERE instr(CAST(header AS TEXT), 'project.record_batch_run')";
+                let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
+                while store.read(|c| c.query_row(noted, [], |r| r.get::<_, i64>(0))).unwrap() < 2 {
+                    assert!(std::time::Instant::now() < end, "the batch did not come to its second row");
+                }
+                match how {
+                    "deleted" => std::fs::remove_file(&file).unwrap(),
+                    "renamed" => std::fs::rename(base.join("in/new.tmp"), &file).unwrap(),
+                    _ => std::fs::write(&file, &other).unwrap(),
+                }
+            })
+        };
+        let row = |(file, serial): (&str, &str)| obj(&[input(file), ("serial", s(serial))]);
+        let rows = [("part1", "A"), ("part2", "B"), ("part1", "C")].map(row).to_vec();
+        let ran = send(&mut t, "program.run_batch@1", obj(&[("bindings", CValue::Arr(rows)), ("program", s(WRITTEN))]));
+        writer.join().unwrap();
+        let ran = done(ran);
+        assert_eq!(states(&ran), ["succeeded", "failed", "succeeded"], "{how}: {ran:?}");
+        // Refused at its start, the row has the reason. Refused in its first step, the run has it.
+        let Some(CValue::Arr(rows)) = field(&ran, "runs") else { panic!() };
+        if let Some(why) = text_at(&rows[1], &["error"]) {
+            assert!(why.contains("input_changed: root:in/part2.csv"), "{how}: {why}");
+        }
+        assert!(!base.join("B.dfq").exists());
+        std::fs::write(&file, &was).unwrap();
+        if text_at(&rows[1], &["error"]).is_some() {
+            let again = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+            assert_eq!(states(&again), vec!["succeeded"; 3], "{how}");
+            assert_eq!(batch_rows(&again)[1].2, 0, "{how}: a run that never began is no earlier run");
         }
     }
 }

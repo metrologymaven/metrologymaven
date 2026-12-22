@@ -95,7 +95,9 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
         io.insert(RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?, access, r.path());
     }
     if let Some(guard) = roots.guard().cloned() {
+        let told = guard.clone();
         io.guard_reads(move |handle, file| guard.pass(&handle.replacen("root://", "root:", 1), file));
+        io.tell_lost_reads(move |handle, why| told.lost(&handle.replacen("root://", "root:", 1), why));
     }
     Ok(io)
 }
