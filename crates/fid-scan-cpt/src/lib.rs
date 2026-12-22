@@ -29,6 +29,7 @@
 //! [`State`] holds what the commands read and change. Every command journals one event, and
 //! [`State::replay`] runs an event again and compares its bytes. The latest result of a point is also
 //! kept in the scan project under the ID of its characteristic, where a label can read it.
+mod against;
 mod eval;
 mod event;
 mod point;

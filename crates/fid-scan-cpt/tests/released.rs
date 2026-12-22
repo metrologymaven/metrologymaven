@@ -17,11 +17,18 @@ use world::*;
 const STEP: f64 = 0.0002;
 /// A plate of 12 mm and 3 mm thickness, scanned from both sides; the middle of the top is `out` off.
 fn plate_scan(p: &mut Project, out: f64) {
+    plate_with(p, out, 0.);
+}
+/// The same with a hole of radius `hole` in the scan of the top, 0.9 mm beside the middle.
+fn plate_with(p: &mut Project, out: f64, hole: f64) {
     let n = 60i64;
     let (mut points, mut normals) = (Vec::new(), Vec::new());
     for (z, up) in [(0., 1.), (-0.003, -1.)] {
         for (i, j) in (-n / 2..=n / 2).flat_map(|i| (-n / 2..=n / 2).map(move |j| (i, j))) {
             let (x, y) = (i as f64 * STEP, j as f64 * STEP);
+            if up > 0. && (x - 0.0009).hypot(y) < hole {
+                continue;
+            }
             points.push([x, y, z + if up > 0. && x.hypot(y) < 0.003 { out } else { 0. }]);
             normals.push([0., 0., up]);
         }
@@ -81,6 +88,7 @@ fn no_command_decides_a_place_of_a_scan() {
             let line = "compare edge-trim --face top --edges e2 --spacing 10mm --search 3mm \
                         --method mesh_free_boundary";
             let edge = cli(&mut p, &format!("{line} --nominal {} --actual {}", id(11), id(12))).unwrap().0[0];
+            let mut against = Vec::new();
             for release in [true, false] {
                 let mut w = if release { World::released(p.clone()) } else { World::new(p.clone()) };
                 let mut points = Vec::new();
@@ -104,6 +112,11 @@ fn no_command_decides_a_place_of_a_scan() {
                     let line = format!("{EVALUATE} {} --actual {actual} --run {actual}", points.join(" "));
                     let report = run(&mut w, who, &line);
                     if !release {
+                        for (k, p) in points.iter().enumerate() {
+                            let said: &Vec<String> = &against[if actual == made { points.len() } else { 0 } + k];
+                            let reason = verdict(&report, p).1;
+                            assert!(reason.is_none_or(|r| said.contains(&r)), "{said:?}");
+                        }
                         behind.extend(points.iter().map(|p| verdict(&report, p).0));
                         continue;
                     }
@@ -111,6 +124,10 @@ fn no_command_decides_a_place_of_a_scan() {
                     assert!(!all.contains("CONFORMS"), "{all}");
                     for (k, p) in points.iter().enumerate() {
                         let r = row(&report, p);
+                        // What the rules hold against the place is in the list, and what nobody looked at.
+                        let codes = codes(r);
+                        against.push(codes.clone());
+                        assert_eq!(codes.contains(&"surroundings_not_checked".to_owned()), k > 0, "{codes:?}");
                         assert_eq!(verdict(&report, p), said("NOT_DECIDABLE", "decision_not_released"), "{r:?}");
                         assert!(
                             string(field(r, "help")).starts_with("not decided: decisions on scans are not released")
@@ -146,6 +163,48 @@ fn no_command_decides_a_place_of_a_scan() {
     assert_eq!(seen, commands);
     for word in ["CONFORMS", "NONCONFORMS"] {
         assert!(behind.iter().filter(|b| *b == word).count() >= 4, "{behind:?}");
+    }
+}
+
+fn codes(row: &V) -> Vec<String> {
+    let one = |v: &V| {
+        // The code never stands without its sentence.
+        let means = string(field(v, "means"));
+        assert!(means.contains(' ') && !means.contains('_') && means != fid_types::UNKNOWN_REASON, "{v:?}");
+        string(field(v, "reason")).to_owned()
+    };
+    list(field(row, "speaks_against")).iter().map(one).collect()
+}
+
+/// A hole in the scan beside the place is said with the comparison and at the label, with and without a rule.
+#[test]
+fn a_gap_beside_the_place_is_said_with_every_answer() {
+    for hole in [0.0005, 0.] {
+        let mut p = Project::default();
+        plate_with(&mut p, 0., hole);
+        for rule in [RULE, ""] {
+            for release in [true, false] {
+                let mut w = if release { World::released(p.clone()) } else { World::new(p.clone()) };
+                let line = "--upper 0.0001 --lower -0.0001 --search-radius 0.0015";
+                let made = w.create(&format!("{} {line} {rule}", place([0.0001, 0.0001, 0.], [0., 0., 1.])));
+                w.declare(&made[0], 1e-6);
+                let report = w.run(&format!("{EVALUATE} {} --actual {}", made[0], id(2))).unwrap();
+                let r = row(&report, &made[0]);
+                let expected: &[&str] = if hole > 0. { &["gap_beside"] } else { &[] };
+                assert_eq!(codes(r), expected, "{r:?}");
+                assert_eq!(field(field(r, "points_outside"), "gap"), &V::Bool(hole > 0.));
+                assert!(release || hole > 0. || rule.is_empty() || verdict(&report, &made[0]).0 == "CONFORMS");
+                assert!(!release || !string(field(r, "help")).is_empty());
+                let label = cli(&mut w.state.project, &format!("compare point-add-label --source {}", made[0]));
+                let judged = w.state.project.label(label.unwrap().0[0]).unwrap().judged.unwrap();
+                assert_eq!(judged.against.iter().map(|a| a.reason.as_str()).collect::<Vec<_>>(), expected);
+                assert!(judged.against.iter().all(|a| a.help.is_some() && a.means.contains("gap")));
+                if release {
+                    assert_eq!(judged.inside, Some(true));
+                }
+                w.replays();
+            }
+        }
     }
 }
 

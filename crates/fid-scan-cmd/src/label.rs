@@ -143,6 +143,9 @@ pub struct Judged {
     pub inside: Option<bool>,
     /// `CONFORMS`, `NONCONFORMS`, `NOT_DECIDABLE` and what else a decision rule gives.
     pub decision: String,
+    /// Everything that speaks against calling the place good, for example a gap in the scan beside it. It must be
+    /// shown wherever `inside` is.
+    pub against: Vec<Against>,
     /// Why it is not decidable, and what a user can do about it.
     pub reason: Option<String>,
     pub help: Option<String>,
@@ -155,6 +158,30 @@ pub struct Judged {
     pub provisional: bool,
 }
 
+/// One piece of evidence against a good place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Against {
+    /// Its code.
+    pub reason: String,
+    /// The code in plain words.
+    pub means: String,
+    /// What a user can do about it.
+    pub help: Option<String>,
+}
+
+impl Against {
+    /// The list of a result; `None` when it is not one, so that nobody takes a missing list for an empty one.
+    fn all(v: &CValue) -> Option<Vec<Against>> {
+        let CValue::Arr(list) = v else { return None };
+        let one = |v: &CValue| {
+            let CValue::Obj(o) = v else { return None };
+            let string = |k: &str| if let Some(CValue::Str(s)) = o.get(k) { Some(s.clone()) } else { None };
+            Some(Against { reason: string("reason")?, means: string("means")?, help: string("help") })
+        };
+        list.iter().map(one).collect()
+    }
+}
+
 impl Judged {
     fn of(r: &Record) -> Option<Judged> {
         let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.clone()) } else { None };
@@ -165,6 +192,7 @@ impl Judged {
             upper: number("upper")?,
             inside: if let Some(CValue::Bool(b)) = r.get("inside") { Some(*b) } else { None },
             decision: string("decision")?,
+            against: Against::all(r.get("speaks_against")?)?,
             reason: string("reason"),
             help: string("help"),
             record: string("record").and_then(|d| Digest::parse(&d).ok()),

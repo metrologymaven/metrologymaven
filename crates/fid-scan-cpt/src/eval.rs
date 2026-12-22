@@ -1,4 +1,5 @@
 //! Evaluation: value, uncertainty, decision and the record of every point.
+use super::against::{self, Against, Before};
 use super::*;
 use fid_gdt::chars::dprof::Branch;
 use fid_gdt::chars::interp::{requires_provisional_label, Interpreted};
@@ -29,20 +30,20 @@ const SMALL: f64 = 0.1;
 /// [unverified: provisional, `SCAN.CMP.CPT`].
 const ENOUGH: u64 = 3;
 /// What helps where data was changed that cannot be followed.
-const HELP_WHOLE: &str =
+pub(crate) const HELP_WHOLE: &str =
     "a thickness and an edge are decided only on data that no step of this project moved, removed \
      or cut: use a mesh that was imported, or compare the original cloud at places on the surface";
 /// What helps where points far from the nominal cannot be attributed.
-const HELP_FAR: &str =
+pub(crate) const HELP_FAR: &str =
     "points below the part, such as those of a table, have to be excluded by name, or use a nominal \
      with two sides";
 
 /// What helps where the shape was changed.
-const HELP_SHAPE: &str =
+pub(crate) const HELP_SHAPE: &str =
     "compare the cloud before it was meshed, smoothed or thinned, or repeat that step with smaller cells or a \
      smaller deviation";
 /// What helps where the face was not measured all around the place.
-const HELP_GAP: &str =
+pub(crate) const HELP_GAP: &str =
     "the scan has no points of this face at the place, or a gap beside it wider than 0.3 times the search radius; \
      a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
      were removed";
@@ -50,19 +51,28 @@ const HELP_GAP: &str =
 const HELP_NOT_RELEASED: &str =
     "not decided: decisions on scans are not released yet. comparison says whether the value lies within the \
      limits, which is no decision; points_outside, displacement and speaks_against say what was measured around it";
+/// What helps where no rule is bound.
+const HELP_NO_RULE: &str =
+    "no decision rule is bound to this point. comparison says whether the value lies within the \
+     limits, which is no decision; speaks_against says what was found against it";
 /// What a comparison of a value with its limits is.
 const COMPARISON_IS: &str = "a comparison of the value with the limits, not a decision";
 /// What helps where another face is near and the sides of the points were guessed.
-const HELP_SIDE: &str =
+pub(crate) const HELP_SIDE: &str =
     "another face is within reach of the search radius, and the program guessed the directions of the points. Give \
      the position of the scanner with cloud orient-normals --origin, use a scan file with normals, scan again \
      with a scanner that stores its position, or use a smaller search radius";
 
 /// What helps where a point can have come from this face to another.
-const HELP_SWAPPED: &str =
+pub(crate) const HELP_SWAPPED: &str =
     "look at the points that points_outside.swapped names: each lies on another face where this one has a hole. If \
      it is an outlier, exclude it by name with a reason; else scan the place again, or give the position of the \
      scanner with cloud orient-normals --origin";
+
+/// Whether so much was left out that the rest proves nothing.
+pub(crate) fn too_few(l: &LeftOut) -> bool {
+    l.of - l.count < ENOUGH.max(l.count)
+}
 
 pub(crate) struct Item {
     pub char: CharId,
@@ -75,13 +85,15 @@ pub(crate) struct Item {
     pub quantity: &'static str,
     /// The lower and the upper limit, in metres.
     pub limits: [f64; 2],
+    /// The search radius in metres; zero for an edge and a thickness.
+    pub radius: f64,
     pub value: Option<f64>,
     /// All but the journal entry.
     pub record: Option<ResultRecordBuilder<Interpreted>>,
     pub outcome: String,
     pub reason: Option<String>,
-    /// While decisions are not released: the reason that would have withheld this one anyway.
-    pub against: Option<String>,
+    /// Everything that speaks against calling the place good, whatever its value and whatever was decided.
+    pub against: Vec<Against>,
     /// The record with an empty journal entry.
     pub trial: Option<ResultRecord>,
     /// How far earlier steps displaced the measured surface at the point.
@@ -167,6 +179,7 @@ impl Item {
             // Without a record nothing says that the reading of the rules was signed off.
             ("provisional", CValue::Bool(record.is_none_or(requires_provisional_label))),
             ("reason", self.reason.as_deref().map_or(CValue::Null, text)),
+            ("speaks_against", against::list(&self.against)),
             ("record", record.map_or(CValue::Null, |r| text(r.digest().as_str()))),
             ("uncertainty", of(|r| r.uncertainty().class().wire())),
             ("upper", CValue::Num(self.limits[1])),
@@ -194,7 +207,7 @@ impl Item {
             ("help", self.help.map_or(CValue::Null, text)),
             ("reason", reason),
             ("comparison", self.comparison()),
-            ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
+            ("speaks_against", against::list(&self.against)),
             ("value", optional(self.value)),
         ]
         .into_iter()
@@ -544,9 +557,10 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             value,
             record: None,
             limits: [q.point.lower, q.point.upper],
+            radius: if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. },
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
-            against: None,
+            against: Vec::new(),
             trial: None,
             displaced: displaced.unwrap_or_default(),
             outside,
@@ -559,6 +573,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let Some(value) = value.filter(|v| !(nothing && within(v))) else {
             item.value = None;
             item.help = item.outside.as_ref().map(|_| HELP_GAP);
+            item.against = against::of(&item, &Before { nothing: true, ..Default::default() });
             items.push(item);
             continue;
         };
@@ -595,6 +610,11 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             known.extend(item.displacement());
             digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
         }
+        let small = SMALL * (q.point.upper - q.point.lower);
+        let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
+        let doubtful = fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small));
+        let no_uncertainty = statement.class() == EvidenceClass::Uec0;
+        item.against = against::of(&item, &Before { nothing: false, followed, removed, doubtful, no_uncertainty });
         let mut doubt = None;
         let decision = match &q.point.decision_rule {
             None => None,
@@ -618,9 +638,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                 };
                 let decision = at(value)?;
                 if !matches!(decision.outcome(), Outcome::NotDecidable(_)) {
-                    let small = SMALL * (q.point.upper - q.point.lower);
                     let moved = displaced.metres;
-                    let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
                     let middle = 0.5 * (q.point.lower + q.point.upper);
                     // The unchanged surface could give any value up to `moved` away. The outcome changes
                     // only at the limits, so the two ends show it, and the middle of the tolerance when it
@@ -636,9 +654,9 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                             || ((value - middle).abs() < moved && other(middle)?))
                     {
                         doubt = Some(NotDecidableReason::ShapeChanged);
-                    } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
+                    } else if doubtful {
                         doubt = Some(NotDecidableReason::DoubtfulRegistration);
-                    } else if left_out.is_some_and(|l| l.of - l.count < ENOUGH.max(l.count)) {
+                    } else if left_out.is_some_and(|l| too_few(&l)) {
                         doubt = Some(NotDecidableReason::TooFewPointsLeft);
                     } else if decision.outcome() == Outcome::Conforms {
                         if beside.is_some_and(|o| o.count > 0) {
@@ -655,7 +673,9 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                 if !s.decides {
                     let own =
                         matches!(decision.outcome(), Outcome::NotDecidable(_)).then(|| decision.outcome().reason());
-                    item.against = doubt.map(|d| d.wire().to_owned()).or(own.flatten().map(|r| r.wire().to_owned()));
+                    // The rules look more closely than the comparison, so what they say is added.
+                    let codes = [doubt.map(|d| d.wire()), own.flatten().map(|r| r.wire())];
+                    item.against = against::with(&item, codes, followed);
                     doubt = Some(NotDecidableReason::DecisionNotReleased);
                 }
                 doubt.is_none().then_some(decision)
@@ -697,6 +717,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             Some(NotDecidableReason::SideNotMeasured) => Some(HELP_SIDE),
             Some(NotDecidableReason::DecisionNotReleased) => Some(HELP_NOT_RELEASED),
             Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED),
+            None if q.point.decision_rule.is_none() => Some(HELP_NO_RULE),
             _ => None,
         };
         let record = match left_out {
