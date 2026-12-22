@@ -117,7 +117,21 @@ impl FitAlgorithm {
     }
 }
 
+/// Words of an answer, as `fid-fit-cmd` has them.
+const PROVEN: &str = "proven to be the best one";
+const NOT_PROVEN: &str = "not proven to be the best one";
+
 impl KernelAlgorithm for FitAlgorithm {
+    /// The least-squares point, line and plane have a formula. The other least-squares fits search from a few starts,
+    /// and their output has no place to say that this proves nothing; that of a zone or an envelope has a certificate.
+    fn optimum(&self) -> Option<&'static str> {
+        let id = self.fit.algorithm_id();
+        (self.method == Method::LeastSquares).then(|| match id.feature.as_str() {
+            "point" | "line2" | "line3" | "plane" => PROVEN,
+            _ => NOT_PROVEN,
+        })
+    }
+
     fn id(&self) -> AlgorithmId {
         self.fit.algorithm_id()
     }

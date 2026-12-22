@@ -317,6 +317,7 @@ fn respond(call: &BTreeMap<String, CValue>) -> Option<ExitCode> {
         ("algorithm", text(algorithm)),
         ("input_digests", CValue::Arr(vec![text(claimed)])),
         ("output", CValue::Str(hex(&output))),
+        ("kernel", text(fid_kci::UNRELEASED)),
         ("output_digest", text(digest(&output).as_str())),
         ("params_digest", text(digest(&params).as_str())),
     ];

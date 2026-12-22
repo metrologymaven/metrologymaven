@@ -69,7 +69,8 @@ impl SlotOptions {
     }
 }
 
-/// A fitted slot with its report.
+/// A fitted slot with its report. **Not proven to be the best one:** it is the best end of a few starts, and
+/// [`FitResult::certificate`] is always `None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotFit {
     pub result: FitResult,

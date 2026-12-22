@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use fid_kci::kci::Sha256;
+use fid_kci::{kci::Sha256, UNRELEASED};
 use fid_types::Digest;
 
 use crate::run::{ArtifactAnswer, ParamValue, ValError, MAX_ANSWER_BYTES, MAX_JSON_DEPTH};
@@ -162,7 +162,14 @@ pub fn kernel_answer(answer: &ArtifactAnswer, expected: &Expected) -> Result<Ans
     let Some(output) = output else {
         return bad("member 'output' of the answer is not hexadecimal".to_string());
     };
-    if members.len() != 5 + usize::from(expected.seed.is_some()) {
+    // What made the answer (D-090), and what its algorithm says of all its answers.
+    if text("kernel").is_none_or(|k| k != UNRELEASED && Digest::parse(k).is_err()) {
+        return bad("the answer does not name the kernel that gave it".to_string());
+    }
+    let said = members.contains_key("optimum");
+    if said && text("optimum").is_none()
+        || members.len() != 6 + usize::from(said) + usize::from(expected.seed.is_some())
+    {
         return bad("the answer has other members than a result".to_string());
     }
     match parse_with_limits(&output, MAX_ANSWER_BYTES, MAX_JSON_DEPTH) {

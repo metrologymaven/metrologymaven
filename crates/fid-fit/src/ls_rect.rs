@@ -59,7 +59,8 @@ pub struct RectangleLs {
     pub corner: Corner,
 }
 
-/// A fitted rectangle with its report.
+/// A fitted rectangle with its report. **Not proven to be the best one:** it is the best end of a few starts, and
+/// [`FitResult::certificate`] is always `None`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RectangleFit {
     pub result: FitResult,

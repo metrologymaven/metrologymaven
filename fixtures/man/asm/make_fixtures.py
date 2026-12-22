@@ -286,6 +286,11 @@ def check_golden(text):
         if name in REFUSED:
             assert (got["error"], got["reason"]) == REFUSED[name], name
             continue
+        assert got["kernel"] == "unreleased", name
+        least = asked["algorithm"].endswith(".ls@1.0.0")
+        formula = asked["algorithm"].split(".")[1] in ("point", "line2", "line3", "plane")
+        words = {(True, True): "proven to be the best one", (True, False): "not proven to be the best one"}
+        assert got.get("optimum") == words.get((least, formula)), name
         out = bytes.fromhex(got["output"])
         assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name
         assert got["input_digests"] == [i["sha256"] for i in asked["inputs"]], name

@@ -234,7 +234,7 @@ fn points_and_digits() {
             None => assert_eq!(name, "cylinder-normals"),
         }
     }
-    assert_eq!(seen, 27);
+    assert_eq!(seen, 33);
     assert_eq!(points_bytes(&[[-0.0, 1.0, 0.0]]), points_bytes(&[[0.0, 1.0, 0.0]]));
     let good = points_bytes(&[[1.0, 2.0, 3.0]]);
     let changed = |at: usize, to: u8| {
@@ -294,6 +294,12 @@ fn a_wrong_answer_is_an_error() {
     assert!(replaced("\"seed\":\"7\"", "\"seed\":\"8\"").contains("'seed'"));
     assert!(replaced(",\"seed\":\"7\"", "").contains("'seed'"));
     assert!(replaced("\"seed\":\"7\"", "\"seed\":\"7\",\"time\":\"1\"").contains("other members"));
+    // The answer says which kernel gave it.
+    for other in ["", "sha256:1234", "released"] {
+        let e = replaced("\"kernel\":\"unreleased\"", &format!("\"kernel\":\"{other}\""));
+        assert!(e.contains("does not name the kernel"), "{other}: {e}");
+    }
+    assert!(replaced("\"kernel\":\"unreleased\",", "").contains("does not name the kernel"));
     // Members that differ alone: the pinned answers always differ in several.
     assert!(replaced("\"algorithm\":\"fit.cylinder.ls@1.0.0\"", "\"algorithm\":\"fit.cylinder.ls@1.0.1\"")
         .contains("'algorithm'"));

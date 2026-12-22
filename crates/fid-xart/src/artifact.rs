@@ -12,6 +12,10 @@
 //! spawned, was killed or missed its wall-clock deadline, anything on stderr, and a result envelope that is not canonical,
 //! names another algorithm or whose `output_digest` is not the SHA-256 of its `output`. No
 //! call is ever skipped, so a table always has one row per call.
+//!
+//! **The build is not part of what is compared.** An answer names the kernel that gave it (D-090), and the kernel of a
+//! patch release is another one than that before it. The digest of a row is that of the answer without its member
+//! `kernel`, whose form is checked.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -19,8 +23,9 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use fid_canon::{to_canonical_bytes, CValue};
 use fid_kci::kci::{sha256_digest, Sha256};
-use fid_kci::Digest;
+use fid_kci::{Digest, UNRELEASED};
 
 use crate::calls::{Call, CallSet};
 use crate::table::{is_algorithm, DigestTable, Kind, Row};
@@ -131,15 +136,16 @@ fn lower_hex(s: &str) -> Option<Vec<u8>> {
     b.chunks_exact(2).map(|p| Some((nib(p[0])? << 4) | nib(p[1])?)).collect()
 }
 
-fn check_result(call: &Call, stdout: &[u8]) -> Result<(), String> {
+/// Checks a result and gives the digest of what is compared of it.
+fn check_result(call: &Call, stdout: &[u8]) -> Result<Digest, String> {
     let v = json::parse_canonical(stdout, MAX_ANSWER_BYTES)?;
-    let m = json::object(&v, &RESULT_KEYS, &["seed"])?;
+    let m = json::object(&v, &RESULT_KEYS, &["kernel", "optimum", "seed"])?;
     if json::string(m, "algorithm")? != call.algorithm {
         return Err("result names another algorithm".to_string());
     }
     for d in json::array(m, "input_digests")? {
         match d {
-            fid_canon::CValue::Str(s) if Digest::is_valid(s) => {}
+            CValue::Str(s) if Digest::is_valid(s) => {}
             _ => return Err("bad input digest".to_string()),
         }
     }
@@ -155,7 +161,16 @@ fn check_result(call: &Call, stdout: &[u8]) -> Result<(), String> {
             return Err("bad seed".to_string());
         }
     }
-    Ok(())
+    if m.contains_key("optimum") {
+        json::string(m, "optimum")?;
+    }
+    if m.contains_key("kernel") && json::string(m, "kernel")? != UNRELEASED {
+        json::digest(m, "kernel")?;
+    }
+    let mut rest = m.clone();
+    rest.remove("kernel");
+    let bytes = to_canonical_bytes(&CValue::Obj(rest)).map_err(|e| e.to_string())?;
+    Ok(sha256_digest(&bytes))
 }
 
 fn check_error(stdout: &[u8]) -> Result<(), String> {
@@ -170,7 +185,7 @@ fn check_error(stdout: &[u8]) -> Result<(), String> {
             let known = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'.';
             (1..=96).contains(&s.len()) && s.bytes().all(known)
         };
-        if !matches!(reason, fid_canon::CValue::Str(s) if ok(s)) {
+        if !matches!(reason, CValue::Str(s) if ok(s)) {
             return Err("bad error reason".to_string());
         }
     }
@@ -179,6 +194,11 @@ fn check_error(stdout: &[u8]) -> Result<(), String> {
 
 /// Checks one answer; `Ok(exit)` (0 result, 1 kernel error) or why the artifact failed.
 pub fn classify(call: &Call, answer: &Answer) -> Result<u8, String> {
+    judge(call, answer).map(|(exit, _)| exit)
+}
+
+/// [`classify`] with the digest of what is compared.
+fn judge(call: &Call, answer: &Answer) -> Result<(u8, Digest), String> {
     if !answer.stderr.is_empty() {
         let text = String::from_utf8_lossy(&answer.stderr);
         let last = text.lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
@@ -186,8 +206,12 @@ pub fn classify(call: &Call, answer: &Answer) -> Result<u8, String> {
     }
     let shown = || String::from_utf8_lossy(&answer.stdout[..answer.stdout.len().min(80)]).to_string();
     match answer.exit {
-        Some(0) => check_result(call, &answer.stdout).map(|()| 0).map_err(|e| format!("bad result ({e}): {}", shown())),
-        Some(1) => check_error(&answer.stdout).map(|()| 1).map_err(|e| format!("bad kernel error ({e}): {}", shown())),
+        Some(0) => {
+            check_result(call, &answer.stdout).map(|d| (0, d)).map_err(|e| format!("bad result ({e}): {}", shown()))
+        }
+        Some(1) => check_error(&answer.stdout)
+            .map(|()| (1, sha256_digest(&answer.stdout)))
+            .map_err(|e| format!("bad kernel error ({e}): {}", shown())),
         Some(c) => Err(format!("exit {c}: {}", shown())),
         None => Err("killed by a signal".to_string()),
     }
@@ -219,14 +243,8 @@ pub fn run_call_set(set: &CallSet, artifact: &mut dyn Artifact, meta: TableMeta)
             return Err(failed("bad algorithm id".to_string()));
         }
         let answer = artifact.answer(&call.bytes).map_err(failed)?;
-        let exit = classify(call, &answer).map_err(failed)?;
-        rows.push(Row {
-            call: i,
-            name: call.name.clone(),
-            algorithm: call.algorithm.clone(),
-            exit,
-            result_digest: sha256_digest(&answer.stdout),
-        });
+        let (exit, result_digest) = judge(call, &answer).map_err(failed)?;
+        rows.push(Row { call: i, name: call.name.clone(), algorithm: call.algorithm.clone(), exit, result_digest });
     }
     Ok(DigestTable {
         artifact: meta.artifact,
