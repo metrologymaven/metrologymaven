@@ -607,6 +607,10 @@ fn txn_error_to_bus(e: TxnError) -> BusError {
     match e {
         TxnError::Store(se) | TxnError::Schema(SchemaError::Store(se)) => store_error_to_bus(se),
         TxnError::ReadOnly => BusError::Policy(PolicyReason::BadRoot, d("read-only store")),
+        // The state of the project, and no fault of this program.
+        TxnError::Schema(SchemaError::SchemaInvalid(_) | SchemaError::SchemaTooNew { .. }) => {
+            BusError::Precondition(PreconditionReason::False, d(e))
+        }
         other => BusError::Internal(InternalReason::Storage, d(other)),
     }
 }

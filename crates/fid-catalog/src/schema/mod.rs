@@ -180,7 +180,9 @@ impl fmt::Display for CatalogError {
             CatalogError::TooNew { found, supported } => {
                 write!(f, "{code}: catalog is at schema version {found}, this build supports up to {supported}")
             }
-            CatalogError::Locked => write!(f, "{code}: another connection holds the catalog lock"),
+            CatalogError::Locked => {
+                write!(f, "{code}: another program is writing to the catalog; wait a moment and try again")
+            }
             CatalogError::MigrationFailed { from, to, detail } => write!(f, "{code}: {from} -> {to}: {detail}"),
             CatalogError::Corrupt(d)
             | CatalogError::ReadOnly(d)
@@ -229,8 +231,9 @@ impl From<SchemaError> for CatalogError {
                     CatalogError::PathInvalid("the catalog file or a companion file is not a regular file".into())
                 }
                 StoreError::LeftoverJournal(name) => CatalogError::Io(escaped(&format!(
-                    "another program has written to the catalog, or was interrupted while it did, and left \
-                         {name}; whether the catalog is sound is not known"
+                    "a program that wrote to the catalog was interrupted and left {name}; whether the catalog is \
+                     sound is not known. It is only an index of the registered projects: delete the file of the \
+                     catalog and {name}, and the next command makes a new one"
                 ))),
                 StoreError::PathTooLong { .. } => CatalogError::PathInvalid("the catalog path is too long".into()),
                 other => CatalogError::Io(escaped(&other.to_string())),
@@ -306,15 +309,18 @@ impl Catalog {
                 return Err(CatalogError::Constraint(format!("owner label must be 1 to {MAX_OWNER_BYTES} bytes")));
             }
         }
-        let file = locate(path, mode)?;
-        let dir = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        let name = file_name(&file)?;
+        let (dir, name) = locate(path, mode)?;
+        let file = dir.join(&name);
+        if mode == Mode::ReadWrite && !has_content(&file)? {
+            create(&dir, &name, &plan, &mut CatalogHooks { source: &mut *source, owner }, busy_timeout)?;
+        }
+        check_companions_of(&dir, &name)?;
         let access = match mode {
             Mode::ReadWrite => OpenMode::Write,
             Mode::ReadOnly => OpenMode::Read,
         };
-        // fid-store's single guarded door: file and companion checks, NOFOLLOW (no CREATE: locate
-        // creates the file; no URI), every hardening setting, the busy timeout.
+        // fid-store's single guarded door: file and companion checks, NOFOLLOW (no CREATE: the
+        // file is there; no URI), every hardening setting, the busy timeout.
         let mut conn = open_hardened(&dir, &name, access, busy_timeout)?;
         // Nothing is written before the file has passed these checks.
         let found = checked_version(&conn, &plan)?;
@@ -904,10 +910,10 @@ fn file_name(file: &Path) -> Result<String, CatalogError> {
         .ok_or_else(|| CatalogError::PathInvalid("the catalog path has no usable file name".into()))
 }
 
-/// Checks `path`, creates its directory and the file for a write open of a missing catalog,
-/// and returns the path with its directory canonicalised. The file itself must be a regular
-/// file, never a symbolic link.
-fn locate(path: &Path, mode: Mode) -> Result<PathBuf, CatalogError> {
+/// Checks `path`, creates its directory for a write open, and returns the directory canonicalised and the
+/// name of the file. The file itself must be a regular file, never a symbolic link; a read-only open needs
+/// one with content.
+fn locate(path: &Path, mode: Mode) -> Result<(PathBuf, String), CatalogError> {
     if !path.is_absolute() {
         return Err(CatalogError::PathInvalid("the catalog path must be absolute".into()));
     }
@@ -928,33 +934,109 @@ fn locate(path: &Path, mode: Mode) -> Result<PathBuf, CatalogError> {
         }
         Err(e) => return Err(io_err("resolving the catalog directory", e)),
     };
-    let file = dir.join(&name);
-    match std::fs::symlink_metadata(&file) {
-        Ok(m) => {
-            if m.file_type().is_symlink() {
-                return Err(CatalogError::PathInvalid("the catalog file is a symbolic link".into()));
-            }
-            if !m.is_file() {
-                return Err(CatalogError::PathInvalid("the catalog path is not a regular file".into()));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            if mode == Mode::ReadOnly {
-                return Err(CatalogError::Missing("no catalog file at the configured location".into()));
-            }
-            check_companions_of(&dir, &name)?;
-            // Exclusive create: never follows a link planted at the path. A file that appeared
-            // in between is opened and checked like any other.
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&file) {
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return locate(path, Mode::ReadOnly),
-                Err(e) => return Err(io_err("creating the catalog file", e)),
-            }
-        }
-        Err(e) => return Err(io_err("reading the catalog file", e)),
+    if !has_content(&dir.join(&name))? && mode == Mode::ReadOnly {
+        return Err(CatalogError::Missing("there is no finished catalog at the configured location".into()));
     }
-    check_companions_of(&dir, &name)?;
-    Ok(file)
+    Ok((dir, name))
+}
+
+/// Whether there is a file with content, which is a catalog or something else, but nothing to be created. An
+/// empty file is what a program that was interrupted while it made the catalog in place left.
+fn has_content(file: &Path) -> Result<bool, CatalogError> {
+    match std::fs::symlink_metadata(file) {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(CatalogError::PathInvalid("the catalog file is a symbolic link".into()))
+        }
+        Ok(m) if !m.is_file() => Err(CatalogError::PathInvalid("the catalog path is not a regular file".into())),
+        Ok(m) => Ok(m.len() > 0),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(io_err("reading the catalog file", e)),
+    }
+}
+
+/// Makes a new catalog beside its place and renames it there, so that an interruption leaves none, and not
+/// half of one that no later command opens. One program makes it at a time: the others wait for the lock of
+/// `<name>.creating` and then find it made.
+fn create(
+    dir: &Path,
+    name: &str,
+    plan: &MigrationPlan,
+    hooks: &mut CatalogHooks<'_>,
+    busy: Duration,
+) -> Result<(), CatalogError> {
+    let turn = dir.join(format!("{name}.creating"));
+    let _held = hold(&turn, busy)?;
+    if has_content(&dir.join(name))? {
+        return Ok(());
+    }
+    // What belongs to a catalog that is not there. A new one must not be read with it.
+    remove_companions(dir, name)?;
+    let part = format!("{name}.new");
+    remove_companions(dir, &part)?;
+    remove_regular(&dir.join(&part))?;
+    // Exclusive: never follows a link planted at the path.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join(&part))
+        .map_err(|e| io_err("creating the catalog file", e))?;
+    let mut conn = open_hardened(dir, &part, OpenMode::Write, busy)?;
+    set_wal(&conn)?;
+    migrate_with(&mut conn, plan, hooks)?;
+    // The close merges the log, so that the file alone is the catalog.
+    allow_checkpoint(&conn)?;
+    conn.close().map_err(|(_, e)| CatalogError::from(e))?;
+    if std::fs::symlink_metadata(dir.join(format!("{part}-wal"))).is_ok_and(|m| m.len() > 0) {
+        return Err(CatalogError::Io("the log of the new catalog could not be merged".into()));
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join(&part))
+        .and_then(|f| f.sync_all())
+        .map_err(|e| io_err("writing the catalog file", e))?;
+    std::fs::rename(dir.join(&part), dir.join(name)).map_err(|e| io_err("naming the catalog file", e))?;
+    // Who still waits for it finds the catalog made, whichever file of this name they hold.
+    let _ = std::fs::remove_file(&turn);
+    Ok(())
+}
+
+/// The lock of the file `turn`, waited for up to `busy`. It ends with the process. `None` on a file system
+/// without such locks.
+fn hold(turn: &Path, busy: Duration) -> Result<Option<std::fs::File>, CatalogError> {
+    if std::fs::symlink_metadata(turn).is_ok_and(|m| !m.is_file()) {
+        return Err(CatalogError::PathInvalid("the lock file of the catalog is not a regular file".into()));
+    }
+    let end = std::time::Instant::now() + busy;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(turn)
+        .map_err(|e| io_err("creating the lock file of the catalog", e))?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(CatalogError::Locked),
+            Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+        }
+    }
+}
+
+fn remove_companions(dir: &Path, name: &str) -> Result<(), CatalogError> {
+    ["-journal", "-wal", "-shm"].iter().try_for_each(|suffix| remove_regular(&dir.join(format!("{name}{suffix}"))))
+}
+
+/// Removes the file if it is there. Anything but a regular file was not made by this program and stays.
+fn remove_regular(path: &Path) -> Result<(), CatalogError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.is_file() => std::fs::remove_file(path).map_err(|e| io_err("removing an unfinished catalog", e)),
+        Ok(_) => Err(CatalogError::PathInvalid("a companion file of the catalog is not a regular file".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io_err("reading an unfinished catalog", e)),
+    }
 }
 
 // ------------------------------------------------------------------ schema checks

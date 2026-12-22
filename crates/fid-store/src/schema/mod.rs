@@ -320,8 +320,8 @@ pub fn open_write_with(loc: &ProjectLocation, lock: &Locked, plan: &MigrationPla
     lock.verify()?;
     let (mut conn, root) = connect(loc, OpenMode::Write)?;
     // Nothing is written before the file has passed these checks.
-    let checked = check_untouched(loc, &root, plan, OpenMode::Write)?;
-    let found = filled(checked_version(&conn, plan, !checked)?, loc)?;
+    let still = check_untouched(loc, &root, plan, OpenMode::Write)?;
+    let found = filled(checked_version(&conn, plan, still)?, loc)?;
     // SQLite has now opened any -wal/-shm; check them again (see check_companions).
     check_companions(&root)?;
     set_wal(&conn)?;
@@ -341,8 +341,8 @@ pub fn open_read(loc: &ProjectLocation) -> Result<Database, SchemaError> {
 pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Database, SchemaError> {
     plan.validate()?;
     let (conn, root) = connect(loc, OpenMode::Read)?;
-    let checked = check_untouched(loc, &root, plan, OpenMode::Read)?;
-    let version = checked_version(&conn, plan, !checked).map_err(|e| match e {
+    let still = check_untouched(loc, &root, plan, OpenMode::Read)?;
+    let version = checked_version(&conn, plan, still).map_err(|e| match e {
         SchemaError::Sqlite(e)
             if matches!(e.sqlite_error_code(), Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly))
                 && !loc.may_write_folder() =>
@@ -391,7 +391,7 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
     }
     loc.check_permitted(DB_FILE, DB_PART, false)?;
     let conn = connect_immutable(&path)?.ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
-    let version = filled(checked_version(&conn, &PLAN, true)?, loc)?;
+    let version = filled(checked_version(&conn, &PLAN, Content::Alone(meta.len()))?, loc)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
 }
 
@@ -417,16 +417,16 @@ fn filled(version: SchemaVersion, loc: &ProjectLocation) -> Result<SchemaVersion
 }
 
 /// The checks of an open, on a connection that makes no file: the first read of any other one makes a
-/// `-wal` and a `-shm`, also beside a database that is then refused. True if the file has passed them
-/// and nobody can have written to it meanwhile, so that they need not run again. False if this way is not
-/// open: a log has content, a writer is there (only a write open holds the project's lock), or the path
-/// cannot be given to SQLite; the caller's connection then decides.
+/// `-wal` and a `-shm`, also beside a database that is then refused. Returns what the caller's connection
+/// still has to check of the content: nothing if the file has passed here and nobody can have written to it
+/// meanwhile. This way is not open if a log has content, a writer is there (only a write open holds the
+/// project's lock), or the path cannot be given to SQLite.
 fn check_untouched(
     loc: &ProjectLocation,
     root: &Path,
     plan: &MigrationPlan,
     mode: OpenMode,
-) -> Result<bool, SchemaError> {
+) -> Result<Content, SchemaError> {
     let path = root.join(DB_FILE);
     let state = || {
         let log = match std::fs::symlink_metadata(root.join(format!("{DB_FILE}-wal"))) {
@@ -440,14 +440,55 @@ fn check_untouched(
         let file = std::fs::symlink_metadata(&path).ok()?;
         Some((file.len(), file.modified().ok()?))
     };
-    let (false, Some(before)) = (loc.created(), state()) else { return Ok(false) };
-    let Some(conn) = connect_immutable(&path)? else { return Ok(false) };
-    let found = checked_version(&conn, plan, true).and_then(|version| filled(version, loc));
+    let len = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?.len();
+    let (false, Some(before)) = (loc.created(), state()) else { return Ok(Content::WithLog(len)) };
+    let Some(conn) = connect_immutable(&path)? else { return Ok(Content::WithLog(len)) };
+    let found = checked_version(&conn, plan, Content::Alone(before.0)).and_then(|version| filled(version, loc));
     drop(conn);
     if state() != Some(before) {
-        return Ok(false);
+        return Ok(Content::WithLog(len));
     }
-    found.map(|_| true)
+    found.map(|_| Content::Checked)
+}
+
+/// What an open still has to check of the content of a database, with the length of its file. SQLite reads
+/// the missing end of a cut page as zeros, and `PRAGMA quick_check` does not compare the indexes with their
+/// tables, so it can miss that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Content {
+    /// Nothing: an earlier connection of this open did.
+    Checked,
+    /// The file is the whole state: no log has content.
+    Alone(u64),
+    /// Only the file with its log is.
+    WithLog(u64),
+}
+
+impl Content {
+    fn check(self, conn: &Connection) -> Result<(), SchemaError> {
+        let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, u32>(0).map(u64::from));
+        let len = match self {
+            Content::Checked => return Ok(()),
+            Content::Alone(len) | Content::WithLog(len) => len,
+        };
+        quick_check(conn)?;
+        let page = number("page_size")?;
+        match self {
+            // SQLite writes the header with the pages, and cuts the file when it has merged a log. The count
+            // is that of the header if this can be trusted, else that of the file, rounded up.
+            Content::Alone(_) => {
+                let should = page.saturating_mul(number("page_count")?);
+                if len != should {
+                    let text = format!("the database file has {len} bytes and should have {should}");
+                    return Err(SchemaError::SchemaInvalid(text));
+                }
+            }
+            // The missing end may be in the log.
+            _ if len.checked_rem(page) != Some(0) => check_content(conn, "integrity_check")?,
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but
@@ -479,9 +520,9 @@ fn immutable_uri(path: &Path) -> Option<String> {
 /// The checks every open runs before anything is written, reading only `sqlite_master` until
 /// `schema_meta` is known to be the v1 table: root pages, then the version (whose
 /// `schema_meta` definition [`read_version`] checks first), a newer version refused, then the
-/// full object comparison, then (`integrity`) `PRAGMA quick_check`. A file SQLite reports as
+/// full object comparison, then what `still` asks for of the content. A file SQLite reports as
 /// corrupt or not a database is `schema_invalid` too.
-fn checked_version(conn: &Connection, plan: &MigrationPlan, integrity: bool) -> Result<SchemaVersion, SchemaError> {
+fn checked_version(conn: &Connection, plan: &MigrationPlan, still: Content) -> Result<SchemaVersion, SchemaError> {
     let run = || -> Result<SchemaVersion, SchemaError> {
         check_root_pages(conn)?;
         let found = read_version(conn)?;
@@ -489,9 +530,7 @@ fn checked_version(conn: &Connection, plan: &MigrationPlan, integrity: bool) -> 
             return Err(SchemaError::SchemaTooNew { found: found.0, supported: plan.latest });
         }
         verify_schema(conn, plan, found)?;
-        if integrity {
-            quick_check(conn)?;
-        }
+        still.check(conn)?;
         Ok(found)
     };
     run().map_err(|e| match e {
@@ -520,12 +559,16 @@ pub fn check_root_pages(conn: &Connection) -> Result<(), SchemaError> {
 
 /// `PRAGMA quick_check` must answer exactly `ok`.
 pub fn quick_check(conn: &Connection) -> Result<(), SchemaError> {
-    let mut st = conn.prepare("PRAGMA quick_check")?;
+    check_content(conn, "quick_check")
+}
+
+fn check_content(conn: &Connection, check: &str) -> Result<(), SchemaError> {
+    let mut st = conn.prepare(&format!("PRAGMA {check}"))?;
     let rows = st.query_map([], |r| r.get::<_, String>(0))?;
     let answers = rows.collect::<Result<Vec<String>, _>>()?;
     if answers != ["ok"] {
         let first = answers.first().cloned().unwrap_or_default();
-        return Err(SchemaError::SchemaInvalid(format!("quick_check: {first}")));
+        return Err(SchemaError::SchemaInvalid(format!("{check}: {first}")));
     }
     Ok(())
 }
@@ -846,7 +889,7 @@ impl MigrationHooks for StoreHooks {
     const VERSION_TABLE: &'static str = "schema_meta";
 
     fn checked_version(&mut self, conn: &Connection, plan: &MigrationPlan) -> Result<SchemaVersion, SchemaError> {
-        checked_version(conn, plan, false)
+        checked_version(conn, plan, Content::Checked)
     }
 
     fn read_version(&mut self, conn: &Connection) -> Result<SchemaVersion, SchemaError> {

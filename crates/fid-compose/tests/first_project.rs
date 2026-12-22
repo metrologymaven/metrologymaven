@@ -446,6 +446,7 @@ fn a_project_that_does_not_open_says_why() {
         ("rm $p/project.db", false, "part_missing: the file `project.db`".to_owned()),
         ("rm $p/format", false, "part_missing: the file `format`".to_owned()),
         (": > $p/project.db", false, "part_missing: the file `project.db` of the project is empty".to_owned()),
+        ("truncate -s -1 $p/project.db", false, "schema_invalid: ".to_owned()),
         ("truncate -s 8192 $p/project.db; rm -r $p/kernels", false, "schema_invalid: ".to_owned()),
         ("echo x > $p/format", false, "format_invalid: ".to_owned()),
         ("rm -r $p/*", false, "not_a_project: ".to_owned()),
@@ -480,10 +481,40 @@ fn a_project_that_does_not_open_says_why() {
             uses.push((Some(&*handle), &["project", "list-elements"]));
         }
         for (project, args) in uses {
-            let (_, said) = pc.refused(project, args);
+            let (code, envelope) = pc.fid(project, args);
+            let said = envelope.error.unwrap().message;
             assert!(said.contains(cause.as_str()), "{change}, {args:?}: {said}");
+            assert_eq!(code, 4, "{change}, {args:?}: {said}");
         }
         assert_eq!(files(&name), before, "{change}");
     }
     sh("chmod -R u+rwX .");
+}
+
+/// The results of a user are in one store and one catalog beside it, which the first command makes. Commands
+/// at the same time wait for each other, and a store that an interruption left half made says what to do.
+#[test]
+fn the_first_look_at_the_results() {
+    let pc = Computer::new("results");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    let query = ["stats", "query-results"];
+    std::thread::scope(|s| {
+        let all: Vec<_> = (0..4).map(|_| s.spawn(|| pc.done(Some("root:work/p"), &query))).collect();
+        all.into_iter().for_each(|h| drop(h.join().unwrap()));
+    });
+    let find = |name: &str| {
+        let out = Command::new("find").arg(pc.base.join("home")).args(["-name", name]).output().unwrap();
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    let (db, catalog) = (find("project.db"), find("*.sqlite"));
+    std::fs::remove_file(&catalog).unwrap();
+    pc.done(Some("root:work/p"), &query);
+    std::fs::write(&db, b"").unwrap();
+    let (_, said) = pc.refused(Some("root:work/p"), &query);
+    let folder = Path::new(&db).parent().unwrap().display().to_string();
+    assert!(said.contains(&folder) && said.contains("delete it, and the next command makes it again"), "{said}");
+    std::fs::remove_dir_all(folder).unwrap();
+    pc.done(Some("root:work/p"), &query);
 }
