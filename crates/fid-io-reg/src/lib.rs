@@ -56,7 +56,9 @@ pub use report::{
     Code, Dropped, ExportReport, FormatId, ImportReport, Location, ReportBuilder, ReportError, ReportPos, ReportText,
     TypeName, Warning, MAX_DETAIL_CHARS, MAX_LISTED,
 };
-pub use roots::{Direction, ExportTarget, ImportFile, RelPath, RootAccess, RootHandle, RootId, RootSet, RootWarning};
+pub use roots::{
+    Direction, ExportTarget, ImportFile, PinnedFile, RelPath, RootAccess, RootHandle, RootId, RootSet, RootWarning,
+};
 pub use source::BoundedSource;
 pub use untrusted::{UntrustedDisplay, UntrustedText};
 pub use write::{AtomicWriter, WriteOptions, WriteReceipt};

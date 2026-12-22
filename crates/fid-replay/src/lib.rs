@@ -22,6 +22,8 @@ pub use fold::{
     IncidentSink, JournalReader, JournalReconstructor, LiveState, MemJournalReader, Reconstructed, Reconstructor,
     VecIncidentSink, ACTIVITY_INCIDENT_COMMAND, CLOSE_CHECK_INTERVAL,
 };
+#[cfg(feature = "test-support")]
+pub use run::span_to_recorded_span_trusting;
 #[cfg(feature = "store")]
 pub use run::store_adapter::{StoreBlobSource, StoreSpanSource};
 pub use run::{

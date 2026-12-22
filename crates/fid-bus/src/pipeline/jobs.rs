@@ -153,11 +153,6 @@ impl PreparedBatch {
         self.files.is_empty()
     }
 
-    /// Whether every effect stays within the project's own store.
-    fn within_project(&self) -> bool {
-        self.files.iter().all(|f| f.within_project())
-    }
-
     /// Places every prepared file in order STRICTLY AFTER the journal commit succeeded.
     /// If file `k` fails to place, discards remaining unplaced files `k+1..` and returns the
     /// placement error without poisoning the bus.
@@ -184,16 +179,14 @@ impl Drop for PreparedBatch {
 }
 
 /// Checks Stage 7 prepared-file invariants (`REQ-011`): prepared files are allowed ONLY for
-/// live (non-dry-run), commit-class (`!read`) commands declaring `fs_effect: write_root`, or with an effect within the
-/// project's own store ([`PreparedFile::within_project`]).
+/// live (non-dry-run), commit-class (`!read`) commands declaring `fs_effect: write_root`.
 pub(crate) fn check_prepared_allowed(
     prepared: &PreparedBatch,
     def: &CommandDef,
     dry_run: bool,
     read: bool,
 ) -> Result<(), BusError> {
-    let undeclared = def.fs_effect != FsEffect::WriteRoot && !prepared.within_project();
-    if !prepared.is_empty() && (dry_run || read || undeclared) {
+    if !prepared.is_empty() && (dry_run || read || def.fs_effect != FsEffect::WriteRoot) {
         return Err(invariant(&format!(
             "{}@{} returned prepared files illegally (fs_effect={}, dry_run={dry_run}, read={read})",
             def.id,

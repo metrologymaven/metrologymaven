@@ -2,8 +2,7 @@
 //! D-076, 9), in ascending order.
 //!
 //! `tests/replay_record.rs` holds this list to what it does: it runs every command here and replays it
-//! from its entry alone, or, for the three that a person runs and that read the journal, compares what they recorded with
-//! the journal. A command that is not here still works, but its entries have the gap
+//! from its entry alone. A command that is not here still works, but its entries have the gap
 //! `reads.unaudited`, so none is ever reported as replayed exactly.
 
 /// `name@major` of each command.
@@ -64,7 +63,6 @@ pub const AUDITED: &[&str] = &[
     "import.results_aqdef@1",
     "import.results_csv@1",
     "journal.create_branch@1",
-    "journal.erase_blob@1",
     "journal.protect_branch@1",
     "journal.redo@1",
     "journal.set_branch_coediting@1",

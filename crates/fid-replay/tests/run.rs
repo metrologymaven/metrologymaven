@@ -20,13 +20,16 @@ use fid_registry::decl::rt::AlgorithmId;
 use fid_registry::{Lifecycle, LifecycleDecl, MigratorRecord, State};
 use fid_replay::{
     aggregate, classify, content_digest, is_replay_engine_principal, is_w_class, payload_from_value, replay_span,
-    span_to_recorded_span, Annotation, BusStepError, CallerPrincipal, Determinism, DispatchOutput, DocState, EventBody,
-    FoldError, JournalSink, Limit, MemSpanSource, MigratorId, NeverCancel, ObservationKind, ObservationSource,
-    PrincipalCheck, RecordedObservation, RecordedOutput, RecordingSink, ReplayBus, ReplayCall, ReplayCancelSource,
-    ReplayCatalog, ReplayConfig, ReplayCursor, ReplayDispatchContext, ReplayDispatchTable, ReplayEntry, ReplayLimits,
-    ReplayMigrator, ReplayOutcome, ReplayPrincipal, Requester, RunError, ScratchCommit, ScratchSink, Span, SpanSource,
-    StepComparison, StepError, StepRecord, Storage, Tolerance, REPLAY_PRINCIPAL_ID,
+    Annotation, BusStepError, CallerPrincipal, Determinism, DispatchOutput, DocState, EventBody, FoldError,
+    JournalSink, Limit, MemSpanSource, MigratorId, NeverCancel, ObservationKind, ObservationSource, PrincipalCheck,
+    RecordedObservation, RecordedOutput, RecordingSink, ReplayBus, ReplayCall, ReplayCancelSource, ReplayCatalog,
+    ReplayConfig, ReplayCursor, ReplayDispatchContext, ReplayDispatchTable, ReplayEntry, ReplayLimits, ReplayMigrator,
+    ReplayOutcome, ReplayPrincipal, Requester, RunError, ScratchCommit, ScratchSink, Span, SpanSource, StepComparison,
+    StepError, StepRecord, Storage, Tolerance, REPLAY_PRINCIPAL_ID,
 };
+// The fixtures of this file were written without replay records; their handlers observe what the
+// entries say, and nothing else.
+use fid_replay::span_to_recorded_span_trusting as span_to_recorded_span;
 use fid_types::{CommandId, CommandName, Digest, SideEffect};
 
 const FIXTURE_SESSION_50: &str = include_str!("../../../fixtures/core/rpl/exec/loop/session_50.json");
@@ -435,6 +438,92 @@ fn ac1_session_50_zero_source_writes_and_50_scratch_commits() {
         assert_eq!(commit.commitments.get(&Field::Events), Some(&rec_events_commit));
     }
     assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), ReplayOutcome::Identical);
+}
+
+/// SUBST AC-8 (D-076, 12): the same entries in memory, asked for their records, replay to nothing:
+/// no handler runs and no step is a match.
+#[test]
+fn entries_in_memory_without_a_record_are_not_replayable() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let source = MemSpanSource::new(fx.entries.clone());
+    let recorded = fid_replay::span_to_recorded_span(&fx.entries).unwrap();
+    let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
+    let obs = ObservationSource::new(&recorded, &blobs);
+    let catalog = ReplayCatalog::from_decls(&fx.decls, &ReplayLimits::default()).unwrap();
+    let mut bus = ReplayDispatchTable::new();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&ran);
+    bus.register_fn(CommandId::parse("demo.set@1").unwrap(), State::Active, move |ctx| {
+        count.set(count.get() + 1);
+        demo_set_v1_handler(ctx)
+    })
+    .unwrap();
+    let run = replay_span(
+        Span::new(&fx.branch, 1, 50).unwrap(),
+        &source,
+        &obs,
+        &catalog,
+        &bus,
+        requester(),
+        DemoKvState::default(),
+        &mut ScratchSink::new(),
+        &NeverCancel,
+        ReplayConfig::new(fx.kernel_manifest, true),
+    )
+    .unwrap();
+    assert_eq!(ran.get(), 0);
+    let none: BTreeMap<String, Tolerance> = BTreeMap::new();
+    for step in &run.steps {
+        assert_eq!(step.classify(&none, Some(&obs)).unwrap().outcome, ReplayOutcome::NotReplayable);
+    }
+    assert_eq!(run.aggregate_outcome(&none, Some(&obs)).unwrap(), ReplayOutcome::NotReplayable);
+}
+
+/// The header commits to the record, not to what a span source says beside it.
+#[test]
+fn an_entry_that_differs_from_its_record_is_refused() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let clock = fid_journal::ObservedInput::Inline { kind: "clock".into(), value: CValue::Str("noon".into()) };
+    let record = fid_journal::ReplayRecord { observations: vec![clock], ..Default::default() };
+    let mut entry = fx.entries[0].clone();
+    entry.payload.as_mut().unwrap().values.insert(Field::Replay, record.to_value().unwrap());
+    entry.observations.clear();
+    entry.recorded_decisions.clear();
+    // Left out by the source, the observation still has to be read.
+    let step = fid_replay::entry_to_recorded_step(&entry).unwrap();
+    assert_eq!(step.observations.len(), 1);
+    assert_eq!(step.payload.unwrap().inline[&step.observations[0].digest], b"\"noon\"");
+    let (other, _) = RecordedObservation::unrecorded("x");
+    entry.observations = vec![other];
+    assert!(fid_replay::entry_to_recorded_step(&entry).is_err());
+    entry.observations.clear();
+    entry.recorded_decisions = vec!["CONFORMS".into()];
+    assert!(fid_replay::entry_to_recorded_step(&entry).is_err());
+}
+
+/// SUBST AC-8: no crate can switch that off in a program.
+#[test]
+fn no_crate_of_the_product_enables_the_test_support() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(crates).unwrap() {
+        let Ok(manifest) = std::fs::read_to_string(entry.unwrap().path().join("Cargo.toml")) else { continue };
+        let mut section = String::new();
+        for line in manifest.lines() {
+            if line.starts_with('[') {
+                section = line.to_string();
+            } else if line.starts_with("fid-replay") {
+                seen += 1;
+                let test_only = section.contains("dev-dependencies");
+                assert!(test_only || !line.contains("test-support"), "{manifest}");
+            } else if section.contains("fid-replay") && !section.contains("dev-dependencies") {
+                assert!(!line.contains("test-support"), "a dependency table enables it: {manifest}");
+            } else if line.contains("fid-replay/test-support") {
+                panic!("a feature enables it: {line}");
+            }
+        }
+    }
+    assert!(seen > 3, "{seen}");
 }
 
 // ------------------------------------------------------------------ AC-2

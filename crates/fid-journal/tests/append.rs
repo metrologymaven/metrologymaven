@@ -344,14 +344,18 @@ fn an_entry_with_a_replay_record_is_stored_and_verified() {
     let mut req = plain.clone();
     let DraftBody::Command(c) = &mut req.draft.body else { panic!() };
     c.replay = Some(Box::new(record.clone()));
-    let refused = j.append(req.clone()).unwrap_err();
-    assert_eq!(refused.code(), "schema");
-    assert!(refused.to_string().contains(&file.to_string()), "{refused}");
+    // The file has to be there.
+    let mut absent = req.clone();
+    let DraftBody::Command(c) = &mut absent.draft.body else { panic!() };
+    let other = Digest([9; 32]);
+    c.replay.as_mut().unwrap().observations.push(ObservedInput::Blob { kind: "external_file".into(), digest: other });
+    assert_eq!(j.append(absent).unwrap_err().code(), "missing_blob");
     assert_eq!(tail_hash(&j), None);
     j.append(plain).unwrap();
-    req.blobs = vec![file];
     j.append(req).unwrap();
     drop(j);
+    let role = |r: &Row| r.refs.iter().find(|(_, d)| *d == file.to_string()).map(|(role, _)| role.clone());
+    assert_eq!(role(&rows(&root)[1]).as_deref(), Some(fid_journal::ROLE_SOURCE));
 
     let j = reopen(&root);
     let mut seen = Vec::new();

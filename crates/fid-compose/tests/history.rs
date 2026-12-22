@@ -263,6 +263,7 @@ fn ac17_a_session_that_writes_has_a_header_and_a_checkpoint() {
     let report = fid_journal::verify_store(&store, "record", &Default::default()).unwrap();
     assert!(report.failure.is_none(), "{report:?}");
     assert_eq!((report.checked.entries, report.checked.checkpoints), (5, 1));
+    assert_eq!((report.checked.last_checkpoint, report.checked.after_checkpoint), (Some(3), Some(2)));
     drop(store);
 
     // The next one is due when 256 entries have come after the checkpoint at 3, not before.

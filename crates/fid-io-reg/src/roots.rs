@@ -26,13 +26,14 @@
 use crate::error::{IoError, Position};
 use crate::limits::Principal;
 use cap_std::fs::Dir;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, Write};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The handle scheme.
 pub const SCHEME: &str = "root://";
@@ -323,12 +324,44 @@ struct RootEntry {
 #[cfg(any(test, feature = "test-hooks"))]
 type RaceHook = Box<dyn Fn() + Send + Sync>;
 
+/// A file as it was when it was read once ([`RootSet::pin`]).
+#[derive(Debug, Clone)]
+pub struct PinnedFile {
+    /// [`ImportFile::root`].
+    pub root: Option<RootId>,
+    /// [`ImportFile::path`].
+    pub path: PathBuf,
+    /// [`ImportFile::warnings`].
+    pub warnings: Vec<RootWarning>,
+    /// The whole content.
+    pub bytes: Arc<[u8]>,
+}
+
+impl PinnedFile {
+    /// The content in a file without a name, for readers that want an open file.
+    fn open(&self) -> Result<ImportFile, IoError> {
+        let mut file = tempfile::tempfile().map_err(io_err)?;
+        file.write_all(&self.bytes).map_err(io_err)?;
+        file.rewind().map_err(io_err)?;
+        Ok(ImportFile { file, root: self.root.clone(), path: self.path.clone(), warnings: self.warnings.clone() })
+    }
+}
+
+#[derive(Default)]
+struct Pins {
+    /// What [`RootSet::resolve_import`] gives for an input.
+    files: BTreeMap<String, PinnedFile>,
+    /// The inputs that it opened without having bytes for them.
+    others: BTreeSet<String>,
+}
+
 /// The configured roots (read-only here: configuration belongs to CORE settings) and the
 /// resolver.
 #[derive(Default)]
 pub struct RootSet {
     roots: BTreeMap<RootId, RootEntry>,
     fs_calls: AtomicU64,
+    pins: Mutex<Pins>,
     #[cfg(any(test, feature = "test-hooks"))]
     race_hook: Option<RaceHook>,
 }
@@ -359,6 +392,25 @@ impl RootSet {
     /// The configured folder of the export root `id`, or `None` if there is no such root.
     pub fn export_folder(&self, id: &RootId) -> Option<&Path> {
         self.roots.get(id).filter(|e| e.access.allows(Direction::Export)).map(|e| e.path.as_path())
+    }
+
+    /// From now on [`RootSet::resolve_import`] of exactly this `input` gives `pin` and does not look at
+    /// the file system. For a caller that records what a command reads: the command then reads
+    /// what was recorded, whatever has become of the file. `pin` must come from a file that this
+    /// set has resolved for the same principal, or from the record of one.
+    pub fn pin(&self, input: &str, pin: PinnedFile) {
+        let mut pins = self.pins();
+        pins.others.remove(input);
+        pins.files.insert(input.to_owned(), pin);
+    }
+
+    /// The inputs that [`RootSet::resolve_import`] has opened and that are not pinned.
+    pub fn unpinned(&self) -> Vec<String> {
+        self.pins().others.iter().cloned().collect()
+    }
+
+    fn pins(&self) -> MutexGuard<'_, Pins> {
+        self.pins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Number of file-system calls made by this set so far (for tests that check a
@@ -418,6 +470,16 @@ impl RootSet {
     /// Resolves `input` (a handle, or for a human also a raw path) and opens the file for
     /// reading.
     pub fn resolve_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
+        let pinned = self.pins().files.get(input).cloned();
+        if let Some(pin) = pinned {
+            return pin.open();
+        }
+        let opened = self.open_import(principal, input)?;
+        self.pins().others.insert(input.to_owned());
+        Ok(opened)
+    }
+
+    fn open_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
         let handle = match RootSet::classify(principal, input)? {
             Some(h) => h,
             None => {

@@ -46,8 +46,6 @@ pub mod branch;
 pub mod checkpoint;
 pub mod diff;
 pub mod entry;
-#[cfg(feature = "store")]
-pub mod erase;
 pub mod ledger;
 pub mod promote;
 pub mod stream;
@@ -73,7 +71,8 @@ pub use append::{
     idempotency_no_result_digest, replay_branches_store, utc_instant, utc_order, Append, AppendRequest, Clock,
     CrashPoint, Durability, EntryHash, IdempotencyRecord, IdempotencyWrite, Journal, JournalError, JournalRef,
     SystemClock, Tail, VerifiedEntry, MAX_AHEAD_SECS, MAX_BATCH, MAX_BATCH_BYTES, MAX_BLOBS, MAX_HEADER_BYTES,
-    MAX_IDEMPOTENCY_KEY_BYTES, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    MAX_IDEMPOTENCY_KEY_BYTES, MAX_IDEMPOTENCY_RESULT_BYTES, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, ROLE_SOURCE,
+    SYNCHRONOUS_FULL,
 };
 
 pub use entry::{

@@ -32,7 +32,7 @@ use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
     NO_PROJECT_OPEN,
 };
-use fid_bus::error::{BusError, CancelledReason, ConflictReason, Detail, InternalReason, PreconditionReason};
+use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{EntityId, EntityRef, Event, EventOrigin, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
@@ -50,16 +50,14 @@ use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
 use fid_journal::branch::Branches;
 use fid_journal::diff::{diff_store, BranchDiff, DiffError, DiffOptions};
-use fid_journal::erase::BLOB_ERASED;
 use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
-use fid_journal::verify::ERASED_BLOB_PREFIX;
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
     parse_digest, replay_branches_store, AppendRequest, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
     OutputDigest, GENESIS_PREV,
 };
-use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, EraseSource, HistorySource, UndoSource, Visit};
+use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
 use fid_project::lifecycle::PROJECT_IDENTIFIED;
 use fid_project::{
@@ -332,7 +330,6 @@ impl Composition {
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
             undo: Arc::new(NoProjectJournal),
-            erase: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -583,7 +580,6 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            erase: Arc::clone(&history) as Arc<dyn EraseSource>,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
@@ -1055,11 +1051,24 @@ impl History {
         Ok(last_row(&self.store, None)?.map(|(_, hash)| hash))
     }
 
+    /// The hash of the newest command or head move. What comes after it, a session header or an
+    /// upgrade, changes nothing that a command can read.
+    fn newest_state(&self) -> Result<Option<String>, BusError> {
+        let found = self.store.read(|conn| {
+            let mut st = conn.prepare(
+                "SELECT hash FROM entries WHERE stream = ?1 AND kind IN ('command', 'head_move') ORDER BY seq DESC LIMIT 1",
+            )?;
+            let mut rows = st.query_map([RECORD_STREAM], |r| r.get(0))?;
+            rows.next().transpose()
+        });
+        found.map_err(storage)
+    }
+
     /// Reads the journal for a running command, whose record then names the newest entry (D-076).
     /// If another command commits meanwhile, nobody can say which entries counted: a gap.
     fn observed<T>(&self, read: impl FnOnce(Option<String>) -> Result<T, BusError>) -> Result<T, BusError> {
         let newest = self.newest()?;
-        crate::observe::journal_read(newest.as_deref())?;
+        crate::observe::journal_read(|| self.newest_state())?;
         let out = read(newest.clone())?;
         if self.newest()? != newest {
             crate::observe::journal_moved()?;
@@ -1115,55 +1124,6 @@ impl BranchSource for History {
             });
             found.map_err(storage)
         })
-    }
-}
-
-impl EraseSource for History {
-    fn references(&self, blob: &fid_types::Digest) -> Result<Vec<(String, bool)>, BusError> {
-        self.observed(|_| {
-            let rows = self.store.read(|conn| {
-                let mut st = conn.prepare("SELECT entry_hash, role FROM entry_blobs WHERE digest = ?1")?;
-                let rows = st.query_map([blob.as_str()], |r| {
-                    Ok((r.get(0)?, r.get::<_, String>(1)? == fid_journal::ROLE_PAYLOAD))
-                })?;
-                rows.collect()
-            });
-            rows.map_err(storage)
-        })
-    }
-
-    fn entries(&self, visit: &mut Visit<'_>) -> Result<(), BusError> {
-        fid_inbox::EntrySource::visit(self, &mut |entry| visit(&entry))
-    }
-
-    fn is_part(&self, blob: &fid_types::Digest, cancel: &dyn Fn() -> bool) -> Result<bool, BusError> {
-        let others: Vec<String> = self
-            .store
-            .read(|conn| {
-                let mut st =
-                    conn.prepare("SELECT DISTINCT digest FROM entry_blobs WHERE role = ?1 AND digest <> ?2")?;
-                let rows = st.query_map([fid_journal::ROLE_REF, blob.as_str()], |r| r.get(0))?;
-                rows.collect()
-            })
-            .map_err(storage)?;
-        for other in others {
-            if cancel() {
-                return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("not every object was read")));
-            }
-            let digest = fid_types::Digest::parse(&other).map_err(|_| invariant("malformed blob digest"))?;
-            if self.store.blobs().parts(&digest).map_err(storage)?.contains(blob) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    fn stored(&self, blob: &fid_types::Digest) -> Result<bool, BusError> {
-        self.store.blobs().has_blob(blob).map_err(storage)
-    }
-
-    fn remove(&self, blob: &fid_types::Digest) -> Result<(), BusError> {
-        self.store.blobs().erase(blob).map(|_| ()).map_err(storage)
     }
 }
 
@@ -1402,13 +1362,6 @@ fn state_events() -> Watch {
 /// entities is no output of its own ([`Tree::entities`]).
 impl OutputSource for ProjectState {
     fn outputs(&self, branch: &str, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
-        // The one event that changes no state and has an output: what an erasure removes.
-        // The bus may add the event of an approval to it.
-        if let Some(erased) = events.iter().find(|e| e.type_id().as_str() == BLOB_ERASED) {
-            let CValue::Obj(body) = erased.body() else { return Err(invariant("bad erasure")) };
-            let Some(CValue::Str(blob)) = body.get("blob") else { return Err(invariant("bad erasure")) };
-            return Ok(vec![OutputDigest::deleted(format!("{ERASED_BLOB_PREFIX}{blob}"))]);
-        }
         if !state_events().matches(events) && !events.iter().any(|e| e.type_id().as_str() == "ProjectOperation") {
             return Ok(Vec::new());
         }
@@ -1696,28 +1649,6 @@ impl RecordJournal for NoProjectJournal {
     }
 }
 
-impl EraseSource for NoProjectJournal {
-    fn references(&self, _: &fid_types::Digest) -> Result<Vec<(String, bool)>, BusError> {
-        Err(invariant(NO_PROJECT_OPEN))
-    }
-
-    fn entries(&self, _: &mut Visit<'_>) -> Result<(), BusError> {
-        Err(invariant(NO_PROJECT_OPEN))
-    }
-
-    fn is_part(&self, _: &fid_types::Digest, _: &dyn Fn() -> bool) -> Result<bool, BusError> {
-        Err(invariant(NO_PROJECT_OPEN))
-    }
-
-    fn stored(&self, _: &fid_types::Digest) -> Result<bool, BusError> {
-        Err(invariant(NO_PROJECT_OPEN))
-    }
-
-    fn remove(&self, _: &fid_types::Digest) -> Result<(), BusError> {
-        Err(invariant(NO_PROJECT_OPEN))
-    }
-}
-
 impl UndoSource for NoProjectJournal {
     fn tree(&self) -> Result<UndoTree, UndoError> {
         Err(UndoError::Storage(NO_PROJECT_OPEN.to_string()))
@@ -1834,21 +1765,7 @@ mod tests {
         assert_eq!(before.changed_from(&after).unwrap(), [OutputDigest::deleted(ID)]);
     }
 
-    /// CORE.JRN.ERASE REQ-001: the tombstone is there too when a person approved the request of an agent
-    /// and the bus adds that event.
-    #[test]
-    fn an_erasure_has_its_tombstone_next_to_another_event() {
-        let event = |kind: &str, body: CValue| Event::new(fid_bus::handler::EventType::new(kind).unwrap(), body);
-        let blob = Digest([3; 32]).to_string();
-        let body = CValue::Obj([("blob".to_string(), CValue::Str(blob.clone()))].into());
-        let approved = event("RequestApproved", CValue::Obj(BTreeMap::new()));
-        let events = [event(BLOB_ERASED, body), approved];
-        let tombstone = OutputDigest::deleted(format!("blob:{blob}"));
-        assert_eq!(state().outputs(WORKING_BRANCH, &events).unwrap(), std::slice::from_ref(&tombstone));
-        assert_eq!(state().outputs(WORKING_BRANCH, &events[..1]).unwrap(), [tombstone]);
-    }
-
-    /// D-076, 12: a state that is rebuilt from the journal tells who wrote each event, also an agent
+    /// D-076, 14: a state that is rebuilt from the journal tells who wrote each event, also an agent
     /// that a person let write to `main`.
     #[test]
     fn a_rebuilt_state_says_who_wrote_each_event() {

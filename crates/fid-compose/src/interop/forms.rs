@@ -154,7 +154,7 @@ pub(super) fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerC
         let handles: Vec<&str> = [Some(form.as_str()), bindings.as_deref()].into_iter().flatten().collect();
         let files = host.files(&roots, Principal::Script, &handles, dry)?;
         let (v, r) = store.import_form(&io, &actor(ctx)?, p).map_err(refused)?;
-        files.keep()?;
+        files.keep(&roots)?;
         return save(&store, &v, id, Some(r));
     }
     let version = versions.get(text(args, "template")?).ok_or_else(|| missing("template_not_found"))?;
@@ -192,7 +192,7 @@ pub(super) fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerC
         let plan = store.prepare_fill(&roots, version, &run, opts).map_err(refused)?;
         (plan.result.clone(), Some(plan))
     };
-    files.keep()?;
+    files.keep(&roots)?;
     let event = Event::new(EventType::new(id)?, result.clone());
     let mut out = HandlerOutcome::with_result(vec![event], Some(result));
     if let Some(plan) = pending {

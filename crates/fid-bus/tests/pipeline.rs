@@ -3165,6 +3165,28 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     // D-077: opening a session moves no work on, so the command is still the head of `main`.
     assert_eq!(rebuilt.head(MAIN).map(|d| d.to_bytes()), Some(h1.0));
 
+    // Neither does the upgrade of a principal.
+    let mut upgrade = fid_journal::session_start(
+        STREAM,
+        MAIN,
+        env.now(),
+        PrincipalDraft { kind: PrincipalKind::Human, identity: CValue::Str("alice".into()), on_behalf_of: None },
+        AiAssistance::None,
+        manifests(),
+        fid_journal::SessionInfo { session_id: "sess-2".into(), app_version: "0.1.0".into() },
+    );
+    upgrade.body = fid_journal::DraftBody::PrincipalUpgrade(fid_journal::UpgradeDraft {
+        session_id: "sess-2".into(),
+        method: fid_journal::ConfirmMethod::OsPresence,
+        identity: CValue::Str("alice".into()),
+        confirmed_at: env.now().utc,
+    });
+    journal.append(AppendRequest::new(upgrade)).unwrap();
+    assert_eq!(bus2.rebuild_hooks().unwrap(), 3);
+    let rebuilt = branch_hook.branches().unwrap();
+    assert_eq!(rebuilt, journal.replay_branches().unwrap());
+    assert_eq!(rebuilt.head(MAIN).map(|d| d.to_bytes()), Some(h1.0));
+
     // Append a forged SessionHeader carrying `agent_coedited: true` and verify fail-closed rollback.
     let mut forged = fid_journal::session_start(
         STREAM,

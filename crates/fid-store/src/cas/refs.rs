@@ -21,7 +21,7 @@ pub fn reference_group(objects: &[Digest]) -> Result<Vec<u8>, CasError> {
     Ok(bytes)
 }
 
-pub(super) fn parse(bytes: &[u8]) -> Option<Vec<Digest>> {
+fn parse(bytes: &[u8]) -> Option<Vec<Digest>> {
     let tail = bytes.strip_prefix(MAGIC)?;
     let count = u32::from_be_bytes(tail.get(..4)?.try_into().ok()?) as usize;
     let data = tail.get(4..)?;
@@ -98,17 +98,6 @@ mod tests {
         let nested = put(&reference_group(&[group]).unwrap());
         assert!(matches!(store.check_stored(&group).unwrap(), Stored::Sound(list) if list == [group, leaf]));
         assert!(matches!(store.check_stored(&nested).unwrap(), Stored::Corrupt(b) if b == group));
-        // What each is made of. An object of the group shows its chunks.
-        let big = store.put_bytes(&vec![7; crate::cas::CHUNK_SIZE as usize + 1], PutOpts::default()).unwrap().digest();
-        let chunks = store.parts(&big).unwrap();
-        assert_eq!(chunks.len(), 2);
-        let mut both = [leaf, big];
-        both.sort();
-        let of_both = store.parts(&put(&reference_group(&both).unwrap())).unwrap();
-        assert!([leaf, big].iter().chain(&chunks).all(|d| of_both.contains(d)) && of_both.len() == 4);
-        assert_eq!(store.parts(&leaf).unwrap(), []);
-        assert!(store.erase(&chunks[1]).unwrap() && !store.erase(&chunks[1]).unwrap());
-        assert_eq!(store.parts(&chunks[1]).unwrap(), []);
         std::fs::write(store.path_of(&leaf), b"loss").unwrap();
         assert!(matches!(store.check_stored(&group).unwrap(), Stored::Corrupt(b) if b == leaf));
         std::fs::remove_file(store.path_of(&leaf)).unwrap();

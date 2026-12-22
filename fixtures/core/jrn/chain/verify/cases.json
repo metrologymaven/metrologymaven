@@ -3076,6 +3076,37 @@
     },
     "failure": {
      "kind": "blob",
+     "reason": "source_ref",
+     "seq": 49
+    },
+    "from_seq": "1",
+    "ok": false
+   },
+   "mutations": [
+    {
+     "op": "set_refs",
+     "refs": [
+      [
+       "payload",
+       "sha256:72588f370da2e219236ce925c6e252c5ee1d7d0d826a1fac6a5c7185656c4c79"
+      ],
+      [
+       "source",
+       "sha256:48e4758ba5d7ec3352eed24180233e123fe93cffc3757cdb9bd8c52b42b97e21"
+      ]
+     ],
+     "seq": 49
+    }
+   ],
+   "name": "source_without_a_record"
+  },
+  {
+   "expect": {
+    "anchor": {
+     "kind": "genesis"
+    },
+    "failure": {
+     "kind": "blob",
      "reason": "payload_mismatch",
      "seq": 49
     },

@@ -55,13 +55,11 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-mod erase;
 mod history;
 mod promote;
 mod supersede;
 mod undo;
 
-pub use erase::{plan_erase, register_erase, EraseHandler, EraseSource, Visit, STATE_MEMBERS};
 pub use history::{read_bus_error, register_history, run_history, HistoryHandler, HistoryOp, HistorySource};
 pub use promote::{parse_params, promote_bus_error, register_promote, run_promote, PromoteHandler, PromoteWiring};
 pub use supersede::{
@@ -75,7 +73,7 @@ pub use undo::{register_undo, run_undo, undo_bus_error, UndoHandler, UndoOp, Und
 /// Contract: [`BranchSource::branches`] is `Branches::replay` over the branch events of every
 /// committed entry, in append order, each with its entry's origin (`EntryOrigin`: the entry's
 /// principal kind, command, class, branch and adding stage, as the entry records them), and
-/// each branch's head is its last entry that is not a session header (D-077). It covers every committed entry whatever later head moves
+/// each branch's head is its last entry that is neither a session header nor an upgrade (D-077). It covers every committed entry whatever later head moves
 /// or undo did: a branch, once created or protected, stays.
 ///
 /// Every replayed event must be one of its entry's committed events: the bus wiring must check

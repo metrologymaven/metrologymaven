@@ -9,17 +9,17 @@ use std::collections::BTreeMap;
 use fid_canon::{parse_with_limits, to_canonical_bytes, MAX_DEPTH};
 use fid_journal::verify::MAX_PAYLOAD_BYTES;
 use fid_journal::{
-    parse_digest, validate_header_value, EntryHeader, Field, HeaderBody, ObservedInput, ReplayRecord, FIRST_SEQ,
-    GENESIS_PREV, MAX_HEADER_BYTES, ROLE_PAYLOAD,
+    parse_digest, validate_header_value, EntryHeader, HeaderBody, FIRST_SEQ, GENESIS_PREV, MAX_HEADER_BYTES,
+    ROLE_PAYLOAD,
 };
 use fid_store::cas::{BlobStore, CasError, CHUNK_SIZE};
 use fid_store::Store;
 use fid_types::Digest;
 
-use crate::subst::{BlobSource, ObservationKind, RecordedObservation, Storage, MAX_STEPS};
+use crate::subst::{BlobSource, MAX_STEPS};
 
 use super::bus::SpanSource;
-use super::types::{payload_from_value, RecordedOutput, ReplayEntry, RunError, Span};
+use super::types::{observations_of, payload_from_value, recorded, RecordedOutput, ReplayEntry, RunError, Span};
 
 type Bytes = Option<Vec<u8>>;
 type StoredEntryRow = (i64, Bytes, Bytes, Bytes, Bytes, Bytes, Bytes);
@@ -126,25 +126,15 @@ pub struct StoreSpanSource<'a> {
     store: &'a Store,
     blobs: &'a BlobStore,
     max_steps: usize,
-    trust_unrecorded: bool,
 }
 
 impl<'a> StoreSpanSource<'a> {
     pub fn new(store: &'a Store, blobs: &'a BlobStore) -> Self {
-        Self { store, blobs, max_steps: MAX_STEPS, trust_unrecorded: false }
+        Self { store, blobs, max_steps: MAX_STEPS }
     }
 
     pub fn from_store(store: &'a Store) -> Self {
-        Self { store, blobs: store.blobs(), max_steps: MAX_STEPS, trust_unrecorded: false }
-    }
-
-    /// Takes entries without a replay record as entries that observed nothing. Only a test that
-    /// wrote its entries itself can know that; any other replay would report entries of older
-    /// programs as identical although nobody recorded what they read.
-    #[cfg(feature = "test-support")]
-    pub fn trusting_unrecorded(mut self) -> Self {
-        self.trust_unrecorded = true;
-        self
+        Self { store, blobs: store.blobs(), max_steps: MAX_STEPS }
     }
 
     pub fn with_max_steps(mut self, max_steps: usize) -> Self {
@@ -412,7 +402,7 @@ impl SpanSource for StoreSpanSource<'_> {
                 observations: Vec::new(),
                 inline_observations: BTreeMap::new(),
             };
-            apply_record(&mut entry, self.trust_unrecorded)?;
+            apply_record(&mut entry)?;
             out.push(entry);
         }
 
@@ -421,44 +411,13 @@ impl SpanSource for StoreSpanSource<'_> {
 }
 
 /// Fills `entry` from its replay record (D-076). The payload is checked against the header's
-/// commitments by the loop, before anything of it is used. A command entry without a record, or
-/// with a gap, gets the marker that makes its step `NOT_REPLAYABLE`.
-fn apply_record(entry: &mut ReplayEntry, trust_unrecorded: bool) -> Result<(), RunError> {
+/// commitments by the loop, before anything of it is used. An entry without a record, or with a
+/// gap, stays as it is and is marked when it becomes a step of a replay.
+fn apply_record(entry: &mut ReplayEntry) -> Result<(), RunError> {
     let HeaderBody::Command(command) = &entry.header.body else { return Ok(()) };
     let Some(payload) = &entry.payload else { return Ok(()) };
-    let seq = entry.header.seq;
-    let bad = |e: &dyn std::fmt::Display| RunError::SpanInvalid(format!("entry {seq}: replay record: {e}"));
-    let record = match payload.values.get(&Field::Replay) {
-        Some(value) => ReplayRecord::from_value(value).map_err(|e| bad(&e))?,
-        None if trust_unrecorded => return Ok(()),
-        None => {
-            let (marker, bytes) = RecordedObservation::unrecorded("");
-            entry.inline_observations.insert(marker.digest, bytes);
-            entry.observations.push(marker);
-            return Ok(());
-        }
-    };
-    if !record.is_complete() {
-        let gaps: Vec<&str> = record.gaps.iter().map(String::as_str).collect();
-        let (marker, bytes) = RecordedObservation::unrecorded(&gaps.join(","));
-        entry.inline_observations.insert(marker.digest, bytes);
-        entry.observations.push(marker);
-        return Ok(());
-    }
-    for o in &record.observations {
-        let kind = ObservationKind::parse(o.kind()).map_err(|e| bad(&e))?;
-        let digest = Digest::from_bytes(o.digest().map_err(|e| bad(&e))?.0);
-        let storage = match o {
-            ObservedInput::Blob { .. } => Storage::Blob,
-            ObservedInput::Inline { .. } => {
-                if let Some(bytes) = o.inline_bytes().map_err(|e| bad(&e))? {
-                    entry.inline_observations.insert(digest, bytes);
-                }
-                Storage::Inline
-            }
-        };
-        entry.observations.push(RecordedObservation { kind, digest, storage });
-    }
+    let Ok(record) = recorded(payload, entry.header.seq)? else { return Ok(()) };
+    (entry.observations, entry.inline_observations) = observations_of(&record, entry.header.seq)?;
     if !record.values.is_empty() {
         let value_of: BTreeMap<&str, f64> = record.values.iter().map(|v| (v.entity.as_str(), v.value)).collect();
         entry.recorded_outputs = command

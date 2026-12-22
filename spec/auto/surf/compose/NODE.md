@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-compose]
 built_pr: 638
 satisfies: [REQ-AUTO.SURF-008]
 covers: []

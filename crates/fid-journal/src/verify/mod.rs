@@ -12,7 +12,8 @@
 //!
 //! # Pinned rules
 //!
-//! - **Checkpoint rows first**, in row-id order (at most [`MAX_CHECKPOINTS`]). A row id below
+//! - **Checkpoint rows first**, in row-id order (at most [`MAX_CHECKPOINTS`] for rows held in
+//!   memory; a store has no bound, D-077). A row id below
 //!   1 (append never writes one) is `checkpoint/bad_id`. The body is
 //!   decoded with [`Checkpoint::from_bytes`] (canonical bytes, `linear-v1` layout): an unknown
 //!   `format` is `checkpoint/unknown_format`, any other decoding failure
@@ -22,8 +23,9 @@
 //! - **Blobs verified means the stored reference set.** The `entry_blobs` rows of an entry are
 //!   not committed in its header (the entry model of `CORE.JRN.ENTRY` and the append of
 //!   `CORE.JRN.CHAIN.APPEND` do not hash them), so the verifier checks the blobs the rows name
-//!   and the payload against the header's commitments, but cannot tell a referenced-blob row
-//!   that was removed, or one that was added, from the original set.
+//!   and the payload against the header's commitments, but cannot tell a `ref` row that was
+//!   removed, or one that was added, from the original set. The `source` rows it can tell: while
+//!   the payload is present, they must be the files that its replay record names (D-076, 11).
 //! - **Entries in sequence order**, position p from the first sequence verified. Per row, in
 //!   this order (the first failing check is reported, at sequence p):
 //!   1. column `seq` != p: `sequence/gap` (above p: an entry is missing) or
@@ -33,7 +35,7 @@
 //!   4. header bytes not exactly their RFC 8785 form: `hash/non_canonical`;
 //!   5. not an object, or `hash` missing or not a digest: `hash/schema`;
 //!   6. SHA-256 of the canonical header without `hash` != `hash`: `hash/hash_mismatch`;
-//!   7. `schema_version` is not the number 1 or 2: `hash/unknown_version`;
+//!   7. `schema_version` is not the number 1, 2 or 3: `hash/unknown_version`;
 //!   8. the entry schema ([`crate::validate_header_value`]) fails: `hash/schema`;
 //!   9. `hash` column != header hash: `hash/column_mismatch`;
 //!   10. header `seq` != column `seq`: `sequence/header_seq`;
@@ -42,14 +44,15 @@
 //!   13. `prev_hash` column != header `prev`: `link/column_mismatch`;
 //!   14. header `prev` != the hash of the entry before (the zero digest at sequence 1):
 //!       `link/genesis` at sequence 1, else `link/broken`;
-//!   15. `entry_blobs` rows: a role other than `payload`/`ref` is `blob/unknown_role`, a
+//!   15. `entry_blobs` rows: a role other than `payload`/`ref`/`source` is `blob/unknown_role`, a
 //!       digest that is not `sha256:` + 64 hex `blob/bad_ref`, no payload row
 //!       `blob/payload_ref_missing`, more than one `blob/payload_ref_duplicate`;
 //!   16. the payload blob: absent from the blob store counts as an entry without payload
 //!       (REQ-007, not a failure); stored bytes that do not hash to the digest are
 //!       `blob/corrupt`; a payload that is not canonical JSON holding exactly `salts` and
 //!       the header's committed fields, each salt 32 lowercase hex digits and each
-//!       commitment reproduced, is `blob/payload_mismatch`;
+//!       commitment reproduced, is `blob/payload_mismatch`; `source` rows that are not the blobs
+//!       of its replay record (none without a record) are `blob/source_ref`;
 //!   17. referenced blobs in digest order, each digest checked once per run: absent
 //!       `blob/missing`, not hashing to its digest `blob/corrupt`;
 //!   18. checkpoints at this sequence (row-id order) whose head is not this entry's hash:
@@ -106,7 +109,7 @@ pub use store::{command_defs, list_store, verify_store, LIST_ENTRIES, VERIFY_CHA
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
     commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, ReplayRecord, Salt, FIRST_SEQ,
-    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, TOMBSTONE,
+    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,6 +141,8 @@ pub const MAX_SCAN: usize = 100_000;
 pub const ROLE_PAYLOAD: &str = "payload";
 /// Role of a referenced blob in `entry_blobs`.
 pub const ROLE_REF: &str = "ref";
+/// `entry_blobs` role of a file that a command read and that only a replay needs (D-076, 11).
+pub const ROLE_SOURCE: &str = "source";
 /// Prefix of a list continuation token.
 const TOKEN_PREFIX: &str = "jl1.";
 
@@ -177,7 +182,7 @@ impl fmt::Display for FailureKind {
 }
 
 /// Every failure reason, by kind (module documentation, Pinned rules).
-pub const REASONS: [(FailureKind, &str); 31] = [
+pub const REASONS: [(FailureKind, &str); 32] = [
     (FailureKind::Hash, "oversize"),
     (FailureKind::Hash, "malformed"),
     (FailureKind::Hash, "non_canonical"),
@@ -201,6 +206,7 @@ pub const REASONS: [(FailureKind, &str); 31] = [
     (FailureKind::Blob, "payload_ref_duplicate"),
     (FailureKind::Blob, "corrupt"),
     (FailureKind::Blob, "payload_mismatch"),
+    (FailureKind::Blob, "source_ref"),
     (FailureKind::Blob, "missing"),
     (FailureKind::Checkpoint, "bad_id"),
     (FailureKind::Checkpoint, "malformed"),
@@ -600,13 +606,12 @@ pub struct Checked {
     pub blobs: u64,
     pub checkpoints: u64,
     pub without_payload: u64,
-    /// Distinct blobs that are absent and that a later entry of `journal.erase_blob@1` names
-    /// (D-076). They are not among `blobs`.
-    pub erased: u64,
-    /// Distinct blobs that the store still has although the last thing an entry says of them is that
-    /// they were erased: the removal was interrupted, or somebody put the file back. Running
-    /// `journal.erase_blob@1` again removes them.
-    pub not_removed: u64,
+    /// When the journal verified: the sequence of its last checkpoint, if there is one, also one
+    /// before the first sequence verified.
+    pub last_checkpoint: Option<u64>,
+    /// When the journal verified: the entries checked after that checkpoint, or all of them without
+    /// one. Nothing in the project tells whether others came after these and are gone (REQ-009).
+    pub after_checkpoint: Option<u64>,
     /// Entries counted in `entries` whose `manifests.kernel` is the reserved
     /// [`crate::NO_KERNEL_MANIFEST`]: they verify, but attest no kernel (`CORE.JRN.ENTRY`). Not part
     /// of the `journal.verify_chain@1` result, whose shape `CORE.JRN.CHAIN.VERIFY` pins.
@@ -633,13 +638,8 @@ impl VerifyReport {
         self.failure.is_none()
     }
 
-    /// True when the journal verified and nothing it names has been removed (REQ-009).
-    pub fn complete(&self) -> bool {
-        self.ok() && self.checked.erased == 0 && self.checked.not_removed == 0 && self.checked.without_payload == 0
-    }
-
-    /// The command result `{ok, complete, from_seq, anchor, failure?, checked: {entries, blobs,
-    /// checkpoints, erased, not_removed, without_payload}}`; sequences and counts are decimal strings.
+    /// The command result `{ok, from_seq, anchor, failure?, checked: {entries, blobs,
+    /// checkpoints, last_checkpoint?, after_checkpoint?, without_payload}}`; sequences and counts are decimal strings.
     pub fn to_value(&self) -> CValue {
         let n = |v: u64| CValue::Str(v.to_string());
         let mut checked = BTreeMap::new();
@@ -647,11 +647,11 @@ impl VerifyReport {
         checked.insert("blobs".to_string(), n(self.checked.blobs));
         checked.insert("checkpoints".to_string(), n(self.checked.checkpoints));
         checked.insert("without_payload".to_string(), n(self.checked.without_payload));
-        checked.insert("erased".to_string(), n(self.checked.erased));
-        checked.insert("not_removed".to_string(), n(self.checked.not_removed));
+        let ends =
+            [("after_checkpoint", self.checked.after_checkpoint), ("last_checkpoint", self.checked.last_checkpoint)];
+        checked.extend(ends.into_iter().filter_map(|(k, v)| Some((k.to_string(), n(v?)))));
         let mut o = BTreeMap::new();
         o.insert("ok".to_string(), CValue::Bool(self.ok()));
-        o.insert("complete".to_string(), CValue::Bool(self.complete()));
         o.insert("from_seq".to_string(), CValue::Str(self.from_seq.to_string()));
         o.insert("anchor".to_string(), self.anchor.to_value());
         o.insert("checked".to_string(), CValue::Obj(checked));
@@ -869,7 +869,7 @@ fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
 }
 
 /// Step 16, content: the payload reproduces every commitment of the header.
-fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(), String> {
+fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<BTreeSet<[u8; 32]>, String> {
     let v = parse_with_limits(bytes, MAX_PAYLOAD_BYTES, MAX_DEPTH).map_err(|e| format!("payload: {e}"))?;
     if to_canonical_bytes(&v).ok().as_deref() != Some(bytes) {
         return Err("payload bytes are not their RFC 8785 form".into());
@@ -894,8 +894,9 @@ fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(), String> {
             _ => return Err(format!("payload.{field} does not reproduce its commitment")),
         }
     }
+    let mut sources = BTreeSet::new();
     if let Some(record) = p.get("replay") {
-        ReplayRecord::from_value(record).map_err(|e| format!("payload.replay: {e}"))?;
+        sources = ReplayRecord::from_value(record).map_err(|e| format!("payload.replay: {e}"))?.blobs();
     }
     if header_text(o, "kind") == crate::ledger::ACCESS_LEDGER_KIND {
         if p.get("identity") != o.get("principal_pseudonym") {
@@ -925,7 +926,7 @@ fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(), String> {
             crate::ledger::validate_ledger_payload_value("payload.result", result).map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    Ok(sources)
 }
 
 // ------------------------------------------------------------------ verification
@@ -966,41 +967,19 @@ fn cancelled(opts: &VerifyOptions) -> bool {
     opts.cancel.as_ref().is_some_and(|c| c())
 }
 
-/// What the entity of a tombstone starts with when it names a blob (`CORE.JRN.ERASE`).
-pub const ERASED_BLOB_PREFIX: &str = "blob:";
-/// The command whose tombstones name erased blobs.
-pub const ERASE_BLOB: &str = "journal.erase_blob";
-
-/// The blobs that the entry with this header erased.
-fn erased_by(header: &Obj) -> Vec<Digest> {
-    let Some(CValue::Obj(c)) = header.get("command") else { return Vec::new() };
-    if c.get("id") != Some(&CValue::Str(ERASE_BLOB.to_string())) {
-        return Vec::new();
-    }
-    let Some(CValue::Arr(outputs)) = c.get("outputs") else { return Vec::new() };
-    let of = |v: &CValue| match v {
-        CValue::Obj(o) => match (o.get("entity"), o.get("digest")) {
-            (Some(CValue::Str(e)), Some(CValue::Str(d))) if parse_digest(d) == Some(TOMBSTONE) => {
-                parse_digest(e.strip_prefix(ERASED_BLOB_PREFIX)?)
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    outputs.iter().filter_map(of).collect()
-}
-
 /// Checkpoints in the order of their sequence numbers and then of their row ids, one at a time.
 /// Every one has passed [`decode_checkpoint`].
 struct Ordered<I> {
     rows: I,
     next: Option<Cp>,
     last: Option<(u64, i64)>,
+    /// The sequence of the last one that was compared with its entry.
+    taken: Option<u64>,
 }
 
 impl<I: Iterator<Item = Result<Cp, ReadError>>> Ordered<I> {
     fn new(rows: I) -> Result<Self, ReadError> {
-        let mut ordered = Ordered { rows, next: None, last: None };
+        let mut ordered = Ordered { rows, next: None, last: None, taken: None };
         ordered.advance()?;
         Ok(ordered)
     }
@@ -1023,6 +1002,9 @@ impl<I: Iterator<Item = Result<Cp, ReadError>>> Ordered<I> {
         while let Some(cp) = self.next.as_ref().filter(|cp| cp.seq <= seq) {
             if cp.seq == seq && cp.head != hash {
                 return Ok(Some((cp.id, cp.head)));
+            }
+            if cp.seq == seq {
+                self.taken = Some(seq);
             }
             self.advance()?;
         }
@@ -1072,6 +1054,8 @@ pub(crate) struct CheckpointScan<'a> {
     start: Start,
     opts: &'a VerifyOptions,
     report: VerifyReport,
+    /// The highest sequence of a checkpoint before the start.
+    before: Option<u64>,
 }
 
 impl<'a> CheckpointScan<'a> {
@@ -1083,7 +1067,7 @@ impl<'a> CheckpointScan<'a> {
             failure: None,
             checked: Checked::default(),
         };
-        CheckpointScan { stream, start, opts, report }
+        CheckpointScan { stream, start, opts, report, before: None }
     }
 
     /// Checks one row, in any order. `false` once a row has failed.
@@ -1093,7 +1077,11 @@ impl<'a> CheckpointScan<'a> {
         }
         match decode_checkpoint(row, self.stream) {
             Ok(cp) => {
-                self.report.checked.checkpoints += u64::from(cp.seq >= self.start.seq);
+                if cp.seq >= self.start.seq {
+                    self.report.checked.checkpoints += 1;
+                } else {
+                    self.before = self.before.max(Some(cp.seq));
+                }
                 Ok(true)
             }
             Err(f) => {
@@ -1116,7 +1104,7 @@ impl<'a> CheckpointScan<'a> {
         R: IntoIterator<Item = Result<StoredEntry, ReadError>>,
         B: BlobSource + ?Sized,
     {
-        let CheckpointScan { stream, start, opts, report } = self;
+        let CheckpointScan { stream, start, opts, report, before } = self;
         if report.failure.is_some() {
             return Ok(report);
         }
@@ -1124,22 +1112,17 @@ impl<'a> CheckpointScan<'a> {
             let changed = |_| ReadError::Storage("a checkpoint changed while it was read".into());
             decode_checkpoint(&row?, stream).map_err(changed)
         });
-        // Absent blobs, with the first and the last entry that references each. An erasure after
-        // the last one accounts for it.
-        let mut absent: BTreeMap<[u8; 32], (u64, u64)> = BTreeMap::new();
-        let mut report = walk_entries(stream, start, opts, report, Ordered::new(ordered)?, rows, blobs, &mut absent)?;
-        if let Some((digest, (seq, _))) = absent.iter().min_by_key(|(d, (first, _))| (*first, **d)) {
-            let detail = format!("blob {}", Digest(*digest));
-            match &mut report.failure {
-                // The walk stopped before it could meet an erasure, so nobody knows which it is.
-                Some(f) => {
-                    let more = format!("; {detail} of entry {seq} is absent, erased by no entry before this");
-                    f.detail.push_str(&more);
-                }
-                None => {
-                    report.failure = Some(located(stream, Some(*seq), found(FailureKind::Blob, "missing", detail)));
-                }
-            }
+        let mut checkpoints = Ordered::new(ordered)?;
+        let mut report = walk_entries(stream, start, opts, report, &mut checkpoints, rows, blobs)?;
+        if report.ok() {
+            let last = checkpoints.taken.or(before);
+            let after = report.checked.entries.min(
+                start
+                    .seq
+                    .saturating_add(report.checked.entries)
+                    .saturating_sub(last.map_or(0, |s| s.saturating_add(1))),
+            );
+            (report.checked.last_checkpoint, report.checked.after_checkpoint) = (last, Some(after));
         }
         Ok(report)
     }
@@ -1162,10 +1145,9 @@ fn walk_entries<C, R, B>(
     start: Start,
     opts: &VerifyOptions,
     mut report: VerifyReport,
-    mut checkpoints: Ordered<C>,
+    checkpoints: &mut Ordered<C>,
     rows: R,
     blobs: &mut B,
-    absent: &mut BTreeMap<[u8; 32], (u64, u64)>,
 ) -> Result<VerifyReport, ReadError>
 where
     C: Iterator<Item = Result<Cp, ReadError>>,
@@ -1173,8 +1155,6 @@ where
     B: BlobSource + ?Sized,
 {
     let fail = |report: &mut VerifyReport, seq: Option<u64>, f: Found| report.failure = Some(located(stream, seq, f));
-    let mut erased: BTreeSet<[u8; 32]> = BTreeSet::new();
-    let mut not_removed: BTreeSet<[u8; 32]> = BTreeSet::new();
     let mut position = start.seq;
     let mut prev = start.prev;
     let mut walked: u64 = 0;
@@ -1226,8 +1206,9 @@ where
         }
         let mut payloads = Vec::new();
         let mut refs = Vec::new();
+        let mut sources = BTreeSet::new();
         for (role, d) in &row.refs {
-            if role != ROLE_PAYLOAD && role != ROLE_REF {
+            if ![ROLE_PAYLOAD, ROLE_REF, ROLE_SOURCE].contains(&role.as_str()) {
                 fail(&mut report, Some(p), found(FailureKind::Blob, "unknown_role", format!("role {:?}", echo(role))));
                 return Ok(report);
             }
@@ -1239,6 +1220,9 @@ where
                 payloads.push(d);
             } else {
                 refs.push(d);
+                if role == ROLE_SOURCE {
+                    sources.insert(d.0);
+                }
             }
         }
         let payload = match payloads.as_slice() {
@@ -1260,8 +1244,18 @@ where
                     fail(&mut report, Some(p), found(FailureKind::Blob, "corrupt", format!("payload {payload}")));
                     return Ok(report);
                 }
-                if let Err(why) = payload_matches(&o, &bytes) {
-                    fail(&mut report, Some(p), found(FailureKind::Blob, "payload_mismatch", why));
+                let named = match payload_matches(&o, &bytes) {
+                    Ok(named) => named,
+                    Err(why) => {
+                        fail(&mut report, Some(p), found(FailureKind::Blob, "payload_mismatch", why));
+                        return Ok(report);
+                    }
+                };
+                // The rows are outside the hash; the record is not.
+                if let Some(d) = named.symmetric_difference(&sources).next() {
+                    let what = if sources.contains(d) { "is no source of its record" } else { "has no source row" };
+                    let detail = format!("blob {} {what}", Digest(*d));
+                    fail(&mut report, Some(p), found(FailureKind::Blob, "source_ref", detail));
                     return Ok(report);
                 }
             }
@@ -1271,18 +1265,13 @@ where
         refs.dedup();
         for d in refs {
             if seen_blobs.contains(&d.0) {
-                // Imported again after an erasure: it is there because it is needed.
-                not_removed.remove(&d.0);
                 continue;
             }
             match blobs.check(&d)? {
                 BlobState::Sound => {}
                 BlobState::Missing => {
-                    if absent.len().saturating_add(seen_blobs.len()) >= opts.max_blobs {
-                        return Err(ReadError::InputLimit(format!("more than {} distinct blobs", opts.max_blobs)));
-                    }
-                    absent.entry(d.0).or_insert((p, p)).1 = p;
-                    continue;
+                    fail(&mut report, Some(p), found(FailureKind::Blob, "missing", format!("blob {d}")));
+                    return Ok(report);
                 }
                 BlobState::Corrupt => {
                     fail(&mut report, Some(p), found(FailureKind::Blob, "corrupt", format!("blob {d}")));
@@ -1294,16 +1283,6 @@ where
             }
             seen_blobs.insert(d.0);
             report.checked.blobs += 1;
-        }
-        // An erasure accounts for what is absent of the entries before it.
-        for d in erased_by(&o) {
-            if absent.get(&d.0).is_some_and(|(_, last)| *last < p) {
-                absent.remove(&d.0);
-                erased.insert(d.0);
-                report.checked.erased = u64::try_from(erased.len()).unwrap_or(u64::MAX);
-            } else if seen_blobs.contains(&d.0) {
-                not_removed.insert(d.0);
-            }
         }
         // 18. checkpoints and the trusted head at this sequence.
         if let Some((id, head)) = checkpoints.differing(p, hash)? {
@@ -1328,19 +1307,18 @@ where
         prev = hash;
         position = p.checked_add(1).ok_or_else(|| ReadError::InputLimit("sequence overflow".into()))?;
     }
-    report.checked.not_removed = u64::try_from(not_removed.len()).unwrap_or(u64::MAX);
     // After the last row: checkpoints and the trusted head above it.
     while checkpoints.next.as_ref().is_some_and(|cp| cp.seq < position) {
         checkpoints.advance()?;
     }
-    if let Some(Cp { id, seq, .. }) = checkpoints.next {
+    if let Some(Cp { id, seq, .. }) = &checkpoints.next {
         let f = Found {
             kind: FailureKind::Checkpoint,
             reason: "truncated",
-            checkpoint: Some(id),
+            checkpoint: Some(*id),
             detail: format!("checkpoint at sequence {seq}, journal ends before {position}"),
         };
-        fail(&mut report, Some(seq), f);
+        fail(&mut report, Some(*seq), f);
         return Ok(report);
     }
     if let Some(t) = opts.trusted.filter(|t| t.seq >= position) {

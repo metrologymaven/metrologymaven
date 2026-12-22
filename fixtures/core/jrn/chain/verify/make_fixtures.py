@@ -55,7 +55,7 @@ Then the entries in sequence order, position p = 1, 2, ... For each row:
 13. prev_hash column != header.prev: `link`/`column_mismatch`.
 14. header.prev != hash of the entry before (zero digest at sequence 1): `link`/`genesis`
     at sequence 1, else `link`/`broken`.
-15. entry_blobs roles: a role other than payload/ref: `blob`/`unknown_role`; no payload row:
+15. entry_blobs roles: a role other than payload/ref/source: `blob`/`unknown_role`; no payload row:
     `blob`/`payload_ref_missing`; more than one: `blob`/`payload_ref_duplicate`.
 16. payload blob: absent from the blob store -> counted as without payload (not a failure);
     stored bytes not hashing to the digest: `blob`/`corrupt`; payload not strict canonical
@@ -718,7 +718,7 @@ def walk(m, stream, first, prev, trusted):
         if h["prev"] != prev:
             raise Fail(p, "link", "genesis" if p == 1 else "broken")
         roles = [role for role, _ in r["refs"]]
-        if any(x not in ("payload", "ref") for x in roles):
+        if any(x not in ("payload", "ref", "source") for x in roles):
             raise Fail(p, "blob", "unknown_role")
         payloads = [dg for role, dg in r["refs"] if role == "payload"]
         if not payloads:
@@ -733,7 +733,12 @@ def walk(m, stream, first, prev, trusted):
                 raise Fail(p, "blob", "corrupt")
             if not payload_ok(h, pb):
                 raise Fail(p, "blob", "payload_mismatch")
-        for dg in sorted(dg for role, dg in r["refs"] if role == "ref"):
+            # D-076, 11: the source rows are the files that the replay record names.
+            record = json.loads(pb).get("replay", {"observations": []})
+            if {dg for role, dg in r["refs"] if role == "source"} != {
+                    o["blob"] for o in record["observations"] if "blob" in o}:
+                raise Fail(p, "blob", "source_ref")
+        for dg in sorted({dg for role, dg in r["refs"] if role in ("ref", "source")}):
             if dg in checked_blobs:
                 continue
             b = m["store"].get(dg)
@@ -949,6 +954,8 @@ def cases(good):
                              [["ref", r] for r in e["refs"]]}])
     add("unknown_role", [{"op": "set_refs", "seq": 49, "refs": [["payload", e["payload_digest"]],
                                                               ["thumbnail", e["refs"][0]]]}])
+    add("source_without_a_record", [{"op": "set_refs", "seq": 49, "refs": [["payload", e["payload_digest"]],
+                                                                         ["source", e["refs"][0]]]}])
     forged = json.loads(e["payload"])
     forged["args"] = {"target": "F-9999", "tags": ["t0"]}
     fb = canon(forged)

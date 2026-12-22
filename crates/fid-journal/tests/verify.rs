@@ -19,8 +19,8 @@ use fid_journal::verify::{
 };
 use fid_journal::{
     build, command_defs, parse_digest, verify_store, AiAssistance, AppendRequest, Clock, CommandDraft, DraftBody,
-    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts, Salt,
-    GENESIS_PREV,
+    EntryDraft, EntryTime, Field, Journal, Manifests, OsSalts, PrincipalDraft, PrincipalKind, RecordedSalts,
+    ReplayRecord, Salt, GENESIS_PREV,
 };
 use fid_store::cas::PutOpts;
 use fid_store::schema::open_write;
@@ -1086,102 +1086,80 @@ fn draft_helper_builds_valid_entries() {
     assert!(e.header.verify_hash().is_ok());
 }
 
-// ------------------------------------------------------------------ erased blobs (D-076)
+// ------------------------------------------------------------------ the sources of an entry (D-076)
 
-/// `n` entries of which entry `i` references `refs(i)`, and those of `erasing` erase what they name.
-fn journal_with(refs: &[(u64, Digest)], erasing: &[(u64, &str, Digest)], n: u64) -> Model {
-    let mut m = Model { rows: Vec::new(), checkpoints: Vec::new(), heads: Vec::new(), store: BTreeMap::new() };
-    let mut prev = GENESIS_PREV;
-    for seq in 1..=n {
-        let mut d = draft(seq, "project.set_tags");
-        if let Some((_, id, blob)) = erasing.iter().find(|(s, _, _)| *s == seq) {
-            let DraftBody::Command(c) = &mut d.body else { panic!() };
-            c.id = (*id).into();
-            c.outputs = vec![fid_journal::OutputDigest::deleted(format!("blob:{blob}"))];
-        }
-        let e = build(&d, seq, prev, &mut OsSalts).unwrap();
-        let payload = to_canonical_bytes(&e.payload.to_value()).unwrap();
-        let digest = digest_bytes(&payload);
-        m.store.insert(digest.0, payload);
-        let header = to_canonical_bytes(&e.header.to_value()).unwrap();
-        let mut rows = vec![("payload".to_string(), digest.to_string())];
-        rows.extend(refs.iter().filter(|(s, _)| *s == seq).map(|(_, d)| ("ref".to_string(), d.to_string())));
-        m.rows.push(StoredEntry {
-            seq: seq as i64,
+/// AC-6: the rows of an entry's sources are outside its hash, so they are compared with its record.
+#[test]
+fn ac6_the_source_rows_are_those_of_the_record() {
+    let files = [b"one".to_vec(), b"two".to_vec(), b"three".to_vec()];
+    let digests = files.clone().map(|f| digest_bytes(&f));
+    let mut d = draft(1, "import.demo");
+    let DraftBody::Command(c) = &mut d.body else { panic!() };
+    let observed = |digest: Digest| fid_journal::ObservedInput::Blob { kind: "external_file".into(), digest };
+    let observations = digests[..2].iter().copied().map(observed).collect();
+    c.replay = Some(Box::new(ReplayRecord { observations, ..Default::default() }));
+    let e = build(&d, 1, GENESIS_PREV, &mut OsSalts).unwrap();
+    let payload = to_canonical_bytes(&e.payload.to_value()).unwrap();
+    let header = to_canonical_bytes(&e.header.to_value()).unwrap();
+    let mut store: BTreeMap<_, _> = files.iter().map(|f| (digest_bytes(f).0, f.clone())).collect();
+    store.insert(digest_bytes(&payload).0, payload.clone());
+    let row = |refs: &[(&str, Digest)]| {
+        let mut all = vec![("payload".to_string(), digest_bytes(&payload).to_string())];
+        all.extend(refs.iter().map(|(role, d)| ((*role).to_string(), d.to_string())));
+        StoredEntry {
+            seq: 1,
             hash: e.header.hash.to_string(),
             stream: STREAM.into(),
             branch: "main".into(),
             kind: "command".into(),
-            prev_hash: Some(prev.to_string()),
+            prev_hash: Some(GENESIS_PREV.to_string()),
             header_len: header.len() as u64,
-            header,
-            refs: rows,
-        });
-        prev = e.header.hash;
-    }
-    m
+            header: header.clone(),
+            refs: all,
+        }
+    };
+    let verify = |refs: &[(&str, Digest)], without: &[Digest]| {
+        let mut store = store.clone();
+        without.iter().for_each(|d| drop(store.remove(&d.0)));
+        let m = Model { rows: vec![row(refs)], checkpoints: Vec::new(), heads: Vec::new(), store };
+        let r = verify_model(&m, &VerifyOptions::default()).unwrap();
+        (r.failure.map(|f| (f.kind, f.reason, f.seq)), r.checked.blobs, r.checked.after_checkpoint)
+    };
+    let failed = |reason| Some((FailureKind::Blob, reason, Some(1)));
+    let [one, two, three] = digests;
+    let both = [("source", one), ("source", two)];
+    assert_eq!(verify(&both, &[]), (None, 2, Some(1)));
+    // One that the state is read from as well.
+    assert_eq!(verify(&[both[0], both[1], ("ref", one), ("ref", three)], &[]).0, None);
+    assert_eq!(verify(&both, &[two]).0, failed("missing"), "a removed source is missing");
+    assert_eq!(verify(&both[..1], &[two]).0, failed("source_ref"), "removed with its row");
+    assert_eq!(verify(&[both[0], ("ref", two)], &[]).0, failed("source_ref"), "another role");
+    assert_eq!(verify(&[both[0], both[1], ("source", three)], &[]).0, failed("source_ref"), "not in the record");
+    // Without the payload nobody knows the record.
+    assert_eq!(verify(&both[..1], &[digest_bytes(&payload), two]).0, None);
 }
 
-/// AC-6: an absent blob passes only if a later `journal.erase_blob@1` names it, and is then counted
-/// and never part of a complete journal. In memory and through a store.
+/// REQ-009 in a partial verification, whose checkpoint is before its start, and after a failure.
 #[test]
-fn ac6_an_erased_blob_is_told_from_a_missing_one() {
-    let file = b"a private file".to_vec();
-    let (gone, other) = (digest_bytes(&file), Digest([0xb; 32]));
-    let erase = |seq, blob| (seq, "journal.erase_blob", blob);
-    let missing = Some((FailureKind::Blob, "missing", Some(2)));
-    let twice = [(2, gone), (6, gone)];
-    type Case = (&'static str, Model, Option<(FailureKind, &'static str, Option<u64>)>, u64);
-    let cases: [Case; 7] = [
-        ("erased", journal_with(&[(2, gone)], &[erase(5, gone)], 7), None, 1),
-        ("missing", journal_with(&[(2, gone)], &[], 7), missing, 0),
-        ("another blob erased", journal_with(&[(2, gone)], &[erase(5, other)], 7), missing, 0),
-        ("another command", journal_with(&[(2, gone)], &[(5, "project.set_tags", gone)], 7), missing, 0),
-        ("erased before", journal_with(&[(2, gone)], &[erase(1, gone)], 7), missing, 0),
-        // The file was imported once more after the erasure, and removed by hand.
-        (
-            "imported again",
-            journal_with(&twice, &[erase(5, gone)], 7),
-            Some((FailureKind::Blob, "missing", Some(6))),
-            1,
-        ),
-        ("erased again", journal_with(&twice, &[erase(5, gone), erase(7, gone)], 7), None, 1),
-    ];
-    for (name, m, failure, erased) in cases {
-        let mut before = m.clone();
-        before.store.insert(gone.0, file.clone());
-        let (_t, root) = project_of("erased", &before, &m);
-        let store = Store::open(&root, OpenMode::Read).unwrap();
-        let stored = verify_store(&store, STREAM, &VerifyOptions::default()).unwrap();
-        let report = verify_model(&m, &VerifyOptions::default()).unwrap();
-        for r in [&report, &stored] {
-            assert_eq!(r.failure.as_ref().map(|f| (f.kind, f.reason, f.seq)), failure, "{name}");
-            assert_eq!(r.checked.erased, erased, "{name}");
-            assert!(!r.complete(), "{name}");
-        }
-        assert_eq!(obj(&report.to_value())["complete"], CValue::Bool(false));
-    }
-    let whole = journal_with(&[], &[], 3);
-    assert!(verify_model(&whole, &VerifyOptions::default()).unwrap().complete());
-
-    // The removal did not happen, and with a second import the file is needed again.
-    for (refs, left) in [(&twice[..1], 1), (&twice[..], 0)] {
-        let mut m = journal_with(refs, &[erase(5, gone)], 7);
-        m.store.insert(gone.0, file.clone());
-        let r = verify_model(&m, &VerifyOptions::default()).unwrap();
-        assert!(r.ok());
-        assert_eq!((r.checked.erased, r.checked.not_removed, r.complete()), (0, left, left == 0));
-    }
-
-    // A damaged entry stops the walk before the erasure is read: the damage is the failure, and the
-    // absent blob is named with it.
-    for (at, first) in [(4, (FailureKind::Hash, Some(4))), (1, (FailureKind::Hash, Some(1)))] {
-        let mut m = journal_with(&[(2, gone)], &[erase(5, gone)], 7);
-        flip(&mut m.rows[at - 1].header, 9);
-        let f = verify_model(&m, &VerifyOptions::default()).unwrap().failure.unwrap();
-        assert_eq!((f.kind, f.seq), first);
-        assert_eq!(f.detail.contains(&format!("blob {gone} of entry 2 is absent")), at == 4, "{}", f.detail);
-    }
+fn the_last_checkpoint_is_reported_wherever_it_is() {
+    let base = good();
+    let last =
+        base.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    let ends = |m: &Model, from: u64| {
+        let trusted = TrustedHead { seq: from - 1, head: digest(&base.rows[from as usize - 2].hash), exact: false };
+        let opts = VerifyOptions { from_seq: Some(from), trusted: Some(trusted), ..VerifyOptions::default() };
+        let r = verify_model(m, &opts).unwrap();
+        (r.ok(), r.checked.last_checkpoint, r.checked.after_checkpoint)
+    };
+    let mut m = base.clone();
+    assert_eq!(ends(&m, last - 1), (true, Some(last), Some(500 - last)));
+    m.checkpoints.truncate(1);
+    let first = fid_journal::Checkpoint::from_bytes(&m.checkpoints[0].body).unwrap().seq;
+    assert_eq!(ends(&m, first + 11), (true, Some(first), Some(490 - first)), "only what was verified counts");
+    m.checkpoints.clear();
+    assert_eq!(ends(&m, 401), (true, None, Some(100)));
+    flip(&mut m.rows[449].header, 9);
+    assert_eq!(ends(&m, 401), (false, None, None));
 }
 
 // ------------------------------------------------------------------ checkpoints without a bound (D-077)
@@ -1205,6 +1183,8 @@ fn ac7_any_number_of_checkpoints_is_checked() {
     let report = verify();
     assert!(report.ok(), "{:?}", report.failure);
     assert_eq!(report.checked.checkpoints, 65_537);
+    let last = m.checkpoints.iter().map(|c| fid_journal::Checkpoint::from_bytes(&c.body).unwrap().seq).max().unwrap();
+    assert_eq!((report.checked.last_checkpoint, report.checked.after_checkpoint), (Some(last), Some(500 - last)));
 
     let mut forged = fid_journal::Checkpoint::from_bytes(&one.body).unwrap();
     forged.head = digest(&m.rows[0].hash);

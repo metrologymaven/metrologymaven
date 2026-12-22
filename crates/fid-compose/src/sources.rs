@@ -14,7 +14,7 @@
 
 use fid_bus::error::{BusError, Detail, InternalReason, PreconditionReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
-use fid_journal_cmd::{BranchSource, DiffSource, EraseSource, HistorySource, UndoSource};
+use fid_journal_cmd::{BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::Uuid;
 use fid_project_cmd::SharedSource;
 use std::collections::BTreeSet;
@@ -69,8 +69,6 @@ pub struct ProjectParts {
     pub entries: Arc<dyn fid_inbox::EntrySource>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
-    /// What `journal.erase_blob@1` reads and removes.
-    pub erase: Arc<dyn EraseSource>,
     /// What the reads get, with a project as without one.
     pub free: FreeParts,
 }
@@ -167,8 +165,7 @@ fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_journal_cmd::register(set, &parts.branches)?;
     fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
     fid_journal_cmd::register_history(set, &parts.history)?;
-    fid_journal_cmd::register_undo(set, &parts.undo)?;
-    fid_journal_cmd::register_erase(set, &parts.erase)
+    fid_journal_cmd::register_undo(set, &parts.undo)
 }
 
 fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {

@@ -17,7 +17,7 @@ use fid_bus_api::PortKind;
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use fid_canon::{digest_bytes, to_canonical_bytes};
 use fid_compose::observe::{
-    with_recorded, Mismatch, AUDITED, EXTERNAL_FILE, JOURNAL_TAIL, OTHER_PROJECTS, REPLAYED, UNAUDITED,
+    with_recorded, Mismatch, AUDITED, EXTERNAL_FILE, FILE_FACTS, JOURNAL_TAIL, OTHER_PROJECTS, REPLAYED, UNAUDITED,
 };
 use fid_compose::ProjectRef;
 use fid_journal::{Field, HeaderBody, Journal, ObservedInput, RecordedSalts, ReplayRecord, VerifiedEntry, SCHEMA_V3};
@@ -157,7 +157,12 @@ impl Lab {
 fn restore_files(step: &Step, record: &ReplayRecord, project: &Path) {
     let Obj(params) = &step.params else { panic!() };
     let handles = ["source", "map", "form", "bindings", "declaration"].iter().filter_map(|k| match params.get(*k) {
-        Some(Str(h)) => h.strip_prefix("root:src/").or_else(|| h.strip_prefix("root://src/")),
+        // A path of the machine, which only a person may give, names the same place in every copy.
+        Some(Str(h)) if Path::new(h).is_absolute() => Some(PathBuf::from(h)),
+        Some(Str(h)) => {
+            let name = h.strip_prefix("root:src/").or_else(|| h.strip_prefix("root://src/"))?;
+            Some(step.before.join("in").join(name))
+        }
         _ => None,
     });
     let files = record.observations.iter().filter_map(|o| match o {
@@ -170,7 +175,8 @@ fn restore_files(step: &Step, record: &ReplayRecord, project: &Path) {
     for (name, digest) in handles.iter().zip(files) {
         let bytes = store.blobs().read_object(&fid_types::Digest::from_bytes(digest.0), 8 << 20).unwrap();
         assert_eq!(digest_bytes(&bytes), digest);
-        fs::write(step.before.join("in").join(name), bytes).unwrap();
+        fs::create_dir_all(name.parent().unwrap()).unwrap();
+        fs::write(name, bytes).unwrap();
     }
 }
 
@@ -203,18 +209,15 @@ fn again(step: &Step, record: &ReplayRecord, salts: &RecordedSalts) -> (Verified
     (entries(&step.before.join("p")).pop().unwrap(), verdict)
 }
 
-/// Whether the command of `entry` read the journal. What it recorded of it must be true.
-fn check_tail(all: &[VerifiedEntry], entry: &VerifiedEntry, record: &ReplayRecord) -> bool {
-    let reads: Vec<_> = record.observations.iter().filter(|o| o.kind() == JOURNAL_TAIL).collect();
-    // The newest entry before the command, or before the session header that came with it.
-    let at = all.iter().position(|e| e.header.hash == entry.header.hash).unwrap();
-    let headed = matches!(all[at - 1].header.body, HeaderBody::SessionHeader(_));
-    let before = all[..at - usize::from(headed)].last().map_or(CValue::Null, |e| s(&e.header.hash.to_string()));
-    for read in &reads {
+/// What the command of `entry` recorded of the journal must be true.
+fn check_tail(all: &[VerifiedEntry], entry: &VerifiedEntry, record: &ReplayRecord) {
+    let state = |e: &&VerifiedEntry| matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_));
+    let earlier = all.iter().take_while(|e| e.header.hash != entry.header.hash);
+    let before = earlier.filter(state).last().map_or(CValue::Null, |e| s(&e.header.hash.to_string()));
+    for read in record.observations.iter().filter(|o| o.kind() == JOURNAL_TAIL) {
         let ObservedInput::Inline { value, .. } = read else { panic!() };
         assert_eq!(*value, before, "{:?}", entry.header.body);
     }
-    !reads.is_empty()
 }
 
 /// What the entries of `lab` lack, by command. Fails if a command without a gap cannot be
@@ -243,11 +246,7 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
             gaps.insert(name.clone(), record.gaps.clone());
             continue;
         }
-        // A second session of a person puts another upgrade before its command, and the command
-        // would notice.
-        if check_tail(&all, entry, &record) && step.who != Who::Script {
-            continue;
-        }
+        check_tail(&all, entry, &record);
         restore_files(step, &record, &project);
         let (second, verdict) = again(step, &record, &entry.payload.recorded_salts());
         assert_eq!(verdict, Ok(()), "{name}");
@@ -644,6 +643,52 @@ fn commands_on_clouds_and_meshes_replay_from_their_entries() {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
+/// An import puts the name of its file and, in its report, the number of hard links in its event.
+/// The copy has neither, so both come from the record.
+#[cfg(unix)]
+#[test]
+fn an_import_through_links_replays_from_its_entry() {
+    let mut lab = Lab::new("replay-links");
+    lab.fixture("io/qif/json/cmd/ok.json", "2026-12.json");
+    let folder = lab.base.join("in");
+    std::os::unix::fs::symlink("2026-12.json", folder.join("latest.json")).unwrap();
+    fs::hard_link(folder.join("2026-12.json"), folder.join("again.json")).unwrap();
+    // Below a root the policy refuses such a file. A person may give its path.
+    let path = folder.join("latest.json").to_str().unwrap().to_string();
+    lab.step("import.qif_json@1", &[("source", s(&path))], Who::Human);
+    let entry = entries(&lab.base.join("p")).pop().unwrap();
+    let facts = record_of(&entry).observations.into_iter().find(|o| o.kind() == FILE_FACTS).unwrap();
+    let ObservedInput::Inline { value, .. } = facts else { panic!() };
+    assert_eq!(value, obj(&[("hard_links", list(&["2"])), ("path", s(&path))]));
+    assert_eq!(check(&lab), BTreeMap::new());
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// A file that is too large for one blob is imported without a copy, and the entry says so.
+#[test]
+fn a_file_over_the_bound_is_a_gap() {
+    let mut lab = Lab::new("replay-large");
+    lab.fixture("io/res/csv/in/user_map.json", "map.json");
+    // A column that the map does not name, wide enough to pass the bound with few rows.
+    let mut csv = "characteristic_id;actual;unit;note\n".to_string();
+    for row in 0..180 {
+        csv.push_str(&format!("C{row};0,0100;mm;{}\n", "x".repeat(50_000)));
+    }
+    assert!(csv.len() > 8 << 20);
+    fs::write(lab.base.join("in/large.csv"), csv).unwrap();
+    let params = [
+        ("source", s("root:src/large.csv")),
+        ("map", s("root:src/map.json")),
+        ("source_software", s("Caliper")),
+        ("create_missing", Bool(true)),
+    ];
+    lab.run("import.results_csv@1", &params);
+    let record = record_of(&entries(&lab.base.join("p")).pop().unwrap());
+    assert_eq!(record.gaps, ["external_file.size".to_string()].into());
+    assert_eq!(record.blobs().len(), 1, "the map is kept");
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
 /// The other file formats, a form filled from results and a declared study.
 #[test]
 fn other_file_commands_replay_from_the_copies_of_their_files() {
@@ -705,132 +750,6 @@ fn commands_of_people_replay_from_their_entries() {
     lab.fixture("flow/study/valid.json", "study.json");
     lab.step("accept.import_timing@1", &[("source", s("root:src/study.json"))], Who::Human);
     assert_eq!(check(&lab), BTreeMap::new());
-    fs::remove_dir_all(&lab.base).unwrap();
-}
-
-/// `CORE.JRN.ERASE` AC-1 to AC-4: a person erases the copy of a private source file. The journal says
-/// so and verifies, the import can no longer be replayed, and nothing else can be erased.
-#[test]
-fn a_person_erases_the_copy_of_a_source_file() {
-    const VERIFY: &str = "journal.verify_chain@1";
-    let mut lab = Lab::new("replay-erase");
-    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
-    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
-    let project = lab.base.join("p");
-    let imported = entries(&project).pop().unwrap();
-    let file = record_of(&imported).blobs().into_iter().next().unwrap();
-    let file = fid_types::Digest::from_bytes(file);
-    let path = Store::open(&project, OpenMode::Read).unwrap().blobs().path_of(&file);
-    let state = |base: &Path| {
-        let CValue::Obj(v) = send(&mut open(base), VERIFY, obj(&[])).result.unwrap() else { panic!() };
-        let CValue::Obj(checked) = &v["checked"] else { panic!() };
-        (v["ok"].clone(), v["complete"].clone(), checked["erased"].clone())
-    };
-    let whole = (Bool(true), Bool(true), s("0"));
-    assert_eq!(state(&lab.base), whole);
-
-    // A payload, a blob that nothing references, and a blob that the state uses are refused, and so is
-    // everybody who is not a person. A dry run removes nothing.
-    let base = lab.base.clone();
-    let erase = |who: Who, blob: &str| {
-        let params = [("blob", s(blob)), ("reason", s("private"))];
-        let e = send(&mut open_as(&base, who), "journal.erase_blob@1", obj(&params));
-        (e.outcome, e.error.map(|e| e.code))
-    };
-    let sql = |sql: &str| -> String {
-        let store = Store::open(&project, OpenMode::Read).unwrap();
-        store.read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap()
-    };
-    let payload = sql("SELECT digest FROM entry_blobs WHERE role = 'payload' LIMIT 1");
-    use fid_surface::ErrorCode::{NotFound, PolicyRefused, PreconditionFailed};
-    assert_eq!(erase(Who::Human, &payload), (Outcome::Failed, Some(PreconditionFailed)));
-    let unknown = format!("sha256:{}", "ab".repeat(32));
-    assert_eq!(erase(Who::Human, &unknown), (Outcome::Failed, Some(NotFound)));
-    assert_eq!(erase(Who::Script, file.as_str()), (Outcome::Failed, Some(PolicyRefused)));
-    // An agent can only ask. Here not even that: nothing gives its session a client name.
-    let roots = roots("work", "export", &base);
-    let mut agent = host(confirming_host(), PortKind::Mcp, roots);
-    agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-    let params = obj(&[("blob", s(file.as_str())), ("reason", s("private"))]);
-    let asked = send(&mut tracker(agent.into_transport()), "journal.erase_blob@1", params.clone());
-    assert!(asked.outcome != Outcome::Committed && asked.outcome != Outcome::Computed, "{asked:?}");
-    let mut t = open_as(&base, Who::Human);
-    let id = fid_types::CommandId::parse("journal.erase_blob@1").unwrap();
-    let id = t.submit_dry_run(id, params, std::time::Duration::from_secs(60)).unwrap();
-    t.pump(&mut ());
-    assert_eq!(t.take(id).unwrap().envelope.outcome, Outcome::DryRun);
-    drop(t);
-    assert!(path.exists());
-    assert_eq!(state(&lab.base), whole);
-
-    // The same bytes deleted by hand are missing, not erased.
-    let bytes = fs::read(&path).unwrap();
-    fs::remove_file(&path).unwrap();
-    assert_eq!(state(&lab.base).0, Bool(false));
-    fs::write(&path, &bytes).unwrap();
-
-    let params = [("blob", s(file.as_str())), ("reason", s("private"))];
-    let result = lab.step("journal.erase_blob@1", &params, Who::Human);
-    let entry = s(&imported.header.hash.to_string());
-    assert_eq!(result, obj(&[("blob", s(file.as_str())), ("entries", Arr(vec![entry]))]));
-    assert!(!path.exists());
-    assert_eq!(state(&lab.base), (Bool(true), Bool(false), s("1")));
-    let all = entries(&project);
-    let last = all.last().unwrap();
-    let HeaderBody::Command(c) = &last.header.body else { panic!() };
-    assert_eq!(c.outputs, [fid_journal::OutputDigest::deleted(format!("blob:{file}"))]);
-    let record = record_of(last);
-    assert!(record.is_complete() && check_tail(&all, last, &record));
-
-    // A replay names the file that is gone, and does not run the import.
-    {
-        use fid_replay::{preflight, CommandCatalog, KernelSource, MissingKind, Span, SpanSource};
-        struct NoKernels;
-        impl KernelSource for NoKernels {
-            fn has(&self, _: &fid_types::Digest) -> bool {
-                false
-            }
-        }
-        let store = Store::open(&project, OpenMode::Read).unwrap();
-        let source = fid_replay::StoreSpanSource::from_store(&store);
-        let seq = imported.header.seq;
-        let steps = source.entries(&Span::new("main", seq, seq).unwrap()).unwrap();
-        let span = fid_replay::span_to_recorded_span(&steps).unwrap();
-        let blobs = fid_replay::StoreBlobSource::new(store.blobs());
-        let missing = preflight(&span, &blobs, &CommandCatalog::new(&[], &[]).unwrap(), &NoKernels);
-        let gone: Vec<_> = missing.iter().filter(|m| m.kind == MissingKind::Blob).collect();
-        assert_eq!(
-            gone.iter().map(|m| (m.id.as_str(), &m.steps[..])).collect::<Vec<_>>(),
-            [(file.as_str(), &[seq][..])]
-        );
-        assert!(!missing.iter().any(|m| m.kind == MissingKind::Record), "the record itself is whole: {missing:?}");
-    }
-
-    // The project can still be saved under another name, and the copy says the same of the file.
-    fs::create_dir_all(lab.base.join("copies")).unwrap();
-    copy_project(&project, &lab.base.join("copies"));
-    let copy = Store::open(&lab.base.join("copies/p"), OpenMode::Read).unwrap();
-    let report = fid_journal::verify_store(&copy, "record", &Default::default()).unwrap();
-    assert_eq!((report.ok(), report.complete(), report.checked.erased), (true, false, 1));
-    drop(copy);
-
-    // The removal was interrupted after the commit: the verification says so, and the command can be
-    // run again.
-    fs::write(&path, &bytes).unwrap();
-    assert_eq!(state(&lab.base), (Bool(true), Bool(false), s("0")));
-    assert_eq!(erase(Who::Human, file.as_str()).0, Outcome::Committed);
-    assert!(!path.exists());
-    assert_eq!(state(&lab.base), (Bool(true), Bool(false), s("1")));
-
-    // A file that the state uses: the timing of a study is read again whenever the project is opened.
-    lab.fixture("flow/study/valid.json", "study.json");
-    fs::create_dir_all(project.join("acceptance/store")).unwrap();
-    fs::write(project.join("acceptance/suite.json"), "{}").unwrap();
-    lab.step("accept.import_timing@1", &[("source", s("root:src/study.json"))], Who::Human);
-    let used = record_of(&entries(&project).pop().unwrap()).blobs().into_iter().next().unwrap();
-    let params = [("blob", s(fid_types::Digest::from_bytes(used).as_str())), ("reason", s("private"))];
-    let refused = send(&mut open_as(&lab.base, Who::Human), "journal.erase_blob@1", obj(&params));
-    assert_eq!(refused.error.unwrap().code, PreconditionFailed);
     fs::remove_dir_all(&lab.base).unwrap();
 }
 

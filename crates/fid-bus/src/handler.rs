@@ -659,12 +659,6 @@ pub trait PreparedFile: Send {
     fn place(self: Box<Self>) -> Result<(), BusError>;
     /// Unlinks the staged temporary file without touching the target path.
     fn discard(self: Box<Self>);
-    /// Whether the effect stays within the project's own store, as the removal of an erased blob
-    /// does (`CORE.JRN.ERASE`). Only then may a command return it that does not declare
-    /// `fs_effect: write_root`.
-    fn within_project(&self) -> bool {
-        false
-    }
 }
 
 static PREPARED_SEQ: AtomicU64 = AtomicU64::new(0);

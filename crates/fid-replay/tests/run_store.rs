@@ -18,10 +18,10 @@ use fid_journal::{
 };
 use fid_registry::State;
 use fid_replay::{
-    content_digest, replay_span, span_to_recorded_span, BusStepError, Determinism, DispatchOutput, DocState, EventBody,
-    FoldError, MemSpanSource, NeverCancel, ObservationKind, ObservationSource, RecordedOutput, RecordingSink,
-    ReplayCatalog, ReplayConfig, ReplayDispatchTable, ReplayOutcome, Requester, RunError, ScratchSink, Span,
-    SpanSource, StoreBlobSource, StoreSpanSource, Tolerance,
+    content_digest, replay_span, span_to_recorded_span, span_to_recorded_span_trusting, BusStepError, Determinism,
+    DispatchOutput, DocState, EventBody, FoldError, MemSpanSource, NeverCancel, ObservationKind, ObservationSource,
+    RecordedOutput, RecordingSink, ReplayCatalog, ReplayConfig, ReplayDispatchTable, ReplayOutcome, Requester,
+    RunError, ScratchSink, Span, SpanSource, StoreBlobSource, StoreSpanSource, Tolerance,
 };
 use fid_store::cas::PutOpts;
 use fid_store::{OpenMode, ProjectLocation, Store, Value};
@@ -258,7 +258,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
     // 3. Reopen strictly read-only (`OpenMode::Read`) and replay all 50 entries via StoreSpanSource.
     {
         let ro_store = Store::open(&proj_dir, OpenMode::Read).unwrap();
-        let span_source = StoreSpanSource::from_store(&ro_store).trusting_unrecorded();
+        let span_source = StoreSpanSource::from_store(&ro_store);
         let blob_source = StoreBlobSource::new(ro_store.blobs());
 
         assert_eq!(span_source.branch_entry_count("main").unwrap(), 50);
@@ -268,7 +268,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
         let loaded_entries = span_source.entries(&span).unwrap();
         assert_eq!(loaded_entries.len(), 50);
 
-        let rec_span = span_to_recorded_span(&loaded_entries).unwrap();
+        let rec_span = span_to_recorded_span_trusting(&loaded_entries).unwrap();
         let obs = ObservationSource::new(&rec_span, &blob_source);
 
         let mut catalog = ReplayCatalog::new();
@@ -407,7 +407,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
         assert_eq!(entries.len(), 1);
         assert!(entries[0].payload.is_none());
 
-        let rec_span = span_to_recorded_span(&entries).unwrap();
+        let rec_span = span_to_recorded_span_trusting(&entries).unwrap();
         let obs = ObservationSource::new(&rec_span, &blob_source);
         let mut catalog = ReplayCatalog::new();
         catalog.register_command(CommandId::parse("demo.set@1").unwrap(), State::Active).unwrap();
@@ -517,7 +517,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
         let pre_db_sha = hash_file(&proj_dir.join("project.db"));
         {
             let ro_store = Store::open(&proj_dir, OpenMode::Read).unwrap();
-            let span_source = StoreSpanSource::from_store(&ro_store).trusting_unrecorded();
+            let span_source = StoreSpanSource::from_store(&ro_store);
             let blob_source = StoreBlobSource::new(ro_store.blobs());
             let span = Span::new("main", 1, 3).unwrap();
             let entries = span_source.entries(&span).unwrap();
@@ -525,7 +525,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
             assert_eq!(entries[0].header.seq, 1);
             assert_eq!(entries[1].header.seq, 3);
 
-            let rec_span = span_to_recorded_span(&entries).unwrap();
+            let rec_span = span_to_recorded_span_trusting(&entries).unwrap();
             let obs = ObservationSource::new(&rec_span, &blob_source);
             let mut catalog = ReplayCatalog::new();
             catalog.register_command(CommandId::parse("demo.set@1").unwrap(), State::Active).unwrap();
@@ -865,7 +865,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
         let pre_db_sha = hash_file(&proj.join("project.db"));
         {
             let ro = Store::open(&proj, OpenMode::Read).unwrap();
-            let span_source = StoreSpanSource::from_store(&ro).trusting_unrecorded();
+            let span_source = StoreSpanSource::from_store(&ro);
             let blob_source = StoreBlobSource::new(ro.blobs());
 
             // Verify all 6 entries also satisfy UndoTree::apply.
@@ -882,7 +882,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                 let span = Span::new("main", from, to).unwrap();
 
                 let loaded_store = span_source.entries(&span).unwrap();
-                let rec_store = span_to_recorded_span(&loaded_store).unwrap();
+                let rec_store = span_to_recorded_span_trusting(&loaded_store).unwrap();
                 let obs_store = ObservationSource::new(&rec_store, &blob_source);
                 let mut sink_store = ScratchSink::new();
                 let run_store = replay_span(
@@ -906,7 +906,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
                 assert!(!obs_store.poisoned());
 
                 let loaded_mem = mem_source.entries(&span).unwrap();
-                let rec_mem = span_to_recorded_span(&loaded_mem).unwrap();
+                let rec_mem = span_to_recorded_span_trusting(&loaded_mem).unwrap();
                 let obs_mem = ObservationSource::new(&rec_mem, &blob_source);
                 let mut sink_mem = ScratchSink::new();
                 let run_mem = replay_span(
@@ -970,13 +970,13 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
         }
 
         let ro = Store::open(&proj, OpenMode::Read).unwrap();
-        let span_source = StoreSpanSource::from_store(&ro).trusting_unrecorded();
+        let span_source = StoreSpanSource::from_store(&ro);
         let blob_source = StoreBlobSource::new(ro.blobs());
         let span = Span::new("agent/fork/1", 3, 5).unwrap();
         let loaded = span_source.entries(&span).unwrap();
         assert_eq!(loaded.iter().map(|e| e.header.seq).collect::<Vec<_>>(), vec![3, 4, 5]);
 
-        let rec = span_to_recorded_span(&loaded).unwrap();
+        let rec = span_to_recorded_span_trusting(&loaded).unwrap();
         let obs = ObservationSource::new(&rec, &blob_source);
         let mut sink = ScratchSink::new();
         let run = replay_span(
@@ -1409,8 +1409,7 @@ fn ac6_only_an_entry_with_a_complete_record_replays() {
                     replay: record.clone().map(Box::new),
                 }),
             };
-            let mut req = AppendRequest::new(draft);
-            req.blobs = record.iter().flat_map(|r| r.blobs()).map(fid_canon::Digest).collect();
+            let req = AppendRequest::new(draft);
             journal.append(req).unwrap();
         }
         let ro = Store::open(&proj, OpenMode::Read).unwrap();

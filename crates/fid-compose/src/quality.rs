@@ -1,7 +1,7 @@
 //! Acceptance and comparison-study adapters at the active project head.
 //! The journal for timing records holds only a digest, count and flags.
 //! The acceptance store references private content in the project's blob store.
-use crate::observe::{self, Files};
+use crate::observe;
 use crate::sources::FreeParts;
 use fid_accept::{
     commands::Approved,
@@ -198,16 +198,12 @@ impl Adapter {
                         .replay(&bytes(field(entry, "content")?)?, &bytes(field(entry, "dispatch")?)?)
                         .map_err(|e| bad(e.code()))?;
                 }
-                // The declaration is read by its handle, which the policy checks again below.
-                let handle = text(args, "declaration").unwrap_or_default().replacen("root:", "root://", 1);
-                let approved = crate::interop::root_set(&self.roots)?;
+                let failed = |e: proto::DeclarationError| bad(&format!("{} {e:?}", e.code()));
+                let raw = proto::StudyStore::read(ctx.principal(), &self.roots, args).map_err(failed)?;
+                let result = store.declare_bytes(&raw).map_err(failed)?;
                 let blobs =
                     if publish { Some(observe::blobs(self.project.as_deref().map(|p| p.as_path()))?) } else { None };
-                let files = Files::observe(&approved, crate::interop::who(ctx), &[&handle], blobs)?;
-                let result = store
-                    .declare(ctx.principal(), &self.roots, args)
-                    .map_err(|e| bad(&format!("{} {e:?}", e.code())))?;
-                files.keep()?;
+                observe::record_file(&raw, blobs.as_ref())?;
                 let id = text(&result, "study_id").ok_or_else(|| bad("missing study id"))?;
                 let declaration = store.get(id).ok_or_else(|| bad("missing study"))?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;

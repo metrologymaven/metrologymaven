@@ -1505,19 +1505,15 @@ impl BusHandle {
             Some(b) => (b.entry.header.seq, b.entry.header.hash),
             None => (tail_seq, tail_hash),
         };
-        let mut blobs = project_blob_refs(events)?;
-        let observed = observed_blobs(&draft, &blobs);
-        let built = if observed.is_empty() && !has_record(&draft) {
+        let blobs = project_blob_refs(events)?;
+        let built = if !has_record(&draft) {
             self.build(draft, tail_seq, tail_hash, reserved)?
         } else {
             // A replay record is never the reason why a command cannot commit (D-076).
-            let fits = blobs.len().saturating_add(observed.len()) <= MAX_BLOBS;
+            let fits = blobs.len().saturating_add(source_count(&draft)) <= MAX_BLOBS;
             let whole = if fits { self.build(draft.clone(), tail_seq, tail_hash, reserved) } else { Err(no_room()) };
             match whole {
-                Ok(built) if payload_fits(&built.entry)? => {
-                    blobs.extend(observed);
-                    built
-                }
+                Ok(built) if payload_fits(&built.entry)? => built,
                 _ => {
                     limit_record(&mut draft);
                     self.build(draft, tail_seq, tail_hash, reserved)?
@@ -1636,11 +1632,12 @@ impl BusHandle {
     }
 }
 
-/// The blobs that the replay record of `draft` observed and that are not in `named`.
-fn observed_blobs(draft: &EntryDraft, named: &[Digest]) -> Vec<Digest> {
-    let DraftBody::Command(CommandDraft { replay: Some(record), .. }) = &draft.body else { return Vec::new() };
-    let named: BTreeSet<_> = named.iter().map(|d| d.0).collect();
-    record.blobs().into_iter().filter(|d| !named.contains(d)).map(Digest).collect()
+/// How many files the replay record of `draft` names.
+fn source_count(draft: &EntryDraft) -> usize {
+    match &draft.body {
+        DraftBody::Command(CommandDraft { replay: Some(record), .. }) => record.blobs().len(),
+        _ => 0,
+    }
 }
 
 fn has_record(draft: &EntryDraft) -> bool {

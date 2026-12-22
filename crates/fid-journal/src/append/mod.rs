@@ -146,6 +146,8 @@ pub const MAX_IDEMPOTENCY_RESULT_BYTES: usize = 1024 * 1024;
 pub const ROLE_PAYLOAD: &str = "payload";
 /// `entry_blobs.role` of a blob the entry references.
 pub const ROLE_REF: &str = "ref";
+/// `entry_blobs` role of a file that a command read and that only a replay needs (D-076, 11).
+pub const ROLE_SOURCE: &str = "source";
 /// `PRAGMA synchronous` value for FULL.
 pub const SYNCHRONOUS_FULL: i64 = 2;
 /// Most seconds an entry's `time.utc` may lie after the host clock.
@@ -261,7 +263,8 @@ pub(crate) fn failed(what: &str, e: impl fmt::Display) -> JournalError {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppendRequest {
     pub draft: EntryDraft,
-    /// Digests of blobs the entry references; each must already be in the blob store.
+    /// Digests of blobs that the state is read from; each must already be in the blob store. The
+    /// files that a replay record names are referenced as well, without being listed here.
     pub blobs: Vec<Digest>,
     /// If set, append only if the chain tail hash is this ([`GENESIS_PREV`] for an empty
     /// chain); otherwise `head_moved`.
@@ -1390,9 +1393,10 @@ impl Core<'_> {
                             }
                         }
                     }
-                    // A session header changes no state, so it is not the head that work on a
-                    // branch starts from.
-                    let session = matches!(header.body, HeaderBody::SessionHeader(_));
+                    // Neither a session header nor an upgrade changes the state, so neither is the
+                    // head that work on a branch starts from.
+                    let session =
+                        matches!(header.body, HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_));
                     if let Ok(bname) = BranchName::parse(&header.branch) {
                         if !session && branches.get(bname.as_str()).is_some() {
                             if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
@@ -1484,22 +1488,14 @@ impl Core<'_> {
             }
         };
         let _ = idem;
-        if blobs.len() > MAX_BLOBS {
-            return Err(JournalError::InputLimit(format!("{} referenced blobs, at most {MAX_BLOBS}", blobs.len())));
+        let count = blobs.len().saturating_add(sources_of(body).len());
+        if count > MAX_BLOBS {
+            return Err(JournalError::InputLimit(format!("{count} referenced blobs, at most {MAX_BLOBS}")));
         }
         let mut seen = BTreeSet::new();
         for d in blobs {
             if !seen.insert(d.0) {
                 return Err(JournalError::Schema(format!("blob {d} is listed twice")));
-            }
-        }
-        // A replay finds an observed file only if the entry keeps its blob (D-076).
-        if let PendingBody::Record { req, .. } = body {
-            if let DraftBody::Command(crate::CommandDraft { replay: Some(record), .. }) = &req.draft.body {
-                if let Some(d) = record.blobs().into_iter().find(|d| !seen.contains(d)) {
-                    let d = Digest(d);
-                    return Err(JournalError::Schema(format!("observed blob {d} is not referenced by the entry")));
-                }
             }
         }
         Ok(())
@@ -1673,7 +1669,8 @@ impl Core<'_> {
             return Ok(Err(e));
         }
         // Present and sound now; `Txn::commit` checks again and flushes them.
-        for d in blobs {
+        let sources = sources_of(body);
+        for d in blobs.iter().chain(&sources) {
             match txn.check_blob(&to_store(d)) {
                 Ok(()) => {}
                 Err(TxnError::DanglingBlob(m) | TxnError::CorruptBlob(m)) => {
@@ -1751,6 +1748,7 @@ impl Core<'_> {
             refs.push((ROLE_PAYLOAD, payload_digest.as_str().to_string()));
             self.at(CrashPoint::PayloadRefInserted)?;
             refs.extend(blobs.iter().map(|d| (ROLE_REF, d.to_string())));
+            refs.extend(sources.iter().map(|d| (ROLE_SOURCE, d.to_string())));
             self.at(CrashPoint::BlobRefsInserted)?;
             Ok(Staged { entry: entry_row, refs, hash: hash.to_string() })
         };
@@ -1796,6 +1794,20 @@ impl Core<'_> {
         }
         self.at(CrashPoint::SavepointReleased)?;
         Ok(Ok((Tail { seq, hash, utc: entry_utc.to_string() }, bytes)))
+    }
+}
+
+/// The files that the replay record of an entry names. Each gets a row of the role
+/// [`ROLE_SOURCE`], without which a replay would not find it.
+fn sources_of(body: &PendingBody) -> Vec<Digest> {
+    match body {
+        PendingBody::Record { req, .. } => match &req.draft.body {
+            DraftBody::Command(crate::CommandDraft { replay: Some(record), .. }) => {
+                record.blobs().into_iter().map(Digest).collect()
+            }
+            _ => Vec::new(),
+        },
+        PendingBody::Ledger(_) => Vec::new(),
     }
 }
 

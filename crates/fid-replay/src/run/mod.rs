@@ -45,6 +45,8 @@ pub use bus::{
 pub use catalog::{MigratorRegistry, MigratorTransform, ReplayCatalog, ReplayMigrator, ResolvedCommand};
 #[cfg(feature = "store")]
 pub use store_adapter::{StoreBlobSource, StoreSpanSource};
+#[cfg(feature = "test-support")]
+pub use types::span_to_recorded_span_trusting;
 pub use types::{
     entry_to_recorded_step, is_replay_engine_principal, is_w_class, payload_from_value, span_to_recorded_span,
     CallerPrincipal, CancelCheck, JournalSink, MigratorId, NeverCancel, PrincipalCheck, RecordedOutput, RecordingSink,

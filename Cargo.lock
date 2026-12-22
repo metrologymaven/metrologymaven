@@ -1434,7 +1434,6 @@ dependencies = [
  "fid-registry",
  "fid-registry-build",
  "fid-render",
- "fid-replay",
  "fid-report",
  "fid-report-forms",
  "fid-scan-cmd",
@@ -2062,6 +2061,7 @@ dependencies = [
  "libc",
  "regex",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

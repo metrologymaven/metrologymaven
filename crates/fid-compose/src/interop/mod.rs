@@ -122,13 +122,13 @@ pub(crate) struct Host {
 }
 impl Host {
     /// Records the files with these handles before the command reads them. A dry run keeps no copy.
-    pub(crate) fn files<'a>(
+    pub(crate) fn files(
         &self,
-        roots: &'a RootSet,
+        roots: &RootSet,
         principal: Principal,
         handles: &[&str],
         dry: bool,
-    ) -> Result<Files<'a>, BusError> {
+    ) -> Result<Files, BusError> {
         let store = if dry { None } else { Some(observe::blobs(self.project_root.as_deref().map(|p| p.as_path()))?) };
         Files::observe(roots, principal, handles, store)
     }
@@ -240,7 +240,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
-        files.keep()?;
+        files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

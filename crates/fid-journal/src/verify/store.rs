@@ -360,21 +360,11 @@ fn verify_result() -> CValue {
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["anchor", "checked", "complete", "from_seq", "ok"])),
+        ("required", strs(&["anchor", "checked", "from_seq", "ok"])),
         (
             "properties",
             obj([
                 ("ok", obj([("type", text("boolean")), ("description", text("True when the chain verified."))])),
-                (
-                    "complete",
-                    obj([
-                        ("type", text("boolean")),
-                        (
-                            "description",
-                            text("True when the chain verified and no payload and no blob that it names was removed."),
-                        ),
-                    ]),
-                ),
                 ("from_seq", string(SEQ, "First sequence verified; 1 for a full verification.")),
                 (
                     "anchor",
@@ -425,15 +415,21 @@ fn verify_result() -> CValue {
                 (
                     "checked",
                     object(
-                        &["blobs", "checkpoints", "entries", "erased", "not_removed", "without_payload"],
+                        &["blobs", "checkpoints", "entries", "without_payload"],
                         obj([
                             ("entries", count("Entries checked.")),
                             ("blobs", count("Distinct referenced blobs checked.")),
                             ("checkpoints", count("Checkpoints checked.")),
-                            ("erased", count("Absent blobs that an entry of journal.erase_blob@1 accounts for.")),
                             (
-                                "not_removed",
-                                count("Blobs that an entry erased and that are still there. Erase them again."),
+                                "last_checkpoint",
+                                string(SEQ, "Sequence of the last checkpoint; absent without one and after a failure."),
+                            ),
+                            (
+                                "after_checkpoint",
+                                count(
+                                    "Entries after the last checkpoint. Nothing in the project tells whether more \
+                                     followed and were removed.",
+                                ),
                             ),
                             ("without_payload", count("Entries whose payload has been removed.")),
                         ]),

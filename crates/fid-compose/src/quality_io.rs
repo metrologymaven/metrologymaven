@@ -93,7 +93,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let files = host.files(&roots, who(ctx), &[source], dry)?;
         let mut blobs = MemoryBlobs::default();
         let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
-        files.keep()?;
+        files.keep(&roots)?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

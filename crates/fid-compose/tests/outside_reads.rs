@@ -195,29 +195,6 @@ fn every_read_outside_the_wrapper_is_known() {
     assert!(stale.is_empty(), "nothing is read there any more: {stale:?}");
 }
 
-/// `journal.erase_blob@1` refuses a blob that the state is read from. (This searches `fid-compose`,
-/// which folds the state.) It knows them by the member of
-/// an event that names them (`fid_journal_cmd::STATE_MEMBERS`), so every place in `fid-compose` that
-/// reads a stored blob is listed here with that member.
-#[test]
-fn every_blob_that_the_state_is_read_from_is_known() {
-    let known =
-        [("compose.rs", "payloads, and what an inbox shows"), ("quality.rs", "content"), ("scan.rs", "blob_refs")];
-    let mut files = Vec::new();
-    let src = crates().join("fid-compose/src");
-    sources(&src, &mut files);
-    let reads = |f: &PathBuf| {
-        let text = fs::read_to_string(f).unwrap();
-        ["read_object(", "get_blob(", ".blobs().get("].iter().any(|c| text.contains(c))
-    };
-    let mut found: Vec<_> = files.iter().filter(|f| reads(f)).map(|f| f.strip_prefix(&src).unwrap()).collect();
-    found.sort();
-    assert_eq!(found, known.map(|(f, _)| Path::new(f)));
-    for (_, member) in &known[1..] {
-        assert!(fid_journal_cmd::STATE_MEMBERS.contains(member));
-    }
-}
-
 #[test]
 fn the_search_finds_what_it_should() {
     let found =
