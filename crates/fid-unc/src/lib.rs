@@ -21,6 +21,7 @@
 //! principal and the surfaces.
 
 pub mod contrib;
+pub mod model_bind;
 pub mod model_store;
 pub mod results;
 pub mod subst;

@@ -154,7 +154,7 @@ pub(crate) fn unknown(e: impl fmt::Display) -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&e.to_string()))
 }
 
-fn differs(e: impl fmt::Display) -> BusError {
+pub(crate) fn differs(e: impl fmt::Display) -> BusError {
     BusError::Conflict(ConflictReason::ExpectedDigestMismatch, Detail::new(&e.to_string()))
 }
 
@@ -198,7 +198,7 @@ fn inst_error(e: &InstError) -> BusError {
 
 /// The documents of the committed events, and those of this call.
 #[derive(Default)]
-struct Documents(RefCell<BTreeMap<Digest, Vec<u8>>>);
+pub(crate) struct Documents(RefCell<BTreeMap<Digest, Vec<u8>>>);
 
 impl ModelBlobs for Documents {
     fn put(&self, bytes: &[u8]) -> Result<BlobKey, String> {
@@ -432,13 +432,19 @@ fn result_of(bytes: &[u8]) -> Result<CValue, BusError> {
     parse_with_limits(bytes, bytes.len(), MAX_DEPTH).map_err(failed)
 }
 
+/// The models of the branch at the head of the call. Their bytes go to `blobs`.
+pub(crate) fn stored_models(view: &dyn StateView, blobs: &Documents) -> Result<ModelStore, BusError> {
+    let mut store = ModelStore::new();
+    for (at, record) in committed(view, &[CREATE_MODEL], blobs)? {
+        let event = CreateModelEvent::from_canonical_bytes(&record).map_err(|e| failed(e.0))?;
+        store.restore(&event, at, blobs).map_err(failed)?;
+    }
+    Ok(store)
+}
+
 fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Reply {
     let blobs = Documents::default();
-    let mut store = ModelStore::new();
-    for (at, record) in committed(view, &[CREATE_MODEL], &blobs)? {
-        let event = CreateModelEvent::from_canonical_bytes(&record).map_err(|e| failed(e.0))?;
-        store.restore(&event, at, &blobs).map_err(failed)?;
-    }
+    let mut store = stored_models(view, &blobs)?;
     let inputs = a.inputs();
     let files = a.files(ctx);
     let mut journal = Pending { next: view.project_events().len() as u64, events: Vec::new() };

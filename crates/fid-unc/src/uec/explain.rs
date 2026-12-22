@@ -151,11 +151,12 @@ impl Explanation {
 }
 
 /// The commands that help against each reason. `uec-fix@1` (REQ-UNC.UEC.EXPL-004) names more:
-/// `unc.bind_model@1`, `unc.list_profile@1` and `unc.propagate_auto@1` are not built yet, and a hint
-/// to a command that does not exist helps nobody.
+/// `unc.list_profile@1` and `unc.propagate_auto@1` are not built yet, and a hint to a command that does
+/// not exist helps nobody.
 pub fn fix_commands(reason: Uec0Reason) -> &'static [&'static str] {
     match reason {
-        Uec0Reason::ModelMissing | Uec0Reason::UMissing => &["unc.declare_uncertainty@1"],
+        Uec0Reason::ModelMissing => &["unc.bind_model@1", "unc.declare_uncertainty@1"],
+        Uec0Reason::UMissing => &["unc.declare_uncertainty@1"],
         Uec0Reason::InstrumentMissing => &["unc.bind_instrument_model@1"],
     }
 }

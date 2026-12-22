@@ -23,6 +23,7 @@ use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_project::{uuid_v7, ObservationSource as _, SystemSource};
 use fid_registry::{Catalogue, CommandDef};
 use fid_replay::ReplayOutcome;
+use fid_unc::model_bind::{self, BindCtx, BindError, BindingEvent, ModelBindJournal, ModelBindings};
 use fid_unc::results::{to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
 use std::cell::OnceCell;
@@ -30,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use crate::sources::ProjectParts;
-use crate::uncertainty::{branch, failed, invalid, not_now, policy, unknown};
+use crate::uncertainty::{branch, differs, failed, invalid, not_now, policy, stored_models, unknown, Documents};
 use crate::TreeSnapshot;
 
 const TRANSCRIBED: &str = "results.transcribed_result";
@@ -334,6 +335,13 @@ impl DeclareJournal for Pending {
     }
 }
 
+impl ModelBindJournal for Pending {
+    fn commit(&mut self, event: &BindingEvent) -> Result<(), String> {
+        self.0.push((event.command(), event.to_value()));
+        Ok(())
+    }
+}
+
 impl DecJournal for Pending {
     fn commit(&mut self, event: &DecEvent) -> Result<(), String> {
         self.0.push((event.command(), event.to_value()));
@@ -434,12 +442,58 @@ fn uncertainty(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Resul
     fid_unc::uec::dispatch(&mut ctx, call.id, params).map_err(|e| uec_error(&e))
 }
 
+fn bind_error(e: &BindError) -> BusError {
+    match e {
+        BindError::Project(p) => project_error(p),
+        BindError::PolicyRefused { reason } => policy(reason, e),
+        BindError::PrincipalNotHuman => policy("human_only", e),
+        BindError::ModelNotValid(_) => unknown(e),
+        BindError::DigestMismatch => differs(e),
+        BindError::BadParams { .. }
+        | BindError::InputUnmapped { .. }
+        | BindError::InputUnknown { .. }
+        | BindError::QuantityMismatch { .. }
+        | BindError::OutputUnclear { .. } => invalid(e),
+        BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
+        BindError::Journal(_) | BindError::BadEvent(_) | BindError::Internal(_) => failed(e),
+    }
+}
+
+fn new_id() -> Result<String, String> {
+    let (ms, bits) = SystemSource.draw_v7().map_err(|e| e.to_string())?;
+    uuid_v7(ms, &bits).map(|id| id.to_string()).map_err(|e| e.to_string())
+}
+
+/// `unc.bind_model@1` and `unc.adopt_model@1`.
+fn binding(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
+    let blobs = Documents::default();
+    // A model is never removed or replaced, so those at the head hold for every earlier binding.
+    let models = stored_models(call.view, &blobs)?;
+    let mut bindings = ModelBindings::default();
+    for bytes in committed(call.view, |k| [model_bind::BIND_MODEL, model_bind::ADOPT_MODEL].contains(&k))? {
+        if call.ctx.cancel().is_cancelled() {
+            // The adapter answers with the refusal of the bus.
+            return Err(failed("cancelled"));
+        }
+        let event = BindingEvent::from_canonical_bytes(&bytes).map_err(failed)?;
+        bindings.restore(&event, &models, &blobs).map_err(failed)?;
+    }
+    let mut ctx = BindCtx {
+        principal: call.ctx.principal(),
+        branch: call.branch,
+        results: call.results,
+        models: &models,
+        blobs: &blobs,
+        bindings: &mut bindings,
+        new_id: &mut new_id,
+        journal,
+    };
+    model_bind::dispatch(&mut ctx, call.id, params).map_err(|e| bind_error(&e))
+}
+
 fn decision(call: &Call<'_>, params: &CValue, journal: &mut Pending) -> Result<CValue, BusError> {
     // The ID is in the event, so a replay does not draw it again.
-    let mut new_id = || {
-        let (ms, bits) = SystemSource.draw_v7().map_err(|e| e.to_string())?;
-        uuid_v7(ms, &bits).map(|id| id.to_string()).map_err(|e| e.to_string())
-    };
+    let mut new_id = new_id;
     let mut ctx = DecCtx {
         principal: call.ctx.principal(),
         branch: call.branch,
@@ -468,8 +522,9 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec`.
+/// The three commands of `fid_unc::uec` and the two of `fid_unc::model_bind`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    wire(set, parts, model_bind::command_defs(), binding)?;
     wire(set, parts, fid_unc::uec::command_defs(), uncertainty)
 }
 

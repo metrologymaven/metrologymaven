@@ -347,3 +347,55 @@ fn an_instrument_model_is_derived_from_a_datasheet() {
     assert_eq!(refused(derive(&mut t, "example", "datasheet_example.json")).0, ErrorCode::NotFound);
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// `UNC.MODEL.BIND` on a real project: a stored model, a result of the characteristic it names, the
+/// binding, and the adoption a person gives. The model is a script's, so it is a proposal.
+#[test]
+fn a_stored_model_is_bound_to_a_characteristic_and_adopted() {
+    let base = project("unc-bind-model", &[MODEL_FILE]);
+    let plan = r#"{"$form":"qif-json/lossless@1","DiameterCharacteristicItem":{"@id":7,"Name":"Bore","CharacteristicNominalId":{"$value":1}}}"#;
+    std::fs::write(base.join("in/plan.json"), plan).unwrap();
+    // The model names the characteristic of its output; the plan calls it 7.
+    let model = String::from_utf8(read(MODEL_FILE)).unwrap().replace("DIM-1", "7");
+    std::fs::write(base.join("in/model.json"), model).unwrap();
+    let mut t = session(&base, PortKind::Cli, released());
+    done(ask(&mut t, "import.qif_json@1", &[("source", "root:in/plan.json"), ("unit", "mm")]), &Outcome::Committed);
+    let stored = done(ask(&mut t, "unc.create_model@1", &[("file", "root:in/model.json")]), &Outcome::Committed);
+    drop(t);
+
+    // Binding needs no released kernel: the model was validated when it was stored.
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| CValue::Str((*i).into())).collect());
+    let inputs = ["probe_r:7.value", "pts_noise:model", "form:model", "thermal_strain:model", "scale_err:model"];
+    let bind = |t: &mut Track, map: &[&str]| {
+        let model = CValue::Str("um:bore-ls@1.0.0".into());
+        send(t, "unc.bind_model@1", obj(&[("model", model), ("chars", list(&["7"])), ("map", list(map))]))
+    };
+    let mut t = script(&base);
+    let before = journal_headers(&base.join("p")).len();
+    let (code, why) = refused(bind(&mut t, &inputs));
+    assert_eq!(code, ErrorCode::ValidationError, "{why}");
+    assert!(why.contains("input_unmapped: tilt"), "{why}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let whole = [&inputs[..], &["tilt:model"]].concat();
+    let bound = done(bind(&mut t, &whole), &Outcome::Committed);
+    assert_eq!(text(&bound, "model_digest"), text(&stored, "digest"));
+    assert!(matches!(&bound, CValue::Obj(o) if o["model_releasable"] == CValue::Bool(false)), "{bound:?}");
+    let exact = format!("um:bore-ls@1.0.0#{}", text(&stored, "digest"));
+    let (code, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
+    assert_eq!(code, ErrorCode::PolicyRefused, "{why}");
+    drop(t);
+
+    // A person, in a session of their own. The binding came back from the journal.
+    let mut h =
+        InProcessHost::with_host(confirming_host(), PortKind::Cli, folders(&base), Composition::workspace().unwrap())
+            .unwrap();
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    let (_, why) = refused(bind(&mut t, &whole));
+    assert!(why.contains("binding_unchanged"), "{why}");
+    done(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]), &Outcome::Committed);
+    let (_, why) = refused(ask(&mut t, "unc.adopt_model@1", &[("model", &exact)]));
+    assert!(why.contains("not_a_proposal"), "{why}");
+    std::fs::remove_dir_all(base).unwrap();
+}

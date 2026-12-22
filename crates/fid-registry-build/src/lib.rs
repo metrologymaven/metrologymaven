@@ -110,7 +110,8 @@ fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
 fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     let model = fid_unc::model_store::declarations().into_iter().map(|d| d.def);
     let contrib = fid_unc::contrib::declarations().into_iter().map(|d| d.def);
-    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).collect())
+    let bind = fid_unc::model_bind::command_defs();
+    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).collect())
 }
 
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
