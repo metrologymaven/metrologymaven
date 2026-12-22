@@ -77,21 +77,38 @@ impl Parts<'_> {
     }
 }
 
-/// The streams of a compound file by name, and the class of the file under the empty name. Folders in it are
-/// an error: a Windows Installer package has none. So is any byte outside the streams that is not zero.
-pub fn streams(b: &[u8]) -> Result<BTreeMap<Vec<u16>, Vec<u8>>, String> {
-    let (out, seen) = read(b).ok_or("its streams cannot be read")?;
-    let mut hidden = b.iter().zip(&seen).enumerate().filter(|(_, (b, seen))| !**seen && **b != 0).map(|(i, _)| i);
-    match hidden.next() {
-        None => Ok(out),
-        Some(at) => Err(format!("{} bytes outside its streams are not zero, the first at {at}", hidden.count() + 1)),
+/// A compound file as it was read.
+pub struct Compound {
+    /// The streams by name, and the class of the file under the empty name.
+    pub streams: BTreeMap<Vec<u16>, Vec<u8>>,
+    /// The store of the small streams, each byte with whether a stream has it.
+    pub small: Vec<(u8, bool)>,
+    /// The first byte that is not zero and in no stream and not in that store.
+    pub outside: Option<usize>,
+}
+
+impl Compound {
+    /// What this file has outside its streams must be nothing, or what `approved` has at the same place.
+    ///
+    /// The library of Windows that WiX uses writes over old small streams without cleaning the ends of their
+    /// sectors, so remains of its own earlier tables are in every `.msi` it makes. msitools leaves none.
+    pub fn hides_nothing_new(&self, approved: &Compound) -> Result<(), String> {
+        if let Some(at) = self.outside {
+            return Err(format!("the byte at {at} is in no stream and not zero"));
+        }
+        let old = |i: usize| approved.small.get(i).map(|(b, _)| *b);
+        let new = self.small.iter().enumerate().find(|(i, (b, seen))| !seen && *b != 0 && old(*i) != Some(*b));
+        match new {
+            Some((at, _)) => {
+                Err(format!("byte {at} of its small sectors is in no stream and not in the approved file"))
+            }
+            None => Ok(()),
+        }
     }
 }
 
-type Read = (BTreeMap<Vec<u16>, Vec<u8>>, Vec<bool>);
-
-/// The streams, and which bytes of the file they and what describes them take.
-fn read(b: &[u8]) -> Option<Read> {
+/// Reads a compound file. Folders in it are an error: a Windows Installer package has none.
+pub fn read(b: &[u8]) -> Option<Compound> {
     if b.get(..8)? != [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1] {
         return None;
     }
@@ -161,7 +178,16 @@ fn read(b: &[u8]) -> Option<Read> {
             return None;
         }
     }
-    Some((out, parts.seen))
+    let mut store = Vec::new();
+    for at in small {
+        for i in at..at.checked_add(64)? {
+            store.push((*b.get(i)?, *parts.seen.get(i)?));
+            // Looked at there, and at no other place.
+            *parts.seen.get_mut(i)? = true;
+        }
+    }
+    let outside = b.iter().zip(&parts.seen).position(|(b, seen)| !seen && *b != 0);
+    Some(Compound { streams: out, small: store, outside })
 }
 
 /// MD5 (RFC 1321) as the four numbers of the table `MsiFileHash`. Not for security: Windows Installer

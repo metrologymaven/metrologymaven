@@ -40,7 +40,7 @@ pub fn programs(name: &str, package: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Di
         of_tree(untar(package)?)
     } else if name.ends_with(".msi") {
         let cabinet = || {
-            let mut streams = msi::streams(package).ok()?;
+            let mut streams = msi::read(package)?.streams;
             msi::cabinet(&streams.remove(&msi::stream_name("files.cab", false))?)
         };
         cabinet().ok_or_else(|| Differ::Unknown("not an .msi of `rel pkg-win`".into()))?
@@ -198,8 +198,10 @@ fn untar(b: &[u8]) -> Result<Tree, Differ> {
 /// the code and times of the package.
 fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     let unknown = |why: &str| Differ::Unknown(format!("not an .msi of `rel pkg-win`: {why}"));
-    let parts = |b: &[u8]| msi::streams(b).map_err(|why| unknown(&why));
-    let (mut b, mut a) = (parts(before)?, parts(after)?);
+    let parts = |b: &[u8]| msi::read(b).ok_or_else(|| unknown("its streams cannot be read"));
+    let (approved, made) = (parts(before)?, parts(after)?);
+    made.hides_nothing_new(&approved).map_err(|why| unknown(&why))?;
+    let (mut b, mut a) = (approved.streams, made.streams);
     for s in [&mut b, &mut a] {
         for name in ["\u{5}DigitalSignature", "\u{5}MsiDigitalSignatureEx"] {
             s.remove(&name.encode_utf16().collect::<Vec<_>>());
@@ -339,6 +341,7 @@ fn summaries(before: &[u8], after: &[u8]) -> Result<(), Differ> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::super::tests::{mac, windows};
+    use super::msi::Compound;
     use super::*;
 
     const TIME: u32 = 1_790_000_002;
@@ -423,7 +426,7 @@ mod tests {
     fn a_changed_installer_does_no_harm() {
         let (before, after) = (installer_file("before"), installer_file("after"));
         let content = |b: &[u8]| {
-            let s = msi::streams(b).ok()?;
+            let s = msi::read(b)?.streams;
             msi::cabinet(s.get(&msi::stream_name("files.cab", false))?)
         };
         let approved = content(&after).unwrap();
@@ -435,7 +438,7 @@ mod tests {
                 let now = content(&b).unwrap();
                 assert!(now[0] == approved[0] && now.len() == approved.len(), "{i}");
                 // What is free lies in the cabinet, the summary, or the times of the file itself.
-                let (old, new) = (msi::streams(&after).unwrap(), msi::streams(&b).unwrap());
+                let (old, new) = (msi::read(&after).unwrap().streams, msi::read(&b).unwrap().streams);
                 let summary: Vec<u16> = "\u{5}SummaryInformation".encode_utf16().collect();
                 let free = [msi::stream_name("files.cab", false), summary];
                 assert!(old.iter().all(|(name, s)| new.get(name) == Some(s) || free.contains(name)), "{i}");
@@ -451,6 +454,40 @@ mod tests {
         // Behind the last sector, and in the empty end of one.
         assert!(compare("a.msi", &before, &[&after[..], &[1]].concat()).is_err());
         assert_eq!(compare("a.msi", &before, &[&after[..], &[0]].concat()), Ok(()));
+    }
+
+    /// The library of Windows leaves remains of its own in the ends of small sectors.
+    #[test]
+    fn remains_in_an_installer_are_those_of_the_approved_one() {
+        let (before, after) = (installer_file("before"), installer_file("after"));
+        // A place that is in the store of the small streams and in none of them, by its number in the store.
+        let place = |b: &[u8], nth: usize| {
+            let free = |i: &usize| {
+                let mut c = b.to_vec();
+                c[*i] = 7;
+                let clean = Compound { small: Vec::new(), ..msi::read(b).unwrap() };
+                b[*i] == 0
+                    && msi::read(&c).is_some_and(|c| {
+                        c.streams == clean.streams && c.hides_nothing_new(&clean).is_err_and(|e| e.contains("small"))
+                    })
+            };
+            (512..b.len()).filter(free).nth(nth).unwrap()
+        };
+        let with = |b: &[u8], nth: usize, value: u8| {
+            let mut c = b.to_vec();
+            c[place(b, nth)] = value;
+            c
+        };
+        assert_eq!(compare("a.msi", &with(&before, 3, 7), &with(&after, 3, 7)), Ok(()));
+        // Windows may have written over them.
+        assert_eq!(compare("a.msi", &with(&before, 3, 7), &after), Ok(()));
+        for (b, a) in [
+            (before.clone(), with(&after, 3, 7)),
+            (with(&before, 3, 8), with(&after, 3, 7)),
+            (with(&before, 4, 7), with(&after, 3, 7)),
+        ] {
+            assert!(matches!(compare("a.msi", &b, &a), Err(Differ::Unknown(_))));
+        }
     }
 
     #[test]

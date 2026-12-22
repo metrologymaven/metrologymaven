@@ -132,6 +132,8 @@ pub fn macos_answer(out: &str, wanted: &Wanted) -> Result<(), String> {
 fn run(program: &str, arguments: &[&str], file: &Path) -> Result<(bool, String), String> {
     let mut c = Command::new(program);
     c.args(arguments).env("OS_CHECK_FILE", file).env("LC_ALL", "C");
+    // Set by PowerShell 7 for itself; with it Windows PowerShell does not find its own commands.
+    c.env_remove("PSModulePath");
     let o = c.output().map_err(|e| format!("{program}: {e}"))?;
     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     Ok((o.status.success(), text))

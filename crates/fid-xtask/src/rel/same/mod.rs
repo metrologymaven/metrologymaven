@@ -23,7 +23,8 @@
 //! | `.rpm` | lead, header, payload | the signature header |
 //! | `.dmg`, `.pkg` | **not proven**: these are refused | |
 //!
-//! An `.msi` with a byte outside its streams that is not zero is refused.
+//! An `.msi` with a byte outside its streams that is not zero is refused, unless the approved one has the same
+//! at the same place among its small streams: the library of Windows leaves remains of its own tables there.
 //!
 //! What this does not look into is the signature itself: that it is good is for the tools of the system.
 
