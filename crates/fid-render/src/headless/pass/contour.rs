@@ -11,6 +11,8 @@ struct Uniform {
 
 /// The side of a tile in pixels, as in the shader.
 const TILE: u32 = 16;
+/// Holds the bits of a mark and the breadth of a band.
+const MARK: g::TextureFormat = g::TextureFormat::R16Uint;
 
 pub(super) fn render(ctx: &mut PassContext<'_>, bodies: &[u32], step: [f32; 2]) {
     if bodies.is_empty() {
@@ -36,20 +38,20 @@ pub(super) fn render(ctx: &mut PassContext<'_>, bodies: &[u32], step: [f32; 2]) 
         contents: bytemuck::cast_slice(bodies),
         usage: g::BufferUsages::STORAGE,
     });
-    let scratch = |width, height| {
+    let scratch = |width, height, format| {
         let texture = d.create_texture(&g::TextureDescriptor {
             label: Some("contour marks"),
             size: g::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: g::TextureDimension::D2,
-            format: g::TextureFormat::R8Uint,
+            format,
             usage: g::TextureUsages::TEXTURE_BINDING | g::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
         texture.create_view(&Default::default())
     };
-    let (marks, tiles) = (scratch(w, h), scratch(w.div_ceil(TILE), h.div_ceil(TILE)));
+    let (marks, tiles) = (scratch(w, h, MARK), scratch(w.div_ceil(TILE), h.div_ceil(TILE), g::TextureFormat::R8Uint));
     let texture = |binding, t| g::BindGroupEntry { binding, resource: g::BindingResource::TextureView(t) };
     let uniform = g::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() };
     let marking = [
@@ -57,14 +59,19 @@ pub(super) fn render(ctx: &mut PassContext<'_>, bodies: &[u32], step: [f32; 2]) 
         texture(1, ctx.targets.depth_view()),
         texture(2, ctx.targets.id_view()),
         g::BindGroupEntry { binding: 3, resource: bodies.as_entire_binding() },
+        texture(6, ctx.targets.colour_view()),
     ];
     let line = output(ctx.targets.colour_format(), Some(g::BlendState::PREMULTIPLIED_ALPHA_BLENDING));
     let colour = ctx.targets.colour_view();
-    let mask = output(g::TextureFormat::R8Uint, None);
     let tiling = [uniform.clone(), texture(4, &marks)];
     let passes = [
-        ("mark", mask.clone(), &marking[..], transparency::clear(&marks, g::Color::TRANSPARENT)),
-        ("tile", mask, &tiling[..], transparency::clear(&tiles, g::Color::TRANSPARENT)),
+        ("mark", output(MARK, None), &marking[..], transparency::clear(&marks, g::Color::TRANSPARENT)),
+        (
+            "tile",
+            output(g::TextureFormat::R8Uint, None),
+            &tiling[..],
+            transparency::clear(&tiles, g::Color::TRANSPARENT),
+        ),
         ("line", line, &[uniform, texture(4, &marks), texture(5, &tiles)][..], attachment(colour)),
     ];
     for (entry, target, entries, into) in passes {

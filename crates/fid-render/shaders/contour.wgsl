@@ -17,11 +17,18 @@ struct Contour {
 // One pixel for each tile of marks: whether any of them is an end. Most of a picture is far from any
 // end, and its pixels look no further.
 @group(0) @binding(5) var tiles: texture_2d<u32>;
+@group(0) @binding(6) var colours: texture_2d<f32>;
 // More than twice the widest line, so that a line reaches two tiles along an axis at most.
 const TILE:i32=16;
 
 // Bits of a mark: the surface ends towards +x, -x, +y, -y; the pixel belongs to a body with a contour.
+// Above them stands how many pixels the colour of the end goes on inwards.
 const OWN:u32=16u;
+const BAND:u32=5u;
+// Colours whose hues differ by more in a channel belong to different values. A pixel that is darker
+// than this, as on the outline of a round body or in a hatching, tells no hue.
+const OTHER:f32=0.15;
+const DARK:f32=0.12;
 // A line takes at most one part in so many of a strip.
 const SHARE:f32=6.;
 
@@ -58,6 +65,26 @@ fn is_body(id:u32)->bool{
     }
     return lo<arrayLength(&bodies) && bodies[lo]==id;
 }
+// The hue in xyz, and whether there is one.
+fn hue(p:vec2i)->vec4f{
+    let c=textureLoad(colours,p,0).rgb;
+    let most=max(c.r,max(c.g,c.b));
+    if(most<DARK){return vec4f(0.);}
+    return vec4f(c/most,1.);
+}
+// How many pixels from p on along a way have one hue, up to `most`.
+fn band(p:vec2i,way:vec2i,most:i32)->i32{
+    var own=vec4f(0.);
+    for(var i=0;i<most;i++){
+        let q=p+way*i;
+        if(!within(q)){return most;}
+        let here=hue(q);
+        if(here.w==0.){continue;}
+        if(own.w==0.){own=here;}
+        if(any(abs(here.xyz-own.xyz)>vec3f(OTHER))){return i;}
+    }
+    return most;
+}
 @fragment fn mark(@builtin(position) pos:vec4f)->@location(0) u32{
     let p=vec2i(pos.xy);
     let here=at(p);
@@ -66,8 +93,14 @@ fn is_body(id:u32)->bool{
     if(ends(p,here,vec2i(-1,0))){m|=2u;}
     if(ends(p,here,vec2i(0,1))){m|=4u;}
     if(ends(p,here,vec2i(0,-1))){m|=8u;}
+    let most=i32(ceil(contour.size.z*SHARE));
+    var strip=most;
+    if((m&1u)!=0u){strip=min(strip,band(p,vec2i(-1,0),most));}
+    if((m&2u)!=0u){strip=min(strip,band(p,vec2i(1,0),most));}
+    if((m&4u)!=0u){strip=min(strip,band(p,vec2i(0,-1),most));}
+    if((m&8u)!=0u){strip=min(strip,band(p,vec2i(0,1),most));}
     if(is_body(textureLoad(ids,p,0).x)){m|=OWN;}
-    return m;
+    return m|(u32(strip)<<BAND);
 }
 
 @fragment fn tile(@builtin(position) pos:vec4f)->@location(0) u32{
@@ -131,8 +164,9 @@ fn breadth(p:vec2i,way:vec2i,most:i32)->i32{
             if(!within(q) || width-far<=cover){continue;}
             let m=mark_at(q);
             if((m&15u)==0u || !joined(p,q)){continue;}
-            // On a narrow strip the line leaves most of it to its colours, which are the data.
-            var strip=most;
+            // On a narrow strip, or a narrow band of one colour, the line leaves most of it to its
+            // colours, which are the data.
+            var strip=i32(m>>BAND);
             for(var i=0u;i<4u;i++){
                 if((m&(1u<<i))!=0u){strip=min(strip,breadth(q,-ways[i],most));}
             }

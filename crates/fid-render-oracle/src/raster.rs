@@ -572,6 +572,25 @@ fn contours(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image)
         let end = (0..most).find(|&i| place(step(p, at(i + 1))).is_none() || apart(step(p, at(i)), k));
         end.filter(|i| place(step(p, at(i + 1))).is_some()).map_or(most, |i| i + 1)
     };
+    // Colours whose hues differ by more than this in a channel are different values. A dark pixel, as on
+    // the outline of a round body or in a hatching, tells no hue.
+    let hue = |i: usize| {
+        let c = image.rgba[i].map(linear);
+        let most = c[0].max(c[1]).max(c[2]);
+        (most >= 0.12).then(|| [c[0] / most, c[1] / most, c[2] / most])
+    };
+    let band = |p: [i64; 2], k: usize| {
+        let mut own: Option<[f64; 3]> = None;
+        for i in 0..most {
+            let Some(at) = place(step(p, WAYS[k].map(|v| v * i))) else { return most };
+            let Some(here) = hue(at) else { continue };
+            let own = *own.get_or_insert(here);
+            if (0..3).any(|c| (here[c] - own[c]).abs() > 0.15) {
+                return i;
+            }
+        }
+        most
+    };
     let reach = width.ceil() as i64 - 1;
     let mut lines = Vec::new();
     for (i, p) in all.enumerate().filter(|(i, _)| bodies.contains(&image.ids[*i][0])) {
@@ -583,8 +602,10 @@ fn contours(map: &CameraMap, scene: &Scene, view: &ViewState, image: &mut Image)
                 if !joined(p, q) {
                     continue;
                 }
-                // A line takes at most a sixth of a strip of surface: the rest shows the data.
-                let strip = (0..4).filter(|&k| m[k]).map(|k| breadth(q, k ^ 1)).fold(most, i64::min);
+                // A line takes at most a sixth of a strip of surface, or of a band of one colour on it: the
+                // rest shows the data.
+                let strip =
+                    (0..4).filter(|&k| m[k]).map(|k| breadth(q, k ^ 1).min(band(q, k ^ 1))).fold(most, i64::min);
                 cover = cover.max(width.min(strip as f64 / 6.) - (dx as f64).hypot(dy as f64));
             }
         }

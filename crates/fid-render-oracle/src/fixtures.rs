@@ -218,8 +218,24 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
                 scene.meshes.push(plate);
             }
             scene.meshes.extend(steps(-1.7, -1.9, 4.93 / 480.));
+            // One value on a rim of two pixels keeps its colour, and on one of twenty it has a line.
+            for (id, x, wide) in [(19, 34., 2.), (20, 104., 20.)] {
+                let mut plate = plane(id, -1.7, [0.; 3]);
+                let at = |x: f64, y: f64| Vertex::at([x, y, -1.7], [0., 0., 1.]);
+                let corners = |from: f64, to: f64| [(from, -205.), (to, -205.), (to, -165.), (from, -165.)];
+                let all = corners(x, x + 40.).into_iter().chain(corners(x - wide, x));
+                plate.vertices = all.map(|(x, y)| at(x * 4.93 / 480., y * 4.93 / 480.)).collect();
+                let rim = plate.triangles.clone().into_iter().map(|t| Triangle {
+                    id: [id, t.id[1] + 2],
+                    corners: t.corners.map(|c| c + 4),
+                    ..t
+                });
+                plate.triangles.extend(rim);
+                scene.meshes.push(plate);
+            }
             for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
-                (t.paint, t.colour) = (Paint::Flat, [0.91; 3]);
+                let rim = t.id[0] > 18 && t.id[1] > 1;
+                (t.paint, t.colour) = (Paint::Flat, if rim { [0.6, 0.02, 0.02] } else { [0.91; 3] });
             }
         }
         // Lines of a nominal shape on a ball: one that lies on it, one that lies too far away, one
