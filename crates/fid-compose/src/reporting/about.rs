@@ -589,8 +589,15 @@ pub(super) fn add(
     let mut first = comparisons.first();
     first.extend(left_out::lines(&data.left_out, true));
     first.extend(first_facts(&data.values, &data.files));
-    let undecided =
-        |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
+    let undecided = |what| {
+        if crate::decisions::has_uncertainties(view) {
+            return format!(
+                "The project has uncertainties for its values that this report does not use yet: \"not evaluated\" \
+                 means not in this report. So it does not decide whether a {what} conforms."
+            );
+        }
+        format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.")
+    };
     first.push(match (known, comparisons.all.is_empty()) {
         (false, true) if data.left_out.is_empty() => "This project has no results.".to_owned(),
         (false, true) => {

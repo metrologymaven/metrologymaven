@@ -1011,3 +1011,21 @@ fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
     assert_eq!(export(&clean, &over), ["same-not-in-report.csv"]);
     assert!(list.is_file());
 }
+
+/// Once somebody has given the project an uncertainty, no report says that there is none.
+#[test]
+fn an_uncertainty_of_the_project_is_not_denied() {
+    let pc = Computer::new("declared");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let said = "Uncertainty was not evaluated, so";
+    let first = |name: &str| {
+        let [pdf, html, ..] = all_formats(&pc, &new_report(&pc), name);
+        [pdf.1, html.1]
+    };
+    assert!(first("before").iter().all(|shown| shown.contains(said)));
+    pc.done(&["unc", "declare-uncertainty", "--char", "C1", "--U", "0.004", "--unit", "mm", "--source", "Gauge study"]);
+    for shown in first("after") {
+        assert!(!shown.contains(said) && shown.contains("uncertainties for its values that this report"), "{shown}");
+    }
+}

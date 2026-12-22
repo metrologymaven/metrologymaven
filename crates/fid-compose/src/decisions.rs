@@ -621,6 +621,11 @@ fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u
         .collect()
 }
 
+/// Whether somebody declared an uncertainty in this project, or attached a calculated one to a result.
+pub(crate) fn has_uncertainties(view: &dyn StateView) -> bool {
+    view.project_events().iter().any(|(_, e)| [DECLARE_UNCERTAINTY, PROPAGATE_COMMIT].contains(&e.type_id().as_str()))
+}
+
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
     // Each statement is built again from the values as they were declared.
     let events = committed(view, |kind| kind == DECLARE_UNCERTAINTY)?;
