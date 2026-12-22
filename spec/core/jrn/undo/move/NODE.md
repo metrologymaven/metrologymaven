@@ -42,6 +42,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **REQ-CORE.JRN.UNDO.MOVE-006** If an undo would move the head across an entry of a command declared `not_undoable`, then the journal shall return `precondition` with reason `not_undoable` and commit nothing.
 - **REQ-CORE.JRN.UNDO.MOVE-007** `journal.undo@1` and `journal.redo@1` shall be side-effect class W2, and `journal.show_undo_tree@1` class R0, returning the tree from a given state to a depth of at most 1,000 nodes per call.
 - **REQ-CORE.JRN.UNDO.MOVE-008** When undo or redo runs with `steps` n (1 to 100), the journal shall move n states in one `head_move` entry, refusing the whole move if any barrier lies on the path.
+- **REQ-CORE.JRN.UNDO.MOVE-009** When undo or redo without a named child counts its steps, the journal shall not count a state of a W1 command whose only effect is a file in an export root.
 
 ## Acceptance criteria
 
@@ -50,6 +51,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **AC-3** Given a head with children visited in order a then b, when redo runs without a child, then the head moves to b.
 - **AC-4** (error path) Given fixture `fixtures/core/jrn/undo/move/released` (s2 is a W3 release), when undo is asked to cross s2, then `precondition` / `released_record` and nothing is journaled; the same for a `not_undoable` test command with reason `not_undoable`.
 - **AC-5** (replay) Given the journal of AC-1 and AC-2 reopened in a new session, then the undo tree and head are identical, and exact replay is `IDENTICAL`.
+- **AC-6** (MOVE-009) Given an import followed by two exports, when undo runs with one step, then the head is the state before the import; when redo runs with one step, then the head is the import.
 
 ## Design
 
@@ -77,6 +79,8 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - An agent's undo on its own branch stays W2 and is routed to the agent branch by `CORE.BUS.ROUTE`.
 - On the bus since 2026-12-15: the three commands are in the registry manifest, the commit stage writes the `head_move` entry (`CORE.BUS.PIPE.STAGE` REQ-014), and `fid-compose` shows the project at the new head (`AUTO.SURF.COMPOSE` REQ-024, AC-16).
 - Build (2026-12-15): the bus names the newest entry of a branch as the logical parent, whatever its kind. A session header and a principal upgrade therefore stand for the state before them in the undo tree; before, the first command after one was refused as tampered. A journal of more than 1,000,000 entries is refused with `validation/input_limit`; before, the reader stopped after 100,001 entries without saying so, and would have moved a head that was not the head. Only undo, redo and the tree have this limit: where a head is, `head_path` reads from the moves of the branch and the entries that lead to it. An entry without a state whose logical parent is no entry, or is not at the head of its branch, is refused as tampered.
+
+- Exports (2026-12-22): an export was `not_undoable`, so nothing before the first exported report could be undone. An export changes nothing in the project, so it is declared `head_move` and is not counted (REQ-009). Its file stays where it is, and its entry stays in the journal.
 
 ## Children
 

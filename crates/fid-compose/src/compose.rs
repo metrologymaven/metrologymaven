@@ -67,7 +67,7 @@ use fid_project::{
 };
 use fid_project_cmd::tree::TreeState;
 use fid_registry::manifest::ManifestInForce;
-use fid_registry::{Catalogue, CommandDef, ContextTypes, PredContext, Undo};
+use fid_registry::{Catalogue, CommandDef, ContextTypes, FsEffect, PredContext, Undo};
 use fid_store::{OpenMode, ProjectLocation, Store};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -519,7 +519,14 @@ impl Composition {
             .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
             .map(|(id, _)| id.clone())
             .collect();
-        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
+        // What only writes a file to an export folder changes nothing in the project.
+        let exports = self
+            .defs
+            .iter()
+            .filter(|(_, def)| def.side_effect == fid_types::SideEffect::W1 && def.fs_effect == FsEffect::WriteRoot)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable, exports });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
         // `journal.verify_chain@1` can name it.
@@ -1017,6 +1024,8 @@ struct History {
     seen: Mutex<Option<(Option<String>, Branches)>>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
+    /// The commands that an undo passes over without counting them.
+    exports: BTreeSet<String>,
 }
 
 impl fid_inbox::EntrySource for History {
@@ -1066,7 +1075,9 @@ impl BranchSource for History {
 
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
-        undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
+        let tree =
+            undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))?;
+        Ok(tree.pass_over(|command| self.exports.contains(command)))
     }
 
     /// Every session works on this branch.

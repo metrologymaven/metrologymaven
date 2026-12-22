@@ -562,3 +562,42 @@ fn command_defs_match_spec_contract() {
     assert_eq!(defs[2].id, SHOW_UNDO_TREE);
     assert_eq!(defs[2].side_effect, SideEffect::R0);
 }
+
+/// AC-6 (REQ-009): what only wrote a file is passed over and not counted, in both directions.
+#[test]
+fn ac6_exports_are_passed_over() {
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    let entry = |n: u8, command: &str, class| UndoEntry {
+        seq: u64::from(n),
+        hash: hash(n),
+        branch: "main".into(),
+        logical_parent: (n > 1).then(|| hash(n - 1)),
+        kind: UndoEntryKind::Command { command: command.into(), major: 1, class, undoable: true },
+    };
+    let (work, file) = (SideEffect::W2, SideEffect::W1);
+    let entries = [
+        entry(1, "t.write", work),
+        entry(2, "t.import", work),
+        entry(3, "t.export", file),
+        entry(4, "t.export", file),
+        entry(5, "t.write", work),
+        entry(6, "t.export", file),
+    ];
+    let mut tree = UndoTree::fold(&entries).unwrap().pass_over(|command| command == "t.export@1");
+    assert_eq!(tree.plan_undo("main", 1).unwrap().to, hash(4));
+    assert_eq!(tree.plan_undo("main", 2).unwrap().to, hash(1));
+    // Only a command that the caller names is passed over.
+    assert_eq!(UndoTree::fold(&entries).unwrap().plan_undo("main", 2).unwrap().to, hash(4));
+
+    let moved = UndoEntry {
+        seq: 7,
+        hash: hash(7),
+        branch: "main".into(),
+        logical_parent: Some(hash(1)),
+        kind: UndoEntryKind::HeadMove { from: hash(6), to: hash(1) },
+    };
+    tree.apply(&moved).unwrap();
+    assert_eq!(tree.plan_redo("main", None, 1).unwrap().to, hash(2));
+    assert_eq!(tree.plan_redo("main", None, 2).unwrap().to, hash(5));
+    assert_eq!(tree.plan_redo("main", None, 3).unwrap_err().bus_code(), ("precondition", "nothing_to_redo"));
+}

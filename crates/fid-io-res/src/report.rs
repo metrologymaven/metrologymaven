@@ -722,7 +722,7 @@ pub fn command_def_value() -> CValue {
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
-        ("undo", text("not_undoable")),
+        ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
         ("effects", strs([COMMAND])),
         ("algorithms", CValue::Arr(Vec::new())),

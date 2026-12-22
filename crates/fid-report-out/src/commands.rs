@@ -90,7 +90,7 @@ fn export(id: &str, title: &str, description: &str, extension: &str) -> Result<C
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
-        ("undo", text("not_undoable")),
+        ("undo", text("head_move")),
         ("preconditions", strings(&[])),
         ("effects", strings(&[id])),
         ("algorithms", strings(&[])),

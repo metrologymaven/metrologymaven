@@ -275,6 +275,8 @@ pub struct UndoNode {
     pub command: String,
     pub class: SideEffect,
     pub undoable: bool,
+    /// Undo and redo pass over this state without counting it ([`UndoTree::pass_over`]).
+    pub passed_over: bool,
     pub seq: u64,
 }
 
@@ -406,6 +408,7 @@ impl UndoTree {
                     command: format!("{command}@{major}"),
                     class: *class,
                     undoable: *undoable,
+                    passed_over: false,
                     seq: entry.seq,
                 };
                 self.nodes.insert(entry.hash, node);
@@ -494,6 +497,16 @@ impl UndoTree {
         self.nodes.len()
     }
 
+    /// Marks the W1 commands (`name@major`) that `is_export` names. They write a file and change nothing in
+    /// the project, so undo and redo go over them on the way and do not count them (`REQ-009`). One that is
+    /// declared `not_undoable` stays a barrier.
+    pub fn pass_over(mut self, is_export: impl Fn(&str) -> bool) -> Self {
+        for node in self.nodes.values_mut() {
+            node.passed_over = node.class == SideEffect::W1 && node.undoable && is_export(&node.command);
+        }
+        self
+    }
+
     /// Plans `journal.undo@1` on `branch` for `steps` (`1..=100`, default `1`).
     ///
     /// Checks every crossed state before returning (all-or-nothing, `REQ-005`, `REQ-006`, `REQ-008`).
@@ -501,7 +514,8 @@ impl UndoTree {
         check_steps(steps)?;
         let start = self.head(branch).ok_or_else(|| UndoError::UnknownBranch(branch.to_string()))?;
         let mut cur = start;
-        for _ in 0..steps {
+        let mut left = steps;
+        while left > 0 {
             let node = self.nodes.get(&cur).ok_or(UndoError::UnknownState(cur))?;
             // Barrier checks (REQ-005, REQ-006): check W3 first, then not_undoable.
             if node.class == SideEffect::W3 {
@@ -513,6 +527,7 @@ impl UndoTree {
             let Some(parent) = node.parent else {
                 return Err(UndoError::NothingToUndo(format!("nothing to undo: {cur} is the first state")));
             };
+            left -= u32::from(!node.passed_over);
             cur = parent;
         }
         Ok(HeadMovedEvent { branch: branch.to_string(), from: start, to: cur })
@@ -524,10 +539,13 @@ impl UndoTree {
         check_steps(steps)?;
         let start = self.head(branch).ok_or_else(|| UndoError::UnknownBranch(branch.to_string()))?;
         let mut cur = start;
-        for step in 0..steps {
+        let mut child = child;
+        let mut left = steps;
+        while left > 0 {
             let node = self.nodes.get(&cur).ok_or(UndoError::UnknownState(cur))?;
-            let next = if step == 0 {
-                if let Some(want) = child {
+            let named = child.take();
+            let next = match named {
+                Some(want) => {
                     if !self.nodes.contains_key(&want) {
                         return Err(UndoError::UnknownState(want));
                     }
@@ -537,12 +555,12 @@ impl UndoTree {
                         )));
                     }
                     want
-                } else {
-                    self.pick_most_recent_child(node)?
                 }
-            } else {
-                self.pick_most_recent_child(node)?
+                None => self.pick_most_recent_child(node)?,
             };
+            // A state that the caller names counts, whatever it is.
+            let passed_over = named.is_none() && self.nodes.get(&next).is_some_and(|n| n.passed_over);
+            left -= u32::from(!passed_over);
             cur = next;
         }
         Ok(HeadMovedEvent { branch: branch.to_string(), from: start, to: cur })
