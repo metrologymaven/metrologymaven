@@ -78,6 +78,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 ## Open questions
 
 - VIZ.OVERLAY also lists `view.add_label`; proposed boundary: VIZ's label command places and styles the visual label for any element, and for deviation labels it references this element rather than reading values itself. Confirm when VIZ.OVERLAY is expanded.
+- As built: a label holds its anchor with the frame, the value in metres, `quantity` (`deviation` or `thickness`), the source with its digest, `edge_limited`, and what must be shown with the value, such as that points were left out. A drawing or a report reads it with `Project::label` and `Project::labels` (`fid-scan-cmd`, type `Label`) and never from a field. Creating and reopening over the project bus is tested in `crates/fid-compose/tests/scan_cad.rs`.
 - Partly built (2026-12-22, `fid-scan-cmd` module `label`): labels on fields and extremes, AC-1 to AC-5. REQ-002 (a label on a comparison point) is tested in `fid-scan-cpt`, whose commands are not composed yet, and a recompute (AC-3) runs only in the library, so the leaf is not marked built.
 
 ## Children
