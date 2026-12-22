@@ -94,6 +94,12 @@ pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Optio
     let file = roots.resolve_import(principal, source.ok_or("colmap_required")?).map_err(|e| e.code())?;
     map::load_user_map(file.file).map_err(|e| e.code().into())
 }
+/// Headers under which tables state their units.
+fn is_unit_header(header: &str) -> bool {
+    const NAMES: [&str; 9] =
+        ["unit", "units", "uom", "einheit", "einheiten", "unit\u{e9}", "unite", "unidad", "unit\u{e0}"];
+    NAMES.contains(&header.trim().to_lowercase().as_str())
+}
 pub fn import(
     bytes: &[u8],
     map: Option<&ColumnMap>,
@@ -142,6 +148,19 @@ pub fn import(
             slots.push((c, pos))
         }
     }
+    let read = |i: usize| slots.iter().any(|(_, pos)| *pos == i);
+    let unread: Vec<_> =
+        hdr.iter().enumerate().filter(|(i, h)| !read(*i) && !h.trim().is_empty()).map(|(_, h)| *h).collect();
+    let unit_place = match unread.iter().find(|h| is_unit_header(h)) {
+        _ if slots.iter().any(|(c, _)| c.field == Field::Unit) => UnitPlace::Read,
+        Some(header) => UnitPlace::Unread(header.chars().take(100).collect()),
+        None => UnitPlace::None,
+    };
+    if !unread.is_empty() {
+        let names: Vec<String> = unread.iter().take(20).map(|h| h.chars().take(100).collect()).collect();
+        let more = if unread.len() > names.len() { ", ..." } else { "" };
+        warnings.push(("columns_not_read", format!("{}{more}", names.join(", "))));
+    }
     let mut dropped = vec![];
     let mut values = vec![];
     let mut normalized = 0;
@@ -161,7 +180,8 @@ pub fn import(
                     )
                 };
                 let Some(raw) = row.cells.get(&i).filter(|s| !s.trim().is_empty()) else {
-                    if c.required {
+                    // A unit that the caller gives is for exactly these rows.
+                    if c.required && !(c.field == Field::Unit && input.unit.is_some()) {
                         return Err(fail());
                     }
                     continue;
@@ -202,7 +222,7 @@ pub fn import(
             Err(e) => return Err(e),
         }
     }
-    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![])?;
+    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], &unit_place)?;
     batch.map = Some(map.identity().to_cvalue());
     batch.dropped = dropped;
     batch.warnings.splice(..0, warnings);

@@ -32,6 +32,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
 pub type Warning = (&'static str, String);
+/// Where a file states its units, as far as the import can see.
+pub(crate) enum UnitPlace {
+    /// In a place that the import reads.
+    Read,
+    /// In no place that is known.
+    None,
+    /// By its header in this column, which the map does not name.
+    Unread(String),
+}
 #[derive(Debug)]
 pub struct Batch {
     pub transcription: Transcription,
@@ -83,34 +92,53 @@ fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
 }
 impl Input<'_> {
     /// The rows with their units, how many got the caller's, and what to warn about
-    /// (REQ-IO.RES.TRANS.MODEL-008 to 011).
-    fn units(&self, rows: &[SourceRow]) -> Result<(Vec<SourceRow>, Option<usize>, Vec<Warning>)> {
+    /// (REQ-IO.RES.TRANS.MODEL-008 to 011). `place` says where the file could have stated a unit.
+    fn units(&self, rows: &[SourceRow], place: &UnitPlace) -> Result<(Vec<SourceRow>, Option<usize>, Vec<Warning>)> {
         let mut rows = rows.to_vec();
         let total = rows.len();
         let mut without = 0;
         for row in &mut rows {
-            if row.unit.as_ref().is_some_and(|u| !u.trim().is_empty()) {
-                continue;
+            row.unit = row.unit.take().filter(|u| !u.trim().is_empty());
+            if row.unit.is_none() {
+                without += 1;
+                row.unit = self.unit.map(str::to_owned);
+                row.unit_given = self.unit.is_some();
             }
-            without += 1;
-            row.unit = self.unit.map(str::to_owned);
-            row.unit_given = self.unit.is_some();
         }
-        match self.unit {
-            Some(unit) if without == 0 && !rows.iter().any(|r| r.unit.as_deref() == Some(unit)) => Err(Error {
-                code: "unit_unused",
-                at: String::new(),
-                column: format!(
-                    "every row states its unit and none is in {unit}; the unit given here is only for rows without \
-                     one, and a value is never converted by it"
+        let refused = |code, column: String| Err(Error { code, at: String::new(), column });
+        match (self.unit, place) {
+            (Some(unit), UnitPlace::Unread(column)) if without > 0 => refused(
+                "unit_column_unread",
+                format!(
+                    "the file has a column {column:?} that the map does not read; add it to the map as the unit, or its \
+                     values would be taken for {unit}"
                 ),
-            }),
-            Some(_) => Ok((rows, Some(without), Vec::new())),
-            None if without == 0 => Ok((rows, None, Vec::new())),
-            None => {
+            ),
+            (Some(unit), _)
+                if total > 0 && without == 0 && !rows.iter().any(|r| r.unit.as_deref().map(str::trim) == Some(unit)) =>
+            {
+                refused(
+                    "unit_unused",
+                    format!(
+                        "every row states its unit and none is in {unit}; the unit given here is only for rows without \
+                         one, and a value is never converted by it"
+                    ),
+                )
+            }
+            (Some(_), _) => Ok((rows, Some(without), Vec::new())),
+            (None, _) if without == 0 => Ok((rows, None, Vec::new())),
+            (None, _) => {
+                let why = match place {
+                    UnitPlace::Unread(column) => {
+                        format!("the map does not read the column {column:?} of the file; undo this import and add it")
+                    }
+                    UnitPlace::Read | UnitPlace::None => {
+                        "the file states none; if you know it, undo this import and repeat it with `unit`".to_owned()
+                    }
+                };
                 let text = format!(
-                    "{without} of {total} results have no unit in the file; they are kept without one and are not \
-                     compared or averaged; import the file with a unit if you know it"
+                    "{without} of {total} results have no unit and are not compared or averaged: {why}, or leave them \
+                     as they are"
                 );
                 Ok((rows, None, vec![("unit_not_stated", text)]))
             }
@@ -135,6 +163,7 @@ impl Input<'_> {
         software: Option<&str>,
         rows: &[SourceRow],
         raw: Vec<SourceText>,
+        place: &UnitPlace,
     ) -> Result<Batch> {
         let software = software.or(self.software).filter(|s| !s.trim().is_empty()).ok_or("source_software_required")?;
         let source = SourceInfo {
@@ -147,7 +176,7 @@ impl Input<'_> {
         let mut replay = ReplaySource::new(vec![]);
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
-        let (rows, units_filled, warnings) = self.units(rows)?;
+        let (rows, units_filled, warnings) = self.units(rows, place)?;
         let transcription = transcribe_with_fields(&rows, &source, &ids, raw).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));

@@ -28,6 +28,8 @@ pub struct ResultRow {
     pub(crate) source_occurrence: Option<u32>,
     // When the result came into the project. It is no time of measurement.
     pub(crate) recorded_at: Option<String>,
+    // The unit is not that of the source; the caller of the import gave it.
+    pub(crate) unit_given: bool,
     // Raw field strings cannot attest that a GD&T record is signed off.
     gdt: Option<crate::ilabel::Interpretation>,
 }
@@ -41,12 +43,19 @@ impl ResultRow {
             gdt: None,
             source_occurrence: None,
             recorded_at: None,
+            unit_given: false,
         }
     }
 
     /// Attach the original reading number within an imported historical series.
     pub fn with_source_occurrence(mut self, n: u32) -> Self {
         self.source_occurrence = Some(n);
+        self
+    }
+
+    /// The source stated no unit; that of the row was given at the import.
+    pub fn with_given_unit(mut self) -> Self {
+        self.unit_given = true;
         self
     }
 

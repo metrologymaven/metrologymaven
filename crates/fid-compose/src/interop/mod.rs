@@ -224,7 +224,12 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             };
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
-        .map_err(bad)?;
+        .map_err(|e| match e.to_string() {
+            again if again.starts_with("id_collision") => bad(format!(
+                "{again}: this file is in this stage already; undo that import first if you want to repeat it"
+            )),
+            other => bad(other),
+        })?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

@@ -3,15 +3,15 @@
     "char": "The characteristic, by its name or its ID.",
     "chart": "The kind of control chart: imr for single values, xbar-r or xbar-s for the means of groups of values.",
     "dataset": "The ID of a saved data set. `fid stats list-dataset` shows the IDs.",
-    "min_subgroups": "With fewer groups than this there are no limits. For imr each value is a group of its own.",
+    "min_subgroups": "With fewer groups than this there are no limits; 20 if left out. For imr each value is a group of its own.",
     "record": "The ID of one result. `fid stats compute-dataset` shows the IDs."
   },
   "commands": {
     "stats.build_chart": {
       "params": {
         "kind": "trend plots the values one after the other; histogram counts how many fall into each class.",
-        "order": "The order of the values in a trend, if it is to differ from that of the data set: by stage, by the measuring time or by part.",
-        "rule": "How a histogram gets its classes: sturges@1 works them out from the number of values, fixed_count@1:8 makes eight, fixed_width@1:0.002:25 makes classes 0.002 wide that start at 25."
+        "order": "The order of the values in a trend, if it is to differ from that of the data set: by stage, by the measuring time (run-time) or by the rows of the files (part-sequence).",
+        "rule": "How a histogram gets its classes: sturges@1 works them out from the number of values, fixed_count@1:8 makes eight, fixed_width@1:0.002:25 makes classes 0.002 wide, with one of their edges at 25."
       },
       "example": {"dataset": "DATASET_ID", "char": "Bore", "kind": "histogram"}
     },
@@ -40,7 +40,7 @@
     "stats.compute_capability": {
       "params": {
         "estimator": "How the spread within the groups is estimated, for Cp and Cpk: from ranges (rbar_d2@1), standard deviations (sbar_c4@1), moving ranges of single values (mrbar_d2@1) or all groups together (pooled_sd@1). Without it only Pp and Ppk are computed.",
-        "min_n": "With fewer values than this there are no indices.",
+        "min_n": "With fewer parts than this there are no indices; 25 if left out.",
         "subgroup": "How the values are put into groups for Cp and Cpk: individuals, fixed:5 for five values after each other, piece:5 for the five values of each part."
       },
       "example": {"dataset": "DATASET_ID", "subgroup": "individuals", "estimator": "mrbar_d2@1"}
@@ -69,7 +69,7 @@
     },
     "stats.freeze_limits": {
       "params": {
-        "expect": "Freeze only if the limits still have this digest, which compute-limits shows."
+        "expect": "Freeze only if the limits come out with this digest (limits_digest), which an earlier freeze of the same limits answered."
       },
       "example": {"dataset": "DATASET_ID", "char": "Bore", "chart": "imr"}
     },
@@ -109,7 +109,7 @@
     },
     "stats.save_dataset": {
       "params": {
-        "chars": "Only these characteristics, by name or ID; all of them if left out.",
+        "chars": "Only these characteristics, by name or ID; all of them if left out or for the one word all.",
         "def": "The whole definition in one piece, in place of the other options. It has to state the order.",
         "id": "The ID of a saved data set that is to be replaced; a new one if left out.",
         "name": "A name for the data set, so that you find it again.",

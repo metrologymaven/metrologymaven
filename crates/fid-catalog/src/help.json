@@ -11,7 +11,7 @@
     "record_status": "Only results in this state: active, voided or superseded.",
     "revision": "Only this revision of the part.",
     "sort": "What to sort by, the most important first: part, revision, characteristic, timestamp, stage, decision_outcome, evaluation_basis, record_status or entry_status.",
-    "stage": "Only this stage.",
+    "stage": "Only this stage, by its ID.",
     "tag": "Only results with this tag.",
     "until": "Only results before this moment, in universal time, for example 2027-01-01T00:00:00Z. For results taken over from a file it is the moment of the import."
   },

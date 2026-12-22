@@ -106,6 +106,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut part = None;
     let mut software = None;
     let mut rows = vec![];
+    let mut read = vec![];
     let mut warnings = vec![];
     let mut normalized = 0;
     let mut times = Times::default();
@@ -169,29 +170,35 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         let f = Field::parse(&row.maps_to).ok_or_else(malformed)?;
         let fields = fields.entry(i).or_default();
         if f == Field::Actual {
-            let id = input.link(
-                fields.get(&Field::CharacteristicId).map(String::as_str),
-                fields.get(&Field::CharacteristicName).map(String::as_str),
-            )?;
             let n = repetitions.entry(i).or_default();
             *n = n.checked_add(1).ok_or_else(malformed)?;
-            let mut r = exchange::source_row(fields, id);
-            r.value = Some(value);
-            r.part = part.clone();
             let n = stage.unwrap_or(*n);
-            r.source_occurrence = Some(n);
-            r.source_line = u32::try_from(line + 1).ok();
             places.push((i, n));
-            rows.push(r)
-        } else if row.level == "char" {
-            fields.insert(f, value);
+            read.push((value, part.clone(), u32::try_from(line + 1).ok()));
+        } else if row.level == "char" && fields.insert(f, value.clone()).is_some_and(|before| before != value) {
+            // Which of two statements about a characteristic holds is not guessed.
+            return Err(malformed());
         }
+    }
+    // What a file states about a characteristic can also come after its values.
+    for ((i, n), (value, earlier_part, line)) in places.iter().zip(read) {
+        let fields = fields.get(i).ok_or("malformed")?;
+        let id = input.link(
+            fields.get(&Field::CharacteristicId).map(String::as_str),
+            fields.get(&Field::CharacteristicName).map(String::as_str),
+        )?;
+        let mut r = exchange::source_row(fields, id);
+        r.value = Some(value);
+        r.part = earlier_part.or_else(|| part.clone());
+        r.source_occurrence = Some(*n);
+        r.source_line = line;
+        rows.push(r);
     }
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
     }
     warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
-    let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
+    let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, &exchange::UnitPlace::Read)?;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);
     Ok(batch)

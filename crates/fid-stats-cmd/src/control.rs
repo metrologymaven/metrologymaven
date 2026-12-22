@@ -64,7 +64,7 @@ impl fmt::Display for ControlError {
             Self::Series(e) => e.fmt(f),
             Self::UnitsDiffer => write!(
                 f,
-                "{}: some values are in another unit or in none; exclude them, with a reason, or import them again",
+                "{}: some values are in another unit or in none; exclude them, with a reason, or undo their import and repeat it with `unit`",
                 self.code()
             ),
             Self::ValuesUnreadable => {

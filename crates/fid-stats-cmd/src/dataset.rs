@@ -80,6 +80,8 @@ pub struct Reading {
     pub stated: bool,
     /// The source passes a value that lies beyond the limits it states itself.
     pub contradicted: bool,
+    /// The source states no unit; that of the value was given at the import.
+    pub unit_given: bool,
 }
 
 /// A limit as a source wrote it. Two spellings of one decimal are one limit; two decimals are two,
@@ -192,6 +194,7 @@ impl Reading {
             nominal: None,
             stated: false,
             contradicted: false,
+            unit_given: false,
         }
     }
 }
@@ -216,6 +219,8 @@ pub struct Candidate {
     pub stated: bool,
     /// The source passes a value that lies beyond the limits it states itself.
     pub contradicted: bool,
+    /// The source states no unit; that of the value was given at the import.
+    pub unit_given: bool,
     /// The source gives several values for this characteristic and does not say whether they are of
     /// several pieces or of one. This is the one piece; `piece` is that of the value alone.
     pub repeat_of: Option<PieceId>,
@@ -260,6 +265,7 @@ impl Candidate {
             outcome: entry.outcome,
             stated: entry.stated,
             contradicted: entry.contradicted,
+            unit_given: entry.unit_given,
             repeat_of: None,
             limits: entry.limits,
             nominal: entry.nominal,
@@ -460,7 +466,20 @@ pub const ROW_ORDER_UNREAD: &str = "in the order of the rows; the file states ti
 pub const TIME_ORDER: &str = "in the order of the times that the source states";
 pub const TIME_ORDER_LOCAL: &str =
     "in the order of the times that the source states; it does not state their time zone";
-pub(crate) const ORDER_NOTES: [&str; 5] = [ROW_ORDER, ROW_ORDER_TIMED, ROW_ORDER_UNREAD, TIME_ORDER, TIME_ORDER_LOCAL];
+pub const TIME_ORDER_TIES: &str =
+    "in the order of the times that the source states; parts with the same time are in the order of the rows";
+pub const TIME_ORDER_LOCAL_TIES: &str =
+    "in the order of the times that the source states; it does not state their time \
+                                         zone, and parts with the same time are in the order of the rows";
+pub(crate) const ORDER_NOTES: [&str; 7] = [
+    ROW_ORDER,
+    ROW_ORDER_TIMED,
+    ROW_ORDER_UNREAD,
+    TIME_ORDER,
+    TIME_ORDER_LOCAL,
+    TIME_ORDER_TIES,
+    TIME_ORDER_LOCAL_TIES,
+];
 /// What stands behind a value that this program has not measured or evaluated.
 pub const AS_STATED: &str = "values as stated by the source, not checked by this program";
 
@@ -473,12 +492,25 @@ impl Column {
             return None;
         }
         Some(match (self.by_time, stated().any(|e| e.local_time), stated().any(|e| e.run_time.is_some())) {
+            (true, false, _) if self.ties() => TIME_ORDER_TIES,
+            (true, true, _) if self.ties() => TIME_ORDER_LOCAL_TIES,
             (true, false, _) => TIME_ORDER,
             (true, true, _) => TIME_ORDER_LOCAL,
             (false, _, true) => ROW_ORDER_TIMED,
             (false, _, false) if stated().any(|e| e.unread_time) => ROW_ORDER_UNREAD,
             (false, _, false) => ROW_ORDER,
         })
+    }
+
+    /// Whether two different pieces have the same time.
+    fn ties(&self) -> bool {
+        let same = |pair: &[Reading]| matches!(pair, [a, b] if a.key.0 == b.key.0 && a.piece != b.piece);
+        self.entries.windows(2).any(same)
+    }
+
+    /// How many used values have a unit that their source does not state.
+    pub(crate) fn units_given(&self) -> CValue {
+        CValue::Num(self.entries.iter().filter(|e| e.unit_given).count() as f64)
     }
 
     /// The used values that their source passes although they lie beyond its own limits.
@@ -550,6 +582,7 @@ impl Materialised {
                     if let CValue::Obj(row) = row {
                         row.insert("excluded".into(), self.excluded_of(column));
                         row.insert("contradicted".into(), column.contradicted());
+                        row.insert("units_given".into(), column.units_given());
                     }
                 }
             }
@@ -777,6 +810,20 @@ impl<'a> Selection<'a> {
 }
 
 impl Snapshot {
+    /// Whether a characteristic goes by this name, alone or after its plan.
+    pub(crate) fn has_char_named(&self, name: &str) -> bool {
+        let is = |id: &String| id == name || id.rsplit_once('/').is_some_and(|(_, last)| last == name);
+        self.project.columns.keys().any(is) || self.catalogs.values().any(|c| c.source.columns.keys().any(is))
+    }
+
+    /// The selected results that state a value, whatever else may be wrong with them.
+    pub(crate) fn stating<'a>(&'a self, def: &'a DataSetDef) -> Result<Vec<&'a Candidate>, DataError> {
+        let selection = Selection::new(self, def)?;
+        let current = |c: &Candidate| matches!(c.catalog_status, None | Some(CatalogStatus::Current));
+        let states = |c: &Candidate| !c.voided && current(c) && (c.value.is_some() || c.unreadable);
+        Ok(selection.source.records.iter().filter(|c| selection.matches(c) && states(c)).collect())
+    }
+
     /// Determine membership at the same snapshot as the command, without
     /// consulting any previously computed statistics or user exclusions.
     pub fn record_reason(&self, def: &DataSetDef, record: &str) -> Result<Option<ExclusionReason>, DataError> {
@@ -908,6 +955,7 @@ impl Snapshot {
                 nominal: c.nominal,
                 stated: c.stated,
                 contradicted: c.contradicted,
+                unit_given: c.unit_given,
             });
         }
         for col in columns.values_mut() {

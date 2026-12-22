@@ -127,6 +127,9 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
             if let Some(Obj(at)) = reported.get("measured_at") {
                 row = row.with(Field::TimestampText, text(at, "text")?);
             }
+            if result.get("unit_given") == Some(&Bool(true)) {
+                row = row.with_given_unit();
+            }
             if let Some(Str(n)) = result.get("source_occurrence") {
                 row = row.with_source_occurrence(n.parse().map_err(bad)?);
             }

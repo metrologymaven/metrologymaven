@@ -252,6 +252,17 @@ impl Writer for DfqWriter {
         {
             report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&msg));
         }
+        let given = src.iter().filter(|r| r.unit_given).count();
+        let without = src.iter().filter(|r| r.get(Field::Unit).is_none()).count();
+        for (code, n, what) in [
+            ("unit_given", given, "have a unit that their source does not state; it was given at the import"),
+            ("unit_not_stated", without, "have no unit"),
+        ] {
+            if n > 0 {
+                let text = format!("{n} of {} results {what}; the file does not say so", src.len());
+                report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&text));
+            }
+        }
         // The table has no field for it.
         if src.iter().any(|r| r.get(Field::TimestampText).is_some()) {
             report.lossy(&TypeName::new(Field::TimestampText.as_str()).map_err(|_| malformed("type"))?);

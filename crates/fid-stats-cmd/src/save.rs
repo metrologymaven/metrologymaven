@@ -1,10 +1,7 @@
 //! `stats.save_dataset@1` with single options in place of one definition (REQ-RPT.STATS.DSET.DEF-008 to 013).
 //! What the caller leaves out is taken by the program only where it is known, and the answer lists it.
 
-use crate::dataset::{
-    comparable, DataError, ExclusionReason, Materialised, Snapshot, DEFAULT_MAX_CANDIDATES, TIME_ORDER,
-    TIME_ORDER_LOCAL,
-};
+use crate::dataset::{DataError, Materialised, Snapshot, DEFAULT_MAX_CANDIDATES, TIME_ORDER};
 use crate::definition::{DataSetDef, OrderKey, RowsAre};
 use crate::dispatch::{bad, DispatchError};
 use crate::invoke::{obj, text};
@@ -76,6 +73,11 @@ fn from_options(p: &Params, source: &Snapshot) -> Result<Request, DispatchError>
         CValue::Obj(from)
     };
     def.insert("source".into(), from);
+    if p.get("chars") == Some(&Arr(vec![text(ALL)])) && source.has_char_named(ALL) {
+        return Err(sentence(
+            "a characteristic has the name `all`; leave `chars` out for all of them, or give the whole definition as `def`",
+        ));
+    }
     let chars = selection(p, "chars")?.unwrap_or_else(|| {
         defaults.push(default("chars", text(ALL), EVERY_CHAR));
         text(ALL)
@@ -107,14 +109,16 @@ fn from_options(p: &Params, source: &Snapshot) -> Result<Request, DispatchError>
         other => other,
     };
     if !p.contains_key("order") {
-        let why = time_order(&data?).map_err(|why| DispatchError {
-            code: "stats.order_unknown",
-            detail: format!(
-                "stats.order_unknown: {why}; give `order`: `part-sequence` if the rows of the files stand in the order \
-                 in which the parts were made, `run-time` for the order of the stated times, or `stage`"
-            ),
-        })?;
-        defaults.push(default("order", text(OrderKey::RunTime.as_str()), why));
+        if let Some(why) = no_time_order(&def, source)? {
+            return Err(DispatchError {
+                code: "stats.order_unknown",
+                detail: format!(
+                    "stats.order_unknown: {why}; give `order`: `part-sequence` if the rows of the files stand in the \
+                     order in which the parts were made, `run-time` for the order of the stated times, or `stage`"
+                ),
+            });
+        }
+        defaults.push(default("order", text(OrderKey::RunTime.as_str()), order_note(&data?)));
     }
     if !p.contains_key("rows_are") {
         defaults.push(default("rows_are", Null, ROWS_CLEAR));
@@ -122,27 +126,40 @@ fn from_options(p: &Params, source: &Snapshot) -> Result<Request, DispatchError>
     Ok((def, defaults))
 }
 
-/// What the order of the times rests on, or why it is not the order of the values.
-fn time_order(data: &Materialised) -> Result<&'static str, String> {
-    let mut why = Err("there are no results yet".to_owned());
-    for column in &data.chars {
-        let name = &column.characteristic;
-        if column.excluded.iter().any(|(_, reason)| *reason == ExclusionReason::MissingOrderKey) {
-            return Err(format!("not every value of characteristic {name} has a time that this program can read"));
+/// Why the times of the selected results do not give their order, if they do not. A value that is left out for
+/// another fault counts too: a user can correct the fault, and the order would then be another.
+fn no_time_order(def: &DataSetDef, source: &Snapshot) -> Result<Option<String>, DataError> {
+    let results = source.stating(def)?;
+    if results.is_empty() {
+        return Ok(Some("there are no results yet".to_owned()));
+    }
+    let mut zones: BTreeMap<&str, bool> = BTreeMap::new();
+    let mut times = BTreeMap::new();
+    for c in results {
+        let name = c.characteristic.as_str();
+        let Some(time) = c.run_time else {
+            return Ok(Some(format!("not every value of characteristic {name} has a time that this program can read")));
+        };
+        if *zones.entry(name).or_insert(c.local_time) != c.local_time {
+            return Ok(Some(format!("some times of characteristic {name} state their time zone and some do not")));
         }
-        if !comparable(column) {
-            return Err(format!("some times of characteristic {name} state their time zone and some do not"));
-        }
-        let same =
-            |pair: &[crate::dataset::Reading]| matches!(pair, [a, b] if a.key.0 == b.key.0 && a.piece != b.piece);
-        if column.entries.windows(2).any(same) {
-            return Err(format!("several parts have the same time for characteristic {name}"));
-        }
-        if !column.entries.is_empty() && why != Ok(TIME_ORDER_LOCAL) {
-            why = Ok(column.order_note().unwrap_or(TIME_ORDER));
+        let piece = match (&c.repeat_of, def.rows_are) {
+            (Some(one), Some(RowsAre::Repeats)) => one,
+            _ => &c.piece,
+        };
+        if *times.entry((name, time)).or_insert(piece) != piece {
+            return Ok(Some(format!("several parts have the same time for characteristic {name}")));
         }
     }
-    why
+    Ok(None)
+}
+
+/// What the order of the used values rests on.
+fn order_note(data: &Materialised) -> &'static str {
+    let mut notes = data.chars.iter().filter_map(|c| c.order_note()).collect::<Vec<_>>();
+    notes.sort_unstable();
+    // The note that says more, of two about times, comes last.
+    notes.last().copied().unwrap_or(TIME_ORDER)
 }
 
 /// The answer to the save, with the choices that were not the caller's.

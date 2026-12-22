@@ -86,7 +86,7 @@ fn rows_of_a_table_without_a_unit_are_counted_or_filled() {
     let (answer, units) = table(&plain, "r.csv", MIXED.as_bytes(), true).run(None);
     assert_eq!(units, [same("mm"), (Null, Null, false), same("in"), (Null, Null, false)]);
     let [(_, text)] = warning(&answer).try_into().unwrap();
-    assert!(text.starts_with("2 of 4 results"), "{text}");
+    assert!(text.starts_with("2 of 4 results have no unit"), "{text}");
     assert_eq!(filled(&answer), None);
 
     let given = Lab::new("units-given");
@@ -128,19 +128,69 @@ fn a_unit_that_no_row_needs_is_refused_and_angles_need_none() {
     assert_eq!((units, list(&answer, &["warnings"]).len()), (vec![same("deg")], 0));
 }
 
-/// The unit column of the workbook is there, but the map does not name it.
+/// The file has a column for the unit that the map does not name. Its values are not replaced by a given unit.
 #[test]
-fn a_workbook_follows_the_same_rule() {
+fn a_unit_column_that_the_map_forgets_is_named() {
     let book = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/res/csv/in/readings.xlsx");
-    let book = fs::read(book).unwrap();
-    let lab = Lab::new("units-book");
-    let (answer, units) = table(&lab, "r.xlsx", &book, false).run(None);
-    assert_eq!(units.len(), 40);
-    assert!(warning(&answer)[0].1.starts_with("40 of 40 results"), "{answer:?}");
-    let lab = Lab::new("units-book-given");
-    let (answer, units) = table(&lab, "r.xlsx", &book, false).run(Some("mm"));
-    assert!(units.iter().all(|u| *u == (s("mm"), Null, true)));
-    assert_eq!(filled(&answer).as_deref(), Some("40"));
+    let inches = "characteristic_id;actual;Unit;operator\nA;25,0;in;X\n".as_bytes().to_vec();
+    for (file, bytes, n) in [("r.xlsx", fs::read(book).unwrap(), 40), ("r.csv", inches, 1)] {
+        let lab = Lab::new("units-forgotten");
+        let import = table(&lab, file, &bytes, false);
+        let why = lab.refused("import.results_csv@1", &import.with(Some("mm")));
+        assert!(why.contains("unit_column_unread") && why.contains("add it to the map"), "{why}");
+        let (answer, units) = import.run(None);
+        assert_eq!(units, vec![(Null, Null, false); n]);
+        let [(_, text)] = warning(&answer).try_into().unwrap();
+        assert!(text.contains("the map does not read the column"), "{text}");
+        let unread = |w: &&CValue| at(w, &["code"]) == &s("columns_not_read");
+        let unread = list(&answer, &["warnings"]).iter().find(unread).unwrap();
+        let names = text_at(unread, &["detail", "text"]).unwrap();
+        assert_eq!(names, if file == "r.csv" { "Unit, operator" } else { "unit" });
+    }
+}
+
+/// Spelling with a blank, a file without rows, and a map that asks for a unit in every row.
+#[test]
+fn a_given_unit_meets_odd_tables() {
+    let lab = Lab::new("units-odd");
+    let blank = "characteristic_id;actual;unit\nA;1,0;mm \n";
+    table(&lab, "a.csv", blank.as_bytes(), true).run(Some("mm"));
+    let required = map(true).replace(r#""header":"unit","required":false"#, r#""header":"unit","required":true"#);
+    assert_ne!(required, map(true));
+    let lab = Lab::new("units-required");
+    let import = table(&lab, "b.csv", MIXED.as_bytes(), true);
+    fs::write(lab.0.join("in/map.json"), required).unwrap();
+    assert!(lab.refused("import.results_csv@1", &import.with(None)).contains("3 unit"));
+    let (answer, units) = import.run(Some("mm"));
+    assert_eq!((units.len(), filled(&answer).as_deref()), (4, Some("2")));
+}
+
+/// The way that the warning names works, and the given unit stays visible afterwards.
+#[test]
+fn an_import_without_units_can_be_undone_and_repeated_with_one() {
+    let lab = Lab::new("units-again");
+    // The first entry of a journal cannot be undone; `fid project create-project` makes one.
+    lab.ok("project.create_part@1", &[("label", s("Bracket"))]);
+    let import = table(&lab, "r.csv", b"characteristic_id;actual\nA;1,0\n", false);
+    let answer = lab.ok(import.command, &import.with(None));
+    assert!(warning(&answer)[0].1.contains("undo this import and repeat it with `unit`"), "{answer:?}");
+    let why = lab.refused(import.command, &import.with(Some("mm")));
+    assert!(why.contains("undo that import first"), "{why}");
+    lab.ok("journal.undo@1", &[]);
+    lab.ok(import.command, &import.with(Some("mm")));
+    let options = [("name", s("all")), ("order", s("part-sequence"))];
+    let set = text_at(&lab.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+    let summary = lab.ok("stats.compute_summary@1", &[("dataset", s(&set))]);
+    assert_eq!(
+        (number(&summary, &["summaries", "0", "n"]), number(&summary, &["summaries", "0", "units_given"])),
+        (1.0, 1.0)
+    );
+    let export = [("stages", s("active")), ("target", s("root:work/out.dfq"))];
+    let report = lab.ok("export.results_aqdef@1", &export);
+    assert!(
+        format!("{report:?}").contains("1 of 1 results have a unit that their source does not state"),
+        "{report:?}"
+    );
 }
 
 #[test]
@@ -171,4 +221,24 @@ fn a_file_with_too_many_results_is_refused_with_what_fits() {
     let fit: usize = why.split("about ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
     assert!((1000..6000).contains(&fit), "{why}");
     lab.ok("import.results_csv@1", &import(fit).with(None));
+}
+
+/// What the file states about a characteristic counts wherever it stands, and two statements that differ are
+/// refused.
+#[test]
+fn a_dfq_unit_after_its_value_counts() {
+    let text = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK0001/1 1\nK2142/1 in\nK2110/1 0,5\n";
+    let import = |lab: &Lab, text: &str| {
+        fs::write(lab.0.join("in/r.dfq"), text).unwrap();
+        vec![("source", s("root:src/r.dfq")), ("create_missing", Bool(true))]
+    };
+    let lab = Lab::new("units-late");
+    let params = import(&lab, text);
+    let given = [params.clone(), vec![("unit", s("mm"))]].concat();
+    assert!(lab.refused("import.results_aqdef@1", &given).contains("unit_unused"));
+    let (_, units) = Import { lab: &lab, command: "import.results_aqdef@1", params }.run(None);
+    assert_eq!(units, [same("in")]);
+    let lab = Lab::new("units-twice");
+    let twice = import(&lab, &format!("{text}K2142/1 mm\n"));
+    assert!(lab.refused("import.results_aqdef@1", &twice).contains("line 8"));
 }

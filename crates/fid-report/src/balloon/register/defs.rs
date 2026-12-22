@@ -105,7 +105,7 @@ pub(in crate::balloon) fn placement_schema() -> [(&'static str, CValue); 7] {
         ("drawing_rev", id("The ID of the drawing revision, as `fid report list-drawing-balloon` shows it.")),
         ("label", point("Where the number stands: x and y from the top left corner of the sheet, in 0.01 mm.")),
         ("mode", obj([("type", text("string")), ("enum", strs(&["set", "insert"])), ("default", text("set"))])),
-        ("number", nullable(NUMBER_PATTERN, "The number; the next free one if left out. Mode insert needs one.")),
+        ("number", nullable(NUMBER_PATTERN, "The number; one more than the highest number on the drawing if left out. Mode insert needs one.")),
         ("sheet", id("The ID of the sheet, as `fid report list-drawing-balloon` shows it.")),
         (
             "zone",

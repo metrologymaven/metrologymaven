@@ -955,6 +955,19 @@ fn a_data_set_is_saved_with_plain_options() {
     refused(&[name.clone(), char("Zones")], &["stats.order_unknown", "time zone"]);
     refused(std::slice::from_ref(&name), &["stats.order_unknown"]);
     save(&[name.clone(), char("Timed")]);
+    // A value that is left out for its unit counts too: once it is corrected, it has a place.
+    file("fault.csv", &[row("P1", "Fault", &hour(9)), row("P2", "Fault", "").replace(";mm;", ";;")]);
+    refused(&[name.clone(), char("Fault")], &["stats.order_unknown", "not every value"]);
+    file("named.csv", &[row("P1", "all", &hour(9))]);
+    refused(&[name.clone(), char("all")], &["has the name `all`"]);
+    // Two parts of one time that come later are named where the order is.
+    let timed = [("chars", words(&["Timed"])), ("name", s("later"))];
+    let later = text_at(&save(&timed), &["id"]).unwrap();
+    file("later.csv", &[row("P3", "Timed", &hour(9))]);
+    let note =
+        "in the order of the times that the source states; parts with the same time are in the order of the rows";
+    let capability = lab.ok("stats.compute_capability@1", &[("dataset", s(&later))]);
+    assert_eq!(at(&capability, &["indices", "0", "source", "order"]), &s(note));
     save(&[name.clone(), char("Tie"), ("order", s("part-sequence"))]);
 
     let dfq = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 Series\nK2142/1 mm\nK0001/1 1\nK0001/1 2\n";

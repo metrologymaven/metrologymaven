@@ -204,6 +204,7 @@ pub(super) fn dataset() -> CValue {
         ("entries", array(entry)),
         ("excluded", excluded()),
         ("contradicted", contradicted()),
+        ("units_given", count()),
     ]);
     with_lost(record([
         ("def_digest", digest()),
@@ -298,6 +299,7 @@ fn analysis_row<const N: usize>(fields: [(&str, CValue); N]) -> CValue {
         ("char", label()),
         ("unit", label()),
         ("n", count()),
+        ("units_given", count()),
         ("used", array(source_id())),
         ("excluded", excluded()),
         ("dataset_digest", digest()),

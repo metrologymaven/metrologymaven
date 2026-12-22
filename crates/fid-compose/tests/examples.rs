@@ -222,6 +222,12 @@ fn the_examples_for_results_and_statistics_run() {
     r.example("stats.unregister_catalog");
 
     one_part_as_dfq(&mut r);
+    std::fs::create_dir(r.pc.base.join("in/history")).unwrap();
+    let rows = "part;char;nominal;lower;upper;value;unit;time\nH1;Bore;25.000;24.980;25.020;25.001;mm;\n";
+    r.pc.write("history/2024.csv", rows);
+    let taken = r.example("stats.import_history");
+    assert_eq!(at(&taken, &["results"]), &s("1"), "{taken:?}");
+
     r.finish(&["export", "import", "stats"]);
 }
 

@@ -364,12 +364,18 @@ fn stat(value: Stat) -> CValue {
     }
 }
 
+fn units_given(dataset: &Materialised, characteristic: &str) -> CValue {
+    let column = dataset.chars.iter().find(|c| c.characteristic == characteristic);
+    column.map_or(CValue::Num(0.0), Column::units_given)
+}
+
 pub fn summary_json(dataset: &Materialised) -> Result<CValue, StatsError> {
     let rows = compute_summary(dataset)?
         .into_iter()
         .map(|r| {
             let stat = |v| if r.out_of_range { text(OUT_OF_RANGE) } else { stat(v) };
             obj([
+                ("units_given", units_given(dataset, r.characteristic)),
                 ("char", text(r.characteristic)),
                 ("unit", text(r.unit)),
                 ("n", CValue::Num(r.values.n as f64)),
@@ -464,6 +470,7 @@ fn capability_row(dataset: &Materialised, r: CapabilityIndex<'_>) -> CValue {
         ("uncertainty", text("NOT_EVALUATED")),
         ("pieces", CValue::Num(r.pieces as f64)),
         ("source", source(r.column)),
+        ("units_given", r.column.units_given()),
         ("min_n", CValue::Num(r.min_n as f64)),
         ("n", CValue::Num(r.records.used.len() as f64)),
         ("pp", pp),

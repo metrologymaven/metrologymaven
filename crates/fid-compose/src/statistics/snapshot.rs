@@ -118,6 +118,7 @@ struct Row {
     unit: String,
     outcome: String,
     contradicted: bool,
+    unit_given: bool,
     limits: StatedLimits,
     nominal: Option<Limit>,
     time: Option<MeasuredAt>,
@@ -159,6 +160,7 @@ fn row(body: &CValue) -> Option<Row> {
         unit,
         outcome: text(body, &["decision", "outcome"])?.to_owned(),
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
+        unit_given: matches!(body, CValue::Obj(o) if o.get("unit_given") == Some(&CValue::Bool(true))),
         limits: limits(body),
         nominal: text(body, &["as_reported", "nominal"]).and_then(Limit::parse),
         unread_time: (at.is_some() && time.is_none()) || unplaced,
@@ -175,6 +177,7 @@ impl Row {
         c.outcome = self.outcome;
         c.stated = true;
         c.contradicted = self.contradicted;
+        c.unit_given = self.unit_given;
         c.limits = self.limits;
         c.nominal = self.nominal;
         c.run_time = self.time.map(|t| t.ms);
@@ -360,6 +363,7 @@ impl Project {
                         unit,
                         outcome,
                         contradicted: false,
+                        unit_given: false,
                         limits: StatedLimits::default(),
                         nominal: None,
                         time: None,
