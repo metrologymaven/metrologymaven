@@ -6,7 +6,9 @@
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason, ValidationReason,
+};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::policy::fs::{is_handle, resolve, Roots};
 use fid_bus::principal::Principal;
@@ -273,9 +275,39 @@ impl SourceProbe {
     }
 }
 
-/// `fid-mig`: the embedded register. `migrate.generate_coverage@1` reads and writes files.
+/// `migrate.generate_coverage@1` over the approved import roots. It writes nothing.
+fn coverage(roots: &Roots, params: &CValue, principal: &Principal) -> Result<CValue, BusError> {
+    use fid_mig::cover::gen::{command_def, run_generate_coverage, GenError};
+    let def = command_def().map_err(|e| failed(&e))?;
+    let mut params = params.clone();
+    if let CValue::Obj(given) = &mut params {
+        for key in ["corpus", "taxonomy", "reports", "check", "check_md"] {
+            if let Some(CValue::Str(handle)) = given.get_mut(key) {
+                // The bus writes a handle as `root:id/file`, and the reader of files as `root://id/file`.
+                let short = handle.replacen("root://", "root:", 1);
+                resolve(principal, &def, key, &short, roots)?;
+                if let Some(file) = short.strip_prefix("root:") {
+                    *handle = format!("root://{file}");
+                }
+            }
+        }
+    }
+    let who = match principal.kind() {
+        PrincipalKind::Human => fid_io_reg::Principal::Human,
+        PrincipalKind::Agent => fid_io_reg::Principal::Agent,
+        _ => fid_io_reg::Principal::Script,
+    };
+    run_generate_coverage(&crate::interop::root_set(roots)?, who, &params).map_err(|e| match e {
+        // The committed table is not what these inputs give. That is a finding, and no bad call.
+        GenError::Drift(_) => BusError::Precondition(PreconditionReason::False, Detail::new(&e.to_string())),
+        e => bad_params(&e),
+    })
+}
+
+/// `fid-mig`: the embedded register and the coverage of a format.
 pub(crate) fn mig(set: &mut HandlerSet, roots: &Arc<Roots>) -> Result<(), BusError> {
     use fid_mig::src::{gate, reg};
+    let approved = Arc::clone(roots);
     let defs = fid_mig::command_defs().map_err(|e| failed(&e))?;
     let probe = SourceProbe {
         roots: Arc::clone(roots),
@@ -289,6 +321,7 @@ pub(crate) fn mig(set: &mut HandlerSet, roots: &Arc<Roots>) -> Result<(), BusErr
         vec![
             (fid_mig::src::reg::LIST_SOURCES, Box::new(sources)),
             (gate::CHECK_SOURCE, Box::new(move |params, principal| probe.check(params, principal))),
+            (fid_mig::cover::gen::GENERATE_COVERAGE, Box::new(move |params, who| coverage(&approved, params, who))),
         ],
     )
 }

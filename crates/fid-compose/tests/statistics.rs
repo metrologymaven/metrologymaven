@@ -8,15 +8,13 @@ mod common;
 mod lab;
 
 use common::*;
-use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
-use fid_canon::CValue::{self, Arr, Null, Num, Obj, Str};
+use fid_canon::CValue::{self, Arr, Num};
 use fid_compose::ProjectRef;
 use fid_store::OpenMode;
 use fid_surface::Outcome;
 use lab::*;
 use std::fs;
-use std::path::{Path, PathBuf};
 
 const MAP: &str = r#"{"schema":"colmap@1","id":"test.results","version":"1.0.0","layout":"long",
 "dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8","line_ending":"lf"},

@@ -286,7 +286,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("journal.request_promote_branch@1", "no promotion adapter yet"),
     ("journal.supersede_record@1", "no supersession adapter yet"),
     ("mesh.invert_normals@1", "no handler in fid-scan-mesh-cmd"),
-    ("migrate.generate_coverage@1", "no handler in fid-mig"),
     ("program.adopt_steps@1", "no handler in fid-program-rec"),
     ("program.check@1", "no handler in fid-program"),
     ("program.deprecate@1", "no handler in fid-program-rec"),

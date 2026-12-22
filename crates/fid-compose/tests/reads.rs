@@ -22,10 +22,12 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 17] = [
+const READS: [&str; 18] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
+    // Reads files of the approved import roots only, as the probe before it.
+    "migrate.generate_coverage@1",
     "migrate.list_sources@1",
     "project.list_projects@1",
     "project.list_templates@1",

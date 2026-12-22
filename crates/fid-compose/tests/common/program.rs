@@ -3,7 +3,7 @@
 //! a mount namespace in which `/etc` is a temporary folder (see `first_project.rs`).
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use super::temp_dir;
+use super::common::temp_dir;
 use fid_canon::CValue;
 use fid_surface::Envelope;
 use std::path::PathBuf;
