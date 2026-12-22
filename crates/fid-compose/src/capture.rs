@@ -6,6 +6,7 @@
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
 mod export;
+mod framing;
 mod placed;
 pub(crate) mod session;
 mod shape;
@@ -56,10 +57,10 @@ use fid_render::{
 use fid_scan_cmd::Element;
 use fid_types::{CommandId, Digest};
 use fid_view::{
-    draw::{cross, sub, unit, Point, Scene},
+    draw::{Point, Scene},
     named::Store,
     nav::{fit_camera, BoundingSphere, StdView},
-    state::{default_view_state, LegendLayoutRef, Projection, ViewState},
+    state::{default_view_state, LegendLayoutRef, ViewState},
 };
 use fid_view_defs::capture::{
     ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
@@ -192,17 +193,21 @@ struct Subject {
     mapped: bool,
 }
 
-fn bounds(scene: &Scene) -> Option<BoundingSphere> {
-    let points: Vec<Point> = scene
-        .meshes
-        .iter()
-        .flat_map(|m| m.vertices.iter().map(|v| v.position))
-        .chain(scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position)))
-        .collect();
-    BoundingSphere::from_points(&points)
-}
-
 impl Subject {
+    /// Every point that is drawn, without the text.
+    fn points(&self) -> Vec<Point> {
+        let corners = self.scene.meshes.iter().flat_map(|m| m.vertices.iter().map(|v| v.position));
+        corners.chain(self.scene.points.iter().flat_map(|(_, p)| p.iter().map(|s| s.position))).collect()
+    }
+
+    /// Pixels on the left that the text takes.
+    fn reserved(&self, size: [u32; 2]) -> f64 {
+        if self.legend.is_none() && self.notes.is_none() {
+            return 0.;
+        }
+        legend::reserved_px(&default_view_state(size[0], size[1])).min(f64::from(size[0]) / 2.)
+    }
+
     /// Makes the view name the colour map and the legend that this subject is shown with.
     fn bind(&self, view: &mut ViewState) -> Result<(), BusError> {
         view.colormap = self.colormap;
@@ -436,29 +441,12 @@ impl Shared {
             view.camera.eye_m = dir.map(|d| -d);
             view.camera.target_m = [0.; 3];
             view.camera.up = up;
-            let sphere = bounds(&subject.scene).ok_or_else(|| missing("nothing to show"))?;
-            let reserved = if subject.legend.is_some() || subject.notes.is_some() {
-                legend::reserved_px(&view).min(f64::from(size[0]) / 2.)
-            } else {
-                0.
-            };
-            let mut free = view.viewport;
-            free.width_px = (f64::from(size[0]) - reserved) as u32;
+            let points = subject.points();
+            let sphere = BoundingSphere::from_points(&points).ok_or_else(|| missing("nothing to show"))?;
             let c = &mut view.camera;
-            *c = fit_camera(c, sphere, free);
-            // The picture is as high as the free part, so the scale is the same; only the centre
-            // moves right by half of what the legend takes.
-            let right = unit(cross(sub(c.target_m, c.eye_m), c.up));
-            let distance = fid_view::draw::dot(sub(c.target_m, c.eye_m), sub(c.target_m, c.eye_m)).sqrt();
-            let metres_per_px = match c.projection {
-                Projection::Perspective { fov_y_rad } => 2. * distance * (fov_y_rad / 2.).tan() / f64::from(size[1]),
-                Projection::Ortho { height_m } => height_m / f64::from(size[1]),
-            };
-            let shift = reserved / 2. * metres_per_px;
-            for k in 0..3 {
-                c.eye_m[k] -= right[k] * shift;
-                c.target_m[k] -= right[k] * shift;
-            }
+            *c = fit_camera(c, sphere, view.viewport);
+            let seen = [*c];
+            framing::closer(c, &seen, &points, size, subject.reserved(size));
             view
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
@@ -549,8 +537,18 @@ impl Animation {
         let subject = parts.first().ok_or_else(|| bad("InvalidParams"))?;
         let cameras = match &path {
             None => {
-                let start = self.0.view(args.text("start_view")?.unwrap_or("main"), &store, subject, size)?;
-                anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
+                let name = args.text("start_view")?.unwrap_or("main");
+                let mut start = self.0.view(name, &store, subject, size)?;
+                let turn = |start: &ViewState, frames| anim::turntable(start, &axis, angle, frames);
+                if name.starts_with("fit:") {
+                    // All parts of the sequence, all around.
+                    let seen = turn(&start, count.min(framing::TURN)).map_err(Refusal::from)?;
+                    let seen: Vec<_> = seen.iter().map(|v| v.camera).collect();
+                    let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
+                    let reserved = parts.iter().map(|p| p.reserved(size)).fold(0., f64::max);
+                    framing::closer(&mut start.camera, &seen, &points, size, reserved);
+                }
+                turn(&start, count).map_err(Refusal::from)?
             }
             Some(names) => {
                 let views =
