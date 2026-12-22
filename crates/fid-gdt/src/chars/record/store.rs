@@ -7,7 +7,7 @@ use super::RecordError;
 use crate::chars::dprof::{Branch, CharId};
 use fid_io_reg::Principal;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Command ID of the read command (R0; CLI `fid gdt get-result --run <R> --char <C> --json`,
 /// MCP `gdt_get_result`).
@@ -35,6 +35,8 @@ pub struct ResultStore {
     /// Voided direct readings of all stages, in the order in which they were voided.
     voided: BTreeMap<(Branch, RunId, CharId), Vec<ResultRecord>>,
     voided_count: usize,
+    /// Places a committed record holds whose content is not loaded ([`ResultStore::reserve`]).
+    reserved: BTreeSet<(Branch, RunId, CharId)>,
 }
 
 impl ResultStore {
@@ -60,6 +62,13 @@ impl ResultStore {
         let digest = record.digest();
         self.records.insert(key(branch, &record), record);
         Ok(digest)
+    }
+
+    /// Marks the place of a committed record of the whole run without its content, for a host that
+    /// reads the journal and does not evaluate every earlier result again. A second record there is
+    /// then `duplicate_result`; [`ResultStore::get`] still answers `not_found`.
+    pub fn reserve(&mut self, principal: Principal, run: RunId, char: CharId) {
+        self.reserved.insert((Branch::for_principal(principal), run, char));
     }
 
     /// Commits all of `records`, as [`ResultStore::commit`] does one, or none of them.
@@ -146,6 +155,9 @@ impl ResultStore {
 
     fn in_the_way(&self, branch: Branch, run: &RunId, char: &CharId, stage: Option<&StageId>) -> bool {
         let at = |stage: Option<&StageId>| (branch, run.clone(), char.clone(), stage.cloned());
+        if self.reserved.contains(&(branch, run.clone(), char.clone())) {
+            return true;
+        }
         match stage {
             Some(_) => self.records.contains_key(&at(None)) || self.records.contains_key(&at(stage)),
             // The stages sort right after the whole run.

@@ -493,6 +493,17 @@ impl DrfStore {
         self.own(branch).is_empty()
     }
 
+    /// Puts back the frame a committed event holds, without simulating it again. The event's reader
+    /// has checked the frame against its ID; whether the frame can be built again from its points is
+    /// what [`replay`] shows.
+    pub fn restore(&mut self, event: &DrfEvent) -> Result<(), BuildError> {
+        let bytes = fid_canon::to_canonical_bytes(event.drf()).map_err(|_| BuildError::Encode)?;
+        let id = event.drf_id();
+        self.room(event.branch(), id.as_str())?;
+        self.put(event.branch(), id.as_str().to_owned(), bytes);
+        Ok(())
+    }
+
     fn own(&self, branch: Branch) -> &BTreeMap<String, Vec<u8>> {
         match branch {
             Branch::Working => &self.working,

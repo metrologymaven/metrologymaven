@@ -333,23 +333,7 @@ impl SpecState {
         dry_run: bool,
     ) -> Result<SetSpec, SpecError> {
         CharId::parse(req.char).ok_or_else(|| SpecError::bad_request("bad_char_id"))?;
-        if req.dialect.is_empty() {
-            return Err(SpecError::missing("dialect"));
-        }
-        let dialect = parse_dialect_wire(req.dialect).ok_or_else(|| SpecError::bad_request("bad_dialect"))?;
-        if req.standards.is_empty() {
-            return Err(SpecError::missing("standards"));
-        }
-        if req.standards.len() > MAX_STANDARDS {
-            return Err(SpecError::bad_request("too_many_standards"));
-        }
-        let refs = req.standards.iter().map(|s| StdRef::parse(s)).collect::<Result<Vec<_>, _>>()?;
-        let standards = Standards::new(refs)?;
-        if req.defaults_profile.is_empty() {
-            return Err(SpecError::missing("defaults_profile"));
-        }
-        let profile = ProfileRef::parse(req.defaults_profile).ok_or(SpecError::BadProfileRef)?;
-        let new = GoverningSpec::new(dialect, standards, profile, InheritedFrom::Explicit)?;
+        let new = requested(req)?;
         let branch = Branch::for_principal(principal);
         let (id, old) = self.lookup(branch, req.char)?;
         let old = old.cloned();
@@ -503,6 +487,28 @@ impl SpecState {
         }
         Ok(done)
     }
+}
+
+/// The spec that `req` states, marked explicit, or the first thing wrong with it in the order that
+/// [`SpecState::set_governing_spec`] documents.
+pub(super) fn requested(req: &SetRequest<'_>) -> Result<GoverningSpec, SpecError> {
+    if req.dialect.is_empty() {
+        return Err(SpecError::missing("dialect"));
+    }
+    let dialect = parse_dialect_wire(req.dialect).ok_or_else(|| SpecError::bad_request("bad_dialect"))?;
+    if req.standards.is_empty() {
+        return Err(SpecError::missing("standards"));
+    }
+    if req.standards.len() > MAX_STANDARDS {
+        return Err(SpecError::bad_request("too_many_standards"));
+    }
+    let refs = req.standards.iter().map(|s| StdRef::parse(s)).collect::<Result<Vec<_>, _>>()?;
+    let standards = Standards::new(refs)?;
+    if req.defaults_profile.is_empty() {
+        return Err(SpecError::missing("defaults_profile"));
+    }
+    let profile = ProfileRef::parse(req.defaults_profile).ok_or(SpecError::BadProfileRef)?;
+    GoverningSpec::new(dialect, standards, profile, InheritedFrom::Explicit)
 }
 
 fn check_default(store: &DprofState, spec: &GoverningSpec) -> Result<(), SpecError> {

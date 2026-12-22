@@ -30,6 +30,8 @@ fid-kdec = { path = "../fid-kdec" }
 fid-kunc = { path = "../fid-kunc" }
 # GDT.CHAR.MODEL.TYPES: authored quantities (exact text plus unit). Kernel layer, below services.
 fid-geo-frame = { path = "../fid-geo-frame" }
+# D-071: exact decimal limits for `fid_kdec::evaluate`. Kernel layer, below services.
+fid-num = { path = "../fid-num" }
 # GDT.CHAR.RECORD: the registry definition of `gdt.get_result@1`, built through the
 # registry's field rules (CORE.REG.DEF), as fid-align does for its reads. Layer model.
 fid-registry = { path = "../fid-registry" }

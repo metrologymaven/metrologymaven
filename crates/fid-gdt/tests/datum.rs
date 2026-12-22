@@ -84,7 +84,7 @@ fn define(
     faces: &[&str],
     t: &str,
 ) -> Result<Defined, DatumError> {
-    let req = DefineRequest { label, feature, faces, feature_type: t, targets: &[], replace: false };
+    let req = DefineRequest { label, feature, faces, feature_type: t, targets: &[], replace: false, side: None };
     m.define_datum(p, &pat(), &req, false)
 }
 
@@ -96,6 +96,7 @@ fn with_targets(m: &mut DatumModel, targets: &[TargetRequest<'_>]) -> Result<Def
         feature_type: "plane",
         targets,
         replace: false,
+        side: None,
     };
     m.define_datum(H, &pat(), &req, false)
 }
@@ -336,6 +337,7 @@ fn labels_are_one_to_three_ascii_capitals_matching_the_pattern() {
         feature_type: "plane",
         targets: &[],
         replace: false,
+        side: None,
     };
     assert_eq!(m.define_datum(H, &p, &req, false).unwrap_err().to_string(), "bad_label{pattern}");
     assert!(DatumLabel::parse("ABC").is_ok());
@@ -487,6 +489,7 @@ fn agent_work_never_reaches_or_blocks_the_persons_branch() {
         feature_type: "plane",
         targets: &[],
         replace: true,
+        side: None,
     };
     let d = m.define_datum(A, &pat(), &req, false).unwrap();
     assert_eq!(d.branch(), Branch::Agent);

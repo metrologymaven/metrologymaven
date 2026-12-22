@@ -17,6 +17,7 @@ use super::DatumError;
 use crate::chars::dprof::{Branch, DprofState, ProfileValue};
 use crate::chars::spec::{PlanId, SpecState};
 use fid_canon::CValue;
+use fid_gps::drf::cyl_sim::CylinderSide;
 use fid_io_reg::Principal;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,6 +84,8 @@ pub struct DefineRequest<'a> {
     pub targets: &'a [TargetRequest<'a>],
     /// `replace`: replace an existing datum with this label.
     pub replace: bool,
+    /// `side`: `external` (a shaft) or `internal` (a bore), for a cylinder.
+    pub side: Option<&'a str>,
 }
 
 /// The result of `gdt.define_datum@1`.
@@ -226,6 +229,24 @@ impl DatumModel {
         Ok(())
     }
 
+    /// Makes sure that `id` is a feature of the plan with at least `faces`, for a host whose features
+    /// and nominal faces are elements that exist before the plan refers to them. A feature that is
+    /// there keeps its type (`feature_type_mismatch{feature}`) and gains the faces it lacks.
+    pub fn ensure_feature(&mut self, id: &str, feature_type: &str, faces: &[&str]) -> Result<(), DatumError> {
+        for face in faces {
+            if !RefId::parse(face).is_some_and(|f| self.faces.contains(&f)) {
+                self.add_face(face)?;
+            }
+        }
+        let known = RefId::parse(id).and_then(|id| self.features.get_mut(&id));
+        let Some(feature) = known else { return self.add_feature(id, feature_type, faces) };
+        if FeatureType::parse(feature_type) != Some(feature.feature_type) {
+            return Err(DatumError::FeatureTypeMismatch { feature: id.to_owned() });
+        }
+        feature.faces.extend(faces.iter().filter_map(|f| RefId::parse(f)));
+        Ok(())
+    }
+
     /// Adds a geometry a datum target may refer to: its kind
     /// (`invalid_field{kind:unknown}`) and the nominal face it lies on, already added
     /// (`reference_missing{face}`).
@@ -334,7 +355,11 @@ impl DatumModel {
         }
         let targets =
             req.targets.iter().map(|t| DatumTargetRef::new(t.id, t.kind, t.geometry)).collect::<Result<Vec<_>, _>>()?;
-        let new = DatumDefinition::new(label.clone(), feature, faces, feature_type, targets)?;
+        let side = req
+            .side
+            .map(|s| CylinderSide::parse(s).ok_or_else(|| DatumError::invalid("side", "unknown")))
+            .transpose()?;
+        let new = DatumDefinition::new(label.clone(), feature, faces, feature_type, targets)?.with_side(side)?;
         self.check_references(&new)?;
         let branch = Branch::for_principal(principal);
         let old = self.visible(branch, &label).cloned();

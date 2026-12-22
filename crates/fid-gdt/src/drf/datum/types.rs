@@ -4,6 +4,7 @@
 use super::{echo, DatumError};
 use crate::chars::dprof::CharId;
 use fid_canon::CValue;
+use fid_gps::drf::cyl_sim::CylinderSide;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -385,6 +386,7 @@ pub struct DatumDefinition {
     nominal_faces: Vec<RefId>,
     feature_type: FeatureType,
     targets: Vec<DatumTargetRef>,
+    side: Option<CylinderSide>,
 }
 
 impl DatumDefinition {
@@ -438,7 +440,17 @@ impl DatumDefinition {
         if let Some(w) = geoms.windows(2).find(|w| w[0].0 == w[1].0) {
             return Err(DatumError::target(w[1].1, "duplicate_geometry"));
         }
-        Ok(DatumDefinition { label, feature_ref, nominal_faces, feature_type, targets })
+        Ok(DatumDefinition { label, feature_ref, nominal_faces, feature_type, targets, side: None })
+    }
+
+    /// Says whether a cylindrical datum feature is a shaft or a bore (`invalid_field{side:not_for_type}`
+    /// on another type). A definition without it has the bytes it had before there was a side.
+    pub fn with_side(mut self, side: Option<CylinderSide>) -> Result<DatumDefinition, DatumError> {
+        if side.is_some() && self.feature_type != FeatureType::Cylinder {
+            return Err(DatumError::invalid("side", "not_for_type"));
+        }
+        self.side = side;
+        Ok(self)
     }
 
     /// The label.
@@ -462,7 +474,12 @@ impl DatumDefinition {
         &self.targets
     }
 
-    /// The canonical-JSON value:
+    /// Whether a cylindrical datum feature is a shaft or a bore, if the definition says.
+    pub fn side(&self) -> Option<CylinderSide> {
+        self.side
+    }
+
+    /// The canonical-JSON value, with `side` only when it is given:
     /// `{"faces":[..],"feature":"f1","feature_type":"plane","label":"A","targets":[{"geometry":..,"id":"A1","kind":"point"}]}`.
     pub fn to_cvalue(&self) -> CValue {
         let mut m = BTreeMap::new();
@@ -474,16 +491,24 @@ impl DatumDefinition {
         );
         m.insert("feature_type".to_owned(), CValue::Str(self.feature_type.as_str().to_owned()));
         m.insert("targets".to_owned(), CValue::Arr(self.targets.iter().map(DatumTargetRef::to_cvalue).collect()));
+        if let Some(side) = self.side {
+            m.insert("side".to_owned(), CValue::Str(side.as_str().to_owned()));
+        }
         CValue::Obj(m)
     }
 
-    /// Reads the value written by [`Self::to_cvalue`] strictly: exactly the five fields, all
+    /// Reads the value written by [`Self::to_cvalue`] strictly: exactly the five fields and `side` if given, all
     /// strings or arrays of the right shape (else `bad(reason)`), faces and targets already
     /// in canonical order (`bad("not_canonical")`), then [`Self::new`]'s rules.
     pub fn from_cvalue(v: &CValue, bad: fn(&'static str) -> DatumError) -> Result<DatumDefinition, DatumError> {
         const KEYS: [&str; 5] = ["faces", "feature", "feature_type", "label", "targets"];
         let o = match v {
-            CValue::Obj(o) if o.len() == KEYS.len() && KEYS.iter().all(|k| o.contains_key(*k)) => o,
+            CValue::Obj(o)
+                if o.len() == KEYS.len() + usize::from(o.contains_key("side"))
+                    && KEYS.iter().all(|k| o.contains_key(*k)) =>
+            {
+                o
+            }
             CValue::Obj(_) => return Err(bad("bad_keys")),
             _ => return Err(bad("wrong_type")),
         };
@@ -519,7 +544,12 @@ impl DatumDefinition {
             };
             targets.push(DatumTargetRef::new(ts("id")?, ts("kind")?, ts("geometry")?)?);
         }
-        let def = DatumDefinition::new(label, feature, faces.clone(), feature_type, targets.clone())?;
+        let side = match o.get("side") {
+            None => None,
+            Some(_) => Some(CylinderSide::parse(s("side")?).ok_or_else(|| DatumError::invalid("side", "unknown"))?),
+        };
+        let def =
+            DatumDefinition::new(label, feature, faces.clone(), feature_type, targets.clone())?.with_side(side)?;
         let same_targets = def.targets.iter().map(|t| &t.id).eq(targets.iter().map(|t| &t.id));
         if def.nominal_faces != faces || !same_targets {
             return Err(bad("not_canonical"));

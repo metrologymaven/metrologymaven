@@ -12,6 +12,7 @@
 //!   [`SpecState::require_governing_spec`] and [`SpecState::evaluate`], and the re-point
 //!   wrapper that keeps governing specs and `GDT.CHAR.DPROF` bindings in step.
 //! - [`event`]: the `gdt.set_governing_spec@1` journal event (canonical JSON, strict reader).
+//! - [`plan`]: `gdt.set_plan_spec@1`, the default of a plan, and the definitions of both commands.
 //! - [`project`]: the `fid.gdt-spec-project/2` project file (`.fidproj`): profile store plus
 //!   governing specs and defaults.
 //! - [`replay`]: exact replay of the events (`IDENTICAL` when every re-derived event matches
@@ -23,6 +24,7 @@
 //! it. No floating point is used anywhere (D0), and nothing here panics.
 
 pub mod event;
+pub mod plan;
 pub mod project;
 pub mod replay;
 pub mod state;

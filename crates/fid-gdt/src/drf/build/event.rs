@@ -101,6 +101,10 @@ impl DrfEvent {
     pub fn measurements(&self) -> &[(String, Digest)] {
         &self.measurements
     }
+    /// The DRF document.
+    pub fn drf(&self) -> &CValue {
+        &self.drf
+    }
     /// The DRF ID.
     pub fn drf_id(&self) -> Digest {
         self.drf_id
