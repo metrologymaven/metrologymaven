@@ -8,20 +8,23 @@ use fid_bus::principal::{
     Channel, ChannelKind, Identity as BusIdentity, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
 };
 use fid_canon::{digest_bytes, parse, to_canonical_bytes, CValue, Digest};
-use fid_journal::append::Clock;
+use fid_journal::append::{AppendRequest, Clock, Journal, JournalError};
 use fid_journal::checkpoint::Reason as CheckpointReason;
 use fid_journal::entry::Manifests;
 use fid_project::id::{Bits, IdError, ObservationSource};
 use fid_project::lifecycle::RECORD_STREAM;
 use fid_project::{ContainerKind, Uuid};
 use fid_project_cmd::lifecycle::{
-    close_project, command_defs, create_project, list_projects, open_project, read_store_identity, save_project_as,
-    save_project_as_with_hook, ProjectSession, RecentProjects,
+    close_project, command_defs, create_project, list_projects, open_project, read_store_identity,
+    save_open_project_as, save_project_as, save_project_as_with_hook, ProjectSession, RecentProjects, SaveSource,
 };
 use fid_registry::schema::check_schema;
 use fid_registry::validate::{validate, CommandDecl};
 use fid_registry::Catalogue;
+use fid_store::layout::{set_copy_fault, CopyStep};
 use fid_store::settings::{FileStore, Scope, Sources};
+use fid_store::StoreError;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -800,4 +803,198 @@ fn ac8_import_root_read_only_open_and_write_refusal() {
     // Project folder in import root is byte-for-byte unchanged.
     let after = dir_snapshot(&import_proj);
     assert_eq!(before, after, "import-root project folder must be byte-for-byte unchanged");
+}
+
+/// REQ-006: the stored list reads back as it was, in its order, also for touches of one second;
+/// anything else is refused. A project keeps its own label whatever the labels of its parts.
+#[test]
+fn recent_projects_round_trip_with_the_labels_of_projects() {
+    let env = TestEnv::new("recent");
+    let alice = human_principal("alice");
+    let mut recent = RecentProjects::new();
+    let mut src = SeededSource::new(606);
+    let same_second = "2026-11-23T00:00:00Z".to_owned();
+    let at = |c: u8| Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000a{c}")).unwrap();
+    for n in 0..3 {
+        recent.record(&format!("root:work/{n}"), at(n), "x", same_second.clone());
+    }
+    // A plain copy of a folder has the same project ID and does not hide the original; another project
+    // in the same folder does.
+    recent.record("root:work/copy", at(1), "x", same_second.clone());
+    recent.record("root:work/0", at(3), "new", same_second.clone());
+    let rows: Vec<_> = recent.list().iter().map(|r| (r.handle.as_str(), r.project)).collect();
+    let expected = [("root:work/0", at(3)), ("root:work/copy", at(1)), ("root:work/2", at(2)), ("root:work/1", at(1))];
+    assert_eq!(rows, expected);
+    let stored = recent.to_value();
+    assert_eq!(RecentProjects::from_value(&stored).unwrap().to_value(), stored);
+    assert!(RecentProjects::from_value(&obj([("projects", CValue::Arr(vec![]))])).is_err());
+    assert!(RecentProjects::from_value(&text("x")).is_err());
+
+    let clock = StepClock::shared(1_760_000_600);
+    let mut recent = RecentProjects::new();
+    let target = obj([("label", text("Housing")), ("target", text("root:work/p"))]);
+    let made = create_project(&alice, &env.roots, &mut recent, &target, &mut src, Arc::clone(&clock), test_manifests());
+    let (session, _) = made.unwrap();
+    session.commit_container(ContainerKind::Part, &alice, &obj([("label", text("Part 7"))]), &mut src).unwrap();
+    let copies = [("root:exports/a", None), ("root:exports/b", Some("Copy b"))];
+    for (target, label) in copies {
+        let mut p = BTreeMap::from([("target".to_owned(), text(target))]);
+        p.extend(label.map(|l| ("label".to_owned(), text(l))));
+        save_project_as(&session, &alice, &env.roots, &mut recent, &CValue::Obj(p), &mut src).unwrap();
+    }
+    close_project(session).unwrap();
+    let mut reopened = RecentProjects::new();
+    for (source, label) in [("root:work/p", "Housing"), ("root:exports/a", "Housing"), ("root:exports/b", "Copy b")] {
+        let p = obj([("source", text(source))]);
+        let open = open_project(&alice, &env.roots, &mut reopened, &p, &mut src, Arc::clone(&clock), test_manifests());
+        close_project(open.unwrap().0).unwrap();
+        assert_eq!(reopened.list()[0].label, label, "{source}");
+        assert_eq!(recent.list().iter().find(|r| r.handle == source).unwrap().label, label, "{source}");
+    }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> =
+        fs::read_dir(folder).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    names
+}
+
+fn code(e: &BusError) -> String {
+    format!("{}/{}", e.code(), e.reason())
+}
+
+/// One user's computer: who calls, the time, new IDs and the recent projects.
+struct User {
+    env: TestEnv,
+    who: Principal,
+    recent: RecentProjects,
+    ids: SeededSource,
+    clock: Arc<dyn Clock>,
+}
+
+impl User {
+    fn new(tag: &str, seed: u64) -> User {
+        let clock = StepClock::shared(1_760_000_000 + seed);
+        let (who, recent) = (human_principal("alice"), RecentProjects::new());
+        User { env: TestEnv::new(tag), who, recent, ids: SeededSource::new(seed), clock }
+    }
+
+    fn create(&mut self, target: &str, label: &str) -> Result<ProjectSession, BusError> {
+        let params = obj([("label", text(label)), ("target", text(target))]);
+        let clock = Arc::clone(&self.clock);
+        let User { env, who, recent, ids, .. } = self;
+        create_project(who, &env.roots, recent, &params, ids, clock, test_manifests()).map(|(s, _)| s)
+    }
+
+    fn save(&mut self, session: &ProjectSession, target: &str) -> Result<(), BusError> {
+        let User { env, who, recent, ids, .. } = self;
+        save_project_as(session, who, &env.roots, recent, &obj([("target", text(target))]), ids).map(drop)
+    }
+}
+
+/// A creation that fails at any step leaves the folder as it was: no half-made project that blocks
+/// the name and cannot be opened, and none in the list of recent projects.
+#[test]
+fn a_failed_creation_leaves_nothing() {
+    use CopyStep::*;
+    let mut user = User::new("fault", 901);
+    let work = user.env.work_dir.clone();
+    type Cause = (fn() -> StoreError, &'static str);
+    let causes: [Cause; 3] = [
+        (|| StoreError::Io(std::io::ErrorKind::StorageFull.into()), "internal/storage"),
+        (|| StoreError::Io(std::io::ErrorKind::ReadOnlyFilesystem.into()), "precondition/false"),
+        (|| StoreError::NetworkFsUnsupported, "precondition/false"),
+    ];
+    for step in [TempLocked, Opened, Finished, Closed, Synced, BeforeRename, Renamed, IdentityChecked] {
+        for (cause, expected) in causes {
+            set_copy_fault(Some(Box::new(move |s| (s == step).then(cause))));
+            let e = user.create("root:work/p", "P").err().unwrap();
+            set_copy_fault(None);
+            assert_eq!(code(&e), expected, "{step:?}");
+            assert!(names(&work).is_empty(), "{step:?} left {:?}", names(&work));
+            assert!(user.recent.list().is_empty());
+        }
+    }
+    let made = user.create("root:work/p", "P").unwrap();
+    made.verify_chain().unwrap();
+    close_project(made).unwrap();
+}
+
+/// No project is made inside another, by creation or by save-as, and the outer one can be copied
+/// afterwards.
+#[test]
+fn no_project_inside_a_project() {
+    let mut user = User::new("inside", 902);
+    let outer = user.create("root:work/h", "H").unwrap();
+    for target in ["root:work/h/inner", "root:work/h/kernels/inner", "root:work/h/tmp/inner"] {
+        assert_eq!(code(&user.create(target, "Inner").err().unwrap()), "policy/bad_handle", "{target}");
+        assert_eq!(code(&user.save(&outer, target).unwrap_err()), "policy/bad_handle", "{target}");
+    }
+    user.save(&outer, "root:exports/copy").unwrap();
+    close_project(outer).unwrap();
+}
+
+/// What the source's journal answers to the entry of a save-as decides on the copy: refused, it is
+/// taken back; unknown, it is kept, because the entry that names it may be there.
+#[test]
+fn a_copy_is_kept_when_its_entry_may_be_there() {
+    let mut user = User::new("unknown", 903);
+    let source = user.create("root:work/h", "H").unwrap();
+    let exports = user.env.exports_dir.clone();
+    let clock = Arc::clone(&user.clock);
+    let append = |req: AppendRequest| {
+        Journal::on_store_with_clock(source.store(), RECORD_STREAM, Arc::clone(&clock)).unwrap().append(req)
+    };
+    let refuses = |_: AppendRequest| Err(JournalError::Schema("no".into()));
+    let fails_before = |_: AppendRequest| Err(JournalError::AppendFailed("disk full".into()));
+    let fails_after = |req: AppendRequest| {
+        append(req)?;
+        Err(JournalError::AppendFailed("the disk went away".into()))
+    };
+    type Append<'a> = &'a dyn Fn(AppendRequest) -> Result<Digest, JournalError>;
+    let cases: [(&str, Append<'_>, bool); 3] =
+        [("refused", &refuses, false), ("before", &fails_before, true), ("after", &fails_after, true)];
+    for (name, append, unknown) in cases {
+        let told = Cell::new(false);
+        let open = SaveSource {
+            store: source.store(),
+            blobs: source.store().blobs(),
+            append,
+            lock: None,
+            unknown: &|| told.set(true),
+            branch: "main",
+            clock: Arc::clone(&user.clock),
+            manifests: test_manifests(),
+        };
+        let params = obj([("target", text(&format!("root:exports/{name}")))]);
+        let User { env, who, recent, ids, .. } = &mut user;
+        let e = save_open_project_as(&open, who, &env.roots, recent, &params, ids, &|| {}).unwrap_err();
+        assert_eq!((code(&e).as_str(), told.get()), ("internal/storage", unknown), "{name}: {e}");
+        assert_eq!(exports.join(name).exists(), unknown, "{name}");
+        assert_eq!(e.detail().as_untrusted_str().contains("was kept"), unknown, "{name}: {e}");
+    }
+    assert_eq!(names(&exports), ["after", "before"], "a temporary folder is left");
+    // The one that was recorded is named by the source, and both copies are whole.
+    assert_eq!(read_store_identity(source.store()).unwrap().saved_as.len(), 1);
+    close_project(source).unwrap();
+    for name in ["after", "before"] {
+        let params = obj([("source", text(&format!("root:exports/{name}")))]);
+        let clock = Arc::clone(&user.clock);
+        let User { env, who, recent, ids, .. } = &mut user;
+        let (copy, _) = open_project(who, &env.roots, recent, &params, ids, clock, test_manifests()).unwrap();
+        copy.verify_chain().unwrap();
+        close_project(copy).unwrap();
+    }
+}
+
+/// A label has up to 256 characters, whatever they need in bytes, as its schema says.
+#[test]
+fn labels_are_counted_in_characters() {
+    let mut user = User::new("label", 904);
+    close_project(user.create("root:work/a", &"\u{6e2c}".repeat(256)).unwrap()).unwrap();
+    for bad in ["", &"\u{6e2c}".repeat(257), "a\u{7}", "a\u{202e}b"] {
+        assert_eq!(code(&user.create("root:work/b", bad).err().unwrap()), "validation/label", "{bad:?}");
+    }
+    assert_eq!(names(&user.env.work_dir), ["a"]);
 }

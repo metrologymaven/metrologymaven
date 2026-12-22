@@ -95,6 +95,7 @@ pub struct FreeParts {
     pub viewport: Arc<fid_view::named::Store>,
     pub roots: Arc<fid_bus::policy::fs::Roots>,
     pub commands: Arc<Commands>,
+    pub(crate) life: crate::lifecycle::LifeParts,
 }
 
 /// Registers a crate's handlers for an open project.
@@ -151,9 +152,11 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
 
 /// `fid-project-cmd`: every command of the crate: the containers (`CORE.PRJ.CONT.HIER`), the stages
 /// (`CORE.PRJ.STAGE.MODEL`, `.SWITCH`), the groups, moves, names and visibility of the element tree
-/// (`CORE.PRJ.TREE.GROUP`) and its two queries (`CORE.PRJ.TREE.QUERY`).
+/// (`CORE.PRJ.TREE.GROUP`), its two queries (`CORE.PRJ.TREE.QUERY`) and the project lifecycle
+/// (`CORE.PRJ.CONT.LIFE`).
 fn project_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    fid_project_cmd::register(set, parts.namespace, &parts.ids)
+    fid_project_cmd::register(set, parts.namespace, &parts.ids)?;
+    crate::lifecycle::project(set, parts)
 }
 
 /// `fid-journal`: its branch commands, the diff, the two reads of the whole journal and undo,
@@ -218,7 +221,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 39] = [
     src("fid-profile-cmd", none),
     src("fid-program", none),
     src("fid-program-rec", none),
-    src("fid-project-cmd", project_cmd),
+    HandlerSource { krate: "fid-project-cmd", project: project_cmd, free: Some(crate::lifecycle::free) },
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
     reads!("fid-rdl", crate::refdata::register),
