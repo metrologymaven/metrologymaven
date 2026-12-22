@@ -147,6 +147,26 @@ impl Project {
         })
     }
 
+    /// [`Project::displaced_at`] for probes of [`Project::read_probes`].
+    pub fn displaced_at_probes(
+        &self,
+        actual: Uuid,
+        alignment: Option<Uuid>,
+        probes: &[Probe],
+    ) -> Result<Vec<Displacement>> {
+        let turn = |_: XformError| invalid();
+        let back = match alignment.map(|id| self.elements.get(&id)) {
+            None => None,
+            Some(Some(Element::Alignment { pose, .. })) => Some(Transform::Rigid(*pose).inverse().map_err(turn)?),
+            Some(_) => return Err(invalid()),
+        };
+        let place = |p: &Probe| {
+            let at = back.as_ref().map_or(Ok(p.position), |t| t.apply_point(&p.position).map_err(turn))?;
+            Ok((at, p.search_radius))
+        };
+        self.displaced_at(actual, &probes.iter().map(place).collect::<Result<Vec<_>>>()?)
+    }
+
     /// The point of a field at an index, or the one nearest to a position within `snap`.
     pub fn field_point(&self, field: Uuid, at: FieldPlace) -> Result<(u64, V3)> {
         let missing = || Error::new("scan.cmp.field_not_found");

@@ -115,5 +115,5 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         }
         None => Vec::new(),
     };
-    Ok(Pending { inputs, outputs, report })
+    Ok(Pending { inputs, outputs, report, meshed: None })
 }

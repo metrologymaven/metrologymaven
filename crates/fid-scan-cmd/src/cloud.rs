@@ -207,6 +207,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
             ("registration", report),
             ("gauge", text(a.string("gauge").unwrap_or("fixed_scan"))),
         ]),
+        meshed: None,
     })
 }
 /// The new version of `source` with its partial normals turned along.
@@ -296,7 +297,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         } else {
             Cloud { data: c.clone(), sparse: Some(n.into()), registration: None }
         };
-        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report });
+        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, meshed: None });
     }
     let filtered = if id == "cloud.remove_outliers" {
         let f = match a.string("method")? {
@@ -344,5 +345,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             .collect::<Result<Vec<_>>>()?;
         out.sparse = Some(Normals::from_vectors(&out.data, vectors)?.into());
     }
-    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report })
+    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, meshed: None })
 }

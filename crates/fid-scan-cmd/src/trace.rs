@@ -86,7 +86,7 @@ impl Project {
                 (entry.command.name().to_string(), ShapeChange { removed_points: removed, ..Default::default() })
             }
             (Some(Element::Mesh(_)), Some(entry)) => {
-                (entry.command.name().to_string(), self.meshed.get(&id).copied().unwrap_or_default())
+                (entry.command.name().to_string(), self.meshed.get(&id).map(|m| m.change).unwrap_or_default())
             }
             _ => return (None, inputs),
         };

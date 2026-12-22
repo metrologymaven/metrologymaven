@@ -135,7 +135,7 @@ fn bin(p: &Project, a: &Args, cancel: &dyn Fn() -> bool) -> Result<Pending> {
         p.compare_surface_bin(id, scalar.digest, &bands, selected, cancel).map_err(|e| Error::new(e.code()))?;
     let bytes = binned.canonical_json().map_err(|e| Error::new(e.code()))?;
     let report = fid_canon::parse_with_limits(&bytes, bytes.len(), 8).map_err(|_| invalid())?;
-    Ok(Pending { inputs: vec![], outputs: vec![], report })
+    Ok(Pending { inputs: vec![], outputs: vec![], report, meshed: None })
 }
 /// The faces of a body that `mask` selects, or all of them, as a target for closest points.
 pub(super) fn face_set<'a>(
@@ -327,7 +327,7 @@ pub(super) fn surface_field(
         ("excluded", CValue::Num(stats.excluded as f64)),
         ("no_match", CValue::Num(stats.no_match as f64)),
     ]);
-    Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report })
+    Ok(Pending { inputs, outputs: vec![Element::Field { actual, field: Box::new(field) }], report, meshed: None })
 }
 pub(super) fn alignment_digest(from: FrameRef, to: FrameRef, pose: Rigid) -> Digest {
     let mut bytes = b"fid.scan.rigid@1".to_vec();

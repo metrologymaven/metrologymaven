@@ -14,7 +14,7 @@ use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, Outcome, Ru
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
 use fid_num::kdec::Decimal;
 use fid_scan_cmd::trace::{named, Trace};
-use fid_scan_cmd::{Element, Record};
+use fid_scan_cmd::{Displacement, Element, Record};
 
 const UNIT: &str = "si:m";
 /// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
@@ -35,6 +35,8 @@ pub(crate) struct Item {
     pub reason: Option<String>,
     /// The record with an empty journal entry.
     pub trial: Option<ResultRecord>,
+    /// How far earlier steps displaced the measured surface at the point.
+    pub displaced: Displacement,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -60,7 +62,7 @@ impl Item {
     }
     fn row(&self) -> BTreeMap<String, CValue> {
         let reason = self.reason.as_deref().map_or(CValue::Null, text);
-        [
+        let mut row: BTreeMap<String, CValue> = [
             ("char", text(self.char.as_str())),
             ("decision", text(&self.outcome)),
             ("reason", reason),
@@ -68,7 +70,14 @@ impl Item {
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
-        .collect()
+        .collect();
+        row.extend(self.displacement());
+        row
+    }
+    /// The displacement used and where it was taken.
+    fn displacement(&self) -> [(String, CValue); 2] {
+        let from = if self.displaced.whole_mesh { "whole_mesh" } else { "place" };
+        [("displacement".into(), CValue::Num(self.displaced.metres)), ("displacement_of".into(), text(from))]
     }
     /// For the event: the record cannot name its own entry, so the one with an empty entry stands for it.
     pub fn journalled(&self) -> CValue {
@@ -101,6 +110,14 @@ impl Evaluated {
             ("unit".to_owned(), text(UNIT)),
         ]);
         report.extend(named(&self.traces));
+        let changed = NotDecidableReason::ShapeChanged.wire();
+        let undecided = self.items.iter().filter(|i| i.reason.as_deref() == Some(changed)).count() as f64;
+        let row = [
+            ("count", CValue::Num(undecided)),
+            ("points", CValue::Num(self.items.len() as f64)),
+            ("share", CValue::Num(undecided / self.items.len() as f64)),
+        ];
+        report.insert("not_decidable_shape_changed".to_owned(), obj(row));
         CValue::Obj(report)
     }
 }
@@ -172,6 +189,8 @@ struct Value {
     digests: Vec<Digest>,
     /// The elements that hold measured data.
     sources: Vec<Uuid>,
+    /// How far earlier steps displaced the surface there; `None` when only the whole is known.
+    displaced: Option<Displacement>,
 }
 /// A position and a direction.
 type Place = ([f64; 3], [f64; 3]);
@@ -202,6 +221,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     algorithm: Project::probe_algorithm().to_owned(),
                     digests: vec![q.digest],
                     sources: Vec::new(),
+                    displaced: None,
                 }
             }
             Source::Edge { comparison, digest, station: at, component } => {
@@ -218,6 +238,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     algorithm: EDGE_ALGORITHM.to_owned(),
                     digests: vec![q.digest, *digest],
                     sources: vec![*comparison],
+                    displaced: None,
                 }
             }
             Source::Thickness { field, digest, point } => {
@@ -231,7 +252,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 let value = scalar.values.get(i).copied().filter(|_| valid && !limited);
                 inputs.push((*field, *digest));
                 let algorithm = f.provenance().definition.method().to_owned();
-                Value { value, algorithm, digests: vec![q.digest, *digest], sources: vec![*field] }
+                Value { value, algorithm, digests: vec![q.digest, *digest], sources: vec![*field], displaced: None }
             }
         });
     }
@@ -257,11 +278,13 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     for (frame, group) in probes {
         let list: Vec<_> = group.iter().map(|g| g.1).collect();
         let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
-        for ((i, _, along), v) in group.into_iter().zip(found) {
+        let displaced = p.displaced_at_probes(actual, alignment, &list)?;
+        for (((i, _, along), v), displaced) in group.into_iter().zip(found).zip(displaced) {
             if let Some(slot) = out.get_mut(i) {
                 slot.value = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);
                 slot.digests.extend(read.iter().map(|r| r.1));
                 slot.sources.extend(read.iter().map(|r| r.0));
+                slot.displaced = Some(displaced);
             }
         }
     }
@@ -320,7 +343,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let run = RunId::parse(&run)?;
     let mut items = Vec::new();
     for ((q, chain), read) in asked.into_iter().zip(resolved).zip(values) {
-        let Value { value, algorithm, mut digests, sources } = read;
+        let Value { value, algorithm, mut digests, sources, displaced } = read;
         let mut item = Item {
             char: q.id.clone(),
             element: q.element,
@@ -330,6 +353,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
             trial: None,
+            displaced: displaced.unwrap_or_default(),
         };
         let Some(value) = value else {
             items.push(item);
@@ -348,8 +372,14 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         };
         // The record names what was read and what had happened to it before.
         let before: Vec<(Uuid, Trace)> = traces.iter().filter(|(id, _)| sources.contains(id)).cloned().collect();
-        let known = named(&before);
+        // Both sides of a wall can have moved.
+        let sides = if matches!(q.point.source, Source::Thickness { .. }) { 2. } else { 1. };
+        let whole = before.iter().map(|(_, t)| t.displacement).sum::<f64>();
+        let displaced = displaced.unwrap_or(Displacement { metres: whole * sides, whole_mesh: whole > 0. });
+        item.displaced = displaced;
+        let mut known = named(&before);
         if !known.is_empty() {
+            known.extend(item.displacement());
             digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
         }
         let mut doubt = None;
@@ -376,9 +406,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                 let decision = at(value)?;
                 if !matches!(decision.outcome(), Outcome::NotDecidable(_)) {
                     let small = SMALL * (q.point.upper - q.point.lower);
-                    // Both sides of a wall can have moved.
-                    let sides = if matches!(q.point.source, Source::Thickness { .. }) { 2. } else { 1. };
-                    let moved = before.iter().map(|(_, t)| t.displacement).sum::<f64>() * sides;
+                    let moved = displaced.metres;
                     let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
                     if moved > 0.
                         && (moved > small

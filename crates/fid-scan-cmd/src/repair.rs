@@ -103,7 +103,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
     let view = p.mesh(handle)?;
     if id == "mesh.check_defects" {
         let report = detect_defects(view.mesh(), &options(a)?)?;
-        return Ok(Pending { inputs: vec![], outputs: vec![], report: defects(&report) });
+        return Ok(Pending { inputs: vec![], outputs: vec![], report: defects(&report), meshed: None });
     }
     let input = view.verified(&view.digest())?;
     let (out, report) = if id == "mesh.repair" {
@@ -146,5 +146,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         ]);
         (out, report)
     };
-    Ok(Pending { inputs: vec![handle], outputs: vec![Element::DerivedMesh(Box::new(out))], report })
+    Ok(Pending { inputs: vec![handle], outputs: vec![Element::DerivedMesh(Box::new(out))], report, meshed: None })
 }

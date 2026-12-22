@@ -4,7 +4,7 @@ use fid_geo_dist::{Feature, MeshProjection, MeshQuery, MeshTarget};
 use fid_geo_index::{PointIndex, PrimitiveBvh};
 use fid_geo_types::Aabb;
 use fid_scan_cloud::process::Queries;
-use fid_scan_mesh::{mesh_quality, ShapeChange, DEFAULT_DEGENERATE_AREA};
+use fid_scan_mesh::{mesh_quality, ShapeChange, Shift, DEFAULT_DEGENERATE_AREA};
 use fid_scan_poly::{
     ooc::{self, Budget, TileSource, Visitor},
     PolyError, PrepParams, ReconParams,
@@ -109,28 +109,81 @@ pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
 pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
     let handle = a.id("cloud")?;
     let cloud = p.cloud(handle)?;
-    let (mesh, mut rows) = reconstruct(cloud, a, q)?;
-    if let CValue::Obj(rows) = &mut rows {
-        rows.extend(lost(p, &[cloud], &mesh)?);
+    let made = reconstruct(cloud, a, q)?;
+    finish(p, vec![handle], &[cloud], made)
+}
+
+/// The mesh of `clouds` with what it lost of them.
+pub(super) fn finish(p: &Project, inputs: Vec<Uuid>, clouds: &[&Cloud], made: Reconstructed) -> Result<Pending> {
+    let Reconstructed { mesh, mut report, off } = made;
+    let (shift, rows) = lost(p, clouds, &mesh, &off)?;
+    if let CValue::Obj(report) = &mut report {
+        report.extend(rows);
     }
-    Ok(Pending { inputs: vec![handle], outputs: vec![Element::Mesh(Box::new(mesh))], report: rows })
+    let change = change(&report).ok_or_else(bad)?;
+    let meshed = Some(Meshed { change, shifts: [shift].into() });
+    Ok(Pending { inputs, outputs: vec![Element::Mesh(Box::new(mesh))], report, meshed })
+}
+
+/// A checked mesh and its report.
+pub(super) struct Reconstructed {
+    pub mesh: fid_geo_types::Mesh,
+    pub report: CValue,
+    /// How far each vertex is from the nearest point of the cloud, in metres.
+    off: Vec<f64>,
 }
 
 const VERTEX_DISTANCE: &str = "largest_deviation";
 const POINT_DISTANCE: &str = "largest_point_distance";
-const BESIDE: &str = "points_beside_mesh";
+const FAR: &str = "points_far_from_mesh";
 
-/// The shape that `mesh` lost, as members of a report: the largest distance in metres of a point of
-/// `clouds` from it, and the number of points beside it. Those are nearest to its rim, where it has no
-/// surface that could be wrong.
-pub(super) fn lost(p: &Project, clouds: &[&Cloud], mesh: &fid_geo_types::Mesh) -> Result<[(String, CValue); 2]> {
-    let mut edges: Vec<[u64; 2]> = mesh
-        .triangles()
-        .flat_map(|[a, b, c]| [[a, b], [b, c], [c, a]])
-        .map(|[a, b]| if a < b { [a, b] } else { [b, a] })
-        .collect();
+fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
+}
+fn length(v: [f64; 3]) -> Result<f64> {
+    fid_num::f::sqrt(dot(v, v)).map_err(|_| bad())
+}
+
+/// How far the surface of `mesh` is from the points of `clouds` it was made from, by triangle, and the
+/// members of a report that say it. `off` is the distance of every vertex from the nearest point.
+///
+/// A point gives its distance to the nearest triangle, for places within one of its longest edges, and
+/// as much again as the point is off, up to another edge. Beside the rim there is no surface that could
+/// be wrong, so a point there gives only its height above the triangle, unless it is further beside than
+/// the longest edge of the mesh: then it belongs to no triangle and is counted.
+fn lost(
+    p: &Project,
+    clouds: &[&Cloud],
+    mesh: &fid_geo_types::Mesh,
+    off: &[f64],
+) -> Result<(Shift, [(String, CValue); 2])> {
+    let n = mesh.triangle_count();
+    let mut shift = Shift::new(fid_geo_types::digest_mesh(mesh).into(), n)?;
+    let mut longest = Vec::with_capacity(n as usize);
+    let mut widest = 0.;
+    let mut edges: Vec<[u64; 2]> = Vec::with_capacity(3 * n as usize);
+    for (t, corners) in mesh.triangles().enumerate() {
+        let [a, b, c] = corners;
+        let mut most = 0.;
+        for [a, b] in [[a, b], [b, c], [c, a]] {
+            let (p, q) = (mesh.vertex(a).ok_or_else(bad)?, mesh.vertex(b).ok_or_else(bad)?);
+            let len = length(difference(p, q))?;
+            most = if len > most { len } else { most };
+            edges.push(if a < b { [a, b] } else { [b, a] });
+        }
+        widest = if most > widest { most } else { widest };
+        longest.push(most);
+        for v in corners {
+            let d = off.get(v as usize).copied().unwrap_or(0.);
+            shift.raise(t as u64, d, most + d);
+        }
+    }
     edges.sort_unstable();
     let rim: Vec<[u64; 2]> = edges.chunk_by(|a, b| a == b).filter(|e| e.len() == 1).map(|e| e[0]).collect();
+    drop(edges);
     let corners: BTreeSet<u64> = rim.iter().flatten().copied().collect();
     let on_rim = |tri: u64, feature: Feature| -> Option<bool> {
         let t = mesh.triangle(tri)?;
@@ -144,38 +197,55 @@ pub(super) fn lost(p: &Project, clouds: &[&Cloud], mesh: &fid_geo_types::Mesh) -
             }
         })
     };
-    let ids: Vec<u64> = (0..mesh.triangle_count()).collect();
+    let ids: Vec<u64> = (0..n).collect();
     let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|e| Error::new(e.code()))?;
     let target = MeshTarget::new(mesh, &bvh).map_err(|e| Error::new(e.code()))?;
     let query = MeshQuery { max_distance: None, subset: None };
     let mut most = 0.;
-    let mut beside = 0u64;
+    let mut far = 0u64;
     for c in clouds {
         for i in 0..c.data.len() {
             if i.is_multiple_of(4096) && p.cancel.is_cancelled() {
                 return Err(PolyError::Cancelled.into());
             }
             let q = c.data.point(i).ok_or_else(bad)?;
-            if let MeshProjection::Hit(h) = target.closest(q, &query).map_err(|e| Error::new(e.code()))? {
-                if h.dist > 0. && on_rim(h.tri, h.feature).ok_or_else(bad)? {
-                    beside += 1;
-                } else if h.dist > most {
-                    most = h.dist;
+            let MeshProjection::Hit(h) = target.closest(q, &query).map_err(|e| Error::new(e.code()))? else {
+                far += 1;
+                continue;
+            };
+            let edge = longest.get(h.tri as usize).copied().ok_or_else(bad)?;
+            let (mut height, mut beside) = (h.dist, 0.);
+            if h.dist > 0. && on_rim(h.tri, h.feature).ok_or_else(bad)? {
+                let t = mesh.triangle(h.tri).ok_or_else(bad)?;
+                let [a, b, c] = t.map(|v| mesh.vertex(v).unwrap_or_default());
+                let (u, v) = (difference(b, a), difference(c, a));
+                let normal = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                let size = length(normal)?;
+                if size > 0. {
+                    height = dot(difference(q, h.foot), normal).abs() / size;
+                    let rest = h.dist2 - height * height;
+                    beside = if rest > 0. { fid_num::f::sqrt(rest).map_err(|_| bad())? } else { 0. };
+                }
+                if beside > widest {
+                    far += 1;
+                    continue;
                 }
             }
+            most = if height > most { height } else { most };
+            shift.raise(h.tri, height, beside + edge + if height < edge { height } else { edge });
         }
     }
-    Ok([(POINT_DISTANCE.into(), CValue::Num(most)), (BESIDE.into(), CValue::Num(beside as f64))])
+    Ok((shift, [(POINT_DISTANCE.into(), CValue::Num(most)), (FAR.into(), CValue::Num(far as f64))]))
 }
 
-/// What meshing did to the shape, from its report; `None` for the report of another command.
-pub(super) fn change(report: &CValue) -> Option<ShapeChange> {
+/// What meshing did to the shape, from its report.
+fn change(report: &CValue) -> Option<ShapeChange> {
     let CValue::Obj(o) = report else { return None };
     let number = |k: &str| if let Some(CValue::Num(v)) = o.get(k) { Some(*v) } else { None };
     let (vertices, points) = (number(VERTEX_DISTANCE)?, number(POINT_DISTANCE)?);
     Some(ShapeChange {
         max_displacement: if points > vertices { points } else { vertices },
-        removed_points: number(BESIDE)? as u64,
+        removed_points: number(FAR)? as u64,
         ..Default::default()
     })
 }
@@ -185,7 +255,7 @@ pub(super) fn reconstruct(
     cloud: &Cloud,
     a: &Args,
     q: Option<(&dyn TileSource, &dyn Queries)>,
-) -> Result<(fid_geo_types::Mesh, CValue)> {
+) -> Result<Reconstructed> {
     let c = &cloud.data;
     let max_invalid = a.num("max_invalid_normal_fraction").unwrap_or(0.05);
     let h = a.num("resolution")?;
@@ -224,6 +294,7 @@ pub(super) fn reconstruct(
         None
     };
     let mut max: f64 = 0.;
+    let mut off = vec![0.; out.mesh.vertex_count() as usize];
     for i in 0..out.mesh.vertex_count() {
         let point = out.mesh.vertex(i).ok_or_else(bad)?;
         let squared = if let Some(queries) = queries {
@@ -248,6 +319,7 @@ pub(super) fn reconstruct(
             nearest
         };
         let d = fid_num::f::sqrt(squared).map_err(|_| bad())?;
+        off[i as usize] = d;
         if d.total_cmp(&max).is_gt() {
             max = d;
         }
@@ -267,5 +339,5 @@ pub(super) fn reconstruct(
         (VERTEX_DISTANCE, CValue::Num(max)),
         ("mesh_quality", summary),
     ]);
-    Ok((out.mesh, report))
+    Ok(Reconstructed { mesh: out.mesh, report, off })
 }

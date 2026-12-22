@@ -105,7 +105,7 @@ fn search(p: &Project, a: &Args) -> Result<Pending> {
     // The positions come from the measured element, so it is an input too.
     let mut inputs = a.inputs(id)?;
     inputs.push(field.source);
-    Ok(Pending { inputs, outputs: vec![Record::element("extremes", id, value.clone())?], report: value })
+    Ok(Pending { inputs, outputs: vec![Record::element("extremes", id, value.clone())?], report: value, meshed: None })
 }
 
 fn label_value(anchor: &[f64], field: Digest, hit: Option<(u64, f64)>, limited: bool) -> CValue {
@@ -137,7 +137,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
             ("value", value),
         ]);
         let outputs = vec![Record::element("label", id, value.clone())?];
-        return Ok(Pending { inputs: vec![id], outputs, report: value });
+        return Ok(Pending { inputs: vec![id], outputs, report: value, meshed: None });
     }
     let field = p.scalar(id).ok_or_else(missing)?;
     let at: [f64; 3] = a.numbers("at")?.try_into().map_err(|_| invalid())?;
@@ -160,7 +160,7 @@ fn label(p: &Project, a: &Args) -> Result<Pending> {
     let limited = hit.is_some_and(|(i, _)| field.marked.is_some_and(|m| m.get(i as usize) == Some(&true)));
     let value = label_value(&at, field.digest, hit, limited);
     let inputs = vec![id, field.source];
-    Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value })
+    Ok(Pending { inputs, outputs: vec![Record::element("label", id, value.clone())?], report: value, meshed: None })
 }
 
 fn labels(p: &Project, a: &Args) -> Result<Pending> {
@@ -185,5 +185,5 @@ fn labels(p: &Project, a: &Args) -> Result<Pending> {
         }
     }
     let report = obj([("labels", CValue::Num(outputs.len() as f64))]);
-    Ok(Pending { inputs: vec![id, found.source], outputs, report })
+    Ok(Pending { inputs: vec![id, found.source], outputs, report, meshed: None })
 }

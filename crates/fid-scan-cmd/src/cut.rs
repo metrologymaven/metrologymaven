@@ -71,7 +71,7 @@ fn counts(vertices: u64, triangles: u64) -> CValue {
 fn made(inputs: Vec<Uuid>, outputs: Vec<MeshOpOutput>) -> Pending {
     let rows = outputs.iter().map(|o| counts(o.mesh().vertex_count(), o.mesh().triangle_count())).collect();
     let outputs = outputs.into_iter().map(|o| Element::DerivedMesh(Box::new(o))).collect();
-    Pending { inputs, outputs, report: obj([("meshes", CValue::Arr(rows))]) }
+    Pending { inputs, outputs, report: obj([("meshes", CValue::Arr(rows))]), meshed: None }
 }
 
 fn bounds(a: &Args) -> Result<CutBox> {

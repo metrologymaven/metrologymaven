@@ -148,14 +148,14 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             let op = if id == "mesh.delete_selection" { select::CutOut::Delete } else { select::CutOut::Isolate };
             let out = select::cut_out(input, chosen, op, digest)?;
             let report = obj([("triangles", CValue::Num(out.mesh().triangle_count() as f64))]);
-            return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(out))], report });
+            return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(out))], report, meshed: None });
         }
         _ => return Err(invalid()),
     };
     let region = Region::new(handle, view.digest(), mesh, triangles);
     let count = |v: &[bool]| CValue::Num(v.iter().filter(|c| **c).count() as f64);
     let report = obj([("triangles", count(&region.triangles)), ("vertices", count(&region.vertices))]);
-    Ok(Pending { inputs, outputs: vec![Element::Region(Box::new(region))], report })
+    Ok(Pending { inputs, outputs: vec![Element::Region(Box::new(region))], report, meshed: None })
 }
 
 fn on_surface(p: &Project, a: &Args, mesh: &Mesh, reference: Uuid) -> Result<Vec<bool>> {

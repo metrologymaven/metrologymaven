@@ -119,11 +119,10 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     if p.cancel.is_cancelled() {
         return Err(PolyError::Cancelled.into());
     }
-    let (mesh, report) = poly::reconstruct(&kept, a, None)?;
-    let CValue::Obj(mut report) = report else { return Err(bad()) };
+    let mut made = poly::reconstruct(&kept, a, None)?;
+    let CValue::Obj(report) = &mut made.report else { return Err(bad()) };
     // That digest is of the reduced cloud, which is no element; the journal names the inputs.
     report.remove("input_digest");
-    report.extend(poly::lost(p, &clouds, &mesh)?);
     let count = |v: u64| CValue::Num(v as f64);
     let rows = reduced.contributions.iter().map(|c| obj([("kept", count(c.kept)), ("discarded", count(c.discarded))]));
     let more = [
@@ -136,7 +135,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("unscored_cells", count(reduced.unscored_cells)),
     ];
     report.extend(more.map(|(k, v)| (k.to_string(), v)));
-    Ok(Pending { inputs, outputs: vec![Element::Mesh(Box::new(mesh))], report: CValue::Obj(report) })
+    poly::finish(p, inputs, &clouds, made)
 }
 
 /// What the registration of the scans warned about, each once.

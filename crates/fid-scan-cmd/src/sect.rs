@@ -435,7 +435,7 @@ fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result
         ("planes", CValue::Arr(rows)),
         ("skipped_triangles", CValue::Num(skipped as f64)),
     ]);
-    Ok(Pending { inputs, outputs: vec![Element::Section(Box::new(Section { frame, element }))], report })
+    Ok(Pending { inputs, outputs: vec![Element::Section(Box::new(Section { frame, element }))], report, meshed: None })
 }
 
 pub(crate) fn numbers(v: &[f64]) -> CValue {
@@ -509,7 +509,7 @@ fn compare(p: &Project, a: &Args) -> Result<Pending> {
     let rows = result.planes.iter().map(|p| stats_row(&p.stats)).collect();
     let report = obj([("algorithm", text(whisk::ALGORITHM)), ("planes", CValue::Arr(rows))]);
     let outputs = vec![Element::SectionComparison { section: id, comparison: Box::new(result) }];
-    Ok(Pending { inputs: vec![id], outputs, report })
+    Ok(Pending { inputs: vec![id], outputs, report, meshed: None })
 }
 
 fn slice(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<Pending> {
@@ -536,7 +536,7 @@ fn slice(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result<
         outputs.push(Element::Slice(Box::new(slice)));
     }
     let report = obj([("definition_digest", text(def_digest.as_str())), ("slices", CValue::Arr(rows))]);
-    Ok(Pending { inputs: vec![id], outputs, report })
+    Ok(Pending { inputs: vec![id], outputs, report, meshed: None })
 }
 
 /// Runs the KRN fit command's own computation on the slice points (REQ-SCAN.SECT.SLICE-004). A bus
@@ -570,5 +570,5 @@ fn fit(p: &Project, a: &Args) -> Result<Pending> {
     ]);
     let value = obj([("fit", text(&command)), ("result", value)]);
     let outputs = vec![Record::element("slice_fit", id, value)?];
-    Ok(Pending { inputs: vec![id], outputs, report })
+    Ok(Pending { inputs: vec![id], outputs, report, meshed: None })
 }

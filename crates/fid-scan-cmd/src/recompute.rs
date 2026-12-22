@@ -35,8 +35,8 @@ impl RecomputeRunner for Runner {
             p.derive(&recorded.command, &recorded.args, id).map_err(|e| e.code.to_string())?;
         let digest = element.digest();
         p.elements.insert(id, element);
-        if let Some(change) = meshed {
-            p.meshed.insert(id, change);
+        if let Some(meshed) = meshed {
+            p.meshed.insert(id, meshed);
         }
         let body = obj([("digest", text(digest.as_str())), ("output", CValue::Num(slot as f64))]);
         Ok(ElementRunOutput { output_digest: canon(digest), events: Vec::new(), updated_body: body })
@@ -45,12 +45,7 @@ impl RecomputeRunner for Runner {
 
 impl Project {
     /// Computes again the output `id` of a recorded command, without publishing it.
-    fn derive(
-        &self,
-        command: &str,
-        args: &CValue,
-        id: Uuid,
-    ) -> Result<(usize, Element, Option<fid_scan_mesh::ShapeChange>)> {
+    fn derive(&self, command: &str, args: &CValue, id: Uuid) -> Result<(usize, Element, Option<Meshed>)> {
         let entry = self
             .journal
             .iter()
@@ -60,7 +55,7 @@ impl Project {
         let slot = entry.outputs.iter().position(|(o, _)| *o == id).ok_or_else(bad)?;
         let spec = specs().find(|s| s.id == entry.command.name()).ok_or_else(bad)?;
         let made = self.compute(spec, &Args::new(spec, args)?, None)?;
-        let (mut outputs, meshed) = (made.outputs, poly::change(&made.report));
+        let (mut outputs, meshed) = (made.outputs, made.meshed);
         // Another number of outputs would silently drop or misplace an element.
         if outputs.len() != entry.outputs.len() {
             return Err(Error::new("scan.recompute_shape"));

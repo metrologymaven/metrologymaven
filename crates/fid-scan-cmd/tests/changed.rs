@@ -184,3 +184,56 @@ fn filled_closed_and_repaired_places_are_counted() {
     let step = &list(field(&list(field(&report, "changed_inputs"))[0], "steps"))[0];
     assert_eq!(num(field(step, "removed_points")), 681.);
 }
+
+/// SCAN.MESHOP.PROV AC-7: the displacement stays with the triangles it belongs to.
+#[test]
+fn a_displacement_stays_at_its_place_through_later_steps() {
+    let mut p = with(plate(|_, _| false, false));
+    let line = format!("mesh smooth --mesh {} --max-displacement 1mm --iterations 20", id(1));
+    let smooth = cli(&mut p, &line).unwrap().0[0];
+    let moved = change(&p, smooth).max_displacement;
+    let line = format!("mesh cut-plane --mesh {smooth} --point 0.01025,0,0 --normal 1,0,0 --side both");
+    let halves = cli(&mut p, &line).unwrap().0;
+    let merged = cli(&mut p, &format!("mesh merge-meshes --meshes {} {}", halves[0], halves[1])).unwrap().0[0];
+    let turned = cli(&mut p, &format!("mesh invert-normals --mesh {merged}")).unwrap().0[0];
+    let thin = cli(&mut p, &format!("mesh thin --mesh {turned} --max-deviation 1e-9")).unwrap().0[0];
+    for made in [smooth, merged, turned, thin] {
+        let view = p.mesh(made).unwrap();
+        let shift = &view.shifts()[0];
+        let (mut peak, mut far) = (0f64, 0);
+        for (t, corners) in view.mesh().triangles().enumerate() {
+            let q = corners.map(|v| view.mesh().vertex(v).unwrap());
+            let away = q.map(|q| ((q[0] - 0.01).powi(2) + (q[1] - 0.01).powi(2)).sqrt());
+            let (amount, reach) = shift.at(t as u64);
+            if away.iter().all(|d| *d > 0.005) && made != thin {
+                far += 1;
+                assert!(amount < 1e-6, "{amount}");
+            }
+            if amount > 0.9 * moved {
+                assert!(reach >= amount && away.iter().any(|d| *d < reach + 0.001));
+            }
+            peak = peak.max(amount);
+        }
+        assert!(close(peak, moved) && (far > 1000 || made == thin), "{peak} {moved} {far}");
+    }
+}
+
+/// A point beside the mesh counts with its height, and one far beside it is named.
+#[test]
+fn no_stray_point_disappears() {
+    let mut p = Project::default();
+    let mut points: Vec<[f64; 3]> =
+        (0..41 * 41).map(|k| [(k % 41) as f64 * 0.0005, (k / 41) as f64 * 0.0005, 0.]).collect();
+    points.push([-0.0008, 0.0101, 0.0004]);
+    points.push([-0.008, 0.0101, 0.0004]);
+    let normals = vec![[0., 0., 1.]; points.len()];
+    p.elements.insert(id(4), oriented(&points, &normals));
+    let line = format!("mesh polygonize-cloud --cloud {} --resolution 2mm --max-gap 4mm --max-deviation 1mm", id(4));
+    let (made, report) = cli(&mut p, &line).unwrap();
+    let height = num(field(&report, "largest_point_distance"));
+    // The mesh may take it up in part; the rest shows.
+    assert!((0.0002..0.0005).contains(&height), "{height}");
+    assert_eq!(num(field(&report, "points_far_from_mesh")), 1.);
+    p.elements.insert(id(9), mesh(plate(|_, _| false, false)));
+    assert_eq!(named(&mut p, made[0]).0, ["mesh.polygonize_cloud"]);
+}

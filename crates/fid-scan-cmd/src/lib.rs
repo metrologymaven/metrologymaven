@@ -12,6 +12,7 @@ mod label;
 mod mesh;
 mod overlap_view;
 mod pair;
+mod place;
 mod point;
 pub use overlap_view::ChunkedScan;
 mod poly;
@@ -35,6 +36,7 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use place::Displacement;
 pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;
 pub use record::Record;
@@ -273,12 +275,22 @@ pub struct Project {
     /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
     pub threads: usize,
     /// What meshing did to the shape, by the mesh it made.
-    pub meshed: BTreeMap<Uuid, fid_scan_mesh::ShapeChange>,
+    pub meshed: BTreeMap<Uuid, Meshed>,
+}
+
+/// What the meshing of a cloud did to the shape.
+#[derive(Debug, Clone)]
+pub struct Meshed {
+    pub change: fid_scan_mesh::ShapeChange,
+    /// The displacement by triangle.
+    pub shifts: std::sync::Arc<[fid_scan_mesh::Shift]>,
 }
 struct Pending {
     inputs: Vec<Uuid>,
     outputs: Vec<Element>,
     report: CValue,
+    /// Only with a mesh made from points.
+    meshed: Option<Meshed>,
 }
 
 impl Project {
@@ -402,7 +414,6 @@ impl Project {
             outputs.push((id, d));
             results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
-        let meshed = poly::change(&pending.report);
         let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
         let result_digest = hash(&result)?;
         let entry = JournalEntry { command, params, inputs, outputs, result_digest };
@@ -425,8 +436,8 @@ impl Project {
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
-                if let Some(change) = meshed {
-                    self.meshed.insert(*id, change);
+                if let Some(meshed) = &pending.meshed {
+                    self.meshed.insert(*id, meshed.clone());
                 }
             }
         }

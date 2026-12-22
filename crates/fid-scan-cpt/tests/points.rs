@@ -615,8 +615,11 @@ fn said(outcome: &str, reason: &str) -> (String, Option<String>) {
 }
 /// A flat 20 mm plate of 0.25 mm cells, `out(x, y)` above its nominal.
 fn flat(put: fn(V3) -> V3, out: impl Fn(f64, f64) -> f64) -> Mesh {
-    let n = 80u64;
-    let at = |i: u64| i as f64 * 0.00025 - 0.01;
+    plate(80, put, out)
+}
+/// The same with `n` cells along a side.
+fn plate(n: u64, put: fn(V3) -> V3, out: impl Fn(f64, f64) -> f64) -> Mesh {
+    let at = |i: u64| i as f64 * (0.02 / n as f64) - 0.01;
     let points: Vec<V3> = (0..(n + 1) * (n + 1))
         .map(|k| (at(k % (n + 1)), at(k / (n + 1))))
         .map(|(x, y)| put([x, y, out(x, y)]))
@@ -965,4 +968,190 @@ fn a_pose_that_nobody_measured_decides_nothing() {
         assert_eq!(words[0], "pose_not_known");
         assert!(words[1].starts_with("it is not known"), "{words:?}");
     }
+}
+
+// ------------------------------------------------------------------ a change counts at its place
+
+/// Evaluates `at` on the nominal 1, each with its direction, with `limit` as tolerance on both sides.
+fn decide_all(w: &mut World, at: &[(V3, V3)], limit: f64, actual: Uuid) -> (V, Vec<(String, Option<String>)>) {
+    let points: Vec<String> = at
+        .iter()
+        .map(|(p, n)| {
+            let tolerance = format!("--upper {limit} --lower -{limit} --search-radius 2mm");
+            let point = w.create(&format!("{} {tolerance} {RULE}", place(*p, *n))).remove(0);
+            w.declare(&point, 1e-6);
+            point
+        })
+        .collect();
+    let report = w.run(&format!("{EVALUATE} {} --actual {actual}", points.join(" "))).unwrap();
+    let verdicts = points.iter().map(|p| verdict(&report, p)).collect();
+    (report, verdicts)
+}
+/// Whether a value stays within `limit` when it is changed by the displacement at its place.
+fn stays_good(row: &V, limit: f64) -> bool {
+    let V::Num(value) = field(row, "value") else { return false };
+    value.abs() + num(field(row, "displacement")) < limit - 1e-6
+}
+/// The points of a square scan of 20 mm, `step` apart and jittered, of the part `out` above z = 0.
+fn scan_of(put: fn(V3) -> V3, step: f64, rng: &mut Rng, out: &mut dyn FnMut(f64, f64) -> f64) -> (Vec<V3>, Element) {
+    let n = (0.02 / step).round() as usize + 1;
+    let points: Vec<V3> = (0..n * n)
+        .map(|i| {
+            let mut at = |i: usize| step * (i as f64 + 0.3 * (rng.uniform() - 0.5)) - 0.01;
+            let (x, y) = (at(i % n), at(i / n));
+            [x, y, out(x, y)]
+        })
+        .collect();
+    let placed: Vec<V3> = points.iter().map(|p| put(*p)).collect();
+    let cloud = oriented(&placed, &vec![put([0., 0., 1.]); placed.len()]);
+    (points, cloud)
+}
+
+/// AC-13: the lost peak takes the decision at its place, on both sides of a seam, and nowhere else.
+#[test]
+fn a_lost_peak_counts_only_at_its_place() {
+    for put in [same, turned] {
+        let up = put([0., 0., 1.]);
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(flat(put, |_, _| 0.)));
+        let bump = |x: f64, y: f64| if x.abs().max(y.abs()) < 1e-5 { 0.0003 } else { 0. };
+        let part = flat(put, bump);
+        let points: Vec<V3> = (0..part.vertex_count()).map(|i| part.vertex(i).unwrap()).collect();
+        p.elements.insert(id(2), oriented(&points, &vec![up; points.len()]));
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 2mm --max-gap 4mm", id(2));
+        let whole = cli(&mut p, &line).unwrap().0[0];
+        // Cut a little beside the peak and merged again, so that the peak lies at the seam.
+        let line = format!(
+            "mesh cut-plane --mesh {whole} --point {} --normal {} --side both",
+            comma(&put([0.0001, 0., 0.])),
+            comma(&put([1., 0., 0.]))
+        );
+        let halves = cli(&mut p, &line).unwrap().0;
+        let line = format!("mesh merge-meshes --meshes {} {} --weld-tolerance 0.001mm", halves[0], halves[1]);
+        let merged = cli(&mut p, &line).unwrap().0[0];
+        let at = [[0., 0.], [0.0004, 0.0001], [-0.0004, 0.0001], [0.005, 0.], [-0.005, 0.0051], [0.0071, -0.0062]];
+        let at = at.map(|[x, y]| (put([x, y, 0.]), up));
+        let mut w = World::new(p);
+        for actual in [whole, merged] {
+            let (report, found) = decide_all(&mut w, &at, 0.0001, actual);
+            for (k, v) in found.iter().enumerate() {
+                let want = if k < 3 { said("NOT_DECIDABLE", "shape_changed") } else { ("CONFORMS".into(), None) };
+                assert_eq!(*v, want, "{k}");
+            }
+            let rows = list(field(&report, "points"));
+            for (k, r) in rows.iter().enumerate() {
+                assert_eq!(string(field(r, "displacement_of")), "place");
+                let d = num(field(r, "displacement"));
+                assert!(if k < 3 { (d - 0.0003).abs() < 1e-5 } else { d < 1e-9 }, "{k} {d}");
+            }
+            let share = field(&report, "not_decidable_shape_changed");
+            assert_eq!((num(field(share, "count")), num(field(share, "share"))), (3., 0.5));
+        }
+        w.replays();
+    }
+}
+
+/// AC-14: with 0.02 mm of noise and a tolerance of 0.2 mm in all.
+#[test]
+fn noise_leaves_so_many_points_decided() {
+    let mut decided = Vec::new();
+    let mut could = Vec::new();
+    for noise in [2e-5, 1e-5, 5e-6, 2e-6] {
+        let mut rng = Rng(14);
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(flat(same, |_, _| 0.)));
+        let mut other = Rng(15);
+        let (_, cloud) = scan_of(same, 0.0002, &mut rng, &mut |_, _| noise * other.normal());
+        p.elements.insert(id(2), cloud);
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 0.5mm --max-gap 1mm", id(2));
+        let made = cli(&mut p, &line).unwrap().0[0];
+        let mut w = World::new(p);
+        let at: Vec<(V3, V3)> = (0..100)
+            .map(|k| ([0.0015 * (k % 10) as f64 - 0.00671, 0.0015 * (k / 10) as f64 - 0.00683, 0.], [0., 0., 1.]))
+            .collect();
+        let (report, found) = decide_all(&mut w, &at, 0.0001, made);
+        could.push(list(field(&report, "points")).iter().filter(|r| stays_good(r, 0.0001)).count());
+        assert!(found.iter().all(|v| v.0 == "CONFORMS" || v.1.as_deref() == Some("shape_changed")), "{found:?}");
+        decided.push(found.iter().filter(|v| v.0 == "CONFORMS").count());
+    }
+    println!("decided {decided:?}, clear of the limits {could:?}");
+    assert_eq!((decided[0], decided[3]), (0, 100));
+}
+
+/// AC-15: random parts with random peaks and dents, meshed with random cells and then smoothed, thinned
+/// or left. A point that the scan itself measured outside the tolerance is never called good.
+#[test]
+fn no_random_part_passes_for_a_better_one() {
+    let mut rng = Rng(2026);
+    let (mut bad, mut refused, mut caught, mut good, mut passed, mut could) = (0, 0, 0, 0, 0, 0);
+    for shape in 0..200 {
+        let put = if shape % 2 == 0 { same } else { turned };
+        let mut between = |a: f64, b: f64| a + (b - a) * rng.uniform();
+        let wave = [between(0., 0.0003), between(0.008, 0.02), between(0.008, 0.02), between(0., 6.)];
+        // The tolerance, and peaks of 0.7 to 3 times it.
+        let limit = between(0.0001, 0.0004);
+        let base = |x: f64, y: f64| wave[0] * (x / wave[1] + wave[3]).sin() * (y / wave[2]).cos();
+        let normal = |x: f64, y: f64| {
+            let (u, v) = (x / wave[1] + wave[3], y / wave[2]);
+            unit([-wave[0] / wave[1] * u.cos() * v.cos(), wave[0] / wave[2] * u.sin() * v.sin(), 1.])
+        };
+        let bumps: Vec<[f64; 4]> = (0..4)
+            .map(|k| {
+                let high = limit * between(0.7, 3.) * if k % 2 == 0 { 1. } else { -1. };
+                [between(-0.008, 0.008), between(-0.008, 0.008), high, between(0.0001, 0.003)]
+            })
+            .collect();
+        let bump = |x: f64, y: f64| {
+            bumps.iter().map(|[a, b, h, r]| h * (-((x - a).powi(2) + (y - b).powi(2)) / (r * r)).exp()).sum::<f64>()
+        };
+        let step = between(0.0002, 0.0005);
+        let cell = between(0.0005, 0.0025);
+        let next = between(0., 3.) as u32;
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(plate(20, put, base)));
+        let (points, cloud) = scan_of(put, step, &mut rng, &mut |x, y| base(x, y) + bump(x, y));
+        p.elements.insert(id(2), cloud);
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution {cell} --max-gap {}", id(2), 2. * cell);
+        let mut actual = cli(&mut p, &line).unwrap().0[0];
+        actual = match next {
+            0 => actual,
+            1 => cli(&mut p, &format!("mesh smooth --mesh {actual} --max-displacement 0.2mm")).unwrap().0[0],
+            _ => cli(&mut p, &format!("mesh thin --mesh {actual} --max-deviation 0.05mm")).unwrap().0[0],
+        };
+        // The worst scan points, places near them and some anywhere.
+        let mut order: Vec<&V3> = points.iter().filter(|q| q[0].abs().max(q[1].abs()) < 0.009).collect();
+        order.sort_by(|a, b| bump(b[0], b[1]).abs().total_cmp(&bump(a[0], a[1]).abs()));
+        let chosen: Vec<V3> =
+            order.iter().take(150).step_by(15).chain(order.iter().step_by(order.len() / 8)).map(|q| **q).collect();
+        let mut seen: Vec<V3> = Vec::new();
+        for q in chosen {
+            if !seen.contains(&q) {
+                seen.push(q);
+            }
+        }
+        let at: Vec<(V3, V3)> =
+            seen.iter().map(|q| (put([q[0], q[1], base(q[0], q[1])]), put(normal(q[0], q[1])))).collect();
+        let mut w = World::new(p);
+        let (report, found) = decide_all(&mut w, &at, limit, actual);
+        let rows = list(field(&report, "points"));
+        for ((q, v), r) in seen.iter().zip(&found).zip(rows) {
+            let true_value = bump(q[0], q[1]);
+            let clear = stays_good(r, limit);
+            // 3 um for the facets of the nominal.
+            if true_value.abs() > limit + 0.000003 {
+                bad += 1;
+                // Nor would it be without the tenth of the tolerance: the displacement covers what was lost.
+                assert!(!clear, "shape {shape} step {next} at {q:?}: {true_value} {r:?}");
+                refused += usize::from(v.0 == "NOT_DECIDABLE");
+                caught += usize::from(v.0 == "NONCONFORMS");
+                assert_ne!(v.0, "CONFORMS", "shape {shape} step {next} at {q:?}: {true_value}");
+            } else {
+                good += 1;
+                could += usize::from(clear);
+                passed += usize::from(v.0 == "CONFORMS");
+            }
+        }
+    }
+    println!("{bad} bad: {refused} not decidable, {caught} not good; {good} others: {passed} good, {could} clear of the limits");
+    assert!(bad > 700 && caught > 100 && passed > 300);
 }

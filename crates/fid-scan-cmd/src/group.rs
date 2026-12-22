@@ -73,7 +73,7 @@ fn split(p: &Project, a: &Args) -> Result<Pending> {
     let outputs =
         parts.iter().map(|(rows, _)| Ok(Element::Cloud(Box::new(cut(cloud, rows)?)))).collect::<Result<_>>()?;
     let report = obj([("clouds", CValue::Arr(parts.into_iter().map(|p| p.1).collect()))]);
-    Ok(Pending { inputs, outputs, report })
+    Ok(Pending { inputs, outputs, report, meshed: None })
 }
 
 pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
@@ -95,7 +95,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         let members = ids.iter().zip(&clouds).map(member).collect();
         let value = obj([("members", CValue::Arr(members)), ("name", text(a.string("name")?))]);
         let outputs = vec![Record::element("cloud_group", ids[0], value.clone())?];
-        return Ok(Pending { inputs: ids, outputs, report: value });
+        return Ok(Pending { inputs: ids, outputs, report: value, meshed: None });
     }
     let data: Vec<&PointCloud> = clouds.iter().map(|c| c.data.as_ref()).collect();
     let keys: Vec<[u8; 16]> = ids.iter().map(|id| *id.as_bytes()).collect();
@@ -166,5 +166,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             });
         }
     }
-    Ok(Pending { inputs: ids, outputs: vec![Element::Cloud(Box::new(out))], report })
+    Ok(Pending { inputs: ids, outputs: vec![Element::Cloud(Box::new(out))], report, meshed: None })
 }
