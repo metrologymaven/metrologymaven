@@ -52,7 +52,9 @@ package_sha256 = "<64 lowercase hex digits>"
 
 ## Record the replay
 
-After the release exists as a tag of this repository, replay the exported journal on that release. Only if the outcome is `IDENTICAL`, add `verified_release` to `video.md` and write `replay.toml`. It has exactly these keys.
+**Not possible yet.** `fid` has no command that replays an exported journal, so no video can have this record, and the site publishes none. Record a sequence without `video_fps`: a journal that asks for video is refused by a build without an encoder.
+
+When there is such a command, and the release exists as a tag of this repository, replay the exported journal on that release. Only if the outcome is `IDENTICAL`, add `verified_release` to `video.md` and write `replay.toml`. It has exactly these keys.
 
 ```toml
 release = "v0.4.0"

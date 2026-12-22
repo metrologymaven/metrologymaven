@@ -370,7 +370,7 @@ def index(videos: list[dict], page, fcf, d) -> tuple[str, str]:
     body = f"""
 <section class="hero">{fcf("V", "VIDEOS")}
 <h1>The software at work</h1>
-<p class="lead">Every frame here was drawn by the platform's own renderer from a recorded result. Next to each video are its journal and all of its files, so you can run it again.</p></section>
+<p class="lead">Every frame here was drawn by Metrology Maven's own renderer from a recorded result. The page of each video says who compressed the file, and has the journal and the files to run the inspection again.</p></section>
 <section class="sheet"><div class="grid">{cards}</div></section>"""
     return page("/videos/", "Videos", "Videos rendered by the software itself, with the journal and files behind them.", body, d)
 
@@ -386,8 +386,8 @@ def made_by(root: Path) -> str:
             f'{e(r["encoder"]["version"])}, a separate tool that is not part of the software. The finished file was then '
             "decoded by another program and every picture compared with its frame: compression changes a picture a "
             f'little, here to {e(c["min_psnr_db"])} dB at worst, and at least 40 dB was asked for. The record of this is '
-            "encoding.json in the ZIP. Repeating the comparison takes the frames, which the software renders again from "
-            "the journal.</p>")
+            "encoding.json in the ZIP. Repeating the comparison takes the very frames, which are too large "
+            "for the ZIP.</p>")
 
 
 def left_out(root: Path, fields: dict) -> str:
@@ -439,7 +439,7 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, {"the record of the encoding" if (root / "encoding.json").exists() else "the recorded segment"}, and the camera of every frame.</p>
 {made_by(root)}
 {left_out(root, f)}
-<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. You can: replay the journal yourself.</p></section>"""
+<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. With the commands and files in the ZIP you can run the inspection again: the numbers and colours come out the same, but the software draws new IDs, so the digests in the legend differ.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
 
 
