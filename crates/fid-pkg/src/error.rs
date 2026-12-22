@@ -28,6 +28,12 @@ pub enum PkgError {
     /// An interpretation register or its named roster blob is absent from the CAS, malformed,
     /// or did not hash to its expected digest (`TRUST.PKG.CONTENT.EVID` REQ-006, D-045).
     RegisterMissing(Digest),
+    /// A record names a journal entry that the journal does not hold
+    /// (`TRUST.PKG.CONTENT.JSEG` REQ-003).
+    EntryMissing { record: String, entry: Digest },
+    /// The referenced entries lie on more than one stream or branch, listed as
+    /// `stream/branch` (`TRUST.PKG.CONTENT.JSEG` REQ-006).
+    SegmentSplit(Vec<String>),
 }
 
 impl PkgError {
@@ -42,6 +48,8 @@ impl PkgError {
             PkgError::PointsMissing(_) => "pkg.points_missing",
             PkgError::PointsCorrupt(_) => "pkg.points_corrupt",
             PkgError::RegisterMissing(_) => "pkg.register_missing",
+            PkgError::EntryMissing { .. } => "pkg.entry_missing",
+            PkgError::SegmentSplit(_) => "pkg.segment_split",
         }
     }
 
@@ -89,6 +97,10 @@ impl fmt::Display for PkgError {
             PkgError::PointsCorrupt(d) | PkgError::RegisterMissing(d) => {
                 write!(f, "{}: {}", self.code(), d.as_str())
             }
+            PkgError::EntryMissing { record, entry } => {
+                write!(f, "{}: record {record:?} names {}", self.code(), entry.as_str())
+            }
+            PkgError::SegmentSplit(places) => write!(f, "{}: {}", self.code(), places.join(", ")),
         }
     }
 }
@@ -112,6 +124,8 @@ mod tests {
             (PkgError::PointsMissing(vec![d]), "pkg.points_missing"),
             (PkgError::PointsCorrupt(d), "pkg.points_corrupt"),
             (PkgError::RegisterMissing(d), "pkg.register_missing"),
+            (PkgError::EntryMissing { record: "r".into(), entry: d }, "pkg.entry_missing"),
+            (PkgError::SegmentSplit(vec!["main/a".into(), "main/b".into()]), "pkg.segment_split"),
         ];
         for (e, code) in all {
             assert_eq!(e.code(), code);
