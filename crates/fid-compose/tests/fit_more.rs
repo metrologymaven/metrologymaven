@@ -367,7 +367,7 @@ fn a_ring_gauge_on_a_shaft() {
         for (variant, free) in [("external_minimax", true), ("constrained_l1", false), ("constrained_l2", false)] {
             let base = vec![("side", s(side)), ("variant", s(variant))];
             for held in [true, false] {
-                let more = if held { [&base[..], &[up.clone()]].concat() } else { base.clone() };
+                let more = if held { [&base[..], std::slice::from_ref(&up)].concat() } else { base.clone() };
                 let before = journal_headers(&dir).len();
                 let result = fitted(fit(&mut t, "tan_cylinder", &id, &more));
                 assert_eq!(journal_headers(&dir).len(), before + 1);
