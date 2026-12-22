@@ -567,7 +567,7 @@ pub struct Roots {
 
 /// Whether `v` is a value of [`ROOTS_KEY`] that can be used, before somebody stores or locks it.
 /// It gives no roots: those come from the settings only.
-pub fn check_value(v: &CValue) -> Result<(), RootsError> {
+pub fn check_roots_value(v: &CValue) -> Result<(), RootsError> {
     Roots::parse_value(v).map(|_| ())
 }
 

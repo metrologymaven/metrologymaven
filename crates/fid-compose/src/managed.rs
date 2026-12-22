@@ -6,7 +6,7 @@
 //! reads a setting in this program gets them, and nobody can change them. A setting that nothing
 //! here reads yet, such as those of the viewer, is locked for the programs that do.
 
-use fid_bus::policy::fs::{Roots, ROOTS_KEY};
+use fid_bus::policy::fs::{check_roots_value, ROOTS_KEY};
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
 use fid_policy::{policy_path, present, ManagedPolicy, SchemaError, SettingsSchema};
@@ -35,7 +35,7 @@ impl SettingsSchema for Declared {
         }
         // What the schema of a setting does not say; the reader of it would refuse the value later.
         if key == ROOTS_KEY {
-            Roots::check_value(value).map_err(|e| SchemaError::BadValue(e.to_string()))?;
+            check_roots_value(value).map_err(|e| SchemaError::BadValue(e.to_string()))?;
         }
         if key == CATALOG_PATH_KEY {
             catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k))
