@@ -29,7 +29,7 @@ fn d(v: &Digest) -> CValue {
     s(v.as_str())
 }
 
-pub(super) fn record_id_inputs(file: &Digest) -> CValue {
+pub(in crate::trans) fn record_id_inputs(file: &Digest) -> CValue {
     obj([("kind", s("transcription_record")), ("file_sha256", d(file))])
 }
 
@@ -41,7 +41,7 @@ fn with_occurrence(mut value: CValue, occurrence: Option<u32>) -> CValue {
     value
 }
 
-pub(super) fn result_id_inputs(
+pub(in crate::trans) fn result_id_inputs(
     file: &Digest,
     characteristic: &str,
     part: Option<&str>,
@@ -58,7 +58,7 @@ pub(super) fn result_id_inputs(
     )
 }
 
-pub(super) fn record_value(r: &TranscriptionRecord) -> CValue {
+pub(in crate::trans) fn record_value(r: &TranscriptionRecord) -> CValue {
     let mut value = obj([
         ("schema", s(RECORD_SCHEMA)),
         ("id", s(&r.id.to_string())),
@@ -81,7 +81,7 @@ fn uncertainty(r: &TranscribedResult) -> Result<CValue, TransError> {
     fid_canon::parse(r.uncertainty.canonical_json()).map_err(|_| TransError::Internal("uncertainty_statement"))
 }
 
-pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> {
+pub(in crate::trans) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> {
     let a = &r.as_reported;
     let mut reported = obj([
         ("value", t(&a.value)),
@@ -150,7 +150,7 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
     Ok(with_occurrence(result, r.source_occurrence))
 }
 
-pub(super) fn transcription_value(x: &Transcription) -> Result<CValue, TransError> {
+pub(in crate::trans) fn transcription_value(x: &Transcription) -> Result<CValue, TransError> {
     let results = x.results.iter().map(result_value).collect::<Result<Vec<_>, _>>()?;
     Ok(obj([
         ("schema", s(TRANSCRIPTION_SCHEMA)),
@@ -168,10 +168,10 @@ pub(super) fn transcription_value(x: &Transcription) -> Result<CValue, TransErro
     ]))
 }
 
-pub(super) fn bytes_of(v: &CValue) -> Result<Vec<u8>, TransError> {
+pub(in crate::trans) fn bytes_of(v: &CValue) -> Result<Vec<u8>, TransError> {
     fid_canon::to_canonical_bytes(v).map_err(|_| TransError::Internal("canonical_json"))
 }
 
-pub(super) fn digest_of(v: &CValue) -> Result<Digest, TransError> {
+pub(in crate::trans) fn digest_of(v: &CValue) -> Result<Digest, TransError> {
     Ok(Digest::from_bytes(fid_canon::digest_bytes(&bytes_of(v)?).0))
 }

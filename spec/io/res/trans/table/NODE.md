@@ -14,6 +14,7 @@ covers: []
 depends_on: [IO.RES.TRANS.MODEL, IO.REG.ENV.IMPORT, CORE.PRJ.CONT.ID, CORE.JRN.CANON]
 side_effect: R1
 determinism: D0
+built_in: [fid-io-res]
 updated: 2026-12-22
 ---
 

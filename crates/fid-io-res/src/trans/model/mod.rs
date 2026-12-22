@@ -56,7 +56,7 @@
 //!   canonical JSON writer escapes control characters (RFC 8785).
 
 mod decimal;
-mod json;
+pub(in crate::trans) mod json;
 mod rows;
 mod time;
 
@@ -459,25 +459,25 @@ pub struct AsReported {
 /// One transcribed result: the CONSTITUTION §5 fields with status `transcribed`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscribedResult {
-    id: Uuid,
-    record: Uuid,
-    record_digest: Digest,
-    source_row: usize,
-    source_line: Option<u32>,
-    characteristic: SourceText,
-    part: Option<SourceText>,
-    source_occurrence: Option<u32>,
-    measurand: Option<SourceText>,
-    evaluation_basis: EvaluationBasis,
-    value: SourceText,
-    unit: Option<SourceText>,
-    unit_given: bool,
-    uncertainty: UncertaintyStatement,
-    outcome: Outcome,
-    reason: Option<NotDecidableReason>,
-    side: Side,
-    input_digest: Digest,
-    as_reported: AsReported,
+    pub(in crate::trans) id: Uuid,
+    pub(in crate::trans) record: Uuid,
+    pub(in crate::trans) record_digest: Digest,
+    pub(in crate::trans) source_row: usize,
+    pub(in crate::trans) source_line: Option<u32>,
+    pub(in crate::trans) characteristic: SourceText,
+    pub(in crate::trans) part: Option<SourceText>,
+    pub(in crate::trans) source_occurrence: Option<u32>,
+    pub(in crate::trans) measurand: Option<SourceText>,
+    pub(in crate::trans) evaluation_basis: EvaluationBasis,
+    pub(in crate::trans) value: SourceText,
+    pub(in crate::trans) unit: Option<SourceText>,
+    pub(in crate::trans) unit_given: bool,
+    pub(in crate::trans) uncertainty: UncertaintyStatement,
+    pub(in crate::trans) outcome: Outcome,
+    pub(in crate::trans) reason: Option<NotDecidableReason>,
+    pub(in crate::trans) side: Side,
+    pub(in crate::trans) input_digest: Digest,
+    pub(in crate::trans) as_reported: AsReported,
 }
 
 impl TranscribedResult {
@@ -569,7 +569,7 @@ impl TranscribedResult {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transcription {
     record: TranscriptionRecord,
-    results: Vec<TranscribedResult>,
+    pub(in crate::trans) results: Vec<TranscribedResult>,
     dropped: Vec<Dropped>,
 }
 
@@ -638,14 +638,14 @@ fn text(s: &Option<String>) -> Option<SourceText> {
 }
 
 /// The UEC-0 statement every transcribed result carries.
-fn uec0_statement() -> Result<UncertaintyStatement, TransError> {
+pub(in crate::trans) fn uec0_statement() -> Result<UncertaintyStatement, TransError> {
     let mut parts = StatementParts::new(EvidenceClass::Uec0);
     parts.uec0_reason = Some(Uec0Reason::UMissing);
     UncertaintyStatement::new(parts).map_err(|_| TransError::Internal("uncertainty_statement"))
 }
 
 /// Duplicate-key form: trimmed of leading and trailing `White_Space`, ASCII-lowercased.
-fn key_form(s: &str) -> String {
+pub(in crate::trans) fn key_form(s: &str) -> String {
     s.trim().to_ascii_lowercase()
 }
 
