@@ -430,7 +430,7 @@ impl Workspace {
             stage.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
         }
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
+        stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
         stage.made(key, lock);
@@ -469,7 +469,9 @@ impl Workspace {
         stage.model.insert_stored(a).map_err(aligned)?;
         stage.edges.apply(&[edges]).map_err(graph)?;
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, adopted: None });
+        stage
+            .custody
+            .insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, ..Default::default() });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
         // The frame has its name still: this is where the run was in the journal.

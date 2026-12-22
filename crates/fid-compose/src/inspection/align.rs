@@ -163,7 +163,7 @@ impl Command {
             self.outdated(view, &mut ws)?;
             ws.run_rps(command, Some(draw()?), &params, &sources, actor).map_err(refused)?
         } else if command == SAVE_ALIGNMENT {
-            ws.save_alignment(&params, &|id| self.elements.describe(view, id)).map_err(refused)?
+            ws.save_alignment(&params, &actor, &|id| self.elements.describe(view, id)).map_err(refused)?
         } else if command == RECALL_ALIGNMENT {
             self.outdated(view, &mut ws)?;
             let host = &self.inputs.measurements;

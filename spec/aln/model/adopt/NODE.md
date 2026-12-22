@@ -48,6 +48,8 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 - **REQ-ALN.MODEL.ADOPT-005** If the issuing principal is an agent (including the authoring agent), then the adopt command shall fail with `adopter_not_human` and journal nothing.
 - **REQ-ALN.MODEL.ADOPT-006** If the expected digest differs from the alignment's current digest, then adoption shall fail with `digest_mismatch` and journal nothing.
 - **REQ-ALN.MODEL.ADOPT-007** When an agent modifies an `adopted` alignment, the state shall return to `proposed`.
+- **REQ-ALN.MODEL.ADOPT-008** When an alignment is recalled from a definition that no human principal saved, or whose parameters come from an alignment content that no human made or adopted, the system shall set its state to `proposed`, also when a human principal recalls it.
+- **REQ-ALN.MODEL.ADOPT-009** If a journaled adoption meets an alignment with another content, or none, the system shall count it as not given, show it with the alignment, and keep the project readable.
 
 ## Acceptance criteria
 
@@ -57,6 +59,9 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 - **AC-4** (error path) Given AC-1, when `qa-1` adopts with a stale digest, then it fails with `digest_mismatch`.
 - **AC-5** Given AC-2, when `agent-1` edits A3's parameters, then A3 is `proposed` again.
 - **AC-6** Given the MCP projection, then `align_adopt_alignment` called by an agent produces only a pending human request and never changes state.
+
+- **AC-7** Given a definition of a person that `agent-1` replaced with its own `align.set_matrix@1` alignment and whose source it then deleted, when `qa-1` recalls the name, then the new alignment is `proposed` and `release_block` names it and the deleted source.
+- **AC-8** Given an adoption whose digest is not the content of the alignment at that place of the journal, when the journal is opened, then the alignment is `proposed`, blocks, and can be adopted again.
 
 ## Design
 
@@ -91,7 +96,9 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
   - A block names the alignment and whether it is about the content it has now (`current`). One about an earlier content goes when what was made from that is made again or adopted itself.
   - **Frames have no provenance.** The Scope says "every `align.*` W2 command", but the requirements speak of alignments only. A nested frame that an agent creates below an alignment of a person blocks nothing, and neither does what is locked in it. This needs a decision before a release command relies on the query.
   - An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
-  - Re-parentings and deletions of older projects name no caller. What an agent changed there still shows as `human`.
+  - Every event of a command names its caller now. Re-parentings and deletions of older projects name none: what an agent changed there still shows as `human`. A definition of an older project has no saver, so what is recalled from it is `proposed`.
+  - Of a definition only the parameters count (REQ-008), not how the alignment it was saved from turned out or what that stood on. The block names the alignment the numbers came from, also when that is deleted. It goes when a person adopts that content or the recalled alignment.
+  - An adoption is a W3 record, so `journal.undo@1` stops there (`released_record`). REQ-009 is for branches that come together. That case is tested on journals put together by hand, because no command merges branches yet.
   - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
   - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.

@@ -5,7 +5,10 @@
 //! keeps, for every content an alignment ever had, whether a person stands behind it, whether its fit was
 //! finished, and which contents went into it. Contents are never removed.
 
-use crate::{adopt::Blocker, workspace::Workspace, AlignmentStatus, ProvenanceState};
+use crate::{
+    adopt::Blocker, library::AlignmentDefinition, rps_run::Actor, workspace::Workspace, AlignmentStatus, PrincipalKind,
+    ProvenanceState,
+};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +25,10 @@ pub(crate) struct Content {
     /// `not_converged`, `ambiguous` or `failed`. A later `outdated` does not hide it.
     status: Option<AlignmentStatus>,
     behind: BTreeSet<Version>,
+    /// Where the parameters came from: a saved definition, and for that the alignment it was saved from. Only
+    /// who stands behind those counts here. How that alignment turned out, and what it stood on, says nothing
+    /// about a run on other data.
+    numbers: Option<Version>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -29,6 +36,8 @@ pub(crate) struct Lineage {
     contents: BTreeMap<Version, Content>,
     /// What went into a frame or a result when it was made or moved.
     taken: BTreeMap<Uuid, BTreeSet<Version>>,
+    /// The definition that an alignment was recalled from.
+    recalled: BTreeMap<Uuid, Version>,
 }
 
 impl Lineage {
@@ -59,23 +68,36 @@ impl Lineage {
         now: impl Fn(&Version) -> bool,
         out: &mut BTreeMap<Uuid, Blocker>,
     ) {
-        let mut next: Vec<(Version, bool)> = from.into_iter().map(|v| (v, false)).collect();
+        self.walk(from.into_iter().map(|v| (v, false, false)).collect(), now, out)
+    }
+
+    /// The same for contents with two flags: a person has adopted what they went into, and only their
+    /// parameters went into it.
+    fn walk(
+        &self,
+        mut next: Vec<(Version, bool, bool)>,
+        now: impl Fn(&Version) -> bool,
+        out: &mut BTreeMap<Uuid, Blocker>,
+    ) {
         let mut seen = BTreeSet::new();
-        while let Some((v, covered)) = next.pop() {
-            if !seen.insert((v, covered)) {
+        while let Some((v, covered, numbers)) = next.pop() {
+            if !seen.insert((v, covered, numbers)) {
                 continue;
             }
             let none = Content::default();
             let c = self.contents.get(&v).unwrap_or(&none);
             let proposed = !covered && !c.accepted;
-            if proposed || c.status.is_some() {
+            let status = c.status.filter(|_| !numbers);
+            if proposed || status.is_some() {
                 let none = Blocker { alignment: v.0, proposed: false, current: false, status: None };
                 let b = out.entry(v.0).or_insert(none);
                 b.current |= now(&v);
                 b.proposed |= proposed;
-                b.status = b.status.or(c.status);
+                b.status = b.status.or(status);
             }
-            next.extend(c.behind.iter().map(|b| (*b, covered || c.adopted)));
+            let covered = covered || c.adopted;
+            next.extend(c.behind.iter().filter(|_| !numbers).map(|b| (*b, covered, false)));
+            next.extend(c.numbers.map(|b| (b, covered, true)));
         }
     }
 }
@@ -113,6 +135,7 @@ impl Workspace {
             adopted: false,
             status: bad(a.status()),
             behind: BTreeSet::new(),
+            numbers: self.lineage.recalled.get(&key).copied(),
         };
         let from = lock.into_iter().chain(a.parent().map(|p| p.id).filter(|_| !stated));
         let behind = from.chain(a.inputs().iter().map(|i| i.id)).flat_map(|k| self.contents_of(k)).collect();
@@ -123,11 +146,30 @@ impl Workspace {
     pub(crate) fn remade(&mut self, key: Uuid, before: Digest, more: Option<Version>) {
         let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
         let old = self.lineage.contents.get(&(key, before)).cloned().unwrap_or_default();
-        let mut behind = old.behind;
+        let mut behind = old.behind.clone();
         behind.extend(more);
         let accepted = a.provenance().state() != ProvenanceState::Proposed;
         let adopted = a.provenance().state() == ProvenanceState::Adopted;
-        self.lineage.put(version, Content { accepted, adopted, status: old.status, behind });
+        self.lineage.put(version, Content { accepted, adopted, behind, ..old });
+    }
+
+    /// A definition was saved by `actor`.
+    pub(crate) fn saved_by(&mut self, made: &AlignmentDefinition, actor: Option<&Actor<'_>>) {
+        let accepted = actor.is_some_and(|a| a.kind == PrincipalKind::Human);
+        let numbers = Some((made.source, made.source_digest));
+        self.lineage.put(made.version(), Content { accepted, numbers, ..Content::default() });
+    }
+
+    /// `key` was recalled from the definition `from`. Whether nobody stands behind the parameters of that.
+    pub(crate) fn numbers_from(&mut self, key: Uuid, from: Version) -> bool {
+        let mut found = BTreeMap::new();
+        self.lineage.walk(vec![(from, false, true)], |_| true, &mut found);
+        self.lineage.recalled.insert(key, from);
+        if let Some(c) = self.version(key).and_then(|v| self.lineage.contents.get_mut(&v)) {
+            c.numbers = Some(from);
+            c.accepted &= found.is_empty();
+        }
+        !found.is_empty()
     }
 
     /// A person adopted the content that `key` has.

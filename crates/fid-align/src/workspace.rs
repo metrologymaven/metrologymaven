@@ -272,7 +272,7 @@ impl Workspace {
     pub fn outdated(&self) -> BTreeSet<Uuid> {
         self.model.iter().filter(|a| a.status() == AlignmentStatus::Outdated).map(Alignment::id).collect()
     }
-    /// [`Workspace::execute`] for a caller, who is recorded with a command that changes alignments. The
+    /// [`Workspace::execute`] for a caller, who is recorded with it. The
     /// alignments in `outdated` do not stand any more because an input changed. No event says that, so a
     /// deletion names those it deletes: what was made from them has to know.
     pub fn execute_by(
@@ -302,7 +302,6 @@ impl Workspace {
             crate::active::SET_ACTIVE => stage.set_active(p)?,
             _ => return Err(invalid()),
         };
-        let actor = actor.filter(|_| matches!(command, DELETE | crate::SET_PARENT));
         stage.record(command, entity, params, &result, actor)?;
         *self = stage;
         Ok(result)
@@ -334,16 +333,12 @@ impl Workspace {
             V::Obj(r) => r.get("outdated").map(ids).transpose()?.unwrap_or_default(),
             _ => BTreeSet::new(),
         };
-        let actor = match o.get("actor") {
-            Some(V::Obj(a)) => Some(crate::adopt::recorded(a)?),
-            Some(_) => return Err(invalid()),
-            None => None,
-        };
+        let actor = crate::adopt::actor_of(&o)?;
         let mut stage = self.clone();
         let (command, params) = (string(field(&o, "command")?)?, field(&o, "params")?);
         let result = if command == crate::ADOPT_ALIGNMENT {
             let V::Obj(result) = field(&o, "result")? else { return Err(invalid()) };
-            stage.adopt(params, &actor.ok_or_else(invalid)?, string(field(result, "adopted_at")?)?)?
+            stage.replay_adoption(params, &actor.ok_or_else(invalid)?, string(field(result, "adopted_at")?)?, event)?
         } else {
             stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
         };

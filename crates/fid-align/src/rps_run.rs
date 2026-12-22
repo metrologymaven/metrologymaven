@@ -504,7 +504,7 @@ impl Workspace {
             .insert_diagnostics(report.id, prep.output.diagnostics().clone())
             .map_err(|e| EditError::new(e.code()))?;
         stage.states.insert(key, ElementState::Current);
-        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
+        stage.custody.insert(key, crate::Custody { session: actor.session, ..Default::default() });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
         stage.made(key, None);
         stage.journal.push(bytes);

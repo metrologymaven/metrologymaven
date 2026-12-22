@@ -139,7 +139,9 @@ fn saved(run: &Run) -> Workspace {
     w
 }
 fn save(w: &mut Workspace, run: &Run, of: u8, name: &str) -> Result<V, EditError> {
-    w.save_alignment(&json(&format!(r#"{{"alignment":"{}","name":"{name}"}}"#, key(of))), &|id| run.describe(id))
+    w.save_alignment(&json(&format!(r#"{{"alignment":"{}","name":"{name}"}}"#, key(of))), &ACTOR, &|id| {
+        run.describe(id)
+    })
 }
 fn recall(w: &mut Workspace, run: &Run, as_: u8, params: &str) -> Result<V, EditError> {
     let plan = w.plan_recall(&json(params), &|s| run.resolve(s))?;
@@ -254,7 +256,7 @@ fn refusals_store_nothing() {
     // With `replace` the name takes the new definition.
     let p = json(&format!(r#"{{"alignment":"{}","name":"block321","replace":true}}"#, key(2)));
     let before = w.definitions()["block321"].digest;
-    w.save_alignment(&p, &|id| two.describe(id)).unwrap();
+    w.save_alignment(&p, &ACTOR, &|id| two.describe(id)).unwrap();
     assert_ne!(w.definitions()["block321"].digest, before);
 }
 
@@ -314,7 +316,7 @@ fn a_definition_holds_no_measured_data() {
     let top = one.key("top");
     let p = json(&format!(r#"{{"alignment":"{}","name":"unnamed"}}"#, key(1)));
     let describe = |id: &Uuid| if *id == top { Some(Selector::Id(top)) } else { one.describe(id) };
-    w.save_alignment(&p, &describe).unwrap();
+    w.save_alignment(&p, &ACTOR, &describe).unwrap();
     let all = |s: &Selector| if let Selector::Id(id) = s { vec![*id] } else { one.resolve(s) };
     let plan = |more: &str| w.plan_recall(&json(&format!(r#"{{"name":"unnamed"{more}}}"#)), &all).map(|_| ());
     assert_eq!(plan("").unwrap_err().code, "selector_unresolved");

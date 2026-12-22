@@ -992,6 +992,11 @@ fn a_person_adopts_what_a_script_proposed() {
     let (after, same) = custody();
     assert_eq!((text_at(&after, &["state"]).as_deref(), same), (Some("adopted"), digest));
     assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
+    // It is a released record: undo stops there, so no redo can bring it back either.
+    close();
+    let (exit, shown) = typed_by_person(&base, &["journal", "undo"]);
+    assert!(exit != ExitCode::Success && format!("{shown:?}").contains("released_record"), "{shown:?}");
+    assert_eq!(custody().0, after);
     // The first command of class W3 protects the main branch. A script can go on working there.
     ran(&base, &[&argv[..], &more].concat());
     close();

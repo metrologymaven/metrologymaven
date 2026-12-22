@@ -445,3 +445,130 @@ fn a_frame_says_that_its_source_has_moved() {
     delete(&mut w, 2, "re_parent", Some(&PERSON));
     assert_eq!(state(&w), V::Str("deleted".into()));
 }
+
+fn save(w: &mut Workspace, n: u8, more: &str, by: &Actor<'_>) {
+    let p = json(&format!(r#"{{"alignment":"{}","name":"jig"{more}}}"#, key(n)));
+    w.save_alignment(&p, by, &|_| None).unwrap();
+}
+fn recall(w: &mut Workspace, n: u8, by: Actor<'_>) {
+    let plan = w.plan_recall(&json(r#"{"name":"jig"}"#), &|_| vec![]).unwrap();
+    w.recall(&plan, Some(key(n)), &Sources::default(), by).unwrap();
+}
+
+/// REQ-008: the library is no way around an adoption. An agent puts its own numbers in the place of a
+/// person's definition and deletes the alignment they came from; a person recalls the name.
+#[test]
+fn a_definition_brings_who_made_it() {
+    let mut w = chain();
+    save(&mut w, 0, "", &PERSON);
+    recall(&mut w, 0x20, PERSON);
+    assert_eq!((state(&w, 0x20), blocks(&w, 0x20)), (ProvenanceState::Human, vec![]));
+
+    matrix(&mut w, 4, None, AGENT);
+    save(&mut w, 4, r#","replace":true"#, &AGENT);
+    delete(&mut w, 4, "cascade", Some(&AGENT));
+    recall(&mut w, 0x21, PERSON);
+    assert_eq!((state(&w, 0x21), blocks(&w, 0x21)), (ProvenanceState::Proposed, vec![key(4), key(0x21)]));
+    // What was recalled before is not in doubt.
+    assert_eq!(blocks(&w, 0x20), vec![]);
+
+    // Saved again by the person, the numbers are still the agent's, until the person adopts them.
+    save(&mut w, 0x21, r#","replace":true"#, &PERSON);
+    recall(&mut w, 0x22, PERSON);
+    assert_eq!((state(&w, 0x22), blocks(&w, 0x22)), (ProvenanceState::Proposed, vec![key(4), key(0x21), key(0x22)]));
+    w.adopt(&adoption(&w, 0x21), &PERSON, AT).unwrap();
+    assert_eq!(blocks(&w, 0x21), vec![]);
+    recall(&mut w, 0x23, PERSON);
+    assert_eq!((state(&w, 0x23), blocks(&w, 0x23)), (ProvenanceState::Human, vec![]));
+    replays(&w);
+}
+
+/// REQ-008: a name that an agent gave to a person's alignment is the agent's choice.
+#[test]
+fn an_agent_does_not_choose_for_a_person() {
+    let mut w = chain();
+    save(&mut w, 0, "", &AGENT);
+    recall(&mut w, 0x20, PERSON);
+    assert_eq!((state(&w, 0x20), blocks(&w, 0x20)), (ProvenanceState::Proposed, vec![key(0), key(0x20)]));
+    // The same definition from a person is the same promise, and that person makes it.
+    save(&mut w, 0, r#","replace":true"#, &PERSON);
+    recall(&mut w, 0x21, PERSON);
+    assert_eq!(blocks(&w, 0x21), vec![]);
+    recall(&mut w, 0x22, AGENT);
+    assert_eq!(blocks(&w, 0x22), vec![key(0x22)]);
+    replays(&w);
+}
+
+/// REQ-008: a definition holds no result, so a bad fit it was saved from does not count, and an event of an
+/// earlier build, which does not say who saved it, gives nobody.
+#[test]
+fn a_definition_without_a_saver_counts_as_a_proposal() {
+    let mut w = chain();
+    save(&mut w, 0, "", &PERSON);
+    let mut old = Workspace::default();
+    for e in w.journal() {
+        let V::Obj(mut o) = parse(e).unwrap() else { panic!() };
+        if o.contains_key("definition") {
+            assert!(o.remove("actor").is_some());
+            old.replay(&fid_canon::to_canonical_bytes(&V::Obj(o)).unwrap()).unwrap();
+        } else {
+            old.restore_run(e).unwrap();
+        }
+    }
+    recall(&mut old, 0x20, PERSON);
+    assert_eq!((state(&old, 0x20), blocks(&old, 0x20)), (ProvenanceState::Proposed, vec![key(0), key(0x20)]));
+}
+
+/// The event of every command names its caller, and opens with it.
+#[test]
+fn every_event_names_its_caller() {
+    let mut w = chain();
+    let p = json(&format!(r#"{{"name":"f","mode":"nested","parent_alignment":"{}"}}"#, key(1)));
+    w.execute_by("align.create_frame@1", Some(key(0x30)), &p, Some(&AGENT), &BTreeSet::new()).unwrap();
+    let p = json(&format!(r#"{{"alignment":"{}"}}"#, key(2)));
+    w.execute_by(fid_align::SET_ACTIVE, None, &p, Some(&PERSON), &BTreeSet::new()).unwrap();
+    save(&mut w, 0, "", &AGENT);
+    let callers: Vec<_> = w.journal()[4..]
+        .iter()
+        .map(|e| String::from_utf8(e.clone()).unwrap())
+        .map(|e| (e.contains("agent-1") && e.contains(r#""session":"7""#), e.contains("qa-1")))
+        .collect();
+    assert_eq!(callers, [(true, false), (false, true), (true, false)]);
+    replays(&w);
+}
+
+/// Where branches come together an adoption can meet another content, or no alignment. It counts as not given
+/// then, and the project stays readable.
+#[test]
+fn an_adoption_of_another_content_is_not_given() {
+    let mut w = chain();
+    w.adopt(&adoption(&w, 3), &PERSON, AT).unwrap();
+    let adopted = w.journal().last().unwrap().clone();
+    let open = |change: &dyn Fn(&mut Workspace)| {
+        let mut other = chain();
+        change(&mut other);
+        other.replay(&adopted).unwrap();
+        other
+    };
+    let mut other = open(&|o| put(o, 3, &key(1).to_string(), &AGENT));
+    assert_eq!((state(&other, 3), blocks(&other, 0x13)), (ProvenanceState::Proposed, vec![key(3)]));
+    let custody = other.custody(key(3)).unwrap().clone();
+    assert_eq!((custody.adopted, custody.lapsed.map(|a| a.by)), (None, Some("qa-1".to_string())));
+    replays(&other);
+    // A person looks at the content it has, and that counts.
+    other.adopt(&adoption(&other, 3), &PERSON, AT).unwrap();
+    // The result stays blocked: it was evaluated in the content that nobody stands behind.
+    assert_eq!(blocks(&other, 0x13), vec![key(3)]);
+    assert_eq!((blocks(&other, 3), other.custody(key(3)).unwrap().lapsed.as_ref()), (vec![], None));
+    replays(&other);
+
+    let gone = open(&|o| delete(o, 3, "cascade", Some(&AGENT)));
+    assert!(gone.model.get(&key(3)).is_none());
+    replays(&gone);
+
+    // An adoption that is not a person's is refused as before.
+    let text = String::from_utf8(adopted.clone()).unwrap();
+    let forged = text.replace(r#""kind":"human""#, r#""kind":"agent""#);
+    assert_ne!(forged, text);
+    assert_eq!(chain().replay(forged.as_bytes()).unwrap_err().code, "adopter_not_human");
+}

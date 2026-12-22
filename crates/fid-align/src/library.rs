@@ -9,10 +9,13 @@
 //! alignment, which the definition names.
 //!
 //! A recall journals what the direct command would journal and then one event that ties the new alignment
-//! to the definition. [`Workspace::recalled_from`] and `align.get_alignment@1` read that link.
+//! to the definition. The numbers of a definition are those of whoever made the source alignment, and its name
+//! promises what whoever saved it meant. So a recall is a proposal unless a person stands behind both
+//! (ALN.MODEL.ADOPT REQ-008). [`Workspace::recalled_from`] and `align.get_alignment@1` read that link.
 
 use crate::{
     element::{id_value, obj, parse_id},
+    lineage::Version,
     rps_run::{self, Actor, Sources, ITERATIVE, VECTOR},
     runs::{self, value_digest},
     workspace::{arr, field, graph, id, invalid, missing, optional, string, text, EditError, Fields, Workspace, R},
@@ -135,6 +138,10 @@ impl AlignmentDefinition {
         }
         Ok(out)
     }
+    /// How the project remembers who stands behind these parameters: under the alignment they came from.
+    pub(crate) fn version(&self) -> Version {
+        (self.source, self.digest)
+    }
     fn link(&self) -> V {
         obj([("name", text(&self.name)), ("digest", text(self.digest.as_str()))])
     }
@@ -149,6 +156,7 @@ pub struct Recall {
     asked: V,
     algorithm: String,
     link: V,
+    made: Version,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -240,11 +248,22 @@ impl Workspace {
 
     /// `align.save_alignment@1` with `{alignment, name, replace?}`. `describe` says how an element is
     /// found again. An error stores nothing.
-    pub fn save_alignment(&mut self, params: &V, describe: &dyn Fn(&Uuid) -> Option<Selector>) -> R<V> {
-        self.save(params, false, &mut |_, key| describe(key))
+    pub fn save_alignment(
+        &mut self,
+        params: &V,
+        actor: &Actor<'_>,
+        describe: &dyn Fn(&Uuid) -> Option<Selector>,
+    ) -> R<V> {
+        self.save(params, Some(actor), false, &mut |_, key| describe(key))
     }
 
-    fn save(&mut self, params: &V, replayed: bool, describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>) -> R<V> {
+    fn save(
+        &mut self,
+        params: &V,
+        actor: Option<&Actor<'_>>,
+        replayed: bool,
+        describe: &mut dyn FnMut(&str, &Uuid) -> Option<Selector>,
+    ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let (source, name) = (id(field(p, "alignment")?)?, string(field(p, "name")?)?);
         let replace = match p.get("replace") {
@@ -301,14 +320,16 @@ impl Workspace {
             ("digest", text(made.digest.as_str())),
             ("inputs", V::Num(made.inputs.len() as f64)),
         ]);
-        let event = obj([
-            ("command", text(SAVE_ALIGNMENT)),
-            ("entity", V::Null),
-            ("params", params.clone()),
-            ("result", result.clone()),
-            ("definition", made.to_value()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(SAVE_ALIGNMENT)),
+            ("entity".into(), V::Null),
+            ("params".into(), params.clone()),
+            ("result".into(), result.clone()),
+            ("definition".into(), made.to_value()),
         ]);
-        self.journal.push(to_canonical_bytes(&event).map_err(graph)?);
+        event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
+        self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
+        self.saved_by(&made, actor);
         self.definitions.insert(name.into(), made);
         Ok(result)
     }
@@ -397,6 +418,7 @@ impl Workspace {
             asked: params.clone(),
             algorithm: d.algorithm.clone(),
             link: d.link(),
+            made: d.version(),
         })
     }
 
@@ -427,6 +449,7 @@ impl Workspace {
         ]);
         stage.journal.push(to_canonical_bytes(&event).map_err(graph)?);
         stage.recalled.insert(key, plan.link.clone());
+        stage.takes_numbers(key, plan.made)?;
         *self = stage;
         let V::Obj(mut result) = result else { return Err(invalid()) };
         result.insert("run".into(), run);
@@ -441,7 +464,9 @@ impl Workspace {
             let made = AlignmentDefinition::from_value(field(o, "definition")?)?;
             let mut stage = self.clone();
             let mut inputs = made.inputs.iter();
-            let result = stage.save(params, true, &mut |role, _| {
+            // An earlier build did not say who saved it. Then nobody stands behind it.
+            let actor = crate::adopt::actor_of(o)?;
+            let result = stage.save(params, actor.as_ref(), true, &mut |role, _| {
                 inputs.next().filter(|(r, _)| r == role).map(|(_, selector)| selector.clone())
             })?;
             if stage.journal.last().map(Vec::as_slice) != Some(event) {
@@ -460,8 +485,12 @@ impl Workspace {
         if !ran || *result != expected || parse_id(&key.to_string()).is_none() {
             return Err(EditError::new("replay_mismatch"));
         }
-        self.recalled.insert(key, d.link());
-        self.journal.push(event.to_vec());
+        let (link, made) = (d.link(), d.version());
+        let mut stage = self.clone();
+        stage.recalled.insert(key, link);
+        stage.takes_numbers(key, made)?;
+        stage.journal.push(event.to_vec());
+        *self = stage;
         Ok(expected)
     }
 }

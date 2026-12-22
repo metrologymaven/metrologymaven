@@ -38,6 +38,8 @@ pub struct Custody {
     /// The session of the agent that made or last changed it (REQ-001).
     pub session: Option<u64>,
     pub adopted: Option<Adoption>,
+    /// An adoption that is in the journal but not given, because the alignment has another content there.
+    pub lapsed: Option<Adoption>,
 }
 
 /// An alignment that stands in the way of a release (REQ-003). It can be one that is deleted, or a content
@@ -70,6 +72,15 @@ pub(crate) fn recorded(o: &Fields) -> R<Actor<'_>> {
     let session = o.get("session").map(|v| string(v)?.parse::<u64>().map_err(|_| invalid())).transpose()?;
     let kind = PrincipalKind::parse(string(field(o, "kind")?)?).map_err(|_| invalid())?;
     Ok(Actor { principal: string(field(o, "principal")?)?, kind, session })
+}
+
+/// The caller that the event `o` names, if it names one.
+pub(crate) fn actor_of(o: &Fields) -> R<Option<Actor<'_>>> {
+    match o.get("actor") {
+        Some(V::Obj(a)) => recorded(a).map(Some),
+        Some(_) => Err(invalid()),
+        None => Ok(None),
+    }
 }
 
 impl Workspace {
@@ -111,6 +122,7 @@ impl Workspace {
         let mut stage = self.clone();
         stage.set_state(key, None, ProvenanceState::Adopted)?;
         let custody = stage.custody.entry(key).or_default();
+        custody.lapsed = None;
         custody.adopted = Some(Adoption { by: actor.principal.into(), at: at.into(), digest: expected });
         let result = obj([
             ("alignment", id_value(&key)),
@@ -123,6 +135,34 @@ impl Workspace {
         stage.record(ADOPT_ALIGNMENT, None, params, &result, Some(actor))?;
         *self = stage;
         Ok(result)
+    }
+
+    /// Takes a journaled adoption. Where branches come together, the alignment can have another content than
+    /// the person looked at, or be gone. Then the adoption counts as not given, and everything stays readable:
+    /// nobody stands behind the content, so it blocks a release until somebody adopts it.
+    pub(crate) fn replay_adoption(&mut self, params: &V, actor: &Actor<'_>, at: &str, event: &[u8]) -> R<V> {
+        let e = match self.adopt(params, actor, at) {
+            Err(e) if matches!(e.code.as_str(), "digest_mismatch" | "not_found") => e,
+            done => return done,
+        };
+        let V::Obj(p) = params else { return Err(invalid()) };
+        let (key, digest) = (id(field(p, "alignment")?)?, string(field(p, "expected_digest")?)?);
+        if self.model.get(&key).is_some() {
+            let digest = Digest::parse(digest).map_err(|_| invalid())?;
+            let given = Adoption { by: actor.principal.into(), at: at.into(), digest };
+            self.custody.entry(key).or_default().lapsed = Some(given);
+        }
+        self.journal.push(event.to_vec());
+        Ok(obj([("alignment", id_value(&key)), ("not_given", text(&e.code))]))
+    }
+
+    /// `key` has the parameters of the definition `from`. Where nobody stands behind those, it is a proposal, also
+    /// when a person recalled it.
+    pub(crate) fn takes_numbers(&mut self, key: Uuid, from: crate::lineage::Version) -> R<()> {
+        if self.numbers_from(key, from) {
+            self.set_state(key, None, ProvenanceState::Proposed)?;
+        }
+        Ok(())
     }
 
     /// Sets the state of `key`, and with `actor` who it is from.
@@ -152,7 +192,7 @@ impl Workspace {
         }
         let own = a.provenance().kind() == PrincipalKind::Human && a.provenance().state() != ProvenanceState::Proposed;
         if let Some(by) = agent {
-            self.custody.insert(key, Custody { session: by.session, adopted: None });
+            self.custody.insert(key, Custody { session: by.session, ..Default::default() });
         } else {
             self.custody.entry(key).or_default().adopted = None;
         }
@@ -187,6 +227,10 @@ impl Workspace {
         .into();
         if let Some(c) = self.custody.get(&key) {
             out.extend(c.session.map(|n| ("session".to_string(), text(&n.to_string()))));
+            if let Some(x) = &c.lapsed {
+                let given = [("by", text(&x.by)), ("at", text(&x.at)), ("digest", text(x.digest.as_str()))];
+                out.insert("adoption_not_given".into(), obj(given));
+            }
             if let Some(x) = &c.adopted {
                 out.insert("adopted_by".into(), text(&x.by));
                 out.insert("adopted_at".into(), text(&x.at));
