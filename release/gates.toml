@@ -104,7 +104,8 @@ reasons = "reasons"
 # Components that no database of the scan can know: shown, not blocking.
 notes = "unscanned"
 
-# Not built.
+# Written by `cargo xtask plat-matrix gate`. The release workflow that collects the job results is not
+# built (ECO.REL.PROC.FLOW), so the gate blocks until it is.
 [[gate]]
 id = "plat-matrix"
 producer = "PLAT.MATRIX.CI"

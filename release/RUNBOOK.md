@@ -137,7 +137,10 @@ Planned: the gate file is written by `cargo xtask qual vuln-scan --mode release 
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: the gate file is produced by PLAT.MATRIX.CI, which is not built yet.
+The tool exists: `cargo xtask plat-matrix jobs --phase <P>` prints the jobs CI has to run and
+`cargo xtask plat-matrix gate --jobs <file> --results <file>` prints the gate file
+`platform/gate.json` (spec node PLAT.MATRIX.CI). Planned: the workflow that runs the jobs and
+collects their results (ECO.REL.PROC.FLOW).
 
 ### 7. `evidence-complete`: Evidence bundle is complete
 

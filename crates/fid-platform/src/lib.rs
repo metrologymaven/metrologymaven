@@ -6,6 +6,7 @@
 //!   re-exported from crate `fid-platform-core`.
 //! - [`bench_schema`]: the benchmark suite manifest and result document schemas, their
 //!   validators and the result JSON Schema export (`PLAT.HW.SCHEMA`).
+//! - [`ci`]: the platform CI job list and its release gate (`PLAT.MATRIX.CI`).
 //! - [`kiosk_display`]: the reference kiosk display file, its validator and derived pixel
 //!   density (`PLAT.DEPLOY.KIOSK.DISPLAY`).
 //! - [`gpu_policy`]: the GPU backend policy and known-bad driver list files, their validators
@@ -25,6 +26,7 @@
 
 pub mod bench_compare;
 pub mod bench_schema;
+pub mod ci;
 pub mod gpu_policy;
 pub mod kiosk_display;
 pub mod matrix_policy;

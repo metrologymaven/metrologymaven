@@ -23,6 +23,8 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
                      cargo xtask plat-matrix page [--check] [--matrix <file>] --out <file>\n       \
                      cargo xtask plat-matrix eol-check --today <YYYY-MM-DD> [--matrix <file>] [--eol <file>]\n       \
                      cargo xtask plat-matrix lint-tiers [<file>]\n       \
+                     cargo xtask plat-matrix jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     cargo xtask plat-matrix gate --jobs <file> --results <file>\n       \
                      cargo xtask plat-hw validate [--file <path>]\n       \
                      cargo xtask plat-hw validate-suite [--file <path>]\n       \
                      cargo xtask plat-hw result-schema\n       \

@@ -94,7 +94,12 @@ job = "platform-gate"
 gates = ["plat-matrix"]
 channels = ["nightly", "beta", "stable", "lts"]
 status = "planned"
-notes = "Planned: the gate file is produced by PLAT.MATRIX.CI, which is not built yet."
+notes = """
+The tool exists: `cargo xtask plat-matrix jobs --phase <P>` prints the jobs CI has to run and
+`cargo xtask plat-matrix gate --jobs <file> --results <file>` prints the gate file
+`platform/gate.json` (spec node PLAT.MATRIX.CI). Planned: the workflow that runs the jobs and
+collects their results (ECO.REL.PROC.FLOW).
+"""
 
 [[step]]
 id = "evidence-complete"
