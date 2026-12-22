@@ -9,8 +9,6 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
-built_in: [fid-geo-cad]
-built_pr: 295
 satisfies: [REQ-GEO.CAD.TOPO-003]
 covers: []
 depends_on: [GEO.CAD.TOPO.MODEL, GEO.CAD.TOPO.PCURVE, GEO.NURBS.EVAL]
@@ -71,6 +69,12 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
   - *Flattening.* Imported NURBS pcurves are flattened at `tol_m / 4` for each query tolerance.
   - *Band.* The band is a branch and bound with per-surface Lipschitz bounds. Its guard is a stated forward-error bound on evaluation, distance, uv rounding and period drift. Every point within `tol_m` is `OnBoundary`, and the band is closed outward by at most `tol_m·2⁻¹³` plus the guard.
   - *Copy limit.* A periodic coordinate more than 2²⁰ periods from the chart is `OutsideDomain`.
+- **Amendment (corrections after the D-075 cross-check, 2026-12-22).** These rules replace the parts of the amendment above that they cover.
+  - *Far end.* It is decided by the whole boundary, not by its topmost vertex, whose neighbourhood is decided by rounding: by the net winding of the loops where that is not zero, otherwise by the sign of the signed area. When the area is no larger than the error that curves off by their tolerance can cause, the face is refused (`FarEnd`).
+  - *Two uses of an edge.* They are compared at all their vertices, not at their ends only. They must run a constant whole number of periods apart from end to end; otherwise the face is refused (`SeamCoincident`).
+  - *Slits.* An edge used twice whose uses coincide and that is no period line has the face on both sides. Its two uses are left out of the count and stay boundary for the band.
+  - *No loops.* A sphere without loops, or with slits only, is the whole sphere. Any other surface without loops is refused.
+  - *Two periodic directions.* Crossings are counted over all chart copies together, so the copy in which a loop is written does not matter. The signed area says whether the loops enclose the material or the windows in it. Seams and winding loops there are still refused.
 - **Errors:** `BadTolerance`, `OutsideDomain`, `Undecidable`.
 - **Determinism:** D0.
 - **Performance budget:** median 2 µs per classification on a face with 200 boundary segments [unverified].
@@ -86,6 +90,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 
 ## Open questions
 
+- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The correction (*Two uses of an edge* above) is in `fid-geo-cad`; the flag is set again when an independent review has confirmed it.
 - None; pcurves are primary (GEO.CAD.TOPO.PCURVE) and pcurve disagreement is reported by GEO.CAD.TOPO.VALID, as the parent's open question proposed.
 
 ## Children
