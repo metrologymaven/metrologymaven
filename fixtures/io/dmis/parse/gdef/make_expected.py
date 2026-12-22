@@ -56,15 +56,17 @@ GEOMETRIC = {
 MEMBERS = {"PATERN": ("patern", False), "COMPOUND": ("compound", True)}
 TOLERANCE = {
     "DIAM": "size", "RAD": "size", "WIDTH": "size",
-    "DISTB": "location", "ANGLB": "location", "POS": "location", "CONCEN": "location",
+    "DISTB": "location", "ANGLB": "location", "POS": "location", "CORTOL": "location", "CONCEN": "location",
     "FLAT": "form", "STRGHT": "form", "CIRLTY": "form", "CYLCTY": "form",
-    "PARLEL": "orientation", "PERPND": "orientation", "ANGLR": "orientation",
+    "PARLEL": "orientation", "PERP": "orientation", "PERPND": "orientation", "ANGLR": "orientation",
     "PROFL": "profile", "PROFP": "profile", "PROFS": "profile",
     "CRNOUT": "runout", "TRNOUT": "runout",
 }
 TOL_LEAD_MAX = 4
 TOL_TAIL_MAX = 11
-MODIFIERS = {"MMC", "LMC", "RFS", "AVG", "MIN", "MAX"}
+MODIFIERS = {
+    "MMC", "LMC", "RFS", "AVG", "MIN", "MAX", "2D", "3D", "XAXIS", "YAXIS", "ZAXIS", "RADIUS", "ANGLE",
+}
 LENGTHS = {"MM", "CM", "METER", "INCH", "FEET"}
 ANGLES = {"ANGDEC", "ANGDMS", "ANGRAD"}
 TEMPS = {"TEMPC", "TEMPF"}

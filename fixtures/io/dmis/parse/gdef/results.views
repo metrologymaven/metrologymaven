@@ -34,9 +34,11 @@ tol	33:1	tol_strght_actual	TA(S1)	actual	STRGHT	form	0.004	-	-	INTOL
 tol	34:1	tol_cirlty_actual	TA(C1)	actual	CIRLTY	form	0.021	-	-	OUTOL
 tol	35:1	tol_cylcty_actual	TA(Y1)	actual	CYLCTY	form	0.012	-	-	INTOL
 tol	36:1	tol_perpnd_actual	TA(PE1)	actual	PERPND	orientation	0.06	-	DAT(A)	OUTOL
-tol	37:1	tol_anglr_actual	TA(AN1)	actual	ANGLR	orientation	0.04	-	DAT(B)	INTOL
-tol	38:1	tol_profl_actual	TA(PL1)	actual	PROFL	profile	-0.05 0.04	-	DAT(A)	INTOL
-tol	39:1	tol_profp_actual	TA(PP1)	actual	PROFP	profile	0.11	-	-	INTOL
-tol	40:1	tol_crnout_actual	TA(CR1)	actual	CRNOUT	runout	0.02	MMC	DAT(A)	INTOL
-datum	41:1	datdef_actual	FA(PL1)	DA(A)
-header	42:1	endfil	-	-	-
+tol	37:1	tol_perp_actual	TA(PE2)	actual	PERP	orientation	0.03	RFS RFS	DAT(A)	INTOL
+tol	38:1	tol_cortol_actual	TA(X1)	actual	CORTOL	location	-0.02	XAXIS	-	INTOL
+tol	39:1	tol_anglr_actual	TA(AN1)	actual	ANGLR	orientation	0.04	-	DAT(B)	INTOL
+tol	40:1	tol_profl_actual	TA(PL1)	actual	PROFL	profile	-0.05 0.04	-	DAT(A)	INTOL
+tol	41:1	tol_profp_actual	TA(PP1)	actual	PROFP	profile	0.11	-	-	INTOL
+tol	42:1	tol_crnout_actual	TA(CR1)	actual	CRNOUT	runout	0.02	MMC	DAT(A)	INTOL
+datum	43:1	datdef_actual	FA(PL1)	DA(A)
+header	44:1	endfil	-	-	-

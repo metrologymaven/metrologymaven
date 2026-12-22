@@ -1,0 +1,8 @@
+$$ Project-written output file for IO.DMIS.OUT (CC-BY-4.0): no unit, then two of them.
+TA(F0)=TOL/FLAT,0.01,INTOL
+UNITS/MM,ANGDEC
+T(F1)=TOL/FLAT,0.10
+TA(F1)=TOL/FLAT,0.020,INTOL
+UNITS/inch,ANGDMS
+TA(F1)=TOL/FLAT,0.0008,INTOL
+TA(A1)=TOL/ANGLB,0.5,INTOL

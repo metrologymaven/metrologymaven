@@ -122,6 +122,13 @@ def lex_line(raw, n, st):
             st.add(n, col, "word", m.group(0), [m.group(0).upper()])
             i = m.end()
             continue
+        # The two words that begin with a digit.
+        if raw[i : i + 2].upper() in (b"2D", b"3D") and not (
+            i + 2 < end and (raw[i + 2] in NAME_BYTES or raw[i + 2] == ord("."))
+        ):
+            st.add(n, col, "word", raw[i : i + 2], [raw[i : i + 2].upper()])
+            i += 2
+            continue
         if c in b"0123456789.+-":
             m = NUMBER.match(raw, i)
             if not m or (m.end() < end and (raw[m.end()] in NAME_BYTES or raw[m.end()] == ord("."))):

@@ -435,7 +435,12 @@ fn number_len(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-/// Word or label starting at `i` (an ASCII letter).
+/// `2D` or `3D`, the only words that start with a digit (NIST IR 6252 has them in its grammar).
+fn is_dimension_word(bytes: &[u8], i: usize) -> bool {
+    matches!(bytes.get(i + 1), Some(b'D' | b'd')) && !bytes.get(i + 2).is_some_and(|&b| is_name_byte(b) || b == b'.')
+}
+
+/// Word or label starting at `i` (an ASCII letter, or a word of [`is_dimension_word`]).
 fn word_or_label(bytes: &[u8], i: usize) -> (TokenKind, usize) {
     let word_len = bytes.get(i..).map_or(0, |rest| rest.iter().take_while(|&&b| is_name_byte(b)).count());
     let j = i + word_len;
@@ -597,6 +602,7 @@ impl Lexer<'_, '_> {
                 b'(' => (TokenKind::LParen, 1),
                 b')' => (TokenKind::RParen, 1),
                 b'A'..=b'Z' | b'a'..=b'z' => word_or_label(bytes, i),
+                b'2' | b'3' if is_dimension_word(bytes, i) => word_or_label(bytes, i),
                 b'0'..=b'9' | b'.' | b'+' | b'-' => {
                     (TokenKind::Number, number_len(bytes, i).ok_or(malformed(Reason::BadNumber))?)
                 }

@@ -349,7 +349,7 @@ impl Compiler<'_> {
         let term = |t| Some(Inst::Term(t));
         let simple = match shape {
             Shape::Keyword(w) => {
-                if !valid_major(w) {
+                if !valid_major(w) && !matches!(&**w, "2D" | "3D") {
                     return Err(self.invalid("bad_keyword"));
                 }
                 term(Term::Keyword(w.clone()))

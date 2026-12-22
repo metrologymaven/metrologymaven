@@ -66,8 +66,10 @@ pub const TOL_LEAD_MAX: u32 = 4;
 /// Most fields after a tolerance definition's first number (one fewer in a result, before
 /// its flag).
 pub const TOL_TAIL_MAX: u32 = 11;
-/// Modifier words allowed in tolerance bodies [unverified: list].
-pub const TOL_MODIFIERS: &[&str] = &["MMC", "LMC", "RFS", "AVG", "MIN", "MAX"];
+/// Modifier words allowed in tolerance bodies `[unverified: list]`. `2D`, `3D`, the material conditions, `AVG`
+/// and the axis words of `CORTOL` are in the grammar that NIST IR 6252 prints for its own interpreter.
+pub const TOL_MODIFIERS: &[&str] =
+    &["MMC", "LMC", "RFS", "AVG", "MIN", "MAX", "2D", "3D", "XAXIS", "YAXIS", "ZAXIS", "RADIUS", "ANGLE"];
 
 /// Feature kinds of this family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -201,7 +203,7 @@ const fn tol(word: &'static str, category: TolCategory) -> TolSpec {
     TolSpec { word, category }
 }
 
-/// The tolerance kinds [unverified: kind list].
+/// The tolerance kinds `[unverified: kind list]`. NIST IR 6252 has `CORTOL` and `PERP`.
 pub const TOLERANCES: &[TolSpec] = &[
     tol("DIAM", TolCategory::Size),
     tol("RAD", TolCategory::Size),
@@ -209,12 +211,14 @@ pub const TOLERANCES: &[TolSpec] = &[
     tol("DISTB", TolCategory::Location),
     tol("ANGLB", TolCategory::Location),
     tol("POS", TolCategory::Location),
+    tol("CORTOL", TolCategory::Location),
     tol("CONCEN", TolCategory::Location),
     tol("FLAT", TolCategory::Form),
     tol("STRGHT", TolCategory::Form),
     tol("CIRLTY", TolCategory::Form),
     tol("CYLCTY", TolCategory::Form),
     tol("PARLEL", TolCategory::Orientation),
+    tol("PERP", TolCategory::Orientation),
     tol("PERPND", TolCategory::Orientation),
     tol("ANGLR", TolCategory::Orientation),
     tol("PROFL", TolCategory::Profile),
