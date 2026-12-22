@@ -17,7 +17,8 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-20
+updated: 2026-12-22
+built_in: [fid-geo-cad]
 ---
 
 # GEO.CAD.TOPO.TRIM: Trimmed-face point classification
@@ -74,7 +75,10 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
   - *Two uses of an edge.* They are compared at all their vertices, not at their ends only. They must run a constant whole number of periods apart from end to end; otherwise the face is refused (`SeamCoincident`).
   - *Slits.* An edge used twice whose uses coincide and that is no period line has the face on both sides. Its two uses are left out of the count and stay boundary for the band.
   - *No loops.* A sphere without loops, or with slits only, is the whole sphere. Any other surface without loops is refused.
-  - *Two periodic directions.* Crossings are counted over all chart copies together, so the copy in which a loop is written does not matter. The signed area says whether the loops enclose the material or the windows in it. Seams and winding loops there are still refused.
+  - *Two periodic directions.* Crossings are counted over all chart copies together, so the copy in which a loop is written does not matter. The signed area says whether the loops enclose the material or the windows in it.
+  - *Two periodic directions with a seam or a winding loop.* The point is compared with a reference point whose side follows from the direction of the curves next to it: a path between them that crosses the boundary an odd number of times changes sides. The reference lies in the middle of the widest gaps between the curves. A face whose curves lie closer together than their tolerance allows is refused (`FarEnd`), and so is one whose windings do not add up to zero (`Winding`).
+  - *Half turns.* At a pole or an apex a loop can go on down the opposite side, half a period away. Such a step goes to the side where the material lies, not to the side that rounding picks. With one periodic direction the winding is that of this chain, closing step included.
+  - *Seam lift.* Coincident uses on a period line are a seam only when the loop passes a pole or an apex between them; otherwise they are a slit. The period added at a seam is carried along the loop as far as the pole or apex where it is taken back.
 - **Errors:** `BadTolerance`, `OutsideDomain`, `Undecidable`.
 - **Determinism:** D0.
 - **Performance budget:** median 2 µs per classification on a face with 200 boundary segments [unverified].
@@ -90,7 +94,7 @@ Decides whether a surface parameter (u, v) lies inside, outside or on the bounda
 
 ## Open questions
 
-- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The correction (*Two uses of an edge* above) is in `fid-geo-cad`; the flag is set again when an independent review has confirmed it.
+- **Build status (2026-12-22).** `built_in` (first set by PR 295) was removed for a while: a review found points of whole balls classified outside, where the seam runs through a pole of the surface. The corrections of the second amendment are in `fid-geo-cad` and an independent review has confirmed them (1.4 million distance queries on turned bodies, none wrong). AC-5 is checked by the CI targets, not yet on this change.
 - None; pcurves are primary (GEO.CAD.TOPO.PCURVE) and pcurve disagreement is reported by GEO.CAD.TOPO.VALID, as the parent's open question proposed.
 
 ## Children
