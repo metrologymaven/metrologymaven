@@ -221,7 +221,10 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let mut answer = Vec::new();
     let code = run(tree, version, &[args, &["--json".to_owned()]].concat(), &mut answer);
     let Ok(answer) = Envelope::decode(answer.trim_ascii_end()) else { return code };
-    let asked = question::ask(&answer, &mut std::io::stdin().lock(), &mut std::io::stdout().lock());
+    let asked = {
+        let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout().lock());
+        question::ask(&answer, question::Terminal::new(&mut input, &mut out, &mut question::forget_typed))
+    };
     match asked {
         Ok(question::Decision::Nothing) => emit(false, &answer),
         Ok(question::Decision::Keep) => ExitCode::SUCCESS,

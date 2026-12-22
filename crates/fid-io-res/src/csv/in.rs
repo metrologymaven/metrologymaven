@@ -12,7 +12,7 @@ use crate::{
     trans::model::{SkippedRow, SourceText},
 };
 use fid_io_reg::{Budget, Principal};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub const COMMAND: &str = "import.results_csv@1";
 pub(super) struct Row {
     pub line: usize,
@@ -48,6 +48,8 @@ pub struct Plan {
     pub reading: Reading,
     pub said: Vec<Warning>,
 }
+/// Names that can be angles and are named one by one.
+const MAX_ANGLES: usize = 10;
 /// Rows that an answer shows first.
 const SHOWN: usize = 3;
 /// `strict`: a map was given. If it is of a user, it says which line end the file has.
@@ -612,6 +614,8 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     let mut normalized = 0;
     let mut software = None;
     let mut dates = 0_usize;
+    let mut angles: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut more_angles = BTreeSet::new();
     let mut unknown_status: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows {
         let mut changed = 0;
@@ -683,6 +687,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
             }
             // The axis of a feature, such as A or PA of a machine program, is an angle.
             let mut turned = false;
+            let mut of_table = false;
             if let Some(feature) = feature {
                 // Below the first row of its block a feature is often left out, and the name would be another one.
                 if matches!(row.kinds.get(&feature), Some(Kind::Date | Kind::Other)) {
@@ -704,6 +709,7 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 let named = [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f));
                 let angle = turned || named.into_iter().flatten().any(|name| headings::is_angle(name));
                 if !(angle && canonical(unit).1) {
+                    of_table = !fields.contains_key(&Field::Unit);
                     fields.entry(Field::Unit).or_insert_with(|| unit.clone());
                 }
             }
@@ -723,10 +729,22 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
                 }
                 software = Some(name.clone())
             }
-            Ok(SourceRow { source_line: u32::try_from(row.line).ok(), angle: turned, ..source_row(&fields, char_id) })
+            let source_line = u32::try_from(row.line).ok();
+            Ok((SourceRow { source_line, angle: turned, ..source_row(&fields, char_id) }, of_table))
         };
         match parse() {
-            Ok(r) => {
+            Ok((r, of_table)) => {
+                let unit = if of_table { r.unit.as_deref() } else { input.unit_for(&r).filter(|_| r.unit.is_none()) };
+                let unit = unit.filter(|unit| canonical(unit).1);
+                let name = r.measurand.as_ref().or(r.characteristic.as_ref());
+                if let (Some(unit), Some(name)) = (unit, name.filter(|name| headings::may_be_angle(name))) {
+                    let known = angles.contains_key(name);
+                    if known || angles.len() < MAX_ANGLES {
+                        angles.entry(name.clone()).or_insert_with(|| (row.line, unit.to_owned()));
+                    } else {
+                        more_angles.insert(name.clone());
+                    }
+                }
                 if let (SourceStatus::Unrecognized, Some(word)) = (r.status, &r.status_text) {
                     *unknown_status.entry(word.chars().take(30).collect()).or_default() += 1;
                 }
@@ -757,6 +775,18 @@ pub fn read(bytes: &[u8], how: How<'_>, sheet: Option<&str>, skip: bool, input: 
     if dates > 0 {
         let text = format!("{dates}: a workbook keeps a date as a number, which is not read; write it as a text");
         warnings.push(("times_not_read", text));
+    }
+    for (name, (line, unit)) in &angles {
+        let name: String = name.chars().take(60).collect();
+        let text = format!(
+            "{name} in line {line} takes {unit}, the unit of the table. If it is an angle, give the table a column with \
+             the units"
+        );
+        warnings.push(("angle_or_length", text));
+    }
+    if !more_angles.is_empty() {
+        let text = format!("{} more names can be angles or lengths and take the unit of the table", more_angles.len());
+        warnings.push(("angle_or_length", text));
     }
     if !unknown_status.is_empty() {
         let words: Vec<_> = unknown_status.iter().take(5).map(|(word, n)| format!("{word:?} ({n})")).collect();

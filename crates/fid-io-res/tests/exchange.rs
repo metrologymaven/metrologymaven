@@ -1056,3 +1056,21 @@ fn a_remark_in_micrometres_is_seen() {
     let table = "Units: mm\nFeature;Actual\nA;1.5\nNote: next values in \u{b5}m\nD;0.4\n";
     assert_eq!(csv::import(table.as_bytes(), None, None, false, &shop()).unwrap_err().code, "headings_unclear");
 }
+
+/// A name that can be an angle or a length says which unit it takes.
+#[test]
+fn names_that_can_be_angles_say_their_unit() {
+    let said = |text: &str, input: &Input<'_>| {
+        let batch = csv::import(text.as_bytes(), None, None, false, input).unwrap();
+        batch.warnings.into_iter().filter(|(code, _)| *code == "angle_or_length").map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    let table =
+        "Feature;Part;Actual [mm]\nBore;1;10\nPitch;1;1.5\nPhi;1;30\nCYL1 A;1;90.1\nBore A length;1;3\nPitch;2;1.6\n";
+    let all = said(table, &shop());
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all.iter().any(|t| t.starts_with("Pitch in line 3 takes mm, the unit of the table.")), "{all:?}");
+    // Also a unit that the caller gives, and none if the row has its own.
+    let given = Input { unit: Some("mm"), ..shop() };
+    assert_eq!(said("Feature;Actual\nPhi;30\n", &given).len(), 1);
+    assert!(said("Feature;Actual;Unit\nPhi;30;deg\nPitch;1.5;mm\n", &shop()).is_empty());
+}

@@ -82,8 +82,14 @@ impl Computer {
         self.fid(&[args, &["--reading", &reading]].concat())
     }
 
-    /// The program at a terminal, where a person types `keys`: its exit code and what the terminal shows.
+    /// The program at a terminal, where a person types `keys` once the question stands there: its exit code and
+    /// what the terminal shows.
     pub fn at_a_terminal(&self, line: &str, keys: &str) -> (i32, String) {
+        self.typing(line, "", keys)
+    }
+
+    /// The same with keys that are typed before the program asks.
+    pub fn typing(&self, line: &str, before: &str, keys: &str) -> (i32, String) {
         let fid = env!("CARGO_BIN_EXE_fid");
         let mut child = Command::new("unshare")
             .args(self.unshare)
@@ -98,9 +104,24 @@ impl Computer {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        std::io::Write::write_all(&mut child.stdin.take().unwrap(), keys.as_bytes()).unwrap();
-        let out = child.wait_with_output().unwrap();
-        (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned())
+        let (mut typed, mut shown) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        std::io::Write::write_all(&mut typed, before.as_bytes()).unwrap();
+        let (mut screen, mut typed) = (Vec::new(), Some(typed));
+        let mut some = [0; 4096];
+        loop {
+            let n = std::io::Read::read(&mut shown, &mut some).unwrap();
+            if n == 0 {
+                break;
+            }
+            screen.extend_from_slice(&some[..n]);
+            if String::from_utf8_lossy(&screen).contains("[y/N] ") {
+                if let Some(mut typed) = typed.take() {
+                    std::io::Write::write_all(&mut typed, keys.as_bytes()).unwrap();
+                }
+            }
+        }
+        let code = child.wait().unwrap().code().unwrap();
+        (code, String::from_utf8_lossy(&screen).into_owned())
     }
 
     /// The result of a step that takes its parameters as JSON.

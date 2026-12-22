@@ -7,6 +7,7 @@
 use fid_canon::CValue::{self, Arr, Obj, Str};
 use fid_surface::Envelope;
 use std::io::{BufRead, Read as _, Write};
+use std::time::{Duration, Instant};
 
 /// What the caller decides with a flag, so that there is nothing to ask.
 const DECIDED: [&str; 7] =
@@ -122,19 +123,53 @@ pub enum Decision {
     Store(Vec<String>),
 }
 
+/// Where a person is asked.
+pub struct Terminal<'a> {
+    pub input: &'a mut dyn BufRead,
+    pub out: &'a mut dyn Write,
+    /// Forgets what was typed before the question stands there, as far as the system can.
+    pub forget: &'a mut dyn FnMut(),
+    /// Nobody reads the question and answers it in this time: such a line was typed before it.
+    pub too_quick: Duration,
+}
+
+impl<'a> Terminal<'a> {
+    pub fn new(input: &'a mut dyn BufRead, out: &'a mut dyn Write, forget: &'a mut dyn FnMut()) -> Terminal<'a> {
+        // Where typed keys cannot be forgotten, the time tells them.
+        let too_quick = if cfg!(unix) { Duration::ZERO } else { Duration::from_millis(150) };
+        Terminal { input, out, forget, too_quick }
+    }
+}
+
+/// Forgets the keys that wait at the terminal of the standard input.
+pub fn forget_typed() {
+    #[cfg(unix)]
+    let _ = rustix::termios::tcflush(std::io::stdin(), rustix::termios::QueueSelector::IFlush);
+}
+
 /// Shows how a table was read, and asks once whether to store it like this.
-pub fn ask(answer: &Envelope, input: &mut dyn BufRead, out: &mut dyn Write) -> std::io::Result<Decision> {
+pub fn ask(answer: &Envelope, terminal: Terminal<'_>) -> std::io::Result<Decision> {
+    let Terminal { input, out, forget, too_quick } = terminal;
     let Some(result) = answer.result.as_ref() else { return Ok(Decision::Nothing) };
     let Some(page) = page(result) else { return Ok(Decision::Nothing) };
     writeln!(out, "Nothing is stored yet. This is how the table is read:")?;
     for line in &page.lines {
         writeln!(out, "{line}")?;
     }
-    write!(out, "{} results. Store them like this? [y/N] ", page.results)?;
-    out.flush()?;
     let mut line = String::new();
-    // The end of the input is no yes.
-    input.take(100).read_line(&mut line)?;
+    loop {
+        forget();
+        write!(out, "{} results. Store them like this? [y/N] ", page.results)?;
+        out.flush()?;
+        let asked = Instant::now();
+        line.clear();
+        // The end of the input is no yes.
+        let read = (&mut *input).take(100).read_line(&mut line)?;
+        if read == 0 || asked.elapsed() >= too_quick {
+            break;
+        }
+        writeln!(out, "This was typed before the question and does not count.")?;
+    }
     if matches!(line.trim().to_lowercase().as_str(), "y" | "yes" | "j" | "ja") {
         return Ok(Decision::Store(page.readings.into_iter().flat_map(|r| ["--reading".to_owned(), r]).collect()));
     }
@@ -168,12 +203,30 @@ mod tests {
         }
     }
 
-    fn answered(input: &str) -> (Decision, String) {
+    fn at_once<'a>(input: &'a mut dyn BufRead, out: &'a mut dyn Write) -> Terminal<'a> {
+        Terminal { input, out, forget: Box::leak(Box::new(|| ())), too_quick: Duration::ZERO }
+    }
+
+    #[test]
+    fn what_was_typed_before_the_question_does_not_count() {
+        let mut out = Vec::new();
+        let mut input = "y\ny\n".as_bytes();
+        let slow = Terminal { too_quick: Duration::from_secs(60), ..at_once(&mut input, &mut out) };
+        assert_eq!(ask(&answer(), slow).unwrap(), Decision::Keep);
+        assert_eq!(String::from_utf8(out).unwrap().matches("does not count").count(), 2);
+    }
+
+    fn answer() -> Envelope {
         let result = r#"{"metadata":{"reading":{"text":"file=1,actual=2","truncated":false},"results":{"text":"3","truncated":false}},"next":"fid import results-csv --reading \"file=1,actual=2\"","warnings":[{"code":"columns_recognised","detail":{"text":"\"Ist\" as measured value","truncated":false},"pos":null},{"code":"as_it_would_be_stored","detail":{"text":"line 2: D\u001b[2J1: measured 5 mm","truncated":false},"pos":null}]}"#;
         let mut answer = Envelope::failed("import.results_csv@1", fid_surface::ErrorCode::InternalError, "", None);
         answer.result = Some(fid_canon::parse(result.as_bytes()).unwrap());
+        answer
+    }
+
+    fn answered(input: &str) -> (Decision, String) {
+        let answer = answer();
         let mut out = Vec::new();
-        let decision = ask(&answer, &mut input.as_bytes(), &mut out).unwrap();
+        let decision = ask(&answer, at_once(&mut input.as_bytes(), &mut out)).unwrap();
         (decision, String::from_utf8(out).unwrap())
     }
 
@@ -197,7 +250,7 @@ mod tests {
     fn an_answer_without_a_reading_asks_nothing() {
         let answer = Envelope::failed("x", fid_surface::ErrorCode::InternalError, "", None);
         let mut out = Vec::new();
-        assert_eq!(ask(&answer, &mut "y".as_bytes(), &mut out).unwrap(), Decision::Nothing);
+        assert_eq!(ask(&answer, at_once(&mut "y".as_bytes(), &mut out)).unwrap(), Decision::Nothing);
         assert!(out.is_empty());
     }
 }

@@ -130,7 +130,7 @@ ctrlc = { version = "3", features = ["termination"] }
 # named `unsafe` exception of D-048, layer services).
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 fid-ctrl-acl = { path = "../fid-ctrl-acl" }

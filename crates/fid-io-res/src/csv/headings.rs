@@ -355,6 +355,18 @@ pub(crate) fn is_angle(characteristic: &str) -> bool {
     taper || words.iter().any(by_name) || words.windows(2).any(turns)
 }
 
+/// Whether a name can mean an angle and a length alike, so that the unit it takes from the table is worth a look.
+pub(super) fn may_be_angle(characteristic: &str) -> bool {
+    const EITHER: &str =
+        "pitch|roll|yaw|phi|psi|theta|alpha|beta|gamma|cone|conicity|slope|helix|orientation|rotation|\
+                          taper|rx|ry|steigung|kegel|drehung|\u{3c6}|\u{3b1}|\u{3b2}|\u{3b3}|\u{3b8}";
+    let name = characteristic.to_lowercase();
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // `CYL1 A` is a feature and an axis that turns, and `Bore A` is a bore.
+    let axis = matches!(words.as_slice(), [.., "a" | "b" | "c" | "pa"] if words.len() > 1);
+    !is_angle(characteristic) && (axis || words.iter().any(|w| is_one_of(w, EITHER)))
+}
+
 /// Whether the row has the headings once more, and whether they are the same.
 pub(super) fn again(row: &Row, first: &Row) -> Option<bool> {
     let text = |r: &Row| -> Vec<(usize, String)> {

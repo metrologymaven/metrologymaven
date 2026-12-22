@@ -91,6 +91,13 @@ fn a_table_is_stored_only_as_it_was_shown() {
         assert_eq!((code, entries()), (0, before), "{screen}");
         assert!(screen.contains("Store them like this? [y/N]") && screen.contains("Nothing was stored"), "{screen}");
     }
+    // A yes that was typed before the question does not count, whole or as the start of a line.
+    let stored = before;
+    for before in ["y\n", "y"] {
+        let (code, screen) = pc.typing(line, before, "\n");
+        assert_eq!((code, entries()), (0, stored), "{screen}");
+        assert!(screen.contains("Nothing was stored"), "{screen}");
+    }
     let (code, screen) = pc.at_a_terminal(line, "y\n");
     assert_eq!((code, entries()), (0, before + 1), "{screen}");
     assert!(screen.contains("committed"), "{screen}");
