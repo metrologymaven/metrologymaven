@@ -3,27 +3,27 @@
 //! goes through the registry commands `project.create_project@1` and `project.list_projects@1`; the
 //! folders are those that were approved for this machine, and the person chooses between them.
 use crate::input::{Key, Mods};
-use crate::session::{lock, Session};
+use crate::refusal::{place, support, Cause};
+use crate::session::{lock, Session, What};
+use crate::worker::Worker;
 use crate::{names, DesktopError};
 use fid_canon::CValue;
 use fid_compose::{is_folder_name, InProcessHost};
 use fid_shell::{Args, DockArea, MessageId, PanelDecl, PanelId, UiStyleToken, UntrustedText};
-use fid_surface::Outcome;
+use fid_surface::{Envelope, Outcome};
+use fid_types::CommandId;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 
 pub const START_PANEL_ID: &str = "viz.start";
+const CREATE_CMD: &str = "project.create_project@1";
 /// The recent projects on show.
 const MAX_RECENT: usize = 8;
 
 /// Opens a project by its handle, to change it or only to read it. In a window it runs on a thread of
 /// its own, because a large project takes a while.
 pub type Opener = Arc<dyn Fn(&str, bool) -> Result<InProcessHost, DesktopError> + Send + Sync>;
-
-/// Refusals after which the project can perhaps still be read: someone has it open, or it lies where
-/// this user cannot write.
-const PERHAPS_READABLE: [&str; 4] = ["locked", "bad_root", "io", "network_fs_unsupported"];
 
 /// A project that is being opened.
 struct Opening {
@@ -47,12 +47,23 @@ struct Chosen {
     import: bool,
 }
 
+/// A project that is being made.
+struct Creating {
+    name: String,
+    place: String,
+    handle: String,
+    import: bool,
+}
+
 /// What the start screen shows.
 #[derive(Default)]
 pub(crate) struct Start {
-    /// Whether there is a folder to import from.
-    imports: bool,
+    /// The folders to import from, by their approved names.
+    imports: Vec<String>,
+    /// Whether this version lists the files of such a folder.
+    lists_files: bool,
     opening: Option<Opening>,
+    creating: Option<Creating>,
     /// Something changed since the window looked last.
     news: bool,
     /// The folders in which projects can be made, by the names they were approved under.
@@ -60,11 +71,25 @@ pub(crate) struct Start {
     place: usize,
     name: String,
     recent: Vec<Recent>,
-    /// What went wrong last, in words, with the detail for whoever helps.
+    /// What went wrong last, in words.
     problem: Option<String>,
+    /// The code and detail of it, for whoever helps, and whether they are shown.
+    support: Option<String>,
+    support_open: bool,
     /// A project that did not open, but can perhaps be read.
     readable: Option<String>,
     chosen: Option<Chosen>,
+}
+
+impl Start {
+    fn say(&mut self, problem: Option<String>, support: Option<String>, readable: Option<String>) {
+        (self.problem, self.support, self.readable) = (problem, support, readable);
+        self.support_open = false;
+        self.news = true;
+    }
+    fn is_busy(&self) -> bool {
+        self.opening.is_some() || self.creating.is_some()
+    }
 }
 
 /// The name of the folder of a project: its own name, without the characters that a folder cannot have.
@@ -114,9 +139,13 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                 UntrustedText::from_content(names::say(ui.ui_text(), &format!("desktop.start.{id}"), args))
             };
             ui.heading("welcome", welcome.clone(), None);
+            if let Some(creating) = &start.creating {
+                let line = say(ui, "creating", &Args::new().with_text("name", &creating.name));
+                ui.text("creating", line, ink, ground);
+                return;
+            }
             if let Some(opening) = &start.opening {
-                let place = opening.chosen.handle.strip_prefix("root:").unwrap_or(&opening.chosen.handle);
-                let line = say(ui, "opening", &Args::new().with_text("place", place));
+                let line = say(ui, "opening", &Args::new().with_text("place", place(&opening.chosen.handle)));
                 ui.text("opening", line, ink, ground);
                 return;
             }
@@ -125,6 +154,14 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
             }
             if start.readable.is_some() {
                 ui.button("read_only", read.clone(), None, "enabled");
+            }
+            if let Some(support) = &start.support {
+                let id = if start.support_open { "support_hide" } else { "support_show" };
+                let label = say(ui, id, &Args::new());
+                ui.button("support", label, None, "enabled");
+                if start.support_open {
+                    ui.text("support_text", UntrustedText::from_content(support), soft, ground);
+                }
             }
             ui.text("intro", intro.clone(), soft, ground);
             ui.heading("new", fresh.clone(), None);
@@ -149,9 +186,10 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                         ui.text("goes_to", line, soft, ground);
                     }
                     ui.button("create", create.clone(), None, "enabled");
-                    if start.imports {
+                    // Without the list of files the button would lead nowhere useful.
+                    if start.lists_files && !start.imports.is_empty() {
                         ui.button("create_import", import.clone(), None, "enabled");
-                    } else {
+                    } else if start.lists_files {
                         let line = say(ui, "no_import", &Args::new());
                         ui.text("no_import", line, soft, ground);
                     }
@@ -164,8 +202,8 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
             for (i, r) in start.recent.iter().enumerate() {
                 // The day is enough to tell them apart; the handle tells two of one name apart.
                 let day = r.opened.get(..10).unwrap_or_default();
-                let place = r.handle.strip_prefix("root:").unwrap_or(&r.handle);
-                let args = Args::new().with_text("name", &r.label).with_text("day", day).with_text("place", place);
+                let args = Args::new().with_text("name", &r.label).with_text("day", day);
+                let args = args.with_text("place", place(&r.handle));
                 let line = say(ui, "open", &args);
                 ui.button(&format!("open_{i}"), line, None, "enabled");
             }
@@ -182,12 +220,13 @@ impl Session {
 
     /// The start screen over a host, with the way to open what is chosen.
     pub fn start_over(host: InProcessHost, opener: Opener) -> Result<Self, DesktopError> {
-        let (places, imports) = (host.export_roots(), !host.import_roots().is_empty());
+        let (places, imports) = (host.export_roots(), host.import_roots());
         let mut session = Self::unread(host, true)?;
         session.opener = Some(opener);
+        let lists_files = session.lists_files();
         {
             let mut start = lock(&session.start);
-            (start.places, start.imports) = (places, imports);
+            (start.places, start.imports, start.lists_files) = (places, imports, lists_files);
         }
         session.read_recent();
         session.focus_on("viz.start/name");
@@ -196,14 +235,36 @@ impl Session {
 
     /// Says on the start screen why a project did not open.
     pub fn could_not_open(&mut self, handle: &str, why: &DesktopError) {
-        let place = handle.strip_prefix("root:").unwrap_or(handle);
-        let args = Args::new().with_text("place", place).with_text("why", why.to_string());
-        let id = if why.code() == "locked" { "desktop.start.locked" } else { "desktop.start.cannot_open" };
-        let said = names::say(self.words(), id, &args);
-        let mut start = lock(&self.start);
-        start.problem = Some(said);
-        start.readable = PERHAPS_READABLE.contains(&why.code()).then(|| handle.to_string());
-        start.news = true;
+        let root = handle.strip_prefix("root:").and_then(|h| h.split('/').next()).unwrap_or_default();
+        let import_only = lock(&self.start).imports.iter().any(|i| i == root);
+        let detail = match why {
+            DesktopError::Open { detail, .. } => detail.clone(),
+            other => other.to_string(),
+        };
+        let cause = Cause::of(why.code(), &detail, import_only);
+        let id = format!("desktop.start.open_{}", cause.words());
+        let said = names::say(self.words(), &id, &Args::new().with_text("place", place(handle)));
+        let support = self.support(why.code(), &detail);
+        let readable = cause.perhaps_readable().then(|| handle.to_string());
+        lock(&self.start).say(Some(said), Some(support), readable);
+    }
+
+    /// The line for whoever helps.
+    fn support(&self, code: &str, detail: &str) -> String {
+        let (line, cut) = support(code, detail);
+        if !cut {
+            return line;
+        }
+        names::say(self.words(), "desktop.start.support_cut", &Args::new().with_text("detail", line))
+    }
+
+    pub(crate) fn start_lists_files(&mut self) {
+        let lists = self.lists_files();
+        lock(&self.start).lists_files = lists;
+    }
+    /// Whether `import.list_files@1` can be asked.
+    pub(crate) fn lists_files(&self) -> bool {
+        self.lister.is_some() || CommandId::parse("import.list_files@1").is_ok_and(|c| self.dialogs.knows(&c))
     }
 
     fn read_recent(&mut self) {
@@ -216,7 +277,7 @@ impl Session {
     }
 
     pub(crate) fn press_start(&mut self, widget: &str) {
-        if lock(&self.start).opening.is_some() {
+        if lock(&self.start).is_busy() {
             return;
         }
         let number = |prefix: &str| widget.strip_prefix(prefix).and_then(|n| n.parse::<usize>().ok());
@@ -227,6 +288,9 @@ impl Session {
             let mut start = lock(&self.start);
             let handle = start.recent.get(i).map(|r| r.handle.clone());
             start.chosen = handle.map(|handle| Chosen { handle, write: true, import: false });
+        } else if widget == "support" {
+            let mut start = lock(&self.start);
+            start.support_open = !start.support_open;
         } else if widget == "read_only" {
             let mut start = lock(&self.start);
             start.chosen = start.readable.take().map(|handle| Chosen { handle, write: false, import: false });
@@ -237,7 +301,7 @@ impl Session {
 
     pub(crate) fn start_key(&mut self, key: Key, mods: Mods) {
         // A shortcut is no text.
-        if mods.command || lock(&self.start).opening.is_some() {
+        if mods.command || lock(&self.start).is_busy() {
             return;
         }
         let typing = self.focused_widget().is_none_or(|w| w == "viz.start/name");
@@ -254,7 +318,7 @@ impl Session {
                 if start.name.chars().count() < 80 {
                     start.name.push(c);
                     if start.readable.is_none() {
-                        start.problem = None;
+                        start.say(None, None, None);
                     }
                 }
             }
@@ -283,28 +347,52 @@ impl Session {
             // Some names mean a device on Windows, so no project can be moved there under them.
             let id = if name.chars().any(char::is_alphanumeric) { "other_name" } else { "needs_name" };
             let said = problem(id, &Args::new().with_text("name", &name));
-            let mut start = lock(&self.start);
-            (start.problem, start.readable) = (said, None);
-            drop(start);
+            lock(&self.start).say(said, None, None);
             self.focus_on("viz.start/name");
             return;
         };
         let handle = format!("root:{place}/{folder}");
         let args = [("label", &name), ("target", &handle)];
         let args = args.map(|(k, v)| (k.to_string(), CValue::Str(v.clone())));
-        let reply = self.ask("project.create_project@1", args.into());
-        let why = match reply {
-            Ok(r) if r.outcome == Outcome::Committed => {
-                lock(&self.start).chosen = Some(Chosen { handle, write: true, import });
-                return;
-            }
-            Ok(r) => r.error.map(|e| e.message).unwrap_or_default(),
-            Err(e) => e.to_string(),
-        };
-        let args = Args::new().with_text("name", &name).with_text("place", &place).with_text("why", why);
-        let said = names::say(self.words(), "desktop.start.cannot_create", &args);
+        let reply = self.later(|s| s.ask(CREATE_CMD, args.into()));
         let mut start = lock(&self.start);
-        (start.problem, start.readable) = (Some(said), None);
+        start.say(None, None, None);
+        start.creating = Some(Creating { name, place, handle, import });
+        drop(start);
+        match reply {
+            Ok(reply) => match Worker::ticket(&reply) {
+                Some(ticket) => self.wait_for(ticket, CREATE_CMD, What::Create, false),
+                None => self.created(&reply),
+            },
+            Err(e) => self.not_created(e.code(), &e.to_string()),
+        }
+    }
+
+    /// Goes on when the project is there, or says why it is not.
+    pub(crate) fn created(&mut self, reply: &Envelope) {
+        if reply.outcome != Outcome::Committed {
+            let error = reply.error.as_ref();
+            let reason = error.and_then(|e| string(e.details.as_ref()?, "bus_reason"));
+            let code = reason.or_else(|| error.map(|e| e.code.as_str().to_string())).unwrap_or_default();
+            let detail = error.map(|e| e.message.clone()).unwrap_or_default();
+            return self.not_created(&code, &detail);
+        }
+        let mut start = lock(&self.start);
+        if let Some(Creating { handle, import, .. }) = start.creating.take() {
+            start.chosen = Some(Chosen { handle, write: true, import });
+        }
+    }
+    fn not_created(&mut self, code: &str, detail: &str) {
+        let Some(Creating { name, place, .. }) = lock(&self.start).creating.take() else { return };
+        let cause = match Cause::of(code, detail, false) {
+            // Other causes do not come from making a project; they have no words of their own here.
+            c @ (Cause::Missing | Cause::Denied | Cause::Unapproved | Cause::Taken) => c,
+            _ => Cause::Unknown,
+        };
+        let id = format!("desktop.start.create_{}", cause.words());
+        let said = names::say(self.words(), &id, &Args::new().with_text("name", &name).with_text("place", &place));
+        let support = self.support(code, detail);
+        lock(&self.start).say(Some(said), Some(support), None);
     }
 
     /// Opens what was chosen on the start screen. The session that it gives takes the place of this one;
@@ -329,8 +417,8 @@ impl Session {
                 return None;
             }
             let mut start = lock(&self.start);
-            (start.opening, start.problem, start.readable, start.news) =
-                (Some(Opening { chosen, answer }), None, None, true);
+            start.say(None, None, None);
+            start.opening = Some(Opening { chosen, answer });
         }
         let opened = match lock(&self.start).opening.as_ref()?.answer.try_recv() {
             Err(TryRecvError::Empty) => return None,
@@ -350,9 +438,11 @@ impl Session {
     }
 
     /// The session that follows this one in its window.
-    fn next_over(&self, host: InProcessHost, chosen: &Chosen) -> Result<Session, DesktopError> {
+    fn next_over(&mut self, host: InProcessHost, chosen: &Chosen) -> Result<Session, DesktopError> {
         let mut session = Self::unread(host, false)?;
-        session.read_only = !chosen.write;
+        session.set_read_only(!chosen.write);
+        session.place = Some(place(&chosen.handle));
+        session.lister = self.lister.take();
         session.set_theme(self.theme_id);
         if let Some(wake) = self.wake.clone() {
             session.run_in_background(move || wake());

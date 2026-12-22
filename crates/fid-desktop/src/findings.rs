@@ -278,6 +278,10 @@ pub(crate) fn panel(findings: Arc<Mutex<Findings>>) -> Result<PanelDecl, Desktop
                 Known::Unreadable => return ui.text("no_list", no_list.clone(), warn, ground),
                 Known::Changed => return ui.text("changed", changed.clone(), warn, ground),
                 Known::Listed { all, cut: false } if all.is_empty() => {
+                    if findings.unsure {
+                        let line = say(ui, "unsure", &Args::new());
+                        ui.text("unsure", line, warn, ground);
+                    }
                     let line = say(ui, "empty", &Args::new());
                     return ui.text("empty", line, soft, ground);
                 }
@@ -423,7 +427,8 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         None => {}
     }
     // What the project says about a decision that is not shown does not explain what is shown.
-    let refused = f.doubt.is_some() && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
+    let refused = !matches!(f.doubt, None | Some(Doubt::NoDecision))
+        && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
     match reason {
         Some(reason) if refused => line("reason_before", Args::new().with_text("reason", reason), soft),
         Some(reason) => line("reason", Args::new().with_text("reason", reason), ink),

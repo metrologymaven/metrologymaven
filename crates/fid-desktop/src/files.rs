@@ -2,7 +2,7 @@
 //! approved name, and then a file from the list that `import.list_files@1` gives. The window sees
 //! handles and never a path, and it reads no folder itself.
 use crate::findings::whole;
-use crate::session::{lock, Session};
+use crate::session::{lock, Replaced, Session};
 use crate::{names, DesktopError};
 use fid_canon::CValue;
 use fid_shell::{Args, DockArea, MessageId, PanelDecl, PanelId, UiNumber, UiStyleToken, UntrustedText};
@@ -10,7 +10,6 @@ use fid_surface::Outcome;
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 pub const FILES_PANEL_ID: &str = "viz.files";
 /// The files on show at once.
@@ -143,7 +142,7 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
                 Some(CValue::Arr(others)) => others.iter().any(|k| !matches!(k, CValue::Str(_))),
                 Some(_) => true,
             }
-            || (member("kind").is_none() && !kinds.is_empty());
+            || (matches!(member("kind"), None | Some(CValue::Null)) && !kinds.is_empty());
         if odd {
             kinds.push("?".into());
         }
@@ -309,6 +308,7 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 // What cannot be read is in the list, so that nobody looks for it in vain.
                 let line = match (&file.reason, file.kinds.first()) {
                     (Some(reason), _) => say(ui, "file_closed", &args.with_text("reason", reason)),
+                    (None, Some(kind)) if kind == "?" => say(ui, "file_unknown", &args),
                     (None, Some(_)) if file.handle.is_none() => say(ui, "file_no_handle", &args),
                     (None, Some(kind)) => say(ui, "file_not_read", &args.with_text("kind", kind)),
                     (None, None) => say(ui, "file_unknown", &args),
@@ -349,6 +349,7 @@ impl Session {
     /// Lists files another way than through the registry command, for tests.
     pub fn set_file_lister(&mut self, lister: Lister) {
         self.lister = Some(lister);
+        self.start_lists_files();
     }
 
     /// Shows the files that can be imported. A version without the command that lists them goes on to
@@ -357,8 +358,7 @@ impl Session {
         if self.is_busy() {
             return;
         }
-        let listed = CommandId::parse("import.list_files@1").is_ok_and(|c| self.dialogs.knows(&c));
-        if self.lister.is_none() && !listed {
+        if !self.lists_files() {
             self.open_palette();
             for c in "import".chars() {
                 self.key(crate::input::Key::Char(c), Default::default());
@@ -429,7 +429,7 @@ impl Session {
     fn another_list(&mut self) {
         self.scroll_panel(FILES_PANEL_ID, [0., f32::MAX]);
         self.clear_focus();
-        self.replaced = Some(Instant::now());
+        self.replaced = Some(Replaced::Unseen);
     }
 
     pub(crate) fn press_files(&mut self, widget: &str) {
@@ -486,7 +486,7 @@ impl Session {
         // The form runs at once when the file is all that it needs, and otherwise asks for the rest.
         self.open_form(&command, &BTreeMap::from([("source".to_string(), CValue::Str(handle))]));
         self.key(crate::input::Key::Enter, Default::default());
-        self.replaced = Some(Instant::now());
+        self.replaced = Some(Replaced::Unseen);
     }
 }
 
@@ -529,7 +529,8 @@ mod tests {
         }
         // A format that cannot be read leaves a question, and a file without a handle is no button.
         let odd = br#"{"files":[{"name":"a","handle":"root:in/a","kind":7,"other_kinds":["mesh-3mf"]},
-            {"name":"b","handle":"root:in/b","other_kinds":["mesh-3mf"]}]}"#;
+            {"name":"b","handle":"root:in/b","other_kinds":["mesh-3mf"]},
+            {"name":"c","handle":"root:in/c","kind":null,"other_kinds":["mesh-3mf"]}]}"#;
         let odd = read(&fid_canon::parse(odd).unwrap(), known).unwrap();
         assert!(odd.files.iter().all(|f| f.kinds.len() == 2 && f.commands.len() == 1));
         // Formats that read alike are told apart, and one that cannot be imported has no command.

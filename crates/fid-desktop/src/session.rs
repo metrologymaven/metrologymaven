@@ -80,6 +80,8 @@ struct ViewportChrome {
     searching: bool,
     /// The last refresh failed: the panels show the project as it was before.
     stale: bool,
+    /// The project was opened only to look at it.
+    read_only: bool,
     /// The deviation fields whose colours are shown.
     keys: Vec<Key3d>,
     /// The viewport is too small for a key.
@@ -144,13 +146,23 @@ const EXTREMES: [&str; 2] = ["_highest", "_lowest"];
 
 /// What a call is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum What {
+pub(crate) enum What {
     /// Someone asked for it.
     Command,
     /// The view is published.
     View,
     /// Has the project changed elsewhere?
     Look,
+    /// The start screen makes a project.
+    Create,
+}
+
+/// Other lines took the place of those that were pressed.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Replaced {
+    /// They are not painted yet, so nobody can mean them.
+    Unseen,
+    Seen(Instant),
 }
 
 /// A call whose reply comes later.
@@ -202,6 +214,7 @@ struct ViewportText {
     cpu: MessageId,
     empty: MessageId,
     fault: MessageId,
+    read_only: MessageId,
     stale: MessageId,
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
@@ -261,11 +274,13 @@ pub struct Session {
     scale: f32,
     focus: Option<WidgetId>,
     /// When other lines last took the place of those that were pressed.
-    pub(crate) replaced: Option<Instant>,
+    pub(crate) replaced: Option<Replaced>,
     /// The keys moved the focus, and the next frame scrolls to it.
     follow_focus: bool,
     /// The widgets of the last accessibility tree that take the focus, in order.
     focusable: Vec<WidgetId>,
+    /// Those of it that take text.
+    fields: BTreeSet<WidgetId>,
     /// The commands of its widgets.
     commands: BTreeMap<WidgetId, CommandId>,
     hover: Option<String>,
@@ -282,6 +297,8 @@ pub struct Session {
     why: Arc<Mutex<WhyPanel>>,
     rail: Arc<Mutex<WorkflowRail>>,
     pub(crate) read_only: bool,
+    /// The open project, in words.
+    pub(crate) place: Option<String>,
     /// Elements whose saved visibility flag is off, which no viewport shows.
     saved_off: BTreeSet<String>,
     /// The camera waits for the first painted size to fit the scene.
@@ -349,8 +366,35 @@ impl Session {
     /// session is a `script` one: no code can start it as `human` (REQ-CORE.BUS.PORT-001).
     pub fn open(handle: &str, write: bool) -> Result<Self, DesktopError> {
         let mut session = Self::over(open_host(handle, write)?)?;
-        session.read_only = !write;
+        session.set_read_only(!write);
+        session.place = Some(crate::refusal::place(handle));
         Ok(session)
+    }
+
+    /// Whether the project can only be looked at. The window says so, and offers nothing that writes.
+    pub(crate) fn set_read_only(&mut self, on: bool) {
+        self.read_only = on;
+        lock(&self.chrome).read_only = on;
+        lock(&self.rail).set_locked(on);
+    }
+    /// Says why nothing can be changed, when that is so. Returns whether it is.
+    pub(crate) fn refuse_write(&self) -> bool {
+        if self.read_only {
+            let said = names::say(self.text.as_ref(), "desktop.read_only.reason", &Args::new());
+            self.tell(ProblemSeverity::Info, "read_only", &said);
+        }
+        self.read_only
+    }
+    /// The title of the window: the project, and whether it can only be looked at.
+    pub fn title(&self) -> String {
+        let id = if self.read_only { "desktop.title_read_only" } else { "desktop.title" };
+        match &self.place {
+            Some(place) => {
+                let name = place.rsplit('/').next().unwrap_or_default();
+                names::say(self.text.as_ref(), id, &Args::new().with_text("name", name))
+            }
+            None => "Metrology Maven".into(),
+        }
     }
 
     /// The application over a host that may have a project open.
@@ -455,6 +499,7 @@ impl Session {
             follow_focus: false,
             replaced: None,
             focusable: Vec::new(),
+            fields: BTreeSet::new(),
             commands: BTreeMap::new(),
             hover: None,
             dialogs,
@@ -468,6 +513,7 @@ impl Session {
             why,
             rail,
             read_only: false,
+            place: None,
             saved_off: BTreeSet::new(),
             unfitted: true,
             behind: BTreeSet::new(),
@@ -843,7 +889,11 @@ impl Session {
             return self.wait_for(ticket, &reply.command_id, What::Command, false);
         }
         match reply.outcome {
-            Outcome::Committed => self.refresh(),
+            Outcome::Committed => {
+                // What was listed before may not hold, also when the new head cannot be read.
+                lock(&self.findings).project_changed();
+                self.refresh();
+            }
             Outcome::Failed => {
                 self.note(reply);
                 // After a fault inside the bus the entry may be written or not: read the project.
@@ -895,7 +945,7 @@ impl Session {
         self.worker.on_done(Box::new(move || wake()));
     }
 
-    fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
+    pub(crate) fn wait_for(&mut self, ticket: u64, command: &str, what: What, form: bool) {
         // A command that was submitted has a valid name.
         let Ok(command) = CommandId::parse(command) else { return };
         self.waiting.push_back(Waiting { ticket, command, since: Instant::now(), what, form, cancelled: false });
@@ -931,7 +981,8 @@ impl Session {
         let shown = self.waiting.iter().find(|w| match w.what {
             What::Command => true,
             What::View => w.since.elapsed().as_millis() > 400,
-            What::Look => false,
+            // The start screen says it itself.
+            What::Look | What::Create => false,
         });
         let shown = shown.map(|w| {
             let name = if w.what == What::View {
@@ -978,6 +1029,7 @@ impl Session {
             match waited.what {
                 What::View => self.published(&reply),
                 What::Look => any |= self.compare_head(&reply),
+                What::Create => self.created(&reply),
                 What::Command => {
                     lock(&self.chrome).wait = false;
                     self.answered(&waited, &reply);
@@ -1325,6 +1377,9 @@ impl Session {
         if self.scrolled_past(&frame) {
             frame = self.paint_once(fonts, size, scale)?;
         }
+        if matches!(self.replaced, Some(Replaced::Unseen)) {
+            self.replaced = Some(Replaced::Seen(Instant::now()));
+        }
         if let Some(slot) = frame.viewports.first() {
             self.viewport = pixels(slot.rect);
             let right = key_bounds(&frame).map(Rect::right).fold(slot.rect.x, f32::max);
@@ -1360,7 +1415,11 @@ impl Session {
     /// meant for the old ones.
     pub(crate) fn just_replaced(&self) -> bool {
         const DOUBLE_CLICK: Duration = Duration::from_millis(600);
-        self.replaced.is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
+        match self.replaced {
+            None => false,
+            Some(Replaced::Unseen) => true,
+            Some(Replaced::Seen(at)) => at.elapsed() < DOUBLE_CLICK,
+        }
     }
 
     fn fill_details(&mut self) {
@@ -1574,6 +1633,8 @@ impl Session {
         let window = bounds(&frame.canvas.bounds());
         let (context, text) = (self.scale_context(), self.text.clone());
         let tree = self.dock.build_ax_tree_with_l10n(context, text, self.focus.as_ref(), &by_id, window)?;
+        let types = |n: &&fid_shell::AxNode| n.role == fid_shell::AxRole::TextField;
+        self.fields = tree.iter().filter(types).map(|n| n.id.clone()).collect();
         self.focusable = tree.focusable_order().into_iter().cloned().collect();
         let command = |n: &fid_shell::AxNode| Some((n.id.clone(), n.attrs.command.clone()?));
         self.commands = tree.iter().filter_map(command).collect();
@@ -1692,6 +1753,7 @@ impl Session {
         } else if let Some(step) = id.strip_prefix("viz.rail/").and_then(|p| p.split('/').next()) {
             let start = lock(&self.rail).start_of(step).cloned();
             match start {
+                Some(_) if self.refuse_write() => {}
                 // The first step brings in a file of any kind.
                 Some(start) if start.as_str().starts_with("import.") => self.open_files(),
                 Some(start) => self.open_form(&start, &BTreeMap::new()),
@@ -1752,6 +1814,9 @@ impl Session {
             return Ok(());
         }
         if self.saved_off.contains(entity) {
+            if self.refuse_write() {
+                return Ok(());
+            }
             let ids = CValue::Arr(vec![CValue::Str(entity.into())]);
             let args = BTreeMap::from([("ids".into(), ids), ("visible".into(), CValue::Bool(true))]);
             if !self.is_busy() {
@@ -1795,6 +1860,9 @@ impl Session {
         }
         // A saved flag is changed first; the next press shows what the view itself hides.
         if !saved.is_empty() {
+            if self.refuse_write() {
+                return Ok(());
+            }
             let args = BTreeMap::from([("ids".into(), CValue::Arr(saved)), ("visible".into(), CValue::Bool(true))]);
             self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
             return Ok(());
@@ -2066,6 +2134,10 @@ impl Session {
 
     // ------------------------------------------------------------------ focus and names
 
+    /// Whether a space goes into a text, and presses nothing.
+    pub(crate) fn is_typing(&self) -> bool {
+        self.dialog() == Some(dialog::PALETTE) || self.focus.as_ref().is_some_and(|f| self.fields.contains(f))
+    }
     pub fn focused_widget(&self) -> Option<&str> {
         self.focus.as_ref().map(WidgetId::as_str)
     }
@@ -2161,6 +2233,9 @@ impl Session {
     }
 
     pub(crate) fn begin_rename(&mut self) {
+        if self.refuse_write() {
+            return;
+        }
         let mut tree = lock(&self.tree);
         let focused = tree.focused().map(str::to_string);
         // The project stores no name for what a scan command made.
@@ -2337,6 +2412,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         empty: msg("desktop.view.empty")?,
         fault: msg("desktop.view.fault")?,
         stale: msg("desktop.view.stale")?,
+        read_only: msg("desktop.read_only.sign")?,
         buttons,
         reference: msg("desktop.view.reference")?,
         key_missing: msg("desktop.key.missing")?,
@@ -2379,6 +2455,10 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
     let raised = UiStyleToken::SurfaceRaised;
     ui.heading("title", text.title.clone(), None);
     ui.ax_group("tools", text.tools.clone(), "group", |ui| {
+        if chrome.read_only {
+            let label = text.read_only.clone();
+            ui.ax_status_chip("read_only", "[!]", label, UiStyleToken::StatusStale, raised, None, None);
+        }
         for (name, label) in &text.buttons {
             ui.button(name, label.clone(), None, "enabled");
         }
@@ -2602,6 +2682,8 @@ mod tests {
         assert!(!unsure(&mut session));
         assert!(session.compare_head(&reply), "marked");
         assert!(lock(&session.chrome).stale && unsure(&mut session), "the results say it too");
+        assert!(session.show_findings(&fid_canon::parse(br#"{"results":[]}"#).unwrap()));
+        assert!(unsure(&mut session), "also when there is none");
         assert!(!session.compare_head(&reply), "nothing new");
         session.head = Some("sha256:1".into());
         let row = [("name", fid_compose::WORKING_BRANCH), ("head", "sha256:1")];

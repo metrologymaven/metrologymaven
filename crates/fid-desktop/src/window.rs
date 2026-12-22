@@ -124,7 +124,7 @@ impl App {
     fn open(&mut self, events: &ActiveEventLoop) -> Result<Shown, DesktopError> {
         let [w, h] = self.options.size;
         let look = Window::default_attributes()
-            .with_title("Metrology Maven")
+            .with_title(self.session.title())
             .with_visible(false)
             .with_inner_size(LogicalSize::new(w, h))
             .with_min_inner_size(LogicalSize::new(480, 320));
@@ -152,6 +152,9 @@ impl App {
         if let Some(next) = self.session.open_chosen() {
             self.session = next;
             (self.frame, self.pointer) = (None, Pointer::default());
+            if let Some(shown) = &self.shown {
+                shown.window.set_title(&self.session.title());
+            }
             self.touch();
         } else if self.session.start_news() {
             // The press that asked for it was painted before this.
@@ -351,9 +354,10 @@ impl App {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let mut changed = false;
                 for key in keys(&event.logical_key) {
-                    // A key that is held down moves and writes, but it confirms nothing twice, and it
+                    // A key that is held down moves and writes, but it presses nothing twice, and it
                     // undoes one step.
-                    if event.repeat && (key == Key::Enter || self.mods.command) {
+                    let presses = key == Key::Enter || (key == Key::Char(' ') && !self.session.is_typing());
+                    if event.repeat && (presses || self.mods.command) {
                         continue;
                     }
                     changed |= self.session.key(key, self.mods);

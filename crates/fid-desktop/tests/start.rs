@@ -40,7 +40,23 @@ fn start_with(base: &std::path::Path, more: &[(&str, &str, &str)]) -> Session {
 fn seen(session: &mut Session, name: &str) -> AxTree {
     let shown = still(session, &mut View3d::cpu(), [1000, 700]);
     keep(name, &shown);
-    session.ax_tree(&shown.frame).unwrap()
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    plain(&ax);
+    ax
+}
+/// Nothing that a start screen shows is a code or a place on the computer, but for the details that
+/// were asked for, and those have no place either.
+fn plain(ax: &AxTree) {
+    for node in ax.iter() {
+        for word in node.name.split_whitespace() {
+            let word = word.trim_matches(|c: char| "\"'().,;".contains(c));
+            let drive = word.get(1..3).is_some_and(|w| [":\\", ":/"].contains(&w));
+            assert!(!drive && !word.starts_with(['/', '\\', '~']), "a path in {:?}", node.name);
+            if node.id.as_str() != "viz.start/support_text" {
+                assert!(!word.contains('_') && !word.contains("::"), "a code in {:?}", node.name);
+            }
+        }
+    }
 }
 fn typed(session: &mut Session, text: &str) {
     for c in text.chars() {
@@ -85,25 +101,145 @@ fn a_new_project_is_made_opened_and_offered_again() {
     again.activate("viz.start/create");
     assert!(again.open_chosen().is_none());
     let said = name(&seen(&mut again, "start-again"), "problem").unwrap();
-    assert!(said.starts_with("The project Flange 12 could not be made in work."), "{said}");
+    assert!(said.starts_with("There is already something with the name Flange 12 in work."), "{said}");
 }
 
 #[test]
-fn a_file_to_import_leads_to_the_commands_that_import() {
+fn a_file_to_import_leads_to_the_list_of_files() {
     let base = Project::new("start-import");
-    // Without a folder to import from, the button would lead to a refusal.
+    let empty = || Box::new(|_: &str| Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))])));
+    let parts = [("in", "import", env!("CARGO_MANIFEST_DIR"))];
+    // The button is there when the version lists files and there is a folder to list.
+    let mut session = start_with(&base.0, &parts);
+    let ax = seen(&mut session, "start-no-list");
+    assert!(name(&ax, "create_import").is_none() && name(&ax, "no_import").is_none());
     let mut session = start(&base.0);
+    session.set_file_lister(empty());
     let ax = seen(&mut session, "start-no-import");
     assert!(name(&ax, "create_import").is_none() && name(&ax, "no_import").is_some());
-    let mut session = start_with(&base.0, &[("in", "import", env!("CARGO_MANIFEST_DIR"))]);
+    let mut session = start_with(&base.0, &parts);
+    session.set_file_lister(empty());
+    assert!(name(&seen(&mut session, "start-import"), "create_import").is_some());
     typed(&mut session, "Part");
     session.activate("viz.start/create_import");
-    let mut opened = session.open_chosen().unwrap();
-    assert_eq!(opened.dialog(), Some(fid_shell::PALETTE_PANEL_ID));
-    let shown = still(&mut opened, &mut View3d::cpu(), [1000, 700]);
-    let ax = opened.ax_tree(&shown.frame).unwrap();
-    let query = ax.iter().find(|n| n.id.as_str() == "viz.palette/query").unwrap();
-    assert!(format!("{query:?}").contains("import"), "{query:?}");
+    let opened = session.open_chosen().unwrap();
+    assert_eq!(opened.dialog(), Some(fid_desktop::files::FILES_PANEL_ID));
+    assert_eq!(opened.title(), "Part - Metrology Maven");
+}
+
+/// Each refusal is a sentence of its own; the code waits behind a button, and only what can perhaps be
+/// read is offered for reading.
+#[test]
+fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
+    let base = Project::new("start-refused");
+    let mut session = start(&base.0);
+    for project in ["Gone", "Broken"] {
+        typed(&mut session, project);
+        session.key(Key::Enter, Mods::default());
+        drop(session.open_chosen().unwrap());
+        session = start(&base.0);
+    }
+    let press = |session: &mut Session, project: &str| {
+        let ax = seen(session, "start-refused");
+        let row = |n: &&fid_shell::AxNode| n.id.as_str().starts_with("viz.start/open_") && n.name.starts_with(project);
+        let id = ax.iter().find(row).unwrap().id.to_string();
+        session.activate(&id);
+        assert!(session.open_chosen().is_none());
+        seen(session, &format!("start-refused-{project}"))
+    };
+    std::fs::remove_dir_all(base.0.join("Gone")).unwrap();
+    let ax = press(&mut session, "Gone");
+    assert!(name(&ax, "problem").unwrap().starts_with("work/Gone is not there any more."));
+    assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none());
+    assert_eq!(name(&ax, "support").as_deref(), Some("Details for support"));
+    session.activate("viz.start/support");
+    let ax = seen(&mut session, "start-support");
+    assert_eq!(name(&ax, "support_text").as_deref(), Some("false: the folder does not exist"));
+
+    for file in ["project.db", "project.db-wal"] {
+        std::fs::write(base.0.join("Broken").join(file), b"damaged".repeat(2000)).unwrap();
+    }
+    let ax = press(&mut session, "Broken");
+    let said = name(&ax, "problem").unwrap();
+    assert!(said.starts_with("work/Broken is damaged and cannot be opened."), "{said}");
+    assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none(), "closed again");
+
+    // What the program was started with, as `main` does it.
+    for handle in ["root:nowhere/Part", "root:nowhere/../x"] {
+        let why = DesktopError::Open { code: "bad_root".into(), detail: "the root is not configured".into() };
+        session.could_not_open(handle, &why);
+        let ax = seen(&mut session, "start-unapproved");
+        assert!(name(&ax, "problem").unwrap().contains("the administrator of this computer has approved"));
+        assert!(name(&ax, "read_only").is_none(), "it cannot be read either");
+    }
+    let why = DesktopError::Open { code: "io".into(), detail: "io: /home/Ada Lovelace/x: no".into() };
+    session.could_not_open("/home/Ada Lovelace/x", &why);
+    session.activate("viz.start/support");
+    let ax = seen(&mut session, "start-unknown");
+    assert!(ax.iter().all(|n| !n.name.contains("Lovelace")));
+    assert_eq!(name(&ax, "support_text").as_deref(), Some("io: (a place on this computer is left out here)"));
+}
+
+/// A project that was opened only to look at says so all the time, and nothing changes it.
+#[test]
+fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
+    use fid_canon::CValue as V;
+    let base = Project::new("start-look");
+    let mut session = start(&base.0);
+    typed(&mut session, "Part");
+    session.key(Key::Enter, Mods::default());
+    let mut holder = session.open_chosen().unwrap();
+    let scan = points(&mut holder, "Scan", sheet(3, |_, _| 0.));
+    let head = |s: &mut Session| format!("{:?}", s.submit("journal.list_branches@1", obj(&[])).unwrap().result);
+    let before = head(&mut holder);
+    let sign = |session: &mut Session, name: &str| {
+        let shown = still(session, &mut View3d::cpu(), [700, 500]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let sign = ax.get_str("viz.viewport/read_only").map(|n| n.name.clone());
+        (sign, shown.frame.bounds.contains_key("viz.viewport/read_only"))
+    };
+    assert_eq!(sign(&mut holder, "look-write"), (None, false));
+
+    let mut second = start(&base.0);
+    second.activate("viz.start/open_0");
+    assert!(second.open_chosen().is_none());
+    second.activate("viz.start/read_only");
+    let mut look = second.open_chosen().unwrap();
+    assert_eq!(look.title(), "Part (only to look at) - Metrology Maven");
+    let (said, painted) = sign(&mut look, "look");
+    assert!(painted && said.unwrap().contains("Opened only to look at: nothing is saved"));
+
+    // The search offers what writes as disabled, with the reason, and what reads as before.
+    look.open_palette();
+    typed(&mut look, "undo");
+    let shown = still(&mut look, &mut View3d::cpu(), [1000, 700]);
+    keep("look-search", &shown);
+    let ax = look.ax_tree(&shown.frame).unwrap();
+    let undo = ax.iter().find(|n| n.attrs.command.as_ref().is_some_and(|c| c.as_str() == "journal.undo@1")).unwrap();
+    assert!(!undo.state.enabled && format!("{undo:?}").contains("opened only to look at"), "{undo:?}");
+    look.key(Key::Enter, Mods::default());
+    assert_eq!(look.dialog(), Some(fid_shell::PALETTE_PANEL_ID), "it does not run");
+    look.close_dialog();
+
+    // Every other way to write: a step, the keys, and the bus itself.
+    let ax = seen_all(&mut look);
+    let steps: Vec<_> =
+        ax.iter().filter(|n| n.id.panel_id() == "viz.rail" && n.id.as_str().ends_with("/start")).collect();
+    assert!(steps.len() == 3 && steps.iter().all(|n| !n.state.enabled));
+    look.activate(steps[0].id.as_str());
+    assert_eq!(look.dialog(), None);
+    look.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
+    let reply = look.submit("journal.undo@1", obj(&[])).unwrap();
+    assert_eq!(reply.outcome, fid_surface::Outcome::Failed);
+    let set = [("ids", V::Arr(vec![s(&scan)])), ("visible", V::Bool(false))];
+    let reply = look.submit("project.set_visibility@1", obj(&set)).unwrap();
+    assert_eq!(reply.outcome, fid_surface::Outcome::Failed);
+    assert_eq!((head(&mut look), head(&mut holder)), (before.clone(), before));
+}
+fn seen_all(session: &mut Session) -> AxTree {
+    let shown = still(session, &mut View3d::cpu(), [1000, 700]);
+    session.ax_tree(&shown.frame).unwrap()
 }
 
 /// What a screen reader is offered, and what an old identifier can still ask for.
@@ -159,6 +295,21 @@ fn a_window_goes_on_while_a_project_opens() {
         }
         next
     };
+    // A project is made beside the window too, which says so meanwhile.
+    let mut session = start(&base.0);
+    session.run_in_background(|| {});
+    typed(&mut session, "Cover");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(name(&seen(&mut session, "start-creating"), "creating").as_deref(), Some("Making Cover ..."));
+    session.finish();
+    assert!(base.0.join("Cover").is_dir());
+    let mut session = start(&base.0);
+    session.run_in_background(|| {});
+    typed(&mut session, "Lid");
+    session.key(Key::Enter, Mods::default());
+    session.finish();
+    assert!(name(&seen(&mut session, "start-taken"), "problem").unwrap().starts_with("There is already something"));
+
     let mut session = start(&base.0);
     session.run_in_background(|| {});
     let held = open(&mut session).expect("it opens");
@@ -225,7 +376,7 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     second.activate("viz.start/open_0");
     assert!(second.open_chosen().is_none());
     let said = name(&seen(&mut second, "start-damaged"), "problem").unwrap();
-    assert!(said.starts_with("work/Part could not be opened."), "{said}");
+    assert!(said.starts_with("There is no project of this program in work/Part, or its files are damaged."), "{said}");
 }
 
 #[test]

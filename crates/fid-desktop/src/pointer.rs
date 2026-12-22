@@ -31,6 +31,8 @@ struct Press {
     at: [f64; 2],
     last: [f64; 2],
     in_view: bool,
+    /// It came so soon after other lines took the place of those on show that it was meant for them.
+    late: bool,
 }
 
 /// The position of the pointer in the window and the button that is down.
@@ -74,7 +76,7 @@ impl Pointer {
 
     pub fn pressed(&mut self, button: Button, session: &Session, frame: &Frame) {
         let in_view = self.in_view(session, frame).is_some();
-        self.press = Some(Press { button, at: self.at, last: self.at, in_view });
+        self.press = Some(Press { button, at: self.at, last: self.at, in_view, late: session.just_replaced() });
     }
 
     pub fn released(
@@ -88,7 +90,7 @@ impl Pointer {
         let Some(press) = self.press.take_if(|p| p.button == button) else { return Ok(Redraw::Nothing) };
         let far = (press.at[0] - self.at[0]).hypot(press.at[1] - self.at[1]) > CLICK_SLOP;
         // The second half of a double click would act on a line that the first one put there.
-        if far || button != Button::Left || session.just_replaced() {
+        if far || button != Button::Left || press.late || session.just_replaced() {
             return Ok(Redraw::Nothing);
         }
         let mode = match mods {

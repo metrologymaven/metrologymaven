@@ -1279,6 +1279,10 @@ fn results_say_what_was_decided_why_and_what_next() {
     let lines = all_lines(&mut session);
     assert!(at(&lines, "The project said about that decision: There is room.").is_some(), "{lines:?}");
     assert!(at(&lines, "Why:").is_none() && at(&lines, "These are not all results").is_some());
+    // Without a decision the reason says why there is none.
+    let open = row(&[("characteristic", "Bore 6"), ("reason", "Too few points.")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr(vec![open]))]));
+    assert!(at(&all_lines(&mut session), "Why: Too few points.").is_some());
     session.show_findings(&obj(&[("results", V::Arr(vec![])), ("results_total", V::U64(2))]));
     let lines = all_lines(&mut session);
     assert!(at(&lines, "These are not all results").is_some() && at(&lines, "The project has no results").is_none());

@@ -5,13 +5,17 @@ use crate::DesktopError;
 use fid_canon::CValue;
 use fid_registry::{pred::Value, Catalogue};
 use fid_shell::{
+    palette::{PreconditionEvaluator, PreconditionFailure},
     prefill_command_form, CommandForm, CommandPalette, ContextGeneration, DockArea, FieldKind, FieldValue,
-    FormFieldSpec, FormSubmitOutcome, MessageId, PaletteExecution, PaletteIndex, PaletteScope, PanelDecl, PanelId,
-    QuantityCatalog, RecencyList, ShellBus, StaticSelectionSource, UiStyleToken, UiText,
+    FormFieldSpec, FormPreconditionEvaluator, FormSubmitOutcome, MessageId, PaletteCommandDef, PaletteExecution,
+    PaletteIndex, PaletteScope, PanelDecl, PanelId, QuantityCatalog, RecencyList, ShellBus, StaticSelectionSource,
+    UiStyleToken, UiText,
 };
 use fid_surface::Envelope;
-use fid_types::CommandId;
-use fid_view_cmd::palette::{palette_default_context_types, MapPredContext, RegistryPreconditionEvaluator};
+use fid_types::{CommandId, SideEffect};
+use fid_view_cmd::palette::{
+    palette_default_context_types, BoundPreconditionEvaluator, MapPredContext, RegistryPreconditionEvaluator,
+};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -35,6 +39,31 @@ pub(crate) enum Step {
     Done(Box<Envelope>),
 }
 
+/// The preconditions of the registry, and before them whether the project can change at all.
+struct Gate<'a> {
+    inner: BoundPreconditionEvaluator<'a>,
+    read_only: bool,
+}
+impl Gate<'_> {
+    fn open(&self, command: &PaletteCommandDef) -> Result<(), PreconditionFailure> {
+        // The bus records every call that does more than read, and refuses it in such a project.
+        if self.read_only && !matches!(command.class, SideEffect::R0 | SideEffect::R1) {
+            return Err(PreconditionFailure::Unsatisfied { message_key: "desktop.read_only.reason".into() });
+        }
+        Ok(())
+    }
+}
+impl PreconditionEvaluator for Gate<'_> {
+    fn evaluate(&self, command: &PaletteCommandDef) -> Result<(), PreconditionFailure> {
+        self.open(command).and_then(|()| self.inner.evaluate(command))
+    }
+}
+impl FormPreconditionEvaluator for Gate<'_> {
+    fn evaluate_with_params(&self, command: &PaletteCommandDef, params: &CValue) -> Result<(), PreconditionFailure> {
+        self.open(command).and_then(|()| self.inner.evaluate_with_params(command, params))
+    }
+}
+
 /// The palette and the form behind it.
 pub(crate) struct Dialogs {
     palette: Arc<Mutex<CommandPalette>>,
@@ -44,6 +73,7 @@ pub(crate) struct Dialogs {
     context: MapPredContext,
     selection: StaticSelectionSource,
     generation: u64,
+    read_only: bool,
     /// The commands of this version.
     known: std::collections::BTreeSet<CommandId>,
 }
@@ -71,6 +101,7 @@ impl Dialogs {
             context: MapPredContext::open_doc_empty_selection(),
             selection: StaticSelectionSource::new(),
             generation: 0,
+            read_only: false,
             known,
         })
     }
@@ -103,6 +134,7 @@ impl Dialogs {
 
     /// What is selected and whether the project can change, for preconditions and pickers.
     pub fn set_context(&mut self, selection: Vec<fid_shell::EntityRef>, read_only: bool) {
+        self.read_only = read_only;
         let ids: Vec<Value> = selection.iter().map(|e| Value::Str(e.id.clone())).collect();
         let count = i64::try_from(ids.len()).unwrap_or(i64::MAX);
         self.context = MapPredContext::open_doc_empty_selection()
@@ -114,7 +146,7 @@ impl Dialogs {
     }
 
     pub fn open_palette(&mut self, text: &dyn UiText) {
-        let evaluator = self.evaluator.with_context(&self.context);
+        let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         lock(&self.palette).open(ContextGeneration::new(self.generation), &evaluator, text);
     }
 
@@ -206,7 +238,7 @@ impl Dialogs {
     // ------------------------------------------------------------------ the form
 
     pub fn submit(&mut self, bus: &mut ShellBus, text: &dyn UiText) -> Result<Step, DesktopError> {
-        let evaluator = self.evaluator.with_context(&self.context);
+        let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         let mut form = lock(&self.form);
         let Some(form) = form.as_mut() else { return Ok(Step::Close) };
         let mut palette = lock(&self.palette);
@@ -221,7 +253,7 @@ impl Dialogs {
     /// Checks an edited form without showing what is still missing, so that its Run button can be
     /// pressed as soon as the arguments are complete.
     pub fn check(&self, text: &dyn UiText) {
-        let evaluator = self.evaluator.with_context(&self.context);
+        let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         let mut form = lock(&self.form);
         let Some(now) = form.as_mut() else { return };
         let mut tried = now.clone();
