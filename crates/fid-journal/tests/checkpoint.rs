@@ -637,3 +637,26 @@ fn error_codes_are_stable() {
     assert_eq!(e.code(), "empty_stream");
     assert!(e.to_string().starts_with("empty_stream"));
 }
+
+/// The head of one branch puts the row of that branch right and leaves the others alone: with a
+/// branch for every program run, each command would wait for all of them otherwise. What is wrong in
+/// another row is found when that branch is asked for.
+#[test]
+fn a_head_writes_its_own_row_only() {
+    let want = expected_heads();
+    let (_t, root, j) = project("own-row", 50, 1_893_456_000);
+    j.rebuild_heads().unwrap();
+    drop(j);
+    let other = &want["agent/claude-code/3"].1;
+    raw(&root, &format!("UPDATE heads SET entry_hash = '{other}' WHERE branch = 'feature/bore-check'"));
+    raw(&root, "DELETE FROM heads WHERE branch = 'main'");
+    let j = open_journal(&root, 1_893_456_000);
+    assert_eq!(j.head("main").unwrap().unwrap().hash.to_string(), want["main"].1);
+    drop(j);
+    let now = cache(&root);
+    assert_eq!((&now["main"], &now["feature/bore-check"]), (&want["main"].1, other));
+    let j = open_journal(&root, 1_893_456_000);
+    assert_eq!(j.head("feature/bore-check").unwrap().unwrap().hash.to_string(), want["feature/bore-check"].1);
+    drop(j);
+    assert_eq!(cache(&root)["feature/bore-check"], want["feature/bore-check"].1);
+}

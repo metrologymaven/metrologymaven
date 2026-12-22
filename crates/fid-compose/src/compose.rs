@@ -722,10 +722,10 @@ impl Composition {
         if open.record.branch_head(branch)?.is_some() {
             return Err(invariant(&format!("{branch} has entries already")));
         }
-        // A run starts from the state that the working branch has in memory. Only a fork from an
-        // earlier one is read back.
+        // A run starts from the state that the working branch has in memory. The branch
+        // itself was made after the state it starts from. Only a fork from an earlier one is read back.
         let held = match open.working.get().map(|w| w.at_rest()).transpose()?.flatten() {
-            Some((held, head)) if head.0 == from.to_bytes() => held,
+            Some((held, head)) if open.history.folds.only_branched(from, fid_types::Digest::from_bytes(head.0)) => held,
             _ => {
                 let path = match open.history.folds.path_to(from) {
                     Some(path) => path,

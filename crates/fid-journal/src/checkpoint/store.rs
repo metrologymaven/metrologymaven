@@ -10,8 +10,9 @@
 //!   (`CORE.STO.SQL.SCHEMA`), one `(branch, entry_hash)` row per branch. It can always be
 //!   rebuilt from `entries` ([`Journal::rebuild_heads`]), and the journal always wins: every
 //!   answer of [`Journal::head`] and [`Journal::heads`] is read from `entries` in the same
-//!   read transaction as the cache row, and a missing row or one naming another entry
-//!   triggers a rebuild of the whole cache before the journal's answer is returned. Schema v1
+//!   read transaction as the cache row, and a cache without rows is
+//!   rebuilt whole, and a missing row or one naming another entry is written again, before the
+//!   journal's answer is returned. Schema v1
 //!   has no `digest` column on `heads`, so the "stored digest" of the spec is this
 //!   comparison of the cached entry hash with the journal's, which is at least as strong.
 //!   `fid-store` offers no delete, so a stale row for a branch that has no entry cannot be
@@ -85,7 +86,7 @@ fn branch_head(branch: String, seq: i64, hash: &str) -> Result<BranchHead, Journ
 
 impl Core<'_> {
     /// The head of `branch` (module documentation): from the journal, after checking the
-    /// cache row and rebuilding the cache if the row is missing or names another entry.
+    /// cache row and writing it again if it is missing or names another entry.
     /// `None` if the branch has no entry.
     pub(crate) fn head(&self, branch: &str) -> Result<Option<BranchHead>, JournalError> {
         self.check_poison()?;
@@ -103,10 +104,40 @@ impl Core<'_> {
             })
             .map_err(|e| failed("read head", e))?;
         let Some((seq, hash)) = journal else { return Ok(None) };
+        let head = branch_head(branch.to_string(), seq, &hash)?;
         if cached.as_deref() != Some(hash.as_str()) {
-            self.rebuild_heads()?;
+            self.cache_head(branch, cached.is_none())?;
         }
-        branch_head(branch.to_string(), seq, &hash).map(Some)
+        Ok(Some(head))
+    }
+
+    /// Writes the cache row of `branch` alone. Every append leaves the row of its own branch behind, so
+    /// writing the rows of all branches here would make each command wait for every branch there is.
+    ///
+    /// A cache without any row is missing and is rebuilt whole (REQ-004).
+    fn cache_head(&self, branch: &str, unknown: bool) -> Result<(), JournalError> {
+        if unknown {
+            let any = self.store.read(|conn| conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]));
+            if !any.map_err(|e| failed("read head cache", e))? {
+                return self.rebuild_heads().map(|_| ());
+            }
+        }
+        let _gate = guard(self.gate);
+        self.check_poison()?;
+        // Read again under the gate: an append may have come in between.
+        let hash = self
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare("SELECT hash FROM entries WHERE branch = ?1 ORDER BY seq DESC LIMIT 1")?;
+                let mut rows = st.query_map([branch], |r| r.get::<_, String>(0))?;
+                rows.next().transpose()
+            })
+            .map_err(|e| failed("read head", e))?;
+        let Some(hash) = hash else { return Ok(()) };
+        branch_head(branch.to_string(), 0, &hash)?;
+        let mut txn = self.store.transaction();
+        txn.upsert("heads", &[("branch", Value::Text(branch.to_string()))], &[("entry_hash", Value::Text(hash))]);
+        txn.commit().map_err(|e| failed("write head cache", e)).map(|_| ())
     }
 
     /// The head of every branch, in branch order, checked against the cache as
@@ -164,7 +195,7 @@ impl Core<'_> {
 
 impl Journal {
     /// The head of `branch` (module documentation): from the journal, after checking the
-    /// cache row and rebuilding the cache if the row is missing or names another entry.
+    /// cache row and writing it again if it is missing or names another entry.
     /// `None` if the branch has no entry.
     pub fn head(&self, branch: &str) -> Result<Option<BranchHead>, JournalError> {
         self.core().head(branch)

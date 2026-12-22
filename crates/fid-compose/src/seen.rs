@@ -116,6 +116,17 @@ impl Seen {
         self.with(|r| r.tree.as_ref()?.entry_path(entry).ok()).ok().flatten()
     }
 
+    /// Whether nothing but new branches lies between `from` and `head`, so that both have one state.
+    pub(crate) fn only_branched(&self, from: Digest, head: Digest) -> bool {
+        let answer = self.with(|r| {
+            let path = r.tree.as_ref()?.entry_path(head).ok()?;
+            let at = path.iter().rposition(|e| *e == from)?;
+            let made_branch = |e: &Digest| r.metas.get(e).is_some_and(|m| m.command == "journal.create_branch@1");
+            Some(path.get(at.saturating_add(1)..)?.iter().all(made_branch))
+        });
+        from == head || matches!(answer, Ok(Some(true)))
+    }
+
     /// Every identity in the commands that lead to `head`; `None` when one of them is a run's own,
     /// which are not kept.
     pub(crate) fn identities(&self, head: Digest) -> Result<Option<Arc<BTreeSet<String>>>, BusError> {
