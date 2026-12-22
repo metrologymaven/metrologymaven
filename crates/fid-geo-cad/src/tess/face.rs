@@ -19,12 +19,13 @@
 //!    classified.
 //! 3. **Boundary polygons.** Loops in face order, coedges in loop order, each coedge's samples
 //!    in its own direction ([`CoedgeUv`](super::edge::CoedgeUv)): a mesh point is a shared
-//!    vertex index plus its uv. A coedge without uv is [`FaceFailReason::Uv`]; Chart copies follow GEO.CAD.TOPO.TRIM: in a periodic
-//!    direction `P` each coedge after the first is shifted by `-round((s - e) / P) P` (`s` its
-//!    first uv, `e` the previous coedge's last uv), and on a face with one periodic direction
-//!    TRIM's seam lifts are added (the second use of an edge whose two uses coincide on a period
-//!    line, a sphere's meridian or a cone's side line up to its apex, goes one period to the
-//!    material side). Consecutive points with the
+//!    vertex index plus its uv. A coedge without uv is [`FaceFailReason::Uv`]. On a face with one
+//!    periodic direction every coedge is moved by the whole periods GEO.CAD.TOPO.TRIM gave it (its
+//!    neighbour's copy, a half turn at a pole or an apex to the material side, and the seam
+//!    lifts: the second use of an edge whose two uses coincide on a period line, a sphere's
+//!    meridian or a cone's side line up to its apex, goes one period to the material side); with
+//!    two, each coedge after the first by `-round((s - e) / P) P` (`s` its first uv, `e` the
+//!    previous coedge's last uv). Consecutive points with the
 //!    same vertex index whose uv agree within [`JOIN_REL`] relative per coordinate are one
 //!    point, the first one's uv kept (coedge joints, loop closure: a closed edge's two ends
 //!    differ by rounding); any other pair of points with the same uv is
@@ -1160,7 +1161,10 @@ fn polygons(
                 return Err(Fail::Mismatch);
             }
             let mut shift = [0.0f64; 2];
-            if let (Some(e), Some(st)) = (prev_end, uv.first()) {
+            if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
+                // The chart copies of GEO.CAD.TOPO.TRIM, seam lifts and turns at a pole included.
+                shift[*p] = trim.shift(j, k) as f64 * period;
+            } else if let (Some(e), Some(st)) = (prev_end, uv.first()) {
                 for &i in &periodic {
                     if let Some(pp) = per[i] {
                         let k = round_k((st[i] - e[i]) / pp)
@@ -1183,15 +1187,6 @@ fn polygons(
                 pts.push((ix, w));
             }
             prev_end = pts.last().map(|x| x.1);
-            // The seam lifts of GEO.CAD.TOPO.TRIM (one periodic direction).
-            if let ([p], Some(period)) = (periodic.as_slice(), periodic.first().and_then(|&i| per[i])) {
-                let lift = trim.lift(j, k);
-                if lift != 0 {
-                    for q in pts.iter_mut() {
-                        q.1[*p] += lift as f64 * period;
-                    }
-                }
-            }
             parts.push(Part { pts });
         }
         loops.push((lx, parts));
@@ -1223,16 +1218,13 @@ fn polygons(
         }
         // Closure: the last point is the first again, as many periods on as the loop winds, or
         // a connector closes the loop.
-        let mut wind = [0i64; 2];
+        let wind = trim.turns(j);
         if poly.len() >= 2 {
             if let (Some(first), Some(last)) = (poly.first().copied(), poly.last().copied()) {
                 let mut end = first.uv;
-                if !trim.closes(j) {
-                    for i in 0..2 {
-                        if let Some(p) = per[i] {
-                            wind[i] = round_k((last.uv[i] - first.uv[i]) / p).ok_or(Fail::Cut)?;
-                            end[i] += wind[i] as f64 * p;
-                        }
+                for i in 0..2 {
+                    if let Some(p) = per[i] {
+                        end[i] += wind[i] as f64 * p;
                     }
                 }
                 if same(&BPt { uv: end, ..first }, last.ix, last.uv) {

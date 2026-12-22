@@ -239,6 +239,27 @@ fn seams_through_poles_in_special_positions() {
     check_few(Shape::HalfCone(5.0, 9.0));
 }
 
+/// A seam that runs over an apex or a pole and on down the other side, each edge used twice. The
+/// azimuth steps by half a period there and back, and rounding chose the side: faces came out
+/// inside out near the rim, or were refused.
+#[test]
+fn seams_beyond_an_apex_or_a_pole() {
+    // The reviewer's cone, in millimetres.
+    let (r, h) = (4.88639154065472, 12.957796884477759);
+    check_few(Shape::SlitCone(r, h, 0.9121287004309584, 0.4442610600248996));
+    let mut rng = Rng::new("beyond");
+    let mut turns = vec![0.0, FRAC_PI_6, FRAC_PI_4, FRAC_PI_2, 2.5, PI, -FRAC_PI_2, -FRAC_PI_4];
+    turns.extend((0..8).map(|_| rng.within(-PI, PI)));
+    for turn in turns {
+        for part in [0.2, 0.5, rng.within(0.1, 0.9)] {
+            check_few(Shape::SlitCone(r, h, turn, part));
+            for one in [false, true] {
+                check_few(Shape::SlitPin(5.0, 12.0, turn, part * FRAC_PI_2, one));
+            }
+        }
+    }
+}
+
 /// A circle beside a pole, from nothing to 0.3 mm (at 1e-5 mm to some micrometres it was refused).
 #[test]
 fn balls_cut_beside_a_pole() {

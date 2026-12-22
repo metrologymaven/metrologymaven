@@ -351,7 +351,7 @@ pub fn validate(body: &Body, tol_m: f64, cap: Option<u64>) -> Result<ValidationR
     orientation(body, &indexes, &mut acc);
     off_surface(body, tol_m, &mut acc);
     mismatches(body, tol_m, &mut acc);
-    pcurve_reports(body, &pcurves, &mut acc);
+    pcurve_reports(body, &pcurves, &indexes, &mut acc);
     let Acc { mut defects, mut unchecked } = acc;
     defects.sort_by(|a, b| a.order(b));
     unchecked.sort_by(|a, b| a.order(b));
@@ -756,7 +756,7 @@ fn flipped(body: &Body, fi: usize, ix: &TrimIndex) -> Result<bool, &'static str>
     if ix.undecidable().is_some() {
         return Err("NoBoundary");
     }
-    if !(0..face.loops().len()).all(|j| ix.closes(j)) {
+    if !(0..face.loops().len()).all(|j| ix.turns(j) == [0, 0]) {
         return Err("LoopWinds");
     }
     // Signed area per loop, each relative to its first vertex.
@@ -946,7 +946,7 @@ fn mismatches(body: &Body, tol: f64, acc: &mut Acc) {
 
 // ---------------------------------------------------------------- PCURVE pass-through
 
-fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
+fn pcurve_reports(body: &Body, pcurves: &Pcurves, indexes: &[TrimIndex], acc: &mut Acc) {
     for r in &pcurves.curves {
         if let Err(PcurveError::PcurveFailed { coedge, best_deviation_m, reason }) = r {
             if let Some(id) = coedge_id(body, *coedge) {
@@ -958,7 +958,11 @@ fn pcurve_reports(body: &Body, pcurves: &Pcurves, acc: &mut Acc) {
         let PcurveError::SeamWinding { r#loop, periods } = w else { continue };
         let Some(face) = body.r#loop(*r#loop).map(|l| l.face()) else { continue };
         let doubly = pcurves.charts.get(face.index()).is_some_and(|c| c.period_u.is_some() && c.period_v.is_some());
-        let more_than_once = periods.iter().any(|p| p.unsigned_abs() > 1);
+        let twice = |x: &[i64; 2]| x.iter().any(|p| p.unsigned_abs() > 1);
+        // TRIM knows which way a half turn at a pole goes; a pcurve's rounding may have it otherwise.
+        let own = indexes.get(face.index()).filter(|ix| !doubly && ix.undecidable().is_none());
+        let place = || body.face(face)?.loops().iter().position(|l| l == r#loop);
+        let more_than_once = twice(periods) && own.zip(place()).is_none_or(|(ix, j)| twice(&ix.turns(j)));
         // The other loops of the face have a report of their own when they wind.
         let mut total = [0i64; 2];
         for x in &pcurves.windings {

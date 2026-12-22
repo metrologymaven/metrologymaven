@@ -31,6 +31,7 @@ const TOL_MM: f64 = 1e-6;
 fn at_apex(shape: Shape, l: [f64; 3]) -> bool {
     match shape {
         Shape::Cone(r, 0.0, h) => l[0].hypot(l[1]) * r <= (l[2] - h) * h,
+        Shape::SlitCone(r, h, ..) => at_apex(Shape::Cone(r, 0.0, h), l),
         Shape::HalfCone(r, h) => l[0].hypot(l[1].max(0.0)) * r <= (l[2] - h) * h,
         _ => false,
     }
@@ -339,6 +340,28 @@ fn special_positions() {
     for shape in shapes {
         let mut points = || (0..40).map(|_| rng.point(shape.local_box(), 5.0)).collect();
         none(shape, &faults(shape, &places, &mut points));
+    }
+}
+
+/// A seam that runs over the apex or the pole and on down the other side: up to 22 mm off and with
+/// a wrong sign, because the side was inside out.
+#[test]
+fn seams_beyond_an_apex_or_a_pole() {
+    let places: Vec<Place> = [IDENTITY, SKEW].into_iter().chain(turns(3)).collect();
+    let mut rng = Rng::new("dist-beyond");
+    let mut turns = vec![0.9121287004309584, 0.0, FRAC_PI_6, FRAC_PI_2, PI, -FRAC_PI_2];
+    turns.extend((0..6).map(|_| rng.within(-PI, PI)));
+    for turn in turns {
+        let (r, h) = (4.88639154065472, 12.957796884477759);
+        let shapes = [
+            Shape::SlitCone(r, h, turn, 0.4442610600248996),
+            Shape::SlitCone(r, h, turn, 0.5),
+            Shape::SlitPin(5.0, 12.0, turn, 0.7, false),
+            Shape::SlitPin(5.0, 12.0, turn, 0.7, true),
+        ];
+        for shape in shapes {
+            none(shape, &faults(shape, &places, &mut || (0..20).map(|_| rng.point(shape.local_box(), 5.0)).collect()));
+        }
     }
 }
 

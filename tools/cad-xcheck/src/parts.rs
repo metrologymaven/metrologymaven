@@ -121,6 +121,11 @@ impl Part {
                     [26, 48, 24],
                 )
             }
+            Shape::SlitCone(r, h, ..) => ex(PI * r * r * h / 3.0, PI * r * r.hypot(h) + PI * r * r, [2, 3, 3]),
+            Shape::SlitPin(r, h, _, _, one) => {
+                let counts = if one { [3, 4, 3] } else { [3, 5, 4] };
+                ex(PI * r * r * h + TAU * r * r * r / 3.0, PI * r * r + TAU * r * h + TAU * r * r, counts)
+            }
             Shape::Pin(r, h, ..) => {
                 ex(PI * r * r * h + TAU * r * r * r / 3.0, PI * r * r + TAU * r * h + TAU * r * r, [3, 4, 3])
             }
@@ -164,6 +169,7 @@ impl Part {
             Shape::Box(a, b, c) => primitive::block(&f, Vec3::new(a, b, c), "p"),
             Shape::Cylinder(r, h) => primitive::cylinder(&f, r, h, "p"),
             Shape::Cone(r, t, h) => primitive::cone(&f, r, t, h, "p"),
+            Shape::SlitCone(r, h, ..) => primitive::cone(&f, r, 0.0, h, "p"),
             Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) | Shape::Slit(r, ..) => {
                 primitive::sphere(&f, r, "p")
             }
@@ -204,7 +210,7 @@ impl Part {
                 let all: Vec<_> = block.edge_ids().collect();
                 blend::fillet_edges(&block, &all, r, "r")
             }
-            Shape::Pin(r, h, ..) => {
+            Shape::Pin(r, h, ..) | Shape::SlitPin(r, h, ..) => {
                 let c = f.translated(f.dir_to_world(Vec3::new(0.0, 0.0, h)));
                 let post = primitive::cylinder(&f, r, h, "p").map_err(err)?;
                 boolean::union(&post, &primitive::sphere(&c, r, "b").map_err(err)?)

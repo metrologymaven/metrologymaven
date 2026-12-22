@@ -102,6 +102,8 @@ fn volume(shape: Shape) -> f64 {
     let ball = |r: f64| 4.0 * PI * r * r * r / 3.0;
     match shape {
         Shape::Cylinder(r, h) => PI * r * r * h,
+        Shape::SlitCone(r, h, ..) => volume(Shape::Cone(r, 0.0, h)),
+        Shape::SlitPin(r, h, ..) => volume(Shape::Pin(r, h, 0.0, 0.0)),
         Shape::Cone(r, q, h) => PI * h * (r * r + r * q + q * q) / 3.0,
         Shape::HalfCone(r, h) => PI * r * r * h / 6.0,
         Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Slit(r, ..) => ball(r),
@@ -171,6 +173,15 @@ fn pins_and_seamed_solids() {
     for range in [[-1.0, 1.0], [-1.0, FRAC_PI_2], [-1.0, 2.0], [-2.0, 2.0]] {
         solid(Shape::Slit(17.0, range[0], range[1]));
     }
+    // Seams that run on beyond a pole or an apex.
+    for turn in [0.0, FRAC_PI_2, 0.9] {
+        solid(Shape::SlitPin(5.0, 12.0, turn, 0.7, false));
+        solid(Shape::SlitPin(5.0, 12.0, turn, 0.7, true));
+    }
+    // A pointed cone gets no points of its own, so the tip of a slit in it would be joined to one
+    // point of the rim both ways round: two edges between two points are refused.
+    let cone = Shape::SlitCone(4.9, 13.0, 0.0, 0.4).body(IDENTITY).unwrap().body;
+    assert_eq!(Joined::of(&cone, T).err(), Some(FaceFailReason::BoundaryNotConforming));
     solid(Shape::Cylinder(12.5, 30.0));
     solid(Shape::Cone(15.0, 6.0, 20.0));
     solid(Shape::Sphere(17.0));

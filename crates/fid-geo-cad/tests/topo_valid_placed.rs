@@ -35,6 +35,10 @@ fn sound_solids_have_no_defects() {
         Shape::Ball(17.0, FRAC_PI_2, 0.0),
         Shape::Pin(5.0, 12.0, FRAC_PI_6, 0.0),
         Shape::Slit(17.0, -2.0, 2.0),
+        Shape::SlitCone(5.0, 13.0, 0.9, 0.4),
+        Shape::SlitCone(5.0, 13.0, FRAC_PI_2, 0.4),
+        Shape::SlitPin(5.0, 12.0, 0.0, 0.7, false),
+        Shape::SlitPin(5.0, 12.0, FRAC_PI_6, 0.7, true),
     ];
     let mut bad = Vec::new();
     for shape in shapes {
