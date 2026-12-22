@@ -299,12 +299,14 @@ fn headless_ac2_a_project_that_does_not_open() {
         assert_eq!(run.log, [r#"open Handle("root:p/a.fid") Write"#]);
         (run.exit, run.refusal(), run.envelope())
     };
-    let holder = Some(Holder { pid: 4242, host: "lab-pc\u{1b}[2J".to_string() });
+    let holder =
+        Some(Holder { pid: 4242, host: "lab-pc\u{1b}[2J".to_string(), since: "2026-12-22T15:20:00Z".to_string() });
     let (exit, (code, message, named), envelope) = refused(OpenError::Locked { holder });
     assert_eq!((exit, code, named.as_deref()), (ExitCode::Failed, ErrorCode::Conflict, Some("locked")));
+    assert!(message.contains("since 2026-12-22T15:20:00Z") && message.contains("AI client"), "{message}");
     assert!(message.contains(r"process 4242 on lab-pc\u{1b}[2J") && !message.contains('\u{1b}'), "{message}");
     let details =
-        br#"{"bus_reason":"project_locked","cli_error":"locked","holder":{"host":"lab-pc\\u{1b}[2J","pid":4242}}"#;
+        br#"{"bus_reason":"project_locked","cli_error":"locked","holder":{"host":"lab-pc\\u{1b}[2J","pid":4242,"since":"2026-12-22T15:20:00Z"}}"#;
     assert_eq!(envelope.error.unwrap().details, Some(parse(details).unwrap()));
     let (_, (code, message, _), _) = refused(OpenError::Locked { holder: None });
     assert!(code == ErrorCode::Conflict && message.contains("another process"), "{message}");

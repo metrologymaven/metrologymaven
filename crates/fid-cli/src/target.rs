@@ -152,6 +152,8 @@ impl OpenMode {
 pub struct Holder {
     pub pid: u32,
     pub host: String,
+    /// When it took the lock, in UTC.
+    pub since: String,
 }
 
 /// Why a project was not opened.
@@ -206,14 +208,19 @@ impl OpenError {
             OpenError::Bus(e) => envelope_for(command, &ApiReply::Failed(e)),
             OpenError::Locked { holder } => {
                 let (who, named) = match holder {
-                    Some(Holder { pid, host }) => {
+                    Some(Holder { pid, host, since }) => {
                         let host = escaped(&host, DETAIL_CHARS);
-                        let named = [("host", text(&host)), ("pid", CValue::Num(f64::from(pid)))];
-                        (format!("process {pid} on {host}"), details(named).unwrap_or(CValue::Null))
+                        let since = escaped(&since, DETAIL_CHARS);
+                        let named =
+                            [("host", text(&host)), ("pid", CValue::Num(f64::from(pid))), ("since", text(&since))];
+                        (format!("process {pid} on {host} since {since}"), details(named).unwrap_or(CValue::Null))
                     }
                     None => ("another process".to_owned(), CValue::Null),
                 };
-                let m = format!("the project is open for writing in {who}; nothing was run");
+                let m = format!(
+                    "the project is open for writing in {who}; nothing was run. An AI client that is connected to the \
+                     project holds it until that client is closed"
+                );
                 // The reason of the bus for the same refusal by `project.open_project@1`, so that a script
                 // has one name to look for.
                 let reason = ("bus_reason", text("project_locked"));

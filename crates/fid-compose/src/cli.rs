@@ -102,11 +102,16 @@ impl Connector for HostConnector {
     }
 }
 
+fn holder_of(h: fid_store::layout::LockInfo) -> Holder {
+    let since = fid_journal::stream::format_utc(std::time::Duration::from_secs(h.started)).replace(".000000000Z", "Z");
+    Holder { pid: h.pid, host: h.host, since }
+}
+
 fn open_error(e: HostError) -> OpenError {
     match e {
         HostError::Bus(e) => OpenError::Bus(e),
         HostError::Store { code, holder, .. } if code == "locked" => {
-            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }) }
+            OpenError::Locked { holder: holder.map(holder_of) }
         }
         HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
         HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },
