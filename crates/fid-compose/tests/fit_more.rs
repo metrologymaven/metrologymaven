@@ -480,6 +480,63 @@ fn dishes_are_those_of_the_reference() {
     assert_eq!((good, bad), (11, 3));
 }
 
+/// KRN.LSQ.CURVE.POLY AC-1 to AC-3 on a project: the polylines of the reference (`make_poly_fixtures.py`), one
+/// event each and the same bits again, and nothing for points in disorder or too few of them.
+#[test]
+fn polylines_are_those_of_the_reference() {
+    let base = temp_dir("fit-poly");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit/poly-v1/cases.txt");
+    let (mut good, mut bad) = (0, 0);
+    for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+        let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+        let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        let name = case.lines().next().unwrap();
+        let points: Vec<[f64; 3]> = hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let id = given(&mut t, name, &points);
+        let k: f64 = of("vertices").unwrap().parse().unwrap();
+        let mut more = vec![("vertices", CValue::Num(k))];
+        for key in ["first", "last"] {
+            more.extend(of(key).map(|p| (key, nums(&hex(p)))));
+        }
+        if let Some(p) = of("plane") {
+            let p = hex(p);
+            more.extend([("plane_point", nums(&p[..3])), ("plane_normal", nums(&p[3..]))]);
+        }
+        let before = journal_headers(&dir).len();
+        // More vertices than half the points.
+        let many = CValue::Num((points.len() / 2 + 1) as f64);
+        let (code, shown) = refused(fit(&mut t, "ls_polyline", &id, &[("vertices", many)]));
+        assert!(code == ErrorCode::PreconditionFailed && shown.contains("under_sampled"), "{name}: {shown}");
+        assert_eq!(journal_headers(&dir).len(), before, "{name}");
+        let envelope = fit(&mut t, "ls_polyline", &id, &more);
+        if of("expect") != Some("ok") {
+            let (code, shown) = refused(envelope);
+            assert!(code == ErrorCode::PreconditionFailed && shown.contains("not_ordered"), "{name}: {shown}");
+            assert_eq!(journal_headers(&dir).len(), before, "{name}");
+            bad += 1;
+            continue;
+        }
+        let result = fitted(envelope);
+        assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
+        let (truth, sigma) = (hex(of("truth").unwrap()), hex(of("sigma").unwrap()));
+        let CValue::Arr(got) = member(&result, &["feature", "vertices"]) else { panic!("{name}") };
+        assert_eq!(got.len(), sigma.len(), "{name}");
+        for ((v, want), s) in got.iter().zip(truth.chunks_exact(3)).zip(&sigma) {
+            let off = numbers(v).iter().zip(want).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            assert!(off <= 3.0 * s + 1e-14, "{name}: {off} {s}");
+        }
+        let again = fitted(fit(&mut t, "ls_polyline", &id, &more));
+        assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
+        good += 1;
+    }
+    assert_eq!((good, bad), (13, 5));
+}
+
 /// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
 /// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
 /// nothing without a variant.

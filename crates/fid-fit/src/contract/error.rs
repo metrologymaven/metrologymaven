@@ -102,6 +102,9 @@ pub enum FitError {
     /// KRN.LSQ.PLAN2D): `segment` counts from 0 in the order that the fit documents. Code
     /// `under_sampled`.
     UnderSampled { segment: usize, required: usize, actual: usize },
+    /// The points do not lie in their order along the curve (`ls_poly`, KRN.LSQ.CURVE.POLY): point `index`
+    /// falls behind the one before by more than the limit. Code `not_ordered`.
+    NotOrdered { index: usize },
     /// A converged least-squares fit whose residual RMS `rms` is not below `bound` (by a
     /// relative margin), the RMS of the best plane its feature family tends to as the radius
     /// grows (both metres). The family's least-squares infimum is at most the bound's, so the fit
@@ -143,6 +146,7 @@ impl FitError {
             | FitError::IllPosedCone { .. }
             | FitError::IllConditionedMeasure { .. } => "ill_conditioned",
             FitError::UnderSampled { .. } => "under_sampled",
+            FitError::NotOrdered { .. } => "not_ordered",
             FitError::NotConverged { .. } => "not_converged",
             FitError::MethodUndefined { .. } | FitError::TanMethodUndefined { .. } => "method_undefined",
             FitError::AmbiguousCandidate { .. } => "ambiguous_candidate",
@@ -197,6 +201,9 @@ impl fmt::Display for FitError {
             }
             FitError::UnderSampled { segment, required, actual } => {
                 write!(f, "fit: segment {segment} has {actual} points of its own and needs {required}")
+            }
+            FitError::NotOrdered { index } => {
+                write!(f, "fit: point {index} lies behind the point before it: the points have to be in their order along the curve")
             }
             FitError::NotConverged { iterations, reason, .. } => {
                 write!(f, "fit: not converged after {iterations} iterations ({})", reason.as_str())

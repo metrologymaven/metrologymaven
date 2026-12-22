@@ -271,7 +271,16 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         "seed",
         "stats",
     ];
-    if command.plane {
+    // A projection plane is one of the parameters of a polyline.
+    let plane = match all.get("params") {
+        Some(CValue::Obj(p)) => match p.get("constraints") {
+            Some(CValue::Obj(k)) => k.contains_key("plane"),
+            _ => false,
+        },
+        _ => false,
+    };
+    let flat = command.plane || command.chain() && plane;
+    if flat {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
@@ -284,7 +293,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     let o = exactly(Some(value), "it", &keys)?;
 
     let feature = feature_of(o.get("feature"))?;
-    if command.plane {
+    if flat {
         let frame = exactly(o.get("frame"), "frame", &["origin", "u", "v"])?;
         for key in ["origin", "u", "v"] {
             vector::<3>(frame, key)?;
@@ -311,6 +320,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     if command.curve() {
         keys.push("curve");
+    }
+    if command.chain() {
+        keys.push("chain");
     }
     if command.torus() {
         keys.push("radii");
@@ -349,6 +361,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     if command.dish() {
         more::check_dish(&feature, params)?;
+    }
+    if command.chain() {
+        crate::chain::check(&feature, o, params)?;
     }
     if command.curve() {
         crate::curve::check(&feature, o, params)?;

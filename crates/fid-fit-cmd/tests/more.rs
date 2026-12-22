@@ -134,6 +134,12 @@ fn near(p: Primitive) -> Vec<[f64; 3]> {
                     let q = (1.0 - h * h).sqrt();
                     [r * q * a.cos(), r * q * a.sin(), r * h]
                 }
+                // Three equal sides in the order of the points.
+                Primitive::Polyline => {
+                    let (side, t) = (i / 20, 0.0005 * (f64::from(i % 20) + 0.5));
+                    let at = [[t, 0.0], [0.01, t], [0.01 + t, 0.01]][side as usize];
+                    [at[0], at[1] + form, 0.5 * form]
+                }
                 Primitive::Paraboloid => {
                     let r = 0.01 + 0.03 * (k * 0.618).fract();
                     [r * a.cos(), r * a.sin(), r * r / 0.16 + form]
@@ -172,6 +178,9 @@ fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     }
     if c.trust() {
         out.push(("tr_fraction", n(0.2)));
+    }
+    if c.chain() {
+        out.push(("vertices", n(4.0)));
     }
     if c.primitive == Primitive::Rectangle {
         out.push(("corner", s("sharp")));
@@ -228,6 +237,8 @@ fn every_fit_makes_its_feature() {
             Method::MaximumInscribed => assert!(min.abs() < 1e-12 && max > 5e-6, "{}", name(c)),
             // A plane or a line on top of the points: every residual is on one side.
             Method::Tangential => assert!((max == 0.0 && min < -5e-6) || (min == 0.0 && max > 5e-6), "{}", name(c)),
+            // A distance from a segment has no side.
+            _ if c.chain() => assert!(max > 1e-6 && min >= 0.0),
             _ => assert!(max > 0.0 && min < 0.0),
         }
         assert_eq!(fit(c, &state, &required(c)).unwrap(), body, "{}", name(c));
@@ -474,7 +485,7 @@ fn the_definitions_follow_the_rows() {
             ("tr_fraction", c.trust()),
             ("boundary_tol", c.trust()),
             ("direction", c.direction),
-            ("plane_normal", c.plane),
+            ("plane_normal", c.plane || c.chain()),
             ("radius", c.radius),
         ] {
             assert_eq!(has.contains_key(key), there, "{} {key}", d.id);
@@ -490,6 +501,7 @@ fn the_definitions_follow_the_rows() {
             "fit.ls_cone",
             "fit.ls_torus",
             "fit.ls_paraboloid",
+            "fit.ls_polyline",
             "fit.ls_ellipse",
             "fit.ls_slot",
             "fit.ls_rectangle",
@@ -919,4 +931,84 @@ fn a_search_is_on_record() {
             assert!(!e.contains("digest"), "{path:?}: {e}");
         }
     }
+}
+
+/// KRN.LSQ.CURVE.POLY: what the value says of a polyline, in space, with given ends and in a plane, and no
+/// value that says something else.
+#[test]
+fn polylines() {
+    let c = command(Method::LeastSquares, Primitive::Polyline);
+    let points = near(Primitive::Polyline);
+    let st = state(&points);
+    let v3 = |v: [f64; 3]| CValue::Arr(v.map(n).to_vec());
+    let count = ("vertices", n(4.0));
+    let first = [0.000_1, 1e-5, 0.0];
+    let up = ("plane_normal", v3([0.0, 0.0, 2.0]));
+    for more in
+        [vec![], vec![("first", v3(first))], vec![up.clone()], vec![up.clone(), ("first", v3([0.000_1, 1e-5, 3.0]))]]
+    {
+        let body = fit(c, &st, &[vec![count.clone()], more.clone()].concat()).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        assert_eq!(at(value, &["algorithm"]), s("fit.polyline.ls@1.0.0"));
+        assert_eq!(at(value, &["optimum"]), s("not proven to be the best one"));
+        let CValue::Arr(vertices) = at(value, &["feature", "vertices"]) else { panic!() };
+        assert_eq!(vertices.len(), 4);
+        let flat = more.first().is_some_and(|(k, _)| *k == "plane_normal");
+        let CValue::Obj(all) = value else { panic!() };
+        assert!(all.contains_key("frame") == flat && all.contains_key("off_plane") == flat);
+        let CValue::Arr(u) = at(value, &["chain", "uncertainty"]) else { panic!() };
+        let given = more.iter().any(|(k, _)| *k == "first");
+        assert_eq!(u[0] == n(0.0), given);
+        if given {
+            let CValue::Arr(v) = &vertices[0] else { panic!() };
+            let off =
+                |(a, b): (&CValue, f64)| matches!(a, CValue::Num(a) if (a - b).abs() > if flat { 1e-15 } else { 0.0 });
+            assert!(!v.iter().zip(first).any(off), "{v:?}");
+        }
+        let CValue::Arr(of) = at(value, &["segment_of"]) else { panic!() };
+        assert_eq!(of.len(), points.len());
+        assert_eq!((of[0].clone(), of[of.len() - 1].clone()), (n(0.0), n(2.0)));
+        let mut wrong = vec![
+            (vec!["params", "chain", "vertices"], n(5.0)),
+            (vec!["params", "chain", "order_tol"], n(-1.0)),
+            (vec!["params", "chain", "last"], v3([1.0; 3])),
+            (vec!["chain", "sigma"], n(-1.0)),
+            (vec!["chain", "backward"], n(1.0)),
+            (vec!["chain", "uncertainty"], CValue::Arr(vec![n(1e-6); 3])),
+            (vec!["chain", "segments"], CValue::Arr(vec![])),
+            (vec!["segment_of"], CValue::Arr(vec![n(0.0); points.len()])),
+            (vec!["segment_of"], CValue::Arr(vec![n(3.0); points.len()])),
+        ];
+        if given && !flat {
+            wrong.push((vec!["params", "chain", "first"], v3([0.0; 3])));
+        }
+        for (path, x) in wrong {
+            let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
+            assert!(!e.contains("digest"), "{path:?}: {e}");
+        }
+        // The frame of a plane that no parameter names, and a plane without its frame.
+        let mut other = all.clone();
+        if flat {
+            other.remove("frame");
+        } else {
+            other.insert("frame".to_string(), CValue::Null);
+        }
+        assert!(fid_fit_cmd::shape::check(&CValue::Obj(other)).is_err());
+    }
+    for (more, reason, says) in [
+        (vec![], "schema", "vertices"),
+        (vec![("vertices", n(1.0))], "schema", "vertices"),
+        (vec![("vertices", n(2.5))], "schema", "vertices"),
+        (vec![("vertices", n(1025.0))], "schema", "vertices"),
+        (vec![count.clone(), ("order_tol", n(-1.0))], "schema", "order_tol"),
+        (vec![count.clone(), ("plane_point", v3([0.0; 3]))], "schema", "plane_normal"),
+        (vec![("vertices", n(40.0))], "false", "under_sampled"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        assert!(e.reason() == reason && e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
+    let mut mixed = points;
+    mixed.swap(10, 45);
+    let e = fit(c, &state(&mixed), &[count]).unwrap_err();
+    assert!(e.detail().as_untrusted_str().contains("not_ordered"), "{e:?}");
 }

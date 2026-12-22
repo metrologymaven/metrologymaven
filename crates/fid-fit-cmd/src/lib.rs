@@ -41,6 +41,7 @@
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
 mod axis;
+mod chain;
 mod curve;
 pub mod defs;
 pub mod more;
@@ -111,6 +112,8 @@ enum Runner {
     Tangent,
     /// A given curve that is placed.
     Curve,
+    /// A polyline with a given number of vertices.
+    Chain,
 }
 
 impl fmt::Debug for FitCommand {
@@ -219,6 +222,7 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::IllConditioned { .. }
         | FitError::IllConditionedMeasure { .. }
         | FitError::UnderSampled { .. }
+        | FitError::NotOrdered { .. }
         | FitError::IllPosedCone { .. }
         | FitError::ImplausibleFit { .. }
         | FitError::UnboundedEnvelope { .. }
@@ -250,6 +254,12 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
     let mut params = (c.defaults)();
     if c.direction {
         params.constraints.extend(vector(o, "direction")?.map(Constraint::FixedAxisDirection));
+    }
+    if c.chain() {
+        if let Some(n) = vector(o, "plane_normal")? {
+            let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
+            params.constraints.push(Constraint::ProjectionPlane { p, n });
+        }
     }
     if c.plane {
         // A plane that nobody named would give a wrong circle without a word. The point only moves the
@@ -368,7 +378,7 @@ fn result_value(
     let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
     let mut projection = Vec::new();
-    if c.plane {
+    if params.constraints.iter().any(|c| matches!(c, Constraint::ProjectionPlane { .. })) {
         let (origin, u, v) = ls_lin::projection_frame(params).map_err(|e| fit_error(&e))?;
         projection.push(("frame", obj([("origin", nums(&origin)), ("u", nums(&u)), ("v", nums(&v))])));
         let (min, max) = ls_lin::off_plane(pts, params).map_err(|e| fit_error(&e))?;
@@ -540,6 +550,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in [
         "axis_bound",
         "certificate",
+        "chain",
         "frame",
         "local_optimum_only",
         "off_plane",
@@ -623,6 +634,7 @@ mod tests {
             (FitError::InsufficientCoverage { n: 4, coverage: 0.1, need: 0.5 }, "insufficient_coverage", "false"),
             (FitError::IllConditioned { cond: None }, "ill_conditioned", "false"),
             (FitError::UnderSampled { segment: 1, required: 3, actual: 0 }, "under_sampled", "false"),
+            (FitError::NotOrdered { index: 7 }, "not_ordered", "false"),
             (FitError::NotConverged { iterations: 200, reason, last: None }, "not_converged", "false"),
             (FitError::BadLength { len: 2 }, "bad_length", "handler_failed"),
             (FitError::SeqFailed { cause: "cert", starts: 1 }, "solver", "handler_failed"),

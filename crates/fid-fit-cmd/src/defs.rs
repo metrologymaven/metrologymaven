@@ -239,7 +239,11 @@ fn result_schema(c: &FitCommand) -> CValue {
         "minor_r" => saying(length(), "Radius of the tube."),
         "vertices" => saying(
             obj([("type", text("array")), ("items", three(length(), "A corner."))]),
-            "The placed curve, corner by corner; a closed one ends where it begins.",
+            if c.chain() {
+                "The polyline, vertex by vertex in the direction of the points."
+            } else {
+                "The placed curve, corner by corner; a closed one ends where it begins."
+            },
         ),
         _ => obj([("type", text("string")), ("const", text(p.slug())), ("description", text("The kind of feature."))]),
     };
@@ -249,7 +253,11 @@ fn result_schema(c: &FitCommand) -> CValue {
         Method::LeastSquares => diagnostics_schema(cond(p)),
         _ => diagnostics_with(CONTACT_COND, &[StopReason::ClosedForm, StopReason::Exchange]),
     };
-    let stats = stats_schema(residual(p));
+    let stats = if c.chain() {
+        stats_schema("the distance of a point from the nearest segment, never negative")
+    } else {
+        stats_schema(residual(p))
+    };
     let mut members = vec![
         ("algorithm", described("string", "The algorithm ID.")),
         ("diagnostics", diagnostics),
@@ -260,7 +268,7 @@ fn result_schema(c: &FitCommand) -> CValue {
         ("stats", stats),
         proof::schema(),
     ];
-    if c.plane {
+    if c.plane || c.chain() {
         let frame = vec![
             ("origin", three(length(), "The point with the coordinates [0, 0].")),
             ("u", three(ratio(), "Unit vector of the first coordinate.")),
@@ -273,7 +281,11 @@ fn result_schema(c: &FitCommand) -> CValue {
     }
     members.extend(more::result(c));
     // Only when asked for.
-    let required: Vec<&str> = members.iter().map(|(k, _)| *k).filter(|k| *k != "axis_bound").collect();
+    let required: Vec<&str> = members
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| *k != "axis_bound" && !(c.chain() && matches!(*k, "frame" | "off_plane")))
+        .collect();
     object(&required, members)
 }
 
@@ -282,7 +294,17 @@ pub fn cond(p: Primitive) -> &'static str {
     use Primitive as P;
     if matches!(
         p,
-        P::Circle2 | P::Circle3 | P::Sphere | P::Ellipse | P::Cylinder | P::Cone | P::Torus | P::Slot | P::Rectangle
+        P::Circle2
+            | P::Circle3
+            | P::Sphere
+            | P::Ellipse
+            | P::Cylinder
+            | P::Cone
+            | P::Torus
+            | P::Paraboloid
+            | P::Polyline
+            | P::Slot
+            | P::Rectangle
     ) {
         "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
     } else {
