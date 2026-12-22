@@ -1,7 +1,7 @@
 ---
 id: D-112
 title: One file of the administrator
-status: proposed
+status: accepted
 raised_by: PLAT.DEPLOY.MCONF
 blocks: []
 decide_by:
@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-112: One file of the administrator
 
-**Status: PROPOSED. Text only.** `PLAT.DEPLOY.MCONF` is built as its leaf says and stays without `built_in` until this is decided.
+**Status: ACCEPTED with the changes of the independent reviewer, 2026-12-22. Not built yet.** `PLAT.DEPLOY.MCONF` is built as its leaf says and stays without `built_in` until this is built.
 
 ## Question
 
@@ -44,14 +44,23 @@ Option A.
 
 1. **The file.** `{"format": "fid-settings/2", "values": {...}, "locked": {...}}`. `values` are defaults for the computer that a user may change where the key allows it. `locked` holds before every scope and nobody can change it in the program. A file of format 1 is read as one without `locked`.
 2. **A key in both tables** is an error, not a rule to remember.
-3. **Mistakes.** Anything wrong in `locked`, or a file that cannot be read at all, stops the program with the file and the key. A wrong value in `values` is ignored with a warning, as today.
-4. **Who may write it.** The one owner check of D-101 in `fid-store`, for every level of the folder. A file that fails it is not used, and the program does not start, because it cannot know what was to be locked.
-5. **One command shows what holds.** `settings.list_values@1` already gives each value and where it comes from, with `managed` for a locked one. It should also name the file and its SHA-256, to people only.
-6. **Changing it.** `settings.set_admin_value@1` gets `lock: true`, still for a confirmed person only.
-7. **What is kept from `fid-policy`:** the checks of values and the tests. The TOML reader goes. No release has read a `policy.toml`, so there is nothing to migrate.
+3. **No lock is lost.** A program that does not know the format of the machine file does not start. Today another format counts as unreadable and the defaults apply, so an older program would run without the locks. **This has to be in before the first release**, also when the rest is not.
+4. **Mistakes.** The program does not start when the file cannot be read, when it has a top-level key that is not known (`loked`), when anything in `locked` is wrong, or when `values` has a wrong value for a setting of the administrator. Any other wrong value in `values` is ignored with a warning, as today.
+5. **What the message says.** The file stops the program for everybody on the computer. So it names the file and the key, and what an administrator has to do.
+6. **Who may write it.** The one owner check of D-101 in `fid-store`: on Linux and macOS, root owns every level of the folder, nobody else can write it, and no level is a link. It is used as it is and not written again. A file that fails it is not used, and the program does not start, because it cannot know what was to be locked.
+7. **Windows.** The folder is the one of D-101 below Program Files, asked from the system and never taken from a variable. No file is read there until the test of that place has passed.
+8. **One command shows what holds.** `settings.list_values@1` already gives each value and where it comes from, with `managed` for a locked one. It should also name the file and its SHA-256, to people only.
+9. **Changing it.** `settings.set_admin_value@1` gets `lock: true`, still for a confirmed person only.
+10. **What is kept from `fid-policy`:** the checks of values and the tests. The TOML reader goes. No release has read a `policy.toml`, so there is nothing to migrate.
 
 If comments matter to administrators, a key `description` beside the two tables is enough; `policy.toml` has the same as `[meta]`.
 
+## What it replaces
+
+- REQ-PLAT.DEPLOY.MCONF-001, a file and place of its own, by rules 1 and 7.
+- REQ-PLAT.DEPLOY.MCONF-005 and AC-6 of that leaf, by which a policy that a user can write still applies with a warning, by rule 6: it does not apply, and the program does not start.
+- REQ-CORE.STO.SET-003, the order project, user, machine, default: `locked` comes before all of them.
+
 ## Decision
 
-_Open._
+Option A with the rules above. Accepted under D-052 after the review of an independent agent, 2026-12-22. To update: `PLAT.DEPLOY.MCONF` and `CORE.STO.SET`.

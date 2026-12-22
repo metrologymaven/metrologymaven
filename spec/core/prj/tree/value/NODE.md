@@ -40,7 +40,7 @@ updated: 2026-12-22
 - **REQ-CORE.PRJ.TREE.VALUE-003** The result shall have the state of the slot, so that an outdated value is not taken for a current one.
 - **REQ-CORE.PRJ.TREE.VALUE-004** If the ID is not that of an element or the stage is not a live stage of the project, then the command shall return `not_found`.
 - **REQ-CORE.PRJ.TREE.VALUE-005** If the element has no value in the stage, then the command shall be refused with a message that says so.
-- **REQ-CORE.PRJ.TREE.VALUE-006** When the element was imported, the result shall have the name, the format and the digest of the file, and the row of the value in the file if the import kept it.
+- **REQ-CORE.PRJ.TREE.VALUE-006** When the element was imported, the result shall have the name, the format and the digest of the file, and the row or the line of the value in the file if the import kept it.
 - **REQ-CORE.PRJ.TREE.VALUE-007** When the value is in a frame with a scale, the result shall say how many metres one unit of its coordinates is.
 
 ## Acceptance criteria
@@ -51,12 +51,12 @@ updated: 2026-12-22
 - **AC-4** Given the largest set that `geo.create_point_set@1` takes, with coordinates as long as canonical JSON writes them (25 characters), then its value is shown whole in a reply under 1 MiB.
 - **AC-5** Given a project that is open for reading only, then the command works, and the journal has no new entry.
 - **AC-6** Given an outdated slot, then the result says `outdated`; and given a digest whose value the state does not hold, or holds as something else than a value, then the command is refused with the digest.
-- **AC-7** Given a table of results of which one row was left out, when a later result is shown, then the answer has its value and unit as written, the name and digest of the file, and either its true row or the number of the reading, never a wrong row.
+- **AC-7** Given a table of results of which one row was left out, when a later result is shown, then the answer has its value and unit as written, the name and digest of the file, and its true row or line or the number of the reading, never a wrong row.
 - **AC-8** (error path) Given an imported mesh, then the command is refused with a message that says that a mesh cannot be shown.
 
 ## Design
 
-- **Registry command:** `project.show_value@1` R0, D0; params `{id, stage?}`; result `{id, type, stage, state, digest, value, source?, metres_per_unit?}`, where `source` is `{file, format, sha256, row? or reading?}`.
+- **Registry command:** `project.show_value@1` R0, D0; params `{id, stage?}`; result `{id, type, stage, state, digest, value, source?, metres_per_unit?}`, where `source` is `{file, format, sha256, row?, line? or reading?}`: the row of a sheet, the line of a text file, or, if the import kept neither, which reading it was.
 - **Algorithm:** check the stage against the stage list, where removed stages are marked; read the slots of the element from the state view, then the entity whose ID is the digest and whose kind starts with `value.` (`GEO.TYPES.GIVEN`, "State view").
 - **Size:** the largest point set makes a result of about 800 KB (AC-4). The CLI and the control channel take 1 MiB. Over MCP the same reply also has a text of about 1.1 MB, and no limit stands in the way there; an agent's program may cut it, so the command is not the way to give an agent thousands of points.
 - **Beside the value:** what a crate of a higher layer knows (`source`, `metres_per_unit`) comes from the composition through the trait `Beside`. An imported value of more than 900 KiB is refused with its size.
