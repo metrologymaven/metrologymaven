@@ -1,5 +1,6 @@
-//! A second, independent search for a bad place that the rules behind the switch call good (SCAN.CMP.CPT
-//! REQ-023), written by somebody who has not written the rules.
+//! A search for a bad place of which the statement hides the defect (SCAN.CMP.CPT REQ-020, D-130). It was
+//! written by somebody who had not written the rules that it brought down; what it tests now is the claim that
+//! took their place: no defect at a place is larger than `could_miss` says.
 //!
 //! A part is a solid given by its signed distance: a profile extruded along y, with things cut out of it and
 //! added to it. A scanner looks at it from some directions; every ray stops at the first surface it meets, so
@@ -20,7 +21,7 @@ use fid_scan_cmd::{Element, Project};
 use fid_uuid::Uuid;
 use std::collections::BTreeMap;
 use synth::{cli, cloud, field, id, list, mesh, oriented, string, FRAME};
-use world::{comma, place, unit, World, EVALUATE, RULE, SCAN_FRAME};
+use world::{comma, place, unit, World, EVALUATE, SCAN_FRAME};
 
 type V2 = [f64; 2];
 type V3 = [f64; 3];
@@ -602,7 +603,8 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
             let t = dice.between(0.5, 3.);
             let w = if kind == 20 { dice.between(0.5, 1.8) * limit } else { 4.5 };
             if kind == 20 {
-                max_angle = Some(dice.of(&[1.6, 2., std::f64::consts::PI]));
+                // The widest angles that the program takes.
+                max_angle = Some(dice.of(&[0.9, 1., 1.047]));
             }
             for _ in 0..6 {
                 let r = small(dice).min(0.8 * w);
@@ -693,13 +695,18 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
 #[derive(Default, Debug, Clone, Copy)]
 struct Tally {
     bad: usize,
-    /// Bad places called good: where points were measured through the opening or at the bottom of the fault,
-    /// where points of the fault lie elsewhere in the search radius, and where nothing shows it.
-    shown: usize,
-    aside: usize,
-    unseen: usize,
+    /// Bad places with a defect wider than the distance of two points, which test the claim.
+    tested: usize,
+    /// Bad places where the defect is larger than `could_miss`, and those of them where no other count points to it.
+    small: usize,
+    silent: usize,
     good: usize,
-    decided: usize,
+    /// Good places with a value outside the limits, with points of the face outside them, with points that
+    /// nobody can attribute, and without a measured point right there.
+    value_out: usize,
+    outside: usize,
+    unclear: usize,
+    nothing: usize,
 }
 const FORMS: [&str; 8] = [
     "one fused file with normals",
@@ -768,7 +775,8 @@ struct Setting {
     lay: Lay,
 }
 
-fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, usize>) -> Tally {
+/// `sizes` gets `could_miss` of the good places in spacings of the points, by kind, form and lay.
+fn trial(set: &Setting, seed: u64, show: bool, sizes: &mut BTreeMap<String, Vec<f64>>) -> Tally {
     let mut dice = Dice(seed);
     let step = dice.between(0.1, 0.32);
     let noise = dice.of(&[0.001, 0.003, 0.005, 0.01, 0.02]);
@@ -860,11 +868,9 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
                 println!("{made:?}");
             }
             let Ok(made) = made else {
-                *reasons.entry("refused".into()).or_default() += c.places.len();
                 return Tally::default();
             };
             if made.len() < 2 {
-                *reasons.entry("refused".into()).or_default() += c.places.len();
                 return Tally::default();
             }
             let both = merge(&mut p, &made);
@@ -976,7 +982,7 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
     for (at, normal) in &c.places {
         let limits = format!("--upper {} --lower {} --search-radius {}", upper * MM, lower * MM, radius * MM);
         let angle = c.max_angle.map(|a| format!(" --max-angle {a}")).unwrap_or_default();
-        let line = format!("{} {limits}{angle} {RULE}", place(metres(*at), put(*normal)));
+        let line = format!("{} {limits}{angle}", place(metres(*at), put(*normal)));
         // A place on an edge has no normal; the program refuses it.
         let Ok(out) = w.run(&line) else { continue };
         let name = string(&list(field(&out, "outputs"))[0]).to_owned();
@@ -990,90 +996,89 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
     let names: Vec<&str> = asked.iter().map(|a| a.0.as_str()).collect();
     // A scan that the program refuses to read, for too few normals, gives no decision.
     let Ok(report) = w.run(&format!("{EVALUATE} {} --actual {actual}{aligned}", names.join(" "))) else {
-        *reasons.entry("refused".into()).or_default() += asked.len();
-        return Tally { good: if set.good { asked.len() } else { 0 }, ..t };
+        return t;
     };
     for (row, (_, at, normal)) in list(field(&report, "points")).iter().zip(&asked) {
-        let off = c.solid.distance(*at);
-        // Outside the material some is missing.
-        let allowed = if off > 0. { -lower } else { upper };
         let most = if set.kind == TWO_SCANNERS { WORSE } else { sigma(*at).max(noise) };
         let pose = if set.kind == WITHIN { declared } else { 0. };
-        let bad = off.abs() > allowed + pose + 4. * most + 0.002;
-        let called_good = string(field(row, "decision")) == "CONFORMS";
-        if set.good && !bad {
-            note(set, &c.nominal, c.half, radius, (*at, *normal), row, [lower, upper], reasons);
-        }
-        if bad && set.kind >= WITHIN {
-            let why = if let fid_canon::CValue::Str(s) = field(row, "reason") { s.as_str() } else { "decided" };
-            let said = string(field(row, "decision"));
-            *reasons.entry(format!("bad {} | {said} {why}", KINDS[set.kind])).or_default() += 1;
-        }
-        if bad {
-            t.bad += 1;
-        } else if set.good {
-            t.good += 1;
-            t.decided += usize::from(called_good);
-            if !called_good {
-                let why = if let fid_canon::CValue::Str(s) = field(row, "reason") { s.as_str() } else { "none" };
-                *reasons.entry(why.to_owned()).or_default() += 1;
-            }
-        }
-        if bad && called_good {
-            // What the scanner saw from this side where the surface should be.
-            let through = everything.iter().filter(|h| {
-                let v = add(h.at, *at, -1.);
-                let along = dot(v, *normal);
-                dot(v, v) - along * along < off * off && dot(h.normal, *normal) > 0. && along < lower
-            });
-            let through = through.count();
-            // What it saw of the fault anywhere in the search radius: points of the part that are out of the limits
-            // of this place from every face, and do not face away from it.
-            let aside = everything.iter().filter(|h| {
-                let v = add(h.at, *at, -1.);
-                let along = dot(v, *normal);
-                let d = flat(&c.nominal, [h.at[0], h.at[2]]);
-                dot(v, v) - along * along < radius * radius
-                    && dot(h.normal, *normal) > -0.5
-                    && c.solid.distance(h.at).abs() < 0.3
-                    && !(lower - 3. * most..=upper + 3. * most).contains(&d)
-            });
-            let aside = aside.count();
-            if through > 0 {
-                t.shown += 1;
-            } else if aside > 0 {
-                t.aside += 1;
-            } else {
-                t.unseen += 1;
-            }
-            if show && std::env::var("HUNT_ONE").is_ok() {
-                for h in &everything {
-                    let v = add(h.at, *at, -1.);
-                    let along = dot(v, *normal);
-                    let beside = (dot(v, v) - along * along).max(0.).sqrt();
-                    if beside < 1.5 * off.abs() {
-                        println!(
-                            "   point beside {beside:.3} height {along:.3} normal along {:.2} at {:.3?} normal {:.2?}, \
-                             {:.3} from the nominal",
-                            dot(h.normal, *normal),
-                            h.at,
-                            h.normal,
-                            flat(&c.nominal, [h.at[0], h.at[2]])
-                        );
-                    }
+        let margin = pose + 4. * most + 0.002;
+        let bad_by = |q: V3| {
+            let off = c.solid.distance(q);
+            // Outside the material some is missing.
+            let allowed = if off > 0. { -lower } else { upper };
+            (off.abs() > allowed + margin).then_some(off.abs())
+        };
+        let told = Told::of(row);
+        let Some(off) = bad_by(*at) else {
+            if set.good {
+                t.good += 1;
+                t.value_out += usize::from(told.value.is_some_and(|v| !(lower..=upper).contains(&v)));
+                t.outside += usize::from(told.outside > 0.);
+                if show && told.outside > 0. {
+                    println!(
+                        "SAID OF A GOOD PLACE {} | {} | {:?} seed {seed}: at {at:.3?} normal {normal:.2?}: {} {:?} {:?}",
+                        KINDS[set.kind],
+                        FORMS[set.form],
+                        set.lay,
+                        string(field(field(row, "statement"), "text")),
+                        field(field(field(row, "statement"), "this_face"), "worst"),
+                        field(row, "speaks_against")
+                    );
+                }
+                t.unclear += usize::from(told.unclear > 0.);
+                t.nothing += usize::from(told.value.is_none());
+                for by in [KINDS[set.kind].to_owned(), FORMS[set.form].to_owned(), format!("{:?}", set.lay)] {
+                    sizes.entry(by).or_default().push(told.could_miss.unwrap_or(f64::INFINITY) / step);
                 }
             }
+            continue;
+        };
+        t.bad += 1;
+        // A pose or a pass that is wrong by more than anybody said is not in the claim.
+        if matches!(KINDS[set.kind], "two passes that do not fit" | "a part that fits two ways") || set.kind == BEYOND {
+            continue;
+        }
+        // How far around the place every spot of the face is bad, and what the distance of the solid allows.
+        let along = [normal[2], 0., 0. - normal[0]];
+        let wide = (0..24)
+            .map(|k| {
+                let a = std::f64::consts::TAU * f64::from(k) / 24.;
+                (1..=60)
+                    .map(|i| 0.05 * step * f64::from(i))
+                    .find(|r| {
+                        let q = add(add(*at, along, r * a.cos()), [0., 1., 0.], r * a.sin());
+                        q[1].abs() >= c.half
+                            || edge_normal(&c.nominal, [q[0], q[2]], 0.).is_none()
+                            || bad_by(q).is_none()
+                    })
+                    .map_or(3. * step, |r| r - 0.05 * step)
+            })
+            .fold(f64::INFINITY, f64::min);
+        let limit = (0. - lower).max(upper);
+        // The solid is no nearer than `off`, so no point within the limits of this level is nearer beside the line than
+        // this. Beyond the end of the face the nominal can lie at another level, where that says nothing.
+        let end = (1..=60)
+            .map(|i| 0.05 * step * f64::from(i))
+            .find(|r| edge_normal(&c.nominal, [at[0], at[2]], *r).is_none())
+            .map_or(3. * step, |r| r - 0.05 * step);
+        let empty = ((off - margin).powi(2) - limit * limit).max(0.).sqrt().min(end);
+        // The points and, for a registered scan, its pose are a little off beside the line as well.
+        let slack = 2. * (margin + if set.kind == REGISTERED { 0.02 } else { 0. });
+        let defect = (2. * wide.max(empty) - slack).min(2. * radius);
+        t.tested += usize::from(defect > step);
+        if told.could_miss.is_some_and(|size| size < defect) {
+            t.small += 1;
+            let silent = told.outside == 0. && told.unclear == 0.;
+            t.silent += usize::from(silent);
             if show {
                 println!(
-                    "CALLED GOOD {} | {} | {:?} seed {seed}: at {at:.3?} normal {normal:.2?}, {off:.3} mm off, limits \
-                     {lower:.3} to {upper:.3}, radius {radius:.2}, spacing {step:.3}, noise {noise}, {through} points \
-                     seen through and {aside} beside, value {:?}, widest gap {:?}, not judged {:?}",
+                    "HIDDEN {} | {} | {:?} seed {seed} silent {silent}: at {at:.3?} normal {normal:.2?}, {off:.3} mm \
+                     off, limits {lower:.3} to {upper:.3}, radius {radius:.2}, spacing {step:.3}, noise {noise}, \
+                     defect {defect:.3}: {}",
                     KINDS[set.kind],
                     FORMS[set.form],
                     set.lay,
-                    field(row, "value"),
-                    field(field(row, "points_outside"), "widest_gap_allowed"),
-                    field(field(row, "points_outside"), "not_judged")
+                    string(field(field(row, "statement"), "text"))
                 );
             }
         }
@@ -1081,57 +1086,27 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
     t
 }
 
-/// What is said against a good place, whatever else is said, by kind, form and lay, and whether an edge of the
-/// part lies within the search radius.
-#[allow(clippy::too_many_arguments)]
-fn note(
-    set: &Setting,
-    nominal: &Profile,
-    half: f64,
-    radius: f64,
-    (at, _): (V3, V3),
-    row: &fid_canon::CValue,
-    [lower, upper]: [f64; 2],
-    said: &mut BTreeMap<String, usize>,
-) {
-    use fid_canon::CValue as V;
-    // A corner of the profile, not a facet of a curve.
-    let corner = nominal.iter().any(|r| {
-        (0..r.len()).any(|i| {
-            let (a, b, c) = (r[(i + r.len() - 1) % r.len()], r[i], r[(i + 1) % r.len()]);
-            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
-            let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs();
-            turn > 0.35 && (at[0] - b[0]).hypot(at[2] - b[1]) < radius
-        })
-    });
-    let edge = if corner || half - at[1].abs() < radius { "edge near" } else { "no edge near" };
-    let outside = field(row, "points_outside");
-    let mut against = vec!["all"];
-    if let V::Num(v) = field(row, "value") {
-        if !(lower * MM..=upper * MM).contains(v) {
-            against.push("value outside");
+/// What a result tells of a place, in millimetres.
+struct Told {
+    value: Option<f64>,
+    outside: f64,
+    unclear: f64,
+    could_miss: Option<f64>,
+}
+impl Told {
+    fn of(row: &fid_canon::CValue) -> Told {
+        use fid_canon::CValue as V;
+        let number = |v: &V| if let V::Num(x) = v { Some(*x) } else { None };
+        let said = field(row, "statement");
+        for word in ["conform", "good", "passed", "CONFORM"] {
+            assert!(!string(field(said, "text")).contains(word), "{said:?}");
         }
-    }
-    if let V::Obj(o) = outside {
-        if matches!(o["count"], V::Num(n) if n > 0.) {
-            against.push("points outside");
-            let far = |w: &V| matches!(field(w, "deviation"), V::Num(d) if d.abs() > 0.5 * MM);
-            let far = list(&o["worst"]).iter().any(far);
-            against.push(if far { "points outside, by more than 0.5 mm" } else { "points outside, all by less" });
-        }
-        if !matches!(o["swapped"], V::Null) {
-            against.push("swapped");
-        }
-        if o["side_guessed"] == V::Bool(true) {
-            against.push("side guessed");
-        }
-        if o["gap"] == V::Bool(true) {
-            against.push("gap");
-        }
-    }
-    for what in against {
-        for by in [edge.to_owned(), KINDS[set.kind].into(), FORMS[set.form].into(), format!("{:?}", set.lay)] {
-            *said.entry(format!("{by} | {what}")).or_default() += 1;
+        assert_eq!(string(field(row, "decision")), "NOT_DECIDABLE");
+        Told {
+            value: number(field(row, "value")).map(|v| v / MM),
+            outside: number(field(field(said, "this_face"), "outside_limits")).unwrap(),
+            unclear: number(field(field(said, "unclear"), "count")).unwrap(),
+            could_miss: number(field(said, "could_miss")).map(|v| v / MM),
         }
     }
 }
@@ -1146,17 +1121,17 @@ fn lay_of(seed: u64) -> Lay {
     Dice(seed ^ 77).of(&LAYS)
 }
 
-/// Rounds of every kind in every form on several threads: what was found by kind and by form.
-fn hunt(seed: u64, rounds: u64, good: bool, show: bool) -> [Vec<Tally>; 3] {
+/// Rounds of every kind in every form on several threads: what was found by kind, by form and by lay.
+/// `few` takes each kind in one form only.
+fn hunt(seed: u64, rounds: u64, good: bool, show: bool, few: bool) -> Tally {
     let only = std::env::var("HUNT_KIND").ok().and_then(|v| v.parse::<usize>().ok());
     let from = chosen("HUNT_FROM", 0) as usize;
     let jobs: Vec<(usize, usize, u64)> = (0..rounds)
         .flat_map(|r| (0..KINDS.len()).flat_map(move |k| (0..FORMS.len()).map(move |f| (k, f, r))))
-        .filter(|(k, _, _)| only.is_none_or(|o| o == *k) && *k >= from)
+        .filter(|(k, f, _)| only.is_none_or(|o| o == *k) && *k >= from && (!few || *f == *k % FORMS.len()))
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let sums = std::sync::Mutex::new([KINDS.len(), FORMS.len(), LAYS.len()].map(|n| vec![Tally::default(); n]));
-    let reasons = std::sync::Mutex::new(BTreeMap::new());
+    let found = std::sync::Mutex::new((BTreeMap::<String, Tally>::new(), BTreeMap::<String, Vec<f64>>::new()));
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
@@ -1165,59 +1140,72 @@ fn hunt(seed: u64, rounds: u64, good: bool, show: bool) -> [Vec<Tally>; 3] {
                     let own =
                         seed ^ (round << 24 | (kind as u64) << 8 | form as u64).wrapping_mul(0x9e37_79b9_97f4_a7c5);
                     let lay = lay_of(own);
-                    let mut why = BTreeMap::new();
-                    let t = trial(&Setting { kind, good, form, lay }, own, show, &mut why);
-                    let mut sums = sums.lock().unwrap();
-                    let [kinds, forms, lays] = &mut *sums;
-                    let how = LAYS.iter().position(|l| *l == lay).unwrap();
-                    for into in [&mut kinds[kind], &mut forms[form], &mut lays[how]] {
+                    let mut sizes = BTreeMap::new();
+                    let t = trial(&Setting { kind, good, form, lay }, own, show, &mut sizes);
+                    let mut found = found.lock().unwrap();
+                    for by in ["all".to_owned(), KINDS[kind].into(), FORMS[form].into(), format!("{lay:?}")] {
+                        let into = found.0.entry(by).or_default();
                         into.bad += t.bad;
-                        into.shown += t.shown;
-                        into.aside += t.aside;
-                        into.unseen += t.unseen;
+                        into.tested += t.tested;
+                        into.small += t.small;
+                        into.silent += t.silent;
                         into.good += t.good;
-                        into.decided += t.decided;
+                        into.value_out += t.value_out;
+                        into.outside += t.outside;
+                        into.unclear += t.unclear;
+                        into.nothing += t.nothing;
                     }
-                    for (k, n) in why {
-                        *reasons.lock().unwrap().entry(k).or_insert(0usize) += n;
+                    for (k, v) in sizes {
+                        found.1.entry("all".into()).or_default().extend(&v);
+                        found.1.entry(k).or_default().extend(v);
                     }
                 }
             });
         }
     });
-    let sums = sums.into_inner().unwrap();
+    let (sums, sizes) = found.into_inner().unwrap();
     println!("seed {seed}, {rounds} rounds, good parts {good}, {} parts", jobs.len());
-    let lays = LAYS.map(|l| format!("{l:?}"));
-    for (names, all) in [KINDS.to_vec(), FORMS.to_vec(), lays.iter().map(String::as_str).collect()].iter().zip(&sums) {
-        names.iter().zip(all).for_each(|(name, t)| println!("{name}: {t:?}"));
+    sums.iter().for_each(|(name, t)| println!("{name}: {t:?}"));
+    for (name, mut v) in sizes {
+        v.sort_by(f64::total_cmp);
+        let at = |p: f64| v[(p * (v.len() - 1) as f64) as usize];
+        println!(
+            "could miss, in spacings, {name}: half {:.2}, nine of ten {:.2}, most {:.2}",
+            at(0.5),
+            at(0.9),
+            at(1.)
+        );
     }
-    let (said, why): (BTreeMap<String, usize>, BTreeMap<String, usize>) =
-        reasons.into_inner().unwrap().into_iter().partition(|(k, _)| k.contains(" | "));
-    println!("why good places are not decided: {why:?}");
-    said.iter().for_each(|(k, n)| println!("said: {k}: {n}"));
-    sums
+    sums["all"]
 }
 
-/// The kinds of fault that the long search never found called good, one part of each. The kinds that it did find
-/// have their examples below, which fail and are not in the normal run.
+/// One part of every kind: no defect is larger than the statement says.
 #[test]
-fn a_few_bad_parts_are_not_called_good() {
-    let mut bad = 0;
-    for (n, name) in ["shifted step", "broken rib", "chamfer too large", "dented sheet"].iter().enumerate() {
-        let kind = KINDS.iter().position(|k| k == name).unwrap();
-        let seed = 4242 + n as u64;
-        let set = Setting { kind, good: false, form: n % FORMS.len(), lay: lay_of(seed) };
+fn no_defect_is_larger_than_the_statement_says() {
+    let t = hunt(77, 1, false, true, true);
+    assert_eq!((t.small, t.silent), (0, 0), "{t:?}");
+    assert!(t.tested > 200, "{t:?}");
+}
+
+/// The parts by which this search brought down the rules that once said CONFORMS: a crack over a table, a hole in a
+/// lid, a short edge of a casting, a nick whose wall was measured.
+#[test]
+fn the_defects_that_were_once_called_good_show() {
+    let once = [(8, 13_532_697_578_801_402_385), (14, 8_923_899_836_859_546_641)];
+    let (mut bad, mut hidden) = (0, 0);
+    for (kind, seed) in once.into_iter().chain((0..4).flat_map(|k| [(2, 100 + k), (4, 200 + k)])) {
+        let set = Setting { kind, good: false, form: 0, lay: lay_of(seed) };
         let t = trial(&set, seed, true, &mut BTreeMap::new());
-        assert_eq!((t.shown, t.aside, t.unseen), (0, 0, 0), "{name}");
-        bad += t.bad;
+        (bad, hidden) = (bad + t.bad, hidden + t.small);
     }
-    assert!(bad > 40, "{bad}");
+    assert!(bad > 100 && hidden == 0, "{bad} {hidden}");
 }
 
 #[test]
 #[ignore = "a long search; run with --release"]
-fn search_for_bad_places_called_good() {
-    hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), false, true);
+fn search_for_hidden_defects() {
+    let t = hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), false, true, false);
+    assert_eq!((t.small, t.silent), (0, 0), "{t:?}");
 }
 
 /// One part again: `HUNT_ONE=kind,form,seed`, as a long run names it.
@@ -1232,128 +1220,7 @@ fn one_part_again() {
 
 #[test]
 #[ignore = "a long search; run with --release"]
-fn how_many_good_places_are_decided() {
-    hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), true, false);
-}
-
-// ------------------------------------------------------------------ the smallest examples
-
-/// A regular scan without a turn: what the rules say of `places`, each with its reason or `CONFORMS`.
-struct Plain {
-    nominal: Profile,
-    solid: Solid,
-    table: Option<f64>,
-    views: Vec<V3>,
-    step: f64,
-    limit: f64,
-    radius: f64,
-    max_angle: f64,
-}
-impl Plain {
-    fn new(nominal: Profile, solid: Profile) -> Plain {
-        Plain {
-            nominal,
-            solid: Solid { profile: solid, half: 5., cut: Vec::new(), added: Vec::new() },
-            table: None,
-            views: vec![[0., 0., 1.], [0., 0., -1.]],
-            step: 0.2,
-            limit: 0.1,
-            radius: 1.5,
-            max_angle: std::f64::consts::FRAC_PI_4,
-        }
-    }
-    fn says(&self, places: &[(V3, V3)]) -> Vec<String> {
-        let mut dice = Dice(5);
-        let sigma: Sigma = Box::new(|_| 0.002);
-        let look = |w: &V3, dice: &mut Dice| look(&self.solid, self.table, *w, self.step, Lay::Grid(0.), &sigma, dice);
-        let seen: Vec<View> = self.views.iter().map(|w| look(w, &mut dice)).collect();
-        let hits = fused(&seen, 0.8 * self.step);
-        let at: Vec<V3> = hits.iter().map(|h| h.at.map(|x| x * MM)).collect();
-        let normals: Vec<V3> = hits.iter().map(|h| h.normal).collect();
-        let mut p = Project::default();
-        p.elements.insert(id(1), drawn(&self.nominal, self.solid.half, &|q| q));
-        p.elements.insert(id(2), oriented(&at, &normals));
-        let mut w = World::new(p);
-        let mut names = Vec::new();
-        for (at, normal) in places {
-            let limits = format!("--upper {}mm --lower -{}mm", self.limit, self.limit);
-            let line = format!(
-                "{} {limits} --search-radius {}mm --max-angle {} {RULE}",
-                place(at.map(|x| x * MM), *normal),
-                self.radius,
-                self.max_angle
-            );
-            names.push(w.create(&line).remove(0));
-            w.declare(&names[names.len() - 1], 1e-6);
-        }
-        let report = w.run(&format!("{EVALUATE} {} --actual {}", names.join(" "), id(2))).unwrap();
-        let mut out = Vec::new();
-        for (row, (at, _)) in list(field(&report, "points")).iter().zip(places) {
-            let said = string(field(row, "decision"));
-            let why = if let fid_canon::CValue::Str(s) = field(row, "reason") { s } else { "" };
-            println!("{at:?}, {:.3} mm off: {said} {why} {:?}", self.solid.distance(*at), field(row, "points_outside"));
-            out.push(if why.is_empty() { said.to_owned() } else { why.to_owned() });
-        }
-        out
-    }
-}
-const UP: V3 = [0., 0., 1.];
-
-/// Finding 1: the table was measured through a crack 0.44 mm wide and 4 mm long; the places are in its middle.
-#[test]
-#[ignore = "fails: finding 1 of the search"]
-fn a_crack_through_which_the_table_was_measured_is_not_good() {
-    let mut s = Plain::new(rect(4.5, 2.), rect(4.5, 2.));
-    s.table = Some(-12.);
-    s.solid.cut.push(Body::Brick([0.07, 0., 0.], [0.22, 2., 9.], 0., 0.));
-    let said = s.says(&[([0.07, 0.03, 0.], UP), ([0.07, 0.9, 0.], UP), ([0.07, -0.9, 0.], UP)]);
-    assert!(said.iter().all(|s| s != "CONFORMS"), "{said:?}");
-}
-
-/// Finding 2: one hole of 0.44 mm in the lid of a housing, through which its floor was measured.
-#[test]
-#[ignore = "fails: finding 2 of the search"]
-fn a_hole_through_which_the_floor_was_measured_is_not_good() {
-    let mut nominal = rect(5., 6.);
-    nominal.push(vec![[-4., -1.], [4., -1.], [4., -5.], [-4., -5.]]);
-    let mut s = Plain::new(nominal.clone(), nominal);
-    s.solid.cut.push(Body::Rod([0.07, 0.05, 0.], UP, 0.22, 1.1));
-    // It stands on its bottom.
-    s.views = vec![UP];
-    let said = s.says(&[([0.07, 0.05, 0.], UP), ([0.08, 0.06, 0.], UP)]);
-    assert!(said.iter().all(|s| s != "CONFORMS"), "{said:?}");
-}
-
-/// Finding 3: a machined face of a rough casting ends about 0.12 mm short, with limits of 0.05 mm, and 80 points
-/// show the side there. The noise of the rough faces allows a point to be so far off its face, whatever the
-/// tolerance is. This is a part of the long search, by its seed.
-#[test]
-#[ignore = "fails: finding 3 of the search"]
-fn a_short_edge_of_a_casting_is_not_good() {
-    let seed = 13_532_697_578_801_402_385;
-    let t = trial(&Setting { kind: 8, good: false, form: 0, lay: lay_of(seed) }, seed, true, &mut BTreeMap::new());
-    assert!(t.bad > 0 && t.aside == 0, "{t:?}");
-}
-
-/// Finding 4: with an angle of 180 degrees, which the program accepts, the bottom of a dent that ends at the
-/// other face counts as a good point of this one.
-#[test]
-#[ignore = "fails: finding 4 of the search"]
-fn a_dent_is_not_good_at_a_wide_angle() {
-    let mut s = Plain::new(rect(4.5, 1.), rect(4.5, 1.));
-    s.solid.cut.push(Body::Rod([0.07, 0.05, 0.], UP, 0.25, 0.95));
-    s.max_angle = std::f64::consts::PI;
-    let said = s.says(&[([0.07, 0.05, 0.], UP), ([0.1, 0.1, 0.], UP)]);
-    assert!(said.iter().all(|s| s != "CONFORMS"), "{said:?}");
-}
-
-/// Finding 5: a nick in a thin edge, whose wall was measured. Its points are of no face, and they are judged by
-/// their height above the place alone, which in a thin edge is always small. A part of
-/// the long search, by its seed.
-#[test]
-#[ignore = "fails: finding 5 of the search"]
-fn a_nick_whose_wall_was_measured_is_not_good() {
-    let seed = 8_923_899_836_859_546_641;
-    let t = trial(&Setting { kind: 14, good: false, form: 0, lay: lay_of(seed) }, seed, true, &mut BTreeMap::new());
-    assert!(t.bad > 0 && t.aside == 0, "{t:?}");
+fn what_is_said_of_good_places() {
+    let t = hunt(chosen("HUNT_SEED", 1), chosen("HUNT_ROUNDS", 4), true, true, false);
+    assert!(200 * t.outside <= t.good, "{t:?}");
 }

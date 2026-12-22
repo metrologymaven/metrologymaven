@@ -101,7 +101,7 @@ fid align run-bestfit --measured <scan> --reference <nominal> --parent <alignmen
 fid align set-active --alignment <best fit>
 ```
 
-`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right.
+`run-prealign` brings the scan near the nominal. If its `status` in `fid align list-alignments` is `ambiguous`, the part fits in more than one way, as a box does. Run it again with `--candidate-index` and the `rank` of the candidate that is right. To find it, look at `t` under `transform`: it is how far the candidate moves the origin of the scan, in metres. If the scan lay nearly where the nominal is, the right candidate has a small `t` and the others one of about the size of the part. This does not help when the origin is in the middle of the part or the scan lay somewhere else. Then say what you know: with `--up` and `--up-tolerance` which side was on top, and with `--allowed-axes` about which axes the part was turned. If two candidates are still left, take one, run the comparison, and check on a place that you know, such as a mark or a hole; if it is on the wrong side, take the other.
 
 ```sh
 fid compare surface-cad --actual <scan> --nominal <nominal> --method normal --max-distance 2mm --max-angle 45deg
@@ -110,7 +110,25 @@ fid compare extreme-search --field <comparison> --count 1 --separation 5mm
 fid compare point-add-labels-extremes --extremes <extremes>
 ```
 
-Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. To look at a place of your choice, give its position on the nominal, the direction out of the material and the limits. Write each of the three numbers with the name of the flag:
+
+```sh
+fid compare point-create --nominal <nominal> --position 15mm --position 15mm --position 20mm --direction 0 --direction 0 --direction 1 --search-radius 6mm --lower -0.1mm --upper 0.1mm --name Top
+fid compare point-evaluate --points <point> --actual <scan>
+```
+
+`comparison` says whether the value lies within the limits. `statement` says in words what was measured there: how many points of the face lie within and outside the limits, how many the program cannot attribute, and how large a defect could have been missed, for example "All 212 measured points of this face are within the limits. A defect smaller than about 0.6 mm could be missed." This is no decision that the part is good: a scan samples a surface, and nobody knows what lies between its points. `speaks_against` lists why not to rely on the value. To miss less, scan with points closer together.
+
+A report has the comparison and the places:
+
+```sh
+fid report apply-template --template tmpl:deviation-summary --title "First scan"
+fid report export-pdf --resolved <report_id> --root root:work --name first-scan.pdf
+```
+
+The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, this statement and what speaks against the value.
+
+Results are in metres. `--help` after each command says what it needs and what to do with what it made.
 
 ## 4. Undo and check
 

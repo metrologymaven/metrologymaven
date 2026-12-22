@@ -5,7 +5,6 @@ use fid_gdt::chars::model::{
     CharacteristicInput, CharacteristicKind, Definition, ExtKind, ExtOwner, Extension, Payload, Text,
 };
 use fid_geo_types::FrameRef;
-use fid_kdec::RuleRef;
 use fid_num::kdec::Decimal;
 use fid_scan_cmd::{Element, FieldPlace, Probe};
 use std::f64::consts::PI;
@@ -14,6 +13,9 @@ use std::f64::consts::PI;
 const VERSION: &str = "1.0.0";
 /// Default of `max_angle`: 45 degrees [unverified: a choice of this program].
 const MAX_ANGLE: f64 = 0.25 * PI;
+/// The largest `max_angle`, 60 degrees: with a wider one the wall of a hole would count as the face [unverified: a
+/// choice of this program].
+const WIDEST_ANGLE: f64 = PI / 3. + 1e-9;
 /// How far a point may be from its nominal once it is made, in metres.
 pub(crate) const ON_NOMINAL: f64 = 1e-8;
 /// Default of `snap`, as for labels.
@@ -84,14 +86,13 @@ pub enum Source {
     Thickness { field: Uuid, digest: Digest, point: u64 },
 }
 
-/// A comparison point: what it reads, its tolerances in metres and the decision rule bound to it.
+/// A comparison point: what it reads and its limits in metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Point {
     pub source: Source,
     pub position: [f64; 3],
     pub lower: f64,
     pub upper: f64,
-    pub decision_rule: Option<RuleRef>,
 }
 
 fn element((id, digest): &(Uuid, Digest)) -> CValue {
@@ -105,7 +106,7 @@ fn is_unit(d: &[f64; 3]) -> bool {
     (d.iter().map(|x| x * x).sum::<f64>() - 1.).abs() <= 2. * UNIT_TOL
 }
 fn probe_ok(p: &Probe) -> bool {
-    p.search_radius > 0. && (0. ..=PI).contains(&p.max_angle)
+    p.search_radius > 0. && (0. ..=WIDEST_ANGLE).contains(&p.max_angle)
 }
 fn three(v: Vec<f64>, name: &'static str) -> Result<[f64; 3]> {
     v.try_into().map_err(|_| Error::Parameter(name))
@@ -157,7 +158,6 @@ impl Point {
             ]),
         };
         obj([
-            ("decision_rule", self.decision_rule.as_ref().map_or(CValue::Null, |r| text(&r.to_string()))),
             ("lower", CValue::Num(self.lower)),
             ("position", numbers(&self.position)),
             ("source", source),
@@ -233,13 +233,8 @@ impl Point {
                 return None;
             }
         }
-        let decision_rule = match m.get("decision_rule")? {
-            CValue::Null => None,
-            CValue::Str(r) => Some(RuleRef::parse(r).ok()?),
-            _ => return None,
-        };
         let (lower, upper) = (num(m.get("lower"))?, num(m.get("upper"))?);
-        (upper > lower).then_some(Point { source, position, lower, upper, decision_rule })
+        (upper > lower).then_some(Point { source, position, lower, upper })
     }
 
     fn input(&self, name: Option<&str>) -> Result<CharacteristicInput> {
@@ -292,16 +287,7 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
     }
     decimal(lower)?;
     decimal(upper)?;
-    let decision_rule = match a.string("decision_rule") {
-        Ok(r) => {
-            let r = RuleRef::parse(r).map_err(|e| Error::Decision(e.to_string()))?;
-            // Refuse now what could not be run later.
-            eval::rule(&r)?;
-            Some(r)
-        }
-        Err(_) => None,
-    };
-    let point = |source, position| Point { source, position, lower, upper, decision_rule: decision_rule.clone() };
+    let point = |source, position| Point { source, position, lower, upper };
     let mut inputs = Vec::new();
     let mut offset = None;
     let points = if spec.id == EDGE_POINTS.id {
@@ -401,6 +387,9 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
         let search_radius = a.num("search_radius")?;
         let max_angle = if a.has("max_angle") { a.num("max_angle")? } else { MAX_ANGLE };
         let probe = Probe { position, direction, search_radius, max_angle };
+        if !(0. ..=WIDEST_ANGLE).contains(&max_angle) {
+            return Err(Error::Parameter("max_angle, which goes from 0 to 60 degrees"));
+        }
         if !probe_ok(&probe) {
             return Err(Error::Parameter("search_radius"));
         }
@@ -411,5 +400,5 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
     }
     let name = a.string("name").ok();
     let points = points.iter().map(|q| q.input(name)).collect::<Result<_>>()?;
-    Ok(Planned { plan: a.string("plan")?.to_owned(), points, inputs, offset })
+    Ok(Planned { plan: a.string("plan").unwrap_or(DEFAULT_PLAN).to_owned(), points, inputs, offset })
 }

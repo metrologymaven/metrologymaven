@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
-fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
+pub(super) fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
     let Some(metres) = metres else { return Ok("none, because no point was compared".to_owned()) };
     let spec = FormatSpec {
         formatter: FormatterId::LENGTH_V1,
@@ -95,11 +95,13 @@ pub(super) fn read(
     view: &dyn StateView,
     tree: &Tree,
     stop: &CancelToken,
+    points: &mut super::places::Points,
 ) -> Result<Vec<Facts>, BusError> {
     let state = host.snapshot(view, stop).map_err(|e| match e {
         HandlerError::Refused(e) => e,
         _ => bad("the scans of the project cannot be read"),
     })?;
+    points.fill(&state.project);
     let elements = &state.project.elements;
     let fields = elements.values().filter_map(|element| match element {
         Element::Field { actual, field } => Some(facts(actual, field, elements, tree)),

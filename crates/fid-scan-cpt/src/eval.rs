@@ -1,4 +1,5 @@
-//! Evaluation: value, uncertainty, decision and the record of every point.
+//! Evaluation: value, uncertainty, statement and the record of every point.
+use super::against::{self, Before};
 use super::*;
 use fid_gdt::chars::dprof::Branch;
 use fid_gdt::chars::interp::{requires_provisional_label, Interpreted};
@@ -9,12 +10,9 @@ use fid_gdt::chars::record::{
 };
 use fid_gdt::resolve::{resolve_chain, CharacteristicRef, CHAR_SCHEMA};
 use fid_gps::resolve::Resolution;
-use fid_kdec::eval::DEFAULT_WARN_RATIO;
-use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, Outcome, RuleId, RuleRef, Tolerance};
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
-use fid_num::kdec::Decimal;
 use fid_scan_cmd::trace::{named, origins, Trace};
-use fid_scan_cmd::{Allowed, Displacement, Element, Excluded, Outside, Record};
+use fid_scan_cmd::{Allowed, Around, Displacement, Element, Excluded, Record, Told};
 
 const UNIT: &str = "si:m";
 /// What the displacement of a point covers and what it does not.
@@ -22,80 +20,16 @@ const DISPLACEMENT_IS: &str = "the most that steps of this project after the sca
      noise and error of the scan itself are not in it and belong to the uncertainty";
 /// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
 const EDGE_ALGORITHM: &str = "scan.edge.edev@1.0.0";
-/// The part of the tolerance width that the uncertainty of a pose may be for a decision [unverified:
-/// provisional, `SCAN.CMP.CPT`].
-const SMALL: f64 = 0.1;
-/// So many measured points must be left at a place where some were left out, and as many as those
+/// The part of the width between the limits that the uncertainty of a pose may have without a word
 /// [unverified: provisional, `SCAN.CMP.CPT`].
-const ENOUGH: u64 = 3;
-/// What helps where data was changed that cannot be followed.
-const HELP_WHOLE: &str =
-    "a thickness and an edge are decided only on data that no step of this project moved, removed \
-     or cut: use a mesh that was imported, or compare the original cloud at places on the surface";
-/// What helps where points far from the nominal cannot be attributed.
-const HELP_FAR: &str =
-    "points below the part, such as those of a table, have to be excluded by name, or use a nominal \
-     with two sides";
-
-/// What helps where the shape was changed.
-const HELP_SHAPE: &str =
-    "compare the cloud before it was meshed, smoothed or thinned, or repeat that step with smaller cells or a \
-     smaller deviation";
-/// What helps where the face was not measured all around the place.
-const HELP_GAP: &str =
-    "the scan has no points of this face at the place, or a gap beside it wider than widest_gap_allowed, which \
-     follows the distance between the points and is at most 1 mm; a mesh across a gap is no measurement. Scan the place again or more densely, or compare the scan before points \
-     were removed";
-/// What helps while the program decides no place of a scan.
-const HELP_NOT_RELEASED: &str =
-    "not decided: decisions on scans are not released yet. comparison says whether the value lies within the \
-     limits, which is no decision; points_outside, displacement and speaks_against say what was measured around it";
-/// What a comparison of a value with its limits is.
-const COMPARISON_IS: &str = "a comparison of the value with the limits, not a decision";
-/// What helps where another face is near and the sides of the points were guessed, with the commands for each
-/// scan that has no measured normals.
-fn help_side(project: &Project, actual: Option<Uuid>) -> String {
-    let mut out = String::from(
-        "the program guessed which side the points are on, and here that proves nothing: another face is within reach, \
-         or the points lie so irregularly that a missing one would not show. Import the mesh that the software of the \
-         scanner makes, or a cloud file with normals; meshing the cloud here does not help. Or give the position of \
-         the scanner",
-    );
-    let scans = actual.and_then(|id| project.measured(id).ok()).unwrap_or_default();
-    let bare = scans
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| project.cloud(**id).is_ok_and(|c| c.sparse.is_none() && c.data.attributes().normal.is_none()));
-    let commands: Vec<String> = bare
-        .take(NAMED_SCANS)
-        .map(|id| {
-            format!(
-                "fid cloud estimate-normals --cloud {id} --k 12 ; fid cloud orient-normals --cloud NEW --mode \
-                 sensor_origin --origin X,Y,Z"
-            )
-        })
-        .collect();
-    if !commands.is_empty() {
-        out.push_str(&format!(
-            ", for each scan before scans are merged: {}. NEW is the element that the first command makes, X,Y,Z the \
-             position in metres in the frame of that scan",
-            commands.join(" ; ")
-        ));
-    }
-    out
-}
-/// Most scans whose commands are written out.
-const NAMED_SCANS: usize = 8;
-/// What helps where a point can have come from this face to another.
-const HELP_SWAPPED: &str =
-    "look at the points that points_outside.swapped names: each lies on another face where this one has a hole. If \
-     it is an outlier, exclude it by name with a reason; else scan the place again, or give the position of the \
-     scanner with cloud orient-normals --origin";
+const SMALL: f64 = 0.1;
 
 pub(crate) struct Item {
     pub char: CharId,
     /// The element that holds the latest result: the characteristic's own ID.
     pub element: Uuid,
+    /// The name a person gave the point.
+    pub name: Option<String>,
     pub position: [f64; 3],
     /// The frame of the position; `None` when the element it is of is gone.
     pub frame: Option<fid_geo_types::FrameRef>,
@@ -107,19 +41,15 @@ pub(crate) struct Item {
     /// All but the journal entry.
     pub record: Option<ResultRecordBuilder<Interpreted>>,
     pub outcome: String,
-    pub reason: Option<String>,
-    /// While decisions are not released: the reason that would have withheld this one anyway.
-    pub against: Option<String>,
+    pub reason: String,
     /// The record with an empty journal entry.
     pub trial: Option<ResultRecord>,
     /// How far earlier steps displaced the measured surface at the point.
     pub displaced: Displacement,
-    /// The measured points beside it that are outside its tolerance; `None` where nobody looked.
-    pub outside: Option<Outside>,
+    /// What was measured around it, and what speaks against relying on the value.
+    pub told: Told,
     /// Those of them that were left out by name.
     pub left_out: Option<LeftOut>,
-    /// What a user can do about a refusal.
-    pub help: Option<String>,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -134,34 +64,6 @@ pub(crate) struct Evaluated {
 
 fn optional(v: Option<f64>) -> CValue {
     v.map_or(CValue::Null, CValue::Num)
-}
-
-fn outside(o: &Outside) -> CValue {
-    let worst =
-        o.worst.iter().map(|(id, i, d)| obj([("deviation", CValue::Num(*d)), ("point", text(&format!("{id}:{i}")))]));
-    let from = o.swapped_points.iter().map(|(id, i)| text(&format!("{id}:{i}")));
-    let note = "the face of the place has a hole here and another face a point too many, so these points can belong \
-                here";
-    let swapped =
-        [("count", CValue::Num(o.swapped as f64)), ("note", text(note)), ("points", CValue::Arr(from.collect()))];
-    obj([
-        ("gap", CValue::Bool(o.gap)),
-        ("widest_gap_allowed", CValue::Num(o.widest)),
-        (
-            "excluded_outside",
-            obj([
-                ("count", CValue::Num(o.excluded_outside as f64)),
-                ("worst", if o.excluded_outside > 0 { CValue::Num(o.excluded_worst) } else { CValue::Null }),
-            ]),
-        ),
-        ("side_guessed", CValue::Bool(o.side_guessed)),
-        ("swapped", if o.swapped > 0 { obj(swapped) } else { CValue::Null }),
-        ("count", CValue::Num(o.count as f64)),
-        ("excluded", CValue::Num(o.excluded as f64)),
-        ("not_judged", fid_scan_cmd::behind(o.far, o.farthest)),
-        ("of", CValue::Num(o.total as f64)),
-        ("worst", CValue::Arr(worst.collect())),
-    ])
 }
 
 /// The points a user leaves out: `element:index` or `element:first-last`, separated by commas.
@@ -194,15 +96,16 @@ impl Item {
             ("decision", text(&self.outcome)),
             ("evaluation_basis", of(|r| r.evaluation_basis().wire())),
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
-            ("help", self.help.as_deref().map_or(CValue::Null, text)),
             ("lower", CValue::Num(self.limits[0])),
+            ("name", self.name.as_deref().map_or(CValue::Null, text)),
             ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("quantity", text(self.quantity)),
             ("position", CValue::Arr(self.position.iter().map(|x| CValue::Num(*x)).collect())),
             // Without a record nothing says that the reading of the rules was signed off.
             ("provisional", CValue::Bool(record.is_none_or(requires_provisional_label))),
-            ("reason", self.reason.as_deref().map_or(CValue::Null, text)),
+            ("reason", text(&self.reason)),
+            ("statement", self.told.data()),
             ("record", record.map_or(CValue::Null, |r| text(r.digest().as_str()))),
             ("uncertainty", of(|r| r.uncertainty().class().wire())),
             ("upper", CValue::Num(self.limits[1])),
@@ -218,26 +121,37 @@ impl Item {
         obj([
             ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("lower", CValue::Num(self.limits[0])),
-            ("note", text(COMPARISON_IS)),
             ("upper", CValue::Num(self.limits[1])),
         ])
     }
+    /// The row of a report: what the project keeps and its words.
+    fn worded(&self) -> BTreeMap<String, CValue> {
+        let mut row = self.row();
+        let against = self.told.reasons().map(|(code, means, help)| {
+            obj([("help", help.map_or(CValue::Null, text)), ("means", text(means)), ("reason", text(code))])
+        });
+        row.insert("speaks_against".into(), CValue::Arr(against.collect()));
+        if let Some(CValue::Obj(statement)) = row.get_mut("statement") {
+            statement.remove("against");
+            statement.insert("text".into(), text(&self.told.words()));
+        }
+        row
+    }
+    /// What the project keeps of the point. It has no sentences, so that another wording changes no project.
     fn row(&self) -> BTreeMap<String, CValue> {
-        let reason = self.reason.as_deref().map_or(CValue::Null, text);
+        let reason = text(&self.reason);
         let mut row: BTreeMap<String, CValue> = [
             ("char", text(self.char.as_str())),
             ("decision", text(&self.outcome)),
-            ("help", self.help.as_deref().map_or(CValue::Null, text)),
             ("reason", reason),
             ("comparison", self.comparison()),
-            ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
+            ("statement", self.told.data()),
             ("value", optional(self.value)),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
         row.extend(self.displacement());
-        row.insert("points_outside".into(), self.outside.as_ref().map_or(CValue::Null, outside));
         let left_out = self.left_out.map(|l| {
             let count = |v: u64| CValue::Num(v as f64);
             obj([("count", count(l.count)), ("note", text(&l.note())), ("of", count(l.of))])
@@ -266,7 +180,7 @@ impl Evaluated {
     pub fn report(&self, records: &[ResultRecord]) -> CValue {
         let mut made = records.iter();
         let rows = self.items.iter().map(|item| {
-            let mut row = item.row();
+            let mut row = item.worded();
             let record = if item.record.is_some() { made.next() } else { None };
             row.insert("record".into(), record.map_or(CValue::Null, |r| text(r.digest().as_str())));
             if let Some(r) = record {
@@ -288,14 +202,6 @@ impl Evaluated {
         if let Some(reason) = &self.exclusion_reason {
             report.insert("exclusion_reason".to_owned(), text(reason));
         }
-        let changed = NotDecidableReason::ShapeChanged.wire();
-        let undecided = self.items.iter().filter(|i| i.reason.as_deref() == Some(changed)).count() as f64;
-        let row = [
-            ("count", CValue::Num(undecided)),
-            ("points", CValue::Num(self.items.len() as f64)),
-            ("share", CValue::Num(undecided / self.items.len() as f64)),
-        ];
-        report.insert("not_decidable_shape_changed".to_owned(), obj(row));
         report.insert("displacement_is".to_owned(), text(DISPLACEMENT_IS));
         if self.not_used > 0 {
             let note = "these triangles of the mesh are joined wrongly, so that one of them faces inwards, and were \
@@ -305,14 +211,6 @@ impl Evaluated {
         }
         CValue::Obj(report)
     }
-}
-
-/// The built-in rule a reference names, ready to run.
-pub(crate) fn rule(r: &RuleRef) -> Result<DecisionRule> {
-    if matches!(r.id, RuleId::GuardBand { r: None }) {
-        return Err(Error::Decision("the guard band has no width factor".into()));
-    }
-    Catalog::builtin().and_then(|c| c.resolve(r)).map_err(|e| Error::Decision(e.to_string()))
 }
 
 pub(crate) fn vector(v: Option<&CValue>) -> Option<[f64; 3]> {
@@ -331,6 +229,7 @@ pub(crate) fn station(r: &Record, index: u64) -> Option<&BTreeMap<String, CValue
 /// A point with the name of its chain's characteristic, its measurand and its algorithm.
 struct Asked {
     id: CharId,
+    name: Option<String>,
     element: Uuid,
     digest: Digest,
     point: Point,
@@ -385,7 +284,7 @@ struct Value {
     sources: Vec<Uuid>,
     /// How far earlier steps displaced the surface there; `None` when only the whole is known.
     displaced: Option<Displacement>,
-    outside: Option<Outside>,
+    around: Option<Around>,
 }
 /// A position and a direction.
 type Place = ([f64; 3], [f64; 3]);
@@ -417,7 +316,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     digests: vec![q.digest],
                     sources: Vec::new(),
                     displaced: None,
-                    outside: None,
+                    around: None,
                 }
             }
             Source::Edge { comparison, digest, station: at, component } => {
@@ -435,7 +334,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     digests: vec![q.digest, *digest],
                     sources: vec![*comparison],
                     displaced: None,
-                    outside: None,
+                    around: None,
                 }
             }
             Source::Thickness { field, digest, point } => {
@@ -455,7 +354,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     digests: vec![q.digest, *digest],
                     sources: vec![*field],
                     displaced: None,
-                    outside: None,
+                    around: None,
                 }
             }
         });
@@ -473,7 +372,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
         return Ok((out, inputs));
     }
     let actual = a.id("actual")?;
-    let alignment = if a.has("alignment") { Some(a.id("alignment")?) } else { None };
+    let alignment = a.alignment()?;
     let mut read = Vec::new();
     for id in [Some(actual), alignment].into_iter().flatten() {
         let e = p.elements.get(&id).ok_or(Error::Parameter("actual"))?;
@@ -481,7 +380,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     }
     // The measured points beside every place, by the nominal it is on.
     let excluded = exclusions(a)?;
-    let mut around: BTreeMap<usize, Outside> = BTreeMap::new();
+    let mut around: BTreeMap<usize, Around> = BTreeMap::new();
     for nominal in placed.keys() {
         let mut places = Vec::new();
         for (i, probe, along) in probes.values().flatten() {
@@ -491,7 +390,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
             }
         }
         let list: Vec<_> = places.iter().map(|p| p.1).collect();
-        let found = p.outside(actual, alignment, *nominal, &list, &excluded)?;
+        let found = p.around(actual, alignment, *nominal, &list, &excluded)?;
         around.extend(places.iter().map(|p| p.0).zip(found));
     }
     for (frame, group) in probes {
@@ -504,7 +403,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 slot.digests.extend(read.iter().map(|r| r.1));
                 slot.sources.extend(read.iter().map(|r| r.0));
                 slot.displaced = Some(displaced);
-                slot.outside = around.get_mut(&i).map(std::mem::take);
+                slot.around = around.get_mut(&i).map(std::mem::take);
             }
         }
     }
@@ -515,7 +414,8 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
 }
 
 pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -> Result<Evaluated> {
-    let branch = Branch::for_principal(who);
+    let holder = s.holder(who);
+    let branch = Branch::for_principal(holder);
     let mut asked: Vec<Asked> = Vec::new();
     for element in a.ids("points")? {
         let name = element.to_string();
@@ -526,7 +426,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         if asked.iter().any(|q| q.id == id) {
             return Err(RecordError::DuplicateResult.into());
         }
-        asked.push(Asked { id, element, digest: hash(&canonical(&c.to_value())?), point });
+        let name = c.parts().definition.name.as_ref().map(|n| n.as_str().to_owned());
+        asked.push(Asked { id, name, element, digest: hash(&canonical(&c.to_value())?), point });
     }
     if asked.is_empty() {
         return Err(Error::Parameter("points"));
@@ -534,9 +435,14 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     // The governing spec and the operator chain come first: without them nothing is measured.
     let mut resolved = Vec::new();
     for q in &asked {
+        // A point without a governing spec is compared and described, and gets no record.
+        if !matches!(s.gdt.specs.governing_spec(branch, &q.id), Some(Some(_))) {
+            resolved.push(None);
+            continue;
+        }
         let r = chain(&q.id, q.characteristic())?;
-        match resolve_chain(&s.gdt.specs, &s.gdt.dprof, who, &r, env.table).map_err(Error::Chain)? {
-            Resolution::Resolved(r) => resolved.push(r),
+        match resolve_chain(&s.gdt.specs, &s.gdt.dprof, holder, &r, env.table).map_err(Error::Chain)? {
+            Resolution::Resolved(r) => resolved.push(Some(r)),
             other => return Err(Error::NoChain(other.outcome())),
         }
     }
@@ -568,45 +474,22 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let run = RunId::parse(&run)?;
     let mut items = Vec::new();
     for ((q, chain), read) in asked.into_iter().zip(resolved).zip(values) {
-        let Value { value, algorithm, mut digests, sources, displaced, outside } = read;
-        let left_out =
-            outside.as_ref().filter(|o| o.excluded > 0).map(|o| LeftOut { count: o.excluded, of: o.total, by: who });
-        let mut item = Item {
-            char: q.id.clone(),
-            element: q.element,
-            position: q.point.position,
-            frame: q.frame(&s.project),
-            quantity: q.characteristic(),
-            value,
-            record: None,
-            limits: [q.point.lower, q.point.upper],
-            outcome: "NOT_DECIDABLE".into(),
-            reason: Some("no_match".into()),
-            against: None,
-            trial: None,
-            displaced: displaced.unwrap_or_default(),
-            outside,
-            left_out,
-            help: None,
-        };
-        // Points that a user left out are a reason of their own.
-        let nothing = item.outside.as_ref().is_some_and(|o| o.nothing_here && o.excluded == 0);
+        let Value { value, algorithm, mut digests, sources, displaced, around } = read;
+        let left_out = around.as_ref().filter(|o| o.left_out > 0).map(|o| LeftOut {
+            count: o.left_out,
+            of: o.within + o.outside + o.left_out,
+            by: who,
+        });
+        // A mesh across a gap is no measurement, unless its value shows that something is wrong.
         let within = |v: &f64| (q.point.lower..=q.point.upper).contains(v);
-        let Some(value) = value.filter(|v| !(nothing && within(v))) else {
-            item.value = None;
-            item.help = item.outside.as_ref().map(|_| HELP_GAP.to_owned());
-            items.push(item);
-            continue;
-        };
-        if s.results.is_taken(who, &run, &q.id, None) {
-            return Err(RecordError::DuplicateResult.into());
-        }
+        let nothing = around.as_ref().is_some_and(|o| o.nothing_here && o.left_out == 0 && o.unplaced == 0);
+        let value = value.filter(|v| !(nothing && within(v)));
         let statement = match env.statements.get(&q.id) {
             Some(s) => s.clone(),
             None => {
                 let mut parts = StatementParts::new(EvidenceClass::Uec0);
                 parts.uec0_reason = Some(Uec0Reason::UMissing);
-                UncertaintyStatement::new(parts).map_err(|e| Error::Decision(e.to_string()))?
+                UncertaintyStatement::new(parts).map_err(|_| Error::Parameter("uncertainty"))?
             }
         };
         // The record names what was read and what had happened to it before.
@@ -618,97 +501,55 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let removed = removed.map(|s| s.change.removed_points + s.change.removed_triangles).sum::<u64>() > 0;
         let whole = before.iter().map(|(_, t)| t.displacement).sum::<f64>();
         let displaced = displaced.unwrap_or(Displacement { metres: whole, whole_mesh: whole > 0. });
-        item.displaced = displaced;
+        let small = SMALL * (q.point.upper - q.point.lower);
+        let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
+        let doubtful = (followed && env.pose_doubts.is_some_and(|d| d.iter().any(|d| d != "not_aligned")))
+            || fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small));
+        let no_uncertainty = statement.class() == EvidenceClass::Uec0;
+        let mut item = Item {
+            char: q.id.clone(),
+            element: q.element,
+            name: q.name.clone(),
+            position: q.point.position,
+            frame: q.frame(&s.project),
+            quantity: q.characteristic(),
+            value,
+            record: None,
+            limits: [q.point.lower, q.point.upper],
+            outcome: "NOT_DECIDABLE".into(),
+            reason: if value.is_some() { NotDecidableReason::SampledOnly.wire() } else { "no_match" }.into(),
+            trial: None,
+            displaced,
+            told: Told {
+                around,
+                radius: if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. },
+                pose: env.pose_doubts.map(<[String]>::to_vec).filter(|_| followed),
+                against: Vec::new(),
+            },
+            left_out,
+        };
+        item.told.against =
+            against::of(&item, &Before { followed, removed, doubtful, no_spec: chain.is_none(), no_uncertainty });
+        let (Some(value), Some(chain)) = (value, chain) else {
+            items.push(item);
+            continue;
+        };
+        if s.results.is_taken(holder, &run, &q.id, None) {
+            return Err(RecordError::DuplicateResult.into());
+        }
         let mut known = named(&before);
-        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded + o.far + o.swapped > 0);
-        if let Some(o) = beside {
-            known.push(("points_outside".into(), self::outside(o)));
+        if item.told.around.is_some() {
+            known.push(("statement".into(), item.told.data()));
             if let Ok(reason) = a.string("exclusion_reason") {
                 known.push(("exclusion_reason".into(), text(reason)));
             }
         }
-        if !known.is_empty() {
-            known.extend(item.displacement());
-            digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
-        }
-        let mut doubt = None;
-        let decision = match &q.point.decision_rule {
-            None => None,
-            Some(r) => {
-                let tolerance = Tolerance {
-                    lsl: Some(point::decimal(q.point.lower)?),
-                    usl: Some(point::decimal(q.point.upper)?),
-                    unit: UNIT.to_owned(),
-                };
-                let failed = |e: &dyn fmt::Display| Error::Decision(e.to_string());
-                let rule = rule(r)?;
-                let at = |value: f64| {
-                    let input = EvalInput {
-                        value,
-                        statement: &statement,
-                        tolerance: &tolerance,
-                        rule: &rule,
-                        warn_ratio: Decimal::parse(DEFAULT_WARN_RATIO).map_err(|e| failed(&e))?,
-                    };
-                    Ok::<_, Error>(decide(&input).map_err(|e| failed(&e))?.decision().clone())
-                };
-                let decision = at(value)?;
-                if !matches!(decision.outcome(), Outcome::NotDecidable(_)) {
-                    let small = SMALL * (q.point.upper - q.point.lower);
-                    let moved = displaced.metres;
-                    let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
-                    let middle = 0.5 * (q.point.lower + q.point.upper);
-                    // The unchanged surface could give any value up to `moved` away. The outcome changes
-                    // only at the limits, so the two ends show it, and the middle of the tolerance when it
-                    // lies between them.
-                    let other = |v: f64| Ok::<_, Error>(at(v)?.outcome() != decision.outcome());
-                    if removed && !followed {
-                        doubt = Some(NotDecidableReason::PointsNotChecked);
-                    } else if moved > 0.
-                        && (!followed
-                            || !moved.is_finite()
-                            || other(value - moved)?
-                            || other(value + moved)?
-                            || ((value - middle).abs() < moved && other(middle)?))
-                    {
-                        doubt = Some(NotDecidableReason::ShapeChanged);
-                    } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
-                        doubt = Some(NotDecidableReason::DoubtfulRegistration);
-                    } else if left_out.is_some_and(|l| l.of - l.count < ENOUGH.max(l.count)) {
-                        doubt = Some(NotDecidableReason::TooFewPointsLeft);
-                    } else if decision.outcome() == Outcome::Conforms {
-                        if beside.is_some_and(|o| o.count > 0) {
-                            doubt = Some(NotDecidableReason::PointsOutsideTolerance);
-                        } else if beside.is_some_and(|o| o.swapped > 0) {
-                            doubt = Some(NotDecidableReason::PointsSwapped);
-                        } else if item.outside.as_ref().is_some_and(|o| o.side_guessed) {
-                            doubt = Some(NotDecidableReason::SideNotMeasured);
-                        } else if left_out.is_some_and(|l| l.by != Principal::Human) {
-                            doubt = Some(NotDecidableReason::ExclusionNotAccepted);
-                        }
-                    }
-                }
-                if !s.decides {
-                    let own =
-                        matches!(decision.outcome(), Outcome::NotDecidable(_)).then(|| decision.outcome().reason());
-                    item.against = doubt.map(|d| d.wire().to_owned()).or(own.flatten().map(|r| r.wire().to_owned()));
-                    doubt = Some(NotDecidableReason::DecisionNotReleased);
-                }
-                doubt.is_none().then_some(decision)
-            }
-        };
-        // Good is only what was measured all around.
-        let good = decision.as_ref().is_some_and(|d| d.outcome() == Outcome::Conforms);
-        if good && item.outside.as_ref().is_some_and(|o| !o.proves()) {
-            item.value = None;
-            item.help = Some(HELP_GAP.to_owned());
-            items.push(item);
-            continue;
-        }
+        known.extend(item.displacement());
+        digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
         let missing = || Error::NoChain("UNRESOLVED");
         let row = env.table.and_then(|t| t.get(chain.row().as_str())).ok_or_else(missing)?;
         let wrong = |e| Error::Chain(CommandError::Spec(e));
-        let gs = s.gdt.specs.require_governing_spec(who, q.id.as_str(), &s.gdt.dprof).map_err(wrong)?;
+        let gs = s.gdt.specs.require_governing_spec(holder, q.id.as_str(), &s.gdt.dprof).map_err(wrong)?;
         let profile = s.gdt.dprof.resolve(branch, gs.defaults_profile()).map_err(|e| wrong(e.into()))?;
         let record = ResultRecordBuilder::new(run.clone(), q.id.clone())
             .measurand(Measurand::parse(&q.measurand())?)
@@ -720,42 +561,14 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
             .input_digests(InputDigests::new(digests)?)
             .resolved(&chain)
-            .interpretation(&[row], Some(profile.doc()), env.register);
-        let radius = if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. };
-        // While nothing is decided, what would help against the reason behind it is said as well.
-        let behind = NotDecidableReason::ALL.iter().find(|r| item.against.as_deref() == Some(r.wire())).copied();
-        let of = |reason: Option<NotDecidableReason>| match reason {
-            Some(NotDecidableReason::PointsNotChecked | NotDecidableReason::ShapeChanged) if !followed => {
-                Some(HELP_WHOLE.to_owned())
-            }
-            Some(NotDecidableReason::PointsOutsideTolerance) => {
-                let far = beside.and_then(|o| o.worst.first()).filter(|w| w.2.abs() > radius);
-                far.map(|_| HELP_FAR.to_owned())
-            }
-            Some(NotDecidableReason::ShapeChanged) => Some(HELP_SHAPE.to_owned()),
-            Some(NotDecidableReason::SideNotMeasured) => Some(help_side(&s.project, a.id("actual").ok())),
-            Some(NotDecidableReason::PointsSwapped) => Some(HELP_SWAPPED.to_owned()),
-            _ => None,
-        };
-        item.help = if doubt == Some(NotDecidableReason::DecisionNotReleased) {
-            let more = of(behind).map(|h| format!(". What would help besides: {h}")).unwrap_or_default();
-            Some(format!("{HELP_NOT_RELEASED}{more}"))
-        } else {
-            of(doubt)
-        };
+            .interpretation(&[row], Some(profile.doc()), env.register)
+            .sampled_only();
         let record = match left_out {
             Some(l) => record.points_left_out(l),
             None => record,
         };
-        let record = match (doubt, &q.point.decision_rule) {
-            (Some(reason), Some(rule)) => record.doubt(rule, reason),
-            (_, rule) => record.bind_decision(rule.as_ref(), decision),
-        };
-        let trial = record.clone().journal_entry(Digest::TOMBSTONE).finish()?;
-        item.outcome = trial.decision().outcome().to_owned();
-        item.reason = trial.decision().reason().map(str::to_owned);
+        item.trial = Some(record.clone().journal_entry(Digest::TOMBSTONE).finish()?);
         item.record = Some(record);
-        item.trial = Some(trial);
         items.push(item);
     }
     let exclusion_reason = a.string("exclusion_reason").ok().map(str::to_owned);

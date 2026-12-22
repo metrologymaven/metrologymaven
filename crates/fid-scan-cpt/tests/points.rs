@@ -37,16 +37,9 @@ fn on([n, a, b]: [V3; 3], u: f64, v: f64, out: f64) -> V3 {
 }
 
 /// `cpt_box_offset`: the box as CAD, and a scan of it with the +x face 0.20 mm further out, seed 37,
-/// 0.4 mm between the points of the +x and -x faces, 2 mm between the others, and 0.1 um of noise. The scan has its own frame; the alignment is element 3.
+/// 2 mm between points and 0.1 um of noise. The scan has its own frame; the alignment is element 3.
 /// Element 4 is a clean one with normals as a cloud, element 5 places the box's own axes.
-fn box_dense(put: fn(V3) -> V3) -> World {
-    box_with(put, 250)
-}
-/// The same with 2 mm between all points, for what needs no `CONFORMS`.
 fn box_offset(put: fn(V3) -> V3) -> World {
-    box_with(put, 50)
-}
-fn box_with(put: fn(V3) -> V3, dense: usize) -> World {
     let corner = |x: f64, y: f64, z: f64| put([x, y, z].map(|v| v * SIDE));
     let corners: Vec<V3> = (0..8)
         .map(|i| {
@@ -61,8 +54,8 @@ fn box_with(put: fn(V3) -> V3, dense: usize) -> World {
     let back = Transform::Rigid(pose).inverse().unwrap();
     let mut rng = Rng(37);
     let (mut points, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    let n = 50usize;
     for (k, f) in FACES.into_iter().enumerate() {
-        let n = if k < 2 { dense } else { 50 };
         let first = points.len() as u64;
         for i in 0..(n + 1) * (n + 1) {
             let (i, j) = (i % (n + 1), i / (n + 1));
@@ -99,14 +92,15 @@ fn box_with(put: fn(V3) -> V3, dense: usize) -> World {
 }
 
 #[test]
-fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
+fn an_offset_face_is_measured_and_described() {
     for put in [same, turned] {
-        let mut w = box_dense(put);
-        let wide = TOLERANCE;
+        let mut w = box_offset(put);
+        // The points of the scan are 2 mm apart.
+        let wide = TOLERANCE.replace("2mm", "12mm");
         let [plus, minus] = [0, 1].map(|k| (put(on(FACES[k], 0.0111, -0.0203, 0.)), put(FACES[k][0])));
         let points: Vec<String> = [plus, minus]
             .iter()
-            .map(|(at, n)| w.create(&format!("{} {wide} {RULE} --name p1", place(*at, *n))).remove(0))
+            .map(|(at, n)| w.create(&format!("{} {wide} --name p1", place(*at, *n))).remove(0))
             .collect();
         // The axis of the box frame, the axis of the part frame, and a point far from any data.
         let axis = format!("{} {wide} --type axis_x", place(plus.0, plus.1));
@@ -118,7 +112,7 @@ fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
         let raised = Mesh::from_points(FRAME, &raised, &[[0, 1, 2], [0, 2, 3]]).unwrap();
         w.state.project.elements.insert(id(6), mesh(raised));
         w.first.project = w.state.project.clone();
-        let far = w.create(&format!("{} {TOLERANCE} {RULE}", place_on(id(6), away, plus.1))).remove(0);
+        let far = w.create(&format!("{} {TOLERANCE}", place_on(id(6), away, plus.1))).remove(0);
 
         let all = format!("--points {} {} {own} {part} {far}", points[0], points[1]);
         let first = format!("compare point-evaluate {all} --actual {} --alignment {} --json", id(2), id(3));
@@ -128,7 +122,7 @@ fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
             assert!((r.value().value() - want).abs() < 1e-6, "{}", r.value().value());
             assert_eq!((r.value().unit(), r.evaluation_basis().wire()), ("si:m", "POINTS"));
             assert_eq!(r.uncertainty().class(), EvidenceClass::Uec0);
-            assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("u_missing")));
+            assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("sampled_only")));
             assert_eq!(r.algorithm().as_str(), "scan.cmp_dev.normal@1.0.0");
             assert_eq!(r.dmt_row().unwrap().as_str(), "dmt:asme/deviation/none@1");
             assert!(r.operator_chain_digest().is_some() && r.dmt_digest() == Some(w.table.digest()));
@@ -140,7 +134,7 @@ fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
         let value = |p: &str| w.record(&report, p).value().value();
         assert!((value(&own) - 0.0002).abs() < 1e-6);
         assert!((value(&part) - 0.0002 * plus.1[0]).abs() < 1e-6);
-        assert_eq!(w.record(&report, &own).decision().reason(), Some("no_rule_bound"));
+        assert!(w.record(&report, &own).decision().rule().is_none());
         // No data: listed, without a value and without a record.
         let missing = row(&report, &far);
         assert_eq!(
@@ -167,9 +161,13 @@ fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
                 id(3)
             );
             let report = w.run(&line).unwrap();
-            for (point, outcome) in points.iter().zip(["NONCONFORMS", "CONFORMS"]) {
+            for (point, place) in points.iter().zip(["OUT", "IN"]) {
+                assert_eq!(verdict(&report, point).0, place);
                 let r = w.record(&report, point);
-                assert_eq!((r.decision().outcome(), r.uncertainty().class()), (outcome, EvidenceClass::Uec1));
+                assert_eq!(
+                    (r.decision().reason(), r.uncertainty().class()),
+                    (Some("sampled_only"), EvidenceClass::Uec1)
+                );
                 assert!(r.uncertainty().is_claimed());
             }
         }
@@ -208,7 +206,8 @@ fn a_point_on_a_cad_face_reads_the_same() {
         // The limits, the decision and its evidence are those of the record.
         let (judged, record) = (drawn.judged.unwrap(), w.record(&report, &point));
         assert_eq!(judged.characteristic, point);
-        assert_eq!(judged.decision, record.decision().outcome());
+        assert_eq!((judged.decision.as_str(), judged.reason.as_deref()), ("NOT_DECIDABLE", Some("sampled_only")));
+        assert!(judged.told.words().contains("measured points of this face"), "{judged:?}");
         assert_eq!(judged.record, Some(record.digest()));
         assert_eq!(judged.uncertainty.as_deref(), Some(record.uncertainty().class().wire()));
         assert!((judged.lower + 1e-4).abs() < 1e-15 && (judged.upper - 1e-4).abs() < 1e-15);
@@ -244,8 +243,9 @@ fn what_is_wrong_changes_nothing() {
     fail(format!("{} {TOLERANCE}", place(at, [1., 1., 0.])), "scan.cmp.bad_direction");
     fail(format!("{good} --upper 1mm --lower 0mm --search-radius 0"), "scan.cmp.invalid_parameter");
     fail(format!("{good} {TOLERANCE} --frame {}", id(5)), "scan.cmp.invalid_parameter");
-    fail(format!("{good} {TOLERANCE} --decision-rule dr:guard-band@1"), "scan.cmp.bad_decision_rule");
-    fail(format!("{good} {TOLERANCE} --decision-rule dr:unheard-of@1"), "scan.cmp.bad_decision_rule");
+    // Nothing decides a place, and at a wider angle the wall of a hole would count as the face.
+    fail(format!("{good} {TOLERANCE} --decision-rule dr:simple-acceptance@1"), "scan.cloud.invalid_parameter");
+    fail(format!("{good} {TOLERANCE} --max-angle 61deg"), "scan.cmp.invalid_parameter");
     fail(format!("{} {TOLERANCE}", good.replace("plan-1", "plan-9")), "plan_not_found");
     let point = w.create(&format!("{good} {TOLERANCE}")).remove(0);
     let bare = w.create(&format!("{} {TOLERANCE}", good.replace("plan-1", "plan-2"))).remove(0);
@@ -256,12 +256,15 @@ fn what_is_wrong_changes_nothing() {
     };
     let scan = format!("--actual {} --alignment {}", id(2), id(3));
     let evaluate = "compare point-evaluate --points";
-    // Without a governing spec nothing is measured, also not the point that has one.
-    fail(format!("{evaluate} {point} {bare} {scan}"), "governing_spec_missing");
     fail(format!("{evaluate} {point} --actual {}", id(2)), "geo.frame.mismatch");
     fail(format!("{evaluate} {point} --actual {} --alignment {}", id(2), id(5)), "geo.frame.mismatch");
     fail(format!("{evaluate} {point} {point} {scan}"), "duplicate_result");
     fail(format!("{evaluate} {} {scan}", id(77)), "not_found");
+    // Without a governing spec a place is described all the same, and has no record.
+    let report = w.run(&format!("{evaluate} {bare} {scan}")).unwrap();
+    assert_eq!(field(row(&report, &bare), "record"), &V::Null);
+    assert!((num(field(row(&report, &bare), "value")) - 0.0002).abs() < 1e-6);
+    assert!(against(row(&report, &bare)).contains(&"no_governing_spec".to_owned()));
     w.table = DmtTable::from_value(&fid_canon::parse(&read("dmt/synthetic_table_v1.json")).unwrap()).unwrap();
     assert_eq!(w.run(&format!("{evaluate} {point} {scan}")).unwrap_err().code(), "chain_not_resolved");
 }
@@ -290,22 +293,24 @@ fn a_thickness_point_reads_its_field() {
     let line = format!("compare thickness-wall --source {} --max-thickness 5mm", id(1));
     let thickness = cli(&mut p, &line).unwrap().0[0];
     let mut w = World::new(p);
-    let line = format!("compare thickness-create-points --plan plan-1 --field {thickness} {RULE}");
+    let line = format!("compare thickness-create-points --plan plan-1 --field {thickness}");
     let limits = "--lower 0.0025 --upper 0.0035";
     // One place on the top of the 2 mm region and one on that of the 3 mm region.
     let made = w.create(&format!("{line} {limits} --at 0.0101,0.0149,0.002,0.0301,0.0149,0.003"));
     made.iter().for_each(|p| w.declare(p, 1e-5));
     let report = w.run(&format!("compare point-evaluate --points {} {}", made[0], made[1])).unwrap();
     let scalar = w.state.project.scalar(thickness).unwrap();
-    for (point, want, outcome) in [(&made[0], 0.002, "NONCONFORMS"), (&made[1], 0.003, "CONFORMS")] {
+    for (point, want, inside) in [(&made[0], 0.002, false), (&made[1], 0.003, true)] {
         let mut p = w.state.project.clone();
         let label = cli(&mut p, &format!("compare point-add-label --source {point}")).unwrap().0[0];
         let shown = p.label(label).unwrap().judged.unwrap();
-        assert_eq!((shown.decision.as_str(), shown.lower, shown.upper), (outcome, 0.0025, 0.0035));
+        assert_eq!((shown.inside, shown.lower, shown.upper), (Some(inside), 0.0025, 0.0035));
+        assert_eq!(shown.told.against[0], "surroundings_not_looked_at");
+        assert_eq!(shown.told.words(), "Nobody looked at the measured points around this place.");
         let r = w.record(&report, point);
         assert!((r.value().value() - want).abs() < 1e-9);
         assert!(scalar.values.iter().any(|v| v.to_bits() == r.value().value().to_bits()));
-        assert_eq!((r.decision().outcome(), r.algorithm().as_str()), (outcome, "scan.thk.ray@1.0.0"));
+        assert_eq!(r.algorithm().as_str(), "scan.thk.ray@1.0.0");
         assert_eq!(r.dmt_row().unwrap().as_str(), "dmt:asme/thickness/none@1");
     }
     w.replays();
@@ -328,19 +333,18 @@ fn edge_points_read_their_stations() {
     let line = "compare edge-trim --face top --edges e2 --spacing 10mm --search 3mm --method mesh_free_boundary";
     let made = cli(&mut p, &format!("{line} --nominal {} --actual {}", id(1), id(2))).unwrap();
     let mut w = World::new(p);
-    let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {} {RULE}", made.0[0]);
+    let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {}", made.0[0]);
     let trim = w.create(&format!("{line} --stations 3,7 --component trim --upper 0.0003 --lower -0.0003"));
     let normal = w.create(&format!("{line} --stations 3 --component normal --upper 0.0003 --lower -0.0003"));
     assert_eq!((trim.len(), normal.len()), (2, 1));
     trim.iter().chain(&normal).for_each(|p| w.declare(p, 1e-5));
     let all = format!("{} {} {}", trim[0], trim[1], normal[0]);
     let report = w.run(&format!("compare point-evaluate --points {all}")).unwrap();
-    let rows =
-        [(&trim[0], -0.0005, "NONCONFORMS"), (&trim[1], -0.0005, "NONCONFORMS"), (&normal[0], 0.0001, "CONFORMS")];
+    let rows = [(&trim[0], -0.0005, "OUT"), (&trim[1], -0.0005, "OUT"), (&normal[0], 0.0001, "IN")];
     for (point, want, outcome) in rows {
         let r = w.record(&report, point);
         assert!((r.value().value() - want).abs() < 2e-6);
-        assert_eq!(r.decision().outcome(), outcome);
+        assert_eq!(verdict(&report, point), said(outcome, "surroundings_not_looked_at"));
     }
     w.replays();
     let beyond = format!("{line} --stations 11 --component trim --upper 1 --lower 0");
@@ -354,7 +358,13 @@ fn both_surfaces_reach_the_same_command() {
     let line = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
     let (mut other, mut ids) = (w.state.clone(), w.ids.clone());
     let report = w.run(&line).unwrap();
-    let env = Env { table: Some(&w.table), register: &w.register, statements: &w.statements, plans: &w.plans };
+    let env = Env {
+        table: Some(&w.table),
+        register: &w.register,
+        statements: &w.statements,
+        plans: &w.plans,
+        pose_doubts: None,
+    };
     let raw = format!(r#"{{"actual":"{}","alignment":"{}","points":["{point}"]}}"#, id(2), id(3));
     let tool = "compare_point_evaluate";
     let same = other.invoke_mcp(&env, &mut ids, Principal::Human, tool, raw.as_bytes()).unwrap();
@@ -363,10 +373,10 @@ fn both_surfaces_reach_the_same_command() {
     assert_eq!(command_defs().unwrap().len(), 4);
 }
 
-/// A flat sheet of 60 mm with 0.5 mm cells, without those that `open` names.
+/// A flat sheet of 60 mm with 1 mm cells, without those that `open` names.
 fn sheet(open: impl Fn(f64, f64) -> bool) -> (Vec<V3>, Vec<[u64; 3]>) {
-    let n = 120u64;
-    let at = |i: u64| i as f64 * 0.0005;
+    let n = 60u64;
+    let at = |i: u64| i as f64 * 0.001;
     let points = (0..(n + 1) * (n + 1)).map(|k| [at(k % (n + 1)), at(k / (n + 1)), 0.]).collect();
     let mut t = Vec::new();
     for k in 0..n * n {
@@ -400,18 +410,14 @@ fn a_hole_a_filled_hole_and_the_outside_of_a_rim_are_not_measured() {
     let mut w = World::new(p);
     let create = |w: &mut World, at: V3| {
         let point = w
-            .create(&format!(
-                "{} --upper 0.1mm --lower -0.1mm --search-radius 6mm {RULE}",
-                place_on(id(3), at, [0., 0., 1.])
-            ))
+            .create(&format!("{} --upper 0.1mm --lower -0.1mm --search-radius 6mm", place_on(id(3), at, [0., 0., 1.])))
             .remove(0);
         w.declare(&point, 1e-5);
         point
     };
     let gone = [[0.0305, 0.0305, 0.], [0.0615, 0.03, 0.]].map(|at| create(&mut w, at));
-    // Beside the rim the scan covers the nominal on one side only.
-    let gone = [gone[0].clone(), gone[1].clone(), create(&mut w, [0.0597, 0.03, 0.])];
-    let there = [[0.0204, 0.0307, 0.], [0.0534, 0.03, 0.]].map(|at| create(&mut w, at));
+    // The last one is beside the rim.
+    let there = [[0.0204, 0.0307, 0.], [0.0534, 0.03, 0.], [0.0597, 0.03, 0.]].map(|at| create(&mut w, at));
     for (k, actual) in [id(1), filled, id(2)].into_iter().enumerate() {
         let all: Vec<&str> = gone.iter().chain(&there).map(String::as_str).collect();
         let line = format!("compare point-evaluate --points {} --actual {actual} --run r{k}", all.join(" "));
@@ -420,7 +426,7 @@ fn a_hole_a_filled_hole_and_the_outside_of_a_rim_are_not_measured() {
             assert_eq!(string(field(row(&report, point), "reason")), "no_match", "{k}");
         }
         for point in &there {
-            assert_eq!(string(field(row(&report, point), "decision")), "CONFORMS", "{k}");
+            assert_eq!(verdict(&report, point), clean(), "{k}");
         }
     }
     w.replays();
@@ -445,32 +451,31 @@ fn edit(w: &mut World, point: &str, path: &[&str], value: V) {
 
 #[test]
 fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
-    let mut w = box_dense(turned);
+    let mut w = box_offset(turned);
     let line = place(turned(on(FACES[0], 0.01, 0., 0.)), turned(FACES[0][0]));
-    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 2mm {RULE}")).remove(0);
+    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 12mm")).remove(0);
     let evaluate = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
     let report = w.run(&evaluate).unwrap();
-    assert_eq!(string(field(row(&report, &point), "reason")), "u_missing");
+    assert_eq!(verdict(&report, &point), clean());
     // An uncertainty that comes later, and then another tolerance, are new runs of the same data.
     w.declare(&point, 1e-5);
     let report = w.run(&evaluate).unwrap();
-    assert_eq!(string(field(row(&report, &point), "decision")), "CONFORMS");
+    assert_eq!(w.record(&report, &point).uncertainty().class(), EvidenceClass::Uec1);
     edit(&mut w, &point, &["upper"], V::Num(0.0001));
     let report = w.run(&evaluate).unwrap();
-    assert_eq!(string(field(row(&report, &point), "decision")), "NONCONFORMS");
+    assert_eq!(verdict(&report, &point).0, "OUT");
     // A place moved off the nominal is not a place on it.
     let good = w.state.gdt.clone();
     let off = turned(on(FACES[0], 0.01, 0., 0.0002));
     edit(&mut w, &point, &["position"], V::Arr(off.map(V::Num).to_vec()));
     assert_eq!(w.run(&evaluate).unwrap_err().code(), "scan.cmp.off_nominal");
     w.state.gdt = good;
-    let bad: [(&[&str], V); 6] = [
+    let bad: [(&[&str], V); 5] = [
         (&["source", "direction"], V::Arr([2., 0., 0.].map(V::Num).to_vec())),
         (&["source", "type"], V::Str("along".into())),
         (&["source", "search_radius"], V::Num(-1.)),
         (&["source", "max_angle"], V::Num(4.)),
         (&["lower"], V::Num(1.)),
-        (&["decision_rule"], V::Num(1.)),
     ];
     let good = w.state.gdt.clone();
     for (path, value) in bad {
@@ -485,7 +490,13 @@ fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
 fn an_event_with_two_principals_does_not_replay() {
     let mut w = box_offset(same);
     w.create(&format!("{} {TOLERANCE}", place(on(FACES[0], 0., 0., 0.), FACES[0][0])));
-    let env = Env { table: Some(&w.table), register: &w.register, statements: &w.statements, plans: &w.plans };
+    let env = Env {
+        table: Some(&w.table),
+        register: &w.register,
+        statements: &w.statements,
+        plans: &w.plans,
+        pose_doubts: None,
+    };
     let event = String::from_utf8(w.state.journal[0].clone()).unwrap();
     let human = "\"principal\":\"human\"";
     assert_eq!(event.matches(human).count(), 2);
@@ -519,14 +530,14 @@ fn a_smoothed_peak_is_not_a_good_part() {
         let little = format!("mesh smooth --mesh {} --max-displacement 0.003mm --iterations 100", id(2));
         let little = cli(&mut p, &little).unwrap().0[0];
         let mut w = World::new(p);
-        let line = format!("{} {RULE} --search-radius 2mm", place(put([0.; 3]), put([0., 0., 1.])));
+        let line = format!("{} --search-radius 2mm", place(put([0.; 3]), put([0., 0., 1.])));
         let point = w.create(&format!("{line} --upper 0.1mm --lower -0.1mm")).remove(0);
         w.declare(&point, 1e-5);
         w.first = w.state.clone();
         w.first.journal.clear();
         w.state.journal.clear();
         let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
-        assert_eq!(verdict(&report, &point), ("NONCONFORMS".into(), None));
+        assert_eq!(verdict(&report, &point).0, "OUT");
         let value = num(field(row(&report, &point), "value"));
         assert!((value - 0.0003).abs() < 1e-9, "{value}");
         for actual in [smooth, later] {
@@ -534,27 +545,25 @@ fn a_smoothed_peak_is_not_a_good_part() {
             // The value alone would pass.
             let value = num(field(row(&report, &point), "value"));
             assert!(value.abs() < 0.00009, "{value}");
-            assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
+            assert!(says(&report, &point, "shape_changed"), "{:?}", row(&report, &point));
             let named = &list(field(&report, "changed_inputs"))[0];
             assert_eq!(string(field(&list(field(named, "steps"))[0], "command")), "mesh.smooth");
             assert!(num(field(named, "max_displacement")) > 0.0002);
             let r = w.record(&report, &point);
-            assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("shape_changed")));
-            assert_eq!(r.decision().rule().unwrap().to_string(), "dr:simple-acceptance@1");
             // The point, the data and what had happened to it.
             assert_eq!(r.input_digests().len(), 3);
         }
         // The same small change leaves a clear answer and takes away one that hangs on it.
         let clear = format!("{EVALUATE} {point} --actual {little}");
-        assert_eq!(verdict(&w.run(&clear).unwrap(), &point).0, "NONCONFORMS");
+        assert_eq!(verdict(&w.run(&clear).unwrap(), &point).0, "OUT");
         let close = w.create(&format!("{line} --upper 0.302mm --lower -0.3mm")).remove(0);
         w.declare(&close, 1e-7);
         let report = w.run(&format!("{EVALUATE} {close} --actual {little}")).unwrap();
         let value = num(field(row(&report, &close), "value"));
         assert!(value > 0.000302, "{value}");
-        assert_eq!(verdict(&report, &close), said("NOT_DECIDABLE", "shape_changed"));
+        assert!(verdict(&report, &close) == said("OUT", "shape_changed"), "{:?}", row(&report, &close));
         let report = w.run(&format!("{EVALUATE} {close} --actual {}", id(2))).unwrap();
-        assert_eq!(verdict(&report, &close).0, "CONFORMS");
+        assert_eq!(verdict(&report, &close).0, "IN");
         w.first.gdt = w.state.gdt.clone();
         w.state.journal.retain(|e| !String::from_utf8_lossy(e).contains("point_create"));
         w.replays();
@@ -568,7 +577,7 @@ fn a_mistyped_place_is_put_on_the_nominal_or_refused() {
         let mut w = box_offset(put);
         let n = put(FACES[0][0]);
         let at = |out: f64| put(on(FACES[0], 0.0111, -0.0203, out));
-        let rest = format!("{TOLERANCE} {RULE}");
+        let rest = TOLERANCE;
         let typed = format!("{} {rest}", place(at(0.00015), n));
         assert_eq!(w.run(&typed).unwrap_err().code(), "scan.cmp.off_nominal");
         let out = w.run(&format!("{typed} --max-offset 0.2mm")).unwrap();
@@ -577,7 +586,7 @@ fn a_mistyped_place_is_put_on_the_nominal_or_refused() {
         w.declare(&point, 1e-5);
         let report = w.run(&format!("{EVALUATE} {point} --actual {} --alignment {}", id(2), id(3))).unwrap();
         assert!((num(field(row(&report, &point), "value")) - 0.0002).abs() < 1e-6);
-        assert_eq!(verdict(&report, &point).0, "NONCONFORMS");
+        assert_eq!(verdict(&report, &point).0, "OUT");
         // Beside the face, inside the box and with a direction that is not the normal there.
         let (s, c) = 0.1f64.sin_cos();
         let tilted = put(std::array::from_fn(|k| c * FACES[0][0][k] + s * FACES[0][1][k]));
@@ -621,19 +630,18 @@ fn a_doubtful_pose_decides_nothing() {
     let merged = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", made[0], made[1])).unwrap().0[0];
     let mut w = World::new(p);
     let wide = TOLERANCE.replace("2mm", "4mm");
-    let line = format!("{} {wide} {RULE}", place([0.0011, 0.0023, 0.], [0., 0., 1.]));
+    let line = format!("{} {wide}", place([0.0011, 0.0023, 0.], [0., 0., 1.]));
     let point = w.create(&line).remove(0);
     w.declare(&point, 1e-5);
     for actual in [made[0], merged] {
         let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
         assert!(num(field(row(&report, &point), "value")).abs() < 2e-6);
-        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
-        assert_eq!(w.record(&report, &point).decision().reason(), Some("doubtful_registration"));
+        assert!(says(&report, &point, "pose_in_doubt"), "{:?}", row(&report, &point));
         let named: Vec<&str> = list(field(&report, "registration_warnings")).iter().map(string).collect();
         assert!(named.contains(&"weak_pose") && named.contains(&words.as_str()), "{named:?}");
     }
     let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
-    assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None));
+    assert_eq!(verdict(&report, &point), clean());
 }
 
 /// AC-10: the +x face is 0.2 mm out with a tolerance of 0.1 mm; nothing makes it pass.
@@ -644,12 +652,11 @@ fn no_poor_data_makes_a_bad_face_pass() {
         let n = put(FACES[0][0]);
         let at = |u: f64, v: f64| put(on(FACES[0], u, v, 0.));
         let make = |w: &mut World, u: f64, v: f64, more: &str| {
-            let point = w.create(&format!("{} {TOLERANCE} {RULE} {more}", place(at(u, v), n))).remove(0);
+            let point = w.create(&format!("{} {TOLERANCE} {more}", place(at(u, v), n))).remove(0);
             w.declare(&point, 1e-5);
             point
         };
         let point = make(&mut w, 0.0111, -0.0203, "");
-        let wide = make(&mut w, 0.0111, -0.0203, "--max-angle 180deg");
         let with = |p: &str, actual: Uuid, run: &str| {
             format!("{EVALUATE} {p} --actual {actual} --alignment {} --run {run}", id(3))
         };
@@ -668,16 +675,14 @@ fn no_poor_data_makes_a_bad_face_pass() {
             .elements
             .insert(id(41), mesh(Mesh::from_points(FRAME, &tilted, &[[0, 1, 2], [0, 2, 3]]).unwrap()));
         let report = w.run(&format!("{EVALUATE} {point} --actual {} --run tilted", id(41))).unwrap();
-        assert_eq!(verdict(&report, &point).0, "NONCONFORMS");
+        assert_eq!(verdict(&report, &point).0, "OUT");
         assert!((num(field(row(&report, &point), "value")) - 0.00012).abs() < 1e-9);
 
-        // Flipped normals: no match, or with any angle allowed the deviation all the same.
+        // Flipped normals: no match.
         let line = format!("mesh invert-normals --mesh {}", id(2));
         let flipped = cli(&mut w.state.project, &line).unwrap().0[0];
-        let report = w.run(&with(&format!("{point} {wide}"), flipped, "flipped")).unwrap();
-        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "no_match"));
-        assert_eq!(verdict(&report, &wide).0, "NONCONFORMS");
-        assert!((num(field(row(&report, &wide), "value")) - 0.0002).abs() < 1e-6);
+        let report = w.run(&with(&point, flipped, "flipped")).unwrap();
+        assert_eq!(verdict(&report, &point), said("NONE", "no_match"));
 
         // A piece of the scan cut away, here and 1.9 mm beside its rim: there is no data.
         let Element::Alignment { pose, .. } = w.state.project.elements[&id(3)].clone() else { panic!() };
@@ -692,7 +697,7 @@ fn no_poor_data_makes_a_bad_face_pass() {
         );
         let cut = cli(&mut w.state.project, &line).unwrap().0[0];
         let report = w.run(&with(&point, cut, "cut")).unwrap();
-        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "no_match"));
+        assert_eq!(verdict(&report, &point), said("NONE", "no_match"));
         assert_eq!(
             string(field(&list(field(&list(field(&report, "changed_inputs"))[0], "steps"))[0], "command")),
             "mesh.cut_plane"
@@ -702,7 +707,7 @@ fn no_poor_data_makes_a_bad_face_pass() {
         let line = format!("mesh thin --mesh {} --target 1", id(2));
         let thin = cli(&mut w.state.project, &line).unwrap().0[0];
         let report = w.run(&with(&point, thin, "thin")).unwrap();
-        assert_ne!(verdict(&report, &point).0, "CONFORMS");
+        assert_ne!(verdict(&report, &point), clean());
         assert!(!list(field(&report, "changed_inputs")).is_empty());
 
         // The scan of another part has a frame that this alignment does not place.
@@ -716,7 +721,7 @@ fn no_poor_data_makes_a_bad_face_pass() {
         assert_eq!(w.run(&with(&point, id(2), "new")).unwrap_err().code(), "scan.cmp.stale_source");
         w.state.project.elements.insert(id(1), old);
         let report = w.run(&with(&point, id(2), "right")).unwrap();
-        assert_eq!(verdict(&report, &point).0, "NONCONFORMS");
+        assert_eq!(verdict(&report, &point).0, "OUT");
     }
 }
 
@@ -731,12 +736,12 @@ fn a_thickness_of_a_changed_mesh_decides_nothing() {
     let (made, report) = cli(&mut p, &line).unwrap();
     assert!(!list(field(&report, "changed_inputs")).is_empty());
     let mut w = World::new(p);
-    let line = format!("compare thickness-create-points --plan plan-1 --field {} {RULE}", made[0]);
+    let line = format!("compare thickness-create-points --plan plan-1 --field {}", made[0]);
     let point =
         w.create(&format!("{line} --lower 0.0025 --upper 0.0035 --at 0.0301,0.0149,0.003 --snap 2mm")).remove(0);
     w.declare(&point, 1e-5);
     let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
-    assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
+    assert!(says(&report, &point, "shape_changed"), "{:?}", row(&report, &point));
     assert!(!list(field(&report, "changed_inputs")).is_empty());
 }
 
@@ -759,19 +764,19 @@ fn a_peak_lost_in_meshing_decides_nothing() {
         let distance = num(field(&made[0].1, "largest_point_distance"));
         assert!((distance - 0.0003).abs() < 1e-6, "{distance}");
         let mut w = World::new(p);
-        let line = format!("{} {TOLERANCE} {RULE}", place(put([0.; 3]), put([0., 0., 1.])));
+        let line = format!("{} {TOLERANCE}", place(put([0.; 3]), put([0., 0., 1.])));
         let point = w.create(&line).remove(0);
         w.declare(&point, 1e-5);
         let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[0].0[0])).unwrap();
         // The value alone would pass.
         assert!(num(field(row(&report, &point), "value")).abs() < 0.00009);
-        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
+        assert!(says(&report, &point, "shape_changed"), "{:?}", row(&report, &point));
         let named = &list(field(&report, "changed_inputs"))[0];
         assert_eq!(string(field(&list(field(named, "steps"))[0], "command")), "mesh.polygonize_cloud");
         assert_eq!(num(field(named, "max_displacement")), distance);
         // The same without a peak loses nothing and is decided.
         let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[1].0[0])).unwrap();
-        assert_eq!(verdict(&report, &point).0, "CONFORMS");
+        assert_eq!(verdict(&report, &point), clean());
     }
 }
 
@@ -793,14 +798,14 @@ fn an_edge_point_of_a_changed_mesh_decides_nothing() {
     let mut verdicts = Vec::new();
     for comparison in points {
         // The normal deviation is 0.1 mm.
-        let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {comparison} {RULE}");
+        let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {comparison}");
         let point =
             w.create(&format!("{line} --stations 3 --component normal --upper 0.0003 --lower -0.0003")).remove(0);
         w.declare(&point, 1e-5);
         let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
-        verdicts.push(verdict(&report, &point));
+        verdicts.push(against(row(&report, &point)));
     }
-    assert_eq!(verdicts, [("CONFORMS".into(), None), said("NOT_DECIDABLE", "shape_changed")]);
+    assert_eq!(verdicts, [["surroundings_not_looked_at"].as_slice(), &["surroundings_not_looked_at", "shape_changed"]]);
 }
 
 /// A global registration does not say how well it fixes the pose.
@@ -822,16 +827,16 @@ fn a_pose_that_nobody_measured_decides_nothing() {
     }
     let made = cli(&mut p, &format!("cloud register-global --scans {} {} {}", id(2), id(3), id(4))).unwrap().0;
     let mut w = World::new(p);
-    let point = w.create(&format!("{} {TOLERANCE} {RULE}", place([0.; 3], [0., 0., 1.]))).remove(0);
+    let point = w.create(&format!("{} {TOLERANCE}", place([0.; 3], [0., 0., 1.]))).remove(0);
     w.declare(&point, 1e-5);
     for (actual, known) in [(id(2), true), (made[0], false)] {
         let line = format!("{EVALUATE} {point} --actual {actual}");
         let report = w.run(&line).unwrap();
         if known {
-            assert_ne!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
+            assert_ne!(verdict(&report, &point), said("IN", "pose_in_doubt"));
             continue;
         }
-        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
+        assert!(says(&report, &point, "pose_in_doubt"), "{:?}", row(&report, &point));
         let words: Vec<&str> = list(field(&report, "registration_warnings")).iter().map(string).collect();
         assert_eq!(words[0], "pose_not_known");
         assert!(words[1].starts_with("it is not known"), "{words:?}");
@@ -846,7 +851,7 @@ fn decide_all(w: &mut World, at: &[(V3, V3)], limit: f64, actual: Uuid) -> (V, V
         .iter()
         .map(|(p, n)| {
             let tolerance = format!("--upper {limit} --lower -{limit} --search-radius 2mm");
-            let point = w.create(&format!("{} {tolerance} {RULE}", place(*p, *n))).remove(0);
+            let point = w.create(&format!("{} {tolerance}", place(*p, *n))).remove(0);
             w.declare(&point, 1e-6);
             point
         })
@@ -904,9 +909,9 @@ fn a_lost_peak_counts_only_at_its_place() {
         let mut w = World::new(p);
         for actual in [whole, merged] {
             let (report, found) = decide_all(&mut w, &at, 0.0001, actual);
-            for (k, v) in found.iter().enumerate() {
-                let want = if k < 3 { said("NOT_DECIDABLE", "shape_changed") } else { ("CONFORMS".into(), None) };
-                assert_eq!(*v, want, "{k}");
+            for (k, (v, r)) in found.iter().zip(list(field(&report, "points"))).enumerate() {
+                let lost = against(r).contains(&"shape_changed".to_owned());
+                assert!(lost == (k < 3) && (k < 3 || *v == clean()), "{k}: {r:?}");
             }
             let rows = list(field(&report, "points"));
             for (k, r) in rows.iter().enumerate() {
@@ -914,8 +919,6 @@ fn a_lost_peak_counts_only_at_its_place() {
                 let d = num(field(r, "displacement"));
                 assert!(if k < 3 { (d - 0.0003).abs() < 1e-5 } else { d < 1e-9 }, "{k} {d}");
             }
-            let share = field(&report, "not_decidable_shape_changed");
-            assert_eq!((num(field(share, "count")), num(field(share, "share"))), (3., 0.5));
         }
         w.replays();
     }
@@ -941,8 +944,8 @@ fn noise_leaves_so_many_points_decided() {
             .collect();
         let (report, found) = decide_all(&mut w, &at, 0.0001, made);
         could.push(list(field(&report, "points")).iter().filter(|r| stays_good(r, 0.0001)).count());
-        assert!(found.iter().all(|v| v.0 == "CONFORMS" || v.1.as_deref() == Some("shape_changed")), "{found:?}");
-        decided.push(found.iter().filter(|v| v.0 == "CONFORMS").count());
+        assert!(found.iter().all(|v| *v == clean() || v.1.as_deref() == Some("shape_changed")), "{found:?}");
+        decided.push(found.iter().filter(|v| **v == clean()).count());
     }
     println!("decided {decided:?}, clear of the limits {could:?}");
     assert!(decided[0] >= 80 && decided[1..] == [100; 3], "{decided:?}");
@@ -1013,13 +1016,13 @@ fn no_random_part_passes_for_a_better_one() {
                 bad += 1;
                 // Nor would it be without the tenth of the tolerance: the displacement covers what was lost.
                 assert!(!clear, "shape {shape} step {next} at {q:?}: {true_value} {r:?}");
-                refused += usize::from(v.0 == "NOT_DECIDABLE");
-                caught += usize::from(v.0 == "NONCONFORMS");
-                assert_ne!(v.0, "CONFORMS", "shape {shape} step {next} at {q:?}: {true_value}");
+                refused += usize::from(v.0 != "OUT");
+                caught += usize::from(v.0 == "OUT");
+                assert_ne!(*v, clean(), "shape {shape} step {next} at {q:?}: {true_value}");
             } else {
                 good += 1;
                 could += usize::from(clear);
-                passed += usize::from(v.0 == "CONFORMS");
+                passed += usize::from(*v == clean());
             }
         }
     }
@@ -1040,27 +1043,26 @@ fn one_high_point_is_not_forgotten() {
         let high = points.iter().position(|q| (0..3).map(|k| q[k] * up[k]).sum::<f64>() > 0.0002).unwrap();
         p.elements.insert(id(2), oriented(&points, &vec![up; points.len()]));
         let line = format!("cloud remove-outliers --cloud {} --method radius --radius 0.27mm --min-count 3", id(2));
-        let (clean, report) = cli(&mut p, &line).unwrap();
+        let (kept, report) = cli(&mut p, &line).unwrap();
         assert!(num(field(&report, "removed")) >= 1.);
-        let line = format!("mesh polygonize-cloud --cloud {} --resolution 0.6mm --max-gap 1.2mm", clean[0]);
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 0.6mm --max-gap 1.2mm", kept[0]);
         let made = cli(&mut p, &line).unwrap().0[0];
         let mut w = World::new(p);
-        let line = format!("{} {TOLERANCE} {RULE}", place(put([0.0001, 0.0001, 0.]), up));
+        let line = format!("{} {TOLERANCE}", place(put([0.0001, 0.0001, 0.]), up));
         let point = w.create(&line).remove(0);
         w.declare(&point, 1e-6);
         w.first = w.state.clone();
         w.first.journal.clear();
         w.state.journal.clear();
-        for actual in [id(2), clean[0], made] {
+        for actual in [id(2), kept[0], made] {
             let line = format!("{EVALUATE} {point} --actual {actual}");
             let report = w.run(&line).unwrap();
             let r = row(&report, &point);
             // The value alone would pass.
             assert!(num(field(r, "value")).abs() < 1e-5);
-            assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "points_outside_tolerance"));
-            assert_eq!(w.record(&report, &point).decision().reason(), Some("points_outside_tolerance"));
-            let beside = field(r, "points_outside");
-            assert_eq!(num(field(beside, "count")), 1.);
+            assert!(says(&report, &point, "points_outside_limits"), "{:?}", row(&report, &point));
+            let beside = field(field(r, "statement"), "this_face");
+            assert_eq!(num(field(beside, "outside_limits")), 1.);
             let worst = &list(field(beside, "worst"))[0];
             let name = string(field(worst, "point")).to_owned();
             assert_eq!(name, format!("{}:{high}", id(2)));
@@ -1084,10 +1086,16 @@ fn one_high_point_is_not_forgotten() {
                 assert_eq!(w.run(&format!("{line} {more}")).unwrap_err().code(), code, "{more}");
             }
             let report = w.run(&format!("{line} --excluded {name} --exclusion-reason dust")).unwrap();
-            assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None));
+            assert_eq!(verdict(&report, &point), clean());
             assert_eq!(string(field(&report, "exclusion_reason")), "dust");
-            let beside = field(row(&report, &point), "points_outside");
-            assert_eq!((num(field(beside, "count")), num(field(beside, "excluded"))), (0., 1.));
+            let said = field(row(&report, &point), "statement");
+            let count = |of: &str, k: &str| num(field(field(said, of), k));
+            assert_eq!((count("this_face", "outside_limits"), count("not_judged", "left_out")), (0., 1.));
+            assert_eq!(count("not_judged", "left_out_outside_limits"), 1.);
+            assert!(
+                string(field(said, "text")).contains("1 point was left out by name, 1 of them outside"),
+                "{said:?}"
+            );
         }
         w.replays();
     }
@@ -1132,14 +1140,14 @@ fn a_high_point_is_found_through_a_registration() {
         assert_eq!(roots.iter().map(|r| r.0).collect::<Vec<_>>(), [id(3)]);
     }
     let mut w = World::new(p);
-    let line = format!("{} {TOLERANCE} {RULE} --max-angle 80deg", place(flat[60 * 121 + 60], normals[60 * 121 + 60]));
+    let line = format!("{} {TOLERANCE} --max-angle 60deg", place(flat[60 * 121 + 60], normals[60 * 121 + 60]));
     let point = w.create(&line).remove(0);
     // The second scan was moved by so much, and the first one with it.
     let up = normals[60 * 121 + 60];
     for (actual, moved) in [(made[0], 0.), (chain[0], 0.00002 * up[2] - 0.00005 * up[0])] {
         let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
-        let beside = field(row(&report, &point), "points_outside");
-        assert_eq!(num(field(beside, "count")), 1.);
+        let beside = field(field(row(&report, &point), "statement"), "this_face");
+        assert_eq!(num(field(beside, "outside_limits")), 1., "{:?}", row(&report, &point));
         let worst = &list(field(beside, "worst"))[0];
         assert_eq!(string(field(worst, "point")), format!("{}:{}", id(3), 60 * 121 + 60));
         assert!((num(field(worst, "deviation")) - 0.0003 - moved).abs() < 1e-5, "{worst:?}");

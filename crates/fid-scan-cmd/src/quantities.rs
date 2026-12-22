@@ -36,9 +36,11 @@ const LENGTHS: &[(&str, &str)] = &[
     ),
     (
         "compare.point_evaluate",
-        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation points[].points_outside.widest_gap_allowed \
-         points[].points_outside.excluded_outside.worst \
-         points[].points_outside.not_judged.largest_distance",
+        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value \
+         points[].statement.could_miss points[].statement.search_radius points[].statement.this_face.smallest points[].statement.this_face.middle \
+         points[].statement.this_face.largest points[].statement.this_face.worst[].deviation \
+         points[].statement.unclear.farthest points[].statement.unclear.points[].distance \
+         points[].statement.not_judged.farthest points[].statement.not_judged.left_out_worst",
     ),
     ("cloud.register_pair", "max_corr_distance overlap_distance pose_uncertainty"),
     ("mesh.polygonize_", "largest_deviation largest_point_distance max_gap resolution"),

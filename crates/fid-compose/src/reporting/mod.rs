@@ -7,9 +7,11 @@
 
 mod about;
 mod data;
+mod places;
 mod refusals;
 mod scans;
 
+use crate::inspection::align::Poses;
 use crate::interop::{bad, fields, get, root_set, text, who, Fields, Reply, TreeSnapshot};
 use crate::ProjectParts;
 use data::Data;
@@ -99,6 +101,7 @@ struct Host {
     roots: Arc<Roots>,
     tree: Option<TreeSnapshot>,
     scan: Option<Arc<crate::scan::Host>>,
+    poses: Arc<Poses>,
     namespace: Uuid,
     project: Uuid,
     undo: Arc<dyn UndoSource>,
@@ -217,10 +220,17 @@ impl Host {
             scratch: &mut scratch,
         };
         let report = generate_report(params, &mut env).map_err(|e| bad(format!("{}: {e}", e.code())))?;
+        let mut points = places::Points::default();
         let comparisons = match &self.scan {
-            Some(host) => scans::read(host, view, state.tree(), ctx.cancel())?,
+            Some(host) => scans::read(host, view, state.tree(), ctx.cancel(), &mut points)?,
             None => vec![],
         };
+        if !points.is_empty() {
+            points.states = self.poses.states(view, ctx).map_err(|e| match e {
+                HandlerError::Refused(e) => e,
+                _ => bad("the alignments of the project cannot be read"),
+            })?;
+        }
         let of = match params.report.as_deref().map(Uuid::parse) {
             Some(Ok(id)) => {
                 let shown = show_report(&book.backend, &book.kinds, &ShowReport { report: id })
@@ -229,7 +239,7 @@ impl Host {
             }
             _ => None,
         };
-        about::add(report, of, &data, &comparisons, view, &at, self.namespace)
+        about::add(report, of, &data, (&comparisons, &points), view, &at, self.namespace)
     }
 
     /// The report that `resolved` names, and its content if the journal does not have it yet.
@@ -422,12 +432,14 @@ fn register(
     parts: &ProjectParts,
     defs: Result<Vec<CommandDef>, DefError>,
 ) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs.map_err(|e| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&e.to_string())))? {
         let host = Host {
             def: def.clone(),
             roots: Arc::clone(&parts.free.roots),
             tree: parts.tree.clone(),
             scan: parts.scan.clone(),
+            poses: Arc::clone(&poses),
             namespace: parts.namespace,
             project: parts.project,
             undo: Arc::clone(&parts.undo),

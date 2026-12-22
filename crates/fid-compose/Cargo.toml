@@ -27,6 +27,7 @@ fid-jobs = { path = "../fid-jobs" }
 fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
+fid-scan-cpt = { path = "../fid-scan-cpt" }
 fid-scan-cmp = { path = "../fid-scan-cmp" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
@@ -69,6 +70,7 @@ fid-construct-cmd = { path = "../fid-construct-cmd" }
 fid-geo-cmd = { path = "../fid-geo-cmd" }
 # The reads of what is built into the program (module `reads`): the register of migration sources
 # and the shipped uncertainty contributors. Layers services and engine.
+fid-gdt = { path = "../fid-gdt" }
 fid-io-reg = { path = "../fid-io-reg" }
 fid-io-res = { path = "../fid-io-res" }
 fid-qif = { path = "../fid-qif" }

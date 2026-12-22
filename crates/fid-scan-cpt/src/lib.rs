@@ -16,22 +16,26 @@
 //! nominal direction or along the axis, positive where material lies outside the nominal. The other
 //! two kinds copy the value that the comparison or the field holds, bit for bit.
 //!
-//! # Records and decisions
+//! # Statements and records
 //!
-//! The record goes through the builder of `GDT.CHAR.RECORD`. The operator chain is the one the
-//! mapping table gives for the characteristic `deviation`, or `thickness` for a wall. This crate
-//! decides nothing: the rule named on the point is run by `UNC.DEC` with the uncertainty statement the
-//! caller has for the characteristic, or UEC-0 without one, which gives `NOT_DECIDABLE(u_missing)`. A
-//! point without a match has no record; the report lists it as `NOT_DECIDABLE(no_match)`.
+//! No place on a scan is decided (D-130): a scan samples a surface. Each gets its value, a comparison with
+//! its limits, a statement of what was measured around it and how large a defect could have been missed
+//! ([`fid_scan_cmd::Around`]), and a list of what speaks against relying on the value.
+//!
+//! The record goes through the builder of `GDT.CHAR.RECORD`, with the outcome `NOT_DECIDABLE(sampled_only)`. The
+//! operator chain is the one the mapping table gives for the characteristic `deviation`, or `thickness` for
+//! a wall. A point without a governing spec or without a value has no record.
 //!
 //! # State
 //!
 //! [`State`] holds what the commands read and change. Every command journals one event, and
 //! [`State::replay`] runs an event again and compares its bytes. The latest result of a point is also
 //! kept in the scan project under the ID of its characteristic, where a label can read it.
+mod against;
 mod eval;
 mod event;
 mod point;
+mod texts;
 
 pub use point::{Along, Component, Point, Source};
 
@@ -57,7 +61,7 @@ pub const CREATE: Spec = Spec {
     id: "compare.point_create",
     title: "Create a toleranced comparison point on a nominal",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("nominal", "id"),
         ("position?", "numbers"),
         ("direction?", "numbers"),
@@ -70,7 +74,6 @@ pub const CREATE: Spec = Spec {
         ("lower", "number"),
         ("search_radius", "number"),
         ("max_angle?", "number"),
-        ("decision_rule?", "string"),
         ("name?", "string"),
     ],
 };
@@ -80,7 +83,7 @@ pub const EVALUATE: Spec = Spec {
     fields: &[
         ("points", "ids"),
         ("actual?", "id"),
-        ("alignment?", "id"),
+        ("alignment?", "alignment|active"),
         ("excluded?", "string"),
         ("exclusion_reason?", "string"),
         ("run?", "string"),
@@ -90,34 +93,43 @@ pub const EDGE_POINTS: Spec = Spec {
     id: "compare.edge_create_points",
     title: "Create comparison points at stations of an edge comparison",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("edge_comparison", "id"),
         ("stations", "numbers"),
         ("component", "trim|normal"),
         ("upper", "number"),
         ("lower", "number"),
-        ("decision_rule?", "string"),
     ],
 };
 pub const THICKNESS_POINTS: Spec = Spec {
     id: "compare.thickness_create_points",
     title: "Create comparison points at points of a thickness field",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("field", "id"),
         ("at?", "numbers"),
         ("snap?", "number"),
         ("indices?", "numbers"),
         ("lower", "number"),
         ("upper", "number"),
-        ("decision_rule?", "string"),
     ],
 };
+/// The plan of a point that names none.
+pub const DEFAULT_PLAN: &str = "inspection";
 const SPECS: [&Spec; 4] = [&CREATE, &EVALUATE, &EDGE_POINTS, &THICKNESS_POINTS];
 
+/// The four commands.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
+    SPECS.into_iter()
+}
 /// The registry definitions of the four commands.
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    SPECS.iter().map(|s| s.definition()).collect()
+    let one = |s: &&Spec| {
+        let mut def = s.definition()?;
+        texts::describe(&mut def);
+        Ok(def)
+    };
+    SPECS.iter().map(one).collect()
 }
 
 /// Why a command was refused; [`Error::code`] is stable.
@@ -141,8 +153,6 @@ pub enum Error {
     Char(CharError),
     Chain(CommandError),
     Record(RecordError),
-    /// The decision rule could not be named or run; the code is `UNC.DEC`'s.
-    Decision(String),
 }
 
 impl Error {
@@ -158,7 +168,6 @@ impl Error {
             Error::Char(e) => e.code(),
             Error::Chain(e) => e.code(),
             Error::Record(e) => e.code(),
-            Error::Decision(_) => "scan.cmp.bad_decision_rule",
         }
     }
 }
@@ -167,7 +176,7 @@ impl fmt::Display for Error {
         f.write_str(self.code())?;
         match self {
             Error::Parameter(s) | Error::NoChain(s) => write!(f, ": {s}"),
-            Error::NotAPoint(s) | Error::Stale(s) | Error::Decision(s) => write!(f, ": {s}"),
+            Error::NotAPoint(s) | Error::Stale(s) => write!(f, ": {s}"),
             Error::Scan(e) => write!(f, ": {}", e.detail),
             Error::Char(e) => write!(f, ": {e}"),
             Error::Chain(e) => write!(f, ": {e}"),
@@ -203,12 +212,10 @@ pub struct Env<'a> {
     /// Uncertainty statements by characteristic, from UNC. A characteristic without one is UEC-0.
     pub statements: &'a BTreeMap<CharId, UncertaintyStatement>,
     pub plans: &'a dyn PlanIndex,
+    /// What is known against the alignment that places the scan on the nominal, by its codes; `None` when the
+    /// host does not follow alignments.
+    pub pose_doubts: Option<&'a [String]>,
 }
-
-/// Whether the program decides if a place of a scan conforms. While this is false every place is
-/// `NOT_DECIDABLE` with reason `decision_not_released`, whatever was measured. This is the only switch: no
-/// parameter, setting or environment variable changes it.
-const DECISIONS_RELEASED: bool = false;
 
 /// What the commands change.
 #[derive(Clone)]
@@ -220,8 +227,8 @@ pub struct State {
     pub results: ResultStore,
     /// The events, canonical bytes.
     pub journal: Vec<Vec<u8>>,
-    /// Whether a place of a scan gets a decision at all ([`DECISIONS_RELEASED`]).
-    pub(crate) decides: bool,
+    /// The host keeps the work of agents apart, so all of this state is of one branch.
+    one_branch: bool,
 }
 
 pub(crate) fn text(s: &str) -> CValue {
@@ -239,15 +246,22 @@ pub(crate) fn hash(bytes: &[u8]) -> Digest {
 
 impl State {
     pub fn new(project: Project, gdt: GdtState) -> State {
-        State { project, gdt, results: ResultStore::new(), journal: Vec::new(), decides: DECISIONS_RELEASED }
+        let (results, journal) = (ResultStore::new(), Vec::new());
+        State { project, gdt, results, journal, one_branch: false }
     }
-    /// A state that decides although decisions are not released, for the tests of the rules behind them. No
-    /// program may use it (`tests/released.rs`).
-    #[doc(hidden)]
-    pub fn with_unreleased_decisions(project: Project, gdt: GdtState) -> State {
-        State { decides: true, ..State::new(project, gdt) }
+    /// The state of a host that has branches of its own, such as a project on the bus. Points and results of an
+    /// agent are kept here like those of a person; the events still name who asked.
+    pub fn on_one_branch(project: Project, gdt: GdtState) -> State {
+        State { one_branch: true, ..State::new(project, gdt) }
     }
-
+    /// Whose branch holds what `who` makes.
+    pub(crate) fn holder(&self, who: Principal) -> Principal {
+        if self.one_branch {
+            Principal::Human
+        } else {
+            who
+        }
+    }
     /// `fid <group> <sub> <flags>`; the source gives the clock and random bits of new identities.
     pub fn invoke_cli(
         &mut self,
@@ -291,7 +305,7 @@ impl State {
         }
         let wanted = point::plan(&self.project, spec, &a)?;
         let mut next = self.clone();
-        let created = event::create(&mut next.gdt, env, source, who, &self.taken(), &wanted)?;
+        let created = event::create(&mut next.gdt, env, source, self.holder(who), &self.taken(), &wanted)?;
         next.journal.push(event::creation(spec, who, &params, &wanted, &created)?);
         *self = next;
         let made = created.iter().map(|c| text(c.characteristic().parts().id.as_str())).collect();
@@ -321,7 +335,7 @@ impl State {
         let report = done.report(&records);
         let mut project = self.project.clone();
         // The project has no agent branch; an agent's results stay in its own records.
-        if who == Principal::Human {
+        if self.holder(who) == Principal::Human {
             let mut made = records.iter();
             for item in &done.items {
                 let record = if item.record.is_some() { made.next() } else { None };
@@ -329,7 +343,7 @@ impl State {
             }
         }
         let mut results = self.results.clone();
-        results.commit_all(who, records)?;
+        results.commit_all(self.holder(who), records)?;
         self.project = project;
         self.results = results;
         self.journal.push(bytes);
@@ -351,7 +365,7 @@ impl State {
                 next.commit_evaluation(e.principal, &e.params, done)?;
             } else {
                 let wanted = point::plan(&next.project, spec, &a)?;
-                event::recreate(&mut next.gdt, e.principal, &wanted, &e.created)?;
+                event::recreate(&mut next.gdt, self.holder(e.principal), &wanted, &e.created)?;
                 next.journal.push(event::creation(spec, e.principal, &e.params, &wanted, &e.created)?);
             }
             Ok(())
