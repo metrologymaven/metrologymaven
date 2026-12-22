@@ -18,5 +18,10 @@ same on the same graphics adapter and driver. The frames are not the same files:
 the last lines of the legend of this version print digests that depend on them. `fid` has no command yet that
 replays a journal with its recorded IDs (`fid journal replay-exact` is specified, not built).
 
-The video was encoded by an AV1 encoder that has since been taken out of the software (decision D-073; its source
-is in commit 66e560c50). Use `--fps 0` now: the recorded command with `video_fps` is refused by a build without it.
+The film in this package was recorded with an earlier form of `source/run.py`: 300 frames at 30 fps on the dark
+ground that the software had then, encoded by an AV1 encoder that has since been taken out of the software
+(decision D-073; its source is in commit 66e560c50). `source/commands.jsonl` has the exact commands. The
+recorded command with `video_fps` is refused by a build without that encoder.
+
+`source/run.py` as it is now makes other pictures: 240 frames on light grey, for a film of 10 s at 24 fps, in
+the colours of the present software. `source/record.py` runs it and encodes the film with `tools/video-encode`.
