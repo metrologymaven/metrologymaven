@@ -331,8 +331,10 @@ impl StagedFold for BranchStage<'_> {
             let branch_ev = BranchEvent::from_parts(ty, ev.body()).map_err(|e| branch_error_to_bus(&e))?;
             self.copy.apply(&origin, &branch_ev).map_err(|e| branch_error_to_bus(&e))?;
         }
+        // A session header changes no state, so it is not the head that work on a branch starts from.
+        let header = matches!(hdr.body, fid_journal::HeaderBody::SessionHeader(_));
         if let Ok(bname) = BranchName::parse(&hdr.branch) {
-            if self.copy.get(bname.as_str()).is_some() {
+            if !header && self.copy.get(bname.as_str()).is_some() {
                 self.copy
                     .set_head(&bname, TypesDigest::from_bytes(record.hash().0))
                     .map_err(|e| branch_error_to_bus(&e))?;

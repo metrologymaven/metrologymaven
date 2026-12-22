@@ -203,11 +203,11 @@ impl Adapter {
                 let approved = crate::interop::root_set(&self.roots)?;
                 let blobs =
                     if publish { Some(observe::blobs(self.project.as_deref().map(|p| p.as_path()))?) } else { None };
-                let files = Files::observe(&approved, crate::interop::who(ctx), &[&handle], blobs.as_ref())?;
+                let files = Files::observe(&approved, crate::interop::who(ctx), &[&handle], blobs)?;
                 let result = store
                     .declare(ctx.principal(), &self.roots, args)
                     .map_err(|e| bad(&format!("{} {e:?}", e.code())))?;
-                files.unchanged()?;
+                files.keep()?;
                 let id = text(&result, "study_id").ok_or_else(|| bad("missing study id"))?;
                 let declaration = store.get(id).ok_or_else(|| bad("missing study"))?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;

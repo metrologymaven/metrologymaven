@@ -1372,8 +1372,11 @@ impl Core<'_> {
                             }
                         }
                     }
+                    // A session header changes no state, so it is not the head that work on a
+                    // branch starts from.
+                    let session = matches!(header.body, HeaderBody::SessionHeader(_));
                     if let Ok(bname) = BranchName::parse(&header.branch) {
-                        if branches.get(bname.as_str()).is_some() {
+                        if !session && branches.get(bname.as_str()).is_some() {
                             if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
                                 return Ok(Err(JournalError::ChainInvalid(format!("entry {}: {e}", header.seq))));
                             }

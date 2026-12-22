@@ -111,6 +111,15 @@ struct Session {
     kind: TargetKind,
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Err(e) = self.transport.close() {
+            // The commands are committed; only the checkpoint is missing (D-077).
+            eprintln!("warning: the journal has no checkpoint for this session: {e}");
+        }
+    }
+}
+
 impl BusTransport for Session {
     fn send(&mut self, request: &BusRequest) -> Result<(), SendError> {
         self.transport.send(request)

@@ -3110,7 +3110,7 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     let mut sessions = SessionTable::new();
     let gui = channel(&mut sessions, "gui", "alice");
     let v0 = View { head: fid_journal::GENESIS_PREV };
-    let CommandResult::Done { entry: Some(_h1), .. } =
+    let CommandResult::Done { entry: Some(h1), .. } =
         bus.execute(&Call { sessions: &sessions, channel: &gui, view: &v0, roots: &NoRoots }, &write("a", 1)).unwrap()
     else {
         panic!()
@@ -3151,6 +3151,8 @@ fn rebuild_hooks_accepts_agent_session_header_on_main_and_rejects_forged_coedite
     let rebuilt = branch_hook.branches().unwrap();
     let replayed = journal.replay_branches().unwrap();
     assert_eq!(rebuilt, replayed, "BranchHook rebuild must match Journal::replay_branches() on Agent SessionHeader");
+    // D-077: opening a session moves no work on, so the command is still the head of `main`.
+    assert_eq!(rebuilt.head(MAIN).map(|d| d.to_bytes()), Some(h1.0));
 
     // Append a forged SessionHeader carrying `agent_coedited: true` and verify fail-closed rollback.
     let mut forged = fid_journal::session_start(

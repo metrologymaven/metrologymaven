@@ -1024,6 +1024,24 @@ struct History {
     undoable: BTreeSet<String>,
 }
 
+impl History {
+    fn newest(&self) -> Result<Option<String>, BusError> {
+        Ok(last_row(&self.store, None)?.map(|(_, hash)| hash))
+    }
+
+    /// Reads the journal for a running command, whose record then names the newest entry (D-076).
+    /// If another command commits meanwhile, nobody can say which entries counted: a gap.
+    fn observed<T>(&self, read: impl FnOnce(Option<String>) -> Result<T, BusError>) -> Result<T, BusError> {
+        let newest = self.newest()?;
+        crate::observe::journal_read(newest.as_deref())?;
+        let out = read(newest.clone())?;
+        if self.newest()? != newest {
+            crate::observe::journal_moved()?;
+        }
+        Ok(out)
+    }
+}
+
 impl fid_inbox::EntrySource for History {
     fn read_object(&self, digest: &fid_types::Digest, max_len: usize) -> fid_inbox::ObjectRead {
         use fid_inbox::ObjectRead;
@@ -1037,7 +1055,9 @@ impl fid_inbox::EntrySource for History {
         }
     }
     fn visit(&self, visit: &mut dyn FnMut(fid_journal::VerifiedEntry) -> Result<(), BusError>) -> Result<(), BusError> {
-        Journal::visit_verified_store(&self.store, RECORD_STREAM, visit).map_err(|e| journal_error(&e))?
+        self.observed(|_| {
+            Journal::visit_verified_store(&self.store, RECORD_STREAM, visit).map_err(|e| journal_error(&e))?
+        })
     }
 }
 impl fid_inbox::EntrySource for NoProjectJournal {
@@ -1048,24 +1068,27 @@ impl fid_inbox::EntrySource for NoProjectJournal {
 
 impl BranchSource for History {
     fn branches(&self) -> Result<Branches, BusError> {
-        let mut seen = self.seen.lock().map_err(|_| poisoned())?;
-        let newest = last_row(&self.store, None)?.map(|(_, hash)| hash);
-        if let Some((at, table)) = seen.as_ref() {
-            if *at == newest {
-                return Ok(table.clone());
+        self.observed(|newest| {
+            let mut seen = self.seen.lock().map_err(|_| poisoned())?;
+            if let Some((at, table)) = seen.as_ref() {
+                if *at == newest {
+                    return Ok(table.clone());
+                }
             }
-        }
-        let table = replay_branches_store(&self.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
-        *seen = Some((newest, table.clone()));
-        Ok(table)
+            let table = replay_branches_store(&self.store, RECORD_STREAM).map_err(|e| journal_error(&e))?;
+            *seen = Some((newest, table.clone()));
+            Ok(table)
+        })
     }
 
     fn is_head(&self, head: &fid_types::Digest) -> Result<bool, BusError> {
-        let found = self.store.read(|conn| {
-            let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND hash = ?2")?;
-            st.exists([RECORD_STREAM, head.to_string().as_str()])
-        });
-        found.map_err(storage)
+        self.observed(|_| {
+            let found = self.store.read(|conn| {
+                let mut st = conn.prepare("SELECT 1 FROM entries WHERE stream = ?1 AND hash = ?2")?;
+                st.exists([RECORD_STREAM, head.to_string().as_str()])
+            });
+            found.map_err(storage)
+        })
     }
 }
 

@@ -691,6 +691,12 @@ impl HostTransport {
     pub fn has_project(&self) -> bool {
         self.project.is_some()
     }
+
+    /// Ends the journal session of the open project with its `close` checkpoint (D-077) and
+    /// releases the project. A drop does the same, but hides a failure.
+    pub fn close(&mut self) -> Result<(), HostError> {
+        self.project.take().map_or(Ok(()), |project| project.close().map(|_| ()))
+    }
 }
 
 impl BusTransport for HostTransport {

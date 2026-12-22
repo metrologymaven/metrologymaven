@@ -811,8 +811,9 @@ fn parse_entry(index: usize, line: &[u8]) -> Result<Entry, SelectError> {
     let header = get(m, o, "header", "shape")?;
     let h = as_obj(m, header, "header")?;
     match h.get("schema_version") {
-        Some(CValue::Num(x)) if *x == 1.0 => {}
-        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not 1"))),
+        // The later versions add fields; what is read here is the same in all of them.
+        Some(CValue::Num(x)) if [1.0, 2.0, 3.0].contains(x) => {}
+        _ => return Err(bad(m, "shape", format!("line {index}: schema_version is not 1, 2 or 3"))),
     }
     let hash = get_digest(m, h, "hash", "shape")?;
     let mut without = h.clone();
@@ -1243,6 +1244,30 @@ mod tests {
             assert_eq!(Reason::parse(r.as_str()), Some(r));
         }
         assert_eq!(MAX_PLAN_CALLS, 100_000);
+    }
+
+    /// Every schema version of an entry header is read; an unknown one is refused.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn header_versions() {
+        let line = |version: f64| {
+            let s = |t: &str| CValue::Str(t.to_string());
+            let kernel = CValue::Obj([("kernel".to_string(), s(sha256(b"k").as_ref()))].into());
+            let mut header = BTreeMap::from([
+                ("schema_version".to_string(), CValue::Num(version)),
+                ("kind".to_string(), s("session_header")),
+                ("manifests".to_string(), kernel),
+            ]);
+            let hash = sha256(&canonical("t", &CValue::Obj(header.clone())).unwrap());
+            header.insert("hash".to_string(), s(hash.as_ref()));
+            canonical("t", &CValue::Obj([("header".to_string(), CValue::Obj(header))].into())).unwrap()
+        };
+        for version in [1.0, 2.0, 3.0] {
+            assert!(parse_entry(0, &line(version)).is_ok(), "{version}");
+        }
+        for version in [0.0, 1.5, 4.0] {
+            assert!(parse_entry(0, &line(version)).is_err(), "{version}");
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! each reading is in the entry of its command (REQ-AUTO.SURF.COMPOSE-027, D-076).
 //!
 //! [`watch`] puts every handler of a set in an [`Observed`], which opens a *call* on the current
-//! thread for as long as the handler runs. [`source`], [`utc_now`] and [`Files`] read only
+//! thread for as long as the handler runs. [`source`], [`utc_now`], [`Files`] and the others read only
 //! within a call: from the host while a command runs, adding each reading to the
 //! [`CallRecord`] of its context, or from a recorded [`ReplayRecord`] within
 //! [`with_recorded`]. Outside a call they fail, for example on a thread that a handler started,
@@ -36,6 +36,10 @@ pub const CLOCK: &str = "clock";
 pub const RANDOM_BITS: &str = "random_bits";
 /// Observation kind of the bytes of a file.
 pub const EXTERNAL_FILE: &str = "external_file";
+/// Observation kind of the number of the session, which some commands put in their events.
+pub const SESSION: &str = "session";
+/// Observation kind of the hash of the newest journal entry, for a command that reads the journal.
+pub const JOURNAL_TAIL: &str = "journal_tail";
 
 /// Gap: inspection inputs that the host supplied when it opened the project.
 pub const HOST_INPUTS: &str = "host.inspection";
@@ -49,6 +53,8 @@ pub const OTHER_PROJECTS: &str = "host.projects";
 pub const FILE_SIZE: &str = "external_file.size";
 /// Gap: viewports that the host supplied when it opened the project.
 pub const HOST_VIEWPORTS: &str = "host.viewports";
+/// Gap of what is committed within [`with_recorded`]: its readings are in the first entry only.
+pub const REPLAYED: &str = "replayed";
 
 /// Why a run on recorded observations is not an exact replay.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +188,7 @@ impl Observed {
                 r.salts.clone()
             };
             ctx.replay_entry_salts(&salts)?;
+            ctx.record().gap(REPLAYED)?;
             return run(self.handler.as_ref());
         }
         for name in self.gaps.iter() {
@@ -346,58 +353,71 @@ pub(crate) fn utc_now() -> Result<String, BusError> {
 
 // ------------------------------------------------------------------ files
 
+/// What [`Files::observe`] found at a handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Bytes(Digest),
+    /// More than one blob holds.
+    TooLarge,
+    /// The reader refuses it with its own error.
+    Unreadable,
+}
+
 /// The files that one command reads from approved roots. The readers open them by handle and
 /// do not return their bytes, so each is read here before the command does and once more after
 /// it: a file that changed in between is refused, since nobody could say which bytes counted.
 pub(crate) struct Files<'a> {
     roots: &'a RootSet,
     principal: Principal,
-    seen: Vec<(String, Option<Digest>)>,
+    store: Option<BlobStore>,
+    seen: Vec<(String, Seen)>,
 }
 
 impl<'a> Files<'a> {
-    /// Reads the files with these `handles`, in this order, and records each. `store` gets a
-    /// copy of each file; without one (a dry run) nothing is written.
+    /// Reads the files with these `handles`, in this order, and records each. [`Files::keep`]
+    /// puts the copies in `store`; without one (a dry run) nothing is written.
     pub(crate) fn observe(
         roots: &'a RootSet,
         principal: Principal,
         handles: &[&str],
-        store: Option<&BlobStore>,
+        store: Option<BlobStore>,
     ) -> Result<Files<'a>, BusError> {
-        let mut files = Files { roots, principal, seen: Vec::new() };
+        let mut files = Files { roots, principal, store, seen: Vec::new() };
         for handle in handles {
-            // A file that cannot be read is the reader's to refuse, with its own error.
-            let Some(bytes) = files.read(handle) else { continue };
-            let digest = match bytes {
-                Some(bytes) => Some(record_file(&bytes, store)?),
-                None => {
-                    if let Call::Live(record) = current().ok_or_else(no_call)? {
-                        record.gap(FILE_SIZE)?;
-                    }
-                    None
-                }
-            };
-            files.seen.push(((*handle).to_string(), digest));
+            let seen = files.read(handle).0;
+            match seen {
+                Seen::Bytes(digest) => observe_file(digest, files.store.is_some())?,
+                Seen::TooLarge => gap(FILE_SIZE)?,
+                Seen::Unreadable => {}
+            }
+            files.seen.push(((*handle).to_string(), seen));
         }
         Ok(files)
     }
 
-    /// The bytes of a file, `Some(None)` for one over the bound of a blob.
-    fn read(&self, handle: &str) -> Option<Option<Vec<u8>>> {
-        let file = self.roots.resolve_import(self.principal, handle).ok()?.file;
+    fn read(&self, handle: &str) -> (Seen, Vec<u8>) {
         let mut bytes = Vec::new();
-        file.take(CHUNK_SIZE + 1).read_to_end(&mut bytes).ok()?;
-        Some((bytes.len() as u64 <= CHUNK_SIZE).then_some(bytes))
+        let read = self.roots.resolve_import(self.principal, handle).ok();
+        match read.and_then(|r| r.file.take(CHUNK_SIZE + 1).read_to_end(&mut bytes).ok()) {
+            None => (Seen::Unreadable, Vec::new()),
+            Some(n) if n as u64 > CHUNK_SIZE => (Seen::TooLarge, Vec::new()),
+            Some(_) => (Seen::Bytes(digest_bytes(&bytes)), bytes),
+        }
     }
 
-    /// Checks that no file has changed since it was recorded.
-    pub(crate) fn unchanged(self) -> Result<(), BusError> {
+    /// For a command that has read its files and accepts them: checks that none has changed
+    /// since it was recorded, and keeps a copy of each. A command that refuses a file does
+    /// not come here, so it leaves no copy.
+    pub(crate) fn keep(self) -> Result<(), BusError> {
         for (handle, before) in &self.seen {
-            let Some(before) = before else { continue };
-            let now = self.read(handle).flatten().map(|b| digest_bytes(&b));
-            if now != Some(*before) {
+            let (now, bytes) = self.read(handle);
+            // The command has read what this could not read: the file was not always the same.
+            if now != *before || now == Seen::Unreadable {
                 let why = format!("{handle} changed while it was read; run the command again");
                 return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new(&why)));
+            }
+            if let (Seen::Bytes(digest), Some(store)) = (now, &self.store) {
+                put_copy(&bytes, digest, store)?;
             }
         }
         Ok(())
@@ -411,43 +431,95 @@ pub(crate) fn blobs(root: Option<&Path>) -> Result<BlobStore, BusError> {
     BlobStore::open_existing(&root.join(BLOBS_DIR)).map_err(|e| failed(&format!("blob store: {e}")))
 }
 
+/// Puts the bytes of an input file in `store`, also during a replay: some commands name the copy
+/// in their events.
+fn put_copy(bytes: &[u8], digest: Digest, store: &BlobStore) -> Result<(), BusError> {
+    let failed = |why: &str| BusError::Internal(InternalReason::Storage, Detail::new(why));
+    let stored =
+        store.put_bytes(bytes, PutOpts::default()).map_err(|e| failed(&format!("copy of an input file: {e}")))?;
+    if stored.digest().to_bytes() != digest.0 {
+        return Err(failed("the copy of an input file has another digest"));
+    }
+    Ok(())
+}
+
 /// Records the bytes of a file that a command read and keeps a copy in `store`. Without a store
 /// the command is a dry run or a read; if it should commit all the same, its entry has a gap.
 pub(crate) fn record_file(bytes: &[u8], store: Option<&BlobStore>) -> Result<Digest, BusError> {
     let digest = digest_bytes(bytes);
+    if let Some(store) = store {
+        put_copy(bytes, digest, store)?;
+    }
+    observe_file(digest, store.is_some())?;
+    Ok(digest)
+}
+
+fn observe_file(digest: Digest, kept: bool) -> Result<(), BusError> {
+    match current().ok_or_else(no_call)? {
+        Call::Live(record) if kept => record.observe_blob(EXTERNAL_FILE, digest),
+        Call::Live(record) => record.gap(EXTERNAL_FILE),
+        Call::Recorded(r) => {
+            let mut r = r.lock().map_err(|_| not_replayed())?;
+            let _: Option<()> = match r.take(EXTERNAL_FILE) {
+                Some(ObservedInput::Blob { digest: recorded, .. }) if recorded == digest => return Ok(()),
+                Some(ObservedInput::Blob { digest: recorded, .. }) => r.fail(Mismatch::File { read: digest, recorded }),
+                _ => r.fail(Mismatch::Value(EXTERNAL_FILE)),
+            };
+            Err(not_replayed())
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the session and the journal
+
+/// The number of the running session, for a handler that puts it in its events.
+pub(crate) fn session_number(ctx: &HandlerCtx) -> Result<String, BusError> {
     match current().ok_or_else(no_call)? {
         Call::Live(record) => {
-            if let Some(store) = store {
-                let stored = store.put_bytes(bytes, PutOpts::default()).map_err(|e| {
-                    BusError::Internal(InternalReason::Storage, Detail::new(&format!("copy of an input file: {e}")))
-                })?;
-                if stored.digest().to_bytes() != digest.0 {
-                    return Err(BusError::Internal(
-                        InternalReason::Storage,
-                        Detail::new("the copy of an input file has another digest"),
-                    ));
-                }
-                record.observe_blob(EXTERNAL_FILE, digest)?;
-            } else {
-                record.gap(EXTERNAL_FILE)?;
-            }
+            let number = ctx.session_number().to_string();
+            record.observe([(SESSION, CValue::Str(number.clone()))])?;
+            Ok(number)
         }
         Call::Recorded(r) => {
             let mut r = r.lock().map_err(|_| not_replayed())?;
-            match r.take(EXTERNAL_FILE) {
-                Some(ObservedInput::Blob { digest: recorded, .. }) if recorded == digest => {}
-                Some(ObservedInput::Blob { digest: recorded, .. }) => {
-                    let _: Option<()> = r.fail(Mismatch::File { read: digest, recorded });
-                    return Err(not_replayed());
-                }
+            match r.value(SESSION) {
+                Some(CValue::Str(number)) => Ok(number),
                 _ => {
-                    let _: Option<()> = r.fail(Mismatch::Value(EXTERNAL_FILE));
-                    return Err(not_replayed());
+                    let _: Option<()> = r.fail(Mismatch::Value(SESSION));
+                    Err(not_replayed())
                 }
             }
         }
     }
-    Ok(digest)
+}
+
+/// Records that the running command read the journal itself, whose newest entry is `newest`: that
+/// is more than the state of its branch. A replay must have the same journal before it. Reads
+/// outside a command, such as those of the bus, are not inputs of one.
+pub(crate) fn journal_read(newest: Option<&str>) -> Result<(), BusError> {
+    let value = newest.map_or(CValue::Null, |h| CValue::Str(h.to_string()));
+    match current() {
+        None => Ok(()),
+        Some(Call::Live(record)) => record.observe([(JOURNAL_TAIL, value)]),
+        Some(Call::Recorded(r)) => {
+            let mut r = r.lock().map_err(|_| not_replayed())?;
+            match r.value(JOURNAL_TAIL) {
+                Some(recorded) if recorded == value => Ok(()),
+                _ => {
+                    let _: Option<()> = r.fail(Mismatch::Value(JOURNAL_TAIL));
+                    Err(not_replayed())
+                }
+            }
+        }
+    }
+}
+
+/// The journal grew while the running command read it.
+pub(crate) fn journal_moved() -> Result<(), BusError> {
+    match current() {
+        Some(Call::Live(record)) => record.gap(JOURNAL_TAIL),
+        _ => Ok(()),
+    }
 }
 
 /// Records a decision that the running command stores with a result. A replay finds its own in the
@@ -465,5 +537,59 @@ pub(crate) fn gap(name: &str) -> Result<(), BusError> {
     match current().ok_or_else(no_call)? {
         Call::Live(record) => record.gap(name),
         Call::Recorded(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use fid_io_reg::{RootAccess, RootId};
+    use std::fs;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Runs `between` after the file was recorded and before it is kept, and returns the
+    /// gaps of the record with the outcome.
+    fn keep(first: Option<&str>, between: impl FnOnce(&Path)) -> (ReplayRecord, Result<(), BusError>) {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fid-observe-{}-{n}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        if let Some(text) = first {
+            fs::write(&file, text).unwrap();
+        }
+        let mut roots = RootSet::new();
+        roots.insert(RootId::new("src").unwrap(), RootAccess::Import, &dir);
+        let record = CallRecord::default();
+        let out = {
+            let _scope = Scope::open(Call::Live(record.clone()));
+            let files = Files::observe(&roots, Principal::Script, &["root://src/a.txt"], None).unwrap();
+            between(&file);
+            files.keep()
+        };
+        fs::remove_dir_all(&dir).unwrap();
+        (record.snapshot(&Default::default()).unwrap(), out)
+    }
+
+    #[test]
+    fn a_file_that_was_not_the_same_all_the_time_is_refused() {
+        let (record, out) = keep(Some("one"), |_| {});
+        assert_eq!(out, Ok(()));
+        assert_eq!(record.gaps, [EXTERNAL_FILE.to_string()].into(), "a dry run keeps no copy");
+        let refused = |r: Result<(), BusError>| matches!(r, Err(BusError::Conflict(ConflictReason::HeadMoved, _)));
+        assert!(refused(keep(Some("one"), |f| fs::write(f, "two").unwrap()).1));
+        assert!(refused(keep(Some("one"), |f| fs::remove_file(f).unwrap()).1));
+        // The command has read it, but nothing says what.
+        assert!(refused(keep(None, |f| fs::write(f, "late").unwrap()).1));
+        assert!(refused(keep(None, |_| {}).1));
+    }
+
+    #[test]
+    fn a_reading_outside_a_command_is_refused() {
+        assert_eq!(ids().now_ms(), Err(IdError::ObservationUnavailable));
+        assert!(utc_now().is_err());
+        assert!(record_file(b"x", None).is_err());
+        assert_eq!(journal_read(None), Ok(()), "the bus reads the journal too");
     }
 }

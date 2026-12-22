@@ -130,7 +130,7 @@ impl Host {
         dry: bool,
     ) -> Result<Files<'a>, BusError> {
         let store = if dry { None } else { Some(observe::blobs(self.project_root.as_deref().map(|p| p.as_path()))?) };
-        Files::observe(roots, principal, handles, store.as_ref())
+        Files::observe(roots, principal, handles, store)
     }
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
@@ -240,7 +240,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
-        files.unchanged()?;
+        files.keep()?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
