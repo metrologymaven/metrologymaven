@@ -193,10 +193,23 @@ fn project_lines(result: &CValue) -> Vec<String> {
 }
 
 /// Replaces control characters (including newlines and escape sequences) and the characters that turn the
-/// direction of the text or break a line, so untrusted text cannot forge extra lines, drive the terminal
-/// or show in another order than it has.
+/// direction of the text, break a line or do not show, so untrusted text cannot forge extra lines, drive the
+/// terminal, show in another order than it has or look like another text.
 pub(crate) fn sanitize(s: &str) -> String {
-    let turns =
-        |c| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
-    s.chars().map(|c| if c.is_control() || turns(c) { '\u{fffd}' } else { c }).collect()
+    let hides = |c| {
+        matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}' | '\u{2800}' | '\u{3164}' | '\u{FEFF}')
+    };
+    let mut before = ' ';
+    let mut rest = s.chars().peekable();
+    let mut out = String::with_capacity(s.len());
+    while let Some(c) = rest.next() {
+        // Some languages write a mark that joins or parts two letters.
+        let written = matches!(c, '\u{200C}' | '\u{200D}')
+            && !before.is_ascii()
+            && rest.peek().is_some_and(|next| !next.is_ascii() && !hides(*next));
+        out.push(if (c.is_control() || hides(c)) && !written { '\u{fffd}' } else { c });
+        before = c;
+    }
+    out
 }

@@ -156,21 +156,16 @@ pub fn authorise_class(principal: &Principal, def: &CommandDef) -> Result<(), Bu
     let kind = principal.kind();
     match class_rule(kind, def.side_effect, def.human_only) {
         ClassRule::Allow => Ok(()),
-        ClassRule::Refuse(reason) => {
-            // Where a person may, that is what helps.
-            let person = class_rule(PrincipalKind::Human, def.side_effect, def.human_only) == ClassRule::Allow;
-            let what = if person { "a person has to confirm the command" } else { "nobody may run here the command" };
-            Err(BusError::Policy(
-                reason,
-                Detail::new(&format!(
-                    "{what} {}@{} (class {}); this call is that of a {}",
-                    def.id,
-                    def.major,
-                    def.side_effect.as_str(),
-                    kind.as_str()
-                )),
-            ))
-        }
+        ClassRule::Refuse(reason) => Err(BusError::Policy(
+            reason,
+            Detail::new(&format!(
+                "a person has to confirm the command {}@{} (class {}); this is {}",
+                def.id,
+                def.major,
+                def.side_effect.as_str(),
+                super::fs::caller(kind)
+            )),
+        )),
     }
 }
 
