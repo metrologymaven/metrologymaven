@@ -214,7 +214,18 @@ pub fn cli_with<E: Env>(
             s => names.push(s),
         }
     }
-    let internal = |e: ReportError| (e.to_string(), EXIT_INTERNAL);
+    let internal = |e: ReportError| match e {
+        // Common in containers and services, so say what helps.
+        ReportError::IdentityUnavailable { item } => (
+            format!(
+                "{e}: the report leaves out names and folders of this computer, and could not find out the {item} to \
+                 leave out; set USER and HOME (on Windows USERNAME and USERPROFILE), or keep everything in with \
+                 --include-identifying"
+            ),
+            EXIT_INTERNAL,
+        ),
+        e => (e.to_string(), EXIT_INTERNAL),
+    };
     let (report, checked) = match names.as_slice() {
         [] | ["run-check"] => (run_check(env, install, options, identity).map_err(internal), true),
         ["show-report", source] if options == Options::default() => {

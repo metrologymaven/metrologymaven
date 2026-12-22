@@ -196,3 +196,17 @@ fn identifying_text_is_kept_only_on_request() {
     assert!(!cmd::is_cli(&["doctor".into(), "run-benchmark".into()]));
     assert!(!cmd::is_cli(&["align".into()]));
 }
+
+/// Without a user name the report is refused, and the message says what helps.
+#[test]
+fn a_missing_user_name_names_the_remedy() {
+    let t = Tree::new("no-user");
+    let args = ["doctor".to_string()];
+    let env = FakeEnv::from_file(&fixture("doctor/env-win11-discrete.json")).unwrap();
+    let nobody = || Err(ReportError::IdentityUnavailable { item: "user" });
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cli_with(&args, &t.install(), env, nobody, &mut &b""[..], &mut out, &mut err);
+    let err = String::from_utf8(err).unwrap();
+    assert_eq!((code, out.len()), (70, 0));
+    assert!(err.starts_with("error: identity_unavailable: user: ") && err.contains("--include-identifying"), "{err}");
+}
