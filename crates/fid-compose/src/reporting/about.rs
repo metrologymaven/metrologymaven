@@ -279,7 +279,8 @@ fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all:
     for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
         listed += times;
         let times = (times > 1).then(|| format!("{times} values"));
-        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).collect();
+        let more = notes.len().checked_sub(MAX_NAMES).filter(|n| *n > 0).map(|n| format!("{n} more"));
+        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).chain(more).collect();
         let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
         names.push(format!("{}{notes}", name.map_or_else(|| "no name in the file".to_owned(), claim)));
     }
@@ -709,6 +710,8 @@ mod tests {
         let names = ["a", "b", "c", "d", "e", "f", "g"];
         let all = names.map(|name| value(name, Above, None));
         assert_eq!(first_facts(&all, &[]), ["All 7 values are outside their limits: a, b, c, d, e and 2 more."]);
+        let all = names.map(|status| value("A", NoLimits, Some(status)));
+        assert!(first_facts(&all, &[])[0].ends_with("than OK: A (7 values, a, b, c, d, e, 2 more)."));
         assert_eq!(claim(&"long\n word ".repeat(9)).chars().count(), MAX_CLAIM + 1);
     }
 
