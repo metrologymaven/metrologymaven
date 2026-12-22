@@ -1,38 +1,21 @@
 //! One digest of the sources that the kernel of this program is made of (D-108): every file of `fid-kernel` and
-//! of each crate it depends on by a path, except tests, benches and examples, by its path and bytes. Reads files
-//! of this repository only.
+//! of each crate it depends on by a path, except tests, benches and examples, by its path and bytes. `fid-unc`
+//! is there too, without what it depends on: it decides which trials of a Monte Carlo run count and when the run
+//! ends. Reads files of this repository only.
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
-/// The directories of the path dependencies in the `[dependencies]` tables of a manifest. An entry that is
-/// written in a way that this does not read stops the build: a crate that is passed over in silence would change
-/// without the digest changing.
+#[path = "build/dependencies.rs"]
+mod dependencies;
+
+/// The directories of the crates that the crate in `dir` depends on by a path.
 fn dependencies(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let manifest = dir.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)?;
-    let refuse = |line: &str| format!("{}: build.rs cannot read this dependency: {line}", manifest.display());
-    let (mut inside, mut out) = (false, Vec::new());
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        if let Some(header) = line.strip_prefix('[') {
-            let header = header.split(']').next().unwrap_or_default();
-            // `dependencies`, `dependencies.x` and `target.x.dependencies`, not those for tests or build scripts.
-            inside = header == "dependencies" || header.starts_with("dependencies.");
-            if header.starts_with("target") && header.contains("dependencies") {
-                return Err(refuse(line).into());
-            }
-        } else if inside {
-            let (_, value) = line.split_once('=').ok_or_else(|| refuse(line))?;
-            if line.contains("path") {
-                let path = line.split_once("path = \"").and_then(|(_, rest)| rest.split_once('"'));
-                out.push(dir.join(path.ok_or_else(|| refuse(line))?.0).canonicalize()?);
-            } else if line.contains("workspace") || line.starts_with("fid-") || !value.contains('"') {
-                return Err(refuse(line).into());
-            }
-        }
-    }
-    Ok(out)
+    let paths = dependencies::paths(&fs::read_to_string(&manifest)?)
+        .map_err(|line| format!("{}: build.rs cannot read this dependency: {line}", manifest.display()))?;
+    Ok(paths.iter().map(|p| dir.join(p).canonicalize()).collect::<Result<_, _>>()?)
 }
 
 fn files(dir: &Path, top: bool, out: &mut Vec<PathBuf>) -> Result<(), Box<dyn Error>> {
@@ -66,7 +49,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let mut lines = BTreeMap::new();
-    for dir in &crates {
+    let commands = root.join("crates/fid-unc");
+    for dir in crates.iter().chain([&commands]) {
         println!("cargo::rerun-if-changed={}", dir.display());
         let mut found = Vec::new();
         files(dir, true, &mut found)?;

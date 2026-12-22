@@ -193,6 +193,10 @@ impl DeclareJournal for NoJournal {
 impl World {
     /// Declares an uncertainty of `u` um for `id`.
     fn declare(&mut self, id: &str, u: &str) {
+        self.declare_k(id, u, "2");
+    }
+
+    fn declare_k(&mut self, id: &str, u: &str, k: &str) {
         let mut ctx = UecCtx {
             principal: &principal(PrincipalKind::Human),
             branch: MAIN,
@@ -201,7 +205,7 @@ impl World {
             declarations: &mut self.declarations,
             journal: &mut NoJournal,
         };
-        let params = format!(r#"{{"char":"{id}","U":"{u}","unit":"um","source":"s"}}"#);
+        let params = format!(r#"{{"char":"{id}","U":"{u}","k":"{k}","unit":"um","source":"s"}}"#);
         fid_unc::uec::dispatch(&mut ctx, DECLARE_UNCERTAINTY, &parse(params.as_bytes()).unwrap()).unwrap();
     }
 
@@ -525,6 +529,7 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
     let e = w.run(PrincipalKind::Script, EXPLAIN_DECISION, r#"{"result":"M-4"}"#).unwrap();
     let [fix] = arr(&e, "fixes") else { panic!("{e:?}") };
     assert_eq!(text(fix, "command"), "unc.declare_uncertainty@1");
+    assert!(text(fix, "note").contains("another source"), "{fix:?}");
     w.declare("M-4", "0.2");
     let d = asked(&mut w, SIMPLE);
     assert_eq!((text(&d, "outcome"), text(&d, "U")), ("CONFORMS", "2e-7"));
@@ -534,6 +539,15 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
     assert_eq!(text(other, "notice"), "calculated by a version that has not been released");
     let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
     assert!(flags.contains(&CValue::Str("calculated_not_used".into())), "{flags:?}");
+    // Typing in the calculated 3 um or less is no way to a release, and neither is a larger U with a k that makes the
+    // standard uncertainty smaller. Only one that says more is.
+    for (u, k, may) in [("0.2", "2", false), ("3", "2", false), ("4", "10", false), ("3.1", "2", true)] {
+        w.declare_k("M-4", u, k);
+        let d = w.decide("M-4");
+        let CValue::Arr(flags) = at(&d, "flags").unwrap() else { panic!() };
+        let told = flags.contains(&CValue::Str("declared_not_above_calculated".into()));
+        assert_eq!((text(&d, "outcome"), yes(&d, "releasable"), told), ("CONFORMS", may, !may), "{u} {k}");
+    }
     // Any other statement has no notice, and passes over nothing.
     assert!(at(&w.decide_as("M-2", SIMPLE), "calculated_not_used").is_none());
     assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());

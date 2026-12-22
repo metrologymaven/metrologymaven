@@ -15,6 +15,8 @@
 //! - values of different characteristics whose correlation the model does not state (rule 7);
 //! - values that may have been measured on different parts: in the implicit stage of a project nobody has said
 //!   for which part a file is, and a file can name several parts;
+//! - an input from repeated readings (a type A dataset) that is not a scaled t distribution: the model then does
+//!   not say how many readings there were, and with few of them the uncertainty is too small;
 //! - an operator that corrects the value, because no result says which corrections it has already (rule 1),
 //!   or that is made for one size (rule 6). One that this program does not know counts as both;
 //! - a moved distribution that reaches below zero (rule 5). Only this mark lets a result be released.
@@ -24,7 +26,8 @@ use crate::results::{Results, ResultsError};
 use crate::uec::{Declarations, UecError};
 use fid_kci::kci::json::Json;
 use fid_kunc::contrib::operators::{traits, Operator};
-use fid_kunc::model::{InputNode, OperatorNode, UncertaintyModel};
+use fid_kunc::dist::Params;
+use fid_kunc::model::{InputNode, InputSourceKind, OperatorNode, UncertaintyModel};
 use fid_kunc::prop::estimates::{reaches_below_zero, ONE_SIDED};
 use fid_kunc::{EvidenceClass, Mark};
 use fid_types::Digest;
@@ -99,6 +102,8 @@ pub struct Inputs {
     pub correlation_not_declared: Vec<(String, String)>,
     /// Whether the values may have been measured on different parts.
     pub part_unclear: bool,
+    /// The inputs from repeated readings without degrees of freedom.
+    pub dof_unknown: Vec<String>,
     /// The operators that hold a size or correct the value, in the order of the model.
     pub operators: Vec<OperatorNote>,
 }
@@ -110,6 +115,7 @@ impl Inputs {
         let on = |mark: &Mark| match mark {
             Mark::CorrelationNotDeclared => !self.correlation_not_declared.is_empty(),
             Mark::CorrectionsUnknown => self.operators.iter().any(|o| o.corrects_value),
+            Mark::DofUnknown => !self.dof_unknown.is_empty(),
             Mark::OperatorSizeFixed => self.operators.iter().any(|o| o.holds_size),
             Mark::PartUnclear => self.part_unclear,
             Mark::ReachesBelowZero => any(|m| m.reaches_below_zero),
@@ -118,6 +124,16 @@ impl Inputs {
             Mark::ValueUncertaintyUnknown => any(|m| m.uncertainty_unknown),
         };
         Mark::ALL.iter().copied().filter(on).collect()
+    }
+
+    /// What a person can do about a mark, where it is the model that has to be changed.
+    pub fn advice(&self) -> Vec<String> {
+        let say = |id: &String| {
+            format!(
+                "{id} comes from repeated readings, and the model does not say how many, so with few readings the uncertainty is too small: give it a scaled t distribution with its degrees of freedom (readings - 1), which takes at least 4 readings"
+            )
+        };
+        self.dof_unknown.iter().map(say).collect()
     }
 
     /// The measured value of each input, for `fid_kunc::prop::estimates::Estimates::new`.
@@ -294,8 +310,15 @@ pub fn inputs_for(
         inputs,
         correlation_not_declared,
         part_unclear: part_unclear || parts.len() > 1,
+        dof_unknown: model.inputs().iter().filter(|i| without_dof(i)).map(|i| i.id.clone()).collect(),
         operators: model.operators().iter().filter_map(note).collect(),
     })
+}
+
+/// Whether the input is from repeated readings and does not say how many. Only a scaled t distribution does.
+fn without_dof(input: &InputNode) -> bool {
+    let repeated = input.source.as_ref().is_some_and(|s| s.kind == InputSourceKind::TypeADataset);
+    repeated && !matches!(input.distribution.params(), Params::ScaledT { .. })
 }
 
 fn note(op: &OperatorNode) -> Option<OperatorNote> {

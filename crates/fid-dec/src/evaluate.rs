@@ -123,6 +123,8 @@ pub struct Fix {
     pub command: String,
     #[fid(description = "Message key of the hint.")]
     pub hint: String,
+    #[fid(description = "What to look out for.")]
+    pub note: Option<String>,
 }
 
 /// The answer of `decide.explain_decision@1`.
@@ -209,7 +211,9 @@ impl DecisionExplanation {
     /// The JSON value.
     pub fn to_value(&self) -> CValue {
         let fixes = self.fixes.iter().map(|f| {
-            CValue::Obj([("command".to_owned(), text(&f.command)), ("hint".to_owned(), text(&f.hint))].into())
+            let mut o = BTreeMap::from([("command".to_owned(), text(&f.command)), ("hint".to_owned(), text(&f.hint))]);
+            put(&mut o, &[("note", &f.note)]);
+            CValue::Obj(o)
         });
         CValue::Obj(BTreeMap::from([
             ("decision".to_owned(), self.decision.to_value()),
@@ -395,6 +399,11 @@ pub fn evaluate(
     if not_used.is_some() {
         flags.push("calculated_not_used".to_owned());
     }
+    let measured = result.value.as_ref().ok().map(|v| v.nearest);
+    let not_above = not_used.as_ref().is_some_and(|c| not_above(&statement, c, measured));
+    if not_above {
+        flags.push(NOT_ABOVE_CALCULATED.to_owned());
+    }
     let part_unclear = result.characteristic.part_unclear;
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
@@ -417,6 +426,7 @@ pub fn evaluate(
         releasable: what_if.is_none()
             && !part_unclear
             && inputs_clear
+            && !not_above
             && !limits_differ
             && model_answered
             && !resolution.proposal
@@ -452,6 +462,24 @@ pub fn evaluate(
     Ok((view, rule))
 }
 
+const KERNEL_UNRELEASED: &str = "kernel_unreleased";
+/// What a person has to know before declaring an uncertainty next to a calculated one of an unreleased program.
+const OTHER_SOURCE: &str = "a declared uncertainty has to come from another source than the calculated one that is shown here, such as a certificate or a comparison, and has to name that source; if it is not larger than the calculated one, the result cannot be released";
+/// The flag of a declared uncertainty that is not larger than a calculated one that was passed over.
+pub const NOT_ABOVE_CALCULATED: &str = "declared_not_above_calculated";
+
+/// Whether `declared` says less than `calculated`, which it goes before only because a program that is not released
+/// calculated it. Both U and the standard uncertainty have to be larger, so that a large coverage factor hides nothing.
+/// After a Monte Carlo run the farther end of the interval stands for U. What cannot be compared is not larger.
+fn not_above(declared: &UncertaintyStatement, calculated: &UncertaintyStatement, value: Option<f64>) -> bool {
+    let Some(of) = declared.expanded() else { return true };
+    let ends = |v: f64| calculated.interval().map(|i| if i.high - v > v - i.low { i.high - v } else { v - i.low });
+    let whole = calculated.expanded().map(|e| e.value).or_else(|| value.and_then(ends));
+    let one = calculated.u_std().or_else(|| calculated.expanded().map(|e| e.value / e.k));
+    let above = whole.is_some_and(|u| of.value > u) && one.is_some_and(|u| of.value / of.k > u);
+    !above
+}
+
 /// What helps a result that is not decidable, by reason. A result exists, so a rule is chosen with
 /// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet. Only
 /// commands that exist are named (REQ-UNC.DEC.DEFAULT-005).
@@ -462,7 +490,7 @@ pub const FIXES: [(&str, &[&str]); 6] = [
     ("pdf_unavailable", &["decide.change_rule@1"]),
     ("label_only", &["decide.change_rule@1"]),
     // A declaration goes before what an unreleased program calculated.
-    ("kernel_unreleased", &["unc.declare_uncertainty@1"]),
+    (KERNEL_UNRELEASED, &["unc.declare_uncertainty@1"]),
     // Declared again with its coverage probability, or for k = 2.
     (COVERAGE_UNKNOWN, &["unc.declare_uncertainty@1"]),
 ];
@@ -473,7 +501,8 @@ fn fixes(reason: Option<&str>) -> Vec<Fix> {
         let name = c.split('@').next().and_then(|n| n.split('.').nth(1)).unwrap_or(c);
         format!("fix.decide.{}.{name}", reason.unwrap_or_default())
     };
-    commands.iter().map(|c| Fix { command: (*c).to_owned(), hint: hint(c) }).collect()
+    let note = (reason == Some(KERNEL_UNRELEASED)).then(|| OTHER_SOURCE.to_owned());
+    commands.iter().map(|c| Fix { command: (*c).to_owned(), hint: hint(c), note: note.clone() }).collect()
 }
 
 /// Explains the decision on `result`.

@@ -117,6 +117,8 @@ pub struct PropagateMcmResult {
     pub profile_digest: String,
     #[fid(description = "What is doubtful about the inputs.")]
     pub marks: Vec<String>,
+    #[fid(description = "What to change in the model, one sentence for each input that needs it.")]
+    pub advice: Vec<String>,
     #[fid(
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
     )]
@@ -366,6 +368,7 @@ pub(super) fn report(prepared: &Prepared, found: &Found) -> Result<PropagateMcmR
         profile_digest: found.profile_digest.as_str().to_owned(),
         marks: prepared.marks(run.fx).iter().map(|m| m.wire().to_owned()).collect(),
         held_back_by: prepared.held_back_by(run.fx, step.not_converged().then_some(FLAG_NOT_CONVERGED)),
+        advice: inputs.advice(),
         in_force: prepared.in_force.clone(),
         calculated_not_used: prepared.not_used.clone(),
         uncertainty_in_file: prepared.reported,
@@ -418,6 +421,7 @@ impl PropagateMcmResult {
             ("interval".to_owned(), texts(&self.interval)),
             ("shortest_interval".to_owned(), texts(&self.shortest_interval)),
             ("marks".to_owned(), texts(&self.marks)),
+            ("advice".to_owned(), texts(&self.advice)),
             ("uncertainty_in_file".to_owned(), CValue::Bool(self.uncertainty_in_file)),
             ("held_back_by".to_owned(), texts(&self.held_back_by)),
             ("inputs".to_owned(), CValue::Arr(self.inputs.iter().map(InputRow::to_value).collect())),

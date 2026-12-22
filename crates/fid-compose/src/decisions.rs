@@ -590,7 +590,12 @@ fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
 fn attached(view: &dyn StateView) -> Result<Attached, BusError> {
     let mut out = Attached::default();
     for bytes in committed(view, |kind| kind == PROPAGATE_COMMIT)? {
-        out.restore(CommitEvent::from_canonical_bytes(&bytes).map_err(|e| propagate_error(&e))?);
+        let event = CommitEvent::from_canonical_bytes(&bytes).map_err(|e| propagate_error(&e))?;
+        // The kernel of this build is known, so its number without the mark was changed by somebody.
+        if crate::unreleased::lacks_its_mark(&event.statement) {
+            return Err(failed("an attached uncertainty of this unreleased program does not have its mark"));
+        }
+        out.restore(event);
     }
     Ok(out)
 }

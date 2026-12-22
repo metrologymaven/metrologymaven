@@ -310,6 +310,7 @@ fn parts(prepared: &Prepared, method: Method, y: f64, profile: &str) -> Result<S
     parts.model = Some(model.model_ref());
     parts.binding = Some(prepared.inputs.binding.clone());
     parts.marks = prepared.marks(y);
+    parts.kernel_manifest = Some(prepared.released.manifest_digest());
     parts.selection_rule = Some(SELECTION_RULE.to_owned());
     parts.estimate_convention = Some(ESTIMATE_POLICY.to_owned());
     parts.provenance =
@@ -433,6 +434,8 @@ pub struct SelectResult {
     pub mean_minus_y: Option<String>,
     #[fid(description = "Everything that would keep a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
+    #[fid(description = "What to change in the model, one sentence for each input that needs it.")]
+    pub advice: Vec<String>,
     #[fid(description = "Whether a Monte Carlo run gave the same coverage interval as linear propagation.")]
     pub lpu_validated_by_mc: Option<bool>,
     #[fid(description = "That comparison.")]
@@ -481,6 +484,7 @@ impl Selection {
             bias_disclosed: statement.bias().is_some(),
             mean_minus_y: statement.bias().map(shortest),
             held_back_by,
+            advice: self.prepared.inputs.advice(),
             lpu_validated_by_mc: self.validation.as_ref().map(|v| v.validated),
             statement_digest: statement.digest().as_str().to_owned(),
             statement: Document(document(statement)?),
@@ -514,6 +518,7 @@ fn without_model(ctx: &PropagateCtx<'_>, result: &str, seed: u32) -> Result<Sele
         bias_disclosed: false,
         mean_minus_y: None,
         held_back_by: Vec::new(),
+        advice: Vec::new(),
         lpu_validated_by_mc: None,
         validation: None,
         statement_digest: statement.digest().as_str().to_owned(),
@@ -621,6 +626,7 @@ impl SelectResult {
             ("why", Some(texts(&self.why))),
             ("bias_disclosed", Some(CValue::Bool(self.bias_disclosed))),
             ("held_back_by", Some(texts(&self.held_back_by))),
+            ("advice", Some(texts(&self.advice))),
             ("lpu_validated_by_mc", self.lpu_validated_by_mc.map(CValue::Bool)),
             ("validation", self.validation.as_ref().map(Validation::to_value)),
             ("statement", Some(self.statement.0.clone())),

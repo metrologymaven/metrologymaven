@@ -7,8 +7,8 @@ mod common;
 
 use common::*;
 use fid_canon::{to_canonical_bytes, CValue};
-use fid_kunc::dist::{Distribution, Quantity};
-use fid_kunc::model::CorrelationGroup;
+use fid_kunc::dist::{Distribution, Quantity, UnitCode};
+use fid_kunc::model::{CorrelationGroup, InputSourceKind};
 use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStatement};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -69,6 +69,8 @@ fn a_sum_is_propagated_linearly() {
     assert!(source.unverified && source.kind == SourceKind::Declared);
     assert!(made.rests_on_uncharacterized_input() && made.rests_on_declared_input());
     assert!(made.binding().is_some());
+    let kernel = text(get(&got, "lpu"), "kernel_manifest_digest");
+    assert_eq!(made.kernel_manifest().map(Digest::as_str), Some(kernel.as_str()));
     assert_eq!(number(&got, "y"), V);
     // The seed is only for the trials.
     assert_eq!(text(&ask(&sum(), PROPAGATE_AUTO, 8).unwrap(), "statement_digest"), text(&got, "statement_digest"));
@@ -134,6 +136,66 @@ fn the_comparison_of_the_two_methods() {
     let got = got.unwrap();
     assert_eq!(text(get(&got, "validation"), "reason"), "no_derivative");
     assert_eq!(texts(&got, "why"), ["nonsmooth_operator", "no_derivative"]);
+}
+
+/// Random numbers with a normal distribution, from SplitMix64 and the method of Box and Muller.
+struct Readings(u64);
+
+impl Readings {
+    fn unit(&mut self) -> f64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// The mean of `n` readings around 0 with a standard deviation of 1 um, and what they say its uncertainty is.
+    fn mean(&mut self, n: usize) -> (f64, f64) {
+        let angle = 2.0 * std::f64::consts::PI;
+        let x: Vec<f64> =
+            (0..n).map(|_| 1e-6 * (-2.0 * (1.0 - self.unit()).ln()).sqrt() * (angle * self.unit()).cos()).collect();
+        let mean = x.iter().sum::<f64>() / n as f64;
+        let s2 = x.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / (n - 1) as f64;
+        (mean, (s2 / n as f64).sqrt())
+    }
+}
+
+/// An input from repeated readings.
+fn repeated(distribution: Distribution) -> World {
+    let mut parts = budget(&[("a", "length", distribution)]);
+    parts.inputs[0].source.as_mut().unwrap().kind = InputSourceKind::TypeADataset;
+    World::new(parts, &["a"])
+}
+
+/// Three readings and k = 2: U holds the true value in P(|t| <= 2) = 81.6 % of the cases with 2 degrees of freedom, and
+/// not in 95 %. So every such answer is held back, by both methods, and says what to do. With the scaled t distribution
+/// of four readings it is P(|t| <= 2 sqrt 3) = 95.9 % with 3 degrees of freedom.
+#[test]
+fn few_readings_without_their_number_are_held_back() {
+    let mut readings = Readings(7);
+    let mut holds = |n: usize, distribution: &dyn Fn(f64) -> Distribution, marks: &[&str]| {
+        let mut inside = 0;
+        for _ in 0..1500 {
+            let (mean, s) = readings.mean(n);
+            let got = auto(&repeated(distribution(s)));
+            assert_eq!(texts(get(&got, "uncertainty"), "marks"), marks);
+            inside += u32::from(mean.abs() <= number(get(&got, "uncertainty"), "U"));
+        }
+        f64::from(inside) / 1500.0
+    };
+    let q = |value| Quantity { value, unit: M };
+    let one = Quantity { value: 3.0, unit: UnitCode::One };
+    let coverage = holds(3, &|s| normal(0.0, s, M), &["dof_unknown"]);
+    assert!((coverage - 0.816).abs() < 0.03, "{coverage}");
+    let coverage = holds(4, &|s| Distribution::scaled_t(q(0.0), q(s), one).unwrap(), &[]);
+    assert!((coverage - 0.959).abs() < 0.02, "{coverage}");
+
+    let w = repeated(normal(0.0, 3e-7, M));
+    for got in [auto(&w), ask(&w, COMPARE_METHODS, 7).unwrap(), ask(&w, PROPAGATE_MCM, 7).unwrap()] {
+        assert!(texts(&got, "held_back_by").contains(&"dof_unknown".to_owned()));
+        let [advice] = texts(&got, "advice").try_into().unwrap();
+        assert!(advice.starts_with("a comes from repeated readings") && advice.contains("scaled t"), "{advice}");
+    }
 }
 
 /// The shares of correlated inputs: r = 0.5 gives two that add up to 1, and an input that lowers the variance has a

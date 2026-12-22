@@ -2,7 +2,7 @@
 //!
 //! No released manifest names this kernel. For uncertainty models the program then uses what its build says of
 //! it: a manifest with the algorithms of the table, the digests of their spec cards, and one digest of the
-//! sources of every crate that the kernel is made of. `build.rs` makes that digest, so it comes from no file and
+//! sources of every crate that the kernel is made of and of `fid-unc`, which runs the trials. `build.rs` makes that digest, so it comes from no file and
 //! no parameter at run time, and there is no way to turn off the mark `kernel_unreleased`.
 //!
 //! **One digest for all algorithms.** The implementation digests of a release (`KRN.MAN.MANI.IMPL`) say which
@@ -24,6 +24,7 @@ use fid_kci::manifest::{AlgorithmEntry, ManifestCore, NativeGate, ReplayRuntime}
 use fid_kci::{
     parse_card, AlgorithmId, AlgorithmTable, CardRegistry, KernelCall, KernelError, KernelManifest, KernelResult,
 };
+use fid_kunc::{Mark, UncertaintyStatement};
 use fid_types::Digest;
 use fid_unc::model_store::{running_core_digest, ReleaseManifestSource, RunningKernel, StoreError};
 use std::sync::OnceLock;
@@ -86,6 +87,12 @@ fn make() -> Result<KernelManifest, &'static str> {
     KernelManifest::new(core, Vec::new()).map_err(|_| "the manifest of this build is not valid")
 }
 
+/// Whether `statement` names the kernel of this build and does not have the mark that all of its statements have.
+pub(crate) fn lacks_its_mark(statement: &UncertaintyStatement) -> bool {
+    let own = manifest().ok().map(|m| Digest::from_bytes(digest_bytes(m.canonical_json()).0));
+    own.is_some() && statement.kernel_manifest() == own.as_ref() && !statement.marks().contains(&Mark::KernelUnreleased)
+}
+
 fn table() -> Result<AlgorithmTable, KernelError> {
     let unset = KernelError::ManifestCoreDigestUnset;
     let core = *manifest().map_err(|_| unset.clone())?.core_digest();
@@ -114,6 +121,10 @@ impl ReleaseManifestSource for Own {
 }
 
 #[cfg(test)]
+#[path = "../build/dependencies.rs"]
+mod dependencies;
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
@@ -133,6 +144,41 @@ mod tests {
         let core = made.manifest().core();
         assert!(core.source_tree_digest != core.lockfile_digest && core.source_tree_digest != core.toolchain_digest);
     }
+
+    #[test]
+    fn a_statement_of_this_kernel_without_its_mark_is_known() {
+        let file = include_bytes!("../../../fixtures/unc/stmt/valid/uec1_lpu_marks.json");
+        let mut parts = UncertaintyStatement::parse_canonical(file).unwrap().to_parts();
+        let made = |parts| lacks_its_mark(&UncertaintyStatement::new(parts).unwrap());
+        assert!(!made(parts.clone()), "it names no kernel");
+        parts.kernel_manifest = Some(bind_release_manifest(&Own, &Own).unwrap().manifest_digest());
+        assert!(made(parts.clone()));
+        parts.marks = vec![Mark::KernelUnreleased];
+        assert!(!made(parts));
+    }
+
+    /// Whatever way a dependency is written in, it is found or stops the build.
+    #[test]
+    fn no_dependency_is_passed_over() {
+        let read = |text: &str| dependencies::paths(text);
+        let normal = "[package]\nname = \"x\"\n[dependencies]\na = { path = \"../a\" }\nb = \"1\"\n[dev-dependencies]\nc = { path = \"../c\" }\n";
+        assert_eq!(read(normal), Ok(vec!["../a".to_owned()]));
+        assert_eq!(read("[dependencies.a]\npath = \"../a\"\n"), Ok(vec!["../a".to_owned()]));
+        for refused in [
+            "[ dependencies ]\na = { path = \"../a\" }",
+            "[\"dependencies\"]\na = { path = \"../a\" }",
+            "['dependencies'.a]\npath = \"../a\"",
+            "[target.x.dependencies]\na = { path = \"../a\" }",
+            "dependencies.a.path = \"../a\"",
+            "\"dependencies\" . a = { path = \"../a\" }",
+            "dependencies = { a = { path = \"../a\" } }",
+            "[dependencies]\na = { path= \"../a\" }",
+            "[dependencies]\na.workspace = true",
+        ] {
+            assert!(read(refused).is_err(), "{refused}");
+        }
+    }
+
     /// The build script reads the manifests by itself. It has to find the crates that cargo builds in.
     #[test]
     fn the_digest_covers_every_crate_that_cargo_builds_the_kernel_from() {
