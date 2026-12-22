@@ -11,6 +11,8 @@
 //!   lines, also the signed feed before this one, `previous-feed.dsse.json`.
 //! - `signed/`: the files that the systems signed, and their SBOMs. Only files that [`changes_when_signed`]
 //!   allows by the `os` of the approved draft.
+//!   Each is compared with the approved one: nothing but signatures, and what follows from them, may differ
+//!   ([`crate::rel::same`]). A `.dmg` or `.pkg` cannot be compared and is refused.
 //! - `os-readiness.json`: that the tools of the systems found the signature of each of these files good, by
 //!   its digest.
 //!
@@ -41,6 +43,7 @@
 
 use crate::qual::input;
 use crate::rel::keys::{self, KeyRow};
+use crate::rel::same;
 use crate::rel::sbom::is_valid_time;
 use crate::rel::sums::{hash_file, is_valid_name, unsummed_kind, KIND_SBOM};
 use crate::rel::version::{parse_tag, parse_version, Channel, Version};
@@ -405,6 +408,16 @@ fn signed_files(
         }
     }
     readiness(inputs, &changed, channel)?;
+    // Compared with the approved file, only what a signature changes may be another.
+    for c in changed.iter().filter(|c| of_sbom(&c.name).is_none() && c.before != c.after) {
+        let read = |at: &Path| std::fs::read(at).map_err(|e| SignFail::Input(format!("{}: {e}", at.display())));
+        let (before, after) = (read(&inputs.join("presign").join(&c.name))?, read(&dir.join(&c.name))?);
+        same::compare(&c.name, &before, &after).map_err(|e| SignFail::Release(format!("signed/{}: {e}", c.name)))?;
+        // What was compared is what was measured.
+        if hex(&digest_bytes(&before).to_string()) != c.before || hex(&digest_bytes(&after).to_string()) != c.after {
+            return Err(SignFail::Input(format!("signed/{} changed while it was read", c.name)));
+        }
+    }
     for c in changed.iter().filter(|c| of_sbom(&c.name).is_some()) {
         let (_, draft) = object(&inputs.join("presign").join(&c.name))?;
         let (_, now) = object(&dir.join(&c.name))?;
@@ -620,7 +633,10 @@ fn prepare(r: &Request<'_>) -> Result<Prepared, SignFail> {
     }
 
     let row = |c: &Changed| strings(&[("name", &c.name), ("approved_sha256", &c.before), ("sha256", &c.after)]);
-    let mut record = Obj::from([("changed_by_signing".into(), CValue::Arr(changed.iter().map(row).collect()))]);
+    let mut record = Obj::from([(
+        "changed_by_signing".into(),
+        CValue::Arr(changed.iter().filter(|c| c.before != c.after).map(row).collect()),
+    )]);
     if let Some(a) = approval {
         for (k, v) in [("approver", a.approver), ("presign_digest", a.presign_digest), ("run_id", a.run_id)] {
             record.insert(k.into(), CValue::Str(v));

@@ -191,6 +191,7 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
+        Some("rel") if args.get(1).map(String::as_str) == Some("same") => fid_xtask::rel::same::cli(&args[2..]),
         Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "sign-check" | "presign-digest")) => {
             fid_xtask::rel::sign::cli(&args[1..])
         }
@@ -245,6 +246,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::help_gaps::USAGE);
             eprintln!("{}", fid_xtask::page_run::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::same::USAGE);
             eprintln!("{}", fid_xtask::rel::sign::USAGE);
             eprintln!("{}", fid_xtask::rel::custody::USAGE);
             eprintln!("{}", fid_xtask::rel::channel::USAGE);

@@ -422,9 +422,27 @@ fn a_file_of_a_system_needs_a_verified_signature() {
     starts(code(t.release("ok")), "SIGN-OS-SIGNATURE");
 }
 
+/// A good signature of the system on something that was not approved.
+#[test]
+fn a_signed_file_is_the_approved_one_but_for_its_signature() {
+    let sha = |b: &[u8]| fid_canon::digest_bytes(b).to_string().replace("sha256:", "");
+    for file in [RPM, MSI] {
+        let t = Temp::new("content");
+        let path = t.0.join("ok/signed").join(file);
+        let old = std::fs::read(&path).unwrap();
+        let mut new = old.clone();
+        *new.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, &new).unwrap();
+        // The system vouches for it, and the SBOM has its digest.
+        t.edit("ok/os-readiness.json", &sha(&old), &sha(&new));
+        t.edit(&format!("ok/signed/{file}.spdx.json"), &sha(&old), &sha(&new));
+        starts(code(t.release("ok")), &format!("SIGN-RELEASE-MISMATCH signed/{file}: "));
+    }
+}
+
 #[test]
 fn an_sbom_may_change_in_the_digests_of_signed_files_only() {
-    let file = format!("ok/signed/{MSI}.spdx.json");
+    let file = format!("ok/signed/{RPM}.spdx.json");
     let one = "1".repeat(64);
     let two = "2".repeat(64);
     for (from, to) in [("a-crate", "b-crate"), (one.as_str(), two.as_str()), ("SPDX-2.3", "SPDX-2.2")] {
@@ -572,7 +590,7 @@ fn drafts_that_disagree_are_not_signed() {
         ("feed.json", "https://metrologymaven.example/download", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
         ("feed.json", "\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
         ("feed.json", "\"channel\":\"stable\"", "\"channel\":\"lts\"", "SIGN-RELEASE-MISMATCH"),
-        (DEB, "unsigned", "changed", "SIGN-RELEASE-MISMATCH"),
+        (DEB, "content", "context", "SIGN-RELEASE-MISMATCH"),
     ] {
         let t = Temp::new("disagree");
         t.edit(&format!("ok/presign/{file}"), from, to);
