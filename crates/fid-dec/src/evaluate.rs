@@ -112,6 +112,10 @@ pub struct DecisionView {
         description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
+    #[fid(
+        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+    )]
+    pub proposed: Option<InForceRow>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
 }
@@ -197,6 +201,9 @@ impl DecisionView {
         );
         if let Some(c) = &self.calculated_not_used {
             o.insert("calculated_not_used".to_owned(), c.to_value());
+        }
+        if let Some(p) = &self.proposed {
+            o.insert("proposed".to_owned(), p.to_value());
         }
         if let Some(r) = &self.risk {
             let mut risk = BTreeMap::from([("flags".to_owned(), texts(&r.flags))]);
@@ -345,7 +352,7 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let InForce { statement, coverage_p, k_assumed, not_used } = inputs.declarations.in_force(result)?;
+    let InForce { statement, coverage_p, k_assumed, not_used, proposed } = inputs.declarations.in_force(result)?;
     let measured = result.value.as_ref().ok().map(|v| v.nearest);
     let guard = guard_uncertainty(&statement, coverage_p, measured)?;
     let resolution = resolve(inputs.rules, result)?;
@@ -462,6 +469,7 @@ pub fn evaluate(
         interpretation: PROVISIONAL.to_owned(),
         notice: fid_unc::propagate::notice_of(&statement),
         calculated_not_used: not_used.as_ref().map(InForceRow::of),
+        proposed: proposed.as_ref().map(InForceRow::of),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),

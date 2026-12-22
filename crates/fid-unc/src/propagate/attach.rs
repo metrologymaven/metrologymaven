@@ -17,7 +17,7 @@ use super::{bad, object, only, texts, InForceRow, PropagateCtx, PropagateError};
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{AuthorKind, StoreError};
 use crate::results::MAX_ID_BYTES;
-use crate::uec::token;
+use crate::uec::{is_open, token};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kunc::{EvidenceClass, Mark, PrincipalKind, Provenance, UncertaintyStatement};
 use fid_registry::{fid_command, fid_commands, CommandDef, FidSchema};
@@ -190,11 +190,6 @@ impl CommitEvent {
         }
         Ok(event)
     }
-}
-
-/// Whether nobody answers for `statement` yet.
-fn is_open(statement: &UncertaintyStatement) -> bool {
-    statement.provenance().proposal && statement.provenance().adopted_by.is_none()
 }
 
 /// `statement` with another provenance.
@@ -424,7 +419,7 @@ pub fn propagate_commit(ctx: &mut PropagateCtx<'_>, params: CommitParams) -> Res
     let kept = kept.filter(|s| open && s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !is_open(s));
     let declared = ctx.declarations.get(&event.characteristic).map(|d| &d.statement);
     let marked = statement.marks().contains(&Mark::KernelUnreleased);
-    let declared = declared.filter(|d| marked || (open && !is_open(d)));
+    let declared = declared.filter(|d| (marked || open) && !is_open(d));
     let before = kept.or(declared);
     let attached = InForceRow::of(statement);
     Ok(CommitResult {

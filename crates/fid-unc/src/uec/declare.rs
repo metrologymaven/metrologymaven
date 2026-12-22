@@ -254,18 +254,39 @@ pub struct InForce {
     /// not released (D-108). Whoever shows the declared one
     /// has to show this one too, so that nobody picks the smaller of two without a word.
     pub not_used: Option<UncertaintyStatement>,
+    /// What an agent or a script declared after that, which nobody answers for.
+    pub proposed: Option<UncertaintyStatement>,
+}
+
+/// Whether nobody answers for `statement` yet.
+pub(crate) fn is_open(statement: &UncertaintyStatement) -> bool {
+    statement.provenance().proposal && statement.provenance().adopted_by.is_none()
 }
 
 /// The declarations of one branch, rebuilt from its committed events.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Declarations {
+    /// The last declaration that a person answers for, or the last one if there is none.
     by_characteristic: BTreeMap<String, Declared>,
+    /// The last proposal since then.
+    proposed: BTreeMap<String, UncertaintyStatement>,
     /// Every statement there was, also those that were superseded: a decision or a report names them.
     all: BTreeMap<Digest, UncertaintyStatement>,
 }
 
 impl Declarations {
-    /// The declaration in force for `characteristic`.
+    /// The last proposal for `characteristic` since a person declared something.
+    pub fn proposed(&self, characteristic: &str) -> Option<&UncertaintyStatement> {
+        self.proposed.get(characteristic)
+    }
+
+    /// Whether a declaration like `new` takes the place of the one in force: a proposal does not take that of one
+    /// that a person answers for.
+    pub(super) fn replaces(&self, characteristic: &str, open: bool) -> bool {
+        !open || self.get(characteristic).is_none_or(|d| is_open(&d.statement))
+    }
+
+    /// The declaration in force for `characteristic`: a proposal only if no person has declared anything.
     pub fn get(&self, characteristic: &str) -> Option<&Declared> {
         self.by_characteristic.get(characteristic)
     }
@@ -273,9 +294,18 @@ impl Declarations {
     /// Takes over a committed event. It must name the declaration it follows as superseded.
     pub fn restore(&mut self, event: &DeclareEvent) -> Result<(), UecError> {
         let before = self.get(event.characteristic()).map(|d| d.statement.digest());
-        if event.statement.provenance().supersedes != before {
+        let supersedes = event.statement.provenance().supersedes;
+        let replaces = self.replaces(event.characteristic(), is_open(&event.statement));
+        // Earlier versions let a proposal name the declaration of a person as superseded. It is none the less.
+        if supersedes != before && (replaces || supersedes.is_some()) {
             return Err(UecError::BadEvent("the superseded statement is not the one in force"));
         }
+        if !replaces {
+            self.all.insert(event.statement.digest(), event.statement.clone());
+            self.proposed.insert(event.characteristic().to_owned(), event.statement.clone());
+            return Ok(());
+        }
+        self.proposed.remove(event.characteristic());
         let coverage_p = event.authored.coverage_p.as_deref().map(|p| above_zero(p, "coverage_p")).transpose()?;
         let declared = Declared {
             statement: event.statement.clone(),
@@ -301,6 +331,7 @@ impl Declarations {
             coverage_p: None,
             k_assumed: false,
             not_used: None,
+            proposed: self.proposed(&result.characteristic.id).cloned(),
         };
         // What a program that is not released calculated decides nothing, so it is no reason to pass over what a
         // person states (D-108 rule 4).
@@ -308,17 +339,22 @@ impl Declarations {
             s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
         };
         // Nobody answers for a proposal yet, so it does not push aside what a person states.
-        let open = |s: &UncertaintyStatement| s.provenance().proposal && s.provenance().adopted_by.is_none();
         let declared = self.get(&result.characteristic.id);
-        let stated = declared.is_some_and(|d| !open(&d.statement));
-        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s) && !(stated && open(s))) {
+        let stated = declared.is_some_and(|d| !is_open(&d.statement));
+        if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s) && !(stated && is_open(s))) {
             return Ok(plain(own));
+        }
+        // Nor does a declared proposal push aside what was calculated, whoever calculated it.
+        let calculated = |s: &&UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed();
+        if let (Some(own), Some(d), false) = (result.statement.as_ref().filter(calculated), declared, stated) {
+            return Ok(InForce { proposed: Some(d.statement.clone()), ..plain(own) });
         }
         if let Some(declared) = declared {
             return Ok(InForce {
                 statement: declared.statement.clone(),
                 coverage_p: declared.coverage_p,
                 k_assumed: declared.k_assumed,
+                proposed: self.proposed(&result.characteristic.id).cloned(),
                 not_used: result.statement.clone().filter(|s| s.class() != EvidenceClass::Uec0 && !s.is_claimed()),
             });
         }
@@ -362,7 +398,8 @@ pub fn replay(
         let Ok(event) = DeclareEvent::from_canonical_bytes(bytes) else {
             return (ReplayOutcome::NotReplayable, state);
         };
-        let before = state.get(event.characteristic()).map(|d| d.statement.digest());
+        // Which one it can name is checked when it is taken over.
+        let before = event.statement.provenance().supersedes;
         let again = statement(&event.authored, None, catalogue, &event.by, event.author_kind, before);
         if again.as_ref() != Ok(&event.statement) || state.restore(&event).is_err() {
             return (ReplayOutcome::Divergent, state);

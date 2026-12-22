@@ -110,6 +110,10 @@ pub struct Explanation {
         description = "A calculated uncertainty that was not used, because a declared one goes before what a version that is not released calculated, and one that a person declared before a proposal."
     )]
     pub calculated_not_used: Option<InForceRow>,
+    #[fid(
+        description = "An uncertainty that an agent or a script declared and nobody answers for. It is not used while there is another one."
+    )]
+    pub proposed: Option<InForceRow>,
 }
 
 fn text(s: &str) -> CValue {
@@ -175,6 +179,9 @@ impl Explanation {
         if let Some(c) = &self.calculated_not_used {
             o.insert("calculated_not_used".to_owned(), c.to_value());
         }
+        if let Some(p) = &self.proposed {
+            o.insert("proposed".to_owned(), p.to_value());
+        }
         CValue::Obj(o)
     }
 }
@@ -218,6 +225,7 @@ pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Expl
             && !statement.is_claimed()
             && statement.contributors().is_empty(),
         calculated_not_used: in_force.not_used.as_ref().map(InForceRow::of),
+        proposed: in_force.proposed.as_ref().map(InForceRow::of),
     };
     if class == EvidenceClass::Uec0 {
         let reason = statement.uec0_reason().ok_or(UecError::Internal("UEC-0 without a reason"))?;

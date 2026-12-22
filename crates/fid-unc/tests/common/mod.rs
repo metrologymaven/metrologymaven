@@ -374,10 +374,10 @@ impl DeclareJournal for NoJournal {
 }
 
 impl World {
-    /// Declares an uncertainty of `u` um for C-1.
+    /// A person declares an uncertainty of `u` um for C-1.
     pub fn declare(&mut self, u: &str) {
         let mut ctx = UecCtx {
-            principal: &script(),
+            principal: &by(ChannelKind::Gui, "alice"),
             branch: "main",
             results: &Project(None),
             catalogue: &fid_registry::Catalogue::geo_frame().unwrap(),
@@ -478,17 +478,17 @@ impl World {
     }
 }
 
-struct Cli(Identity, SessionKey);
+struct Port(ChannelKind, Identity, SessionKey);
 
-impl Channel for Cli {
+impl Channel for Port {
     fn kind(&self) -> ChannelKind {
-        ChannelKind::Cli
+        self.0
     }
     fn authenticated_identity(&self) -> Option<Identity> {
-        Some(self.0.clone())
+        Some(self.1.clone())
     }
     fn session(&self) -> &SessionKey {
-        &self.1
+        &self.2
     }
     fn upgrade_grant(&self) -> Option<&UpgradeGrant> {
         None
@@ -496,11 +496,15 @@ impl Channel for Cli {
 }
 
 fn script() -> Principal {
+    by(ChannelKind::Cli, "nightly")
+}
+
+fn by(channel: ChannelKind, name: &str) -> Principal {
     let mut table = SessionTable::new();
-    let mut identity = Identity::new(PrincipalId::new("nightly").unwrap());
-    identity.os_user = Some(OsUser::new("nightly").unwrap());
-    let session = table.open_session(SessionId::new("nightly").unwrap()).unwrap();
-    table.derive_principal(&Cli(identity, session)).unwrap()
+    let mut identity = Identity::new(PrincipalId::new(name).unwrap());
+    identity.os_user = Some(OsUser::new(name).unwrap());
+    let session = table.open_session(SessionId::new(name).unwrap()).unwrap();
+    table.derive_principal(&Port(channel, identity, session)).unwrap()
 }
 
 pub fn get<'a>(v: &'a CValue, key: &str) -> &'a CValue {

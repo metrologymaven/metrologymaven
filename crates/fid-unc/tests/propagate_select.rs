@@ -9,7 +9,7 @@ use common::*;
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_kunc::contrib::product::{Power, ProductParams};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
-use fid_kunc::model::{CorrelationGroup, InputSourceKind};
+use fid_kunc::model::{CorrelationGroup, Edge, Endpoint, InPort, InputSourceKind};
 use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStatement};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
@@ -455,5 +455,70 @@ fn a_product_is_linear_only_if_the_uncertainties_are_small() {
         let want = V * relative * (2.0 + relative * relative).sqrt();
         let u = made.u_std().unwrap();
         assert!((u - want).abs() < if method == Method::Lpu { 1e-8 } else { 1e-2 } * want, "{u} {want}");
+    }
+}
+
+/// `y = x + s x^2 / u`, with x of the standard uncertainty u around zero.
+fn curved(u: f64, s: f64) -> World {
+    let mut parts = budget(&[("x", "length", normal(0.0, u, M))]);
+    // x x / u: the third length is a constant, written as a very narrow distribution.
+    let scale = u / s;
+    parts.inputs.extend(budget(&[("k", "length", normal(scale, scale * 1e-9, M))]).inputs);
+    let powers = [("x", 2), ("k", -1)].map(|(port, power)| Power { port: port.into(), unit: M, power });
+    let square = ProductParams::new(1.0, powers.to_vec(), M).unwrap();
+    let (id, version) = fid_kunc::contrib::product::ALGORITHM_ID.split_once('@').unwrap();
+    let sum = budget(&[("x", "length", normal(0.0, u, M)), ("bend", "length", normal(0.0, u, M))]);
+    let mut op = parts.operators[0].clone();
+    let port = |name: &str| InPort { name: name.into(), ..op.ports_in[0].clone() };
+    let ports_in = vec![port("x"), port("k")];
+    (op.id, op.algorithm_id, op.algorithm_version) = ("square".into(), id.into(), version.into());
+    (op.params, op.ports_in) = (square.to_json(), ports_in);
+    parts.operators = vec![op, sum.operators[0].clone()];
+    let at = |node: &str, port: &str| Endpoint { node: node.into(), port: port.into() };
+    let edge = |a: (&str, &str), b: (&str, &str)| Edge { from: at(a.0, a.1), to: at(b.0, b.1) };
+    parts.edges = vec![
+        edge(("x", "value"), ("square", "x")),
+        edge(("k", "value"), ("square", "k")),
+        edge(("x", "value"), ("sum", "x")),
+        edge(("square", "y"), ("sum", "bend")),
+        edge(("sum", "y"), ("out", "value")),
+    ];
+    World::new(parts, &[])
+}
+
+/// U = 2 u is too small on one side for an output that leans: a right triangle ends 2.157 u from its mean, and a curved
+/// model at the limit of `linear_adequate` 2.231 u from the value. So neither is propagated linearly by default.
+#[test]
+fn a_leaning_output_is_not_propagated_linearly() {
+    let q = |value| Quantity { value, unit: M };
+    let right = Distribution::tri(q(0.0), q(3e-6), q(0.0)).unwrap();
+    let triangle = World::new(budget(&[("a", "length", normal(0.0, 1e-9, M)), ("b", "length", right)]), &["a"]);
+    for (name, w, far) in [("triangle", triangle, 2.157), ("curved", curved(1e-6, 0.069), 2.231)] {
+        let lpu = w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+        assert_eq!(text(&lpu, "linearity"), "linear_adequate", "{name}: the old rule took it");
+        let got = auto(&w);
+        assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_normal".into()], Some(Method::Mcm)));
+        let made = statement(&got);
+        let end = (made.interval().unwrap().high - number(&got, "y")) / number(&lpu, "u_c");
+        // The middle of the triangle is its mean, and the value is that.
+        // The run stops at half a unit of the second digit, here 0.05 u.
+        assert!((end - far).abs() < 0.05, "{name}: {end}");
+    }
+    assert_eq!(statement(&auto(&curved(1e-6, 1e-5))).method(), Some(Method::Lpu));
+}
+
+/// A t distribution with 5 degrees of freedom has longer tails than the normal one of the same standard uncertainty.
+/// At 95 % the two differ by 0.03 u only and the comparison can pass, but a "0.999" of the normal one is 0.9948. So the
+/// statement is that of the trials, and gives no leave to use a normal one.
+#[test]
+fn degrees_of_freedom_are_not_taken_for_a_normal_distribution() {
+    let q = |value| Quantity { value, unit: M };
+    let t = Distribution::scaled_t(q(0.0), q(1e-7), Quantity { value: 5.0, unit: UnitCode::One }).unwrap();
+    let w = World::new(budget(&[("a", "length", normal(0.0, 1e-10, M)), ("b", "length", t)]), &["a"]);
+    for command in [PROPAGATE_AUTO, COMPARE_METHODS] {
+        let got = ask(&w, command, 7).unwrap();
+        let made = statement(&got);
+        assert_eq!((texts(&got, "why"), made.method()), (vec!["not_normal".into()], Some(Method::Mcm)), "{command}");
+        assert_eq!((made.lpu_validated_by_mc(), made.expanded()), (None, None));
     }
 }

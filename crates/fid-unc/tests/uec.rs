@@ -434,6 +434,37 @@ fn a_declaration_never_replaces_an_evaluated_uncertainty() {
     }
 }
 
+/// D-118: a declaration of a script takes the place of nothing that a person declared or that was calculated. It is
+/// shown beside it.
+#[test]
+fn a_declared_proposal_pushes_nothing_aside() {
+    let mut w = World::default();
+    let bot = principal(PrincipalKind::Script, "bot");
+    let of = |c: &str, u: &str| format!(r#"{{"char":"{c}","U":"{u}","unit":"um","source":"s"}}"#);
+    let script = |w: &mut World, c: &str| w.run(&bot, MAIN, DECLARE_UNCERTAINTY, &of(c, "0.1")).unwrap();
+    // Without anything else a proposal is what there is.
+    assert_eq!(at(&script(&mut w, "C-R0"), "in_force"), &CValue::Bool(true));
+    let first = w.declare(&of("C-R0", "5")).unwrap();
+    assert!(!text(&first, "supersedes").is_empty());
+    let second = script(&mut w, "C-R0");
+    assert_eq!(at(&second, "in_force"), &CValue::Bool(false));
+    let CValue::Obj(o) = &second else { panic!() };
+    assert!(!o.contains_key("supersedes"));
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
+    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("5e-6", "1e-7"));
+    // The 3 um that a program calculated which is not released stays as well.
+    script(&mut w, "C-R3");
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R3"}"#).unwrap();
+    assert_eq!((text(at(&e, "method"), "U"), text(at(&e, "proposed"), "U")), ("3e-6", "1e-7"));
+    // The events alone give the same, and a person ends the matter.
+    let (outcome, again) = replay(&Declarations::default(), &catalogue(), &w.journal.events);
+    assert_eq!((outcome, &again), (ReplayOutcome::Identical, &w.declarations));
+    w.declare(&of("C-R0", "2")).unwrap();
+    let e = w.read(EXPLAIN_RESULT, r#"{"result":"R0"}"#).unwrap();
+    let CValue::Obj(o) = &e else { panic!() };
+    assert!(text(at(&e, "method"), "U") == "2e-6" && !o.contains_key("proposed"));
+}
+
 /// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.
 #[test]
 fn a_value_becomes_the_exact_decimal_of_its_si_unit() {

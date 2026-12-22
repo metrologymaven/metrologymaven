@@ -7,7 +7,7 @@
 //! - the code of the engine, such as `no_derivative`: it cannot say how the output changes with the inputs;
 //! - `second_order_needed` or `use_mcm`: the model is not close enough to a straight line (`UNC.PROP.NLIN`);
 //! - `not_normal`: the shapes of the inputs move an end of the interval by more than half the tolerance of the
-//!   comparison below, for example one large rectangle or two equal ones ([`super::shape`]);
+//!   comparison below, for example one large rectangle, two equal ones, a leaning triangle or a curved model ([`super::shape`]);
 //! - `near_zero`: a value that cannot be negative is less than three standard uncertainties above zero, and
 //!   `est-policy@1` then discloses the bias, which only trials show;
 //! - `not_validated`, only for `unc.compare_methods@1`: the two coverage intervals differ by more than half a unit
@@ -244,7 +244,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
         }
         let parts = out.sensitivities.iter().zip(&prepared.inputs.inputs).map(|(c, i)| c * i.u);
         let parts: Vec<f64> = parts.collect();
-        let off = shape::off_normal(prepared.model.model(), &parts, out.u_c) * out.u_c;
+        let off = shape::off_normal(prepared.model.model(), &parts, out.u_c, linear.ratio.unwrap_or(0.0)) * out.u_c;
         // Without a tolerance there is no standard uncertainty, which the linearity has said already.
         if tolerance(out.u_c, DEFAULT_N_DIG).is_ok_and(|t| off > t.delta() / 2.0) {
             why.push("not_normal".to_owned());
