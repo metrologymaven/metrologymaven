@@ -185,6 +185,20 @@ fn cancellation_requested_during_a_projection_returns_no_partial_result() {
     assert!(bus.state().document.journal.is_empty());
 }
 
+/// `I18N.UNITS.EVERY.RESULT` AC-4: the report on a body with defects is what its schema says, which
+/// [`Bus::invoke`] checks, and the gap is a length there.
+#[test]
+fn a_report_of_defects_is_what_its_schema_says() {
+    let mut p = Project::new();
+    let name = fixture::load("proj_defects/project.json");
+    let id = p.body(fixture::build(name.get("body").str()));
+    let bus = Bus::new(p);
+    let (_, report) = bus.invoke("validate_body", &format!(r#"{{"body":"{id}","tolerance":"0.1um"}}"#)).unwrap();
+    let defects = rows(field(&report, "defects"));
+    let gap = defects.iter().find(|d| s(field(d, "kind")) == "OpenLoop").unwrap();
+    assert!(matches!(field(gap, "gap_m"), V::Num(gap) if *gap > 1e-7), "{gap:?}");
+}
+
 #[test]
 fn stored_body_commands_read_without_writing_and_extract_replays() {
     let mut p = Project::new();

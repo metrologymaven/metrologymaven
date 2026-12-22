@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-cli, fid-compose, fid-construct-cmd, fid-geo-cmd]
 satisfies: [REQ-I18N.UNITS.EVERY-001, REQ-I18N.UNITS.EVERY-002]
 covers: []
 depends_on: [I18N.UNITS.PREF, AUTO.CLI.OUT, CORE.REG.DEF]

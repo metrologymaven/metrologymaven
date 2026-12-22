@@ -234,6 +234,9 @@ impl Nominals {
 
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let ids = array_of(ty("string"));
+    let deviation = obj([("oneOf", V::Arr(vec![length_schema(), ty("null")]))]);
+    let unrecognised =
+        schema(&["best_deviation_m", "entity"], obj([("best_deviation_m", deviation), ("entity", ty("string"))]));
     let call = schema(
         &["body"],
         obj([
@@ -252,7 +255,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     );
     let result = schema(
         &["created", "merged", "not_recognised"],
-        obj([("created", ids.clone()), ("merged", array_of(ids)), ("not_recognised", array_of(ty("object")))]),
+        obj([("created", ids.clone()), ("merged", array_of(ids)), ("not_recognised", array_of(unrecognised))]),
     );
     Ok(vec![build_cmd(
         EXTRACT_NOMINAL,

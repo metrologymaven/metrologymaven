@@ -133,3 +133,30 @@ fn an_administrator_can_give_and_lock_the_unit() {
     let change = ["settings", "set-value", "--key", "units.length", "--scope", "user", "--value", "\"mm\""];
     assert!(pc.refused(None, &change).1.contains("locked by the administrator"));
 }
+
+/// `I18N.UNITS.EVERY.RESULT` AC-2: an exact number, given as decimal text and bits, is one number for a
+/// person.
+#[test]
+fn exact_numbers_are_read_in_the_unit_of_the_user() {
+    let pc = Computer::with_project("units-exact");
+    let circle = r#"{"type":"circle","placement":{"origin":[0,0,0],"axis":[0,0,1],"ref_dir":[1,0,0]},"params":{"radius":0.0254}}"#;
+    let plane = r#"{"type":"plane","placement":{"origin":[0,0,0],"axis":[0,0,1],"ref_dir":[1,0,0]}}"#;
+    let on_curve = format!(r#"{{"def":{circle},"order":2,"params":[0]}}"#);
+    let on_plane = format!(r#"{{"def":{plane},"order":2,"params":[[0,0.0508]]}}"#);
+    let beside = |geometry: &str| format!(r#"{{"def":{geometry},"points":[[0.0508,0,0.0254]]}}"#);
+    let curve = |more: &[&str]| pc.read_with(&on_curve, &[&["geo", "evaluate-curve"], more].concat());
+
+    let exact = curve(&["--json"]);
+    assert!(exact.contains(r#""dec":"2.5399999999999999e-2","hex":"0x3f9a027525460aa6""#), "{exact}");
+    set(&pc, "units.length", "in");
+    assert_eq!(curve(&["--json"]), exact);
+    for (command, document, want) in [
+        ("evaluate-curve", &on_curve, &["[1, 0, 0] in"][..]),
+        ("evaluate-surface", &on_plane, &["[0, 2, 0] in"]),
+        ("invert-point", &beside(circle), &["[1, 0, 0] in", "1.414213562373"]),
+        ("invert-point", &beside(plane), &["[2, 0, 0] in", "1 in"]),
+    ] {
+        let shown = pc.read_with(document, &["geo", command]);
+        assert!(want.iter().all(|w| shown.contains(w)), "{command}: {shown}");
+    }
+}

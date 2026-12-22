@@ -4,7 +4,8 @@
 //! units of the shop floor: a length into millimetres, an angle into degrees, each with its unit
 //! beside it, and an area or a square of lengths into square millimetres. It works on any command, because it goes by what the result says about itself:
 //!
-//! 1. the result schema of the command, where a number has `x-quantity` and `x-unit`;
+//! 1. the result schema of the command, where a number has `x-quantity` and `x-unit`, or the bits of an
+//!    exact one, which is `{"dec": ..., "hex": ...}`;
 //! 2. an object `{"unit": "m", "value": ...}`;
 //! 3. an object of the decisions, with `"unit": "si:m"` or `"si:rad"` and exact decimals beside it
 //!    ([`EXACT`]);
@@ -94,12 +95,16 @@ fn str_of(v: Option<&CValue>) -> Option<&str> {
     }
 }
 
-/// The number that `v` is: plain, or its bits as 16 hexadecimal digits.
+/// The number that `v` is: plain, its bits as 16 hexadecimal digits, or an object of its decimal text
+/// and its bits.
 fn number(v: &CValue) -> Option<f64> {
     match v {
         CValue::Num(x) | CValue::F64Bits(x) => Some(*x),
         CValue::Str(s) if s.len() == 18 => {
             u64::from_str_radix(s.strip_prefix("0x")?, 16).ok().map(f64::from_bits).filter(|x| x.is_finite())
+        }
+        CValue::Obj(o) if o.len() == 2 && o.contains_key("dec") => {
+            o.get("hex").filter(|bits| matches!(bits, CValue::Str(_))).and_then(number)
         }
         _ => None,
     }
@@ -183,6 +188,17 @@ impl<'s> Walk<'s> {
         first.filter(|_| found.all(|q| q == first))
     }
 
+    /// [`Walk::quantity`] of the number `v`. What an exact one is, is said of its bits.
+    fn quantity_of(&self, v: &CValue, schemas: &[&'s CValue], otherwise: Option<Quantity>) -> Option<Quantity> {
+        match v {
+            CValue::Obj(o) if number(v).is_some() => {
+                let bits = o.get("hex").map(|bits| self.of_member(schemas, "hex", bits));
+                self.quantity(&bits.unwrap_or_default(), otherwise)
+            }
+            _ => self.quantity(schemas, otherwise),
+        }
+    }
+
     fn of_member(&self, schemas: &[&'s CValue], key: &str, value: &CValue) -> Vec<&'s CValue> {
         let next = schemas.iter().filter_map(|s| {
             member(s, "properties")
@@ -205,11 +221,11 @@ impl<'s> Walk<'s> {
         if depth > MAX_DEPTH {
             return v.clone();
         }
-        let said = self.quantity(schemas, named);
+        let said = self.quantity_of(v, schemas, named);
         match v {
             CValue::Arr(items) => {
                 let each: Vec<_> = items.iter().enumerate().map(|(i, x)| (x, self.of_item(schemas, i, x))).collect();
-                let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity(s, said)?));
+                let one = |(x, s): &(&CValue, Vec<&'s CValue>)| Some((number(x)?, self.quantity_of(x, s, said)?));
                 // Numbers of one quantity are one text, `[0, 50, 0] mm`: a unit behind each is hard to read.
                 let all: Option<Vec<_>> = each.iter().map(one).collect();
                 if let Some(text) = all.and_then(|all| self.list(&all, metres)) {
@@ -217,7 +233,7 @@ impl<'s> Walk<'s> {
                 }
                 CValue::Arr(each.iter().map(|(x, s)| self.value(x, s, said, metres, depth + 1)).collect())
             }
-            CValue::Obj(o) => self.object(o, schemas, metres, depth),
+            CValue::Obj(o) if said.is_none() || number(v).is_none() => self.object(o, schemas, metres, depth),
             _ => said.and_then(|q| self.text(number(v)?, q, metres)).map_or_else(|| v.clone(), CValue::Str),
         }
     }

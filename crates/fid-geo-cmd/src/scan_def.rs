@@ -44,6 +44,10 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                 ("type", text("array")),
                 ("items", if kind == "ids" { obj([("type", text("string"))]) } else { quantity(name) }),
             ]),
+            "chunks" => {
+                let chunk = schema(&[("cell", "string"), ("digest", "string")]);
+                obj([("type", text("array")), ("items", chunk)])
+            }
             k if k.contains('|') => obj([("type", text("string")), ("enum", strs(&k.split('|').collect::<Vec<_>>()))]),
             _ => obj([("type", text(kind))]),
         };

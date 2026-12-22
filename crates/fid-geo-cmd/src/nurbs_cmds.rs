@@ -275,6 +275,92 @@ fn execute_checked(command: &str, params: &V, cancelled: impl Fn() -> bool) -> R
     Ok(obj([("results", V::Arr(results))]))
 }
 
+/// An exact number: decimal text and the bits of the binary64.
+fn exact_schema(quantity: Option<(&str, &str)>) -> V {
+    // Not on the object: an object with a quantity is a typed literal, with a value and a unit.
+    let bits = match quantity {
+        Some((kind, unit)) => obj([("type", text("string")), ("x-quantity", text(kind)), ("x-unit", text(unit))]),
+        None => ty("string"),
+    };
+    schema(&["dec", "hex"], obj([("dec", ty("string")), ("hex", bits)]))
+}
+/// A schema with a description, for what has no quantity in the catalogue.
+fn described(mut schema: V, what: &str) -> V {
+    if let V::Obj(m) = &mut schema {
+        m.insert("description".into(), text(what));
+    }
+    schema
+}
+fn or_null(schema: V) -> V {
+    obj([("oneOf", V::Arr(vec![schema, ty("null")]))])
+}
+fn triple_schema(item: V) -> V {
+    obj([("type", text("array")), ("items", item), ("minItems", V::Num(3.0)), ("maxItems", V::Num(3.0))])
+}
+/// One result of a command: what [`curve`], [`surface`] and [`invert`] make.
+fn found_schema(command: &str) -> V {
+    let length = || exact_schema(Some(("length", "m")));
+    let direction = || or_null(triple_schema(exact_schema(Some(("dimensionless", "1")))));
+    let parameter = || described(exact_schema(None), "A parameter of the geometry, as in params.");
+    let derivative = |what: &str| described(or_null(triple_schema(exact_schema(None))), what);
+    let (first, second) = (
+        "The first derivative of the point, in metres for each unit of the parameter.",
+        "The second derivative of the point, in metres for each unit of the parameters.",
+    );
+    let curved = || described(exact_schema(None), "In 1/m.");
+    match command {
+        EVALUATE_CURVE => schema(
+            &["curvature", "d1", "d2", "p", "t"],
+            obj([
+                ("t", parameter()),
+                ("p", triple_schema(length())),
+                ("d1", derivative(first)),
+                ("d2", derivative(second)),
+                ("curvature", or_null(curved())),
+            ]),
+        ),
+        EVALUATE_SURFACE => {
+            let curvature = schema(
+                &["d1", "d2", "gaussian", "k1", "k2", "mean"],
+                obj([
+                    ("k1", curved()),
+                    ("k2", curved()),
+                    ("mean", curved()),
+                    ("gaussian", described(exact_schema(None), "In 1/m^2.")),
+                    ("d1", direction()),
+                    ("d2", direction()),
+                ]),
+            );
+            schema(
+                &["curvature", "normal", "p", "su", "suu", "suv", "sv", "svv", "u", "v"],
+                obj([
+                    ("u", parameter()),
+                    ("v", parameter()),
+                    ("p", triple_schema(length())),
+                    ("su", derivative(first)),
+                    ("sv", derivative(first)),
+                    ("suu", derivative(second)),
+                    ("suv", derivative(second)),
+                    ("svv", derivative(second)),
+                    ("normal", direction()),
+                    ("curvature", or_null(curvature)),
+                ]),
+            )
+        }
+        // A curve has the parameter t, a surface u and v.
+        _ => schema(
+            &["distance_m", "foot"],
+            obj([
+                ("t", parameter()),
+                ("u", parameter()),
+                ("v", parameter()),
+                ("foot", triple_schema(length())),
+                ("distance_m", length()),
+            ]),
+        ),
+    }
+}
+
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let mut defs = Vec::new();
     for (name, title, desc) in [
@@ -363,13 +449,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             "not_undoable",
             &[],
             call,
-            schema(
-                &["results"],
-                obj([(
-                    "results",
-                    array_of(if name == INVERT_POINT { lengths(&["distance_m"], &["foot"]) } else { ty("object") }),
-                )]),
-            ),
+            schema(&["results"], obj([("results", array_of(found_schema(name)))])),
         )?);
     }
     Ok(defs)

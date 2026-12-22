@@ -43,7 +43,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             "R1",
             "D0",
             schema(&[("element", "id")]),
-            schema(&[("ok", "boolean"), ("failures", "array")]),
+            schema(&[("ok", "boolean"), ("failures", "chunks")]),
         )?,
         definition(
             "geo.build_lod",

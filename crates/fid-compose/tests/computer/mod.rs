@@ -143,6 +143,18 @@ impl Computer {
         text
     }
 
+    /// [`Computer::read`] of a command whose `--params -` reads `document`.
+    pub fn read_with(&self, document: &str, args: &[&str]) -> String {
+        use std::io::Write;
+        let mut command = self.command(Some("root:work/p"), &[args, &["--params", "-"]].concat());
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(document.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let (text, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}: {text}{err}");
+        text
+    }
+
     /// What the program prints without a session, whatever it thinks of it.
     pub fn shown(&self, args: &[&str]) -> String {
         String::from_utf8(self.process(None, args).stdout).unwrap()
