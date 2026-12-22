@@ -91,7 +91,7 @@ fn ac1_twelve_results_go_in_as_deviations() {
     assert_eq!(of("D2"), "0.062 mm - - 0 NONCONFORMS");
     assert_eq!(of("F1"), "0.0310 mm - 0.02 - NONCONFORMS");
     assert_eq!(of("AB1"), "30.1 deg - - 0 CONFORMS");
-    assert!(warnings(&answer, "sizes_read_as")[0].contains("5 sizes"), "{answer:?}");
+    assert!(warnings(&answer, "sizes_read_as")[0].contains("1 ANGLB, 2 DIAM, 1 RAD, 1 WIDTH"), "{answer:?}");
     assert!(warnings(&answer, "limits_not_known")[0].starts_with("10 of 12"), "{answer:?}");
     assert_eq!(warnings(&answer, "header_statement").len(), 2);
 }
@@ -121,7 +121,7 @@ fn ac3_deviations_that_the_flags_contradict_are_refused() {
     let answer = actual.take(Some("actuals"));
     assert_eq!(actual.results(), [("D".to_owned(), "12.012 mm - - - CONFORMS".to_owned())]);
     assert!(warnings(&answer, "limits_not_known")[0].starts_with("1 of 1"), "{answer:?}");
-    let inside = File::new("dmis-inside", format!("{head}TA(D)=TOL/DIAM,0.05,OUTOL\n").as_bytes());
+    let inside = File::new("dmis-inside", format!("{head}TA(D)=TOL/DIAM,0.04,OUTOL\n").as_bytes());
     assert!(inside.refused(Some("deviations")).contains("is between them"));
     let negative = File::new("dmis-negative", b"UNITS/MM,ANGDEC\nTA(D)=TOL/DIAM,-0.01,OUTOL\n");
     assert!(negative.refused(Some("actuals")).contains("larger than 0"));
@@ -154,6 +154,83 @@ fn ac7_what_is_not_read_is_named() {
     assert_eq!(warnings(&answer, "form_unknown"), ["line 5: TOL is not in a form that is known"]);
     let kinds = warnings(&answer, "statements_not_read");
     assert!(kinds.iter().any(|k| k == "VENDORX: 1, the first in line 3"), "{kinds:?}");
+}
+
+/// What the review of this import found: numbers without a zero, distances and rounded numbers that are no
+/// contradiction, limits of the size itself, and a label for several features.
+#[test]
+fn numbers_limits_and_labels_as_files_have_them() {
+    let one = |name: &str, lines: &str, sizes: &str| {
+        let file = File::new(name, format!("UNITS/METER,ANGDEC\n{lines}").as_bytes());
+        let answer = file.take(Some(sizes));
+        let mut results = file.results();
+        results.sort();
+        (results.into_iter().map(|(_, r)| r).collect::<Vec<_>>(), answer)
+    };
+    let (short, _) = one(
+        "dmis-zero",
+        "T(D)=TOL/DIAM,-.05,.05\nTA(D)=TOL/DIAM,.01,INTOL\nT(F)=TOL/FLAT,5.\nTA(F)=TOL/FLAT,-0.5,INTOL\n",
+        "deviations",
+    );
+    assert_eq!(short, ["0.01 m -0.05 0.05 0 CONFORMS", "-0.5 m - 5 - CONFORMS"]);
+    let beyond = File::new("dmis-beyond", b"UNITS/MM,ANGDEC\nT(F)=TOL/FLAT,.02\nTA(F)=TOL/FLAT,0.03,INTOL\n");
+    beyond.take(None);
+    assert_eq!(beyond.results()[0].1, "0.03 mm - 0.02 - NOT_DECIDABLE");
+    let wide = File::new("dmis-wide", b"UNITS/MM,ANGDEC\nT(D)=TOL/DIAM,-.05,.05\nTA(D)=TOL/DIAM,12.01,INTOL\n");
+    assert!(wide.refused(Some("deviations")).contains("sizes_contradicted"));
+
+    let level = "T(D)=TOL/DISTB,-0.1,0.1\nTA(D)=TOL/DISTB,0.03,INTOL\nTA(E)=TOL/DISTB,-25.01,XAXIS,INTOL\n";
+    assert_eq!(one("dmis-level", level, "actuals").0, ["0.03 m - - - CONFORMS", "-25.01 m - - - CONFORMS"]);
+    let rounded = "T(D)=TOL/DIAM,-0.05,0.05\nTA(D)=TOL/DIAM,0.050,OUTOL\n";
+    assert_eq!(one("dmis-rounded", rounded, "deviations").0, ["0.050 m -0.05 0.05 0 NONCONFORMS"]);
+    let fit = "T(D)=TOL/DIAM,0.022,0.035\nTA(D)=TOL/DIAM,0.03,INTOL\n";
+    assert_eq!(one("dmis-fit", fit, "deviations").0, ["0.03 m 0.022 0.035 0 CONFORMS"]);
+
+    // Limits of the size itself are those of a measured size, and none of a deviation.
+    let sizes = "T(D)=TOL/DIAM,9.95,10.05\nTA(D)=TOL/DIAM,10.01,INTOL\n";
+    assert_eq!(one("dmis-sizes", sizes, "actuals").0, ["10.01 m 9.95 10.05 - CONFORMS"]);
+    let away = "T(D)=TOL/DIAM,9.95,10.05\nTA(D)=TOL/DIAM,0.07,OUTOL\n";
+    let (none, answer) = one("dmis-away", away, "deviations");
+    assert_eq!(none, ["0.07 m - - 0 NONCONFORMS"]);
+    assert_eq!(warnings(&answer, "limits_not_known").len(), 1);
+
+    let several = "FA(H1)=FEAT/POINT,CART,0,0,0\nTA(D)=TOL/CORTOL,XAXIS,10.0,INTOL\nFA(H2)=FEAT/POINT,CART,0,0,0\n\
+                   TA(d)=TOL/CORTOL,YAXIS,20.0,INTOL\nTA(E)=TOL/FLAT,1,INTOL\nTA(E)=TOL/FLAT,2,INTOL\n";
+    let (both, answer) = one("dmis-labels", several, "actuals");
+    assert_eq!(both.len(), 4);
+    let named = warnings(&answer, "label_repeated");
+    assert!(named.len() == 1 && named[0].contains("CORTOL XAXIS H1; CORTOL YAXIS H2"), "{named:?}");
+}
+
+/// A label that the results catalog cannot hold is left out and named, and the results can still be listed.
+#[test]
+fn a_label_that_is_too_long_is_left_out() {
+    let text = format!("UNITS/MM,ANGDEC\nTA({})=TOL/FLAT,0.01,INTOL\nTA(F)=TOL/FLAT,0.02,INTOL\n", "L".repeat(1100));
+    let file = File::new("dmis-label", text.as_bytes());
+    let answer = file.take(None);
+    assert!(format!("{answer:?}").contains("its label is longer than 1024 bytes"), "{answer:?}");
+    assert_eq!(file.results().len(), 1);
+}
+
+/// Deviations and measured sizes of one characteristic are no statistics.
+#[test]
+fn deviations_and_sizes_of_one_characteristic_are_not_mixed() {
+    let lines = |base: f64| {
+        (0..30).map(|i| format!("TA(D)=TOL/DIAM,{:.4},INTOL\n", base + f64::from(i) * 1e-4)).collect::<String>()
+    };
+    let head = "UNITS/MM,ANGDEC\nT(D)=TOL/DIAM,-0.05,0.05\n";
+    let file = File::new("dmis-mixed", format!("{head}{}", lines(0.003)).as_bytes());
+    file.take(Some("deviations"));
+    let capability = |file: &File| {
+        let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
+        let set = text_at(&file.0.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+        let all = file.0.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+        at(&all, &["indices", "0", "status"]).clone()
+    };
+    assert_eq!(capability(&file), s("OK"));
+    fs::write(file.0 .0.join("in/r.dmo"), format!("{head}{}", lines(12.003))).unwrap();
+    file.take(Some("actuals"));
+    assert_eq!(capability(&file), s("NOMINALS_DIFFER"));
 }
 
 /// A unit that is not understood is neither the old one nor the one of the caller. A comment behind a

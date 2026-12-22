@@ -356,37 +356,46 @@ fn a_dfq_keeps_times_and_nominals() {
 fn a_dfq_time_goes_only_where_its_place_is_certain() {
     let read = |lines: &str| {
         let head = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2142/1 mm\nK2001/2 B\nK2142/2 mm\n";
-        let batch = dfq::import(format!("{head}{lines}K0001/2 1\n").as_bytes(), &input()).unwrap();
+        let batch = dfq::import(format!("{head}{lines}K0001/2/99 1\n").as_bytes(), &input()).unwrap();
         let of = |r: &fid_io_res::trans::model::TranscribedResult| {
             r.as_reported().measured_at.as_ref().map_or("-".to_owned(), |t| t.escaped())
         };
         let mut times: Vec<_> = batch.transcription.results().iter().map(of).collect();
         times.pop();
-        assert!(batch.warnings.iter().all(|w| w.0 == "time_unplaced"), "{:?}", batch.warnings);
+        assert!(batch.warnings.iter().all(|w| w.0.contains("time")), "{:?}", batch.warnings);
         (times.join(" "), batch.warnings.into_iter().map(|w| w.1).collect::<Vec<_>>().join("; "))
     };
     for (lines, times, why) in [
         // Numbers on both sides, in front of the values and behind them.
-        ("K0004/1/2 b\nK0001/1/1 1\nK0001/1/2 1\nK0004/1/1 a\n", "a b", ""),
+        ("K0004/1/2 b\nK0001/1/1 1\nK0001/1/2 1\nK0004/1/1 a\nK0001/2/7 1\n", "a b -", ""),
         // No numbers: each time follows its value, and a value can have none.
         ("K0001/1 1\nK0004/1 a\nK0001/1 1\nK0001/1 1\nK0004/1 c\n", "a - c", ""),
-        // A number counts the values that have none.
-        ("K0001/1 1\nK0001/1 1\nK0004/1/2 b\n", "- b", ""),
+        // The number of a value that has none is a guess, above all behind a second part.
+        ("K0001/1 1\nK0001/1 1\nK0004/1/2 b\n", "- -", "only one of the two has numbers"),
+        ("K0001/1 1\nK1001 Q\nK0001/1 2\nK0004/1/1 b\n", "- -", "only one of the two has numbers"),
+        ("K0001/1 1\nK0001/1 1\nK0004/0/2 b\n", "- -", "only one of the two has numbers"),
+        // Behind their values without the last one, or in front of them without the first one?
+        ("K0001/1 1\nK0004/1 b\nK0001/1 1\n", "- -", "before or after its value"),
+        // The general time of part P is not that of part Q.
+        ("K0001/1/1 1\nK0004/0/1 p\nK1001 Q\nK0001/2/1 2\n", "- -", "a number that several values have"),
+        // An own time that is lost is not replaced by the general one.
+        ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/1 b\nK0004/0/1 c\nK0001/2/1 1\n", "- c", "2 times contradict"),
+        ("K0001/1/1 1\nK0004/1 a\nK0004/0/1 c\nK0001/2/1 1\n", "- c", "1 times do not fit the values"),
         // The same time twice is one.
         ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/1 a\n", "a", ""),
         // Numbered values out of order, times without a number: which one is meant?
-        ("K0001/1/2 1\nK0004/1 b\nK0001/1/1 1\nK0004/1 a\n", "- -", "2 times have no number, and the values have"),
-        ("K0001/1/1 1\nK0001/1 1\nK0004/1/1 a\n", "- -", "have no number, and the values have, or some of them"),
+        ("K0001/1/2 1\nK0004/1 b\nK0001/1/1 1\nK0004/1 a\n", "- -", "2 times do not fit the values"),
+        ("K0001/1/1 1\nK0001/1 1\nK0004/1/1 a\n", "- -", "or some of the values have none"),
         // A second part that starts to count again.
         (
             "K0001/1/1 1\nK0004/1/1 a\nK1001 Q\nK0001/1/1 1\nK0001/1/2 1\nK0004/1/2 b\n",
             "- - b",
-            "1 times have a number that several values have (K0004/1/1); 2 values",
+            "1 times have a number that several values have (K0004/1/1); 2 of 4 values have no time",
         ),
         ("K0001/1/1 1\nK0004/0/1 a\nK1001 Q\nK0001/1/1 1\n", "- -", "a number that several values have"),
         // In front of the values nothing says which one is meant.
-        ("K0004/1 a\nK0001/1 1\nK0004/1 b\nK0001/1 1\n", "- -", "do not all stand directly after"),
-        ("K0001/1 1\nK0004/1 a\nK0004/1 b\nK0001/1 1\n", "- -", "do not all stand directly after"),
+        ("K0004/1 a\nK0001/1 1\nK0004/1 b\nK0001/1 1\n", "- -", "before or after its value"),
+        ("K0001/1 1\nK0004/1 a\nK0004/1 b\nK0001/1 1\n", "- -", "before or after its value"),
         ("K0001/1/1 1\nK0004/1/1 a\nK0004/1/1 b\n", "-", "2 times contradict another time"),
         ("K0001/1/1 1\nK0004/1/7 a\n", "-", "the number of no value"),
         ("K0001/1/1 1\nK0004/0 a\nK0004/1\nK0004/1/1/1 x\nK0004/x x\nK0004\n", "-", "5 times cannot be read"),

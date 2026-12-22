@@ -221,6 +221,41 @@ fn a_list_does_not_undo_a_correction() {
     assert_eq!(list(&lab.ok("unc.import_instrument@1", &take), &["updated"]), [s("M-7")]);
 }
 
+/// A correction holds against the next list too, and an old list does not replace a newer calibration.
+#[test]
+fn a_corrected_resolution_survives_the_next_list() {
+    let lab = Lab::new("gauges-next-list");
+    let take = |rows: &str, replace: bool| {
+        std::fs::write(lab.0.join("in/g.csv"), format!("id;kind;resolution;calibrated_on;cal_due\n{rows}\n")).unwrap();
+        let list = [("file", s("root:src/g.csv")), ("origin", s("List")), ("taken_on", s("2026-12-20"))];
+        let all =
+            lab.ok("unc.import_instrument@1", &[&list[..], &[("replace_corrections", CValue::Bool(replace))]].concat());
+        ["updated", "corrected", "differs"].map(|key| list_len(&all, key))
+    };
+    fn list_len(all: &CValue, key: &str) -> usize {
+        list(all, &[key]).len()
+    }
+    let state = |key: &str| {
+        let all = lab.ok("unc.show_instrument@1", &[("id", s("M"))]);
+        at(list(&all, &["history"]).last().unwrap(), &[key]).clone()
+    };
+    take("M;other;0.1mm;2026-01-01;2026-07-01", false);
+    let correct = |resolution: &str, due: &str| {
+        let whole = [("id", s("M")), ("kind", s("other")), ("resolution", s(resolution)), ("cal_due", s(due))];
+        let more = [("calibrated_on", s("2026-01-01")), ("effective", s("2026-01-01")), ("corrects", state("digest"))];
+        lab.ok("unc.update_instrument@1", &[&whole[..], &more].concat());
+    };
+    correct("0.01mm", "2026-07-01");
+    assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", false), [0, 1, 0]);
+    assert_eq!(state("resolution"), s("0.01mm"));
+    assert_eq!(take("M;other;0.01mm;2026-02-01;2026-08-01", false), [1, 0, 0]);
+    assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", false), [0, 1, 0]);
+    // The old list with the old mistake is older than what is there now, also if corrections may be replaced.
+    assert_eq!(take("M;other;0.1mm;2026-01-01;2026-07-01", true), [0, 0, 1]);
+    assert_eq!(state("calibrated_on"), s("2026-02-01"));
+    assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", true), [1, 0, 0]);
+}
+
 /// An entry can name an imported instrument model. That alone gives its readings no uncertainty.
 #[test]
 fn a_gauge_can_name_an_imported_instrument_model() {

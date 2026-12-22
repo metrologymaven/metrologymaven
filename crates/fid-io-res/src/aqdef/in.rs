@@ -36,8 +36,10 @@ impl Lost {
         match self {
             Lost::Unusable => "cannot be read as the time of a value",
             Lost::NoReading => "have the number of no value",
-            Lost::NoNumber => "have no number, and the values have, or some of them",
-            Lost::NotAfter => "have no number and do not all stand directly after their values",
+            Lost::NoNumber => {
+                "do not fit the values, because only one of the two has numbers, or some of the values have none"
+            }
+            Lost::NotAfter => "have no number, and it is not clear whether each stands before or after its value",
             Lost::Repeated => "have a number that several values have",
             Lost::Twice => "contradict another time of the same value",
         }
@@ -50,6 +52,8 @@ struct Place {
     /// Its number, or that of its place among those of the characteristic.
     occurrence: u32,
     numbered: bool,
+    /// How many part numbers stand before it.
+    part: u32,
 }
 
 /// The times of a file. Each one is given to its reading if that is certain, or named.
@@ -81,31 +85,39 @@ impl Times {
     }
 
     /// Gives each row its time where that is certain, and returns what to say about the others.
-    fn place(mut self, rows: &mut [crate::trans::model::SourceRow], places: &[Place]) -> Vec<String> {
-        // How many readings have a number, by characteristic, and of each characteristic which kinds there are.
-        let mut count: BTreeMap<(u32, u32), u32> = BTreeMap::new();
-        let mut kinds: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
+    fn place(mut self, rows: &mut [crate::trans::model::SourceRow], places: &[Place]) -> Vec<(&'static str, String)> {
+        let mut own: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+        let mut of_all: BTreeMap<u32, Vec<&Place>> = BTreeMap::new();
+        // How many readings a characteristic has, and whether all of them have a number.
+        let mut kinds: BTreeMap<u32, (u32, bool)> = BTreeMap::new();
         for place in places {
-            *count.entry((place.characteristic, place.occurrence)).or_default() += 1;
-            let kind = kinds.entry(place.characteristic).or_default();
-            *(if place.numbered { &mut kind.0 } else { &mut kind.1 }) = true;
+            *own.entry((place.characteristic, place.occurrence)).or_default() += 1;
+            of_all.entry(place.occurrence).or_default().push(place);
+            let kind = kinds.entry(place.characteristic).or_insert((0, true));
+            kind.0 = kind.0.saturating_add(1);
+            kind.1 &= place.numbered;
         }
-        let mut in_general: BTreeMap<u32, u32> = BTreeMap::new();
-        for ((_, n), times) in &count {
-            let most = in_general.entry(*n).or_default();
-            *most = (*most).max(*times);
-        }
-        // Readings with and without a number in one characteristic cannot be counted together.
-        let mixed: BTreeSet<u32> = kinds.iter().filter(|(_, k)| k.0 && k.1).map(|(i, _)| *i).collect();
+        let all_numbered = places.iter().all(|p| p.numbered);
+        // A general time is one of a part: its number must stand for one part, and once in a characteristic.
+        let general = |n: u32| {
+            let of = of_all.get(&n)?;
+            let one_part = of.windows(2).all(|w| matches!(w, [a, b] if a.part == b.part));
+            Some(one_part && of.iter().all(|p| own.get(&(p.characteristic, n)) == Some(&1)))
+        };
 
         let mut found: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
         for (i, n, time) in std::mem::take(&mut self.numbered) {
-            let have = if i == 0 { in_general.get(&n) } else { count.get(&(i, n)) };
-            let why = match have {
+            let (once, numbered) = if i == 0 {
+                (general(n), all_numbered)
+            } else {
+                (own.get(&(i, n)).map(|count| *count == 1), kinds.get(&i).is_some_and(|k| k.1))
+            };
+            let why = match once {
                 None => Some(Lost::NoReading),
-                Some(1) if if i == 0 { !mixed.is_empty() } else { mixed.contains(&i) } => Some(Lost::NoNumber),
-                Some(1) => None,
-                Some(_) => Some(Lost::Repeated),
+                // The number of a value that has none is only its place, and that is another one if one is left out.
+                Some(_) if !numbered => Some(Lost::NoNumber),
+                Some(false) => Some(Lost::Repeated),
+                Some(true) => None,
             };
             match why {
                 Some(why) => self.lose(why, i, format!("{TIME}/{i}/{n}")),
@@ -117,11 +129,16 @@ impl Times {
             following.entry(i).or_default().push((after, time));
         }
         for (i, times) in following {
-            // One in front of its reading makes the others doubtful too, and so do two behind one.
-            let ordered = times.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0)) && times.iter().all(|t| t.0 > 0);
-            let why = match kinds.get(&i) {
+            let readings = kinds.get(&i).copied();
+            // Each stands behind another reading, and one behind the last. Without that one they could as well
+            // stand in front of their readings, with the first of them missing.
+            let ordered = times.windows(2).all(|w| matches!(w, [a, b] if a.0 < b.0))
+                && times.first().is_some_and(|t| t.0 > 0)
+                && times.last().map(|t| t.0) == readings.map(|r| r.0);
+            let unnumbered = !places.iter().any(|p| p.characteristic == i && p.numbered);
+            let why = match readings {
                 None => Some(Lost::NoReading),
-                Some((true, _)) => Some(Lost::NoNumber),
+                Some(_) if !unnumbered => Some(Lost::NoNumber),
                 Some(_) if !ordered => Some(Lost::NotAfter),
                 Some(_) => None,
             };
@@ -133,21 +150,25 @@ impl Times {
             }
         }
         found.retain(|(i, n), times| {
-            let same = times.windows(2).all(|w| matches!(w, [a, b] if a == b));
+            let same = times.windows(2).all(|w| matches!(w, [a, b] if a.trim() == b.trim()));
             if !same {
                 let key: String = format!("{TIME}/{i}/{n}");
                 self.lost.extend(times.iter().map(|_| (Lost::Twice, *i, key.clone())));
             }
             same
         });
+        // Where a time of the characteristic itself is lost, the general one is not known to be right.
+        let doubtful: BTreeSet<u32> = self.lost.iter().map(|(_, i, _)| *i).filter(|i| *i > 0).collect();
         for (row, place) in rows.iter_mut().zip(places) {
             let of = |i: u32| found.get(&(i, place.occurrence)).and_then(|t| t.first());
             match (of(place.characteristic), of(0)) {
-                (Some(own), Some(general)) if own != general => {
+                (Some(own), Some(general)) if own.trim() != general.trim() => {
                     let key = format!("{TIME}/{}/{}", place.characteristic, place.occurrence);
                     self.lost.push((Lost::Twice, place.characteristic, key));
                 }
-                (own, general) => row.measured_at = own.or(general).cloned(),
+                (Some(own), _) => row.measured_at = Some(own.clone()),
+                (None, general) if !doubtful.contains(&place.characteristic) => row.measured_at = general.cloned(),
+                _ => {}
             }
         }
         let without: BTreeSet<u32> = self.lost.iter().map(|(_, i, _)| *i).collect();
@@ -161,14 +182,20 @@ impl Times {
         for (why, _, key) in &self.lost {
             reasons.entry(*why).or_default().push(key);
         }
-        reasons
-            .into_iter()
-            .map(|(why, keys)| {
-                let more = if keys.len() > NAMED { ", ..." } else { "" };
-                let shown = keys.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
-                format!("{} times {} ({shown}{more}); {missing} values have no time for certain", keys.len(), why.why())
-            })
-            .collect()
+        let mut warnings = Vec::new();
+        for (why, keys) in reasons {
+            let more = if keys.len() > NAMED { ", ..." } else { "" };
+            let shown = keys.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+            warnings.push(("time_unplaced", format!("{} times {} ({shown}{more})", keys.len(), why.why())));
+        }
+        if missing > 0 {
+            let text = format!(
+                "{missing} of {} values have no time, because it is not certain which one is theirs",
+                rows.len()
+            );
+            warnings.push(("values_without_time", text));
+        }
+        warnings
     }
 }
 pub const COMMAND: &str = "import.results_aqdef@1";
@@ -187,6 +214,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut count = None;
     let mut part: Option<String> = None;
     let mut several_parts = false;
+    let mut parts = 0_u32;
     let mut software = None;
     let mut rows = vec![];
     let mut read = vec![];
@@ -244,6 +272,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
                 "count" => count = Some(value.parse::<u32>().ok().filter(|n| *n > 0).ok_or_else(malformed)?),
                 "part_id" => {
                     several_parts |= part.as_ref().is_some_and(|before| *before != value);
+                    parts = parts.saturating_add(1);
                     part = Some(value);
                 }
                 "source_software" => {
@@ -262,7 +291,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             let n = repetitions.entry(i).or_default();
             *n = n.checked_add(1).ok_or_else(malformed)?;
             let n = stage.unwrap_or(*n);
-            places.push(Place { characteristic: i, occurrence: n, numbered: stage.is_some() });
+            places.push(Place { characteristic: i, occurrence: n, numbered: stage.is_some(), part: parts });
             read.push((value, part.clone(), u32::try_from(line + 1).ok()));
         } else if row.level == "char" {
             // Which of two statements about a characteristic holds is not guessed.
@@ -298,7 +327,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
                     the file does not say whether a part stands before or after its values";
         warnings.push(("part_unclear", text.to_owned()));
     }
-    warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
+    warnings.extend(times.place(&mut rows, &places));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, &exchange::UnitPlace::Read)?;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);

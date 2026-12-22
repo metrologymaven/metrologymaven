@@ -377,7 +377,10 @@ impl Column {
         if self.limits == LimitState::Model && self.nominal.is_none() {
             let mut stated = self.entries.iter().filter_map(|e| e.nominal.as_ref());
             let first = stated.next();
-            if stated.any(|other| Some(other) != first) {
+            // The nominal of a deviation is 0. A value beside it that states none may be the size itself.
+            let deviations = first.is_some_and(|n| n.value == 0.0);
+            let beside = deviations && self.entries.iter().any(|e| e.nominal.is_none());
+            if beside || stated.any(|other| Some(other) != first) {
                 self.limits = LimitState::Nominals;
                 return;
             }

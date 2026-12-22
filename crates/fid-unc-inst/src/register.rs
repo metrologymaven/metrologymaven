@@ -456,11 +456,8 @@ impl InstrumentRegister {
             }));
         };
         let newer = date(given, "calibrated_on")?.is_some_and(|on| get(&last.fields, "calibrated_on") < Some(on));
-        let calibration = get(given, "calibrated_on");
-        let was_corrected = calibration.is_some()
-            && get(&last.fields, "calibrated_on") != calibration
-            && self.history(id)?.iter().any(|s| s.corrected && get(&s.fields, "calibrated_on") == calibration);
-        if was_corrected && !last.is_retired() && !from.replace_corrections {
+        let was_corrected = !last.is_retired() && self.repeats_mistake(id, last, given, newer)?;
+        if was_corrected && !from.replace_corrections {
             Self::fill(&mut Fields::from([("status".into(), text("active"))]), given, env)?;
             return Ok(Taken::Corrected);
         }
@@ -479,6 +476,24 @@ impl InstrumentRegister {
         }
         let event = self.update(&CValue::Obj(given), env)?;
         Ok(Taken::Updated(origin(self, event, UPDATE_INSTRUMENT)?))
+    }
+
+    /// Whether a row of a list says again what a person has corrected here. A correction counts as long as the
+    /// calibration that it corrected is the last one; a newer calibration must not bring the mistake back either.
+    fn repeats_mistake(&self, id: &str, last: &EntryState, given: &Fields, newer: bool) -> Result<bool> {
+        let history = self.history(id)?;
+        let on = |s: &EntryState| s.fields.get("calibrated_on").cloned();
+        Ok(history.iter().filter(|s| s.corrected).any(|mistake| {
+            let mut corrections = history.iter().filter(|s| s.corrects == Some(mistake.digest));
+            corrections.any(|right| {
+                (newer || on(right) == on(last))
+                    && given.iter().any(|(key, said)| {
+                        mistake.fields.get(key) == Some(said)
+                            && right.fields.get(key) != Some(said)
+                            && last.fields.get(key) != Some(said)
+                    })
+            })
+        }))
     }
 
     fn history(&self, id: &str) -> Result<&[EntryState]> {

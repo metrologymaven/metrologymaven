@@ -13,12 +13,14 @@ use fid_io_dmis::out::{is_angle, is_zone, read_dmis_output, DmisOutput, HeaderFa
 use fid_io_dmis::registry::Registry;
 use fid_io_dmis::tree::{parse_with, ParseError, ParseOptions};
 use fid_io_reg::{Budget, Principal};
-use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMMAND: &str = "import.results_dmis@1";
 /// Kinds of unread statements, unread results and header words that the answer names one by one.
 const NAMED: usize = 50;
+/// Most bytes of a label that the results catalog takes for a characteristic.
+const MAX_LABEL: usize = 1024;
 
 /// What the numbers of sizes, distances, angles and coordinates are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,8 +66,8 @@ fn parse_error(e: &ParseError) -> Error {
 fn symbol(word: &str) -> String {
     match word {
         "MM" => "mm",
+        "METER" => "m",
         "CM" => "cm",
-        "M" => "m",
         "INCH" => "in",
         "FEET" => "ft",
         "ANGDEC" => "deg",
@@ -75,20 +77,57 @@ fn symbol(word: &str) -> String {
     .to_owned()
 }
 
-/// The limits around the nominal in the tolerance of the same file, if it is of the same kind and unit.
-fn around(row: &TolRow) -> Option<(&str, &str)> {
-    let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit)?;
-    let [lower, upper] = tolerance.values.as_slice() else { return None };
-    let ordered = Decimal::parse(lower)?.cmp_value(&Decimal::parse(upper)?) != Ordering::Greater;
-    ordered.then_some((lower, upper))
+/// A number as the program writes decimal numbers: DMIS also has `.05` and `5.`, which are 0.05 and 5.
+fn decimal(text: &str) -> Option<Cow<'_, str>> {
+    if Decimal::parse(text).is_some() {
+        return Some(text.into());
+    }
+    let (sign, rest) = match text.strip_prefix(['-', '+']) {
+        Some(rest) => (text.get(..1)?, rest),
+        None => ("", text),
+    };
+    let (whole, more) = rest.split_once('.')?;
+    let (part, exponent) = more.split_at(more.find(['e', 'E']).unwrap_or(more.len()));
+    if whole.is_empty() && part.is_empty() {
+        return None;
+    }
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let point = if part.is_empty() { "" } else { "." };
+    let written = format!("{sign}{whole}{point}{part}{exponent}");
+    Decimal::parse(&written).map(|_| written.into())
+}
+
+/// The two numbers in the tolerance of the same file, if it is of the same kind and unit.
+enum Around<'a> {
+    None,
+    /// Limits around the nominal.
+    Deviations(Cow<'a, str>, Cow<'a, str>),
+    /// Limits of the size itself: both far from 0 compared with their distance.
+    Sizes(Cow<'a, str>, Cow<'a, str>),
+}
+
+fn around(row: &TolRow) -> Around<'_> {
+    let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit);
+    let Some([lower, upper]) = tolerance.map(|t| t.values.as_slice()) else { return Around::None };
+    let (Some(lower), Some(upper)) = (decimal(lower), decimal(upper)) else { return Around::None };
+    let (Ok(l), Ok(u)) = (lower.parse::<f64>(), upper.parse::<f64>()) else { return Around::None };
+    if l > u {
+        return Around::None;
+    }
+    // A fit has both on one side of 0 too, but not ten times as far away as they are apart.
+    if (l + u).abs() / 2.0 > 10.0 * (u - l) {
+        Around::Sizes(lower, upper)
+    } else {
+        Around::Deviations(lower, upper)
+    }
 }
 
 /// The width that a zone may have. A material condition can enlarge it by a bonus that the file does not state.
-fn width(row: &TolRow) -> Option<&str> {
+fn width(row: &TolRow) -> Option<Cow<'_, str>> {
     let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit)?;
     let bonus = |words: &[String]| words.iter().any(|w| w == "MMC" || w == "LMC");
     match tolerance.values.as_slice() {
-        [one] if !bonus(&row.words) && !bonus(&tolerance.words) => Some(one),
+        [one] if !bonus(&row.words) && !bonus(&tolerance.words) => decimal(one),
         _ => None,
     }
 }
@@ -102,44 +141,63 @@ fn flag(row: &TolRow) -> Option<&'static str> {
 
 /// The result in the words of the file.
 fn shown(row: &TolRow, value: &str) -> String {
-    let limits = around(row).map(|(lo, up)| format!(" with the limits {lo} to {up}")).unwrap_or_default();
+    let limits = match around(row) {
+        Around::None => String::new(),
+        Around::Deviations(lo, up) | Around::Sizes(lo, up) => format!(" with the limits {lo} to {up}"),
+    };
     let flag = flag(row).map(|f| format!(",{f}")).unwrap_or_default();
-    format!("TA({})=TOL/{},{value}{flag}{limits}", row.label, row.kind.word)
+    let label: String = row.label.chars().take(100).collect();
+    format!("TA({label})=TOL/{},{value}{flag}{limits}", row.kind.word)
+}
+
+/// Half of the last digit that a number is written with: the machine may have compared a longer one.
+fn rounding(value: &str) -> f64 {
+    let (digits, exponent) = value.split_once(['e', 'E']).unwrap_or((value, "0"));
+    let places = digits.split_once('.').map_or(0, |(_, part)| part.len());
+    let places = i32::try_from(places).unwrap_or(i32::MAX);
+    0.5 * 10_f64.powi(exponent.parse::<i32>().unwrap_or(0).saturating_sub(places))
 }
 
 /// Whether the file itself speaks against this reading of a number, and why.
 fn contradicted(row: &TolRow, value: &str, sizes: Sizes) -> Option<String> {
-    let number = Decimal::parse(value)?;
-    let zero = Decimal::parse("0")?;
-    let limits = around(row).and_then(|(lo, up)| Some((Decimal::parse(lo)?, Decimal::parse(up)?)));
-    match sizes {
-        Sizes::Deviations => {
-            let (lower, upper) = limits?;
-            let inside = number.cmp_value(&lower) != Ordering::Less && number.cmp_value(&upper) != Ordering::Greater;
-            match row.flag? {
-                TolFlag::InTol if !inside => Some("it is not between them, and the file says INTOL".into()),
-                TolFlag::OutTol if inside => Some("it is between them, and the file says OUTOL".into()),
-                _ => None,
-            }
+    let number: f64 = value.parse().ok()?;
+    let limits = match (around(row), sizes) {
+        (Around::Deviations(l, u), Sizes::Deviations) | (Around::Sizes(l, u), Sizes::Actuals) => {
+            Some((l.parse::<f64>().ok()?, u.parse::<f64>().ok()?))
         }
-        // A coordinate can be anything. A size or distance is more than nothing, and more than its tolerance.
-        Sizes::Actuals if row.kind.category == TolCategory::Size || row.kind.word == "DISTB" => {
-            if number.cmp_value(&zero) != Ordering::Greater {
-                return Some("a measured size or distance is larger than 0".into());
+        _ => None,
+    };
+    if let (Some((lower, upper)), Some(flag)) = (limits, row.flag) {
+        let slack = rounding(value) * (1.0 + 1e-6);
+        return match flag {
+            TolFlag::InTol if number < lower - slack || number > upper + slack => {
+                Some("it is not between them, and the file says INTOL".into())
             }
-            let (lower, upper) = limits?;
-            let both_sides = lower.cmp_value(&zero) == Ordering::Less && upper.cmp_value(&zero) == Ordering::Greater;
-            let small = number.cmp_value(&upper) != Ordering::Greater;
-            (both_sides && small && row.flag == Some(TolFlag::InTol))
-                .then(|| "a part of that size would be no larger than its own tolerance".into())
-        }
-        Sizes::Actuals => None,
+            TolFlag::OutTol if number > lower + slack && number < upper - slack => {
+                Some("it is between them, and the file says OUTOL".into())
+            }
+            _ => None,
+        };
     }
+    // A diameter, radius or width is more than nothing, and more than its own tolerance. A distance can be
+    // that of two faces that are meant to be level, and can have a sign.
+    if sizes == Sizes::Actuals && row.kind.category == TolCategory::Size {
+        if number <= 0.0 {
+            return Some("a measured size is larger than 0".into());
+        }
+        if let Around::Deviations(lower, upper) = around(row) {
+            let (lower, upper) = (lower.parse::<f64>().ok()?, upper.parse::<f64>().ok()?);
+            if lower < 0.0 && upper > 0.0 && number <= upper && row.flag == Some(TolFlag::InTol) {
+                return Some("a part of that size would be no larger than its own tolerance".into());
+            }
+        }
+    }
+    None
 }
 
 /// Says that the answer is needed, with a result of the file in both readings. One with limits says most.
-fn unclear(rows: &[(&TolRow, &str)]) -> Error {
-    let example = rows.iter().find(|(row, _)| around(row).is_some()).or(rows.first());
+fn unclear(rows: &[(&TolRow, Cow<'_, str>)]) -> Error {
+    let example = rows.iter().find(|(row, _)| !matches!(around(row), Around::None)).or(rows.first());
     let Some((row, value)) = example else { return "sizes_unclear".into() };
     let what = if is_angle(row.kind, &row.words) { "angle" } else { "size, distance or coordinate" };
     refused(
@@ -151,6 +209,40 @@ fn unclear(rows: &[(&TolRow, &str)]) -> Error {
             shown(row, value)
         ),
     )
+}
+
+/// The direction that a coordinate or distance is for.
+fn axis(row: &TolRow) -> Option<&str> {
+    let words = ["XAXIS", "YAXIS", "ZAXIS", "RADIUS", "ANGLE"];
+    row.words.iter().map(String::as_str).find(|w| words.contains(w))
+}
+
+/// Names the labels under which the file has results of several features or directions. They become one
+/// characteristic, because a label is all that names it, and that may not be what was meant.
+fn repeated(rows: &[(&TolRow, Cow<'_, str>)], warnings: &mut Vec<(&'static str, String)>) {
+    let mut seen: BTreeMap<String, (&TolRow, BTreeSet<String>)> = BTreeMap::new();
+    for (row, _) in rows {
+        let (_, meant) = seen.entry(row.label.to_ascii_lowercase()).or_insert_with(|| (row, BTreeSet::new()));
+        if meant.len() > NAMED {
+            continue;
+        }
+        let of = row.before.last().map(|f| f.chars().take(40).collect::<String>()).unwrap_or_default();
+        meant.insert([row.kind.word, axis(row).unwrap_or_default(), &of].map(str::trim).join(" ").trim().to_owned());
+    }
+    let several: Vec<_> = seen.into_values().filter(|(_, meant)| meant.len() > 1).collect();
+    for (row, meant) in several.iter().take(NAMED) {
+        let label: String = row.label.chars().take(100).collect();
+        let meant: Vec<&str> = meant.iter().take(5).map(String::as_str).collect();
+        let text = format!(
+            "{label} stands for results that may be of different features or directions ({}); they are one characteristic \
+             now, and statistics over them would mix them",
+            meant.join("; ")
+        );
+        warnings.push(("label_repeated", text));
+    }
+    if several.len() > NAMED {
+        warnings.push(("label_repeated", format!("and {} more labels", several.len() - NAMED)));
+    }
 }
 
 fn header(output: &DmisOutput, warnings: &mut Vec<(&'static str, String)>) {
@@ -208,23 +300,31 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
         return Err(refused("units_not_understood", unread.line, text));
     }
     let mut dropped = Vec::new();
-    let mut read: Vec<(&TolRow, &str)> = Vec::new();
+    let mut normalized = 0_usize;
+    let mut read: Vec<(&TolRow, Cow<'_, str>)> = Vec::new();
     for row in &output.tolerances {
         let why = match row.values.as_slice() {
-            [value] if Decimal::parse(value).is_none() => "its number is not a decimal number",
+            _ if row.label.len() > MAX_LABEL => "its label is longer than 1024 bytes",
+            [value] if decimal(value).is_none() => "its number is not a decimal number",
             [_] if is_angle(row.kind, &row.words) && row.unit.is_none() && input.unit.is_some() => {
                 "it is an angle without a unit, and the unit given is one of length"
             }
             [value] => {
-                read.push((row, value));
+                let number = decimal(value).unwrap_or_else(|| value.into());
+                normalized += usize::from(number != *value);
+                read.push((row, number));
                 continue;
             }
             [] => "it has no number",
             _ => "it has more than one number",
         };
-        dropped.push(refused("result_left_out", row.line, format!("TA({}): {why}", row.label)));
+        dropped.push(refused(
+            "result_left_out",
+            row.line,
+            format!("TA({}): {why}", row.label.chars().take(100).collect::<String>()),
+        ));
     }
-    let of_size: Vec<_> = read.iter().copied().filter(|(row, _)| !is_zone(row.kind)).collect();
+    let of_size: Vec<_> = read.iter().filter(|(row, _)| !is_zone(row.kind)).cloned().collect();
     let mut warnings = Vec::new();
     match sizes {
         None if !of_size.is_empty() => return Err(unclear(&of_size)),
@@ -240,33 +340,39 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
                 Sizes::Actuals => "measured values",
                 Sizes::Deviations => "deviations from nominal, so their nominal is 0",
             };
-            let n = of_size.len();
-            warnings.push((
-                "sizes_read_as",
-                format!("the numbers of {n} sizes, distances, angles and coordinates were read as {what}"),
-            ));
+            let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+            for (row, _) in &of_size {
+                *kinds.entry(row.kind.word).or_default() += 1;
+            }
+            let kinds: Vec<_> = kinds.into_iter().map(|(kind, n)| format!("{n} {kind}")).collect();
+            if !kinds.is_empty() {
+                warnings.push(("sizes_read_as", format!("the numbers of {} were read as {what}", kinds.join(", "))));
+            }
         }
     }
-    let mut occurrences: BTreeMap<&str, u32> = BTreeMap::new();
+    repeated(&read, &mut warnings);
+    let mut occurrences: BTreeMap<String, u32> = BTreeMap::new();
     let mut without_limits = 0_usize;
     let mut rows = Vec::with_capacity(read.len());
     for (row, value) in read {
         let deviation = sizes == Some(Sizes::Deviations) && !is_zone(row.kind);
-        let (lower, upper) = if deviation {
-            around(row).unzip()
-        } else if is_zone(row.kind) {
-            (None, width(row))
-        } else {
-            (None, None)
+        let (lower, upper) = match (around(row), is_zone(row.kind)) {
+            (_, true) => (None, width(row)),
+            (Around::Deviations(lower, upper), _) if deviation => (Some(lower), Some(upper)),
+            (Around::Sizes(lower, upper), _) if !deviation => (Some(lower), Some(upper)),
+            _ => (None, None),
         };
         without_limits += usize::from(upper.is_none());
-        let occurrence = occurrences.entry(&row.label).or_default();
+        let characteristic = input.link(Some(&row.label), Some(&row.label))?;
+        // Counted as the results are told apart: without regard to case.
+        let occurrence = occurrences.entry(characteristic.trim().to_ascii_lowercase()).or_default();
         *occurrence = occurrence.saturating_add(1);
         let reading = if deviation { ", deviation from nominal" } else { "" };
+        let axis = axis(row).map(|a| format!(" {a}")).unwrap_or_default();
         rows.push(SourceRow {
-            characteristic: Some(input.link(Some(&row.label), Some(&row.label))?),
-            measurand: Some(format!("{}: {}{reading}", row.label, row.kind.word)),
-            value: Some(value.to_owned()),
+            characteristic: Some(characteristic),
+            measurand: Some(format!("{}: {}{axis}{reading}", row.label, row.kind.word)),
+            value: Some(value.into_owned()),
             unit: row.unit.as_deref().map(symbol),
             status: match row.flag {
                 Some(TolFlag::InTol) => SourceStatus::Pass,
@@ -274,8 +380,8 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
                 None => SourceStatus::Absent,
             },
             status_text: flag(row).map(str::to_owned),
-            lower_limit: lower.map(str::to_owned),
-            upper_limit: upper.map(str::to_owned),
+            lower_limit: lower.map(Cow::into_owned),
+            upper_limit: upper.map(Cow::into_owned),
             nominal: deviation.then(|| "0".to_owned()),
             source_occurrence: Some(*occurrence),
             source_line: Some(row.line),
@@ -302,6 +408,7 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
     unread(&output.unread, &mut warnings);
     let mut batch = input.batch(bytes, "results_dmis", None, &rows, vec![], &UnitPlace::Read)?;
     batch.dropped = dropped;
+    batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);
     Ok(batch)
 }
