@@ -538,54 +538,68 @@ impl UndoTree {
     pub fn plan_redo(&self, branch: &str, child: Option<Digest>, steps: u32) -> Result<HeadMovedEvent, UndoError> {
         check_steps(steps)?;
         let start = self.head(branch).ok_or_else(|| UndoError::UnknownBranch(branch.to_string()))?;
-        let mut cur = start;
-        let mut child = child;
-        let mut left = steps;
-        while left > 0 {
-            let node = self.nodes.get(&cur).ok_or(UndoError::UnknownState(cur))?;
-            let named = child.take();
-            let next = match named {
-                Some(want) => {
-                    if !self.nodes.contains_key(&want) {
-                        return Err(UndoError::UnknownState(want));
-                    }
-                    if !node.children.contains(&want) {
-                        return Err(UndoError::NothingToRedo(format!(
-                            "state {want} is not a child of current head {cur}"
-                        )));
-                    }
-                    want
+        // An export after an undo changed nothing, so the search also begins at the states before it.
+        let mut bases = vec![start];
+        let mut at = self.nodes.get(&start).ok_or(UndoError::UnknownState(start))?;
+        while let (true, Some(parent)) = (at.passed_over, at.parent) {
+            bases.push(parent);
+            at = self.nodes.get(&parent).ok_or(UndoError::UnknownState(parent))?;
+        }
+        let (mut cur, mut left) = (start, steps);
+        match child {
+            Some(want) => {
+                let named = self.nodes.get(&want).ok_or(UndoError::UnknownState(want))?;
+                if bases.contains(&want) || !named.parent.is_some_and(|parent| bases.contains(&parent)) {
+                    return Err(UndoError::NothingToRedo(format!(
+                        "state {want} is not a child of current head {start}"
+                    )));
                 }
-                None => self.pick_most_recent_child(node)?,
-            };
-            // A state that the caller names counts, whatever it is.
-            let passed_over = named.is_none() && self.nodes.get(&next).is_some_and(|n| n.passed_over);
-            left -= u32::from(!passed_over);
-            cur = next;
+                // A state that the caller names counts, whatever it is.
+                (cur, left) = (want, left - 1);
+            }
+            None => {
+                for base in bases {
+                    if self.most_recent_child(&base)?.is_some() {
+                        cur = base;
+                        break;
+                    }
+                }
+            }
+        }
+        while left > 0 {
+            cur = self
+                .most_recent_child(&cur)?
+                .ok_or_else(|| UndoError::NothingToRedo(format!("state {cur} has no child states")))?;
+            left -= u32::from(!self.nodes.get(&cur).is_some_and(|n| n.passed_over));
         }
         Ok(HeadMovedEvent { branch: branch.to_string(), from: start, to: cur })
     }
 
-    fn pick_most_recent_child(&self, node: &UndoNode) -> Result<Digest, UndoError> {
-        if node.children.is_empty() {
-            return Err(UndoError::NothingToRedo(format!("state {} has no child states", node.state)));
+    /// Whether `state` or a state after it is one that redo can stop at.
+    fn leads_on(&self, state: &Digest) -> bool {
+        let mut open = vec![*state];
+        while let Some(node) = open.pop().and_then(|state| self.nodes.get(&state)) {
+            if !node.passed_over {
+                return true;
+            }
+            open.extend(&node.children);
         }
+        false
+    }
+
+    fn most_recent_child(&self, state: &Digest) -> Result<Option<Digest>, UndoError> {
         let mut best: Option<&UndoNode> = None;
-        for ch in &node.children {
+        for ch in &self.nodes.get(state).ok_or(UndoError::UnknownState(*state))?.children {
             let cn = self.nodes.get(ch).ok_or(UndoError::UnknownState(*ch))?;
-            let better = match best {
-                None => true,
-                Some(b) => {
-                    (cn.visited_at, cn.seq) > (b.visited_at, b.seq)
-                        || ((cn.visited_at, cn.seq) == (b.visited_at, b.seq) && cn.state < b.state)
-                }
-            };
-            if better {
+            let better = best.is_none_or(|b| {
+                (cn.visited_at, cn.seq) > (b.visited_at, b.seq)
+                    || ((cn.visited_at, cn.seq) == (b.visited_at, b.seq) && cn.state < b.state)
+            });
+            if better && self.leads_on(ch) {
                 best = Some(cn);
             }
         }
-        best.map(|n| n.state)
-            .ok_or_else(|| UndoError::NothingToRedo(format!("state {} has no child states", node.state)))
+        Ok(best.map(|n| n.state))
     }
 
     /// Returns the undo tree from `from` (or the root of `branch`'s current head) up to `depth`

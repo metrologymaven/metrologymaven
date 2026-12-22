@@ -43,6 +43,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **REQ-CORE.JRN.UNDO.MOVE-007** `journal.undo@1` and `journal.redo@1` shall be side-effect class W2, and `journal.show_undo_tree@1` class R0, returning the tree from a given state to a depth of at most 1,000 nodes per call.
 - **REQ-CORE.JRN.UNDO.MOVE-008** When undo or redo runs with `steps` n (1 to 100), the journal shall move n states in one `head_move` entry, refusing the whole move if any barrier lies on the path.
 - **REQ-CORE.JRN.UNDO.MOVE-009** When undo or redo without a named child counts its steps, the journal shall not count a state of a W1 command whose only effect is a file in an export root.
+- **REQ-CORE.JRN.UNDO.MOVE-010** While the head is a state that REQ-009 does not count, the journal shall take the children of the counted state before it for children of the head when redo runs.
 
 ## Acceptance criteria
 
@@ -52,6 +53,7 @@ Undo and redo without deleting history, the CORE answer to the incumbents' undo 
 - **AC-4** (error path) Given fixture `fixtures/core/jrn/undo/move/released` (s2 is a W3 release), when undo is asked to cross s2, then `precondition` / `released_record` and nothing is journaled; the same for a `not_undoable` test command with reason `not_undoable`.
 - **AC-5** (replay) Given the journal of AC-1 and AC-2 reopened in a new session, then the undo tree and head are identical, and exact replay is `IDENTICAL`.
 - **AC-6** (MOVE-009) Given an import followed by two exports, when undo runs with one step, then the head is the state before the import; when redo runs with one step, then the head is the import.
+- **AC-7** (MOVE-010) Given an import, an undo and two exports, when redo runs with or without the import as named child, then the head moves from the second export to the import; behind a command that is no export, redo returns `nothing_to_redo`.
 
 ## Design
 
