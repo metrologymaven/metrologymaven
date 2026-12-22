@@ -145,6 +145,13 @@ fn scan(n: usize) -> (Vec<Point>, Vec<[usize; 3]>) {
 
 /// 3-2-1 on the bottom, front and left side of the block, measured on the scan `mesh`.
 fn align(base: &Path, mesh: &str) -> String {
+    let made = commit(base, "align.run_rps_vector@1", &six_points(mesh));
+    assert_eq!(text_at(&made, &["status"]).as_deref(), Some("converged"), "{made:?}");
+    text_at(&made, &["id"]).unwrap()
+}
+
+/// An alignment on six points of the block.
+fn six_points(mesh: &str) -> [(&'static str, V); 4] {
     let point = |name: &str, at: [f64; 3], vector: [f64; 3]| {
         obj(&[
             ("name", s(name)),
@@ -162,10 +169,7 @@ fn align(base: &Path, mesh: &str) -> String {
         point("B2", [90., 0., 20.], [0., -1., 0.]),
         point("C1", [0., 30., 20.], [-1., 0., 0.]),
     ]);
-    let params = [("unit", s("mm")), ("threshold", V::Num(1e-7)), ("max_iterations", V::Num(50.)), ("points", points)];
-    let made = commit(base, "align.run_rps_vector@1", &params);
-    assert_eq!(text_at(&made, &["status"]).as_deref(), Some("converged"), "{made:?}");
-    text_at(&made, &["id"]).unwrap()
+    [("unit", s("mm")), ("threshold", V::Num(1e-7)), ("max_iterations", V::Num(50.)), ("points", points)]
 }
 
 /// The share of the points of a deviation field in each band.
@@ -542,5 +546,159 @@ fn a_step_file_is_imported_whole_or_not_at_all() {
     // A face that cannot be read is named with its number.
     let made = commit(&base, "import.cad_step@1", &[("source", step_fixture(&base, "brep/skipped_surface.stp"))]);
     assert!(list(&made, "dropped").iter().any(|d| text_at(d, &["kind"]).as_deref() == Some("cad.face")), "{made:?}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// The top of this block cannot be read. A comparison would find the nearest side instead and call
+/// the point valid, so every command that needs the shape refuses the body.
+#[test]
+fn a_body_without_one_of_its_faces_is_not_a_nominal() {
+    let base = start("import-incomplete");
+    let source = step_fixture(&base, "brep/skipped_surface.stp");
+    let made = commit(&base, "import.cad_step@1", &[("source", source)]);
+    let warned = |code: &str| list(&made, "warnings").iter().any(|w| text_at(w, &["code"]).as_deref() == Some(code));
+    assert!(warned("body_incomplete"), "{made:?}");
+    let nominal = imported(&made);
+    let (points, triangles) = scan(4);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let params = [("source", s("root:src/scan.ply")), ("unit", s("mm"))];
+    let actual = imported(&commit(&base, "import.mesh_ply@1", &params));
+    let alignment = align(&base, &actual);
+    let before = journal_headers(&base.join("p")).len();
+    let params = [
+        ("actual", s(&actual)),
+        ("nominal", s(&nominal)),
+        ("alignment", s(&alignment)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.001)),
+        ("max_angle", V::Num(3.0)),
+    ];
+    let refused = refusal(call(&base, "compare.surface_cad@1", &params));
+    assert!(refused.contains("cad_body_incomplete") && refused.contains("1 face"), "{refused}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A file comes into a stage once. The refusal says so, and says what to do: a wrong unit is undone.
+#[test]
+fn a_second_import_of_a_file_says_how_to_go_on() {
+    let base = start("import-again");
+    let (points, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
+    // The first entry of a journal cannot be undone.
+    commit(&base, "project.create_group@1", &[("name", s("parts"))]);
+    let with = |unit: &str| [("source", s("root:src/part.stl")), ("unit", s(unit))];
+    let wrong = imported(&commit(&base, "import.mesh_stl@1", &with("in")));
+    let refused = refusal(call(&base, "import.mesh_stl@1", &with("mm")));
+    for part in ["id_collision", "already", &wrong, "undo", "stage"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    let mut undone = session(&base);
+    let answer = send(&mut undone, "journal.undo@1", obj(&[]));
+    assert_eq!(answer.outcome, Outcome::Committed, "{answer:?}");
+    drop(undone);
+    commit(&base, "import.mesh_stl@1", &with("mm"));
+    let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    fs::copy(package, base.join("in/cube.3mf")).unwrap();
+    let source = [("source", s("root:src/cube.3mf"))];
+    commit(&base, "import.mesh_3mf@1", &source);
+    let refused = refusal(call(&base, "import.mesh_3mf@1", &source));
+    assert!(refused.contains("already") && refused.contains("undo"), "{refused}");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// An alignment stays on the scan it was made on, whatever stage is active later.
+#[test]
+fn an_alignment_keeps_its_scan_when_another_stage_is_active() {
+    let base = start("import-stages");
+    let made =
+        |command: &str, field: &str, params: &[(&str, V)]| text_at(&commit(&base, command, params), &[field]).unwrap();
+    let part = made("project.create_part@1", "part", &[("label", s("Bracket"))]);
+    let revision = made("project.create_revision@1", "revision", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = made("project.create_plan@1", "plan", &[("revision", s(&revision))]);
+    let run = made("project.create_run@1", "run", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    let stage = |label: &str| made("project.add_stage@1", "stage", &[("run", s(&run)), ("label", s(label))]);
+    let (first, second) = (stage("a"), stage("b"));
+    let activate = |id: &str| commit(&base, "project.set_active_stage@1", &[("stage", s(id))]);
+    let mm = ("unit", s("mm"));
+    let step = step_fixture(&base, "cmd/block.stp");
+    let (points, triangles) = scan(4);
+    fs::write(base.join("in/scan.ply"), ply(&points, &triangles)).unwrap();
+    let other: Vec<Point> = points.iter().map(|p| [p[0] + 2.0, p[1], p[2]]).collect();
+    fs::write(base.join("in/other.ply"), ply(&other, &triangles)).unwrap();
+    let import = |file: &str| {
+        let source = ("source", s(&format!("root:src/{file}")));
+        imported(&commit(&base, "import.mesh_ply@1", &[source, mm.clone()]))
+    };
+
+    activate(&first);
+    let nominal = imported(&commit(&base, "import.cad_step@1", &[("source", step)]));
+    let actual = import("scan.ply");
+    let alignment = align(&base, &actual);
+    activate(&second);
+    // The same file in another stage is another element.
+    let again = import("scan.ply");
+    assert_ne!(again, actual);
+    align(&base, &import("other.ply"));
+    // The scan of the first stage is not in this one, although an alignment has used it before.
+    let refused = refusal(call(&base, "align.run_rps_vector@1", &six_points(&actual)));
+    assert!(refused.contains("active stage"), "{refused}");
+    let params = [
+        ("actual", s(&actual)),
+        ("nominal", s(&nominal)),
+        ("alignment", s(&alignment)),
+        ("method", s("shortest")),
+        ("max_distance", V::Num(0.001)),
+        ("max_angle", V::Num(3.0)),
+    ];
+    assert!(refusal(call(&base, "compare.surface_cad@1", &params)).contains("active stage"));
+    activate(&first);
+    let (field, valid) = compare(&base, &actual, &nominal, &alignment);
+    assert_eq!(valid, points.len() as f64);
+    let counts = bins(&base, &field, &[-0.0000001, 0.0000001, 0.0000499, 0.0000501]);
+    assert_eq!(counts, [0., points.len() as f64 - 25., 0., 25., 0.]);
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// A file that is in the way stays as it is. The bus writes new files only, so `overwrite` does not
+/// change that.
+#[test]
+fn an_export_never_replaces_an_ordinary_file() {
+    let base = start("export-over");
+    let (points, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
+    let id = imported(&commit(&base, "import.mesh_stl@1", &[("source", s("root:src/part.stl")), ("unit", s("mm"))]));
+    let there = base.join("mine.obj");
+    fs::write(&there, "my own notes\n").unwrap();
+    let mut params = in_mm(&id, "mine.obj").to_vec();
+    for overwrite in [false, true] {
+        params.push(("overwrite", V::Bool(overwrite)));
+        let refused = refusal(call(&base, "export.mesh_obj@1", &params));
+        assert!(refused.contains("already exists"), "{refused}");
+        assert_eq!(fs::read_to_string(&there).unwrap(), "my own notes\n");
+        params.pop();
+    }
+    commit(&base, "export.mesh_obj@1", &in_mm(&id, "new.obj"));
+    let left = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    assert!(!left.into_iter().any(|n| n.contains("tmp") || n.contains("part")), "a temporary file is left");
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// STL and OBJ hold no unit: a file written without a chosen one is in metres, and the report says so.
+#[test]
+fn an_export_without_a_unit_says_which_one_it_wrote() {
+    let base = start("export-unit");
+    let (points, triangles) = block(SIZE, 1);
+    fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
+    let id = imported(&commit(&base, "import.mesh_stl@1", &[("source", s("root:src/part.stl")), ("unit", s("mm"))]));
+    for format in ["stl", "obj", "ply"] {
+        let target = |name: &str| s(&format!("root:work/{name}.{format}"));
+        let command = format!("export.mesh_{format}@1");
+        let assumed = commit(&base, &command, &[("source", s(&id)), ("target", target("assumed"))]);
+        assert!(format!("{assumed:?}").contains("unit_assumed"), "{format}: {assumed:?}");
+        let unit = ("options", obj(&[("unit", s("mm"))]));
+        let chosen = commit(&base, &command, &[("source", s(&id)), ("target", target("chosen")), unit]);
+        assert!(!format!("{chosen:?}").contains("unit_assumed"), "{format}: {chosen:?}");
+    }
     fs::remove_dir_all(base).unwrap();
 }

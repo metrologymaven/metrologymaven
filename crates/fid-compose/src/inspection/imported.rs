@@ -41,10 +41,11 @@ fn sources(
     let surfaces = all.surfaces.get_or_insert_with(BTreeMap::new);
     let mut measured = Vec::new();
     for (id, stage) in wanted {
+        // A new alignment is on what the active stage holds, also when an earlier one used the scan.
+        let Some(found) = assets::reference(view, &id, stage.as_ref())? else { continue };
         if surfaces.contains_key(&id) {
             continue;
         }
-        let Some(found) = assets::reference(view, &id, stage.as_ref())? else { continue };
         surfaces.insert(id, assets.surface(view, &found, cancel)?);
         measured.push(id);
     }
