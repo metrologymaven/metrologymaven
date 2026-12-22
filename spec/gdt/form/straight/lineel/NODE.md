@@ -18,7 +18,6 @@ cli: []
 mcp: []
 journal: []
 updated: 2026-12-13
-built_in: [fid-gps]
 ---
 
 # GDT.FORM.STRAIGHT.LINEEL: Line-element extraction and line-element straightness

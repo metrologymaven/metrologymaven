@@ -18,7 +18,6 @@ cli: []
 mcp: []
 journal: []
 updated: 2026-11-16
-built_in: [fid-gps]
 ---
 
 # GDT.LOC.LRES: Location and orientation result payload
