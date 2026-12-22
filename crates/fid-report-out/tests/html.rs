@@ -93,3 +93,45 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
     assert_eq!(check(&other, &sink, Principal::Agent).unwrap_err().to_string(), ExportError::NameInvalid.to_string());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A form shows the same looks as in the PDF, and none of them is only a colour.
+#[test]
+fn a_form_has_its_looks() {
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
+    let payload = r#"{"schema":"resolved_table@1","header":["",""],"notes":["[a] a note","[b] another"],"row_notes":[[],["[a] a note"]],
+        "form_look":{"band":"Part <1>","widths":["40","60"]},"rows":[
+        [{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
+        [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]}"#;
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    let page = text(&ResolvedReport::finalize(provenance, pages, warnings).unwrap());
+    for shown in [
+        "<table class=\"f\">\n<caption>Part &lt;1&gt;</caption>\n<colgroup><col style=\"width:30%\"><col",
+        "<th scope=\"row\" class=\"t l\">Name</th><td class=\"t g\">not given</td>",
+        // A row that is copied out of the file keeps what its signs stand for.
+        "<td class=\"t s m\">8.031 mm</td><td class=\"t n\">[a] a note</td></tr>",
+        "<p class=\"n\">[b] another</p>",
+    ] {
+        assert!(page.contains(shown), "{shown}");
+    }
+    assert_eq!(page.matches("[a] a note").count(), 1);
+}
+
+/// The looks of forms change nothing for a report without a form. The digests are the ones of the files before
+/// there were forms.
+#[test]
+fn a_report_without_a_form_stays_as_it_was() {
+    let digest = |report: &ResolvedReport| {
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&html(report).unwrap().0).0).as_str().to_owned()
+    };
+    assert_eq!(digest(&bracket()), "sha256:f332e57eb44baa0ea83ba87489ab0c4045981bdc95b2d305ae23b42373e4da19");
+    let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
+    let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
+    let payload = r#"{"schema":"resolved_table@1","header":["Name",""],
+        "rows":[[{"kind":"text","text":"Bore"},{"kind":"missing","text":"not provided"}]]}"#;
+    block.payload = fid_canon::parse(payload.as_bytes()).unwrap();
+    assert_eq!(
+        digest(&ResolvedReport::finalize(provenance, pages, warnings).unwrap()),
+        "sha256:e767646f0f4cb7d79e195e4fb5f9ec5f08cd1164e14ad73dc8ebb4cda920e929"
+    );
+}

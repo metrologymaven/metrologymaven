@@ -12,7 +12,7 @@ use crate::sink::{ExportError, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
 use fid_io_reg::Principal;
 use fid_report::bind::ResolvedReport;
-use fid_report_pdf::layout::content::{read, Content, Part, Shown, Table};
+use fid_report_pdf::layout::content::{read, Content, Look, Part, Shown, Table};
 use fid_report_pdf::layout::{LayoutError, LayoutWarning};
 use fid_types::Digest;
 
@@ -29,6 +29,13 @@ h1{font-size:1.4em}table{border-collapse:collapse;margin:1em 0}\
 th,td{border:1px solid #888;padding:.25em .6em;text-align:left;vertical-align:top}\
 thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
 .s{font-weight:bold}.n{font-size:.85em;margin:.2em 0}.t{white-space:pre-line}@media print{body{margin:0;max-width:none}}";
+
+/// The style of forms, only in a file that has one.
+const FORM_STYLE: &str = "\
+table.f{width:100%;margin:.6em 0}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
+border:1px solid #555;border-bottom:0;padding:.25em .6em}.l,.f caption,.f thead th{background:#e6e6e6;font-weight:bold}\
+.g{color:#595959;font-weight:normal}.m{background:#e6e6e6;font-weight:bold;outline:2px solid #111;outline-offset:-2px}\
+.f td.n{margin:0}";
 
 /// What to export and where to.
 #[derive(Debug, Clone, Copy)]
@@ -64,7 +71,13 @@ fn escaped(text: &str) -> String {
 fn cell(out: &mut String, tag: &str, attributes: &str, shown: &Shown) {
     let whole = if shown.whole { "w " } else { "" };
     let strong = if shown.strong { " s" } else { "" };
-    let class = format!("{whole}t{strong}");
+    let look = match shown.look {
+        Look::Plain => "",
+        Look::Label => " l",
+        Look::Faint => " g",
+        Look::Marked => " m",
+    };
+    let class = format!("{whole}t{strong}{look}");
     out.push_str(&format!("<{tag}{attributes} class=\"{class}\">{}</{tag}>", escaped(&shown.text)));
 }
 
@@ -76,11 +89,45 @@ fn notes(out: &mut String, notes: &[String]) {
 
 /// The rows of a group are one `tbody`. The name at its head spans the rows that leave theirs empty.
 fn table(out: &mut String, table: &Table) {
-    out.push_str("<table>\n");
+    let Some(form) = &table.form else {
+        out.push_str("<table>\n");
+        return rows(out, table);
+    };
+    out.push_str("<table class=\"f\">\n");
+    if let Some(band) = &form.band {
+        out.push_str(&format!("<caption>{}</caption>\n", escaped(&band.text)));
+    }
+    if let Some(widths) = &form.widths {
+        let mut widths: Vec<u32> = widths.iter().map(|w| u32::from(*w)).collect();
+        if has_row_notes(table) {
+            // The notes of the rows get the last quarter.
+            widths.iter_mut().for_each(|w| *w = *w * 3 / 4);
+            widths.push(100_u32.saturating_sub(widths.iter().sum()));
+        }
+        let columns: String = widths.iter().map(|w| format!("<col style=\"width:{w}%\">")).collect();
+        out.push_str(&format!("<colgroup>{columns}</colgroup>\n"));
+    }
+    rows(out, table);
+}
+
+fn has_row_notes(table: &Table) -> bool {
+    table.row_notes.iter().any(|notes| !notes.is_empty())
+}
+
+/// The titles and the rows of a table, its end and its notes.
+///
+/// Who copies a row out of the file must not lose what its signs stand for. So the notes that a table has for
+/// each row stand in the row, in a last column, and only the other ones below the table.
+fn rows(out: &mut String, table: &Table) {
+    let in_rows = has_row_notes(table);
+    let mut of_rows = table.row_notes.iter();
     if table.titles.iter().any(|title| !title.text.is_empty()) {
         out.push_str("<thead><tr>");
         for title in &table.titles {
             cell(out, "th", " scope=\"col\"", title);
+        }
+        if in_rows {
+            out.push_str("<th scope=\"col\" class=\"t s\">Notes</th>");
         }
         out.push_str("</tr></thead>\n");
     }
@@ -94,16 +141,24 @@ fn table(out: &mut String, table: &Table) {
                 match (i, r, spans) {
                     (0, 0, true) => cell(out, "th", &format!(" scope=\"rowgroup\" rowspan=\"{}\"", group.len()), shown),
                     (0, _, true) => {}
+                    // The only cell of a row is no name of it.
+                    (0, _, false) if table.form.is_some() && row.len() == 1 => cell(out, "td", "", shown),
                     (0, _, false) => cell(out, "th", " scope=\"row\"", shown),
+                    _ if shown.look == Look::Label => cell(out, "th", " scope=\"row\"", shown),
                     _ => cell(out, "td", "", shown),
                 }
+            }
+            if in_rows {
+                let of_row = of_rows.next().map(|notes| notes.join("\n")).unwrap_or_default();
+                out.push_str(&format!("<td class=\"t n\">{}</td>", escaped(&of_row)));
             }
             out.push_str("</tr>\n");
         }
         out.push_str("</tbody>\n");
     }
     out.push_str("</table>\n");
-    notes(out, &table.notes);
+    let shown = |note: &&String| !table.row_notes.iter().flatten().any(|of_row| of_row == *note);
+    notes(out, &table.notes.iter().filter(shown).cloned().collect::<Vec<_>>());
 }
 
 /// The HTML of `report`, and what it does not show as it is.
@@ -113,6 +168,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
     let mut body = String::new();
     let mut title = None;
     let mut warnings = Vec::new();
+    let mut form_style = "";
     for (i, page) in report.pages.iter().enumerate() {
         body.push_str("<section>\n");
         for block in &page.blocks {
@@ -138,6 +194,9 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
                 }
                 Content::Table(of_block) => {
                     table(&mut body, &of_block);
+                    if of_block.form.is_some() {
+                        form_style = FORM_STYLE;
+                    }
                     warnings.extend(
                         of_block
                             .absent
@@ -158,7 +217,7 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
         "<!DOCTYPE html>\n<html lang=\"{}\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
          <meta name=\"viewport\" content=\"width=device-width\">\n<meta name=\"export-meta\" content=\"{}\">\n\
-         <title>{}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
+         <title>{}</title>\n<style>{STYLE}{form_style}</style>\n</head>\n<body>\n{body}</body>\n</html>\n",
         escaped(&report.provenance.locale),
         escaped(&meta),
         escaped(title.as_deref().unwrap_or("Report")),

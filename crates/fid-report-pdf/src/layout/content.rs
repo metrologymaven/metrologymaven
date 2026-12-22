@@ -26,6 +26,19 @@ pub enum Content {
     Table(Table),
 }
 
+/// How a cell looks besides its type. None of these says anything that the text does not say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Look {
+    #[default]
+    Plain,
+    /// On a light ground, as the name of the field beside it.
+    Label,
+    /// In grey, as the words that stand where a value is missing.
+    Faint,
+    /// On a light ground and in bold type: look here first.
+    Marked,
+}
+
 /// What a cell of a table shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
@@ -34,15 +47,16 @@ pub struct Shown {
     pub whole: bool,
     /// In bold type, as a value outside its limits is. Its text says so too.
     pub strong: bool,
+    pub look: Look,
 }
 
 impl Shown {
     fn name(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: false, strong: false }
+        Shown { text: text.to_owned(), whole: false, strong: false, look: Look::Plain }
     }
 
     fn whole(text: &str) -> Shown {
-        Shown { text: text.to_owned(), whole: true, strong: false }
+        Shown { text: text.to_owned(), whole: true, strong: false, look: Look::Plain }
     }
 }
 
@@ -56,8 +70,22 @@ pub struct Table {
     /// Rows that stay on one page if they fit on one, each with its cells.
     pub groups: Vec<Vec<Vec<Shown>>>,
     pub notes: Vec<String>,
+    /// What the signs of each row stand for, for a reader that shows a row without the table. Empty if the
+    /// table does not say it; otherwise one entry for each row of `groups`. They are in `notes` too.
+    pub row_notes: Vec<Vec<String>>,
     /// The keys of the columns that the template asks for and the report does not have.
     pub absent: Vec<String>,
+    /// How a form shows it; none for any other table.
+    pub form: Option<Form>,
+}
+
+/// A table with a ruled box around every cell.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Form {
+    /// The heading, in a bar over the table.
+    pub band: Option<Shown>,
+    /// The width of each column in percent of the page. None if the texts decide.
+    pub widths: Option<Vec<u8>>,
 }
 
 /// The signs of the labels, in the order in which they are first used.
@@ -109,7 +137,8 @@ pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<C
 
 fn text_block(payload: &Object, report: &str) -> Result<Content, Refusal> {
     let Some(runs) = payload.get("runs") else {
-        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with("heading"));
+        let heading = optional_text(payload, "key").is_some_and(|key| key.ends_with("heading"))
+            || payload.get("heading") == Some(&CValue::Bool(true));
         return Ok(Content::Text {
             parts: vec![Part::Text(text(payload, "text")?.to_owned())],
             heading,
@@ -147,7 +176,7 @@ fn column_group(payload: &Object) -> Result<Table, Refusal> {
         groups.push(vec![vec![number, Shown::name(text(column, "kind")?), Shown::name(text(column, "id")?)]]);
     }
     let titles = ["Column", "Kind", "ID"].map(Shown::whole).into();
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], absent: vec![] })
+    Ok(Table { titles, repeated: 1, named: 1, groups, notes: vec![], row_notes: vec![], absent: vec![], form: None })
 }
 
 /// The results of a stage, one below the other.
@@ -334,7 +363,7 @@ fn by_stage(payload: &Object) -> Result<Table, Refusal> {
     notes.splice(0..0, said.collect::<Vec<_>>());
     notes.extend(absent.iter().map(|(_, title)| format!("This report does not have the column \"{title}\".")));
     let absent = absent.iter().map(|(key, _)| (*key).to_owned()).collect();
-    Ok(Table { titles, repeated: 3, named: 2, groups, notes, absent })
+    Ok(Table { titles, repeated: 3, named: 2, groups, notes, row_notes: vec![], absent, form: None })
 }
 
 /// The value `key` with `word` in front, or nothing if there is none.
@@ -369,6 +398,43 @@ fn stage_results(of_stage: &Object, kept: &[usize], notes: &mut Notes) -> Result
     Ok(shown)
 }
 
+/// The look of a form, if `payload` has one: `{"band": text, "widths": [percent]}`.
+fn form(payload: &Object, columns: usize) -> Result<Option<Form>, Refusal> {
+    let Some(of) = payload.get("form_look") else { return Ok(None) };
+    let of = object(of)?;
+    let band = optional_text(of, "band").map(|band| Shown { strong: true, look: Look::Label, ..Shown::name(band) });
+    if !of.contains_key("widths") {
+        return Ok(Some(Form { band, widths: None }));
+    }
+    let width = |w: &CValue| match w {
+        CValue::Str(w) => w.parse::<u8>().map_err(|_| "a width that is no number"),
+        _ => Err("a width that is no text"),
+    };
+    let widths = list(of, "widths")?.iter().map(width).collect::<Result<Vec<_>, _>>()?;
+    if widths.len() != columns || widths.contains(&0) || widths.iter().map(|w| u32::from(*w)).sum::<u32>() > 100 {
+        return Err("widths that do not fit the columns");
+    }
+    Ok(Some(Form { band, widths: Some(widths) }))
+}
+
+fn texts(of: &[CValue]) -> Result<Vec<String>, Refusal> {
+    let text = |v: &CValue| if let CValue::Str(v) = v { Ok(v.clone()) } else { Err("a note that is no text") };
+    of.iter().map(text).collect()
+}
+
+/// The notes of each row of a table that signs its texts itself; empty if it has none.
+pub fn row_notes(payload: &Object) -> Result<Vec<Vec<String>>, Refusal> {
+    if !payload.contains_key("row_notes") {
+        return Ok(vec![]);
+    }
+    let of_rows = list(payload, "row_notes")?;
+    if of_rows.len() != list(payload, "rows")?.len() {
+        return Err("notes for another number of rows");
+    }
+    let of_row = |v: &CValue| if let CValue::Arr(v) = v { texts(v) } else { Err("the notes of a row are no list") };
+    of_rows.iter().map(of_row).collect()
+}
+
 /// A table with a header and as many cells in every row.
 fn plain(payload: &Object) -> Result<Table, Refusal> {
     let mut titles = Vec::new();
@@ -385,15 +451,39 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
         }
         groups.push(vec![cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?]);
     }
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes: notes.texts, absent: vec![] })
+    let form = form(payload, titles.len())?;
+    if form.is_some() {
+        titles.iter_mut().for_each(|title| title.look = Look::Label);
+    }
+    let mut notes = notes.texts;
+    // The table signs its texts itself.
+    if payload.contains_key("notes") {
+        notes.extend(texts(list(payload, "notes")?)?);
+    }
+    let row_notes = row_notes(payload)?;
+    if let (true, Some(words)) = (groups.is_empty(), optional_text(payload, "none")) {
+        let mut row = vec![Shown::name(""); titles.len()];
+        if let Some(first) = row.first_mut() {
+            *first = Shown { look: Look::Faint, ..Shown::name(words) };
+        }
+        groups.push(vec![row]);
+    }
+    Ok(Table { titles, repeated: 1, named: 1, groups, notes, row_notes, absent: vec![], form })
 }
 
 /// A cell with its `kind`.
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
     let o = object(v)?;
-    let strong = o.get("strong") == Some(&CValue::Bool(true));
+    let look = match optional_text(o, "look") {
+        None => Look::Plain,
+        Some("label") => Look::Label,
+        Some("faint") => Look::Faint,
+        Some("marked") => Look::Marked,
+        Some(_) => return Err("an unknown look of a cell"),
+    };
+    let strong = o.get("strong") == Some(&CValue::Bool(true)) || look == Look::Marked;
     let whole = match text(o, "kind")? {
-        "text" => return Ok(Shown { strong, ..Shown::name(text(o, "text")?) }),
+        "text" => return Ok(Shown { strong, look, ..Shown::name(text(o, "text")?) }),
         // The words of a source file about a value, with its number as the file has it.
         "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
         "value" => value(member(o, "value")?, notes, None)?,
@@ -401,7 +491,7 @@ fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
         "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?))?,
         _ => return Err("unknown kind of cell"),
     };
-    Ok(Shown { strong, ..Shown::whole(&whole) })
+    Ok(Shown { strong, look, ..Shown::whole(&whole) })
 }
 
 /// The digits as the formatter wrote them, with their unit, markers and the sign of their labels.

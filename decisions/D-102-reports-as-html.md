@@ -35,7 +35,8 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the third option:
 3. Text of the project is escaped. Control characters, and characters that change the direction of text, are replaced with U+FFFD.
 4. Each page of the report is a section. A page number is the number of its section, because a browser has no fixed pages.
 5. The metadata record of the PDF export is in a `meta` element. The renderer has its own ID and version (`html`, `1.0.0`).
-6. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
+6. A row can be copied out of the file without its table. So a table that has the notes of its signs for each row (`row_notes`) shows them in full in a last column.
+7. The command follows REQ-RPT.OUTPUT-002, -003, -005, -007 and -008.
 
 ## Consequences
 

@@ -4,7 +4,7 @@
 
 use fid_canon::{parse, CValue};
 use fid_report_pdf::layout::{
-    lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, MAX_PAGES,
+    lay_out, Item, LaidBox, LaidPage, Layout, LayoutError, LayoutWarning, PageSetup, Rect, Setup, Tone, MAX_PAGES,
 };
 use fid_report_pdf::text::{DefaultStyle, FontSet};
 
@@ -81,7 +81,7 @@ fn value(display: &str, unit: &str, markers: &[&str], labels: &[&str]) -> String
 fn texts(page: &LaidPage) -> Vec<(i64, i64, String)> {
     let line = |item: &Item| match item {
         Item::Line { x, y, runs } => Some((*x, *y, runs.iter().map(|r| r.text.as_str()).collect())),
-        Item::Rule(_) => None,
+        Item::Rule(_) | Item::Tone(_) => None,
     };
     page.boxes.iter().flat_map(|b| &b.items).filter_map(line).collect()
 }
@@ -100,8 +100,14 @@ fn sound(layout: &Layout, setup: &PageSetup) {
             let r = b.rect;
             assert!(r.x >= setup.left * 10 && r.y >= setup.top * 10, "{r:?}");
             assert!(r.x + r.width <= right && r.y + r.height <= bottom, "{r:?}");
+            // A light ground lies under the texts and lines of its cell.
+            let mut ground = false;
             for item in &b.items {
                 let of_item = match item {
+                    Item::Tone(tone) => {
+                        ground = *tone == Tone::Light;
+                        continue;
+                    }
                     Item::Rule(rule) => *rule,
                     Item::Line { x, y, runs } => {
                         let (size, width) = (runs[0].size_um, runs.iter().map(|r| r.advance_um()).sum());
@@ -110,6 +116,9 @@ fn sound(layout: &Layout, setup: &PageSetup) {
                 };
                 assert!(of_item.x >= r.x && of_item.x + of_item.width <= r.x + r.width, "{of_item:?} in {r:?}");
                 assert!(of_item.y >= r.y && of_item.y + of_item.height <= r.y + r.height, "{of_item:?} in {r:?}");
+                if ground {
+                    continue;
+                }
                 let apart = |t: &Rect| {
                     t.x + t.width <= of_item.x
                         || of_item.x + of_item.width <= t.x
@@ -1293,4 +1302,90 @@ fn a_row_higher_than_a_page_starts_at_once() {
             }
         }
     }
+}
+
+/// A form: a bar with its heading, a box around every cell, and cells that look as they say.
+fn form(look: &str, rows: &str) -> String {
+    let payload = format!(
+        r#"{{"schema":"resolved_table@1","header":["","Value"],"rows":{rows},"form_look":{look},"notes":["[a] a note"],"none":"nothing"}}"#
+    );
+    block("f", "table", &payload)
+}
+
+#[test]
+fn a_form_has_boxes_and_marks() {
+    const LOOK: &str = r#"{"band":"Part","widths":["40","60"]}"#;
+    const ROWS: &str = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
+        [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]"#;
+    let layout = lay(&report(&[&[form(LOOK, ROWS)]]));
+    assert_eq!(shown(&layout.pages[0]), ["Part", "Value", "Name", "not given", "Size", "8.031 mm", "[a] a note"]);
+    let fonts = FontSet::bundled().unwrap();
+    let strong = fonts.default_style(DefaultStyle::Strong).unwrap().clone();
+    let mut tone = Tone::Black;
+    let (mut grounds, mut toned, mut upright) = (vec![], vec![], std::collections::BTreeSet::new());
+    for item in layout.pages[0].boxes.iter().flat_map(|b| &b.items) {
+        match item {
+            Item::Tone(t) => tone = *t,
+            Item::Rule(rect) if tone == Tone::Light => grounds.push((rect.x - BODY.x, rect.width)),
+            Item::Rule(rect) if rect.height > rect.width => drop(upright.insert(rect.x - BODY.x)),
+            Item::Line { runs, .. } => {
+                toned.push((runs[0].text.clone(), tone, runs[0].font == strong));
+            }
+            Item::Rule(_) => {}
+        }
+    }
+    assert_eq!(tone, Tone::Black, "what comes after the form is black");
+    // The bar, both titles, the label and the label with the marked value.
+    let (all, left, right) = ((100, 169_800), (100, 67_900), (68_100, 101_800));
+    assert_eq!(grounds, [all, left, right, left, left, right]);
+    assert_eq!(upright.into_iter().collect::<Vec<_>>(), [0, 68_000, 169_900]);
+    let of = |text: &str| toned.iter().find(|(t, ..)| t == text).map(|(_, tone, strong)| (*tone, *strong)).unwrap();
+    assert_eq!(of("not given"), (Tone::Grey, false));
+    assert_eq!(of("8.031 mm"), (Tone::Black, true), "a mark is in bold type too");
+    assert_eq!(of("Name"), (Tone::Black, false));
+
+    let empty = lay(&report(&[&[form(LOOK, "[]")]]));
+    assert_eq!(shown(&empty.pages[0]), ["Part", "Value", "nothing", "[a] a note"]);
+    // The widths are a wish: a value that does not fit gets the room that it needs.
+    let long = format!(r#"[[{{"kind":"source_value","text":"{}"}},{{"kind":"text","text":"x"}}]]"#, "8".repeat(60));
+    assert!(shown(&lay(&report(&[&[form(LOOK, &long)]])).pages[0]).contains(&"8".repeat(60)));
+
+    for bad in
+        [r#"{"widths":["40"]}"#, r#"{"widths":["40","61"]}"#, r#"{"widths":["0","9"]}"#, r#"{"widths":["x","9"]}"#]
+    {
+        let refused = laid(&report(&[&[form(bad, ROWS)]]), &Setup::default());
+        assert!(matches!(refused, Err(LayoutError::UnsupportedBlock { .. })), "{bad}");
+    }
+    let odd = ROWS.replace("faint", "tiny");
+    assert!(laid(&report(&[&[form(LOOK, &odd)]]), &Setup::default()).is_err());
+}
+
+/// A form that has no room for its heading and its first row starts on the next page.
+#[test]
+fn the_heading_of_a_form_stays_with_its_first_row() {
+    let row = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"x"}]]"#;
+    for lines in 1..60 {
+        let above = words("w", &vec!["w"; lines].join("\\n"));
+        let layout = lay(&report(&[&[above, form(r#"{"band":"Part"}"#, row)]]));
+        let with = |text: &str| layout.pages.iter().position(|p| shown(p).iter().any(|t| t == text)).unwrap();
+        assert_eq!(with("Part"), with("Name"), "{lines}");
+    }
+}
+
+/// The looks of forms change nothing for a table that does not ask for them. The digest is the one of the
+/// layout before there were forms.
+#[test]
+fn a_table_that_is_no_form_stays_as_it_was() {
+    let labelled = value("8.031", "mm", &[], &["interpretation: provisional"]);
+    let rows = format!(
+        r#"[[{{"kind":"text","text":"Bore"}},{{"kind":"value","value":{labelled}}},{{"kind":"missing","text":"not provided"}}]]"#
+    );
+    let plain = format!(r#"{{"schema":"resolved_table@1","header":["Name","Value",""],"rows":{rows}}}"#);
+    let empty = r#"{"schema":"resolved_table@1","header":["Name"],"rows":[]}"#;
+    let layout = lay(&report(&[&[words("w", "Above"), block("t", "table", &plain), block("e", "table", empty)]]));
+    let digest = fid_canon::digest_bytes(&layout.to_canonical_bytes().unwrap());
+    assert_eq!(
+        fid_types::Digest::from_bytes(digest.0).as_str(),
+        "sha256:666dbf58ca049aab5fd95563d8d6a2f0f14f61f10062adafd632e8f014155655"
+    );
 }

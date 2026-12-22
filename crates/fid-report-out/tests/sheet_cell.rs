@@ -410,3 +410,17 @@ fn a_text_cannot_turn_the_numbers_around() {
         assert_eq!((cell.safe(), cell.source()), (safe, text));
     }
 }
+
+/// A table that signs its texts itself says what the signs of each row stand for, and that stays with the row.
+#[test]
+fn the_notes_of_a_row_are_in_its_row() {
+    let of = |row_notes: &str| {
+        let rows = format!("[{}],[{}]", words("1 mm [b]"), words("2 mm"));
+        let payload = r#"{"header":["Value [a]"],"rows":[ROWS],"notes":["[a] claimed","[b] rounded"],
+            "row_notes":NOTES,"schema":"resolved_table@1"}"#;
+        convert(&payload.replace("ROWS", &rows).replace("NOTES", row_notes)).map(|t| shown(&t))
+    };
+    let both = of(r#"[["[a] claimed","[b] rounded"],["[a] claimed"]]"#).unwrap();
+    assert_eq!(both, ["Value [a] | Notes", "1 mm [b] | [a] claimed; [b] rounded", "2 mm | [a] claimed"]);
+    assert!(of(r#"[["[a] claimed"]]"#).is_err(), "notes for another number of rows");
+}

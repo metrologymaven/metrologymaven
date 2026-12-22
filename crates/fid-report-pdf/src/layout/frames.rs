@@ -80,6 +80,7 @@ pub(super) fn place(
                 let top = y - (size - size / 5);
                 (top < bottom.min(sheet.height) && y + size / 5 > 0 && x < sheet.width && end > 0).then_some(item)
             }
+            Item::Tone(_) => Some(item),
             Item::Rule(mut r) => {
                 r.height = r.height.min(bottom - r.y);
                 (r.height > 0).then_some(Item::Rule(r))

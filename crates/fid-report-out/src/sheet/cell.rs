@@ -13,7 +13,7 @@
 use fid_canon::CValue;
 use fid_num::fmt::Unit;
 use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
-use fid_report_pdf::layout::content::outside;
+use fid_report_pdf::layout::content::{outside, row_notes};
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -359,6 +359,7 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
         let CValue::Str(title) = title else { return Err("a title that is no text") };
         titles.push(column(title.as_str()));
     }
+    let (of_rows, no_notes) = (row_notes(payload)?, Vec::new());
     let mut rows = Vec::new();
     for row in list(payload, "rows")? {
         let CValue::Arr(cells) = row else { return Err("a row that is no list") };
@@ -367,6 +368,10 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
         }
         let mut notes = Notes::default();
         let mut out = cells.iter().map(|c| cell(c, &mut notes)).collect::<Result<Vec<_>, _>>()?;
+        // A table that signs its texts itself has the notes of each row.
+        for note in of_rows.get(rows.len()).unwrap_or(&no_notes) {
+            notes.add(note);
+        }
         out.push(notes.joined());
         rows.push(out);
     }

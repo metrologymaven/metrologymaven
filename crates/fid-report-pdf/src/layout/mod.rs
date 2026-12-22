@@ -15,7 +15,7 @@ mod frames;
 mod lines;
 
 use crate::text::{DefaultStyle, FontSet, ShapedRun, TextError};
-use content::{Content, Part, Shown, Table};
+use content::{Content, Look, Part, Shown, Table};
 use fid_canon::{to_canonical_bytes, CValue};
 use lines::{Shaper, Style};
 use std::collections::BTreeMap;
@@ -162,6 +162,27 @@ pub enum Item {
     Line { x: i64, y: i64, runs: Vec<ShapedRun> },
     /// A filled rectangle, the ruled line of a table.
     Rule(Rect),
+    /// What comes after it on the page has this tone. A page starts in black, and every cell ends in it.
+    Tone(Tone),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Black,
+    /// For words that stand where a value is missing.
+    Grey,
+    /// The ground of a cell under black type.
+    Light,
+}
+
+impl Tone {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Tone::Black => "black",
+            Tone::Grey => "grey",
+            Tone::Light => "light",
+        }
+    }
 }
 
 /// What a page shows of one block.
@@ -538,7 +559,13 @@ impl Flow {
                 } else {
                     lines
                 };
-                for (i, columns) in plan(table, self.body.width, shaper)?.iter().enumerate() {
+                let plan = plan(table, self.body.width, shaper)?;
+                if let (Some(band), Some(first)) =
+                    (table.form.as_ref().and_then(|form| form.band.as_ref()), plan.first())
+                {
+                    self.band(id, band, first, table, shaper)?;
+                }
+                for (i, columns) in plan.iter().enumerate() {
                     if i > 0 {
                         self.gap();
                     }
@@ -572,6 +599,9 @@ impl Flow {
                     let columns = plan(table, self.body.width, shaper)?;
                     let columns = columns.first().map_or(&[][..], Vec::as_slice);
                     height += row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 2 * RULE;
+                    if let Some(form) = &table.form {
+                        height += if form.band.is_some() { ROW + 2 * RULE } else { RULE };
+                    }
                     let least = height + ROW;
                     for row in table.groups.first().into_iter().flatten() {
                         height += row_height(&cells(row, columns, &CELL, shaper)?);
@@ -628,12 +658,38 @@ impl Flow {
         }
     }
 
+    /// The heading of a form in a bar over `columns`, on the page where the table starts.
+    fn band(
+        &mut self,
+        id: &str,
+        band: &Shown,
+        columns: &[Column],
+        table: &Table,
+        shaper: &mut Shaper,
+    ) -> Result<(), LayoutError> {
+        let whole = Column { number: 0, width: columns.iter().map(|c| c.width).sum() };
+        let lines = cells(std::slice::from_ref(band), &[whole], &TITLE, shaper)?;
+        let mut needed = row_height(&lines) + row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 3 * RULE;
+        if let Some(row) = table.groups.first().and_then(|group| group.first()) {
+            needed += row_height(&cells(row, columns, &CELL, shaper)?);
+        }
+        if !self.at_top() && self.room() < needed {
+            self.next_page()?;
+        }
+        self.rule(id, &[whole]);
+        self.row(id, &[whole], &all_lines(&lines), &TITLE, Some(std::slice::from_ref(band)));
+        Ok(())
+    }
+
     /// Lays out these columns of all rows.
     fn columns(&mut self, id: &str, table: &Table, columns: &[Column], shaper: &mut Shaper) -> Result<(), LayoutError> {
         let titles = cells(&table.titles, columns, &TITLE, shaper)?;
+        let boxed = table.form.is_some();
         // A table of facts has no titles, and gets no empty row for them.
         let bare = table.titles.iter().all(|title| title.text.is_empty());
-        let header = if bare { RULE } else { row_height(&titles) + RULE };
+        // The titles of a form have a line above them too.
+        let above = if boxed && !bare { RULE } else { 0 };
+        let header = if bare { RULE } else { above + row_height(&titles) + RULE };
         // Every page has room for the header and for at least one line.
         let page = self.body.height - self.foot_height();
         if page < header + ROW + RULE {
@@ -656,13 +712,17 @@ impl Flow {
                 open = false;
             }
             for (r, row) in rows.iter().enumerate() {
+                let looks = group.get(r).filter(|_| boxed).map(Vec::as_slice);
                 let (count, mut from) = (line_count(row), 0);
                 while from < count {
                     let within = !open && (r > 0 || from > 0);
                     if !open {
                         shaper.count(repeated)?;
+                        if above > 0 {
+                            self.rule(id, columns);
+                        }
                         if !bare {
-                            self.row(id, columns, &all_lines(&titles), &TITLE);
+                            self.row(id, columns, &all_lines(&titles), &TITLE, boxed.then_some(&table.titles[..]));
                         }
                         self.rule(id, columns);
                         open = true;
@@ -687,7 +747,7 @@ impl Flow {
                             }
                         }
                     }
-                    self.row(id, columns, &shown, &CELL);
+                    self.row(id, columns, &shown, &CELL, looks);
                     from = to;
                 }
             }
@@ -697,28 +757,64 @@ impl Flow {
             if !self.at_top() && self.room() < header {
                 self.next_page()?;
             }
-            self.row(id, columns, &all_lines(&titles), &TITLE);
+            self.row(id, columns, &all_lines(&titles), &TITLE, boxed.then_some(&table.titles[..]));
             self.rule(id, columns);
         }
         Ok(())
     }
 
-    /// Shows these lines of the cells of a row.
-    fn row(&mut self, id: &str, columns: &[Column], cells: &[Lines], style: &Style) {
+    /// Shows these lines of the cells of a row. With `boxed`, each cell has a box and the look that it says.
+    fn row(&mut self, id: &str, columns: &[Column], cells: &[Lines], style: &Style, boxed: Option<&[Shown]>) {
         if let Some(foot) = &mut self.foot {
             foot.due = true;
         }
-        let (mut x, top) = (self.body.x, self.y + PAD.1);
+        let (mut x, y) = (self.body.x, self.y);
+        let top = y + PAD.1;
         let count = cells.iter().map(|lines| lines.len()).max().unwrap_or(0).max(1);
-        let items = self.take(id, count as i64 * style.line + 2 * PAD.1);
-        for (column, lines) in columns.iter().zip(cells) {
+        let height = count as i64 * style.line + 2 * PAD.1;
+        let look =
+            |column: &Column| boxed.and_then(|row| row.get(column.number)).map_or(Look::Plain, |shown| shown.look);
+        let items = self.take(id, height);
+        if boxed.is_some() {
+            // A screen makes a ground up to a pixel larger. So the grounds come first, also before the line above
+            // the row, and every line lies over them.
+            let line = usize::from(matches!(items.last(), Some(Item::Rule(_))));
+            let mut left = x;
+            let grounds = columns.iter().enumerate().filter_map(|(number, column)| {
+                let from = left + RULE;
+                left += column.width;
+                // The right edge of the last box lies within the table.
+                let to = if number + 1 == columns.len() { left - RULE } else { left };
+                let ground = Rect { x: from, y, width: to - from, height };
+                matches!(look(column), Look::Label | Look::Marked).then_some(Item::Rule(ground))
+            });
+            let grounds: Vec<Item> = grounds.collect();
+            if !grounds.is_empty() {
+                let toned = std::iter::once(Item::Tone(Tone::Light)).chain(grounds).chain([Item::Tone(Tone::Black)]);
+                let at = items.len() - line;
+                items.splice(at..at, toned);
+            }
+            items.push(Item::Rule(Rect { x, y, width: RULE, height }));
+        }
+        for (number, (column, lines)) in columns.iter().zip(cells).enumerate() {
+            let last = i64::from(number + 1 == columns.len());
+            let look = look(column);
+            if look == Look::Faint {
+                items.push(Item::Tone(Tone::Grey));
+            }
             for (i, runs) in lines.iter().enumerate() {
                 if !runs.is_empty() {
                     let y = top + i as i64 * style.line + style.baseline();
                     items.push(Item::Line { x: x + PAD.0, y, runs: runs.clone() });
                 }
             }
+            if look == Look::Faint {
+                items.push(Item::Tone(Tone::Black));
+            }
             x += column.width;
+            if boxed.is_some() {
+                items.push(Item::Rule(Rect { x: x - last * RULE, y, width: RULE, height }));
+            }
         }
     }
 
@@ -741,7 +837,7 @@ type Row = Vec<Vec<Vec<ShapedRun>>>;
 /// The cells of `row` in these columns.
 fn cells(row: &[Shown], columns: &[Column], style: &Style, shaper: &mut Shaper) -> Result<Row, LayoutError> {
     let cell = |column: &Column| {
-        let Some(Shown { text, whole, strong }) = row.get(column.number) else { return Ok(Vec::new()) };
+        let Some(Shown { text, whole, strong, .. }) = row.get(column.number) else { return Ok(Vec::new()) };
         let all = 0..text.len();
         let style = if *strong { &TITLE } else { style };
         shaper.wrap(text, if *whole { std::slice::from_ref(&all) } else { &[] }, style, column.width - 2 * PAD.0)
@@ -782,6 +878,20 @@ struct Widths {
 /// The columns of a table. If they do not fit next to each other, groups of them come below each other, each
 /// with the repeated columns in front.
 fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>>, LayoutError> {
+    if let Some(widths) = table.form.as_ref().and_then(|form| form.widths.as_ref()) {
+        let width = |(number, percent): (usize, &u8)| Column { number, width: room * i64::from(*percent) / 100 };
+        let columns: Vec<Column> = widths.iter().enumerate().map(width).collect();
+        let mut fits = true;
+        for row in std::iter::once(&table.titles).chain(table.groups.iter().flatten()) {
+            for (column, shown) in columns.iter().zip(row) {
+                let part = shaper.needs(&shown.text, if shown.strong { &TITLE } else { &CELL })?.part;
+                fits &= if shown.whole { part } else { part.min(NARROW) } + 2 * PAD.0 <= column.width;
+            }
+        }
+        if fits {
+            return Ok(vec![columns]);
+        }
+    }
     let mut columns = Vec::new();
     for (number, title) in table.titles.iter().enumerate() {
         let mut widths = Widths { number, least: 0, good: 0, most: 0 };
@@ -904,6 +1014,7 @@ impl Item {
                 object(vec![("runs", CValue::Arr(runs.collect())), ("x", CValue::I64(*x)), ("y", CValue::I64(*y))])
             }
             Item::Rule(rect) => object(rect_members(rect)),
+            Item::Tone(tone) => object(vec![("tone", text(tone.as_str()))]),
         }
     }
 }
