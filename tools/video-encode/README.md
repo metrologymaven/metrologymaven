@@ -13,7 +13,8 @@ fid capture export-media --root exports --items all --project root:work/part
 cargo run --release --locked --manifest-path tools/video-encode/Cargo.toml -- \
   encode --manifest EXPORT/<16 digits>.animation.json --frames EXPORT --fps 30 --out PACKAGE
 
-# 3. Anybody can repeat the check who has the frames, or renders them again.
+# 3. Anybody who has the frames can repeat the check. Rendering in a copy of the same project gives the
+#    same files; a new project does not, because the legend prints a digest that depends on new IDs.
 cargo run --release --locked --manifest-path tools/video-encode/Cargo.toml -- \
   verify --manifest ... --frames EXPORT --media PACKAGE/media.webm --record PACKAGE/encoding.json
 
