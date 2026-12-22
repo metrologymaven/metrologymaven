@@ -376,6 +376,14 @@ fn a_dfq_time_goes_only_where_its_place_is_certain() {
         ("K0001/1 1\nK0001/1 1\nK0004/0/2 b\n", "- -", "only one of the two has numbers"),
         // Behind their values without the last one, or in front of them without the first one?
         ("K0001/1 1\nK0004/1 b\nK0001/1 1\n", "- -", "before or after its value"),
+        // Part Q counts anew and has no second value: the time in its block is not that of the second of part P.
+        (
+            "K0001/1/1 1\nK0001/1/2 2\nK1001 Q\nK0001/1/1 3\nK0004/1/2 b\n",
+            "- - -",
+            "stand with another part than the value of their number (K0004/1/2)",
+        ),
+        // Numbers that go on over the parts are clear wherever the times stand.
+        ("K0001/1/1 1\nK1001 Q\nK0001/1/2 2\nK0004/1/1 a\nK0004/1/2 b\n", "a b", ""),
         // The general time of part P is not that of part Q.
         ("K0001/1/1 1\nK0004/0/1 p\nK1001 Q\nK0001/2/1 2\n", "- -", "a number that several values have"),
         // An own time that is lost is not replaced by the general one.

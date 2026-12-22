@@ -97,29 +97,32 @@ fn decimal(text: &str) -> Option<Cow<'_, str>> {
     Decimal::parse(&written).map(|_| written.into())
 }
 
-/// The two numbers in the tolerance of the same file, if it is of the same kind and unit.
-enum Around<'a> {
-    None,
-    /// Limits around the nominal.
-    Deviations(Cow<'a, str>, Cow<'a, str>),
-    /// Limits of the size itself: both far from 0 compared with their distance.
-    Sizes(Cow<'a, str>, Cow<'a, str>),
+/// The two numbers in the tolerance of the same file, in their order, if it is of the same kind and unit.
+fn limits(row: &TolRow) -> Option<[(Cow<'_, str>, f64); 2]> {
+    let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit)?;
+    let [lower, upper] = tolerance.values.as_slice() else { return None };
+    let (lower, upper) = (decimal(lower)?, decimal(upper)?);
+    let (l, u) = (lower.parse::<f64>().ok()?, upper.parse::<f64>().ok()?);
+    (l <= u).then_some([(lower, l), (upper, u)])
 }
 
-fn around(row: &TolRow) -> Around<'_> {
-    let tolerance = row.defined.as_ref().filter(|d| d.kind == row.kind && d.unit == row.unit);
-    let Some([lower, upper]) = tolerance.map(|t| t.values.as_slice()) else { return Around::None };
-    let (Some(lower), Some(upper)) = (decimal(lower), decimal(upper)) else { return Around::None };
-    let (Ok(l), Ok(u)) = (lower.parse::<f64>(), upper.parse::<f64>()) else { return Around::None };
-    if l > u {
-        return Around::None;
-    }
-    // A fit has both on one side of 0 too, but not ten times as far away as they are apart.
-    if (l + u).abs() / 2.0 > 10.0 * (u - l) {
-        Around::Sizes(lower, upper)
-    } else {
-        Around::Deviations(lower, upper)
-    }
+/// The limits that this number can be compared with, if it is what the caller says. A tolerance gives limits
+/// around the nominal or, in some files, those of the size itself, and nothing in it says which. The limits of
+/// a press fit of a large part lie as far from 0 as those of a small size, so the number has to decide too.
+fn compared<'a>(row: &'a TolRow, value: &str, sizes: Sizes) -> Option<[(Cow<'a, str>, f64); 2]> {
+    let number: f64 = value.parse().ok()?;
+    let limits = limits(row)?;
+    let [(_, lower), (_, upper)] = &limits;
+    let middle = (lower + upper) / 2.0;
+    let near = (number - middle).abs() < middle.abs() / 2.0;
+    let is_theirs = match sizes {
+        // A size is near its own limits, and far from its allowed deviations.
+        Sizes::Actuals => *lower > 0.0 && near,
+        // Limits of a size are far from 0 compared with their distance, and a deviation is not near them. If
+        // the file says that the number is between them, it is no deviation of this kind either.
+        Sizes::Deviations => near || middle.abs() <= 10.0 * (upper - lower) || row.flag == Some(TolFlag::InTol),
+    };
+    is_theirs.then_some(limits)
 }
 
 /// The width that a zone may have. A material condition can enlarge it by a bonus that the file does not state.
@@ -141,10 +144,7 @@ fn flag(row: &TolRow) -> Option<&'static str> {
 
 /// The result in the words of the file.
 fn shown(row: &TolRow, value: &str) -> String {
-    let limits = match around(row) {
-        Around::None => String::new(),
-        Around::Deviations(lo, up) | Around::Sizes(lo, up) => format!(" with the limits {lo} to {up}"),
-    };
+    let limits = limits(row).map(|[(lo, _), (up, _)]| format!(" with the limits {lo} to {up}")).unwrap_or_default();
     let flag = flag(row).map(|f| format!(",{f}")).unwrap_or_default();
     let label: String = row.label.chars().take(100).collect();
     format!("TA({label})=TOL/{},{value}{flag}{limits}", row.kind.word)
@@ -161,13 +161,7 @@ fn rounding(value: &str) -> f64 {
 /// Whether the file itself speaks against this reading of a number, and why.
 fn contradicted(row: &TolRow, value: &str, sizes: Sizes) -> Option<String> {
     let number: f64 = value.parse().ok()?;
-    let limits = match (around(row), sizes) {
-        (Around::Deviations(l, u), Sizes::Deviations) | (Around::Sizes(l, u), Sizes::Actuals) => {
-            Some((l.parse::<f64>().ok()?, u.parse::<f64>().ok()?))
-        }
-        _ => None,
-    };
-    if let (Some((lower, upper)), Some(flag)) = (limits, row.flag) {
+    if let (Some([(_, lower), (_, upper)]), Some(flag)) = (compared(row, value, sizes), row.flag) {
         let slack = rounding(value) * (1.0 + 1e-6);
         return match flag {
             TolFlag::InTol if number < lower - slack || number > upper + slack => {
@@ -185,8 +179,7 @@ fn contradicted(row: &TolRow, value: &str, sizes: Sizes) -> Option<String> {
         if number <= 0.0 {
             return Some("a measured size is larger than 0".into());
         }
-        if let Around::Deviations(lower, upper) = around(row) {
-            let (lower, upper) = (lower.parse::<f64>().ok()?, upper.parse::<f64>().ok()?);
+        if let Some([(_, lower), (_, upper)]) = limits(row) {
             if lower < 0.0 && upper > 0.0 && number <= upper && row.flag == Some(TolFlag::InTol) {
                 return Some("a part of that size would be no larger than its own tolerance".into());
             }
@@ -197,7 +190,7 @@ fn contradicted(row: &TolRow, value: &str, sizes: Sizes) -> Option<String> {
 
 /// Says that the answer is needed, with a result of the file in both readings. One with limits says most.
 fn unclear(rows: &[(&TolRow, Cow<'_, str>)]) -> Error {
-    let example = rows.iter().find(|(row, _)| !matches!(around(row), Around::None)).or(rows.first());
+    let example = rows.iter().find(|(row, _)| limits(row).is_some()).or(rows.first());
     let Some((row, value)) = example else { return "sizes_unclear".into() };
     let what = if is_angle(row.kind, &row.words) { "angle" } else { "size, distance or coordinate" };
     refused(
@@ -356,11 +349,13 @@ pub fn import(bytes: &[u8], sizes: Option<Sizes>, input: &Input<'_>) -> Result<B
     let mut rows = Vec::with_capacity(read.len());
     for (row, value) in read {
         let deviation = sizes == Some(Sizes::Deviations) && !is_zone(row.kind);
-        let (lower, upper) = match (around(row), is_zone(row.kind)) {
-            (_, true) => (None, width(row)),
-            (Around::Deviations(lower, upper), _) if deviation => (Some(lower), Some(upper)),
-            (Around::Sizes(lower, upper), _) if !deviation => (Some(lower), Some(upper)),
-            _ => (None, None),
+        let (lower, upper) = match sizes {
+            _ if is_zone(row.kind) => (None, width(row)),
+            Some(sizes) => match compared(row, &value, sizes) {
+                Some([(lower, _), (upper, _)]) => (Some(lower), Some(upper)),
+                None => (None, None),
+            },
+            None => (None, None),
         };
         without_limits += usize::from(upper.is_none());
         let characteristic = input.link(Some(&row.label), Some(&row.label))?;

@@ -247,6 +247,7 @@ fn a_corrected_resolution_survives_the_next_list() {
     };
     correct("0.01mm", "2026-07-01");
     assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", false), [0, 1, 0]);
+    assert_eq!(take("M;other;0.10mm;2026-12-01;2027-12-01", false), [0, 1, 0]);
     assert_eq!(state("resolution"), s("0.01mm"));
     assert_eq!(take("M;other;0.01mm;2026-02-01;2026-08-01", false), [1, 0, 0]);
     assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", false), [0, 1, 0]);

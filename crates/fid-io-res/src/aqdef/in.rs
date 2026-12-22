@@ -27,6 +27,8 @@ enum Lost {
     NotAfter,
     /// Several readings have its number.
     Repeated,
+    /// It stands with another part than the reading of its number, and the parts count for themselves.
+    OtherPart,
     /// Another time is stated for the same reading.
     Twice,
 }
@@ -41,6 +43,7 @@ impl Lost {
             }
             Lost::NotAfter => "have no number, and it is not clear whether each stands before or after its value",
             Lost::Repeated => "have a number that several values have",
+            Lost::OtherPart => "stand with another part than the value of their number",
             Lost::Twice => "contradict another time of the same value",
         }
     }
@@ -59,20 +62,20 @@ struct Place {
 /// The times of a file. Each one is given to its reading if that is certain, or named.
 #[derive(Default)]
 struct Times {
-    /// Characteristic, 0 for all of them, number and time.
-    numbered: Vec<(u32, u32, String)>,
+    /// Characteristic, 0 for all of them, number, how many part numbers stand before it, and time.
+    numbered: Vec<(u32, u32, u32, String)>,
     /// Characteristic, how many of its readings stood before, and time.
     following: Vec<(u32, u32, String)>,
     lost: Vec<(Lost, u32, String)>,
 }
 
 impl Times {
-    fn line(&mut self, line: &str, repetitions: &BTreeMap<u32, u32>) {
+    fn line(&mut self, line: &str, part: u32, repetitions: &BTreeMap<u32, u32>) {
         let (key, value) = line.split_once(' ').unwrap_or((line, ""));
         let index: Option<Vec<u32>> = key.split('/').skip(1).map(|i| i.parse().ok()).collect();
         let usable = value.len() <= MAX_TIME && !value.trim().is_empty() && !value.contains(['\r', '\0']);
         match index.as_deref().filter(|_| usable) {
-            Some([i, n]) => self.numbered.push((*i, *n, value.to_owned())),
+            Some([i, n]) => self.numbered.push((*i, *n, part, value.to_owned())),
             Some([i]) if *i > 0 => {
                 self.following.push((*i, repetitions.get(i).copied().unwrap_or(0), value.to_owned()));
             }
@@ -105,8 +108,28 @@ impl Times {
             Some(one_part && of.iter().all(|p| own.get(&(p.characteristic, n)) == Some(&1)))
         };
 
+        // Where a part begins to count anew, a number is one of the part in whose block it stands.
+        let mut highest: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
+        let mut anew: BTreeSet<u32> = BTreeSet::new();
+        for place in places {
+            // The part, the highest number of the parts before it and that of its own.
+            let (part, before, own) = highest.entry(place.characteristic).or_insert((place.part, 0, 0));
+            if *part != place.part {
+                (*part, *before, *own) = (place.part, (*before).max(*own), 0);
+            }
+            *own = (*own).max(place.occurrence);
+            if *before > 0 && place.occurrence <= *before {
+                anew.insert(place.characteristic);
+            }
+        }
+        let elsewhere = |i: u32, n: u32, part: u32| {
+            let counts_anew = if i == 0 { !anew.is_empty() } else { anew.contains(&i) };
+            let of = of_all.get(&n).map(Vec::as_slice).unwrap_or_default();
+            counts_anew && of.iter().any(|p| (i == 0 || p.characteristic == i) && p.part != part)
+        };
+
         let mut found: BTreeMap<(u32, u32), Vec<String>> = BTreeMap::new();
-        for (i, n, time) in std::mem::take(&mut self.numbered) {
+        for (i, n, part, time) in std::mem::take(&mut self.numbered) {
             let (once, numbered) = if i == 0 {
                 (general(n), all_numbered)
             } else {
@@ -117,6 +140,7 @@ impl Times {
                 // The number of a value that has none is only its place, and that is another one if one is left out.
                 Some(_) if !numbered => Some(Lost::NoNumber),
                 Some(false) => Some(Lost::Repeated),
+                Some(true) if elsewhere(i, n, part) => Some(Lost::OtherPart),
                 Some(true) => None,
             };
             match why {
@@ -231,7 +255,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             if sound {
                 raw.push(SourceText::new(s));
             }
-            times.line(s, &repetitions);
+            times.line(s, parts, &repetitions);
             continue;
         }
         if !sound {

@@ -194,6 +194,17 @@ fn numbers_limits_and_labels_as_files_have_them() {
     assert_eq!(none, ["0.07 m - - 0 NONCONFORMS"]);
     assert_eq!(warnings(&answer, "limits_not_known").len(), 1);
 
+    // The deviations of a large press fit are no limits of a size, although they are as far from 0.
+    let press = "T(D)=TOL/DIAM,0.284,0.313\nTA(D)=TOL/DIAM,250.320,OUTOL\nTA(D)=TOL/DIAM,250.300,INTOL\n";
+    let (none, answer) = one("dmis-press", press, "actuals");
+    assert_eq!(none, ["250.300 m - - - CONFORMS", "250.320 m - - - NONCONFORMS"]);
+    assert!(warnings(&answer, "limits_not_known")[0].starts_with("2 of 2"), "{answer:?}");
+    let wrong = File::new("dmis-press-wrong", format!("UNITS/MM,ANGDEC\n{press}").as_bytes());
+    assert!(wrong.refused(Some("deviations")).contains("sizes_contradicted"));
+    let press = "T(D)=TOL/DIAM,0.284,0.313\nTA(D)=TOL/DIAM,0.300,INTOL\nTA(D)=TOL/DIAM,0.32,OUTOL\n";
+    let expected = ["0.300 m 0.284 0.313 0 CONFORMS", "0.32 m 0.284 0.313 0 NONCONFORMS"];
+    assert_eq!(one("dmis-press-dev", press, "deviations").0, expected);
+
     let several = "FA(H1)=FEAT/POINT,CART,0,0,0\nTA(D)=TOL/CORTOL,XAXIS,10.0,INTOL\nFA(H2)=FEAT/POINT,CART,0,0,0\n\
                    TA(d)=TOL/CORTOL,YAXIS,20.0,INTOL\nTA(E)=TOL/FLAT,1,INTOL\nTA(E)=TOL/FLAT,2,INTOL\n";
     let (both, answer) = one("dmis-labels", several, "actuals");
@@ -256,4 +267,35 @@ fn an_angle_does_not_get_a_unit_of_length() {
     assert!(format!("{answer:?}").contains("an angle without a unit"), "{answer:?}");
     let none = File::new("dmis-none", b"UNITS/MM,ANGDEC\n");
     assert!(none.refused(None).contains("no result that can be read"));
+}
+
+/// A form value has the nominal 0, and many files leave it out. With the same limit they belong together.
+#[test]
+fn a_nominal_of_zero_can_be_left_out() {
+    let lab = Lab::new("nominal-zero");
+    let field = |f: &str, h: &str| format!(r#"{{"field":"{f}","header":"{h}","required":false}}"#);
+    let columns = [("part_id", "p"), ("characteristic_id", "c"), ("actual", "v"), ("unit", "u"), ("upper_limit", "up")];
+    let columns: Vec<_> = columns.iter().chain(&[("nominal", "n")]).map(|(f, h)| field(f, h)).collect();
+    let map = format!(
+        r#"{{"schema":"colmap@1","id":"t.z","version":"1.0.0","layout":"long","dialect":{{"delimiter":"semicolon",
+"decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+        columns.join(",")
+    );
+    fs::write(lab.0.join("in/map.json"), map).unwrap();
+    for (file, nominal) in [("a", "0"), ("b", "")] {
+        let rows: String = (0..30).map(|i| format!("{file}{i};F;0.0{};mm;0.1;{nominal}\n", 10 + i)).collect();
+        fs::write(lab.0.join(format!("in/{file}.csv")), format!("p;c;v;u;up;n\n{rows}")).unwrap();
+        let params = [
+            ("source", s(&format!("root:src/{file}.csv"))),
+            ("map", s("root:src/map.json")),
+            ("source_software", s("G")),
+            ("create_missing", Bool(true)),
+        ];
+        lab.ok("import.results_csv@1", &params);
+    }
+    let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
+    let set = text_at(&lab.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+    let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+    let row = at(&all, &["indices", "0"]);
+    assert_eq!((at(row, &["status"]), number(row, &["n"])), (&s("OK"), 60.0), "{row:?}");
 }

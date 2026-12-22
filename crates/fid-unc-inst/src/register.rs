@@ -483,14 +483,27 @@ impl InstrumentRegister {
     fn repeats_mistake(&self, id: &str, last: &EntryState, given: &Fields, newer: bool) -> Result<bool> {
         let history = self.history(id)?;
         let on = |s: &EntryState| s.fields.get("calibrated_on").cloned();
-        Ok(history.iter().filter(|s| s.corrected).any(|mistake| {
+        // 0.01mm and 0.010mm are one resolution.
+        let number = |v: &CValue| match v {
+            CValue::Str(s) => split(s).and_then(|(n, unit)| Some((Decimal::parse(n).ok()?, unit.to_owned()))),
+            _ => None,
+        };
+        let same = |a: Option<&CValue>, b: &CValue| {
+            a.is_some_and(|a| {
+                a == b
+                    || matches!((number(a), number(b)), (Some((m, u)), Some((n, v)))
+                        if u == v && fid_num::kdec::cmp_dec(&m, &n).is_eq())
+            })
+        };
+        // A retirement that was taken back says nothing against the calibration before it.
+        Ok(history.iter().filter(|s| s.corrected && !s.is_retired()).any(|mistake| {
             let mut corrections = history.iter().filter(|s| s.corrects == Some(mistake.digest));
             corrections.any(|right| {
                 (newer || on(right) == on(last))
                     && given.iter().any(|(key, said)| {
-                        mistake.fields.get(key) == Some(said)
-                            && right.fields.get(key) != Some(said)
-                            && last.fields.get(key) != Some(said)
+                        same(mistake.fields.get(key), said)
+                            && !same(right.fields.get(key), said)
+                            && !same(last.fields.get(key), said)
                     })
             })
         }))
