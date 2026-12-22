@@ -8,6 +8,8 @@ use fid_io_reg::env::import::{ImportEvent, PreparedImport};
 use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELEMENT_CREATED, ELEMENT_SLOT_SET};
 use fid_types::Digest;
 pub(crate) const IMPORTS: [&str; 4] = [tmf::IMPORT, cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND];
+/// What an entry of the journal can hold, less room for its parameters.
+const MAX_BODY: usize = fid_journal::verify::MAX_PAYLOAD_BYTES - (64 << 10);
 const KINDS: [&str; 5] =
     ["geo.mesh", "qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 
@@ -122,8 +124,22 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
         plan.events().iter().filter(|ev| ev.event_type != record.command.as_str()).map(|ev| ev.body.clone()).collect();
     let body =
         obj([("record", record.to_value()), ("values", Obj(values)), ("manifest", manifest), ("tree", Arr(tree))]);
-    if binary && to_canonical_bytes(&body).map_err(bad)?.len() > 15 << 20 {
+    let size = to_canonical_bytes(&body).map_err(bad)?.len();
+    if binary && size > 15 << 20 {
         return Err(bad("limit_exceeded: mesh event"));
+    }
+    if !binary && size > MAX_BODY {
+        // The record of the import is one of the entities.
+        let results = record.entities.len().saturating_sub(1);
+        return Err(bad(if record.command.as_str() == cmd::IMPORT {
+            "limit_exceeded: the document is too large for one import".to_owned()
+        } else {
+            let fit = results.saturating_mul(MAX_BODY) / size / 100 * 100;
+            format!(
+                "limit_exceeded: the file has {results} results, and about {fit} of this kind fit into one import; \
+                 split it into smaller files"
+            )
+        }));
     }
     let event = Event::new(EventType::new(record.command.as_str())?, body);
     Ok(HandlerOutcome::with_result(vec![event], Some(report)))

@@ -158,3 +158,17 @@ fn a_dfq_file_follows_the_same_rule() {
     assert_eq!(units, [same("mm"), (s("mm"), Null, true)]);
     assert_eq!(filled(&answer).as_deref(), Some("1"));
 }
+
+/// A file that does not fit into one entry of the journal is refused in words, and what fits goes in.
+#[test]
+fn a_file_with_too_many_results_is_refused_with_what_fits() {
+    let lab = Lab::new("import-large");
+    let rows = |n: usize| (0..n).map(|i| format!("C{i};25,01;mm\n")).collect::<String>();
+    let import =
+        |n: usize| table(&lab, "r.csv", format!("characteristic_id;actual;unit\n{}", rows(n)).as_bytes(), true);
+    let why = lab.refused("import.results_csv@1", &import(6000).with(None));
+    assert!(why.contains("the file has 6000 results") && why.contains("split it"), "{why}");
+    let fit: usize = why.split("about ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    assert!((1000..6000).contains(&fit), "{why}");
+    lab.ok("import.results_csv@1", &import(fit).with(None));
+}
