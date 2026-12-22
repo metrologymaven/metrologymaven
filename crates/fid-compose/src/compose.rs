@@ -624,13 +624,13 @@ impl Composition {
         base.decode = crate::geometry::decode;
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
-            base.know_loaded()?;
         }
         let mut inputs = crate::scan::Inputs::default();
         inputs.project.namespace = namespace;
         if let Some(load) = &self.scan_loader {
             load(namespace, &mut inputs)?;
         }
+        base.know_loaded(inputs.project.elements.keys().copied())?;
         let base = Arc::new(base);
         let scan_host =
             crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan), self.free.jobs.clone())?;
@@ -1972,11 +1972,13 @@ struct ProjectView {
     head: Digest,
     /// The alignments among the operations, looked up when a call names one.
     alignments: std::sync::OnceLock<BTreeMap<EntityId, CValue>>,
+    /// The results of scan commands among the operations, likewise.
+    scans: std::sync::OnceLock<BTreeMap<EntityId, CValue>>,
 }
 
 impl ProjectView {
     fn new(held: Held, head: Digest) -> ProjectView {
-        ProjectView { held, head, alignments: std::sync::OnceLock::new() }
+        ProjectView { held, head, alignments: std::sync::OnceLock::new(), scans: std::sync::OnceLock::new() }
     }
 }
 
@@ -1995,8 +1997,12 @@ impl StateView for ProjectView {
         }
         self.held.tree.entity(id).or_else(|| self.held.geometry.entity(id)).or_else(|| {
             use crate::inspection::align::{entities, KIND};
-            let (id, body) = self.alignments.get_or_init(|| entities(&self.held.operations)).get_key_value(id)?;
-            Some(EntityRef { id, kind: KIND, body })
+            let operations = &self.held.operations;
+            if let Some((id, body)) = self.alignments.get_or_init(|| entities(operations)).get_key_value(id) {
+                return Some(EntityRef { id, kind: KIND, body });
+            }
+            let (id, body) = self.scans.get_or_init(|| crate::scan::made(operations)).get_key_value(id)?;
+            Some(EntityRef { id, kind: crate::scan::MADE_KIND, body })
         })
     }
 

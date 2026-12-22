@@ -1093,9 +1093,14 @@ impl Eval<'_> {
                 RefLookup::Missing if !e.check_refs_exist => None,
                 RefLookup::Missing => {
                     let what = want.filter(|_| !any);
-                    // Parts, stages and the like are not in that list.
-                    let listed = what.is_none_or(|kind| kind == "element" || kind == "feature");
-                    let list = if listed { "; project.list_elements shows what there is" } else { "" };
+                    let list = match what {
+                        Some("element" | "feature") => "; project.list_elements shows what there is",
+                        None => {
+                            "; project.list_elements shows the elements, and the command that made anything else \
+                                 answered with its ID"
+                        }
+                        Some(_) => "",
+                    };
                     let what = what.map_or("nothing".to_string(), |kind| format!("no {kind}"));
                     bad(&format!("the project has {what} with the ID {}{list}", shown(id)))
                 }

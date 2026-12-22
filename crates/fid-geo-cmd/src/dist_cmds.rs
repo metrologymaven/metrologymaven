@@ -215,7 +215,7 @@ pub fn project_points(input: &ProjectionInputs<'_>, params: &V) -> Result<Projec
 
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     let points = obj([
-        ("oneOf", V::Arr(vec![ty("string"), array_of(array_of(length_schema()))])),
+        ("oneOf", V::Arr(vec![entity(), array_of(array_of(length_schema()))])),
         (
             "description",
             text("Point element or selection UUID, or at most 10,000 points in metres in the target frame."),
@@ -228,7 +228,7 @@ pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
             ("target", entity()),
             ("max_distance", ty("string")),
             ("direction", array_of(scalar_schema())),
-            ("subset", ty("string")),
+            ("subset", entity()),
             ("summary", ty("boolean")),
         ]),
     );

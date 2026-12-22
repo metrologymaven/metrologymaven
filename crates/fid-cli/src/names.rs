@@ -35,10 +35,16 @@ pub(crate) fn refs_of(schema: &CValue) -> BTreeMap<String, String> {
             Some(CValue::Str(kind)) => Some(kind.clone()),
             _ => None,
         };
-        of(p).or_else(|| match p.get("items") {
-            Some(CValue::Obj(items)) => of(items),
-            _ => None,
-        })
+        let ways = match p.get("oneOf") {
+            Some(CValue::Arr(ways)) => ways.as_slice(),
+            _ => &[],
+        };
+        of(p)
+            .or_else(|| match p.get("items") {
+                Some(CValue::Obj(items)) => of(items),
+                _ => None,
+            })
+            .or_else(|| ways.iter().find_map(|way| if let CValue::Obj(way) = way { of(way) } else { None }))
     };
     properties.iter().filter_map(|(name, p)| Some((name.clone(), kind(p)?))).collect()
 }
@@ -148,9 +154,16 @@ fn find<'e>(name: &str, wanted: &str, all: &'e [Element]) -> Result<&'e Element,
                 .collect();
             let near = names.iter().find(|n| n.to_lowercase() == name.to_lowercase()).map(|n| (*n).to_string());
             let near = near.or_else(|| nearest_match(name, &names));
-            let near: Vec<&Element> = all.iter().filter(|e| Some(&e.name) == near.as_ref()).collect();
+            let near: Vec<&Element> =
+                all.iter().filter(|e| Some(&e.name) == near.as_ref() && fits(&e.kind, wanted)).collect();
             let hint = if near.is_empty() {
-                "fid project list-elements shows what there is".to_string()
+                let list = "fid project list-elements shows the elements";
+                // A group or a selection has no name here.
+                if wanted == ANY {
+                    format!("{list}; anything else is given by its ID")
+                } else {
+                    list.to_string()
+                }
             } else {
                 format!("did you mean {}?", list(&near))
             };

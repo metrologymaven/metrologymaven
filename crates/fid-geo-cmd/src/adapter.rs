@@ -74,7 +74,7 @@ pub(crate) fn ty(name: &str) -> V {
 }
 /// The ID of any entity of the project (D-123).
 pub(crate) fn entity() -> V {
-    obj([("type", text("string")), ("x-ref", text("entity"))])
+    obj([("type", text("string")), ("pattern", text(fid_project::container::ID_PATTERN)), ("x-ref", text("entity"))])
 }
 pub(crate) fn array_of(item: V) -> V {
     obj([("type", text("array")), ("items", item)])

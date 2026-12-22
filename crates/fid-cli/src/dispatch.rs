@@ -933,10 +933,18 @@ fn all_elements<C: MonotonicClock, K: KeySource>(
     let Ok(command_id) = CommandId::parse(crate::names::LIST) else { return Err(broken("no such command")) };
     let mut all = Vec::new();
     let mut params = BTreeMap::new();
+    let mut again = 0;
     loop {
         let list = Invocation { command_id: command_id.clone(), params: CValue::Obj(params.clone()), dry_run: false };
         let answer = send(target, Lent(clock), Lent(&mut *keys), &mut (), list, timeout);
         if answer.error.is_some() {
+            // Somebody else changed the project between two pages, so the first one is no longer right either.
+            if !params.is_empty() && again < 3 {
+                again += 1;
+                all.clear();
+                params.clear();
+                continue;
+            }
             return Err(Box::new(answer));
         }
         let page = answer.result.as_ref().and_then(crate::names::elements);

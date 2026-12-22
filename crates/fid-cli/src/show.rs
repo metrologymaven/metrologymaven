@@ -41,6 +41,8 @@ pub struct People {
 const NAMES: [&str; 5] = ["name", "label", "title", "key", "characteristic"];
 /// Longest text in a cell of a table.
 const CELL: usize = 40;
+/// Longest name in a table; a longer one stands below, and the entry has its ID.
+const NAME: usize = 80;
 /// Longest text in a heading.
 const HEADING: usize = 30;
 /// A result is at most as deep as the JSON reader takes.
@@ -453,7 +455,9 @@ impl Show<'_> {
         // only the ID tells which is which.
         let typed = |r: &&Obj| {
             let name = keys.first().and_then(|k| r.get(*k)).and_then(str_of);
-            name.is_some_and(|s| sanitize(s) == s)
+            // An ID means what has that ID, the shell takes marks away, and a dash begins a flag.
+            let plain = |s: &str| sanitize(s) == s && !is_id(s) && !s.contains(['"', '\\']) && !s.starts_with('-');
+            name.is_some_and(|s| plain(s) && wide(s) <= NAME)
         };
         let unnamed: Vec<bool> = names
             .iter()
@@ -497,7 +501,7 @@ impl Show<'_> {
                     continue;
                 };
                 // A name is whole, so that it can be typed.
-                let name = NAMES.contains(key).then(|| self.text(v)).flatten();
+                let name = str_of(v).filter(|s| NAMES.contains(key) && !lines(s)).map(word).filter(|n| wide(n) <= NAME);
                 texts.push(name.or_else(|| self.cell(v)).unwrap_or_else(|| {
                     // What cannot be written as JSON is its own.
                     let bytes = fid_canon::to_canonical_bytes(v).unwrap_or_else(|_| format!("{i} {key}").into_bytes());

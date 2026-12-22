@@ -163,8 +163,9 @@ impl GeometryState {
 
     /// Makes the elements that a host put into `tree` known to the bus, which otherwise refuses every
     /// parameter that names one (D-123). They have no canonical body in the project, so theirs is null.
-    pub fn know_loaded(&mut self) -> Result<(), BusError> {
-        for id in self.tree.keys() {
+    /// `more` are those of a host that are in no tree, such as clouds.
+    pub fn know_loaded(&mut self, more: impl IntoIterator<Item = Uuid>) -> Result<(), BusError> {
+        for id in self.tree.keys().copied().chain(more) {
             self.loaded.insert(EntityId::new(&id.to_string())?, V::Null);
         }
         Ok(())

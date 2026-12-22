@@ -92,6 +92,15 @@ fn a_name_stands_for_an_element_of_any_kind() {
         assert!(out.contains(r#""error":null"#) || !out.contains(r#""error":{"#), "{args:?}: {out}");
         assert!(said.contains(&format!("\"Top\" (element.point_set, {top})")), "{args:?}: {said}");
     }
+    // A parameter that takes an element or the points themselves.
+    let (_, why) = pc.no(&["geo", "project-points", "--target", "Top", "--points", "Top"]);
+    assert!(!why.contains("UUID") && !why.contains("no element"), "{why}");
+    // One name in two kinds: only what fits is offered.
+    let plane = pc.run(&["fit", "ls-plane", "--name", "Both", "--element", "Top"]);
+    points(&pc, "Both");
+    let (_, why) = pc.no(&["fit", "ls-plane", "--name", "R", "--element", "both"]);
+    let plane = text_at(&plane, &["element"]).unwrap();
+    assert!(why.contains("did you mean \"Both\" (element.point_set, ") && !why.contains(&plane), "{why}");
     let group = text_at(&pc.run(&["project", "create-group", "--name", "g"]), &["group"]).unwrap();
     let (out, said) = pc.said_on_project(&["project", "move-element", "--ids", "Top", "--to", &group, "--json"]);
     assert!(out.contains(r#""outcome":"committed""#) && said.contains(&top), "{out}{said}");

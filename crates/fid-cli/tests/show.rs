@@ -328,6 +328,17 @@ fn a_name_in_a_table_can_be_typed() {
     let said = shown(&env, 120, false, None);
     assert!(said.contains(&long) && !said.contains(ONE) && said.contains(TWO), "{said}");
     assert!(!said.contains("below"), "{said}");
+    // One that means something else as it stands: an ID, a flag, or what the shell takes marks from.
+    for name in [TWO, "-Top", "\\\"Top\\\""] {
+        let env = computed(&format!(r#"[{{"id":"{ONE}","name":"{name}"}},{{"id":"{TWO}","name":"b"}}]"#));
+        let said = shown(&env, 120, false, None);
+        assert!(said.contains(ONE), "{said}");
+    }
+    // One name longer than any other does not break the table up.
+    let long = "n".repeat(200);
+    let env = computed(&format!(r#"[{{"id":"{ONE}","name":"{long}"}},{{"id":"{TWO}","name":"b"}}]"#));
+    let said = shown(&env, 110, false, None);
+    assert!(said.starts_with("Name   ID") && said.contains(ONE) && !said.contains(TWO), "{said}");
 }
 
 /// A long list takes a time that grows with its length and not with its square.

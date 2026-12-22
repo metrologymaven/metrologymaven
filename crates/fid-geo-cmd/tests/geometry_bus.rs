@@ -74,7 +74,7 @@ impl Bus {
         state.edges = p.edges;
         state.states = p.states;
         state.selections = p.selections;
-        state.know_loaded().unwrap();
+        state.know_loaded([]).unwrap();
         let host = Arc::new(Host(Mutex::new(Arc::new(state))));
         let mut handlers = HandlerSet::new();
         let ids: SharedSource = Arc::new(Mutex::new(p.ids));

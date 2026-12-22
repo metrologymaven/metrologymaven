@@ -771,6 +771,30 @@ pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
+/// The kind of what a scan command made, for the bus.
+pub(crate) const MADE_KIND: &str = "scan.result";
+
+/// What the scan commands in `events` made and no later one deleted, by ID, with its digest. The values are
+/// computed again only when a command needs them.
+pub(crate) fn made(events: &[(fid_canon::Digest, Arc<Event>)]) -> BTreeMap<EntityId, V> {
+    let mut out = BTreeMap::new();
+    let bodies = || events.iter().map(|(_, event)| event.body());
+    for body in bodies().filter(|body| string(body, "domain").ok() == Some(DOMAIN)) {
+        let Some(V::Arr(outputs)) = member(body, "project_outputs") else { continue };
+        for output in outputs {
+            if let Some(id) = string(output, "element").ok().and_then(|id| EntityId::new(id).ok()) {
+                out.insert(id, output.clone());
+            }
+        }
+    }
+    for gone in bodies().flat_map(deleted_with) {
+        if let Ok(id) = EntityId::new(&gone.to_string()) {
+            out.remove(&id);
+        }
+    }
+    out
+}
+
 fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
     match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
