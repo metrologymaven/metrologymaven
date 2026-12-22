@@ -49,8 +49,8 @@ pub use params::{
 };
 pub use points::{PointsView, MAX_POINTS, UNIT_NORMAL_TOL};
 pub use primitive::{
-    algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, unit_direction, FittedFeature,
-    Method, Primitive, Requirement, V2, V3,
+    algorithm_id, foot_of_perpendicular, normalize_direction, normalize_direction2, sign_turns, unit_direction,
+    FittedFeature, Method, Primitive, Requirement, V2, V3,
 };
 pub use rows::{
     command_name, command_row, feature_fields, CommandRow, Field, RowError, ValueType, QUANTITIES, ROW_FORMAT,

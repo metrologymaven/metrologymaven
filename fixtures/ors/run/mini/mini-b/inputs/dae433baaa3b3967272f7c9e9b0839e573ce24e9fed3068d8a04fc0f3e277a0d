@@ -1,0 +1,1 @@
+{"command":"sim.give_answer@1","params":{"answer":{"outcome":"CONFORMS"}},"read":{"outcome":["answer","outcome"]},"schema":"ors-call/v1"}

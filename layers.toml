@@ -168,6 +168,11 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Run binding and run records (AUTO.RUN.BIND): needs fid-program-rec (services) and fid-bus (engine).
 "fid-run" = "services"
 "fid-io-reg" = "services"
+# Install manifest and offline bundle formats (PLAT.DEPLOY.OFFLINE.BUNDLE), shared by the package
+# builders, fid doctor and the offline updater.
+"fid-install" = "services"
+# Offline updates (PLAT.DEPLOY.UPDATE): trusted keys and the bundle check; no network crate.
+"fid-update-offline" = "services"
 # Format-plugin contract, version negotiation and fid-io-reg adapters (IO.REG.PLUGIN.ABI).
 "fid-io-plugin" = "services"
 # Bounded 2D drawing reader for PDF page structure, PNG and TIFF (IO.REG.PLUGIN.DRAW).

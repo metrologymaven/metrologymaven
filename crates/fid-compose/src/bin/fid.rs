@@ -42,6 +42,9 @@ fn main() -> ExitCode {
     if args.first().map(String::as_str) == Some("canon") {
         return canon(&args[1..]);
     }
+    if fid_doctor::cmd::is_cli(&args) {
+        return doctor(&args);
+    }
     let full = match workspace_tree() {
         Ok(t) => t,
         Err(e) => {
@@ -133,6 +136,22 @@ fn main() -> ExitCode {
     }
 }
 
+/// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
+/// so that it works when they do not.
+fn doctor(args: &[String]) -> ExitCode {
+    let mut stderr = std::io::stderr().lock();
+    match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
+        Ok(install) => {
+            let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+            fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
+        }
+        Err(e) => {
+            let _ = writeln!(stderr, "error: {e}");
+            fid_doctor::cmd::EXIT_INTERNAL.into()
+        }
+    }
+}
+
 /// The deadline of one command. A call in this process has answered when it returns, so this only
 /// bounds a fault.
 const TIMEOUT: Duration = Duration::from_secs(3600);
@@ -143,9 +162,7 @@ struct CliInputs;
 
 impl HandleReader for CliInputs {
     fn open_array(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
-        let file = fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
-            .map_err(|_| "the approved JSON input could not be opened".to_owned())?;
-        Ok(Box::new(file))
+        Ok(Box::new(fid_compose::open_json_input(handle)?))
     }
     fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         if handle == "root:builtins/cmap-5bin.json" {

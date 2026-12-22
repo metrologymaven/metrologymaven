@@ -878,21 +878,81 @@ fn every_case_is_recovered_point_to_plane() {
     }
 }
 
-/// ALN.BFIT.ICP.LOOP AC-2 is not met (D-092): point to point gains a constant factor per iteration. At the
-/// default criteria most cases are not done after 100 iterations, and one that stops on its last small step
-/// is still a few nanoradians off, more than the 1e-9 rad of AC-2. This holds what is true meanwhile: a case
-/// either says that it is not done, or is within 1e-9 m and 1e-8 rad.
+/// Every 50th point of the clean cloud: 1,000 points. The convergence factor changes little by that (0.788
+/// for 0.785 on prismatic-0).
+fn sparse(c: &BenchCase) -> Vec<[f64; 3]> {
+    c.measured().iter().step_by(50).copied().collect()
+}
+
+/// The error of a fit against the true pose, and what its own history says is left (D-092). An iteration
+/// that shrinks the error by the factor q leaves `d q / (1 - q)` after a step d.
+struct Left {
+    rotation: f64,
+    translation: f64,
+    rotation_left: f64,
+    translation_left: f64,
+}
+fn left(c: &BenchCase, out: &fid_align_solve::BestfitOutput) -> Left {
+    let pose = out.final_pose().or(out.not_converged_pose()).unwrap().pose();
+    let pose = Pose { r: pose.r(), t: pose.t() };
+    let (dr, dt) = (out.history().d_rotations(), out.history().d_translations());
+    let n = dr.len();
+    let q = dr[n - 1] / dr[n - 2];
+    Left {
+        rotation: rotation_error(&pose, c.true_pose()).unwrap().0,
+        translation: translation_error(&pose, c.true_pose(), &[0.0; 3]).unwrap().0,
+        rotation_left: dr[n - 1] * q / (1.0 - q),
+        translation_left: dt[n - 1] * q / (1.0 - q),
+    }
+}
+
+/// All 12 cases, point to plane: AC-1 on 1,000 points each, at the default criteria.
 #[test]
-#[ignore = "a minute with optimisation; run explicitly"]
-fn point_to_point_is_near_or_says_that_it_is_not_done() {
+fn every_case_is_recovered_point_to_plane_from_few_points() {
+    let solver = BestfitSolver { stop: StopCriteria::default(), ..bestfit_solver() };
+    for c in generate(DEFAULT_SEED).unwrap().cases() {
+        let out = solver.fit(c, &sparse(c)).unwrap();
+        assert!(out.final_pose().is_some(), "{}", c.id());
+        let e = left(c, &out);
+        assert!(e.translation <= TRANSLATION_TOL_M && e.rotation <= ROTATION_TOL_RAD, "{}", c.id());
+    }
+}
+
+/// ALN.BFIT.ICP.LOOP AC-2 is not met (D-092). All 12 cases, point to point, at the default criteria: a case
+/// says that it is not done, or its error is what its history says is left. That is more than the 1e-9 rad
+/// of AC-2, and no fixed number bounds it: it grows with q.
+#[test]
+fn what_point_to_point_leaves_follows_from_its_history() {
     let corpus = generate(DEFAULT_SEED).unwrap();
-    let subset: Vec<BenchCase> = [0usize, 4, 8].iter().map(|&k| corpus.cases()[k].clone()).collect();
-    let mut solver = BestfitSolver { metric: Metric::PointToPoint, stop: StopCriteria::default(), threads: 4 };
-    for c in run_cases(&mut solver, &subset, None).clean {
-        match &c.outcome {
-            CaseOutcome::Solved(e) => assert!(e.translation_m <= 1e-9 && e.rotation_rad <= 1e-8, "{}: {e:?}", c.id),
-            other => assert!(format!("{other:?}").contains("not_converged"), "{}: {other:?}", c.id),
+    let solver = |limit| BestfitSolver {
+        metric: Metric::PointToPoint,
+        stop: StopCriteria { max_iterations: limit, ..StopCriteria::default() },
+        threads: 4,
+    };
+    let near = |c: &BenchCase, out: &fid_align_solve::BestfitOutput| {
+        let e = left(c, out);
+        // 2 % for the q that still changes a little; 1e-14 is far above the rounding of the coordinates.
+        let says = |error: f64, left: f64| (error - left).abs() <= 0.02 * left + 1e-14;
+        assert!(says(e.rotation, e.rotation_left), "{}: {:e} {:e}", c.id(), e.rotation, e.rotation_left);
+        // The steps are of the origin of the scan, the error is at that of the part: the same size only.
+        assert!(e.translation <= 2.0 * e.translation_left + 1e-14, "{}: {:e}", c.id(), e.translation);
+        e.rotation
+    };
+    let mut done = Vec::new();
+    for c in corpus.cases() {
+        let out = solver(100).fit(c, &sparse(c)).unwrap();
+        if out.final_pose().is_some() {
+            done.push(c.id());
+            assert!(near(c, &out) > ROTATION_TOL_RAD, "{}: AC-2 is met here", c.id());
         }
+    }
+    assert_eq!(done, ["prismatic-0", "prismatic-1", "prismatic-2", "prismatic-3"]);
+    // With a higher limit smooth parts end `ok` too, and are further off than 1e-8 rad.
+    for id in ["cylinder-0", "freeform-2"] {
+        let c = corpus.cases().iter().find(|c| c.id() == id).unwrap();
+        let out = solver(500).fit(c, &sparse(c)).unwrap();
+        assert!(out.final_pose().is_some(), "{id}");
+        assert!(near(c, &out) > 1e-8, "{id}");
     }
 }
 

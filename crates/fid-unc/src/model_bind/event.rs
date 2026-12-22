@@ -241,6 +241,17 @@ impl ModelBindings {
         self.get(characteristic).is_some_and(|b| !b.is_proposal() && self.releasable(models, &b.model.digest))
     }
 
+    /// Whether people answer for an evaluated uncertainty of `characteristic` under the model with this
+    /// digest: for the model, and for the map that connected it. A statement does not name its binding, which
+    /// may have been replaced since. So a person has to have chosen every map that this model ever had
+    /// for the characteristic; one that only an agent or a script chose could be that of the statement.
+    pub fn answers_for(&self, models: &ModelStore, characteristic: &str, model: &Digest) -> bool {
+        let of_model = || self.history(characteristic).iter().filter(|b| b.model.digest == *model);
+        self.releasable(models, model)
+            && of_model().next().is_some()
+            && of_model().all(|b| of_model().any(|own| !own.is_proposal() && own.map == b.map))
+    }
+
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
     /// bytes of the model are read back, because only they say whether the map leaves an input out.
     pub fn restore(

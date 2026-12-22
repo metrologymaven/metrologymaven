@@ -161,8 +161,12 @@ fn zones_and_envelopes_of_a_shaft_section_and_a_shaft() {
             assert_eq!(text_at(&result, &["feature", "kind"]).as_deref(), Some(*kind));
             assert_eq!(member(&result, &["local_optimum_only"]), CValue::Bool(false), "{command}");
             // The search of the minimum-zone cylinder leaves up to a hundredth of the zone open.
-            let words = if command == "mz_cylinder" { "not proven" } else { "proven" };
-            assert_eq!(member(&result, &["optimum"]), s(&format!("{words} to be the best one")), "{command}");
+            let words = match command.as_str() {
+                "mz_cylinder" => "not proven to be the best one",
+                c if c.starts_with("mi_") => "proven to be the best one within the searched region",
+                _ => "proven to be the best one",
+            };
+            assert_eq!(member(&result, &["optimum"]), s(words), "{command}");
             let found = numbers(&member(&result, &["feature", "r"]))[0];
             match r {
                 Some(r) => assert!((found - r).abs() < 1e-11, "{command}: {found}"),
@@ -346,6 +350,73 @@ fn tangents_are_those_of_the_reference() {
     let mut t = open(&base, OpenMode::Write);
     for (command, id, more, digest) in made {
         assert_eq!(member(&fitted(fit(&mut t, command, &id, &more)), &["digest"]), digest);
+    }
+}
+
+/// KRN.ENV.TAN.CYL on a project: the shaft with three lobes, whose optimum is that of its symmetry; AC-3
+/// writes nothing.
+#[test]
+fn a_ring_gauge_on_a_shaft() {
+    let base = temp_dir("fit-tan-cylinder");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let points = part("cylinder");
+    let id = given(&mut t, "shaft", &points);
+    let up = ("direction", nums(&[0.0, 0.0, 1.0]));
+    for (side, sign) in [("outer", 1.0), ("inner", -1.0)] {
+        for (variant, free) in [("external_minimax", true), ("constrained_l1", false), ("constrained_l2", false)] {
+            let base = vec![("side", s(side)), ("variant", s(variant))];
+            for held in [true, false] {
+                let more = if held { [&base[..], std::slice::from_ref(&up)].concat() } else { base.clone() };
+                let before = journal_headers(&dir).len();
+                let result = fitted(fit(&mut t, "tan_cylinder", &id, &more));
+                assert_eq!(journal_headers(&dir).len(), before + 1);
+                let r = numbers(&member(&result, &["feature", "r"]))[0];
+                assert!((r - (R + sign * FORM)).abs() < 1e-11, "{side} {variant} {held}: {r}");
+                let words = text_at(&result, &["optimum"]).unwrap();
+                if held || !free {
+                    assert_eq!(words.starts_with("proven"), held, "{side} {variant} {held}: {words}");
+                }
+                let again = fitted(fit(&mut t, "tan_cylinder", &id, &more));
+                assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]));
+            }
+        }
+    }
+    let before = journal_headers(&dir).len();
+    let large = [("side", s("inner")), ("variant", s("constrained_l1")), ("radius", CValue::Num(R + 1e-4)), up];
+    let (code, shown) = refused(fit(&mut t, "tan_cylinder", &id, &large));
+    assert!(code == ErrorCode::PreconditionFailed && shown.contains("no_feasible_tangent"), "{shown}");
+    assert_eq!(journal_headers(&dir).len(), before);
+}
+
+/// REQ-KRN.ENV.MIC.CYL-006 and REQ-KRN.ENV.MCC.CYL-006 on a project: the bound on the axis is stored with the
+/// fit and shown, and only when it was asked for.
+#[test]
+fn how_far_the_axis_can_be() {
+    let base = temp_dir("fit-axis-bound");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let id = given(&mut t, "part", &part("cylinder"));
+    let zone = ("projected_zone", CValue::Arr(vec![nums(&[0.0, 0.0, 0.0]), nums(&[0.0, 0.0, 0.1])]));
+    let trust = ("tr_fraction", CValue::Num(0.2));
+    for (command, base) in [("mi_cylinder", vec![trust]), ("mc_cylinder", vec![])] {
+        let plain = fitted(fit(&mut t, command, &id, &base));
+        assert!(matches!(&plain, CValue::Obj(o) if !o.contains_key("axis_bound")));
+        for more in [("axis_bound", CValue::Bool(true)), zone.clone()] {
+            let projected = more.0 == "projected_zone";
+            let more = [&base[..], &[more]].concat();
+            let result = fitted(fit(&mut t, command, &id, &more));
+            assert_eq!(member(&result, &["output_digest"]), member(&plain, &["output_digest"]));
+            assert_eq!(member(&result, &["axis_bound", "reason"]), CValue::Null, "{command}");
+            assert!(numbers(&member(&result, &["axis_bound", "shift"]))[0] > 0.0);
+            let there = member(&result, &["axis_bound", "projected_shift"]) != CValue::Null;
+            assert_eq!(there, projected);
+        }
+        let before = journal_headers(&dir).len();
+        let bad = [&base[..], &[("axis_bound", CValue::Bool(false)), zone.clone()]].concat();
+        let (code, shown) = refused(fit(&mut t, command, &id, &bad));
+        assert!(code == ErrorCode::ValidationError && shown.contains("projected_zone needs axis_bound"), "{shown}");
+        assert_eq!(journal_headers(&dir).len(), before);
     }
 }
 

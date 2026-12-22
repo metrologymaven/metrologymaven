@@ -120,6 +120,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("fid-fit/src/mcc_cyl/mod.rs::fit_mcc_cylinder_from", "MCC cylinder fit from a given axis"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_circle2d", "MIC circle fit: every point is a row or checked"),
     ("fid-fit/src/mic_cirsph/mod.rs::fit_mic_sphere", "MIC sphere fit: every point is a row or checked"),
+    ("fid-fit/src/axis_span/mod.rs::mic_axis_span", "a bound on the axis of a fit over the same points; removes none"),
+    ("fid-fit/src/axis_span/mod.rs::mcc_axis_span", "a bound on the axis of a fit over the same points; removes none"),
     ("fid-fit/src/mic_cyl/mod.rs::fit_mic_cylinder", "MIC cylinder fit: every point is a row or checked"),
     ("fid-fit/src/mz_circ/mod.rs::fit_mz_circle2", "MZ circle fit: every point is a row, and all are checked"),
     (
@@ -138,6 +140,7 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     ("fid-fit/src/mz_line3/mod.rs::fit_mz_line3", "MZ 3D line fit: every point is a row, and all are checked"),
     ("fid-fit/src/mz_sph/mod.rs::fit_mz_sphere", "MZ sphere fit: every point is a row, and all are checked"),
+    ("fid-fit/src/tan_cyl/mod.rs::fit_tan_cylinder", "a fit (KRN.ENV.TAN.CYL): gives a cylinder and a depth for every point"),
     ("fid-fit/src/tan_line.rs::fit_tan_line", "tangent line fit: every point has a depth"),
     ("fid-fit/src/tan_plane/mod.rs::TanPlaneResult::summary", "the contract result of a tangent plane of all its points"),
     ("fid-fit/src/tan_plane/mod.rs::fit_tan_plane", "tangent plane fit"),

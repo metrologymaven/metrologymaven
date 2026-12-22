@@ -78,6 +78,22 @@
         },
         "source_changed": {
           "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "description": "The status of the alignments behind the frame. Unless it is ok, nothing can be evaluated in the frame."
+        },
+        "coarse": {
+          "type": "boolean"
+        },
+        "poor_fit": {
+          "type": "boolean"
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -424,7 +440,8 @@
           "type": "string"
         },
         "transform": {
-          "type": "object"
+          "type": "object",
+          "description": "Relative to the parent alignment, or to the root without one."
         },
         "history": {
           "type": "array",
@@ -483,6 +500,10 @@
         },
         "max_iterations": {
           "type": "integer"
+        },
+        "root_transform": {
+          "type": "object",
+          "description": "Where the data go in the root frame: the transforms of all parents and this one."
         }
       }
     },
@@ -576,7 +597,8 @@
           "type": "string"
         },
         "transform": {
-          "type": "object"
+          "type": "object",
+          "description": "Relative to the parent alignment, or to the root without one."
         },
         "history": {
           "type": "array",
@@ -635,6 +657,10 @@
         },
         "max_iterations": {
           "type": "integer"
+        },
+        "root_transform": {
+          "type": "object",
+          "description": "Where the data go in the root frame: the transforms of all parents and this one."
         }
       }
     },

@@ -298,6 +298,22 @@ fn components(o: &Map, out: &mut Out) {
     }
 }
 
+/// `expected` as `{outcome}`: a word such as `CONFORMS`, `[A-Z][A-Z_]*`. It has no tolerance.
+fn outcome_field(o: &Map, out: &mut Out) {
+    let word = |s: &str| {
+        s.len() <= MAX_TAG
+            && s.starts_with(|c: char| c.is_ascii_uppercase())
+            && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+    };
+    match o.get("expected") {
+        Some(CValue::Obj(e)) if e.len() == 1 && matches!(e.get("outcome"), Some(CValue::Str(s)) if word(s)) => {}
+        _ => out.push("case_invalid", "expected"),
+    }
+    if o.contains_key("acceptance_tolerance") {
+        out.push("case_invalid", "acceptance_tolerance");
+    }
+}
+
 /// 1 to [`MAX_COMPONENTS`] tags, `[a-z][a-z0-9_]*`, strictly ascending.
 fn tags_ok(v: &CValue) -> bool {
     let CValue::Arr(items) = v else { return false };
@@ -413,7 +429,10 @@ fn check_case(c: &CValue, rows: Option<&DmtTable>) -> (Vec<(&'static str, String
     }
     // e, f. expected result and acceptance tolerance
     let several = |name: &str| matches!(o.get(name), Some(CValue::Arr(_)));
-    if several("expected") || several("acceptance_tolerance") {
+    let outcome = matches!(o.get("expected"), Some(CValue::Obj(e)) if e.contains_key("outcome"));
+    if outcome {
+        outcome_field(o, &mut out);
+    } else if several("expected") || several("acceptance_tolerance") {
         components(o, &mut out);
     } else {
         value_field(o, "expected", &mut out, false);

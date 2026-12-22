@@ -1,0 +1,5 @@
+[[app]]
+id = "report"
+bundle_id = "io.metrologymaven.report"
+win_key = 'Software\Metrology Maven\Apps\report'
+desktop_file = "io.metrologymaven.report.desktop"

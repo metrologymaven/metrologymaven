@@ -304,6 +304,25 @@ fn ac3_killed_holder_lock_is_taken_over() {
     assert_eq!(parse_lock_info(&std::fs::read(root.join("lock")).unwrap()).unwrap().pid, std::process::id());
 }
 
+/// The lock is taken over by the computer's name, so no variable of the process gives that name. The
+/// test runs itself again with other values.
+#[test]
+fn no_variable_changes_the_computers_name() {
+    const SHOW: &str = "FID_TEST_SHOW_HOST_NAME";
+    if std::env::var_os(SHOW).is_some() {
+        println!("host: <{}>", host_name());
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "no_variable_changes_the_computers_name", "--nocapture"])
+        .envs(["COMPUTERNAME", "HOSTNAME", "HOST", "USERDOMAIN"].map(|n| (n, "other-host.invalid")))
+        .env(SHOW, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains(&format!("host: <{}>", host_name())), "{text}");
+}
+
 // ---------------------------------------------------------------- AC-4 (REQ-006)
 
 /// An absolute path of exactly `total` characters below `base`.

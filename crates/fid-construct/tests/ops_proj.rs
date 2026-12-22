@@ -250,7 +250,7 @@ fn ac4_harness_on_all_fixture_rows_and_cross_target_output_pin() {
     ];
     let got = fid_kci::kci::sha256_digest(pins.join("\n").as_bytes()).as_str().to_string();
     assert_eq!(
-        got, "sha256:4937a46657030167a902e6eb6b2dbb189263f8882a9616c776055fff90607c67",
+        got, "sha256:bae6fcc24b01d265385b468adb31d960ca5b7608201ad3a61de4fad5bad76e7c",
         "per variant: {pins:#?}"
     );
 }

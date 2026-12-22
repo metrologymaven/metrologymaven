@@ -36,8 +36,8 @@ use crate::{
         arr, field, graph, id, invalid, missing, optional, string, text, Doubt, EditError, Fields, Workspace, R,
     },
     AlgorithmId, AlignError, Alignment, AlignmentDiagnostics, AlignmentSolver, AlignmentStatus, ElementRef, InputRef,
-    ParamSet, PrincipalKind, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput,
-    SolverRegistry, Transform,
+    ParamSet, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput, SolverRegistry,
+    Transform,
 };
 use fid_align_solve::{
     constr::{Dof, DofLocks, LockFrameRef},
@@ -122,11 +122,12 @@ impl Place {
     }
 }
 
+/// The parameters that name a frame for locks or a working plane.
+const LOCK_FRAMES: [&str; 3] = ["lock_frame", "working_plane", "rps_frame"];
+
 /// The frame a call names for its locks or its working plane, in `tree`.
 fn named_frame(p: &Fields, tree: &FrameTree) -> R<Option<FrameId>> {
-    let Some(name) =
-        ["lock_frame", "working_plane", "rps_frame"].iter().find_map(|k| p.get(*k)).map(string).transpose()?
-    else {
+    let Some(name) = LOCK_FRAMES.iter().find_map(|k| p.get(*k)).map(string).transpose()? else {
         return Ok(None);
     };
     tree.find_by_name(name).map(Some).ok_or_else(|| EditError::with("frame_not_found", text(name)))
@@ -308,11 +309,21 @@ impl Workspace {
         key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
     }
 
+    /// The frame a call names for its locks, and its place. The tree is built only when there is a name.
+    fn lock_frame_of(&self, p: &Fields) -> R<Option<(Uuid, Transform)>> {
+        if !LOCK_FRAMES.iter().any(|k| p.contains_key(*k)) {
+            return Ok(None);
+        }
+        let tree = self.tree()?;
+        let frame = named_frame(p, &tree)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        Ok(frame.zip(lock_frame(p, &tree)?))
+    }
+
     /// The doubt about the frame a call names for its locks. An alignment behind it that is not `ok` makes
     /// the frame as unusable as it would be as a parent.
-    fn lock_frame_doubt(&self, p: &Fields) -> R<Doubt> {
-        let Some(frame) = named_frame(p, &self.tree()?)? else { return Ok(Doubt::default()) };
-        let doubt = self.frame_doubt(Uuid::from_bytes(frame.to_bytes()));
+    fn lock_frame_doubt(&self, frame: Option<Uuid>) -> R<Doubt> {
+        let Some(frame) = frame else { return Ok(Doubt::default()) };
+        let doubt = self.frame_doubt(frame);
         match doubt.status {
             None => Ok(doubt),
             Some(status) => {
@@ -336,8 +347,10 @@ impl Workspace {
         let V::Obj(p) = params else { return Err(invalid()) };
         let above = optional(p.get("parent"))?;
         let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
-        let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
-        let doubt = self.lock_frame_doubt(p)?;
+        let lock = self.lock_frame_of(p)?;
+        let place = Place { parent: self.composed(above)?, lock: lock.map(|l| l.1) };
+        let lock = lock.map(|l| l.0);
+        let doubt = self.lock_frame_doubt(lock)?;
         let solved = solve(command, &Call { p, sources, place })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
@@ -384,18 +397,17 @@ impl Workspace {
             result.insert(k.into(), v);
         }
         let result = V::Obj(result);
-        let event = obj([
-            ("command", text(command)),
-            ("entity", id_value(&key)),
-            ("principal", text(actor.principal)),
-            ("kind", text(actor.kind.as_str())),
-            ("params", params.clone()),
-            ("inputs", refs(&inputs)),
-            ("place", place.to_value()),
-            ("result", result.clone()),
-            ("alignment", alignment.to_value()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(command)),
+            ("entity".into(), id_value(&key)),
+            ("params".into(), params.clone()),
+            ("inputs".into(), refs(&inputs)),
+            ("place".into(), place.to_value()),
+            ("result".into(), result.clone()),
+            ("alignment".into(), alignment.to_value()),
         ]);
-        let bytes = to_canonical_bytes(&event).map_err(graph)?;
+        event.extend(actor.members());
+        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&alignment)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &alignment, &edges, &solved.report)
@@ -404,8 +416,10 @@ impl Workspace {
             stage.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
         }
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
+        stage.made(key, lock);
         stage.journal.push(bytes);
         *self = stage;
         Ok(result)
@@ -441,8 +455,12 @@ impl Workspace {
         stage.model.insert_stored(a).map_err(aligned)?;
         stage.edges.apply(&[edges]).map_err(graph)?;
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
+        // The frame has its name still: this is where the run was in the journal.
+        let lock = self.lock_frame_of(p)?.map(|l| l.0);
+        stage.made(key, lock);
         stage.journal.push(event.to_vec());
         *self = stage;
         Ok(())
@@ -461,6 +479,12 @@ impl Workspace {
             return Ok(out);
         }
         let V::Obj(o) = &mut out else { return Ok(out) };
+        if matches!(command, crate::GET_RESIDUALS | crate::GET_DIAGNOSTICS) {
+            // Good figures of a fit that is not done, or of a scan that has changed, look like good figures.
+            let key = id(field(o, "alignment")?)?;
+            o.extend(self.marks(key));
+            return Ok(out);
+        }
         let key = match o.get("id") {
             Some(v) if command == crate::GET_ALIGNMENT => id(v)?,
             _ => return Ok(out),
@@ -469,7 +493,10 @@ impl Workspace {
             let run = [("command", text(command)), ("params", V::Obj(params.clone())), ("result", result.clone())];
             o.insert("run".into(), obj(run));
         }
-        o.insert("coarse".into(), V::Bool(self.is_coarse(key)));
+        o.extend(self.marks(key));
+        let root = self.composed(Some(key))?;
+        o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
+        o.insert("custody".into(), self.shown_custody(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
@@ -484,7 +511,9 @@ impl Workspace {
         };
         let mut out = vec![
             ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
+            ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
             ("max_abs_m".into(), figure(&["max_abs_m"])),
@@ -550,10 +579,7 @@ impl Workspace {
     /// Exact replay: solves again and refuses an event that is not the same in every byte.
     pub fn replay_run(&mut self, event: &[u8], sources: &Sources) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
-        let actor = Actor {
-            principal: string(field(&o, "principal")?)?,
-            kind: PrincipalKind::parse(string(field(&o, "kind")?)?).map_err(aligned)?,
-        };
+        let actor = crate::adopt::recorded(&o)?;
         let mut stage = self.clone();
         let result = stage.run_solver(
             string(field(&o, "command")?)?,
@@ -620,6 +646,12 @@ impl Workspace {
         let mut stage = self.clone();
         let entry = stage.model.recompute(changed, &registry, sources.as_ref(), &self.edges).map_err(aligned)?;
         for item in &entry.items {
+            if let Some(before) = self.model.get(&item.id).map(Alignment::digest) {
+                stage.changed(item.id, None, before, None)?;
+                let params = stage.runs.get(&item.id).map(|r| r.1.clone()).unwrap_or_default();
+                let lock = stage.lock_frame_of(&params)?.map(|l| l.0);
+                stage.made(item.id, lock);
+            }
             let state = match item.status {
                 AlignmentStatus::Failed => ElementState::Failed,
                 AlignmentStatus::Outdated => ElementState::Outdated,

@@ -1,0 +1,7 @@
+# What every SBOM must hold (spec node QUAL.SBOM.COMPLETE). POLICY.md explains it;
+# `cargo xtask qual sbom-check` reads this file.
+schema = "qual-sbom-policy/1"
+format = "SPDX-2.3"
+# Fields of every component. `checksum` is asked for where the lockfile or
+# release/native-components.toml has one.
+required_fields = ["name", "version", "downloadLocation", "licenseDeclared", "purl", "checksum"]

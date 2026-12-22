@@ -68,14 +68,14 @@ fn stored(name: &str) -> UncertaintyStatement {
 
 /// F-1 (ISO GPS), P-1 (ASME), X-1 (no dialect), N-1 (ISO GPS, without uncertainty) and D-1 (ISO
 /// GPS, declared uncertainty) have a result with their own ID; T-1 is transcribed with the status
-/// "OK"; E-1, E-2 and E-3 have no result; B-1 has a value that is no number.
+/// "OK"; E-1, E-2 and E-3 have no result; L-1 is F-1 with files that give other limits, and is in no list; B-1 has a value that is no number.
 struct Project;
 
-const IDS: [&str; 10] = ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "N-1", "P-1", "T-1", "X-1"];
+const IDS: [&str; 11] = ["B-1", "D-1", "E-1", "E-2", "E-3", "F-1", "L-1", "N-1", "P-1", "T-1", "X-1"];
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
-        Ok(IDS.map(str::to_owned).to_vec())
+        Ok(IDS.iter().filter(|id| **id != "L-1").map(|id| (*id).to_owned()).collect())
     }
 
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
@@ -94,6 +94,7 @@ impl Results for Project {
             dialect,
             results,
             part_unclear: false,
+            limits_differ: id == "L-1",
         })
     }
 
@@ -149,6 +150,7 @@ struct World {
     rules: Rules,
     journal: Journal,
     ids: u32,
+    unanswered: bool,
 }
 
 fn book() -> RuleBook {
@@ -164,7 +166,9 @@ impl World {
             Ok(format!("binding-{ids}"))
         };
         let branch = if kind == PrincipalKind::Agent { AGENT_BRANCH } else { MAIN };
+        let unanswered = self.unanswered;
         let mut ctx = DecCtx {
+            model_answered: &|_, _| !unanswered,
             principal: &principal(kind),
             branch,
             results: &Project,
@@ -403,6 +407,33 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
     assert_eq!(w.person(CHANGE_RULE, &params).unwrap_err().code(), "rule_unchanged");
 }
 
+/// REQ-UNC.DEC.DEFAULT-007 and 008: the decision is made and flagged, and cannot be released.
+#[test]
+fn what_nobody_answers_for_is_flagged_and_not_released() {
+    let flags = |d: &CValue| {
+        arr(d, "flags")
+            .iter()
+            .filter(|f| matches!(f, CValue::Str(f) if f == "model_not_answered_for" || f == "limits_differ"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let flag = |f: &str| vec![CValue::Str(f.into())];
+    let mut w = World::default();
+    w.person(CHANGE_RULE, &format!(r#"{{"chars":["F-1","L-1"],"rule":"{SIMPLE}","reason":"x"}}"#)).unwrap();
+    let d = w.decide("F-1");
+    assert!(yes(&d, "releasable") && flags(&d).is_empty());
+    let d = w.decide("L-1");
+    assert_eq!((text(&d, "outcome"), yes(&d, "releasable"), flags(&d)), ("CONFORMS", false, flag("limits_differ")));
+    w.unanswered = true;
+    let d = w.decide("F-1");
+    assert_eq!(
+        (text(&d, "outcome"), yes(&d, "releasable"), flags(&d)),
+        ("CONFORMS", false, flag("model_not_answered_for"))
+    );
+    // A declared uncertainty has no model.
+    assert!(flags(&w.decide_as("D-1", SIMPLE)).is_empty());
+}
+
 #[test]
 fn bind_ac5_a_rule_an_agent_or_a_script_bound_waits_for_a_person() {
     for kind in [PrincipalKind::Agent, PrincipalKind::Script] {
@@ -523,6 +554,7 @@ fn a_change_too_large_for_one_event_is_refused() {
     }
     let (mut rules, mut journal) = (Rules::default(), Journal::default());
     let mut ctx = DecCtx {
+        model_answered: &|_, _| true,
         principal: &principal(PrincipalKind::Human),
         branch: MAIN,
         results: &Many,
@@ -608,6 +640,7 @@ fn an_agent_chooses_rules_on_its_own_branch_only() {
     ] {
         let (mut rules, mut journal) = (Rules::default(), Journal::default());
         let mut ctx = DecCtx {
+            model_answered: &|_, _| true,
             principal: &principal(kind),
             branch,
             results: &Project,

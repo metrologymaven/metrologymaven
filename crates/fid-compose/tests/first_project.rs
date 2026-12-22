@@ -42,6 +42,10 @@ impl Computer {
         for folder in ["etc/fiducial", "home", "work", "in"] {
             std::fs::create_dir_all(base.join(folder)).unwrap();
         }
+        // As the system has them, whatever the umask of this user.
+        for folder in ["etc", "etc/fiducial"] {
+            mode(&base.join(folder), 0o755);
+        }
         Computer { base, unshare: namespace() }
     }
 
@@ -51,7 +55,12 @@ impl Computer {
             .map(|(id, kind, path)| format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, path.display()))
             .collect();
         let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{}]}}}}"#, roots.join(","));
-        std::fs::write(self.base.join("etc/fiducial/settings.json"), text).unwrap();
+        std::fs::write(self.settings(), text).unwrap();
+        mode(&self.settings(), 0o644);
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.base.join("etc/fiducial/settings.json")
     }
 
     /// One `fid` process; `project` is what `FID_PROJECT` names.
@@ -95,6 +104,11 @@ impl Drop for Computer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.base);
     }
+}
+
+fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 fn items<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
@@ -261,4 +275,51 @@ fn a_creation_without_room_leaves_nothing() {
     assert_eq!((code(read_only), four), (Some(ErrorCode::PreconditionFailed), "exit 4"));
     assert_eq!((code(made), zero, p), (None, "exit 0", "p"));
     assert_eq!((code(checked), zero_too), (None, "exit 0"));
+}
+
+/// The machine settings count only if nobody else can change them, and the refusal says that, not that
+/// a folder is missing from them (D-101).
+#[test]
+fn machine_settings_that_others_can_change_approve_nothing() {
+    let pc = Computer::new("others");
+    let work = pc.base.join("work");
+    pc.approve(&[("work", "export", &work)]);
+    let create = ["project", "create-project", "--target", "root:work/housing", "--label", "Housing"];
+    let refused = |reason: &str| {
+        let on_a_project: [&[&str]; 2] = [&["project", "list-elements"], &["project", "create-part", "--label", "No"]];
+        let mut answers = vec![pc.refused(None, &create), pc.refused(None, &["project", "list-templates"])];
+        answers.extend(on_a_project.map(|args| pc.refused(Some("root:work/other"), args)));
+        for (code, message) in answers {
+            assert_eq!(code, ErrorCode::PolicyRefused, "{message}");
+            assert!(message.contains("no folder is approved") && message.contains(reason), "{reason}: {message}");
+        }
+        // A parameter that comes from a file says it too.
+        let (code, message) = pc.refused(None, &["view", "resolve-lasso", "--polygon", "root:work/outline.json"]);
+        assert_eq!(code, ErrorCode::UsageError);
+        assert!(message.contains(reason), "{reason}: {message}");
+        // What needs no approved folder goes on.
+        pc.done(None, &["registry", "list-commands"]);
+    };
+    for (path, bad, good) in [("etc/fiducial/settings.json", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755)] {
+        mode(&pc.base.join(path), bad);
+        refused(&format!(
+            "/{path} is not used: users who are not administrators can change it. See docs/cli/first-project.md."
+        ));
+        mode(&pc.base.join(path), good);
+    }
+    // A link, to a file that is in order.
+    let real = pc.base.join("etc/real.json");
+    std::fs::rename(pc.settings(), &real).unwrap();
+    std::os::unix::fs::symlink("../real.json", pc.settings()).unwrap();
+    refused("/etc/fiducial/settings.json is not used: it is a link to ../real.json. The administrator has to put");
+    std::fs::remove_file(pc.settings()).unwrap();
+    // Not JSON, and a value that is none.
+    std::fs::write(pc.settings(), "{").unwrap();
+    refused("/etc/fiducial/settings.json is not used: it is not a settings file");
+    std::fs::write(pc.settings(), r#"{"format":"fid-settings/1","values":{"bus.fs_roots":[{"id":"work"}]}}"#).unwrap();
+    refused("/etc/fiducial/settings.json is not used: ");
+
+    std::fs::rename(&real, pc.settings()).unwrap();
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0);
+    pc.done(None, &create);
 }
