@@ -323,7 +323,11 @@ fn set(content: &Content, pen: &Pen, size: f64) -> Result<(Vec<Piece>, [f64; 2])
         rows += 1;
     }
     if let Some(state) = content.state {
-        let words = status::status_glyph(state, Theme::Dark).text.to_owned();
+        let words = match state {
+            // As the window says it.
+            DisplayState::Stale => "Out of date".to_owned(),
+            state => status::status_glyph(state, Theme::Dark).text.to_owned(),
+        };
         row(vec![(words, size, PLAIN)], size * 1.4, rows)?;
         rows += 1;
     }

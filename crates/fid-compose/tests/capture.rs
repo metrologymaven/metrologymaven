@@ -782,6 +782,24 @@ fn what_is_doubtful_about_an_alignment_is_said() {
     assert_eq!(said(&in_frame), ["alignment no longer usable"]);
     std::fs::remove_dir_all(base).unwrap();
 }
+/// One point far above a sheet: said in the answer when the picture is framed to show everything, and not
+/// when a saved view decides what is seen.
+#[test]
+fn the_answer_says_that_a_stray_point_makes_the_part_small() {
+    let hint = "a few points far from all others make the rest small in the picture".to_owned();
+    for (stray, said) in [(5., true), (0., false)] {
+        let base = temp_dir("capture-stray");
+        new_project(&base);
+        std::fs::create_dir(base.join("in")).unwrap();
+        corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+        corner(&base.join("in/scan.3mf"), 41, |x, y| if x + y == 0. { stray } else { 0. }, [0.; 3]);
+        let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+        let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+        let hinted = |view: &str| notes(&base, &[("field", text(&field)), ("start_view", text(view))]).contains(&hint);
+        assert_eq!((hinted("fit:top"), hinted("main")), (said, false), "{stray}");
+        std::fs::remove_dir_all(base).unwrap();
+    }
+}
 fn notes(base: &Path, what: &[(&str, V)]) -> Vec<String> {
     let mut shown = vec![("start_view", text("fit:top"))];
     shown.extend(what.iter().cloned());

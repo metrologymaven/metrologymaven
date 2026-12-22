@@ -56,6 +56,8 @@ pub struct Row {
 pub struct Legend {
     pub unit: LengthUnit,
     pub rows: Vec<Row>,
+    /// The edges in metres as the colour map has them, where `rows` has them rounded.
+    pub exact_edges_m: Option<Vec<String>>,
     pub no_data: u64,
     pub palette: String,
     pub field: Digest,
@@ -105,7 +107,8 @@ impl Facts {
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
         let mut out = vec![match self.outside {
-            Some(n) => format!("{} outside the tolerance", of(n)),
+            // The colours decide nothing about the part, and the count does not either.
+            Some(n) => format!("Beyond the limits: {}, no decision", of(n)),
             None => format!("{} beyond the scale", of(self.beyond)),
         }];
         if no_data && self.no_data > 0 {
@@ -225,6 +228,9 @@ fn plain(d: &Decimal) -> Option<String> {
     Some(format!("{}{digits}", if d.is_negative() { '-' } else { '+' }))
 }
 
+/// Said below the facts when the edges are not exact.
+const ROUNDED: &str = "Edges rounded to 0.000001 in";
+
 impl Legend {
     /// `bands` is the kernel's result for the field and the edges of `spec`, and `shading` what
     /// [`crate::cmap::shade::shade_field`] made of it, so that the key has the colours of the part.
@@ -262,9 +268,18 @@ impl Legend {
         rows.reverse();
         let mut content = spec.content_json().map_err(|_| Error::Stale)?;
         content.extend(samples.as_str().bytes());
+        // An edge that was typed in inches is written as it was typed; any other is off by up to half a
+        // millionth of an inch, far above the noise of this comparison.
+        let is_rounded = |(metres, shown): (&String, &String)| {
+            let shown = shown.trim_start_matches('+').parse::<f64>().ok();
+            let metres = metres.parse::<f64>().ok();
+            shown.zip(metres).is_none_or(|(s, m)| (s * 0.0254 - m).abs() > 1e-15)
+        };
+        let rounded = matches!(input.display_unit, LengthUnit::In) && input.edges_m.iter().zip(&edges).any(is_rounded);
         Ok(Self {
             unit: input.display_unit,
             rows,
+            exact_edges_m: rounded.then(|| input.edges_m.iter().map(|e| e.to_string()).collect()),
             no_data: shading.no_data,
             palette: format!("{}@{}", input.palette.id, input.palette.version),
             field,
@@ -315,8 +330,9 @@ impl Legend {
             ("unit".into(), text(self.unit.symbol())),
             ("facts".into(), facts),
         ]);
-        if matches!(self.unit, LengthUnit::In) {
+        if let Some(edges) = &self.exact_edges_m {
             out.insert("edges_rounded".into(), V::Bool(true));
+            out.insert("exact_edges_m".into(), V::Arr(edges.iter().map(|e| text(e)).collect()));
         }
         if !self.notes.is_empty() {
             out.insert("notes".into(), V::Arr(self.notes.iter().map(|n| text(n)).collect()));
@@ -579,6 +595,7 @@ pub struct Layout<'a> {
 impl<'a> Layout<'a> {
     pub fn new(legend: &'a Legend, pen: &Pen, view: &ViewState) -> Result<Self, Error> {
         let mut all = legend.facts.lines(legend.unit)?;
+        all.extend(legend.exact_edges_m.is_some().then(|| ROUNDED.to_owned()));
         all.extend(legend.remarks.iter().cloned());
         let laid = |size: f64| -> Result<_, Error> {
             let notes = lines(&legend.notes, pen, size, inner_width(size))?;
