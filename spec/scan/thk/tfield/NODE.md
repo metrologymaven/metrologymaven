@@ -49,9 +49,9 @@ The data side of thickness analysis: the `ThicknessField` element every thicknes
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (a plate with regions of 2.0, 3.0 and 4.0 mm thickness and a precomputed exact `ThicknessField`, seed 59), when `fid compare thickness-stats --field f --min 0.0025 --max 0.0035 --json` runs, then the counts of below, within and above equal the point counts of the 2, 3 and 4 mm regions exactly, and per-region means are 2.0, 3.0 and 4.0 mm within 1e-12 m.
+- **AC-1** Given fixture `fixtures/scan/thk_step_plate` (a plate with regions of 2.0, 3.0 and 4.0 mm thickness and a precomputed exact `ThicknessField`, seed 59), when `fid compare thickness-stats --field f --min 2.5mm --max 3.5mm --json` runs, then the counts of below, within and above equal the point counts of the 2, 3 and 4 mm regions exactly, and per-region means are 2.0, 3.0 and 4.0 mm within 1e-12 m.
 - **AC-2** Given a selection covering only the 3 mm region, the region statistics report min = max = mean = 3.0 mm within 1e-12 m.
-- **AC-3** Given `fid compare thickness-create-points --field f --at <point in 2 mm region> --lower 0.0025 --upper 0.0035`, then evaluating the point gives a ResultRecord with value 2.0 mm and decision `NONCONFORMS` under the bound rule.
+- **AC-3** Given `fid compare thickness-create-points --field f --at <point in 2 mm region> --lower 2.5mm --upper 3.5mm`, then evaluating the point gives a ResultRecord with value 2.0 mm and decision `NONCONFORMS` under the bound rule.
 - **AC-4** (error path) Given a builder fed −0.001 m, the build fails with `scan.thk.bad_value`; given t_min > t_max, stats fail with `scan.thk.bad_limits` and nothing is journaled.
 - **AC-5** (replay) Exact replay of AC-1 and AC-3 yields `IDENTICAL`.
 

@@ -50,7 +50,7 @@ Deviation labels (annotations) show the value of a deviation field or a comparis
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/field_ramp` and a position at the ramp point with value +0.25 mm, when `fid compare point-add-label --field f --at x,y,z --snap 0.0005 --json` runs, then the label value is exactly the field value at that point and the label records the field digest.
+- **AC-1** Given fixture `fixtures/scan/field_ramp` and a position at the ramp point with value +0.25 mm, when `fid compare point-add-label --field f --at x,y,z --snap 0.5mm --json` runs, then the label value is exactly the field value at that point and the label records the field digest.
 - **AC-2** Given a position 5 mm from any field point with snap 0.5 mm, the label status is `NO_MATCH` and it holds no value.
 - **AC-3** Given a label on a field from `compare.surface_cad@1`, when the actual mesh is replaced and the project recomputes, then the label shows the new field's value and digest.
 - **AC-4** Given an extremes element with 3 + 3 extremes, `fid compare point-add-labels-extremes` creates 6 labels at the extreme positions with their values.

@@ -55,7 +55,7 @@ The point-cloud management operations users expect from large-volume and laser-s
 
 - **AC-1** Given fixture `fixtures/scan/cloud_three_scans` (three 10⁴-point scans of one part in the same frame, each with a sensor origin, seed 21), when `fid cloud merge-clouds --clouds a,b,c --json` runs, then the merged cloud has 3·10⁴ points, three distinct `scan_id` values in input order, and splitting it by scan returns three clouds whose point data equal the originals byte for byte.
 - **AC-2** Given the merged cloud and a selection of 1 234 points, when `fid cloud split-cloud --by selection` runs, then the outputs hold 1 234 and 28 766 points with no point in both.
-- **AC-3** Given `fid cloud split-cloud --by grid --cell 0.05`, then the union of the outputs equals the input point multiset and outputs are in Morton order.
+- **AC-3** Given `fid cloud split-cloud --by grid --cell 50mm`, then the union of the outputs equals the input point multiset and outputs are in Morton order.
 - **AC-4** Given `fid cloud group-clouds --clouds a,b,c --name scans`, then the group element lists three members with digests and no point data is duplicated in the store.
 - **AC-5** (error path) Given two clouds in different frames, merge fails with `geo.frame.mismatch` and journals nothing.
 - **AC-6** (replay) Given the journal from AC-1, exact-mode replay yields `IDENTICAL`.

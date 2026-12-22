@@ -53,7 +53,7 @@ Small enough for one leaf once its open questions are settled.
 
 ## Open questions
 
-- On the command line a number without a unit is refused or is SI by the rules of `AUTO.CLI.ARGS`. The setting must not change that silently, since a script would then mean another length for another user.
+- **Settled 2026-12-22:** on the command line a length, an area or an angle without a unit is refused, except zero (REQ-AUTO.CLI.ARGS-008 and REQ-AUTO.CLI.ARGS-009). Neither SI nor the setting is taken for it, since a script would then mean another length for another user. JSON stays in the units of its schema.
 
 ## Children
 

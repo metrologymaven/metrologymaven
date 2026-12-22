@@ -52,7 +52,7 @@ Compares one measured data set against another (for example a part scan against 
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/scan/act_plate_pair` (two meshes of a 200 × 100 mm plate; the second offset by +0.15 mm along +z on a 50 × 50 mm patch, seed 31), when `fid compare surface-actual --actual b --reference a --method normal --max-distance 0.002 --json` runs, then the patch points report 0.150 mm ± 1 µm and the rest 0 ± 1 µm.
+- **AC-1** Given fixture `fixtures/scan/act_plate_pair` (two meshes of a 200 × 100 mm plate; the second offset by +0.15 mm along +z on a 50 × 50 mm patch, seed 31), when `fid compare surface-actual --actual b --reference a --method normal --max-distance 2mm --json` runs, then the patch points report 0.150 mm ± 1 µm and the rest 0 ± 1 µm.
 - **AC-2** Given the same data with the reference converted to a cloud with oriented normals, when the command runs, then values agree with AC-1 within 1 µm and the provenance shows `nominal_kind: actual` and sign rule `reference_normal`.
 - **AC-3** Given a reference cloud with 50 % invalid normals, the command fails with `scan.cmp.reference_normals_missing` and journals nothing.
 - **AC-4** Given AC-1, the `DeviationField` element type and canonical schema equal those produced by `compare.surface_cad@1` (same schema ID).
