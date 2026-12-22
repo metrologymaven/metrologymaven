@@ -348,6 +348,69 @@ fn a_process_number_that_is_used_again_changes_nothing() {
     assert_eq!(files(&t.home), before);
 }
 
+/// From some step on nothing can be moved any more, so the undoing fails as well. Then it says so and
+/// keeps the replaced files, and the next run brings them back.
+#[test]
+fn a_failed_undo_keeps_the_replaced_files() {
+    let t = Case::new("no-undo");
+    ok(&t.install());
+    put(&t.app().join("report/docs/mine.txt"), "mine");
+    let before = files(&t.home);
+    fs::write(t.dir.join("archive/payload/bin/report"), "#!/bin/sh\necho new\n").unwrap();
+    let tools = t.dir.join("no-mv");
+    let mv = "#!/bin/sh\nc=$(($(cat \"$T/count\") + 1)); echo $c >\"$T/count\"\n[ $c -lt \"$N\" ] || exit 1\n\
+              exec /usr/bin/mv \"$@\"\n";
+    put(&tools.join("mv"), mv);
+    fs::set_permissions(tools.join("mv"), fs::Permissions::from_mode(0o755)).unwrap();
+    let (list, away) = (t.dir.join("archive/FILES"), t.dir.join("FILES"));
+    let mut kept = 0;
+    for n in 1.. {
+        fs::write(tools.join("count"), "0\n").unwrap();
+        let mut c = t.command(&t.script);
+        c.env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin", tools.display())).env("T", &tools).env("N", n.to_string());
+        let o = c.output().unwrap();
+        if o.status.success() {
+            break;
+        }
+        let err = String::from_utf8_lossy(&o.stderr).into_owned();
+        if err.contains("could not be undone") {
+            assert!(!err.contains("is undone") && t.app().join(".new-report/old").is_dir(), "{n}: {err}");
+            kept += 1;
+        } else {
+            assert_eq!(files(&t.home), before, "{n}: {err}");
+        }
+        fs::rename(&list, &away).unwrap();
+        assert_eq!(t.install().status.code(), Some(1));
+        fs::rename(&away, &list).unwrap();
+        assert_eq!(files(&t.home), before, "{n}");
+    }
+    assert!(kept > 5, "{kept}");
+}
+
+/// Links where the installer keeps its own files lead into files of somebody else.
+#[test]
+fn a_link_in_place_of_the_lock_or_the_work_folder_is_refused() {
+    let t = Case::new("own-links");
+    put(&t.home.join("precious/items"), "mine");
+    for name in [".lock-report", ".new-report"] {
+        for target in ["precious/items", "precious", "missing"] {
+            fs::create_dir_all(t.app()).unwrap();
+            symlink(t.home.join(target), t.app().join(name)).unwrap();
+            for script in [t.script.clone(), t.dir.join("archive/uninstall.sh")] {
+                let mut c = Command::new("timeout");
+                c.arg("10").arg(script).env_clear().env("HOME", &t.home).env("PATH", "/usr/bin:/bin:/usr/sbin");
+                let o = c.output().unwrap();
+                assert_eq!(o.status.code(), Some(1), "{name} {target}");
+                assert!(String::from_utf8_lossy(&o.stderr).contains("is a link"), "{name} {target}");
+                assert_eq!(fs::read_to_string(t.home.join("precious/items")).unwrap(), "mine");
+                assert!(!t.home.join("missing").exists());
+            }
+            fs::remove_file(t.app().join(name)).unwrap();
+        }
+    }
+    ok(&t.install());
+}
+
 /// The cleaning up after a complete upgrade is killed when it has deleted only the mark that says so.
 #[test]
 fn a_kill_while_cleaning_up_does_not_undo_the_upgrade() {

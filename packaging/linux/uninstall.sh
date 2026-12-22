@@ -19,7 +19,7 @@ trap 'exit 1' HUP INT TERM
 # An install that was interrupted: first back to what was installed before it.
 unfinished=no
 [ ! -d "$work" ] || unfinished=yes
-undo
+undo || fail "$(cannot_undo)"
 if [ ! -f "$receipt/files" ]; then
     [ "$unfinished" = yes ] || fail "@TITLE@ is not installed in $app"
     echo "Removed an unfinished install of @TITLE@. Projects and settings were not touched."

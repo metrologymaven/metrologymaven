@@ -44,22 +44,30 @@ case "$bin" in
 esac
 
 take_lock
+told=no
 finish() {
     code=$?
     set +e
     if [ -e "$work/done" ]; then
         # Installed, whatever went wrong after that.
         code=0
-    elif [ -d "$work" ]; then
-        echo "install.sh: the install failed and is undone" >&2
     fi
-    undo
+    unfinished=no
+    [ ! -d "$work" ] || [ "$code" -eq 0 ] || unfinished=yes
+    if undo; then
+        [ "$unfinished" = no ] || echo "install.sh: the install failed and is undone" >&2
+    elif [ "$code" -ne 0 ] && [ "$told" = no ]; then
+        echo "install.sh: $(cannot_undo)" >&2
+    fi
     leave
     exit "$code"
 }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM
-undo
+undo || {
+    told=yes
+    fail "$(cannot_undo)"
+}
 
 for f in "$here/payload/bin/$binary" "$here/FILES" "$here/uninstall.sh"; do
     [ -f "$f" ] || fail "the archive is incomplete: $f is missing"
@@ -86,7 +94,8 @@ if [ -n "$installed" ] && [ "$installed" != "$version" ] && [ "$downgrade" = no 
         fail "version $installed is installed, which is newer than $version; use --downgrade to replace it"
 fi
 
-# Prepare everything first, so that a full disk changes nothing.
+# Prepare everything first, so that a full disk changes nothing: from then on files only change their
+# names.
 mkdir "$work" "$work/put" "$work/sum" "$work/old" "$work/none"
 : >"$work/items"
 count=0
@@ -152,8 +161,11 @@ n=0
 while IFS= read -r to; do
     n=$((n + 1))
     if [ -e "$to" ] || [ -L "$to" ]; then
-        cp -Pp -- "$to" "$work/old/part"
-        mv -- "$work/old/part" "$work/old/$n"
+        # A second name for the file needs no room. On another file system it has to be a copy.
+        ln -P -- "$to" "$work/old/$n" 2>/dev/null || {
+            cp -Pp -- "$to" "$work/old/part"
+            mv -- "$work/old/part" "$work/old/$n"
+        }
     else
         : >"$work/none/$n"
     fi

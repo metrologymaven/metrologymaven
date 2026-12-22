@@ -29,6 +29,9 @@ work="$app/.new-@PACKAGE@"
 
 # Waits until no other install or removal of this package is at work.
 take_lock() {
+    for f in "$lock" "$work"; do
+        [ ! -L "$f" ] || fail "$f is a link and none of ours; move it away first"
+    done
     command -v flock >/dev/null || fail "the program flock is needed; it is part of util-linux"
     while :; do
         mkdir -p "$app"
@@ -62,7 +65,8 @@ what() {
     if [ -L "$1" ]; then
         printf 'link %s\n' "$(readlink -- "$1")"
     elif [ -f "$1" ]; then
-        printf 'file %s\n' "$(sha256sum <"$1")"
+        digest=$(sha256sum <"$1") || return 1
+        printf 'file %s\n' "$digest"
     elif [ -e "$1" ]; then
         echo other
     else
@@ -70,11 +74,11 @@ what() {
     fi
 }
 
-# Copies $1 to $2 in one step: there is always the old or the new file. The name in between is ours.
+# Moves $1 to $2, so that there is always the old or the new file there. Within a file system this needs
+# no room on the disk. From another one `mv` copies first; so it does that under the name in between,
+# which is ours.
 place() {
-    rm -f -- "$2.@PACKAGE@-new"
-    cp -Pp -- "$1" "$2.@PACKAGE@-new"
-    mv -f -- "$2.@PACKAGE@-new" "$2"
+    mv -f -- "$1" "$2.@PACKAGE@-new" && mv -f -- "$2.@PACKAGE@-new" "$2"
 }
 
 # Whether a folder between the program folder and a path in it is a link, which leads elsewhere, or no
@@ -94,29 +98,52 @@ moved() {
 }
 
 # Undoes an install that did not finish. What is not as the install left it belongs to the user by now
-# and stays.
+# and stays. Fails when a step does; then $work with the copies of the old files stays as well, and it
+# can be called again. No step may be left unchecked: `set -e` does not work in here.
 undo() {
     [ -d "$work" ] || return 0
     if [ ! -e "$work/done" ] && [ -f "$work/items" ]; then
         n=0
         while IFS= read -r to; do
             n=$((n + 1))
-            if [ -e "$work/old/$n" ] || [ -L "$work/old/$n" ] || [ -e "$work/none/$n" ]; then
-                ! moved "$to" || continue
-                rm -f -- "$to.@PACKAGE@-new"
-                now=$(what "$to")
-                [ "$now" = nothing ] || { [ -f "$work/sum/$n" ] && [ "$now" = "$(cat "$work/sum/$n")" ]; } || continue
-                if [ -e "$work/none/$n" ]; then
-                    rm -f -- "$to"
-                    [ "$(dirname -- "$to")" = "$bin" ] || prune "$(dirname -- "$to")"
+            ! moved "$to" || continue
+            new="$to.@PACKAGE@-new"
+            if [ -e "$work/old/$n" ] || [ -L "$work/old/$n" ]; then
+                rm -f -- "$new" || return 1
+                now=$(what "$to") || return 1
+                old=$(what "$work/old/$n") || return 1
+                # Nothing to do when it was not replaced yet.
+                if [ "$now" != "$old" ] && { [ "$now" = nothing ] || is_ours "$now" "$n"; }; then
+                    mkdir -p "$(dirname -- "$to")" && place "$work/old/$n" "$to" || return 1
+                fi
+            elif [ -e "$work/none/$n" ]; then
+                rm -f -- "$new" || return 1
+                now=$(what "$to") || return 1
+                if is_ours "$now" "$n"; then
+                    rm -f -- "$to" || return 1
+                fi
+                [ "$(dirname -- "$to")" = "$bin" ] || prune "$(dirname -- "$to")"
+            elif [ -e "$new" ] || [ -L "$new" ]; then
+                # An undo that was killed between the two steps of `place`.
+                now=$(what "$to") || return 1
+                if [ "$now" = nothing ] || is_ours "$now" "$n"; then
+                    mv -f -- "$new" "$to" || return 1
                 else
-                    mkdir -p "$(dirname -- "$to")"
-                    place "$work/old/$n" "$to"
+                    rm -f -- "$new" || return 1
                 fi
             fi
-        done <"$work/items"
+        done <"$work/items" || return 1
     fi
     # The list first: without it a folder that was only half deleted means nothing.
-    rm -f -- "$work/items"
-    rm -rf -- "$work"
+    rm -f -- "$work/items" && rm -rf -- "$work"
+}
+# is_ours <what is there> <line>: whether it is the file that the install put there.
+is_ours() {
+    [ -f "$work/sum/$2" ] || return 1
+    put=$(cat "$work/sum/$2") || return 1
+    [ "$1" = "$put" ]
+}
+cannot_undo() {
+    echo "an install that did not finish could not be undone. The files it replaced are kept in $work/old;" \
+        "see that the folders can be written and run this again"
 }
