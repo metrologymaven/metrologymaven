@@ -31,14 +31,20 @@
 //! 7. **Result** (REQ-003). Centre, radii and width of the certificate's recomputed vertex, the mean
 //!    sphere as the feature, residuals `rho_i - r_mid`. A point outside the zone by more than
 //!    [`SIDE_TOL`] is `SideViolation`.
-//! 8. **Flag** (REQ-001). `local_optimum_only` when the certified starts disagree beyond
-//!    [`AGREE_TOL`] or a start converged without a certificate. The certificate proves a strict local
-//!    minimum; agreement of the starts is evidence of a global one, not a proof. The [`Fit`] trait
-//!    refuses a flagged fit ([`FitError::FlaggedFit`]).
+//! 8. **Global proof** (`global`). A search over the centres within a radius of the least-squares one
+//!    for a zone narrower by more than [`GAP`] of the width, which is the `gap` of the result. Agreement
+//!    of the starts would be evidence only. `local_optimum_only` is set when the search finds a better
+//!    centre that rule 9 cannot use, or ends at its limits; the [`Fit`] trait refuses such a fit
+//!    ([`FitError::FlaggedFit`]).
+//! 9. **Without a vertex.** Form below about a millionth of the radius, or even and symmetric points, give
+//!    no certified start, or one that leaves a point outside. The zone is then that of `radial` from
+//!    the least-squares centre, without a certificate, on the proof of rule 8 alone. A better centre
+//!    found there starts it again, at most [`MAX_RESCUES`] times.
 //!
 //! D0 for a seed, KNP-1: single thread, no FMA, no `f64::min`/`max`, no hashing.
 
 mod coverage;
+mod global;
 mod problem;
 
 use core::cmp::Ordering;
@@ -46,8 +52,8 @@ use core::cmp::Ordering;
 use fid_kci::AlgorithmId;
 use fid_num::{f, red, NumError};
 use fid_solv::cert::{CertError, CertKind, Certificate, Certified, RowLabel};
-use fid_solv::mstart::{self, MultiStartError, StartError, StartSpec, StartSummary, MAX_STARTS};
-use fid_solv::seq::{self, SeqConfig, SolverError};
+use fid_solv::mstart::{self, MultiStartError, StartSpec, StartSummary, MAX_STARTS};
+use fid_solv::seq::{self, SeqConfig};
 use fid_types::Determinism;
 
 use crate::contract::{
@@ -55,6 +61,8 @@ use crate::contract::{
     PointsView, Primitive, StopReason, ValueType, Weights, V3,
 };
 use crate::ls_rnd::SphereLs;
+use crate::mcc_cyl::CrossOutcome;
+use crate::radial::{Goal, Radial, Shape, Span};
 use problem::MzSphereProblem;
 
 /// Algorithm version of `fit.sphere.mz`.
@@ -77,6 +85,10 @@ pub const WORKING_ALL: usize = 1024;
 pub const WORKING_ADD: usize = 64;
 /// Largest working set: the conic solver takes 20 000 columns, two rows per point.
 pub const WORKING_CAP: usize = 8192;
+/// The `gap` that rule 8 proves, as a fraction of the width.
+pub const GAP: f64 = 0.01;
+/// Most better centres that are followed (rule 9).
+pub const MAX_RESCUES: usize = 8;
 /// Most rounds (rule 6).
 pub const MAX_ROUNDS: usize = 64;
 
@@ -116,9 +128,10 @@ pub struct MzSphere {
     /// The certified active set: point and side (0 outer, 1 inner), ascending; empty for an exact
     /// sphere.
     pub critical_points: Vec<RowLabel>,
-    /// `None` for an exact sphere (rule 4).
+    /// `None` for an exact sphere (rule 4) and for a zone of rule 9.
     pub certificate: Option<Certificate>,
-    /// The bound of the width that the certificate proves, metres.
+    /// How far the width can be above the smallest one near this centre, metres (rule 8); 0 for an exact
+    /// sphere, and no bound of a flagged fit.
     pub gap: f64,
     pub local_optimum_only: bool,
     /// Starts run and starts that gave no certified result.
@@ -219,8 +232,26 @@ fn centre_of(p: &[f64]) -> Result<V3, FitError> {
     }
 }
 
-/// The certified start that is selected, the flag of rule 8, and the number of failed starts.
-type Solved = (Certified, bool, u32);
+/// A zone: its centre and radii in scaled units, its deciding points, and what stands for it.
+struct Zone {
+    c: V3,
+    ro: f64,
+    ri: f64,
+    width: f64,
+    outer: Vec<u32>,
+    inner: Vec<u32>,
+    certified: Option<Box<Certified>>,
+    failed: u32,
+}
+
+/// Rule 9 from the centre `from`.
+fn uncertified(q: &[f64], from: V3, failed: u32) -> Result<Zone, FitError> {
+    let fit = Radial { shape: Shape::Ball { q, dim: 3 }, goal: Goal::Zone, region: None };
+    let b = fit.best(&from)?;
+    let Span { hi, lo } = b.span;
+    let (c, width) = (centre_of(&b.x)?, hi - lo);
+    Ok(Zone { c, ro: hi, ri: lo, width, outer: b.outer, inner: b.inner, certified: None, failed })
+}
 
 /// Rules 5 and 6.
 fn solve(
@@ -230,7 +261,7 @@ fn solve(
     spread: (f64, f64),
     seed: u64,
     extra: &MzSphereParams,
-) -> Result<Solved, FitError> {
+) -> Result<Zone, FitError> {
     let n = q.len() / 3;
     let (hi, lo) = spread;
     let mut data_scale = hi;
@@ -273,16 +304,13 @@ fn solve(
         for s in &centres {
             starts.push(prob.lift(centre_of(s)?).map_err(cert_err)?);
         }
-        let out = match mstart::run_listed(&starts, &spec.tolerances, |start| {
+        let out = match mstart::run_listed::<_, seq::SolverError, _>(&starts, &spec.tolerances, |start| {
             let o = seq::solve(&prob, start, &extra.seq)?;
             let (value, params) = (o.certified.value(), o.certified.params().to_vec());
             Ok((o.certified, value, params))
         }) {
             Ok(o) => o,
-            Err(MultiStartError::AllFailed(errs)) => {
-                let cause = errs.first().map_or("no_starts", seq_cause);
-                return Err(FitError::SeqFailed { cause, starts: extra.starts });
-            }
+            Err(MultiStartError::AllFailed(_)) => return uncertified(q, c0, extra.starts),
             Err(MultiStartError::InvalidSpec(_)) => return Err(bad_spec()),
         };
         let before = idx.len();
@@ -301,19 +329,24 @@ fn solve(
             continue;
         }
         let failed = out.per_start.iter().filter(|s| matches!(s, StartSummary::Failed(_))).count() as u32;
-        let uncertified =
-            out.per_start.iter().any(|s| matches!(s, StartSummary::Failed(StartError::Solver(e)) if e.converged));
-        return Ok((out.best, out.local_optimum_only || uncertified, failed));
+        let &[x, y, z, ro, ri] = out.best.params() else { return Err(num("param_count")) };
+        let (r, _, _) = radii(q, [x, y, z])?;
+        let mut outside = 0.0;
+        for x in r {
+            outside = f::total_max(outside, f::total_max(x - ro, ri - x)?)?;
+        }
+        if outside > 64.0 * f64::EPSILON * ro {
+            return uncertified(q, [x, y, z], failed);
+        }
+        let of = |side| {
+            let active = out.best.certificate().active_set();
+            active.iter().filter(move |l| l.side == side).map(|l| l.point).collect()
+        };
+        let (outer, inner) = (of(0), of(1));
+        let width = out.best.value();
+        return Ok(Zone { c: [x, y, z], ro, ri, width, outer, inner, certified: Some(Box::new(out.best)), failed });
     }
     Err(num("working_set_limit"))
-}
-
-fn seq_cause(e: &StartError<SolverError>) -> &'static str {
-    match e {
-        StartError::Solver(s) => s.cause.code(),
-        StartError::Numeric(_) => "numeric",
-        StartError::ParamLength { .. } => "param_length",
-    }
 }
 
 /// The minimum-zone sphere with its record.
@@ -345,14 +378,42 @@ pub fn fit_mz_sphere(
     let (_, hi, lo) = radii(q, c0)?;
 
     let exact = c.len() < 5 || hi - lo <= EXACT_REL * r_ls;
-    let solved = if exact { None } else { Some(solve(q, c0, r_ls, (hi, lo), seed.unwrap_or(DEFAULT_SEED), extra)?) };
-    let (centre, ro, ri, value, flag, failed_starts) = match &solved {
-        None => (c0, hi, lo, hi - lo, false, 0),
-        Some((cert, flag, failed)) => {
-            let &[x, y, z, ro, ri] = cert.params() else { return Err(num("param_count")) };
-            ([x, y, z], ro, ri, cert.value(), *flag, *failed)
-        }
+    let mut zone = Zone {
+        c: c0,
+        ro: hi,
+        ri: lo,
+        width: hi - lo,
+        outer: Vec::new(),
+        inner: Vec::new(),
+        certified: None,
+        failed: 0,
     };
+    let (mut flag, mut tol) = (false, 0.0);
+    if !exact {
+        zone = solve(q, c0, r_ls, (hi, lo), seed.unwrap_or(DEFAULT_SEED), extra)?;
+        // Rule 8, and rule 9 from every better centre.
+        for _ in 0..=MAX_RESCUES {
+            tol = GAP * zone.width;
+            let s = global::search(&global::Claim {
+                q,
+                c: zone.c,
+                outer: &zone.outer,
+                inner: &zone.inner,
+                width: zone.width,
+                tol,
+                start: c0,
+                reach: r_ls,
+            })?;
+            flag = s.outcome != CrossOutcome::Passed;
+            let Some(better) = s.better else { break };
+            let next = uncertified(q, better, zone.failed)?;
+            if next.width >= zone.width {
+                break;
+            }
+            zone = next;
+        }
+    }
+    let Zone { c: centre, ro, ri, width: value, outer, inner, certified, failed: failed_starts } = zone;
     let mid = 0.5 * (ro + ri);
     let (r, _, _) = radii(q, centre)?;
     let mut residuals = alloc(r.len())?;
@@ -363,15 +424,13 @@ pub fn fit_mz_sphere(
         }
         residuals.push(map.inverse_length(x - mid)?);
     }
-    let mut certificate = solved.map(|(cert, ..)| cert.into_certificate());
-    let (mut critical_points, mut gap) = (Vec::new(), 0.0);
-    if let Some(cert) = &mut certificate {
-        if flag && !cert.flags().local_optimum_only {
-            cert.set_local_optimum_only().map_err(|_| num("cert_flag"))?;
-        }
-        critical_points = cert.active_set().to_vec();
-        gap = map.inverse_length(cert.value_bound())?;
+    let mut certificate = certified.map(|c| c.into_certificate());
+    if let Some(cert) = certificate.as_mut().filter(|c| flag && !c.flags().local_optimum_only) {
+        cert.set_local_optimum_only().map_err(|_| num("cert_flag"))?;
     }
+    let row = |side| move |&point: &u32| RowLabel { point, side };
+    let mut critical_points: Vec<RowLabel> = outer.iter().map(row(0)).chain(inner.iter().map(row(1))).collect();
+    critical_points.sort_unstable();
     Ok(MzSphere {
         algorithm: algorithm(),
         feature: map.inverse_feature(&FittedFeature::Sphere { c: centre, r: mid })?.canonical()?,
@@ -381,7 +440,7 @@ pub fn fit_mz_sphere(
         residuals,
         critical_points,
         certificate,
-        gap,
+        gap: map.inverse_length(tol)?,
         local_optimum_only: flag,
         starts: if exact { 0 } else { extra.starts },
         failed_starts,
@@ -393,10 +452,11 @@ pub fn to_fit_result(m: MzSphere) -> Result<FitResult, FitError> {
     if m.local_optimum_only {
         return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 });
     }
-    let (cond, stop) =
-        m.certificate.as_ref().map_or((0.0, StopReason::ClosedForm), |c| (c.cond(), StopReason::Exchange));
+    let cond = m.certificate.as_ref().map_or(0.0, Certificate::cond);
+    let exact = m.critical_points.is_empty();
+    let stop = if exact { StopReason::ClosedForm } else { StopReason::Exchange };
     let diagnostics = FitDiagnostics { grad_norm: 0.0, rank: 5, cond, iterations: 0, stop };
-    let cert = m.certificate.is_some().then(|| {
+    let cert = (!exact).then(|| {
         let mut support: Vec<usize> = m.critical_points.iter().map(|l| l.point as usize).collect();
         support.sort_unstable();
         support.dedup();

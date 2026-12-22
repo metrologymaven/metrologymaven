@@ -15,15 +15,15 @@
 
 use fid_num::f::{total_max, total_min};
 use fid_num::la::Mat;
-use fid_num::{red, NumError};
+use fid_num::NumError;
 use fid_solv::cert::recomp::{ActiveSetProblem, Interval};
 use fid_solv::cert::{CertError, RowLabel};
 use fid_solv::conic::{Cone, ConicProblem, ConicProblemBuilder, Csc};
 use fid_solv::nlls::{self, NllsConfig, NllsProblem};
 use fid_solv::seq::LinearisableProblem;
 
-use crate::contract::V3;
 use crate::mic_tr::DIRS2;
+use crate::radial::Cloud;
 
 /// Parameters.
 pub(super) const NP: usize = 5;
@@ -40,64 +40,6 @@ fn num(e: NumError) -> CertError {
 
 fn ip(x: f64) -> Result<Interval, CertError> {
     Interval::point(x)
-}
-
-/// The distance of a point from an axis, the place of its foot and the direction to it.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Foot {
-    pub rho: f64,
-    pub s: f64,
-    /// The first two components of `u`.
-    pub u: [f64; 2],
-}
-
-impl Foot {
-    /// The gradient of `-rho` in the four crossings.
-    pub fn grad(&self) -> [f64; 4] {
-        let ([x, y], s) = (self.u, self.s);
-        [(1.0 - s) * x, (1.0 - s) * y, s * x, s * y]
-    }
-}
-
-/// The points in the frame of the start axis, and the half length `h`.
-#[derive(Debug, Clone)]
-pub(super) struct Cloud {
-    pub l: Vec<f64>,
-    pub h: f64,
-}
-
-impl Cloud {
-    pub fn n(&self) -> usize {
-        self.l.len() / 3
-    }
-
-    pub fn point(&self, i: usize) -> Option<V3> {
-        self.l.get(3 * i..3 * i + 3).map(|s| [s[0], s[1], s[2]])
-    }
-
-    /// The axis of the crossings `x`: `X1` and `D`.
-    fn axis(&self, x: &[f64; 4]) -> (V3, V3) {
-        ([x[0], x[1], -self.h], [x[2] - x[0], x[3] - x[1], 2.0 * self.h])
-    }
-
-    pub fn foot(&self, i: usize, x: &[f64; 4]) -> Result<Foot, NumError> {
-        let dom = |detail| NumError::Domain { op: "fit.mic_cyl", detail };
-        let p = self.point(i).ok_or(dom("point_index"))?;
-        let (x1, d) = self.axis(x);
-        let w = [p[0] - x1[0], p[1] - x1[1], p[2] - x1[2]];
-        let s = red::dot(&w, &d)? / red::sum_sq(&d)?;
-        let perp = [w[0] - s * d[0], w[1] - s * d[1], w[2] - s * d[2]];
-        let rho = red::norm2(&perp)?;
-        if rho.is_nan() || rho <= 0.0 {
-            return Err(dom("point_on_axis"));
-        }
-        Ok(Foot { rho, s, u: [perp[0] / rho, perp[1] / rho] })
-    }
-
-    /// Every distance from the axis.
-    pub fn distances(&self, x: &[f64; 4]) -> Result<Vec<f64>, NumError> {
-        (0..self.n()).map(|i| Ok(self.foot(i, x)?.rho)).collect()
-    }
 }
 
 #[derive(Debug, Clone, Copy)]

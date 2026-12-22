@@ -33,12 +33,13 @@
 //!    fails `TrustRegion::check_boundary`, is [`FitError::UnboundedEnvelope`].
 //! 8. **Result** (REQ-002). The contacts are the points of the active set, five of them; the radius is
 //!    recomputed as their least distance from the certified axis; a point inside by more than
-//!    [`INSIDE_TOL`] is `SideViolation`. When no start is certified, as with even or symmetric points,
-//!    the axis comes from the contacts that the solver found (`ties`): there is no certificate, the
+//!    [`INSIDE_TOL`] is `SideViolation`. When no start is certified, or the vertex leaves a point inside, as with form below a millionth of the
+//!    size or with even or symmetric points, the axis is that of `radial`: there is no certificate, the
 //!    contacts are at most 16 of the points at the radius, and the fit stands only if rule 9 proves
 //!    it (else `SeqFailed`).
 //! 9. **Global proof** (`global`). `passed` when no axis in the region has an empty cylinder larger by
-//!    more than `CROSS_TOL` times the radius plus the certificate's bound. A better axis joins the
+//!    more than `CROSS_TOL` times the radius plus the certificate's bound; where that takes too long,
+//!    by more than [`FORM_TOL`] of the form. The tolerance used is the `gap` of the result. A better axis joins the
 //!    starts and rules 5 to 9 run again, at most [`MAX_RESCUES`] times. Unless it passed,
 //!    `local_optimum_only` is set.
 //! 10. **Trait.** [`Fit::fit`] refuses a flagged fit ([`FitError::FlaggedFit`]).
@@ -47,7 +48,6 @@
 
 mod global;
 mod problem;
-mod ties;
 
 pub use crate::mcc_cyl::{CrossOutcome, Optimality};
 pub use crate::mic_cirsph::{MicParams, INSIDE_TOL};
@@ -55,8 +55,8 @@ pub use crate::mic_cirsph::{MicParams, INSIDE_TOL};
 use core::cmp::Ordering;
 
 use fid_kci::AlgorithmId;
-use fid_num::{f, red, NumError};
-use fid_solv::cert::{CertError, Certificate, Certified, RowLabel};
+use fid_num::{f, NumError};
+use fid_solv::cert::{CertError, Certificate, Certified};
 use fid_solv::mstart::{self, MultiStartError, StartError, StartSpec, StartSummary};
 use fid_solv::seq::{self, SolverError};
 use fid_types::Determinism;
@@ -68,8 +68,9 @@ use crate::contract::{
 use crate::ls_lin::projection_frame;
 use crate::mic_cirsph::{fit_mic_circle2d, CROSS_TOL, MAX_RESCUES};
 use crate::mic_tr::TrustRegion;
+use crate::radial::{AxisFrame, Cloud, Found, Goal, Radial, Region, Shape};
 use crate::{ls_cyl, mic_tr};
-use problem::{split, Cloud, MicCyl, NP};
+use problem::{split, MicCyl, NP};
 
 /// Algorithm version of `fit.cylinder.mi`.
 pub const VERSION: (u32, u32, u32) = (1, 0, 0);
@@ -87,6 +88,8 @@ pub const WORKING_ALL: usize = 512;
 pub const WORKING_ADD: usize = 64;
 /// Largest working set.
 pub const WORKING_CAP: usize = 16_384;
+/// The wider tolerance of rule 9, as a fraction of the form: the spread of the distances.
+pub const FORM_TOL: f64 = 0.01;
 /// Most rounds (rule 6).
 pub const MAX_ROUNDS: usize = 64;
 
@@ -121,8 +124,8 @@ pub struct MicCylinder {
     pub max_violation: f64,
     /// The certificate of the vertex; `None` when the contacts are not one (rule 8).
     pub certificate: Option<Certificate>,
-    /// The proven bound of the radius below the optimum over the region, metres: that of the
-    /// certificate, and without one the tolerance of rule 9.
+    /// How far the radius can be below the largest one in the region, metres: the tolerance with which
+    /// rule 9 proved it, or the certificate's bound of a flagged fit.
     pub gap: f64,
     pub optimality: Optimality,
     /// The certified starts agree within [`AGREE_TOL`].
@@ -226,15 +229,15 @@ fn fixed(
     let (o, e1, e2) = projection_frame(&p)?;
     let at = [0, 1, 2].map(|k| o[k] + (u * e1[k] + v * e2[k]));
     let feature = FittedFeature::Cylinder { p: at, d, r }.canonical()?;
-    let (failed, gap) = (failures(&m.per_start), circle_gap(pts, &p, &m.certificate)?);
+    let failed = failures(&m.per_start);
     Ok(MicCylinder {
         algorithm: algorithm(),
         feature,
         residuals: m.residuals,
         contacts: m.contacts,
         max_violation: m.max_violation,
-        certificate: Some(m.certificate),
-        gap,
+        certificate: m.certificate,
+        gap: m.gap,
         optimality: m.optimality,
         agreement: m.agreement,
         local_optimum_only: m.local_optimum_only,
@@ -255,44 +258,12 @@ fn failures<E>(per_start: &[StartSummary<E>]) -> u32 {
     per_start.iter().filter(|s| matches!(s, StartSummary::Failed(_))).count() as u32
 }
 
-/// The value bound of the circle's certificate in metres: its scale is that of the projected points.
-fn circle_gap(pts: &PointsView<'_>, p: &FitParams, cert: &Certificate) -> Result<f64, FitError> {
-    let buf = crate::mcc_cvx::project(pts, p)?;
-    Centred::new(&PointsView::new(&buf, None)?)?.map().inverse_length(cert.value_bound())
-}
-
-/// The frame of the start axis in scaled units (rule 4).
-struct Frame {
-    /// The point of the axis half-way between the first and the last point.
-    mid: V3,
-    a: V3,
-    e1: V3,
-    e2: V3,
-}
-
-impl Frame {
-    fn out(&self, x: f64, y: f64, z: f64) -> V3 {
-        [0, 1, 2].map(|k| self.mid[k] + ((x * self.e1[k] + y * self.e2[k]) + z * self.a[k]))
-    }
-}
-
 /// Rule 4: the points in the frame of the region's axis.
-fn local(q: &[f64], tr: &TrustRegion) -> Result<(Frame, Cloud), FitError> {
-    let (Some(a), rows, p0) = (tr.axis(), tr.rows()?, tr.centre()) else { return Err(num("region_axis")) };
+fn local(q: &[f64], tr: &TrustRegion) -> Result<(AxisFrame, Cloud), FitError> {
+    let (Some(a), rows) = (tr.axis(), tr.rows()?) else { return Err(num("region_axis")) };
     // Facet k has the normal cos(k pi / 16) e1 + sin(k pi / 16) e2.
     let (Some(&e1), Some(&e2)) = (rows.a.first(), rows.a.get(8)) else { return Err(num("region_rows")) };
-    let (mut l, mut lo, mut hi) = (alloc(q.len())?, f64::INFINITY, f64::NEG_INFINITY);
-    for x in q.chunks_exact(3) {
-        let w = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
-        let z = red::dot(&w, &a)?;
-        lo = f::total_min(lo, z)?;
-        hi = f::total_max(hi, z)?;
-        l.extend([red::dot(&w, &e1)?, red::dot(&w, &e2)?, z]);
-    }
-    let z0 = lo + 0.5 * (hi - lo);
-    l.chunks_exact_mut(3).for_each(|x| x[2] -= z0);
-    let mid = [0, 1, 2].map(|k| p0[k] + z0 * a[k]);
-    Ok((Frame { mid, a, e1, e2 }, Cloud { l, h: 0.5 * (hi - lo) }))
+    Cloud::about(q, (tr.centre(), a), (e1, e2))
 }
 
 /// The at most [`WORKING_ADD`] points nearest to the axis `x` within `lim`, but not those of `known`.
@@ -306,7 +277,7 @@ fn nearest(d: &[f64], lim: f64, known: &[u32], into: &mut Vec<u32>) {
 /// A vertex, or an axis that needs the proof.
 enum Best {
     Certified(Box<Certified>),
-    Tied([f64; 4], &'static str),
+    Found(Box<Found>, &'static str),
 }
 
 struct Solved {
@@ -338,12 +309,10 @@ fn solve(prob: &mut MicCyl<'_>, at: &[[f64; 4]], mic: &MicParams) -> Result<Solv
             Ok(o) => o,
             Err(MultiStartError::AllFailed(errs)) => {
                 let cause = errs.first().map_or("no_starts", seq_cause);
-                let sets: Vec<_> = errs.iter().filter_map(rows_of).collect();
-                // The axis of `ties` is compared with every point, so the working set is no matter.
-                let best = match ties::best_axis(prob, &sets)? {
-                    Some((x, _)) => Best::Tied(x, cause),
-                    None => return Err(FitError::SeqFailed { cause, starts: starts.len() as u32 }),
+                let Some(best) = found(prob, at, mic.starts)? else {
+                    return Err(FitError::SeqFailed { cause, starts: starts.len() as u32 });
                 };
+                let best = Best::Found(Box::new(best), cause);
                 return Ok(Solved { best, agreement: false, failed: starts.len() as u32 });
             }
             Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "start_spec" }),
@@ -368,20 +337,27 @@ fn solve(prob: &mut MicCyl<'_>, at: &[[f64; 4]], mic: &MicParams) -> Result<Solv
     Err(num("working_set_limit"))
 }
 
-/// The rows that were active when a start failed.
-fn rows_of(e: &StartError<SolverError>) -> Option<Vec<RowLabel>> {
-    match e {
-        StartError::Solver(s) => Some(s.active_set.clone()),
-        _ => None,
-    }
-}
-
 fn seq_cause(e: &StartError<SolverError>) -> &'static str {
     match e {
         StartError::Solver(s) => s.cause.code(),
         StartError::Numeric(_) => "numeric",
         StartError::ParamLength { .. } => "param_length",
     }
+}
+
+/// The axis of `radial` from the first start and from those that rule 9 added; the others are of no use
+/// without a vertex.
+fn found(prob: &MicCyl<'_>, at: &[[f64; 4]], starts: u32) -> Result<Option<Found>, FitError> {
+    let region = Some(Region { centre: [0.0; 3], inradius: prob.inradius });
+    let fit = Radial { shape: Shape::Axis(prob.cloud), goal: Goal::Inner, region };
+    let mut best: Option<Found> = None;
+    for (_, x) in at.iter().enumerate().filter(|(i, _)| *i == 0 || *i >= starts as usize) {
+        let f = fit.best(x)?;
+        if best.as_ref().is_none_or(|b| f.span.lo > b.span.lo) {
+            best = Some(f);
+        }
+    }
+    Ok(best)
 }
 
 /// Rules 3 to 9.
@@ -448,9 +424,14 @@ fn free(
     }
 
     let mut rescues = 0;
+    let mut vertex = true;
     loop {
-        let s = solve(&mut prob, &at, mic)?;
-        let tie_tol = 64.0 * f64::EPSILON * (data_scale + cloud.h);
+        let s = if vertex {
+            solve(&mut prob, &at, mic)?
+        } else {
+            let f = found(&prob, &at, mic.starts)?.ok_or(num("no_starts"))?;
+            Solved { best: Best::Found(Box::new(f), "side_violation"), agreement: false, failed: 0 }
+        };
         let (x, mut contacts, on_facet, bound) = match &s.best {
             Best::Certified(b) => {
                 let active = b.certificate().active_set();
@@ -458,9 +439,9 @@ fn free(
                 let on_facet = points.len() < active.len();
                 (split(b.params()).map_err(cert_err)?.0, points, on_facet, b.certificate().value_bound())
             }
-            Best::Tied(x, _) => {
-                let r = prob.nearest(x).map_err(cert_err)?;
-                (*x, ties::contacts(&prob, x, r, tie_tol)?, false, tie_tol)
+            Best::Found(f, _) => {
+                let x = <[f64; 4]>::try_from(f.x.as_slice()).map_err(|_| num("param_count"))?;
+                (x, f.inner.clone(), false, 0.0)
             }
         };
         contacts.sort_unstable();
@@ -491,12 +472,19 @@ fn free(
             residuals.push(e);
         }
         if f::total_cmp(worst.1, INSIDE_TOL)? == Ordering::Greater {
+            if vertex {
+                vertex = false;
+                continue;
+            }
             return Err(FitError::SideViolation { index: worst.0, violation: worst.1 });
         }
 
         // Rule 9.
-        let tol = CROSS_TOL * rad + bound;
-        let proof = global::search(&global::Claim {
+        let mut far = 0.0;
+        for &d in &dist {
+            far = f::total_max(far, d)?;
+        }
+        let claim = |tol: f64, cells: u32| global::Claim {
             cloud: &cloud,
             x,
             r: rad,
@@ -504,7 +492,19 @@ fn free(
             radius: tr_s.radius_m(),
             inradius: tr_s.inradius_m(),
             tol,
-        })?;
+            cells,
+        };
+        let (mut tol, mut proof) = (CROSS_TOL * rad + bound, None);
+        let form = FORM_TOL * (far - rad);
+        for (t, cells) in [(tol, global::FIRST_CELLS), (f::total_max(tol, form)?, global::MAX_CELLS)] {
+            let p = global::search(&claim(t, cells))?;
+            let open = p.outcome == CrossOutcome::Inconclusive;
+            (tol, proof) = (t, Some(p));
+            if !open {
+                break;
+            }
+        }
+        let Some(proof) = proof else { return Err(num("proof")) };
         if let Some(better) = proof.better.filter(|_| rescues < MAX_RESCUES) {
             rescues += 1;
             at.push(better);
@@ -513,9 +513,9 @@ fn free(
         let passed = proof.outcome == CrossOutcome::Passed;
         let flagged = !passed || ls_flagged;
         let (mut certificate, gap) = match s.best {
-            Best::Certified(b) => (Some(b.into_certificate()), bound),
-            Best::Tied(_, cause) if !passed => return Err(FitError::SeqFailed { cause, starts: at.len() as u32 }),
-            Best::Tied(..) => (None, tol),
+            Best::Certified(b) => (Some(b.into_certificate()), if passed { tol } else { bound }),
+            Best::Found(_, cause) if !passed => return Err(FitError::SeqFailed { cause, starts: at.len() as u32 }),
+            Best::Found(..) => (None, tol),
         };
         if let Some(c) = certificate.as_mut().filter(|c| flagged && !c.flags().local_optimum_only) {
             c.set_local_optimum_only().map_err(|_| num("cert_flag"))?;

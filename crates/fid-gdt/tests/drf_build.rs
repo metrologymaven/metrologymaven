@@ -908,6 +908,24 @@ fn every_axis_precedence_matches_its_reference() {
     }
 }
 
+/// An oval boss is a datum, alone and after A: its envelope rests on two or four points, which is no
+/// vertex to certify, and the global cross-check or the duality gap proves it instead.
+#[test]
+fn an_oval_boss_is_a_datum() {
+    let w = cyl_world();
+    let mut store = DrfStore::new();
+    for (datums, case, checked) in [(&["O"][..], "o_oval", true), (&["A", "O"][..], "a_o_oval", false)] {
+        let d = doc(&w.build(&mut store, H, datums, false).unwrap());
+        let rows = arr(&obj(&d)["datums"]).to_vec();
+        let boss = obj(rows.last().unwrap());
+        let fit = obj(&boss["fit"]);
+        assert!((unhex(&boss["radius"]) - 0.00502).abs() < TOL, "{case}");
+        assert_eq!(fit["local_optimum_only"], CValue::Bool(false), "{case}");
+        assert_eq!(fit["cross_check"] != CValue::Null, checked, "{case}");
+        assert!(!arr(&fit["contacts"]).is_empty(), "{case}");
+    }
+}
+
 /// Seeded faults, wrong datum precedence involving cylinders: A|B against B|A, and A|B|C
 /// against A|C|B; each order builds its own reference frame, and the frames differ.
 #[test]
@@ -933,9 +951,8 @@ fn seeded_fault_wrong_precedence_with_cylinders() {
 }
 
 /// The cylindrical refusals, typed, storing and journaling nothing: a bore (its simulator,
-/// the maximum inscribed cylinder, is not built), an oval boss (the envelope fails closed), a
-/// cylinder lying along A (an orientation the envelope cannot hold), an oblique one, and a
-/// third datum parallel to the first.
+/// the maximum inscribed cylinder, is not built), a cylinder lying along A (an orientation the
+/// envelope cannot hold), an oblique one, and a third datum parallel to the first.
 #[test]
 fn cylindrical_refusals_are_typed_and_journal_nothing() {
     let w = cyl_world();
@@ -943,8 +960,6 @@ fn cylindrical_refusals_are_typed_and_journal_nothing() {
     for (datums, case) in [
         (&["H"][..], "h_internal"),
         (&["A", "H"][..], "a_h_internal"),
-        (&["O"][..], "o_oval"),
-        (&["A", "O"][..], "a_o_oval"),
         (&["A", "L"][..], "a_l_lying"),
         (&["A", "K"][..], "a_k_oblique"),
         (&["A", "B", "E"][..], "abe_parallel"),

@@ -153,9 +153,14 @@ fn close(a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
 fn check_ok(c: &Case, m: &MeasuredDrf) {
     let e = obj(&c.expect);
     let drf = m.drf();
-    assert!(close(drf.origin(), v3(&e["origin"]), TOL), "{}: origin {:?}", c.name, drf.origin());
+    // The free axis of an oval boss rests on two opposite pairs. Rounding the points to `f64` leaves the
+    // pairs' diameters unequal by some 1e-17 m, so the axis can pass beside the middle of the shorter
+    // one by sqrt(2 r delta), 5e-10 m, at no cost in radius: every axis that close is the envelope's. The
+    // pairs are 10 mm apart, which makes that a tilt of 1e-7.
+    let (place, tilt) = if c.name == "o_oval" { (1e-9, 2e-7) } else { (TOL, TOL) };
+    assert!(close(drf.origin(), v3(&e["origin"]), place), "{}: origin {:?}", c.name, drf.origin());
     for (k, ax) in arr(&e["axes"]).iter().enumerate() {
-        assert!(close(drf.axes()[k], v3(ax), TOL), "{}: axis {k} {:?}", c.name, drf.axes()[k]);
+        assert!(close(drf.axes()[k], v3(ax), tilt), "{}: axis {k} {:?}", c.name, drf.axes()[k]);
     }
     let dofs = arr(&e["dofs"]);
     assert_eq!(drf.datums().len(), dofs.len(), "{}", c.name);
@@ -180,16 +185,21 @@ fn check_ok(c: &Case, m: &MeasuredDrf) {
             "cylinder" => {
                 assert_eq!(row.kind, DatumKind::Axis);
                 assert_eq!(row.alg.as_str(), mcc_algorithm_id());
-                assert_eq!(ev.contacts, ints(&r["contacts"]), "{}: contacts {k}", c.name);
-                assert!(ev.certificate.is_some(), "{}: certified", c.name);
+                if c.name == "a_o_oval" {
+                    // The two opposite pairs coincide along A's normal: which one is named is rounding.
+                    assert!([[0, 1], [2, 3]].iter().any(|p| ev.contacts == p), "{}: {:?}", c.name, ev.contacts);
+                } else {
+                    assert_eq!(ev.contacts, ints(&r["contacts"]), "{}: contacts {k}", c.name);
+                }
+                assert_eq!(ev.certificate.is_some(), c.datums[k].label != "O", "{}: certified", c.name);
                 assert_eq!(ev.seed, Some(MCC_SEED));
                 assert!(ev.max_violation <= fid_fit::mcc_cyl::INSIDE_TOL);
                 let free = ev.orientation.as_str() == "free";
                 assert_eq!(ev.cross_check, free.then_some("passed"), "{}", c.name);
                 assert_eq!(ev.cross_check_work.is_some(), free, "{}", c.name);
                 let SimGeometry::Axis { point, direction } = sim.geometry else { panic!("{}: axis", c.name) };
-                assert!(close(direction, v3(&r["direction"]), TOL), "{}: direction {k} {direction:?}", c.name);
-                assert!(close(point, v3(&r["point"]), TOL), "{}: point {k} {point:?}", c.name);
+                assert!(close(direction, v3(&r["direction"]), tilt), "{}: direction {k} {direction:?}", c.name);
+                assert!(close(point, v3(&r["point"]), place), "{}: point {k} {point:?}", c.name);
             }
             other => panic!("{other}"),
         }
@@ -309,13 +319,16 @@ fn every_datum_needs_its_simulator() {
     assert_eq!(run(&c).unwrap_err().to_string(), "nominal_invalid{B}");
 }
 
-/// Oval cross-sections fail closed in `KRN.ENV.MCC.CYL` (a degenerate active set: four rows
-/// for five parameters free, two for three fixed); the DRF surfaces it typed, as primary and
-/// as a secondary held perpendicular to A, and never builds a frame from it.
+/// Oval cross-sections (`KRN.ENV.MCC.CYL` rule 12): opposite points hold the envelope, which has no
+/// certificate and stands on its cross-check, as primary, or on its duality gap, held perpendicular to
+/// A. The fixture has the axis and the radius.
 #[test]
-fn an_oval_boss_is_refused_typed() {
-    assert_eq!(run(&case("o_oval")).unwrap_err().to_string(), "simulation_failed{O:solver}");
-    assert_eq!(run(&case("a_o_oval")).unwrap_err().to_string(), "simulation_failed{O:solver}");
+fn an_oval_boss_is_a_datum() {
+    for (name, orientation) in [("o_oval", "free"), ("a_o_oval", "fixed")] {
+        let m = run(&case(name)).unwrap();
+        let ev = m.evidence().last().unwrap();
+        assert_eq!((ev.certificate, ev.orientation.as_str()), (None, orientation), "{name}");
+    }
 }
 
 fn envelope(xyz: &[f64], fixed: Option<[f64; 3]>) -> (MccCylinder, f64) {
@@ -348,7 +361,7 @@ fn a_flagged_or_unchecked_envelope_is_never_a_datum() {
         f.suspect_axis = true;
         assert_eq!(refused(&f, is_fixed), "flagged_fit{B}");
         let mut f = m.clone();
-        f.certificate.set_local_optimum_only().unwrap();
+        f.certificate.as_mut().unwrap().set_local_optimum_only().unwrap();
         assert_eq!(refused(&f, is_fixed), "flagged_fit{B}");
         if !is_fixed {
             // A strict local minimum without a passed global cross-check (StrictLocal

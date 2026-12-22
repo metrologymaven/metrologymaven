@@ -213,3 +213,27 @@ fn cards_and_rows() {
         assert_eq!((r.side_effect, r.dry_run, r.determinism), (SideEffect::W2, SideEffect::R1, Determinism::D0));
     }
 }
+
+/// Rings with one to twelve lobes, down to a form of a few rounding errors, where many circles are
+/// nearly the smallest one: always a proven circle, and never larger than the reference circle.
+#[test]
+fn lobed_rings_have_a_proven_circle() {
+    for lobes in 1..=12u32 {
+        for n in [8usize, 12, 24, 36, 60, 90] {
+            for form in [1e-2, 1e-4, 8e-6, 1e-8, 1e-12, 1e-15] {
+                let mut q = Vec::with_capacity(3 * n);
+                for i in 0..n {
+                    let t = std::f64::consts::TAU * i as f64 / n as f64;
+                    let r = 0.01 + 0.01 * form * (f64::from(lobes) * t).cos();
+                    q.extend([r * t.cos() + 0.1, r * t.sin() - 0.2, 0.0]);
+                }
+                let pts = PointsView::new(&q, None).unwrap();
+                let m = fit_mcc_circle2d(&pts, &params()).unwrap_or_else(|e| panic!("{lobes} {n} {form}: {e:?}"));
+                let (c, r) = centre_radius(&m.feature);
+                let reach = q.chunks_exact(3).map(|p| (p[0] - c[0]).hypot(p[1] - c[1])).fold(0.0, f64::max);
+                assert!((reach - r).abs() <= INSIDE_TOL, "{lobes} {n} {form}: {reach} {r}");
+                assert!(m.duality_gap <= GAP_TOL && r <= 0.01 * (1.0 + form) + GAP_TOL, "{lobes} {n} {form}: {r}");
+            }
+        }
+    }
+}

@@ -38,6 +38,7 @@
 // infallible allocation on the error path, so the size lint is allowed for this crate.
 #![allow(clippy::result_large_err)]
 
+mod basin;
 pub mod cards;
 pub mod contract;
 pub mod init;
@@ -57,6 +58,7 @@ pub mod mz_flat;
 pub mod mz_line3;
 pub mod mz_sph;
 pub mod plan2d_assign;
+mod radial;
 pub mod tan_plane;
 pub mod tan_rock;
 pub mod vor;

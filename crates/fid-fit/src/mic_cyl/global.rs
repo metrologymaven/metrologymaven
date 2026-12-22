@@ -40,17 +40,19 @@
 use core::f64::consts::SQRT_2;
 
 use fid_num::f::{total_max, total_min};
-use fid_num::la::{lstsq, svd, Mat};
 use fid_num::red;
 
 use super::alloc;
-use super::problem::Cloud;
+use crate::basin::ball_in_hull;
 use crate::contract::FitError;
 use crate::mcc_cyl::CrossOutcome;
 use crate::mic_tr::DIRS2;
+use crate::radial::Cloud;
 
 /// Most cubes.
 pub const MAX_CELLS: u32 = 1 << 20;
+/// Most cubes of a first look with a small tolerance, before a wider one.
+pub const FIRST_CELLS: u32 = 1 << 16;
 /// Most distances.
 pub const MAX_WORK: u64 = 1 << 27;
 const MAX_DEPTH: u32 = 48;
@@ -58,8 +60,6 @@ const MAX_DEPTH: u32 = 48;
 const FEW: usize = 256;
 /// Allowance for rounding, times the size of the data, on every bound.
 const SLACK: f64 = 256.0 * f64::EPSILON;
-/// Largest singular value or distance, of vectors of about unit length, that counts as 0.
-const FLAT: f64 = 1e-9;
 
 /// The fit to prove, in scaled units.
 pub(super) struct Claim<'a> {
@@ -71,6 +71,8 @@ pub(super) struct Claim<'a> {
     pub radius: f64,
     pub inradius: f64,
     pub tol: f64,
+    /// Most cubes.
+    pub cells: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -80,45 +82,6 @@ pub(super) struct Search {
     pub work: u64,
     /// `better`: the crossings of the better axis.
     pub better: Option<[f64; 4]>,
-}
-
-/// The radius of the largest ball about 0 in the convex hull of `g`, 0 when 0 is not inside. It is the
-/// smallest distance of a facet, found by trying every `N` of the points.
-fn ball_in_hull<const N: usize>(g: &[[f64; N]]) -> Result<f64, FitError> {
-    let mut least = f64::INFINITY;
-    let mut pick: Vec<usize> = (0..N).collect();
-    while pick.last().is_some_and(|&k| k < g.len()) {
-        let set: Vec<[f64; N]> = pick.iter().filter_map(|&i| g.get(i)).copied().collect();
-        let dec = svd(&Mat::from_rows(&set)?, 0.0)?;
-        // The unit normal of the hyperplane through the N points: n . v = b for each of them. When the
-        // hyperplane passes 0 the points are dependent and n is the direction they lack.
-        let through_0 = dec.sigma().last().is_none_or(|&s| s <= FLAT);
-        let n = if through_0 { dec.v().col(N - 1)? } else { lstsq(&Mat::from_rows(&set)?, &[1.0; N], 0.0)?.x };
-        let len = red::norm2(&n)?;
-        let b = if through_0 { 0.0 } else { 1.0 / len };
-        let (mut above, mut below) = (true, true);
-        for v in g {
-            let d = red::dot(&n, v)? / len - b;
-            above = above && d >= -FLAT;
-            below = below && d <= FLAT;
-        }
-        // Several directions may be missing: then other sets have the facets, except when all of g
-        // lies in a hyperplane, where 0 is not inside either.
-        let many = N > 1 && dec.sigma().get(N - 2).is_some_and(|&s| s <= FLAT);
-        if (above && !many) || (above && below) || (through_0 && below && !many) {
-            return Ok(0.0);
-        }
-        if below && !through_0 {
-            least = total_min(least, b)?;
-        }
-        // The next N of them in lexicographic order.
-        let Some(k) = (0..N).rev().find(|&k| pick.get(k).is_some_and(|&i| i + N - k < g.len())) else { break };
-        let from = pick.get(k).map_or(0, |i| i + 1);
-        for (j, slot) in pick.iter_mut().enumerate().skip(k) {
-            *slot = from + (j - k);
-        }
-    }
-    Ok(if least.is_finite() { least } else { 0.0 })
 }
 
 /// Where the fit is known to be the best: the axes `x + d` with `|e(s)| <= radius` for the common place
@@ -196,7 +159,7 @@ pub(super) fn search(c: &Claim<'_>) -> Result<Search, FitError> {
     let mut seen: Vec<(u32, f64)> = Vec::new();
     while let Some(node) = stack.pop() {
         out.cells += 1;
-        if out.cells > MAX_CELLS || out.work > MAX_WORK {
+        if out.cells > c.cells || out.work > MAX_WORK {
             out.outcome = CrossOutcome::Inconclusive;
             return Ok(out);
         }
@@ -266,36 +229,4 @@ pub(super) fn search(c: &Claim<'_>) -> Result<Search, FitError> {
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hull_balls() {
-        // The regular simplex in four dimensions with vertices at distance 1: its inner ball has
-        // the radius 1/4.
-        let a = 0.25 * 5.0_f64.sqrt();
-        let g = [[a, a, a, -0.25], [a, -a, -a, -0.25], [-a, a, -a, -0.25], [-a, -a, a, -0.25], [0.0, 0.0, 0.0, 1.0]];
-        assert!((ball_in_hull(&g).unwrap() - 0.25).abs() < 1e-12);
-        // Moved so far that 0 is outside.
-        let moved = g.map(|v| [v[0], v[1], v[2], v[3] + 0.3]);
-        assert_eq!(ball_in_hull(&moved).unwrap(), 0.0);
-        assert_eq!(ball_in_hull::<4>(&g[..4]).unwrap(), 0.0);
-        // The 16-cell: pairs of opposite vectors, facets at 1/2. Without one vector 0 is on its hull.
-        let mut g = [[0.0; 4]; 8];
-        for (k, v) in g.iter_mut().enumerate() {
-            v[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
-        }
-        assert!((ball_in_hull(&g).unwrap() - 0.5).abs() < 1e-12);
-        assert_eq!(ball_in_hull(&g[..7]).unwrap(), 0.0);
-        // In the plane: a square, a triangle with 0 outside, and three points on a line.
-        assert!(
-            (ball_in_hull(&[[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]]).unwrap() - 0.5_f64.sqrt()).abs() < 1e-12
-        );
-        assert_eq!(ball_in_hull(&[[1.0, 0.1], [2.0, 1.0], [2.0, -1.0]]).unwrap(), 0.0);
-        assert_eq!(ball_in_hull(&[[1.0, 1.0], [2.0, 2.0], [-1.0, -1.0]]).unwrap(), 0.0);
-    }
 }

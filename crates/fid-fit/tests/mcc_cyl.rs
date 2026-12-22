@@ -170,7 +170,7 @@ fn ac1_planted_envelopes() {
         assert!(m.max_violation <= INSIDE_TOL && m.residuals.iter().all(|&x| x <= INSIDE_TOL), "{}", c.name);
         assert!(m.agreement && !m.local_optimum_only && !m.suspect_axis, "{}", c.name);
         assert_eq!(m.optimality, Optimality::StrictLocal);
-        assert!(!m.certificate.flags().local_optimum_only);
+        assert!(!m.certificate.as_ref().unwrap().flags().local_optimum_only);
         // Rule 11: every direction of the global cross-check passed.
         let x = m.cross_check.unwrap();
         assert!(m.cross_check_passed && x.outcome == CrossOutcome::Passed && x.better.is_none(), "{}: {x:?}", c.name);
@@ -194,7 +194,7 @@ fn ac3_fixed_direction_is_global() {
     assert_eq!(m.optimality, Optimality::Global);
     assert!(!m.local_optimum_only);
     assert_eq!(m.starts.len(), 1);
-    assert_eq!(m.certificate.params().len(), 3);
+    assert_eq!(m.certificate.as_ref().unwrap().params().len(), 3);
     assert!(m.cross_check.is_none() && m.cross_check_passed);
 }
 
@@ -219,7 +219,7 @@ fn pilot_never_confidently_wrong() {
                     CrossOutcome::Better => assert!(x.better.unwrap().1 < cyl(m).2, "{x:?}"),
                     o => assert_eq!(o, CrossOutcome::Inconclusive),
                 }
-                assert!(m.certificate.flags().local_optimum_only);
+                assert!(m.certificate.as_ref().unwrap().flags().local_optimum_only);
             }
             Err(e) => eprintln!("{}: refused {}", c.name, e.code()),
         }
@@ -236,19 +236,24 @@ fn pilot_never_confidently_wrong() {
     assert_eq!(n, 2);
 }
 
-/// Oval cross-sections (should-fix of the #374 review, kept failing closed): four active rows
-/// for five parameters (free direction) and two for three (fixed direction) are a degenerate
-/// active set, which the certificate does not support. The fit is refused with code `solver`,
-/// directly and through the trait.
+/// Oval cross-sections: four active rows for five parameters (free direction) and two for three (fixed
+/// direction) are no vertex, which the certificate does not support. The envelope still has one
+/// answer, the radius of the major axis with the points there as contacts (rule 12). Until 2026-12 these
+/// were refused with code `solver`.
 #[test]
-fn degenerate_active_set_is_refused() {
+fn ovals_rest_on_opposite_points() {
     let mut n = 0;
     for (c, r) in outcomes().iter().filter(|(c, _)| flag(c) == Some("degenerate_active_set")) {
-        let e = r.as_ref().map(cyl).unwrap_err();
-        assert!(matches!(e, FitError::SeqFailed { .. }), "{}: {e:?}", c.name);
+        let m = r.as_ref().unwrap_or_else(|e| panic!("{}: {e}", c.name));
+        // r(theta) = 20 mm + 20 um cos(2 theta).
+        assert!((cyl(m).2 - 0.02002).abs() < 1e-15, "{}: {}", c.name, cyl(m).2);
+        assert!(m.certificate.is_none() && m.cross_check_passed && !m.local_optimum_only && !m.suspect_axis);
+        assert!(m.gap < 5e-7, "{}: {}", c.name, m.gap);
+        assert!(m.contacts.len() >= 2 && m.contacts.iter().all(|&k| m.residuals[k as usize].abs() < 1e-15));
+        assert_eq!(m.optimality == Optimality::Global, c.name == "oval-fixed");
         let v = c.get("points").unwrap();
-        let t = MccCylinderFit.fit(&PointsView::new(&v, None).unwrap(), &params(c), Some(SEED));
-        assert_eq!(t.as_ref().unwrap_err(), e, "{}", c.name);
+        let t = MccCylinderFit.fit(&PointsView::new(&v, None).unwrap(), &params(c), Some(SEED)).unwrap();
+        assert_eq!(t.certificate.unwrap().gap, m.gap, "{}", c.name);
         n += 1;
     }
     assert_eq!(n, 2);
@@ -426,7 +431,11 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// `env-360-km`, `env-200-1`, `env-360-big`, `tie`, `pilot`, `pilot-5mm`) shift by `0..2` ULPs in
 /// fitted radius (`<= 7e-18 m`) and `<= 3.5e-14 rad` in axis due to the initial LS start landing at
 /// a slightly different point inside the same `tol_grad = 1e-8` stopping ball.
-const OUTPUT_PIN: &str = "sha256:ee26c530abd32453efb4c03165be0a79f59d9a5e76df65d8b046a2fdb1d34af9";
+///
+/// 2026-12: new pin. The cross-check needs fewer caps (rule 11 step 2, the neighbourhood of the axis),
+/// and its counters are hashed here; without the counters the digest over the earlier results was the
+/// same before and after. The two ovals give results now.
+const OUTPUT_PIN: &str = "sha256:922e2781683ba2ebeb26bdb80408284d39de488701cbe722043996da1c6650d5";
 
 #[test]
 fn ac5_output_bits_pinned() {
@@ -443,7 +452,7 @@ fn ac5_output_bits_pinned() {
                 for k in &m.contacts {
                     h.update(&k.to_le_bytes());
                 }
-                h.update(m.certificate.digest().as_str().as_bytes());
+                h.update(m.certificate.as_ref().map_or("none", |c| c.digest().as_str()).as_bytes());
                 h.update(&[u8::from(m.agreement), u8::from(m.local_optimum_only), u8::from(m.suspect_axis)]);
                 h.update(m.optimality.as_str().as_bytes());
                 for s in &m.per_start {

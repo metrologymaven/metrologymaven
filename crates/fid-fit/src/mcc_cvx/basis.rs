@@ -17,6 +17,8 @@ use crate::contract::{FitError, V3};
 const GRAM_TOL: f64 = 1e-15;
 /// Relative excess at which a subset's ball still holds the other points.
 const HOLDS_REL: f64 = 1.0 / (1u64 << 46) as f64;
+/// Barycentric weight above minus which a centre still lies among the points of its subset.
+const WEIGHT_TOL: f64 = 1e-9;
 
 /// A circumscribed ball: `c = sum_k weights_k q_(set_k)`, `set` ascending.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,7 +76,13 @@ fn dist(q: &[f64], i: u32, c: V3) -> Result<f64, FitError> {
 }
 
 /// The smallest ball of the points `ids` (at most `dim + 2`): of the subsets, in the order of their
-/// bit masks over the ascending indices, the first with the smallest radius that holds every point.
+/// bit masks over the ascending indices, the first with the smallest radius that holds every point and
+/// has its centre among its own points (no weight below `-WEIGHT_TOL`; equal circles of several subsets
+/// are told apart by it).
+///
+/// Nearly equal points or nearly equal circles can leave every ball short of a point by more than
+/// [`HOLDS_REL`]. Then it is the first ball whose centre has the smallest largest distance: no centre
+/// has a smaller one than the smallest ball's, and the duality gap judges what is left.
 pub(crate) fn smallest(q: &[f64], dim: usize, ids: &[u32]) -> Result<Ball, FitError> {
     let mut ids = ids.to_vec();
     ids.sort_unstable();
@@ -83,6 +91,7 @@ pub(crate) fn smallest(q: &[f64], dim: usize, ids: &[u32]) -> Result<Ball, FitEr
         return Err(domain("basis_size"));
     }
     let mut best: Option<Ball> = None;
+    let mut nearest: Option<(f64, Ball)> = None;
     for mask in 1u32..(1 << ids.len()) {
         let k = mask.count_ones() as usize;
         if k < 2 || k > dim + 1 {
@@ -93,15 +102,20 @@ pub(crate) fn smallest(q: &[f64], dim: usize, ids: &[u32]) -> Result<Ball, FitEr
         if best.as_ref().is_some_and(|b| b.r <= ball.r) {
             continue;
         }
-        let mut holds = true;
+        let mut reach = 0.0;
         for &i in &ids {
-            holds = holds && f::total_cmp(dist(q, i, ball.c)?, ball.r * (1.0 + HOLDS_REL))? != Ordering::Greater;
+            reach = f::total_max(reach, dist(q, i, ball.c)?)?;
         }
-        if holds {
+        if ball.weights.iter().any(|w| *w < -WEIGHT_TOL) {
+            continue;
+        }
+        if f::total_cmp(reach, ball.r * (1.0 + HOLDS_REL))? != Ordering::Greater {
             best = Some(ball);
+        } else if nearest.as_ref().is_none_or(|(r, _)| reach < *r) {
+            nearest = Some((reach, ball));
         }
     }
-    best.ok_or(domain("no_basis"))
+    best.or(nearest.map(|(_, b)| b)).ok_or(domain("no_basis"))
 }
 
 #[cfg(test)]

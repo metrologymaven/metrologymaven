@@ -25,8 +25,9 @@
 //! 5. **Contact set.** The `dim + 2` points of largest cone multiplier (ties by index) give a first
 //!    basis; then the exchange: the point farthest from the centre, over **every** point, enters,
 //!    and the smallest ball of basis plus that point (at most `dim + 2` points, every subset of 2
-//!    to `dim + 1` tried, `basis`) is the next one. The radius grows strictly, so the exchange
-//!    ends; it stops when no point is outside by more than [`OUTSIDE_REL`], or at
+//!    to `dim + 1` tried, `basis`; when rounding leaves none that holds them all, the one whose
+//!    centre reaches them with the smallest radius) is the next one. The radius grows strictly, so
+//!    the exchange ends; it stops when no point is outside by more than [`OUTSIDE_REL`], or at
 //!    [`MAX_EXCHANGES`] (`NotConverged`). No solver iterate survives into the result.
 //! 6. **Duality gap** (REQ-002). The multipliers `l_k` are the barycentric weights of the centre in
 //!    the contacts, negative ones set to 0, scaled to sum 1. For any `c'` and any such weights
@@ -300,6 +301,21 @@ fn duality(q: &[f64], ball: &Ball, ub: f64) -> Result<(Vec<f64>, f64), FitError>
     }
     let gap = f::total_max(ub - f::sqrt(lb2)?, 0.0)? + (64.0 * f64::EPSILON) * (ub + cmax);
     Ok((l, gap))
+}
+
+/// A smallest enclosing ball in the coordinates of its points.
+pub(crate) struct Enclosed {
+    pub centre: V3,
+    pub contacts: Vec<u32>,
+    pub gap: f64,
+}
+
+/// Rules 4 to 6 on the points `q` themselves (stride 3), which the caller has centred and scaled.
+pub(crate) fn enclosing(q: &[f64], dim: usize) -> Result<Enclosed, FitError> {
+    let first = cone::solve(q, dim)?.unwrap_or(vec![0, largest(&distances(q, point(q, 0)?)?)?.0 as u32]);
+    let (ball, d, _) = exchange(q, dim, &first)?;
+    let (_, gap) = duality(q, &ball, largest(&d)?.1)?;
+    Ok(Enclosed { centre: ball.c, contacts: ball.set, gap })
 }
 
 fn run(prim: Primitive, view: &PointsView<'_>, params: &FitParams) -> Result<MccBall, FitError> {

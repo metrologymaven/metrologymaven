@@ -126,7 +126,7 @@ fn output_bits() {
         h.update(&encode(&got).unwrap());
         h.update(m.certificate.as_ref().unwrap().digest().as_str().as_bytes());
     }
-    assert_eq!(h.finish(), "sha256:e2d015d5dff81893c5ea4be678bbcb964e1ab8150529be291613b0d7f3355826");
+    assert_eq!(h.finish(), "sha256:45b10c29b9682c5983d4168e0fada82333ca68d7a330a5232ea9c1fd3b16321e");
 }
 
 #[test]

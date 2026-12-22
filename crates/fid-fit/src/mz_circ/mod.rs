@@ -30,6 +30,11 @@
 //!    radii `rho_i` of every point are recomputed at the certified centre to give the signed
 //!    residuals `rho_i - r_mid`, and every point must lie inside `[r_inner, r_outer]` within
 //!    [`SIDE_TOL`] (`SideViolation` otherwise).
+//! 6. **Without a vertex.** When no start is certified (form below about a millionth of the radius,
+//!    more than four equally critical points), when the starts disagree, or when a point falls outside
+//!    the certified zone, the result is the exact global optimum of `KRN.MZ.VOR` (`exact`), found on a
+//!    part of the points that grows until it speaks for all. It has no certificate and is not
+//!    `local_optimum_only`.
 //!
 //! # Determinism
 //!
@@ -85,6 +90,13 @@ pub const SIDE_TOL: f64 = 1e-11;
 /// Default Voronoi agreement tolerance (REQ-KRN.MZ.RND.CIRC-005: 1e-9 m).
 pub const VORONOI_AGREE_TOL: f64 = 1e-9;
 
+/// Points of rule 6: all of a smaller cloud, else an even stride of about this many.
+const EXACT_ALL: usize = 256;
+/// Points that join at a time.
+const EXACT_ADD: usize = 64;
+/// Most rounds.
+const EXACT_ROUNDS: usize = 64;
+
 const OP: &str = "fit.mz_circ";
 
 /// Minimum-zone 2D circle fit (`fit.circle2.mz@1.0.0`, spec node `KRN.MZ.RND.CIRC`).
@@ -127,7 +139,7 @@ pub struct MzCircle2Result {
     pub critical_points: Vec<RowLabel>,
     /// Maximum radial excess of any point outside `[r_inner, r_outer]` (metres).
     pub max_violation: f64,
-    /// Active-set KKT certificate (`None` only for exact zero-width circles).
+    /// Active-set KKT certificate; `None` for exact zero-width circles and results of rule 6.
     pub certificate: Option<Certificate>,
     /// `true` when multi-start results disagreed or a converged start failed certification.
     pub local_optimum_only: bool,
@@ -348,7 +360,7 @@ fn fit_mz_circle2_inner(
         Ok(o) => o,
         Err(MultiStartError::AllFailed(errs)) => {
             let cause = errs.first().map_or("no_starts", seq_cause);
-            return Err(FitError::SeqFailed { cause, starts: extra.starts });
+            return exact(&prob, &map, (seed, extra.starts, extra.starts), cause).map(|r| (r, map));
         }
         Err(MultiStartError::InvalidSpec(_)) => return Err(FitError::InvalidParams { field: "starts" }),
     };
@@ -357,6 +369,11 @@ fn fit_mz_circle2_inner(
         out.per_start.iter().any(|s| matches!(s, StartSummary::Failed(StartError::Solver(e)) if e.converged));
     let failed_starts = out.per_start.iter().filter(|s| matches!(s, StartSummary::Failed(_))).count() as u32;
     let local_optimum_only = out.local_optimum_only || converged_but_failed;
+    if local_optimum_only {
+        if let Ok(r) = exact(&prob, &map, (seed, extra.starts, failed_starts), "disagree") {
+            return Ok((r, map));
+        }
+    }
 
     let mut chosen = certified_list
         .get_mut(out.best_index as usize)
@@ -385,7 +402,9 @@ fn fit_mz_circle2_inner(
         residuals.push(map.inverse_length(rho - r_mid_sc)?);
     }
     if f::total_cmp(worst_viol, SIDE_TOL)? == Ordering::Greater {
-        return Err(FitError::SideViolation { index: worst_idx, violation: worst_viol });
+        return exact(&prob, &map, (seed, extra.starts, failed_starts), "side_violation")
+            .map(|r| (r, map))
+            .map_err(|_| FitError::SideViolation { index: worst_idx, violation: worst_viol });
     }
 
     let center = map.inverse2([cx, cy])?;
@@ -417,6 +436,89 @@ fn fit_mz_circle2_inner(
         },
         map,
     ))
+}
+
+/// Rule 6: the global optimum of [`mz_circle2d_xy`] on some of the points, to which the points
+/// outside its zone are added until there are none. The zone of the whole cloud is at least that of a
+/// part of it, so the last one is its minimum. `cause` names the failure when the points are too
+/// degenerate for the diagram.
+fn exact(
+    prob: &MzCircle2Problem,
+    map: &Normalisation,
+    (seed, starts, failed_starts): (u64, u32, u32),
+    cause: &'static str,
+) -> Result<MzCircle2Result, FitError> {
+    let refused = || FitError::SeqFailed { cause, starts };
+    let n = prob.n_pts();
+    let mut idx: Vec<u32> = alloc(n)?;
+    let first = if n <= EXACT_ALL { 1 } else { n.div_ceil(EXACT_ALL) };
+    idx.extend((0..n).step_by(first).map(|i| i as u32));
+    let grow = |idx: &mut Vec<u32>, radii: &[f64], hi: f64, lo: f64| -> bool {
+        let mut far: Vec<(f64, u32)> = Vec::new();
+        for (rho, i) in radii.iter().zip(0u32..) {
+            let out = if rho - hi > lo - rho { rho - hi } else { lo - rho };
+            if out > 0.0 && idx.binary_search(&i).is_err() {
+                far.push((out, i));
+            }
+        }
+        far.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        idx.extend(far.iter().take(EXACT_ADD).map(|&(_, i)| i));
+        idx.sort_unstable();
+        !far.is_empty()
+    };
+    for _ in 0..EXACT_ROUNDS {
+        let mut some: Vec<V2> = alloc(idx.len())?;
+        for &i in &idx {
+            if let (Some(&u), Some(&v)) = (prob.u.get(i as usize), prob.v.get(i as usize)) {
+                some.push([u, v]);
+            }
+        }
+        let c = mz_circle2d_xy(&some).map_err(|_| refused())?.center;
+        let radii = prob.radii(c[0], c[1]).map_err(cert_err)?;
+        let (mut hi, mut lo) = (0.0, f64::INFINITY);
+        for &i in &idx {
+            let rho = *radii.get(i as usize).ok_or_else(refused)?;
+            hi = f::total_max(hi, rho)?;
+            lo = f::total_min(lo, rho)?;
+        }
+        if grow(&mut idx, &radii, hi, lo) {
+            continue;
+        }
+        let mid = 0.5 * (hi + lo);
+        let mut residuals = alloc(n)?;
+        for rho in &radii {
+            residuals.push(map.inverse_length(rho - mid)?);
+        }
+        let r_mid = map.inverse_length(mid)?;
+        let feature = FittedFeature::Circle2 { c: map.inverse2(c)?, r: r_mid }.canonical()?;
+        // The points on the two circles to within rounding.
+        let at = |x: f64, y: f64| (x - y).abs() <= 16.0 * f64::EPSILON * hi;
+        let mut critical_points = Vec::new();
+        for (&rho, point) in radii.iter().zip(0u32..) {
+            for (side, limit) in [(0, hi), (1, lo)] {
+                if at(rho, limit) {
+                    critical_points.push(RowLabel { point, side });
+                }
+            }
+        }
+        return Ok(MzCircle2Result {
+            algorithm: id(),
+            feature,
+            width: map.inverse_length(hi - lo)?,
+            r_inner: map.inverse_length(lo)?,
+            r_outer: map.inverse_length(hi)?,
+            stats: ResidualStats::of(&residuals)?,
+            residuals,
+            critical_points,
+            max_violation: 0.0,
+            certificate: None,
+            local_optimum_only: false,
+            seed,
+            starts,
+            failed_starts,
+        });
+    }
+    Err(refused())
 }
 
 /// Fits a certified minimum-zone 2D circle (roundness).
@@ -458,6 +560,15 @@ impl Fit for Circle2Mz {
     }
 
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let (res, map) = fit_mz_circle2_inner(pts, params, &MzCircle2Params::default(), seed)?;
         let (rank, cond, stop, cert) = match &res.certificate {
             Some(c) => {
@@ -475,7 +586,8 @@ impl Fit for Circle2Mz {
             None => (3, 0.0, StopReason::ClosedForm, None),
         };
         let diag = FitDiagnostics { grad_norm: 0.0, rank, cond, iterations: 0, stop };
-        FitResult::assemble(&res.feature, res.residuals, diag, cert, res.algorithm)
+        let flag = res.local_optimum_only;
+        Ok((FitResult::assemble(&res.feature, res.residuals, diag, cert, res.algorithm)?, flag))
     }
 }
 

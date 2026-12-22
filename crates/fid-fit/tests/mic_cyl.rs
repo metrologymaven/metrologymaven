@@ -210,7 +210,7 @@ fn output_bits() {
         h.update(m.certificate.as_ref().unwrap().digest().as_str().as_bytes());
         h.update(&m.cross_check.cells.to_le_bytes());
     }
-    assert_eq!(h.finish(), "sha256:a6a729ec28d927eb1cbf7e93642c87106695462bd4ef04a2f5eadd63678bcbcf");
+    assert_eq!(h.finish(), "sha256:3c010c2a8301f20e85ee299f6ead6481e3277d27cea3cf261553489d7f02e6f1");
 }
 
 #[test]
