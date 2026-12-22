@@ -544,6 +544,15 @@ impl Config {
     }
 }
 
+/// Whether the target of a binding `name` starts, in another module of the crate, with that name: `super::name`,
+/// `crate::name`, or `super::name::item` with a module named like the item. `self::name` is the binding itself: a cycle.
+fn names_itself_elsewhere(target: &[String], name: &str) -> bool {
+    let supers = target.iter().take_while(|x| *x == "super").count();
+    let from =
+        if supers > 0 { supers } else { usize::from(target.first().is_some_and(|x| x == "crate" || x == "$crate")) };
+    from > 0 && target.get(from).is_some_and(|x| x == name)
+}
+
 fn plain_ident(s: &str) -> bool {
     let mut cs = s.chars();
     cs.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && cs.all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -1458,6 +1467,16 @@ impl<'a> Scan<'a> {
                         // `use a::a;`: the root of the target is the module, not the binding.
                         if n == p || t.first() == Some(root) {
                             out.push(n);
+                        } else if names_itself_elsewhere(t, root) {
+                            // `use super::S;` and `use crate::S;` name the `S` of another module. Should this file
+                            // bind that one too, its targets are among those of `root`, which are all followed.
+                            if n.first().is_some_and(|r| r == "super") {
+                                out.push(n);
+                            } else {
+                                let mut m = vec![self.crate_ident.clone()];
+                                m.extend(n.into_iter().skip(1));
+                                out.push(m);
+                            }
                         } else {
                             work.push((n, d + 1));
                         }

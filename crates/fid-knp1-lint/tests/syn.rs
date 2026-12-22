@@ -456,6 +456,74 @@ fn alias_cycles_and_unreadable_use_trees_fail_closed() {
     assert!(one("use a::a;\nfn f() { a::x(); }\n").findings.is_empty());
 }
 
+/// A name that is imported from another module of the crate under the same name is no alias cycle.
+#[test]
+fn a_name_of_another_module_is_no_cycle() {
+    for src in [
+        "pub struct S;\npub mod a {\n    use super::S;\n    pub fn f(s: S) -> S {\n        s\n    }\n}\n",
+        "pub struct S;\npub mod a { pub mod b { use super::super::S; pub fn f(s: S) -> S { s } } }\n",
+        "use crate::S;\nfn f(s: S) -> S { S::new(s) }\n",
+        "use crate::{S, T};\nmod a { use super::{S, T}; fn f(s: S) -> T { T::of(s) } }\n",
+        // A module named like the item in it.
+        "use super::rem::rem;\nfn f(x: u8) -> u8 { rem(x) }\n",
+        "use crate::basis::{basis, find};\nfn f(x: u8) -> u8 { basis(find(x)) }\n",
+    ] {
+        let out = one(src);
+        assert!(out.findings.is_empty(), "{src}: {:?}", out.findings);
+    }
+    // Real cycles are still found, also through other modules.
+    for src in [
+        "use a as b;\nuse b as a;\nfn f() { a::x(); }\n",
+        "use self::a;\nfn f() { a::x(); }\n",
+        "use self::a as b;\nuse self::b as a;\nfn f() { a::x(); }\n",
+        "use super::a as b;\nuse super::b as a;\nfn f() { a::x(); }\n",
+        "use crate::a as b;\nuse crate::b as a;\nfn f() { a::x(); }\n",
+    ] {
+        let out = one(src);
+        assert!(out.findings.iter().any(|f| f.rule == Rule::ParseResolve), "{src}: {:?}", out.findings);
+    }
+    // And so is what such a name stands for in the module that it comes from.
+    for (src, rule) in [
+        ("use std::f64 as S;\nmod a { use super::S; fn f(x: f64) -> f64 { S::sqrt(x) } }\n", Rule::Libm),
+        ("use std::env as e;\nmod a { use super::e; fn f() { e::var(\"X\"); } }\n", Rule::Env),
+        ("use std::env as e;\nmod a { use crate::e; fn f() { e::var(\"X\"); } }\n", Rule::Env),
+        ("type F = f64;\nmod a { use super::F; fn f(x: F) -> F { F::max(x, 1.0) } }\n", Rule::MinMax),
+    ] {
+        let out = one(src);
+        let inside = out.findings.iter().any(|f| f.rule == rule && f.line == 2);
+        assert!(inside, "{src}: {:?}", out.findings);
+    }
+}
+
+/// The square root of the facade is a note where the config names the facade, by its whole path or by the module; without
+/// that entry it is a finding, and so is one of the standard library in any case.
+#[test]
+fn the_facade_is_known_by_the_config() {
+    let entry =
+        "[syn.facade_paths]\n\"fid_num::f\" = { crate = \"fid-num\", version = \"0.1.0\", reason = \"facade\" }\n";
+    let with = parse_config(entry).unwrap();
+    let files = vec!["src/lib.rs".to_string()];
+    let f = FileRef { crate_name: "k", crate_version: "1.0.0", file: "src/lib.rs", crate_files: &files };
+    for src in [
+        "fn g(x: f64) -> f64 { fid_num::f::sqrt(x) }\n",
+        "use fid_num::f;\nfn g(x: f64) -> f64 { f::sqrt(x) }\n",
+        "use fid_num::{f, red};\nmod a { use super::f; fn g(x: f64) -> f64 { f::sqrt(x) } }\n",
+    ] {
+        let known = scan_file(f, src.as_bytes(), &with);
+        if src.contains("super") {
+            // The scan does not know that `super::f` is this file's own, so it does not let that pass.
+            assert!(known.findings.iter().all(|x| x.rule == Rule::Libm), "{src}: {:?}", known.findings);
+        } else {
+            assert!(known.findings.is_empty() && known.notes.len() == 1, "{src}: {known:?}");
+        }
+        let unknown = scan_file(f, src.as_bytes(), &Config::default());
+        assert!(unknown.findings.iter().any(|x| x.rule == Rule::Libm), "{src}: {:?}", unknown.findings);
+    }
+    let std = "use fid_num::f;\nfn g(x: f64) -> f64 { f64::sqrt(x) + std::primitive::f64::sin(x) }\n";
+    let out = scan_file(f, std.as_bytes(), &with);
+    assert_eq!(out.findings.iter().filter(|x| x.rule == Rule::Libm).count(), 2, "{:?}", out.findings);
+}
+
 #[test]
 fn metavariables_are_wildcards() {
     let out = one("macro_rules! m { ($a:ident, $b:ident) => { $a::$b::read() } }\n");
