@@ -43,7 +43,7 @@ pub const MAX_FILE_BYTES: usize = fid_program::MAX_BYTES;
 /// What the handlers get from the project's host.
 pub trait ProgramHost: Send + Sync {
     /// The verified facts of every command entry of the journal, by entry hash.
-    fn metas(&self) -> Result<BTreeMap<Digest, EntryMeta>, BusError>;
+    fn metas(&self) -> Result<Arc<BTreeMap<Digest, EntryMeta>>, BusError>;
     /// The commands that lead to the head of `branch`, in order, from the verified journal.
     fn history(&self, branch: &str) -> Result<Vec<RecordedCommand>, BusError>;
     /// The branch the state view belongs to.
@@ -61,6 +61,8 @@ pub trait ProgramHost: Send + Sync {
     }
     /// The manifest in force.
     fn manifest(&self) -> &ManifestInForce;
+    /// The same, read back from its bytes. A host keeps it: reading takes milliseconds.
+    fn parsed_manifest(&self) -> Result<Arc<Manifest>, BusError>;
     /// A new UUIDv7 from the project's ID source.
     fn new_id(&self) -> Result<Uuid7, BusError>;
     /// The bytes of the file `handle` names in parameter `param` of `def`, through the bus file
@@ -376,8 +378,8 @@ impl Call<'_> {
         state_at(self.host, self.view)
     }
 
-    pub(crate) fn manifest(&self) -> Result<Manifest, BusError> {
-        Manifest::from_json(&self.host.manifest().export().bytes).map_err(|e| invariant(&e.to_string()))
+    pub(crate) fn manifest(&self) -> Result<Arc<Manifest>, BusError> {
+        self.host.parsed_manifest()
     }
 
     /// The program ID in parameter `program`.
@@ -514,7 +516,7 @@ fn run_lift_value(c: &Call<'_>) -> Reply {
         description: c.text("description").map(str::to_owned),
         all_equal: matches!(c.params, CValue::Obj(o) if o.get("all_equal") == Some(&CValue::Bool(true))),
     };
-    let (program, rewritten) = lift_value(draft, &c.manifest()?, &choice).map_err(|e| {
+    let (program, rewritten) = lift_value(draft, &*c.manifest()?, &choice).map_err(|e| {
         let d = detail(&e);
         match e {
             ValueError::UnknownStep(_) => BusError::NotFound(NotFoundReason::UnknownEntity, d),
@@ -555,7 +557,7 @@ fn run_import(c: &Call<'_>) -> Reply {
 fn run_lift(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let (draft, before) = c.open_draft(&state)?;
-    let (program, _, report) = lift(draft, &c.manifest()?, &SameArguments);
+    let (program, _, report) = lift(draft, &*c.manifest()?, &SameArguments);
     let steps = crate::edit::written(Some(draft), &program, Some(&[]), state.provenance(), c.is_person())?;
     let (event, mut result) = c.written(program, Some(before), steps)?;
     result.remove("step_count");

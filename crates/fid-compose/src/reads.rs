@@ -14,6 +14,7 @@ use fid_canon::CValue;
 use fid_registry::manifest::{show_manifest, ManifestError, ManifestInForce, ShowParams};
 use fid_registry::query::{describe_command, list_commands, DescribeParams, ListParams, QueryError, Registry};
 use fid_registry::query::{Audience, DESCRIBE_COMMAND, LIST_COMMANDS};
+use fid_registry::Manifest;
 use fid_types::PrincipalKind;
 use fid_unc::contrib::command::{list_contributor, show_contributor, LIST_CONTRIBUTOR, SHOW_CONTRIBUTOR};
 use fid_unc::contrib::command::{ContribCtx, ListContributorParams, ShowContributorParams};
@@ -30,15 +31,23 @@ const CONTRIBUTORS: &[&[u8]] = &[STYLUS_QUAL_JSON, THERMAL_JSON, THERMAL_NO_SCAL
 pub struct Commands {
     manifest: ManifestInForce,
     index: OnceLock<Result<Registry, String>>,
+    /// The manifest in force as read back from its bytes, for whoever looks up many commands.
+    parsed: OnceLock<Result<Arc<Manifest>, String>>,
 }
 
 impl Commands {
     pub fn new(manifest: ManifestInForce) -> Commands {
-        Commands { manifest, index: OnceLock::new() }
+        Commands { manifest, index: OnceLock::new(), parsed: OnceLock::new() }
     }
 
     pub(crate) fn manifest(&self) -> &ManifestInForce {
         &self.manifest
+    }
+
+    /// Read once: it does not change while the program runs, and reading it takes longer than a step.
+    pub(crate) fn parsed(&self) -> Result<Arc<Manifest>, BusError> {
+        let read = || Manifest::from_json(&self.manifest.export().bytes).map(Arc::new).map_err(|e| e.to_string());
+        self.parsed.get_or_init(read).clone().map_err(|e| failed(&e))
     }
 
     fn index(&self) -> Result<&Registry, BusError> {

@@ -67,6 +67,8 @@ pub struct ProjectParts {
     pub history: Arc<dyn HistorySource>,
     /// Full verified entries for the proposal history.
     pub entries: Arc<dyn fid_inbox::EntrySource>,
+    /// What the open project has read of its journal; none without a project.
+    pub seen: Option<Arc<crate::seen::Seen>>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
     /// What the reads get, with a project as without one.

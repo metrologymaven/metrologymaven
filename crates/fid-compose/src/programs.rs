@@ -6,7 +6,8 @@
 //! ID source and the file policy.
 
 use crate::reads::Commands;
-use crate::sources::{FreeParts, ProjectParts};
+use crate::seen::Seen;
+use crate::sources::{FreeParts, ProjectParts, NO_PROJECT_OPEN};
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason};
 use fid_bus::handler::{Event, HandlerSet, StateView};
 use fid_bus::policy::fs::{self, Roots};
@@ -24,8 +25,8 @@ use fid_program_rec::state::EntryMeta;
 use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL};
 use fid_project_cmd::SharedSource;
 use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
-use fid_run::bus::{fold_run, RunProject, PROGRAM_RUN, RUN_EVENTS};
-use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
+use fid_run::bus::RunProject;
+use fid_run::RunRecord;
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -39,6 +40,8 @@ fn invariant(what: &str) -> BusError {
 /// The project as the program commands see it.
 pub(crate) struct Host {
     entries: Arc<dyn EntrySource>,
+    /// What the open project has read of its journal; none without a project.
+    seen: Option<Arc<Seen>>,
     undo: Arc<dyn UndoSource>,
     branches: Arc<dyn BranchSource>,
     commands: Arc<Commands>,
@@ -46,8 +49,6 @@ pub(crate) struct Host {
     ids: SharedSource,
     namespace: Uuid,
     branch: String,
-    /// The manifest in force, read once: a batch opens many inputs.
-    manifest: std::sync::OnceLock<Manifest>,
 }
 
 impl Host {
@@ -55,6 +56,7 @@ impl Host {
         let (entries, undo) = (Arc::clone(&parts.entries), Arc::clone(&parts.undo));
         Host::over(
             entries,
+            parts.seen.clone(),
             undo,
             Arc::clone(&parts.branches),
             &parts.free,
@@ -67,6 +69,7 @@ impl Host {
     /// The host of the program commands of `branch`, over the sources of one journal.
     pub(crate) fn over(
         entries: Arc<dyn EntrySource>,
+        seen: Option<Arc<Seen>>,
         undo: Arc<dyn UndoSource>,
         branches: Arc<dyn BranchSource>,
         free: &FreeParts,
@@ -75,21 +78,18 @@ impl Host {
         branch: &str,
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
-        Host {
-            entries,
-            undo,
-            branches,
-            commands,
-            roots,
-            ids,
-            namespace,
-            branch: branch.to_owned(),
-            manifest: Default::default(),
-        }
+        Host { entries, seen, undo, branches, commands, roots, ids, namespace, branch: branch.to_owned() }
     }
 
     /// Every identity in the arguments and events of the commands that lead to the branch's head.
     pub(crate) fn identities(&self) -> Result<BTreeSet<String>, BusError> {
+        if let Some(seen) = &self.seen {
+            if let Some(head) = self.head(&self.branch)? {
+                if let Some(known) = seen.identities(head)? {
+                    return Ok(known.as_ref().clone());
+                }
+            }
+        }
         let mut out = BTreeSet::new();
         for c in self.history(&self.branch)? {
             identities(&c.args, &mut out);
@@ -100,24 +100,29 @@ impl Host {
 
     /// The commands that lead to the head of `branch`, or to its fork point while it has none.
     fn path(&self, branch: &str) -> Result<Vec<Digest>, BusError> {
+        let Some(head) = self.head(branch)? else { return Ok(Vec::new()) };
         let tree = self.undo.tree().map_err(|e| invariant(&format!("undo tree: {e:?}")))?;
-        let head = match tree.head(branch) {
-            Some(h) => h,
+        tree.entry_path(head).map_err(|e| invariant(&format!("undo tree: {e:?}")))
+    }
+
+    /// The head of `branch`, or its fork point while it has none.
+    fn head(&self, branch: &str) -> Result<Option<Digest>, BusError> {
+        let tree = self.undo.tree().map_err(|e| invariant(&format!("undo tree: {e:?}")))?;
+        match tree.head(branch) {
+            Some(h) => Ok(Some(h)),
             None => {
                 let table = self.branches.branches()?;
                 if table.get(branch).is_none() {
                     let text = format!("no branch {branch}");
                     return Err(BusError::NotFound(NotFoundReason::UnknownBranch, Detail::new(&text)));
                 }
-                let Some(h) = table.head(branch) else { return Ok(Vec::new()) };
-                h
+                Ok(table.head(branch))
             }
-        };
-        tree.entry_path(head).map_err(|e| invariant(&format!("undo tree: {e:?}")))
+        }
     }
 }
 
-fn meta_of(header: &EntryHeader, c: &CommandHeader) -> EntryMeta {
+pub(crate) fn meta_of(header: &EntryHeader, c: &CommandHeader) -> EntryMeta {
     EntryMeta {
         seq: header.seq,
         hash: Digest::from_bytes(header.hash.0),
@@ -146,7 +151,10 @@ fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
 }
 
 impl ProgramHost for Host {
-    fn metas(&self) -> Result<BTreeMap<Digest, EntryMeta>, BusError> {
+    fn metas(&self) -> Result<Arc<BTreeMap<Digest, EntryMeta>>, BusError> {
+        if let Some(seen) = &self.seen {
+            return seen.metas();
+        }
         let mut out = BTreeMap::new();
         self.entries.visit(&mut |e| {
             if let HeaderBody::Command(c) = &e.header.body {
@@ -155,7 +163,7 @@ impl ProgramHost for Host {
             }
             Ok(())
         })?;
-        Ok(out)
+        Ok(Arc::new(out))
     }
 
     fn history(&self, branch: &str) -> Result<Vec<RecordedCommand>, BusError> {
@@ -206,6 +214,10 @@ impl ProgramHost for Host {
         self.commands.manifest()
     }
 
+    fn parsed_manifest(&self) -> Result<Arc<Manifest>, BusError> {
+        self.commands.parsed()
+    }
+
     fn new_id(&self) -> Result<Uuid7, BusError> {
         let mut ids = self.ids.lock().map_err(|_| invariant("the ID source is poisoned"))?;
         let (ms, bits) = ids.draw_v7().map_err(|e| invariant(&format!("program id: {e}")))?;
@@ -243,13 +255,7 @@ impl RunProject for Host {
             return Err("an input is named by a read-root handle".to_owned());
         }
         let ext = fs::file_ext(handle).ok_or("the file has no usable extension")?;
-        let manifest = match self.manifest.get() {
-            Some(m) => m,
-            None => {
-                let read = Manifest::from_json(&self.manifest().export().bytes).map_err(|e| e.to_string())?;
-                self.manifest.get_or_init(|| read)
-            }
-        };
+        let manifest = self.commands.parsed().map_err(|e| e.to_string())?;
         let reader = manifest
             .commands
             .values()
@@ -281,27 +287,8 @@ impl RunProject for Host {
         crate::run_stage::open(view, self.namespace, record, shared)
     }
 
-    fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError> {
-        let mut out = BTreeMap::new();
-        self.entries.visit(&mut |e| {
-            let HeaderBody::Command(c) = &e.header.body else { return Ok(()) };
-            let meta = meta_of(&e.header, c);
-            if ![PROGRAM_RUN, FINALISE_RUN_COMMAND].contains(&meta.command.as_str()) {
-                return Ok(());
-            }
-            let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) else {
-                return Err(invariant("a run entry has no readable events"));
-            };
-            for event in events {
-                let CValue::Obj(o) = event else { return Err(invariant("a run event is no object")) };
-                if !matches!(o.get("type"), Some(CValue::Str(t)) if RUN_EVENTS.contains(&t.as_str())) {
-                    continue;
-                }
-                fold_run(&mut out, &meta, o.get("body").unwrap_or(&CValue::Null))?;
-            }
-            Ok(())
-        })?;
-        Ok(out)
+    fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
+        self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
     }
 }
 

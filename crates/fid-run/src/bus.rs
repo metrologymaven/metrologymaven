@@ -123,7 +123,7 @@ pub trait RunProject: ProgramHost {
     fn namespace(&self) -> fid_project::Uuid;
     /// Every run of the project, on whichever branch, with its outcome: [`fold_run`] over the
     /// verified journal.
-    fn runs(&self) -> Result<BTreeMap<Uuid7, RunRecord>, BusError>;
+    fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError>;
     /// The [`RUN_STAGE_OPENED`] event of a run that starts at the state `view`: a stage
     /// [`crate::run_stage`] with the label `run/<run_id>` becomes the active one, and those of the
     /// `shared` elements that are current in the stage in use have the same values in it.
@@ -269,26 +269,13 @@ pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
 /// Longest name of a file or folder that common file systems take.
 const MAX_NAME_BYTES: usize = 255;
 
-/// What the preparations of one call share, since a batch prepares many runs: the manifest, and the
-/// files that the runs prepared so far will write.
+/// What the preparations of one call share, since a batch prepares many runs: the files that the runs
+/// prepared so far will write.
 #[derive(Default)]
 pub struct Known {
-    manifest: std::cell::OnceCell<Manifest>,
     files: std::cell::RefCell<BTreeSet<String>>,
     /// The shared files read so far.
     shared: std::cell::RefCell<BTreeMap<String, Digest>>,
-}
-
-impl Known {
-    fn manifest(&self, project: &dyn RunProject) -> Result<&Manifest, BusError> {
-        if self.manifest.get().is_none() {
-            let bytes = &project.manifest().export().bytes;
-            let read = Manifest::from_json(bytes).map_err(|e| invariant(&e.to_string()))?;
-            // Set just now or by nobody.
-            let _ = self.manifest.set(read);
-        }
-        self.manifest.get().ok_or_else(|| invariant("the manifest was not kept"))
-    }
 }
 
 /// The files of the recording that a run would read and nobody named: a parameter with its default
@@ -409,7 +396,7 @@ pub fn plan(
         run_ids: &mut ids,
     };
     let mut plan = prepare_run(&mut ctx, program, binding, principal, request.flags).map_err(|e| from_run(&e))?;
-    let manifest = known.manifest(project)?;
+    let manifest = &*project.parsed_manifest()?;
     if !request.use_recorded_inputs {
         let place =
             |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref()).and_then(|f| project.place(&f));

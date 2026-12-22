@@ -35,7 +35,7 @@ use fid_journal::GENESIS_PREV;
 use fid_program::interp::RunEvent;
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
-use fid_registry::{CommandDef, Manifest};
+use fid_registry::CommandDef;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
@@ -341,13 +341,12 @@ fn steps(
     };
     let target = open_run_target(session, &plan, principal).map_err(failed)?;
     let record_id = plan.record.run_id();
-    let export = host.manifest().export();
-    let manifest = Manifest::from_json(&export.bytes).map_err(|e| invariant(&e.to_string()))?;
+    let manifest = host.parsed_manifest()?;
     let ctx = RunCtx {
         bus: session,
         program: &program,
         manifest: &manifest,
-        manifest_digest: export.digest,
+        manifest_digest: host.manifest().export().digest,
         catalogue: Arc::new(host.manifest().catalogue().clone()),
         gates: vec![control.gate()],
         cancel: control.token(),

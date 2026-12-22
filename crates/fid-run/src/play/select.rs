@@ -14,7 +14,7 @@ use fid_canon::{parse, CValue};
 use fid_program::{Family, ParamDecl, ParamType, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
-use fid_registry::{CommandDef, DefError, Manifest};
+use fid_registry::{CommandDef, DefError};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -89,7 +89,7 @@ fn is_for(program: &Program, station: &str) -> bool {
 fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -> Result<CValue, BusError> {
     let state = state_at(project, view)?;
     let mut out = Vec::new();
-    let manifest = Manifest::from_json(&project.manifest().export().bytes).map_err(|e| invariant(&e.to_string()))?;
+    let manifest = project.parsed_manifest()?;
     for id in state.life().artifacts() {
         let ArtifactId::Program(program_id) = id else { continue };
         let newest = state.life().versions(id).into_iter().rfind(|v| v.state == LifeState::Released);

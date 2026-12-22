@@ -599,9 +599,9 @@ pub fn batch_with_runs(
     project: &dyn RunProject,
     view: &dyn StateView,
     pick: impl Fn(&Batch, &Runs) -> bool,
-) -> Result<Option<(Batch, Runs)>, BusError> {
+) -> Result<Option<(Batch, Arc<Runs>)>, BusError> {
     let batches = batches_at(project, view)?;
-    let runs = if batches.is_empty() { BTreeMap::new() } else { project.runs()? };
+    let runs = if batches.is_empty() { Arc::default() } else { project.runs()? };
     let Some(batch) = batches.into_iter().rfind(|b| pick(b, &runs)) else { return Ok(None) };
     if !batch.owns(&runs) {
         return Err(invariant("a run of the batch is not a run of its entry"));

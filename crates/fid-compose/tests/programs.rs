@@ -2816,6 +2816,41 @@ fn a_resume_finds_the_batch_that_was_cut_off() {
     assert_eq!((text(&last, "batch_id"), states(&last)), (text(&later, "batch_id"), vec!["succeeded".into(); 2]));
 }
 
+/// The folds of `fid-compose` module `seen` against the journal's own full reads, over a project with
+/// runs, a batch, moves of the head and commands after them.
+#[test]
+fn what_was_read_once_is_what_a_full_read_finds() {
+    let base = two_parts("programs-seen");
+    let mut t = open(&base, true);
+    let import = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("C")),
+    ];
+    go(&mut t, "import.results_csv@1", &import);
+    group(&mut t, "A");
+    group(&mut t, "B");
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    group(&mut t, "C");
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, OUT));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let rows = CValue::Arr(vec![obj(&[input("part2")]), obj(&[input("part2")])]);
+    let ran = done(send(&mut t, "program.run_batch@1", obj(&[("bindings", rows), ("program", s(WRITTEN))])));
+    assert_eq!(states(&ran), ["succeeded"; 2]);
+    group(&mut t, "D");
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    done(send(&mut t, "journal.redo@1", obj(&[])));
+    drop(t);
+    let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+    let count = fid_compose::compare_with_full_reads(store).unwrap();
+    assert_eq!(count, 25);
+}
+
 /// The time per row of a batch, over fresh projects of 10, 50 and 200 parts. Run it in a release
 /// build: `cargo test --release -p fid-compose --test programs batch_speed -- --ignored --nocapture`.
 #[test]

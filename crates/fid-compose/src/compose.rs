@@ -383,6 +383,7 @@ impl Composition {
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            seen: None,
             undo: Arc::new(NoProjectJournal),
             free: self.free.clone(),
         };
@@ -549,13 +550,18 @@ impl Composition {
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
-        let undoable = self
+        let undoable: BTreeSet<String> = self
             .defs
             .iter()
             .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
             .map(|(id, _)| id.clone())
             .collect();
-        let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
+        let history = Arc::new(History {
+            store: Arc::clone(&scan),
+            seen: Mutex::new(None),
+            folds: Arc::new(crate::seen::Seen::new(Arc::clone(&scan), undoable.clone())),
+            undoable,
+        });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
         // `journal.verify_chain@1` can name it.
@@ -672,6 +678,7 @@ impl Composition {
             diffs: Arc::clone(&open.history) as Arc<dyn DiffSource>,
             history: Arc::clone(&open.history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&open.history) as Arc<dyn fid_inbox::EntrySource>,
+            seen: Some(Arc::clone(&open.history.folds)),
             undo: Arc::clone(&open.history) as Arc<dyn UndoSource>,
             free: FreeParts {
                 project_root: Some(Arc::new(open.root.clone())),
@@ -701,8 +708,18 @@ impl Composition {
         if open.record.branch_head(branch)?.is_some() {
             return Err(invariant(&format!("{branch} has entries already")));
         }
-        let path = undo_tree(&open.store)?.entry_path(from).map_err(|e| undo_bus_error(&e))?;
-        let held = fold(&open.store, payloads_of(&open.store, &path)?)?.held(open.namespace, Arc::clone(&open.base))?;
+        // A run starts from the state that the working branch has in memory. Only a fork from an
+        // earlier one is read back.
+        let held = match open.working.get().map(|w| w.at_rest()).transpose()?.flatten() {
+            Some((held, head)) if head.0 == from.to_bytes() => held,
+            _ => {
+                let path = match open.history.folds.path_to(from) {
+                    Some(path) => path,
+                    None => undo_tree(&open.store)?.entry_path(from).map_err(|e| undo_bus_error(&e))?,
+                };
+                fold(&open.store, payloads_of(&open.store, &path)?)?.held(open.namespace, Arc::clone(&open.base))?
+            }
+        };
         let from = Digest(from.to_bytes());
         let (bus, state) = self.branch_bus(open, branch, held, from, from)?;
         Ok(ForkedBus { bus, state })
@@ -776,6 +793,7 @@ impl OpenProject {
         let history = || Arc::clone(&self.history);
         crate::programs::Host::over(
             history(),
+            Some(Arc::clone(&self.history.folds)),
             history(),
             history(),
             free,
@@ -1192,6 +1210,8 @@ struct History {
     store: Arc<Store>,
     /// The newest entry that was there before the replay, and the table.
     seen: Mutex<Option<(Option<String>, Branches)>>,
+    /// The same journal, read on from where it was read last.
+    folds: Arc<crate::seen::Seen>,
     /// The commands (`name@major`) that an undo may cross.
     undoable: BTreeSet<String>,
 }
@@ -1220,6 +1240,9 @@ impl fid_inbox::EntrySource for NoProjectJournal {
 
 impl BranchSource for History {
     fn branches(&self) -> Result<Branches, BusError> {
+        if let Some(table) = self.folds.branches() {
+            return Ok(table);
+        }
         let mut seen = self.seen.lock().map_err(|_| poisoned())?;
         let newest = last_row(&self.store, None)?.map(|(_, hash)| hash);
         if let Some((at, table)) = seen.as_ref() {
@@ -1243,6 +1266,9 @@ impl BranchSource for History {
 
 impl UndoSource for History {
     fn tree(&self) -> Result<UndoTree, UndoError> {
+        if let Some(tree) = self.folds.tree() {
+            return Ok(tree);
+        }
         undo_store(&self.store, RECORD_STREAM, |id, major| self.undoable.contains(&format!("{id}@{major}")))
     }
 
@@ -1551,6 +1577,16 @@ impl CallParts for ProjectState {
 }
 
 impl ProjectState {
+    /// The state with the head it belongs to; `None` while a commit is being folded.
+    fn at_rest(&self) -> Result<Option<(Held, Digest)>, BusError> {
+        let mut cell = self.cell.lock().map_err(|_| poisoned())?;
+        if cell.pending > 0 {
+            return Ok(None);
+        }
+        let head = self.current(&mut cell)?;
+        Ok(Some((cell.held.clone(), head)))
+    }
+
     /// The state at the head of the branch.
     fn view(&self) -> Result<Box<dyn StateView>, BusError> {
         let mut cell = self.cell.lock().map_err(|_| poisoned())?;
