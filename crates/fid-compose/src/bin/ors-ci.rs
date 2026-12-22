@@ -71,13 +71,30 @@ fn work(args: &[String]) -> Result<bool, Failure> {
             _ => return Err(Failure::Usage(format!("unknown option {arg}"))),
         }
     }
+    if !["run", "merge"].contains(&step.as_str()) {
+        return Err(Failure::Usage(format!("there is no step {step}")));
+    }
     let out = out.ok_or_else(|| usage("--record is needed"))?;
     if step == "run" && suites.is_empty() {
         return Err(usage("--suite is needed"));
     }
-    if records.contains(&out) || stats == Some(out) {
+    // The shards are read before anything is removed, and none of them is written over.
+    let read = |path: &&String| -> Result<RunRecord, Failure> {
+        let error = |e: &dyn std::fmt::Display| Failure::Work(format!("{path}: {e}"));
+        let long = std::fs::metadata(path).map_err(|e| error(&e))?.len() > MAX_RECORD_BYTES as u64;
+        if long {
+            return Err(error(&"too large"));
+        }
+        RunRecord::from_canonical_bytes(&std::fs::read(path).map_err(|e| error(&e))?).map_err(|e| error(&e))
+    };
+    // The same file can have several names. A name without a file is compared as it is written.
+    let real = |path: &String| std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
+    let inputs: Vec<_> = records.iter().map(|p| real(p)).collect();
+    let results: Vec<_> = [Some(out), stats].into_iter().flatten().map(real).collect();
+    if results.iter().any(|p| inputs.contains(p)) || matches!(results.as_slice(), [a, b] if a == b) {
         return Err(usage("a file is named twice"));
     }
+    let shards = records.iter().map(read).collect::<Result<Vec<_>, _>>();
     // A record from before is not taken for that of a run that failed.
     for file in [Some(out), stats].into_iter().flatten() {
         match std::fs::remove_file(file) {
@@ -101,18 +118,7 @@ fn work(args: &[String]) -> Result<bool, Failure> {
             let budget = Duration::from_secs(budget);
             run(&WithBudget { host: &host, elapsed: &|| start.elapsed(), budget }, &store, None, part)?
         }
-        "merge" => {
-            let read = |path: &&String| -> Result<RunRecord, Failure> {
-                let error = |e: &dyn std::fmt::Display| Failure::Work(format!("{path}: {e}"));
-                let long = std::fs::metadata(path).map_err(|e| error(&e))?.len() > MAX_RECORD_BYTES as u64;
-                if long {
-                    return Err(error(&"too large"));
-                }
-                RunRecord::from_canonical_bytes(&std::fs::read(path).map_err(|e| error(&e))?).map_err(|e| error(&e))
-            };
-            RunRecord::merge(&records.iter().map(read).collect::<Result<Vec<_>, _>>()?)?
-        }
-        _ => return Err(Failure::Usage(format!("there is no step {step}"))),
+        _ => RunRecord::merge(&shards?)?,
     };
     std::fs::write(out, record.to_canonical_bytes()?).map_err(|e| Failure::Work(format!("{out}: {e}")))?;
     if let Some(file) = stats {

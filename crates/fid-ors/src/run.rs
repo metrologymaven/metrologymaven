@@ -261,6 +261,9 @@ impl RunRecord {
         if self.suites.is_empty() || !self.suites.windows(2).all(|w| matches!(w, [a, b] if a.handle < b.handle)) {
             return Err("the suites are not in order");
         }
+        if self.suites.iter().any(|s| parse_handle(&s.handle).is_none()) {
+            return Err("not the handle of a suite");
+        }
         let key = |c: &CaseOutcome| (c.suite.clone(), c.case.clone());
         if !self.cases.windows(2).all(|w| matches!(w, [a, b] if key(a) < key(b))) {
             return Err("the cases are not in order");
@@ -278,10 +281,22 @@ impl RunRecord {
                 (_, None) => true,
                 (Verdict::NotApplicable | Verdict::Error(_), Some(_)) => false,
             };
-            let called = !matches!(c.verdict, Verdict::Passed | Verdict::Failed) || c.command.is_some();
+            let called = match c.verdict {
+                Verdict::Passed | Verdict::Failed => c.command.is_some(),
+                Verdict::NotApplicable => c.command.is_none(),
+                Verdict::Error(_) => true,
+            };
             if !fits || !called {
                 return Err("a verdict that its numbers do not give");
             }
+            if c.verdict == Verdict::Error(String::new()) {
+                return Err("an error without a code");
+            }
+        }
+        // A suite has at least one case.
+        let none = case_list_digest([]).ok();
+        if self.suites.iter().any(|s| Some(s.cases_digest) == none) {
+            return Err("a suite without cases");
         }
         if self.shard.is_none() {
             for s in &self.suites {

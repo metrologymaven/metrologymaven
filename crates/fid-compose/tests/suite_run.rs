@@ -338,6 +338,17 @@ fn a_changed_record_is_refused() {
         ("its numbers", &|r| r.cases[1].verdict = Verdict::Passed),
         ("its numbers", &|r| r.cases[1].verdict = Verdict::NotApplicable),
         ("its numbers", &|r| r.cases[0].verdict = Verdict::Failed),
+        // A failed outcome has no ratio, but its command shows that it was compared.
+        ("its numbers", &|r| {
+            let failed = r.cases.iter_mut().find(|c| c.verdict == Verdict::Failed && c.worst.is_none());
+            failed.unwrap().verdict = Verdict::NotApplicable;
+        }),
+        ("without a code", &|r| {
+            let error = r.cases.iter_mut().find(|c| matches!(c.verdict, Verdict::Error(_)));
+            error.unwrap().verdict = Verdict::Error(String::new());
+        }),
+        ("not the handle", &|r| r.suites[0].handle = "a".into()),
+        ("without cases", &|r| r.suites[0].cases_digest = fid_ors::run::case_list_digest([]).unwrap()),
     ] {
         let e = changed(change);
         assert!(e.contains(why), "{why}: {e}");
@@ -538,6 +549,11 @@ fn the_ci_program_and_its_files() {
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("1 cases, 0 passed, 0 failed, 0 errors, 1 not applicable") && out.contains("names no kernel"));
     assert_eq!(ci(&["merge", "--record", &record, &record]).0, 2);
+    // A shard is not removed under another name either, nor by a step that does not exist.
+    let other_name = base.join(".").join("r.json").to_str().unwrap().to_owned();
+    assert_eq!(ci(&["merge", "--record", &other_name, &record]).0, 2);
+    assert_eq!(ci(&["merge", "--record", &file("m.json"), "--stats", &record, &record]).0, 2);
+    assert_eq!(ci(&["mrege", "--record", &record]).0, 2);
     assert!(Path::new(&record).exists());
     std::fs::remove_dir_all(base).unwrap();
 }
