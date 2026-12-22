@@ -90,6 +90,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "decide.bind_rule@1",
     "decide.change_rule@1",
     "decide.set_default_rule@1",
+    "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
     "report.apply_template@1",

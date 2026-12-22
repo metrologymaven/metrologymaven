@@ -548,3 +548,25 @@ fn an_empty_project_has_no_plan_default() {
     p.import();
     assert_eq!(text(&p.decide("C01"), "resolved_from"), "plan_default");
 }
+
+/// Files that come in before there is a run may be of two parts, each with a C01. What is declared for
+/// one reaches the other, so the decision says that the part is unclear and cannot be released.
+#[test]
+fn files_of_unclear_parts_are_flagged() {
+    let p = Project::new("decide-unclear");
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    let unclear = |d: &CValue| matches!(d, CValue::Obj(o) if matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("part_unclear"))));
+    let rule = |id: &str| [("result", s(id)), ("rule", s(SIMPLE))];
+    // Nobody gave k, and the explanation says so.
+    let CValue::Obj(e) = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]) else { panic!() };
+    assert!(flag(&e["method"], "k_assumed"), "{e:?}");
+    let one = p.done(false, "decide.evaluate_rule@1", &rule("C01"));
+    assert!(!unclear(&one), "{one:?}");
+    std::fs::write(p.0.join("in/results.csv"), CSV.replace("10,004", "10,0095")).unwrap();
+    p.import();
+    // Each result by its own ID, because C01 has two now.
+    let (_, why) = refused(p.script("decide.evaluate_rule@1", &rule("C01")));
+    assert!(why.contains("result_ambiguous"), "{why}");
+    let again = p.done(false, "decide.evaluate_rule@1", &rule(&text(&one, "result")));
+    assert!(unclear(&again) && !flag(&again, "releasable"), "{again:?}");
+}

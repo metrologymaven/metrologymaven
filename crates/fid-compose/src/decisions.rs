@@ -80,7 +80,13 @@ struct Row<'a> {
 /// The rows of each ID, by plan. Rows are in tree order.
 type Index<'a> = BTreeMap<&'a str, BTreeMap<Uuid, Vec<usize>>>;
 /// The characteristics of the plans, by ID and plan, with their quantity.
-type Planned = BTreeMap<String, BTreeMap<Uuid, Option<Quantity>>>;
+type Quantities = BTreeMap<String, BTreeMap<Uuid, Option<Quantity>>>;
+
+struct Planned {
+    quantities: Quantities,
+    /// The IDs that several documents of the implicit stage have.
+    twice: BTreeSet<String>,
+}
 
 /// The transcribed results at the head of one call.
 struct Transcribed<'a> {
@@ -164,15 +170,25 @@ impl<'a> Transcribed<'a> {
                 crate::interop::records::planned(self.tree, self.view, &|| self.ctx.cancel().is_cancelled())
                     .map_err(|e| e.reason().to_owned())?;
             let mut kinds = BTreeMap::<String, BTreeMap<Uuid, BTreeSet<String>>>::new();
+            let (mut once, mut twice) = (BTreeSet::new(), BTreeSet::new());
             for (stage, items) in documents {
                 let Some(plan) = self.plans.get(&stage) else { continue };
+                if *plan == self.tree.default_stage_id() {
+                    // A document can name a characteristic more than once.
+                    let ids: BTreeSet<&String> = items.iter().map(|(id, _)| id).collect();
+                    for id in ids {
+                        if !once.insert(id.clone()) {
+                            twice.insert(id.clone());
+                        }
+                    }
+                }
                 for (id, kind) in items {
                     kinds.entry(id).or_default().entry(*plan).or_default().insert(kind);
                 }
             }
             let quantities =
                 |k: BTreeMap<Uuid, BTreeSet<String>>| k.iter().map(|(p, k)| (*p, quantity_of(k))).collect();
-            Ok(kinds.into_iter().map(|(id, k)| (id, quantities(k))).collect())
+            Ok(Planned { quantities: kinds.into_iter().map(|(id, k)| (id, quantities(k))).collect(), twice })
         };
         self.planned.get_or_init(read).as_ref().map_err(|e| ResultsError::Host(format!("QIF plan: {e}")))
     }
@@ -226,7 +242,7 @@ impl<'a> Transcribed<'a> {
                 return Ok(Some(found));
             }
         }
-        let planned = self.planned()?;
+        let planned = &self.planned()?.quantities;
         self.place(id, |id| {
             let mut all = measured(id);
             all.extend(planned.get(id).into_iter().flat_map(BTreeMap::keys));
@@ -313,7 +329,7 @@ fn quantity_of(kinds: &BTreeSet<String>) -> Option<Quantity> {
 impl Results for Transcribed<'_> {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
         let mut all = BTreeSet::new();
-        for (id, plans) in self.planned()? {
+        for (id, plans) in &self.planned()?.quantities {
             all.extend(plans.keys().map(|p| wide(p, id)));
         }
         for (id, plans) in &self.by_characteristic {
@@ -341,12 +357,18 @@ impl Results for Transcribed<'_> {
         let quantity = match rows.first() {
             // Only what all its results agree on is a fact of the characteristic.
             Some(first) => self.quantity(first).filter(|q| rows.iter().all(|r| self.quantity(r) == Some(*q))),
-            None => self.planned()?.get(place.1).and_then(|p| p.get(&place.0)).copied().flatten(),
+            None => self.planned()?.quantities.get(place.1).and_then(|p| p.get(&place.0)).copied().flatten(),
         };
         // Each ID once, in the order of the tree.
         let mut seen = BTreeSet::new();
         let results = rows.iter().filter(|r| seen.insert(r.id)).map(|r| wide(&r.plan, r.id)).collect();
-        Ok(Characteristic { id: wide(&place.0, place.1), quantity, dialect: None, results })
+        // In the implicit stage nobody has said for which part a file is. In a plan, several files are
+        // several measurements of one part.
+        let part_unclear = place.0 == self.tree.default_stage_id() && {
+            let files: BTreeSet<_> = rows.iter().map(|r| text(r.body, &["record", "digest"])).collect();
+            files.len() > 1 || self.planned()?.twice.contains(place.1)
+        };
+        Ok(Characteristic { id: wide(&place.0, place.1), quantity, dialect: None, results, part_unclear })
     }
 
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
@@ -422,10 +444,39 @@ fn dec_error(e: &DecError) -> BusError {
 
 // ------------------------------------------------------------------ the committed state
 
+/// Whether an event names a characteristic without its plan, or binds a rule to a plan it does not
+/// name. Development versions wrote such events. The ID could mean a characteristic of any part, and
+/// passing over the event would loosen a rule without a word.
+fn without_plan(v: &CValue) -> bool {
+    match v {
+        CValue::Arr(items) => items.iter().any(without_plan),
+        CValue::Obj(o) => {
+            let bare = matches!(o.get("characteristic"), Some(CValue::Str(id)) if split_plan(id).is_none());
+            let nowhere = o.contains_key("binding")
+                && !o.contains_key("command")
+                && !o.contains_key("characteristic")
+                && !o.contains_key("plan");
+            bare || nowhere || o.values().any(without_plan)
+        }
+        _ => false,
+    }
+}
+
 /// The canonical bytes of each committed event whose type `wanted` takes.
 fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u8>>, BusError> {
     let events = view.project_events().iter().filter(|(_, e)| wanted(e.type_id().as_str()));
-    events.map(|(_, e)| to_canonical_bytes(e.body()).map_err(failed)).collect()
+    events
+        .map(|(_, e)| {
+            if without_plan(e.body()) {
+                return Err(not_now(format!(
+                    "written_by_a_development_version: the project has a {} that does not say for which plan it is, \
+                     and what it means cannot be told any more; start a new project and declare or bind again",
+                    e.type_id().as_str()
+                )));
+            }
+            to_canonical_bytes(e.body()).map_err(failed)
+        })
+        .collect()
 }
 
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
@@ -577,6 +628,7 @@ fn bind_error(e: &BindError) -> BusError {
         BindError::BadParams { .. }
         | BindError::InputUnmapped { .. }
         | BindError::InputUnknown { .. }
+        | BindError::ValueUsedTwice { .. }
         | BindError::QuantityMismatch { .. }
         | BindError::OutputUnclear { .. } => invalid(e),
         BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),
@@ -656,4 +708,33 @@ pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Resul
 /// `fid-dec`: the seven decision commands.
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, fid_dec::command_defs(), decision)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::without_plan;
+
+    /// Development versions wrote events without a plan. Passing over one would loosen a rule silently, so
+    /// every command that needs them says what is wrong.
+    #[test]
+    fn events_without_a_plan_are_not_passed_over() {
+        let v = |t: &str| fid_canon::parse(t.as_bytes()).unwrap();
+        let id = "0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b";
+        for old in [
+            r#"{"bindings":[{"binding":"b","characteristic":"C01"}],"command":"decide.bind_rule@1"}"#,
+            r#"{"bindings":[{"binding":"b"}],"command":"decide.bind_rule@1"}"#,
+            r#"{"characteristic":"C01"}"#,
+            r#"{"marks":[{"characteristic":"C01","old_rule":null,"result":"r"}]}"#,
+        ] {
+            assert!(without_plan(&v(old)), "{old}");
+        }
+        for new in [
+            format!(r#"{{"bindings":[{{"binding":"b","characteristic":"{id}/C01"}}]}}"#),
+            format!(r#"{{"bindings":[{{"binding":"b","plan":"{id}"}}]}}"#),
+            r#"{"binding":"b","by":"me","command":"decide.adopt_rule@1"}"#.to_owned(),
+        ] {
+            assert!(!without_plan(&v(&new)), "{new}");
+        }
+    }
 }

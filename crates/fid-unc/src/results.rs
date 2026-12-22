@@ -99,6 +99,9 @@ pub struct Characteristic {
     pub dialect: Option<Dialect>,
     /// The IDs of its results.
     pub results: Vec<String>,
+    /// Whether several files have it, and nobody has said for which part they are. It may then stand for
+    /// characteristics of different parts, and what is declared or chosen for it reaches all of them.
+    pub part_unclear: bool,
 }
 
 /// A number of a result: the exact decimal and the nearest binary64, in the coherent SI unit.

@@ -70,6 +70,21 @@ fn ac1_the_committed_candidate() {
     }
 }
 
+/// The candidate that waits for a review in `data/rdl/` is what the program makes, to the byte: all
+/// families, seed 20261222.
+#[test]
+fn the_candidate_for_review_can_be_made_again() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/rdl/candidate-0.1.0");
+    let cases = generate(20_261_222, 1, &[]).unwrap();
+    let made = candidate(&cases, &dir.join("oracle.json"), "rdl-release-0.1.0-candidate.1").unwrap();
+    let again = scratch("review");
+    made.write(&again).unwrap();
+    let (found, wanted) = (tree(&again), tree(&dir.join("release")));
+    assert_eq!(found.keys().collect::<Vec<_>>(), wanted.keys().collect::<Vec<_>>());
+    assert!(found == wanted);
+    assert_eq!(wanted.len(), 1 + 2 * 64);
+}
+
 /// `oracle.json` of the fixture after `change`, with the cases of the fixture.
 fn with_oracle(test: &str, change: impl FnOnce(&str) -> String) -> Result<Candidate, MakeError> {
     let dir = scratch(test);

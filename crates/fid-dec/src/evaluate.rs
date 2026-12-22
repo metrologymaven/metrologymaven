@@ -232,6 +232,9 @@ fn limit(si: &Option<Si>) -> Option<Decimal> {
 pub(crate) const PROVISIONAL: &str = "provisional";
 /// The flag of a decision whose `U` cannot be compared with the one the rule asks for.
 pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
+/// The flag of a decision about a characteristic that several files have, when nobody has said for which
+/// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
+pub const PART_UNCLEAR: &str = "part_unclear";
 
 /// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
 type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
@@ -344,6 +347,10 @@ pub fn evaluate(
     if k_assumed {
         flags.push("k_assumed".to_owned());
     }
+    let part_unclear = result.characteristic.part_unclear;
+    if part_unclear {
+        flags.push(PART_UNCLEAR.to_owned());
+    }
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -352,7 +359,11 @@ pub fn evaluate(
         rule: rule.as_ref().map(|r| r.rule_ref().to_string()),
         resolved_from: level.map(|l| l.as_str().to_owned()),
         what_if: what_if.is_some(),
-        releasable: what_if.is_none() && !resolution.proposal && answered && decision.outcome().is_decided(),
+        releasable: what_if.is_none()
+            && !part_unclear
+            && !resolution.proposal
+            && answered
+            && decision.outcome().is_decided(),
         value: result.value.as_ref().ok().map(|v| shortest(v.nearest)),
         lower_limit: limit(&lower).map(|d| d.to_string()),
         upper_limit: limit(&upper).map(|d| d.to_string()),

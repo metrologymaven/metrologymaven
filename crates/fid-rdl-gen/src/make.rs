@@ -170,7 +170,7 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> MakeError + '_ {
 }
 
 /// Writes `files` below `dir`, which must be empty or missing, in the order given.
-fn write_files<'a>(dir: &Path, files: impl IntoIterator<Item = (String, &'a [u8])>) -> Result<(), MakeError> {
+pub fn write_files<'a>(dir: &Path, files: impl IntoIterator<Item = (String, &'a [u8])>) -> Result<(), MakeError> {
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     if std::fs::read_dir(dir).map_err(io(dir))?.next().is_some() {
         return Err(MakeError::NotEmpty { path: dir.to_owned() });
@@ -185,7 +185,8 @@ fn write_files<'a>(dir: &Path, files: impl IntoIterator<Item = (String, &'a [u8]
     Ok(())
 }
 
-fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, MakeError> {
+/// Reads a file of at most `limit` bytes.
+pub fn read_file(path: &Path, limit: usize) -> Result<Vec<u8>, MakeError> {
     let file = std::fs::File::open(path).map_err(io(path))?;
     let mut bytes = Vec::new();
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(io(path))?;

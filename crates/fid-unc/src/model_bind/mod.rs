@@ -65,6 +65,8 @@ pub enum BindError {
     Project(ResultsError),
     /// An input of the model is not in the map.
     InputUnmapped { input: String },
+    /// This input would get the same measured value as another one.
+    ValueUsedTwice { input: String },
     /// The map names something the model does not have.
     InputUnknown { input: String },
     /// The quantity of an input or of the output is not that of the characteristic.
@@ -95,6 +97,7 @@ impl BindError {
             BindError::Project(e) => e.code(),
             BindError::InputUnmapped { .. } => "input_unmapped",
             BindError::InputUnknown { .. } => "input_unknown",
+            BindError::ValueUsedTwice { .. } => "value_used_twice",
             BindError::QuantityMismatch { .. } => "quantity_mismatch",
             BindError::OutputUnclear { .. } => "output_unclear",
             BindError::BindingUnchanged => "binding_unchanged",
@@ -114,10 +117,13 @@ impl fmt::Display for BindError {
             | BindError::PolicyRefused { reason: x }
             | BindError::BadEvent(x)
             | BindError::Internal(x) => write!(f, "{code}: {x}"),
+            BindError::InputUnmapped { input } => {
+                write!(f, "{code}: {input}; to keep what the model says of it, add --map {input}:model")
+            }
             BindError::ModelNotValid(x)
             | BindError::Journal(x)
-            | BindError::InputUnmapped { input: x }
             | BindError::InputUnknown { input: x }
+            | BindError::ValueUsedTwice { input: x }
             | BindError::QuantityMismatch { node: x }
             | BindError::OutputUnclear { characteristic: x } => write!(f, "{code}: {x}"),
             BindError::Project(e) => write!(f, "{e}"),

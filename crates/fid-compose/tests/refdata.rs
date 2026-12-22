@@ -158,3 +158,183 @@ fn the_datasets_can_be_read_without_a_project() {
     let missing = ask(&mut t, "rdl.show_dataset@1", &[("id", "rdl:G/fit.plane.ls/seed7/0009")]);
     assert_eq!(missing.error.unwrap().code, ErrorCode::NotFound);
 }
+
+const FREEZE: &str = "rdl.freeze_release@1";
+const SHOW: &str = "rdl.show_release@1";
+const FIXTURE: &str = "rdl-release-0.0.0-fixture.1";
+
+/// The digest of the fixture release, as its review sheet would have it.
+fn reviewed() -> String {
+    text_at(&fid_canon::parse(&read("rdl/freeze/release/release.json")).unwrap(), &["suite_digest"]).unwrap()
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A project with the release directory and the selection of the fixtures below its import root.
+fn freezing(name: &str) -> PathBuf {
+    let base = project(name);
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rdl/freeze");
+    copy(&fixtures.join("release"), &base.join("in/reviewed"));
+    std::fs::copy(fixtures.join("sel_v0.txt"), base.join("in/sel.txt")).unwrap();
+    base
+}
+
+fn as_who(base: &Path, kind: PortKind, person: bool, open: bool) -> Track {
+    let s = |t: &str| CValue::Str(t.into());
+    let root = |id: &str, kind: &str, dir: PathBuf| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
+    };
+    let roots = Roots::from_value(&CValue::Arr(vec![
+        root("work", "export", base.to_path_buf()),
+        root("in", "import", base.join("in")),
+    ]));
+    let session = if person { confirming_host() } else { plain_host() };
+    let mut h = host(session, kind, roots.unwrap());
+    if person {
+        h.confirm_human().unwrap();
+    }
+    if open {
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    }
+    tracker(h.into_transport())
+}
+
+fn freeze_as(base: &Path, person: bool, name: &str) -> Envelope {
+    let digest = reviewed();
+    let params =
+        [("name", name), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
+    ask(&mut as_who(base, PortKind::Cli, person, true), FREEZE, &params)
+}
+
+/// The entries of `rdl.freeze_release@1`.
+fn freezes(base: &Path) -> Vec<CValue> {
+    let is = |h: &CValue| text_at(h, &["command", "id"]).as_deref() == Some("rdl.freeze_release");
+    journal_headers(&base.join("p")).into_iter().filter(is).collect()
+}
+
+/// `UNC.RDL.FREEZE.CMD` AC-1 and AC-2 on the bus, with a test-only confirmation of the person: one
+/// entry has the release, it is there after the project is opened again, and its name is taken.
+#[test]
+fn a_person_freezes_a_release_once() {
+    let base = freezing("freeze");
+    let done = freeze_as(&base, true, FIXTURE);
+    assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+    let result = done.result.unwrap();
+    let expected = fid_canon::parse(&read("rdl/freeze/release/release.json")).unwrap();
+    let suite = text_at(&expected, &["suite_digest"]);
+    assert_eq!(text_at(&result, &["suite_digest"]), suite);
+    assert!(matches!(&result, CValue::Obj(o) if o["count"] == CValue::Num(5.0)), "{result:?}");
+    let entries = freezes(&base);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(text_at(&entries[0], &["principal", "kind"]).as_deref(), Some("human"), "{:?}", entries[0]);
+
+    let shown = |t: &mut Track, name: &str| ask(t, SHOW, &[("name", name)]);
+    let mut t = as_who(&base, PortKind::Cli, false, true);
+    let e = shown(&mut t, FIXTURE);
+    let CValue::Obj(o) = e.result.unwrap() else { panic!() };
+    assert_eq!((&o["release"], &o["standing"]), (&expected, &CValue::Str("frozen".into())));
+    // Whoever reads it learns where the data came from.
+    assert_eq!(text_at(&o["source"], &["name"]).as_deref(), Some(FIXTURE));
+    assert_eq!(text_at(&result, &["source"]).as_deref(), Some(FIXTURE));
+    drop(t);
+    // What the program brings along says itself that nobody approved it, with a project or without.
+    for open in [true, false] {
+        let mut t = as_who(&base, PortKind::Cli, false, open);
+        let e = shown(&mut t, BUILTIN_RELEASE);
+        assert_eq!(text_at(&e.result.unwrap(), &["standing"]).as_deref(), Some("candidate"));
+    }
+
+    for name in [FIXTURE, "rdl-release-0.0.0-FIXTURE.1"] {
+        let e = freeze_as(&base, true, name);
+        assert_eq!(e.outcome, Outcome::Failed);
+        assert!(e.error.unwrap().message.contains("release_exists"));
+    }
+    assert_eq!(freezes(&base).len(), 1);
+
+    // A person can name the files by their paths, without an approved folder.
+    let path = |rel: &str| base.join(rel).to_str().unwrap().to_owned();
+    let (from, select) = (path("in/reviewed"), path("in/sel.txt"));
+    let digest = reviewed();
+    let params = [
+        ("name", "rdl-release-1.0.0"),
+        ("from", from.as_str()),
+        ("source_digest", digest.as_str()),
+        ("select", select.as_str()),
+    ];
+    let e = ask(&mut as_who(&base, PortKind::Cli, true, true), FREEZE, &params);
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    assert_eq!(freezes(&base).len(), 2);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// AC-3 and the names of candidates, as they reach the caller. Nothing is journaled.
+#[test]
+fn what_cannot_be_frozen_says_why() {
+    let base = freezing("freeze-refused");
+    let why = |name: &str| {
+        let e = freeze_as(&base, true, name);
+        assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+        e.error.unwrap().message
+    };
+    assert!(why("rdl-release-0.1.0-candidate.1").contains("candidate_name"));
+    assert!(why(BUILTIN_RELEASE).contains("candidate_name"));
+    for (id, code) in
+        [("rdl:B/fit.plane.mz/sealed/0001", "blind_not_allowed"), ("rdl:G/fit.line.ls/basic/0009", "dataset_not_found")]
+    {
+        std::fs::write(base.join("in/sel.txt"), format!("{id}\n")).unwrap();
+        let text = why("rdl-release-1.0.0");
+        assert!(text.contains(code) && text.contains(id), "{text}");
+    }
+    std::fs::write(base.join("in/sel.txt"), read("rdl/freeze/sel_v0.txt")).unwrap();
+    let points = std::fs::read_dir(base.join("in/reviewed/inputs")).unwrap().next().unwrap().unwrap().path();
+    let name = points.file_name().unwrap().to_str().unwrap().to_owned();
+    std::fs::remove_file(points).unwrap();
+    let text = why("rdl-release-1.0.0");
+    assert!(text.contains("file_unreadable") && text.contains(&name), "{text}");
+    std::fs::remove_file(base.join("in/sel.txt")).unwrap();
+    let text = why("rdl-release-1.0.0");
+    assert!(text.contains("select"), "{text}");
+    assert!(freezes(&base).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The shipped program cannot confirm that a person is there, so nobody can freeze with it yet. When
+/// this fails, `REVIEW.md` in `data/rdl` and the leaf have to say how it is done.
+#[test]
+fn the_shipped_program_cannot_freeze_yet() {
+    assert!(fid_compose::PRESENCE_PROVIDERS.is_empty());
+    let sheet = include_str!("../../../data/rdl/candidate-0.1.0/REVIEW.md");
+    assert!(sheet.contains("**This is not possible yet.**"));
+    assert!(host(plain_host(), PortKind::Cli, Roots::default()).confirm_human().is_err());
+}
+
+/// The part of AC-4 that the program meets: neither a script nor an agent freezes, and without a
+/// project, where no journal could say who did it, nobody does. An agent is refused before a request
+/// is filed, because the host has no agent branches yet.
+#[test]
+fn nobody_but_a_person_freezes() {
+    let base = freezing("freeze-who");
+    let digest = reviewed();
+    let params =
+        [("name", FIXTURE), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
+    for (kind, person, open) in
+        [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
+    {
+        let e = ask(&mut as_who(&base, kind, person, open), FREEZE, &params);
+        assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+        assert_eq!(e.error.unwrap().code, ErrorCode::PolicyRefused);
+    }
+    assert!(freezes(&base).is_empty());
+    std::fs::remove_dir_all(base).unwrap();
+}

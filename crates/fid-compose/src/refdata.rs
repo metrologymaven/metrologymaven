@@ -1,5 +1,5 @@
-//! Reference data on the bus: the self-test of the running kernel and the two reads of the
-//! datasets (`fid-rdl`).
+//! Reference data on the bus: the self-test of the running kernel, the two reads of the datasets, and
+//! the freezing and the view of a release (`fid-rdl`).
 //!
 //! The program carries one release ([`BUILTIN_RELEASE`]); the host can add others
 //! ([`crate::uncertainty::Inputs::releases`]). The kernel under test is the running one, asked
@@ -12,23 +12,29 @@ use fid_bus::error::{BusError, Detail, PolicyReason, ValidationReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
-use fid_bus::policy::fs::{is_handle, resolve, Roots};
+use fid_bus::policy::fs::{is_handle, resolve, resolve_read_folder, ReadFolder, Roots};
 use fid_canon::{parse_with_limits, CValue, MAX_DEPTH};
 use fid_fit::contract::{FitParams, PointsView};
 use fid_kci::{AlgorithmId, KernelAlgorithm as _, KernelError};
+use fid_rdl::freeze::{
+    self, FreezeCtx, FreezeError, FreezeEvent, FreezeInputs, FreezeJournal, FreezeParams, FrozenReleases,
+    ShowReleaseCtx, ShowReleaseParams, FREEZE_RELEASE,
+};
 use fid_rdl::selftest::{
     self, Answer, Builtin, ReleaseFiles, RunRecord, SelfTestCtx, SelfTestError, SelfTestJournal, SelfTestKernel,
     SelfTestParams, BUILTIN_RELEASE, RUN_SELFTEST,
 };
-use fid_rdl::{ListParams, RdlError, RdlStore, ShowParams, LIST_DATASET, SHOW_DATASET};
+use fid_rdl::{ListParams, RdlError, RdlStore, ReleaseError, ShowParams, LIST_DATASET, SHOW_DATASET};
 use fid_registry::CommandDef;
-use fid_types::Digest;
+use fid_types::{Digest, PrincipalKind};
 use fid_unc::model_store::{bind_release_manifest, ReleaseManifestSource, RunningKernel};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::sync::{Arc, OnceLock};
 
-use crate::sources::FreeParts;
-use crate::uncertainty::{artifact, failed, invalid, not_now, unknown, Inputs};
+use crate::sources::{FreeParts, ProjectParts};
+use crate::uncertainty::{artifact, differs, failed, invalid, not_now, unknown, Inputs};
 
 /// The version of the fits the self-test calls.
 const FIT_VERSION: &str = "1.0.0";
@@ -74,7 +80,11 @@ impl SelfTestKernel for Running<'_> {
     }
 
     fn evaluate(&self, aim: &str, points: &[[f64; 3]]) -> Result<Answer, String> {
-        let code = |e: &KernelError| e.code().to_owned();
+        // With the reason of the algorithm, so that a refusal can be told from a fault.
+        let code = |e: &KernelError| match e.reason() {
+            Some(reason) => format!("{}: {reason}", e.code()),
+            None => e.code().to_owned(),
+        };
         let algorithm = AlgorithmId::parse(&format!("{aim}@{FIT_VERSION}")).map_err(|_| "bad aim".to_owned())?;
         let Some(fit) = fid_kernel::fits::FITS.iter().find(|f| f.id() == algorithm) else {
             return Ok(Answer::NotProvided);
@@ -139,14 +149,31 @@ fn datasets(inputs: &Inputs) -> Result<RdlStore, BusError> {
     Ok(store)
 }
 
-/// The selection a call names, read below an approved import root.
-fn selection(handle: &str, def: &CommandDef, ctx: &HandlerCtx, roots: &Roots) -> Result<Vec<u8>, BusError> {
-    if !is_handle(handle) {
-        return Err(BusError::Policy(PolicyReason::RawPathRefused, Detail::new("an import handle is required")));
+/// The refusal with the parameter or the file that it is about.
+fn about(what: &str, e: BusError) -> BusError {
+    let detail = format!("{what}: {}", e.detail().as_untrusted_str());
+    BusError::from_wire(e.code().as_str(), e.reason(), &detail).unwrap_or(e)
+}
+
+fn handle_only(value: &str) -> Result<(), BusError> {
+    if is_handle(value) {
+        return Ok(());
     }
+    Err(BusError::Policy(PolicyReason::RawPathRefused, Detail::new("an import handle is required")))
+}
+
+/// The selection that the parameter `param` of a call names, read below an approved import root. Only a
+/// person may name it by a path, which the bus checks.
+fn selection(
+    param: &str,
+    handle: &str,
+    def: &CommandDef,
+    ctx: &HandlerCtx,
+    roots: &Roots,
+) -> Result<Vec<u8>, BusError> {
     let limit = fid_rdl::MAX_SELECTION_BYTES;
     let mut bytes = Vec::new();
-    let file = resolve(ctx.principal(), def, "subset", handle, roots)?.open_read()?;
+    let file = resolve(ctx.principal(), def, param, handle, roots)?.open_read()?;
     file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| failed("the selection cannot be read"))?;
     if bytes.len() > limit {
         return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new("the selection is too large")));
@@ -182,7 +209,9 @@ impl SelfTest {
         };
         let inputs = &self.inspection.uncertainty;
         let name = text("release").unwrap_or_else(|| BUILTIN_RELEASE.to_owned());
-        let chosen = text("subset").map(|h| selection(&h, &self.def, ctx, &self.roots)).transpose()?;
+        let chosen = text("subset")
+            .map(|h| handle_only(&h).and_then(|()| selection("subset", &h, &self.def, ctx, &self.roots)))
+            .transpose()?;
         let mut journal = Pending::default();
         let kernel = Running::new(inputs.running_kernel(), inputs.manifest_source(), ctx)?;
         let mut call = SelfTestCtx {
@@ -230,13 +259,216 @@ impl Handler for SelfTest {
     }
 }
 
-/// `fid-rdl`: the self-test, the list and the view of the datasets, with a project or without.
+/// The files of a release directory: a folder below an approved import root, or the folder at a path
+/// that a person gave. A path in it has at most one folder.
+/// The refusal of the bus is kept, which the text that `fid-rdl` passes on would lose.
+struct Directory<'a> {
+    handle: &'a str,
+    def: &'a CommandDef,
+    ctx: &'a HandlerCtx,
+    roots: &'a Roots,
+    /// The folders that were opened, by name.
+    open: RefCell<BTreeMap<String, ReadFolder>>,
+    refused: RefCell<Option<BusError>>,
+}
+
+impl Directory<'_> {
+    fn file(&self, path: &str, limit: usize) -> Result<Vec<u8>, BusError> {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut open = self.open.borrow_mut();
+        if !open.contains_key(folder) {
+            let handle = if folder.is_empty() { self.handle.to_owned() } else { format!("{}/{folder}", self.handle) };
+            let target = resolve_read_folder(self.ctx.principal(), self.def, "from", &handle, self.roots)?;
+            open.insert(folder.to_owned(), target.open_read()?);
+        }
+        let folder = open.get(folder).ok_or_else(|| failed("the folder is not open"))?;
+        let mut bytes = Vec::new();
+        let file = folder.open_file(name)?;
+        file.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| failed("the file cannot be read"))?;
+        if bytes.len() > limit {
+            return Err(BusError::Validation(ValidationReason::InputLimit, Detail::new("a file is too large")));
+        }
+        Ok(bytes)
+    }
+}
+
+impl ReleaseFiles for Directory<'_> {
+    fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
+        self.file(path, limit).map_err(|e| {
+            let text = e.detail().as_untrusted_str().to_owned();
+            *self.refused.borrow_mut() = Some(about(path, e));
+            text
+        })
+    }
+}
+
+fn freeze_error(e: &FreezeError) -> BusError {
+    match e {
+        FreezeError::PrincipalNotHuman => BusError::Policy(PolicyReason::HumanOnly, Detail::new(&e.to_string())),
+        FreezeError::CandidateName => invalid(e),
+        FreezeError::Release(r) => match r {
+            ReleaseError::InvalidName
+            | ReleaseError::SelectionTooLarge
+            | ReleaseError::SelectionInvalid { .. }
+            | ReleaseError::SelectionEmpty => invalid(e),
+            ReleaseError::DatasetNotFound { .. } => unknown(e),
+            ReleaseError::Internal => failed(e),
+            _ => artifact(e),
+        },
+        FreezeError::ReleaseExists { .. } | FreezeError::SourceDiffers { .. } => differs(e),
+        FreezeError::SourceDigestInvalid => invalid(e),
+        FreezeError::TooLarge => BusError::Validation(ValidationReason::InputLimit, Detail::new(&e.to_string())),
+        FreezeError::ReleaseNotFound { .. } => unknown(e),
+        FreezeError::SourceInvalid(_) | FreezeError::Points { .. } | FreezeError::FileUnreadable { .. } => artifact(e),
+        FreezeError::Cancelled | FreezeError::Journal(_) | FreezeError::BadEvent(_) => failed(e),
+    }
+}
+
+/// The releases that the project at the head of `view` has frozen; none without a project.
+fn frozen(view: &dyn StateView) -> Result<FrozenReleases, BusError> {
+    let mut out = FrozenReleases::default();
+    for (_, event) in view.project_events() {
+        if event.type_id().as_str() == FREEZE_RELEASE {
+            let event = FreezeEvent::from_value(event.body()).map_err(|e| failed(&e))?;
+            out.apply(event).map_err(|e| failed(&e))?;
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Default)]
+struct PendingFreeze(Vec<CValue>);
+
+impl FreezeJournal for PendingFreeze {
+    fn commit(&mut self, event: &FreezeEvent) -> Result<(), String> {
+        self.0.push(event.to_value());
+        Ok(())
+    }
+}
+
+/// `rdl.freeze_release@1` and `rdl.show_release@1`.
+struct Releases {
+    def: CommandDef,
+    inspection: Arc<crate::inspection::Inputs>,
+    roots: Arc<Roots>,
+}
+
+impl Releases {
+    fn text(params: &CValue, key: &str) -> Result<String, BusError> {
+        match params {
+            CValue::Obj(o) => match o.get(key) {
+                Some(CValue::Str(s)) => Ok(s.clone()),
+                _ => Err(invalid(format!("{key} is missing"))),
+            },
+            _ => Err(invalid("params is not an object")),
+        }
+    }
+
+    fn freeze(&self, view: &dyn StateView, p: &CValue, ctx: &HandlerCtx) -> Result<(Vec<Event>, CValue), HandlerError> {
+        let params = FreezeParams {
+            name: Self::text(p, "name")?,
+            from: Self::text(p, "from")?,
+            source_digest: Self::text(p, "source_digest")?,
+            select: Self::text(p, "select")?,
+        };
+        let handle = params.from.clone();
+        let files = Directory {
+            handle: handle.trim_end_matches('/'),
+            def: &self.def,
+            ctx,
+            roots: &self.roots,
+            open: RefCell::default(),
+            refused: RefCell::default(),
+        };
+        let supplied = &self.inspection.uncertainty.releases;
+        let mut journal = PendingFreeze::default();
+        let inputs = FreezeInputs {
+            files: &files,
+            selection: selection("select", &params.select, &self.def, ctx, &self.roots)
+                .map_err(|e| about("select", e))?,
+            frozen: &frozen(view)?,
+            supplied: std::iter::once(BUILTIN_RELEASE.to_owned())
+                .chain(supplied.iter().map(|(n, _)| n.clone()))
+                .collect(),
+            cancelled: &|| ctx.cancel().is_cancelled(),
+        };
+        let mut call =
+            FreezeCtx { human: ctx.principal().kind() == PrincipalKind::Human, inputs, journal: &mut journal };
+        let done = freeze::freeze_release(&mut call, params).map_err(|e| match e {
+            FreezeError::Cancelled => HandlerError::Cancelled,
+            // What the bus refuses to open is its own refusal. For a file that is not there the text of
+            // `fid-rdl` says which.
+            e => match files.refused.take() {
+                Some(refused @ BusError::Policy(..)) => refused.into(),
+                _ => freeze_error(&e).into(),
+            },
+        })?;
+        let events = journal.0.into_iter().map(|body| Ok(Event::new(EventType::new(FREEZE_RELEASE)?, body)));
+        let result = [
+            ("count".to_owned(), CValue::Num(f64::from(done.count))),
+            ("name".to_owned(), CValue::Str(done.name)),
+            ("source".to_owned(), CValue::Str(done.source)),
+            ("source_digest".to_owned(), CValue::Str(done.source_digest)),
+            ("suite_digest".to_owned(), CValue::Str(done.suite_digest)),
+        ];
+        Ok((events.collect::<Result<_, BusError>>()?, CValue::Obj(result.into())))
+    }
+
+    fn show(&self, view: &dyn StateView, p: &CValue) -> Result<CValue, BusError> {
+        let params = ShowReleaseParams { name: Self::text(p, "name")? };
+        let files = release(&self.inspection.uncertainty, &params.name)?;
+        let supplied =
+            files.map(|f| selftest::open_release(&params.name, f)).transpose().map_err(|e| selftest_error(&e))?;
+        let ctx = ShowReleaseCtx { frozen: &frozen(view)?, supplied };
+        freeze::show_release(&ctx, params).map(|r| r.to_value()).map_err(|e| freeze_error(&e))
+    }
+}
+
+impl Handler for Releases {
+    fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
+        self.run_with_result(view, params, ctx).map(|(events, _)| events)
+    }
+
+    fn run_with_result(
+        &self,
+        view: &dyn StateView,
+        params: &ValidParams,
+        ctx: &HandlerCtx,
+    ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        if self.def.effects.is_empty() {
+            return Ok((Vec::new(), Some(self.show(view, params.value())?)));
+        }
+        self.freeze(view, params.value(), ctx).map(|(events, result)| (events, Some(result)))
+    }
+}
+
+/// The view of a release, or with `writes` the freezing.
+fn releases(set: &mut HandlerSet, parts: &FreeParts, writes: bool) -> Result<(), BusError> {
+    for def in freeze::declarations().into_iter().map(|d| d.def).filter(|d| d.effects.is_empty() != writes) {
+        let (inspection, roots) = (Arc::clone(&parts.inspection), Arc::clone(&parts.roots));
+        set.register(def.clone(), Box::new(Releases { def, inspection, roots }))?;
+    }
+    Ok(())
+}
+
+/// `fid-rdl` with a project: a release can be frozen as well, because there is a journal to say who
+/// did it.
+pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    register(set, &parts.free)?;
+    releases(set, &parts.free, true)
+}
+
+/// `fid-rdl`: the self-test and the reads of the datasets and the releases, with a project or without.
 pub(crate) fn register(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
     for d in selftest::declarations() {
         let handler =
             SelfTest { def: d.def.clone(), inspection: Arc::clone(&parts.inspection), roots: Arc::clone(&parts.roots) };
         set.register(d.def, Box::new(handler))?;
     }
+    releases(set, parts, false)?;
     let inputs = Arc::clone(&parts.inspection);
     let list: crate::reads::ReadFn = Box::new(move |params, _| {
         let params = ListParams::from_value(params).map_err(|e| data_error(&e))?;

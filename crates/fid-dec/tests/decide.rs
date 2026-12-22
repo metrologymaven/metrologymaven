@@ -88,7 +88,13 @@ impl Results for Project {
             _ => Some(Dialect::IsoGps),
         };
         let results = if id.starts_with('E') { vec![] } else { vec![id.to_owned()] };
-        Ok(Characteristic { id: id.to_owned(), quantity: Some(Quantity::Length), dialect, results })
+        Ok(Characteristic {
+            id: id.to_owned(),
+            quantity: Some(Quantity::Length),
+            dialect,
+            results,
+            part_unclear: false,
+        })
     }
 
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
