@@ -2,7 +2,7 @@
 //! nobody can leave it out of a template.
 
 use super::data::{natural, Data, Imported, Place, SourceFile};
-use super::scans::Facts;
+use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
@@ -279,7 +279,8 @@ fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all:
     for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
         listed += times;
         let times = (times > 1).then(|| format!("{times} values"));
-        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).collect();
+        let more = notes.len().checked_sub(MAX_NAMES).filter(|n| *n > 0).map(|n| format!("{n} more"));
+        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).chain(more).collect();
         let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
         names.push(format!("{}{notes}", name.map_or_else(|| "no name in the file".to_owned(), claim)));
     }
@@ -504,7 +505,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    comparisons: &[Facts],
+    comparisons: &Comparisons,
     view: &dyn StateView,
     state: &State,
     project: Uuid,
@@ -528,10 +529,11 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first = first_facts(&data.imported, &data.files);
+    let mut first = comparisons.first();
+    first.extend(first_facts(&data.imported, &data.files));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
-    first.push(match (known, comparisons.is_empty()) {
+    first.push(match (known, comparisons.all.is_empty()) {
         (false, true) => "This project has no results.".to_owned(),
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
@@ -589,14 +591,14 @@ pub(super) fn add(
         let header = ["File", "Made by", "Imported", "Rows not imported", "Digest of the file"];
         blocks.add_table("files", &header, data.files.iter().enumerate().map(row).collect())?;
     }
-    for (i, facts) in comparisons.iter().enumerate() {
-        let title = format!("Scan comparison {} of {}", i + 1, comparisons.len());
+    for (i, facts) in comparisons.all.iter().enumerate() {
+        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.is_empty())?),
+        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.all.is_empty())?),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
@@ -709,6 +711,8 @@ mod tests {
         let names = ["a", "b", "c", "d", "e", "f", "g"];
         let all = names.map(|name| value(name, Above, None));
         assert_eq!(first_facts(&all, &[]), ["All 7 values are outside their limits: a, b, c, d, e and 2 more."]);
+        let all = names.map(|status| value("A", NoLimits, Some(status)));
+        assert!(first_facts(&all, &[])[0].ends_with("than OK: A (7 values, a, b, c, d, e, 2 more)."));
         assert_eq!(claim(&"long\n word ".repeat(9)).chars().count(), MAX_CLAIM + 1);
     }
 
