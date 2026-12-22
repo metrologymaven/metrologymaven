@@ -88,7 +88,7 @@ fn a_live_leaf_must_supply_its_own_evidence_and_exclusion_wins() -> Result<(), S
 #[test]
 fn a_command_without_a_handler_is_not_evidence() -> Result<(), String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let unwired = unwired::read(&root)?;
+    let unwired = unwired::read(&root)?.ok_or("no table")?;
     let one = unwired.iter().next().ok_or("empty table")?;
     let manifest = format!(r#"{{"commands":[{{"id":"{one}"}}]}}"#);
     let trace = build(&root, manifest.as_bytes(), br#"{"results":[]}"#, Some("fixture-v1"))?;
