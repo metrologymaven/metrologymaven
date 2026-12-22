@@ -1,0 +1,10 @@
+# STEP parts written by an independent program
+
+Made by `make_parts.py` with OCCT 7.9.3 (`cadquery-ocp` 7.9.3.1.1), which this project uses only as a tool to test against. Licence of the files: CC-BY-4.0, Metrology Maven. They hold no third-party model.
+
+`reference.json` has, per part, in millimetres: area, volume, extent (`min`, `max`) and the number of solids, shells, faces, edges (without degenerate ones) and vertices as OCCT counts them. A name with `__` is a variant of the part before it: another schema (`AP203`, `AP242DIS`; the others are `AP214IS`), another unit of the file (`INCH`, `M`), or without pcurves (`nopc`).
+
+Two things to know when comparing:
+
+- **Areas and volumes of B-spline faces.** OCCT integrates them with a fixed number of points. On `ellipse_prism` its area is 1072.14 mm² where the closed form (perimeter of the ellipse times height plus two ellipses) gives 1074.34 mm². On `bspline_rational_prism` its volume is 23998.52 mm³; its own triangulation tends to 24000.00 mm³. The test holds those parts to 0.3 % and says so; all others to 1e-6.
+- **Spheres.** OCCT counts the seam and the two poles of a whole sphere, which it does not write to the file.

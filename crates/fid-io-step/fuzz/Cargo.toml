@@ -2,6 +2,7 @@
 # needs nightly and libFuzzer. Run from crates/fid-io-step:
 #   cargo +nightly fuzz run p21_parse -- -max_total_time=300
 #   cargo +nightly fuzz run step_header -- -max_total_time=300   (IO.CAD.STEP.HDR)
+#   cargo +nightly fuzz run step_brep -- -max_total_time=300   (IO.CAD.STEP.BREP)
 [package]
 name = "fid-io-step-fuzz"
 version = "0.0.0"
@@ -15,6 +16,8 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 fid-io-step = { path = ".." }
+fid-io-reg = { path = "../../fid-io-reg" }
+fid-geo-cad = { path = "../../fid-geo-cad" }
 
 [[bin]]
 name = "p21_parse"
@@ -26,6 +29,13 @@ bench = false
 [[bin]]
 name = "step_header"
 path = "fuzz_targets/step_header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "step_brep"
+path = "fuzz_targets/step_brep.rs"
 test = false
 doc = false
 bench = false
