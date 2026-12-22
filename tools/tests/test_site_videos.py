@@ -43,7 +43,7 @@ class Videos(unittest.TestCase):
         videos.released = lambda tag: tag == "v0.1.0"
         self.addCleanup(lambda: (setattr(videos, "VIDEOS", self.saved[0]), setattr(videos, "ROSTER", self.saved[1]),
                                  setattr(videos, "DRAFTS", self.saved[2])))
-        shutil.copytree(videos.VIDEOS, self.tmp / "videos")
+        shutil.copytree(videos.VIDEOS, self.tmp / "videos", ignore=shutil.ignore_patterns("__pycache__"))
         videos.VIDEOS, videos.ROSTER, videos.DRAFTS = self.tmp / "videos", self.tmp / "videos/roster.txt", False
         self.root = videos.VIDEOS / SLUG
 
@@ -186,6 +186,33 @@ class Videos(unittest.TestCase):
         rehashed_only = forged(lambda: (self.root / "edit.toml").write_bytes(
             kept[self.root / "edit.toml"].replace(b"start_s = 0", b"start_s = 3")))
         self.assertIn("whole segment", rehashed_only)
+
+    def test_a_payload_is_left_out_only_when_it_is_too_large(self) -> None:
+        journal = self.root / "journal/entries.jsonl"
+        fields, _ = videos.front((self.root / "video.md").read_text(encoding="utf-8"))
+        entries = [videos.read_canonical(x) for x in journal.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(videos.journal_faults(entries), [])
+        self.assertIn("1 (import.mesh_3mf), 2 (import.mesh_3mf)", videos.left_out(self.root, fields))
+        for i in (2, 3, 4):
+            kept = entries[i].pop("payload")
+            self.assertIn("does not say why", " ".join(videos.journal_faults(entries)))
+            for size in ["1048576", "10"]:
+                entries[i]["payload_omitted"] = {"bytes": videos.Number(size), "sha256": "sha256:" + "0" * 64}
+                self.assertIn("does not say why", " ".join(videos.journal_faults(entries)))
+            del entries[i]["payload_omitted"]
+            entries[i]["payload"] = kept
+
+    def test_records_have_known_keys_only_and_nothing_hides_in_the_package(self) -> None:
+        self.review()
+        replay = self.root / "replay.toml"
+        text = replay.read_text(encoding="utf-8")
+        replay.write_text(text + 'note = "partly"\n', encoding="utf-8")
+        self.assertIn("No replay", " ".join(self.gaps()))
+        replay.write_text(text, encoding="utf-8")
+        self.assertEqual(len(videos.load()), 1)
+        (self.root / "source/__pycache__").mkdir()
+        self.assertEqual(videos.load(), [])
+        self.assertIn("not listed", " ".join(self.gaps()))
 
     def test_a_field_has_one_spelling_and_the_text_is_reviewed(self) -> None:
         manifest = self.root / "video.md"
