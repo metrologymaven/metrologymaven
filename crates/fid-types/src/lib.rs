@@ -16,7 +16,7 @@ mod class;
 mod command;
 mod digest;
 mod error;
-mod path;
+mod kept;
 pub mod text;
 mod untrusted;
 
@@ -24,5 +24,5 @@ pub use class::{Determinism, PrincipalKind, SideEffect};
 pub use command::{CommandId, CommandName};
 pub use digest::Digest;
 pub use error::TypesError;
-pub use path::{kept_path, FILE_LABEL};
+pub use kept::{kept_path, FILE_LABEL};
 pub use untrusted::Untrusted;
