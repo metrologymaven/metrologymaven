@@ -104,7 +104,42 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         .into_iter()
         .map(|(id, rows)| obj([("points", CValue::Num(rows.len() as f64)), ("scan_id", CValue::Num(f64::from(id)))]))
         .collect();
-    let report = obj([("points", CValue::Num(merged.len() as f64)), ("scans", CValue::Arr(scans))]);
+    // A channel survives only if every cloud has it.
+    let channels = |c: &PointCloud| {
+        let a = c.attributes();
+        [
+            ("colour", a.colour.is_some()),
+            ("intensity", a.intensity.is_some()),
+            ("quality", a.quality.is_some()),
+            ("timestamp_ns", a.timestamp_ns.is_some()),
+        ]
+    };
+    let normals = |c: &&&Cloud| c.sparse.is_some() || c.data.attributes().normal.is_some();
+    let some_but_not_all = |n: usize| n > 0 && n < clouds.len();
+    let mut dropped: Vec<&str> = (0..4)
+        .filter_map(|k| {
+            let has = data.iter().filter(|c| channels(c)[k].1).count();
+            some_but_not_all(has).then(|| channels(data[0])[k].0)
+        })
+        .collect();
+    if some_but_not_all(clouds.iter().filter(normals).count()) {
+        dropped.push("normal");
+    }
+    // Points of two clouds with one scan ID can no longer be told apart.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut shared = std::collections::BTreeSet::new();
+    for c in &data {
+        let own: std::collections::BTreeSet<u32> = c.attributes().scanner_id.iter().flatten().copied().collect();
+        shared.extend(own.iter().copied().filter(|id| seen.contains(id)));
+        seen.extend(own);
+    }
+    let report = obj([
+        ("dropped_channels", CValue::Arr(dropped.into_iter().map(text).collect())),
+        ("points", CValue::Num(merged.len() as f64)),
+        ("registration_warnings", scans::registration_warnings(&clouds)),
+        ("scans", CValue::Arr(scans)),
+        ("shared_scan_ids", CValue::Arr(shared.into_iter().map(|id| CValue::Num(f64::from(id))).collect())),
+    ]);
     let mut out = Cloud::new(merged);
     // Partial normals stay partial when every input has normals of one kind or the other.
     if clouds.iter().any(|c| c.sparse.is_some())
@@ -127,6 +162,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
                 input_digest: fid_geo_types::digest_point_cloud(&out.data),
                 source_digest: out.digest(),
                 marker: (*first).clone(),
+                fit: clouds.iter().find_map(|c| c.registration.as_ref()?.fit.clone()),
             });
         }
     }

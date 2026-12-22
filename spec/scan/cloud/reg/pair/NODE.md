@@ -48,14 +48,16 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 - **REQ-SCAN.CLOUD.REG.PAIR-005** If the two scans are in different frames and no initial pose maps between them, then the command shall fail with `geo.frame.mismatch` and create no element.
 - **REQ-SCAN.CLOUD.REG.PAIR-006** On fixture `two_scans_relief` with noise σ = 10 µm and a start within 2 mm and 2°, the recovered relative pose shall lie within 5 µm and 2e-5 rad of the true pose [unverified].
 - **REQ-SCAN.CLOUD.REG.PAIR-007** The command shall be determinism class D0, inheriting ALN's D0 declaration.
+- **REQ-SCAN.CLOUD.REG.PAIR-008** The result shall state the predicted standard deviation in metres of the point of the moving scan that the pose places worst, and shall warn `weak_pose` when it exceeds the RMS residual or cannot be computed. The warnings, the condition number and this uncertainty shall be kept with both registered versions, and merging and meshing registered scans shall repeat the warnings.
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `two_scans_relief` (two scans of one part whose surface fixes all six motions, seed 71, σ = 10 µm), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, registered versions of both scans are created with the marker of one group, and the inputs are unchanged. Given `fixtures/scan/reg/three_scans_known` without noise, the pose comes back within 1e-9 m and rad.
+- **AC-1** Given fixture `two_scans_relief` (two scans of one part whose surface fixes all six motions, seed 71, σ = 10 µm), when `fid cloud register-pair --moving <s1> --fixed <s0> --metric point_to_plane --json` runs, then the pose error meets REQ-006, registered versions of both scans are created with the marker of one group, and the inputs are unchanged. Given `fixtures/scan/reg/three_scans_known` without noise and with `--max-corr-distance 3mm --overlap-distance 1mm`, the pose comes back within 1e-9 m and rad.
 - **AC-2** Given the same run, the report lists overlap in [0.3, 0.4] (fixture design value 0.35), RMS within 2σ of the noise level, and the ALN algorithm ID `align.bestfit.point_to_plane@1.0.0`.
 - **AC-3** Given `--max-iterations 1` from a 5° start, then status is `not_converged`, no element is created, and the report is returned.
 - **AC-4** (error path) Given scans in two unrelated frames and no initial pose, the command fails with `geo.frame.mismatch` and journals nothing.
 - **AC-5** (replay) Given the journal of AC-1, replay in exact mode gives `IDENTICAL`.
+- **AC-6** Given `three_scans_known`, the result warns `weak_pose`, also with the default distances, with which the pose of so sparse a scan is wrong; merging the two versions and meshing them repeats the warning. Given `two_scans_relief`, there is no warning.
 
 ## Design
 
@@ -81,8 +83,8 @@ Registers one moving scan to one fixed scan by calling ALN's best-fit loop with 
 - If ALN later offers a general data-to-data alignment command, this command may become a thin wrapper over it (parent question).
 - As built: ALN could only align to a mesh or CAD faces. `Reference::Oriented` with the trait `OrientedReference` was added to `fid-align-solve` for the cloud target.
 - As built: the start pose is `rotation` (nine numbers by row) with `translation` in metres, or `alignment`; the stop criteria offered are `max_iterations`, `translation_tol` and `rotation_tol`. The default correspondence limit is 5 mm, as in global registration, but at least the overlap distance. A run that looks further than the overlap distance only finds the start of the reported run; it need not converge. Both scans need normals, for the overlap in both directions.
-- As built: tests `crates/fid-scan-cmd/tests/pair.rs`. On `two_scans_relief` with the default settings the worst of eight noise seeds was 0.9 µm at the point farthest off and 9e-6 rad; the design allows standard deviations of 0.2 µm and 3e-6, 6e-6 and 7e-6 rad about x, y and z.
-- As built: on `three_scans_known`, whose surface is shallow and quadratic, a shift is made up for by a tilt: with 10 µm noise the standard deviation of the in-plane position is above 0.3 m. ALN does not warn (condition number 1.3e6, unverified default threshold 1e8), so the command always reports `condition_number`; it is below 100 for the relief.
+- As built: tests `crates/fid-scan-cmd/tests/pair.rs`. On `two_scans_relief` with the default settings the worst of twenty noise seeds was 1.6 µm at the point farthest off and 1.6e-5 rad, so the 2e-5 rad of REQ-006 is about twice the usual error, not a wide margin; the design allows standard deviations of 0.2 µm and 3e-6, 6e-6 and 7e-6 rad about x, y and z.
+- As built: on `three_scans_known`, whose surface is shallow and quadratic, a shift is made up for by a tilt: with 10 µm noise the standard deviation of the in-plane position is above 0.3 m. ALN does not warn (condition number 1.3e6, unverified default threshold 1e8), so the command reports `condition_number` and warns `weak_pose` by a measure of its own (the limit of one RMS residual is [unverified]). With the default distances the pose on this fixture is 22 mm off, although it converges: its points are 4 mm apart, so the overlap distance is 12 mm.
 - As built: the command returns the moving version first and the fixed one second. The performance budget was not measured, and a cancel is not seen while the solver runs.
 
 ## Children

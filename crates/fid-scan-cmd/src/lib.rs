@@ -91,6 +91,17 @@ pub struct Registration {
     /// Identity of the source version, including any partial normal channel.
     pub source_digest: Digest,
     pub marker: fid_scan_cloud::RegisteredMarker,
+    /// What the pair registration said about the pose; `None` for a global one.
+    pub fit: Option<PairFit>,
+}
+
+/// How well a pair registration fixes the pose.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairFit {
+    pub warnings: Vec<&'static str>,
+    pub condition_number: Option<f64>,
+    /// Predicted standard deviation in metres of the point that the pose places worst.
+    pub pose_uncertainty: Option<f64>,
 }
 
 #[derive(Debug, Clone)]

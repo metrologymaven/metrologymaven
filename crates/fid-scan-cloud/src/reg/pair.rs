@@ -139,7 +139,19 @@ pub struct PairRegistered {
     pub warnings: Vec<&'static str>,
     /// Condition number of the last system, `None` when a motion is unobservable.
     pub condition_number: Option<f64>,
+    /// How much further the pose can carry a point of the moving scan than the residuals reach: the
+    /// largest standard deviation of a placed point over the RMS residual. `None` when the system fixes
+    /// too little to say.
+    pub leverage: Option<f64>,
+    /// `leverage` times the RMS residual in metres: the predicted standard deviation of the point of the
+    /// moving scan that the pose places worst, if the residuals are independent noise.
+    pub pose_uncertainty: Option<f64>,
 }
+
+/// The warning that a point of the moving scan can be further off than the residuals show.
+pub const WEAK_POSE: &str = "weak_pose";
+/// The `leverage` from which it is given [unverified: a choice of this program].
+pub const MAX_LEVERAGE: f64 = 1.0;
 
 /// [`SPACING_FACTOR`] times the median nearest-neighbour distance of `c`; coincident points count.
 fn default_distance(c: &PointCloud) -> Result<f64, RegError> {
@@ -262,7 +274,12 @@ pub fn register_pair(
         Err(e) => return Err(e.into()),
     };
     let seen = out.diagnostics();
-    let warnings = seen.warnings().iter().map(|w| w.code()).chain(out.warnings().iter().map(|w| w.code())).collect();
+    let mut warnings: Vec<&'static str> =
+        seen.warnings().iter().map(|w| w.code()).chain(out.warnings().iter().map(|w| w.code())).collect();
+    let leverage = leverage(&rows, &pose, &target, limit, params)?;
+    if leverage.is_none_or(|l| l > MAX_LEVERAGE) {
+        warnings.push(WEAK_POSE);
+    }
     Ok(PairRegistered {
         report,
         versions,
@@ -270,7 +287,114 @@ pub fn register_pair(
         max_corr_distance: coarse,
         warnings,
         condition_number: seen.condition_number(),
+        leverage,
+        pose_uncertainty: leverage.map(|l| l * residuals.rms_m),
     })
+}
+
+/// See [`PairRegistered::leverage`]. The free motions are shifts along and turns about the axes of the
+/// fixed scan's frame. A row of the system is the change of one residual with them; the inverse of the
+/// sum of their squares is the covariance of the motions for residuals of unit variance. The variance of
+/// a placed point is a convex function of the point, so a corner of the bounding box has the largest.
+fn leverage(
+    rows: &[[f64; 3]],
+    pose: &Rigid,
+    target: &OrientedCloudTarget,
+    limit: f64,
+    params: &Params,
+) -> Result<Option<f64>, PairError> {
+    let place = Transform::Rigid(*pose);
+    let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
+    let mut placed = Vec::with_capacity(rows.len());
+    for p in rows {
+        placed.push(place.apply_point(p).map_err(|_| RegError::Inconsistent)?);
+    }
+    let Some(&first) = placed.first() else { return Ok(None) };
+    let (mut low, mut high) = (first, first);
+    for q in &placed {
+        for k in 0..3 {
+            low[k] = if q[k] < low[k] { q[k] } else { low[k] };
+            high[k] = if q[k] > high[k] { q[k] } else { high[k] };
+        }
+    }
+    let free: Vec<usize> =
+        Dof::ALL.iter().enumerate().filter(|(_, d)| !params.locks.is_locked(**d)).map(|(i, _)| i).collect();
+    if free.is_empty() {
+        return Ok(Some(0.));
+    }
+    let n = free.len();
+    // Motions of a point `q`: a shift along axis k, or a turn about it.
+    let moved = |motion: usize, q: &[f64; 3]| -> [f64; 3] {
+        match motion {
+            0 => [1., 0., 0.],
+            1 => [0., 1., 0.],
+            2 => [0., 0., 1.],
+            3 => [0., 0. - q[2], q[1]],
+            4 => [q[2], 0., 0. - q[0]],
+            _ => [0. - q[1], q[0], 0.],
+        }
+    };
+    let dot = |a: &[f64; 3], b: &[f64; 3]| (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2];
+    let mut sums = vec![vec![0.; n]; n];
+    for q in &placed {
+        let hit = OrientedCloudTarget::closest(target, *q, &opts).map_err(|_| RegError::Inconsistent)?;
+        let CloudProjection::Hit(h) = hit else { continue };
+        let normal = target.normal_at(h.entity_id).ok_or(RegError::Inconsistent)?;
+        let axes: &[[f64; 3]] = match params.metric {
+            Metric::PointToPoint => &[[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            _ => &[normal],
+        };
+        for axis in axes {
+            let row: Vec<f64> = free.iter().map(|&m| dot(&moved(m, q), axis)).collect();
+            for (sum, a) in sums.iter_mut().zip(&row) {
+                for (s, b) in sum.iter_mut().zip(&row) {
+                    *s += a * b;
+                }
+            }
+        }
+    }
+    let Some(covariance) = inverse(sums) else { return Ok(None) };
+    let mut worst = 0.;
+    for corner in 0..8 {
+        let q: [f64; 3] = std::array::from_fn(|k| if corner >> k & 1 == 0 { low[k] } else { high[k] });
+        let moves: Vec<[f64; 3]> = free.iter().map(|&m| moved(m, &q)).collect();
+        let mut variance = 0.;
+        for (a, row) in moves.iter().zip(&covariance) {
+            for (b, c) in moves.iter().zip(row) {
+                variance += c * dot(a, b);
+            }
+        }
+        worst = if variance > worst { variance } else { worst };
+    }
+    Ok(fid_num::f::sqrt(worst).ok().filter(|l| l.is_finite()))
+}
+
+/// The inverse of a symmetric positive matrix, scaled to a unit diagonal first; `None` when it is
+/// singular to rounding.
+fn inverse(mut m: Vec<Vec<f64>>) -> Option<Vec<Vec<f64>>> {
+    let n = m.len();
+    let scale: Vec<f64> = (0..n).map(|i| fid_num::f::sqrt(m[i][i]).ok().filter(|s| *s > 0.)).collect::<Option<_>>()?;
+    for i in 0..n {
+        for j in 0..n {
+            m[i][j] /= scale[i] * scale[j];
+        }
+        m[i].extend((0..n).map(|j| if i == j { 1. } else { 0. }));
+    }
+    for i in 0..n {
+        let pivot = (i..n).max_by(|a, b| m[*a][i].abs().total_cmp(&m[*b][i].abs()))?;
+        if m[pivot][i].abs() <= 1e-14 {
+            return None;
+        }
+        m.swap(i, pivot);
+        let p = m[i][i];
+        m[i].iter_mut().for_each(|v| *v /= p);
+        let row = m[i].clone();
+        for (_, other) in m.iter_mut().enumerate().filter(|(k, _)| *k != i) {
+            let f = other[i];
+            other.iter_mut().zip(&row).for_each(|(v, r)| *v -= f * r);
+        }
+    }
+    Some((0..n).map(|i| (0..n).map(|j| m[i][n + j] / (scale[i] * scale[j])).collect()).collect())
 }
 
 /// Point-to-plane statistics of `rows` at `pose`.

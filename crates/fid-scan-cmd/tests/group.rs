@@ -156,3 +156,23 @@ fn new_scan_ids_are_derived_and_partial_normals_are_kept() {
     let mixed = cli(&mut p, &line).unwrap().0[0];
     assert!(p.cloud(mixed).unwrap().sparse.is_none() && data(&p, mixed).attributes().intensity.is_none());
 }
+
+/// What a merge cannot keep is named: channels that only some clouds have, and scan IDs that two share.
+#[test]
+fn a_merge_names_what_it_drops() {
+    use fid_geo_types::{AttributeSet, PointBuffer, PointCloud};
+    use fid_scan_cmd::Cloud;
+    let make = |x: f64, intensity: Option<Vec<f32>>| {
+        let points = [[x, 0., 0.], [x, 1., 0.]];
+        let attrs = AttributeSet { intensity, scanner_id: Some(vec![4; 2]), ..Default::default() };
+        Element::Cloud(Box::new(Cloud::new(PointCloud::new(FRAME, PointBuffer::from_points(&points), attrs).unwrap())))
+    };
+    let mut p = Project::default();
+    p.elements.insert(id(1), make(0., Some(vec![1.; 2])));
+    p.elements.insert(id(2), make(1., None));
+    let report = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", id(1), id(2))).unwrap().1;
+    assert_eq!(list(field(&report, "dropped_channels")).iter().map(string).collect::<Vec<_>>(), ["intensity"]);
+    assert_eq!(list(field(&report, "shared_scan_ids")).iter().map(num).collect::<Vec<_>>(), [4.]);
+    let report = cli(&mut p, &format!("cloud merge-clouds --clouds {} {} --name x", id(1), id(1)));
+    assert!(report.is_err());
+}

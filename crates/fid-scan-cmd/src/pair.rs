@@ -95,12 +95,21 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("condition_number", out.condition_number.map_or(CValue::Null, CValue::Num)),
         ("group_id", text(&out.report.group_id_string())),
         ("max_corr_distance", CValue::Num(out.max_corr_distance)),
+        ("leverage", out.leverage.map_or(CValue::Null, CValue::Num)),
         ("overlap_distance", CValue::Num(out.overlap_distance)),
+        ("pose_uncertainty", out.pose_uncertainty.map_or(CValue::Null, CValue::Num)),
         ("registration", registration),
         ("warnings", CValue::Arr(out.warnings.iter().map(|w| text(w)).collect())),
     ]);
+    let fit = PairFit {
+        warnings: out.warnings,
+        condition_number: out.condition_number,
+        pose_uncertainty: out.pose_uncertainty,
+    };
     let outputs = match out.versions {
-        Some([m, f]) => vec![cloud::registered(moving, m)?, cloud::registered(fixed, f)?],
+        Some([m, f]) => {
+            vec![cloud::registered(moving, m, Some(fit.clone()))?, cloud::registered(fixed, f, Some(fit))?]
+        }
         None => Vec::new(),
     };
     Ok(Pending { inputs, outputs, report })

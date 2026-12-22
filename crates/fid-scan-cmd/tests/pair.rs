@@ -150,6 +150,26 @@ fn the_fixture_scan_returns_to_its_place() {
     assert!(metres(field(pair, "rms")) < 1e-12 && metres(field(pair, "max_abs")) < 1e-12);
     // Its shallow quadratic surface hardly fixes a shift that a tilt makes up for.
     assert!(num(field(&report, "condition_number")) > 1e5);
+    let weak = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into())]);
+    assert_eq!(field(&report, "warnings"), &weak);
+    assert!(num(field(&report, "leverage")) > 1e3);
+    // The warning stays with both versions and reaches what is made from them.
+    for k in &made {
+        let fit = p.cloud(*k).unwrap().registration.as_ref().unwrap().fit.clone().unwrap();
+        assert_eq!(fit.warnings, ["weak_pose"]);
+    }
+    let merged = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", made[0], made[1])).unwrap();
+    assert_eq!(field(&merged.1, "registration_warnings"), &weak);
+    let line = format!(
+        "mesh polygonize-scans --cloud {} --resolution 6mm --max-gap 12mm --overlap-distance 5mm --rule local_noise",
+        merged.0[0]
+    );
+    assert_eq!(field(&cli(&mut p, &line).unwrap().1, "registration_warnings"), &weak);
+    // With the default distances of points this sparse the pose is wrong, and the warning says so.
+    let line = format!("cloud register-pair --moving {} --fixed {}", id(2), id(1));
+    let (made, report) = cli(&mut p, &line).unwrap();
+    assert!(errors(&p, made[0], &truth, off).0 > 0.001);
+    assert_eq!(field(&report, "warnings"), &weak);
     replays(&p, start);
 }
 
@@ -175,6 +195,10 @@ fn one_command_registers_two_noisy_scans() {
         assert_eq!(p.elements[&id(k)].digest(), start.elements[&id(k)].digest());
     }
 
+    // The predicted uncertainty is that of the design at the far end of the moving scan: about 14 um of
+    // residual with a pose that turns 3, 6 and 7 urad about the overlap, up to 0.11 m away.
+    let predicted = num(field(&report, "pose_uncertainty"));
+    assert!((0.5e-6..2e-6).contains(&predicted) && num(field(&report, "leverage")) < 0.2, "{predicted}");
     // From the point spacing: three times about 0.23 mm. The first run looked further.
     assert!((0.0006..0.0008).contains(&num(field(&report, "overlap_distance"))), "{report:?}");
     assert_eq!(num(field(&report, "max_corr_distance")), 0.005);

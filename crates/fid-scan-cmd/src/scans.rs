@@ -122,6 +122,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let more = [
         ("contributions", CValue::Arr(rows.collect())),
         ("grid_origin", sect::numbers(&reduced.grid_origin)),
+        ("registration_warnings", registration_warnings(&clouds)),
         ("input_digests", CValue::Arr(clouds.iter().map(|c| text(c.digest().as_str())).collect())),
         ("overlap_distance", CValue::Num(reduced.d)),
         ("rule", text(rule.as_str())),
@@ -129,4 +130,15 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     ];
     report.extend(more.map(|(k, v)| (k.to_string(), v)));
     Ok(Pending { inputs, outputs: vec![Element::Mesh(Box::new(mesh))], report: CValue::Obj(report) })
+}
+
+/// What the registration of the scans warned about, each once.
+pub(super) fn registration_warnings(clouds: &[&Cloud]) -> CValue {
+    let mut all: Vec<&str> = Vec::new();
+    for w in clouds.iter().filter_map(|c| c.registration.as_ref()?.fit.as_ref()).flat_map(|f| &f.warnings) {
+        if !all.contains(w) {
+            all.push(w);
+        }
+    }
+    CValue::Arr(all.into_iter().map(text).collect())
 }

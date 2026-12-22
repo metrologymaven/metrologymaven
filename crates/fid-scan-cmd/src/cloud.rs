@@ -197,7 +197,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
     let report = fid_canon::parse_with_limits(result.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
     let mut outputs = Vec::with_capacity(clouds.len());
     for (source, version) in clouds.iter().zip(result.versions) {
-        outputs.push(registered(source, version)?);
+        outputs.push(registered(source, version, None)?);
     }
     Ok(Pending {
         inputs: ids,
@@ -210,7 +210,11 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
     })
 }
 /// The new version of `source` with its partial normals turned along.
-pub(super) fn registered(source: &Cloud, version: fid_scan_cloud::NewCloudVersion) -> Result<Element> {
+pub(super) fn registered(
+    source: &Cloud,
+    version: fid_scan_cloud::NewCloudVersion,
+    fit: Option<PairFit>,
+) -> Result<Element> {
     let (data, input_digest, marker) = version.into_parts();
     let mut cloud = Cloud::new(data);
     if let Some(n) = &source.sparse {
@@ -222,7 +226,7 @@ pub(super) fn registered(source: &Cloud, version: fid_scan_cloud::NewCloudVersio
             .collect::<Result<Vec<_>>>()?;
         cloud.sparse = Some(Normals::from_vectors(&cloud.data, transformed)?.into());
     }
-    cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker });
+    cloud.registration = Some(Registration { input_digest, source_digest: source.digest(), marker, fit });
     Ok(Element::Cloud(Box::new(cloud)))
 }
 fn count(v: u64) -> CValue {
