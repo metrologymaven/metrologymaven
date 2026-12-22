@@ -1,7 +1,7 @@
 ---
 id: D-114
 title: What deleting an element means
-status: proposed
+status: accepted
 raised_by: CORE.PRJ.TREE and GEO.FRAME.CMD
 blocks: []
 decide_by:
@@ -10,7 +10,7 @@ updated: 2026-12-22
 
 # D-114: What deleting an element means
 
-**Status: PROPOSED. Text only; nothing is built.**
+**Status: ACCEPTED with two additions, 2026-12-22. Nothing is built yet.**
 
 ## Question
 
@@ -46,6 +46,8 @@ Option A, as `project.delete_element@1` (W2).
 8. **The ID is not used again.** A later import that would make the same derived ID brings the element back as a new entry, and the answer says so.
 9. **Agents** may do it on their own branch, like any W2 command.
 10. **Groups** are deleted only when empty, by the same command and with the same refusal.
+11. **Measured and imported results need a reason.** Deleting one takes `reason`, a text by the person or agent who deletes, stored in the entry; without it the command is refused. Every report and every statistic of the same data set says "N results were deleted", and gives the reasons on request. Otherwise deleting would be a quiet way to make a part or a process look good.
+12. **Data sets and dashboards are named.** The refusal and the dry run also name the saved data sets and dashboards that contain the element.
 
 Space is not freed. That and the erasing of personal data belong to retention, with other rules and people only.
 
@@ -60,7 +62,9 @@ Space is not freed. That and the erasing of personal data belong to retention, w
 - A frame that only outdated elements use: the elements are deleted, then the frame.
 - After the deletion the journal verifies, and an older state still shows the element and its value.
 - A dry run of a refused list names the list that would work.
+- One of fifty imported results: without a reason it is refused; with one it is deleted, and the summary, the capability and the report of the data set say that 1 result was deleted. An undo takes that sentence away again.
+- A result in a saved data set and on a dashboard: both are named, in the refusal and in the dry run.
 
 ## Decision
 
-_Open._
+Option A with rules 1 to 12. Accepted under D-052 by the coordinating agent, who added rules 11 and 12, 2026-12-22. To update: `CORE.PRJ.TREE`, `GEO.FRAME.CMD`, `RPT.STATS.DSET` and the report nodes.
