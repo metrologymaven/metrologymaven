@@ -32,12 +32,14 @@ pub const VALUE_KIND_PREFIX: &str = "value.";
 /// What the result says beside the value: members of the result by name, only those that the schema
 /// has (`metres_per_unit`, `source`).
 pub trait Beside: Send + Sync {
-    /// `element` is the element as the state view holds it. An error refuses the command.
+    /// `element` is the element as the state view holds it, `state` that of its slot. An error refuses
+    /// the command.
     fn of(
         &self,
         view: &dyn StateView,
         element: &CValue,
         value: &CValue,
+        state: &str,
     ) -> Result<Vec<(&'static str, CValue)>, BusError>;
 }
 
@@ -104,9 +106,10 @@ fn show_value_with(
         }
         None => return Err(unmet(&format!("the value {digest} is not held in the project state"))),
     };
+    let state = if let CValue::Str(s) = get(slot, "state") { s } else { String::new() };
     let more = match (beside, &id) {
         (Some(beside), CValue::Str(id)) => match view.entity(&EntityId::new(id)?) {
-            Some(element) => beside.of(view, element.body, value.body)?,
+            Some(element) => beside.of(view, element.body, value.body, &state)?,
             None => Vec::new(),
         },
         _ => Vec::new(),
@@ -196,15 +199,28 @@ fn value_schema() -> CValue {
         some(&["apex", "c", "p"], &|| list(length())),
         some(&["half_angle"], &angle),
     ];
-    let distances =
-        ["axial", "axis_distance", "distance", "radial", "signed_distance", "skew_distance", "tangency_margin"];
+    let distances = [
+        "axial",
+        "axis_distance",
+        "distance",
+        "offset",
+        "radial",
+        "radius",
+        "signed_distance",
+        "skew_distance",
+        "tangency_margin",
+    ];
     let measured =
         [some(&distances, &length), some(&["angle", "angle_to_normal"], &angle), some(&["at"], &|| list(length()))];
     let measured = || with(measured.concat());
+    let thresholds = || with([some(&["angular_threshold"], &angle), some(&["distance_threshold"], &length)].concat());
     let points =
         vec![("kind".to_string(), obj([("const", text("point_set"))])), ("points".to_string(), list(list(length())))];
     let made = vec![
         ("diagnostics".to_string(), measured()),
+        ("frame".to_string(), with(some(&["origin"], &|| list(length())))),
+        ("off_plane".to_string(), with(some(&["max", "min"], &length))),
+        ("params".to_string(), thresholds()),
         ("feature".to_string(), with(feature.concat())),
         ("residuals".to_string(), list(length())),
         ("stats".to_string(), with(some(&["max", "mean", "min", "rms", "std_dev"], &length))),
@@ -319,11 +335,15 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
             (
                 "metres_per_unit",
                 obj([
-                    ("type", text("string")),
-                    ("pattern", text("^[0-9.e-]{1,32}$")),
+                    ("type", CValue::Arr(vec![text("string"), text("null")])),
+                    ("pattern", text("^[0-9.e+-]{1,32}$")),
                     (
                         "description",
-                        text("Only for a value in a frame with a scale: every length in `value` times this decimal is metres."),
+                        text(
+                            "Only for a value in a frame: every length in `value` times this decimal is metres. It is \
+                             missing when that is 1, and null when nobody knows it: the value is not current, and the \
+                             frame may have had another scale when it was made.",
+                        ),
                     ),
                 ]),
             ),

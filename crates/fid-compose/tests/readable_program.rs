@@ -80,6 +80,11 @@ fn a_mesh_is_refused_in_plain_words() {
     let (id, _) = elements(&pc).remove(0);
     let (code, message) = pc.no(&["project", "show-value", "--id", &id]);
     assert!(code == ErrorCode::PreconditionFailed && message.contains("a mesh is such a value"), "{message}");
+    // Nor is the way it was placed in a frame.
+    let frame = ["geo", "create-frame", "--name", "f", "--parent", "world", "--translation", "1 mm,0 mm,0 mm"];
+    let frame = text_at(&pc.run(&frame), &["id"]).unwrap();
+    let placed = text_at(&pc.run(&["geo", "apply-transform", &id, "--to", &frame]), &["id"]).unwrap();
+    assert!(pc.no(&["project", "show-value", "--id", &placed]).1.contains("a mesh cannot be shown"));
 }
 
 #[test]

@@ -149,8 +149,8 @@ impl<'s> Walk<'s> {
     fn quantity(&self, schemas: &[&CValue]) -> Option<Quantity> {
         let mut found = schemas.iter().filter_map(|s| {
             match (str_of(member(s, "x-quantity"))?, str_of(member(s, "x-unit")).unwrap_or_default()) {
-                ("length", "m") => Some(Some(Quantity::Length)),
-                ("angle", "rad") => Some(Some(Quantity::Angle)),
+                ("length", "m" | "") => Some(Some(Quantity::Length)),
+                ("angle", "rad" | "") => Some(Some(Quantity::Angle)),
                 _ => Some(None),
             }
         });
@@ -200,16 +200,23 @@ impl<'s> Walk<'s> {
     fn object(&self, o: &BTreeMap<String, CValue>, schemas: &[&'s CValue], metres: f64, depth: usize) -> CValue {
         let scale = match o.get("metres_per_unit") {
             Some(CValue::Num(x)) => *x,
+            // Nobody knows the scale, so no length in here is one in metres.
+            Some(CValue::Null) => f64::NAN,
             Some(CValue::Str(x)) => x.parse().unwrap_or(1.0),
             _ => 1.0,
         };
-        let metres = if scale.is_finite() && scale > 0.0 { metres * scale } else { metres };
+        let metres = if scale.is_infinite() || scale <= 0.0 { metres } else { metres * scale };
         if let Some(pair) = self.pair(o, metres, depth) {
             return pair;
         }
         let mut out = BTreeMap::new();
         for (key, v) in o {
             let next = self.of_member(schemas, key, v);
+            // Metadata and marked texts are what somebody wrote, their names too.
+            if key == "metadata" || next.iter().any(|s| member(s, "x-untrusted") == Some(&CValue::Bool(true))) {
+                out.insert(key.clone(), v.clone());
+                continue;
+            }
             // A map with free keys holds names from outside, which say nothing.
             let ours = schemas.iter().all(|s| {
                 !matches!(member(s, "additionalProperties"), Some(CValue::Obj(_)))
@@ -278,6 +285,7 @@ impl<'s> Walk<'s> {
     /// The digits of `x` in the unit of `q`. `None` for a number that has none.
     fn digits(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
         let (formatter, x) = match q {
+            Quantity::Length if metres.is_nan() => return None,
             Quantity::Length if metres != 1.0 => (FormatterId::LENGTH_V1, x * metres),
             Quantity::Length => (FormatterId::LENGTH_V1, x),
             Quantity::Angle => (FormatterId::ANGLE_V1, x),

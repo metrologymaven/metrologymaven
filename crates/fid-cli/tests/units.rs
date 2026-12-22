@@ -80,6 +80,12 @@ fn a_result_without_a_schema_is_read_by_its_own_names() {
     // A name from outside says nothing: here the keys of a map.
     let map = r#"{"type":"object","additionalProperties":{"type":"number"}}"#;
     assert_eq!(shown(r#"{"lot_m":7}"#, Some(map)), r#"{"lot_m":7}"#);
+    assert_eq!(shown(r#"{"metadata":{"batch_m":7}}"#, None), r#"{"metadata":{"batch_m":7}}"#);
+    let marked = r#"{"properties":{"note":{"type":"object","x-untrusted":true}}}"#;
+    assert_eq!(shown(r#"{"note":{"batch_m":7}}"#, Some(marked)), r#"{"note":{"batch_m":7}}"#);
+    // A quantity without a unit is SI, as every number of this program.
+    let bare = r#"{"properties":{"d":{"items":{"type":["number","null"],"x-quantity":"length"}}}}"#;
+    assert_eq!(shown(r#"{"d":[0.001,null]}"#, Some(bare)), r#"{"d":["1 mm",null]}"#);
 }
 
 #[test]
@@ -90,6 +96,8 @@ fn a_frame_with_a_scale_counts() {
         shown(&result(r#""metres_per_unit":"0.0254","#), Some(&schema)).split(r#""value":"#).nth(1).unwrap(),
         r#"{"p":"50.8 mm","t":"0 deg"}}"#
     );
+    // Nobody knows the scale: the length stays a bare number, and is not called millimetres.
+    assert!(shown(&result(r#""metres_per_unit":null,"#), Some(&schema)).contains(r#""value":{"p":2,"t":"0 deg"}"#));
     assert_eq!(shown(&result(""), Some(&schema)), r#"{"value":{"p":"2000 mm","t":"0 deg"}}"#);
 }
 

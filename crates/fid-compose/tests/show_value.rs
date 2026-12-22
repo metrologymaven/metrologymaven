@@ -127,3 +127,39 @@ fn the_largest_set_is_shown_whole() {
     let size = to_canonical_bytes(&shown.result.unwrap()).unwrap().len();
     assert!((800_000..810_000).contains(&size), "{size}");
 }
+
+/// The members with a unit in `schema`, as `path quantity`.
+fn units(schema: &CValue, path: &str, out: &mut std::collections::BTreeSet<String>) {
+    let CValue::Obj(o) = schema else { return };
+    if let (Some(CValue::Str(q)), Some(CValue::Str(u))) = (o.get("x-quantity"), o.get("x-unit")) {
+        if u != "1" {
+            out.insert(format!("{path} {q}"));
+        }
+    }
+    if let Some(CValue::Obj(members)) = o.get("properties") {
+        members.iter().for_each(|(k, v)| units(v, &format!("{path}.{k}"), out));
+    }
+    if let Some(items) = o.get("items") {
+        units(items, &format!("{path}[]"), out);
+    }
+    if let Some(CValue::Arr(branches)) = o.get("anyOf") {
+        branches.iter().for_each(|b| units(b, path, out));
+    }
+}
+
+/// What a command that makes a value says about the units of its members, the schema of the shown value
+/// says too. Without that a person would read metres beside millimetres.
+#[test]
+fn a_shown_value_has_the_units_of_the_command_that_made_it() {
+    let results = fid_compose::workspace_tree().unwrap().results;
+    let CValue::Obj(show) = &results["project.show_value@1"] else { panic!() };
+    let CValue::Obj(show) = &show["properties"] else { panic!() };
+    let mut known = Default::default();
+    units(&show["value"], "", &mut known);
+    let made = results.iter().filter(|(id, _)| id.starts_with("fit.ls_") || id.starts_with("construct."));
+    let mut wanted = std::collections::BTreeSet::new();
+    made.for_each(|(_, schema)| units(schema, "", &mut wanted));
+    assert!(wanted.len() > 20, "{wanted:?}");
+    let missing: Vec<_> = wanted.difference(&known).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}

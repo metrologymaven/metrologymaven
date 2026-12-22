@@ -380,10 +380,15 @@ fn the_parts_of_an_answer_belong_together() {
         |t: &mut Track, radius: &str, more: &[(&'static str, CValue)]| no(t, "geo.query_radius", &ask(radius, more));
     assert!(refused(&mut t, "10000m", &on[..1]).contains("needs the state"));
     assert!(refused(&mut t, "9000m", &on).contains("changed_between_pages"));
+    let shown = |t: &mut Track| ok(t, "project.show_value", &[("id", s(&placed))]);
+    let null = |v: &CValue| matches!(v, CValue::Obj(o) if o.get("metres_per_unit") == Some(&CValue::Null));
+    assert!(!null(&shown(&mut t)));
     // Another scale of the frame would make every distance another one: the element is outdated with it.
     ok(&mut t, "geo.set_transform", &[("frame", s(&part)), ("scale", s("2")), ("translation", at("1", "mm"))]);
     let refusal = refused(&mut t, "10000m", &on);
     assert!(refusal.contains("no current value"), "{refusal}");
+    // The old points were not made with the new scale, and the answer does not say they were.
+    assert!(null(&shown(&mut t)));
 }
 
 /// A length is never read as an angle, and what is not zero is not shown as zero.
@@ -475,6 +480,21 @@ fn lengths_in_a_scaled_frame_are_those_of_the_part() {
         let boxed = [("element", s(&placed)), ("max", at(0.0061)), ("min", at(0.0039))];
         let hits = first(first(get(&ok(&mut t, "geo.query_box", &boxed), "results"))[0].clone());
         assert_eq!(hits.len(), 3, "{frame}");
+    }
+}
+
+/// A scale far from 1 is still said, in digits that fit.
+#[test]
+fn a_value_in_a_very_small_or_large_frame_is_shown() {
+    let base = fresh("scale-far");
+    let mut t = open(&base, OpenMode::Write);
+    let element = points(&mut t, 2);
+    for scale in ["1.2345678901234567e-16", "1e25"] {
+        let made = [("name", s(scale)), ("parent", s("world")), ("scale", s(scale)), ("translation", at("0", "mm"))];
+        let frame = id(&ok(&mut t, "geo.create_frame", &made), "id");
+        let placed = id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s(&frame))]), "id");
+        let said = id(&ok(&mut t, "project.show_value", &[("id", s(&placed))]), "metres_per_unit");
+        assert_eq!(said.parse::<f64>().unwrap(), scale.parse::<f64>().unwrap());
     }
 }
 

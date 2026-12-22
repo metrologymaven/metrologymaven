@@ -317,13 +317,24 @@ fn a_transform_between_two_frames_is_that_of_the_fixture() {
     let doc = fid_canon::parse(&doc).unwrap();
     let CValue::Arr(records) = get(&doc, "records") else { panic!() };
     let floats = |r: &CValue, k: &str| text(r, k).split_whitespace().map(hexf).collect::<Vec<_>>();
+    let mut units = std::collections::BTreeMap::new();
     for r in records.iter().filter(|r| text(r, "rec") == "frame" && text(r, "name") != "world") {
         let m = floats(r, "r");
         let rows: Vec<String> = m.chunks(3).map(|r| format!("[{},{},{}]", r[0], r[1], r[2])).collect();
         let rotation = format!(r#"{{"kind":"matrix","rows":[{}]}}"#, rows.join(","));
-        let at = floats(r, "t").iter().map(|t| format!("{t} m")).collect::<Vec<_>>().join(",");
-        let scale = floats(r, "s")[0].to_string();
+        let own = floats(r, "s")[0];
         let (name, parent, kind) = (text(r, "name"), text(r, "parent"), text(r, "frame_kind"));
+        // The fixture has the place in the units of the parent; typed is a length of the part. This is
+        // the one that gives the same bits when the program divides it by the scale again.
+        let metres = units.get(&parent).copied().unwrap_or(1.0);
+        let typed = |t: f64| {
+            let about = (t * metres).to_bits();
+            let mut near = (0..8u64).flat_map(|i| [about.wrapping_add(i), about.wrapping_sub(i)]).map(f64::from_bits);
+            near.find(|x| x / metres == t).unwrap()
+        };
+        let at = floats(r, "t").iter().map(|t| format!("{} m", typed(*t))).collect::<Vec<_>>().join(",");
+        units.insert(name.clone(), own * metres);
+        let scale = own.to_string();
         let mut args = vec!["geo", "create-frame", "--name", &name, "--parent", &parent, "--kind", &kind];
         args.extend(["--rotation", &rotation, "--translation", &at]);
         if text(r, "xkind") == "similarity" {

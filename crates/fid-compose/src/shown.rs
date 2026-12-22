@@ -23,11 +23,23 @@ fn at<'v>(v: &'v CValue, path: &[&str]) -> Option<&'v CValue> {
 }
 
 impl Origin {
-    fn scale(&self, view: &dyn StateView, value: &CValue) -> Result<Option<f64>, BusError> {
+    /// The factor to metres for a value in a frame. An outdated value may have been made when the
+    /// frame had another scale, so today's one says nothing about it.
+    fn scale(&self, view: &dyn StateView, value: &CValue, state: &str) -> Result<Option<CValue>, BusError> {
         let Some(CValue::Str(frame)) = at(value, &["frame"]) else { return Ok(None) };
         let frame = Uuid::parse(frame).map_err(|_| invariant("the frame of a value is not an ID"))?;
+        if frame == Uuid::NIL {
+            return Ok(None);
+        }
+        if state != "current" {
+            return Ok(Some(CValue::Null));
+        }
         let metres = fid_geo_cmd::document::metres_per_unit(&*self.0.snapshot(view)?, &frame)?;
-        Ok(Some(metres).filter(|m| *m != 1.0))
+        if metres == 1.0 {
+            return Ok(None);
+        }
+        let digits = to_canonical_bytes(&CValue::Num(metres)).map_err(|e| invariant(e.code()))?;
+        Ok(Some(CValue::Str(String::from_utf8_lossy(&digits).into_owned())))
     }
 }
 
@@ -77,8 +89,13 @@ impl Beside for Origin {
         view: &dyn StateView,
         element: &CValue,
         value: &CValue,
+        state: &str,
     ) -> Result<Vec<(&'static str, CValue)>, BusError> {
-        let scale = self.scale(view, value)?.map(|m| ("metres_per_unit", CValue::Str(m.to_string())));
+        if at(value, &["kind"]) == Some(&CValue::Str("mesh".to_string())) {
+            let m = "the value is how a mesh was placed in a frame, not a document; a mesh cannot be shown here";
+            return Err(BusError::Precondition(PreconditionReason::False, Detail::new(m)));
+        }
+        let scale = self.scale(view, value, state)?.map(|m| ("metres_per_unit", m));
         let source = source(view, element, value)?.map(|s| ("source", s));
         Ok(scale.into_iter().chain(source).collect())
     }
