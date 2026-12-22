@@ -1,8 +1,10 @@
 //! What a label says and how it looks (spec node `VIZ.OVERLAY.LABEL.DRAW`).
 //!
-//! A number is the string of the kernel formatter for the stored f64. Nothing is computed or rounded here. A
-//! label without a value says so and shows no number. The size of a box depends on its content and the text
-//! height only, by the advance widths of the bundled fonts.
+//! A number is the string of the kernel formatter for the stored f64, with more digits where it would read as
+//! the limit that it is beyond. A limit is its own decimal, moved to the unit. Nothing else is computed or
+//! rounded here. Every number has its own provenance: a nominal is never "measured" because the actual is.
+//! What a label was asked for and does not have, it says. The size of a box depends on its content and the
+//! text height only, by the advance widths of the bundled fonts.
 //!
 //! The provenance of a number is written as a word: the design system has no drawings for the badges.
 use super::{
@@ -10,11 +12,11 @@ use super::{
     model::{Field, Template},
 };
 use crate::{
-    legend::{length, linear, Error, Look, Pen, PANEL, PLAIN, QUIET, TEXT},
-    status::{self, DisplayState, Provenance, Theme},
+    legend::{edge, length, length_beside, linear, Error, Look, Pen, PANEL, PLAIN, QUIET, TEXT},
+    status::{self, DisplayState, Evidence, Interpretation, Provenance, Theme},
 };
 use fid_geo_frame::LengthUnit;
-use fid_num::fmt::FormatterId;
+use fid_num::fmt::{FormatterId, Limits};
 use fid_render::{glyph::panel::Panel, scene::idtab::IdTable};
 use fid_types::Digest;
 use fid_uuid::Uuid;
@@ -23,50 +25,83 @@ use fid_view_state::{
     state::{Projection, ViewState},
 };
 
-/// The values of record of one source, as they were read at `digest`. All lengths are in metres.
+/// What one source says, as it was read at `digest`. All lengths are in metres.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Source {
     pub id: Uuid,
     pub digest: Digest,
     pub name: Option<String>,
     pub anchor_m: Point,
-    pub values: Values,
+    pub reading: Reading,
     /// The decision, when there is one.
     pub state: Option<DisplayState>,
+    /// On what the values rest (REQ-VIZ.OVERLAY.STATUS-007).
+    pub evidence: Evidence,
+    /// Of a GD&T result (REQ-VIZ.OVERLAY.STATUS-006), and of nothing else.
+    pub interpretation: Option<Interpretation>,
     /// Said below the values, in words.
     pub note: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq)]
-pub enum Values {
-    /// Nothing was found at the place (`NO_MATCH`), or the source is gone.
-    None,
-    Some {
-        nominal: Option<f64>,
-        actual: Option<f64>,
-        deviation: Option<f64>,
-        /// Lower and upper limit; an open side has none.
-        tolerance: [Option<f64>; 2],
-        uncertainty: Option<f64>,
-        provenance: Provenance,
-    },
+pub enum Reading {
+    /// Nothing was found at the place (`NO_MATCH`).
+    NoMatch,
+    /// The source is no longer in the project.
+    Missing,
+    Values(Values),
+}
+/// A number and where it comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Quantity {
+    pub metres: f64,
+    pub from: Provenance,
+}
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Values {
+    pub nominal: Option<Quantity>,
+    pub actual: Option<Quantity>,
+    pub deviation: Option<Quantity>,
+    pub tolerance: Option<Tolerance>,
+    pub uncertainty: Option<Uncertainty>,
+}
+/// Limits in metres, as they were given; an open side has none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tolerance {
+    pub limits: Limits,
+    pub of: Limited,
+    pub from: Provenance,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limited {
+    Deviation,
+    /// The actual value itself, as a diameter between two sizes.
+    Actual,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct Uncertainty {
+    pub value: Quantity,
+    /// The coverage factor as it was given; a standard uncertainty has none.
+    pub k: Option<String>,
 }
 
 /// One row of a label.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub field: Field,
-    /// What stands before the numbers.
+    /// What stands before the numbers, or all there is to say.
     pub words: String,
-    /// Each as the kernel writes it. A deviation or limit above zero is drawn with a plus before it.
     pub numbers: Vec<Number>,
     pub unit: Option<&'static str>,
     pub provenance: Option<Provenance>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Number {
+    /// As the kernel writes it.
     pub text: String,
+    /// Whether a plus is drawn before it: a deviation or its limit above zero.
     pub plus: bool,
-    pub formatter: FormatterId,
+    /// `None` for a limit, which is the decimal that was given.
+    pub formatter: Option<FormatterId>,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Content {
@@ -75,54 +110,140 @@ pub struct Content {
     pub anchor_m: Point,
     pub lines: Vec<Line>,
     pub state: Option<DisplayState>,
-    pub note: Option<String>,
+    /// What has to be said about the decision and the values.
+    pub remarks: Vec<String>,
 }
 
-/// What a label shows of its source, all of it from the same digest.
-pub fn resolve(source: &Source, template: &Template, unit: LengthUnit) -> Result<Content, Error> {
+/// Longest name that is written whole.
+const NAME: usize = 40;
+
+/// A text of the project in letters that the font has. One that is not written as it is gets `mark`, so that
+/// two of them can still be told apart.
+fn written(text: &str, pen: &Pen, mark: Option<Uuid>) -> String {
+    let mut out: String = text.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
+    if text.chars().nth(NAME).is_some() {
+        out.truncate(out.char_indices().nth(NAME - 3).map_or(out.len(), |(i, _)| i));
+        out.push_str("...");
+    }
+    match mark {
+        Some(id) if out != text => format!("{out} [{}]", id.to_string().chars().take(8).collect::<String>()),
+        _ => out,
+    }
+}
+
+/// What a label shows of its source, all of it from the same digest. `Error::Claimed` when a value is badged
+/// as measured that rests on a claim.
+pub fn resolve(source: &Source, template: &Template, unit: LengthUnit, pen: &Pen) -> Result<Content, Error> {
     let mut lines = Vec::new();
-    let mut missing = false;
-    for &field in template.fields() {
-        let words = |s: &str| Line { field, words: s.to_owned(), numbers: vec![], unit: None, provenance: None };
-        let Values::Some { nominal, actual, deviation, tolerance, uncertainty, provenance } = &source.values else {
-            match (&source.name, field) {
-                (Some(name), Field::Name) => lines.push(words(name)),
-                _ => missing = true,
+    let words = |field: Field, words: String| Line { field, words, numbers: vec![], unit: None, provenance: None };
+    let name = source.name.as_deref().map(|n| words(Field::Name, written(n, pen, Some(source.id))));
+    let mut remarks = Vec::new();
+    let mut state = source.state;
+    match &source.reading {
+        Reading::Values(values) => {
+            let all = [values.nominal, values.actual, values.deviation, values.uncertainty.as_ref().map(|u| u.value)];
+            let measured = all.iter().flatten().any(|q| q.from == Provenance::Measured);
+            if source.evidence.any() && measured {
+                return Err(Error::Claimed);
             }
-            continue;
-        };
-        let mut numbers = |before: &str, given: &[f64], signed: bool| -> Result<(), Error> {
-            let mut line = Line { provenance: Some(*provenance), ..words(before) };
-            for metres in given {
-                let (text, shown) = length(*metres, unit)?;
-                line.unit = Some(shown.symbol());
-                let plus = signed && !text.starts_with('-') && text.contains(|c| ('1'..='9').contains(&c));
-                line.numbers.push(Number { text, plus, formatter: FormatterId::LENGTH_V1 });
+            for &field in template.fields() {
+                match field {
+                    Field::Name => lines.extend(name.clone()),
+                    // The decision has its glyph and its own row.
+                    Field::Status => {}
+                    _ => lines.push(row(field, values, unit)?),
+                }
             }
-            lines.push(line);
-            Ok(())
-        };
-        match (field, tolerance) {
-            (Field::Name, _) => lines.extend(source.name.as_deref().map(words)),
-            // The decision has its glyph and its own row.
-            (Field::Status, _) => {}
-            (Field::Nominal, _) => nominal.map_or(Ok(()), |v| numbers("Nominal", &[v], false))?,
-            (Field::Actual, _) => actual.map_or(Ok(()), |v| numbers("Actual", &[v], false))?,
-            (Field::Deviation, _) => deviation.map_or(Ok(()), |v| numbers("", &[v], true))?,
-            (Field::Uncertainty, _) => uncertainty.map_or(Ok(()), |v| numbers("Uncertainty", &[v], false))?,
-            (Field::Tolerance, [Some(a), Some(b)]) => numbers("Limits", &[*a, *b], true)?,
-            (Field::Tolerance, [Some(a), None]) => numbers("At least", &[*a], true)?,
-            (Field::Tolerance, [None, Some(b)]) => numbers("At most", &[*b], true)?,
-            (Field::Tolerance, [None, None]) => {}
+        }
+        gone => {
+            lines.extend(name.filter(|_| template.fields().contains(&Field::Name)));
+            let why = if *gone == Reading::Missing { "source missing" } else { "no value" };
+            lines.push(words(Field::Deviation, why.to_owned()));
+            // Without a value nothing can have been decided.
+            state = None;
         }
     }
-    if missing {
-        let none = "no value".to_owned();
-        lines.push(Line { field: Field::Deviation, words: none, numbers: vec![], unit: None, provenance: None });
+    let e = source.evidence;
+    for (holds, text) in [
+        (e.claimed, status::CLAIMED_LABEL_TEXT),
+        (e.declared_input, status::DECLARED_LABEL_TEXT),
+        (e.uncharacterized_input, status::UNCHARACTERIZED_LABEL_TEXT),
+        (source.interpretation == Some(Interpretation::Provisional), status::PROVISIONAL_LABEL_TEXT),
+    ] {
+        remarks.extend(holds.then(|| text.to_owned()));
     }
-    let state = source.state.filter(|_| template.fields().contains(&Field::Status));
-    let note = source.note.clone();
-    Ok(Content { id: source.id, source_digest: source.digest, anchor_m: source.anchor_m, lines, state, note })
+    remarks.extend(source.note.as_deref().map(|n| written(n, pen, None)));
+    Ok(Content { id: source.id, source_digest: source.digest, anchor_m: source.anchor_m, lines, state, remarks })
+}
+
+/// The row of a field that has numbers, or says that it has none.
+fn row(field: Field, values: &Values, unit: LengthUnit) -> Result<Line, Error> {
+    let mut line = Line { field, words: String::new(), numbers: vec![], unit: None, provenance: None };
+    let tolerance = values.tolerance;
+    let beside = |of: Limited| tolerance.filter(|t| t.of == of).map(|t| t.limits);
+    let (before, quantity, limits) = match field {
+        Field::Nominal => ("Nominal".to_owned(), values.nominal, None),
+        Field::Actual => ("Actual".to_owned(), values.actual, beside(Limited::Actual)),
+        Field::Uncertainty => {
+            let before = match values.uncertainty.as_ref().map(|u| &u.k) {
+                Some(None) => "Standard uncertainty".to_owned(),
+                Some(Some(k)) => format!("Uncertainty (k = {k})"),
+                None => "Uncertainty".to_owned(),
+            };
+            (before, values.uncertainty.as_ref().map(|u| u.value), None)
+        }
+        Field::Tolerance => return limits_row(line, tolerance, unit),
+        Field::Name | Field::Status | Field::Deviation => {
+            let before = if values.deviation.is_some() { "" } else { "Deviation" };
+            (before.to_owned(), values.deviation, beside(Limited::Deviation))
+        }
+    };
+    line.words = before;
+    match quantity {
+        None => line.words.push_str(": no value"),
+        Some(q) if !q.metres.is_finite() => line.words = format!("{field}: not a number"),
+        Some(q) => {
+            let (text, shown) = length_beside(q.metres, unit, limits)?;
+            line.unit = Some(shown.symbol());
+            line.provenance = Some(q.from);
+            let above = !text.starts_with('-') && text.contains(|c| ('1'..='9').contains(&c));
+            let plus = field == Field::Deviation && above;
+            line.numbers.push(Number { text, plus, formatter: Some(FormatterId::LENGTH_V1) });
+        }
+    }
+    Ok(line)
+}
+fn limits_row(mut line: Line, tolerance: Option<Tolerance>, unit: LengthUnit) -> Result<Line, Error> {
+    let Some(Tolerance { limits, of, from }) = tolerance else {
+        line.words = "Limits: none given".to_owned();
+        return Ok(line);
+    };
+    line.words = match (limits.lower, limits.upper) {
+        (Some(a), Some(b)) if a.to_f64().ok() > b.to_f64().ok() => {
+            line.words = "Limits: lower is above upper".to_owned();
+            return Ok(line);
+        }
+        (Some(_), Some(_)) => "Limits",
+        (Some(_), None) => "At least",
+        (None, Some(_)) => "At most",
+        (None, None) => "Limits: none given",
+    }
+    .to_owned();
+    // As `length` shows centimetres and feet.
+    let unit = if matches!(unit, LengthUnit::Cm | LengthUnit::Ft) { LengthUnit::Mm } else { unit };
+    for limit in [limits.lower, limits.upper].into_iter().flatten() {
+        let (text, formatter) = match edge(&limit.to_string(), unit) {
+            Ok(text) => (text, None),
+            // An inch is no power of ten.
+            Err(_) => (length(limit.to_f64().map_err(|_| Error::Unit)?, unit)?.0, Some(FormatterId::LENGTH_V1)),
+        };
+        let bare = text.trim_start_matches('+').to_owned();
+        let above = !bare.starts_with('-') && bare.contains(|c| ('1'..='9').contains(&c));
+        line.numbers.push(Number { text: bare, plus: of == Limited::Deviation && above, formatter });
+        line.unit = Some(unit.symbol());
+        line.provenance = Some(from);
+    }
+    Ok(line)
 }
 
 /// Height of a row, and free space at the sides, in text heights.
@@ -173,8 +294,8 @@ fn set(content: &Content, pen: &Pen, size: f64) -> Result<(Vec<Piece>, [f64; 2])
         row(vec![(words, size, PLAIN)], size * 1.4, rows)?;
         rows += 1;
     }
-    if let Some(note) = &content.note {
-        row(vec![(note.clone(), size * SMALL, quiet)], 0., rows)?;
+    for remark in &content.remarks {
+        row(vec![(remark.clone(), size * SMALL, quiet)], 0., rows)?;
         rows += 1;
     }
     Ok((pieces, [widest + size * SIDE, size * (STEP * rows as f64 + 0.5)]))
@@ -277,10 +398,12 @@ pub struct Placed {
     contents: Vec<Content>,
     at: Vec<Option<Rect>>,
     anchors: Vec<[f64; 2]>,
+    /// Boxes that a person put under another one. Their text is left out: half a number is a wrong number.
+    covered: Vec<bool>,
 }
 impl Placed {
-    /// `size` is the text height, `taken` what else stands in the picture and `part` where the part is. `pinned` has the place of a label
-    /// that a person put there, as fractions of the picture.
+    /// `size` is the text height, `taken` what else stands in the picture and `part` where the part is.
+    /// `pinned` has the place of a label that a person put there, as fractions of the picture.
     pub fn new(
         contents: Vec<Content>,
         pinned: &dyn Fn(Uuid) -> Option<(f64, f64)>,
@@ -309,10 +432,24 @@ impl Placed {
             let pinned = pinned(c.id).map(|(x, y)| [x * w, y * h]);
             items.push(Item { id: c.id, rank, anchor, size: measure(c, pen, size)?, pinned });
         }
-        let at = place(&items, &Space { free, taken, part, gap: size });
-        Ok(Self { size, contents, at, anchors: items.into_iter().map(|i| i.anchor).collect() })
+        let mut at = place(&items, &Space { free, taken, part, gap: size });
+        // A pinned box can lie outside the picture, or its point behind the camera: then it is not shown.
+        let picture = Rect { x: 0., y: 0., w, h };
+        for (at, item) in at.iter_mut().zip(&items) {
+            if !item.anchor[0].is_finite() || at.is_some_and(|r| !r.overlaps(&picture)) {
+                *at = None;
+            }
+        }
+        let later = |i: usize| at.iter().skip(i + 1).flatten();
+        let covered = at.iter().enumerate().map(|(i, r)| r.is_some_and(|r| later(i).any(|o| o.overlaps(&r))));
+        let covered = covered.collect();
+        Ok(Self { size, contents, at, anchors: items.into_iter().map(|i| i.anchor).collect(), covered })
     }
-    /// The labels that found no place, or whose point is not in the picture.
+    /// The labels that a person put under others, so that they show no text.
+    pub fn covered(&self) -> impl Iterator<Item = Uuid> + '_ {
+        self.contents.iter().zip(&self.covered).filter(|(_, c)| **c).map(|(c, _)| c.id)
+    }
+    /// The labels that found no place, or that are not in the picture.
     pub fn hidden(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.contents.iter().zip(&self.at).filter(|(_, at)| at.is_none()).map(|(c, _)| c.id)
     }
@@ -338,8 +475,7 @@ impl Placed {
             }
             panel.raise();
         }
-        // Boxes that a person put over each other are drawn whole, one in front of the other, so that no
-        // number of one can be read together with one of another.
+        // Boxes that a person put over each other are drawn one in front of the other.
         let mut groups: Vec<Vec<(&Content, Rect)>> = Vec::new();
         for (content, r, _) in all() {
             let behind = groups.iter().rposition(|g| g.iter().any(|(_, o)| o.overlaps(&r)));
@@ -371,7 +507,7 @@ impl Placed {
             panel.rect([r.x, r.y, r.w, r.h], linear(PANEL));
         }
         panel.raise();
-        for (content, r) in all {
+        for (content, r) in all.iter().filter(|(c, _)| !self.covered().any(|id| id == c.id)) {
             for p in set(content, pen, size)?.0 {
                 pen.write(panel, &p.text, [r.x + p.at[0], r.y + p.at[1]], p.size, p.look)?;
             }

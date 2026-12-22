@@ -95,7 +95,7 @@ const RINGS: usize = 14;
 const ROWS: i32 = 24;
 const COLUMNS: u32 = 3;
 /// More labels than this are not sorted out: the picture is full of lines anyway.
-const SORTED: usize = 120;
+const SORTED: usize = 60;
 
 /// The places that `item` can take, best first: in a column beside the part, on the side of its point and at
 /// its height, then on the other side, then around the point itself, away from the middle of the picture. They
@@ -175,7 +175,14 @@ pub fn place(items: &[Item], space: &Space) -> Vec<Option<Rect>> {
     }
     let mut order: Vec<usize> =
         (0..items.len()).filter(|i| items.get(*i).is_some_and(|i| i.pinned.is_none())).collect();
-    order.sort_by_key(|i| items.get(*i).map(|i| (i.rank, i.id)));
+    // The place of the point only decides between labels of one ID, so that the order given never does.
+    order.sort_by(|i, j| match (items.get(*i), items.get(*j)) {
+        (Some(a), Some(b)) => (a.rank, a.id)
+            .cmp(&(b.rank, b.id))
+            .then(a.anchor[0].total_cmp(&b.anchor[0]))
+            .then(a.anchor[1].total_cmp(&b.anchor[1])),
+        _ => std::cmp::Ordering::Equal,
+    });
     for index in order {
         let Some(item) = items.get(index) else { continue };
         let sound = item.anchor.iter().chain(&item.size).all(|v| v.is_finite()) && item.size.iter().all(|v| *v > 0.);
@@ -214,17 +221,40 @@ pub fn place(items: &[Item], space: &Space) -> Vec<Option<Rect>> {
 }
 
 /// Lets two boxes change places as long as that makes their lines shorter in total. Two lines that cross are
-/// always longer than the ones that do not. A line that runs under a box, and so seems to belong to it, counts
-/// as much longer than any other.
+/// always longer than the ones that do not. Every hidden point, and every line that runs under the box of
+/// another label and so seems to belong to it, counts as much more than any length. The sum over the whole
+/// picture gets smaller with every step, so this ends.
 fn untangle(items: &[Item], space: &Space, at: &mut [Option<Rect>]) {
-    // The line of `i` with its box at `r`, where the box of `other` is at `there`.
-    let cost = |at: &[Option<Rect>], i: usize, r: &Rect, other: usize, there: &Rect| {
-        let Some(item) = items.get(i) else { return 0. };
-        let end = r.nearest(item.anchor);
-        let [dx, dy] = [end[0] - item.anchor[0], end[1] - item.anchor[1]];
-        let boxes = at.iter().enumerate().filter(|(k, _)| *k != i && *k != other).filter_map(|(_, r)| *r);
-        let under = boxes.chain([*there]).filter(|b| passes(item.anchor, end, b)).count();
-        (dx * dx + dy * dy).sqrt() + under as f64 * (space.free.w + space.free.h)
+    let much = 10. * (space.free.w + space.free.h);
+    // All that depends on the boxes of `i` and `j`.
+    let cost = |at: &[Option<Rect>], [(i, a), (j, b)]: [(usize, &Rect); 2]| {
+        let mut sum = 0.;
+        for (k, (item, at_k)) in items.iter().zip(at).enumerate() {
+            let own = if k == i {
+                Some(*a)
+            } else if k == j {
+                Some(*b)
+            } else {
+                *at_k
+            };
+            let Some(own) = own else { continue };
+            let end = own.nearest(item.anchor);
+            // Under or hidden by the two boxes, whoever it belongs to.
+            for (n, r) in [(i, a), (j, b)] {
+                if n != k {
+                    let wrong = usize::from(r.holds(item.anchor)) + usize::from(passes(item.anchor, end, r));
+                    sum += much * wrong as f64;
+                }
+            }
+            if k == i || k == j {
+                let [dx, dy] = [end[0] - item.anchor[0], end[1] - item.anchor[1]];
+                sum += (dx * dx + dy * dy).sqrt();
+                // Its own line under all the other boxes.
+                let others = at.iter().enumerate().filter(|(n, _)| *n != i && *n != j).filter_map(|(_, r)| *r);
+                sum += much * others.filter(|r| passes(item.anchor, end, r)).count() as f64;
+            }
+        }
+        sum
     };
     // The place of `r` for a box of another size: the edge that looks to the part stays.
     let fitted = |r: &Rect, [w, h]: [f64; 2]| {
@@ -241,8 +271,7 @@ fn untangle(items: &[Item], space: &Space, at: &mut [Option<Rect>]) {
                 let (Some(a), Some(b)) = (items.get(i), items.get(j)) else { continue };
                 let (Some(Some(at_a)), Some(Some(at_b))) = (at.get(i).copied(), at.get(j).copied()) else { continue };
                 let (new_a, new_b) = (fitted(&at_b, a.size), fitted(&at_a, b.size));
-                let of = |a: &Rect, b: &Rect| cost(at, i, a, j, b) + cost(at, j, b, i, a);
-                if of(&new_a, &new_b) >= of(&at_a, &at_b) - 1e-6 {
+                if cost(at, [(i, &new_a), (j, &new_b)]) >= cost(at, [(i, &at_a), (j, &at_b)]) - 1e-6 {
                     continue;
                 }
                 let room = |r: &Rect| {

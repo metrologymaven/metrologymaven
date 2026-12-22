@@ -1,15 +1,21 @@
 //! `VIZ.OVERLAY.LABEL.DRAW`: what labels say, how large they are, and that they are all there in a picture.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use fid_geo_frame::LengthUnit;
-use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
+use fid_num::{
+    fmt::{format, FormatSpec, FormatterId, Limits, Precision, Unit},
+    kdec::Decimal,
+};
 use fid_overlay::{
     label::{
-        draw::{measure, project, resolve, Content, Placed, Source, Values},
+        draw::{
+            measure, project, resolve, Content, Limited, Placed, Quantity, Reading, Source, Tolerance, Uncertainty,
+            Values,
+        },
         layout::Rect,
         model::{Field, Template},
     },
-    legend::Pen,
-    status::{status_glyph, DisplayState, Provenance, Theme},
+    legend::{Error, Pen},
+    status::{status_glyph, DisplayState, Evidence, Interpretation, Provenance, Theme},
 };
 use fid_render::{
     headless::{HeadlessError, Options, Renderer},
@@ -22,14 +28,22 @@ use fid_view_state::{
     state::{default_view_state, ViewState},
 };
 
+fn quantity(metres: f64, from: Provenance) -> Option<Quantity> {
+    Some(Quantity { metres, from })
+}
+fn tenth() -> Limits {
+    Limits { lower: Some(Decimal::parse("-0.0001").unwrap()), upper: Some(Decimal::parse("0.0001").unwrap()) }
+}
 fn values(deviation: f64) -> Values {
-    Values::Some {
-        nominal: Some(0.012),
-        actual: Some(0.012 + deviation),
-        deviation: Some(deviation),
-        tolerance: [Some(-0.0001), Some(0.0001)],
-        uncertainty: Some(0.000002),
-        provenance: Provenance::Computed,
+    Values {
+        nominal: quantity(0.012, Provenance::Entered),
+        actual: quantity(0.012 + deviation, Provenance::Measured),
+        deviation: quantity(deviation, Provenance::Computed),
+        tolerance: Some(Tolerance { limits: tenth(), of: Limited::Deviation, from: Provenance::Entered }),
+        uncertainty: Some(Uncertainty {
+            value: Quantity { metres: 0.000002, from: Provenance::Computed },
+            k: Some("2".into()),
+        }),
     }
 }
 /// Point `i` of twenty on the rim and the face of a disc of 100 mm.
@@ -42,8 +56,10 @@ fn source(i: u32) -> Source {
         digest: Digest::from_bytes([i as u8; 32]),
         name: Some(format!("cp-{i:02}")),
         anchor_m: [r * a.cos(), r * a.sin(), 0.],
-        values: values((f64::from(i) - 9.5) * 1.7e-5),
+        reading: Reading::Values(values((f64::from(i) - 9.5) * 1.7e-5)),
         state: states.get(i as usize % 7).copied(),
+        evidence: Evidence::default(),
+        interpretation: None,
         note: None,
     }
 }
@@ -59,42 +75,48 @@ fn view(size: [u32; 2]) -> ViewState {
     view.camera.far_m = 1.;
     view
 }
+fn say(s: &Source, fields: &[Field]) -> Content {
+    resolve(s, &Template::new(fields.to_vec()).unwrap(), LengthUnit::Mm, &Pen::new().unwrap()).unwrap()
+}
 fn contents() -> Vec<Content> {
-    (0..20).map(|i| resolve(&source(i), &template(), LengthUnit::Mm).unwrap()).collect()
+    (0..20).map(|i| say(&source(i), template().fields())).collect()
 }
 
-/// AC-1: each number is the string of the kernel for the stored f64, and names its formatter and provenance.
+/// AC-1: each number is the string of the kernel for the stored f64, and has its own provenance.
 #[test]
 fn every_number_is_the_string_of_the_kernel() {
+    let pen = Pen::new().unwrap();
     let all = Template::new(Field::ALL.to_vec()).unwrap();
     for i in 0..2000u32 {
         let v = (f64::from(i.wrapping_mul(2654435761)) / f64::from(u32::MAX) - 0.5) * 0.01;
-        let mut s = source(i % 20);
-        s.values = values(v);
-        let c = resolve(&s, &all, LengthUnit::Mm).unwrap();
-        let spec = FormatSpec {
-            formatter: FormatterId::LENGTH_V1,
-            unit: Unit::Mm,
-            precision: Precision::Decimals(4),
-            limits: None,
+        let s = Source { reading: Reading::Values(values(v)), ..source(i % 20) };
+        let c = resolve(&s, &all, LengthUnit::Mm, &pen).unwrap();
+        let kernel = |x: f64, limits: Option<Limits>| {
+            let precision = Precision::Decimals(4);
+            format(x, &FormatSpec { formatter: FormatterId::LENGTH_V1, unit: Unit::Mm, precision, limits })
+                .unwrap()
+                .value
         };
-        let kernel = |x: f64| format(x, &spec).unwrap().value;
         let of = |f: Field| c.lines.iter().find(|l| l.field == f).unwrap();
-        for (field, want) in [
-            (Field::Nominal, vec![0.012]),
-            (Field::Actual, vec![0.012 + v]),
-            (Field::Deviation, vec![v]),
-            (Field::Tolerance, vec![-0.0001, 0.0001]),
-            (Field::Uncertainty, vec![0.000002]),
+        for (field, want, from) in [
+            (Field::Nominal, kernel(0.012, None), Provenance::Entered),
+            (Field::Actual, kernel(0.012 + v, None), Provenance::Measured),
+            (Field::Deviation, kernel(v, Some(tenth())), Provenance::Computed),
+            (Field::Uncertainty, kernel(0.000002, None), Provenance::Computed),
         ] {
             let line = of(field);
-            assert_eq!(
-                line.numbers.iter().map(|n| n.text.clone()).collect::<Vec<_>>(),
-                want.into_iter().map(kernel).collect::<Vec<_>>()
-            );
-            assert!(line.numbers.iter().all(|n| n.formatter == FormatterId::LENGTH_V1));
-            assert_eq!((line.provenance, line.unit), (Some(Provenance::Computed), Some("mm")));
+            assert_eq!((line.provenance, line.unit), (Some(from), Some("mm")));
+            assert_eq!((&line.numbers[0].text, line.numbers.len()), (&want, 1));
+            assert_eq!(line.numbers[0].formatter, Some(FormatterId::LENGTH_V1));
         }
+        // The limits as they were given, with their own provenance.
+        let limits = of(Field::Tolerance);
+        assert_eq!(
+            limits.numbers.iter().map(|n| (n.text.as_str(), n.plus)).collect::<Vec<_>>(),
+            [("-0.1", false), ("0.1", true)]
+        );
+        assert_eq!(limits.provenance, Some(Provenance::Entered));
+        assert_eq!(of(Field::Uncertainty).words, "Uncertainty (k = 2)");
         // A plus is written exactly when the number shown is above zero.
         let shown = &of(Field::Deviation).numbers[0];
         let positive = !shown.text.starts_with('-') && shown.text.chars().any(|c| ('1'..='9').contains(&c));
@@ -103,14 +125,76 @@ fn every_number_is_the_string_of_the_kernel() {
     }
 }
 
-/// AC-4. The same for a source that is gone, which says what it was.
+/// A value just beyond its limit does not read as the limit, and a size has no plus.
 #[test]
-fn without_a_value_there_is_no_number() {
-    let s = Source { values: Values::None, state: None, note: Some("nothing within 1 mm".into()), ..source(3) };
-    for fields in [vec![Field::Deviation], Field::ALL.to_vec()] {
-        let c = resolve(&s, &Template::new(fields).unwrap(), LengthUnit::Mm).unwrap();
-        assert_eq!(c.lines.iter().filter(|l| l.words == "no value").count(), 1);
-        assert!(c.lines.iter().all(|l| l.numbers.is_empty() && l.provenance.is_none()), "{c:?}");
+fn a_value_beyond_its_limit_is_seen_to_be_beyond() {
+    let mut v = values(0.00010004);
+    let s = Source { reading: Reading::Values(v.clone()), state: Some(DisplayState::Nonconforms), ..source(1) };
+    assert_eq!(say(&s, &[Field::Deviation]).lines[0].numbers[0].text, "0.10004");
+    let limit = |s: &str| Some(Decimal::parse(s).unwrap());
+    let size = Limits { lower: limit("0.01195"), upper: limit("0.0121") };
+    v.tolerance = Some(Tolerance { limits: size, of: Limited::Actual, from: Provenance::Entered });
+    let c = say(&Source { reading: Reading::Values(v.clone()), ..s.clone() }, &[Field::Actual, Field::Tolerance]);
+    assert_eq!(c.lines[0].numbers[0].text, "12.10004");
+    assert!(c.lines[1].numbers.iter().all(|n| !n.plus), "{c:?}");
+    assert_eq!(c.lines[1].numbers.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["11.95", "12.1"]);
+    v.tolerance = Some(Tolerance {
+        limits: Limits { lower: size.upper, upper: size.lower },
+        of: Limited::Actual,
+        from: Provenance::Entered,
+    });
+    let c = say(&Source { reading: Reading::Values(v), ..s }, &[Field::Tolerance]);
+    assert_eq!((c.lines[0].words.as_str(), c.lines[0].numbers.len()), ("Limits: lower is above upper", 0));
+}
+
+/// AC-4, and whatever else a label was asked for and does not have.
+#[test]
+fn what_is_missing_is_said() {
+    for (reading, words) in [(Reading::NoMatch, "no value"), (Reading::Missing, "source missing")] {
+        let s = Source { reading, state: Some(DisplayState::Conforms), ..source(3) };
+        for fields in [vec![Field::Name], vec![Field::Deviation], Field::ALL.to_vec()] {
+            let c = say(&s, &fields);
+            assert_eq!(c.lines.iter().filter(|l| l.words == words).count(), 1, "{c:?}");
+            assert!(c.lines.iter().all(|l| l.numbers.is_empty() && l.provenance.is_none()));
+            assert_eq!(c.state, None, "nothing can have been decided");
+        }
+    }
+    let s = Source { reading: Reading::Values(Values::default()), state: None, ..source(3) };
+    let said: Vec<_> = say(&s, &Field::ALL[1..]).lines.into_iter().map(|l| l.words).collect();
+    let none =
+        ["Nominal: no value", "Actual: no value", "Deviation: no value", "Limits: none given", "Uncertainty: no value"];
+    assert_eq!(said, none);
+    let v = Values { deviation: quantity(f64::NAN, Provenance::Computed), ..Values::default() };
+    assert_eq!(
+        say(&Source { reading: Reading::Values(v), ..s }, &[Field::Deviation]).lines[0].words,
+        "deviation: not a number"
+    );
+}
+
+/// REQ-VIZ.OVERLAY.LABEL.DRAW-002 and STATUS-006, -007: a decision and what it rests on are always said.
+#[test]
+fn a_decision_and_its_doubts_cannot_be_left_out() {
+    let mut s = Source { state: Some(DisplayState::Nonconforms), ..source(1) };
+    assert_eq!(say(&s, &[Field::Name]).state, Some(DisplayState::Nonconforms));
+    s.evidence.declared_input = true;
+    s.interpretation = Some(Interpretation::Provisional);
+    let pen = Pen::new().unwrap();
+    assert_eq!(resolve(&s, &template(), LengthUnit::Mm, &pen), Err(Error::Claimed), "the actual is badged as measured");
+    let Reading::Values(v) = &mut s.reading else { panic!() };
+    v.actual = None;
+    assert_eq!(say(&s, &[Field::Deviation]).remarks, ["declared input", "interpretation: provisional"]);
+}
+
+/// A name in letters that the fonts lack does not stop the label or any other, and stays distinguishable.
+#[test]
+fn any_name_can_be_drawn() {
+    let pen = Pen::new().unwrap();
+    let long = "a".repeat(200);
+    for name in ["\u{6e2c}\u{5b9a}\u{70b9}", "a\u{202e}b", "tab\there", "", long.as_str(), "\u{1f600}"] {
+        let c = say(&Source { name: Some(name.into()), ..source(4) }, &[Field::Name, Field::Deviation]);
+        let shown = &c.lines[0].words;
+        assert!(shown == name || shown.ends_with(" [00000000]"), "{shown}");
+        assert!(measure(&c, &pen, 20.).unwrap()[0] < 700., "{shown}");
     }
 }
 
@@ -189,4 +273,28 @@ fn twenty_labels_are_all_in_the_picture() {
             assert!(!r.overlaps(&legend));
         }
     }
+}
+
+/// Boxes that a person put over each other: only the front one has text, and the others are reported.
+#[test]
+fn half_a_number_is_never_shown() {
+    let pen = Pen::new().unwrap();
+    let view = view([1600, 900]);
+    let two = contents()[..2].to_vec();
+    let at = |ids: [(f64, f64); 2]| {
+        let place = move |id: Uuid| ids.get(id.as_u128() as usize - 1).copied();
+        Placed::new(two.clone(), &place, &pen, &view, 20., vec![], None).unwrap()
+    };
+    let apart = at([(0.1, 0.1), (0.5, 0.5)]);
+    let over = at([(0.1, 0.1), (0.11, 0.1)]);
+    assert_eq!((apart.covered().count(), over.covered().collect::<Vec<_>>()), (0, vec![Uuid::from_u128(1)]));
+    let triangles = |p: &Placed| p.draw(&pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap().triangles.len();
+    let one = {
+        let all = vec![two[1].clone()];
+        Placed::new(all, &|_| Some((0.11, 0.1)), &pen, &view, 20., vec![], None).unwrap()
+    };
+    // The covered box adds its panel and its line, and not one letter.
+    assert!(triangles(&over) < triangles(&one) + 40 && triangles(&apart) > triangles(&one) + 200);
+    // Outside the picture is not shown.
+    assert_eq!(at([(1., 0.5), (0.5, 0.5)]).hidden().collect::<Vec<_>>(), [Uuid::from_u128(1)]);
 }

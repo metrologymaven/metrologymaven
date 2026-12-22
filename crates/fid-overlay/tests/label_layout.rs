@@ -119,7 +119,7 @@ fn the_places_repeat_in_any_order() {
 /// Beside a part that leaves room they stand in columns, none on the part and no line across another.
 #[test]
 fn labels_stand_beside_the_part() {
-    for seed in 0..40 {
+    for seed in 0..300 {
         let (mut items, mut space) = scene(12, seed);
         for i in &mut items {
             i.anchor = [1230. + (i.anchor[0] - 1230.) * 0.8, 540. + (i.anchor[1] - 540.) * 0.8];
@@ -137,7 +137,7 @@ fn labels_stand_beside_the_part() {
 /// With few labels a picture is tidy: all shown, no line through a box or another line, no point hidden.
 #[test]
 fn a_few_labels_hide_no_point_and_cross_no_line() {
-    for seed in 0..40 {
+    for seed in 0..300 {
         let (items, space) = scene(10, seed);
         let at: Vec<_> = place(&items, &space).into_iter().map(Option::unwrap).collect();
         tidy(&items, &at, seed);

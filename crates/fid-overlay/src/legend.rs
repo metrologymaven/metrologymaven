@@ -39,6 +39,8 @@ pub enum Error {
     Ids,
     /// The picture is too small for what it has to say.
     Room,
+    /// A value that rests on a claim is badged as measured.
+    Claimed,
 }
 
 /// One band, highest first.
@@ -124,6 +126,14 @@ impl Facts {
 /// A length as the kernel writes it, a tenth of a micrometre or finer in every unit, so that a deviation
 /// never reads as zero.
 pub(crate) fn length(metres: f64, unit: LengthUnit) -> Result<(String, Unit), Error> {
+    length_beside(metres, unit, None)
+}
+/// The same, with as many digits more as it takes that a value beyond a limit does not read as the limit.
+pub(crate) fn length_beside(
+    metres: f64,
+    unit: LengthUnit,
+    limits: Option<fid_num::fmt::Limits>,
+) -> Result<(String, Unit), Error> {
     let (unit, decimals) = match unit {
         LengthUnit::M => (Unit::M, 7),
         LengthUnit::Um => (Unit::Um, 1),
@@ -132,7 +142,7 @@ pub(crate) fn length(metres: f64, unit: LengthUnit) -> Result<(String, Unit), Er
         _ => (Unit::Mm, 4),
     };
     let precision = Precision::Decimals(decimals);
-    let spec = FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision, limits: None };
+    let spec = FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision, limits };
     Ok((format(metres, &spec).map_err(|_| Error::Unit)?.value, unit))
 }
 /// What holds for all of the map, around the counts.
@@ -164,7 +174,7 @@ pub fn linear(c: [u8; 3]) -> Rgb {
 }
 
 /// An edge in metres as a signed decimal of the display unit.
-fn edge(metres: &str, unit: LengthUnit) -> Result<String, Error> {
+pub(crate) fn edge(metres: &str, unit: LengthUnit) -> Result<String, Error> {
     let places = match unit.symbol() {
         "m" => 0,
         "cm" => 2,
@@ -363,6 +373,10 @@ impl Pen {
         } else {
             &self.regular
         }
+    }
+    /// Whether both faces have this letter.
+    pub(crate) fn has(&self, c: char) -> bool {
+        [&self.regular, &self.strong].iter().all(|f| f.glyph_for(c).is_some_and(|g| f.outline(g).is_some()))
     }
     pub fn width(&self, text: &str, size: f64, strong: bool) -> Result<f64, Error> {
         let font = self.font(strong);
