@@ -86,11 +86,11 @@ impl Handler for ListFiles {
         let p = fields(p.value())?;
         let given = |k: &str| p.get(k).and_then(|v| if let Str(s) = v { Some(s.as_str()) } else { None });
         let recursive = matches!(p.get("recursive"), Some(Bool(true)));
-        Ok((Vec::new(), Some(wire(&list(&self.0, given("folder"), recursive)?)?)))
+        Ok((Vec::new(), Some(wire(&list(&self.0, given("folder"), given("name"), recursive)?)?)))
     }
 }
 
-fn list(roots: &Roots, folder: Option<&str>, recursive: bool) -> Result<CValue, BusError> {
+fn list(roots: &Roots, folder: Option<&str>, part: Option<&str>, recursive: bool) -> Result<CValue, BusError> {
     // A path of the computer is no folder here, whoever asks.
     let (name, asked) = match folder.map(|f| f.strip_prefix("root:").map(|f| f.split_once('/').unwrap_or((f, "")))) {
         None => (None, ""),
@@ -127,8 +127,12 @@ fn list(roots: &Roots, folder: Option<&str>, recursive: bool) -> Result<CValue, 
     let import = registry.list(Direction::Import, OriginFilter::Any);
     let (mut files, mut folders) = (Vec::new(), Vec::new());
     let (mut files_total, mut folders_total) = (0usize, 0usize);
+    let part = part.map(str::to_lowercase);
     for entry in &found.entries {
         let Some((name, above)) = entry.path.split_last() else { continue };
+        if part.as_ref().is_some_and(|part| !name.to_lowercase().contains(part)) {
+            continue;
+        }
         let path = entry.path.join("/");
         if matches!(entry.kind, EntryKind::Folder | EntryKind::ClosedFolder) {
             folders_total += 1;
@@ -179,7 +183,9 @@ fn list(roots: &Roots, folder: Option<&str>, recursive: bool) -> Result<CValue, 
     }
 
     let mut notes = Vec::new();
-    if files_total == 0 {
+    if files_total == 0 && part.is_some() {
+        notes.push("No file here has this text in its name.".into());
+    } else if files_total == 0 {
         let place = if asked.is_empty() { "the import folder" } else { "a folder of the import folder" };
         notes.push(match folders_total {
             0 => format!(
@@ -192,9 +198,15 @@ fn list(roots: &Roots, folder: Option<&str>, recursive: bool) -> Result<CValue, 
     for (total, shown, what) in [(files_total, files.len(), "files"), (folders_total, folders.len(), "folders")] {
         if total > shown {
             notes.push(format!(
-                "There are {total} {what}, and the first {shown} are listed. Name a folder to see the others."
+                "There are {total} {what}, and the first {shown} are listed. To see the others, name a folder or give a \
+                 part of their name."
             ));
         }
+    }
+    match found.hidden {
+        0 => {}
+        1 => notes.push("One hidden file or folder is left out.".into()),
+        n => notes.push(format!("{n} hidden files or folders are left out.")),
     }
     if !found.complete {
         notes.push(

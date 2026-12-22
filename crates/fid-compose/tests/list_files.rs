@@ -173,9 +173,9 @@ fn an_empty_folder_says_how_files_get_there() {
     assert!(items(&answer, "files").is_empty());
     let said = notes(&answer);
     assert!(said.contains("Copy or save your scans and CAD files into the import folder in"), "{said}");
-    // A folder with hidden files only is as empty.
+    // A folder with hidden files only is as empty, and says that they are there.
     place.put("in/.DS_Store", "x");
-    assert_eq!(notes(&place.list(&[])), said);
+    assert_eq!(notes(&place.list(&[])), said + "One hidden file or folder is left out.");
 }
 
 #[test]

@@ -61,6 +61,19 @@ pub fn list_files_def() -> Result<CommandDef, DefError> {
                     ),
                 ]),
             ),
+            (
+                "name",
+                obj([
+                    ("type", s("string")),
+                    ("minLength", CValue::Num(1.0)),
+                    ("maxLength", CValue::Num(255.0)),
+                    (
+                        "description",
+                        s("Only the files and folders that have this text in their name. Capital and small letters are \
+                           the same."),
+                    ),
+                ]),
+            ),
             ("recursive", off),
         ],
     );

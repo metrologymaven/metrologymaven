@@ -59,6 +59,8 @@ pub struct Folder {
     pub entries: Vec<Entry>,
     /// Whether every entry was looked at.
     pub complete: bool,
+    /// The hidden files and folders that were left out.
+    pub hidden: usize,
 }
 
 impl RootSet {
@@ -72,7 +74,7 @@ impl RootSet {
             false => IoError::Io { kind: e.kind(), at: Position::default() },
         };
         let open = |path: &PathBuf| if path.as_os_str().is_empty() { root.try_clone() } else { root.open_dir(path) };
-        let mut found = Folder { entries: Vec::new(), complete: true };
+        let mut found = Folder { entries: Vec::new(), complete: true, hidden: 0 };
         // A folder is opened when its turn comes, so that a tree of any width needs few open files.
         let mut pending = vec![(None, handle.rel.components().to_vec(), start, 0)];
         let mut seen = 0usize;
@@ -106,6 +108,7 @@ impl RootSet {
                 // An entry that went away in the meantime is not there.
                 let Ok(meta) = entry.metadata() else { continue };
                 if hidden(&name.to_string_lossy(), &meta) {
+                    found.hidden += 1;
                     continue;
                 }
                 let mut here = names.clone();
