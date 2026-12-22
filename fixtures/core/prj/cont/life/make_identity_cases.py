@@ -346,6 +346,12 @@ def build_cases():
     add("save_as_begins_its_session", "the session header goes between the source head and the save-as", j,
         ok(P1, copies=[P2]))
 
+    j = created("save_as_decided_on_a_header")
+    j.session("s-save-on-2")
+    j.saved_as(saved_as_record(P1, P2, j.hashes[4]))
+    add("save_as_decided_on_a_header", "a head that is itself a session header, as after an older open", j,
+        ok(P1, copies=[P2]))
+
     j = created("copy_valid")
     h = j.hashes[3]
     j.session("s-copy-valid-2")
