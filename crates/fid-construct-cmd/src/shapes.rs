@@ -155,6 +155,7 @@ pub(crate) fn differences(
             Agreement::Offset => format!("{x:.3e} m out of line or plane"),
             Agreement::Axis => format!("{x:.3e} rad askew to the line through their centres"),
             Agreement::Radius => format!("{x:.3e} m apart in their radii"),
+            Agreement::EndVertex => format!("{x:.3e} m from an end of the curve"),
         }
     };
     let all = found.iter().map(one).collect::<Vec<_>>().join(", ");

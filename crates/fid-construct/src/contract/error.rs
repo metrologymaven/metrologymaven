@@ -80,6 +80,13 @@ code_enum!(
         NotSupported => "not_supported",
         /// Inputs that must be parallel are not (for example for the distance between two planes).
         NotParallel => "not_parallel",
+        /// The nominal geometry has no face with the ID that the call names.
+        UnknownFace => "unknown_face",
+        /// The nominal geometry has no edge with the ID that the call names.
+        UnknownEdge => "unknown_edge",
+        /// The edge or face has no geometry of its own to extract (for example an edge without a
+        /// curve in space, or a face without a boundary).
+        NoCurve => "no_curve",
     }
 );
 
@@ -93,6 +100,9 @@ code_enum!(
         /// A dimensionless ratio.
         Ratio => "ratio",
         Orthonormality => "orthonormality",
+        /// The chordal tolerance in metres, against the chordal deviation that is still there at the
+        /// deepest subdivision.
+        ChordDepth => "chord_depth",
     }
 );
 
@@ -101,7 +111,7 @@ impl Measure {
     pub const fn unit(self) -> &'static str {
         match self {
             Measure::Angle => "rad",
-            Measure::Distance => "m",
+            Measure::Distance | Measure::ChordDepth => "m",
             Measure::Ratio | Measure::Orthonormality => "1",
         }
     }
@@ -177,6 +187,8 @@ code_enum!(
         Axis => "axis",
         /// Radii that should be equal: their difference.
         Radius => "radius",
+        /// The end of an edge curve and the vertex that it should run to: the distance between them.
+        EndVertex => "end_vertex",
     }
 );
 
@@ -185,7 +197,7 @@ impl Agreement {
     pub const fn unit(self) -> &'static str {
         match self {
             Agreement::Parallel | Agreement::Square | Agreement::Axis => "rad",
-            Agreement::Offset | Agreement::Radius => "m",
+            Agreement::Offset | Agreement::Radius | Agreement::EndVertex => "m",
         }
     }
 }
@@ -300,6 +312,8 @@ pub enum ConstructError {
         primitive: Primitive,
         code: &'static str,
     },
+    /// The caller asked to stop, and there is no result.
+    Cancelled,
     /// A numeric kernel error (non-finite value, domain error, ...).
     Num(NumError),
 }
@@ -322,6 +336,7 @@ impl ConstructError {
             ConstructError::DuplicateMember { .. } => "duplicate_member",
             ConstructError::InvalidInput { .. } => "invalid_input",
             ConstructError::Formula(e) => e.code(),
+            ConstructError::Cancelled => "cancelled",
             ConstructError::Num(_) => "numeric",
         }
     }
@@ -372,6 +387,7 @@ impl fmt::Display for ConstructError {
             ConstructError::DuplicateMember { index } => write!(f, "duplicate member {index}"),
             ConstructError::InvalidInput { face_id } => write!(f, "invalid face {face_id:?}"),
             ConstructError::Formula(e) => f.write_str(e.code()),
+            ConstructError::Cancelled => f.write_str("construct: cancelled"),
             ConstructError::Num(e) => write!(f, "construct: {e}"),
         }
     }

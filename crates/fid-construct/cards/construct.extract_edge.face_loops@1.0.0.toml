@@ -1,0 +1,15 @@
+# Spec card (KRN.CONS.DERIV.EDGE). Cite designators and clause numbers only; never paste standards text.
+id = "construct.extract_edge.face_loops@1.0.0"
+title = "Boundary loops of a CAD face"
+method = "Joins the edges of each loop into one closed polyline within the chordal tolerance, the outer loop first and the others by loop ID, and turns each so that the face lies on its left seen against the outward normal."
+applicability = "One face whose edges have curves in space."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.EDGE.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A face without loops, or with an edge without a curve in space, fails with no_curve.",
+  "Where the side of the face cannot be measured the stored direction stands and left_checked is false.",
+]
+validation = "A plate with a hole from both sides, the faces of a box, and a loop stored the wrong way round."

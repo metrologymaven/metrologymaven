@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.DERIV.SPT). Cite designators and clause numbers only; never paste standards text.
+id = "construct.sample_surface_points.uv@1.0.0"
+title = "Surface points at given parameters"
+method = "Evaluates the exact surface of the face and its unit normal at each parameter pair, and turns the normal outward by the sense of the face. A pair is classified against the trimmed region first."
+applicability = "One face of a CAD body and up to 10000 pairs of surface parameters."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.SPT.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A pair outside the trimmed region gives outside_trim for that pair only.",
+  "A point without a surface normal gives no_normal.",
+  "A face that the body does not have fails with unknown_face, a number that is not finite with a numeric error.",
+]
+validation = "500 seeded pairs on a plane, a cylinder, a sphere and a torus against closed forms at 50 digits in fixtures/cons/spt-analytic-v1."

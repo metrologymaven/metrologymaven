@@ -328,10 +328,14 @@ fn def(op: Op, row: &CommandRow) -> Result<CommandDef, DefError> {
 }
 
 /// The definitions of the six operations, in the order of [`Op::ALL`], of the relationships, of the fit
-/// through centres and of the five builds.
+/// through centres, of the builds, and of the two on nominal geometry.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let rows = command_rows().map_err(|e| DefError::BadAlgorithm(format!("{e:?}")))?;
     let operations = Op::ALL.into_iter().zip(&rows).map(|(op, row)| def(op, row));
     let others = [crate::relate::command_def(), crate::centres::command_def()];
-    operations.chain(others).chain(crate::build::command_defs()?.into_iter().map(Ok)).collect()
+    operations
+        .chain(others)
+        .chain(crate::build::command_defs()?.into_iter().map(Ok))
+        .chain(crate::nominal::command_defs()?.into_iter().map(Ok))
+        .collect()
 }

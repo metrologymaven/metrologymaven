@@ -405,7 +405,10 @@ fn condition_check_semantics_are_pinned() {
             "no_intersection",
             "skew",
             "not_supported",
-            "not_parallel"
+            "not_parallel",
+            "unknown_face",
+            "unknown_edge",
+            "no_curve"
         ]
     );
 }
@@ -425,7 +428,17 @@ fn mismatch_check_semantics_are_pinned() {
         assert_eq!(Mismatch::check(Agreement::Parallel, 1.0, bad).map_err(|e| e.code()), Err("numeric"));
     }
     let all: Vec<_> = Agreement::ALL.iter().map(|a| (a.as_str(), a.unit())).collect();
-    assert_eq!(all, [("parallel", "rad"), ("square", "rad"), ("offset", "m"), ("axis", "rad"), ("radius", "m")]);
+    assert_eq!(
+        all,
+        [
+            ("parallel", "rad"),
+            ("square", "rad"),
+            ("offset", "m"),
+            ("axis", "rad"),
+            ("radius", "m"),
+            ("end_vertex", "m")
+        ]
+    );
 }
 
 // ------------------------------------------------------------------ AC-4

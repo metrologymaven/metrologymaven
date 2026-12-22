@@ -38,6 +38,7 @@
 pub mod build;
 pub mod centres;
 pub mod defs;
+pub mod nominal;
 pub mod relate;
 pub mod shape;
 mod shapes;
@@ -111,8 +112,9 @@ pub fn runs(row: &SupportRow) -> bool {
     !row.kinds.iter().any(|k| matches!(k, TableKind::Is(Primitive::Line2 | Primitive::Circle2 | Primitive::Cone)))
 }
 /// The events, one for each command and with its name: the operations in the order of [`Op::ALL`], the
-/// relationships, the fit through centres, and the builds in the order of [`build::COMMANDS`].
-pub const EVENTS: [&str; 17] = [
+/// relationships, the fit through centres, the builds in the order of [`build::COMMANDS`], and the two on
+/// nominal geometry.
+pub const EVENTS: [&str; 19] = [
     Op::Bisect.command(),
     Op::Intersect.command(),
     Op::Midpoint.command(),
@@ -130,6 +132,8 @@ pub const EVENTS: [&str; 17] = [
     build::COMMANDS[6].1,
     build::COMMANDS[7].1,
     build::COMMANDS[8].1,
+    nominal::SAMPLE,
+    nominal::EXTRACT,
 ];
 
 /// The angular threshold of a call of `op` that names none.
@@ -158,6 +162,9 @@ pub fn value_of_event<'b>(event_type: &str, body: &'b CValue) -> Option<Result<B
     }
     if let Some(makes) = build::made_by(event_type) {
         return Some(build::value_of(makes, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)));
+    }
+    if let Some(read) = nominal::value_of(event_type, body) {
+        return Some(read.map(|(digest, value)| (digest, value, nominal::NOMINAL_VALUE_KIND)));
     }
     let op = op_of_event(event_type)?;
     Some(value_of(op, body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)))
@@ -528,7 +535,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
     registry.register_event(Op::Symmetry.command(), |b| translate(Op::Symmetry, b))?;
     relate::register_types(registry)?;
     centres::register_types(registry)?;
-    build::register_types(registry)
+    build::register_types(registry)?;
+    nominal::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -580,7 +588,8 @@ impl Handler for ConstructHandler {
     }
 }
 
-/// Registers every command with its handler.
+/// Registers every command with its handler, but for those on nominal geometry: these need a host that
+/// finds it ([`nominal::register`]).
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("construction definitions: {e}")))?;
     for (op, def) in Op::ALL.into_iter().zip(defs) {
@@ -633,7 +642,8 @@ mod tests {
         }
         assert_eq!(EVENTS[..6], Op::ALL.map(Op::command));
         assert_eq!(EVENTS[6..8], [relate::RELATE, centres::FIT_CENTRES]);
-        assert_eq!(EVENTS[8..], build::COMMANDS.map(|c| c.1));
+        assert_eq!(EVENTS[8..17], build::COMMANDS.map(|c| c.1));
+        assert_eq!(EVENTS[17..], [nominal::SAMPLE, nominal::EXTRACT]);
         assert!(Op::ALL.into_iter().all(|op| op_of_event(op.command()) == Some(op)) && op_of_event("x").is_none());
     }
 }

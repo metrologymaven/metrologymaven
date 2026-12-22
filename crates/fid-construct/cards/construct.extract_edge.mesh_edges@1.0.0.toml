@@ -1,0 +1,14 @@
+# Spec card (KRN.CONS.DERIV.EDGE). Cite designators and clause numbers only; never paste standards text.
+id = "construct.extract_edge.mesh_edges@1.0.0"
+title = "Rim and sharp edges of a mesh"
+method = "Sorts the edges by their vertex indices, keeps those of one triangle, those where two triangles meet at the asked angle or more, and those of more than two triangles, and chains each kind into maximal polylines."
+applicability = "A triangle mesh and a smallest angle between the normals of neighbouring triangles, more than 0 and at most half a turn."
+references = [
+  "Metrology Maven spec node KRN.CONS.DERIV.EDGE.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "An edge beside a triangle without area has no angle. Such edges are counted in undecided and not returned.",
+]
+validation = "A stepped block of 19360 triangles, closed and open, against the polylines of an oracle in integer geometry in fixtures/cons/edge-mesh-v1."
