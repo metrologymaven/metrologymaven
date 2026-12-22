@@ -138,7 +138,7 @@ const WIDEN: f64 = 1.25;
 /// Cells of the seed grid per direction above which the grid is refused (2^24).
 const MAX_CELLS_PER_DIM: f64 = 16_777_216.0;
 /// No triangle slot or vertex number reaches this.
-const NONE: u32 = u32::MAX;
+pub(super) const NONE: u32 = u32::MAX;
 
 // ---------------------------------------------------------------- public types
 
@@ -294,7 +294,7 @@ pub enum VertexRef {
     /// A boundary point: the shared vertex index of [`EdgeTess::points`] and its uv in this
     /// face's chart (a seam sample appears once per chart side, with the same index).
     Boundary { index: u64, uv: [f64; 2] },
-    /// An interior seed: its uv and `S(u, v)` (REQ-001).
+    /// An interior point, a seed or one of GEO.CAD.TESS.REFINE: its uv and `S(u, v)` (REQ-001).
     Interior { uv: [f64; 2], xyz: [f64; 3] },
 }
 
@@ -356,14 +356,19 @@ pub struct SeedReport {
 /// The mesh of one face (REQ-004: every triangle belongs to [`FaceMesh::face`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceMesh {
-    face: TopologyId,
-    face_ix: FaceIx,
-    verts: Vec<VertexRef>,
-    tris: Vec<[u64; 3]>,
-    notes: Vec<FaceNote>,
-    checks: FaceChecks,
-    seeds: SeedReport,
-    metric: [f64; 2],
+    pub(super) face: TopologyId,
+    pub(super) face_ix: FaceIx,
+    pub(super) verts: Vec<VertexRef>,
+    /// Where each vertex is; of a boundary point this is its shared mesh point.
+    pub(super) places: Vec<[f64; 3]>,
+    pub(super) tris: Vec<[u64; 3]>,
+    /// The triangles left out at a pole, whose two boundary points are one point in space. The refinement
+    /// needs them as neighbours of the others.
+    pub(super) poles: Vec<[u64; 3]>,
+    pub(super) notes: Vec<FaceNote>,
+    pub(super) checks: FaceChecks,
+    pub(super) seeds: SeedReport,
+    pub(super) metric: [f64; 2],
 }
 
 impl FaceMesh {
@@ -380,6 +385,11 @@ impl FaceMesh {
     /// The vertices the triangles use.
     pub fn verts(&self) -> &[VertexRef] {
         &self.verts
+    }
+
+    /// Where each vertex is, in the order of [`FaceMesh::verts`].
+    pub fn places(&self) -> &[[f64; 3]] {
+        &self.places
     }
 
     /// Triangles as positions in [`FaceMesh::verts`], oriented by the face sense.
@@ -410,9 +420,9 @@ impl FaceMesh {
 
 // ---------------------------------------------------------------- small helpers
 
-type Fail = FaceFailReason;
+pub(super) type Fail = FaceFailReason;
 
-fn abs(x: f64) -> f64 {
+pub(super) fn abs(x: f64) -> f64 {
     if x < 0.0 {
         -x
     } else {
@@ -420,19 +430,19 @@ fn abs(x: f64) -> f64 {
     }
 }
 
-fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn sub3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+pub(super) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
-fn norm3(a: [f64; 3]) -> Option<f64> {
+pub(super) fn norm3(a: [f64; 3]) -> Option<f64> {
     let n = hypot(hypot(a[0], a[1])?, a[2])?;
     n.is_finite().then_some(n)
 }
@@ -462,10 +472,10 @@ fn pow2_near(x: f64) -> Option<f64> {
 }
 
 /// `S`, `S_u`, `S_v` at one parameter.
-type Derivs1 = ([f64; 3], [f64; 3], [f64; 3]);
+pub(super) type Derivs1 = ([f64; 3], [f64; 3], [f64; 3]);
 
 /// `S`, `S_u`, `S_v` at `uv` (periodic NURBS coordinates reduced like GEO.CAD.TOPO.PCURVE).
-fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
+pub(super) fn eval1(s: Surf<'_>, uv: [f64; 2]) -> Result<Derivs1, Fail> {
     let [u, v] = s.param(uv);
     let d = match s {
         Surf::A(a) => a.eval(u, v, 1),
@@ -535,22 +545,22 @@ fn pos(t: [u32; 3], v: u32) -> Option<usize> {
     t.iter().position(|&x| x == v)
 }
 
-struct Cdt {
-    pts: Vec<[f64; 2]>,
-    tri: Vec<[u32; 3]>,
+pub(super) struct Cdt {
+    pub(super) pts: Vec<[f64; 2]>,
+    pub(super) tri: Vec<[u32; 3]>,
     /// Neighbour across the edge opposite corner `i`.
-    nbr: Vec<[u32; 3]>,
+    pub(super) nbr: Vec<[u32; 3]>,
     /// The edge opposite corner `i` is a boundary segment.
-    con: Vec<[bool; 3]>,
+    pub(super) con: Vec<[bool; 3]>,
     /// A triangle incident to every vertex.
-    vt: Vec<u32>,
-    last: u32,
-    work: u64,
-    max_work: u64,
+    pub(super) vt: Vec<u32>,
+    pub(super) last: u32,
+    pub(super) work: u64,
+    pub(super) max_work: u64,
 }
 
 impl Cdt {
-    fn tick(&mut self, n: u64) -> Result<(), Fail> {
+    pub(super) fn tick(&mut self, n: u64) -> Result<(), Fail> {
         self.work = self.work.saturating_add(n);
         if self.work > self.max_work {
             return Err(Fail::Budget { what: "max_work" });
@@ -562,11 +572,11 @@ impl Cdt {
         self.pts.get(v as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    fn t(&self, t: u32) -> Result<[u32; 3], Fail> {
+    pub(super) fn t(&self, t: u32) -> Result<[u32; 3], Fail> {
         self.tri.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    fn nb(&self, t: u32) -> Result<[u32; 3], Fail> {
+    pub(super) fn nb(&self, t: u32) -> Result<[u32; 3], Fail> {
         self.nbr.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
@@ -574,11 +584,11 @@ impl Cdt {
         self.con.get(t as usize).copied().ok_or(Fail::Triangulation)
     }
 
-    fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, Fail> {
+    pub(super) fn orient(&self, a: u32, b: u32, c: u32) -> Result<Ordering, Fail> {
         orient(self.p(a)?, self.p(b)?, self.p(c)?).ok_or(Fail::Triangulation)
     }
 
-    fn incircle(&self, a: u32, b: u32, c: u32, d: u32) -> Result<Ordering, Fail> {
+    pub(super) fn incircle(&self, a: u32, b: u32, c: u32, d: u32) -> Result<Ordering, Fail> {
         incircle(self.p(a)?, self.p(b)?, self.p(c)?, self.p(d)?).ok_or(Fail::Triangulation)
     }
 
@@ -594,7 +604,7 @@ impl Cdt {
         Err(Fail::Triangulation)
     }
 
-    fn set_vt(&mut self, t: u32) -> Result<(), Fail> {
+    pub(super) fn set_vt(&mut self, t: u32) -> Result<(), Fail> {
         let x = self.t(t)?;
         for v in x {
             let slot = self.vt.get_mut(v as usize).ok_or(Fail::Triangulation)?;
@@ -629,7 +639,7 @@ impl Cdt {
         Ok(())
     }
 
-    fn push(&mut self, x: [u32; 3]) -> Result<u32, Fail> {
+    pub(super) fn push(&mut self, x: [u32; 3]) -> Result<u32, Fail> {
         let t = u32::try_from(self.tri.len()).map_err(|_| Fail::Budget { what: "triangles" })?;
         if t == NONE {
             return Err(Fail::Budget { what: "triangles" });
@@ -697,7 +707,7 @@ impl Cdt {
     }
 
     /// Inserts vertex `p` (already in `pts`).
-    fn insert(&mut self, p: u32) -> Result<(), Fail> {
+    pub(super) fn insert(&mut self, p: u32) -> Result<(), Fail> {
         let t = self.locate(p)?;
         let x = self.t(t)?;
         let mut zeros = Vec::with_capacity(3);
@@ -1459,7 +1469,7 @@ fn run(
 
     // Output.
     let mut kept: Vec<[u32; 3]> = Vec::new();
-    let mut pole = 0usize;
+    let mut poles: Vec<[u32; 3]> = Vec::new();
     for (t, x) in cdt.tri.iter().enumerate() {
         if par.get(t) != Some(&1) {
             continue;
@@ -1477,14 +1487,15 @@ fn run(
         };
         let ixs = [shared(x[0]), shared(x[1]), shared(x[2])];
         let dup = (0..3).any(|k| matches!((ixs[k], ixs[(k + 1) % 3]), (Some(a), Some(b)) if a == b));
+        let x = if reversed { [x[0], x[2], x[1]] } else { *x };
         if dup {
-            pole += 1;
-            continue;
+            poles.push(x);
+        } else {
+            kept.push(x);
         }
-        kept.push(if reversed { [x[0], x[2], x[1]] } else { *x });
     }
-    if pole > 0 {
-        notes.push(FaceNote::PoleTrianglesDropped { count: pole });
+    if !poles.is_empty() {
+        notes.push(FaceNote::PoleTrianglesDropped { count: poles.len() });
     }
 
     // Vertices used, in point order.
@@ -1591,5 +1602,20 @@ fn run(
         // Only reachable for a face whose every segment merged away: no mesh, with a reason.
         return Err(Fail::Triangulation);
     }
-    Ok(FaceMesh { face: f.id().clone(), face_ix: face, verts, tris, notes, checks, seeds: report, metric: [su, sv] })
+    let numbered = |x: [u32; 3]| -> Option<[u64; 3]> {
+        let [a, b, c] = x.map(|v| number.get(v as usize).copied().filter(|n| *n != NONE as u64));
+        Some([a?, b?, c?])
+    };
+    Ok(FaceMesh {
+        face: f.id().clone(),
+        face_ix: face,
+        verts,
+        places: xyz,
+        tris,
+        poles: poles.into_iter().filter_map(numbered).collect(),
+        notes,
+        checks,
+        seeds: report,
+        metric: [su, sv],
+    })
 }

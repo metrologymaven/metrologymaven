@@ -358,7 +358,7 @@ fn scaled(d: [f64; 3]) -> Option<[f64; 3]> {
 }
 
 /// Angle between two tangents (module docs); infinite when either is degenerate.
-fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(super) fn angle(a: [f64; 3], b: [f64; 3]) -> f64 {
     let (Some(a), Some(b)) = (scaled(a), scaled(b)) else {
         return f64::INFINITY;
     };
