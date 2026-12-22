@@ -39,6 +39,6 @@ REQ-CORE.JRN-014 wants a header at the start of every session, and `CORE.PRJ.CON
 ## Consequences
 
 - A `principal_upgrade` entry does not move the head of its branch in the branch table either, for the same reason. Before, it did so only after the project was opened again.
-- `RecordJournal::branch_head` still returns the newest entry of a branch, header or not. An agent branch that is forked while a header or an upgrade is the newest entry of `main` starts from that entry, and its proposal is then shown as stale. No agent can commit through `fid-compose` yet (the bus has no client name for its session), so nobody meets this today; whoever wires that must fork from the head of the branch table.
+- `RecordJournal::branch_head` still returns the newest entry of a branch, header or not. An agent branch is forked from the head of the branch table instead, so that a header or an upgrade as the newest entry of `main` does not make its proposal stale. Agents commit through `fid-compose` since 2026-12-22; a branch that a program between that day and this rule forked from a header keeps that fork, is shown as stale, and a replay of its first entry finds another fork [unverified]. No release has written one.
 - `fid` writes two entries for each command that commits. A header entry is about 900 bytes [unverified until measured].
 - `project.open_project@1` of `CORE.PRJ.CONT.LIFE` follows rule 2 as well: it appends no header. `project.close_project@1` is an explicit request and seals the newest entry also if this session appended nothing, but not twice.
