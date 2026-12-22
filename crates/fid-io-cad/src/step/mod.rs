@@ -1,6 +1,6 @@
 //! `import.cad_step@1`.
 //!
-//! **Where it runs** (D-118). The reader runs inside the program, in a thread of its own with a
+//! **Where it runs** (D-121). The reader runs inside the program, in a thread of its own with a
 //! stack of [`STACK_BYTES`]. The calling thread watches it and passes a cancellation on. A panic
 //! ends the thread and becomes `reader_crashed`. The limits of [`limits`] are below those of
 //! `IO.REG.LIMITS`, and a caller can only lower them.
@@ -58,7 +58,7 @@ pub const MAX_BODY_BYTES: u64 = 512 << 20;
 /// How often a cancellation is looked for while the reader runs.
 const WATCH: Duration = Duration::from_millis(20);
 
-/// The limits of the reader (D-118, condition 1).
+/// The limits of the reader (D-121, condition 1).
 pub fn limits() -> LimitRequest {
     LimitRequest::default().bytes(MAX_FILE_BYTES).alloc(MAX_ALLOC_BYTES).depth(MAX_NESTING).wall_ms(MAX_WALL_MS)
 }
