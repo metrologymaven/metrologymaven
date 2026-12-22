@@ -52,7 +52,7 @@ An agent can still do everything it can do today, on its own branch, and file re
 
 ## What the check proves, and what it does not
 
-**First, what it does not hold back.** An agent that can run commands under the person's account does not need the check at all. Whoever calls `fid` in a terminal counts as a script, and a script writes straight into `main`. Protecting `main` stops the adoption of branches, but no check was found that stops ordinary commands of a script there. For tolerances this is confirmed by reading the code: `gdt.create_characteristic` and `gdt.edit_characteristic`, called by a script, change `main` directly.
+**First, what it does not hold back.** An agent that can run commands under the person's account does not need the check at all. Whoever calls `fid` in a terminal counts as a script, and a script writes straight into `main`. Protecting `main` stops the adoption of branches, but no check was found that stops ordinary commands of a script there. For tolerances this is confirmed by reading the code: `gdt.create_characteristic` and `gdt.edit_characteristic`, called by a script, are written into `main` with no check. Today only programs see such a change there; people go on seeing the old tolerance until the layer named in the extension is gone.
 
 Such an agent can also get past the check itself:
 
@@ -175,7 +175,8 @@ What leaves the project cannot ask the journal any more. Files, packages and rep
 | Results made from other results (sums, comparisons, capability, position from several features) | "Not confirmed" if one of the sources is | One unconfirmed source among several |
 | Copy to the clipboard, print, a saved picture of a table | The mark goes along in the text or the picture | Copy and print of one such row |
 | Briefs of agents and requests that a person sees | Beside every result they name | A brief that claims "conforms" for such a result |
-| Older versions of the program that read a new project or package | A missing field means "not confirmed", never "confirmed" | A file without the field |
+| Older versions of the program that read a new project or package | They do not know the field and would show a bare "conforms". So the version of the format goes up, and an older program refuses the file | The last released program opens a new project and a new package: both are refused |
+| New versions that read an old project or package | A missing field means "not confirmed", never "confirmed" | A file without the field |
 | Release and signature | Refused | Release and signature of such a result |
 
 **What happens at the promotion.** The person confirms the diff, the rules and the plan by their digests. The app shows in this order: characteristics removed; tolerances wider; characteristics added, with their tolerance, since there is nothing to compare them with; datums, alignments and nominal values changed; measured points changed or left out; standards changed; outcomes that went from fail to pass; then everything else.
@@ -207,9 +208,9 @@ What leaves the project cannot ask the journal any more. Files, packages and rep
 
 Each can be answered with yes or no.
 
-4. May the same check also cover adopting program steps and script versions?
+4. May the same check also cover adopting program steps, script versions and the mapping for a customer's form (`migrate.adopt_form_map`)?
 5. May it also cover hand readings, after the program steps have proved themselves?
-6. Does one confirmation cover one closed list on the screen, and never a period of time?
+6. Question 3 says that a confirmation covers one act. Does one closed list on the screen, however long, count as one act? (It extends question 3 to lists; a period of time stays ruled out.)
 7. May `gdt.adopt_rules` and `gdt.set_plan_spec` run on a branch without a person, with the mark on every result, once the mark and the adoption of characteristics are built? (Recommended. A no means that these two wait for the check, and that Linux users have no GD&T.)
 8. Linux: may polkit be used, delivered with the system package?
 9. Linux and every other system: shall a security key be prepared, together with signing?

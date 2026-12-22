@@ -44,6 +44,8 @@ Makes the published numbers reproducible (the exceptions are under Open question
 - **REQ-AGENT.BOARD.RECOMP-003** If a run's artifacts are missing or their digests do not match the record's manifest, then the check shall fail with `artifact_mismatch` naming the run.
 - **REQ-AGENT.BOARD.RECOMP-004** A third-party submission shall carry `submission.json` naming the submitter, and the check shall fail with `unlabelled_submission` if any run in a submission folder lacks it.
 - **REQ-AGENT.BOARD.RECOMP-005** If a submission's suite version is not a published suite version, then the check shall fail with `unknown_suite`.
+- **REQ-AGENT.BOARD.RECOMP-006** If the score of a run rests on results or a brief that cannot be derived from the kept project, then the check shall fail with `run_mismatch`.
+- **REQ-AGENT.BOARD.RECOMP-007** If the plan of a series does not list exactly the tasks of its suite, then the check shall fail with `run_mismatch`.
 
 ## Acceptance criteria
 
@@ -77,6 +79,7 @@ Bundle inputs that the test builds from fixture-agent runs on `suite-mini` with 
 - **Not marked `built_in` (2026-12-22):** the first version accepted several forged archives in a review. The fixes wait for a new review.
 - The `fid` executable is named in a record by its digest and is not shipped, so nobody can check from the bundle that it was the named one.
 - `submission.json` is not signed: it says who the submitter claims to be.
+- **Scored runs are refused for now (2026-12-22).** A review showed that a score was recomputed from the stored `branch-diff.json` and `show-brief.json`, which nothing compared with the project, so whoever changed them changed the score. They are made by commands that read results, and nothing derives these from the kept project yet. Until then only runs whose agent has committed nothing, or that have no score, can be recomputed. For that reason, too, this leaf is not `built_in`.
 
 ## Children
 

@@ -49,6 +49,7 @@ Writes one canonical run record per run and one suite report per evaluation, wit
 - **REQ-AGENT.HARNESS.RECORD-004** If any (task, model) has fewer than 3 runs [unverified that 3 is enough], then the report shall mark itself `publishable: false` naming those tasks.
 - **REQ-AGENT.HARNESS.RECORD-005** Means of counts shall be exact fractions of integer sums, and when any run of a group has tokens `not_reported`, the token statistics of that group shall be `not_reported`.
 - **REQ-AGENT.HARNESS.RECORD-006** Every record and report shall be RFC 8785 canonical JSON, and building the report twice from the same run records shall give byte-identical output.
+- **REQ-AGENT.HARNESS.RECORD-007** The report shall list, for each agent and series of runs, the planned repeats, the tasks of the suite without runs, those with fewer runs than planned and those that the harness refused with the reason, and shall be `publishable` only if every agent has a plan and none of these lists has a task.
 
 ## Acceptance criteria
 
@@ -79,6 +80,7 @@ Project-authored archived runs under `fixtures/agent/harness/runs/`.
 ## Open questions
 
 - The minimum of 3 runs needs a measured variance study (LLM agents are determinism class N).
+- **The plan of a series (2026-12-22).** `fid-eval run` writes `run-plan-<id>.json` (`run-plan/v1`) beside the runs, with every task of the suite, also those that nobody chose. Without a plan nobody can say what is missing, so such a report is never publishable. Three good runs of one easy task were publishable before.
 
 ## Children
 
