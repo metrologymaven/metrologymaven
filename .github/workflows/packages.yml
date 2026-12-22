@@ -110,6 +110,29 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist stub -Package report -Program report -Check --self-check
           ./packaging/windows/smoke.ps1 -Dist stub -Package fid-verify -Program fid-verify -Check --self-check
+      - name: An older beta does not replace a newer one
+        # Windows Installer itself sees one version in 1.4.0-beta.1, 1.4.0-beta.2 and 1.4.0.
+        run: |
+          set -euo pipefail
+          for v in 1.4.0-beta.2 1.4.0; do
+            sed "s/1\.4\.0-beta\.1/$v/g" fixtures/rel/pkgwin/plan.json > plan-next.json
+            cargo xtask rel pkg-win --plan plan-next.json --bin stub-bin --package fid \
+              --registration fixtures/rel/pkgwin/registration.toml --out stub-next
+          done
+          export MSYS2_ARG_CONV_EXCL='*'
+          install() {
+            code=0
+            msiexec /i "$(cygpath -w "$1/metrologymaven-fid-$2-windows-x86_64.msi")" ALLUSERS=1 MSIINSTALLPERUSER= /qn || code=$?
+            found=$(reg query 'HKLM\Software\Metrology Maven\Packages\fid' /v version | tr -d '\r' | awk '/REG_SZ/ { print $3 }')
+            echo "$2: exit code $code, installed now: $found"
+            [ "$found" = "$3" ] && [ "$code" -eq "$4" ]
+          }
+          # 1603: refused by the condition of the package.
+          install stub-next 1.4.0-beta.2 1.4.0-beta.2 0
+          install stub 1.4.0-beta.1 1.4.0-beta.2 1603
+          install stub-next 1.4.0 1.4.0 0
+          install stub-next 1.4.0-beta.2 1.4.0 1603
+          msiexec /x "$(cygpath -w stub-next/metrologymaven-fid-1.4.0-windows-x86_64.msi)" /qn
       - name: Build and package the real programs
         run: *build
       - name: Install, run and remove the real packages
