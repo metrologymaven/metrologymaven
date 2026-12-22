@@ -265,19 +265,23 @@ pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
 /// Longest name of a file or folder that common file systems take.
 const MAX_NAME_BYTES: usize = 255;
 
-/// The manifest as the preparations of one call read it: a batch prepares many runs.
+/// What the preparations of one call share, since a batch prepares many runs: the manifest, and the
+/// files that the runs prepared so far will write.
 #[derive(Default)]
-pub struct Known(std::cell::OnceCell<Manifest>);
+pub struct Known {
+    manifest: std::cell::OnceCell<Manifest>,
+    files: std::cell::RefCell<BTreeSet<String>>,
+}
 
 impl Known {
     fn manifest(&self, project: &dyn RunProject) -> Result<&Manifest, BusError> {
-        if self.0.get().is_none() {
+        if self.manifest.get().is_none() {
             let bytes = &project.manifest().export().bytes;
             let read = Manifest::from_json(bytes).map_err(|e| invariant(&e.to_string()))?;
             // Set just now or by nobody.
-            let _ = self.0.set(read);
+            let _ = self.manifest.set(read);
         }
-        self.0.get().ok_or_else(|| invariant("the manifest was not kept"))
+        self.manifest.get().ok_or_else(|| invariant("the manifest was not kept"))
     }
 }
 
@@ -355,16 +359,25 @@ pub fn plan(
     if request.serial.is_none() && wants_serial(&parsed, manifest) {
         return Err(schema(&"serial_missing: the program writes a file named by the serial, so a run needs one"));
     }
+    let mut files = BTreeSet::new();
     for (command, param, file) in written(&parsed, manifest) {
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let long = file.split('/').any(|name| name.len() > MAX_NAME_BYTES);
-        let usable = if long { Err("a name has more than 255 bytes".into()) } else { Ok(()) };
+        let usable = if long {
+            Err("a name has more than 255 bytes".into())
+        } else if known.files.borrow().contains(&file) {
+            Err("an earlier run of the batch writes it".into())
+        } else {
+            Ok(())
+        };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
         usable.and_then(|()| project.check_output(principal, def, &param, &file)).map_err(|why| {
             let what = Detail::new(&format!("output_unusable: {file}: {why}"));
             BusError::Precondition(PreconditionReason::False, what)
         })?;
+        files.insert(file);
     }
+    known.files.borrow_mut().extend(files);
     plan.record.use_recorded_inputs = request.use_recorded_inputs;
     plan.record.serial.clone_from(&request.serial);
     if request.variant.is_some() && !request.binding.is_empty() && *plan.record.binding() != request.binding {

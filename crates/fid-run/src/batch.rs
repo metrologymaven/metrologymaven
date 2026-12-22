@@ -18,13 +18,14 @@
 
 use crate::bus::{invariant, plan, schema, text, Known, Request, RunProject};
 use crate::record::{Outcome, RunRecord};
-use crate::table::{bindings_with_catalogue, results_table, ResultRow, Table};
+use crate::table::{bindings_with_catalogue, results_table, take_serials, CellError, ResultRow, Table};
 use fid_bus::error::ValidationReason;
 use fid_bus::error::{BusError, ConflictReason, Detail, NotFoundReason, PolicyReason, PreconditionReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::principal::{Principal, PrincipalId, PrincipalKind, PrincipalRef};
 use fid_canon::{parse, CValue};
 use fid_io_res::csv::map::{DecimalMark, Delimiter, Dialect, LineEnding};
+use fid_program::output::is_serial;
 use fid_program::{binding_from_value, binding_to_value, Binding, Family, Program, Uuid7};
 use fid_program_rec::bus::state_at;
 use fid_program_rec::life::{ArtifactId, LifeState};
@@ -54,9 +55,9 @@ const ID: &str = r#""type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f
 const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required":["batch_id"],"properties":{
   "batch_id":{"type":"string"},
   "results_table":{"type":"object","additionalProperties":false,"required":["header","rows"],"properties":{"header":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},
-  "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","state"],"properties":{
+  "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
-   "run_id":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}}}}"#;
+   "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -73,9 +74,9 @@ const ROWS: [Row; 3] = [
     Row {
         id: "program.run_batch",
         title: "Run program batch",
-        description: "Runs a released program once for each binding, one after the other, each run on a journal branch of its own. The bindings are listed, or the rows of a CSV table whose header names the program's parameters, a quantity with its unit in brackets. Every binding is checked before the first run starts. A failed run does not stop the others unless stop_on_failure is set. Returns when the batch has ended.",
+        description: "Runs a released program once for each binding, one after the other, each run on a journal branch of its own. The bindings are listed, or the rows of a CSV table whose header names the program's parameters, a quantity with its unit in brackets; a column {serial} holds the serial of each part, which stands for {serial} in the names of the files the program writes. Every binding is checked before the first run starts. A failed run does not stop the others unless stop_on_failure is set. Returns when the batch has ended.",
         params: r#"{"type":"object","additionalProperties":false,"required":["program"],"properties":{
-  "bindings":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","additionalProperties":false,"properties":{"binding":{"type":"object"},"inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096}},"variant":{"type":["string","null"],"minLength":1,"maxLength":64}}},"description":"One entry per run, as the parameters of program.run. Not together with table."},
+  "bindings":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","additionalProperties":false,"properties":{"binding":{"type":"object"},"inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096}},"serial":{"type":["string","null"],"pattern":"^[A-Za-z0-9]([A-Za-z0-9._-]{0,62}[A-Za-z0-9])?$"},"variant":{"type":["string","null"],"minLength":1,"maxLength":64}}},"description":"One entry per run, as the parameters of program.run. Not together with table."},
   "program":{ID},
   "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the newest released version."},
   "stop_on_failure":{"type":"boolean"},
@@ -140,6 +141,7 @@ pub type Runs = BTreeMap<Uuid7, RunRecord>;
 pub struct Bound {
     pub binding: Binding,
     pub variant: Option<String>,
+    pub serial: Option<String>,
 }
 
 /// A try to run an entry: the run it was given, or why it did not start.
@@ -255,17 +257,27 @@ impl Batch {
             Some(v) => o.insert("variant".to_owned(), s(v)),
             None => o.insert("binding".to_owned(), binding_to_value(&b.binding)),
         };
+        if let Some(serial) = &b.serial {
+            o.insert("serial".to_owned(), s(serial));
+        }
         Some(CValue::Obj(o))
     }
 
     /// The result of the batch commands: the entries, and the results table over their runs.
     pub fn to_value(&self, runs: &Runs) -> CValue {
         let entries = self.entries(runs);
-        let none = BTreeMap::new();
+        let serial = |index: usize| self.bindings.get(index).and_then(|b| b.serial.as_deref());
+        // A column of its own once a part has a serial.
+        let column = "serial".to_owned();
+        let columns = if self.bindings.iter().any(|b| b.serial.is_some()) { vec![column.clone()] } else { vec![] };
         let ran: Vec<(usize, &RunRecord)> =
             entries.iter().filter_map(|e| Some((e.index, runs.get(&e.run_id?)?))).collect();
-        let rows: Vec<ResultRow<'_>> = ran.iter().map(|(_, record)| ResultRow { record, results: &none }).collect();
-        let mut table = results_table(&rows, &[]);
+        let named =
+            |(index, _): &(usize, _)| serial(*index).map(|v| (column.clone(), v.to_owned())).into_iter().collect();
+        let results: Vec<BTreeMap<String, String>> = ran.iter().map(named).collect();
+        let rows: Vec<ResultRow<'_>> =
+            ran.iter().zip(&results).map(|((_, record), results)| ResultRow { record, results }).collect();
+        let mut table = results_table(&rows, &columns);
         // The table counts the runs it is given; a batch counts its entries.
         for (row, (index, _)) in table.rows.iter_mut().zip(&ran) {
             if let Some(cell) = row.get_mut(1) {
@@ -279,6 +291,7 @@ impl Batch {
                 ("error", e.error.as_deref().map_or(CValue::Null, s)),
                 ("index", CValue::Num(e.index as f64)),
                 ("run_id", e.run_id.map_or(CValue::Null, |r| s(&r.to_string()))),
+                ("serial", serial(e.index).map_or(CValue::Null, s)),
                 ("state", s(e.state.as_str())),
             ])
         };
@@ -302,7 +315,8 @@ impl Batch {
                 Attempt::Refused(_) => true,
                 Attempt::Run(id) => runs.get(id).is_none_or(|r| {
                     let same_binding = r.variant() == bound.variant.as_deref() && *r.binding() == bound.binding;
-                    r.program_id() == self.program && r.program_digest() == self.digest && same_binding
+                    let same_part = same_binding && r.serial() == bound.serial.as_deref();
+                    r.program_id() == self.program && r.program_digest() == self.digest && same_part
                 }),
             })
         })
@@ -387,7 +401,12 @@ fn apply(out: &mut Vec<Batch>, event: &Event, kind: PrincipalKind) -> Result<(),
 fn read_bound(v: &CValue) -> Option<Bound> {
     let CValue::Obj(o) = v else { return None };
     let binding = binding_from_value(o.get("binding")?.clone()).ok()?;
-    Some(Bound { binding, variant: text(o.get("variant")).map(str::to_owned) })
+    let serial = match o.get("serial") {
+        None | Some(CValue::Null) => None,
+        Some(CValue::Str(v)) if is_serial(v) => Some(v.clone()),
+        Some(_) => return None,
+    };
+    Some(Bound { binding, variant: text(o.get("variant")).map(str::to_owned), serial })
 }
 
 // ------------------------------------------------------------------ handlers
@@ -465,17 +484,20 @@ fn requests(
             })
             .collect(),
         (None, Some(handle)) => {
-            let table = read_csv(&project.read(principal, def, "table", handle, MAX_TABLE_BYTES)?)
+            let mut table = read_csv(&project.read(principal, def, "table", handle, MAX_TABLE_BYTES)?)
                 .map_err(|e| schema(&format!("the table does not read: {e}")))?;
             let bytes = base.version(state).and_then(|d| crate::bus::bytes_of(state, base.program, &d));
             let program = bytes.and_then(|b| Program::parse(b).ok()).ok_or_else(|| not_released(base.program))?;
             let catalogue = project.manifest().catalogue();
             let family = Family::from_program(&program, catalogue).map_err(|_| schema(&"the program's parameters"))?;
-            let bindings = bindings_with_catalogue(&table, family.params(), catalogue).map_err(|errors| {
-                let one = |e: &crate::table::CellError| format!("row {}, {}: {}", e.row, e.column, e.code);
+            let serials = take_serials(&mut table);
+            let bindings = bindings_with_catalogue(&table, family.params(), catalogue);
+            let (bindings, serials) = both(bindings, serials).map_err(|errors| {
+                let one = |e: &CellError| format!("row {}, {}: {}", e.row, e.column, e.code);
                 refused_rows(&errors.iter().map(one).collect::<Vec<_>>())
             })?;
-            Ok(bindings.into_iter().map(|binding| Request { binding, ..base.clone() }).collect())
+            let rows = bindings.into_iter().zip(serials);
+            Ok(rows.map(|(binding, serial)| Request { binding, serial, ..base.clone() }).collect())
         }
         _ => Err(schema(&"give bindings or table, one of them")),
     }
@@ -484,6 +506,19 @@ fn requests(
 fn not_released(program: Uuid7) -> BusError {
     let what = format!("program_not_found: {program} has no such released version");
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
+}
+
+/// Both values, or the errors of both in the order of the rows.
+fn both<A, B>(a: Result<A, Vec<CellError>>, b: Result<B, Vec<CellError>>) -> Result<(A, B), Vec<CellError>> {
+    match (a, b) {
+        (Ok(a), Ok(b)) => Ok((a, b)),
+        (a, b) => {
+            let mut errors = a.err().unwrap_or_default();
+            errors.extend(b.err().unwrap_or_default());
+            errors.sort();
+            Err(errors)
+        }
+    }
 }
 
 /// `binding_invalid`, with the first problems (a detail is short).
@@ -530,7 +565,11 @@ fn start(
     }
     let batch = project.new_id()?;
     let bound = |r: &RunRecord| {
-        obj([("binding", binding_to_value(r.binding())), ("variant", r.variant().map_or(CValue::Null, s))])
+        obj([
+            ("binding", binding_to_value(r.binding())),
+            ("serial", r.serial().map_or(CValue::Null, s)),
+            ("variant", r.variant().map_or(CValue::Null, s)),
+        ])
     };
     let body = obj([
         ("batch", s(&batch.to_string())),

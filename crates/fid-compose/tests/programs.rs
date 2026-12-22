@@ -1312,6 +1312,82 @@ fn a_batch_runs_one_program_over_the_rows_of_a_table() {
     assert!(refused(send(&mut t, "program.resume_batch@1", obj(&[]))).1.starts_with("batch_not_found"));
 }
 
+/// Decision D-082, points 5 and 6: every row names its part, the files carry the serials, and a resumed
+/// batch still knows them.
+#[test]
+fn a_batch_names_the_files_of_twenty_parts_by_serial() {
+    let base = temp_dir("programs-serials");
+    let dir = new_project(&base);
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    let (id, digest) = exporting(&base, "active");
+    let mut t = open(&base, true);
+    let step = text(&items(&show(&mut t, &id, "command"))[1], "step_id");
+    let literal = |v: &str| obj(&[("literal", s(v))]);
+    let args = obj(&[("stages", literal("active")), ("target", literal("root:work/{serial}.dfq"))]);
+    let patch = [("patch", obj(&[("args", args)])), ("step", s(&step))];
+    let digest = text(&done(edit(&mut t, "update_step", &id, &digest, &patch)), "digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+
+    let table = |rows: &[(&str, &str)]| {
+        let rows: String = rows.iter().map(|(serial, file)| format!("{serial},root:in/{file}\n")).collect();
+        std::fs::write(base.join("in/batch.csv"), format!("{{serial}},input_1\n{rows}")).unwrap();
+    };
+    let count = entries(&dir).len();
+    let mut t = open(&base, false);
+    for (rows, why) in [
+        ([("A", "part1.csv"), ("", "part2.csv")], "binding_invalid: row 2: serial_missing"),
+        ([("A", "part1.csv"), ("../b", "part2.csv")], "binding_invalid: row 2, {serial}: bad_serial"),
+        ([("A", "part1.csv"), ("A", "part2.csv")], "binding_invalid: row 2: output_unusable: root:work/A.dfq"),
+    ] {
+        table(&rows);
+        let (_, message) = refused(run_batch(&mut t, &id, false));
+        assert!(message.starts_with(why), "{message}");
+    }
+    assert_eq!(entries(&dir).len(), count, "a refused batch journals nothing");
+    drop(t);
+
+    let part = |i: usize| if i % 3 == 0 { ("part1.csv", "0.0123") } else { ("part2.csv", "0.0345") };
+    let serials: Vec<String> = (1..=20).map(|i| format!("SN-{i:02}")).collect();
+    let rows: Vec<(&str, &str)> = serials.iter().enumerate().map(|(i, n)| (n.as_str(), part(i).0)).collect();
+    table(&rows);
+    // Cancelled in the first part's import; the rest is run in another process.
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(1), ..Script::default() });
+    let first = done(run_batch(&mut t, &id, false));
+    assert_eq!(states(&first)[..2], ["cancelled", "pending"]);
+    drop(t);
+    std::fs::remove_file(base.join("in/batch.csv")).unwrap();
+    let mut t = open(&base, false);
+    let result = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&result), vec!["succeeded"; 20], "{result:?}");
+    assert_eq!(text_in(&result, "runs", "serial"), serials);
+    let CValue::Obj(o) = &result else { panic!() };
+    let CValue::Obj(results) = &o["results_table"] else { panic!() };
+    assert_eq!(results["header"], CValue::Arr(["run_id", "row", "outcome", "serial"].map(s).to_vec()));
+    let CValue::Arr(lines) = &results["rows"] else { panic!() };
+    for (i, (serial, row)) in serials.iter().zip(batch_rows(&result)).enumerate() {
+        let run = row.1.unwrap();
+        let line = [run.as_str(), &(i + 1).to_string(), "succeeded", serial].map(s).to_vec();
+        assert_eq!(lines[i], CValue::Arr(line));
+        assert_eq!(text(&stage_opened(&dir, &format!("run/{run}")), "serial"), *serial);
+        let file = std::fs::read(base.join(format!("{serial}.dfq"))).unwrap();
+        assert!(String::from_utf8_lossy(&file).contains(part(i).1), "{serial} holds another part's results");
+    }
+
+    // The same with listed bindings.
+    let listed = |serial: &str| {
+        let inputs = obj(&[("input_1", s("root:in/part2.csv"))]);
+        let row = CValue::Arr(vec![obj(&[("inputs", inputs), ("serial", s(serial))])]);
+        obj(&[("bindings", row), ("program", s(&id))])
+    };
+    let ran = done(send(&mut t, "program.run_batch@1", listed("SN-21")));
+    assert_eq!(states(&ran), ["succeeded"]);
+    assert!(base.join("SN-21.dfq").exists());
+    // The file is there: the same serial again is refused before it starts.
+    assert!(refused(send(&mut t, "program.run_batch@1", listed("SN-21"))).1.contains("output_unusable"));
+}
+
 /// AC-2 (stop), AC-3 and AC-5: what a stopped or cut-off batch left out runs when it is resumed.
 #[test]
 fn a_stopped_batch_is_resumed_and_a_deprecated_program_is_not() {

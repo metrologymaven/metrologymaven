@@ -27,8 +27,11 @@ Where is the state of a batch kept, so that a batch cut off with its process can
 2. No event says how an entry ended. Its state follows from the outcome on `run/<run_id>`. A run without an outcome is `running`, also when its process is gone. Resuming runs such an entry again as a new run.
 3. The host issues the commands as for one run ([D-081](D-081-one-run-entity-and-a-synchronous-program-run.md)), so `program.run@1` stays the only command that starts a run, and the call returns when the batch has ended.
 4. `program.resume_batch@1` without a batch ID takes the newest batch with an entry left to run, because the caller of an interrupted batch never saw its ID.
+5. Every entry may have the serial of its part ([D-099](D-099-one-stage-per-program-run.md), 11): `serial` of a listed binding, or the column `{serial}` of the table. The column has the name of the placeholder it fills. No parameter can have that name, so a parameter called `serial` keeps its own column. `BatchStarted` keeps the serials, `program.run@1` gets them, also after a resume, and the result shows them in every entry and, once an entry has one, in a column `serial` of the results table.
+6. Before the first run, the files that the rows will write are compared with one another as well as with the disk. Two rows with one file refuse the batch with `output_unusable`. The same serial twice is allowed if `{run}` keeps the files apart.
 
 ## Consequences
 
 - An entry whose start was refused is `failed`, and a resume leaves it alone.
 - Batches run one after the other in the caller's process. The CORE job form and `fid job cancel-job` wait for a job scheduler that serves `fid` processes.
+- An entry that was cut off after it wrote a file named by its serial cannot write it again. Resuming refuses that entry with `output_unusable` and runs the others; the part is run again once the file is moved.

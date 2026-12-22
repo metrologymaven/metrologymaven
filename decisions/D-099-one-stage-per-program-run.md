@@ -87,5 +87,5 @@ The table comes from reading the handlers of all 148 wired commands with the sam
 - Without explicit stages, the first run's branch turns the default stage into an explicit one. This is on that branch only.
 - A program that creates a layer, group or frame still stops if the working branch has one of that name: these names are unique in a project. The stop names the thing and says to rename it or to give the step another name.
 - The outputs of scan and mesh commands have IDs made from the command and its inputs, with no stage in them. The same file in two runs gives the same ID on two branches; within a branch D-080 guards them.
-- A batch gives its runs no serial yet. `{run}` keeps their files apart.
+- A batch names the serial of every part in its table or list ([D-082](D-082-a-batch-is-three-events-and-the-runs-outcomes.md), 5 and 6).
 - `Stage::run` may name a program run, which is no container. `project.list_stages`, `add_stage` and `reorder_stages` refuse such an ID as a parameter; every other reader takes it.
