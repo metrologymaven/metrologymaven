@@ -47,6 +47,8 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **REQ-UNC.DEC.DEFAULT-004** Every decision record returned by `decide.evaluate_rule@1` shall carry the rule ID and version and the resolution level.
 - **REQ-UNC.DEC.DEFAULT-005** When `decide.explain_decision@1` is called on a result, the system shall return the rule, its resolution level, the inputs used (value, U, p, limits), the outcome, risk figures if any, and for NOT_DECIDABLE the reason with a suggested fix (`decide.bind_rule@1` for `rule_missing`, `unc.propagate_auto@1` for `u_missing`).
 - **REQ-UNC.DEC.DEFAULT-006** When `decide.list_rule@1` is called, the system shall return the built-in catalog and the tenant's customer rules with IDs, versions, kinds and parameters.
+- **REQ-UNC.DEC.DEFAULT-007** If people do not answer for the model of an evaluated uncertainty or for what bound it to the characteristic, then the decision shall have the flag `model_not_answered_for` and shall not be releasable.
+- **REQ-UNC.DEC.DEFAULT-008** If result files of one plan give different limits for the characteristic, then the decision shall have the flag `limits_differ` and shall not be releasable.
 
 ## Acceptance criteria
 
@@ -80,6 +82,7 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 
 ## Open questions
 
+- **Limits are compared among the result files of one plan only**, not with the tolerances and nominals in the plan itself, which the program does not read yet. A single file with a wrong limit is not flagged.
 - Current edition and reaffirmation status of ASME B89.7.3.1 (which concerns stating decision rules) needs confirmation [unverified]; it does not change the "no implicit ASME default" behaviour.
 
 ## Children
