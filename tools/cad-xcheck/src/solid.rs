@@ -134,7 +134,7 @@ pub fn signed_distance(r: &mut Report, part: &Part) -> Res<()> {
             other => {
                 let tag = match part.shape {
                     Shape::Round(..) if x.abs() < 1e-5 => " beside a sphere's pole",
-                    Shape::Dome(..) => " beside a trimmed B-spline [O9]",
+                    Shape::Dome(..) => " beside a trimmed B-spline",
                     _ => "",
                 };
                 let id = format!("3 body: distance to the boundary{tag}");
@@ -210,7 +210,7 @@ pub fn rays(r: &mut Report, part: &Part) -> Res<()> {
 /// Queries all round the dome: a refusal here means our search for a minimum inside the B-spline
 /// patch did not finish, though the nearest point is on its edge or on another face.
 pub fn beside_the_dome(r: &mut Report) -> Res<()> {
-    let id = "3 body: distance to the boundary beside a trimmed B-spline [O9]";
+    let id = "3 body: distance to the boundary beside a trimmed B-spline";
     for part in crate::parts::catalogue().iter().filter(|p| matches!(p.shape, Shape::Dome(..))) {
         let o = part.body()?;
         let t = target(&o.body)?;
