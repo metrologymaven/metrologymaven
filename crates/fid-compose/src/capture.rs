@@ -160,25 +160,6 @@ struct Subject {
     about: BTreeMap<String, V>,
 }
 
-/// Unit normals by the area of the triangles around each vertex.
-fn smooth(mesh: &mut Mesh) {
-    let mut sums = vec![[0.; 3]; mesh.vertices.len()];
-    for t in &mesh.triangles {
-        let Some([a, b, c]) = mesh.triangle(t) else { continue };
-        let n = cross(sub(b.position, a.position), sub(c.position, a.position));
-        for i in t.corners {
-            if let Some(s) = sums.get_mut(i as usize) {
-                *s = std::array::from_fn(|k| s[k] + n[k]);
-            }
-        }
-    }
-    for (v, n) in mesh.vertices.iter_mut().zip(sums) {
-        let n = unit(n);
-        // A vertex of no triangle is never drawn.
-        v.normal = if n == [0.; 3] { [0., 0., 1.] } else { n };
-    }
-}
-
 fn bounds(scene: &Scene) -> Option<BoundingSphere> {
     let points = scene
         .meshes
@@ -233,31 +214,44 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
     let narrow = |n: u64| u32::try_from(n).map_err(|_| refuse("MeshTooLarge"));
     if let Ok(view) = state.project.mesh(*actual) {
         let source = view.mesh();
-        let vertices = (0..source.vertex_count())
-            .map(|i| Ok(Vertex::at(place(source.vertex(i).ok_or_else(|| refuse("InvalidGeometry"))?)?, [0., 0., 1.])))
+        let points = (0..source.vertex_count())
+            .map(|i| place(source.vertex(i).ok_or_else(|| refuse("InvalidGeometry"))?))
             .collect::<Result<Vec<_>, Refusal>>()?;
-        if vertices.len() != binned.bins.len() {
+        if points.len() != binned.bins.len() {
             return Err(refuse("geo.selection.stale"));
         }
-        let mut triangles = Vec::with_capacity(source.triangle_count() as usize);
-        for (i, corners) in source.triangles().enumerate() {
+        let corners = source
+            .triangles()
+            .map(|[a, b, c]| Ok([narrow(a)?, narrow(b)?, narrow(c)?]))
+            .collect::<Result<Vec<_>, Refusal>>()?;
+        // The normals of the viewport: one display vertex per corner, so creases stay sharp.
+        let normals = views::interactive::colour::corner_normals(&points, &corners);
+        let mut vertices = Vec::with_capacity(corners.len() * 3);
+        let mut triangles = Vec::with_capacity(corners.len());
+        for (i, (corner, normal)) in corners.iter().zip(normals).enumerate() {
             let mut of = [NO_DATA; 3];
-            for (b, &c) in of.iter_mut().zip(&corners) {
+            let first = narrow(vertices.len() as u64)?;
+            for ((b, &c), n) in of.iter_mut().zip(corner).zip(normal) {
                 *b = *binned.bins.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?;
+                vertices.push(Vertex::at(*points.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?, n));
             }
             of.sort_unstable();
             // The marker of no value sorts last.
             let bin = if of[2] == NO_DATA { NO_DATA } else { of[1] };
             triangles.push(Triangle {
                 id: [rid, narrow(i as u64)?],
-                corners: [narrow(corners[0])?, narrow(corners[1])?, narrow(corners[2])?],
+                corners: [first, first + 1, first + 2],
                 colour: colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?,
             });
         }
-        let mut mesh =
-            Mesh { entity: *actual, vertices, triangles, mode: MeshDisplayMode::Shaded, cap_id: None, exaggeration: 1 };
-        smooth(&mut mesh);
-        scene.meshes.push(mesh);
+        scene.meshes.push(Mesh {
+            entity: *actual,
+            vertices,
+            triangles,
+            mode: MeshDisplayMode::Shaded,
+            cap_id: None,
+            exaggeration: 1,
+        });
     } else {
         let cloud = state.project.cloud(*actual).map_err(|e| refuse(e.code))?;
         let mut sprites = Vec::with_capacity(binned.bins.len());
@@ -306,8 +300,8 @@ impl Animation {
         if with_legend {
             return Err(bad("legend needs field").into());
         }
-        let (mut scene, ids) = views::interactive::scene(&self.viewer.targets(state, ctx, None)?)?;
-        scene.meshes.iter_mut().for_each(smooth);
+        let (targets, colours) = self.viewer.targets(state, ctx, None)?;
+        let (scene, ids) = views::interactive::scene(&targets, &colours)?;
         Ok(Subject { scene, ids, colormap: None, legend: None, about: BTreeMap::new() })
     }
 

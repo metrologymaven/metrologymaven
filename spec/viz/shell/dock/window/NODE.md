@@ -1,0 +1,83 @@
+---
+id: VIZ.SHELL.DOCK.WINDOW
+title: Desktop window, viewport compositor and application executable
+level: 4
+parent: VIZ.SHELL.DOCK
+kind: task
+status: leaf
+phase: P1a
+size: M
+owners: []
+claimed_by:
+satisfies: [REQ-VIZ.SHELL.DOCK-001, REQ-VIZ.SHELL.DOCK-006]
+covers: []
+depends_on: [VIZ.SHELL.DOCK.PAINT, VIZ.SHELL.DOCK.HOST, VIZ.SHELL.TREE.RESULTS, VIZ.SHELL.TREE.PROBLEMS, VIZ.RENDER.HEADLESS, VIZ.VIEW.CAMERA.NAV, AUTO.SURF.COMPOSE]
+side_effect: R0
+determinism: N
+cli: []
+mcp: []
+journal: []
+updated: 2026-12-22
+---
+
+# VIZ.SHELL.DOCK.WINDOW: Desktop window, viewport compositor and application executable
+
+## Purpose
+
+The application a person starts. It opens a project through the composition root, shows the element tree, the 3D viewport, the results table and the problems panel in an OS window, and turns pointer and key input into navigation, selection and registry commands. It also runs without a display and writes the same frame to an image, which is how it is tested. Per-app entry points (`ECO.APPS.*`) start this host with their own manifest.
+
+## Scope
+
+**In:** crate `fid-desktop` and its executable; the project session (`fid-compose` host, `ShellBus`, panels); the scene shown in the viewport, with deviation colours; OS window, event loop and input; presentation through the shared `wgpu` device or a CPU surface; headless frame export; the AccessKit bridge.
+**Out:** drawing of panels (`VIZ.SHELL.DOCK.PAINT`); the 3D passes (`VIZ.RENDER`); app manifests (`ECO.APPS`); torn-off secondary windows (`VIZ.SHELL.DOCK.HOST` model, shown later); file dialogs and installers (`PLAT`, `ECO.REL`).
+
+## Requirements
+
+- **REQ-VIZ.SHELL.DOCK.WINDOW-001** When started with a project, the application shall open it through `fid-compose` and shall read and change it only by registry commands submitted through `ShellBus`.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-002** While a project is open, the window shall show the element tree, a 3D viewport, the results table and the problems panel, with content read from that project.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-003** If the project cannot be opened, then the application shall show the error code and detail and shall exit with a non-zero status in headless mode.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-004** Where a `wgpu` adapter can present to the window, the application shall sample the 3D texture on the device that rendered it, with no GPU-to-CPU copy on the interactive path.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-005** Where no such adapter exists, the application shall draw the viewport on the CPU and present the whole frame through a CPU surface, and shall say so in the window.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-006** When only the panels change, the application shall run no 3D render pass.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-007** When run with the headless option, the application shall write one frame as a PNG without opening a window.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-008** When the pointer is dragged or the wheel is turned over the viewport, the application shall move the camera through `VIZ.VIEW.CAMERA.NAV` and shall journal nothing.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-009** Where the project holds a deviation field with a colour map, the viewport shall colour the measured surface by the map's bins.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-010** On Windows and macOS, the application shall give the shell's accessibility tree to the platform through AccessKit.
+
+## Acceptance criteria
+
+- **AC-1** Given a project with two point sets, when the application runs headless, then the element tree shows both names, the viewport image has pixels of both, and the project journal is unchanged.
+- **AC-2** (error path) Given a handle that names no project, then the headless run exits non-zero and prints the bus error code.
+- **AC-3** Given a virtual display, when the application opens a window, then a screenshot of the display contains the element tree, viewport, results and problems panels.
+- **AC-4** Given a software Vulkan adapter, when 50 panel-only frames follow a camera move, then the 3D pass count does not change and the interactive readback count is 0.
+- **AC-5** Given no adapter, then the frame still shows the scene, drawn on the CPU, and the window states the CPU fallback.
+- **AC-6** Given a pointer drag over the viewport, then the camera changes and the journal does not.
+- **AC-7** Given a mesh comparison against a nominal, when its field has a colour map, then the viewport holds at least two distinct bin colours of that map.
+- **AC-8** Given the built accessibility tree, when it is converted for AccessKit, then every node keeps its role, name and bounds, and the focus names a node in the tree.
+
+## Design
+
+- **Registry command(s):** none of its own. Uses `project.list_elements@1`, `project.describe_element@1`, `view.highlight@1` (publishes the display frame) and the commands of the panels.
+- **Data structures:** `Session { bus, dock, panels, scene, camera }`; `Scene3d`; `Presenter` (GPU or CPU).
+- **Algorithm:** `winit` event loop; dirty flags for panels and 3D; on the GPU path draw the 3D texture, then the panel canvas as a texture with the viewport left transparent.
+- **Errors:** `DesktopError` (`Open`, `Bus`, `Render`, `Window`, `Font`, `Size`).
+- **Determinism:** N.
+- **Performance budget:** camera frames under 33 ms for 1 million triangles on the reference profile [unverified].
+- **Crate:** `fid-desktop`.
+
+## Test fixtures
+
+Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
+
+## Build prompt
+
+> Create crate `fid-desktop` (layer `app`, D-068) with an executable of the same name. Open a project with `fid_compose::InProcessHost`, give its port to `fid_shell::ShellBus`, register the element tree, viewport, results and problems panels in a `DockHost`, and read everything through registry commands. Render the scene with `fid-render`; show it in a `winit` window by sampling the texture on the same `wgpu` device under the panel canvas from module `paint`, or through a CPU surface when no adapter can present. Add a headless option that writes the frame as PNG. Drive the camera with `fid_view::nav`. Bridge the accessibility tree with AccessKit on Windows and macOS. Tests AC-1..AC-8 of spec node VIZ.SHELL.DOCK.WINDOW. Rules: CONSTITUTION §8; C3 (no side doors).
+
+## Open questions
+
+- D-068 (proposed) picks `winit` and `wgpu` for this first host. `PanelUi` keeps the panels independent of it.
+- Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and is empty otherwise.
+
+## Children
+
+_Leaf: none._

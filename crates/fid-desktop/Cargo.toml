@@ -1,0 +1,26 @@
+[package]
+name = "fid-desktop"
+description = "Metrology Maven desktop application: panel painter (spec node VIZ.SHELL.DOCK.PAINT), project session, viewport compositor, OS window and executable (VIZ.SHELL.DOCK.WINDOW)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "fid-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# Text. The bundled fonts are the project's own (fid-report-pdf); swash rasterizes them.
+fid-report-pdf = { path = "../fid-report-pdf" }
+swash = { version = "0.2.11", default-features = false, features = ["std", "scale", "render"] }
+fid-shell = { path = "../fid-shell" }
+fid-types = { path = "../fid-types" }
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true
