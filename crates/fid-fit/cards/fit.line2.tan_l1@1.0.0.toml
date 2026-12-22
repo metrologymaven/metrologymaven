@@ -1,0 +1,17 @@
+# Spec card (KRN.ENV.TAN.LINE). Cite designators and clause numbers only; never paste standards text.
+id = "fit.line2.tan_l1@1.0.0"
+title = "Constrained L1 tangential line in a plane"
+method = "The line in the projection plane (default z = 0) that touches the points from their material-free side with the smallest sum of depths. The sum is the number of points times the distance of their centroid from the line and concave between the normals of the outer edges of the convex hull (monotone chain, exact orientation predicate), so every edge is evaluated and the best is the global optimum over all outward normals. With a fixed direction: the line through the extreme point."
+applicability = "At least 2 projected points that are not one place, and an outward direction that is not perpendicular to the plane. The objective is in metres. Which variant a datum needs is a question of the standard and its edition; there is no default."
+references = [
+  "Shakarji, C. M. and Srinivasan, V. (2012 to 2015). Papers on datum establishment by constrained least squares and L1 fitting [unverified citation].",
+  "Shewchuk, J. R. (1997). Adaptive precision floating-point arithmetic and fast robust geometric predicates. Discrete and Computational Geometry 18(3).",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Points seen along the edge: no outward side (ill_conditioned, measure side).",
+  "A burr or an outlier on the material-free side carries the line, as it carries a straight edge.",
+  "Two optima that are equal within rock_tol: the rocking report names both contact sets.",
+]
+validation = "fixtures/fit/tan-line-v1 (make_tan_line_fixtures.py): the definition of the objective in 60-digit Decimal over every normal that can hold an optimum, ten profiles of 3 to 40 points, rough, stepped, convex, concave, in a tilted plane and 100 m out: objective, normal and contacts. Edges of up to 20 000 points against turned lines. Output bits pinned on x86-64, ARM64 and wasm32."

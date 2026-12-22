@@ -766,7 +766,7 @@ impl MzPlaneProblem {
                 }
                 let mut is_edge = true;
                 for z in 0..g.len() {
-                    if z != x && z != y && crate::vor::orient2d(g[x], g[y], g[z]) < 0 {
+                    if z != x && z != y && crate::vor::orient2d(g[x], g[y], g[z])? < 0 {
                         is_edge = false;
                         break;
                     }

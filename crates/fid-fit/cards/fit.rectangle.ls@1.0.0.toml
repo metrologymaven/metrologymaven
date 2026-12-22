@@ -1,0 +1,17 @@
+# Spec card (KRN.LSQ.PLAN2D.RECT). Cite designators and clause numbers only; never paste standards text.
+id = "fit.rectangle.ls@1.0.0"
+title = "Least-squares rectangle with sharp or rounded corners in a plane"
+method = "Projects the points orthogonally onto the projection plane (default z = 0) and minimises the sum of squared in-plane distances to the nearest of four sides and, unless the corners are sharp, four equal corner arcs by Levenberg-Marquardt (fid_solv::nlls) on centred, scaled data over centre, direction, length, width and, when it is free, the corner radius. The distance is the closed form of a rounded box, which is the distance to the nearest segment for every point at every evaluation, so the points are assigned anew each time. The start is the best of 64 bounding boxes over the range of directions, refined twice. The final assignment and the statistics of each segment are those of fid-fit plan2d_assign. The result has length >= width and the direction of the long side in [0, pi)."
+applicability = "At least 5 projected points, not collinear, on every side (2) and every requested corner arc (3, or 2 with a given radius), not counting feet in the first or last hundredth of a segment [unverified]. The corner radius must stay below half the width. Of a square either pair of sides can be the long one; the choice is the same on every machine. Only the projection-plane constraint and uniform weights are accepted."
+references = [
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A side or a requested corner arc without enough points: UnderSampled with the number of the segment.",
+  "A free corner radius that is not positive or reaches half the width (a slot): ill_conditioned (measure corner_radius).",
+  "Rounded corners fitted as sharp ones, or the reverse: large residuals at the corners.",
+  "Outliers far beyond the outline shift the bounding boxes of the start and pull the fit, as in every least-squares fit.",
+]
+validation = "fixtures/fit/rect-v1 (make_plan2d_fixtures.py): Gauss-Newton in 60-digit Decimal over the nearest foot on every segment with a differenced Jacobian; ten cases of 50 to 300 points with 1 um noise, among them a tilted plane, a centre 100 m out and a noise-free one: every parameter within 2e-13 m of the reference (a free corner radius 5e-12 m) and within 3 standard deviations of the planted shape, the points of every segment counted alike; hand-labelled refusals. Planted shapes of up to 50 000 points. Output bits pinned on x86-64, ARM64 and wasm32. No reference data of a national institute exists [unverified]."

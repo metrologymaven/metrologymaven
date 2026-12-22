@@ -489,7 +489,6 @@ fn request_and_input_errors() {
     let e = build_drf(&mut store, &inp, H, &BuildRequest { char: CHAR, datums: &["A"] }, false).unwrap_err();
     assert_eq!(e.code(), "dmt_not_loaded");
     assert_eq!(refused(&world("minzone"), &["A"]), "unsupported_simulator{syn.assoc.min_zone@0.1.0}");
-    assert_eq!(refused(&world("l2"), &["A"]), "simulation_failed{A:not_certifiable}");
     // Parameter grammar on both surfaces.
     let mut store = DrfStore::new();
     let cli = |store: &mut DrfStore, args: &[&str]| invoke_cli(store, &w.inputs(), H, args).unwrap_err().to_string();
@@ -908,6 +907,38 @@ fn every_axis_precedence_matches_its_reference() {
     }
 }
 
+/// A row that asks for constrained least squares gets its planes proven over every outward normal.
+#[test]
+fn constrained_least_squares_planes_are_datums() {
+    let w = world("l2");
+    let mut store = DrfStore::new();
+    let d =
+        doc(&build_drf(&mut store, &w.inputs(), H, &BuildRequest { char: CHAR, datums: &["A", "B"] }, false).unwrap());
+    for (row, orientation) in arr(&obj(&d)["datums"]).iter().zip(["free", "about_z"]) {
+        let fit = obj(&obj(row)["fit"]);
+        assert_eq!((st(&fit["optimality"]), st(&fit["orientation"])), ("global", orientation));
+        assert_eq!((&fit["certificate"], &fit["local_optimum_only"]), (&CValue::Null, &CValue::Bool(false)));
+    }
+}
+
+/// An oval boss is a datum, alone and after A: its envelope rests on two or four points, which is no
+/// vertex to certify, and the global cross-check or the duality gap proves it instead.
+#[test]
+fn an_oval_boss_is_a_datum() {
+    let w = cyl_world();
+    let mut store = DrfStore::new();
+    for (datums, case, checked) in [(&["O"][..], "o_oval", true), (&["A", "O"][..], "a_o_oval", false)] {
+        let d = doc(&w.build(&mut store, H, datums, false).unwrap());
+        let rows = arr(&obj(&d)["datums"]).to_vec();
+        let boss = obj(rows.last().unwrap());
+        let fit = obj(&boss["fit"]);
+        assert!((unhex(&boss["radius"]) - 0.00502).abs() < TOL, "{case}");
+        assert_eq!(fit["local_optimum_only"], CValue::Bool(false), "{case}");
+        assert_eq!(fit["cross_check"] != CValue::Null, checked, "{case}");
+        assert!(!arr(&fit["contacts"]).is_empty(), "{case}");
+    }
+}
+
 /// Seeded faults, wrong datum precedence involving cylinders: A|B against B|A, and A|B|C
 /// against A|C|B; each order builds its own reference frame, and the frames differ.
 #[test]
@@ -933,9 +964,8 @@ fn seeded_fault_wrong_precedence_with_cylinders() {
 }
 
 /// The cylindrical refusals, typed, storing and journaling nothing: a bore (its simulator,
-/// the maximum inscribed cylinder, is not built), an oval boss (the envelope fails closed), a
-/// cylinder lying along A (an orientation the envelope cannot hold), an oblique one, and a
-/// third datum parallel to the first.
+/// the maximum inscribed cylinder, is not built), a cylinder lying along A (an orientation the
+/// envelope cannot hold), an oblique one, and a third datum parallel to the first.
 #[test]
 fn cylindrical_refusals_are_typed_and_journal_nothing() {
     let w = cyl_world();
@@ -943,8 +973,6 @@ fn cylindrical_refusals_are_typed_and_journal_nothing() {
     for (datums, case) in [
         (&["H"][..], "h_internal"),
         (&["A", "H"][..], "a_h_internal"),
-        (&["O"][..], "o_oval"),
-        (&["A", "O"][..], "a_o_oval"),
         (&["A", "L"][..], "a_l_lying"),
         (&["A", "K"][..], "a_k_oblique"),
         (&["A", "B", "E"][..], "abe_parallel"),

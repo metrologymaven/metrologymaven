@@ -726,10 +726,19 @@ impl Fit for Line2Mz {
         id(Primitive::Line2)
     }
 
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        _seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let (res, map) = fit_mz_line2_inner(pts, params, None)?;
-        let k = res.form_scale;
-        to_fit_result(res, 3, k, &map)
+        let (k, flag) = (res.form_scale, res.local_optimum_only);
+        Ok((to_fit_result(res, 3, k, &map)?, flag))
     }
 }
 
@@ -985,10 +994,19 @@ impl Fit for PlaneMz {
         id(Primitive::Plane)
     }
 
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        _seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let (res, map) = fit_mz_plane_inner(pts, params, None)?;
-        let k = res.form_scale;
-        to_fit_result(res, 4, k, &map)
+        let (k, flag) = (res.form_scale, res.local_optimum_only);
+        Ok((to_fit_result(res, 4, k, &map)?, flag))
     }
 }
 

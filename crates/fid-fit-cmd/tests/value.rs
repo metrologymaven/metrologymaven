@@ -461,7 +461,7 @@ fn the_event_makes_a_feature() {
     }
     for (value, says) in [
         (point_set_value(&CORNERS), "there is no feature"),
-        (of_kind("cone"), "unknown kind"),
+        (of_kind("torus"), "unknown kind"),
         (of_kind("sphere"), "exactly the keys"),
     ] {
         let mut bad = good.clone();
@@ -477,9 +477,13 @@ fn the_definitions_follow_the_rows() {
     let defs = command_defs().unwrap();
     let said: Vec<String> =
         defs.iter().map(|d| format!("{}@{} {} {}", d.id, d.major, d.algorithms[0], d.side_effect.as_str())).collect();
-    assert!(defs.iter().all(|d| at(&d.to_value(), &["determinism"]) == s("D0")));
+    // The last one, `fit.reject_outliers@1`, can draw random numbers (tests/reject.rs).
+    let (last, fits) = defs.split_last().unwrap();
+    assert!(fits.iter().all(|d| at(&d.to_value(), &["determinism"]) == s("D0")));
+    assert_eq!(at(&last.to_value(), &["determinism"]), s("D2"));
     let kinds = ["point", "line2", "line3", "plane", "circle2", "circle3", "sphere"];
-    assert_eq!(said, kinds.map(|k| format!("fit.ls_{k}@1 fit.{k}.ls@1.0.0 W2")));
+    // The others are in tests/more.rs.
+    assert_eq!(said[..7], kinds.map(|k| format!("fit.ls_{k}@1 fit.{k}.ls@1.0.0 W2")));
     for (c, d) in FITS.iter().zip(&defs) {
         let has = |name: &str| {
             if let CValue::Obj(o) = at(&d.params_schema, &["properties"]) {
