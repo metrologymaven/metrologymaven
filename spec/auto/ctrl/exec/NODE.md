@@ -52,6 +52,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **REQ-AUTO.CTRL.EXEC-007** `command.dry_run` shall do as `command.execute` does, with the bus in dry-run mode.
 - **REQ-AUTO.CTRL.EXEC-008** If the key of a `command.execute` or `job.cancel` belongs to an earlier `command.dry_run` of the session, then the server shall treat it as a wait for, or a cancel of, that dry run and shall never run the command.
 - **REQ-AUTO.CTRL.EXEC-009** When the connection of a client ends, the server shall request the cancellation of every call of its session that has not ended.
+- **REQ-AUTO.CTRL.EXEC-010** While a call of a session has not ended, the server shall not close the connection for being idle.
 
 ## Acceptance criteria
 
@@ -64,6 +65,7 @@ The command operations of the control channel: list commands with an enabled fla
 - **AC-7** Given `command.dry_run` of the W2 fixture command, then the reply is `dry_run` and the journal is unchanged.
 - **AC-8** (error path) Given a `command.dry_run` with key K, when `command.execute` follows with key K and `{job, timeout}` or with the command's own parameters, then the journal is unchanged.
 - **AC-9** Given a running job, when its client's connection ends, with or without a `job.cancel` as its last request, then the bus receives one `job.cancel_job@1`.
+- **AC-10** Given a running job and a client that says nothing for longer than the idle timeout, then the connection stays open and the job runs on.
 
 ## Design
 
@@ -90,6 +92,7 @@ In-process test app with `fixtures/manifest/min-classes.json`, fake bus, fake jo
 - Binding control-channel clients as `agent` means their W2 commits go to an agent branch (REQ-CORE.BUS-006). That is the parent's intent (same limits as MCP agents) but may surprise SDK users scripting a running app; humans who want working-branch commits use the CLI or Python (see D-012).
 
 - **On the real bus (2026-12-22).** The bus runs a command inside the send, so each session of the app has a thread for that (`fid_mcp::modes::worker`). Every call is accepted at once, and one that waits can be cancelled (`outcome: cancelled`). One that has begun cannot: the bus has no way to interrupt a command (CORE.BUS), so a cancel of it changes nothing and its result is reported. When a client goes or the server stops, no waiting call is begun, and the one that runs is waited for.
+- **What REQ-009 does not reach (2026-12-22).** A call that the bus has not accepted when the connection ends has no job ID yet, so no cancellation can name it. The shipped sessions accept every call at once. A host that accepts later has to end its calls itself when its session is dropped.
 - **Built 2026-12-22** (`fid-ctrl`, module `exec`; the sessions over a project bus are `fid-compose`, module `app`). A session is an agent over an `mcp` port, so W3 becomes a request like X1 and D1, as for an MCP agent, although REQ-002 lists it with the refused classes. A refusal that the server makes itself comes after an acceptance event with an ID of its own, because the client takes a final envelope only after one. An authenticated client is told the digest of the app's manifest in the reply to its next `hello` (`manifest_digest`), for `AUTO.MCP.MODES.BRIDGE`. `commands.list` reports the preconditions that the host evaluates (`ExecSession::blocked`); the host in `fid-compose` evaluates none yet, so there it reports the class rules only. No shipped app starts the server yet.
 
 ## Children
