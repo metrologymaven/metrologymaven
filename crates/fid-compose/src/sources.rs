@@ -188,7 +188,7 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 38] = [
+pub const HANDLER_SOURCES: [HandlerSource; 39] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
@@ -206,6 +206,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 38] = [
     src("fid-hal-runtime", none),
     src("fid-inbox", inbox),
     src("fid-io-cad-export", crate::quality_io::cad),
+    src("fid-io-cloud", crate::interop::formats::clouds),
     HandlerSource {
         krate: "fid-io-formats",
         project: crate::interop::formats::generic,

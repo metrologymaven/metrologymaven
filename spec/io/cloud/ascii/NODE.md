@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid import cloud-ascii, fid export cloud-ascii]
 mcp: [import_cloud_ascii, export_cloud_ascii]
 journal: [import.cloud_ascii@1, export.cloud_ascii@1]
-updated: 2026-11-16
+updated: 2026-12-22
+built_in: [fid-io-cloud]
 ---
 
 # IO.CLOUD.ASCII: ASCII, CSV and XYZ point tables

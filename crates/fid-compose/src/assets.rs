@@ -13,7 +13,9 @@ use fid_bus::{
 use fid_canon::CValue;
 use fid_geo_frame::LengthUnit;
 use fid_geo_index::PrimitiveBvh;
+use fid_geo_ooc::{ChannelSet, ChunkStore, OocError};
 use fid_geo_types::{FrameRef, Mesh, PointCloud};
+use fid_io_cloud::doc::{self, CloudDoc};
 use fid_io_mesh::staged::{self, Staged};
 use fid_io_reg::{Budget, Principal};
 use fid_project::Uuid;
@@ -27,7 +29,7 @@ pub(crate) const WORLD: FrameRef = FrameRef::from_bytes([0; 16]);
 pub(crate) const BLOB: &str = "ImportedBlob";
 /// Entity kind of the provenance of an import, keyed by its digest.
 pub(crate) const PROVENANCE: &str = "ImportedProvenance";
-/// Decoded elements are kept up to this many payload bytes.
+/// Decoded elements are kept up to this many bytes, and a cloud larger than this is refused.
 const CACHE_BYTES: u64 = 2 << 30;
 
 /// Imported geometry in metres.
@@ -123,21 +125,39 @@ pub(crate) fn reference(
     Ok(Some(Reference { digest, bytes, unit }))
 }
 
-/// Elements and search trees by what they were read from, oldest first.
-type Kept<T> = Mutex<Vec<(Reference, T)>>;
+/// Elements and search trees by what they were read from, oldest first, with their sizes.
+type Kept<T> = Mutex<Vec<(Reference, u64, T)>>;
 
-fn keep<T: Clone>(kept: &Kept<T>, r: &Reference, made: &T) {
+fn keep<T: Clone>(kept: &Kept<T>, r: &Reference, bytes: u64, made: &T) {
     let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-    if !kept.iter().any(|(k, _)| k == r) {
-        kept.push((r.clone(), made.clone()));
+    if !kept.iter().any(|(k, _, _)| k == r) {
+        kept.push((r.clone(), bytes, made.clone()));
     }
-    while kept.len() > 1 && kept.iter().map(|(k, _)| k.bytes).sum::<u64>() > CACHE_BYTES {
+    while kept.len() > 1 && kept.iter().map(|(_, size, _)| size).sum::<u64>() > CACHE_BYTES {
         kept.remove(0);
     }
 }
 fn known<T: Clone>(kept: &Kept<T>, r: &Reference) -> Option<T> {
     let kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
-    kept.iter().find(|(k, _)| k == r).map(|(_, made)| made.clone())
+    kept.iter().find(|(k, _, _)| k == r).map(|(_, _, made)| made.clone())
+}
+
+/// The parts of imported clouds in the project store: chunks, and lists that may be larger than one.
+struct Chunks<'a>(&'a Store);
+impl ChunkStore for Chunks<'_> {
+    fn put_blob(&self, _: &[u8]) -> Result<[u8; 32], OocError> {
+        Err(OocError::Store { code: "read_only", detail: "an import wrote these parts".into() })
+    }
+    fn get_blob(&self, address: &[u8; 32], size: u64) -> Result<Vec<u8>, OocError> {
+        let refused = |detail: String| OocError::Store { code: "blob_unavailable", detail };
+        let bytes = self.0.blobs().read_object(&Digest::from_bytes(*address), size);
+        let bytes = bytes.map_err(|e| refused(e.to_string()))?;
+        if bytes.len() as u64 == size {
+            Ok(bytes)
+        } else {
+            Err(refused("another size".into()))
+        }
+    }
 }
 
 /// Reads and keeps the imported geometry of one open project.
@@ -173,6 +193,16 @@ impl Assets {
         if cancel.is_cancelled() {
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new("cancelled")));
         }
+        if CloudDoc::is(&bytes) {
+            let store = Chunks(&self.store);
+            let cloud = doc::read(&bytes, &store, CACHE_BYTES).map_err(storage)?;
+            let cloud = doc::placed(&cloud.0, cloud.1).map_err(storage)?;
+            // The payload is a short document: the points are what takes memory.
+            let size = (cloud.len() as u64).saturating_mul(ChannelSet::of(cloud.attributes()).record_bytes());
+            let asset = Asset::Cloud(Arc::new(cloud));
+            keep(&self.elements, r, size, &asset);
+            return Ok(asset);
+        }
         let mut budget = Budget::new(Principal::Human, &Default::default()).map_err(bad)?;
         let asset = match staged::decode(&bytes, r.unit, WORLD, &mut budget).map_err(storage)? {
             Staged::Mesh(mesh) => Asset::Mesh(Arc::new(mesh)),
@@ -181,8 +211,17 @@ impl Assets {
                 Asset::Cloud(Arc::new(cloud.map_err(storage)?))
             }
         };
-        keep(&self.elements, r, &asset);
+        keep(&self.elements, r, r.bytes, &asset);
         Ok(asset)
+    }
+
+    /// The names of the points of a cloud, if its file had any.
+    pub fn labels(&self, view: &dyn StateView, r: &Reference) -> Result<Option<Vec<String>>, BusError> {
+        let bytes = self.payload(view, r)?;
+        match CloudDoc::from_bytes(&bytes) {
+            Some(cloud) => doc::labels(&cloud, &Chunks(&self.store)).map_err(storage),
+            None => Ok(None),
+        }
     }
 
     /// An imported mesh as the measured surface of an alignment.
@@ -197,7 +236,7 @@ impl Assets {
         let bvh = PrimitiveBvh::build(&mesh, &payload, 1).map_err(storage)?;
         let digest = fid_geo_types::digest_mesh(&mesh).into();
         let surface = Arc::new(Surface { digest, frame: mesh.frame(), mesh: (*mesh).clone(), bvh });
-        keep(&self.surfaces, r, &surface);
+        keep(&self.surfaces, r, r.bytes, &surface);
         Ok(surface)
     }
 }

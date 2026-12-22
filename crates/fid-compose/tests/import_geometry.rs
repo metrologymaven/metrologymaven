@@ -302,6 +302,100 @@ fn a_point_cloud_file_feeds_the_cloud_commands() {
     fs::remove_dir_all(base).unwrap();
 }
 
+/// The coordinates of a text table in millimetres, sorted.
+fn table(path: &Path) -> Vec<Point> {
+    let text = fs::read_to_string(path).unwrap();
+    let mut lines = text.lines();
+    let heads: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let at = |name: &str| heads.iter().position(|h| *h == name).unwrap();
+    let [x, y, z] = ["x", "y", "z"].map(at);
+    let mut points: Vec<Point> =
+        lines.map(|l| l.split(',').collect::<Vec<_>>()).map(|f| [x, y, z].map(|k| f[k].parse().unwrap())).collect();
+    points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    points
+}
+fn cloud_fixture(base: &Path, path: &str) -> V {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/cloud").join(path);
+    let name = from.file_name().unwrap().to_str().unwrap().to_string();
+    fs::copy(&from, base.join("in").join(&name)).unwrap();
+    s(&format!("root:src/{name}"))
+}
+fn in_mm(source: &str, target: &str) -> [(&'static str, V); 3] {
+    let target = s(&format!("root:work/{target}"));
+    [("source", s(source)), ("options", obj(&[("unit", s("mm"))])), ("target", target)]
+}
+
+#[test]
+fn a_table_a_scanner_file_and_a_las_file_become_clouds() {
+    let base = start("import-clouds");
+    // The names of the points come back out with them.
+    let source = cloud_fixture(&base, "ascii/nominal_10.csv");
+    let options = obj(&[("role", s("nominal")), ("map", s("label=id,x=x,y=y,z=z"))]);
+    let nominal = commit(&base, "import.cloud_ascii@1", &[("source", source), ("unit", s("mm")), ("options", options)]);
+    commit(&base, "export.cloud_ascii@1", &in_mm(&imported(&nominal), "names.csv"));
+    let written = fs::read_to_string(base.join("names.csv")).unwrap();
+    let given = fs::read_to_string(base.join("in/nominal_10.csv")).unwrap();
+    assert_eq!(written.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect::<Vec<_>>(), {
+        given.lines().skip(1).map(|l| l.split(',').next().unwrap()).collect::<Vec<_>>()
+    });
+    for (a, b) in
+        table(&base.join("names.csv")).iter().flatten().zip(table(&base.join("in/nominal_10.csv")).iter().flatten())
+    {
+        assert!((a - b).abs() < 1e-12, "{a} {b}");
+    }
+
+    // Two scans in one file: each stands where its pose puts it.
+    let scans = commit(&base, "import.file@1", &[("source", cloud_fixture(&base, "e57/read/two_scans.e57"))]);
+    let ids: Vec<String> =
+        list(&scans, "elements").iter().map(|v| if let V::Str(id) = v { id.clone() } else { panic!() }).collect();
+    assert_eq!(ids.len(), 2);
+    commit(&base, "export.cloud_ascii@1", &in_mm(&ids[1], "turned.csv"));
+    let turned = table(&base.join("turned.csv"));
+    assert_eq!(turned.len(), 30);
+    // Written within 1 m of the scanner, which is at (1, 2, 3) m.
+    let centre = [1000.0, 2000.0, 3000.0];
+    assert!(turned.iter().all(|p| (0..3).all(|k| (p[k] - centre[k]).abs() <= 1000.0)), "{turned:?}");
+
+    // A LAS file names its unit; the cloud commands take what it holds.
+    let las = commit(&base, "import.cloud_las@1", &[("source", cloud_fixture(&base, "las/cmd/small_mm.las"))]);
+    let las = imported(&las);
+    let sample = commit(&base, "cloud.subsample_count@1", &[("cloud", s(&las)), ("target", V::Num(400.))]);
+    commit(&base, "export.cloud_ascii@1", &in_mm(&output(&sample), "sample.csv"));
+    assert_eq!(table(&base.join("sample.csv")).len(), 400);
+    let [source, _, target] = in_mm(&las, "copy.las");
+    commit(&base, "export.cloud_las@1", &[source, target]);
+    fs::rename(base.join("copy.las"), base.join("in/copy.las")).unwrap();
+    commit(&base, "import.file@1", &[("source", s("root:src/copy.las"))]);
+    let unnamed = [("source", cloud_fixture(&base, "las/cmd/no_crs.las"))];
+    assert!(refusal(call(&base, "import.cloud_las@1", &unnamed)).contains("unit_required"));
+    fs::remove_dir_all(base).unwrap();
+}
+
+/// More points than one chunk and more names than one blob holds, read again after a reopen.
+#[test]
+fn a_large_table_is_kept_whole() {
+    let base = start("import-large-table");
+    let mut text = String::from("name,x,y,z\n");
+    for i in 0..150_000 {
+        let row =
+            format!("point number {i:06} of the large table with a long name,{},{},{}\n", i % 397, i % 211, i / 500);
+        text += &row;
+    }
+    fs::write(base.join("in/large.csv"), &text).unwrap();
+    let options = obj(&[("role", s("actual")), ("map", s("label=name,x=x,y=y,z=z"))]);
+    let params = [("source", s("root:src/large.csv")), ("unit", s("mm")), ("options", options)];
+    let cloud = imported(&commit(&base, "import.cloud_ascii@1", &params));
+    assert!(fs::metadata(base.join("p/project.db")).unwrap().len() < 1 << 20);
+    commit(&base, "export.cloud_ascii@1", &in_mm(&cloud, "large.csv"));
+    let out = fs::read_to_string(base.join("large.csv")).unwrap();
+    assert_eq!(out.lines().count(), 150_001);
+    let last = out.lines().last().unwrap();
+    // A name with spaces is quoted.
+    assert!(last.starts_with("\"point number 149999 of the large table with a long name\","), "{last}");
+    assert_eq!(table(&base.join("large.csv")).len(), 150_000);
+    fs::remove_dir_all(base).unwrap();
+}
+
 #[test]
 fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
     let base = start("import-list");
@@ -312,7 +406,8 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
         formats.iter().map(|f| text_at(f, &["id"]).unwrap()).collect::<Vec<_>>()
     };
     let (read, written) = (ids("import.list_formats@1"), ids("export.list_formats@1"));
-    for format in ["mesh-3mf", "mesh-obj", "mesh-ply", "mesh-stl"] {
+    assert!(read.iter().any(|f| f == "cloud-e57"), "{read:?}");
+    for format in ["cloud-ascii", "cloud-las", "mesh-3mf", "mesh-obj", "mesh-ply", "mesh-stl"] {
         assert!(read.iter().any(|f| f == format), "{read:?}");
         assert!(written.iter().any(|f| f == format), "{written:?}");
     }

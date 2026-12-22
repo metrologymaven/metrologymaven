@@ -5,6 +5,8 @@ use super::*;
 use crate::assets::{self, Asset, Assets};
 use crate::scan;
 use fid_bus::handler::CancelToken;
+use fid_io_cloud::ascii::{self, CloudExport};
+use fid_io_cloud::{e57, las};
 use fid_io_mesh::{obj, ply, staged::Staged, stl, tmf};
 use fid_io_reg::detect::{list, OriginFilter};
 use fid_io_reg::env::import::{PreparedImport, IMPORT_FILE};
@@ -27,6 +29,14 @@ pub(crate) fn listings(set: &mut HandlerSet) -> Result<(), BusError> {
 
 pub(crate) fn meshes(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     for def in fid_io_mesh::mesh_command_defs().map_err(failure)? {
+        let run = if def.id.starts_with("import.") { import } else { export };
+        register(set, parts, vec![def], run)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn clouds(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    for def in fid_io_cloud::command_defs().map_err(failure)? {
         let run = if def.id.starts_with("import.") { import } else { export };
         register(set, parts, vec![def], run)?;
     }
@@ -90,6 +100,9 @@ fn import(host: &Host, _: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         "import.mesh_stl@1" => Box::new(stl::import_mesh_stl_command().map_err(import_refused)?),
         "import.mesh_ply@1" => Box::new(ply::import_mesh_ply_command().map_err(import_refused)?),
         "import.mesh_obj@1" => Box::new(obj::import_mesh_obj_command().map_err(import_refused)?),
+        "import.cloud_ascii@1" => Box::new(ascii::import_command().map_err(import_refused)?),
+        "import.cloud_e57@1" => Box::new(e57::import_command().map_err(import_refused)?),
+        "import.cloud_las@1" => Box::new(las::import_command().map_err(import_refused)?),
         other => return Err(failure(format!("no reader for {other}"))),
     };
     let plan = command.prepare(&env, &params, Some(&mut blobs)).map_err(import_refused)?;
@@ -153,6 +166,15 @@ pub(crate) fn geometry(
     }
 }
 
+/// The names of the points of an imported cloud.
+fn labels(host: &Host, view: &dyn StateView, tree: &Tree, id: &str) -> Result<Option<Vec<String>>, BusError> {
+    let key = Uuid::parse(id).map_err(|_| bad("invalid element ID"))?;
+    match assets::reference(view, &key, Some(&tree.active_stage()))? {
+        Some(found) => assets(host)?.labels(view, &found),
+        None => Ok(None),
+    }
+}
+
 fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &Fields, dry: bool) -> Reply {
     let mut params = args.clone();
     if dry {
@@ -175,7 +197,18 @@ fn export(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args
         Staged::Mesh(m) => Ok(m),
         Staged::Points(_) => Err(bad("this format holds a mesh, not a point cloud")),
     };
+    // Only a cloud that came from a table has names of points.
+    let cloud = |s: Staged| match s {
+        Staged::Points(set) => {
+            let (frame, buffer, attributes) = (set.frame(), set.buffer().clone(), set.attributes().clone());
+            let cloud = fid_geo_types::PointCloud::new(frame, buffer, attributes).map_err(failure)?;
+            Ok(CloudExport { cloud, labels: labels(host, view, tree, id)? })
+        }
+        Staged::Mesh(_) => Err(bad("this format holds a point cloud, not a mesh")),
+    };
     let plan = match host.id.as_str() {
+        "export.cloud_ascii@1" => ascii::export_command().map_err(refused)?.prepare(&env, &params, &cloud(source)?),
+        "export.cloud_las@1" => las::export_command().map_err(refused)?.prepare(&env, &params, &cloud(source)?),
         "export.mesh_stl@1" => stl::export_mesh_stl_command().map_err(refused)?.prepare(&env, &params, &mesh(source)?),
         "export.mesh_ply@1" => {
             ply::export_mesh_ply_command().map_err(refused)?.prepare(&env, &params, &source.into_built())
