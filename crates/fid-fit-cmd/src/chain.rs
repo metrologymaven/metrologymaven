@@ -165,14 +165,23 @@ pub(crate) fn params() -> Vec<(&'static str, CValue, bool)> {
     vertices.insert("minimum".to_string(), CValue::Num(2.0));
     vertices.insert("maximum".to_string(), CValue::Num(MAX_VERTICES as f64));
     let order = "How far a point may lie behind the one before it along the polyline, 0.0001 m if omitted. Points farther behind are in disorder, and the fit is refused (not_ordered). Points that are closer together than their noise need more.";
-    vec![
+    let mut out = vec![
         ("vertices", CValue::Obj(vertices), true),
         ("first", three(length(), "Given first vertex; fitted too if omitted."), false),
         ("last", three(length(), "Given last vertex; fitted too if omitted."), false),
         ("order_tol", saying(within(length(), 0.0, MAX_ORDER_TOL), order), false),
-        ("plane_normal", three(ratio(), "Normal of a projection plane, of any length: the points are projected onto it, and the polyline lies in it. In space if omitted."), false),
-        ("plane_point", three(length(), "A point of that plane; the origin if omitted."), false),
-    ]
+    ];
+    out.extend(plane_params("the polyline"));
+    out
+}
+
+/// The parameters of a projection plane that a fit in space can have.
+pub(crate) fn plane_params(what: &str) -> [(&'static str, CValue, bool); 2] {
+    let normal = format!(
+        "Normal of a projection plane, of any length: the points are projected onto it, and {what} lies in it. In space if omitted."
+    );
+    let point = "A point of that plane; the origin if omitted.";
+    [("plane_normal", three(ratio(), &normal), false), ("plane_point", three(length(), point), false)]
 }
 
 /// The schema of the member `chain` of the result. `segment_of` is as long as the points and stands in the

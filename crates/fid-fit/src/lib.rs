@@ -58,6 +58,7 @@ mod ls_prof;
 pub mod ls_rect;
 pub mod ls_rnd;
 pub mod ls_slot;
+pub mod ls_spline;
 pub mod ls_torus;
 pub mod mcc_cvx;
 pub mod mcc_cyl;

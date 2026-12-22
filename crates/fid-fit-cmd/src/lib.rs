@@ -51,6 +51,7 @@ pub mod reject;
 mod search;
 pub mod select;
 pub mod shape;
+mod spline;
 mod tangent;
 
 use std::collections::BTreeMap;
@@ -114,6 +115,8 @@ enum Runner {
     Curve,
     /// A polyline with a given number of vertices.
     Chain,
+    /// A smooth curve.
+    Spline,
 }
 
 impl fmt::Debug for FitCommand {
@@ -255,7 +258,7 @@ fn fit_params(c: &FitCommand, o: &BTreeMap<String, CValue>) -> Result<FitParams,
     if c.direction {
         params.constraints.extend(vector(o, "direction")?.map(Constraint::FixedAxisDirection));
     }
-    if c.chain() {
+    if c.may_plane() {
         if let Some(n) = vector(o, "plane_normal")? {
             let p = vector(o, "plane_point")?.unwrap_or([0.0; 3]);
             params.constraints.push(Constraint::ProjectionPlane { p, n });
@@ -513,6 +516,7 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
         Primitive::Polyline,
         Primitive::Torus,
         Primitive::Paraboloid,
+        Primitive::Spline,
     ];
     for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
@@ -551,6 +555,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         "axis_bound",
         "certificate",
         "chain",
+        "curve",
         "frame",
         "local_optimum_only",
         "off_plane",

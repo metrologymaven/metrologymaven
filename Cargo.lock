@@ -1647,6 +1647,7 @@ dependencies = [
 name = "fid-fit"
 version = "0.0.1"
 dependencies = [
+ "fid-geo-nurbs",
  "fid-kci",
  "fid-num",
  "fid-solv",

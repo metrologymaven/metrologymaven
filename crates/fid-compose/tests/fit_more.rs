@@ -537,6 +537,66 @@ fn polylines_are_those_of_the_reference() {
     assert_eq!((good, bad), (13, 5));
 }
 
+/// KRN.LSQ.CURVE.SPLINE AC-1 and AC-3 on a project: the curves of the reference (`make_spline_fixtures.py`), one
+/// event each and the same bits again, and nothing without `lambda` or for a span with two points.
+#[test]
+fn splines_are_those_of_the_reference() {
+    let base = temp_dir("fit-spline");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit/spline-v1/cases.txt");
+    let mut good = 0;
+    for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+        let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+        let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        let name = case.lines().next().unwrap();
+        let points: Vec<[f64; 3]> = hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let id = given(&mut t, name, &points);
+        let degree = CValue::Num(of("degree").unwrap().parse().unwrap());
+        let (rule, value) = of("rule").unwrap().split_once(' ').unwrap();
+        let mut more = vec![("degree", degree), ("passes", CValue::Num(40.0)), ("knot_rule", s(rule))];
+        more.push(match rule {
+            "explicit" => ("knots", nums(&hex(value))),
+            _ => ("knot_count", CValue::Num(value.parse().unwrap())),
+        });
+        if let Some(p) = of("plane") {
+            let p = hex(p);
+            more.extend([("plane_point", nums(&p[..3])), ("plane_normal", nums(&p[3..]))]);
+        }
+        let before = journal_headers(&dir).len();
+        let (code, shown) = refused(fit(&mut t, "ls_spline", &id, &more));
+        assert!(code == ErrorCode::ValidationError && shown.contains("lambda"), "{name}: {shown}");
+        let lambda = hex(of("lambda").unwrap())[0];
+        more.push(("lambda", CValue::Num(lambda)));
+        let mut close = more.clone();
+        close.retain(|(k, _)| !k.starts_with("knot"));
+        // One or two points stand between these knots.
+        let gap = 1.0 / points.len() as f64;
+        close.extend([("knot_rule", s("explicit")), ("knots", nums(&[0.5, 0.5 + gap]))]);
+        let (code, shown) = refused(fit(&mut t, "ls_spline", &id, &close));
+        assert!(code == ErrorCode::PreconditionFailed && shown.contains("under_sampled"), "{name}: {shown}");
+        assert_eq!(journal_headers(&dir).len(), before, "{name}");
+
+        let result = fitted(fit(&mut t, "ls_spline", &id, &more));
+        assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
+        assert!(numbers(&member(&result, &["stats", "max"]))[0] < 5e-6, "{name}");
+        let (want, sigma) = (hex(of("ref").unwrap()), hex(of("sigma").unwrap()));
+        let CValue::Arr(got) = member(&result, &["feature", "control"]) else { panic!("{name}") };
+        assert_eq!(got.len(), sigma.len(), "{name}");
+        for ((v, want), s) in got.iter().zip(want.chunks_exact(3)).zip(&sigma) {
+            let off = numbers(v).iter().zip(want).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            assert!(off <= 1e-3 * s, "{name}: {off} {s}");
+        }
+        let again = fitted(fit(&mut t, "ls_spline", &id, &more));
+        assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
+        good += 1;
+    }
+    assert_eq!(good, 10);
+}
+
 /// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
 /// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
 /// nothing without a variant.

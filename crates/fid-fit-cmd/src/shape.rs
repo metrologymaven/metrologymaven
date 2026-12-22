@@ -105,6 +105,9 @@ pub fn feature_keys(p: Primitive) -> Vec<&'static str> {
     if p == Primitive::Polyline {
         return vec!["kind", "vertices"];
     }
+    if p == Primitive::Spline {
+        return vec!["control", "degree", "kind", "knots"];
+    }
     let (vectors, sizes) = parts(p).unwrap_or((&[], &[]));
     vectors.iter().map(|(k, _)| *k).chain(["kind"]).chain(sizes.iter().copied()).collect()
 }
@@ -136,10 +139,14 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Slot { c, n, d, length, width } | FittedFeature::Rectangle { c, n, d, length, width } => {
             vec![("c", nums(c)), ("d", nums(d)), ("length", num(*length)), ("n", nums(n)), ("width", num(*width))]
         }
+        FittedFeature::Spline { degree, knots, control } => vec![
+            ("control", CValue::Arr(control.iter().map(|v| nums(v)).collect())),
+            ("degree", CValue::Num(f64::from(*degree))),
+            ("knots", nums(knots)),
+        ],
         FittedFeature::Polyline { vertices } => {
             vec![("vertices", CValue::Arr(vertices.iter().map(|v| nums(v)).collect()))]
         }
-        _ => return None,
     };
     members.push(("kind", crate::text(f.primitive().slug())));
     Some(CValue::Obj(members.into_iter().map(|(k, v)| (k.to_string(), v)).collect()))
@@ -157,6 +164,30 @@ fn corner(v: &CValue) -> Option<[f64; 3]> {
     }
 }
 
+/// A spline whose knots are those of a curve from 0 to 1 that goes from its first control point to its last.
+fn spline_of(o: &Members) -> Result<FittedFeature, TreeError> {
+    let bad = || wrong("control, degree and knots are not those of a curve");
+    let Some(CValue::Arr(all)) = o.get("control") else { return Err(bad()) };
+    let control = all.iter().map(corner).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
+    let (degree, knots) = (number(o, "degree")?, numbers(o, "knots")?);
+    if !(1.0..=5.0).contains(&degree) || degree.fract() != 0.0 {
+        return Err(bad());
+    }
+    // In range and whole, so the conversion is exact.
+    let p = degree as usize;
+    let ends = |t: Option<&[f64]>, x: f64| t.is_some_and(|t| t.iter().all(|t| *t == x));
+    let good = control.len() > p
+        && knots.len() == control.len() + p + 1
+        && ends(knots.get(..=p), 0.0)
+        && ends(knots.get(control.len()..), 1.0)
+        && knots.windows(2).all(|w| w[0] <= w[1])
+        && knots.get(p + 1..control.len()).is_some_and(|t| t.iter().all(|t| *t > 0.0 && *t < 1.0));
+    if !good {
+        return Err(bad());
+    }
+    Ok(FittedFeature::Spline { degree: p as u32, knots, control })
+}
+
 /// The feature that [`feature_value`] wrote, number by number, or what is wrong with it.
 pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
     let unknown = || wrong("the feature is of an unknown kind");
@@ -171,6 +202,9 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         let vertices = all.iter().map(corner).collect::<Option<Vec<_>>>();
         let vertices = vertices.filter(|v| v.len() > 1).ok_or_else(|| wrong("vertices is not a list of corners"))?;
         return Ok(FittedFeature::Polyline { vertices });
+    }
+    if kind == Primitive::Spline {
+        return spline_of(exactly(v, "feature", &feature_keys(kind))?);
     }
     let (_, sizes) = parts(kind).ok_or_else(unknown)?;
     let o = exactly(v, "feature", &feature_keys(kind))?;
@@ -279,7 +313,7 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         },
         _ => false,
     };
-    let flat = command.plane || command.chain() && plane;
+    let flat = command.plane || command.may_plane() && plane;
     if flat {
         keys.extend(["frame", "off_plane"]);
     }
@@ -324,6 +358,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.chain() {
         keys.push("chain");
     }
+    if command.spline() {
+        keys.push("spline");
+    }
     if command.torus() {
         keys.push("radii");
     }
@@ -364,6 +401,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     if command.chain() {
         crate::chain::check(&feature, o, params)?;
+    }
+    if command.spline() {
+        crate::spline::check(&feature, o, params)?;
     }
     if command.curve() {
         crate::curve::check(&feature, o, params)?;

@@ -237,6 +237,15 @@ fn result_schema(c: &FitCommand) -> CValue {
         "r" => saying(length(), "Radius."),
         "major_r" => saying(length(), "Radius of the circle of tube centres."),
         "minor_r" => saying(length(), "Radius of the tube."),
+        "control" => saying(
+            obj([("type", text("array")), ("items", three(length(), "A control point."))]),
+            "The control points in the direction of the points; the curve begins at the first and ends at the last.",
+        ),
+        "degree" => described("integer", "Degree of the curve."),
+        "knots" => saying(
+            obj([("type", text("array")), ("items", saying(ratio(), "A knot."))]),
+            "All knots, `degree` + 1 of them at 0 and as many at 1.",
+        ),
         "vertices" => saying(
             obj([("type", text("array")), ("items", three(length(), "A corner."))]),
             if c.chain() {
@@ -253,8 +262,8 @@ fn result_schema(c: &FitCommand) -> CValue {
         Method::LeastSquares => diagnostics_schema(cond(p)),
         _ => diagnostics_with(CONTACT_COND, &[StopReason::ClosedForm, StopReason::Exchange]),
     };
-    let stats = if c.chain() {
-        stats_schema("the distance of a point from the nearest segment, never negative")
+    let stats = if c.may_plane() {
+        stats_schema("the distance of a point from the nearest place of the curve, never negative")
     } else {
         stats_schema(residual(p))
     };
@@ -268,7 +277,7 @@ fn result_schema(c: &FitCommand) -> CValue {
         ("stats", stats),
         proof::schema(),
     ];
-    if c.plane || c.chain() {
+    if c.plane || c.may_plane() {
         let frame = vec![
             ("origin", three(length(), "The point with the coordinates [0, 0].")),
             ("u", three(ratio(), "Unit vector of the first coordinate.")),
@@ -284,7 +293,7 @@ fn result_schema(c: &FitCommand) -> CValue {
     let required: Vec<&str> = members
         .iter()
         .map(|(k, _)| *k)
-        .filter(|k| *k != "axis_bound" && !(c.chain() && matches!(*k, "frame" | "off_plane")))
+        .filter(|k| *k != "axis_bound" && !(c.may_plane() && matches!(*k, "frame" | "off_plane")))
         .collect();
     object(&required, members)
 }
@@ -303,6 +312,7 @@ pub fn cond(p: Primitive) -> &'static str {
             | P::Torus
             | P::Paraboloid
             | P::Polyline
+            | P::Spline
             | P::Slot
             | P::Rectangle
     ) {

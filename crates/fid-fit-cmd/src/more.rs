@@ -9,6 +9,7 @@
 //! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
 //! | `chain` and others | of a polyline: [`crate::chain`] |
+//! | `curve` and others | of a spline: [`crate::spline`] |
 //! | `search` | of a torus and a paraboloid: starts, coverage and uncertainties ([`crate::search`]) |
 //! | `params.dish` | of a paraboloid: the given `focal` and `axis`, or null, and `focal_cond_limit` |
 //! | `params.radii` | of a torus: the given `major_r` and `minor_r`, or null |
@@ -35,13 +36,14 @@ use fid_fit::contract::{
 };
 use fid_fit::ls_parab::{ParabOptions, DEFAULT_FOCAL_COND_LIMIT};
 use fid_fit::ls_poly::PolyOptions;
+use fid_fit::ls_spline::SplineOptions;
 use fid_fit::ls_torus::TorusOptions;
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
 use fid_fit::mz_cone::MzConeOptions;
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_parab, ls_poly, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone,
-    mz_curve, mz_cyl, mz_ell, mz_flat, mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
+    ls_cone, ls_cyl, ls_ell, ls_parab, ls_poly, ls_rect, ls_slot, ls_spline, ls_torus, mcc_cvx, mcc_cyl, mz_circ,
+    mz_cone, mz_curve, mz_cyl, mz_ell, mz_flat, mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
 };
 use fid_project::TreeError;
 
@@ -52,6 +54,7 @@ use crate::defs::{angle, described, length, limited, object, ratio, saying, thre
 use crate::outline::{self, Outline};
 use crate::search::{self, Search};
 use crate::shape::{exactly, number, vector, wrong, Members};
+use crate::spline;
 use crate::tangent::{self, Tangent};
 use crate::{num, nums, obj, schema, FitCommand, Runner};
 
@@ -123,12 +126,13 @@ const fn tan(primitive: Primitive) -> FitCommand {
 }
 
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 28] = [
+pub const MORE: [FitCommand; 29] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
     FitCommand { seeded: true, coverage: true, ..ls(Primitive::Torus, &ls_torus::TorusLs) },
     FitCommand { seeded: true, ..ls(Primitive::Paraboloid, &ls_parab::ParaboloidLs) },
     FitCommand { fit: Runner::Chain, ..ls(Primitive::Polyline, &ls_parab::ParaboloidLs) },
+    FitCommand { fit: Runner::Spline, ..ls(Primitive::Spline, &ls_parab::ParaboloidLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Slot, &ls_cyl::CylinderLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Rectangle, &ls_cyl::CylinderLs) },
@@ -162,6 +166,7 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
         ls_torus::torus_command_row()?,
         ls_parab::paraboloid_command_row()?,
         ls_poly::polyline_command_row()?,
+        ls_spline::spline_command_row()?,
         ls_ell::ellipse_command_row()?,
         ls_slot::slot_command_row()?,
         ls_rect::rectangle_command_row()?,
@@ -202,6 +207,8 @@ pub(crate) struct Extra {
     pub radii: [Option<f64>; 2],
     /// The options of a polyline.
     pub chain: Option<PolyOptions>,
+    /// The options of a spline.
+    pub spline: Option<SplineOptions>,
     /// The curve of a call, which stands in the project.
     pub curve: Option<Profile>,
 }
@@ -260,6 +267,7 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
         dish,
         radii,
         chain: if c.chain() { Some(chain::read(o)?) } else { None },
+        spline: if c.spline() { Some(spline::read(o)?) } else { None },
         curve: None,
     })
 }
@@ -288,6 +296,9 @@ impl Extra {
         if let Some(p) = &self.chain {
             o.insert("chain".to_string(), chain::value(p));
         }
+        if let Some(p) = &self.spline {
+            o.insert("spline".to_string(), spline::value(p));
+        }
         if let Some(p) = &self.curve {
             o.insert("curve".to_string(), p.value());
         }
@@ -315,12 +326,23 @@ pub(crate) struct Found {
     pub place: Option<curve::Place>,
     pub search: Option<Search>,
     pub chain: Option<chain::Report>,
+    pub spline: Option<spline::Report>,
 }
 
 impl Found {
     /// Nothing but the result.
     pub(crate) fn of(result: FitResult) -> Found {
-        Found { result, flag: false, outline: None, tangent: None, axis: None, place: None, search: None, chain: None }
+        Found {
+            result,
+            flag: false,
+            outline: None,
+            tangent: None,
+            axis: None,
+            place: None,
+            search: None,
+            chain: None,
+            spline: None,
+        }
     }
 }
 
@@ -333,7 +355,7 @@ impl FitCommand {
                 Primitive::Cylinder | Primitive::Cone | Primitive::Torus | Primitive::Paraboloid | Primitive::Ellipse
             )
             || self.outline()
-            || self.chain()
+            || self.may_plane()
     }
 
     /// The fit is one of [`crate::outline`].
@@ -349,6 +371,16 @@ impl FitCommand {
     /// The fit is that of [`crate::chain`].
     pub fn chain(&self) -> bool {
         matches!(self.fit, Runner::Chain)
+    }
+
+    /// The fit is that of [`crate::spline`].
+    pub fn spline(&self) -> bool {
+        matches!(self.fit, Runner::Spline)
+    }
+
+    /// `plane_normal` and `plane_point` are parameters that can be left out.
+    pub fn may_plane(&self) -> bool {
+        self.chain() || self.spline()
     }
 
     /// The fit is that of [`crate::curve`].
@@ -432,6 +464,11 @@ impl FitCommand {
                 let (result, flag, report) = chain::run(p, pts, params)?;
                 return Ok(Found { chain: Some(report), flag, ..Found::of(result) });
             }
+            (Runner::Spline, _, _) => {
+                let p = extra.spline.as_ref().ok_or(FitError::InvalidParams { field: "spline.degree" })?;
+                let (result, report) = spline::run(p, pts, params)?;
+                return Ok(Found { spline: Some(report), ..Found::of(result) });
+            }
             (Runner::Outline, _, None) => return Err(FitError::InvalidParams { field: "outline" }),
         };
         Ok(Found { flag, ..Found::of(result) })
@@ -449,6 +486,7 @@ pub(crate) fn keys(c: &FitCommand) -> Vec<&'static str> {
         }
         (true, Method::MinimumZone) => vec!["certificate", "local_optimum_only", "zone_width"],
         (true, _) if c.chain() => vec!["certificate", "chain", "local_optimum_only", "segment_of"],
+        (true, _) if c.spline() => vec!["certificate", "curve", "local_optimum_only", "parameters"],
         (true, _) if c.outline() => vec!["certificate", "local_optimum_only", "outline", "segment_of"],
         (true, _) if search::has(c) => vec!["certificate", "local_optimum_only", search::KEY],
         (true, _) => vec!["certificate", "local_optimum_only"],
@@ -474,6 +512,9 @@ pub(crate) fn members(c: &FitCommand, found: &Found) -> Option<Vec<(&'static str
     }
     if let Some(p) = &found.chain {
         out.extend(chain::members(r, p)?);
+    }
+    if let Some(p) = &found.spline {
+        out.extend(spline::members(p));
     }
     if let Some(p) = &found.place {
         out.push(("place", curve::member(p)));
@@ -546,6 +587,7 @@ pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
             ("Fit cone", "Fits a cone to a point set by least squares of the distances from its surface.")
         }
         (Method::LeastSquares, P::Polyline) => chain::words(),
+        (Method::LeastSquares, P::Spline) => spline::words(),
         (Method::LeastSquares, P::Paraboloid) => (
             "Fit paraboloid",
             "Fits a paraboloid of revolution, such as an antenna dish or a mirror, to a point set by least squares of the distances from its surface.",
@@ -708,6 +750,9 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     if c.chain() {
         out.extend(chain::params());
     }
+    if c.spline() {
+        out.extend(spline::params());
+    }
     if c.outline() {
         out.extend(outline::params(c.primitive));
     }
@@ -739,7 +784,12 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     let keys = keys(c);
     let outline = c.outline().then(|| outline::result(c.primitive, c.method));
     let tangent = c.tangent().then(|| tangent::result(c.primitive));
-    let place = if c.chain() { Some(chain::result()) } else { c.curve().then(curve::result) };
+    let place = match c.fit {
+        Runner::Chain => Some(chain::result()),
+        Runner::Spline => Some(spline::result()),
+        Runner::Curve => Some(curve::result()),
+        _ => None,
+    };
     let axis = axis::has(c).then(axis::result);
     all.into_iter()
         .filter(|(k, _)| keys.contains(k))

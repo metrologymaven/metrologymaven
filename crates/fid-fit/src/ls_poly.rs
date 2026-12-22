@@ -172,20 +172,20 @@ pub fn polyline_command_row() -> Result<CommandRow, FitError> {
 
 // ------------------------------------------------------------------ small vectors
 
-fn sub(a: V3, b: V3) -> V3 {
+pub(crate) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// `a + s b`.
-fn add(a: V3, s: f64, b: V3) -> V3 {
+pub(crate) fn add(a: V3, s: f64, b: V3) -> V3 {
     [a[0] + s * b[0], a[1] + s * b[1], a[2] + s * b[2]]
 }
 
-fn dot(a: V3, b: V3) -> f64 {
+pub(crate) fn dot(a: V3, b: V3) -> f64 {
     (a[0] * b[0] + a[1] * b[1]) + a[2] * b[2]
 }
 
-fn length(a: V3) -> Result<f64, FitError> {
+pub(crate) fn length(a: V3) -> Result<f64, FitError> {
     Ok(f::sqrt(dot(a, a))?)
 }
 
@@ -519,7 +519,7 @@ fn corners(q: &[V3], cuts: &[usize]) -> Result<Vec<V3>, FitError> {
 
 /// The square of the distance of `p` from the segment `a` to `b`, and the place of the foot: 0 at `a`, 1 at
 /// `b`.
-fn near(p: V3, a: V3, b: V3) -> (f64, f64) {
+pub(crate) fn near(p: V3, a: V3, b: V3) -> (f64, f64) {
     let (e, w) = (sub(b, a), sub(p, a));
     let l = dot(e, e);
     let t = if l > 0.0 { dot(w, e) / l } else { 0.0 };
@@ -535,7 +535,7 @@ fn near(p: V3, a: V3, b: V3) -> (f64, f64) {
 }
 
 /// The nearest segment of each point, and the sum of the squares.
-fn assign(q: &[V3], v: &[V3], of: &mut Vec<usize>) -> Result<f64, FitError> {
+pub(crate) fn assign(q: &[V3], v: &[V3], of: &mut Vec<usize>) -> Result<f64, FitError> {
     of.clear();
     let mut squares = Vec::with_capacity(q.len());
     let mut some = Vec::new();

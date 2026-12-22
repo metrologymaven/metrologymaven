@@ -134,6 +134,10 @@ fn near(p: Primitive) -> Vec<[f64; 3]> {
                     let q = (1.0 - h * h).sqrt();
                     [r * q * a.cos(), r * q * a.sin(), r * h]
                 }
+                Primitive::Spline => {
+                    let a = k / 20.0;
+                    [r * a.cos(), r * a.sin(), 0.002 * k + form]
+                }
                 // Three equal sides in the order of the points.
                 Primitive::Polyline => {
                     let (side, t) = (i / 20, 0.0005 * (f64::from(i % 20) + 0.5));
@@ -181,6 +185,10 @@ fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     }
     if c.chain() {
         out.push(("vertices", n(4.0)));
+    }
+    if c.spline() {
+        out.extend([("degree", n(3.0)), ("knot_rule", s("averaging")), ("knot_count", n(3.0))]);
+        out.extend([("lambda", n(0.0)), ("passes", n(5.0))]);
     }
     if c.primitive == Primitive::Rectangle {
         out.push(("corner", s("sharp")));
@@ -238,7 +246,7 @@ fn every_fit_makes_its_feature() {
             // A plane or a line on top of the points: every residual is on one side.
             Method::Tangential => assert!((max == 0.0 && min < -5e-6) || (min == 0.0 && max > 5e-6), "{}", name(c)),
             // A distance from a segment has no side.
-            _ if c.chain() => assert!(max > 1e-6 && min >= 0.0),
+            _ if c.may_plane() => assert!(max > 1e-6 && min >= 0.0),
             _ => assert!(max > 0.0 && min < 0.0),
         }
         assert_eq!(fit(c, &state, &required(c)).unwrap(), body, "{}", name(c));
@@ -485,7 +493,7 @@ fn the_definitions_follow_the_rows() {
             ("tr_fraction", c.trust()),
             ("boundary_tol", c.trust()),
             ("direction", c.direction),
-            ("plane_normal", c.plane || c.chain()),
+            ("plane_normal", c.plane || c.may_plane()),
             ("radius", c.radius),
         ] {
             assert_eq!(has.contains_key(key), there, "{} {key}", d.id);
@@ -502,6 +510,7 @@ fn the_definitions_follow_the_rows() {
             "fit.ls_torus",
             "fit.ls_paraboloid",
             "fit.ls_polyline",
+            "fit.ls_spline",
             "fit.ls_ellipse",
             "fit.ls_slot",
             "fit.ls_rectangle",
@@ -1010,5 +1019,85 @@ fn polylines() {
     let mut mixed = points;
     mixed.swap(10, 45);
     let e = fit(c, &state(&mixed), &[count]).unwrap_err();
+    assert!(e.detail().as_untrusted_str().contains("not_ordered"), "{e:?}");
+}
+
+/// KRN.LSQ.CURVE.SPLINE: what the value says of a curve, that the four settings have no default, and no value
+/// that says something else.
+#[test]
+fn splines() {
+    let c = command(Method::LeastSquares, Primitive::Spline);
+    let points = near(Primitive::Spline);
+    let st = state(&points);
+    let v3 = |v: [f64; 3]| CValue::Arr(v.map(n).to_vec());
+    let list = |v: &[f64]| CValue::Arr(v.iter().map(|x| n(*x)).collect());
+    let base = |lambda: f64| vec![("degree", n(3.0)), ("lambda", n(lambda)), ("passes", n(6.0))];
+    let uniform = vec![("knot_rule", s("uniform")), ("knot_count", n(4.0))];
+    let given = vec![("knot_rule", s("explicit")), ("knots", list(&[0.25, 0.5, 0.5]))];
+    let up = vec![("plane_normal", v3([0.0, 0.0, 2.0])), ("plane_point", v3([0.0, 0.0, 1.0]))];
+    for more in [
+        [base(0.0), uniform.clone()].concat(),
+        [base(1e-10), given.clone()].concat(),
+        [base(0.0), uniform.clone(), up].concat(),
+        [required(c), vec![("order_tol", n(1e-3))]].concat(),
+    ] {
+        let body = fit(c, &st, &more).unwrap();
+        let (_, value) = value_of(&body).unwrap();
+        assert_eq!(at(value, &["algorithm"]), s("fit.spline.ls@1.0.0"));
+        assert_eq!(at(value, &["optimum"]), s("not proven to be the best one"));
+        let CValue::Obj(all) = value else { panic!() };
+        let flat = more.iter().any(|(k, _)| *k == "plane_normal");
+        assert!(all.contains_key("frame") == flat && all.contains_key("off_plane") == flat);
+        let CValue::Arr(control) = at(value, &["feature", "control"]) else { panic!() };
+        let CValue::Arr(knots) = at(value, &["feature", "knots"]) else { panic!() };
+        assert_eq!(knots.len(), control.len() + 4);
+        let CValue::Arr(u) = at(value, &["parameters"]) else { panic!() };
+        assert_eq!(u.len(), points.len());
+        assert!(number(value, &["curve", "passes_used"]) >= 1.0 && number(value, &["curve", "bending"]) > 0.0);
+        let mut fewer = control.clone();
+        fewer.pop();
+        for (path, x) in [
+            (vec!["feature", "degree"], n(2.0)),
+            (vec!["feature", "control"], CValue::Arr(fewer)),
+            (vec!["feature", "knots"], CValue::Arr(knots.iter().rev().cloned().collect())),
+            (vec!["params", "spline", "degree"], n(4.0)),
+            (vec!["params", "spline", "knot_rule"], s("other")),
+            (vec!["params", "spline", "knot_count"], n(9.0)),
+            (vec!["params", "spline", "knots"], list(&[0.3])),
+            (vec!["params", "spline", "lambda"], n(-1.0)),
+            (vec!["params", "spline", "passes"], n(0.0)),
+            (vec!["curve", "passes_used"], n(7.0)),
+            (vec!["curve", "last_gain"], n(0.0)),
+            (vec!["curve", "bending"], n(-1.0)),
+            (vec!["parameters"], list(&[0.5])),
+            (vec!["parameters"], CValue::Arr(vec![n(1.5); points.len()])),
+        ] {
+            let e = fid_fit_cmd::shape::check(&changed(value, &path, x)).unwrap_err().to_string();
+            assert!(!e.contains("digest"), "{path:?}: {e}");
+        }
+    }
+    let without = |key: &str| required(c).into_iter().filter(|(k, _)| *k != key).collect::<Vec<_>>();
+    for (more, says) in [
+        (without("degree"), "degree"),
+        (without("lambda"), "lambda"),
+        (without("passes"), "passes"),
+        (without("knot_rule"), "knot_rule"),
+        (without("knot_count"), "needs knot_count"),
+        ([base(0.0), given.clone(), vec![("knot_count", n(2.0))]].concat(), "no knot_count"),
+        ([base(0.0), uniform.clone(), vec![("knots", list(&[0.5]))]].concat(), "no knots"),
+        ([base(0.0), vec![("knot_rule", s("explicit")), ("knots", list(&[0.5, 0.2]))]].concat(), "spline.knots"),
+        ([base(-1.0), uniform.clone()].concat(), "spline.lambda"),
+        ([required(c), vec![("plane_point", v3([0.0; 3]))]].concat(), "plane_normal"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        assert!(e.reason() == "schema" && e.detail().as_untrusted_str().contains(says), "{says}: {e:?}");
+    }
+    // Two points between two knots, and two points in each other's place.
+    let close = [base(0.0), vec![("knot_rule", s("explicit")), ("knots", list(&[0.5, 0.53]))]].concat();
+    let e = fit(c, &st, &close).unwrap_err();
+    assert!(e.reason() == "false" && e.detail().as_untrusted_str().contains("under_sampled"), "{e:?}");
+    let mut mixed = points;
+    mixed.swap(10, 45);
+    let e = fit(c, &state(&mixed), &required(c)).unwrap_err();
     assert!(e.detail().as_untrusted_str().contains("not_ordered"), "{e:?}");
 }
