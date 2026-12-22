@@ -79,8 +79,14 @@ impl Plate {
 
     /// `[x, y, h]` with x and y in mm, on a dense grid.
     fn dense(&self) -> Vec<V3> {
+        self.dense_and(&[])
+    }
+
+    /// The same and the middle of each dent, which can be narrower than a step of the grid.
+    fn dense_and(&self, dents: &[[f64; 4]]) -> Vec<V3> {
         let at = |i: i32| f64::from(i) / 10.0;
         let all = (-10..=10).flat_map(|i| (-10..=10).map(move |j| (at(i), at(j))));
+        let all = all.chain(dents.iter().map(|d| (d[0], d[1])));
         all.map(|(x, y)| [x * self.size[0] / 2.0, y * self.size[1] / 2.0, self.at(x, y)]).collect()
     }
 
@@ -267,19 +273,20 @@ impl Bore {
         r + deep * (-(around + (z - high).powi(2)) / (w * w)).exp()
     }
 
-    /// `[cos a, sin a, r]` around at one height, at an even number of places.
+    /// `[cos a, sin a, r]` around at one height, at an even number of places, one of them in the dent.
     fn ring(&self, z: f64) -> Vec<V3> {
-        (0..120).map(|i| f64::from(i) * TAU / 120.0).map(|a| [a.cos(), a.sin(), self.at(a, z)]).collect()
+        (0..120).map(|i| self.dent[0] + f64::from(i) * TAU / 120.0).map(|a| [a.cos(), a.sin(), self.at(a, z)]).collect()
     }
 
-    fn heights() -> impl Iterator<Item = f64> {
-        (-6..=6).map(|i| f64::from(i) / 6.0)
+    /// Steps from end to end, and the height of the dent, which can be narrower than a step.
+    fn heights(&self) -> impl Iterator<Item = f64> {
+        (-6..=6).map(|i| f64::from(i) / 6.0).chain([self.dent[1]])
     }
 
     /// The least and the greatest distance of two opposite points, less the nominal diameter.
     fn sizes(&self) -> (f64, f64) {
         let mut out = (f64::INFINITY, f64::NEG_INFINITY);
-        for r in Bore::heights().map(|z| self.ring(z)) {
+        for r in self.heights().map(|z| self.ring(z)) {
             for (p, q) in r.iter().zip(&r[60..]) {
                 out = (out.0.min(p[2] + q[2]), out.1.max(p[2] + q[2]));
             }
@@ -290,21 +297,21 @@ impl Bore {
     /// The zone about the axis of the shape, of the worst section or of the whole.
     fn about(&self, whole: bool) -> f64 {
         if whole {
-            spread(Bore::heights().flat_map(|z| self.ring(z)).map(|p| p[2]))
+            spread(self.heights().flat_map(|z| self.ring(z)).map(|p| p[2]))
         } else {
             let bend = |z: f64, p: &V3| z * z * (self.bend[0] * p[0] + self.bend[1] * p[1]);
             let one = |z: f64| spread(self.ring(z).iter().map(|p| p[2] - bend(z, p)));
-            Bore::heights().map(one).fold(0.0, f64::max)
+            self.heights().map(one).fold(0.0, f64::max)
         }
     }
 
     fn roundness(&self) -> f64 {
         let one = |r: Vec<V3>| least([4.0; 2], |[x, y]| spread(r.iter().map(|p| p[2] - x * p[0] - y * p[1])));
-        Bore::heights().map(|z| one(self.ring(z))).fold(0.0, f64::max)
+        self.heights().map(|z| one(self.ring(z))).fold(0.0, f64::max)
     }
 
     fn cylindricity(&self) -> f64 {
-        let all: Vec<(f64, V3)> = Bore::heights().flat_map(|z| self.ring(z).into_iter().map(move |p| (z, p))).collect();
+        let all: Vec<(f64, V3)> = self.heights().flat_map(|z| self.ring(z).into_iter().map(move |p| (z, p))).collect();
         let off =
             |[x, y, u, v]: [f64; 4]| spread(all.iter().map(|(z, p)| p[2] - (x + u * z) * p[0] - (y + v * z) * p[1]));
         least([4.0; 4], off)
@@ -430,14 +437,32 @@ impl Tally {
     fn line(&self, name: &str) -> String {
         let share = |a: usize, b: usize| if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 };
         format!(
-            "{name:14} {:6} parts | good {:6}, passed {:4.1} % | good by far and well measured {:5}, passed {:4.1} % | bad {:6}, found {:4.1} % | bad by less than U and passed {:4} | false CONFORMS {:4} | false NONCONFORMS {}",
+            "{name:16} {:6} parts | good {:6}, passed {:4.1} % | good by far and well measured {:5}, passed {:4.1} % | bad {:6}, found {:4.1} % | bad by less than U and passed {:4} | false CONFORMS {:4} | false NONCONFORMS {}",
             self.parts, self.good, share(self.good_passed, self.good), self.clear, share(self.clear_passed, self.clear),
             self.bad, share(self.bad_found, self.bad), self.near, self.false_pass, self.false_fail
         )
     }
 }
 
-const NAMES: [&str; 6] = ["flatness", "parallelism", "thickness", "diameter", "roundness", "cylindricity"];
+const NAMES: [&str; 8] =
+    ["flatness", "parallelism", "thickness", "diameter", "roundness", "cylindricity", "perpendicularity", "angularity"];
+
+/// The width in um of the narrowest zone at `angle` to the plane with this normal, for points in mm.
+/// The zone can turn about the normal, and `aside` is square to that and near the way it stands.
+fn at_angle(points: &[V3], normal: V3, angle: f64, aside: V3) -> f64 {
+    let cross = |a: V3, b: V3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let dot = |a: V3, b: V3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: V3| a.map(|x| x / dot(a, a).sqrt());
+    let n = unit(normal);
+    let k = unit(cross(n, aside));
+    let h = cross(k, n);
+    // One step is a tenth of a millirad.
+    least([8.0], |[turn]| {
+        let (s, c) = (turn * 1e-4).sin_cos();
+        let zone = [0, 1, 2].map(|i| angle.cos() * n[i] + angle.sin() * (c * h[i] + s * k[i]));
+        spread(points.iter().map(|p| 1e3 * dot(*p, zone)))
+    })
+}
 
 fn case(d: &mut Dice, kind: usize, wild: bool) -> Case<'static> {
     let u = [0.5, 1.0, 2.0, 4.0][d.whole(0, 3)];
@@ -456,8 +481,8 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case<'static> {
     match kind {
         0 => {
             let (part, p, well) = plate(d, size);
-            let dense = part.dense();
-            let [a, b] = lean(&dense);
+            let [a, b] = lean(&part.dense());
+            let dense = part.dense_and(&[part.dent]);
             let truth = spread(dense.iter().map(|p| p[2] - a * p[0] - b * p[1]));
             let value = flat_zone(&p) * UM;
             let q = place(metres(&p, 0.0));
@@ -474,7 +499,7 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case<'static> {
             let true_lean = lean(&datum.dense());
             let seen_lean = lean(&q);
             let along = |p: &[V3], [a, b]: [f64; 2]| spread(p.iter().map(|p| p[2] - a * p[0] - b * p[1]));
-            let truth = along(&part.dense(), true_lean);
+            let truth = along(&part.dense_and(&[part.dent]), true_lean);
             let value = along(&p, seen_lean) * UM;
             let (x, y) = (place(metres(&p, 25.0)), place(metres(&q, 0.0)));
             let to = Orientation { angle: 0.0, separate: false };
@@ -488,9 +513,45 @@ fn case(d: &mut Dice, kind: usize, wild: bool) -> Case<'static> {
             let limits = (None, Some((near * truth).max(0.1)));
             Case { proof, truth: (0.0, truth), narrowest: None, limits, u, zone: true, well: a && b, name }
         }
+        6 | 7 => {
+            let angle = if kind == 6 { FRAC_PI_2 } else { d.of(0.05, 1.5) };
+            let (part, p, a) = plate(d, size);
+            let other = [d.of(20.0, 100.0), d.of(10.0, 60.0)];
+            let (datum, q, b) = plate(d, other);
+            // The face goes down along `aside`, by the angle; its lines across that are level.
+            let turn = d.of(0.0, TAU);
+            let (aside, across) = ([turn.cos(), turn.sin(), 0.0], [-turn.sin(), turn.cos(), 0.0]);
+            let (sin, cos) = angle.sin_cos();
+            let stand = |p: &[V3]| -> Vec<V3> {
+                let one = |[x, y, h]: V3| {
+                    let along = [0, 1, 2].map(|k| x * across[k] + y * cos * aside[k] + h * 1e-3 * sin * aside[k]);
+                    [along[0], along[1], 60.0 - y * sin + h * 1e-3 * cos]
+                };
+                p.iter().map(|p| one(*p)).collect()
+            };
+            let of = |face: &[V3], datum: &[V3]| {
+                let [a, b] = lean(datum);
+                at_angle(&stand(face), [-a * 1e-3, -b * 1e-3, 1.0], angle, aside)
+            };
+            let truth = of(&part.dense_and(&[part.dent]), &datum.dense());
+            let value = of(&p, &q) * UM;
+            let x = place(stand(&p).iter().map(|p| p.map(|x| x * MM)).collect());
+            let y = place(metres(&q, 0.0));
+            let to = Orientation { angle, separate: false };
+            let proof = conform::orientation(
+                &face("the face", &x, part.stated(wrong)),
+                &face("datum A", &y, datum.stated(1.0)),
+                to,
+                value,
+            );
+            let name = format!("{angle} {turn} {part:?} on {datum:?} {p:?} {q:?}");
+            let limits = (None, Some((near * truth).max(0.1)));
+            Case { proof, truth: (0.0, truth), narrowest: None, limits, u, zone: true, well: a && b, name }
+        }
         2 => {
             let ((low, p, a), (high, q, b)) = (plate(d, size), plate(d, size));
-            let (l, h) = (low.dense(), high.dense());
+            let dents = [low.dent, high.dent];
+            let (l, h) = (low.dense_and(&dents), high.dense_and(&dents));
             let gaps: Vec<f64> = l.iter().zip(&h).map(|(l, h)| h[2] - l[2]).collect();
             let truth = gaps.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), g| (l.min(*g), h.max(*g)));
             let mean = |p: &[V3]| p.iter().map(|p| p[2]).sum::<f64>() / p.len() as f64;
@@ -577,18 +638,18 @@ fn about(d: &mut Dice, (l, h): (f64, f64), near: f64, zero: f64) -> ((Option<f64
     ((low, high), (zero + l, zero + h))
 }
 
-fn search(parts: usize, wild: bool) -> [Tally; 6] {
+fn search(parts: usize, wild: bool) -> [Tally; 8] {
     let threads = 4;
     let one = |t: usize| {
-        let mut tally = [Tally::default(); 6];
+        let mut tally = [Tally::default(); 8];
         let mut d = Dice(0x5eed_0000 + t as u64 + if wild { 1000 } else { 0 });
         for i in 0..parts / threads {
-            let kind = i % 6;
+            let kind = i % 8;
             tally[kind].take(&case(&mut d, kind, wild));
         }
         tally
     };
-    let mut sum = [Tally::default(); 6];
+    let mut sum = [Tally::default(); 8];
     std::thread::scope(|s| {
         let all: Vec<_> = (0..threads).map(|t| s.spawn(move || one(t))).collect();
         for t in all {
@@ -631,7 +692,9 @@ fn parts_beyond_the_assumptions_are_counted() {
     println!("beyond the assumptions: {passed} false CONFORMS among {bad} bad parts");
     for (t, name) in all.iter().zip(NAMES) {
         assert!(
-            t.false_fail == 0 || (["parallelism", "thickness"].contains(&name) && t.false_fail * 200 < t.good),
+            t.false_fail == 0
+                || (["parallelism", "thickness", "perpendicularity", "angularity"].contains(&name)
+                    && t.false_fail * 200 < t.good),
             "{name}: {t:?}"
         );
     }
