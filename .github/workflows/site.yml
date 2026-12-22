@@ -54,8 +54,10 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q dav1d
           decoder="$(command -v dav1d)"
-          cargo run --locked -q -p fid-outreach -- video-edl --package fixtures/outr/video/edl-encoded \
-            --decoder "$decoder" --json | grep -F '"compared":"reduced"'
+          report="$(cargo run --locked -q -p fid-outreach -- video-edl --package fixtures/outr/video/edl-encoded \
+            --decoder "$decoder" --json)"
+          echo "$report"
+          case "$report" in *'"compared":"reduced"'*'"ok":true'*) ;; *) echo "not compared"; exit 1 ;; esac
           for page in site/dist/videos/*/index.html; do
             [ -e "$page" ] || continue
             slug="$(basename "$(dirname "$page")")"
