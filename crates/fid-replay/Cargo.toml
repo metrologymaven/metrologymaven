@@ -27,6 +27,7 @@ fid-registry = { path = "../fid-registry" }
 fid-store = { path = "../fid-store", optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+fid-kci = { path = "../fid-kci" }
 fid-replay = { path = ".", features = ["store", "test-support"] }
 fid-store = { path = "../fid-store" }
 

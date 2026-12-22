@@ -1,13 +1,14 @@
-//! CORE.RPL.RETGT.REBASE, decision D-126: AC-1 to AC-6 and AC-8 on the small world of the fixtures.
+//! CORE.RPL.RETGT.REBASE, decision D-126: AC-1 to AC-6 and AC-8 to AC-12 on the small world of the fixtures.
 #![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, CValue};
 use fid_journal::{
-    build, AiAssistance, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, Field, HeadMove, Manifests,
-    ObservedInput, OutputDigest, PrincipalDraft, PrincipalKind, Promoted, RecordedCall, RecordedSalts, ReplayRecord,
-    Salt, SessionInfo, UpgradeDraft, VerifiedEntry, FIRST_SEQ, GENESIS_PREV,
+    build, AiAssistance, CommandDraft, ConfirmMethod, DraftBody, EntryDraft, EntryTime, EventSource, Field, HeadMove,
+    Manifests, ObservedInput, OutputDigest, OutputValue, PrincipalDraft, PrincipalKind, Promoted, RecordedCall,
+    RecordedSalts, ReplayRecord, Salt, SessionInfo, TaggedDigest, UpgradeDraft, VerifiedEntry, FIRST_SEQ, GENESIS_PREV,
 };
+use fid_kci::AlgorithmId;
 use fid_replay::rebase::{
     rebase, Entries, History, Kept, LeftOut, Limits, RebaseError, RebaseResult, Side, Stop, Taken, Target,
     OTHER_INPUTS, READS_THE_JOURNAL,
@@ -492,6 +493,92 @@ fn ac6_a_cancel_is_seen_at_every_look() {
     assert_eq!(looks, 14);
 }
 
+/// REQ-008: a cancel is seen within 1,024 entries of the target.
+#[test]
+fn ac6_a_cancel_is_seen_on_a_long_target() {
+    let mut j = Journal::default();
+    let mut world = World::new();
+    let fork = j.run(MAIN, &mut world, None, &[valued("demo.add@1", "a", 1.0)]);
+    let source = j.run(AGENT, &mut world.clone(), Some(fork), &[valued("demo.add@1", "b", 1.0)]);
+    let target = j.run(MAIN, &mut world, Some(fork), &vec![valued("demo.set@1", "a", 1.0); 2_100]);
+    let (source, target) = (Side { branch: AGENT, head: Some(source) }, Side { branch: MAIN, head: Some(target) });
+    // One look before anything and one at the target's entries 0, 1,024 and 2,048.
+    for looks in 0..4 {
+        let mut copy = Copy::new(world.clone());
+        let r = rebase(&j.history, &j, source, target, &mut copy, Limits::default(), &After(Cell::new(looks)));
+        assert_eq!(r, Err(RebaseError::Cancelled));
+        assert_eq!(copy.ran, 0);
+    }
+    let looks = Looks(Cell::new(0));
+    rebase(&j.history, &j, source, target, &mut Copy::new(world), Limits::default(), &looks).unwrap();
+    assert_eq!(looks.0.get(), 6);
+}
+
+struct Looks(Cell<usize>);
+
+impl CancelCheck for Looks {
+    fn is_cancelled(&self) -> bool {
+        self.0.set(self.0.get() + 1);
+        false
+    }
+}
+
+/// AC-12: whatever else an entry says of what its command did is part of the result.
+#[test]
+fn ac12_all_that_a_command_did_is_its_result() {
+    fn made(d: &mut EntryDraft) -> &mut CommandDraft {
+        let DraftBody::Command(c) = &mut d.body else { panic!() };
+        c
+    }
+    let changes: [fn(&mut EntryDraft); 5] = [
+        |d| made(d).determinism = Determinism::D1,
+        |d| made(d).algorithms.push(AlgorithmId::parse("fit.plane.gauss@1.0.0").unwrap()),
+        |d| {
+            let digest = made(d).outputs[0].digest;
+            made(d).inputs.push(TaggedDigest { tag: "part".to_string(), digest });
+        },
+        |d| made(d).event_sources = vec![EventSource::BusRelease],
+        |d| {
+            let value = OutputValue { entity: "e".to_string(), quantity: "length".to_string(), value: 1.5 };
+            made(d).replay.as_mut().unwrap().values.push(value);
+        },
+    ];
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut c = case("diverged");
+        c.copy.change = change;
+        let result = c.go().unwrap();
+        assert!(result.conflict.is_none() && result.steps.len() == 6 && result.to_show(), "{i}");
+        assert!(result.steps.iter().all(|s| s.outcome == ReplayOutcome::Divergent && s.before != s.after), "{i}");
+    }
+    // To write out that the handler made every event says nothing new.
+    let mut c = case("diverged");
+    c.copy.change = |d| made(d).event_sources = vec![EventSource::Handler];
+    assert!(!c.go().unwrap().to_show());
+}
+
+/// AC-12: a command whose arguments were chosen after a reading says so.
+#[test]
+fn ac12_a_command_after_a_reading_is_marked() {
+    const READ: fid_canon::Digest = fid_canon::Digest([6; 32]);
+    let mut c = case("diverged");
+    let args = &obj(&valued("demo.add@1", "z", 1.0))["args"].clone();
+    let event = act(&mut c.ours, "demo.add@1", args).unwrap();
+    let with = CommandDraft { consumed_r1: vec![READ], ..command("demo.add@1", args, event) };
+    c.source = c.journal.add(&draft(AGENT, Some(c.source), DraftBody::Command(with)));
+    assert!(matches!(c.go(), Err(RebaseError::Failed(why)) if why.ends_with("consumed_r1")));
+    c.copy = Copy::new(case("diverged").copy.world);
+    c.copy.change = |d| {
+        let DraftBody::Command(c) = &mut d.body else { panic!() };
+        if matches!(&obj(&c.args)["id"], CValue::Str(id) if id == "z") {
+            c.consumed_r1 = vec![READ];
+        }
+    };
+    let result = c.go().unwrap();
+    let marked: Vec<bool> = result.steps.iter().map(|s| s.used_a_reading).collect();
+    assert_eq!(marked, [false, false, false, false, false, false, true]);
+    assert!(result.changed().next().is_none() && result.to_show());
+}
+
 #[test]
 fn a_target_that_stops_or_fails_has_no_result() {
     struct Stops(Stop);
@@ -516,7 +603,7 @@ fn a_target_that_stops_or_fails_has_no_result() {
 #[test]
 fn ac6_what_is_too_much_is_a_limit() {
     let limits = Limits::default();
-    assert_eq!(limits.steps, 10_000);
+    assert_eq!((limits.steps, limits.bytes), (10_000, 256 << 20));
     let mut c = case("diverged");
     let target = Some(c.target);
     assert!(matches!(c.with(target, Limits { steps: 5, ..limits }, &NeverCancel), Err(RebaseError::Limit(_))));
@@ -527,6 +614,25 @@ fn ac6_what_is_too_much_is_a_limit() {
     let mut c = case("diverged");
     assert!(matches!(c.with(target, Limits { bytes: 500, ..limits }, &NeverCancel), Err(RebaseError::Limit(_))));
     assert!(c.copy.ran > 0 && c.copy.ran < 6, "{}", c.copy.ran);
+    // With everything in them.
+    let size = |bytes: usize, change: fn(&mut EntryDraft)| {
+        let mut c = case("diverged");
+        c.copy.change = change;
+        c.with(target, Limits { bytes, ..limits }, &NeverCancel).is_ok()
+    };
+    assert!(size(20_000, |_| {}));
+    assert!(!size(20_000, |d| {
+        let DraftBody::Command(c) = &mut d.body else { panic!() };
+        c.outputs = vec![c.outputs[0].clone(); 200];
+    }));
+    assert!(!size(20_000, |d| {
+        let DraftBody::Command(c) = &mut d.body else { panic!() };
+        c.inputs = vec![TaggedDigest { tag: "part".to_string(), digest: c.outputs[0].digest }; 200];
+    }));
+    assert!(!size(20_000, |d| {
+        let DraftBody::Command(c) = &mut d.body else { panic!() };
+        c.algorithms = vec![AlgorithmId::parse("fit.plane.gauss@1.0.0").unwrap(); 1000];
+    }));
 }
 
 #[test]
@@ -562,7 +668,8 @@ fn a_draft_of_another_command_is_a_failure() {
         let DraftBody::Command(c) = &mut d.body else { panic!() };
         c
     }
-    let changes: [fn(&mut EntryDraft); 15] = [
+    let changes: [fn(&mut EntryDraft); 16] = [
+        |d| made(d).consumed_r1.push(fid_canon::Digest([7; 32])),
         |d| made(d).id.push('x'),
         |d| made(d).major = 2,
         |d| made(d).class = SideEffect::W3,
@@ -593,7 +700,10 @@ fn a_command_that_reads_other_inputs_is_a_conflict() {
         let DraftBody::Command(c) = &mut d.body else { panic!() };
         c.replay.as_mut().unwrap()
     }
-    let changes: [fn(&mut EntryDraft); 4] = [
+    let changes: [fn(&mut EntryDraft); 5] = [
+        |d| {
+            record(d).context.insert("namespace".to_string(), "other".to_string());
+        },
         |d| record(d).observations.clear(),
         |d| {
             let twice = record(d).observations[0].clone();
@@ -722,6 +832,16 @@ fn what_was_undone_on_the_target_is_marked() {
     let r = rebase(&j.history, &j, source, target, &mut copy, Limits::default(), &NeverCancel).unwrap();
     assert_eq!(r.steps.iter().map(|s| s.undone_on_target).collect::<Vec<_>>(), [true, false]);
     assert_eq!(r.ancestor, Some(keep));
+
+    // What was undone on a third branch is no decision of the two.
+    let mut c = case("diverged");
+    let first = c.go().unwrap();
+    let copies = c.journal.take_over("trial/a", &first);
+    c.journal.undo("trial/a", copies, c.target);
+    c.copy = Copy::new(case("diverged").copy.world);
+    let r = c.go().unwrap();
+    assert_eq!(counts(&r), (6, 0, 0, 0));
+    assert!(!r.to_show());
 }
 
 /// D-126 (12): what the branch has undone stays on the target, so the result lists it.
@@ -777,9 +897,14 @@ fn ac8_a_false_copy_is_damage() {
         assert_eq!(c.copy.ran, 0);
     }
     let mut c = case("diverged");
-    let promoted = Some(Promoted { from: canon(&c.source), entry: fid_canon::Digest([8; 32]) });
-    let copy = EntryDraft { promoted, ..draft(MAIN, Some(c.target), DraftBody::Command(add_z())) };
-    assert!(matches!(c.journal.try_add(&copy), Err(RebaseError::Damaged(_))));
+    let nothing = fid_canon::Digest([8; 32]);
+    for promoted in
+        [Promoted { from: canon(&c.source), entry: nothing }, Promoted { from: nothing, entry: canon(&c.source) }]
+    {
+        let promoted = Some(promoted);
+        let copy = EntryDraft { promoted, ..draft(MAIN, Some(c.target), DraftBody::Command(add_z())) };
+        assert!(matches!(c.journal.try_add(&copy), Err(RebaseError::Damaged(_))));
+    }
 }
 
 /// The digest changes with everything that the person has seen, and only with that.
@@ -793,7 +918,8 @@ fn the_digest_covers_the_list() {
     assert_eq!(drafted.digest().unwrap(), digest);
     let other = Digest::from_bytes([1; 32]);
     let name = || "a.b@1".to_string();
-    let changes: [&dyn Fn(&mut RebaseResult); 13] = [
+    let changes: [&dyn Fn(&mut RebaseResult); 14] = [
+        &|r| r.steps[1].used_a_reading = true,
         &|r| r.left_out.push(LeftOut { source_entry: other, command: name() }),
         &|r| r.taken.push(Taken { source_entry: other, on_target: other, command: name() }),
         &|r| r.kept.push(Kept { on_target: other, command: name() }),

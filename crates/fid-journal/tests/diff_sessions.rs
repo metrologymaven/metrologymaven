@@ -79,7 +79,12 @@ fn diff(name: &str, between: Option<(usize, DraftBody)>) -> (BranchDiff, Digest)
     let fork = add("main", Some(head), sets("b"));
     let head = and(1, "main", fork);
     add("main", Some(head), sets("c"));
-    let own = add("trial", Some(fork), sets("d"));
+    // The first entry of a branch names the state that the branch was started from.
+    let head = match &between {
+        Some((3, body)) => add("trial", Some(fork), body.clone()),
+        _ => fork,
+    };
+    let own = add("trial", Some(head), sets("d"));
     let head = and(2, "trial", own);
     add("trial", Some(head), sets("e"));
 
@@ -105,7 +110,7 @@ fn diff(name: &str, between: Option<(usize, DraftBody)>) -> (BranchDiff, Digest)
 fn req001_who_works_on_the_project_does_not_cut_its_history() {
     let ids = |list: &[fid_journal::diff::EntityDelta]| list.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
     let mut cases = vec![("plain".to_string(), None)];
-    for place in 0..3 {
+    for place in 0..4 {
         for (i, body) in who_works().into_iter().enumerate() {
             cases.push((format!("{place}-{i}"), Some((place, body))));
         }

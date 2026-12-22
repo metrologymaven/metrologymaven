@@ -71,11 +71,9 @@ impl CommitRecord<'_> {
         self.header.event_source(index).ok()
     }
 
-    /// The header's `promoted_from`: always `None`, because the commit stage writes no
-    /// promoted copies. CORE.JRN.BR.PROMO must not route promoted copies through
-    /// [`crate::pipeline::Bus::execute`] until `promoted_from` is threaded through.
+    /// The header's `promoted_from`: the head that was promoted, if the entry is a promoted copy (D-126).
     pub fn promoted_from(&self) -> Option<Digest> {
-        None
+        self.header.promoted.map(|p| p.from)
     }
 
     /// The branch head the call was decided against: the head of the entry's branch before

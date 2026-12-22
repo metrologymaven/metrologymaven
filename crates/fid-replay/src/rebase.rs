@@ -17,10 +17,10 @@ use crate::run::CancelCheck;
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_journal::undo::{UndoEntry, UndoTree};
 use fid_journal::{
-    CommandDraft, DraftBody, EntryDraft, EntryHeader, Field, HeaderBody, OutputDigest, RecordedCall, ReplayRecord,
-    VerifiedEntry,
+    CommandDraft, CommandHeader, DraftBody, EntryDraft, EntryHeader, EventSource, Field, HeaderBody, OutputDigest,
+    RecordedCall, ReplayRecord, TaggedDigest, VerifiedEntry, R1_RESULT_TAG,
 };
-use fid_types::{Digest, SideEffect};
+use fid_types::{Determinism, Digest, SideEffect};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -66,8 +66,10 @@ impl History {
         let damaged = |why: String| RebaseError::Damaged(format!("entry {}: {why}", header.seq));
         if let Some(promoted) = &header.promoted {
             let copied = types(&promoted.entry);
-            if self.tree.node(&copied).is_none() {
-                return Err(damaged(format!("it is a copy of {copied}, which is no command before it")));
+            for (what, entry) in [("a copy of", copied), ("from the branch at", types(&promoted.from))] {
+                if self.tree.node(&entry).is_none() {
+                    return Err(damaged(format!("it is {what} {entry}, which is no command before it")));
+                }
             }
             self.origins.insert(types(&header.hash), self.origin(&copied));
         }
@@ -161,12 +163,14 @@ pub struct RebaseStep {
     pub draft: EntryDraft,
     /// `Identical`, or `Divergent` if the command gives something else on the target.
     pub outcome: ReplayOutcome,
-    /// The digest of the events, outputs and decisions on the source branch.
+    /// The digest of what the command did on the source branch (D-126, 10).
     pub before: Digest,
     /// The same on the target.
     pub after: Digest,
     /// Somebody has undone this command, or a copy of it, on the target. The promotion would bring it back.
     pub undone_on_target: bool,
+    /// Its arguments were chosen after a reading of the branch, which the target may answer differently.
+    pub used_a_reading: bool,
 }
 
 /// A command of the branch that changes nothing in the project, so that it has no draft.
@@ -230,10 +234,10 @@ impl RebaseResult {
     }
 
     /// Whether a person has to be told more than that the commands run on the target: a step with another
-    /// result or one that was undone there, or anything in the other lists.
+    /// result, after a reading, or one that was undone there, or anything in the other lists.
     pub fn to_show(&self) -> bool {
         self.changed().next().is_some()
-            || self.steps.iter().any(|s| s.undone_on_target)
+            || self.steps.iter().any(|s| s.undone_on_target || s.used_a_reading)
             || !(self.left_out.is_empty() && self.taken.is_empty() && self.kept.is_empty())
             || self.conflict.is_some()
     }
@@ -249,6 +253,7 @@ impl RebaseResult {
                 ("outcome", text(s.outcome.as_str())),
                 ("source_entry", hash(&s.source_entry)),
                 ("undone_on_target", CValue::Bool(s.undone_on_target)),
+                ("used_a_reading", CValue::Bool(s.used_a_reading)),
             ])
         });
         let left_out = self
@@ -355,16 +360,46 @@ fn digest_of(value: &CValue) -> Result<Digest, RebaseError> {
     Ok(types(&digest_bytes(&canonical(value)?)))
 }
 
-/// The digest of what a command gave.
-fn result_digest(events: &[CValue], outputs: &[OutputDigest], decisions: &[String]) -> Result<Digest, RebaseError> {
-    let outputs = outputs.iter().map(|o| {
-        object(vec![("digest", hash(&types(&o.digest))), ("entity", o.entity.as_deref().map_or(CValue::Null, text))])
-    });
-    digest_of(&object(vec![
-        ("decisions", CValue::Arr(decisions.iter().map(|d| text(d)).collect())),
-        ("events", CValue::Arr(events.to_vec())),
-        ("outputs", CValue::Arr(outputs.collect())),
-    ]))
+/// All that an entry says of what its command did, but for the readings, which come from the caller.
+struct Did<'a> {
+    determinism: Determinism,
+    events: &'a [CValue],
+    /// Empty if the handler made every event.
+    sources: &'a [EventSource],
+    inputs: Vec<&'a TaggedDigest>,
+    outputs: &'a [OutputDigest],
+    algorithms: Vec<String>,
+    record: &'a ReplayRecord,
+}
+
+impl Did<'_> {
+    fn to_value(&self) -> Result<CValue, RebaseError> {
+        let outputs = self.outputs.iter().map(|o| {
+            object(vec![
+                ("digest", hash(&types(&o.digest))),
+                ("entity", o.entity.as_deref().map_or(CValue::Null, text)),
+            ])
+        });
+        let inputs =
+            self.inputs.iter().map(|i| object(vec![("digest", hash(&types(&i.digest))), ("tag", text(&i.tag))]));
+        let sources = if self.sources.iter().all(|s| *s == EventSource::Handler) { &[] } else { self.sources };
+        // Decisions and values; what it read is compared on its own.
+        let given = ReplayRecord {
+            decisions: self.record.decisions.clone(),
+            values: self.record.values.clone(),
+            ..ReplayRecord::default()
+        };
+        let given = given.to_value().map_err(|e| RebaseError::Failed(format!("a replay record: {e}")))?;
+        Ok(object(vec![
+            ("algorithms", CValue::Arr(self.algorithms.iter().map(|a| text(a)).collect())),
+            ("determinism", text(self.determinism.as_str())),
+            ("event_sources", CValue::Arr(sources.iter().map(|s| text(s.as_str())).collect())),
+            ("events", CValue::Arr(self.events.to_vec())),
+            ("given", given),
+            ("inputs", CValue::Arr(inputs.collect())),
+            ("outputs", CValue::Arr(outputs.collect())),
+        ]))
+    }
 }
 
 /// Commands that change nothing in the project and nothing that the target would miss.
@@ -406,12 +441,15 @@ fn record_of(entry: &VerifiedEntry) -> Result<ReplayRecord, RebaseError> {
     ReplayRecord::from_value(record).map_err(|e| refused(format!("has a bad replay record: {e}")))
 }
 
-/// Whether `copy` records the call `call`, as a copy of it does.
-fn same_call(call: &RecordedCall, copy: &VerifiedEntry) -> Result<bool, RebaseError> {
+/// Whether `copy` records the call `call` of `entry`, as a copy of it does.
+fn same_call(entry: &VerifiedEntry, call: &RecordedCall, copy: &VerifiedEntry) -> Result<bool, RebaseError> {
     let hash = types(&copy.header().hash);
     let other = RecordedCall::from_entry(copy)
         .map_err(|e| RebaseError::Refused { entry: hash, why: format!("is on the target and cannot be read: {e}") })?;
-    Ok(other.command == call.command && other.params == call.params && other.seed == call.seed)
+    Ok(other.command == call.command
+        && other.params == call.params
+        && other.seed == call.seed
+        && copy.header().principal.kind == entry.header().principal.kind)
 }
 
 /// What `entry` recorded.
@@ -421,7 +459,44 @@ fn recorded(entry: &VerifiedEntry, record: &ReplayRecord) -> Result<Digest, Reba
     let Some(CValue::Arr(events)) = entry.payload().values.get(&Field::Events) else {
         return Err(refused("has lost its events"));
     };
-    result_digest(events, &command.outputs, &record.decisions)
+    let did = Did {
+        determinism: command.determinism,
+        events,
+        sources: command.event_sources.as_deref().unwrap_or_default(),
+        inputs: command.inputs.iter().filter(|i| i.tag != R1_RESULT_TAG).collect(),
+        outputs: &command.outputs,
+        algorithms: command.algorithms.iter().map(ToString::to_string).collect(),
+        record,
+    };
+    digest_of(&did.to_value()?)
+}
+
+/// The readings that `command` names.
+fn readings(command: &CommandHeader) -> impl Iterator<Item = &fid_canon::Digest> {
+    command.inputs.iter().filter(|i| i.tag == R1_RESULT_TAG).map(|i| &i.digest)
+}
+
+/// What `new`, a command with the replay record `record`, did, and how many bytes `draft` takes.
+fn drafted(draft: &EntryDraft, new: &CommandDraft, record: &ReplayRecord) -> Result<(Digest, usize), RebaseError> {
+    let did = Did {
+        determinism: new.determinism,
+        events: &new.events,
+        sources: &new.event_sources,
+        inputs: new.inputs.iter().collect(),
+        outputs: &new.outputs,
+        algorithms: new.algorithms.iter().map(ToString::to_string).collect(),
+        record,
+    };
+    let did = canonical(&did.to_value()?)?;
+    let read = record.to_value().map_err(|e| RebaseError::Failed(format!("a replay record: {e}")))?;
+    let mut bytes = did.len().saturating_add(draft.reason.as_ref().map_or(0, String::len));
+    let on_behalf_of = draft.principal.on_behalf_of.as_ref();
+    for value in [&new.args, &read, &draft.principal.identity].into_iter().chain(on_behalf_of) {
+        bytes = bytes.saturating_add(canonical(value)?.len());
+    }
+    // As a text of the header.
+    bytes = bytes.saturating_add(new.consumed_r1.len().saturating_mul(71));
+    Ok((types(&digest_bytes(&did)), bytes))
 }
 
 /// What is wrong with a draft.
@@ -432,8 +507,12 @@ enum Unfit {
     Inputs,
 }
 
-/// The command of `draft`, if it is that of `entry` with the recorded inputs.
-fn made<'a>(draft: &'a EntryDraft, entry: &VerifiedEntry, record: &ReplayRecord) -> Result<&'a CommandDraft, Unfit> {
+/// The command of `draft` and its replay record, if it is that of `entry` with the recorded inputs.
+fn made<'a>(
+    draft: &'a EntryDraft,
+    entry: &VerifiedEntry,
+    record: &ReplayRecord,
+) -> Result<(&'a CommandDraft, &'a ReplayRecord), Unfit> {
     let header = entry.header();
     let (DraftBody::Command(new), HeaderBody::Command(old)) = (&draft.body, &header.body) else {
         return Err(Unfit::Other("kind"));
@@ -448,6 +527,7 @@ fn made<'a>(draft: &'a EntryDraft, entry: &VerifiedEntry, record: &ReplayRecord)
     let checks = [
         ("command", new.id == old.id && new.major == old.major && new.class == old.class),
         ("seed", new.seed == old.seed),
+        ("consumed_r1", new.consumed_r1.iter().eq(readings(old))),
         ("arguments", same(Some(&new.args), Field::Args)),
         ("principal", draft.principal.kind == header.principal.kind),
         ("identity", same(Some(&draft.principal.identity), Field::Identity)),
@@ -464,8 +544,12 @@ fn made<'a>(draft: &'a EntryDraft, entry: &VerifiedEntry, record: &ReplayRecord)
     }
     match &new.replay {
         None => Err(Unfit::Other("replay record")),
-        Some(read) if !read.gaps.is_empty() || read.observations != record.observations => Err(Unfit::Inputs),
-        Some(_) => Ok(new),
+        Some(read)
+            if !read.gaps.is_empty() || read.observations != record.observations || read.context != record.context =>
+        {
+            Err(Unfit::Inputs)
+        }
+        Some(read) => Ok((new, read)),
     }
 }
 
@@ -494,7 +578,10 @@ pub fn rebase(
     let shared = ours.iter().zip(&theirs).take_while(|(a, b)| a == b).count();
     let (common, way) = ours.split_at(shared);
     if way.len() > limits.steps {
-        return Err(RebaseError::Limit(format!("the branch has more than {} commands of its own", limits.steps)));
+        return Err(RebaseError::Limit(format!(
+            "the branch has more than {} commands since the ancestor, with those that the target has taken over",
+            limits.steps
+        )));
     }
     let read = |entry: &Digest| {
         look()?;
@@ -536,9 +623,10 @@ pub fn rebase(
     // The entries are read again for the run, so that only the drafts are in memory.
     let mut taken = BTreeMap::new();
     for hash in way {
-        let Some(call) = call_of(&read(hash)?)? else { continue };
+        let entry = read(hash)?;
+        let Some(call) = call_of(&entry)? else { continue };
         if let Some(on_target) = there.get(&history.origin(hash)) {
-            if !same_call(&call, &read(on_target)?)? {
+            if !same_call(&entry, &call, &read(on_target)?)? {
                 let why = format!("entry {on_target} is no copy of {hash}, although it says so");
                 return Err(RebaseError::Damaged(why));
             }
@@ -567,42 +655,49 @@ pub fn rebase(
         } else {
             on_target.run(&entry, &call, cancel)
         };
-        let fits = |draft: EntryDraft| match made(&draft, &entry, &record) {
-            Ok(_) => Ok(draft),
-            Err(Unfit::Inputs) => Err(Stop::Conflict {
-                code: OTHER_INPUTS.to_string(),
-                why: "the command read other inputs on the target than were recorded".to_string(),
-            }),
-            Err(Unfit::Other(what)) => Err(Stop::Failed(format!("the draft for {hash} has another {what}"))),
-        };
-        let draft = match run.and_then(fits) {
-            Ok(draft) => draft,
+        let (draft, after, size) = match run.map(|draft| {
+            let sized = made(&draft, &entry, &record).map(|(new, read)| drafted(&draft, new, read));
+            (draft, sized)
+        }) {
+            Ok((draft, Ok(sized))) => {
+                let (after, size) = sized?;
+                (draft, after, size)
+            }
+            Ok((_, Err(Unfit::Other(what)))) => {
+                return Err(RebaseError::Failed(format!("the draft for {hash} has another {what}")));
+            }
             Err(Stop::Cancelled) => return Err(RebaseError::Cancelled),
             Err(Stop::Failed(why)) => return Err(RebaseError::Failed(why)),
-            Err(Stop::Conflict { code, why }) => {
+            stopped @ (Ok((_, Err(Unfit::Inputs))) | Err(Stop::Conflict { .. })) => {
+                let (code, why) = match stopped {
+                    Err(Stop::Conflict { code, why }) => (code, why),
+                    _ => {
+                        let why = "the command read other inputs on the target than were recorded".to_string();
+                        (OTHER_INPUTS.to_string(), why)
+                    }
+                };
                 let step = result.steps.len() + 1;
                 result.conflict = Some(Conflict { step, source_entry: *hash, command, code, why });
                 return Ok(result);
             }
         };
-        let DraftBody::Command(new) = &draft.body else {
-            return Err(RebaseError::Failed(format!("the draft for {hash} is no command")));
-        };
-        let decisions = new.replay.as_ref().map(|r| r.decisions.as_slice()).unwrap_or_default();
-        let after = result_digest(&new.events, &new.outputs, decisions)?;
         let outcome = if before == after { ReplayOutcome::Identical } else { ReplayOutcome::Divergent };
-        for value in [&new.args, &CValue::Arr(new.events.clone())] {
-            bytes = bytes.saturating_add(canonical(value)?.len());
-        }
-        if let Some(record) = &new.replay {
-            let value = record.to_value().map_err(|e| RebaseError::Failed(format!("a replay record: {e}")))?;
-            bytes = bytes.saturating_add(canonical(&value)?.len());
-        }
+        bytes = bytes.saturating_add(size);
         if bytes > limits.bytes {
             return Err(RebaseError::Limit(format!("the new entries take more than {} bytes", limits.bytes)));
         }
+        let used_a_reading = matches!(&entry.header().body, HeaderBody::Command(c) if readings(c).next().is_some());
         let undone_on_target = undone_there.contains(&history.origin(hash));
-        result.steps.push(RebaseStep { source_entry: *hash, command, draft, outcome, before, after, undone_on_target });
+        result.steps.push(RebaseStep {
+            source_entry: *hash,
+            command,
+            draft,
+            outcome,
+            before,
+            after,
+            undone_on_target,
+            used_a_reading,
+        });
     }
     Ok(result)
 }
