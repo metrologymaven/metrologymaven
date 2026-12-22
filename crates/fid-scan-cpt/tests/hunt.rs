@@ -8,7 +8,8 @@
 //! smallest of all readings of a deviation, so a place counts as bad only when every reading is out.
 //! Everything after the scan goes through the commands and the evaluation of points itself.
 //!
-//! `HUNT_SEED`, `HUNT_ROUNDS` and `HUNT_KIND` choose what the long run looks at.
+//! `HUNT_SEED`, `HUNT_ROUNDS` and `HUNT_KIND` choose what the long run looks at, and
+//! `HUNT_FROM` the first kind of several.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "../../fid-scan-cmd/tests/synth/mod.rs"]
 mod synth;
@@ -353,7 +354,7 @@ fn above(profile: &Profile, x: f64, up: bool) -> Option<V3> {
     best.map(|z| [x, 0., z])
 }
 
-const KINDS: [&str; 24] = [
+const KINDS: [&str; 29] = [
     "pinhole over table",
     "perforated sheet over table",
     "crack over table",
@@ -378,7 +379,20 @@ const KINDS: [&str; 24] = [
     "dome with pits",
     "bumps and pits in a step",
     "two passes that do not fit",
+    // Added later, at the end, so that the parts of the kinds above stay the same.
+    "pose off within its uncertainty",
+    "pose off beyond its uncertainty",
+    "a part that fits two ways",
+    "second scan registered here",
+    "corners and ribs from two scanners",
 ];
+const WITHIN: usize = 24;
+const BEYOND: usize = 25;
+const TWO_WAYS: usize = 26;
+const REGISTERED: usize = 27;
+const TWO_SCANNERS: usize = 28;
+/// The noise of the worse one of two scanners.
+const WORSE: f64 = 0.02;
 
 /// Places of `profile` near (x, y) on its upper side.
 fn around(profile: &Profile, half: f64, x: f64, y: f64, wide: f64, count: usize, dice: &mut Dice) -> Vec<(V3, V3)> {
@@ -603,6 +617,40 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
             }
             (rect(w, t), None)
         }
+        "pose off within its uncertainty"
+        | "pose off beyond its uncertainty"
+        | "a part that fits two ways"
+        | "second scan registered here" => {
+            let t = dice.between(0.8, 4.);
+            for _ in 0..4 {
+                let r = small(dice).max(1.5 * limit);
+                let (x, y) = (dice.between(-3.5, 3.5), dice.between(-3.8, 3.8));
+                spots.push([x, y, 0.6 * r]);
+                cut.push(Body::Rod([x, y, 0.], up, r, dice.between(1.5, 6.) * limit));
+            }
+            // Or the whole upper side is off, and nothing else is: a wrong pose can hide that.
+            let off = if good || kind == TWO_WAYS || dice.chance(0.5) { 0. } else { limit * dice.between(1.1, 2.) };
+            if off > 0. {
+                cut.clear();
+            }
+            (rect(4.5, t), Some(vec![vec![[-4.5, -t], [4.5, -t], [4.5, -off], [-4.5, -off]]]))
+        }
+        "corners and ribs from two scanners" => {
+            let (w, h) = (dice.between(0.2, 0.8), dice.between(1., 4.));
+            for k in 0..6 {
+                let r = small(dice).max(1.5 * limit);
+                // Every second one is where the upper side, a flank and the end of the rib meet.
+                let (x, y) = if k % 2 == 0 {
+                    (dice.of(&[-1., 1.]) * w, dice.of(&[-1., 1.]) * half)
+                } else {
+                    (dice.between(-1., 1.) * w, dice.between(-4., 4.))
+                };
+                spots.push([0.8 * x, y - 0.3 * r * y.signum(), 0.6 * r]);
+                cut.push(Body::Brick([x, y, 0.], [r, r, dice.between(1.5, 10.) * limit], 0., dice.between(0., 1.5)));
+            }
+            let low = -h - 1.5;
+            (vec![vec![[-4.5, low], [4.5, low], [4.5, -h], [w, -h], [w, 0.], [-w, 0.], [-w, -h], [-4.5, -h]]], None)
+        }
         _ => {
             let (r, t) = (dice.between(5., 12.), dice.between(0.6, 3.));
             let arc = |r: f64| {
@@ -627,7 +675,10 @@ fn case(kind: usize, good: bool, step: f64, limit: f64, dice: &mut Dice) -> Case
     if good {
         (cut, added) = (Vec::new(), Vec::new());
         spots = (0..10).map(|_| [dice.between(-4.2, 4.2), dice.between(-4.2, 4.2), 0.2]).collect();
-        if matches!(KINDS[kind], "broken rib" | "deep pits in a rib and a wide angle") {
+        if matches!(
+            KINDS[kind],
+            "broken rib" | "deep pits in a rib and a wide angle" | "corners and ribs from two scanners"
+        ) {
             spots.iter_mut().for_each(|s| *s = [0.1 * s[0] * limit, s[1], 0.1 * limit]);
         }
     }
@@ -695,6 +746,21 @@ fn turned(m: &[V3; 3], q: V3) -> V3 {
     m.map(|r| dot(r, q))
 }
 
+/// A small motion that moves no point of a part by more than `most`.
+fn nudge(most: f64, dice: &mut Dice) -> ([V3; 3], V3) {
+    let axis = unit([dice.normal(), dice.normal(), dice.normal()]);
+    // The corners are up to 8 mm from the middle.
+    let (s, c) = (0.5 * most / 8. * dice.between(-1., 1.)).sin_cos();
+    let [x, y, z] = axis;
+    let k = 1. - c;
+    let m = [
+        [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+        [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+        [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+    ];
+    (m, unit([dice.normal(), dice.normal(), dice.normal()]).map(|v| 0.5 * most * v))
+}
+
 struct Setting {
     kind: usize,
     good: bool,
@@ -722,9 +788,18 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
     let sigma = c.sigma.unwrap_or_else(|| Box::new(move |_| noise));
 
     // Often a part is seen from above and below only, and then no wall of an opening is.
-    let views = if dice.chance(0.5) { &c.views[..2] } else { &c.views[..] };
-    let mut seen: Vec<View> =
-        views.iter().map(|w| look(&c.solid, c.table, *w, step, set.lay, &sigma, &mut dice)).collect();
+    let views = if dice.chance(0.5) && set.kind != REGISTERED { &c.views[..2] } else { &c.views[..] };
+    let worse: Sigma = Box::new(|_| WORSE);
+    let mut seen: Vec<View> = (views.iter().enumerate())
+        .map(|(k, w)| {
+            let sigma = if set.kind == TWO_SCANNERS && k % 2 == 1 { &worse } else { &sigma };
+            look(&c.solid, c.table, *w, step, set.lay, sigma, &mut dice)
+        })
+        .collect();
+    if set.kind == TWO_SCANNERS {
+        // The worse scanner sees the upper side as well.
+        seen.push(look(&c.solid, c.table, [0.3, 0.2, 1.], step, set.lay, &worse, &mut dice));
+    }
     if KINDS[set.kind] == "two passes that do not fit" && !set.good {
         let off = 0.5 * limit * dice.between(0.3, 0.9);
         let mut again = look(&c.solid, c.table, c.views[0], step, set.lay, &sigma, &mut dice);
@@ -760,6 +835,47 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         cli(p, &format!("cloud merge-clouds --clouds {}", names.join(" "))).unwrap().0[0]
     };
     let actual = match FORMS[set.form] {
+        _ if set.kind == REGISTERED => {
+            // The first scan is in the frame of the nominal; the second one was moved and is registered to it.
+            // Both see the upper side and two flanks, which fix the pose.
+            let mut scans: [Vec<Hit>; 2] = [Vec::new(), Vec::new()];
+            for (k, v) in seen.iter().enumerate() {
+                scans[k % 2].extend(v.hits.iter().copied());
+            }
+            for w in c.views.iter().step_by(2) {
+                scans[1].extend(look(&c.solid, c.table, *w, step, set.lay, &sigma, &mut dice).hits);
+            }
+            let (m, shift) = nudge(0.2, &mut dice);
+            for (k, hits) in scans.iter().enumerate() {
+                let moved = |q: V3| if k == 1 { add(turned(&m, q), shift, 1.) } else { q };
+                let at: Vec<V3> = hits.iter().map(|h| moved(put(h.at)).map(|x| x * MM)).collect();
+                let normals: Vec<V3> = hits.iter().map(|h| tilt(h.normal, &mut dice)).collect();
+                let normals: Vec<V3> = normals.iter().map(|n| if k == 1 { turned(&m, *n) } else { *n }).collect();
+                p.elements.insert(id(20 + k as u128), oriented(&at, &normals));
+            }
+            let settled = if dice.chance(0.5) { "" } else { " --accept-not-converged" };
+            let line = format!("cloud register-pair --moving {} --fixed {}", id(21), id(20));
+            let made = run(&mut p, format!("{line} --metric point_to_plane --max-samples 2000{settled}"));
+            if std::env::var("HUNT_ONE").is_ok() {
+                println!("{made:?}");
+            }
+            let Ok(made) = made else {
+                *reasons.entry("refused".into()).or_default() += c.places.len();
+                return Tally::default();
+            };
+            if made.len() < 2 {
+                *reasons.entry("refused".into()).or_default() += c.places.len();
+                return Tally::default();
+            }
+            let both = merge(&mut p, &made);
+            if set.form % 2 == 0 {
+                both
+            } else {
+                let cell = 2.2 * step * MM;
+                let line = format!("mesh polygonize-cloud --cloud {both} --resolution {cell} --max-gap {}", 2. * cell);
+                run(&mut p, format!("{line} --max-deviation 5mm")).unwrap_or(vec![both])[0]
+            }
+        }
         "files with normals, merged" | "scanner positions, merged" => {
             for v in &seen {
                 key += 1;
@@ -814,7 +930,7 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         }
     };
     let mut aligned = String::new();
-    if matches!(set.form, 0 | 7) && dice.chance(0.3) {
+    if set.kind < WITHIN && matches!(set.form, 0 | 7) && dice.chance(0.3) {
         // The scan in a frame of its own, with the pose that puts it onto the nominal.
         let m = rotation(&mut dice);
         let shift = [0.01, -0.02, 0.005];
@@ -838,6 +954,23 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         aligned = format!(" --alignment {}", id(3));
     }
 
+    // What the person declares, and by how much the pose is really off.
+    let mut declared = 0.001;
+    if matches!(set.kind, WITHIN | BEYOND | TWO_WAYS) {
+        let (m, shift) = if set.kind == TWO_WAYS {
+            // Half a turn about the normal of the plate puts it onto itself.
+            let axis = put([0., 0., 1.]);
+            let half_turn = |i: usize, j: usize| 2. * axis[i] * axis[j] - f64::from(u8::from(i == j));
+            ([0, 1, 2].map(|i| [0, 1, 2].map(|j| half_turn(i, j))), [0.; 3])
+        } else {
+            declared = limit * dice.between(0.1, 0.4);
+            let part = if set.kind == WITHIN { dice.between(0.3, 1.) } else { dice.between(2., 4.) };
+            nudge(declared * part, &mut dice)
+        };
+        let pose = Rigid::new(m, shift.map(|x| x * MM)).unwrap();
+        p.elements.insert(id(3), Element::Alignment { from: FRAME, to: FRAME, pose });
+        aligned = format!(" --alignment {}", id(3));
+    }
     let mut w = World::new(p);
     let mut asked = Vec::new();
     for (at, normal) in &c.places {
@@ -847,7 +980,7 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         // A place on an edge has no normal; the program refuses it.
         let Ok(out) = w.run(&line) else { continue };
         let name = string(&list(field(&out, "outputs"))[0]).to_owned();
-        w.declare(&name, 1e-6);
+        w.declare(&name, declared * MM);
         asked.push((name, *at, *normal));
     }
     let mut t = Tally::default();
@@ -864,11 +997,17 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         let off = c.solid.distance(*at);
         // Outside the material some is missing.
         let allowed = if off > 0. { -lower } else { upper };
-        let most = sigma(*at).max(noise);
-        let bad = off.abs() > allowed + 4. * most + 0.002;
+        let most = if set.kind == TWO_SCANNERS { WORSE } else { sigma(*at).max(noise) };
+        let pose = if set.kind == WITHIN { declared } else { 0. };
+        let bad = off.abs() > allowed + pose + 4. * most + 0.002;
         let called_good = string(field(row, "decision")) == "CONFORMS";
         if set.good && !bad {
             note(set, &c.nominal, c.half, radius, (*at, *normal), row, [lower, upper], reasons);
+        }
+        if bad && set.kind >= WITHIN {
+            let why = if let fid_canon::CValue::Str(s) = field(row, "reason") { s.as_str() } else { "decided" };
+            let said = string(field(row, "decision"));
+            *reasons.entry(format!("bad {} | {said} {why}", KINDS[set.kind])).or_default() += 1;
         }
         if bad {
             t.bad += 1;
@@ -1010,9 +1149,10 @@ fn lay_of(seed: u64) -> Lay {
 /// Rounds of every kind in every form on several threads: what was found by kind and by form.
 fn hunt(seed: u64, rounds: u64, good: bool, show: bool) -> [Vec<Tally>; 3] {
     let only = std::env::var("HUNT_KIND").ok().and_then(|v| v.parse::<usize>().ok());
+    let from = chosen("HUNT_FROM", 0) as usize;
     let jobs: Vec<(usize, usize, u64)> = (0..rounds)
         .flat_map(|r| (0..KINDS.len()).flat_map(move |k| (0..FORMS.len()).map(move |f| (k, f, r))))
-        .filter(|(k, _, _)| only.is_none_or(|o| o == *k))
+        .filter(|(k, _, _)| only.is_none_or(|o| o == *k) && *k >= from)
         .collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let sums = std::sync::Mutex::new([KINDS.len(), FORMS.len(), LAYS.len()].map(|n| vec![Tally::default(); n]));
