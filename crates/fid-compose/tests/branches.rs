@@ -137,8 +137,12 @@ fn damage(dir: &std::path::Path) {
     let file = dir.join("project.db");
     let mut bytes = std::fs::read(&file).unwrap();
     let (old, new) = (br#""seq":"1""#, br#""seq":"7""#);
-    let at = bytes.windows(old.len()).position(|w| w == old).expect("the header of the first entry");
-    bytes[at..at + new.len()].copy_from_slice(new);
+    let found: Vec<usize> = (0..=bytes.len() - old.len()).filter(|&i| bytes[i..].starts_with(old)).collect();
+    assert!(!found.is_empty(), "the header of the first entry");
+    // SQLite can leave an old copy of a row in the free part of a page, so all of them change.
+    for at in found {
+        bytes[at..at + new.len()].copy_from_slice(new);
+    }
     std::fs::write(&file, bytes).unwrap();
 }
 

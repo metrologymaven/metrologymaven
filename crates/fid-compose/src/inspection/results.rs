@@ -95,7 +95,10 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
             }
         }
     }
-    let mut ids = Recording::new(SystemSource);
+    if matches!(cmd, REGISTER | fid_catalog::index::COMMAND) {
+        crate::observe::gap(crate::observe::OTHER_PROJECTS)?;
+    }
+    let mut ids = Recording::new(crate::observe::ids());
     let value = send(&mut commands, cmd, args, actor, &mut ids)?;
     let events = if cmd == query::COMMAND || (cmd == REGISTER && text(&value, "status") == Some("already_registered")) {
         vec![]

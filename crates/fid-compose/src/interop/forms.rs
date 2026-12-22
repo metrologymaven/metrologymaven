@@ -151,13 +151,16 @@ pub(super) fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerC
         fid_io_res::csv::xlsx::register(&mut formats).map_err(|_| failure("workbook detector"))?;
         let reg = fid_mig::src::reg::embedded().map_err(|_| failure("source register"))?;
         let io = map::Inputs { roots: &roots, formats: &formats, register: &reg };
+        let handles: Vec<&str> = [Some(form.as_str()), bindings.as_deref()].into_iter().flatten().collect();
+        let files = host.files(&roots, Principal::Script, &handles, dry)?;
         let (v, r) = store.import_form(&io, &caller, p).map_err(refused)?;
+        files.unchanged()?;
         return save(&store, &v, id, Some(r));
     }
     let version = versions.get(text(args, "template")?).ok_or_else(|| missing("template_not_found"))?;
     if id == adopt::COMMAND {
         let digest = Digest::parse(text(args, "expected_digest")?).map_err(bad)?;
-        let adopted = store.adopt_form_map(&caller, version, &digest, &crate::host_time().utc).map_err(refused)?;
+        let adopted = store.adopt_form_map(&caller, version, &digest, &observe::utc_now()?).map_err(refused)?;
         return save(&store, &adopted, id, None);
     }
     let head = Digest::from_bytes(view.head().0);
@@ -182,12 +185,14 @@ pub(super) fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerC
     let target = text(args, "target")?;
     file(&host.roots, ctx, &host.def, "target", target)?;
     let opts = fill::Fill::from_target(&form, target, flag("allow_truncate"), flag("release")).map_err(refused)?;
+    let files = host.files(&roots, Principal::Script, &[form.as_str()], dry)?;
     let (result, pending) = if dry {
         (store.render_fill(&roots, version, &run, opts).map_err(refused)?.2, None)
     } else {
         let plan = store.prepare_fill(&roots, version, &run, opts).map_err(refused)?;
         (plan.result.clone(), Some(plan))
     };
+    files.unchanged()?;
     let event = Event::new(EventType::new(id)?, result.clone());
     let mut out = HandlerOutcome::with_result(vec![event], Some(result));
     if let Some(plan) = pending {

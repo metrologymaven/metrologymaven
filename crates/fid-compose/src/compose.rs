@@ -27,6 +27,7 @@
 //! project is deterministic in content.
 
 use crate::reads::Commands;
+use crate::session::{Opening, UpgradeAppend};
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
     NO_PROJECT_OPEN,
@@ -35,11 +36,11 @@ use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, Precondit
 use fid_bus::handler::{EntityId, EntityRef, Event, HandlerCtx, HandlerSet, SettingKey, StateView};
 use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
-    RecordJournal, StagedFold, Watch,
+    RecordJournal, SessionStart, StagedFold, Watch,
 };
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
-use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
+use fid_bus::principal::{Channel, UpgradeClock, UpgradeContext};
 use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
@@ -53,8 +54,8 @@ use fid_journal::stream::{format_utc, ActivityLog, ActivityLogConfig, Streams};
 use fid_journal::undo::{head_path, undo_store, UndoError, UndoTree, HEAD_MOVED};
 use fid_journal::verify::{list_store, verify_store, ListPage, ListQuery, ReadError, VerifyOptions, VerifyReport};
 use fid_journal::{
-    parse_digest, replay_branches_store, AppendRequest, EntryDraft, EntryHash, EntryTime, HeaderBody, Journal,
-    Manifests, OutputDigest, GENESIS_PREV,
+    parse_digest, replay_branches_store, AppendRequest, EntryHash, EntryTime, HeaderBody, Journal, Manifests,
+    OutputDigest, GENESIS_PREV,
 };
 use fid_journal_cmd::{undo_bus_error, BranchSource, DiffSource, HistorySource, UndoSource};
 use fid_project::id::{uuid_v7, ObservationSource, SystemSource};
@@ -269,6 +270,7 @@ impl Composition {
         let manifest_digest = Digest(manifest.digest().to_bytes());
         let free = FreeParts {
             displays: Default::default(),
+            host_inspection: false,
             inspection: Arc::default(),
             catalog_path: None,
             project_root: None,
@@ -321,7 +323,7 @@ impl Composition {
             scan: None,
             tree: None,
             geometry: Arc::new(GeometryState::new(namespace)),
-            ids: Arc::new(Mutex::new(SystemSource)),
+            ids: crate::observe::source(),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
@@ -377,6 +379,7 @@ impl Composition {
     /// Supply the immutable, approved inspection inputs for this project.
     pub fn with_inspection(mut self, inputs: crate::inspection::Inputs) -> Self {
         self.free.inspection = Arc::new(inputs);
+        self.free.host_inspection = true;
         self
     }
 
@@ -406,6 +409,18 @@ impl Composition {
         Ok(set)
     }
 
+    /// The inputs of every handler that this composition's host supplied and no entry holds.
+    fn host_gaps(&self) -> Vec<&'static str> {
+        [
+            (self.geometry_loader.is_some(), crate::observe::HOST_GEOMETRY),
+            (self.scan_loader.is_some(), crate::observe::HOST_SCAN),
+            (!self.free.viewport.viewports.is_empty(), crate::observe::HOST_VIEWPORTS),
+        ]
+        .into_iter()
+        .filter_map(|(supplied, name)| supplied.then_some(name))
+        .collect()
+    }
+
     /// The handlers of a project bus: the sources' registrations for `parts`, then one
     /// [`Unwired`] stub per unwired major (REQ-002, REQ-003). An unwired entry that is not a
     /// major of the manifest, or that has a handler, is `internal/invariant_violated`.
@@ -419,6 +434,7 @@ impl Composition {
                 self.defs.get(id).ok_or_else(|| invariant(&format!("UNWIRED names {id}, not in the manifest")))?;
             set.register(def.clone(), Box::new(Unwired(id.clone())))?;
         }
+        crate::observe::watch(&mut set, &self.host_gaps());
         Ok(set)
     }
 
@@ -431,6 +447,7 @@ impl Composition {
                 set.register(def.clone(), Box::new(NoProject))?;
             }
         }
+        crate::observe::watch(&mut set, &[]);
         Ok(set)
     }
 
@@ -510,6 +527,7 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
+        let mut opening = None;
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -518,8 +536,10 @@ impl Composition {
                         branch: WORKING_BRANCH.to_string(),
                         manifests: self.manifests,
                     };
+                    let start = Arc::new(Opening::new(Arc::clone(&journal), self.manifests)?);
                     let upgrades =
-                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(&journal))), ctx);
+                        UpgradeJournal::new(JournalId::fresh()?, Box::new(UpgradeAppend(Arc::clone(&start))), ctx);
+                    opening = Some(start);
                     let record: Arc<dyn RecordJournal> = journal.clone();
                     (record, Some(upgrades), ProjectHold::Writable(journal))
                 }
@@ -553,7 +573,7 @@ impl Composition {
                     Ok(Arc::clone(&cell.held.tree))
                 })
             }),
-            ids: Arc::new(Mutex::new(SystemSource)),
+            ids: crate::observe::source(),
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::clone(&history) as Arc<dyn BranchSource>,
             diffs: Arc::clone(&history) as Arc<dyn DiffSource>,
@@ -571,9 +591,16 @@ impl Composition {
             namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
+        bus.set_replay_context([("namespace".to_string(), namespace.to_string())].into());
+        if let Some(opening) = &opening {
+            bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
+        }
         let parts: Arc<dyn CallParts> = state;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        Ok(ComposedProject { bus: Arc::clone(&bus), guard: ProjectGuard { bus: Some(bus), hold: Some(guard) } })
+        Ok(ComposedProject {
+            bus: Arc::clone(&bus),
+            guard: ProjectGuard { bus: Some(bus), hold: Some(guard), opening },
+        })
     }
 }
 
@@ -681,6 +708,8 @@ impl ProjectHold {
 pub struct ProjectGuard {
     bus: Option<Arc<LocalBus>>,
     hold: Option<ProjectHold>,
+    /// The journal session of a project open for writing, until its checkpoint is taken.
+    opening: Option<Arc<Opening>>,
 }
 
 impl fmt::Debug for ProjectGuard {
@@ -707,8 +736,27 @@ impl ProjectGuard {
     }
 }
 
+impl ProjectGuard {
+    /// Closes the project and returns the `close` checkpoint of its journal, `None` if this
+    /// session appended nothing (D-077). Close every port of the bus first: what one appends
+    /// after this is in no checkpoint.
+    pub fn close(mut self) -> Result<Option<fid_journal::Checkpoint>, crate::HostError> {
+        self.checkpoint()
+    }
+
+    fn checkpoint(&mut self) -> Result<Option<fid_journal::Checkpoint>, crate::HostError> {
+        match self.opening.take() {
+            Some(opening) => opening.close().map_err(|e| crate::HostError::from_journal(&e)),
+            None => Ok(None),
+        }
+    }
+}
+
 impl Drop for ProjectGuard {
     fn drop(&mut self) {
+        // Nobody hears of a failure here. The journal then ends without a checkpoint for its
+        // last entry, as after a crash, which is what a reader of it finds (D-077).
+        let _ = self.checkpoint();
         // The bus first (it holds the journal), then the project.
         self.bus = None;
         self.hold = None;
@@ -1451,15 +1499,6 @@ impl Drop for StagedState<'_> {
 }
 
 // ------------------------------------------------------------------ journals
-
-/// Appends `principal_upgrade` entries to a writable project's Record Journal.
-struct UpgradeAppend(Arc<Journal>);
-
-impl JournalAppend for UpgradeAppend {
-    fn append(&mut self, draft: &EntryDraft) -> Result<(), BusError> {
-        self.0.append(AppendRequest::new(draft.clone())).map(|_| ()).map_err(|e| journal_error(&e))
-    }
-}
 
 /// The Record Journal of a project opened read-only: reads its tail and heads, refuses every
 /// append with `precondition/project_locked`.

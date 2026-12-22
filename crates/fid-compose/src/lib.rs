@@ -27,11 +27,13 @@ mod compose;
 mod host;
 pub mod inspection;
 mod interop;
+pub mod observe;
 pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
 pub mod scan;
+mod session;
 mod sources;
 mod views;
 

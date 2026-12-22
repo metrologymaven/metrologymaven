@@ -124,8 +124,8 @@ pub(super) fn plan(
         .collect::<Vec<_>>();
     // The export event journals this exact UTC with its writer options. The
     // bus independently timestamps the later append under its commit lock.
-    let time = crate::host_time();
-    stepw::export_plan(&geometry_state.frames, &available, &time.utc, value).map_err(|e| match e.element {
+    let now = crate::observe::utc_now()?;
+    stepw::export_plan(&geometry_state.frames, &available, &now, value).map_err(|e| match e.element {
         Some(id) => bad(format!("{} {id}", e.code)),
         None => bad(e.code),
     })

@@ -127,11 +127,15 @@ fn headless_the_history_as_typed() {
     run(&["project", "create-group", "--name", "Datums"]);
     run(&["project", "create-part", "--label", "P"]);
     let report = run(&["journal", "verify-chain"]);
-    assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some("2"), "{report:?}");
+    assert_eq!(
+        text_at(&report, &["checked", "entries"]).as_deref(),
+        Some("4"),
+        "two sessions of one command: {report:?}"
+    );
     let page = run(&["journal", "list-entries", "--command", "project.create_part@1", "--from-seq", "1"]);
     let fid_canon::CValue::Obj(page) = page else { panic!() };
     let fid_canon::CValue::Arr(headers) = &page["headers"] else { panic!() };
-    assert_eq!((headers.len(), text_at(&headers[0], &["seq"])), (1, Some("2".to_string())));
+    assert_eq!((headers.len(), text_at(&headers[0], &["seq"])), (1, Some("4".to_string())));
 }
 
 /// CORE.JRN.UNDO.MOVE: undo and redo as typed, each in a session of its own.

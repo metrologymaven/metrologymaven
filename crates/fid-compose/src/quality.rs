@@ -1,6 +1,7 @@
 //! Acceptance and comparison-study adapters at the active project head.
 //! The journal for timing records holds only a digest, count and flags.
 //! The acceptance store references private content in the project's blob store.
+use crate::observe::{self, Files};
 use crate::sources::FreeParts;
 use fid_accept::{
     commands::Approved,
@@ -21,7 +22,7 @@ use fid_bus::{
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue as V};
 use fid_mig::study::proto;
-use fid_store::cas::{BlobStore, PutOpts};
+use fid_store::cas::BlobStore;
 use fid_types::{Digest, PrincipalKind};
 use std::{
     collections::BTreeMap,
@@ -197,9 +198,16 @@ impl Adapter {
                         .replay(&bytes(field(entry, "content")?)?, &bytes(field(entry, "dispatch")?)?)
                         .map_err(|e| bad(e.code()))?;
                 }
+                // The declaration is read by its handle, which the policy checks again below.
+                let handle = text(args, "declaration").unwrap_or_default().replacen("root:", "root://", 1);
+                let approved = crate::interop::root_set(&self.roots)?;
+                let blobs =
+                    if publish { Some(observe::blobs(self.project.as_deref().map(|p| p.as_path()))?) } else { None };
+                let files = Files::observe(&approved, crate::interop::who(ctx), &[&handle], blobs.as_ref())?;
                 let result = store
                     .declare(ctx.principal(), &self.roots, args)
                     .map_err(|e| bad(&format!("{} {e:?}", e.code())))?;
+                files.unchanged()?;
                 let id = text(&result, "study_id").ok_or_else(|| bad("missing study id"))?;
                 let declaration = store.get(id).ok_or_else(|| bad("missing study"))?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
@@ -217,17 +225,8 @@ impl Adapter {
                 let raw = source.read(handle, MAX_FILE).map_err(study_error)?;
                 let result = store.import_timing(PrincipalKind::Human, &Contents(&raw), handle).map_err(study_error)?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
-                let hash = if publish {
-                    let blobs = BlobStore::open_existing(&base.join(fid_store::layout::BLOBS_DIR))
-                        .map_err(|_| bad("study.store_invalid"))?;
-                    blobs
-                        .put_bytes(&raw, PutOpts { durable: true })
-                        .map_err(|_| bad("study.store_invalid"))?
-                        .digest()
-                        .to_string()
-                } else {
-                    fid_canon::digest_bytes(&raw).to_string()
-                };
+                let blobs = if publish { Some(observe::blobs(Some(base))?) } else { None };
+                let hash = observe::record_file(&raw, blobs.as_ref())?.to_string();
                 events.push(operation(IMPORT, parse(event)?, V::Str(hash))?);
                 result
             }
@@ -239,8 +238,8 @@ impl Adapter {
                 real_dir(&base)?;
                 let packages = config(&base)?;
                 let release = env!("CARGO_PKG_VERSION");
-                let time = crate::host_time();
-                let today = time.utc.get(..10).ok_or_else(|| bad("GATE-PARAM"))?;
+                let now = observe::utc_now()?;
+                let today = now.get(..10).ok_or_else(|| bad("GATE-PARAM"))?;
                 let history = gate::nights(&AcceptanceStore::new(base.join("store"))).map_err(bad)?;
                 let aggregates = timing(state, root()?)?
                     .aggregates(None, Some(release))

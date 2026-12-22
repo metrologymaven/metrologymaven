@@ -4,6 +4,7 @@
 mod forms;
 pub(crate) mod imports;
 mod records;
+use crate::observe::{self, Files};
 use crate::ProjectParts;
 use fid_bus::{
     error::{BusError, Detail, InternalReason, PreconditionReason, ValidationReason},
@@ -67,7 +68,7 @@ fn fields(v: &CValue) -> Result<&Fields, BusError> {
 fn get<'a>(o: &'a Fields, k: &str) -> Result<&'a CValue, BusError> {
     o.get(k).ok_or_else(|| bad(format!("missing {k}")))
 }
-fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
+pub(crate) fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
     if let Str(s) = get(o, k)? {
         Ok(s)
     } else {
@@ -115,8 +116,22 @@ pub(crate) struct Host {
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
     pub(crate) namespace: Uuid,
+    project_root: Option<Arc<std::path::PathBuf>>,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
+}
+impl Host {
+    /// Records the files with these handles before the command reads them. A dry run keeps no copy.
+    pub(crate) fn files<'a>(
+        &self,
+        roots: &'a RootSet,
+        principal: Principal,
+        handles: &[&str],
+        dry: bool,
+    ) -> Result<Files<'a>, BusError> {
+        let store = if dry { None } else { Some(observe::blobs(self.project_root.as_deref().map(|p| p.as_path()))?) };
+        Files::observe(roots, principal, handles, store.as_ref())
+    }
 }
 pub(crate) type Run = fn(&Host, &dyn StateView, &Tree, &HandlerCtx, &Fields, bool) -> Reply;
 struct Adapter(Host, Run);
@@ -151,6 +166,7 @@ pub(crate) fn register(
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),
             namespace: parts.namespace,
+            project_root: parts.free.project_root.clone(),
             def: def.clone(),
             id,
         };
@@ -202,17 +218,19 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 values.insert(k.into(), Str(translated));
             }
         }
+        let handles: Vec<&str> = ["source", "map"].into_iter().filter_map(|k| text(&values, k).ok()).collect();
+        let files = host.files(&roots, who(ctx), &handles, dry)?;
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let plan = if host.id == cmd::IMPORT {
             let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
         } else {
-            let time = crate::host_time();
+            let now = observe::utc_now()?;
             let (by_id, by_name) = records::characteristics(tree, view, args)?;
             let input = exchange::Input {
                 project: host.namespace,
-                imported_at: &time.utc,
+                imported_at: &now,
                 software: None,
                 version: None,
                 by_id,
@@ -222,6 +240,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
         }
         .map_err(bad)?;
+        files.unchanged()?;
         return imports::staged_import(&plan, blobs);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

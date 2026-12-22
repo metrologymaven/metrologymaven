@@ -88,6 +88,8 @@ impl fmt::Debug for ProjectParts {
 pub struct FreeParts {
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
+    /// Whether the host supplied `inspection`; no entry holds it (D-076).
+    pub(crate) host_inspection: bool,
     pub(crate) catalog_path: Option<std::path::PathBuf>,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,

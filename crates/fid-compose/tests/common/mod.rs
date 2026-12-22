@@ -115,10 +115,26 @@ pub fn detail(env: &Envelope, key: &str) -> Option<String> {
     }
 }
 
-/// The headers of the Record Journal of the project in `dir`, in order.
-pub fn journal_headers(dir: &Path) -> Vec<CValue> {
+/// The headers of the Record Journal of the project in `dir`, in order, session headers included.
+pub fn all_headers(dir: &Path) -> Vec<CValue> {
     let store = Store::open(dir, OpenMode::Read).unwrap();
     list_store(&store, "record", &ListQuery::default()).unwrap().headers.into_iter().map(|h| h.header).collect()
+}
+
+/// The headers of the entries that something was done with, in order: [`all_headers`] without the
+/// `session_header` entries. Checks of those what holds for every journal of this composition
+/// (D-077): the first entry is one, each is followed by another entry, and no two name the same
+/// session.
+pub fn journal_headers(dir: &Path) -> Vec<CValue> {
+    let all = all_headers(dir);
+    let opens = |h: &CValue| text_at(h, &["kind"]).as_deref() == Some("session_header");
+    assert!(all.first().is_none_or(opens), "a journal starts with a session header");
+    assert!(!all.last().is_some_and(opens), "a session without an entry leaves no header");
+    assert!(all.windows(2).all(|w| !(opens(&w[0]) && opens(&w[1]))), "two session headers in a row");
+    let ids: Vec<_> =
+        all.iter().filter(|h| opens(h)).map(|h| text_at(h, &["session", "session_id"]).unwrap()).collect();
+    assert_eq!(ids.iter().collect::<std::collections::BTreeSet<_>>().len(), ids.len(), "a session has one header");
+    all.into_iter().filter(|h| !opens(h)).collect()
 }
 
 /// `v[a][b]...` as text.

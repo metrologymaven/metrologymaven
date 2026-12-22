@@ -26,7 +26,7 @@ use fid_bus::{
     },
 };
 use fid_canon::{parse, to_canonical_bytes, CValue as V};
-use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, SystemSource, Uuid};
+use fid_project::{uuid_v7, Observation, ObservationSource, Recording, ReplaySource, Uuid};
 use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
@@ -116,7 +116,16 @@ struct Adapter {
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<std::path::PathBuf>,
+    host_inputs: bool,
     execute: Execute,
+}
+impl Adapter {
+    fn call(&self, v: &dyn StateView, p: &V, c: &HandlerCtx, preview: bool) -> Reply {
+        if self.host_inputs {
+            crate::observe::gap(crate::observe::HOST_INPUTS)?;
+        }
+        (self.execute)(self, v, p, c, preview)
+    }
 }
 impl Handler for Adapter {
     fn unchanged(&self, result: &V) -> bool {
@@ -134,7 +143,7 @@ impl Handler for Adapter {
         if c.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, output) = (self.execute)(self, v, p.value(), c, false)?;
+        let (events, output) = self.call(v, p.value(), c, false)?;
         Ok((events, Some(wire(&output)?)))
     }
     fn run_extended(
@@ -147,7 +156,7 @@ impl Handler for Adapter {
         if c.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, output) = (self.execute)(self, v, p.value(), c, caps.dry_run())?;
+        let (events, output) = self.call(v, p.value(), c, caps.dry_run())?;
         Ok(HandlerOutcome::with_result(events, Some(wire(&output)?)))
     }
 }
@@ -168,6 +177,7 @@ fn register(
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),
+                host_inputs: p.free.host_inspection,
                 execute,
             }),
         )?;
@@ -206,7 +216,7 @@ fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) 
     }
     let command = a.command.as_str();
     let id = if matches!(command, ITERATIVE | VECTOR | "align.create_frame@1" | "align.create_group@1") {
-        let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
+        let (ms, bits) = crate::observe::ids().draw_v7().map_err(invalid)?;
         Some(uuid_v7(ms, &bits).map_err(invalid)?)
     } else {
         None

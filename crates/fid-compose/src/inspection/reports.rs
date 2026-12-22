@@ -92,7 +92,7 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerC
             book.apply(text(old, "command").ok_or_else(|| bad("missing command"))?, field(old, "params")?, &mut ids)?;
         verify(old, &value, &ids)?;
     }
-    let mut ids = Recording::new(SystemSource);
+    let mut ids = Recording::new(crate::observe::ids());
     let cmd = a.command.as_str();
     let result = book.apply(cmd, args, &mut ids)?;
     let events = if matches!(cmd, doc::SHOW_REPORT | ver::SHOW_TEMPLATE | ver::LIST_TEMPLATE | "report.show_style@1")
@@ -135,7 +135,7 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
             .map_err(|e| bad(e.code()))?;
         verify(old, &value, &ids)?;
     }
-    let mut ids = Recording::new(SystemSource);
+    let mut ids = Recording::new(crate::observe::ids());
     // Result positions count verified journal entries. Report events alone
     // skip intervening measurements and project operations.
     let wanted = view.head();
