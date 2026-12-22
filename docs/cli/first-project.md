@@ -111,3 +111,18 @@ project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
 `list-projects` shows the projects that you created, opened or copied on this computer, the latest first.
 
 A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.
+
+## 6. If a project stays locked
+
+Only one process at a time writes to a project. If `fid` says that the project is open for writing in a process, close that program or wait for it.
+
+If `fid` says that the project is locked and names a different computer, it cannot see whether the project is still open there. Close it there. If the program ended there without closing the project, run `fid project close-project` for the project on that computer: that clears the lock.
+
+If that computer no longer exists, or if it is this one under an older name, a person can clear the lock by hand. No command does it.
+
+1. Make sure that no computer has the project open. Think of shared disks, and of computers that are started again from a backup.
+2. Copy the project folder to a safe place.
+3. Delete the file `lock` in the project folder. Do not change any other file there.
+4. Run `fid journal verify-chain` for the project.
+
+**Keep projects on a local disk of one computer.** `fid` does not write to a project on a network drive that it recognises. It does not recognise every kind, and it cannot recognise a folder that a program such as Dropbox, OneDrive or Syncthing keeps the same on several computers. The lock does not reach the other computers there, so two of them can write at the same time and damage the project. If you use such a folder, only one computer may use the project, and only after the folder has finished copying. To pass a project on, close it and copy its folder.

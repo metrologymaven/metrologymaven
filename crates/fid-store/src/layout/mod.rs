@@ -165,6 +165,10 @@ impl StoreWarning {
 pub enum StoreError {
     /// Another process holds the write lock. `None` if the holder's record could not be read.
     Locked(Option<LockInfo>),
+    /// No process here holds the write lock, but the lock file names a process on another computer. It
+    /// may have the project open, or have ended without closing it; that cannot be told from here, so
+    /// the lock is not taken. The code is `locked` too.
+    LockedElsewhere(LockInfo),
     /// The project folder is on a network file system; write opens are refused.
     NetworkFsUnsupported,
     /// `format` names a newer layout than this build supports.
@@ -214,7 +218,7 @@ impl StoreError {
     /// Stable snake_case code.
     pub fn code(&self) -> &'static str {
         match self {
-            StoreError::Locked(_) => "locked",
+            StoreError::Locked(_) | StoreError::LockedElsewhere(_) => "locked",
             StoreError::NetworkFsUnsupported => "network_fs_unsupported",
             StoreError::LayoutTooNew { .. } => "layout_too_new",
             StoreError::PathTooLong { .. } => "path_too_long",
@@ -240,6 +244,9 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Locked(Some(i)) => write!(f, "locked: held by pid {} on host {}", i.pid, i.host),
             StoreError::Locked(None) => write!(f, "locked: held by another process"),
+            StoreError::LockedElsewhere(i) => {
+                write!(f, "locked: the lock file names pid {} on another computer, {}", i.pid, i.host)
+            }
             StoreError::NetworkFsUnsupported => write!(f, "network_fs_unsupported: write opens need a local disk"),
             StoreError::LayoutTooNew { found, supported } => {
                 write!(f, "layout_too_new: layout {found}, this build supports up to {supported}")
@@ -575,7 +582,7 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
         };
         if !same_host(&prev.host, &me.host) {
             handle.release();
-            return Err(StoreError::Locked(Some(prev)));
+            return Err(StoreError::LockedElsewhere(prev));
         }
         warnings.push(StoreWarning::StaleLockTaken(prev));
     }

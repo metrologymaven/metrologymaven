@@ -254,7 +254,8 @@ fn ac3_lock_from_another_host_is_never_taken() {
     let text = fixture_lock("lock_other_host");
     std::fs::write(root.join("lock"), &text).unwrap();
     match ProjectLocation::open(&root, OpenMode::Write) {
-        Err(StoreError::Locked(Some(i))) => {
+        Err(StoreError::LockedElsewhere(i)) => {
+            assert_eq!(StoreError::LockedElsewhere(i.clone()).code(), "locked");
             assert_eq!(i.host, "other-host.invalid");
             assert_eq!(i.pid, 4_294_967_294);
         }
@@ -633,7 +634,7 @@ fn force_unlock_needs_the_exact_holder_and_a_free_os_lock() {
     let text = fixture_lock("lock_other_host");
     std::fs::write(root.join("lock"), &text).unwrap();
     let holder = match ProjectLocation::open(&root, OpenMode::Write) {
-        Err(StoreError::Locked(Some(i))) => i,
+        Err(StoreError::LockedElsewhere(i)) => i,
         other => panic!("expected locked, got {other:?}"),
     };
     let wrong = LockInfo { pid: 7, ..holder.clone() };

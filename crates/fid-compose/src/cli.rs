@@ -97,8 +97,8 @@ impl Connector for HostConnector {
 fn open_error(e: HostError) -> OpenError {
     match e {
         HostError::Bus(e) => OpenError::Bus(e),
-        HostError::Store { code, holder, .. } if code == "locked" => {
-            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }) }
+        HostError::Store { code, holder, advice, .. } if code == "locked" || advice.is_some() => {
+            OpenError::Locked { holder: holder.map(|h| Holder { pid: h.pid, host: h.host }), advice }
         }
         HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
         HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },
@@ -138,5 +138,9 @@ impl TargetTransport for Session {
 
     fn principal_kind(&self) -> PrincipalKind {
         surface_kind(self.transport.principal_kind())
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.transport.take_warnings()
     }
 }

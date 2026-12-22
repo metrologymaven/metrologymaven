@@ -37,7 +37,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_store::cas::{BlobStore, CasError, PutOpts};
 use fid_store::layout::Published;
 use fid_store::schema::SchemaError;
-use fid_store::{CopyTarget, OpenMode, Store, StoreError, TxnError, Value};
+use fid_store::{CopyTarget, OpenMode, Store, StoreError, StoreWarning, TxnError, Value};
 use fid_types::{Determinism, Digest as StoreDigest, SideEffect};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -515,9 +515,51 @@ fn identity_bus_error(e: &IdentityError) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, d(e))
 }
 
+/// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
+/// recovery"), or `None` if `e` is not one: the lock file names a process on another computer, or cannot be
+/// read. On the computer that left it, the next command that writes takes it over.
+///
+/// "A person": the text can reach an agent, which must not do this.
+pub fn lock_advice(e: &StoreError) -> Option<String> {
+    const BY_HAND: &str = "a person makes sure that no computer has the project open, copies the project folder to a \
+                           safe place, and deletes the file `lock` in it";
+    match e {
+        StoreError::LockedElsewhere(i) => Some(format!(
+            "Process {} on the computer {} opened the project for writing at {}. Whether it still has the project \
+             open cannot be seen from this computer. Close the project there. If the program ended there without \
+             closing it, run `fid project close-project` for the project on that computer. If that computer no \
+             longer exists, or is this one under an older name, the lock is left over: {BY_HAND}",
+            i.pid,
+            i.host,
+            format_utc_rfc3339(i.started)
+        )),
+        StoreError::LockFileInvalid => Some(format!(
+            "The file `lock` in the project folder cannot be read, so it does not say which computer has the project \
+             open. If none has, the lock is left over: {BY_HAND}"
+        )),
+        _ => None,
+    }
+}
+
+/// What a person has to know if the lock of a program that did not close the project was taken over.
+pub fn lock_warning(w: &StoreWarning) -> String {
+    let StoreWarning::StaleLockTaken(i) = w;
+    format!(
+        "process {} on {}, which opened this project for writing at {}, ended without closing it; its lock was taken \
+         over. If a different computer has the same name, make sure that it does not have the project open",
+        i.pid,
+        i.host,
+        format_utc_rfc3339(i.started)
+    )
+}
+
 fn store_error_to_bus(e: StoreError) -> BusError {
     match e {
         StoreError::Locked(_) => BusError::Precondition(PreconditionReason::ProjectLocked, d(e)),
+        StoreError::LockedElsewhere(_) | StoreError::LockFileInvalid => {
+            let advice = lock_advice(&e).map(|a| format!(". {a}")).unwrap_or_default();
+            BusError::Precondition(PreconditionReason::ProjectLocked, d(format!("the project is locked{advice}")))
+        }
         StoreError::NotEmpty => BusError::Policy(PolicyReason::WouldOverwrite, d(e)),
         StoreError::FolderSwapped | StoreError::SymlinkRefused => BusError::Policy(PolicyReason::OutsideRoot, d(e)),
         StoreError::ReadOnlyUnavailable => BusError::Precondition(PreconditionReason::False, d(e)),

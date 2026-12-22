@@ -39,7 +39,7 @@
 //! WAL discards the uncommitted transaction on the next open (REQ-005).
 
 use crate::cas::{self, Address, BlobStore, CasError, PutOpts, Stored};
-use crate::layout::{OpenMode, ProjectLocation, StoreError, VerifiedFolder, BLOBS_DIR};
+use crate::layout::{OpenMode, ProjectLocation, StoreError, StoreWarning, VerifiedFolder, BLOBS_DIR};
 use crate::schema::{self, Database, SchemaError, MUTABLE_TABLES, TABLES};
 use crate::Locked;
 use fid_types::Digest;
@@ -330,6 +330,11 @@ impl Store {
     pub fn open(path: &Path, mode: OpenMode) -> Result<Store, TxnError> {
         let (location, lock) = ProjectLocation::open(path, mode)?;
         Store::finish_open(location, lock, mode)
+    }
+
+    /// What was found when the write lock was taken; nothing if the project is open for reading.
+    pub fn lock_warnings(&self) -> &[StoreWarning] {
+        self.lock.as_ref().map(Locked::warnings).unwrap_or_default()
     }
 
     /// Opens the project database for writing with a write lock the caller already holds
