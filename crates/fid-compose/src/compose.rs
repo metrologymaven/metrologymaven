@@ -881,6 +881,9 @@ impl OpenedProject {
         let id = location.folder_id().map_err(|e| crate::HostError::from_store(&e))?;
         let journal = Journal::open(location, lock, RECORD_STREAM).map_err(|e| crate::HostError::from_journal(&e))?;
         journal.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
+        // Commands ask for the head of their own branch only. A cache row that is wrong for a branch nobody
+        // writes to any more is put right here. It is a cache: whoever needs a head reads the journal.
+        let _ = journal.heads();
         let scan = Store::open(path, OpenMode::Read).map_err(store_error)?;
         scan.location().check_identity(id).map_err(|e| crate::HostError::from_store(&e))?;
         Ok(OpenedProject { inner: Inner::Writable { journal: Arc::new(journal), scan: Arc::new(scan) } })

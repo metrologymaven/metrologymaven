@@ -27,6 +27,7 @@ use crate::pins::Pins;
 use fid_bus::error::{
     BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
 };
+use fid_bus::policy::fs::resolve;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -39,6 +40,7 @@ use fid_program::interp::RunEvent;
 use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
+use fid_registry::CommandDef;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
@@ -109,6 +111,19 @@ impl RunBus for Session<'_> {
 
     fn refused_file(&self) -> Option<(&'static str, String)> {
         self.pins.refused()
+    }
+
+    fn lost_file(
+        &self,
+        principal: &Principal,
+        def: &CommandDef,
+        param: &str,
+        handle: &str,
+    ) -> Option<(&'static str, String)> {
+        let code = self.pins.code(handle)?;
+        let file = resolve(principal, def, param, handle, &self.composition.free_parts().roots);
+        let e = file.and_then(|f| f.open_read()).err()?;
+        Some((code, format!("{handle} cannot be read any more: {}", e.detail().as_untrusted_str())))
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
@@ -224,7 +239,9 @@ pub(crate) fn run(
         Err(refusal) => return Ok(refusal),
     };
     let version = version_of(&record);
-    let (entry, branch, outcome) = one(&place, port, desk, record)?;
+    let (entry, branch, outcome) = one(&place, port, desk, record)?.map_err(|(code, what)| {
+        BusError::Precondition(PreconditionReason::False, Detail::new(&format!("{code}: {what}")))
+    })?;
     let result = Some(answer(&branch, run_stage(open.namespace(), outcome.run_id), version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
@@ -246,10 +263,19 @@ fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, Api
 }
 
 /// Runs a prepared run to its end, with the port back on the working branch after it.
-fn one(place: &Place<'_>, port: &mut LocalPort, desk: &mut dyn RunDesk, record: RunRecord) -> Result<Ran, BusError> {
+/// `Err` inside is the code and the text of a recorded file that was replaced before the run began: then
+/// there is no run.
+fn one(
+    place: &Place<'_>,
+    port: &mut LocalPort,
+    desk: &mut dyn RunDesk,
+    record: RunRecord,
+) -> Result<Result<Ran, (&'static str, String)>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
     let Place { composition, open, working, control } = place;
-    let pins = Arc::new(Pins::new(&record, &open.scratch()));
+    let host = open.programs(composition.free_parts(), WORKING_BRANCH);
+    let size = |handle: &str| Some(std::fs::metadata(host.place(handle)?).ok()?.len());
+    let pins = Arc::new(Pins::new(&record, &open.scratch(), size));
     let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
     let done = steps(&session, record, &principal, control, desk);
     let back = session.attach(WORKING_BRANCH);
@@ -287,29 +313,36 @@ fn batch(
         let params = batch.run_params(e.index).ok_or_else(|| invariant("an entry has no binding"))?;
         let prepared = prepare(port, &BusCall { command: command(PROGRAM_RUN)?, params, dry_run: true })?;
         let changed = prepared.as_ref().ok().and_then(|record| batch.changed(e.index, record));
-        let mut note = BTreeMap::from([
-            ("batch".to_owned(), CValue::Str(id.to_string())),
-            ("index".to_owned(), CValue::Num(e.index as f64)),
-        ]);
-        match &prepared {
-            Ok(_) if changed.is_some() => {
-                note.insert("error".to_owned(), CValue::Str(changed.clone().unwrap_or_default()))
+        let note_down = |port: &mut LocalPort, what: &str, text: String| {
+            let note = BTreeMap::from([
+                ("batch".to_owned(), CValue::Str(id.to_string())),
+                ("index".to_owned(), CValue::Num(e.index as f64)),
+                (what.to_owned(), CValue::Str(text.chars().take(500).collect())),
+            ]);
+            let noted = BusCall { command: command(RECORD_BATCH_RUN)?, params: CValue::Obj(note), dry_run: false };
+            match port.call(&noted) {
+                ApiReply::Committed { .. } => Ok(()),
+                ApiReply::Failed(e) => Err(wire(&e)),
+                _ => Err(invariant("the batch record took no note")),
             }
-            Ok(record) => note.insert("run".to_owned(), CValue::Str(record.run_id().to_string())),
+        };
+        match &prepared {
+            Ok(_) if changed.is_some() => note_down(port, "error", changed.clone().unwrap_or_default())?,
+            Ok(record) => note_down(port, "run", record.run_id().to_string())?,
             Err(ApiReply::Failed(e)) => {
                 let why: String = e.detail().chars().take(120).collect();
-                note.insert("error".to_owned(), CValue::Str(format!("{}/{}: {why}", e.code(), e.reason())))
+                note_down(port, "error", format!("{}/{}: {why}", e.code(), e.reason()))?
             }
             Err(_) => return Err(invariant("a dry run of a run was neither tried nor refused")),
         };
-        let noted = BusCall { command: command(RECORD_BATCH_RUN)?, params: CValue::Obj(note), dry_run: false };
-        match port.call(&noted) {
-            ApiReply::Committed { .. } => {}
-            ApiReply::Failed(e) => return Err(wire(&e)),
-            _ => return Err(invariant("the batch record took no note")),
-        }
         let outcome = match prepared {
-            Ok(record) if changed.is_none() => one(place, port, desk, record)?.2.outcome,
+            Ok(record) if changed.is_none() => match one(place, port, desk, record)? {
+                Ok(ran) => ran.2.outcome,
+                Err((code, what)) => {
+                    note_down(port, "error", format!("{code}: {what}"))?;
+                    FinalOutcome::Failed
+                }
+            },
             Ok(_) => FinalOutcome::Failed,
             Err(_) => FinalOutcome::Failed,
         };
@@ -329,7 +362,7 @@ fn steps(
     principal: &Principal,
     control: &RunControl,
     desk: &mut dyn RunDesk,
-) -> Result<Ran, BusError> {
+) -> Result<Result<Ran, (&'static str, String)>, BusError> {
     let host = session.open.programs(session.composition.free_parts(), WORKING_BRANCH);
     let program = {
         let state = state_at(&host, session.open.view()?.as_ref())?;
@@ -346,7 +379,11 @@ fn steps(
         fid_run::ExecError::Bus(e) => e,
         other => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&other.to_string())),
     };
-    let target = open_run_target(session, &plan, principal).map_err(failed)?;
+    let target = match open_run_target(session, &plan, principal) {
+        Ok(target) => target,
+        // The start reads the files again. Whoever replaced one in between is the reason, not the start.
+        Err(e) => return session.refused_file().map(Err).ok_or_else(|| failed(e)),
+    };
     let record_id = plan.record.run_id();
     let manifest = host.parsed_manifest()?;
     let ctx = RunCtx {
@@ -362,7 +399,7 @@ fn steps(
     };
     let outcome = execute_run(&plan, &target, ctx).map_err(failed)?;
     let entry = session.branch_head(target.branch())?.unwrap_or(target.run_entry());
-    Ok((entry, target.branch().to_owned(), outcome))
+    Ok(Ok((entry, target.branch().to_owned(), outcome)))
 }
 
 /// The result document of a finished run.

@@ -106,7 +106,7 @@ impl Core<'_> {
         let Some((seq, hash)) = journal else { return Ok(None) };
         let head = branch_head(branch.to_string(), seq, &hash)?;
         if cached.as_deref() != Some(hash.as_str()) {
-            self.cache_head(branch, cached.is_none())?;
+            self.cache_head(branch, cached.as_deref())?;
         }
         Ok(Some(head))
     }
@@ -114,13 +114,16 @@ impl Core<'_> {
     /// Writes the cache row of `branch` alone. Every append leaves the row of its own branch behind, so
     /// writing the rows of all branches here would make each command wait for every branch there is.
     ///
-    /// A cache without any row is missing and is rebuilt whole (REQ-004).
-    fn cache_head(&self, branch: &str, unknown: bool) -> Result<(), JournalError> {
-        if unknown {
-            let any = self.store.read(|conn| conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]));
-            if !any.map_err(|e| failed("read head cache", e))? {
-                return self.rebuild_heads().map(|_| ());
-            }
+    /// That is for a row left behind: `cached` is an earlier entry of the branch, or the branch is new to
+    /// a cache that has others. A cache without any row is missing, and a row that names anything else is
+    /// wrong: then the whole cache is rebuilt (REQ-004), for the other rows may be wrong too.
+    fn cache_head(&self, branch: &str, cached: Option<&str>) -> Result<(), JournalError> {
+        let left_behind = self.store.read(|conn| match cached {
+            None => conn.prepare("SELECT 1 FROM heads LIMIT 1")?.exists([]),
+            Some(hash) => conn.prepare("SELECT 1 FROM entries WHERE hash = ?1 AND branch = ?2")?.exists([hash, branch]),
+        });
+        if !left_behind.map_err(|e| failed("read head cache", e))? {
+            return self.rebuild_heads().map(|_| ());
         }
         let _gate = guard(self.gate);
         self.check_poison()?;

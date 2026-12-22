@@ -4,8 +4,10 @@
 //! there are, which branches, what leads to a head. Reading it from the first entry each time makes
 //! the two hundredth part of a batch wait for the hundred and ninety-nine before it. Here every
 //! entry is read, verified and folded **once**, and a question reads on from there
-//! ([`Journal::visit_verified_range`]): the next entry must link to the last one read, so a journal
-//! that was cut or rewritten behind it is an error and no answer.
+//! ([`Journal::visit_verified_range`]): the last entry read must still be there and the next one must
+//! link to it. If not, everything is read again from the first entry, and that read says what is wrong.
+//! Damage to an entry before the last one read is not seen until the project is opened again or
+//! `journal.verify_chain@1` looks for it.
 //!
 //! What the folds find is what the full reads find, which a test compares. A branch table or an undo
 //! tree that does not fold is not kept: the full read then says what is wrong, as it did before.
@@ -19,7 +21,7 @@ use fid_journal::branch::{
     BranchEvent, BranchName, Branches, EntryOrigin, BRANCH_CREATED, BRANCH_PROTECTED, COEDITING_SET,
 };
 use fid_journal::undo::{undo_store, UndoEntry, UndoTree, MAX_TREE_ENTRIES};
-use fid_journal::{Field, HeaderBody, Journal, VerifiedEntry, GENESIS_PREV};
+use fid_journal::{Field, HeaderBody, Journal, JournalError, VerifiedEntry, GENESIS_PREV};
 use fid_program::interp::links::identities;
 use fid_program::Uuid7;
 use fid_program_rec::state::EntryMeta;
@@ -61,16 +63,7 @@ pub struct Seen {
 
 impl Seen {
     pub(crate) fn new(store: Arc<Store>, undoable: BTreeSet<String>) -> Seen {
-        let read = Read {
-            at: None,
-            metas: Arc::default(),
-            runs: Arc::default(),
-            branches: Some(Branches::genesis(Digest::from_bytes(GENESIS_PREV.0))),
-            tree: Some(UndoTree::new()),
-            named: BTreeMap::new(),
-            known: None,
-        };
-        Seen { store, undoable, read: Mutex::new(read) }
+        Seen { store, undoable, read: Mutex::new(Read::nothing()) }
     }
 
     /// Reads what is new and answers from all of it.
@@ -81,14 +74,21 @@ impl Seen {
     /// [`Seen::with`], reading at most `limit` new entries.
     fn with_limit<T>(&self, limit: Option<i64>, answer: impl FnOnce(&mut Read) -> T) -> Result<T, BusError> {
         let mut read = self.read.lock().map_err(|_| invariant("the lock of the journal's folds is poisoned"))?;
-        let after = read.at;
-        let last = after.map_or(0, |a| i64::try_from(a.0).unwrap_or(i64::MAX));
-        let through = limit.map_or(i64::MAX, |n| last.saturating_add(n));
-        let folded = Journal::visit_verified_range(&self.store, RECORD_STREAM, after, through, |e| {
-            read.add(&e, &self.undoable)?;
-            read.at = Some((e.header.seq, e.header.hash));
-            Ok::<(), BusError>(())
-        });
+        let read_on = |read: &mut Read| {
+            let after = read.at;
+            let last = after.map_or(0, |a| i64::try_from(a.0).unwrap_or(i64::MAX));
+            let through = limit.map_or(i64::MAX, |n| last.saturating_add(n));
+            Journal::visit_verified_range(&self.store, RECORD_STREAM, after, through, |e| {
+                read.add(&e, &self.undoable)?;
+                read.at = Some((e.header.seq, e.header.hash));
+                Ok::<(), BusError>(())
+            })
+        };
+        let mut folded = read_on(&mut read);
+        if matches!(folded, Err(JournalError::ChainInvalid(_))) && read.at.is_some() {
+            *read = Read::nothing();
+            folded = read_on(&mut read);
+        }
         folded.map_err(|e| journal_error(&e))??;
         Ok(answer(&mut read))
     }
@@ -135,6 +135,18 @@ impl Seen {
 }
 
 impl Read {
+    fn nothing() -> Read {
+        Read {
+            at: None,
+            metas: Arc::default(),
+            runs: Arc::default(),
+            branches: Some(Branches::genesis(Digest::from_bytes(GENESIS_PREV.0))),
+            tree: Some(UndoTree::new()),
+            named: BTreeMap::new(),
+            known: None,
+        }
+    }
+
     /// See [`Seen::identities`].
     fn identities(&mut self, head: Digest) -> Option<Arc<BTreeSet<String>>> {
         let path = self.tree.as_ref()?.entry_path(head).ok()?;
@@ -248,14 +260,37 @@ pub fn compare_with_full_reads(store: Store) -> Result<usize, String> {
     let tree = undo_store(&store, RECORD_STREAM, |id, major| undoable.contains(&format!("{id}@{major}")));
     let tree = tree.map_err(|e| format!("{e:?}"))?;
     let head = tree.head(crate::compose::WORKING_BRANCH).ok_or("the working branch has no head")?;
+    // The same by the plainest way, with nothing kept from entry to entry but what is asked for.
+    let (mut metas, mut runs, mut named) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+    Journal::visit_verified_store(&store, RECORD_STREAM, |e| {
+        let HeaderBody::Command(c) = &e.header.body else { return Ok(()) };
+        let (hash, meta) = (Digest::from_bytes(e.header.hash.0), meta_of(&e.header, c));
+        if let Some(CValue::Arr(events)) = e.payload.values.get(&Field::Events) {
+            for event in events.iter().filter_map(|e| if let CValue::Obj(o) = e { Some(o) } else { None }) {
+                if RUN_EVENTS.iter().any(|t| event.get("type") == Some(&CValue::Str((*t).to_owned()))) {
+                    fold_run(&mut runs, &meta, event.get("body").unwrap_or(&CValue::Null))?;
+                }
+            }
+        }
+        let mut own = BTreeSet::new();
+        for field in [Field::Args, Field::Events] {
+            e.payload.values.get(&field).into_iter().for_each(|v| identities(v, &mut own));
+        }
+        named.insert(hash, own);
+        metas.insert(hash, meta);
+        Ok::<(), BusError>(())
+    })
+    .map_err(|e| e.to_string())?
+    .map_err(text)?;
+    let path = tree.entry_path(head).map_err(|e| format!("{e:?}"))?;
+    let on_path: BTreeSet<String> = path.iter().filter_map(|e| named.get(e)).flatten().cloned().collect();
     for (seen, how) in [(&steps, "step by step"), (&whole, "at once")] {
         let same = [
             (seen.branches().as_ref() == Some(&table), "branches"),
             (seen.tree().as_ref() == Some(&tree), "undo tree"),
-            (seen.metas().map_err(text)? == whole.metas().map_err(text)?, "commands"),
-            (seen.runs().map_err(text)? == whole.runs().map_err(text)?, "runs"),
-            (seen.identities(head).map_err(text)? == whole.identities(head).map_err(text)?, "identities"),
-            (seen.identities(head).map_err(text)?.is_some(), "identities at all"),
+            (*seen.metas().map_err(text)? == metas, "commands"),
+            (*seen.runs().map_err(text)? == runs, "runs"),
+            (seen.identities(head).map_err(text)?.as_deref() == Some(&on_path), "identities"),
         ];
         if let Some((_, what)) = same.iter().find(|(same, _)| !same) {
             return Err(format!("{what} read {how} differ"));

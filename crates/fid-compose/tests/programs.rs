@@ -1477,6 +1477,8 @@ struct Script {
     first_steps: Vec<std::time::Instant>,
     /// At the start of this step, write this into the file.
     change_at: Option<(usize, std::path::PathBuf, String)>,
+    /// At the start of this step, delete the file.
+    gone_at: Option<(usize, std::path::PathBuf)>,
     /// Cancel instead of answering.
     cancel_at_operator: bool,
 }
@@ -1493,6 +1495,9 @@ impl RunHost for Desk {
         }
         if let Some((_, file, content)) = s.change_at.as_ref().filter(|c| c.0 == p.index) {
             std::fs::write(file, content).unwrap();
+        }
+        if let Some((_, file)) = s.gone_at.as_ref().filter(|c| c.0 == p.index) {
+            std::fs::remove_file(file).unwrap();
         }
         if s.pause_at == Some(p.index) {
             assert!(self.1.pause());
@@ -2689,13 +2694,67 @@ fn a_file_that_changes_during_the_run_stops_it() {
         let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
         let digest = written(&mut t, &base, &doc);
         drop(t);
-        let other = std::fs::read_to_string(base.join(file)).unwrap() + "\n";
+        let was = std::fs::read_to_string(base.join(file)).unwrap();
+        let other = was.clone() + "\n";
         let change_at = Some((1, base.join(file), other));
         let (mut t, _) = open_desk(&base, true, Script { change_at, ..Script::default() });
         let ran = done(try_out(&mut t, &digest, &[input("part2")]));
         assert_eq!(failure(&ran), code, "{ran:?}");
         let kept = ["program.run", "project.create_group", "project.finalise_run"];
         assert_eq!(on(&entries(&base.join("p")), &text(&ran, "branch")), kept);
+        drop(t);
+
+        // A file that is gone has changed too, and the answer says which one it is.
+        std::fs::write(base.join(file), was).unwrap();
+        let gone_at = Some((1, base.join(file)));
+        let (mut t, _) = open_desk(&base, true, Script { gone_at, ..Script::default() });
+        let ran = done(try_out(&mut t, &digest, &[input("part2")]));
+        assert_eq!(failure(&ran), code, "{ran:?}");
+        assert!(format!("{ran:?}").contains(&format!("root:{file} cannot be read any more")), "{ran:?}");
+    }
+}
+
+/// Another program writes over a file of the batch all the time. Whenever that hits a row, also between
+/// its check and its start, that row fails with the reason and the others run.
+#[test]
+fn a_file_replaced_while_a_batch_runs_fails_its_rows_only() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let base = two_parts("programs-batch-race");
+    let mut t = open(&base, true);
+    let main = format!("{},{}", importing(1, INPUT_1), exporting_to(3, "root:work/{serial}.dfq"));
+    let param = file_param("input_1", "part1");
+    let doc = format!(r#"{MAPPED},"params":[{param}],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let was = std::fs::read(base.join("in/part2.csv")).unwrap();
+    let (stop, file) = (Arc::new(AtomicBool::new(false)), base.join("in/part2.csv"));
+    let writer = {
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            for i in 0u64.. {
+                let bytes = if i % 2 == 0 { [&was[..], b"\n"].concat() } else { was.clone() };
+                std::fs::write(&file, bytes).unwrap();
+                if stop.load(Ordering::Relaxed) && i % 2 == 1 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+        })
+    };
+    let row = |i: usize| obj(&[input(if i % 3 == 0 { "part1" } else { "part2" }), ("serial", s(&format!("S{i}")))]);
+    let ask = obj(&[("bindings", CValue::Arr((0..12).map(row).collect())), ("program", s(WRITTEN))]);
+    let ran = send(&mut t, "program.run_batch@1", ask);
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    let ran = done(ran);
+    let Some(CValue::Arr(rows)) = field(&ran, "runs") else { panic!() };
+    for (i, row) in rows.iter().enumerate() {
+        let state = text(row, "state");
+        assert!(state == "succeeded" || (i % 3 != 0 && state == "failed"), "{i}: {row:?}");
+        if let Some(why) = text_at(row, &["error"]) {
+            assert!(why.contains("input_changed: root:in/part2.csv"), "{why}");
+        }
     }
 }
 
@@ -2843,6 +2902,35 @@ fn what_was_read_once_is_what_a_full_read_finds() {
     let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
     let count = fid_compose::compare_with_full_reads(store).unwrap();
     assert_eq!(count, 25);
+}
+
+/// A project that is open for reading notices that entries it has read are gone, and answers from what is
+/// there now.
+#[test]
+fn a_journal_that_was_cut_while_it_was_open_gives_no_old_answer() {
+    let base = two_parts("programs-cut-journal");
+    let mut t = open(&base, true);
+    group(&mut t, "A");
+    drop(t);
+    let count = entries(&base.join("p")).len();
+    let mut t = open(&base, true);
+    let from = send(&mut t, "project.create_group@1", obj(&[("name", s("C"))])).journal_entry_hash.unwrap();
+    go(&mut t, "journal.create_branch@1", &[("from", s(&from)), ("name", s("feature/x"))]);
+    drop(t);
+
+    let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).unwrap();
+    let mut t = tracker(h.into_transport());
+    let branches = |t: &mut Track| format!("{:?}", done(send(t, "journal.list_branches@1", obj(&[]))));
+    assert!(branches(&mut t).contains("feature/x"));
+    let (location, lock) = fid_store::ProjectLocation::open(&base.join("p"), OpenMode::Write).unwrap();
+    let db = fid_store::schema::open_write(&location, lock.as_ref().unwrap()).unwrap();
+    let cut =
+        format!("PRAGMA foreign_keys=OFF; DROP TRIGGER entries_no_delete; DELETE FROM entries WHERE seq > {count}");
+    db.connection().execute_batch(&cut).unwrap();
+    drop(db);
+    let after = branches(&mut t);
+    assert!(!after.contains("feature/x") && after.contains("main"), "{after}");
 }
 
 /// The time per row of a batch, over fresh projects of 10, 50 and 200 parts. Run it in a release

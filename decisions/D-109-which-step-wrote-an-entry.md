@@ -34,10 +34,10 @@ What there is today: the runner puts a `ProgramStepRef` with the program and the
    {"iteration_path": [2], "step": "<step_id>", "entry": "sha256:.." | null, "result": "sha256:.." | null}
    ```
 
-   `entry` is the hash of the entry the step wrote. A step that writes none has the digest of its canonical `result` instead. A step that failed has neither, and is the last row.
+   `entry` is the hash of the entry the step wrote. A step that writes none has the digest of its canonical `result` instead. A step that failed is the last row and has no `result`. It has an `entry` if it was refused after its command had written one, as a step that wrote into a stage of another run.
 2. The handler checks the rows against the branch before it accepts them: every command entry of the branch between `RunStarted` and the outcome is in exactly one row, apart from the operator's answers; the rows are in the order of the entries; and the command of the entry is that of the step in the program version the run names. So the list cannot claim anything about an entry that the journal does not bear out. The digest of a result has no such witness: it is what the runner saw.
 3. An outcome without `steps`, as older builds wrote it, still reads. Comparing such a run answers `NOT_REPLAYABLE` and names the missing list (REQ-004), and so does a run that has no outcome.
-4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 16 MiB of a payload.
+4. No header changes, so no hash of any entry does. A long run makes one long event: 10,000 steps are about 2 MB, within the 8 MiB of a payload.
 
 ### A. If an entry has to say it itself
 

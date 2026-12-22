@@ -70,6 +70,7 @@ use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::Uuid7;
+use fid_registry::CommandDef;
 use fid_types::CommandId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -112,6 +113,12 @@ pub trait RunBus {
     /// The file whose content is not the one the run recorded, if a step was refused one since this was
     /// asked last: the code and the message.
     fn refused_file(&self) -> Option<(&'static str, String)>;
+
+    /// Why the file `handle`, `param` of the command `def`, cannot be opened, if the run recorded it: the
+    /// code and the message. Asked after a step was refused. The default knows no recorded file.
+    fn lost_file(&self, _: &Principal, _: &CommandDef, _param: &str, _handle: &str) -> Option<(&'static str, String)> {
+        None
+    }
 
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
     /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
