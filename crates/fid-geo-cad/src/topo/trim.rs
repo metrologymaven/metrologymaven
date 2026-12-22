@@ -198,10 +198,15 @@
 //! `max |r0 + v tan a|` over the piece's end `v`, `hypot(1, tan a)`; sphere
 //! `r (pi/2 - min |v| + 2^-50)` over the piece, at most `r` (`cos v <= pi/2 - |v|`; without it the
 //! search next to a pole would halve a line that is one point), and `r`; torus
-//! `R + r`, `r`; NURBS `2 p (w_max / w_min) diam / dmin` per direction (`p` the degree, `diam`
-//! the diagonal of the control points' bounding box, `dmin` the least positive
-//! `knot[i + p] - knot[i]`): `S_u = p sum_i N_{i,p-1} sum_j M_j (w_ij (P_ij - S) -
-//! w_{i-1,j} (P_{i-1,j} - S)) / (dknot_i W)` and `S` lies in the control points' hull.
+//! `R + r`, `r`; NURBS per direction the largest `p (w_ij |P_ij - P_{i-1,j}| + |w_ij - w_{i-1,j}|
+//! D) / (dknot_i w_min)` (`p` the degree, `dknot_i = knot[i + p] - knot[i] > 0`), where `D` is
+//! the largest distance of `P_{i-1,j}` from, and `w_min` the least weight of, the control points
+//! `i - p .. i + p - 1` by `j - q .. j + q`. For `S_u = p sum_i N_{i,p-1} sum_j M_j (w_ij (P_ij -
+//! S) - w_{i-1,j} (P_{i-1,j} - S)) / (dknot_i W)`; the bracket is `w_ij (P_ij - P_{i-1,j}) +
+//! (w_ij - w_{i-1,j}) (P_{i-1,j} - S)`; where `N_{i,p-1} M_j` is not zero, `S` lies in the hull of
+//! those control points and `W` is at least their least weight; and the sum is a mean of the
+//! terms, since `N` and `M` are not negative and add up to one. Its rounding is far below the
+//! inflation of the bounds.
 //! `S` is evaluated with non-periodic coordinates clamped into the domain (1-Lipschitz).
 //!
 //! # Order of checks
@@ -267,6 +272,12 @@ const HALF_BAND: f64 = 1.0 / 1_048_576.0;
 /// Distance from `+-pi/2` within which a sphere vertex is put on the pole (`2^-40`).
 pub const POLE_SNAP: f64 = 1.0 / 1_099_511_627_776.0;
 
+/// Segments that one look at a [`Run`] or [`RunBox`] can rule out.
+const RUN: usize = 32;
+/// Margin of [`Run::beyond`], far above the rounding of the few sums in it.
+const RUN_REL: f64 = 1e-12;
+/// Margin of [`clear_of`].
+const CLEAR_REL: f64 = 1e-14;
 /// `2^-48`: analytic evaluation and distance guards.
 const EVAL_REL: f64 = 1.0 / 281_474_976_710_656.0;
 /// `2^-40`: NURBS evaluation guard.
@@ -497,6 +508,23 @@ struct LoopSrc {
 /// The surface image of a piece's midpoint, its `Lu` and half its Lipschitz bound.
 type Piece = ([f64; 3], f64, f64);
 
+/// Every [`RUN`] consecutive segments, with a bound on what is asked of each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Run {
+    /// No segment is farther than `reach` from `centre`, its own share of the guard `G` added
+    /// (infinite when a segment has no root piece).
+    centre: [f64; 3],
+    reach: f64,
+}
+
+/// The same for the chart: the box of the rounded ends, and the largest `sa + sb` of [`clear_of`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RunBox {
+    lo: [f64; DIM],
+    hi: [f64; DIM],
+    size: [f64; DIM],
+}
+
 /// The assembled boundary at one flattening tolerance.
 #[derive(Debug, Clone, PartialEq)]
 struct Asm {
@@ -509,9 +537,91 @@ struct Asm {
     /// loop; without the loop's chart offset.
     shifts: Vec<Vec<i64>>,
     roots: Vec<Option<Piece>>,
+    /// The runs of `segments` in space, and of the counted curves ([`Asm::counted`]) in the chart.
+    runs: Vec<Run>,
+    boxes: Vec<RunBox>,
     lo: [f64; DIM],
     hi: [f64; DIM],
     rule: Rule,
+}
+
+impl Asm {
+    /// The curves whose crossings decide the side. On a periodic face seams and slits are left
+    /// out of the cycle; without a period the cycle is empty.
+    fn counted(&self, per: &[Option<f64>; DIM]) -> &[TrimSeg] {
+        if per == &[None, None] {
+            &self.segments
+        } else {
+            &self.cycle
+        }
+    }
+
+    /// Those of them that are not in a run of which [`clear_of`] is certain.
+    fn beside<'a>(
+        &'a self,
+        q: &'a [Shifted; DIM],
+        per: &'a [Option<f64>; DIM],
+        p: usize,
+        n: usize,
+    ) -> impl Iterator<Item = &'a TrimSeg> {
+        let near = move |b: &RunBox| !b.clear_of(q, per, p, n);
+        self.counted(per).chunks(RUN).zip(&self.boxes).filter(move |(_, b)| near(b)).flat_map(|(segs, _)| segs)
+    }
+}
+
+impl RunBox {
+    fn of(segs: &[TrimSeg], per: &[Option<f64>; DIM]) -> RunBox {
+        let mut out = RunBox { lo: [f64::INFINITY; DIM], hi: [-f64::INFINITY; DIM], size: [0.0; DIM] };
+        for seg in segs {
+            for i in 0..DIM {
+                let ((a, sa), (b, sb)) = (rounded(&seg.pa, i, per), rounded(&seg.pb, i, per));
+                out.lo[i] = -larger(larger(-out.lo[i], -a), -b);
+                out.hi[i] = larger(larger(out.hi[i], a), b);
+                out.size[i] = larger(out.size[i], sa + sb);
+            }
+        }
+        out
+    }
+
+    /// [`clear_of`] holds for every segment of the run: its margin is at least that of each.
+    fn clear_of(&self, q: &[Shifted; DIM], per: &[Option<f64>; DIM], p: usize, n: usize) -> bool {
+        let away = |i: usize, both: bool| {
+            let turn = q[i].k as f64 * per[i].unwrap_or(0.0);
+            let (x, sx) = (q[i].x + turn, abs(q[i].x) + abs(turn));
+            let margin = CLEAR_REL * (self.size[i] + sx);
+            self.hi[i] < x - margin || (both && self.lo[i] > x + margin)
+        };
+        away(p, true) || away(n, false)
+    }
+}
+
+impl Run {
+    fn of(index: &TrimIndex, segs: &[TrimSeg], roots: &[Option<Piece>]) -> Run {
+        let mut out = Run { centre: [0.0; 3], reach: 0.0 };
+        let Some(centre) = roots.get(roots.len() / 2).copied().flatten().map(|r| r.0) else {
+            return Run { reach: f64::INFINITY, ..out };
+        };
+        out.centre = centre;
+        for (seg, root) in segs.iter().zip(roots) {
+            if seg.seam {
+                continue;
+            }
+            let far = root.and_then(|(sm, lu, half)| {
+                Some((dist3(sm, centre)? + half) + index.root_guard(seg, sm, lu)).filter(|x| x.is_finite())
+            });
+            out.reach = larger(out.reach, far.unwrap_or(f64::INFINITY));
+        }
+        out
+    }
+
+    /// The band prunes the root of every segment of the run: with `guard` the query's share of `G`,
+    /// `d >= |Q - centre| - |centre - S(m)|`, less the rounding of both distances (far below the
+    /// margin).
+    fn beyond(&self, big_q: [f64; 3], guard: f64, tol: f64) -> bool {
+        let Some(d) = dist3(big_q, self.centre) else { return false };
+        let margin = RUN_REL * ((ninf3(big_q) + ninf3(self.centre)) + (d + self.reach));
+        margin.is_finite() && ((d - self.reach) - guard) - margin > tol
+    }
 }
 
 /// Evaluation-error model of the surface (see the module docs).
@@ -595,24 +705,53 @@ fn clamped(periods: &[Option<f64>; DIM], domain: &[(f64, f64); DIM], uv: [f64; D
     c
 }
 
-fn nurbs_lip(n: &NurbsSurface) -> Option<([f64; DIM], f64)> {
-    let ctrl = n.ctrl();
-    let first = ctrl.first()?;
-    let (mut lo, mut hi) = (*first, *first);
-    let mut big = 0.0;
-    for p in ctrl {
-        for i in 0..3 {
-            if p[i] < lo[i] {
-                lo[i] = p[i];
-            }
-            if p[i] > hi[i] {
-                hi[i] = p[i];
-            }
+/// The Lipschitz bound of a NURBS surface in one parameter (module docs). `at` gives the control
+/// point and weight at (index in this direction, index in the other); `n` and `p` are the counts and
+/// degrees in that order.
+fn nurbs_rate(
+    knots: &[f64],
+    n: [usize; DIM],
+    p: [usize; DIM],
+    at: &dyn Fn(usize, usize) -> Option<([f64; 3], f64)>,
+) -> Option<f64> {
+    let mut rate = 0.0;
+    for i in 1..n[0] {
+        let step = knots.get(i + p[0])? - knots.get(i)?;
+        if step.is_nan() || step <= 0.0 {
+            continue;
         }
-        big = larger(big, ninf3(*p));
+        for j in 0..n[1] {
+            let ((a, wa), (b, wb)) = (at(i - 1, j)?, at(i, j)?);
+            let (turn, least) = if wa == wb { (0.0, wa) } else { (abs(wb - wa), wa) };
+            let (mut reach, mut least) = (0.0, least);
+            // The points that `S` can depend on where this difference counts.
+            for k in i.saturating_sub(p[0])..n[0] {
+                if k >= i + p[0] {
+                    break;
+                }
+                for l in j.saturating_sub(p[1])..n[1] {
+                    if l > j + p[1] {
+                        break;
+                    }
+                    let (c, w) = at(k, l)?;
+                    if w < least {
+                        least = w;
+                    }
+                    if turn > 0.0 {
+                        reach = larger(reach, dist3(c, a)?);
+                    }
+                }
+            }
+            rate = larger(rate, (p[0] as f64 * (wb * dist3(b, a)? + turn * reach)) / (step * least));
+        }
     }
-    let diam = dist3(hi, lo)?;
-    let ratio = match n.weights() {
+    rate.is_finite().then_some(rate)
+}
+
+fn nurbs_lip(n: &NurbsSurface) -> Option<([f64; DIM], f64)> {
+    let (ctrl, weights) = (n.ctrl(), n.weights());
+    let big = ctrl.iter().fold(0.0, |m, p| larger(m, ninf3(*p)));
+    let ratio = match weights {
         None => 1.0,
         Some(w) => {
             let w0 = *w.first()?;
@@ -631,23 +770,16 @@ fn nurbs_lip(n: &NurbsSurface) -> Option<([f64; DIM], f64)> {
             wmax / wmin
         }
     };
-    let dir = |knots: &[f64], p: usize| -> Option<f64> {
-        if p == 0 {
-            return Some(0.0);
-        }
-        let mut dmin: Option<f64> = None;
-        for (i, &k) in knots.iter().enumerate() {
-            let Some(&kp) = knots.get(i + p) else { break };
-            let d = kp - k;
-            if d > 0.0 && dmin.is_none_or(|m| d < m) {
-                dmin = Some(d);
-            }
-        }
-        let l = ((2.0 * p as f64) * ratio) * diam / dmin?;
-        l.is_finite().then_some(l)
+    let ((nu, nv), pu, pv) = (n.shape(), n.degree_u(), n.degree_v());
+    let of = |i: usize, j: usize| {
+        let k = i * nv + j;
+        Some((*ctrl.get(k)?, weights.map_or(Some(1.0), |w| w.get(k).copied())?))
     };
-    let lip = [dir(n.knots_u().as_slice(), n.degree_u())?, dir(n.knots_v().as_slice(), n.degree_v())?];
-    let e = NURBS_EVAL_REL * ((n.degree_u() + n.degree_v() + 2) as f64 * ratio) * big;
+    let lip = [
+        nurbs_rate(n.knots_u().as_slice(), [nu, nv], [pu, pv], &of)?,
+        nurbs_rate(n.knots_v().as_slice(), [nv, nu], [pv, pu], &|j, i| of(i, j))?,
+    ];
+    let e = NURBS_EVAL_REL * ((pu + pv + 2) as f64 * ratio) * big;
     e.is_finite().then_some((lip, e))
 }
 
@@ -1212,8 +1344,17 @@ impl TrimIndex {
             }
             _ => Rule::EvenOdd { far_end: false },
         };
-        let roots = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
-        Ok(Asm { segments: segs, cycle, winds, shifts: lifts, roots, lo, hi, rule })
+        let roots: Vec<_> = segs.iter().map(|g| piece(self, s, g, 0.0, 1.0).ok()).collect();
+        let runs = segs.chunks(RUN).zip(roots.chunks(RUN)).map(|(g, r)| Run::of(self, g, r)).collect();
+        let mut asm = Asm { segments: segs, cycle, winds, shifts: lifts, roots, runs, boxes: Vec::new(), lo, hi, rule };
+        asm.boxes = asm.counted(&per).chunks(RUN).map(|g| RunBox::of(g, &per)).collect();
+        Ok(asm)
+    }
+
+    /// What a segment's root piece with midpoint image `sm` adds to the guard `G` whatever the query.
+    fn root_guard(&self, seg: &TrimSeg, sm: [f64; 3], lu: f64) -> f64 {
+        let coord = ninf2(seg.a) + ninf2(seg.b);
+        (self.err.at(at(seg, 0.5)) + EVAL_REL * ninf3(sm)) + UV_REL * ((lu + self.lip[1]) * coord)
     }
 
     /// Whether `b` runs `away` periods beside `a` at every vertex of `a` (module docs, seams).
@@ -1682,12 +1823,15 @@ pub fn classify_uv(index: &TrimIndex, u: f64, v: f64, tol_m: f64) -> Result<Trim
     let big_q = eval_clamped(s, &index.periods, &index.domain, q)?;
     let drift = drift(index, asm, q, kmax);
     let mut pieces = 0usize;
-    for (seg, root) in asm.segments.iter().zip(asm.roots.iter()) {
-        if seg.seam {
+    let guard = (index.err.at(q) + EVAL_REL * ninf3(big_q)) + drift;
+    for ((segs, roots), run) in asm.segments.chunks(RUN).zip(asm.roots.chunks(RUN)).zip(&asm.runs) {
+        if run.beyond(big_q, guard, tol_m) {
             continue;
         }
-        if band(index, s, big_q, q, seg, *root, tol_m, drift, &mut pieces)? {
-            return Ok(TrimClass::OnBoundary);
+        for (seg, root) in segs.iter().zip(roots) {
+            if !seg.seam && band(index, s, big_q, q, seg, *root, tol_m, drift, &mut pieces)? {
+                return Ok(TrimClass::OnBoundary);
+            }
         }
     }
     let inside = match asm.rule {
@@ -1752,32 +1896,33 @@ fn on_aligned(a: [Shifted; DIM], b: [Shifted; DIM], q: [Shifted; DIM], c: usize)
     Ok(lo_ok && hi_ok)
 }
 
-/// Even-odd with the ray `+u` for one chart copy.
+/// The rounded coordinate `i` of a chart vertex and the size of what was added.
+fn rounded(q: &ChartPoint, i: usize, per: &[Option<f64>; DIM]) -> (f64, f64) {
+    let turn = q.k[i] as f64 * per[i].unwrap_or(0.0);
+    (q.x[i] + turn, abs(q.x[i]) + abs(turn))
+}
+
 /// Whether the segment is certainly on neither side of `q` in coordinate `p`, or below it in
 /// coordinate `n`, so that it neither holds `q` nor crosses the ray from it along `n`. Rounded
 /// coordinates with a margin far above their rounding: a segment that is not clearly away goes on
 /// to the exact tests.
 fn clear_of(seg: &TrimSeg, q: [Shifted; DIM], per: &[Option<f64>; DIM], p: usize, n: usize) -> bool {
-    let at = |x: f64, k: i64, i: usize| -> (f64, f64) {
-        let turn = k as f64 * per[i].unwrap_or(0.0);
-        (x + turn, abs(x) + abs(turn))
-    };
     let away = |i: usize, both: bool| -> bool {
-        let ((a, sa), (b, sb)) = (at(seg.pa.x[i], seg.pa.k[i], i), at(seg.pb.x[i], seg.pb.k[i], i));
-        let (x, sx) = at(q[i].x, q[i].k, i);
-        let margin = 1e-14 * (sa + sb + sx);
+        let ((a, sa), (b, sb)) = (rounded(&seg.pa, i, per), rounded(&seg.pb, i, per));
+        let turn = q[i].k as f64 * per[i].unwrap_or(0.0);
+        let (x, sx) = (q[i].x + turn, abs(q[i].x) + abs(turn));
+        let margin = CLEAR_REL * (sa + sb + sx);
         (a < x - margin && b < x - margin) || (both && a > x + margin && b > x + margin)
     };
     away(p, true) || away(n, false)
 }
 
+/// Even-odd with the ray `+u` for one chart copy.
 fn even_odd(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM]) -> Result<Pass, TrimError> {
     let per = &index.periods;
     let mut odd = false;
     let plain_q = q[0].k == 0 && q[1].k == 0;
-    // On a periodic face seams and slits are left out of the cycle; without a period it is empty.
-    let counted = if per == &[None, None] { &asm.segments } else { &asm.cycle };
-    for seg in counted {
+    for seg in asm.beside(&q, per, 1, 0) {
         // Quick rejection: with no period shifts the box is exact.
         if plain_q && seg.pa.k == [0, 0] && seg.pb.k == [0, 0] {
             let (vq, uq) = (q[1].x, q[0].x);
@@ -1818,7 +1963,7 @@ fn column(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM], p: usize, n: usize) -
     let mut count = 0u64;
     let mut on_seam = false;
     let plain_q = q[0].k == 0 && q[1].k == 0;
-    for seg in &asm.cycle {
+    for seg in asm.beside(&q, per, p, n) {
         // Quick rejection: with no period shifts the box is exact.
         if plain_q && seg.pa.k == [0, 0] && seg.pb.k == [0, 0] {
             let (pq, nq) = (q[p].x, q[n].x);
@@ -1965,6 +2110,66 @@ mod tests {
         assert_eq!(DRIFT_REL, 2f64.powi(-51));
         // binary64 TAU is within 2^-51 of 2 pi (TAU - 2 pi = -2.449e-16): checked at compile time.
         const _: () = assert!(2.449_293_598_294_706_4e-16 < DRIFT_REL);
+    }
+
+    /// Leaving out whole runs of segments changes no answer: the same as with runs that rule out
+    /// nothing, at random places and beside, on and beyond the boundary by less than the band.
+    #[test]
+    fn runs_only_save_time() {
+        use crate::solids::{Shape, IDENTITY, SKEW};
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let shapes = [
+            Shape::Cone(5.0, 0.0, 13.0),
+            Shape::Torus(20.0, 6.0),
+            Shape::Plate(50.0, 30.0, 10.0, 20.0, 12.0, 4.0),
+            Shape::Fillet4(50.0, 30.0, 12.0, 4.0, true),
+            Shape::Dome(10.0, 12.0, 0.01, 15.0),
+            Shape::Ball(10.0, 0.5, 0.3),
+        ];
+        let (mut asked, mut spared) = (0, 0);
+        for shape in shapes {
+            for at in [IDENTITY, SKEW] {
+                let body = shape.body(at).unwrap().body;
+                let pcurves = super::super::pcurve::derive_pcurves(&body, 1e-8).unwrap();
+                for f in 0..body.faces().len() {
+                    let index = TrimIndex::build(&body, &pcurves, FaceIx::at(f)).unwrap();
+                    let mut slow = index.clone();
+                    let Ok(asm) = &mut slow.asm else { continue };
+                    for run in &mut asm.runs {
+                        run.reach = f64::INFINITY;
+                    }
+                    for b in &mut asm.boxes {
+                        (b.lo, b.hi) = ([-f64::INFINITY; DIM], [f64::INFINITY; DIM]);
+                    }
+                    let (lo, hi, segments) = (asm.lo, asm.hi, asm.segments.clone());
+                    for k in 0..400 {
+                        let mut uv = [0, 1].map(|i| lo[i] + (hi[i] - lo[i]) * (1.2 * random() - 0.1));
+                        if k % 2 == 0 {
+                            let seg = &segments[(random() * segments.len() as f64) as usize];
+                            let past = [0.0, 1e-9, 1e-6][k / 2 % 3] * (random() - 0.5);
+                            uv = at_chart(seg, random(), past);
+                        }
+                        let tol = [1e-9, 1e-7, 1e-4][k % 3];
+                        let got = classify_uv(&index, uv[0], uv[1], tol);
+                        assert_eq!(got, classify_uv(&slow, uv[0], uv[1], tol), "{shape:?} face {f} {uv:?} {tol}");
+                        asked += 1;
+                    }
+                    spared += usize::from(segments.len() > 4 * RUN);
+                }
+            }
+        }
+        assert!(asked > 10_000 && spared > 10, "{asked} questions, {spared} faces with several runs");
+    }
+
+    /// A chart point of a segment, `past` beside it in both coordinates.
+    fn at_chart(seg: &TrimSeg, x: f64, past: f64) -> [f64; DIM] {
+        [0, 1].map(|i| (seg.a[i] + x * (seg.b[i] - seg.a[i])) + past)
     }
 
     #[test]
