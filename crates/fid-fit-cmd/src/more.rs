@@ -29,8 +29,8 @@ use fid_fit::contract::{
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph, tan_line,
-    tan_plane,
+    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph, tan_cyl,
+    tan_line, tan_plane,
 };
 use fid_project::TreeError;
 
@@ -108,7 +108,7 @@ const fn tan(primitive: Primitive) -> FitCommand {
 }
 
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 19] = [
+pub const MORE: [FitCommand; 20] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
@@ -127,6 +127,7 @@ pub const MORE: [FitCommand; 19] = [
     mi(Primitive::Sphere, |mic| Box::new(MicSphereFit { mic })),
     FitCommand { direction: true, seeded: true, ..tan(Primitive::Plane) },
     FitCommand { direction: true, plane: true, ..tan(Primitive::Line2) },
+    FitCommand { direction: true, radius: true, seeded: true, ..tan(Primitive::Cylinder) },
     FitCommand { direction: true, ..mi(Primitive::Cylinder, |mic| Box::new(MicCylinderFit { mic })) },
 ];
 
@@ -146,6 +147,7 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
         mic_cyl::mic_command_row()?,
         tan_plane::command_row()?,
         tan_line::command_row()?,
+        tan_cyl::command_row()?,
     ];
     rows.extend(mz_flat::command_rows()?);
     rows.extend(mcc_cvx::command_rows()?);
@@ -446,7 +448,7 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
         out.extend(outline::params(c.primitive));
     }
     if c.tangent() {
-        out.extend(tangent::params());
+        out.extend(tangent::params(c.primitive));
     }
     out
 }
@@ -469,6 +471,6 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     ];
     let keys = keys(c);
     let outline = c.outline().then(|| outline::result(c.primitive));
-    let tangent = c.tangent().then(tangent::result);
+    let tangent = c.tangent().then(|| tangent::result(c.primitive));
     all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).collect()
 }

@@ -153,7 +153,9 @@ fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     if c.primitive == Primitive::Rectangle {
         out.push(("corner", s("sharp")));
     }
-    if c.tangent() {
+    if c.tangent() && c.primitive == Primitive::Cylinder {
+        out.extend([("side", s("outer")), ("variant", s("constrained_l2"))]);
+    } else if c.tangent() {
         let up = if c.primitive == Primitive::Plane { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
         out.extend([("outward", CValue::Arr(up.map(n).to_vec())), ("variant", s("constrained_l2"))]);
     }
@@ -179,7 +181,9 @@ fn every_fit_makes_its_feature() {
         let method = if c.tangent() { "tan_l2" } else { c.method.slug() };
         assert_eq!(at(value, &["algorithm"]), s(&format!("fit.{}.{method}@1.0.0", c.primitive.slug())));
         assert_eq!(at(value, &["seed"]), if c.seeded { n(7.0) } else { CValue::Null }, "{}", name(c));
-        assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(false), "{}", name(c));
+        // A sum of depths about a shaft that leans freely has no proof, and says so.
+        let open = c.tangent() && c.primitive == Primitive::Cylinder;
+        assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(open), "{}", name(c));
         let certified = matches!(at(value, &["certificate"]), CValue::Obj(_));
         assert_eq!(certified, c.method != Method::LeastSquares, "{}", name(c));
         let (max, min) = (number(value, &["stats", "max"]), number(value, &["stats", "min"]));
@@ -385,7 +389,8 @@ fn a_forged_value_is_refused() {
         (&mz, "local_optimum_only", Some(n(0.0)), "is not true or false"),
         (&mz, "seed", Some(CValue::Null), "seed is not a number"),
         (&mz, "seed", Some(n(0.5)), "seed is not a seed"),
-        (&mz, "algorithm", Some(s("fit.cylinder.tan@1.0.0")), "not one of a command"),
+        (&mz, "algorithm", Some(s("fit.cylinder.huber@1.0.0")), "not one of a command"),
+        (&mz, "algorithm", Some(s("fit.cylinder.tan@1.0.0")), "exactly the keys"),
         (&mz, "algorithm", Some(s("fit.cylinder.mi@1.0.0")), "exactly the keys"),
         (&mi, "zone_width", Some(n(1.0)), "exactly the keys"),
         (&mi, "params", Some(at(&mz, &["value", "params"])), "params must have exactly"),
@@ -469,6 +474,7 @@ fn the_definitions_follow_the_rows() {
             "fit.mi_sphere",
             "fit.tan_plane",
             "fit.tan_line2",
+            "fit.tan_cylinder",
             "fit.mi_cylinder",
         ]
     );
@@ -476,4 +482,51 @@ fn the_definitions_follow_the_rows() {
     titles.sort();
     titles.dedup();
     assert_eq!(titles.len(), defs.len(), "two commands with one title");
+}
+
+/// KRN.ENV.TAN.CYL: the options of a call, and what the value says of them.
+#[test]
+fn tangential_cylinders() {
+    let c = command(Method::Tangential, Primitive::Cylinder);
+    let st = state(&near(Primitive::Cylinder));
+    let up = ("direction", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]));
+    let given = |side: &str, variant: &str| vec![("side", s(side)), ("variant", s(variant)), up.clone()];
+    for side in ["inner", "outer"] {
+        for (variant, method) in
+            [("external_minimax", "tan_minimax"), ("constrained_l1", "tan_l1"), ("constrained_l2", "tan_l2")]
+        {
+            let body = fit(c, &st, &given(side, variant)).unwrap();
+            let (_, v) = value_of(&body).unwrap();
+            assert_eq!(at(v, &["algorithm"]), s(&format!("fit.cylinder.{method}@1.0.0")));
+            assert_eq!(at(v, &["tangent", "side"]), s(side));
+            assert_eq!(at(v, &["params", "tangent", "side"]), s(side));
+            assert_eq!(at(v, &["tangent", "optimality"]), s("global"));
+            assert_eq!(at(v, &["local_optimum_only"]), CValue::Bool(false));
+            let (max, min) = (number(v, &["stats", "max"]), number(v, &["stats", "min"]));
+            assert!(if side == "inner" { min == 0.0 && max > 0.0 } else { max == 0.0 && min < 0.0 });
+            // Another side in the value than in the parameters is no value of this command.
+            let CValue::Obj(mut value) = v.clone() else { panic!() };
+            let CValue::Obj(mut t) = at(v, &["tangent"]) else { panic!() };
+            t.insert("side".to_string(), s(if side == "inner" { "outer" } else { "inner" }));
+            value.insert("tangent".to_string(), CValue::Obj(t));
+            let CValue::Obj(mut b) = body.clone() else { panic!() };
+            b.insert("digest".to_string(), s(&digest(&CValue::Obj(value.clone()))));
+            b.insert("value".to_string(), CValue::Obj(value));
+            assert!(value_of(&CValue::Obj(b)).is_err());
+        }
+    }
+    for (more, reason, says) in [
+        (vec![("variant", s("constrained_l1"))], "schema", "side must be inner or outer"),
+        (vec![("side", s("inner"))], "schema", "variant must be one of"),
+        (
+            [given("inner", "constrained_l1"), vec![("radius", n(0.0251))]].concat(),
+            "false",
+            "undefined: fit: undefined (no_feasible_tangent)",
+        ),
+        ([given("outer", "constrained_l1"), vec![("radius", n(0.0249))]].concat(), "false", "no_feasible_tangent"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{e}: {detail}");
+    }
 }

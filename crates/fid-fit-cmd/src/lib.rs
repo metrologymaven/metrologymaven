@@ -215,6 +215,7 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::IllPosedCone { .. }
         | FitError::ImplausibleFit { .. }
         | FitError::UnboundedEnvelope { .. }
+        | FitError::Undefined { .. }
         | FitError::FlaggedFit { .. }
         | FitError::NotCertifiable { .. }
         | FitError::AmbiguousCandidate { .. }

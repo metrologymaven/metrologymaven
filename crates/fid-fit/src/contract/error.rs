@@ -79,6 +79,10 @@ pub enum FitError {
     /// bounded by the data, so none is returned. `boundary_distance_m` is the signed distance
     /// to the nearest facet plane (metres, negative outside). Code `unbounded_envelope`.
     UnboundedEnvelope { boundary_distance_m: f64 },
+    /// What was asked for does not exist for these points, and that is proven (`tan_cyl`:
+    /// `no_feasible_tangent`, a given radius that does not fit in or around them; `no_contact`, one that no
+    /// optimal cylinder touches them with). Code `undefined`.
+    Undefined { reason: &'static str },
     /// A direction vector is zero or too small to normalise (norm below `2^-1022`).
     InvalidDirection,
     /// An ill-posed cone (`ls_cone`, KRN.LSQ.AXIS.CONE): its fitted `half_angle` (radians) is
@@ -147,6 +151,7 @@ impl FitError {
             FitError::SideViolation { .. } => "side_violation",
             FitError::InvalidParams { .. } => "invalid_params",
             FitError::UnboundedEnvelope { .. } => "unbounded_envelope",
+            FitError::Undefined { .. } => "undefined",
             FitError::InvalidDirection => "invalid_direction",
             FitError::ImplausibleFit { .. } => "implausible_fit",
             FitError::FlaggedFit { .. } => "flagged_fit",
@@ -216,6 +221,7 @@ impl fmt::Display for FitError {
                 write!(f, "fit: point {index} lies {violation:e} m on the material-free side, beyond side_tol")
             }
             FitError::InvalidParams { field } => write!(f, "fit: invalid parameter {field}"),
+            FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(
                 f,
                 "fit: unbounded envelope (centre {boundary_distance_m:e} m from the trust-region boundary)"

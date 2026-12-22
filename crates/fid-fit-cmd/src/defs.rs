@@ -5,7 +5,7 @@
 use fid_canon::CValue;
 use fid_fit::contract::{CommandRow, Method, Primitive, StopReason};
 use fid_fit::tan_rock::TanVariant;
-use fid_fit::{ls_lin, ls_rnd, tan_line, tan_plane};
+use fid_fit::{ls_lin, ls_rnd, tan_cyl, tan_line, tan_plane};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
@@ -338,6 +338,7 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     let algorithms: Vec<String> = if c.tangent() {
         let of = |v: &TanVariant| match c.primitive {
             Primitive::Plane => tan_plane::algorithm_id(*v),
+            Primitive::Cylinder => tan_cyl::algorithm_id(*v),
             _ => tan_line::algorithm_id(*v),
         };
         TanVariant::ALL.iter().map(|v| of(v).to_string()).collect()

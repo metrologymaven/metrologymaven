@@ -349,6 +349,42 @@ fn tangents_are_those_of_the_reference() {
     }
 }
 
+/// KRN.ENV.TAN.CYL on a project: the shaft with three lobes, whose optimum is that of its symmetry; AC-3
+/// writes nothing.
+#[test]
+fn a_ring_gauge_on_a_shaft() {
+    let base = temp_dir("fit-tan-cylinder");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let points = part("cylinder");
+    let id = given(&mut t, "shaft", &points);
+    let up = ("direction", nums(&[0.0, 0.0, 1.0]));
+    for (side, sign) in [("outer", 1.0), ("inner", -1.0)] {
+        for (variant, free) in [("external_minimax", true), ("constrained_l1", false), ("constrained_l2", false)] {
+            let base = vec![("side", s(side)), ("variant", s(variant))];
+            for held in [true, false] {
+                let more = if held { [&base[..], &[up.clone()]].concat() } else { base.clone() };
+                let before = journal_headers(&dir).len();
+                let result = fitted(fit(&mut t, "tan_cylinder", &id, &more));
+                assert_eq!(journal_headers(&dir).len(), before + 1);
+                let r = numbers(&member(&result, &["feature", "r"]))[0];
+                assert!((r - (R + sign * FORM)).abs() < 1e-11, "{side} {variant} {held}: {r}");
+                let words = text_at(&result, &["optimum"]).unwrap();
+                if held || !free {
+                    assert_eq!(words.starts_with("proven"), held, "{side} {variant} {held}: {words}");
+                }
+                let again = fitted(fit(&mut t, "tan_cylinder", &id, &more));
+                assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]));
+            }
+        }
+    }
+    let before = journal_headers(&dir).len();
+    let large = [("side", s("inner")), ("variant", s("constrained_l1")), ("radius", CValue::Num(R + 1e-4)), up];
+    let (code, shown) = refused(fit(&mut t, "tan_cylinder", &id, &large));
+    assert!(code == ErrorCode::PreconditionFailed && shown.contains("no_feasible_tangent"), "{shown}");
+    assert_eq!(journal_headers(&dir).len(), before);
+}
+
 /// The smallest circle around a square, as typed: half the diagonal.
 #[test]
 fn a_smallest_circle_as_typed() {
