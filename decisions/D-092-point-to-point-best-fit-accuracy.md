@@ -32,7 +32,7 @@ Measured with 50,000 points and the default tolerances of 1e-9, limit raised to 
 
 **Not from the number format.** A coordinate of 0.2 m is rounded by at most 1.4e-17 m, which over the size of these parts (0.03 m and more) is below 1e-15 rad. Point to plane shows it: it ends within 1e-12. So no bound near 1e-9 or 1e-8 follows from the format, the size of the coordinates and the condition of the point set.
 
-**From stopping early.** An iteration shrinks the error by a factor q. After a last step d the error that is left is `d q / (1 - q)`. With q taken from the last two steps of the run's own history this predicts the rotation error within 2 % on every case that ends `ok`. The test `what_point_to_point_leaves_follows_from_its_history` runs all 12 cases with 1,000 of their points, and two of them with a higher limit. The table is from these; with so few points prismatic-3 ends `ok` too, after exactly 100 iterations. The translation error agrees with its estimate only in size (up to 11 % more), because the steps are measured at another origin. In one run with the full clouds the three cases that end `ok` at the default limit agreed as well:
+**From stopping early.** An iteration shrinks the error by a factor q. After a last step d the error that is left is `d q / (1 - q)`. With q taken from the last two steps of the run's own history this predicts the rotation error within 2 % on every case that ends `ok`. The table is from runs with 1,000 points of each of the 12 cases, two of them with a higher limit, made before the change below; with so few points prismatic-3 ends `ok` too, after exactly 100 iterations. The translation error agrees with its estimate only in size (up to 11 % more), because the steps are measured at another origin. In one run with the full clouds the three cases that end `ok` at the default limit agreed as well:
 
 | Case | q | Last step (rad) | Predicted (rad) | True error (rad) |
 |---|---|---|---|---|
@@ -68,4 +68,24 @@ Accepted on 2026-12-22 by the coordinating session: the second option, under the
 
 All 12 cases with 1,000 points each, default limit and tolerances, clean and with 10 µm of noise: 48 runs of both metrics end `ok` after 4 to 6 iterations. Point to point needed 65 iterations and more before, or did not end. On the noisy clouds both metrics end at the same objective.
 
-AC-5 is met: the timing case with 1,000,000 points and triangles gives the same result with 1 and with 8 threads. It took 16 s on 4 cores that are not reference hardware, against the budget of 5 s, so REQ-007 stays unverified.
+**Against the independent answers** (suite `ors-aln` 0.3.0, test not yet in the repository), default limit and tolerances: all runs end `ok` and within 1e-8 m and 1e-8 rad. The table gives the true rest divided by the estimated one. It may never be above 1:
+
+| Case | Plane: steps | shift | turn | Point: steps | shift | turn |
+|---|---|---|---|---|---|---|
+| bestfit.block | 4 | 0.002 | 0.01 | 6 | 4e-06 | 3e-05 |
+| bestfit.cylinder | 4 | 0.003 | 0.01 | 6 | 0.005 | 0.07 |
+| bestfit.freeform | 4 | 0.009 | 0.01 | 6 | 0.004 | 0.005 |
+| bestfit.spheres | 5 | 7e-05 | 0.0002 | 8 | 0.01 | 0.01 |
+| bestfit_constrained.all_rotations | 3 | 0.006 | 0.006 | 4 | 0.01 | 0.006 |
+| bestfit_constrained.one_rotation | 4 | 0.01 | 0.03 | 6 | 0.05 | 0.17 |
+| bestfit_constrained.one_translation | 5 | 0.07 | 0.46 | 6 | 0.04 | 0.29 |
+| bestfit_constrained.translation_plane | 5 | 0.16 | 0.48 | 6 | 0.16 | 0.48 |
+| bestfit_constrained.weighted_regions | 4 | 0.0006 | 0.003 | 9 | 0.008 | 0.04 |
+
+The two highest are cases with locked degrees of freedom. The first version of the estimate failed on `bestfit_constrained.translation_plane`: the true shift was 18 times the estimate, because the estimate held only for the origin of the lock frame, not for the rest of the part. So the estimate for the shift now also contains the estimated turn times the largest distance of the data from that origin. The margin on these nine cases is a factor of 2, and it is a measurement, not a guarantee.
+
+The large surface case of the suite ends `ok` too: 4 iterations and 178 s with point to plane, 6 iterations and 226 s with point to point (2 threads, before the last change of the stopping rule, which only ends hopeless runs earlier). The large feature case takes 4 iterations and 4 s.
+
+**The estimate is never below the rounding of the data**, about 1.4e-14 m and rad for a part of 1 m. A run that asks for less ends `stopped(stalled)` with an advice that says so. Two North Star fits asked for 1e-14 and now ask for 1e-12; the limits that they check the results against are unchanged.
+
+AC-5 is met: the timing case with 1,000,000 points and triangles gives the same result with 1 and with 8 threads. It took 16 to 20 s on 4 cores that are not reference hardware, against the budget of 5 s, so REQ-007 stays unverified.
