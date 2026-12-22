@@ -198,8 +198,14 @@ fn third_party(json: &[u8], base: &Path, workspace: &Path, entry: &Entry) -> Res
                 missing.push(format!("{} {} ({licence})", p.name, p.version));
                 continue;
             };
-            let _ =
-                writeln!(list, "    The crate brings no licence text. Used under {id}, whose standard text follows.");
+            let _ = writeln!(
+                list,
+                "    The author ships no licence text with this crate. Used under {id}, whose standard text\n    \
+                 follows. NOTICE upstream not checked."
+            );
+            if source.link.is_none() {
+                missing.push(format!("{} {} (no text and no repository address)", p.name, p.version));
+            }
             own.insert(format!("standard text of {id}"), (read(&workspace.join(file))?, true));
         }
         for (path, (text, _)) in own {
@@ -267,7 +273,8 @@ mod tests {
             "\nnumbers 2.3.4\n    licence: MIT\n    source: https://example.org/numbers\n    text ",
             "text 2: LICENSE\n    text 3: vendored/licenses/part.txt",
             "\nsame 1.0.0\n    licence: MIT\n    text 2: LICENSE.md\n    text 4: NOTICE\n",
-            "\nbare 0.1.0\n    licence: MIT OR Apache-2.0\n    The crate brings no licence text. Used under Apache-2.0",
+            "\nbare 0.1.0\n    licence: MIT OR Apache-2.0\n    source: https://example.org/bare\n    The author ships no licence text with this crate. Used under Apache-2.0",
+            "NOTICE upstream not checked.\n    text 1: standard text of Apache-2.0",
             "Copyright (c) 2020 The numbers authors",
             "Part of numbers by someone else",
             "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION",
@@ -290,6 +297,8 @@ mod tests {
         assert_eq!(r, Err("NOTICE-MISSING no licence text of bare 0.1.0 (MIT)".into()));
         let r = fixture(|j| j.replace("\"MIT OR Apache-2.0\"", "null"), "fid");
         assert!(r.is_err_and(|e| e.starts_with("NOTICE-MISSING")));
+        let r = fixture(|j| j.replace("\"https://example.org/bare\"", "null"), "fid");
+        assert!(r.is_err_and(|e| e.contains("bare 0.1.0 (no text and no repository address)")));
         assert!(fixture(|j| j, "other").is_err());
     }
 

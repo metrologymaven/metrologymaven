@@ -24,7 +24,7 @@ CRATES = {
     "report": ("0.1.0", None, None, "bin", ["numbers"], []),
     "numbers": ("2.3.4", "MIT", "https://example.org/numbers", "lib", [], []),
     "same": ("1.0.0", "MIT", None, "lib", [], []),
-    "bare": ("0.1.0", "MIT OR Apache-2.0", None, "lib", [], []),
+    "bare": ("0.1.0", "MIT OR Apache-2.0", "https://example.org/bare", "lib", [], []),
     "macros": ("1.0.0", "MIT", None, "proc-macro", [], []),
     "builder": ("0.9.1", "MIT", None, "lib", [], []),
 }
