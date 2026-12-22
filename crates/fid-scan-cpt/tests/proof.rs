@@ -676,3 +676,30 @@ fn the_help_for_a_cloud_without_normals_works() {
     let report = w.run(&format!("{EVALUATE} {point} --actual {both}")).unwrap();
     assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
 }
+
+/// AC-40: a good place says how finely it was looked at, and a hole below that is really not seen.
+#[test]
+fn a_good_place_says_how_small_a_hole_it_could_miss() {
+    let (points, n, middle) = wall(same, 0.003, |_, _| 0.);
+    for pinhole in [false, true] {
+        let kept: Vec<usize> = (0..points.len()).filter(|&i| !pinhole || i != middle + 1).collect();
+        let of = |v: &[V3]| kept.iter().map(|&i| v[i]).collect::<Vec<_>>();
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(same, 0.003));
+        p.elements.insert(id(2), oriented(&of(&points), &of(&n)));
+        let (mut w, point) = world(p, same, TOLERANCE);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        let r = row(&report, &point);
+        assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{r:?}");
+        let outside = field(r, "points_outside");
+        let [seen, allowed] = ["no_gap_of", "widest_gap_allowed"].map(|k| num(field(outside, k)));
+        // Between points 0.2 mm apart there is a circle of 0.283 mm, and where one is missing one of 0.4 mm.
+        let real = if pinhole { 0.0004 } else { 0.0002 * 2f64.sqrt() };
+        assert!(seen >= real && seen < 1.35 * real && seen <= allowed, "{seen} {real}");
+        let said = string(field(r, "coverage"));
+        let shown = format!("no gap wider than {:.2} mm", (seen * 1e5).ceil() / 100.);
+        assert!(said.starts_with(&shown) && said.contains("within 2.00 mm") && said.contains("smaller hole"), "{said}");
+        let label = cli(&mut w.state.project, &format!("compare point-add-label --source {point}")).unwrap().0[0];
+        assert_eq!(w.state.project.label(label).unwrap().judged.unwrap().coverage.as_deref(), Some(said));
+    }
+}

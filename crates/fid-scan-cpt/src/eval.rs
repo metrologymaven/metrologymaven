@@ -103,6 +103,8 @@ pub(crate) struct Item {
     pub quantity: &'static str,
     /// The lower and the upper limit, in metres.
     pub limits: [f64; 2],
+    /// The search radius in metres; zero for an edge and a thickness.
+    pub radius: f64,
     pub value: Option<f64>,
     /// All but the journal entry.
     pub record: Option<ResultRecordBuilder<Interpreted>>,
@@ -146,6 +148,7 @@ fn outside(o: &Outside) -> CValue {
         [("count", CValue::Num(o.swapped as f64)), ("note", text(note)), ("points", CValue::Arr(from.collect()))];
     obj([
         ("gap", CValue::Bool(o.gap)),
+        ("no_gap_of", if o.no_gap_of > 0. { CValue::Num(o.no_gap_of) } else { CValue::Null }),
         ("widest_gap_allowed", CValue::Num(o.widest)),
         (
             "excluded_outside",
@@ -191,6 +194,7 @@ impl Item {
         let of = |f: fn(&ResultRecord) -> &str| record.map_or(CValue::Null, |r| text(f(r)));
         obj([
             ("char", text(self.char.as_str())),
+            ("coverage", self.coverage().as_deref().map_or(CValue::Null, text)),
             ("decision", text(&self.outcome)),
             ("evaluation_basis", of(|r| r.evaluation_basis().wire())),
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
@@ -214,6 +218,17 @@ impl Item {
         let [lower, upper] = self.limits;
         self.value.map(|v| (lower..=upper).contains(&v))
     }
+    /// How finely the place was looked at, so that nobody takes a good value for a proof against a pinhole.
+    fn coverage(&self) -> Option<String> {
+        let gap = self.outside.as_ref().map(|o| o.no_gap_of).filter(|g| *g > 0.)?;
+        // Rounded up, so that it never says more than was looked at.
+        let shown = (gap * 1e5).ceil() / 100.;
+        Some(format!(
+            "no gap wider than {shown:.2} mm between the measured points within {:.2} mm of the place; a smaller hole \
+             would not be seen",
+            self.radius * 1e3
+        ))
+    }
     fn comparison(&self) -> CValue {
         obj([
             ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
@@ -230,6 +245,7 @@ impl Item {
             ("help", self.help.as_deref().map_or(CValue::Null, text)),
             ("reason", reason),
             ("comparison", self.comparison()),
+            ("coverage", self.coverage().as_deref().map_or(CValue::Null, text)),
             ("speaks_against", self.against.as_deref().map_or(CValue::Null, text)),
             ("value", optional(self.value)),
         ]
@@ -580,6 +596,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             value,
             record: None,
             limits: [q.point.lower, q.point.upper],
+            radius: if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. },
             outcome: "NOT_DECIDABLE".into(),
             reason: Some("no_match".into()),
             against: None,

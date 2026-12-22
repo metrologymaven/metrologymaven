@@ -36,7 +36,7 @@ const LENGTHS: &[(&str, &str)] = &[
     ),
     (
         "compare.point_evaluate",
-        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation points[].points_outside.widest_gap_allowed \
+        "points[].comparison.lower points[].comparison.upper points[].displacement points[].value points[].points_outside.worst[].deviation points[].points_outside.widest_gap_allowed points[].points_outside.no_gap_of \
          points[].points_outside.excluded_outside.worst \
          points[].points_outside.not_judged.largest_distance",
     ),

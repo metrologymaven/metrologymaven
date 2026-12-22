@@ -143,6 +143,9 @@ pub struct Judged {
     pub inside: Option<bool>,
     /// `CONFORMS`, `NONCONFORMS`, `NOT_DECIDABLE` and what else a decision rule gives.
     pub decision: String,
+    /// How finely the place was looked at, for example "no gap wider than 0.40 mm between the measured points
+    /// within 1.00 mm; a smaller hole would not be seen". Shown with a value within the limits.
+    pub coverage: Option<String>,
     /// Why it is not decidable, and what a user can do about it.
     pub reason: Option<String>,
     pub help: Option<String>,
@@ -165,6 +168,7 @@ impl Judged {
             upper: number("upper")?,
             inside: if let Some(CValue::Bool(b)) = r.get("inside") { Some(*b) } else { None },
             decision: string("decision")?,
+            coverage: string("coverage"),
             reason: string("reason"),
             help: string("help"),
             record: string("record").and_then(|d| Digest::parse(&d).ok()),

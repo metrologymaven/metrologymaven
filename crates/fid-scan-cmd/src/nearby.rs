@@ -58,6 +58,9 @@ pub struct Outside {
     pub gap: bool,
     /// The widest gap that still counts as measured there, in metres: some spacings of the points.
     pub widest: f64,
+    /// No gap in the points of the face around the place is as wide as this, in metres: at most `widest`. Zero
+    /// when there is a gap. A smaller hole is not seen.
+    pub no_gap_of: f64,
     /// Of the points left out by name those that deviate by more than is allowed, and the worst deviation.
     pub excluded_outside: u64,
     pub excluded_worst: f64,
@@ -861,7 +864,24 @@ impl Project {
                 let mut cover = Cover::new(probe.search_radius, found.widest);
                 face.iter().for_each(|p| cover.add(*p));
                 found.nothing_here = !cover.middle();
-                found.gap = found.nothing_here || cover.gap(&|beside, ring| site.faces(beside, ring))?;
+                let lies = |beside: [f64; 2], ring: &[[f64; 2]]| site.faces(beside, ring);
+                found.gap = found.nothing_here || cover.gap(&lies)?;
+                if found.gap {
+                    continue;
+                }
+                // The narrowest of eight widths that the points still rule out.
+                let (mut open, mut closed) = (0u32, 8u32);
+                while closed - open > 1 {
+                    let middle = u32::midpoint(open, closed);
+                    let mut finer = Cover::new(probe.search_radius, found.widest * f64::from(middle) / 8.);
+                    face.iter().for_each(|p| finer.add(*p));
+                    if !finer.middle() || finer.gap(&lies)? {
+                        open = middle;
+                    } else {
+                        closed = middle;
+                    }
+                }
+                found.no_gap_of = found.widest * f64::from(closed) / 8.;
             }
             Ok(())
         })?;
