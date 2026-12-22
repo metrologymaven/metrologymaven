@@ -52,7 +52,10 @@ jobs:
       - name: Build and package the real programs
         run: &build |
           set -euo pipefail
+          # The C runtime goes into the Windows programs: a new computer does not have it.
+          [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
           cargo build --release --locked -p fid-compose -p fid-verify
+          unset RUSTFLAGS
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           time=$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ)
           packaging/cli-plan.sh "$version" "$time" > plan.json
@@ -96,7 +99,16 @@ jobs:
         run: |
           set -euo pipefail
           mkdir stub-bin
-          rustc -O -o stub-bin/report.exe fixtures/rel/pkgwin/stub.rs
+          # Built with the defaults it needs a library that a new computer does not have. The package
+          # build has to notice.
+          mkdir stub-dynamic
+          rustc -O -o stub-dynamic/report.exe fixtures/rel/pkgwin/stub.rs
+          code=0
+          cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-dynamic --package report \
+            --registration fixtures/rel/pkgwin/registration.toml --out stub-refused 2> refused.txt || code=$?
+          cat refused.txt
+          [ "$code" -eq 1 ] && grep -q 'needs VCRUNTIME140.dll' refused.txt
+          rustc -O -C target-feature=+crt-static -o stub-bin/report.exe fixtures/rel/pkgwin/stub.rs
           cp stub-bin/report.exe stub-bin/fid.exe
           cp stub-bin/report.exe stub-bin/fid-verify.exe
           cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-bin \
