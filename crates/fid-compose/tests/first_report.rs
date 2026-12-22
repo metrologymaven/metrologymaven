@@ -177,22 +177,30 @@ fn imported_results_become_a_pdf_and_an_html_report() {
     let preview = pc.done(&["report", "generate-report", "--report", &report]);
     assert_eq!(text(&preview, &["digest"]).len(), "sha256:".len() + 64);
 
-    // A preview of an export writes no file. The bus records that the command ran.
+    // A preview of an export writes no file and leaves the project as it is.
     let export = |command: &str, resolved: &str, name: &str, more: &[&str]| {
         let args = ["report", command, "--resolved", resolved, "--root", "root:out", "--name", name];
         [&args[..], more].concat().into_iter().map(str::to_owned).collect::<Vec<_>>()
     };
     let run = |args: Vec<String>| pc.done(&args.iter().map(String::as_str).collect::<Vec<_>>());
-    run(export("export-pdf", &report, "housing.pdf", &["--preview", "true"]));
-    assert_eq!(pc.entries(), before + 1);
+    let preview = ["--preview", "true"];
+    let would = run(export("export-pdf", &report, "housing.pdf", &preview));
+    run(export("export-html", &report, "housing.html", &preview));
+    run(export("export-spreadsheet", &report, "housing.xlsx", &preview));
+    pc.done(
+        &[&["report", "export-csv", "--resolved", &report, "--root", "root:out", "--base", "x"], &preview[..]].concat(),
+    );
+    assert_eq!(pc.entries(), before);
     assert_eq!(std::fs::read_dir(pc.base.join("out")).unwrap().count(), 0);
 
     // The digest that the first export names stands for the same report afterwards.
     let pdf = run(export("export-pdf", &report, "housing.pdf", &[]));
     let digest = text(&pdf, &["report"]);
+    assert_eq!(text(&would, &["report"]), digest);
+    assert_eq!(text(&would, &["file", "sha256"]), text(&pdf, &["file", "sha256"]));
     let html = run(export("export-html", &digest, "housing.html", &[]));
     assert_eq!(text(&html, &["report"]), digest);
-    assert_eq!(pc.entries(), before + 3);
+    assert_eq!(pc.entries(), before + 2);
 
     let file = |name: &str, result: &CValue| {
         let bytes = std::fs::read(pc.base.join("out").join(name)).unwrap();

@@ -335,6 +335,10 @@ impl Host {
 }
 
 impl Handler for Host {
+    /// A preview of an export changes nothing, so the journal gets no entry for it.
+    fn unchanged(&self, result: &CValue) -> bool {
+        matches!(result, Obj(o) if flag(o, "dry_run"))
+    }
     fn run(&self, _: &dyn StateView, _: &ValidParams, _: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         Err(HandlerError::Refused(bad("reports require the extended bus")))
     }

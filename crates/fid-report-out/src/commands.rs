@@ -41,7 +41,7 @@ fn params(extension: &str) -> CValue {
             ("root", root),
             ("name", name(&format!(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*\.{extension}$"), MAX_EXPORT_NAME_BYTES)),
             ("overwrite", flag("Replace the file if there is one.")),
-            ("preview", flag("Check everything and return the size and SHA-256. Writes no file. The journal records that the command ran.")),
+            ("preview", flag("Check everything and return the size and SHA-256. Writes no file and no journal entry.")),
         ]),
         &["overwrite", "preview"],
     )
