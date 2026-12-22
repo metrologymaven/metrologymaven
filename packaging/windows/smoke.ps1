@@ -150,3 +150,5 @@ try {
     Remove-LocalUser $user
 }
 "smoke.ps1: $Package passed"
+# Every failure above throws. The exit code of the control, which has to fail, is not the result.
+exit 0
