@@ -40,7 +40,12 @@ fn parse(bytes: &[u8]) -> Option<Vec<Digest>> {
 }
 
 impl BlobStore {
-    pub(super) fn check_group(&self, digest: &Digest, allow: bool) -> Result<Stored, CasError> {
+    pub(super) fn check_group(
+        &self,
+        digest: &Digest,
+        allow: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Stored, CasError> {
         let bytes = self.read_blob(digest, MAX_OBJECT_MANIFEST_BYTES)?;
         let mut flush = vec![*digest];
         let Some(objects) = parse(&bytes) else {
@@ -51,7 +56,10 @@ impl BlobStore {
             return Ok(Stored::Corrupt(*digest));
         }
         for object in objects {
-            match self.check_stored_inner(&object, false)? {
+            if stop() {
+                return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+            }
+            match self.check_stored_inner(&object, false, stop)? {
                 Stored::Sound(children) => flush.extend(children),
                 other => return Ok(other),
             }

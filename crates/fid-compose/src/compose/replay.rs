@@ -57,9 +57,10 @@ const WINDOW: u64 = 64;
 const MAX_STATES: usize = 64;
 /// Bytes of payloads that are read at a time, unless one entry has more.
 const WINDOW_BYTES: u64 = 16 << 20;
-/// Commands that are folded again, over the whole replay, for states that are not kept any more, and
-/// entries that are read again for the table of branches.
+/// Commands that are folded again, over the whole replay, for states that are not kept any more.
 const MAX_REFOLDED: u64 = 1_000_000;
+/// Entries that are read again, over the whole replay, for the table of branches.
+pub(super) const MAX_REREAD: u64 = 1_000_000;
 
 /// What the bus of a replay has in place of that of an open project ([`Composition::compose`]).
 pub(super) struct Again {
@@ -231,6 +232,8 @@ struct Steps {
     branched: bool,
     /// Commands folded again ([`MAX_REFOLDED`]).
     refolded: u64,
+    /// Entries read again for the table of branches ([`MAX_REREAD`]), once it has been read.
+    reread: Option<u64>,
     moved: Vec<Moved>,
 }
 
@@ -247,6 +250,7 @@ struct Replay<'a> {
     composition: &'a Composition,
     past: &'a Past,
     cancel: &'a CancelToken,
+    max_reread: u64,
     branch: String,
     /// The span; head moves before it are not replayed.
     from: u64,
@@ -263,6 +267,11 @@ const CANCELLED: &str = "the replay was cancelled";
 
 fn cannot(why: impl fmt::Display) -> BusStepError {
     BusStepError::new(BusStepError::NOT_REPLAYABLE, why.to_string())
+}
+
+/// A bound of this module that stops the replay of an entry. It says nothing against the project.
+fn limit(why: &str) -> BusStepError {
+    cannot(format!("resource: {why} for one replay. This is a limit of the replay, not damage in the project"))
 }
 
 fn differs(what: &str, why: impl fmt::Display) -> BusStepError {
@@ -291,6 +300,7 @@ impl<'a> Replay<'a> {
         composition: &'a Composition,
         past: &'a Past,
         cancel: &'a CancelToken,
+        max_reread: u64,
         span: &Span,
         parent: Option<&Path>,
     ) -> Result<Replay<'a>, BusError> {
@@ -321,6 +331,7 @@ impl<'a> Replay<'a> {
             composition,
             past,
             cancel,
+            max_reread,
             branch: span.branch.clone(),
             from: span.from_seq,
             entries: RefCell::default(),
@@ -332,6 +343,7 @@ impl<'a> Replay<'a> {
                 stopped: None,
                 branched: true,
                 refolded: 0,
+                reread: None,
                 moved: Vec::new(),
             }),
             run,
@@ -372,7 +384,7 @@ impl<'a> Replay<'a> {
             Ok(())
         };
         go(steps).map_err(|e| {
-            let why = e.to_string();
+            let why = format!("{e}: {}", e.detail().as_untrusted_str());
             steps.broken = Some(why.clone());
             cannot(why)
         })
@@ -421,7 +433,7 @@ impl<'a> Replay<'a> {
         };
         steps.refolded = steps.refolded.saturating_add(path.len() as u64);
         if steps.refolded > MAX_REFOLDED {
-            return Err(cannot("resource: the entries jump between too many distant states"));
+            return Err(limit("the entries jump between too many distant states"));
         }
         let held = self.past.along(&path).map_err(|e| cannot(format!("the state before the entry: {e}")))?;
         steps.keep(head, held.clone());
@@ -445,9 +457,10 @@ impl<'a> Replay<'a> {
         }
         if steps.branched {
             // It is read from the start of the journal, which work on many branches asks for again and again.
-            steps.refolded = steps.refolded.saturating_add(steps.scratch.last);
-            if steps.refolded > MAX_REFOLDED {
-                return Err(cannot("resource: the entries change between branches too often"));
+            let reread = steps.reread.map_or(0, |n| n.saturating_add(steps.scratch.last));
+            steps.reread = Some(reread);
+            if reread > self.max_reread {
+                return Err(limit("there are too many changes of branches and entries on other branches"));
             }
             let table = replay_branches_store(&steps.scratch.store, RECORD_STREAM).map_err(cannot)?;
             self.table.replace(table).map_err(cannot)?;
@@ -726,6 +739,8 @@ pub(super) struct Replayer {
     pub(super) past: Past,
     /// Where the scratch project goes, if not in the folder for temporary files.
     pub(super) scratch: Option<PathBuf>,
+    /// [`MAX_REREAD`], but for a test.
+    pub(super) max_reread: u64,
 }
 
 /// Where a replay runs, which its report says.
@@ -808,6 +823,47 @@ fn reason(step: &StepRecord) -> String {
     }
 }
 
+/// What a row of `entries` says beside its header. Nothing protects it but the comparison with that.
+struct Columns {
+    seq: i64,
+    branch: String,
+    kind: String,
+    stream: String,
+    hash: String,
+}
+
+impl Columns {
+    fn fits(&self, header: &[u8]) -> bool {
+        let read = parse_with_limits(header, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).ok();
+        let Some(header) = read.and_then(|v| EntryHeader::from_value(&v).ok()) else { return false };
+        i64::try_from(header.seq) == Ok(self.seq)
+            && header.branch == self.branch
+            && header.stream == self.stream
+            && header.kind().as_str() == self.kind
+            && header.hash.to_string() == self.hash
+            && header.compute_hash().is_ok_and(|h| h == header.hash)
+    }
+}
+
+/// The blobs that `entry` names in its payload: the content of its events and the files that it has read.
+fn named(entry: &ReplayEntry) -> Result<BTreeSet<fid_types::Digest>, String> {
+    let payload = entry.payload.as_ref().ok_or("the payload is not in the project")?;
+    let mut out = BTreeSet::new();
+    if let Some(events) = payload.values.get(&Field::Events) {
+        let events = events_of(Some(events)).map_err(|e| e.message)?;
+        let refs = fid_bus::pipeline::project_blob_refs(&events).map_err(|e| e.to_string())?;
+        out.extend(refs.iter().map(|d| fid_types::Digest::from_bytes(d.0)));
+    }
+    if let Some(record) = payload.values.get(&Field::Replay) {
+        let record = ReplayRecord::from_value(record).map_err(|e| e.to_string())?;
+        out.extend(record.observations.iter().filter_map(|o| match o {
+            fid_journal::ObservedInput::Blob { digest, .. } => Some(fid_types::Digest::from_bytes(digest.0)),
+            fid_journal::ObservedInput::Inline { .. } => None,
+        }));
+    }
+    Ok(out)
+}
+
 /// What the replay record of `entry` lacks, if it is not complete.
 fn incomplete(entry: &ReplayEntry) -> Option<String> {
     let HeaderBody::Command(_) = &entry.header.body else { return None };
@@ -862,8 +918,11 @@ impl Findings {
             }
             return;
         }
-        self.unreadable = Some(seq);
-        self.skipped.push(object(vec![("seq", number(seq)), ("kind", text("unreadable"))]));
+        // Each window comes here again.
+        if self.unreadable.replace(seq) != Some(seq) {
+            let kind = format!("unreadable: {why}");
+            self.skipped.push(object(vec![("seq", number(seq)), ("kind", text(&kind))]));
+        }
     }
 
     fn head_move(&mut self, moved: Moved) {
@@ -881,14 +940,17 @@ impl Findings {
     }
 
     /// The entries of a window after it, up to where the replay came.
-    fn rest(&mut self, headers: &[Heading], reached: u64) {
+    /// `damaged` says what an entry has lost.
+    fn rest(&mut self, headers: &[Heading], reached: u64, damaged: &BTreeMap<u64, String>) {
         for (seq, hash, kind, change) in headers.iter().filter(|h| h.0 <= reached) {
             self.head = Some((*seq, *hash));
             if self.items.contains_key(seq) || self.unreadable == Some(*seq) {
                 continue;
             }
-            let item = object(vec![("seq", number(*seq)), ("kind", text(kind))]);
-            if *change {
+            let lost = damaged.get(seq);
+            let kind = lost.map_or(kind.clone(), |why| format!("{kind}: {why}"));
+            let item = object(vec![("seq", number(*seq)), ("kind", text(&kind))]);
+            if *change || lost.is_some() {
                 self.skipped.push(item);
             } else {
                 self.no_change.push(item);
@@ -982,8 +1044,8 @@ impl Replayer {
 
     /// Notes the entries of the span that are on other branches, which this replay does not visit. Asked
     /// for a project and not for a branch, it is then no match. A row that names another stream than the
-    /// record belongs to no journal that this program writes, and makes it no match in any case: it would
-    /// otherwise hide an entry.
+    /// record belongs to no journal that this program writes, and one whose columns say other things than
+    /// its header is forged. Both make it no match in any case: they would otherwise hide an entry.
     ///
     /// Where the query names no end of the span, the whole journal counts, and not only what lies between
     /// the first and the last entry of the branch.
@@ -992,38 +1054,52 @@ impl Replayer {
         let first = query.from_seq.map_or(Ok(0), bound)?;
         let last = query.to_seq.map_or(Ok(i64::MAX), bound)?;
         let ends = (first, last, span.branch.as_str(), RECORD_STREAM);
-        let rows: Vec<(i64, String, String, String)> = self
+        let rows: Vec<(Columns, bool)> = self
             .past
             .store
             .read(|conn| {
                 let mut st = conn.prepare(
-                    "SELECT seq, branch, kind, stream FROM entries \
+                    "SELECT seq, branch, kind, stream, hash, header FROM entries \
                      WHERE seq >= ?1 AND seq <= ?2 AND (branch <> ?3 OR stream <> ?4) ORDER BY seq",
                 )?;
-                let rows = st.query_map(ends, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+                let rows = st.query_map(ends, |r| {
+                    let header: Vec<u8> = r.get(5)?;
+                    let row = Columns {
+                        seq: r.get(0)?,
+                        branch: r.get(1)?,
+                        kind: r.get(2)?,
+                        stream: r.get(3)?,
+                        hash: r.get(4)?,
+                    };
+                    let fits = row.fits(&header);
+                    Ok((row, fits))
+                })?;
                 rows.collect()
             })
             .map_err(storage)?;
-        found.foreign = rows.iter().any(|(.., stream)| stream != RECORD_STREAM);
+        found.foreign = rows.iter().any(|(row, fits)| row.stream != RECORD_STREAM || !fits);
         found.one_branch = query.branch.is_some();
         found.elsewhere = rows
             .into_iter()
-            .map(|(seq, branch, kind, stream)| {
+            .map(|(Columns { seq, branch, kind, stream, .. }, fits)| {
                 let kind = if stream == RECORD_STREAM { kind } else { format!("{kind} in the stream {stream}") };
+                let kind = if fits { kind } else { format!("{kind}: the row does not fit its entry") };
                 object(vec![("seq", text(&seq.to_string())), ("branch", text(&branch)), ("kind", text(&kind))])
             })
             .collect();
         Ok(())
     }
 
-    /// Reads every blob that the entries of `part` name from the project itself and names the entries
-    /// that have lost one. The scratch project cannot show it: a command that runs again writes the same
-    /// blobs there. `sound` holds what was read before.
+    /// Reads every blob that the entries of `part` name from the project itself and says which entries have
+    /// lost something. The scratch project cannot show it: a command that runs again writes the same blobs
+    /// there. What an entry names is in its payload; the rows of `entry_blobs` have to say the same.
+    /// `sound` holds what was read before.
     fn damaged(
         &self,
         part: &Span,
+        entries: &[ReplayEntry],
         cancel: &CancelToken,
-        sound: &mut BTreeSet<String>,
+        sound: &mut BTreeSet<fid_types::Digest>,
     ) -> Result<BTreeMap<u64, String>, BusError> {
         let bound = |n: u64| i64::try_from(n).map_err(|_| invariant("a sequence is out of range"));
         let ends = [bound(part.from_seq)?, bound(part.to_seq)?];
@@ -1039,26 +1115,78 @@ impl Replayer {
                 rows.collect()
             })
             .map_err(storage)?;
-        let mut out = BTreeMap::new();
+        let mut listed: BTreeMap<u64, BTreeSet<fid_types::Digest>> = BTreeMap::new();
         for (seq, digest) in rows {
+            let seq = u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?;
+            let digest = fid_types::Digest::parse(&digest).map_err(|_| invariant("malformed blob digest"))?;
+            listed.entry(seq).or_default().insert(digest);
+        }
+        let mut out = BTreeMap::new();
+        for entry in entries {
+            let seq = entry.header.seq;
+            let listed = listed.remove(&seq).unwrap_or_default();
+            let lost = match named(entry) {
+                Err(why) => Some(why),
+                Ok(named) if !named.is_subset(&listed) => {
+                    Some("the project does not list a blob that the entry names".to_string())
+                }
+                Ok(_) => self.unsound(&listed, cancel, sound),
+            };
             if cancel.is_cancelled() {
                 break;
             }
-            let seq = u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?;
-            if sound.contains(&digest) || out.contains_key(&seq) {
-                continue;
-            }
-            let address = fid_types::Digest::parse(&digest).map_err(|_| invariant("malformed blob digest"))?;
-            match self.past.store.blobs().check_object(&address) {
-                Ok(()) => {
-                    sound.insert(digest);
-                }
-                Err(e) => {
-                    out.insert(seq, format!("missing: a blob that the entry names cannot be read: {e}"));
-                }
+            if let Some(why) = lost {
+                out.insert(seq, format!("missing: {why}"));
             }
         }
         Ok(out)
+    }
+
+    /// Why one of `blobs` cannot be read from the project, if there is one.
+    fn unsound(
+        &self,
+        blobs: &BTreeSet<fid_types::Digest>,
+        cancel: &CancelToken,
+        sound: &mut BTreeSet<fid_types::Digest>,
+    ) -> Option<String> {
+        for blob in blobs {
+            if sound.contains(blob) {
+                continue;
+            }
+            if let Err(e) = self.past.store.blobs().check_object(blob, &|| cancel.is_cancelled()) {
+                return Some(format!("a blob that the entry names cannot be read: {e}"));
+            }
+            sound.insert(*blob);
+        }
+        None
+    }
+
+    /// Notes that the entries of `span` cannot be read because of `why`. Only their rows are looked at.
+    fn unread(&self, span: &Span, why: &str, found: &mut Findings) -> Result<(), BusError> {
+        let bound = |n: u64| i64::try_from(n).map_err(|_| invariant("a sequence is out of range"));
+        let ends = (bound(span.from_seq)?, bound(span.to_seq)?, span.branch.as_str());
+        let rows: Vec<(i64, String, String)> = self
+            .past
+            .store
+            .read(|conn| {
+                let mut st = conn.prepare(
+                    "SELECT seq, hash, kind FROM entries WHERE seq >= ?1 AND seq <= ?2 AND branch = ?3 ORDER BY seq",
+                )?;
+                let rows = st.query_map(ends, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                rows.collect()
+            })
+            .map_err(storage)?;
+        let kinds = [EntryKind::Command.as_str(), EntryKind::HeadMove.as_str()];
+        for (seq, entry, command) in rows {
+            let seq = u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?;
+            if kinds.contains(&command.as_str()) {
+                let (outcome, reason) = (ReplayOutcome::NotReplayable, Some(why.to_string()));
+                found.head_move(Moved { seq, entry, command, outcome, reason });
+            }
+        }
+        // It may be an entry without a change that cannot be read.
+        found.unreadable(span.from_seq, why);
+        Ok(())
     }
 
     /// Replays `span` window by window. Every entry goes into `found`, or stops it.
@@ -1073,14 +1201,20 @@ impl Replayer {
         let mut composition = self.composition.clone();
         composition.free.displays = Default::default();
         composition.free.catalog_path = None;
-        let bus = Replay::new(&composition, &self.past, cancel, span, self.scratch.as_deref())?;
+        let bus = Replay::new(&composition, &self.past, cancel, self.max_reread, span, self.scratch.as_deref())?;
         // No quantity has a tolerance here: exact is exact.
         let exact: BTreeMap<String, Tolerance> = BTreeMap::new();
-        let mut sound = BTreeSet::new();
+        let mut sound: BTreeSet<fid_types::Digest> = BTreeSet::new();
         for part in self.windows(span)? {
             let (from, to) = (part.from_seq, part.to_seq);
-            let damaged = self.damaged(&part, cancel, &mut sound)?;
-            let entries = StoreSpanSource::from_store(&self.past.store).entries(&part).map_err(|e| run_error(&e))?;
+            let entries = match StoreSpanSource::from_store(&self.past.store).entries(&part) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    // From here on nothing can be compared.
+                    return self.unread(&Span { from_seq: from, ..span.clone() }, &format!("{e}"), found);
+                }
+            };
+            let damaged = self.damaged(&part, &entries, cancel, &mut sound)?;
             found.note(&entries, &composition.manifests.kernel);
             let headers = headers(&entries);
             let lacking: BTreeMap<u64, String> =
@@ -1141,10 +1275,15 @@ impl Replayer {
                 reached = stopped.saturating_sub(1);
             }
             for moved in bus.steps.borrow_mut().moved.drain(..) {
-                found.head_move(moved);
+                found.head_move(match damaged.get(&moved.seq) {
+                    Some(lost) if moved.outcome == ReplayOutcome::Identical => {
+                        Moved { outcome: ReplayOutcome::NotReplayable, reason: Some(lost.clone()), ..moved }
+                    }
+                    _ => moved,
+                });
             }
             found.cancelled = run.cancelled || cancel.is_cancelled();
-            found.rest(&headers, reached);
+            found.rest(&headers, reached, &damaged);
             if found.cancelled {
                 break;
             }
@@ -1158,7 +1297,12 @@ impl Replayer {
         let identified = fold(&store, head_payloads(&store, WORKING_BRANCH)?)?.identified;
         let namespace = namespace_of(&store, identified)?;
         let base = Arc::new(GeometryState::new(namespace));
-        Ok(Replayer { composition, past: Past { base, store, namespace, identified }, scratch: None })
+        Ok(Replayer {
+            composition,
+            past: Past { base, store, namespace, identified },
+            scratch: None,
+            max_reread: MAX_REREAD,
+        })
     }
 
     /// The report of a replay that runs no command, because of `why`.
@@ -1173,7 +1317,14 @@ impl Replayer {
         let mut found = Findings { attested: true, cancelled, ..Findings::default() };
         self.elsewhere(span, query, &mut found)?;
         for part in self.windows(span)? {
-            let entries = StoreSpanSource::from_store(&self.past.store).entries(&part).map_err(|e| run_error(&e))?;
+            let entries = match StoreSpanSource::from_store(&self.past.store).entries(&part) {
+                Ok(entries) => entries,
+                Err(e) => {
+                    let rest = Span { from_seq: part.from_seq, ..span.clone() };
+                    self.unread(&rest, &format!("{why}; {e}"), &mut found)?;
+                    break;
+                }
+            };
             found.note(&entries, &self.composition.manifests.kernel);
             let headers = headers(&entries);
             for (seq, entry, command, change) in &headers {
@@ -1187,7 +1338,7 @@ impl Replayer {
                     });
                 }
             }
-            found.rest(&headers, part.to_seq);
+            found.rest(&headers, part.to_seq, &BTreeMap::new());
         }
         Ok(self.report(mode, span, query, found))
     }
@@ -1358,6 +1509,77 @@ mod tests {
         }
         // It stopped at each of the entries.
         assert_eq!(found, (0..=5).collect());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Panics at one look and is not set at any other.
+    struct Panics(AtomicU64, u64);
+
+    impl CancelFlag for Panics {
+        fn is_cancelled(&self) -> bool {
+            assert!(self.0.fetch_add(1, Ordering::SeqCst) != self.1, "the panic of this test");
+            false
+        }
+    }
+
+    /// A flag that panicked once stays set, so the replay is cancelled and neither misses what is damaged
+    /// nor accuses an entry. The bound on reading the table of branches is for journals that need it.
+    #[test]
+    fn a_flag_that_panics_and_a_bound_say_nothing_false() {
+        let base = std::env::temp_dir().join(format!("fid-panics-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = std::fs::canonicalize(base).unwrap();
+        drop(Store::create(&base.join("p")).unwrap());
+        let mut port = port(&base);
+        let mut run = |command: &str, params: Vec<(&str, CValue)>| {
+            let command = fid_types::CommandId::parse(command).unwrap();
+            let reply = port.call(&BusCall { command, params: object(params), dry_run: false });
+            let ApiReply::Committed { result: Some(result), entry } = reply else { panic!("{reply:?}") };
+            (result, text(entry.as_str()))
+        };
+        let nums = |p: [f64; 3]| CValue::Arr(p.map(CValue::Num).to_vec());
+        let points = CValue::Arr(vec![nums([0.0; 3]), nums([0.1, 0.0, 0.0]), nums([0.0, 0.1, 0.0])]);
+        let (made, _) = run("geo.create_point_set@1", vec![("name", text("a")), ("points", points)]);
+        let CValue::Obj(made) = made else { panic!() };
+        let element = ("element", made["element"].clone());
+        let (_, head) = run("geo.convert_chunks@1", vec![("to", text("chunked")), element]);
+        run("journal.create_branch@1", vec![("name", text("side")), ("from", head.clone())]);
+        run("journal.create_branch@1", vec![("name", text("other")), ("from", head)]);
+        drop(port);
+
+        let store = Arc::new(Store::open(&base.join("p"), OpenMode::Read).unwrap());
+        let mut replayer = Replayer::of(Composition::workspace().unwrap(), Arc::clone(&store)).unwrap();
+        let query = ReplayQuery { branch: None, from_seq: None, to_seq: None, trusted_head: None, kernel: None };
+        let aggregate = |replayer: &Replayer, query: &ReplayQuery| {
+            let report = replayer.replay_in(Mode::Exact, query, &CancelToken::never()).unwrap();
+            let CValue::Obj(fields) = &report else { panic!() };
+            (fields["aggregate"].clone(), format!("{report:?}"))
+        };
+        assert_eq!(aggregate(&replayer, &query).0, text("IDENTICAL"));
+        // The first time is free, also far from the start; each further time counts.
+        replayer.max_reread = 0;
+        let first = ReplayQuery { from_seq: Some(4), to_seq: Some(4), ..query.clone() };
+        assert_eq!(aggregate(&replayer, &first).0, text("IDENTICAL"));
+        let (outcome, report) = aggregate(&replayer, &query);
+        assert_eq!(outcome, text("NOT_REPLAYABLE"), "{report}");
+        assert!(report.contains("resource: ") && report.contains("not damage in the project"), "{report}");
+        replayer.max_reread = MAX_REREAD;
+
+        let sql = "SELECT digest FROM entry_blobs WHERE role = 'ref' LIMIT 1";
+        let blob: String = store.read(|c| c.query_row(sql, [], |r| r.get(0))).unwrap();
+        std::fs::remove_file(store.blobs().path_of(&fid_types::Digest::parse(&blob).unwrap())).unwrap();
+        for look in 0.. {
+            let cancel = CancelToken::of(Arc::new(Panics(AtomicU64::new(0), look)));
+            let report = replayer.replay_in(Mode::Exact, &query, &cancel).unwrap();
+            let CValue::Obj(fields) = &report else { panic!() };
+            assert_eq!(fields["aggregate"], text("NOT_REPLAYABLE"), "at {look}: {report:?}");
+            assert!(!format!("{report:?}").contains("DIVERGENT"), "at {look}: {report:?}");
+            if fields["cancelled"] == CValue::Bool(false) {
+                assert!(look > 5, "{look}");
+                break;
+            }
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

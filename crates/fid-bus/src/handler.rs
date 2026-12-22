@@ -281,8 +281,8 @@ pub struct CancelToken {
 #[derive(Clone)]
 enum Flag {
     Source(Arc<AtomicBool>),
-    /// Of the caller of a port (D-093).
-    Caller(Arc<dyn CancelFlag>),
+    /// Of the caller of a port (D-093), and whether it was seen set. It stays set then.
+    Caller(Arc<dyn CancelFlag>, Arc<AtomicBool>),
 }
 
 impl CancelToken {
@@ -293,7 +293,7 @@ impl CancelToken {
 
     /// A token that shows the flag of a caller.
     pub fn of(flag: Arc<dyn CancelFlag>) -> Self {
-        CancelToken { flag: Some(Flag::Caller(flag)) }
+        CancelToken { flag: Some(Flag::Caller(flag, Arc::default())) }
     }
 
     /// True once cancellation was requested.
@@ -303,8 +303,13 @@ impl CancelToken {
             Some(Flag::Source(f)) => f.load(Ordering::Acquire),
             // The bus may hold its locks here. A flag that panics must not leave the project unusable, and
             // whoever has it does not get an answer any more: the call stops.
-            Some(Flag::Caller(f)) => {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.is_cancelled())).unwrap_or(true)
+            Some(Flag::Caller(f, seen)) => {
+                let set = seen.load(Ordering::Acquire)
+                    || std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f.is_cancelled())).unwrap_or(true);
+                if set {
+                    seen.store(true, Ordering::Release);
+                }
+                set
             }
         }
     }

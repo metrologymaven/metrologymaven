@@ -229,8 +229,14 @@ const LEFT: i32 = 3;
 /// Deletes the folder that the caller has made for this worker and cannot delete any more.
 fn forsake(folder: &Path) {
     if folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(SCRATCH)) {
-        // It may be gone already, and nobody is left to hear of a failure.
-        let _ = std::fs::remove_dir_all(folder);
+        // A command that does not stop may still write there. It may also be gone already, and nobody is
+        // left to hear of a failure.
+        for _ in 0..10 {
+            if std::fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+                return;
+            }
+            std::thread::sleep(POLL);
+        }
     }
 }
 
@@ -274,7 +280,21 @@ pub fn replay_worker(input: impl Read + Send + 'static, output: &mut dyn Write) 
     let mut input = std::io::BufReader::new(input);
     let mut bytes = Vec::new();
     input.by_ref().take(MAX_TASK + 1).read_until(b'\n', &mut bytes).map_err(|e| e.to_string())?;
-    let (path, immutable, scratch, query) = read_task(&bytes).ok_or("the task is malformed")?;
+    let task = read_task(&bytes).ok_or("the task is malformed")?;
+    let scratch = task.2.clone();
+    let done = work(task, input, output);
+    if done.is_err() {
+        // The caller may be gone. If it is not, it needs the folder no more.
+        forsake(&scratch);
+    }
+    done
+}
+
+fn work(
+    (path, immutable, scratch, query): Task,
+    input: impl Read + Send + 'static,
+    output: &mut dyn Write,
+) -> Result<(), String> {
     let source = Arc::new(CancelSource::new());
     let folder = scratch.clone();
     watch(input, Arc::clone(&source), BUDGET, move || {
@@ -285,12 +305,11 @@ pub fn replay_worker(input: impl Read + Send + 'static, output: &mut dyn Write) 
     let store = open(path, immutable)?;
     let composition = Composition::workspace().map_err(|e| e.to_string())?;
     let mut replayer = Replayer::of(composition, Arc::new(store)).map_err(|e| e.to_string())?;
-    replayer.scratch = Some(scratch.clone());
+    replayer.scratch = Some(scratch);
     let mode = Mode::Verify { no_network: no_network() };
     let report = replayer.replay_in(mode, &query, &source.token()).map_err(|e| e.to_string())?;
     if source.is_cancelled() {
         // Nobody reads it: the caller is gone, or has given up at the same limit.
-        forsake(&scratch);
         return Err("the caller is gone, or the time is over".to_string());
     }
     let bytes = to_canonical_bytes(&report).map_err(|e| e.to_string())?;

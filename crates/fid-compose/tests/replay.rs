@@ -584,6 +584,29 @@ fn a_blob_that_the_project_has_lost_is_no_match() {
     assert_eq!(aggregate(), "IDENTICAL");
 }
 
+/// Changes the database of a project past the program. Its tables take no changes, so whoever does that
+/// takes their triggers away and puts them back.
+fn tamper(dir: &Path, sql: &str) {
+    let (location, lock) = fid_store::ProjectLocation::open(dir, OpenMode::Write).unwrap();
+    let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+    let c = db.connection();
+    let find = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger'";
+    let triggers: Vec<(String, String)> = c
+        .prepare(find)
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for (name, _) in &triggers {
+        c.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+    }
+    assert!(c.execute(sql, []).unwrap() > 0, "{sql}");
+    for (_, create) in &triggers {
+        c.execute_batch(create).unwrap();
+    }
+}
+
 /// REQ-009: a last entry whose row names another stream is not left out silently, whatever was asked for.
 #[test]
 fn an_entry_in_another_stream_is_named() {
@@ -591,28 +614,105 @@ fn an_entry_in_another_stream_is_named() {
     let dir = new_project(&base);
     points(&mut open(&base, OpenMode::Write), "a", &ring(0.0));
     points(&mut open(&base, OpenMode::Write), "b", &ring(0.1));
-    {
-        let (location, lock) = fid_store::ProjectLocation::open(&dir, OpenMode::Write).unwrap();
-        let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
-        let sql = "UPDATE entries SET stream = 'other' WHERE seq = (SELECT max(seq) FROM entries)";
-        // The table takes no changes, so whoever changes it takes its triggers away and puts them back.
-        let c = db.connection();
-        let find = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries'";
-        let mut st = c.prepare(find).unwrap();
-        let triggers: Vec<(String, String)> =
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
-        for (name, _) in &triggers {
-            c.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
-        }
-        assert_eq!(c.execute(sql, []).unwrap(), 1);
-        for (_, create) in &triggers {
-            c.execute_batch(create).unwrap();
-        }
-    }
+    tamper(&dir, "UPDATE entries SET stream = 'other' WHERE seq = (SELECT max(seq) FROM entries)");
     for params in [vec![], vec![("branch", s("main"))]] {
         let report = replay(&mut open(&base, OpenMode::Read), &params);
         assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
         let [hidden] = list(&report, "other_branches") else { panic!("{report:?}") };
-        assert_eq!(at(hidden, &["kind"]), "command in the stream other");
+        assert_eq!(at(hidden, &["kind"]), "command in the stream other: the row does not fit its entry");
+    }
+}
+
+/// REQ-014: what is damaged is named whatever else was changed to hide it, and gives a report.
+#[test]
+fn damage_that_is_covered_up_is_named() {
+    let base = temp_dir("replay-covered");
+    let dir = new_project(&base);
+    {
+        let mut t = open(&base, OpenMode::Write);
+        let ring = points(&mut t, "ring", &ring(0.0));
+        let p = [("to", s("chunked")), ("element", s(&ring)), ("max_chunk_points", CValue::Num(8.0))];
+        made(&mut t, "geo.convert_chunks@1", &p);
+    }
+    // A second session: its header is entry 4.
+    points(&mut open(&base, OpenMode::Write), "last", &ring(0.1));
+    let blobs = |role: &str, seq: u64| -> Vec<std::path::PathBuf> {
+        let store = fid_store::Store::open(&dir, OpenMode::Read).unwrap();
+        let sql = format!(
+            "SELECT b.digest FROM entry_blobs b JOIN entries e ON e.hash = b.entry_hash \
+             WHERE b.role = '{role}' AND e.seq = {seq}"
+        );
+        let digests: Vec<String> =
+            store.read(|c| c.prepare(&sql)?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()).unwrap();
+        digests.iter().map(|d| store.blobs().path_of(&fid_types::Digest::parse(d).unwrap())).collect()
+    };
+    let (chunks, header, first) = (blobs("ref", 3), blobs("payload", 4), blobs("payload", 1));
+    assert!(!chunks.is_empty() && header.len() == 1 && first.len() == 1);
+    let relative = |p: &std::path::PathBuf| p.strip_prefix(&dir).unwrap().to_path_buf();
+    let rows = |role: &str, seq: u64| {
+        format!(
+            "DELETE FROM entry_blobs WHERE role = '{role}' \
+             AND entry_hash = (SELECT hash FROM entries WHERE seq = {seq})"
+        )
+    };
+    type Change<'a> = Box<dyn Fn(&Path) + 'a>;
+    let remove = |copy: &Path, files: &[std::path::PathBuf]| {
+        for file in files {
+            std::fs::remove_file(copy.join(relative(file))).unwrap();
+        }
+    };
+    let main = || vec![("branch", s("main"))];
+    // A name, what is done, what is asked for, and what the report says.
+    type Case<'a> = (&'a str, Change<'a>, Vec<(&'a str, CValue)>, &'a str);
+    let cases: Vec<Case> = vec![
+        ("rows", Box::new(|c| tamper(c, &rows("ref", 3))), vec![], "does not list a blob"),
+        (
+            "rows-and-files",
+            Box::new(|c| {
+                tamper(c, &rows("ref", 3));
+                remove(c, &chunks);
+            }),
+            vec![],
+            "does not list a blob",
+        ),
+        (
+            "branch",
+            Box::new(|c| tamper(c, "UPDATE entries SET branch = 'other' WHERE seq = 5")),
+            main(),
+            "the row does not fit its entry",
+        ),
+        ("header", Box::new(|c| remove(c, &header)), vec![("to_seq", s("4"))], "missing: the payload"),
+        (
+            "header-and-row",
+            Box::new(|c| {
+                tamper(c, &rows("payload", 4));
+                remove(c, &header);
+            }),
+            vec![],
+            "missing: the payload",
+        ),
+        (
+            "changed",
+            Box::new(|c| {
+                let file = c.join(relative(&first[0]));
+                let mut bytes = std::fs::read(&file).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+                std::fs::write(&file, bytes).unwrap();
+            }),
+            vec![],
+            "entry 1",
+        ),
+    ];
+    for (name, change, params, says) in cases {
+        let copy = base.join(name);
+        std::fs::create_dir(&copy).unwrap();
+        copy_dir(&dir, &copy.join("p"));
+        let same = replay(&mut open(&copy, OpenMode::Read), &params);
+        assert_eq!(at(&same, &["aggregate"]), "IDENTICAL", "{name}: {same:?}");
+        change(&copy.join("p"));
+        let report = replay(&mut open(&copy, OpenMode::Read), &params);
+        assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{name}: {report:?}");
+        assert_eq!(at(&report, &["counts", "divergent"]), "0", "{name}: {report:?}");
+        assert!(format!("{report:?}").contains(says), "{name}: {report:?}");
     }
 }

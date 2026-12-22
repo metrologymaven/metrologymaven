@@ -633,7 +633,12 @@ impl Composition {
         };
         // A replay has no replay inside.
         if !replays {
-            parts.replay = Some(Arc::new(replay::Replayer { composition: self.clone(), past, scratch: None }));
+            parts.replay = Some(Arc::new(replay::Replayer {
+                composition: self.clone(),
+                past,
+                scratch: None,
+                max_reread: replay::MAX_REREAD,
+            }));
         }
         let handlers = self.project_handlers(&parts)?;
         Ok(Composed { handlers, state, record, table, upgrades, hold, opening })

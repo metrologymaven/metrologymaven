@@ -5,12 +5,13 @@ use super::{BlobStore, CasError, Digest, PutOpts, Stored, MAX_BLOB_READ};
 impl BlobStore {
     /// Reads the object `digest`, the blob and all that it lists, and compares it with its address.
     /// `not_found` names the first blob that is not there, `integrity` the first one with other bytes.
-    pub fn check_object(&self, digest: &Digest) -> Result<(), CasError> {
-        self.sound_parts(digest).map(|_| ())
+    /// `stop` is asked before each part; once it says so, the error is `io` of the kind `Interrupted`.
+    pub fn check_object(&self, digest: &Digest, stop: &dyn Fn() -> bool) -> Result<(), CasError> {
+        self.sound_parts(digest, stop).map(|_| ())
     }
 
-    fn sound_parts(&self, digest: &Digest) -> Result<Vec<Digest>, CasError> {
-        match self.check_stored(digest)? {
+    fn sound_parts(&self, digest: &Digest, stop: &dyn Fn() -> bool) -> Result<Vec<Digest>, CasError> {
+        match self.check_stored_inner(digest, true, stop)? {
             Stored::Missing(d) => Err(CasError::NotFound(d)),
             Stored::Corrupt(d) => Err(CasError::Integrity(d)),
             Stored::Sound(parts) => Ok(parts),
@@ -26,7 +27,7 @@ impl BlobStore {
         if self.has_blob(digest)? {
             return Ok(());
         }
-        let parts = from.sound_parts(digest)?;
+        let parts = from.sound_parts(digest, &|| false)?;
         // The object itself comes last: once it is here, all of it is.
         for part in parts.iter().rev() {
             if self.has_blob(part)? {
@@ -62,12 +63,14 @@ mod tests {
         assert!(matches!(b.check_stored(&group).unwrap(), Stored::Sound(_)));
 
         // Every part is read, not only the blob itself.
-        a.check_object(&group).unwrap();
-        let part = *a.sound_parts(&object).unwrap().last().unwrap();
+        a.check_object(&group, &|| false).unwrap();
+        let stopped = a.check_object(&group, &|| true).unwrap_err();
+        assert_eq!(stopped.io_kind(), Some(std::io::ErrorKind::Interrupted));
+        let part = *a.sound_parts(&object, &|| false).unwrap().last().unwrap();
         std::fs::write(a.path_of(&part), b"other").unwrap();
-        assert!(matches!(a.check_object(&group), Err(CasError::Integrity(d)) if d == part));
+        assert!(matches!(a.check_object(&group, &|| false), Err(CasError::Integrity(d)) if d == part));
         std::fs::remove_file(a.path_of(&part)).unwrap();
-        assert!(matches!(a.check_object(&group), Err(CasError::NotFound(d)) if d == part));
+        assert!(matches!(a.check_object(&group, &|| false), Err(CasError::NotFound(d)) if d == part));
 
         let small = a.put_bytes(b"small", PutOpts::default()).unwrap().digest();
         std::fs::write(a.path_of(&small), b"other").unwrap();

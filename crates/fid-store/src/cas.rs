@@ -501,10 +501,16 @@ impl BlobStore {
     /// Reads in small pieces (no whole-blob buffer) and writes nothing. On success returns the
     /// digests to flush with [`BlobStore::flush_stored`]: the blob, then its chunks.
     pub(crate) fn check_stored(&self, digest: &Digest) -> Result<Stored, CasError> {
-        self.check_stored_inner(digest, true)
+        self.check_stored_inner(digest, true, &|| false)
     }
 
-    fn check_stored_inner(&self, digest: &Digest, allow_groups: bool) -> Result<Stored, CasError> {
+    /// `stop` is asked before each chunk; once it says so, the error is `io` of the kind `Interrupted`.
+    fn check_stored_inner(
+        &self,
+        digest: &Digest,
+        allow_groups: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Stored, CasError> {
         let len = match fs::symlink_metadata(self.path_of(digest)) {
             Ok(m) if m.is_file() => m.len(),
             Ok(_) => return Err(not_regular()),
@@ -523,7 +529,7 @@ impl BlobStore {
         let mut head = [0u8; 14];
         let n = fill(&mut self.open_blob(digest)?, &mut head)?;
         if &head == refs::MAGIC {
-            return self.check_group(digest, allow_groups);
+            return self.check_group(digest, allow_groups, stop);
         }
         if head.get(..n) != Some(b"{\"chunk_size\":".as_slice()) {
             return Ok(Stored::Sound(flush));
@@ -535,6 +541,9 @@ impl BlobStore {
             return Ok(Stored::Sound(flush));
         };
         for (i, chunk) in manifest.chunks.iter().enumerate() {
+            if stop() {
+                return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+            }
             if !self.has_blob(chunk)? {
                 return Ok(Stored::Missing(*chunk));
             }

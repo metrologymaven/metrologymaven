@@ -671,7 +671,7 @@ pub(crate) fn invariant(detail: &str) -> BusError {
 /// Project handlers name their immutable content in the signed event body.
 /// Attach it to the same journal append so copy and garbage collection see
 /// the references. Only the top-level list in a project operation is trusted.
-fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
+pub fn project_blob_refs(events: &[Event]) -> Result<Vec<Digest>, BusError> {
     let mut addresses = BTreeSet::new();
     for e in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
         let CValue::Obj(fields) = e.body() else { continue };
