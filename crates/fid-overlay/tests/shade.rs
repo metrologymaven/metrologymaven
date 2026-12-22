@@ -77,6 +77,35 @@ fn limits_come_first_and_no_data_before_every_good_value() {
     // A value at a limit is within it.
     assert_eq!(shaded(&edges, &[-0.1, 0.5], limits).samples.map_class(), [Class::Within; 2]);
 }
+/// The mark says that a value is outside the limits, on every kind of map and whatever its band.
+#[test]
+fn outside_the_limits_has_a_mark_of_its_own() {
+    let limits = [Some(-0.1), Some(0.25)];
+    for edges in [&["-0.3", "0.3"][..], &["-0.3", "-0.2", "0.2", "0.3"]] {
+        let values = [-0.1, 0.25, -0.12, 0.26, 0.4, NONE];
+        let marked: Vec<_> = shaded(edges, &values, limits).samples.iter().map(|s| s.pattern).collect();
+        let [plain, outside] = [Pattern::Plain, Pattern::Outside];
+        assert_eq!(marked, [plain, plain, outside, outside, outside, Pattern::NoData]);
+        // The colour stays that of the band, and without limits there is no such mark.
+        let free = shaded(edges, &values, FREE).samples;
+        assert!(shaded(edges, &values, limits).samples.iter().zip(&free).all(|(a, b)| a.colour == b.colour));
+        assert!(free.iter().all(|s| s.pattern != Pattern::Outside));
+    }
+}
+
+/// The lines leave enough of the band to read it, a small spot has some of them, and dark and light
+/// lie side by side, so that a grey print shows them on every band.
+#[test]
+fn the_mark_of_outside_can_be_read() {
+    let mark = fid_view_state::draw::outside_mark;
+    let share = |want: Option<f32>| (0..144).filter(|i| mark(i % 12, i / 12) == want).count() as f64 / 144.;
+    assert!(share(None) > 0.4, "{}", share(None));
+    assert!(share(Some(0.)) > 0.25 && share(Some(1.)) > 0.15);
+    for i in 0..144 {
+        let spot: Vec<_> = (0..64).map(|k| mark(i % 12 + k % 8, i / 12 + k / 8)).collect();
+        assert!([None, Some(0.), Some(1.)].iter().all(|t| spot.contains(t)), "{i}");
+    }
+}
 trait Classes {
     fn map_class(self) -> Vec<Class>;
 }

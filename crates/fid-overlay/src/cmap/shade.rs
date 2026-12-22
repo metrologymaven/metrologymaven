@@ -27,6 +27,9 @@ pub enum Pattern {
     Beyond,
     /// Chequered in [`NO_DATA_COLOURS`].
     NoData,
+    /// Outside the tolerance limits: the colour of the band under crossed lines. It says where the
+    /// value lies and is no verdict on the part.
+    Outside,
 }
 
 /// Why a sample must be seen, from the least to the most.
@@ -154,8 +157,12 @@ pub fn shade_field(
         };
         samples.push(Shade {
             colour: colour.ok_or(Error::InvalidField)?,
-            // The outer bands of a stepped map have colours of their own.
-            pattern: if beyond && !stepped { Pattern::Beyond } else { Pattern::Plain },
+            pattern: match class {
+                Class::OutsideLimits => Pattern::Outside,
+                // The outer bands of a stepped map have colours of their own.
+                _ if beyond && !stepped => Pattern::Beyond,
+                _ => Pattern::Plain,
+            },
             class,
             distance: v.abs(),
         });

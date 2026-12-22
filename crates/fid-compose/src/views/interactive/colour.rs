@@ -156,12 +156,14 @@ pub(super) fn paint(shade: Shade) -> Paint {
         Pattern::Plain => Paint::Flat,
         Pattern::Beyond => Paint::Hatched,
         Pattern::NoData => Paint::NoData,
+        Pattern::Outside => Paint::Outside,
     }
 }
 /// The colour of a point. A point is too small for a pattern and takes one colour for it.
 pub(super) fn point(shade: Shade) -> Rgb {
     match shade.pattern {
-        Pattern::Plain => rgb(shade.colour),
+        // The key counts the points outside the limits and leads to the worst.
+        Pattern::Plain | Pattern::Outside => rgb(shade.colour),
         Pattern::Beyond => rgb(shade.colour).map(|c| c * 0.2),
         Pattern::NoData => rgb(NO_DATA_POINT),
     }

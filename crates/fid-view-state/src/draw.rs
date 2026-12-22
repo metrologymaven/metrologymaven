@@ -35,6 +35,20 @@ pub enum Paint {
     Hatched = 3,
     /// No data: a chequer of the colour and [`NO_DATA_SECOND`].
     NoData = 5,
+    /// Data outside its tolerance limits: the colour under crossed lines, [`outside_mark`].
+    Outside = 9,
+}
+
+/// The crossed lines of [`Paint::Outside`] at a pixel of the picture, as linear grey; none where the
+/// colour of the band is seen. The lines are dark with a light edge, so that they are seen on every
+/// colour and in a grey print. They are fixed to the pixels: zooming neither thins nor merges them.
+pub fn outside_mark(x: u32, y: u32) -> Option<f32> {
+    let across = [(x % 12 + y % 12) % 12, (x % 12 + 12 - y % 12) % 12];
+    if across.iter().any(|a| *a < 2) {
+        Some(0.)
+    } else {
+        across.iter().any(|a| matches!(*a, 2 | 11)).then_some(1.)
+    }
 }
 
 /// The second colour of the chequer of [`Paint::NoData`], in each linear channel (sRGB `0x60`).

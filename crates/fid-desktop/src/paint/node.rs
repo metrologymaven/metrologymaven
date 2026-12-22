@@ -128,6 +128,7 @@ impl Painter<'_> {
                     match pattern {
                         Pattern::Plain => {}
                         Pattern::Hatched => self.hatch(sample, slot),
+                        Pattern::Crossed => self.cross(sample, slot),
                         Pattern::NoData(second) => self.chequer(sample, *second, slot),
                     }
                     self.canvas.frame(sample, d.unit.max(1.), edge, slot);
@@ -146,6 +147,19 @@ impl Painter<'_> {
         for y in 0..rect.h as u32 {
             for x in (0..rect.w as u32).filter(|x| (x + y) % 8 < 2) {
                 self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+            }
+        }
+    }
+
+    /// Crossed lines, as the 3D view draws them in every theme.
+    fn cross(&mut self, rect: Rect, clip: Rect) {
+        for y in 0..rect.h as u32 {
+            for x in 0..rect.w as u32 {
+                let tone =
+                    fid_view::draw::outside_mark(x, y).map(|grey| if grey > 0.5 { "#ffffff" } else { "#000000" });
+                if let Some(ink) = tone.and_then(|t| Rgb8::parse_hex(t).ok()) {
+                    self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+                }
             }
         }
     }

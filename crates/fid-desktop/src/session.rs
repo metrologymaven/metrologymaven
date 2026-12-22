@@ -1301,6 +1301,10 @@ impl Session {
                         let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
                         samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
                     }
+                    // The mark lies over any band, so its sample has the background of the map.
+                    samples.extend(
+                        hex(MAP_BACKGROUND).map(|c| (format!("viz.viewport/{id}_outside"), (c, Pattern::Crossed))),
+                    );
                     if let [Some(first), Some(second)] = NO_DATA_COLOURS.map(hex) {
                         samples.insert(format!("viz.viewport/{id}_no_data"), (first, Pattern::NoData(second)));
                     }
@@ -2222,6 +2226,40 @@ mod tests {
         let (rows, _) = names::with_made(rows, &made, session.text.as_ref());
         let states: Vec<_> = rows.iter().skip(3).map(|r| r.state).collect();
         assert_eq!(states, [ElementState::Current, ElementState::Outdated, ElementState::Outdated]);
+    }
+
+    /// No command gives limits yet, so the key is made by hand.
+    #[test]
+    fn a_key_with_limits_counts_what_is_outside_and_shows_its_mark() {
+        let mut session = Session::over(InProcessHost::for_process(PortKind::Cli).unwrap()).unwrap();
+        lock(&session.chrome).keys = vec![Key3d {
+            element: String::new(),
+            field: String::new(),
+            scan: "Scan".into(),
+            name: "Deviation".into(),
+            unit: "mm",
+            rows: Vec::new(),
+            no_data: 0,
+            surface: true,
+            limits: Some([Some("-0.1".into()), None]),
+            outside: Some([3, 40]),
+            extremes: Vec::new(),
+        }];
+        let mut fonts = Fonts::bundled().unwrap();
+        let still = compose(&mut session, &mut View3d::cpu(), &mut fonts, [900, 700], 1.).unwrap();
+        let ax = session.ax_tree(&still.frame).unwrap();
+        let line = ax.get_str("viz.viewport/key_outside").unwrap();
+        assert_eq!(line.name, "Outside the tolerance: 3 of 40 points");
+        assert_eq!(ax.get_str("viz.viewport/key_limits").unwrap().name, "Tolerance -0.1 to ...");
+        // The sample before the text has the lines and the ground of the map.
+        let at = still.frame.bounds.iter().find(|(w, _)| w.as_str() == "viz.viewport/key_outside").unwrap().1;
+        let row = (at.y + at.h / 2.) as usize * 900;
+        let seen: BTreeSet<[u8; 4]> = still.rgba[(row + at.x as usize) * 4..(row + at.x as usize + 16) * 4]
+            .chunks(4)
+            .map(|p| <[u8; 4]>::try_from(p).unwrap())
+            .collect();
+        let [r, g, b] = MAP_BACKGROUND;
+        assert!([[0, 0, 0, 255], [255; 4], [r, g, b, 255]].iter().all(|c| seen.contains(c)), "{seen:?}");
     }
 
     #[test]

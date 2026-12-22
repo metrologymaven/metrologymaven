@@ -357,6 +357,8 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     (_, true) => [NO_DATA_SECOND; 3],
                     _ => t.colour,
                 };
+                let mark = (t.paint == Paint::Outside).then(|| outside_mark(x as u32, y as u32)).flatten();
+                let colour = mark.map_or(colour, |grey| [grey; 3]);
                 let mut curve = 0.;
                 let mut dist = f64::INFINITY;
                 let mut rim = f64::INFINITY;

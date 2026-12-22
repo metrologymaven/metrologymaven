@@ -88,6 +88,8 @@ pub enum Pattern {
     Hatched,
     /// Chequered with this second colour.
     NoData(Rgb8),
+    /// Outside the tolerance limits.
+    Crossed,
 }
 
 /// The content of one panel.
