@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Puts the exported media of one animation and the journal into this package.
+"""Puts the exported frames' manifest, the encoded file and the journal into a package.
 
-    python3 assemble.py EXPORT_DIR COMMANDS_LOG PART_DIR POSTER_FRAME
+    python3 assemble.py PACKAGE EXPORT_DIR ENCODED_DIR COMMANDS_LOG PART_DIR POSTER_FRAME
 
-EXPORT_DIR is what `fid capture export-media` wrote. Files are copied, never changed: the published
-video is the recorded segment itself. Writes the edit list, about.json and the journal digest.
+EXPORT_DIR is what `fid capture export-media` wrote, ENCODED_DIR what `tools/video-encode encode` made of
+it. Files are copied, never changed. Writes the edit list, about.json and the journal digest.
 """
 import hashlib
 import json
@@ -13,7 +13,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+sys.path.insert(0, str(HERE.parents[3] / "site"))
+import videos  # noqa: E402  the page shows exactly what this module reads out of the manifest
 
 
 def sha(path):
@@ -27,43 +28,37 @@ def one(folder, pattern):
     return hits[0]
 
 
-def main(export, log, parts, poster):
-    export, parts = Path(export), Path(parts)
-    segment, record = one(export, "*.webm"), one(export, "*.segment.json")
+def main(package, export, encoded, log, parts, poster):
+    root, export, encoded, parts = Path(package), Path(export), Path(encoded), Path(parts)
     animation, journal = one(export, "*.animation.json"), one(export, "journal-*.jsonl")
-    if sha(segment) != segment.stem:
-        sys.exit("the segment does not match its name")
     for name in ["segments", "journal", "viewtrack"]:
-        shutil.rmtree(ROOT / name, ignore_errors=True)
-        (ROOT / name).mkdir()
-    shutil.copyfile(segment, ROOT / "segments" / segment.name)
-    shutil.copyfile(record, ROOT / "segments" / record.name)
-    shutil.copyfile(segment, ROOT / "media.webm")
-    shutil.copyfile(animation, ROOT / "viewtrack" / "animation.json")
-    shutil.copyfile(journal, ROOT / "journal" / "entries.jsonl")
+        shutil.rmtree(root / name, ignore_errors=True)
+    for name in ["journal", "viewtrack", "source"]:
+        (root / name).mkdir(exist_ok=True)
+    for name in ["media.webm", "encoding.json"]:
+        shutil.copyfile(encoded / name, root / name)
+    shutil.copyfile(animation, root / "viewtrack" / "animation.json")
+    shutil.copyfile(journal, root / "journal" / "entries.jsonl")
     stem = animation.name.split(".")[0]
-    shutil.copyfile(export / f"{stem}-{int(poster):04}.png", ROOT / "poster.png")
-    shutil.copyfile(log, HERE / "commands.jsonl")
+    shutil.copyfile(export / f"{stem}-{int(poster):04}.png", root / "poster.png")
+    shutil.copyfile(log, root / "source" / "commands.jsonl")
     for name in ["nominal.3mf", "scan.3mf", "truth.json"]:
-        shutil.copyfile(parts / name, HERE / name)
+        shutil.copyfile(parts / name, root / "source" / name)
 
-    about = json.loads(animation.read_text(encoding="utf-8"))
-    times = [int(t) for t in json.loads(record.read_text(encoding="utf-8"))["frame_mono_ns"]]
-    if len(times) != about["frame_count"]:
-        sys.exit("the segment does not hold every frame")
-    fps = round((len(times) - 1) * 1e9 / (times[-1] - times[0]))
-    keys = ["width", "height", "frame_count", "legend", "field_digest", "colormap_digest", "adapter"]
-    shown = {"fps": fps, "animation_sha256": sha(animation), **{k: about[k] for k in keys}}
-    (ROOT / "about.json").write_text(json.dumps(shown, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    (ROOT / "edit.toml").write_text(
-        f'version = 1\n\n[[op]]\nkind = "cut"\nsegment = "sha256:{segment.stem}"\nstart_s = 0\n'
-        f"end_s = {len(times) / fps:g}\n", encoding="utf-8")
-    manifest = ROOT / "video.md"
+    about = videos.about(root / "viewtrack" / "animation.json", root / "encoding.json")
+    (root / "about.json").write_text(json.dumps(about, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    (root / "edit.toml").write_text(
+        f'version = 1\n\n[[op]]\nkind = "cut"\nsegment = "sha256:{sha(root / "media.webm")}"\nstart_s = 0\n'
+        f"end_s = {about['frame_count'] / about['fps']:g}\n", encoding="utf-8")
+    manifest = root / "video.md"
     lines = manifest.read_text(encoding="utf-8").splitlines(keepends=True)
-    lines = [f"journal_sha256: {sha(ROOT / 'journal' / 'entries.jsonl')}\n" if x.startswith("journal_sha256:") else x
+    lines = [f"journal_sha256: {sha(root / 'journal' / 'entries.jsonl')}\n" if x.startswith("journal_sha256:") else x
              for x in lines]
     manifest.write_text("".join(lines), encoding="utf-8")
-    print(f"{(ROOT / 'media.webm').stat().st_size:,} bytes, {len(times)} frames at {fps} per second")
+    size = (root / "media.webm").stat().st_size
+    print(f"{size:,} bytes (at most {videos.MAX_MEDIA:,}), {about['frame_count']} frames at {about['fps']} per second")
+    if size > videos.MAX_MEDIA:
+        sys.exit("too large for the site: use fewer pictures or a smaller window, not a lower quality")
 
 
 if __name__ == "__main__":

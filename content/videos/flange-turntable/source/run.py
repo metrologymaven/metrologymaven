@@ -2,7 +2,7 @@
 """Runs the inspection of video 1 with the real `fid` program, one process per command.
 
     python3 run.py --fid FID --project root:work/flange --part root:part --log commands.jsonl
-                   [--frames 300 --width 1920 --height 1080 --supersample 2 --fps 30]
+                   [--frames 240 --width 1920 --height 1080 --supersample 2]
 
 The roots `work` (export) and `part` (import, holding nominal.3mf and scan.3mf) must be in the
 machine settings (`bus.fs_roots`), and the project folder must exist (`new_project`).
@@ -15,11 +15,15 @@ import sys
 import time
 
 
+# The ground that every picture of a colour map has, in the app too: no colour of the map is like it.
+BACKGROUND = "solid:#c8c8c8"
+
+
 def main():
     p = argparse.ArgumentParser()
     for name in ["fid", "project", "part", "log"]:
         p.add_argument("--" + name, required=True)
-    for name, value in [("frames", 300), ("width", 1920), ("height", 1080), ("supersample", 2), ("fps", 30)]:
+    for name, value in [("frames", 240), ("width", 1920), ("height", 1080), ("supersample", 2)]:
         p.add_argument("--" + name, type=int, default=value)
     a = p.parse_args()
     log = open(a.log, "w", encoding="utf-8")
@@ -63,9 +67,7 @@ def main():
         "palette": {"id": "pal.step.cvd", "version": 1}}})
     request = {"turntable": True, "axis": "0,0,0.02:0,0,1", "angle": "360", "frames": a.frames,
                "start_view": "fit:isometric", "width": a.width, "height": a.height,
-               "supersample": a.supersample, "field": field, "legend": True}
-    if a.fps:
-        request["video_fps"] = a.fps
+               "supersample": a.supersample, "field": field, "legend": True, "background": BACKGROUND}
     shown = fid("capture", "render-animation", request)
     print(json.dumps({"nominal": nominal, "scan": scan, "field": field, "report": compared["report"],
                       "transform": aligned["transform"], **shown}, indent=1))
