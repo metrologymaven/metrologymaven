@@ -702,6 +702,32 @@ impl Roots {
         Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}")))
     }
 
+    /// Refuses a use that the kind of `root` does not allow, and says what makes it possible: one folder does
+    /// not serve both. It names the approved folders that do; to a caller that may be an agent it does not
+    /// say what the other roots are for, as in [`Roots::approved`]. Without one it says who can approve it.
+    pub(crate) fn wrong_kind(&self, root: &Root, caller: Option<PrincipalKind>) -> BusError {
+        let (is, only, needs, other) = match root.kind {
+            RootKind::Export => ("export", "writes to it", "Files are read from", RootKind::Import),
+            RootKind::Import => ("import", "reads from it", "Files are written to", RootKind::Export),
+        };
+        let agent = caller.is_none_or(|kind| kind == PrincipalKind::Agent);
+        let of_kind = || self.iter().filter(|r| r.kind == other);
+        let named: Vec<String> = of_kind().take(MAX_NAMED_ROOTS).map(|r| format!("root:{}/...", r.id)).collect();
+        let more = if of_kind().count() > named.len() { ", ..." } else { "" };
+        let other = other.as_str();
+        let how = if agent {
+            format!("{needs} a root of the kind {other}")
+        } else if named.is_empty() {
+            format!(
+                "{needs} a second folder, approved with the kind {other}, and there is none yet. No command approves \
+                 one: an administrator adds it to the setting {ROOTS_KEY} (docs/cli/first-project.md, section 1)"
+            )
+        } else {
+            format!("{needs} an approved folder of the kind {other}: {}{more}", named.join(", "))
+        };
+        policy(PolicyReason::BadRoot, &format!("root {} is an {is} root, and fid only {only}. {how}", root.id))
+    }
+
     /// Whether `value` is a handle that names an export root. Looks at nothing below the root, so a
     /// refusal that depends on it says nothing about what is there.
     pub fn names_export_root(&self, value: &str) -> bool {
@@ -1291,7 +1317,7 @@ fn resolve_handle(
 ) -> Result<ResolvedPath, BusError> {
     let root = roots.approved(&handle.root, Some(caller))?;
     if root.kind != access.root_kind() {
-        return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
+        return Err(roots.wrong_kind(root, Some(caller)));
     }
     check_extension(handle.rel.file_name(), allowed, Some(root))?;
 
@@ -1915,12 +1941,8 @@ fn resolve_folder_for(
         }
         let root = roots.approved(&handle.root, Some(kind))?;
         match (folder_use, root.kind) {
-            (FolderUse::Write, RootKind::Import) => {
-                return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))
-            }
-            (FolderUse::Read, RootKind::Export) => {
-                return Err(policy(PolicyReason::BadRoot, &format!("root {} is an export root", root.id)))
-            }
+            (FolderUse::Write, RootKind::Import) => return Err(roots.wrong_kind(root, Some(kind))),
+            (FolderUse::Read, RootKind::Export) => return Err(roots.wrong_kind(root, Some(kind))),
             (FolderUse::Write, RootKind::Export) | (FolderUse::Read, RootKind::Import) | (FolderUse::Open, _) => {}
         }
         let (canon, root_key, dir) = open_root(root)?;

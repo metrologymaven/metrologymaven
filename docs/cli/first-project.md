@@ -4,7 +4,7 @@
 
 ## 1. Approve a folder
 
-Choose the folder that will hold your projects, and create it. Then add it to the settings file of the computer:
+Choose the folder that will hold your projects and a second one for the files that you want to import, and create both. Then add them to the settings file of the computer:
 
 | System | File |
 |---|---|
@@ -17,17 +17,18 @@ Choose the folder that will hold your projects, and create it. Then add it to th
   "format": "fid-settings/1",
   "values": {
     "bus.fs_roots": [
-      { "id": "work", "kind": "export", "path": "/home/ada/metrology" }
+      { "id": "work", "kind": "export", "path": "/home/ada/metrology" },
+      { "id": "in", "kind": "import", "path": "/home/ada/incoming" }
     ]
   }
 }
 ```
 
 - `id` is the name you use for the folder. A project in it is then `root:work/<name>`.
-- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder.
+- `kind` is `export` for a folder that `fid` may write to, and `import` for one that it may only read. Projects are created in an `export` folder. Files that you import, such as scans and CAD models, are read from an `import` folder: `root:in/<file>`. One folder does not serve both, so approve two if you want to import.
 - `path` is the full path of a folder that exists.
 
-If the file exists already, add your folder to its list.
+If the file exists already, add your folders to its list.
 
 `fid` uses the file only if nobody but an administrator can change it, and says so if that is not the case. No `fid` command changes this setting, so whoever can only run commands of `fid`, such as an agent that is connected to it, cannot approve a folder.
 

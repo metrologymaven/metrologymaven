@@ -984,3 +984,45 @@ fn refused_machine_settings_are_the_reason_of_each_refusal() {
         assert!(e.detail().as_untrusted_str().contains(why), "{e:?}");
     }
 }
+
+/// One folder does not serve both ways. Who meets that has often approved one folder only, so the refusal
+/// names the approved folder that serves, or says who can approve one, and where. An agent does not read
+/// what the other roots are for.
+#[test]
+fn a_root_of_the_wrong_kind_says_what_is_needed() {
+    let tree = Tree::new();
+    let both = tree.roots();
+    let one = |id: &str, kind: &str, folder: &str| {
+        let entry = [("id", id), ("kind", kind), ("path", &tree.p(folder).to_string_lossy())]
+            .map(|(k, v)| (k.to_owned(), CValue::Str(v.to_owned())));
+        Roots::from_value(&CValue::Arr(vec![CValue::Obj(entry.into())])).unwrap()
+    };
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let script = principal_as(&mut table, PrincipalKind::Script);
+    let of = |e: BusError| {
+        assert_eq!((e.code(), e.reason()), (Code::Policy, "bad_root"));
+        e.detail().as_untrusted_str().to_owned()
+    };
+    let read = |by, roots: &Roots| of(resolve(by, &read_def(), "source", "root:exports/a.stl", roots).unwrap_err());
+    let write = |by, roots: &Roots| of(resolve(by, &write_def(), "target", "root:imports/a.csv", roots).unwrap_err());
+
+    let text = read(&script, &both);
+    assert!(text.contains("root exports is an export root") && text.contains("kind import: root:"), "{text}");
+    assert!(text.contains("root:imports/...") && !text.contains("bus.fs_roots"), "{text}");
+    let text = write(&script, &both);
+    assert!(
+        text.contains("root imports is an import root") && text.contains("kind export: root:exports/..."),
+        "{text}"
+    );
+    for (text, kind) in [
+        (read(&script, &one("exports", "export", "exports")), "import"),
+        (write(&script, &one("imports", "import", "imports")), "export"),
+    ] {
+        assert!(text.contains(&format!("approved with the kind {kind}")) && text.contains("bus.fs_roots"), "{text}");
+    }
+    let listed = fid_bus::policy::fs::resolve_root_folders(&read_def(), "exports", &both).map(|_| ());
+    for text in [read(&agent, &both), of(listed.unwrap_err())] {
+        assert!(text.contains("a root of the kind import") && !text.contains("root:"), "{text}");
+    }
+}

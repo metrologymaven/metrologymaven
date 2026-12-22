@@ -154,7 +154,9 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(pc.refused(None, &create).0, ErrorCode::PolicyRefused);
     let (mut args, inside) = (create, "root:in/housing");
     args[3] = inside;
-    assert_eq!(pc.refused(None, &args).0, ErrorCode::PolicyRefused, "an import root is not written");
+    let (code, why) = pc.refused(None, &args);
+    assert_eq!(code, ErrorCode::PolicyRefused, "an import root is not written");
+    assert!(why.contains("root in is an import root") && why.contains("kind export: root:work/..."), "{why}");
 
     // Work in it.
     let project = Some("root:work/housing");
