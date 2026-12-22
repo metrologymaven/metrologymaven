@@ -3728,7 +3728,7 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 104] = [
+const ARGUMENTS: [(&str, &str); 105] = [
     ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
     ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
     ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
@@ -3850,6 +3850,7 @@ const ARGUMENTS: [(&str, &str); 104] = [
     ("report.add_block", r#"{"kind":"text","page":"$PAGE","payload":{"text":"T"},"report":"$REP"}"#),
     ("report.add_page", r#"{"report":"$REP"}"#),
     ("report.create_report", r#"{"project":"$PROJ","title":"T"}"#),
+    ("report.group_block_layout", r#"{"action":"group","blocks":["$E","$PAGE"],"report":"$REP"}"#),
     ("report.remove_page", r#"{"page":"$PAGE","report":"$REP"}"#),
     ("report.save_template", r#"{"from_report":"$REP","template":"$E"}"#),
     ("report.set_block_style", r#"{"block":"$E","report":"$REP"}"#),
