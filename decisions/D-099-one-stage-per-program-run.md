@@ -63,6 +63,8 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `align.delete_alignment` | `cascade` and `re_parent` change alignments nobody named | `reject` only |
 | `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |
 | `align.run_bestfit`, `run_pick_pairs`, `run_point_pairs`, `run_rps`, `run_prealign` | `measured_selection`, `weights`, `roi`, and a measured `index` or `set` count the points of one part; `candidate_index` takes the pose that was right for it | Without these |
+| `construct.infer_feature_type` | `normals` has one for each point of one part | Without it |
+| `fit.select_points` | `indices`, `ranges` and `tags` count the points of one part | No |
 | `mesh.fill_hole` | `loop_id` counts the holes of one part | Without it: `boundary_edge` or `mesh.fill_holes` |
 | `align.save_alignment`, `align.recall_alignment` | A saved way to align goes by its name and may be replaced by anybody; without `parent`, a recall is placed in whatever alignment stands for the saved one | No |
 | `align.list_alignments`, `align.list_frames` | List what every part has | No |

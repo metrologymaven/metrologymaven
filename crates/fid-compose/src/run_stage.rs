@@ -104,12 +104,18 @@ pub(crate) const SHAREABLE: &[&str] = &[
     "feature.ellipse",
     "feature.line2",
     "feature.line3",
+    "feature.paraboloid",
     "feature.plane",
     "feature.point",
+    "feature.polyline",
     "feature.rectangle",
     "feature.slot",
     "feature.sphere",
+    "feature.spline",
+    "feature.torus",
     "geo.mesh",
+    "nominal.edge_curves",
+    "nominal.surface_points",
 ];
 
 /// The event that opens the stage of `record`'s run at the state `view`.
