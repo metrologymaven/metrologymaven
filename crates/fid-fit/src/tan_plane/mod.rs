@@ -293,9 +293,23 @@ impl Fit for TanPlane {
         algorithm_id(self.variant)
     }
 
-    /// [`TanPlaneResult::summary`] of [`fit_tan_plane`].
+    /// [`TanPlaneResult::summary`] of [`fit_tan_plane`]; a result that may be a local optimum only is refused.
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
-        fit_tan_plane(pts, params, &self.params, seed)?.summary(pts)
+        match self.fit_flagged(pts, params, seed)? {
+            (r, false) => Ok(r),
+            _ => Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 }),
+        }
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        let r = fit_tan_plane(pts, params, &self.params, seed)?;
+        let flag = r.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only);
+        r.summary(pts).map(|r| (r, flag))
     }
 }
 

@@ -59,6 +59,11 @@ crate = "fid-fit"
 card = "../../fid-fit/cards/fit.circle2.mc@1.0.0.toml"
 
 [[algorithm]]
+id = "fit.circle2.mi@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.circle2.mi@1.0.0.toml"
+
+[[algorithm]]
 id = "fit.circle2.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.circle2.mz@1.0.0.toml"
@@ -89,9 +94,29 @@ crate = "fid-fit"
 card = "../../fid-fit/cards/fit.cylinder.mc@1.0.0.toml"
 
 [[algorithm]]
+id = "fit.cylinder.mi@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.mi@1.0.0.toml"
+
+[[algorithm]]
 id = "fit.cylinder.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.cylinder.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.tan_l1@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.tan_l1@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.tan_l2@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.tan_l2@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.cylinder.tan_minimax@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.cylinder.tan_minimax@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.ellipse.ls@1.0.0"
@@ -112,6 +137,21 @@ card = "../../fid-fit/cards/fit.line2.ls@1.0.0.toml"
 id = "fit.line2.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.line2.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line2.tan_l1@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line2.tan_l1@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line2.tan_l2@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line2.tan_l2@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.line2.tan_minimax@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.line2.tan_minimax@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.line3.ls@1.0.0"
@@ -137,6 +177,21 @@ card = "../../fid-fit/cards/fit.plane.ls@1.0.0.toml"
 id = "fit.plane.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.plane.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.plane.tan_l1@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.plane.tan_l1@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.plane.tan_l2@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.plane.tan_l2@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.plane.tan_minimax@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.plane.tan_minimax@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.point.ls@1.0.0"
@@ -172,6 +227,11 @@ card = "../../fid-fit/cards/fit.sphere.ls@1.0.0.toml"
 id = "fit.sphere.mc@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.sphere.mc@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.sphere.mi@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.sphere.mi@1.0.0.toml"
 
 [[algorithm]]
 id = "fit.sphere.mz@1.0.0"

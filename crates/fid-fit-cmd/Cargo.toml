@@ -32,6 +32,7 @@ fid-types = { path = "../fid-types" }
 
 [dev-dependencies]
 # The algorithm IDs of the commands against the table of the kernel (D-090).
+fid-kci = { path = "../fid-kci" }
 fid-kernel = { path = "../fid-kernel" }
 
 [lints]

@@ -119,7 +119,7 @@ impl FitAlgorithm {
 
 /// Words of an answer, as `fid-fit-cmd` has them.
 const PROVEN: &str = "proven to be the best one";
-const NOT_PROVEN: &str = "not proven to be the best one";
+pub(crate) const NOT_PROVEN: &str = "not proven to be the best one";
 
 impl KernelAlgorithm for FitAlgorithm {
     /// The least-squares point, line and plane have a formula. The other least-squares fits search from a few starts,

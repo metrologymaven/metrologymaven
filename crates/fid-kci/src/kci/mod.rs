@@ -241,6 +241,16 @@ pub trait KernelAlgorithm {
     fn optimum(&self) -> Option<&'static str> {
         None
     }
+    /// [`KernelAlgorithm::run`], and what is to be said of this one answer: for an algorithm that proves some of its
+    /// answers and not others. [`evaluate`] calls this.
+    fn answer(
+        &self,
+        params: &[u8],
+        seed: Option<u64>,
+        inputs: &[&[u8]],
+    ) -> Result<(Vec<u8>, Option<&'static str>), KernelError> {
+        self.run(params, seed, inputs).map(|output| (output, self.optimum()))
+    }
 }
 
 /// The algorithms an assembly crate registers, sorted by ID and searched by binary search,
@@ -341,7 +351,7 @@ pub fn evaluate(table: &AlgorithmTable, call: &KernelCall) -> Result<KernelResul
     }
     alg.validate(&call.params).map_err(confine)?;
     let inputs: Vec<&[u8]> = call.inputs.iter().map(|(b, _)| b.as_slice()).collect();
-    let output = alg.run(&call.params, call.seed, &inputs).map_err(confine)?;
+    let (output, optimum) = alg.answer(&call.params, call.seed, &inputs).map_err(confine)?;
     Ok(KernelResult {
         algorithm: call.algorithm.clone(),
         params_digest: sha256_digest(&call.params),
@@ -350,7 +360,7 @@ pub fn evaluate(table: &AlgorithmTable, call: &KernelCall) -> Result<KernelResul
         output_digest: sha256_digest(&output),
         output,
         kernel: Some(table.manifest_core_digest.as_ref().map_or(UNRELEASED, Digest::as_str).to_string()),
-        optimum: alg.optimum(),
+        optimum,
     })
 }
 

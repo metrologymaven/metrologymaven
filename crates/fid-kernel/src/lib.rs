@@ -48,6 +48,7 @@ pub mod fits;
 pub mod manifest_core_digest;
 pub mod params;
 pub mod points;
+pub mod settings;
 
 use core::fmt;
 
@@ -133,6 +134,7 @@ pub fn with_embedded_digest(table: AlgorithmTable, embedded: Option<&str>) -> Re
 pub fn table() -> Result<AlgorithmTable, AssemblyError> {
     let mut algorithms: Vec<Box<dyn KernelAlgorithm>> =
         fits::FITS.iter().map(|f| Box::new(*f) as Box<dyn KernelAlgorithm>).collect();
+    algorithms.extend(settings::SETTINGS_FITS.iter().map(|f| Box::new(*f) as Box<dyn KernelAlgorithm>));
     for operator in Operator::ALL {
         algorithms.push(Box::new(OperatorAlgorithm::new(operator).map_err(AssemblyError::Card)?));
     }

@@ -4,28 +4,16 @@
 use std::path::{Path, PathBuf};
 
 use fid_kci::{parse_card, CardRegistry, InputArity, KernelAlgorithm};
-use fid_kernel::{fits::FITS, table};
+use fid_kernel::{fits::FITS, settings::SETTINGS_FITS, table};
 use fid_kunc::contrib::operators::Operator;
 
 /// Cards of `fid-fit` whose algorithm is not registered, and why.
-const NOT_REGISTERED: [(&str, &str); 21] = [
+const NOT_REGISTERED: [(&str, &str); 9] = [
     ("fit.curve2d.mz@1.0.0", "settings beside the fit parameters (the nominal curve)"),
     ("fit.polyline.ls@1.0.0", "settings beside the fit parameters (the number of vertices)"),
     ("fit.spline.ls@1.0.0", "settings beside the fit parameters (degree, knots and smoothing)"),
-    ("fit.circle2.mi@1.0.0", "settings beside the fit parameters (trust region)"),
-    ("fit.cylinder.mi@1.0.0", "settings beside the fit parameters (trust region)"),
     ("fit.cylinder.mi_held@1.0.0", "settings beside the fit parameters (what holds the axis)"),
     ("fit.cylinder.mc_held@1.0.0", "settings beside the fit parameters (what holds the axis)"),
-    ("fit.sphere.mi@1.0.0", "settings beside the fit parameters (trust region)"),
-    ("fit.cylinder.tan_l1@1.0.0", "settings beside the fit parameters (side)"),
-    ("fit.cylinder.tan_l2@1.0.0", "settings beside the fit parameters (side)"),
-    ("fit.cylinder.tan_minimax@1.0.0", "settings beside the fit parameters (side)"),
-    ("fit.line2.tan_l1@1.0.0", "settings beside the fit parameters (material side)"),
-    ("fit.line2.tan_l2@1.0.0", "settings beside the fit parameters (material side)"),
-    ("fit.line2.tan_minimax@1.0.0", "settings beside the fit parameters (material side)"),
-    ("fit.plane.tan_l1@1.0.0", "settings beside the fit parameters (material side, normal)"),
-    ("fit.plane.tan_l2@1.0.0", "settings beside the fit parameters (material side, normal)"),
-    ("fit.plane.tan_minimax@1.0.0", "settings beside the fit parameters (material side, normal)"),
     ("fit.circle2d.mcc_welzl@1.0.0", "takes points in a plane and has a result of its own"),
     ("fit.circle2d.mic_vor@1.0.0", "takes points in a plane and has a result of its own"),
     ("fit.circle2d.mz_vor@1.0.0", "takes points in a plane and has a result of its own"),
@@ -67,7 +55,7 @@ fn cards_in(dir: &Path) -> Vec<String> {
 #[test]
 fn every_algorithm_has_its_card() {
     let table = table().unwrap();
-    assert_eq!(table.ids().len(), FITS.len() + Operator::ALL.len());
+    assert_eq!(table.ids().len(), FITS.len() + SETTINGS_FITS.len() + Operator::ALL.len());
     assert!(fid_kci::check(&table.ids(), &table.cards().ids()).is_clean());
     assert_eq!(table.manifest_core_digest(), None);
     for f in &FITS {
@@ -76,6 +64,13 @@ fn every_algorithm_has_its_card() {
         assert_eq!(table.cards().get(&id).unwrap().input_arity, InputArity::exactly(1));
         assert_eq!(f.fit().algorithm_id(), id);
         assert_eq!(format!("{f:?}"), format!("FitAlgorithm({id})"));
+    }
+    for f in &SETTINGS_FITS {
+        let id = f.id();
+        assert_eq!(id.module, "fit");
+        assert_eq!(table.cards().get(&id).unwrap().input_arity, InputArity::exactly(1));
+        // Only the exact fits of a line draw nothing.
+        assert_eq!(f.seeded(), id.feature != "line2", "{id}");
     }
 }
 

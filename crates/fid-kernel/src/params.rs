@@ -36,23 +36,23 @@ pub const NEGATIVE_ZERO: &str = "negative_zero";
 const GAUSS_NEWTON: &str = "gauss_newton";
 const LEVENBERG_MARQUARDT: &str = "levenberg_marquardt";
 
-fn invalid<T>(reason: &'static str) -> Result<T, KernelError> {
+pub(crate) fn invalid<T>(reason: &'static str) -> Result<T, KernelError> {
     Err(KernelError::InvalidParams { reason })
 }
 
-fn text(s: &str) -> Json {
+pub(crate) fn text(s: &str) -> Json {
     Json::Str(s.to_owned())
 }
 
-fn number(x: f64) -> Json {
+pub(crate) fn number(x: f64) -> Json {
     Json::Str(format!("{:016x}", (x + 0.0).to_bits()))
 }
 
-fn vector(v: &[f64; 3]) -> Json {
+pub(crate) fn vector(v: &[f64; 3]) -> Json {
     Json::Arr(v.iter().map(|x| number(*x)).collect())
 }
 
-fn object(members: Vec<(&str, Json)>) -> Json {
+pub(crate) fn object(members: Vec<(&str, Json)>) -> Json {
     Json::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -120,10 +120,10 @@ fn check(params: &FitParams) -> Result<(), KernelError> {
 
 /// Reads the bytes from left to right. There is one way to write a value, so no general JSON
 /// reader is needed.
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn eat(&mut self, literal: &str) -> bool {
+    pub(crate) fn eat(&mut self, literal: &str) -> bool {
         match self.0.strip_prefix(literal.as_bytes()) {
             Some(rest) => {
                 self.0 = rest;
@@ -133,7 +133,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn expect(&mut self, literal: &str) -> Result<(), KernelError> {
+    pub(crate) fn expect(&mut self, literal: &str) -> Result<(), KernelError> {
         if self.eat(literal) {
             Ok(())
         } else {
@@ -176,7 +176,7 @@ impl<'a> Reader<'a> {
     }
 
     /// `"name":<f>`, after `before`.
-    fn member(&mut self, before: &str, name: &str) -> Result<f64, KernelError> {
+    pub(crate) fn member(&mut self, before: &str, name: &str) -> Result<f64, KernelError> {
         self.expect(before)?;
         self.expect("\"")?;
         self.expect(name)?;
@@ -184,7 +184,7 @@ impl<'a> Reader<'a> {
         self.number()
     }
 
-    fn vector(&mut self) -> Result<[f64; 3], KernelError> {
+    pub(crate) fn vector(&mut self) -> Result<[f64; 3], KernelError> {
         self.expect("[")?;
         let x = self.number()?;
         self.expect(",")?;

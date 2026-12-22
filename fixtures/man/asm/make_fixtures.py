@@ -128,6 +128,18 @@ def torus(k):
     return at((Q(12, 1000) + r * d) * c, (Q(12, 1000) + r * d) * sn, r * e)
 
 
+TOL = {"rock_tol": Q(1, 10 ** 9), "side_tol": Q(1, 10 ** 12)}
+TRUST = {"boundary_tol": Q(1, 10 ** 9), "tr_fraction": Q(1, 5)}
+
+
+def face(outward):
+    return {"outward": outward, **TOL}
+
+
+def around_it(side):
+    return {"side": side, **TOL}
+
+
 IN_PLANE = {"projection_plane": {"n": E3, "p": O}}
 CASES = [
     # name, algorithm, points, constraints, seed
@@ -160,13 +172,30 @@ CASES = [
     ("paraboloid", "fit.paraboloid.ls@1.0.0", paraboloid, {}, 1),
     ("slot-mz", "fit.slot.mz@1.0.0", slot, IN_PLANE, None),
     ("rectangle-mz", "fit.rectangle.mz@1.0.0", rectangle, IN_PLANE, None),
+    # Fits with settings (fit-settings@1): the last member of a case.
+    ("circle2-mi", "fit.circle2.mi@1.0.0", circle, IN_PLANE, 1, TRUST),
+    ("sphere-mi", "fit.sphere.mi@1.0.0", sphere, {}, 2, TRUST),
+    ("cylinder-mi", "fit.cylinder.mi@1.0.0", cylinder, {}, 3, TRUST),
+    ("line2-tan", "fit.line2.tan_minimax@1.0.0", line2, IN_PLANE, None, face(E2)),
+    ("line2-tan-l1", "fit.line2.tan_l1@1.0.0", line2, IN_PLANE, None, face(E2)),
+    ("line2-tan-l2", "fit.line2.tan_l2@1.0.0", line2, IN_PLANE, None, face(E2)),
+    ("plane-tan", "fit.plane.tan_minimax@1.0.0", plane, {}, 1, face(E3)),
+    ("plane-tan-l1", "fit.plane.tan_l1@1.0.0", plane, {}, 1, face(E3)),
+    ("plane-tan-l2", "fit.plane.tan_l2@1.0.0", plane, {}, 1, face(E3)),
+    ("cylinder-tan", "fit.cylinder.tan_minimax@1.0.0", cylinder, {}, 1, around_it("outer")),
+    ("cylinder-tan-l1", "fit.cylinder.tan_l1@1.0.0", cylinder, {"fixed_axis_direction": E3}, 1, around_it("outer")),
+    ("cylinder-tan-l2", "fit.cylinder.tan_l2@1.0.0", cylinder, {"fixed_axis_direction": E3}, 1, around_it("inner")),
     # Refused, see REFUSED.
+    ("sphere-mi-other", "fit.sphere.mi@1.0.0", sphere, {}, 2, face(E3)),
+    ("sphere-mi-region", "fit.sphere.mi@1.0.0", sphere, {}, 2, {"boundary_tol": Q(1, 10 ** 9), "tr_fraction": Q(0)}),
     ("plane-two-points", "fit.plane.ls@1.0.0", plane, {}, None),
     ("plane-seed", "fit.plane.ls@1.0.0", plane, {}, 0),
     ("plane-radius", "fit.plane.ls@1.0.0", plane, {"fixed_radius": Q(1, 80)}, None),
     ("cone-no-seed", "fit.cone.ls@1.0.0", cone, {}, None),
 ]
 REFUSED = {
+    "sphere-mi-other": ("invalid_params", "settings"),
+    "sphere-mi-region": ("invalid_params", "tr_fraction"),
     "plane-two-points": ("algorithm_failed", "too_few_points"),
     "plane-seed": ("invalid_params", "seed_not_accepted"),
     "plane-radius": ("invalid_params", "constraints"),
@@ -185,6 +214,8 @@ def bits(x):
 def hexed(v):
     if isinstance(v, dict):
         return {k: hexed(x) for k, x in v.items()}
+    if isinstance(v, str):
+        return v
     return [bits(x) for x in v] if isinstance(v, tuple) else bits(v)
 
 
@@ -192,8 +223,8 @@ def canonical(doc):
     return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
-def params(constraints):
-    return canonical({
+def params(constraints, settings=None):
+    fit = {
         "constraints": hexed(constraints),
         "nlls": {"cond_limit": bits(1e12), "lm_tau": bits(1e-3), "max_iter": "200", "method": "levenberg_marquardt",
                  "rank_tol": bits(1e-12), "tol_cost": bits(1e-14), "tol_grad": bits(1e-10), "tol_step": bits(1e-12)},
@@ -202,7 +233,10 @@ def params(constraints):
         "thresholds": {"cond_max": bits(1e8), "eig_ratio_max": bits(0.9), "min_coverage": "3fd657184ae74487",
                        "planarity_ratio_min": bits(10.0), "rank_tol": bits(1e-9)},
         "weights": "uniform",
-    })
+    }
+    if settings is None:
+        return canonical(fit)
+    return canonical({"fit": fit, "schema": "fit-settings@1", "settings": hexed(settings)})
 
 
 def points(of, n, normal=None):
@@ -215,10 +249,10 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def call(name, algorithm, of, constraints, seed):
+def call(name, algorithm, of, constraints, seed, settings=None):
     data = points(of, 2 if name == "plane-two-points" else N, out_of_cylinder if name == "cylinder-normals" else None)
     doc = {"algorithm": algorithm, "inputs": [{"bytes": data.hex(), "sha256": sha(data)}],
-           "params": params(constraints).hex()}
+           "params": params(constraints, settings).hex()}
     if seed is not None:
         doc["seed"] = str(seed)
     return canonical(doc).decode("ascii")
@@ -268,7 +302,7 @@ def rows():
     return [(c[0], call(*c)) for c in CASES] + [(n, operator_call(a, p, x)) for n, a, p, x in OPERATORS]
 
 
-HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and five refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
+HEAD = "# KRN.MAN.ASM: calls of every registered algorithm and seven refused ones. Written by make_fixtures.py. CC-BY-4.0.\n"
 
 
 def calls():
@@ -290,7 +324,8 @@ def check_golden(text):
         least = asked["algorithm"].endswith(".ls@1.0.0")
         formula = asked["algorithm"].split(".")[1] in ("point", "line2", "line3", "plane")
         words = {(True, True): "proven to be the best one", (True, False): "not proven to be the best one"}
-        assert got.get("optimum") == words.get((least, formula)), name
+        want = "not proven to be the best one" if name == "cylinder-tan" else words.get((least, formula))
+        assert got.get("optimum") == want, name
         out = bytes.fromhex(got["output"])
         assert got["output_digest"] == sha(out) and got["params_digest"] == sha(bytes.fromhex(asked["params"])), name
         assert got["input_digests"] == [i["sha256"] for i in asked["inputs"]], name

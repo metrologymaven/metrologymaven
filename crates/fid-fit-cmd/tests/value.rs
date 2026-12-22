@@ -7,7 +7,8 @@ use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_fit::contract::{
-    encode, AlgorithmId, FitDiagnostics, FitResult, FittedFeature, Primitive, ResidualStats, StopReason,
+    encode, AlgorithmId, Constraint, FitDiagnostics, FitResult, FittedFeature, PointsView, Primitive, ResidualStats,
+    StopReason,
 };
 use fid_fit_cmd::{command_defs, run_fit, value_of, FitCommand, FEATURE_FITTED, FITS};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_TYPE, POINT_SET_VALUE_KIND};
@@ -525,4 +526,110 @@ fn the_definitions_follow_the_rows() {
         assert!(["max", "min"].iter().all(|k| said(&["stats", "properties", k]).contains(residual)));
         assert_eq!(said(&["diagnostics", "properties", "cond"]).contains("Jacobian"), c.radius, "{}", d.id);
     }
+}
+
+/// H-1 of D-128 for the fit commands: a command gives the output of the kernel for the same points, parameters and
+/// seed, to the byte, for every fit of the table; it flags exactly the answers that the kernel says are not proven, and
+/// refuses with the kernel. The points and settings are those of the reference calls of `KRN.MAN.ASM`.
+#[test]
+fn every_command_gives_the_bytes_of_the_kernel() {
+    use fid_kernel::settings::{self, Settings, SETTINGS_FITS};
+    use fid_kernel::{fits, points, table};
+    let text = include_str!("../../../fixtures/man/asm/calls-v1.txt");
+    let member = |row: &str, name: &str| {
+        let rest = row.split_once(&format!("\"{name}\":\""))?.1;
+        Some(rest.split_once('"').unwrap().0.to_owned())
+    };
+    let unhex = |h: String| -> Vec<u8> {
+        (0..h.len() / 2).map(|i| u8::from_str_radix(&h[2 * i..2 * i + 2], 16).unwrap()).collect()
+    };
+    let table = table().unwrap();
+    let (mut same, mut refused, mut flagged) = (std::collections::BTreeSet::new(), 0, 0);
+    for row in text.lines().filter(|l| l.contains("\"algorithm\":\"fit.")) {
+        let name = row.split_once('\t').unwrap().0;
+        let id = AlgorithmId::parse(&member(row, "algorithm").unwrap()).unwrap();
+        let params = unhex(member(row, "params").unwrap());
+        // Refused calls that no command can make: a seed too many or none, another kind of settings; and normals.
+        if ["plane-seed", "cone-no-seed", "sphere-mi-other", "plane-radius", "cylinder-normals"].contains(&name) {
+            continue;
+        }
+        let blob = points::decode(&unhex(member(row, "bytes").unwrap())).unwrap();
+        let all: Vec<[f64; 3]> = blob.view().unwrap().xyz().chunks_exact(3).map(|p| p.try_into().unwrap()).collect();
+        let command = *fid_fit_cmd::commands()
+            .find(|c| c.primitive.slug() == id.feature && (id.method.split('_').next() == Some(c.method.slug())))
+            .unwrap_or_else(|| panic!("{id} has no command"));
+        let method = command.method;
+        let (fit, extra) = if SETTINGS_FITS.iter().any(|f| fid_kci::KernelAlgorithm::id(f) == id) {
+            let (p, s) = settings::decode(&params, method).unwrap();
+            (p, Some(s))
+        } else {
+            (fid_kernel::params::decode(&params, method).unwrap(), None)
+        };
+        let seed = command.seeded.then_some(7_u64);
+        let mut given = vec![("element", s(POINTS)), ("id", s(FEATURE)), ("name", s("f"))];
+        let three = |v: &[f64; 3]| triple(v[0], v[1], v[2]);
+        for c in &fit.constraints {
+            match c {
+                Constraint::FixedAxisDirection(d) => given.push(("direction", three(d))),
+                Constraint::FixedRadius(r) => given.push(("radius", CValue::Num(*r))),
+                Constraint::ProjectionPlane { p, n } => {
+                    given.extend([("plane_normal", three(n)), ("plane_point", three(p))]);
+                }
+            }
+        }
+        // The kernel has the rectangle with sharp corners.
+        given.extend((id.feature == "rectangle").then(|| ("corner", s("sharp"))));
+        given.extend(seed.map(|x| ("seed", CValue::Num(x as f64))));
+        if let Some(v) = id.method.strip_prefix("tan_") {
+            let v = fid_fit::tan_rock::TanVariant::ALL.iter().find(|x| x.method_segment().ends_with(v)).unwrap();
+            given.push(("variant", s(v.slug())));
+        }
+        match extra {
+            Some(Settings::Trust { tr_fraction, boundary_tol }) => {
+                given.extend([("tr_fraction", CValue::Num(tr_fraction)), ("boundary_tol", CValue::Num(boundary_tol))]);
+            }
+            Some(Settings::Outward { outward, side_tol, rock_tol }) => given.extend([
+                ("outward", three(&outward)),
+                ("side_tol", CValue::Num(side_tol)),
+                ("rock_tol", CValue::Num(rock_tol)),
+            ]),
+            Some(Settings::Round { side, side_tol, rock_tol }) => given.extend([
+                ("side", s(side.slug())),
+                ("side_tol", CValue::Num(side_tol)),
+                ("rock_tol", CValue::Num(rock_tol)),
+            ]),
+            None => {}
+        }
+        // All of the points, and too few of them.
+        for few in [false, true] {
+            let points = if few { &all[..1] } else { &all[..] };
+            let flat = points.concat();
+            let view = PointsView::new(&flat, None).unwrap();
+            let call = match extra {
+                Some(s) => settings::call(&id, &view, &fit, &s, seed),
+                None => fits::call(&id, &view, &fit, seed),
+            };
+            let kernel = call.and_then(|c| fid_kci::evaluate(&table, &c));
+            let made = run_fit(&command, &state(points), &obj(&given), ns(), &mut source());
+            match (kernel, made) {
+                (Ok(k), Ok(made)) => {
+                    let value = at(&made.body, &["value"]);
+                    assert_eq!(at(&value, &["algorithm"]), s(&id.to_string()), "{name}");
+                    assert_eq!(at(&value, &["output_digest"]), s(k.output_digest().as_str()), "{name}");
+                    if extra.is_some() {
+                        let flag = at(&value, &["local_optimum_only"]);
+                        assert_eq!(flag, CValue::Bool(k.optimum().is_some()), "{name}");
+                        flagged += usize::from(k.optimum().is_some());
+                    }
+                    same.insert(id.to_string());
+                }
+                (Err(_), Err(_)) => refused += 1,
+                (k, made) => panic!("{name} {few}: {:?} {:?}", k.err(), made.err()),
+            }
+        }
+    }
+    let fits: std::collections::BTreeSet<String> =
+        table.ids().iter().filter(|i| i.module == "fit").map(ToString::to_string).collect();
+    assert_eq!(same, fits);
+    assert!(refused > 30 && flagged == 1, "{refused} {flagged}");
 }
