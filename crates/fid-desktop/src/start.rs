@@ -185,11 +185,17 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
                         let line = say(ui, "goes_to", &args);
                         ui.text("goes_to", line, soft, ground);
                     }
-                    ui.button("create", create.clone(), None, "enabled");
-                    // Without the list of files the button would lead nowhere useful.
-                    if start.lists_files && !start.imports.is_empty() {
-                        ui.button("create_import", import.clone(), None, "enabled");
-                    } else if start.lists_files {
+                    // Without the list of files the second button would lead nowhere useful.
+                    let imports = start.lists_files && !start.imports.is_empty();
+                    ui.ax_group("actions", fresh.clone(), "enabled", |ui| {
+                        // What Enter does looks like it.
+                        let (ink, fill) = (UiStyleToken::BrandOnAccent, UiStyleToken::BrandAccent);
+                        ui.ax_button_described("create", create.clone(), None, None, None, ink, fill, "enabled");
+                        if imports {
+                            ui.button("create_import", import.clone(), None, "enabled");
+                        }
+                    });
+                    if start.lists_files && !imports {
                         let line = say(ui, "no_import", &Args::new());
                         ui.text("no_import", line, soft, ground);
                     }
@@ -209,6 +215,17 @@ pub(crate) fn panel(start: Arc<Mutex<Start>>) -> Result<PanelDecl, DesktopError>
             }
         }),
     })
+}
+
+impl Start {
+    /// The recent projects as rows, by widget ID: the name, the folder and the day.
+    pub(crate) fn rows(&self) -> BTreeMap<String, [String; 3]> {
+        let row = |(i, r): (usize, &Recent)| {
+            let day = r.opened.get(..10).unwrap_or_default().to_string();
+            (format!("{START_PANEL_ID}/open_{i}"), [r.label.clone(), place(&r.handle), day])
+        };
+        self.recent.iter().enumerate().map(row).collect()
+    }
 }
 
 impl Session {

@@ -115,6 +115,9 @@ pub struct PanelContent {
     /// Colour samples before texts, by widget ID, and their patterns. They come from
     /// the data, not from the theme.
     pub samples: BTreeMap<String, (Rgb8, Pattern)>,
+    /// Buttons that are drawn as a row of columns, by widget ID: a name, and two texts beside it. The
+    /// label stays the whole sentence for whoever does not see it.
+    pub rows: BTreeMap<String, [String; 3]>,
 }
 
 /// How a window is drawn.
@@ -211,6 +214,12 @@ struct Painter<'a> {
     beside_keys: f32,
     /// Fields are drawn under their names, as in a form.
     named_fields: bool,
+    /// The panel is one column in the middle, for a window with nothing else in it.
+    column: bool,
+    /// Its first heading was drawn.
+    greeted: bool,
+    /// [`PanelContent::rows`] of the panel being drawn.
+    rows: BTreeMap<String, [String; 3]>,
     /// Controls that belong to a form field, by the ID of the field. They stand at its right end.
     beside: BTreeMap<String, Vec<UiNode>>,
 }
@@ -257,6 +266,11 @@ impl Painter<'_> {
         panels: &BTreeMap<PanelId, PanelContent>,
     ) -> Placed {
         let d = self.dims;
+        if let ([id], Some(panel)) = (tabs, tabs.first().and_then(|id| panels.get(id))) {
+            if id.as_str() == crate::start::START_PANEL_ID {
+                return self.alone(id, panel, rect);
+            }
+        }
         let strip = Rect::new(rect.x, rect.y, rect.w, d.row.min(rect.h));
         let body = Rect::new(rect.x, strip.bottom(), rect.w, (rect.h - strip.h).max(0.));
         let (base, raised) = (self.colour(UiStyleToken::SurfaceBase), self.colour(UiStyleToken::SurfaceRaised));
@@ -286,12 +300,25 @@ impl Painter<'_> {
         let mut content = [0.; 2];
         if let Some((id, panel)) = tabs.get(active).and_then(|id| panels.get_key_value(id)) {
             self.panel = Some(id.clone());
-            self.named_fields = id.as_str() == crate::start::START_PANEL_ID;
             content = self.panel(panel, body);
-            self.named_fields = false;
             self.panel = None;
         }
         Placed { rect, body, content }
+    }
+
+    /// The start screen: nothing is beside it, so it needs no tab.
+    fn alone(&mut self, id: &PanelId, panel: &PanelContent, rect: Rect) -> Placed {
+        let raised = self.colour(UiStyleToken::SurfaceRaised);
+        self.canvas.fill(rect, raised, rect);
+        self.bounds.insert(id.as_str().to_string(), rect);
+        self.panel = Some(id.clone());
+        (self.named_fields, self.column, self.greeted) = (true, true, false);
+        self.rows = panel.rows.clone();
+        let content = self.panel(panel, rect);
+        (self.named_fields, self.column) = (false, false);
+        self.rows.clear();
+        self.panel = None;
+        Placed { rect, body: rect, content }
     }
 
     /// A panel in a box at the top centre of the window, as tall as its content if that fits.
@@ -386,6 +413,9 @@ pub fn paint_window(
         short_chips: false,
         beside_keys: 0.,
         named_fields: false,
+        column: false,
+        greeted: false,
+        rows: BTreeMap::new(),
         beside: BTreeMap::new(),
     };
     let mut area = window;

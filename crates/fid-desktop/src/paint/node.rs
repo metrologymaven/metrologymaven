@@ -14,6 +14,8 @@ enum Kind {
 
 /// The state of a list whose items are lines to read and not rows to choose from.
 pub(crate) const LINES: &str = "lines";
+/// The width of a panel that stands alone, in logical pixels.
+const COLUMN: f32 = 600.;
 
 fn kind(node: &UiNode) -> Kind {
     match node.role {
@@ -58,7 +60,8 @@ impl Painter<'_> {
         let d = self.dims;
         let slot = panel.nodes.iter().find(|n| n.is_viewport_slot);
         // The tab shows the title.
-        let first = panel.nodes.first().is_some_and(|n| n.role == UiRole::Heading && n.label == panel.title);
+        let first =
+            !self.column && panel.nodes.first().is_some_and(|n| n.role == UiRole::Heading && n.label == panel.title);
         let nodes = &panel.nodes[usize::from(first)..];
         if first {
             if let (Some(node), Some(tab)) = (panel.nodes.first(), self.hits.last().map(|h| h.rect)) {
@@ -82,11 +85,18 @@ impl Painter<'_> {
             return [body.w, body.h];
         }
         let nodes: Vec<&UiNode> = nodes.iter().collect();
-        let x = body.x + d.pad;
-        let inner = Rect::new(x, body.y - panel.scroll[1], (body.w - 2. * d.pad).max(0.), body.h);
+        let mut w = (body.w - 2. * d.pad).max(0.);
+        let mut above = 0.;
+        if self.column {
+            // Lines of a length that is easy to read, a little below the top edge.
+            w = w.min(COLUMN * d.unit).round();
+            above = (body.h * 0.06).round();
+        }
+        let x = (body.x + (body.w - w) / 2.).round();
+        let inner = Rect::new(x, body.y + above - panel.scroll[1], w, body.h);
         self.scroll_x = panel.scroll[0];
         self.widest = 0.;
-        let height = self.stack(&nodes, inner, body) + d.pad;
+        let height = above + self.stack(&nodes, inner, body) + d.pad;
         let width = self.widest.max(body.w);
         self.scrollbar(body, height, panel.scroll[1]);
         [width, height]
@@ -192,7 +202,11 @@ impl Painter<'_> {
     pub(super) fn stack(&mut self, nodes: &[&UiNode], area: Rect, clip: Rect) -> f32 {
         let d = self.dims;
         let mut y = area.y + d.gap;
-        for node in nodes {
+        for (i, node) in nodes.iter().enumerate() {
+            // Room before a new part.
+            if self.column && i > 0 && node.role == UiRole::Heading {
+                y += 2. * d.pad;
+            }
             let rect = Rect::new(area.x, y, area.w, 0.);
             y += self.block(node, rect, clip) + d.gap;
         }
@@ -261,6 +275,10 @@ impl Painter<'_> {
                 }
                 self.leaf_node(&value, line, clip);
                 d.line + d.row
+            }
+            Kind::Leaf if self.rows.contains_key(&node.widget_id) => {
+                self.leaf_node(node, Rect { h: d.row, ..at }, clip);
+                d.row
             }
             Kind::Leaf if is_button(node) || is_chip(node) => self.wrap(&[node], at, clip),
             Kind::Leaf if node.interactive => {
@@ -336,7 +354,11 @@ impl Painter<'_> {
 
     /// Text that may take several lines.
     fn paragraph(&mut self, node: &UiNode, at: Rect, clip: Rect) -> f32 {
-        let d = self.dims;
+        let mut d = self.dims;
+        // The greeting stands above everything else in its column.
+        if self.column && node.role == UiRole::Heading && !std::mem::replace(&mut self.greeted, true) {
+            (d.font, d.line) = ((d.font * 1.5).round(), (d.line * 1.5).round());
+        }
         let face = self.face(node);
         let ink = self.ink(node);
         let lines = self.fonts.lines(face, d.font, text(node), at.w);
@@ -403,6 +425,21 @@ impl Painter<'_> {
             inner.w = (inner.w - side - d.gap).max(0.);
         }
         let face = self.face(node);
+        if let Some([name, beside, last]) = self.rows.get(&node.widget_id).cloned() {
+            let soft = self.colour(UiStyleToken::TextSecondary);
+            let end = self.fonts.width(Face::Regular, d.font, &last).ceil().min(inner.w / 3.);
+            let rest = inner.w - end - d.pad;
+            let split = (rest * 0.55).round();
+            let columns = [
+                (name, Face::Bold, ink, inner.x, split - d.pad),
+                (beside, Face::Regular, soft, inner.x + split, rest - split),
+                (last, Face::Regular, soft, inner.right() - end, end),
+            ];
+            for (text, face, ink, x, w) in columns {
+                self.label(&text, face, d.font, Rect { x, w: w.max(0.), ..inner }, ink, clip);
+            }
+            return;
+        }
         if lines.is_empty() {
             return self.label(text(node), face, d.font, inner, ink, clip);
         }

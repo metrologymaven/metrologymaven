@@ -94,6 +94,17 @@ fn a_new_project_is_made_opened_and_offered_again() {
     let ax = seen(&mut again, "start-recent");
     let line = name(&ax, "open_0").unwrap();
     assert!(line.starts_with("Flange 12 (last opened 2") && line.ends_with("in work/Flange 12)"), "{line}");
+    // It is a row of the whole column, which stands in the middle and is not wider than is easy to read.
+    let shown = still(&mut again, &mut View3d::cpu(), [1400, 800]);
+    keep("start-wide", &shown);
+    let at = |id: &str| *shown.frame.bounds.get(&format!("viz.start/{id}")).unwrap();
+    let (recent, field) = (at("open_0"), at("name"));
+    assert!((recent.x, recent.w) == (field.x, field.w) && recent.w <= 600., "{recent:?} {field:?}");
+    assert!((recent.x + recent.w / 2. - 700.).abs() < 2., "{recent:?}");
+    assert!(
+        at("create").w < 200.
+            && !shown.frame.hits.iter().any(|h| matches!(h.target, fid_desktop::paint::Target::Tab(_)))
+    );
     again.activate("viz.start/open_0");
     assert_eq!(again.open_chosen().unwrap().tree().len(), 1);
     // The same name again: nothing is overwritten, and it is said in words.

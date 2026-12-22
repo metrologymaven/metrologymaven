@@ -1619,6 +1619,7 @@ impl Session {
             let nodes = self.dock.render_panel_with_l10n(&meta.id, context, Arc::clone(&text))?;
             let scroll = self.scroll.get(&meta.id).copied().unwrap_or_default();
             let mut samples = BTreeMap::new();
+            let rows = if meta.id.as_str() == START_PANEL_ID { lock(&self.start).rows() } else { BTreeMap::new() };
             if meta.id.as_str() == VIEWPORT_PANEL_ID {
                 for (k, key) in lock(&self.chrome).keys.iter().enumerate() {
                     let id = key_id(k);
@@ -1635,7 +1636,7 @@ impl Session {
                     }
                 }
             }
-            panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
+            panels.insert(meta.id, PanelContent { title, nodes, scroll, samples, rows });
         }
         let status: Vec<UiNode> = lock(&self.status).render_chrome_nodes(context, text)?;
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
