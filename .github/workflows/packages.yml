@@ -126,6 +126,25 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist stub -Package report -Program report -Check --self-check
           ./packaging/windows/smoke.ps1 -Dist stub -Package fid-verify -Program fid-verify -Check --self-check
+      - name: Programs are signed before they are packaged
+        # With a throw-away certificate that nobody trusts and that ends with this machine.
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Package($Bin) {
+            cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin $Bin --package fid `
+              --registration fixtures/rel/pkgwin/registration.toml `
+              --metadata fixtures/rel/notices/metadata.json --require-signed yes --out stub-signed | Out-Host
+            $LASTEXITCODE
+          }
+          if ((Package stub-bin) -ne 1) { throw 'an unsigned program was packaged' }
+          Copy-Item -Recurse stub-bin stub-bin-signed
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Test only' -CertStoreLocation Cert:\CurrentUser\My
+          Set-AuthenticodeSignature -FilePath stub-bin-signed\fid.exe -Certificate $cert | Out-Null
+          Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)"
+          if (-not (Get-AuthenticodeSignature stub-bin-signed\fid.exe).SignerCertificate) { throw 'the stub was not signed' }
+          if ((Package stub-bin-signed) -ne 0) { throw 'a signed program was refused' }
+          exit 0
       - name: Package two later versions of a stub program
         run: |
           set -euo pipefail
