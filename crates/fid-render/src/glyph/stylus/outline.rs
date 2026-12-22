@@ -88,7 +88,12 @@ fn label(mesh: &mut Mesh, screen: &Screen, p: Point, id: u32) {
                     mesh.vertices.push(Vertex::at(screen.shift(p, q), sub([0.; 3], screen.dir)));
                 }
                 for corners in [[i, i + 1, i + 2], [i + 1, i + 3, i + 2]] {
-                    mesh.triangles.push(super::Triangle { id: [id, u32::MAX], corners, colour: [1.; 3] });
+                    mesh.triangles.push(super::Triangle {
+                        id: [id, u32::MAX],
+                        corners,
+                        colour: [1.; 3],
+                        paint: Default::default(),
+                    });
                 }
             }
         }

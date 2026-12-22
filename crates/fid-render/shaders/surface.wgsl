@@ -44,19 +44,41 @@ fn visible(v: Varying) -> bool {
     }
     return true;
 }
+// The outline of an unlit surface, where its normal turns away from the viewer: 0 on the line.
+// The marked edges give the outline of coarse facets, this gives it where they are thinner than
+// a pixel.
+fn rim(v: Varying, n: vec3f) -> f32 {
+    let d=-(v.local+camera.eye_offset.xyz);
+    let to_eye=vec3f(dot(d,camera.right.xyz),dot(d,camera.up.xyz),-dot(d,camera.forward.xyz));
+    let facing=select(n.z,dot(n,normalize(to_eye)),camera.screen.z>0.);
+    // Smoothed normals can turn away in the middle of a face that does not: the face itself must be
+    // seen nearly edge-on.
+    let face=normalize(cross(dpdxFine(v.local),dpdyFine(v.local)));
+    let eye=select(-camera.forward.xyz,normalize(d),camera.screen.z>0.);
+    let line=smoothstep(0.5,3.,abs(facing)/max(fwidthFine(facing),0.0000001));
+    return select(line,1.,abs(dot(face,eye))>0.2);
+}
 fn shade(v: Varying) -> vec4f {
     let mode=v.info.z;
     let n=normalize(v.normal);
     let width=max(fwidthFine(v.coord),vec3f(0.0000001));
     let dist=select(vec3f(100.),v.coord/width,(vec3u(1u,2u,4u)&vec3u(v.info.w))!=vec3u(0u));
-    let edge=smoothstep(0.1,1.25,min(dist.x,min(dist.y,dist.z)));
+    // An unlit surface has only its lines to show its shape, so they are wider.
+    let unlit=(v.info.w&8u)!=0u;
+    let edge=smoothstep(select(0.1,0.7,unlit),select(1.25,2.,unlit),min(dist.x,min(dist.y,dist.z)));
     let curve=clamp(30.*(length(dpdxFine(n))+length(dpdyFine(n))),0.,1.);
     var rgb=v.rgb.xyz;
     // Ambient fill and a camera-aligned inspection light, in linear RGB.
-    let lit=rgb*(0.35+0.65*max(0.,n.z));
+    // Bit 3: a colour of a legend, unlit. Bit 4: beyond its range, hatched.
+    let hatch=(v.info.w&16u)!=0u && (u32(v.pos.x)+u32(v.pos.y))%8u<2u;
+    rgb*=select(1.,0.2,hatch);
+    // Bit 5: no data, chequered.
+    let blank=(v.info.w&32u)!=0u && (u32(v.pos.x)/4u+u32(v.pos.y)/4u)%2u==0u;
+    rgb=select(rgb,vec3f(0.11697067),blank); // NO_DATA_SECOND of fid-view-state
+    let lit=select(rgb*(0.35+0.65*max(0.,n.z)),rgb,unlit);
     switch mode {
-        case 0u: {rgb=lit;}
-        case 1u: {rgb=mix(vec3f(0.02),lit,edge);}
+        case 0u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
+        case 1u: {rgb=mix(vec3f(0.02),lit,min(edge,select(1.,rim(v,n),unlit)));}
         case 2u: {rgb=mix(rgb,vec3f(0.),edge);}
         case 3u: {rgb=mix(vec3f(0.02),vec3f(0.89),edge);}
         case 4u: {rgb=vec3f(0.18,0.3,0.55)*(n.y+1.)+vec3f(pow(max(0.,n.z),8.));}

@@ -37,23 +37,27 @@ use fid_capture_video::{
     pipe::{Finished, FrameMeta, SegmentWriter, Source, FORMAT as SEGMENT_FORMAT},
 };
 use fid_geo_cmd::scan_def::{obj, text};
+use fid_geo_frame::LengthUnit;
 use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
-    cmap::spec::{self, Catalogue, Mode, Resolution},
-    legend::{self, Legend, Pen},
+    cmap::{
+        shade::{shade_field, Limits, Shade, MAP_BACKGROUND},
+        spec::{self, Catalogue, Mode, Resolution},
+    },
+    legend::{self, Facts, Legend, Pen},
 };
+use fid_pick::Target;
 use fid_project::{uuid_v7, Uuid};
 use fid_project_cmd::SharedSource;
 use fid_render::{
     headless::{HeadlessError, Renderer},
-    scene::idtab::{IdTable, Identity},
+    scene::idtab::IdTable,
 };
 use fid_scan_cmd::Element;
-use fid_scan_cmp::band::NO_DATA;
 use fid_types::{CommandId, Digest};
 use fid_view::{
-    draw::{cross, sub, unit, Mesh, MeshDisplayMode, Point, Rgb, Scene, Sprite, Triangle, Vertex},
+    draw::{cross, sub, unit, Point, Scene},
     named::Store,
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, Projection, ViewState},
@@ -166,6 +170,13 @@ impl<'a> Args<'a> {
     }
 }
 
+/// The panel of a picture that has a map but no legend.
+struct Notes {
+    /// What is doubtful.
+    said: Vec<String>,
+    facts: Vec<String>,
+    pen: Pen,
+}
 /// What the frames show, and what the manifest says about it.
 struct Subject {
     scene: Scene,
@@ -173,14 +184,10 @@ struct Subject {
     colormap: Option<Digest>,
     legend: Option<(Legend, Pen)>,
     /// What the picture has to say when it has no legend.
-    notes: Option<(Vec<String>, Pen)>,
+    notes: Option<Notes>,
     about: BTreeMap<String, V>,
-}
-
-fn mean(of: &[Vertex]) -> Vertex {
-    let sum = |f: fn(&Vertex) -> Point| -> Point { std::array::from_fn(|k| of.iter().map(|v| f(v)[k]).sum::<f64>()) };
-    let n = of.len().max(1) as f64;
-    Vertex::at(sum(|v| v.position).map(|x| x / n), unit(sum(|v| v.normal)))
+    /// Whether it shows a colour map.
+    mapped: bool,
 }
 
 fn bounds(scene: &Scene) -> Option<BoundingSphere> {
@@ -208,7 +215,7 @@ impl Subject {
     fn said(&self) -> &[String] {
         match (&self.legend, &self.notes) {
             (Some((legend, _)), _) => &legend.notes,
-            (None, Some((notes, _))) => notes,
+            (None, Some(notes)) => &notes.said,
             _ => &[],
         }
     }
@@ -219,39 +226,16 @@ impl Subject {
             let mesh = legend::draw(legend, pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
-        if let Some((notes, pen)) = &self.notes {
-            let mesh = legend::draw_notes(notes, pen, view, LEGEND_ID, &mut self.ids)?;
+        if let Some(Notes { said, facts, pen }) = &self.notes {
+            let mesh = legend::draw_notes(said, facts, pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
         Ok(())
     }
 }
 
-/// The one place where a capture gets the colour of a band, from the rows that the legend draws, so
-/// the two cannot differ.
-struct BandColours {
-    /// Lowest band first.
-    bands: Vec<Rgb>,
-    no_data: Rgb,
-}
-impl BandColours {
-    fn of(legend: &Legend) -> Self {
-        // The rows are highest band first.
-        let bands = legend.rows.iter().rev().map(|r| legend::linear(r.colour)).collect();
-        Self { bands, no_data: legend::linear(legend.no_data_colour) }
-    }
-    fn at(&self, bin: u16) -> Option<Rgb> {
-        if bin == NO_DATA {
-            Some(self.no_data)
-        } else {
-            self.bands.get(usize::from(bin)).copied()
-        }
-    }
-}
-
-/// The actual geometry of a deviation field, placed by the alignment of the comparison and
-/// coloured by its committed colour map. Every spot of a mesh has the band of the nearest of the
-/// three measured points of its triangle, so no colour is shown that no point has.
+/// The actual geometry of a deviation field, placed by the alignment of the comparison and drawn by the
+/// very function that draws it in the window, from the colours of `fid_overlay::cmap::shade`.
 fn field_subject(
     id: Uuid,
     with_legend: bool,
@@ -273,69 +257,24 @@ fn field_subject(
     let bands = spec::to_band_set(map).map_err(|_| refuse("scan.cmp.bad_band_set"))?;
     let binned =
         state.project.compare_surface_bin(id, field.digest(), &bands, None, cancelled).map_err(|e| refuse(e.code()))?;
+    // No command gives a comparison its tolerance limits yet.
+    let shading = shade_field(map, &catalogue, &binned, field.values(), Limits::default())
+        .map_err(|_| refuse("unknown_palette"))?;
     let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
-    let Shape { points, triangles } = Shape::read(&state.project, *actual, place)?;
-    if points.len() != binned.bins.len() {
+    let shape = Shape::read(&state.project, *actual, place)?;
+    let surface = shape.triangles.is_some();
+    if shape.points.len() != binned.bins.len() {
         return Err(refuse("geo.selection.stale"));
     }
-    let samples = points.iter().zip(field.values()).zip(field.statuses());
+    let samples = shape.points.iter().zip(field.values()).zip(field.statuses());
     let samples = samples.map(|((&at, &value), &status)| Ok::<_, Refusal>((at, value, status)));
-    let corners = triangles.iter().flatten().map(|t| t.map(u64::from));
-    let mut legend = Legend::new(map, &catalogue, &binned, field.digest(), legend::samples(samples, corners)?)?;
-    let colours = BandColours::of(&legend);
-    let colour = |bin| colours.at(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"));
+    let samples = legend::samples(samples, shape.triangles.iter().flatten().copied())?;
+    let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
+    let target = Target::new(shape.element()?, false).map_err(|_| refuse("InvalidGeometry"))?;
+    let targets = BTreeMap::from([(*actual, target)]);
+    let colours = BTreeMap::from([(*actual, shading.samples)]);
+    let (scene, ids) = views::interactive::scene(&targets, &colours).map_err(Refusal)?;
 
-    let mut ids = IdTable::new();
-    let rid = ids.register(Some(Identity::Entity(*actual))).map_err(|_| refuse("TooManyEntities"))?.get();
-    let mut scene = Scene::default();
-    let narrow = |n: u64| u32::try_from(n).map_err(|_| refuse("MeshTooLarge"));
-    if let Some(corners) = triangles {
-        // The normals of the viewport: one display vertex per corner, so creases stay sharp.
-        let normals = views::interactive::colour::corner_normals(&points, &corners);
-        let mut vertices = Vec::with_capacity(corners.len() * 3);
-        let mut triangles = Vec::with_capacity(corners.len());
-        for (i, (corner, normal)) in corners.iter().zip(normals).enumerate() {
-            let sub_id = narrow(i as u64)?;
-            let mut of = [NO_DATA; 3];
-            let mut v = [Vertex::at([0.; 3], [0.; 3]); 3];
-            for (((b, &c), n), v) in of.iter_mut().zip(corner).zip(normal).zip(&mut v) {
-                *b = *binned.bins.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?;
-                *v = Vertex::at(*points.get(c as usize).ok_or_else(|| refuse("InvalidGeometry"))?, n);
-            }
-            let mut face = |bin: u16, shown: [Vertex; 3]| {
-                let first = narrow(vertices.len() as u64)?;
-                vertices.extend(shown);
-                let colour = colour(bin)?;
-                triangles.push(Triangle { id: [rid, sub_id], corners: [first, first + 1, first + 2], colour });
-                Ok::<_, Refusal>(())
-            };
-            if of[0] == of[1] && of[1] == of[2] {
-                face(of[0], v)?;
-                continue;
-            }
-            // Each corner has the third of the triangle up to the middles of its two sides.
-            let centre = mean(&v);
-            for k in 0..3 {
-                let (before, after) = (mean(&[v[(k + 2) % 3], v[k]]), mean(&[v[k], v[(k + 1) % 3]]));
-                face(of[k], [v[k], after, centre])?;
-                face(of[k], [v[k], centre, before])?;
-            }
-        }
-        scene.meshes.push(Mesh {
-            entity: *actual,
-            vertices,
-            triangles,
-            mode: MeshDisplayMode::Shaded,
-            cap_id: None,
-            exaggeration: 1,
-        });
-    } else {
-        let mut sprites = Vec::with_capacity(points.len());
-        for (i, (&position, &bin)) in points.iter().zip(&binned.bins).enumerate() {
-            sprites.push(Sprite { id: [rid, narrow(i as u64)?], position, colour: colour(bin)?, size_px: 5 });
-        }
-        scene.points.push((*actual, sprites));
-    }
     let mut about = BTreeMap::from([
         ("field".to_owned(), text(&id.to_string())),
         ("field_digest".to_owned(), text(field.digest().as_str())),
@@ -350,12 +289,10 @@ fn field_subject(
         about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         Some((legend, Pen::new()?))
     } else {
-        if !placed.notes.is_empty() {
-            notes = Some((placed.notes, Pen::new()?));
-        }
+        notes = Some(Notes { said: placed.notes, facts: legend.lines()?, pen: Pen::new()? });
         None
     };
-    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about })
+    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about, mapped: true })
 }
 
 /// The notes of all parts, each once.
@@ -388,6 +325,19 @@ struct Shared {
 }
 /// Makes the video encoder of this host. The workspace has none of its own (D-073).
 pub type VideoEncoder = fn() -> Box<dyn SegmentEncoder>;
+/// Every picture that shows a colour map stands on the same grey (D-094): on another ground some bands,
+/// the outline or the mark of no data could be taken for it.
+fn background(asked: Option<&str>, mapped: bool) -> Result<Background, BusError> {
+    let map = Background::Solid(MAP_BACKGROUND);
+    let asked = asked.filter(|b| *b != "theme" || !mapped);
+    let found = asked.map(|b| Background::parse(b).ok_or_else(|| bad("bad background"))).transpose()?;
+    match found {
+        Some(other) if mapped && other != map => Err(bad("a picture with a colour map stands on solid:#c8c8c8")),
+        Some(other) => Ok(other),
+        None if mapped => Ok(map),
+        None => Ok(shot::THEME),
+    }
+}
 impl Shared {
     fn new(parts: &ProjectParts, id: String) -> Self {
         Self {
@@ -435,16 +385,24 @@ impl Shared {
         let (targets, colours) = self.viewer.targets(state, ctx, None)?;
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
         let mut about = BTreeMap::new();
+        // What the colours are drawn on: a field measured on other samples than these is not shown.
+        let shown = |(id, _): &(&Uuid, &Vec<Shade>)| targets.contains_key(*id);
+        let mapped = colours.iter().any(|c| shown(&c));
         let mut notes = None;
-        if let (Some(host), false) = (&self.scan, colours.is_empty()) {
+        if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (said, records) = placed::of_all(&snapshot, &self.poses, state, ctx)?;
             about.insert("alignments".to_owned(), records);
-            if !said.is_empty() {
-                notes = Some((said, Pen::new().map_err(Refusal::from)?));
+            let mut facts = Vec::new();
+            for (id, shades) in colours.iter().filter(shown) {
+                let surface = scene.meshes.iter().any(|m| m.entity == *id);
+                facts.extend(
+                    Facts::of(shades, Limits::default(), surface).lines(LengthUnit::Mm).map_err(Refusal::from)?,
+                );
             }
+            notes = Some(Notes { said, facts, pen: Pen::new().map_err(Refusal::from)? });
         }
-        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about })
+        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped })
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
@@ -510,7 +468,7 @@ impl Animation {
             (Some(_), None) => return Err(missing("NoVideoEncoder: this build cannot encode video").into()),
         };
         let size = [args.size("width")?, args.size("height")?];
-        let format = Format {
+        let mut format = Format {
             width: size[0],
             height: size[1],
             background: Background::parse(args.text("background")?.unwrap_or("theme"))
@@ -576,6 +534,7 @@ impl Animation {
                 anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
             }
         };
+        format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
         let notes = notes_of(&parts);
         if dry_run {
             return Ok((vec![planned(RENDER_ANIMATION, notes)?], None));
@@ -885,21 +844,33 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
     use super::*;
     use fid_geo_frame::Rigid;
-    use fid_geo_types::{FrameRef, Mesh};
+    use fid_geo_types::{FrameRef, GeometryElement, Mesh};
+    use fid_overlay::cmap::shade::Class;
+    use fid_view::draw::Paint;
 
     /// A flat square of `side * side` points, compared with itself.
     fn compared(side: usize) -> (Snapshot, Uuid) {
+        square(side, None)
+    }
+    /// The square as nominal of another mesh.
+    fn compared_with(side: usize, points: &[Point], faces: &[[u64; 3]]) -> (Snapshot, Uuid) {
+        square(side, Some((points, faces)))
+    }
+    type Scan<'a> = (&'a [Point], &'a [[u64; 3]]);
+    fn square(side: usize, scanned: Option<Scan>) -> (Snapshot, Uuid) {
         let at = |i: usize| i as f64 * 0.01 / (side - 1) as f64;
         let points: Vec<Point> = (0..side * side).map(|i| [at(i % side), at(i / side), 0.]).collect();
         let cells = (0..side - 1).flat_map(|y| (0..side - 1).map(move |x| (y * side + x) as u64));
         let faces: Vec<_> =
             cells.flat_map(|a| [[a, a + 1, a + 1 + side as u64], [a, a + 1 + side as u64, a + side as u64]]).collect();
-        let sheet = Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &faces).unwrap();
+        let sheet = |points: &[Point], faces: &[[u64; 3]]| {
+            Element::Mesh(Box::new(Mesh::from_points(FrameRef::from_bytes([1; 16]), points, faces).unwrap()))
+        };
         let mut project = fid_scan_cmd::Project::default();
         let [nominal, scan] = [1, 2].map(Uuid::from_u128);
-        for id in [nominal, scan] {
-            project.elements.insert(id, Element::Mesh(Box::new(sheet.clone())));
-        }
+        project.elements.insert(nominal, sheet(&points, &faces));
+        let (points, faces) = scanned.unwrap_or((&points, &faces));
+        project.elements.insert(scan, sheet(points, faces));
         let raw = format!(
             r#"{{"actual":"{scan}","nominal":"{nominal}","alignment":"none","method":"shortest","max_distance":0.001,"max_angle":1}}"#
         );
@@ -911,6 +882,82 @@ mod tests {
         maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
         let map = maps.get(&field.to_string()).unwrap().clone();
         (Snapshot { project, color_maps: [(field, map)].into(), chunks: BTreeMap::new() }, field)
+    }
+
+    /// The colours and patterns of the triangles.
+    fn look(scene: &Scene) -> Vec<([u32; 3], Paint)> {
+        scene.meshes.iter().flat_map(|m| &m.triangles).map(|t| (t.colour.map(f32::to_bits), t.paint)).collect()
+    }
+    fn alone(id: Uuid, mesh: Mesh) -> fid_pick::Targets {
+        BTreeMap::from([(id, Target::new(GeometryElement::Mesh(mesh), false).unwrap())])
+    }
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+    /// A corner beyond the scale, one within it and one without data, in every order: the window and a
+    /// capture show the same field in the same colours, and both the corner that must be seen.
+    #[test]
+    fn a_capture_has_the_colours_of_the_window() {
+        let mut seen = std::collections::BTreeSet::new();
+        for order in ORDERS {
+            // 0.8 mm is beyond the last edge of 0.5 mm, and nothing is found 5 mm away.
+            let heights = order.map(|k| [0.0008, 0.0001, 0.005][k]);
+            let corners = [[0.002, 0.002], [0.008, 0.002], [0.002, 0.008]];
+            let points: Vec<Point> = corners.iter().zip(heights).map(|([x, y], z)| [*x, *y, z]).collect();
+            let (state, field) = compared_with(3, &points, &[[0, 1, 2]]);
+            let colours = views::interactive::colour::of(&state, &|| false).unwrap();
+            let scan = Uuid::from_u128(2);
+            let classes: Vec<Class> = colours[&scan].iter().map(|s| s.class).collect();
+            assert_eq!(classes, order.map(|k| [Class::Beyond, Class::Within, Class::NoData][k]));
+            let Element::Mesh(mesh) = &state.project.elements[&scan] else { panic!() };
+            let (window, _) = views::interactive::scene(&alone(scan, (**mesh).clone()), &colours).unwrap();
+            let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
+            let shown = field_subject(field, true, &state, placed, &|| false).unwrap_or_else(|e| panic!("{:?}", e.0));
+            assert_eq!(look(&shown.scene), look(&window), "{order:?}");
+            assert_eq!(shown.scene.meshes[0].mode, window.meshes[0].mode);
+            let (legend, _) = shown.legend.as_ref().unwrap();
+            let worst = views::interactive::colour::rgb(legend.rows[0].colour).map(f32::to_bits);
+            assert_eq!(look(&window), [(worst, Paint::Flat)], "{order:?}");
+            assert_eq!((legend.facts.beyond, legend.facts.total, legend.no_data), (1, 3, 1));
+            seen.insert(look(&window)[0].0);
+        }
+        assert_eq!(seen.len(), 1);
+    }
+
+    /// No command gives a field its tolerance limits yet. The function that both draw with has the rule
+    /// already: outside the limits comes first, then beyond the scale, then no data.
+    #[test]
+    fn the_corner_outside_the_limits_comes_first_in_every_order() {
+        let (state, field) = compared(3);
+        let Some(Element::Field { field, .. }) = state.project.elements.get(&field) else { panic!() };
+        let map = state.color_maps.values().next().unwrap();
+        let bands = spec::to_band_set(map).unwrap();
+        use fid_scan_cmp::{band::*, DevStatus};
+        for order in ORDERS {
+            // Outside the limits of 0.05 mm, though within the scale; beyond the scale, on the side that
+            // has no limit; and no data.
+            let values = order.map(|k| [0.0001, -0.0009, 0.][k]);
+            let status = order.map(|k| [DevStatus::Valid, DevStatus::Valid, DevStatus::NoMatch][k]);
+            let samples = ScalarField { digest: field.digest(), values: &values, status: &status, weights: None };
+            let binned = surface_bin(samples, &bands, None, &false.into()).unwrap();
+            let limits = Limits { lower: None, upper: Some(0.00005) };
+            let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
+            let shades = shade_field(map, &catalogue, &binned, &values, limits).unwrap().samples;
+            let points = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
+            let mesh = Mesh::from_points(FrameRef::from_bytes([1; 16]), &points, &[[0, 1, 2]]).unwrap();
+            let id = Uuid::from_u128(9);
+            let first = |class| shades.iter().find(|s| s.class == class).copied().unwrap();
+            let shown = |shades: &[Shade]| {
+                let colours = BTreeMap::from([(id, shades.to_vec())]);
+                look(&views::interactive::scene(&alone(id, mesh.clone()), &colours).unwrap().0)[0]
+            };
+            let is = |s: Shade, paint| (views::interactive::colour::rgb(s.colour).map(f32::to_bits), paint);
+            assert_eq!(shown(&shades), is(first(Class::OutsideLimits), Paint::Flat), "{order:?}");
+            // Without the first, the second.
+            let within = first(Class::NoData);
+            let rest: Vec<Shade> =
+                shades.iter().map(|s| if s.class == Class::OutsideLimits { within } else { *s }).collect();
+            assert_eq!(shown(&rest), is(first(Class::Beyond), Paint::Flat), "{order:?}");
+        }
     }
 
     #[test]

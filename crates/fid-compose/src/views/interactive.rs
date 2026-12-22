@@ -4,6 +4,7 @@ use super::*;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
+use fid_overlay::cmap::shade::{Shade, NEIGHBOUR_COLOUR};
 use fid_pick::{Frame, Target, Targets};
 use fid_render::{
     headless::{render_offscreen, Options},
@@ -11,7 +12,7 @@ use fid_render::{
 };
 use fid_scan_cmd::Element;
 use fid_view::{
-    draw::{Mesh, MeshDisplayMode, Scene, Sprite, Triangle, Vertex},
+    draw::{Mesh, MeshDisplayMode, Paint, Scene, Sprite, Triangle, Vertex},
     interaction, multi,
     state::ViewState,
 };
@@ -47,12 +48,17 @@ pub(crate) fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState
     Ok((name.clone(), view))
 }
 
+/// The colour of a body (linear RGB). Beside a mapped one it has `NEIGHBOUR_COLOUR`.
+const BODY: [f32; 3] = [0.3, 0.65, 0.9];
+
 pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
     let mut scene = Scene::default();
+    // A map that the view hides colours nothing.
+    let mapped_view = targets.keys().any(|id| colours.contains_key(id));
     for (&entity, t) in targets {
         let rid = table.register(Some(Identity::Entity(entity))).map_err(|_| invalid("TooManyEntities"))?.get();
-        let colour = [0.3, 0.65, 0.9];
+        let colour = if mapped_view { colour::rgb(NEIGHBOUR_COLOUR) } else { BODY };
         // A field measured on other samples than these is not drawn on them.
         let samples = match &t.geometry {
             GeometryElement::Mesh(m) => m.vertex_count(),
@@ -66,7 +72,8 @@ pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Sce
             Ok(Sprite {
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
-                colour: tint(i).map_or(colour, |(c, _)| c),
+                colour: tint(i).map_or(colour, colour::point),
+                // All of one size: a larger mark for no data would cover worse ones.
                 size_px: 5,
             })
         };
@@ -94,19 +101,21 @@ pub(crate) fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Sce
                             next
                         });
                     }
-                    // A triangle has one colour: that of its corner with the largest deviation.
-                    let worst = c.iter().filter_map(|&at| tint(u64::from(at))).max_by(|a, b| a.1.total_cmp(&b.1));
+                    // A triangle has one colour: that of its worst corner.
+                    let worst = Shade::worst(c.iter().filter_map(|&at| tint(u64::from(at))));
                     triangles.push(Triangle {
                         corners: shown,
                         id: [rid, narrow(i as u64)?],
-                        colour: worst.map_or(colour, |(c, _)| c),
+                        colour: worst.map_or(colour, |s| colour::rgb(s.colour)),
+                        paint: worst.map_or(Paint::Lit, colour::paint),
                     });
                 }
                 scene.meshes.push(Mesh {
                     entity,
                     vertices,
                     triangles,
-                    mode: MeshDisplayMode::Shaded,
+                    // Unlit colours show no shape: the creases and the outline do.
+                    mode: if mapped.is_some() { MeshDisplayMode::ShadedEdges } else { MeshDisplayMode::Shaded },
                     exaggeration: 1,
                     cap_id: None,
                 });
@@ -177,7 +186,7 @@ impl Interactive {
         let mut colours = colour::Colours::new();
         if let Some(host) = &self.scan {
             let snapshot = host.snapshot(state, ctx.cancel())?;
-            colours = colour::of(&snapshot, ctx)?;
+            colours = colour::of(&snapshot, &|| ctx.cancel().is_cancelled())?;
             for (id, e) in snapshot.project.elements {
                 let element = match e {
                     Element::Cloud(c) => GeometryElement::PointCloud(std::sync::Arc::unwrap_or_clone(c.data)),

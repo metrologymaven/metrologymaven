@@ -1,21 +1,39 @@
 //! Display colours and normals of a viewport scene (VIZ.SHELL.DOCK.WINDOW-009). Colours come from
-//! the committed colour map of a deviation field and from the kernel's own bins; nothing here
-//! classifies a value.
+//! [`fid_overlay::cmap::shade`], which captures use too; nothing here classifies a value.
 use super::*;
 use crate::scan::Snapshot;
 use fid_overlay::cmap::{
-    lut::Lut,
     rebin::Command as _,
-    spec::{to_band_set, Catalogue, Mode, Resolution},
+    shade::{shade_field, Limits, Pattern, Shade, NO_DATA_POINT},
+    spec::{to_band_set, Catalogue, Resolution},
 };
-use fid_scan_cmp::band::NO_DATA;
-use fid_view::draw::{cross, dot, sub, unit, Point, Rgb};
+use fid_view::draw::{cross, dot, sub, unit, Paint, Point, Rgb};
 
 /// Two faces that meet at more than this angle keep separate normals (cosine of 40 degrees).
 const CREASE_COS: f64 = 0.766;
 
-/// The display colour of each sample of an element, with the size of its deviation (0 for none).
-pub(crate) type Colours = BTreeMap<Uuid, Vec<(Rgb, f64)>>;
+/// The display of each sample of an element.
+pub(crate) type Colours = BTreeMap<Uuid, Vec<Shade>>;
+
+pub(crate) fn paint(shade: Shade) -> Paint {
+    match shade.pattern {
+        Pattern::Plain => Paint::Flat,
+        Pattern::Beyond => Paint::Hatched,
+        Pattern::NoData => Paint::NoData,
+    }
+}
+/// The colour of a point. A point is too small for a pattern and takes one colour for it.
+pub(crate) fn point(shade: Shade) -> Rgb {
+    match shade.pattern {
+        Pattern::Plain => rgb(shade.colour),
+        Pattern::Beyond => rgb(shade.colour).map(|c| c * 0.2),
+        Pattern::NoData => rgb(NO_DATA_POINT),
+    }
+}
+/// sRGB as linear light.
+pub(crate) fn rgb(c: [u8; 3]) -> Rgb {
+    c.map(linear)
+}
 
 fn linear(c: u8) -> f32 {
     let x = f32::from(c) / 255.;
@@ -27,49 +45,21 @@ fn linear(c: u8) -> f32 {
 }
 
 /// The colours of every element that a mapped field measures. When several fields measure one
-/// element, the field with the highest ID wins: IDs grow with time, so that is the latest one.
-pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Colours, BusError> {
+/// element, the field with the highest ID wins.
+pub(crate) fn of(snapshot: &Snapshot, cancelled: &dyn Fn() -> bool) -> Result<Colours, BusError> {
     let mut out = Colours::new();
     for (id, spec) in &snapshot.color_maps {
         let Some(Element::Field { actual, field }) = snapshot.project.elements.get(id) else { continue };
         let resolution = if spec.input().edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
         let catalogue = Catalogue::shipped(resolution).map_err(|_| invalid("UnknownPalette"))?;
-        let lut = Lut::new(spec, &catalogue, field.digest()).map_err(|_| invalid("InvalidColourMap"))?;
         let bands = to_band_set(spec).map_err(|_| invalid("InvalidColourMap"))?;
         let binned = snapshot
-            .compare_surface_bin(&id.to_string(), field.digest(), &bands, &|| ctx.cancel().is_cancelled())
+            .compare_surface_bin(&id.to_string(), field.digest(), &bands, cancelled)
             .map_err(|_| invalid("InvalidField"))?;
-        // The table is the palette, then the two out-of-range colours, then the no-data colour.
-        let swatches = lut.swatches();
-        let steps = swatches.len().saturating_sub(3);
-        let edges = bands.boundaries();
-        let range = edges.first().zip(edges.last()).map(|(&lo, &hi)| (lo, hi));
-        let pick = |i: usize, bin: u16| {
-            if bin == NO_DATA {
-                return steps + 2;
-            }
-            let bin = usize::from(bin);
-            match (spec.input().mode, range) {
-                (Mode::Stepped, _) | (_, None) => bin,
-                (Mode::Continuous, _) if bin == 0 => steps,
-                (Mode::Continuous, _) if bin == edges.len() => steps + 1,
-                (Mode::Continuous, Some((lo, hi))) => {
-                    let t = field.values().get(i).map_or(0., |v| ((v - lo) / (hi - lo)).clamp(0., 1.));
-                    (t * steps.saturating_sub(1) as f64).round() as usize
-                }
-            }
-        };
-        let colours = binned
-            .bins
-            .iter()
-            .enumerate()
-            .map(|(i, &bin)| {
-                let size = if bin == NO_DATA { 0. } else { field.values().get(i).map_or(0., |v| v.abs()) };
-                swatches.get(pick(i, bin)).map(|c| ([linear(c[0]), linear(c[1]), linear(c[2])], size))
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| invalid("InvalidColourMap"))?;
-        out.insert(*actual, colours);
+        // No command gives a comparison its tolerance limits yet.
+        let shading = shade_field(spec, &catalogue, &binned, field.values(), Limits::default())
+            .map_err(|_| invalid("InvalidColourMap"))?;
+        out.insert(*actual, shading.samples);
     }
     Ok(out)
 }

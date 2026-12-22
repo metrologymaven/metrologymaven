@@ -2,6 +2,7 @@
 //! view of a mesh costs a pass over all of it, so whoever draws takes what is here and never asks the
 //! project again: a drawing that did so for every point took minutes.
 use super::{missing, Refusal};
+use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_project::Uuid;
 use fid_scan_cmd::{Element, Project};
 use fid_view::draw::Point;
@@ -10,7 +11,8 @@ pub(super) struct Shape {
     /// Placed for the picture.
     pub points: Vec<Point>,
     /// `None` for a cloud.
-    pub triangles: Option<Vec<[u32; 3]>>,
+    pub triangles: Option<Vec<[u64; 3]>>,
+    frame: FrameRef,
 }
 
 #[cfg(test)]
@@ -30,21 +32,26 @@ impl Shape {
         let mesh = match project.elements.get(&id) {
             Some(Element::Cloud(c)) => {
                 let points = (0..c.data.len()).map(|i| at(c.data.point(i))).collect::<Result<_, _>>()?;
-                return Ok(Self { points, triangles: None });
+                return Ok(Self { points, triangles: None, frame: c.data.frame() });
             }
             _ => {
                 view = project.mesh(id).map_err(|e| bad(e.code))?;
                 view.mesh()
             }
         };
-        let narrow = |n: u64| u32::try_from(n).map_err(|_| bad("MeshTooLarge"));
         Ok(Self {
             points: (0..mesh.vertex_count()).map(|i| at(mesh.vertex(i))).collect::<Result<_, _>>()?,
-            triangles: Some(
-                mesh.triangles()
-                    .map(|[a, b, c]| Ok([narrow(a)?, narrow(b)?, narrow(c)?]))
-                    .collect::<Result<_, Refusal>>()?,
-            ),
+            triangles: Some(mesh.triangles().collect()),
+            frame: mesh.frame(),
+        })
+    }
+
+    /// An element of these points, for whoever draws elements.
+    pub(super) fn element(&self) -> Result<GeometryElement, Refusal> {
+        let bad = || Refusal(missing("InvalidGeometry"));
+        Ok(match &self.triangles {
+            Some(t) => GeometryElement::Mesh(Mesh::from_points(self.frame, &self.points, t).map_err(|_| bad())?),
+            None => GeometryElement::PointCloud(PointCloud::from_points(self.frame, &self.points).map_err(|_| bad())?),
         })
     }
 }

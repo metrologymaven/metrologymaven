@@ -4,17 +4,23 @@
 //!
 //! This is the drawing that captures need (`VIZ.CAPTURE.ANIM`). Placement by command, the
 //! percentages and the histogram of `VIZ.OVERLAY.LEGEND` are not built.
-use crate::cmap::spec::{self, Catalogue, ColorMapSpec, Mode};
+use crate::cmap::{
+    shade::{Class, Limits, Shade, Shading, NO_DATA_COLOURS},
+    spec::{self, ColorMapSpec, Mode},
+};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_frame::LengthUnit;
-use fid_num::kdec::Decimal;
+use fid_num::{
+    fmt::{format, FormatSpec, FormatterId, Precision, Unit},
+    kdec::Decimal,
+};
 use fid_render::{glyph::panel::Panel, scene::idtab::IdTable};
 use fid_report_pdf::text::{bundled_font_bytes, bundled_manifest, LoadedFont, OUTLINE_UNITS};
 use fid_scan_cmp::{band::Binned, DevStatus};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use fid_view_state::{
-    draw::{Mesh, Rgb},
+    draw::{Mesh, Paint, Rgb},
     state::ViewState,
 };
 use std::collections::BTreeMap;
@@ -41,27 +47,78 @@ pub struct Row {
     pub upper: Option<String>,
     pub count: u64,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Legend {
-    pub unit: String,
+    pub unit: LengthUnit,
     pub rows: Vec<Row>,
     pub no_data: u64,
-    pub no_data_colour: [u8; 3],
     pub palette: String,
     pub field: Digest,
     pub spec: Digest,
     /// Of the samples and the colour map without any ID. It is printed, so whoever repeats an example in
     /// a project of their own gets the same picture; `field` and `spec` depend on the IDs of the project.
     pub content: Digest,
+    /// What a picture cannot show by itself: points can hide each other, and a triangle has one colour.
+    pub facts: Facts,
     /// What is doubtful about the values as a whole, such as a rough alignment. Drawn below the title.
     pub notes: Vec<String>,
 }
 
-fn rgb(hex: &str) -> Result<[u8; 3], Error> {
-    let bits = hex.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or(Error::Palette)?;
-    let [_, r, g, b] = bits.to_be_bytes();
-    Ok([r, g, b])
+/// How many samples a reader has to look for, and how far the furthest is from nominal.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Facts {
+    /// Of these samples...
+    pub total: u64,
+    /// ...so many are outside the tolerance limits. `None` when no limits are known.
+    pub outside: Option<u64>,
+    /// ...and so many beyond the first or last edge of the scale.
+    pub beyond: u64,
+    /// Metres. `None` when no sample has a value.
+    pub largest: Option<f64>,
+    /// Whether triangles stand for samples.
+    pub surface: bool,
 }
+impl Facts {
+    pub fn of(samples: &[Shade], limits: Limits, surface: bool) -> Self {
+        let count = |class| samples.iter().filter(|s| s.class == class).count() as u64;
+        let outside = limits.are_known().then(|| count(Class::OutsideLimits));
+        let values = samples.iter().filter(|s| s.class != Class::NoData).map(|s| s.distance);
+        Self {
+            total: samples.len() as u64,
+            outside,
+            beyond: count(Class::Beyond),
+            largest: values.max_by(f64::total_cmp),
+            surface,
+        }
+    }
+    /// The lines that every picture with a map has. The largest distance is a text of the kernel's
+    /// formatter in the display unit.
+    pub fn lines(&self, unit: LengthUnit) -> Result<Vec<String>, Error> {
+        let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
+        let mut out = match self.outside {
+            Some(n) => vec![format!("{} outside the limits", of(n))],
+            None => vec!["No tolerance given".to_owned(), format!("{} beyond the scale", of(self.beyond))],
+        };
+        if let Some(metres) = self.largest {
+            let unit = match unit {
+                LengthUnit::M => Unit::M,
+                LengthUnit::Um => Unit::Um,
+                LengthUnit::In => Unit::In,
+                // The formatter has no centimetres or feet; the line says which unit it uses.
+                _ => Unit::Mm,
+            };
+            let spec =
+                FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision: Precision::Decimals(4), limits: None };
+            let text = format(metres, &spec).map_err(|_| Error::Unit)?.value;
+            out.push(format!("Largest deviation {text} {}", unit.symbol()));
+        }
+        if self.surface {
+            out.push("A triangle shows its worst corner".to_owned());
+        }
+        Ok(out)
+    }
+}
+
 /// The renderer takes linear light and encodes it back to the same sRGB code.
 pub fn linear(c: [u8; 3]) -> Rgb {
     c.map(|v| {
@@ -106,14 +163,16 @@ fn plain(d: &Decimal) -> Option<String> {
 }
 
 impl Legend {
-    /// `bands` is the kernel's result for the field and the edges of `spec`. `samples` is the digest of what
-    /// was measured where, from [`samples`].
+    /// `bands` is the kernel's result for the field and the edges of `spec`, and `shading` what
+    /// [`crate::cmap::shade::shade_field`] made of it, so that the key has the colours of the part.
+    /// `samples` is the digest of what was measured where, from [`samples`].
     pub fn new(
         spec: &ColorMapSpec,
-        catalogue: &Catalogue,
         bands: &Binned,
+        shading: &Shading,
         field: Digest,
         samples: Digest,
+        surface: bool,
     ) -> Result<Self, Error> {
         let input = spec.input();
         let set = spec::to_band_set(spec).map_err(|_| Error::Stale)?;
@@ -123,30 +182,35 @@ impl Legend {
         if input.mode != Mode::Stepped {
             return Err(Error::Mode);
         }
-        let colours = catalogue.colours(&input.palette).ok_or(Error::Palette)?;
         let edges = input.edges_m.iter().map(|e| edge(e, input.display_unit)).collect::<Result<Vec<_>, _>>()?;
-        if colours.len() != edges.len() + 1 || bands.summary.len() != colours.len() {
+        if shading.key.len() != edges.len() + 1 {
             return Err(Error::Palette);
         }
         let mut rows = Vec::new();
-        for (i, (colour, band)) in colours.iter().zip(&bands.summary).enumerate() {
+        for (i, band) in shading.key.iter().enumerate() {
             let lower = i.checked_sub(1).and_then(|k| edges.get(k)).cloned();
-            rows.push(Row { colour: rgb(colour)?, lower, upper: edges.get(i).cloned(), count: band.count });
+            let count = band.count.ok_or(Error::Mode)?;
+            rows.push(Row { colour: band.colour, lower, upper: edges.get(i).cloned(), count });
         }
         rows.reverse();
         let mut content = spec.content_json().map_err(|_| Error::Stale)?;
         content.extend(samples.as_str().bytes());
         Ok(Self {
-            unit: input.display_unit.symbol().to_owned(),
+            unit: input.display_unit,
             rows,
-            no_data: bands.no_data_count,
-            no_data_colour: NO_DATA,
+            no_data: shading.no_data,
             palette: format!("{}@{}", input.palette.id, input.palette.version),
             field,
             spec: spec.digest(),
             content: Digest::from_bytes(digest_bytes(&content).0),
+            facts: Facts::of(&shading.samples, shading.limits, surface),
             notes: Vec::new(),
         })
+    }
+
+    /// The facts as lines of text.
+    pub fn lines(&self) -> Result<Vec<String>, Error> {
+        self.facts.lines(self.unit)
     }
 
     pub fn to_value(&self) -> V {
@@ -165,15 +229,24 @@ impl Legend {
                 ]))
             })
             .collect();
+        let number = |n: Option<f64>| n.map_or(V::Null, |n| V::Num(n + 0.));
+        let facts = V::Obj(BTreeMap::from([
+            ("total".into(), V::Str(self.facts.total.to_string())),
+            ("outside_limits".into(), self.facts.outside.map_or(V::Null, |n| V::Str(n.to_string()))),
+            ("beyond_scale".into(), V::Str(self.facts.beyond.to_string())),
+            ("largest_m".into(), number(self.facts.largest)),
+            ("triangles_show_worst_corner".into(), V::Bool(self.facts.surface)),
+        ]));
         let mut out = BTreeMap::from([
             ("colormap".into(), text(self.spec.as_str())),
             ("content".into(), text(self.content.as_str())),
             ("field".into(), text(self.field.as_str())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
-            ("no_data_colour".into(), hex(self.no_data_colour)),
+            ("no_data_colours".into(), V::Arr(NO_DATA_COLOURS.map(hex).to_vec())),
             ("palette".into(), text(&self.palette)),
             ("rows".into(), V::Arr(rows)),
-            ("unit".into(), text(&self.unit)),
+            ("unit".into(), text(self.unit.symbol())),
+            ("facts".into(), facts),
         ]);
         if !self.notes.is_empty() {
             out.insert("notes".into(), V::Arr(self.notes.iter().map(|n| text(n)).collect()));
@@ -219,9 +292,6 @@ pub fn samples<E>(
     close(&mut piece, 0);
     Ok(Digest::from_bytes(digest_bytes(&digests).0))
 }
-
-/// Points without a value: a grey that no palette holds, never a band colour.
-pub const NO_DATA: [u8; 3] = [0x6E, 0x74, 0x7C];
 
 const PANEL: [u8; 3] = [0x20, 0x28, 0x31];
 const TEXT: [u8; 3] = [0xF2, 0xF5, 0xF8];
@@ -338,43 +408,59 @@ fn inner_width(size: f64) -> f64 {
     size * (WIDTH - 1.8)
 }
 
-/// Only the notes, at the lower left: for a picture that has colours but no legend.
+/// Notes and facts at the lower left: for a picture that has a map but no legend.
 pub fn draw_notes(
     notes: &[String],
+    facts: &[String],
     pen: &Pen,
     view: &ViewState,
     entity: Uuid,
     ids: &mut IdTable,
 ) -> Result<Mesh, Error> {
     let size = text_px(view);
-    let list = lines(notes, pen, size, inner_width(size))?;
+    let notes = lines(notes, pen, size, inner_width(size))?;
+    let facts = lines(facts, pen, size * 0.9, inner_width(size))?;
     let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-    let height = size * (NOTE_STEP * list.len() as f64 + 1.);
+    let height = size * (NOTE_STEP * (notes.len() + facts.len()) as f64 + 1.);
     let (left, top) = (size * MARGIN, f64::from(view.viewport.height_px) - height - size * MARGIN);
     panel.rect([left, top, size * WIDTH, height], linear(PANEL));
     panel.raise();
-    for (i, line) in list.iter().enumerate() {
-        pen.write(&mut panel, line, [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)], size, NOTE_LOOK)?;
+    let all = notes.iter().map(|l| (l, size, NOTE_LOOK)).chain(facts.iter().map(|l| (l, size * 0.9, PLAIN)));
+    for (i, (line, high, look)) in all.enumerate() {
+        pen.write(&mut panel, line, [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)], high, look)?;
     }
     Ok(panel.into_mesh())
 }
 
-/// A panel at the left edge, centred in height: title, notes, one row per band, points without a value
-/// and the digests that tie it to the result.
+/// A panel at the left edge, centred in height: title, notes, one row per band, points without data, the
+/// facts, and the digest of the content. Everything becomes smaller when it would not fit.
 pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
-    let size = text_px(view);
+    let facts = legend.lines()?;
+    let laid = |size: f64| -> Result<_, Error> {
+        let notes = lines(&legend.notes, pen, size, inner_width(size))?;
+        let facts = lines(&facts, pen, size * 0.9, inner_width(size))?;
+        let rows = size * 1.75 * (legend.rows.len() + 1) as f64;
+        let height = size * (5.2 + NOTE_STEP * (notes.len() + facts.len()) as f64) + rows + size * 0.78 * 3.2;
+        Ok((notes, facts, height))
+    };
+    let mut size = text_px(view);
+    let room = f64::from(view.viewport.height_px) * 0.96;
+    let (mut notes, mut facts, mut height) = laid(size)?;
+    if height > room {
+        // Lines break at the same words at any size, so one step is enough.
+        size *= room / height;
+        (notes, facts, height) = laid(size)?;
+    }
     let step = size * 1.75;
     let small = size * 0.78;
     let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-    let notes = lines(&legend.notes, pen, size, inner_width(size))?;
-    let height = size * (5.4 + NOTE_STEP * notes.len() as f64) + step * (legend.rows.len() + 1) as f64 + small * 4.05;
     let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
     let right = left + size * (WIDTH - 0.9);
     panel.rect([left, top, size * WIDTH, height], linear(PANEL));
     panel.raise();
     let inner = left + size * 0.9;
     let mut y = top + size * 1.8;
-    let title = format!("Deviation ({})", legend.unit);
+    let title = format!("Deviation ({})", legend.unit.symbol());
     pen.write(&mut panel, &title, [inner, y], size * 1.2, Look { strong: true, ..PLAIN })?;
     for line in &notes {
         y += size * NOTE_STEP;
@@ -389,10 +475,11 @@ pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mu
     for row in &legend.rows {
         panel.rect([inner, y, size * 1.7, step], linear(row.colour));
         let base = y + step / 2. + size * 0.35;
+        // A band holds its upper edge and not its lower one.
         let label = match (&row.lower, &row.upper) {
             (Some(a), Some(b)) => format!("{a} to {b}"),
             (Some(a), None) => format!("above {a}"),
-            (None, Some(b)) => format!("below {b}"),
+            (None, Some(b)) => format!("up to {b}"),
             (None, None) => "all".to_owned(),
         };
         pen.write(&mut panel, &label, [inner + size * 2.4, base], size, PLAIN)?;
@@ -400,15 +487,19 @@ pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mu
         y += step;
     }
     y += size * 0.4;
-    panel.rect([inner, y + step * 0.15, size * 1.7, step * 0.7], linear(legend.no_data_colour));
+    // The chequer of the part, drawn in the same way.
+    panel.painted([inner, y + step * 0.15, size * 1.7, step * 0.7], linear(NO_DATA_COLOURS[0]), Paint::NoData);
     let base = y + step / 2. + size * 0.35;
-    pen.write(&mut panel, "no value", [inner + size * 2.4, base], size, PLAIN)?;
+    pen.write(&mut panel, "no data", [inner + size * 2.4, base], size, PLAIN)?;
     pen.write(&mut panel, &grouped(legend.no_data), [right, base], size, count)?;
-    y += step + small * 1.9;
-    let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
-    for line in [format!("palette {}", legend.palette), format!("content {}", short(legend.content))] {
-        pen.write(&mut panel, &line, [inner, y], small, quiet)?;
-        y += small * 1.35;
+    y += step + size * 0.3;
+    for line in &facts {
+        y += size * NOTE_STEP;
+        pen.write(&mut panel, line, [inner, y], size * 0.9, PLAIN)?;
     }
+    y += small * 2.;
+    let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
+    let made = format!("{} content {}", legend.palette, short(legend.content));
+    pen.write(&mut panel, &made, [inner, y], small, quiet)?;
     Ok(panel.into_mesh())
 }

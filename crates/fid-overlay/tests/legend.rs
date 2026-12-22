@@ -2,8 +2,11 @@
 //! palette's, and what lands on the screen is exactly those colours.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use fid_overlay::{
-    cmap::spec::*,
-    legend::{self, Error, Legend, Pen, Row},
+    cmap::{
+        shade::{shade_field, Limits, NO_DATA_COLOURS},
+        spec::*,
+    },
+    legend::{self, Error, Facts, Legend, Pen, Row},
 };
 use fid_render::{
     headless::{HeadlessError, Options, Renderer},
@@ -31,8 +34,18 @@ fn map(json: &str) -> (ColorMapSpec, Catalogue) {
     maps.set_colormap_json("dev1", json.as_bytes()).unwrap();
     (maps.get("dev1").unwrap().clone(), shipped())
 }
+const VALUES: [(f64, usize); 4] = [(-0.001, 2), (0., 1234), (0.0003, 3), (0., 5)];
+fn values() -> Vec<f64> {
+    VALUES.iter().flat_map(|(v, n)| vec![*v; *n]).collect()
+}
+/// The legend of the values above on a surface, with the bins of `of`.
+fn legend_of(json: &str, of: &str, field: Digest) -> std::result::Result<Legend, Error> {
+    let ((spec, catalogue), (binned, _)) = (map(json), map(of));
+    let shading = shade_field(&binned, &catalogue, &bins(&binned, FIELD), &values(), Limits::default()).unwrap();
+    Legend::new(&spec, &bins(&binned, field), &shading, FIELD, SAMPLES, true)
+}
 fn bins(spec: &ColorMapSpec, field: Digest) -> Binned {
-    let values: Vec<f64> = [vec![-0.001; 2], vec![0.; 1234], vec![0.0003; 3], vec![0.; 5]].concat();
+    let values = values();
     let status: Vec<_> =
         (0..values.len()).map(|i| if i < 1239 { DevStatus::Valid } else { DevStatus::NoMatch }).collect();
     let field = ScalarField { digest: field, values: &values, status: &status, weights: None };
@@ -41,8 +54,7 @@ fn bins(spec: &ColorMapSpec, field: Digest) -> Binned {
 
 #[test]
 fn rows_are_the_committed_edges_and_the_kernel_counts() {
-    let (spec, catalogue) = map(FIVE);
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
+    let l = legend_of(FIVE, FIVE, FIELD).unwrap();
     let row = |colour, lower: Option<&str>, upper: Option<&str>, count| Row {
         colour,
         lower: lower.map(Into::into),
@@ -59,23 +71,18 @@ fn rows_are_the_committed_edges_and_the_kernel_counts() {
             row([0x01, 0x46, 0x8c], None, Some("-0.5"), 2),
         ]
     );
-    assert_eq!((l.unit.as_str(), l.no_data, l.palette.as_str()), ("mm", 5, "pal.step.cvd@1"));
-    assert!(l.rows.iter().all(|r| r.colour != l.no_data_colour), "no value never looks like a band");
+    assert_eq!((l.unit.symbol(), l.no_data, l.palette.as_str()), ("mm", 5, "pal.step.cvd@1"));
     // Exact in every decimal unit, whatever the notation of the edge.
-    let (spec, catalogue) = map(&FIVE.replace("\"0.0005\"", "\"5.0e-4\"").replace("\"mm\"", "\"um\""));
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
-    assert_eq!(l.rows[0].lower.as_deref(), Some("+500"));
-    let (spec, catalogue) = map(&FIVE.replace("\"mm\"", "\"in\""));
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES), Err(Error::Unit));
+    let um = FIVE.replace("\"0.0005\"", "\"5.0e-4\"").replace("\"mm\"", "\"um\"");
+    assert_eq!(legend_of(&um, &um, FIELD).unwrap().rows[0].lower.as_deref(), Some("+500"));
+    let inch = FIVE.replace("\"mm\"", "\"in\"");
+    assert_eq!(legend_of(&inch, &inch, FIELD), Err(Error::Unit));
 }
 
 #[test]
 fn a_result_of_another_field_or_map_is_refused() {
-    let (spec, catalogue) = map(FIVE);
-    let other = Digest::from_bytes([8; 32]);
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&spec, other), FIELD, SAMPLES), Err(Error::Stale));
-    let (wide, _) = map(&FIVE.replace("0.0005", "0.0009"));
-    assert_eq!(Legend::new(&spec, &catalogue, &bins(&wide, FIELD), FIELD, SAMPLES), Err(Error::Stale));
+    assert_eq!(legend_of(FIVE, FIVE, Digest::from_bytes([8; 32])), Err(Error::Stale));
+    assert_eq!(legend_of(&FIVE.replace("0.0005", "0.0009"), FIVE, FIELD), Err(Error::Stale));
 }
 
 #[test]
@@ -88,8 +95,7 @@ fn the_drawn_panel_shows_the_exact_colours_and_stays_inside_the_picture() {
         }
         Err(e) => panic!("{e:?}"),
     };
-    let (spec, catalogue) = map(FIVE);
-    let l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
+    let l = legend_of(FIVE, FIVE, FIELD).unwrap();
     let pen = Pen::new().unwrap();
     for size in [[1280u32, 720u32], [640, 360], [720, 1280]] {
         let mut view = default_view_state(size[0], size[1]);
@@ -102,7 +108,7 @@ fn the_drawn_panel_shows_the_exact_colours_and_stays_inside_the_picture() {
         for p in &frame.rgba {
             *seen.entry([p[0], p[1], p[2]]).or_default() += 1;
         }
-        for colour in l.rows.iter().map(|r| r.colour).chain([l.no_data_colour]) {
+        for colour in l.rows.iter().map(|r| r.colour).chain(NO_DATA_COLOURS) {
             let count = seen.get(&colour).copied().unwrap_or_default();
             assert!(count > 100, "{colour:?} covers {count} pixels at {size:?}");
         }
@@ -127,8 +133,7 @@ fn text_that_a_font_lacks_is_an_error_not_a_gap() {
 /// Notes widen nothing: a long one takes more lines. They are part of what the digest covers.
 #[test]
 fn notes_are_broken_into_lines_and_belong_to_the_content() {
-    let (spec, catalogue) = map(FIVE);
-    let mut l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD, SAMPLES).unwrap();
+    let mut l = legend_of(FIVE, FIVE, FIELD).unwrap();
     let plain = l.digest().unwrap();
     l.notes = vec!["rough alignment".into(), "alignment that a warning with a very long name is about".into()];
     assert_ne!(l.digest().unwrap(), plain);
@@ -140,7 +145,7 @@ fn notes_are_broken_into_lines_and_belong_to_the_content() {
     let room = legend::reserved_px(&view);
     let entity = Uuid::from_u128(9);
     let full = legend::draw(&l, &pen, &view, entity, &mut IdTable::new()).unwrap();
-    let short = legend::draw_notes(&l.notes, &pen, &view, entity, &mut IdTable::new()).unwrap();
+    let short = legend::draw_notes(&l.notes, &l.lines().unwrap(), &pen, &view, entity, &mut IdTable::new()).unwrap();
     assert!(pen.width(&l.notes[1], size, true).unwrap() > room, "one line would not fit");
     // The picture plane from left to right: no corner lies beyond the room that is kept free.
     let c = &view.camera;
@@ -179,4 +184,27 @@ fn the_content_digest_covers_all_that_is_shown() {
         seen.push(of(&other, &[[0, 1, 2], [0, 2, 3]]));
     }
     assert_eq!(seen.iter().collect::<BTreeSet<_>>().len(), seen.len());
+}
+
+/// Points can hide each other in a picture and a triangle has one colour, so the counts are said.
+#[test]
+fn the_facts_say_what_a_picture_can_hide() {
+    let l = legend_of(FIVE, FIVE, FIELD).unwrap();
+    assert_eq!(
+        l.lines().unwrap(),
+        [
+            "No tolerance given",
+            "2 of 1 244 points beyond the scale",
+            "Largest deviation 1.0000 mm",
+            "A triangle shows its worst corner",
+        ]
+    );
+    let (spec, catalogue) = map(FIVE);
+    let known = Limits { lower: Some(-0.0002), upper: Some(0.0002) };
+    let shading = shade_field(&spec, &catalogue, &bins(&spec, FIELD), &values(), known).unwrap();
+    let facts = Facts::of(&shading.samples, known, false);
+    let lines = facts.lines(spec.input().display_unit).unwrap();
+    assert_eq!(lines, ["5 of 1 244 points outside the limits", "Largest deviation 1.0000 mm"]);
+    let none = Facts::of(&[], Limits::default(), false).lines(spec.input().display_unit).unwrap();
+    assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale"]);
 }

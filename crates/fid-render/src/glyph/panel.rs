@@ -5,7 +5,7 @@ use super::{bind, empty, offset, sub, Screen};
 use crate::scene::idtab::{IdError, IdTable, Identity};
 use fid_uuid::Uuid;
 use fid_view_state::{
-    draw::{Mesh, Rgb, Triangle, Vertex},
+    draw::{Mesh, Paint, Rgb, Triangle, Vertex},
     state::ViewState,
 };
 
@@ -27,7 +27,7 @@ impl Panel {
     pub fn raise(&mut self) {
         self.layer = (self.layer + 1).min(63);
     }
-    fn quad(&mut self, corners: [[f64; 2]; 4], colour: Rgb) {
+    fn quad(&mut self, corners: [[f64; 2]; 4], colour: Rgb, paint: Paint) {
         let near = self.screen.cam.near_m;
         let depth = near + (self.screen.cam.far_m - near).min(near) * 1e-3 * f64::from(64 - self.layer);
         let centre = offset(self.screen.cam.eye_m, self.screen.dir, depth);
@@ -39,12 +39,17 @@ impl Panel {
         }
         for corners in [[first, first + 1, first + 2], [first, first + 2, first + 3]] {
             let id = [self.id, self.mesh.triangles.len() as u32];
-            self.mesh.triangles.push(Triangle { id, corners, colour });
+            self.mesh.triangles.push(Triangle { id, corners, colour, paint });
         }
     }
-    pub fn rect(&mut self, [x, y, w, h]: [f64; 4], colour: Rgb) {
+    pub fn rect(&mut self, at: [f64; 4], colour: Rgb) {
+        // Lit, but it faces the light, so it has exactly this colour.
+        self.painted(at, colour, Paint::Lit);
+    }
+    /// A rectangle in the pattern of `paint`.
+    pub fn painted(&mut self, [x, y, w, h]: [f64; 4], colour: Rgb, paint: Paint) {
         if w > 0. && h > 0. {
-            self.quad([[x, y], [x, y + h], [x + w, y + h], [x + w, y]], colour);
+            self.quad([[x, y], [x, y + h], [x + w, y + h], [x + w, y]], colour, paint);
         }
     }
     /// Fills by the nonzero rule: between two neighbouring vertex heights every edge is a straight
@@ -84,7 +89,7 @@ impl Panel {
                 }
                 winding += sign;
                 if winding == 0 {
-                    self.quad([[left.0, top], [left.1, bottom], [x1, bottom], [x0, top]], colour);
+                    self.quad([[left.0, top], [left.1, bottom], [x1, bottom], [x0, top]], colour, Paint::Lit);
                 }
             }
         }

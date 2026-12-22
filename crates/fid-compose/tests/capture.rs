@@ -603,12 +603,7 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
     let base = temp_dir("capture-drawn");
     let dir = new_project(&base);
     let (nominal, _, [_, (field, after), (narrow, gaps)]) = compared(&base);
-    let shown = [
-        ("field", text(&field)),
-        ("legend", V::Bool(true)),
-        ("start_view", text("fit:top")),
-        ("background", text("solid:#000000")),
-    ];
+    let shown = [("field", text(&field)), ("legend", V::Bool(true)), ("start_view", text("fit:top"))];
     let e = send(&mut files(&base), RENDER, turntable(1., &shown));
     assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
     let m = manifest(&dir, &e);
@@ -679,7 +674,6 @@ fn picture(field: Option<&str>, legend: bool) -> V {
         ("view", text("fit:top")),
         ("width", n(640.)),
         ("height", n(360.)),
-        ("background", text("solid:#000000")),
         ("overlays", obj(&[("legend", V::Bool(legend))])),
     ];
     p.extend(field.map(|f| ("field", text(f))));
@@ -850,10 +844,10 @@ fn a_doubtful_alignment_is_said_in_the_picture_and_the_manifest() {
 }
 
 /// Whoever reads a value off the picture compares a colour on the part with a colour of the legend.
-/// So on faces at any angle to the light, every band, the open ends and the points without a value
+/// So on faces at any angle to the light, every band, the open ends and the points without data
 /// have exactly the colour of their legend row. A shaded colour is a different one.
 #[test]
-#[ignore = "draws: needs a Vulkan adapter, run with --ignored. Fails until the unshaded colours of the viewer are merged"]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
 fn the_part_has_exactly_the_colours_of_the_legend() {
     let base = temp_dir("capture-colours");
     let dir = new_project(&base);
@@ -875,7 +869,9 @@ fn the_part_has_exactly_the_colours_of_the_legend() {
         let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
         let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
         let mut colours: Vec<_> = rows.iter().map(|r| text_at(r, &["colour"]).unwrap()).collect();
-        colours.push(text_at(&m["legend"], &["no_data_colour"]).unwrap());
+        let V::Obj(shown) = &m["legend"] else { panic!() };
+        // Both colours of the chequer.
+        colours.extend(words(&shown["no_data_colours"]));
         let mut reader = png::Decoder::new(std::io::Cursor::new(of("image_digest"))).read_info().unwrap();
         let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
         reader.next_frame(&mut rgba).unwrap();

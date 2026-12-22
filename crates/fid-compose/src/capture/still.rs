@@ -33,7 +33,7 @@ impl Screenshot {
             return Err(bad("SizeExceedsAdapterLimit").into());
         }
         let background = Background::parse(args.text("background")?.unwrap_or("theme"));
-        let format = Format {
+        let mut format = Format {
             width: size[0],
             height: size[1],
             background: background.ok_or_else(|| bad("bad background"))?,
@@ -51,6 +51,7 @@ impl Screenshot {
         let mut subject = self.0.subject(args.text("field")?, overlays.flag("legend")?, state, ctx, &mut None)?;
         let store = self.0.views(state)?;
         let view = self.0.view(args.text("view")?.unwrap_or("main"), &store, &subject, size)?;
+        format.background = super::background(args.text("background")?, subject.mapped)?;
         let notes = super::notes_of([&subject]);
         if dry_run {
             return Ok((vec![super::planned(TAKE_SCREENSHOT, notes)?], None));
