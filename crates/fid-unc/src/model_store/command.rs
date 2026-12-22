@@ -177,7 +177,7 @@ pub struct CreateModelResult {
     #[fid(description = "What the command did.")]
     pub outcome: CreateOutcome,
     #[fid(
-        description = "True, and otherwise missing, when the model was validated by a version that has not been released. A released version checks it again before it uses it."
+        description = "True, and otherwise missing, when the version that ran this command and checked the model has not been released. A released version checks it again before it uses it."
     )]
     pub kernel_unreleased: Option<bool>,
 }
@@ -396,7 +396,7 @@ fn create(
                 .get(model.name(), model.semver())
                 .ok_or(StoreError::Internal { reason: "a stored version vanished from the index" })?;
             read_back(stored, ctx.blobs)?;
-            return Ok(result(kind, CreateOutcome::AlreadyStored, stored.kernel_unreleased));
+            return Ok(result(kind, CreateOutcome::AlreadyStored, release.is_unreleased()));
         }
         Plan::New => {}
     }

@@ -391,6 +391,20 @@ fn decision_outcomes_must_fit_rule_and_basis() {
     assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&u)), None);
     assert_eq!(check(Some(label), Outcome::Conforms, Some(&u)), mismatch("label_only"));
     assert_eq!(check(Some(iso), nd(NotDecidableReason::LabelOnly), Some(&u)), mismatch("label_only"));
+    // D-108: with an uncertainty of a program that is not released there is no verdict, also not in a record that is
+    // read back, and with any other one that is no reason.
+    let mut parts = statement("uec1_lpu_marks").to_parts();
+    parts.marks = vec![fid_kunc::Mark::KernelUnreleased];
+    let marked = EvidenceBasis::of(&UncertaintyStatement::new(parts).unwrap()).unwrap();
+    for o in [Outcome::Conforms, Outcome::Nonconforms, Outcome::Indeterminate, nd(NotDecidableReason::PdfUnavailable)] {
+        assert_eq!(check(Some(simple), o, Some(&marked)), mismatch("kernel_unreleased"), "{o}");
+    }
+    assert_eq!(check(Some(simple), nd(NotDecidableReason::KernelUnreleased), Some(&marked)), None);
+    assert_eq!(check(None, nd(NotDecidableReason::RuleMissing), Some(&marked)), None);
+    assert_eq!(check(Some(label), nd(NotDecidableReason::LabelOnly), Some(&marked)), None);
+    for basis in [Some(&u), Some(&u0), None] {
+        assert_eq!(check(Some(simple), nd(NotDecidableReason::KernelUnreleased), basis), mismatch("kernel_unreleased"));
+    }
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u0)), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), None), None);
     assert_eq!(check(Some(iso), nd(NotDecidableReason::UMissing), Some(&u)), mismatch("u_missing"));

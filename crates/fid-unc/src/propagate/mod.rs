@@ -240,6 +240,8 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
         method: before.method().map(|m| m.wire().to_owned()),
         u: before.expanded().map(|e| shortest(e.value)),
         k: before.expanded().map(|e| shortest(e.k)),
+        marks: before.marks().iter().map(|m| m.wire().to_owned()).collect(),
+        notice: notice_of(&before),
     });
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
@@ -275,12 +277,18 @@ pub struct InForceRow {
     pub u: Option<String>,
     #[fid(description = "Coverage factor of U.")]
     pub k: Option<String>,
+    #[fid(description = "What is doubtful about it.")]
+    pub marks: Vec<String>,
+    #[fid(description = "What every surface has to show in the same place as U. Missing if there is nothing to say.")]
+    pub notice: Option<String>,
 }
 
 impl InForceRow {
     fn to_value(&self) -> CValue {
-        let maybe = [("method", &self.method), ("U", &self.u), ("k", &self.k)];
-        CValue::Obj(object(&[("statement_digest", &self.statement_digest), ("class", &self.class)], &maybe))
+        let maybe = [("method", &self.method), ("U", &self.u), ("k", &self.k), ("notice", &self.notice)];
+        let mut out = object(&[("statement_digest", &self.statement_digest), ("class", &self.class)], &maybe);
+        out.insert("marks".to_owned(), texts(&self.marks));
+        CValue::Obj(out)
     }
 }
 

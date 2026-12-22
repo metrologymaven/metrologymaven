@@ -6,16 +6,30 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 
-/// The directories of the path dependencies in the `[dependencies]` tables of a manifest.
+/// The directories of the path dependencies in the `[dependencies]` tables of a manifest. An entry that is
+/// written in a way that this does not read stops the build: a crate that is passed over in silence would change
+/// without the digest changing.
 fn dependencies(dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
-    let text = fs::read_to_string(dir.join("Cargo.toml"))?;
+    let manifest = dir.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)?;
+    let refuse = |line: &str| format!("{}: build.rs cannot read this dependency: {line}", manifest.display());
     let (mut inside, mut out) = (false, Vec::new());
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            // `[dependencies]`, `[dependencies.x]` and `[target.'...'.dependencies]`, not those for tests.
-            inside = line.contains("dependencies") && !line.contains("dev-") && !line.contains("build-");
-        } else if let (true, false, Some((_, rest))) = (inside, line.starts_with('#'), line.split_once("path = \"")) {
-            out.push(dir.join(rest.split('"').next().unwrap_or_default()).canonicalize()?);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if let Some(header) = line.strip_prefix('[') {
+            let header = header.split(']').next().unwrap_or_default();
+            // `dependencies`, `dependencies.x` and `target.x.dependencies`, not those for tests or build scripts.
+            inside = header == "dependencies" || header.starts_with("dependencies.");
+            if header.starts_with("target") && header.contains("dependencies") {
+                return Err(refuse(line).into());
+            }
+        } else if inside {
+            let (_, value) = line.split_once('=').ok_or_else(|| refuse(line))?;
+            if line.contains("path") {
+                let path = line.split_once("path = \"").and_then(|(_, rest)| rest.split_once('"'));
+                out.push(dir.join(path.ok_or_else(|| refuse(line))?.0).canonicalize()?);
+            } else if line.contains("workspace") || line.starts_with("fid-") || !value.contains('"') {
+                return Err(refuse(line).into());
+            }
         }
     }
     Ok(out)
@@ -61,6 +75,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             lines.insert(name.replace('\\', "/"), digest(&fs::read(&file)?));
         }
     }
+    // What every crate inherits: the edition, the lints and the profiles.
+    println!("cargo::rerun-if-changed={}", root.join("Cargo.toml").display());
+    lines.insert("Cargo.toml".to_owned(), digest(&fs::read(root.join("Cargo.toml"))?));
+    let names: Vec<_> = crates.iter().filter_map(|c| c.strip_prefix(&root).ok()?.to_str()).collect();
+    println!("cargo::rustc-env=FID_KERNEL_CRATES={}", names.join(" ").replace('\\', "/"));
     let list: String = lines.iter().map(|(name, digest)| format!("{digest} {name}\n")).collect();
     println!("cargo::rustc-env=FID_KERNEL_SOURCES={}", digest(list.as_bytes()));
     println!("cargo::rerun-if-changed={}", root.join("Cargo.lock").display());
@@ -68,6 +87,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let rustc = Command::new(env::var("RUSTC")?).arg("-V").output()?;
     let version = String::from_utf8(rustc.stdout)?;
     let (target, level) = (env::var("TARGET")?, env::var("OPT_LEVEL")?);
-    println!("cargo::rustc-env=FID_TOOLCHAIN={} {target} opt-level={level}", version.trim());
+    // The flags are separated by a control character, which an environment variable for rustc can hold.
+    let flags = env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default().replace('\u{1f}', " ");
+    println!("cargo::rustc-env=FID_TOOLCHAIN={} {target} opt-level={level} {flags}", version.trim());
     Ok(())
 }

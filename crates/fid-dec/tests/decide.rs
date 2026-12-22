@@ -496,6 +496,12 @@ fn an_uncertainty_of_an_unreleased_program_decides_nothing() {
         let all = String::from_utf8(to_canonical_bytes(&d).unwrap()).unwrap();
         assert!(!all.contains("CONFORMS") && !all.contains("INDETERMINATE"), "{all}");
     }
+    // What helps is said, and does help: a declaration goes before such an uncertainty.
+    let params = format!(r#"{{"chars":["M-4"],"rule":"{SIMPLE}","reason":"x"}}"#);
+    w.person(CHANGE_RULE, &params).unwrap();
+    let e = w.run(PrincipalKind::Script, EXPLAIN_DECISION, r#"{"result":"M-4"}"#).unwrap();
+    let [fix] = arr(&e, "fixes") else { panic!("{e:?}") };
+    assert_eq!(text(fix, "command"), "unc.declare_uncertainty@1");
     // Any other statement has no notice.
     assert!(at(&w.decide_as("M-2", SIMPLE), "notice").is_none());
 }

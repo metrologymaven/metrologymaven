@@ -394,6 +394,16 @@ fn a_declaration_never_replaces_an_evaluated_uncertainty() {
     assert_eq!(class(&w, "R0"), (Some(Method::Declared), Some(1e-6)));
     assert_eq!(class(&w, "R1"), (Some(Method::Declared), Some(1e-6)));
     assert_eq!(class(&w, "R2").0, Some(Method::Mcm));
+    // Only what a program that is not released calculated gives way (D-108), and it counts as long as nobody has
+    // declared anything.
+    let mut result = Project.result("R2").unwrap();
+    let mut parts = stored("uec1_lpu_marks.json").to_parts();
+    parts.marks = vec![fid_kunc::Mark::KernelUnreleased];
+    let trial = UncertaintyStatement::new(parts).unwrap();
+    result.statement = Some(trial.clone());
+    assert_eq!(Declarations::default().statement_of(&result).unwrap(), trial);
+    result.characteristic = Project.result("R1").unwrap().characteristic;
+    assert_eq!(w.declarations.statement_of(&result).unwrap().method(), Some(Method::Declared));
 }
 
 /// 1 in is 0.0254 m exactly; a limit in degrees has no exact decimal.

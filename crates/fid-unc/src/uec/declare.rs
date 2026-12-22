@@ -7,7 +7,7 @@ use fid_bus::unit::{normalise, AuthoredLiteral};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kci::kci::sha256_digest;
 use fid_kunc::uec::{assign, AssignInput, Basis, ContributorSource, RecordFacts, RecordTable, SourceClaim};
-use fid_kunc::{EvidenceClass, Expanded, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
+use fid_kunc::{EvidenceClass, Expanded, Mark, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
 use fid_kunc::{Provenance, Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_registry::QuantityCatalogue;
@@ -293,7 +293,11 @@ impl Declarations {
     /// The uncertainty of `result`, by the same rule.
     pub fn in_force(&self, result: &ResultFacts) -> Result<InForce, UecError> {
         let plain = |s: &UncertaintyStatement| InForce { statement: s.clone(), coverage_p: None, k_assumed: false };
-        let evaluated = |s: &UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed();
+        // What a program that is not released calculated decides nothing, so it is no reason to pass over what a
+        // person states (D-108 rule 4).
+        let evaluated = |s: &UncertaintyStatement| {
+            s.class() != EvidenceClass::Uec0 && !s.is_claimed() && !s.marks().contains(&Mark::KernelUnreleased)
+        };
         if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s)) {
             return Ok(plain(own));
         }

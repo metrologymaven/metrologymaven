@@ -282,7 +282,7 @@ impl<'a> Transcribed<'a> {
             None | Some(CValue::Null) => Ok(None),
             Some(v) => {
                 let bytes = to_canonical_bytes(v).map_err(|e| broken(&e.to_string()))?;
-                UncertaintyStatement::parse_canonical(&bytes).map(Some).map_err(|e| broken(e.code()))
+                UncertaintyStatement::parse_canonical(&bytes).map(Some).map_err(|e| broken(&e.to_string()))
             }
         }
     }

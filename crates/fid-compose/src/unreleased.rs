@@ -14,7 +14,7 @@
 //! release has no core digest, and a release does not use this ([`is_unreleased`]).
 //!
 //! **What it does not notice:** a source that changes between the run of `build.rs` and that of the compiler,
-//! and the settings of the compiler beyond version, target and optimisation level.
+//! and settings of the compiler beyond version, target, optimisation level and flags.
 //!
 //! This manifest is in no release and is not written anywhere. What a release records and this does not know
 //! (reference data, self-tests, the replay runtime) is the digest of a text that says so.
@@ -132,5 +132,30 @@ mod tests {
         // The digests of the build are not those of something else.
         let core = made.manifest().core();
         assert!(core.source_tree_digest != core.lockfile_digest && core.source_tree_digest != core.toolchain_digest);
+    }
+    /// The build script reads the manifests by itself. It has to find the crates that cargo builds in.
+    #[test]
+    fn the_digest_covers_every_crate_that_cargo_builds_the_kernel_from() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let root = root.canonicalize().unwrap();
+        let out = std::process::Command::new(env!("CARGO"))
+            .args(["tree", "--offline", "-p", "fid-kernel", "-e", "normal", "--target", "all", "--prefix", "none"])
+            .args(["--format", "{p}"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8(out.stdout).unwrap();
+        // `name v1.2.3 (/path)`, and no path for a crate that is not of this repository.
+        let path = |line: &str| Some(line.split_once('(')?.1.split_once(')')?.0.to_owned());
+        let mut cargo: Vec<String> = text
+            .lines()
+            .map(|line| path(line).ok_or_else(|| format!("a crate from elsewhere is in the kernel: {line}")).unwrap())
+            .map(|p| std::path::Path::new(&p).canonicalize().unwrap())
+            .map(|p| p.strip_prefix(&root).unwrap().to_str().unwrap().replace('\\', "/"))
+            .collect();
+        cargo.sort();
+        cargo.dedup();
+        assert_eq!(env!("FID_KERNEL_CRATES").split(' ').collect::<Vec<_>>(), cargo);
     }
 }

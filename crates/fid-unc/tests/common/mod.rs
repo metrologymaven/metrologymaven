@@ -9,8 +9,8 @@ use fid_kci::kci::json::Json;
 use fid_kci::kci::sha256_digest;
 use fid_kci::manifest::{AlgorithmEntry, ManifestCore};
 use fid_kci::{
-    parse_card, AlgorithmId, AlgorithmTable, CardRegistry, KernelAlgorithm, KernelCall, KernelError, KernelManifest,
-    KernelResult,
+    parse_card, AlgorithmId, AlgorithmTable, CardRegistry, InputArity, KernelAlgorithm, KernelCall, KernelError,
+    KernelManifest, KernelResult,
 };
 use fid_kunc::contrib::linear::{LinearParams, Term};
 use fid_kunc::contrib::operators::{Operator, OperatorAlgorithm};
@@ -21,7 +21,7 @@ use fid_kunc::model::{
     UncertaintyModel, ValidModel,
 };
 use fid_kunc::prop::estimates::Estimates;
-use fid_kunc::Uec0Reason;
+use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_num::kdec::Decimal;
 use fid_types::Digest;
 use fid_unc::model_bind::{BindingEvent, ModelBindings, Path};
@@ -35,6 +35,7 @@ use fid_unc::uec::Declarations;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 pub const M: UnitCode = UnitCode::Metre;
 pub const K: UnitCode = UnitCode::Kelvin;
@@ -184,6 +185,31 @@ impl ReleaseManifestSource for Released {
 struct Lending {
     lent: Option<fn(usize) -> Result<(), KernelError>>,
     count: AtomicUsize,
+    breaks_at: Option<usize>,
+    calls: Arc<AtomicUsize>,
+}
+
+/// The linear operator, which panics once.
+struct Breaking {
+    inner: OperatorAlgorithm,
+    at: usize,
+    calls: Arc<AtomicUsize>,
+}
+
+impl KernelAlgorithm for Breaking {
+    fn id(&self) -> AlgorithmId {
+        self.inner.id()
+    }
+    fn input_arity(&self) -> InputArity {
+        self.inner.input_arity()
+    }
+    fn validate(&self, params: &[u8]) -> Result<(), KernelError> {
+        self.inner.validate(params)
+    }
+    fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        assert!(self.calls.fetch_add(1, Ordering::Relaxed) != self.at, "a test");
+        self.inner.run(params, seed, inputs)
+    }
 }
 
 impl RunningKernel for Lending {
@@ -195,12 +221,24 @@ impl RunningKernel for Lending {
         if let Some(lent) = self.lent {
             lent(self.count.fetch_add(1, Ordering::Relaxed))?;
         }
+        if let Some(at) = self.breaks_at {
+            let algorithm = |o: &Operator| -> Box<dyn KernelAlgorithm> {
+                let inner = OperatorAlgorithm::new(*o).unwrap();
+                match o {
+                    Operator::Linear => Box::new(Breaking { inner, at, calls: Arc::clone(&self.calls) }),
+                    _ => Box::new(inner),
+                }
+            };
+            let table = AlgorithmTable::new(Operator::ALL.iter().map(algorithm).collect(), cards()).unwrap();
+            run(&table.with_manifest_core_digest(*Released::new().0.core_digest()));
+            return Ok(());
+        }
         Released::new().with_table(run)
     }
 }
 
-/// C-1 has the result R-1 of 10.004 mm.
-struct Project;
+/// C-1 has the result R-1 of 10.004 mm, with this statement.
+struct Project(Option<UncertaintyStatement>);
 
 impl Results for Project {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
@@ -237,7 +275,7 @@ impl Results for Project {
             value: Ok(Si { nearest: decimal.to_f64().unwrap(), decimal }),
             quantity: Some(Quantity::Length),
             limits: Ok((None, None)),
-            statement: None,
+            statement: self.0.clone(),
             missing: Uec0Reason::UMissing,
             basis: Basis::Evaluated,
         })
@@ -266,6 +304,10 @@ pub struct World {
     mapped: Vec<String>,
     /// What happens when the kernel is lent for the n-th time in a call.
     pub lent: Option<fn(usize) -> Result<(), KernelError>>,
+    /// The linear operator panics when it is called for the n-th time.
+    pub breaks_at: Option<usize>,
+    /// The statement that the result has already.
+    pub statement: Option<UncertaintyStatement>,
     pub cancelled: Box<dyn Fn() -> bool>,
 }
 
@@ -297,19 +339,33 @@ impl World {
         };
         bindings.restore(&bound, &models, &blobs).unwrap();
         let mapped = mapped.iter().map(|m| (*m).to_owned()).collect();
-        World { models, blobs, bindings, mapped, lent: None, cancelled: Box::new(|| false) }
+        World {
+            models,
+            blobs,
+            bindings,
+            mapped,
+            lent: None,
+            breaks_at: None,
+            statement: None,
+            cancelled: Box::new(|| false),
+        }
     }
 
     pub fn call(&self, command: &str, params: &[(&str, CValue)]) -> Result<CValue, PropagateError> {
         let released = Released::new();
         let mut ctx = PropagateCtx {
             principal: &script(),
-            results: &Project,
+            results: &Project(self.statement.clone()),
             declarations: &Declarations::default(),
             models: &self.models,
             blobs: &self.blobs,
             bindings: &self.bindings,
-            kernel: &Lending { lent: self.lent, count: AtomicUsize::new(0) },
+            kernel: &Lending {
+                lent: self.lent,
+                count: AtomicUsize::new(0),
+                breaks_at: self.breaks_at,
+                calls: Arc::default(),
+            },
             release_manifest: &released,
             cancelled: &*self.cancelled,
         };

@@ -308,6 +308,7 @@ fn report(
             ("trials", text(step.trials)),
             ("u", hex(summary.u)),
             ("y", hex(run.fx)),
+            ("kernel_manifest", text(prepared.released.manifest_digest())),
             ("ended", text(step.decision.code())),
         ]
         .map(|(k, v)| (k.to_owned(), v)),

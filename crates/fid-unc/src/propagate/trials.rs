@@ -30,6 +30,7 @@ use fid_kunc::prop::mcm::{samples, McmError};
 use fid_kunc::prop::propagate::{values_at, LpuError};
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -222,6 +223,12 @@ fn with_model<T>(
 
 /// Runs blocks until the rule or the caller ends it.
 pub(super) fn run(plan: &Plan<'_>, cancelled: &dyn Fn() -> bool) -> Result<Run, PropagateError> {
+    // The same with one thread as with several: whoever panics, the caller gets an error. Nothing that a panic
+    // could have left half done is used afterwards.
+    catch_unwind(AssertUnwindSafe(|| run_blocks(plan, cancelled))).unwrap_or(Err(BROKE_OFF))
+}
+
+fn run_blocks(plan: &Plan<'_>, cancelled: &dyn Fn() -> bool) -> Result<Run, PropagateError> {
     let fx = with_model(plan, &mut |_, table| {
         let all = values_at(plan.model, plan.manifest, table, plan.estimates).map_err(PropagateError::Engine)?;
         all.get(plan.output).copied().ok_or(PropagateError::Internal("output"))

@@ -479,15 +479,14 @@ impl StmtError {
     }
 }
 
+/// What a person has to be told about [`StmtError::UnknownMark`].
+pub const UNKNOWN_MARK: &str = "this uncertainty has a mark that this version of the program does not know, so it \
+    cannot tell whether the uncertainty may be used; open it with a newer version";
+
 impl fmt::Display for StmtError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if *self == StmtError::UnknownMark {
-            return write!(
-                f,
-                "{}: this uncertainty has a mark that this version of the program does not know, so it cannot tell \
-                 whether the uncertainty may be used; open it with a newer version",
-                self.code()
-            );
+            return write!(f, "{}: {UNKNOWN_MARK}", self.code());
         }
         match self.field() {
             Some(x) => write!(f, "{}: {x}", self.code()),
