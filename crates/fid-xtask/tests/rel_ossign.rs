@@ -238,6 +238,12 @@ fn rpm_accepts_the_packaging_key_and_no_other() {
     sign("files/good.rpm", "one");
     sign("files/other.rpm", "two");
     sign("files/changed.rpm", "one");
+    // What the tool itself signs is the approved package with another signature.
+    for f in ["good", "other"] {
+        let signed = std::fs::read(t.0.join(format!("files/{f}.rpm"))).unwrap();
+        assert!(signed != rpm);
+        assert_eq!(fid_xtask::rel::same::compare("a.rpm", &rpm, &signed), Ok(()));
+    }
     let mut b = std::fs::read(t.0.join("files/changed.rpm")).unwrap();
     *b.last_mut().unwrap() ^= 1;
     t.put("files/changed.rpm", b);

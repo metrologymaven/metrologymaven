@@ -3,7 +3,7 @@
 //! error, never skipped.
 
 use flate2::{Decompress, FlushDecompress, Status};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const END: u32 = 0xffff_fffe;
 /// Longest cabinet block when unpacked.
@@ -83,6 +83,9 @@ pub struct Compound {
     pub streams: BTreeMap<Vec<u16>, Vec<u8>>,
     /// The store of the small streams, each byte with whether a stream has it.
     pub small: Vec<(u8, bool)>,
+    /// Three numbers in the head that nothing depends on: the minor version, the count of transactions, and
+    /// how the list of the table's sectors ends.
+    pub head: [u32; 3],
     /// The first byte that is not zero and in no stream and not in that store.
     pub outside: Option<usize>,
 }
@@ -93,6 +96,9 @@ impl Compound {
     /// The library of Windows that WiX uses writes over old small streams without cleaning the ends of their
     /// sectors, so remains of its own earlier tables are in every `.msi` it makes. msitools leaves none.
     pub fn hides_nothing_new(&self, approved: &Compound) -> Result<(), String> {
+        if self.head != approved.head {
+            return Err(format!("its head has {:?} and the approved one {:?}", self.head, approved.head));
+        }
         if let Some(at) = self.outside {
             return Err(format!("the byte at {at} is in no stream and not zero"));
         }
@@ -165,10 +171,17 @@ pub fn read(b: &[u8]) -> Option<Compound> {
     }
     let mut parts = Parts { b, seen: vec![false; b.len()], sector: 1 << shift };
     parts.take(&[0], 512, 512)?;
+    let version = if shift == 9 { 3 } else { 4 };
+    let zero = |from: usize, to: usize| b.get(from..to).is_some_and(|b| b.iter().all(|b| *b == 0));
+    if le16(b, 26)? != version || le16(b, 28)? != 0xfffe || !zero(8, 24) || !zero(34, 40) {
+        return None;
+    }
     // The list of the sectors with the allocation table: 109 in the header, the rest in a chain.
     let mut places = table(b.get(76..512)?);
     let mut more = le32(b, 68)?;
+    let mut lists = Vec::new();
     for _ in 0..size(le32(b, 72)?)? {
+        lists.push(size(more)?);
         let mut part = table(&parts.sectors(&[size(more)?])?);
         more = part.pop()?;
         places.extend(part);
@@ -176,10 +189,22 @@ pub fn read(b: &[u8]) -> Option<Compound> {
     if !matches!(more, END | NONE) {
         return None;
     }
+    let head = [u32::try_from(le16(b, 24)?).ok()?, le32(b, 52)?, more];
     let places: Vec<usize> = places.into_iter().filter(|p| *p != u32::MAX).map(size).collect::<Option<_>>()?;
     let fat = table(&parts.sectors(&places)?);
-    let directory = parts.sectors(&chain(le32(b, 48)?, &fat)?)?;
-    let small_fat = table(&parts.sectors(&chain(le32(b, 60)?, &fat)?)?);
+    let directory_at = chain(le32(b, 48)?, &fat)?;
+    let small_fat_at = chain(le32(b, 60)?, &fat)?;
+    let directory_count = if version == 3 { 0 } else { directory_at.len() };
+    if [size(le32(b, 40)?)?, size(le32(b, 44)?)?, size(le32(b, 64)?)?]
+        != [directory_count, places.len(), small_fat_at.len()]
+    {
+        return None;
+    }
+    let directory = parts.sectors(&directory_at)?;
+    let small_fat = table(&parts.sectors(&small_fat_at)?);
+    // Which entries of the two tables something has.
+    let mut in_use: BTreeSet<usize> = [directory_at, small_fat_at].concat().into_iter().collect();
+    let mut small_in_use: BTreeSet<usize> = BTreeSet::new();
     let (mut small, mut used): (Vec<usize>, usize) = (Vec::new(), 0);
     let (mut out, mut entries) = (BTreeMap::new(), BTreeMap::new());
     for (i, e) in directory.chunks_exact(128).enumerate() {
@@ -210,6 +235,7 @@ pub fn read(b: &[u8]) -> Option<Compound> {
                     return None;
                 }
                 used = bytes.div_ceil(64);
+                in_use.extend(&sectors);
                 for n in sectors {
                     let at = parts.place(n)?;
                     small.extend((0..parts.sector / 64).map(|k| at + k * 64));
@@ -222,12 +248,14 @@ pub fn read(b: &[u8]) -> Option<Compound> {
             2 if bytes == 0 => Vec::new(),
             2 if bytes < 4096 => {
                 let numbers = chain(first, &small_fat)?;
+                small_in_use.extend(&numbers);
                 let places: Vec<usize> =
                     numbers.iter().map(|n| small.get(..used)?.get(*n).copied()).collect::<Option<_>>()?;
                 parts.take(&places, 64, bytes)?
             }
             2 => {
                 let numbers = chain(first, &fat)?;
+                in_use.extend(&numbers);
                 let places: Vec<usize> = numbers.iter().map(|n| parts.place(*n)).collect::<Option<_>>()?;
                 parts.take(&places, parts.sector, bytes)?
             }
@@ -238,6 +266,22 @@ pub fn read(b: &[u8]) -> Option<Compound> {
         }
     }
     all_found(&entries)?;
+    // The others say what they are: the tables themselves, or free.
+    let marked = |table: &[u32], in_use: &BTreeSet<usize>| {
+        table.iter().enumerate().filter(|(i, _)| !in_use.contains(i)).all(|(i, next)| {
+            let want = match i {
+                i if places.contains(&i) => 0xffff_fffd,
+                i if lists.contains(&i) => 0xffff_fffc,
+                _ => NONE,
+            };
+            *next == want
+        })
+    };
+    // Behind the end of the store osslsigncode writes one that ends a chain and that nothing leads to.
+    let small_free = |(i, n): (usize, &u32)| small_in_use.contains(&i) || *n == NONE || (*n == END && i >= used);
+    if !marked(&fat, &in_use) || !small_fat.iter().enumerate().all(small_free) {
+        return None;
+    }
     let mut store = Vec::new();
     for at in small {
         for i in at..at.checked_add(64)? {
@@ -247,7 +291,7 @@ pub fn read(b: &[u8]) -> Option<Compound> {
         }
     }
     let outside = b.iter().zip(&parts.seen).position(|(b, seen)| !seen && *b != 0);
-    Some(Compound { streams: out, small: store, outside })
+    Some(Compound { streams: out, small: store, head, outside })
 }
 
 /// MD5 (RFC 1321) as the four numbers of the table `MsiFileHash`. Not for security: Windows Installer
@@ -486,6 +530,18 @@ mod tests {
             assert!(changed(at, new).is_err(), "{at} {new}");
         }
         // Where small streams end, and how much of their store there is.
+        // Every byte of the head, and every number of the list of sectors.
+        for at in 0..512 {
+            let mut b = after.clone();
+            b[at] ^= 1;
+            assert!(compare("a.msi", &before, &b).is_err(), "{at}");
+        }
+        let list = (le32(&after, 76).unwrap() as usize + 1) * 512;
+        for at in list..list + 512 {
+            let mut b = after.clone();
+            b[at] ^= 1;
+            assert!(compare("a.msi", &before, &b).is_err(), "{at}");
+        }
         assert!(changed(56, 512).is_err());
         assert!(changed(56, 8192).is_err());
         assert!(changed(all[0].0 + 120, 64).is_err());

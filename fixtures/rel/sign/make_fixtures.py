@@ -116,12 +116,21 @@ def record(digest, tag, changed):
     return canon({"changed_by_signing": rows, **who, "tag": tag})
 
 
-def rpm(name, signature):
-    """The four parts of an .rpm: lead, signature header, header, payload."""
-    def header(data):
-        h = b"\x8e\xad\xe8\x01" + bytes(4) + struct.pack(">II", 1, len(data)) + struct.pack(">IIII", 1000, 7, 0, len(data)) + data
+def rpm(name, signature=b""):
+    """The four parts of an .rpm: lead, signature header (268 RSA signature, 273 digest of the header), header,
+    payload."""
+    def header(tags):
+        store = b"".join(value for _, _, _, value in tags)
+        rows, at = b"", 0
+        for tag, kind, count, value in tags:
+            rows += struct.pack(">IIII", tag, kind, at, count)
+            at += len(value)
+        h = b"\x8e\xad\xe8\x01" + bytes(4) + struct.pack(">II", len(tags), len(store)) + rows + store
         return h + bytes(-len(h) % 8)
-    return b"\xed\xab\xee\xdb" + bytes(92) + header(signature) + header(b"header of it!") + name.encode()
+    main = header([(1000, 6, 1, b"header of it!\0")])
+    digest = [(273, 6, 1, sha(main).encode() + b"\0")]
+    signed = [(268, 7, len(signature), signature)] if signature else []
+    return b"\xed\xab\xee\xdb" + bytes(92) + header(signed + digest) + main + name.encode()
 
 
 def with_files(doc, files):
@@ -145,8 +154,8 @@ def build():
     manifest["artefacts"] = sorted(rows, key=lambda a: a["name"])
     packages = [a["name"] for a in rows if a["kind"] == "package"]
     # The .msi and .zip stay as they are here; rel/same has the tests of what a signature changes in them.
-    before = {n: rpm(n, b"digest") if ".rpm" in n else f"content of {n}\n".encode() for n in packages}
-    after = {n: rpm(n, b"digest and a signature") if ".rpm" in n else b for n, b in before.items()}
+    before = {n: rpm(n) if ".rpm" in n else f"content of {n}\n".encode() for n in packages}
+    after = {n: rpm(n, b"a signature") if ".rpm" in n else b for n, b in before.items()}
     before |= {f"{n}.spdx.json": sbom(n, before[n]) for n in packages}
     after |= {f"{n}.spdx.json": sbom(n, after[n]) for n in packages}
     changed = sorted(n for n in before if before[n] != after[n])

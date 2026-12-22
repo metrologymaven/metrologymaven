@@ -11,8 +11,8 @@
 //! - **macOS programs** (64-bit Mach-O): the load command `LC_CODE_SIGNATURE`, the data it names at the end
 //!   of `__LINKEDIT`, and the size of that segment. Up to 15 zeros may stand before the data. The linker
 //!   signs programs for Apple silicon ad hoc already, so both files may have one.
-//! - **`.rpm`**: the second of its four parts, the signature header (*V4 Package format*, rpm.org). The
-//!   lead, the header and the payload have to be the same.
+//! - **`.rpm`**: the signatures in the second of its four parts, the signature header (*V4 Package format*,
+//!   rpm.org). Its other tags, the lead, the header and the payload have to be the same.
 //!
 //! **Packages** are made again from the signed programs, so more than an outer signature differs ([`compare`]):
 //!
@@ -20,7 +20,7 @@
 //! |---|---|---|
 //! | `.zip`, `.tar.gz` | paths, rights, links, every file; the archive has to be the one that our builder makes of its content | programs in their signature; `install-manifest.json` in the digests and sizes of those |
 //! | `.msi` | every table and stream, every file | the same, and: its signature, the sizes and hashes in the tables `File` and `MsiFileHash`, which have to be those of its files, the package code and two times, the dates, attributes and checksums in its cabinet |
-//! | `.rpm` | lead, header, payload | the signature header |
+//! | `.rpm` | lead, header, payload, the tags of the signature header | the signatures in that |
 //! | `.dmg`, `.pkg` | **not proven**: these are refused | |
 //!
 //! An `.msi` with a byte outside its streams that is not zero is refused, unless the approved one has the same
@@ -284,22 +284,87 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
     })
 }
 
-/// An `.rpm` without its signature header.
+/// Tags of the signature header with a signature of the packaging key: DSA and EdDSA, RSA, OpenPGP of rpm 6.
+const RPM_SIGNATURES: [u32; 3] = [267, 268, 278];
+/// Most bytes of one such signature.
+const RPM_SIGNATURE_BYTES: usize = 16 * 1024;
+
+/// What the signature header of an `.rpm` says beside signatures: its tags with their values in order. Every
+/// byte of `header` (index entries, then `store`) belongs to a tag, to the mark of the region, or is zero.
+fn rpm_tags(index: &[u8], store: &[u8]) -> Option<Vec<u8>> {
+    let be32 = |b: &[u8], at: usize| Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    let (mut out, mut places, mut last) = (Vec::new(), Vec::new(), None);
+    for e in index.chunks_exact(16) {
+        let (tag, kind) = (be32(e, 0)?, be32(e, 4)?);
+        let (at, count) = (usize::try_from(be32(e, 8)?).ok()?, usize::try_from(be32(e, 12)?).ok()?);
+        let rest = store.get(at..)?;
+        let length = match kind {
+            1 | 2 | 7 => count,
+            3 => count.checked_mul(2)?,
+            4 => count.checked_mul(4)?,
+            5 => count.checked_mul(8)?,
+            // Texts, each with a zero at its end.
+            6 | 8 if (1..=16).contains(&count) => {
+                rest.iter().enumerate().filter(|(_, b)| **b == 0).nth(count - 1)?.0 + 1
+            }
+            _ => return None,
+        };
+        let value = rest.get(..length)?;
+        places.push((at, length));
+        // Each tag once, in order.
+        if length == 0 || last.is_some_and(|l| l >= tag) {
+            return None;
+        }
+        last = Some(tag);
+        if tag == 62 {
+            // The region is the whole header: an entry with the length of the index, counted back.
+            let whole = u32::try_from(index.len()).ok()?.wrapping_neg();
+            if value != [62, 7, whole, 16].map(u32::to_be_bytes).concat() {
+                return None;
+            }
+        } else if RPM_SIGNATURES.contains(&tag) {
+            if !matches!(kind, 7 | 8) || length > RPM_SIGNATURE_BYTES {
+                return None;
+            }
+        } else {
+            for n in [tag, kind, u32::try_from(length).ok()?] {
+                out.extend(n.to_be_bytes());
+            }
+            out.extend(value);
+        }
+    }
+    places.sort_unstable();
+    let mut end = 0;
+    for (at, length) in places {
+        let gap = store.get(end..at)?;
+        if gap.len() > 7 || gap.iter().any(|b| *b != 0) {
+            return None;
+        }
+        end = at + length;
+    }
+    (end == store.len()).then_some(out)
+}
+
+/// An `.rpm` without its signatures.
 fn rpm(b: &[u8]) -> Result<Vec<u8>, Differ> {
     const LEAD: usize = 96;
+    /// A header begins with this; four reserved bytes follow.
+    const HEADER: [u8; 8] = [0x8e, 0xad, 0xe8, 1, 0, 0, 0, 0];
     let look = || {
         let be32 = |at: usize| usize::try_from(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?)).ok();
-        if b.get(LEAD..LEAD + 4)? != [0x8e, 0xad, 0xe8, 0x01] {
+        if b.get(LEAD..LEAD + 8)? != HEADER {
             return None;
         }
-        let length = be32(LEAD + 8)?.checked_mul(16)?.checked_add(be32(LEAD + 12)?)?.checked_add(16)?;
-        let main = LEAD.checked_add(length.checked_next_multiple_of(8)?)?;
-        if b.get(main..main.checked_add(4)?)? != [0x8e, 0xad, 0xe8, 0x01] {
+        let store = (LEAD + 16).checked_add(be32(LEAD + 8)?.checked_mul(16)?)?;
+        let end = store.checked_add(be32(LEAD + 12)?)?;
+        let main = end.checked_next_multiple_of(8)?;
+        if b.get(main..main.checked_add(8)?)? != HEADER || b.get(end..main)?.iter().any(|b| *b != 0) {
             return None;
         }
-        Some([b.get(..LEAD)?, b.get(main..)?].concat())
+        let tags = rpm_tags(b.get(LEAD + 16..store)?, b.get(store..end)?)?;
+        Some([b.get(..LEAD)?, &u32::try_from(tags.len()).ok()?.to_be_bytes(), &tags, b.get(main..)?].concat())
     };
-    look().ok_or_else(|| Differ::Unknown("not an .rpm of format 3 or 4".into()))
+    look().ok_or_else(|| Differ::Unknown("not an .rpm of format 3 or 4 with known signatures only".into()))
 }
 
 /// `rel same`: exit 0 when nothing but a signature differs, 1 when more does, 2 when a file cannot be read.
@@ -398,21 +463,33 @@ pub(crate) mod tests {
         (b, signed)
     }
 
-    /// An `.rpm` with a signature header of `size` bytes.
-    fn package(size: usize) -> Vec<u8> {
-        let header = |size: usize| {
-            let mut h = vec![0x8e, 0xad, 0xe8, 1, 0, 0, 0, 0, 0, 0, 0, 1];
-            h.extend((size as u32).to_be_bytes());
-            h.extend(vec![7; 16 + size]);
-            h
+    /// An `.rpm` with these tags in its signature header: number, type, count, value.
+    fn package_with(tags: &[(u32, u32, u32, &[u8])]) -> Vec<u8> {
+        let count = tags.len() as u32 + 1;
+        let (mut index, mut store) = (Vec::new(), Vec::new());
+        for (tag, kind, n, value) in tags {
+            index.extend([*tag, *kind, store.len() as u32, *n].map(u32::to_be_bytes).concat());
+            store.extend(*value);
+        }
+        let region = [62, 7, store.len() as u32, 16].map(u32::to_be_bytes).concat();
+        store.extend([62, 7, (count * 16).wrapping_neg(), 16].map(u32::to_be_bytes).concat());
+        let head = |count: u32, size: usize| {
+            [&[0x8e, 0xad, 0xe8, 1, 0, 0, 0, 0][..], &count.to_be_bytes(), &(size as u32).to_be_bytes()].concat()
         };
         let mut b = vec![3; 96];
         at(&mut b, 0, &RPM);
-        b.extend(header(size));
+        b.extend([head(count, store.len()), region, index, store].concat());
         b.resize(b.len().next_multiple_of(8), 0);
-        b.extend(header(20));
-        b.extend([9; 50]);
+        b.extend(head(1, 20));
+        b.extend([9; 86]);
         b
+    }
+
+    const DIGEST: (u32, u32, u32, &[u8]) = (273, 6, 1, b"digest\0");
+    const SIZE: (u32, u32, u32, &[u8]) = (1000, 4, 1, &[0, 0, 0, 86]);
+
+    fn package(signature: &[u8]) -> Vec<u8> {
+        package_with(&[(268, 7, signature.len() as u32, signature), DIGEST, SIZE])
     }
 
     /// Bytes that a signature may change, by comparing every single change.
@@ -509,17 +586,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn only_the_signature_header_of_an_rpm_is_free() {
-        let (b, signed) = (package(8), package(300));
-        assert_eq!(but_for_signature(&b, &signed), Ok(()));
-        let (first, main) = (96, signed.len() - 50 - 52);
-        for i in 0..signed.len() {
-            let mut c = signed.clone();
-            c[i] ^= 0x41;
-            // Its beginning and sizes cannot change without the parts behind it moving.
-            let free = i >= first + 4 && i < main && !(first + 8..first + 16).contains(&i);
-            assert_eq!(but_for_signature(&b, &c).is_ok(), free, "{i}");
+    fn only_the_signature_in_an_rpm_is_free() {
+        let (b, signed) = (package_with(&[DIGEST, SIZE]), package(&[7; 40]));
+        // Behind the lead, the head and four entries.
+        let store = 96 + 16 + 4 * 16;
+        assert_eq!(free(&b, &signed), (store..store + 40).collect::<Vec<_>>());
+        // Signed before, and with a longer signature after.
+        assert_eq!(but_for_signature(&signed, &package(&[7; 300])), Ok(()));
+        let refused = |tags: &[(u32, u32, u32, &[u8])]| but_for_signature(&b, &package_with(tags)).is_err();
+        let much = vec![7; 1 << 20];
+        for tags in [
+            // A tag that nobody knows, also one with much in it; and as a signature.
+            &[DIGEST, SIZE, (4242, 7, 4, &[1; 4][..])][..],
+            &[DIGEST, SIZE, (4242, 7, 1 << 20, &much)],
+            &[(268, 7, 1 << 20, &much), DIGEST, SIZE],
+            // Without the digest, with another one, or twice; reserved room; a type that is none.
+            &[SIZE],
+            &[(273, 6, 1, b"diges7\0"), SIZE],
+            &[DIGEST, DIGEST, SIZE],
+            &[DIGEST, SIZE, (1008, 7, 4, &[0; 4])],
+            &[(268, 0, 4, &[1; 4]), DIGEST, SIZE],
+            // Zeros between two values are padding, but not many, and nothing else is.
+            &[(268, 7, 4, &[1, 1, 1, 1, 9]), DIGEST, SIZE],
+            &[(268, 7, 4, &[1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]), DIGEST, SIZE],
+        ] {
+            assert!(refused(tags), "{:?}", tags.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>());
         }
+        assert!(!refused(&[(268, 7, 4, &[1, 1, 1, 1, 0, 0]), DIGEST, SIZE]));
     }
 
     #[test]
@@ -534,7 +627,7 @@ pub(crate) mod tests {
     /// Cut anywhere, a file is refused, never more.
     #[test]
     fn cut_files_do_no_harm() {
-        for (b, signed) in [windows(0x203), mac(64), (package(8), package(300))] {
+        for (b, signed) in [windows(0x203), mac(64), (package(&[7; 8]), package(&[7; 300]))] {
             for n in 0..signed.len() {
                 assert!(but_for_signature(&b, &signed[..n]).is_err() || signed[..n] == b[..], "{n}");
             }
