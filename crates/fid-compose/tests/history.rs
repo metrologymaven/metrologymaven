@@ -396,6 +396,8 @@ fn a_dry_run_writes_nothing() {
     assert!(answer.error.is_none(), "{answer:?}");
     assert_eq!(h.0.entries(), before);
     let shown = answer.result.unwrap();
+    let CValue::Arr(events) = at(&shown, &["events"]) else { panic!("{shown:?}") };
+    assert_eq!(events.len(), 1);
     let shown = at(&shown, &["answer"]);
     assert_eq!((files(shown, "imported"), at(shown, &["dry_run"])), (vec!["a.csv".to_owned()], &Bool(true)));
     let single =

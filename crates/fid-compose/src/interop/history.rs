@@ -424,7 +424,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         ("left", count(left)),
         ("next", next),
     ]);
-    Ok(HandlerOutcome::with_result(if dry { Vec::new() } else { events }, Some(answer)))
+    Ok(HandlerOutcome::with_result(events, Some(answer)))
 }
 
 fn by_name_of(a: &(String, String), b: &(String, String)) -> std::cmp::Ordering {
