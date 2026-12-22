@@ -623,3 +623,28 @@ fn files_of_one_plan_with_other_limits_are_flagged() {
     let d = decide(&first);
     assert!(differ(&d) && !flag(&d, "releasable"), "{d:?}");
 }
+
+/// A file without a limit that another file of the plan gives does not get a part released that the other
+/// file fails.
+#[test]
+fn a_missing_limit_is_another_limit() {
+    let p = Project::empty("decide-limit-missing");
+    let (_, stage) = p.stage("P1");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let import = |csv: String| {
+        std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+        p.import();
+    };
+    let bad = CSV.replace("C01;10,004;mm;9,99", "C01;9,98;mm;9,99");
+    import(bad.replace("9,98;mm;9,99", "9,98;mm;"));
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.0005", "mm"));
+    let decide = |id: &str| p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(SIMPLE))]);
+    let first = text(&decide("C01"), "result");
+    let differ = |id: &str| matches!(decide(id), CValue::Obj(o) if matches!(&o["flags"], CValue::Arr(f) if f.contains(&s("limits_differ"))));
+    assert_eq!(text(&decide(&first), "outcome"), "CONFORMS");
+    // Nothing to say while no file has a lower limit.
+    import(bad.replace("9,98;mm;9,99", "9,97;mm;"));
+    assert!(!differ(&first));
+    import(bad);
+    assert!(differ(&first) && !flag(&decide(&first), "releasable"));
+}

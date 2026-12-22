@@ -375,15 +375,16 @@ impl Results for Transcribed<'_> {
             let files: BTreeSet<_> = rows.iter().map(|r| text(r.body, &["record", "digest"])).collect();
             files.len() > 1 || self.planned()?.twice.contains(place.1)
         };
-        // Every file of a plan is for the same part, so each limit it gives has to be the same. A file that
-        // gives none says nothing.
+        // Every file of a plan is for the same part, so all have to give the same limits. A file without a
+        // limit that another one has would let a part pass that the other fails. One that cannot be read
+        // is not known to be the same.
         let mut limits_differ = false;
         for side in ["lower_limit", "upper_limit"] {
             let mut first = None;
             for row in &rows {
-                // A limit that is no number has its own refusal when the result is read.
-                let Ok(Some(limit)) = self.number(row, &["as_reported", side]) else { continue };
-                limits_differ |= *first.get_or_insert(limit.decimal) != limit.decimal;
+                let limit = self.number(row, &["as_reported", side]).map(|l| l.map(|l| l.decimal));
+                limits_differ |= rows.len() > 1 && limit.is_err();
+                limits_differ |= limit.is_ok_and(|limit| *first.get_or_insert(limit) != limit);
             }
         }
         Ok(Characteristic {
@@ -421,12 +422,16 @@ impl Results for Transcribed<'_> {
     }
 
     fn stored_statement(&self, digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
+        // One that cannot be read is no reason to withhold another. If none is found, it could be that one.
+        let mut unreadable = None;
         for row in &self.rows {
-            if let Some(statement) = self.statement(row)?.filter(|s| s.digest() == *digest) {
-                return Ok(Some(statement));
+            match self.statement(row) {
+                Ok(Some(statement)) if statement.digest() == *digest => return Ok(Some(statement)),
+                Ok(_) => {}
+                Err(e) => unreadable = unreadable.or(Some(e)),
             }
         }
-        Ok(None)
+        unreadable.map_or(Ok(None), Err)
     }
 
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
