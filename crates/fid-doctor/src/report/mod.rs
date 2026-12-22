@@ -25,9 +25,8 @@ mod redact;
 mod text;
 
 pub use install::{InstallSection, InstallUnknown, EXIT_INSTALL_DAMAGED, MAX_LISTED};
-pub(crate) use redact::os_host_names;
 pub use redact::{
-    fold_char, Identity, IdentityPlatform, Redactor, PLACEHOLDER_HOME, PLACEHOLDER_HOST, PLACEHOLDER_PATH,
+    fold_char, Account, Identity, IdentityPlatform, Redactor, PLACEHOLDER_HOME, PLACEHOLDER_HOST, PLACEHOLDER_PATH,
     PLACEHOLDER_USER,
 };
 pub use text::{escape_text, is_escaped_char, quote_text};

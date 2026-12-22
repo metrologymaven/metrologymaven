@@ -14,12 +14,9 @@
 use crate::install_check;
 use crate::lookup::{assess_installed, Assessment};
 use crate::probe::{probe_all, Env, EnvSnapshot, RealEnv};
-use crate::report::{
-    DoctorReport, Identity, IdentityPlatform, InstallSection, Redactor, ReportError, MAX_REPORT_BYTES,
-};
+use crate::report::{DoctorReport, Identity, InstallSection, Redactor, ReportError, MAX_REPORT_BYTES};
 use fid_platform_core::hw_profile::{self, HwProfiles};
 use fid_platform_core::matrix::{self, Matrix, Phase};
-use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -122,21 +119,9 @@ fn read_data(path: &Path, name: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// The identity to redact. Where the session states no user name (a service or a container), the
-/// last folder of the home directory stands in for it; without either the redaction fails closed.
+/// The identity to redact ([`Identity::from_os`]); without one the redaction fails closed.
 pub fn identity() -> Result<Identity, ReportError> {
-    let platform = if cfg!(windows) { IdentityPlatform::Windows } else { IdentityPlatform::Unix };
-    let get = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
-    let env = |name: &str| -> Option<OsString> {
-        let user =
-            matches!((platform, name), (IdentityPlatform::Windows, "USERNAME") | (IdentityPlatform::Unix, "USER"));
-        get(name).or_else(|| {
-            let home =
-                get(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).filter(|_| user && get("LOGNAME").is_none());
-            home.and_then(|h| Path::new(&h).file_name().map(OsString::from))
-        })
-    };
-    Identity::from_lookup(platform, env, crate::report::os_host_names)
+    Identity::from_os()
 }
 
 /// What [`run_check`] is asked to do.
