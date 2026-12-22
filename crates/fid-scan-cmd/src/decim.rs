@@ -50,5 +50,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         ]);
         (out, report)
     };
-    Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(out))], report, meshed: None })
+    Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(out))], report, effect: None })
 }

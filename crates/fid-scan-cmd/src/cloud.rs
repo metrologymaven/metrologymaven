@@ -11,6 +11,7 @@ use fid_scan_cloud::{
     reg::global,
     Bitmask, ScanInput,
 };
+use fid_scan_mesh::ShapeChange;
 
 pub const SPECS: &[Spec] = &[
     Spec {
@@ -207,7 +208,7 @@ fn register(p: &Project, a: &Args) -> Result<Pending> {
             ("registration", report),
             ("gauge", text(a.string("gauge").unwrap_or("fixed_scan"))),
         ]),
-        meshed: None,
+        effect: None,
     })
 }
 /// The new version of `source` with its partial normals turned along.
@@ -232,6 +233,29 @@ pub(super) fn registered(
 }
 fn count(v: u64) -> CValue {
     CValue::Num(v as f64)
+}
+/// The largest distance of a point of `all` that is not among the ascending indices `kept` from the
+/// nearest one of `left`, the kept points.
+fn removed_distance(p: &Project, all: &PointCloud, kept: &[u64], left: &PointCloud) -> Result<f64> {
+    if left.is_empty() || left.len() == all.len() {
+        return Ok(0.);
+    }
+    let index = PointIndex::build(left.buffer(), 1).map_err(|e| Error::new(e.code()))?;
+    let mut most = 0.;
+    let mut kept = kept.iter().copied().peekable();
+    for i in 0..all.len() {
+        if kept.next_if_eq(&i).is_some() {
+            continue;
+        }
+        if i.is_multiple_of(4096) && p.cancel.is_cancelled() {
+            return Err(Error::new("scan.cloud.cancelled"));
+        }
+        let q = all.point(i).ok_or_else(bad)?;
+        for near in index.knn(q, 1).map_err(|e| Error::new(e.code()))? {
+            most = if near.dist2 > most { near.dist2 } else { most };
+        }
+    }
+    fid_num::f::sqrt(most).map_err(|_| bad())
 }
 pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> Result<Pending> {
     if id == "cloud.register_global" {
@@ -297,7 +321,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         } else {
             Cloud { data: c.clone(), sparse: Some(n.into()), registration: None }
         };
-        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, meshed: None });
+        return Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, effect: None });
     }
     let filtered = if id == "cloud.remove_outliers" {
         let f = match a.string("method")? {
@@ -337,6 +361,11 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
         ("removed", count(filtered.removed)),
     ]);
     let mut out = Cloud::new(filtered.cloud);
+    let effect = Some(Effect {
+        change: ShapeChange { removed_points: filtered.removed, ..Default::default() },
+        removed_distance: removed_distance(p, c, &filtered.indices, &out.data)?,
+        shifts: [].into(),
+    });
     if let Some(n) = &cloud.sparse {
         let vectors = filtered
             .indices
@@ -345,5 +374,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, q: Option<&dyn Queries>) -> R
             .collect::<Result<Vec<_>>>()?;
         out.sparse = Some(Normals::from_vectors(&out.data, vectors)?.into());
     }
-    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, meshed: None })
+    Ok(Pending { inputs, outputs: vec![Element::Cloud(Box::new(out))], report, effect })
 }

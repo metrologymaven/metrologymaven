@@ -1157,3 +1157,110 @@ fn no_random_part_passes_for_a_better_one() {
     println!("{bad} bad: {refused} not decidable, {caught} not good; {good} others: {passed} good, {could} clear of the limits");
     assert!(bad > 700 && caught > 100 && passed > 300);
 }
+
+/// AC-17: one measured point 0.3 mm high is not forgotten because a neighbour is nearer, because a
+/// filter took it for an outlier or because a mesh does not hold it.
+#[test]
+fn one_high_point_is_not_forgotten() {
+    for put in [same, turned] {
+        let up = put([0., 0., 1.]);
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(flat(put, |_, _| 0.)));
+        let part = flat(put, |x, y| if x.abs().max(y.abs()) < 1e-5 { 0.0003 } else { 0. });
+        let points: Vec<V3> = (0..part.vertex_count()).map(|i| part.vertex(i).unwrap()).collect();
+        let high = points.iter().position(|q| (0..3).map(|k| q[k] * up[k]).sum::<f64>() > 0.0002).unwrap();
+        p.elements.insert(id(2), oriented(&points, &vec![up; points.len()]));
+        let line = format!("cloud remove-outliers --cloud {} --method radius --radius 0.27mm --min-count 3", id(2));
+        let (clean, report) = cli(&mut p, &line).unwrap();
+        assert!(num(field(&report, "removed")) >= 1.);
+        let line = format!("mesh polygonize-cloud --cloud {} --resolution 0.6mm --max-gap 1.2mm", clean[0]);
+        let made = cli(&mut p, &line).unwrap().0[0];
+        let mut w = World::new(p);
+        let line = format!("{} {TOLERANCE} {RULE}", place(put([0.0001, 0.0001, 0.]), up));
+        let point = w.create(&line).remove(0);
+        w.declare(&point, 1e-6);
+        w.first = w.state.clone();
+        w.first.journal.clear();
+        w.state.journal.clear();
+        for actual in [id(2), clean[0], made] {
+            let line = format!("{EVALUATE} {point} --actual {actual}");
+            let report = w.run(&line).unwrap();
+            let r = row(&report, &point);
+            // The value alone would pass.
+            assert!(num(field(r, "value")).abs() < 1e-5);
+            assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "points_outside_tolerance"));
+            assert_eq!(w.record(&report, &point).decision().reason(), Some("points_outside_tolerance"));
+            let beside = field(r, "points_outside");
+            assert_eq!(num(field(beside, "count")), 1.);
+            let worst = &list(field(beside, "worst"))[0];
+            let name = string(field(worst, "point")).to_owned();
+            assert_eq!(name, format!("{}:{high}", id(2)));
+            assert!((num(field(worst, "deviation")) - 0.0003).abs() < 1e-9);
+            // AC-18.
+            let roots: Vec<&str> = list(field(&report, "history_not_known")).iter().map(string).collect();
+            assert!(roots.contains(&id(2).to_string().as_str()) && !roots.contains(&made.to_string().as_str()));
+            if actual != id(2) {
+                let step = &list(field(&list(field(&report, "changed_inputs"))[0], "steps"))[0];
+                assert_eq!(string(field(step, "command")), "cloud.remove_outliers");
+                let far = num(field(step, "removed_distance"));
+                assert!((0.00029..0.0006).contains(&far), "{far}");
+            }
+
+            for (more, code) in [
+                (format!("--excluded {name}"), "scan.cmp.invalid_parameter"),
+                (format!("--excluded {}:999999 --exclusion-reason dust", id(2)), "scan.cmp.unknown_exclusion"),
+                (format!("--excluded {}:0 --exclusion-reason dust", id(1)), "scan.cmp.unknown_exclusion"),
+                ("--exclusion-reason dust".to_string(), "scan.cmp.invalid_parameter"),
+            ] {
+                assert_eq!(w.run(&format!("{line} {more}")).unwrap_err().code(), code, "{more}");
+            }
+            let report = w.run(&format!("{line} --excluded {name} --exclusion-reason dust")).unwrap();
+            assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None));
+            assert_eq!(string(field(&report, "exclusion_reason")), "dust");
+            let beside = field(row(&report, &point), "points_outside");
+            assert_eq!((num(field(beside, "count")), num(field(beside, "excluded"))), (0., 1.));
+        }
+        w.replays();
+    }
+}
+
+/// The points beside a place are found through a registration, which moved them.
+#[test]
+fn a_high_point_is_found_through_a_registration() {
+    let (mut points, mut normals) = (Vec::new(), Vec::new());
+    let wave = |x: f64, y: f64| 0.002 * (x / 0.002).sin() * (y / 0.0017).cos();
+    for i in 0..121 * 121 {
+        let (x, y) = ((i % 121) as f64 * 0.00025 - 0.015, (i / 121) as f64 * 0.00025 - 0.015);
+        let slope = [(x / 0.002).cos() * (y / 0.0017).cos(), -0.002 / 0.0017 * (x / 0.002).sin() * (y / 0.0017).sin()];
+        let n = unit([-slope[0], -slope[1], 1.]);
+        let high = if i == 60 * 121 + 60 { 0.0003 } else { 0. };
+        points.push(std::array::from_fn(|k| [x, y, wave(x, y)][k] + high * n[k]));
+        normals.push(n);
+    }
+    let flat: Vec<V3> = points.iter().enumerate().map(|(i, p)| if i == 60 * 121 + 60 { [0.; 3] } else { *p }).collect();
+    let shift = |q: V3| [q[0] + 0.0001, q[1] - 0.0001, q[2] + 0.00005];
+    let mut p = Project::default();
+    let triangles: Vec<[u64; 3]> = (0..120 * 120)
+        .flat_map(|k| {
+            let a = k / 120 * 121 + k % 120;
+            [[a, a + 1, a + 122], [a, a + 122, a + 121]]
+        })
+        .collect();
+    p.elements.insert(id(1), mesh(Mesh::from_points(FRAME, &flat, &triangles).unwrap()));
+    p.elements.insert(id(2), oriented(&flat, &normals));
+    let moved: Vec<V3> = points.iter().map(|q| shift(*q)).collect();
+    p.elements.insert(id(3), oriented(&moved, &normals));
+    let made = cli(&mut p, &format!("cloud register-pair --moving {} --fixed {}", id(3), id(2))).unwrap().0;
+    let roots = p.measured(made[0]).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].0, id(3));
+    let mut w = World::new(p);
+    let line = format!("{} {TOLERANCE} {RULE} --max-angle 80deg", place(flat[60 * 121 + 60], normals[60 * 121 + 60]));
+    let point = w.create(&line).remove(0);
+    let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[0])).unwrap();
+    let beside = field(row(&report, &point), "points_outside");
+    assert_eq!(num(field(beside, "count")), 1.);
+    let worst = &list(field(beside, "worst"))[0];
+    assert_eq!(string(field(worst, "point")), format!("{}:{}", id(3), 60 * 121 + 60));
+    assert!((num(field(worst, "deviation")) - 0.0003).abs() < 1e-5, "{worst:?}");
+}

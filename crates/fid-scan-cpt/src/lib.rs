@@ -77,7 +77,14 @@ pub const CREATE: Spec = Spec {
 pub const EVALUATE: Spec = Spec {
     id: "compare.point_evaluate",
     title: "Evaluate comparison points into ResultRecords",
-    fields: &[("points", "ids"), ("actual?", "id"), ("alignment?", "id"), ("run?", "string")],
+    fields: &[
+        ("points", "ids"),
+        ("actual?", "id"),
+        ("alignment?", "id"),
+        ("excluded?", "string"),
+        ("exclusion_reason?", "string"),
+        ("run?", "string"),
+    ],
 };
 pub const EDGE_POINTS: Spec = Spec {
     id: "compare.edge_create_points",

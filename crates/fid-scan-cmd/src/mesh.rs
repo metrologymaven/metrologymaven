@@ -70,7 +70,7 @@ impl Project {
     pub fn mesh(&self, id: Uuid) -> Result<MeshView<'_>> {
         let view = match self.elements.get(&id) {
             Some(Element::Mesh(m)) => {
-                let shifts = self.meshed.get(&id).map_or(&[][..], |m| &m.shifts);
+                let shifts = self.effects.get(&id).map_or(&[][..], |m| &m.shifts);
                 MeshView::unflagged(m).displaced_by(shifts)
             }
             Some(Element::DerivedMesh(m)) => MeshView::of_output(m)?,
@@ -135,7 +135,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             ("negated_normals", CValue::Num(normals as f64)),
         ]);
         let output = Registered::new(InvertNormals)?.run(&[input], &params)?;
-        return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(output))], report, meshed: None });
+        return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(output))], report, effect: None });
     }
     let (output, report) = if matches!(id, "mesh.fill_hole" | "mesh.fill_holes") {
         let shape = if a.string("shape") == Ok("curvature") {
@@ -198,5 +198,5 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             ]),
         )
     };
-    Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(output))], report, meshed: None })
+    Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(output))], report, effect: None })
 }

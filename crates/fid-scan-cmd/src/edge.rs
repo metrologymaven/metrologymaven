@@ -185,7 +185,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("trim", stats(&dev.trim)),
     ]);
     let outputs = vec![Record::element("edge_comparison", handle, value.clone())?];
-    Ok(Pending { inputs, outputs, report: value, meshed: None })
+    Ok(Pending { inputs, outputs, report: value, effect: None })
 }
 
 fn frame_of(g: &GeometryElement) -> Result<fid_geo_types::FrameRef> {

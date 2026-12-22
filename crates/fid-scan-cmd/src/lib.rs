@@ -10,6 +10,7 @@ pub use compare::SURFACE_BIN;
 mod group;
 mod label;
 mod mesh;
+mod nearby;
 mod overlap_view;
 mod pair;
 mod place;
@@ -36,6 +37,7 @@ use fid_registry::{CommandDef, DefError};
 pub use fid_scan_cloud::process::normals::Normals;
 use fid_types::{CommandId, Digest};
 use fid_uuid::Uuid;
+pub use nearby::{Allowed, Excluded, Outside};
 pub use place::Displacement;
 pub use point::{FieldPlace, Probe, POINT_RESULT};
 pub use poly::reconstruct_chunks;
@@ -274,14 +276,16 @@ pub struct Project {
     pub cancel: Cancel,
     /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
     pub threads: usize,
-    /// What meshing did to the shape, by the mesh it made.
-    pub meshed: BTreeMap<Uuid, Meshed>,
+    /// What a command did to the shape of measured points, by the cloud or mesh it made.
+    pub effects: BTreeMap<Uuid, Effect>,
 }
 
-/// What the meshing of a cloud did to the shape.
+/// What meshing a cloud, or taking points out of it, did to the shape.
 #[derive(Debug, Clone)]
-pub struct Meshed {
+pub struct Effect {
     pub change: fid_scan_mesh::ShapeChange,
+    /// The largest distance in metres of a removed point from the nearest one that was kept.
+    pub removed_distance: f64,
     /// The displacement by triangle.
     pub shifts: std::sync::Arc<[fid_scan_mesh::Shift]>,
 }
@@ -289,8 +293,8 @@ struct Pending {
     inputs: Vec<Uuid>,
     outputs: Vec<Element>,
     report: CValue,
-    /// Only with a mesh made from points.
-    meshed: Option<Meshed>,
+    /// Only when points were meshed or removed.
+    effect: Option<Effect>,
 }
 
 impl Project {
@@ -436,8 +440,8 @@ impl Project {
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
-                if let Some(meshed) = &pending.meshed {
-                    self.meshed.insert(*id, meshed.clone());
+                if let Some(effect) = &pending.effect {
+                    self.effects.insert(*id, effect.clone());
                 }
             }
         }
@@ -455,7 +459,7 @@ impl Default for Project {
             journal: Vec::new(),
             cancel: Cancel::default(),
             threads: 1,
-            meshed: BTreeMap::new(),
+            effects: BTreeMap::new(),
         }
     }
 }

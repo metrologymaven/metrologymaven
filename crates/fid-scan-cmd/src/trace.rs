@@ -10,6 +10,8 @@ pub struct Step {
     /// What it made.
     pub element: Uuid,
     pub change: ShapeChange,
+    /// The largest distance in metres of a removed point from the nearest one that was kept.
+    pub removed_distance: f64,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -20,6 +22,8 @@ pub struct Trace {
     pub displacement: f64,
     /// What pair registrations said of their poses.
     pub fits: Vec<PairFit>,
+    /// The clouds and meshes at the beginning, which no command made.
+    pub roots: Vec<Uuid>,
 }
 
 impl Trace {
@@ -32,6 +36,7 @@ impl Trace {
                 ("command", text(&s.command)),
                 ("element", text(&s.element.to_string())),
                 ("max_displacement", CValue::Num(s.change.max_displacement)),
+                ("removed_distance", CValue::Num(s.removed_distance)),
                 ("removed_points", count(s.change.removed_points)),
                 ("removed_triangles", count(s.change.removed_triangles)),
             ])
@@ -53,14 +58,15 @@ pub(crate) fn warnings<'a>(fits: impl Iterator<Item = &'a PairFit> + Clone) -> V
 }
 
 impl Project {
-    /// The step that made `id` and its inputs.
-    fn made(&self, id: Uuid) -> (Option<Step>, Vec<Uuid>) {
-        let element = self.elements.get(&id);
-        let entry = self
-            .journal
+    /// The journal entry of the command that made `id`.
+    fn entry_of(&self, id: Uuid) -> Option<&JournalEntry> {
+        self.journal
             .iter()
-            .find(|e| e.command.to_string() != recompute::COMMAND && e.outputs.iter().any(|(o, _)| *o == id));
-        let inputs: Vec<Uuid> = match (entry, element) {
+            .find(|e| e.command.to_string() != recompute::COMMAND && e.outputs.iter().any(|(o, _)| *o == id))
+    }
+    /// What `id` was made from.
+    pub(crate) fn inputs_of(&self, id: Uuid) -> Vec<Uuid> {
+        match (self.entry_of(id), self.elements.get(&id)) {
             (Some(e), _) => e.inputs.iter().map(|(i, _)| *i).collect(),
             // A version whose command is not in the journal names the content it was made from.
             (None, Some(Element::DerivedMesh(m))) => {
@@ -68,7 +74,17 @@ impl Project {
                 self.elements.iter().filter(|(_, e)| named(e)).map(|(i, _)| *i).collect()
             }
             _ => Vec::new(),
-        };
+        }
+    }
+    /// Whether a registration made `id`.
+    pub(crate) fn is_registered(&self, id: Uuid) -> bool {
+        self.entry_of(id).is_some_and(|e| e.command.name().starts_with("cloud.register_"))
+    }
+
+    /// The step that made `id` and its inputs.
+    fn made(&self, id: Uuid) -> (Option<Step>, Vec<Uuid>) {
+        let (element, entry, inputs) = (self.elements.get(&id), self.entry_of(id), self.inputs_of(id));
+        let effect = self.effects.get(&id);
         let points = |e: Option<&Element>| match e {
             Some(Element::Cloud(c)) => c.data.len(),
             _ => 0,
@@ -78,19 +94,16 @@ impl Project {
             (Some(e @ Element::Cloud(_)), Some(entry)) => {
                 let before: u64 = inputs.iter().map(|i| points(self.elements.get(i))).sum();
                 // Of a pair registered together, each scan is a version of its own input.
-                let removed = if entry.command.name().starts_with("cloud.register_") {
-                    0
-                } else {
-                    before.saturating_sub(points(Some(e)))
-                };
+                let removed = if self.is_registered(id) { 0 } else { before.saturating_sub(points(Some(e))) };
                 (entry.command.name().to_string(), ShapeChange { removed_points: removed, ..Default::default() })
             }
             (Some(Element::Mesh(_)), Some(entry)) => {
-                (entry.command.name().to_string(), self.meshed.get(&id).map(|m| m.change).unwrap_or_default())
+                (entry.command.name().to_string(), effect.map(|m| m.change).unwrap_or_default())
             }
             _ => return (None, inputs),
         };
-        (change.is_some().then_some(Step { command, element: id, change }), inputs)
+        let removed_distance = effect.map_or(0., |e| e.removed_distance);
+        (change.is_some().then_some(Step { command, element: id, change, removed_distance }), inputs)
     }
 
     /// Follows `id` back through the versions and the journal, as far as the project still has them.
@@ -102,6 +115,10 @@ impl Project {
         while let Some((at, made)) = todo.pop() {
             let Some((step, inputs)) = made else {
                 let (step, inputs) = self.made(at);
+                let measured = matches!(self.elements.get(&at), Some(Element::Cloud(_) | Element::Mesh(_)));
+                if measured && self.entry_of(at).is_none() {
+                    out.roots.push(at);
+                }
                 let new: Vec<Uuid> = inputs.iter().copied().filter(|i| seen.insert(*i)).collect();
                 todo.push((at, Some((step, inputs))));
                 todo.extend(new.into_iter().rev().map(|i| (i, None)));
@@ -136,7 +153,16 @@ impl Project {
         }
         let traces: Vec<(Uuid, Trace)> = pending.inputs.iter().map(|id| (*id, self.trace(*id))).collect();
         report.extend(named(&traces));
+        report.extend(unknown_history(&traces));
     }
+}
+
+/// The member `history_not_known`: the elements that no command of the project made. What another program
+/// did to them, and how well their scans were placed to each other, cannot be said.
+pub fn unknown_history(traces: &[(Uuid, Trace)]) -> Option<(String, CValue)> {
+    let roots: BTreeSet<Uuid> = traces.iter().flat_map(|(_, t)| t.roots.iter().copied()).collect();
+    let roots: Vec<CValue> = roots.iter().map(|id| text(&id.to_string())).collect();
+    (!roots.is_empty()).then(|| ("history_not_known".to_string(), CValue::Arr(roots)))
 }
 
 /// The members `changed_inputs` and `registration_warnings` of a report, those that say something.

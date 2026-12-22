@@ -121,8 +121,8 @@ pub(super) fn finish(p: &Project, inputs: Vec<Uuid>, clouds: &[&Cloud], made: Re
         report.extend(rows);
     }
     let change = change(&report).ok_or_else(bad)?;
-    let meshed = Some(Meshed { change, shifts: [shift].into() });
-    Ok(Pending { inputs, outputs: vec![Element::Mesh(Box::new(mesh))], report, meshed })
+    let effect = Some(Effect { change, removed_distance: 0., shifts: [shift].into() });
+    Ok(Pending { inputs, outputs: vec![Element::Mesh(Box::new(mesh))], report, effect })
 }
 
 /// A checked mesh and its report.

@@ -91,7 +91,7 @@ fn publish(source: Uuid, inputs: Vec<Uuid>, out: ThicknessFieldBuilder) -> Resul
         ("max", sect::optional(all.max)),
         ("mean", sect::optional(all.mean)),
     ]);
-    Ok(Pending { inputs, outputs: vec![Element::Thickness { source, field: Box::new(field) }], report, meshed: None })
+    Ok(Pending { inputs, outputs: vec![Element::Thickness { source, field: Box::new(field) }], report, effect: None })
 }
 
 fn wall(p: &Project, a: &Args) -> Result<Pending> {
@@ -255,6 +255,6 @@ fn statistics(p: &Project, a: &Args) -> Result<Pending> {
         inputs,
         outputs: vec![Record::element("thickness_stats", id, value.clone())?],
         report: value,
-        meshed: None,
+        effect: None,
     })
 }

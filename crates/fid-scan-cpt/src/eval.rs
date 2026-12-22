@@ -13,8 +13,8 @@ use fid_kdec::eval::DEFAULT_WARN_RATIO;
 use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, Outcome, RuleId, RuleRef, Tolerance};
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
 use fid_num::kdec::Decimal;
-use fid_scan_cmd::trace::{named, Trace};
-use fid_scan_cmd::{Displacement, Element, Record};
+use fid_scan_cmd::trace::{named, unknown_history, Trace};
+use fid_scan_cmd::{Allowed, Displacement, Element, Excluded, Outside, Record};
 
 const UNIT: &str = "si:m";
 /// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
@@ -37,6 +37,8 @@ pub(crate) struct Item {
     pub trial: Option<ResultRecord>,
     /// How far earlier steps displaced the measured surface at the point.
     pub displaced: Displacement,
+    /// The measured points beside it that are outside its tolerance; `None` where nobody looked.
+    pub outside: Option<Outside>,
 }
 pub(crate) struct Evaluated {
     pub run: RunId,
@@ -44,10 +46,42 @@ pub(crate) struct Evaluated {
     /// What happened to them before.
     pub traces: Vec<(Uuid, Trace)>,
     pub items: Vec<Item>,
+    pub exclusion_reason: Option<String>,
 }
 
 fn optional(v: Option<f64>) -> CValue {
     v.map_or(CValue::Null, CValue::Num)
+}
+
+fn outside(o: &Outside) -> CValue {
+    let worst =
+        o.worst.iter().map(|(id, i, d)| obj([("deviation", CValue::Num(*d)), ("point", text(&format!("{id}:{i}")))]));
+    obj([
+        ("count", CValue::Num(o.count as f64)),
+        ("excluded", CValue::Num(o.excluded as f64)),
+        ("worst", CValue::Arr(worst.collect())),
+    ])
+}
+
+/// The points a user leaves out: `element:index` or `element:first-last`, separated by commas.
+fn exclusions(a: &Args<'_>) -> Result<Vec<Excluded>> {
+    let wrong = || Error::Parameter("excluded");
+    if a.has("excluded") != a.has("exclusion_reason") {
+        return Err(wrong());
+    }
+    if !a.has("excluded") {
+        return Ok(Vec::new());
+    }
+    if a.string("exclusion_reason")?.trim().is_empty() {
+        return Err(Error::Parameter("exclusion_reason"));
+    }
+    let one = |s: &str| {
+        let (element, range) = s.trim().split_once(':').ok_or_else(wrong)?;
+        let (first, last) = range.split_once('-').unwrap_or((range, range));
+        let index = |s: &str| s.parse::<u64>().map_err(|_| wrong());
+        Ok(Excluded { element: Uuid::parse(element).map_err(|_| wrong())?, first: index(first)?, last: index(last)? })
+    };
+    a.string("excluded")?.split(',').map(one).collect()
 }
 
 impl Item {
@@ -72,6 +106,7 @@ impl Item {
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
         row.extend(self.displacement());
+        row.insert("points_outside".into(), self.outside.as_ref().map_or(CValue::Null, outside));
         row
     }
     /// The displacement used and where it was taken.
@@ -113,6 +148,10 @@ impl Evaluated {
             ("unit".to_owned(), text(UNIT)),
         ]);
         report.extend(named(&self.traces));
+        report.extend(unknown_history(&self.traces));
+        if let Some(reason) = &self.exclusion_reason {
+            report.insert("exclusion_reason".to_owned(), text(reason));
+        }
         let changed = NotDecidableReason::ShapeChanged.wire();
         let undecided = self.items.iter().filter(|i| i.reason.as_deref() == Some(changed)).count() as f64;
         let row = [
@@ -194,6 +233,7 @@ struct Value {
     sources: Vec<Uuid>,
     /// How far earlier steps displaced the surface there; `None` when only the whole is known.
     displaced: Option<Displacement>,
+    outside: Option<Outside>,
 }
 /// A position and a direction.
 type Place = ([f64; 3], [f64; 3]);
@@ -225,6 +265,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     digests: vec![q.digest],
                     sources: Vec::new(),
                     displaced: None,
+                    outside: None,
                 }
             }
             Source::Edge { comparison, digest, station: at, component } => {
@@ -242,6 +283,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     digests: vec![q.digest, *digest],
                     sources: vec![*comparison],
                     displaced: None,
+                    outside: None,
                 }
             }
             Source::Thickness { field, digest, point } => {
@@ -255,7 +297,14 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 let value = scalar.values.get(i).copied().filter(|_| valid && !limited);
                 inputs.push((*field, *digest));
                 let algorithm = f.provenance().definition.method().to_owned();
-                Value { value, algorithm, digests: vec![q.digest, *digest], sources: vec![*field], displaced: None }
+                Value {
+                    value,
+                    algorithm,
+                    digests: vec![q.digest, *digest],
+                    sources: vec![*field],
+                    displaced: None,
+                    outside: None,
+                }
             }
         });
     }
@@ -264,7 +313,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
         p.on_nominal(*nominal, places, point::ON_NOMINAL)?;
     }
     if probes.is_empty() {
-        if a.has("actual") || a.has("alignment") {
+        if a.has("actual") || a.has("alignment") || a.has("excluded") || a.has("exclusion_reason") {
             return Err(Error::Parameter("actual"));
         }
         inputs.sort();
@@ -278,6 +327,21 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
         let e = p.elements.get(&id).ok_or(Error::Parameter("actual"))?;
         read.push((id, e.digest()));
     }
+    // The measured points beside every place, by the nominal it is on.
+    let excluded = exclusions(a)?;
+    let mut around: BTreeMap<usize, Outside> = BTreeMap::new();
+    for nominal in placed.keys() {
+        let mut places = Vec::new();
+        for (i, probe, along) in probes.values().flatten() {
+            let Some(q) = asked.get(*i) else { continue };
+            if matches!(&q.point.source, Source::Surface { nominal: (id, _), .. } if id == nominal) {
+                places.push((*i, (*probe, Allowed { lower: q.point.lower, upper: q.point.upper, along: *along })));
+            }
+        }
+        let list: Vec<_> = places.iter().map(|p| p.1).collect();
+        let found = p.outside(actual, alignment, *nominal, &list, &excluded)?;
+        around.extend(places.iter().map(|p| p.0).zip(found));
+    }
     for (frame, group) in probes {
         let list: Vec<_> = group.iter().map(|g| g.1).collect();
         let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
@@ -288,6 +352,7 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 slot.digests.extend(read.iter().map(|r| r.1));
                 slot.sources.extend(read.iter().map(|r| r.0));
                 slot.displaced = Some(displaced);
+                slot.outside = around.get_mut(&i).map(std::mem::take);
             }
         }
     }
@@ -339,6 +404,11 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             if !before.is_empty() {
                 bytes.extend(hash(&canonical(&CValue::Obj(before.into_iter().collect()))?).to_bytes());
             }
+            if a.has("excluded") {
+                bytes.extend(a.string("excluded")?.as_bytes());
+                bytes.push(0);
+                bytes.extend(a.string("exclusion_reason")?.as_bytes());
+            }
             let digest = hash(&bytes);
             format!("scan-{}", digest.as_str().trim_start_matches("sha256:"))
         }
@@ -346,7 +416,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let run = RunId::parse(&run)?;
     let mut items = Vec::new();
     for ((q, chain), read) in asked.into_iter().zip(resolved).zip(values) {
-        let Value { value, algorithm, mut digests, sources, displaced } = read;
+        let Value { value, algorithm, mut digests, sources, displaced, outside } = read;
         let mut item = Item {
             char: q.id.clone(),
             element: q.element,
@@ -357,6 +427,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             reason: Some("no_match".into()),
             trial: None,
             displaced: displaced.unwrap_or_default(),
+            outside,
         };
         let Some(value) = value else {
             items.push(item);
@@ -381,6 +452,13 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let displaced = displaced.unwrap_or(Displacement { metres: whole * sides, whole_mesh: whole > 0. });
         item.displaced = displaced;
         let mut known = named(&before);
+        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded > 0);
+        if let Some(o) = beside {
+            known.push(("points_outside".into(), self::outside(o)));
+            if let Ok(reason) = a.string("exclusion_reason") {
+                known.push(("exclusion_reason".into(), text(reason)));
+            }
+        }
         if !known.is_empty() {
             known.extend(item.displacement());
             digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
@@ -419,6 +497,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                         doubt = Some(NotDecidableReason::ShapeChanged);
                     } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
                         doubt = Some(NotDecidableReason::DoubtfulRegistration);
+                    } else if decision.outcome() == Outcome::Conforms && beside.is_some_and(|o| o.count > 0) {
+                        doubt = Some(NotDecidableReason::PointsOutsideTolerance);
                     }
                 }
                 doubt.is_none().then_some(decision)
@@ -451,5 +531,6 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         item.trial = Some(trial);
         items.push(item);
     }
-    Ok(Evaluated { run, inputs, traces, items })
+    let exclusion_reason = a.string("exclusion_reason").ok().map(str::to_owned);
+    Ok(Evaluated { run, inputs, traces, items, exclusion_reason })
 }
