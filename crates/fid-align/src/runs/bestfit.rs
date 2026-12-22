@@ -1,0 +1,303 @@
+//! `align.run_bestfit@1` (ALN.BFIT.ICP.CMD): surface best-fit of measured points to a mesh or a CAD body.
+//!
+//! The run is [`fid_align_solve::bestfit()`] from the pose of the parent alignment. What it ran with is in
+//! the member `record` of the result and of the journal event: the scope with its selector and set digests
+//! (ALN.BFIT.LOCAL), the metric, the locks and their frame, the digest of the weights, the outlier
+//! policy with the digest of the excluded points, the stopping criteria and why the run stopped. A run that
+//! does not converge gives an alignment with status `not_converged` and the best pose it saw.
+
+use super::{locks, number, relative, rigid, stop_criteria, value_digest, Call, Solved};
+use crate::{
+    element::{id_value, obj},
+    rps_run::Sources,
+    scope::{resolve_scope, BestfitScope, ResolvedScope, ScopeSide, ScopeView, Selector},
+    workspace::{arr, field, id, invalid, string, text, EditError, Fields, R},
+    AlignmentStatus, ElementRef, ParamSet,
+};
+use fid_align_solve::{
+    bestfit, validate, BestfitOutput, BestfitParams, CadReference, FitStatus, FrameContext, Metric, Reference,
+    StopCriteria, Threshold, WeightSpec,
+};
+use fid_canon::CValue as V;
+use fid_filter::policy::{OutlierPolicy, PolicySpec, ScaleEstimator, Side, DEFAULT_MAX_EXCLUDED_FRACTION};
+use fid_fit::contract::Primitive;
+use fid_geo_dist::{FaceSetTarget, MeshTarget, SignTarget};
+use fid_geo_frame::FrameId;
+use fid_geo_sel::{Domain, Selection};
+use fid_geo_types::{FrameRef, GeometryElement};
+use fid_uuid::Uuid;
+use std::sync::atomic::AtomicBool;
+
+/// Registry command ID of the surface best-fit.
+pub const BESTFIT_CMD: &str = "align.run_bestfit@1";
+/// Largest fraction of the points an outlier rule may exclude when the call does not say.
+pub const POLICY_FRACTION: f64 = DEFAULT_MAX_EXCLUDED_FRACTION;
+const PARAMS: [&str; 20] = [
+    "measured",
+    "reference",
+    "scope",
+    "measured_selection",
+    "reference_selection",
+    "metric",
+    "dof_locks",
+    "lock_frame",
+    "weights",
+    "outlier_gate",
+    "outlier_sigma",
+    "outlier_robust",
+    "max_excluded_fraction",
+    "max_iterations",
+    "translation_tol",
+    "rotation_tol",
+    "objective_rel_tol",
+    "divergence_window",
+    "max_corr_distance",
+    "parent",
+];
+/// Most worker threads of the correspondence search. The result does not depend on their number.
+const MAX_WORKERS: usize = 16;
+
+fn refused(code: &str, message: &str) -> EditError {
+    EditError::with(code, text(message))
+}
+
+fn entity(id: Uuid) -> fid_geo_sel::EntityId {
+    fid_geo_sel::EntityId::from_bytes(*id.as_bytes())
+}
+
+/// The document view of the scope resolution. Stored selections and queries over CAD are not available.
+struct View<'a> {
+    measured: (Uuid, &'a GeometryElement),
+    reference: Option<(Uuid, &'a GeometryElement, Option<u64>)>,
+}
+impl ScopeView for View<'_> {
+    fn measured(&self) -> ScopeSide<'_> {
+        ScopeSide { id: entity(self.measured.0), element: self.measured.1, topology_count: None }
+    }
+    fn reference(&self) -> Option<ScopeSide<'_>> {
+        self.reference.map(|(id, element, topology_count)| ScopeSide { id: entity(id), element, topology_count })
+    }
+    fn selection(&self, _: fid_geo_sel::EntityId) -> Option<&Selection> {
+        None
+    }
+}
+
+fn indices(p: &Fields, key: &str) -> R<Vec<u64>> {
+    let Some(v) = p.get(key) else { return Ok(Vec::new()) };
+    arr(v)?
+        .iter()
+        .map(|v| match v {
+            V::Num(x) if x.fract() == 0.0 && (0.0..=9e15).contains(x) => Ok(*x as u64),
+            _ => Err(refused("invalid_params", key)),
+        })
+        .collect()
+}
+
+fn scope_of(call: &Call<'_>, measured: (Uuid, &GeometryElement), reference: Uuid) -> R<ResolvedScope> {
+    let fail = |e: crate::ScopeError| refused(e.code(), &e.to_string());
+    let bad = |e: fid_geo_sel::SelError| refused("selector_invalid", e.code());
+    let (points, patches) = (indices(call.p, "measured_selection")?, indices(call.p, "reference_selection")?);
+    let named = call.p.contains_key("measured_selection") || call.p.contains_key("reference_selection");
+    match call.p.get("scope").map(string).transpose()?.unwrap_or(if named { "local" } else { "global" }) {
+        "global" if !named => resolve_scope(&View { measured, reference: None }, &BestfitScope::Global).map_err(fail),
+        "local" => {
+            let mut scope = (Vec::new(), Vec::new());
+            if points.is_empty() {
+                // A restriction of the reference alone leaves every measured point in.
+                let all = call.sources.points.get(&measured.0).map_or(0, |c| c.points.len());
+                let whole = fid_geo_sel::IndexSet::from_ranges(Domain::Points, &[(0, all)], all).map_err(bad)?;
+                if call.p.contains_key("measured_selection") {
+                    return Err(refused("empty_local_scope", "measured"));
+                }
+                scope.0.push(Selector::Indices(whole));
+            } else {
+                scope.0.push(Selector::indices(Domain::Points, &points).map_err(bad)?);
+            }
+            let (element, faces) = if let Some(cad) = call.sources.bodies.get(&reference) {
+                if !patches.is_empty() {
+                    scope.1.push(Selector::cad_faces(&patches).map_err(bad)?);
+                }
+                // Only the identity of the body counts here, not its extent.
+                let extent = fid_geo_types::Aabb::new([0.0; 3], [0.0; 3]).map_err(crate::workspace::graph)?;
+                let handle = fid_geo_types::CadBodyRef::new(cad.frame, *reference.as_bytes(), cad.digest, extent);
+                (GeometryElement::CadBody(handle), Some(cad.body.faces().len() as u64))
+            } else {
+                let surface = call.sources.surfaces.as_ref().and_then(|s| s.get(&reference)).ok_or_else(invalid)?;
+                if !patches.is_empty() {
+                    scope.1.push(Selector::indices(Domain::Triangles, &patches).map_err(bad)?);
+                }
+                (GeometryElement::Mesh(surface.mesh.clone()), None)
+            };
+            let view = View { measured, reference: Some((reference, &element, faces)) };
+            resolve_scope(&view, &BestfitScope::Local { measured: scope.0, reference: scope.1 }).map_err(fail)
+        }
+        _ => Err(refused("invalid_params", "scope")),
+    }
+}
+
+/// The outlier rule of a call: at most one of a gate, an n-sigma and a robust rule.
+fn outlier(p: &Fields) -> R<Option<PolicySpec>> {
+    let rules = [
+        number(p, "outlier_gate")?.map(|max_distance_m| OutlierPolicy::NominalGate { max_distance_m }),
+        number(p, "outlier_sigma")?.map(|k| OutlierPolicy::NSigma { k, side: Side::Both }),
+        number(p, "outlier_robust")?.map(|k| OutlierPolicy::RobustScale {
+            k,
+            scale: ScaleEstimator::Mad,
+            side: Side::Both,
+        }),
+    ];
+    let mut rules = rules.into_iter().flatten();
+    let fraction = number(p, "max_excluded_fraction")?;
+    let Some(policy) = rules.next() else {
+        return if fraction.is_some() { Err(refused("invalid_params", "max_excluded_fraction")) } else { Ok(None) };
+    };
+    if rules.next().is_some() {
+        return Err(refused("invalid_params", "more than one outlier rule"));
+    }
+    Ok(Some(PolicySpec {
+        policy,
+        max_excluded_fraction: fraction.unwrap_or(POLICY_FRACTION),
+        // The fit is of a pose, not of a primitive. The loop guards the rows that remain on its own.
+        target: Primitive::Plane,
+    }))
+}
+
+fn with_reference<T>(sources: &Sources, key: Uuid, run: impl FnOnce(Reference<'_, '_, '_>, FrameRef) -> R<T>) -> R<T> {
+    if let Some(cad) = sources.bodies.get(&key) {
+        let faces: Vec<_> = cad
+            .body
+            .faces()
+            .iter()
+            .filter_map(|f| match cad.body.lookup(f.id()) {
+                Some(fid_geo_cad::EntityIx::Face(ix)) => Some(ix),
+                _ => None,
+            })
+            .collect();
+        let set = FaceSetTarget::new(&cad.body, cad.frame, &faces)
+            .map_err(|e| refused("unsupported_reference", &e.to_string()))?;
+        let target = CadReference::new(&set).map_err(|e| refused(e.code(), &e.to_string()))?;
+        return run(Reference::Cad(&target), cad.frame);
+    }
+    let surface = sources.surfaces.as_ref().and_then(|s| s.get(&key)).ok_or_else(invalid)?;
+    let mesh =
+        MeshTarget::new(&surface.mesh, &surface.bvh).map_err(|e| refused("unsupported_reference", &e.to_string()))?;
+    let target = SignTarget::new(mesh).map_err(|e| refused("unsupported_reference", &e.to_string()))?;
+    run(Reference::Mesh(&target), surface.frame)
+}
+
+fn record(call: &Call<'_>, scope: &ResolvedScope, stop: &StopCriteria, out: &BestfitOutput, digests: [V; 2]) -> V {
+    let digest = |d: Option<fid_types::Digest>| d.map_or(V::Null, |d| text(d.as_str()));
+    let [locks, weights] = digests;
+    let exclusion = out.exclusion().map_or(V::Null, |e| {
+        obj([
+            ("policy", text(e.algorithm())),
+            ("parameters_hex", text(&e.params().iter().map(|b| format!("{b:02x}")).collect::<String>())),
+            ("excluded_digest", text(e.excluded_digest().as_str())),
+            ("n_excluded", V::Num(e.n_excluded() as f64)),
+        ])
+    });
+    obj([
+        ("scope", text(if scope.is_global() { "global" } else { "local" })),
+        ("selector_digest", text(scope.selector_digest().as_str())),
+        ("measured_set_digest", text(scope.measured_digest().as_str())),
+        ("reference_set_digest", digest(scope.reference_digest())),
+        ("metric", call.p.get("metric").cloned().unwrap_or(V::Null)),
+        ("locks", call.p.get("dof_locks").cloned().unwrap_or_else(|| V::Arr(Vec::new()))),
+        ("lock_frame", call.p.get("lock_frame").cloned().unwrap_or(V::Null)),
+        ("locks_digest", locks),
+        ("weights_digest", weights),
+        ("outlier", exclusion),
+        ("stop_criteria", super::stop_value(stop)),
+        ("stop_reason", text(out.verdict().as_str())),
+        ("history_digest", text(out.history().digest().as_str())),
+    ])
+}
+
+pub(super) fn run(call: &Call<'_>) -> R<Solved> {
+    let p = call.p;
+    if let Some(k) = p.keys().find(|k| !PARAMS.contains(&k.as_str())) {
+        return Err(refused("invalid_params", k));
+    }
+    let metric = match p.get("metric").map(string).transpose()? {
+        Some("point_to_point") => Metric::PointToPoint,
+        Some("point_to_plane") => Metric::PointToPlane,
+        other => return Err(refused("invalid_metric", other.unwrap_or("missing"))),
+    };
+    let (measured, reference) = (id(field(p, "measured")?)?, id(field(p, "reference")?)?);
+    let missing = |k: Uuid| EditError::with("element_not_found", id_value(&k));
+    let cloud = call.sources.points.get(&measured).ok_or_else(|| missing(measured))?;
+    let known = crate::ElementLookup::digest_of(call.sources, &reference).ok_or_else(|| missing(reference))?;
+    let is_surface = call.sources.surfaces.as_ref().is_some_and(|s| s.contains_key(&reference));
+    if !is_surface && !call.sources.bodies.contains_key(&reference) {
+        return Err(EditError::with("unsupported_reference", id_value(&reference)));
+    }
+    if measured == reference {
+        return Err(refused("unsupported_reference", "the reference is the measured element"));
+    }
+    let locks = locks(p)?;
+    let stop = stop_criteria(p)?;
+    let outlier = outlier(p)?;
+    let element = GeometryElement::PointSet(cloud.points.clone());
+    let scope = scope_of(call, (measured, &element), reference)?;
+    let per_point = match p.get("weights") {
+        None => None,
+        Some(v) => Some(
+            arr(v)?
+                .iter()
+                .map(|w| if let V::Num(w) = w { Ok(*w) } else { Err(refused("invalid_weight", "not a number")) })
+                .collect::<R<Vec<f64>>>()?,
+        ),
+    };
+    let start = rigid(&call.place.start())?;
+    let (tree, lock_frame) = call.place.frames("locks")?;
+    let context = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let constraints = validate(
+        locks,
+        lock_frame,
+        &context,
+        &start,
+        &WeightSpec { per_point, per_region: Vec::new() },
+        cloud.points.len() as usize,
+    )
+    .map_err(|e| refused(e.code(), &e.to_string()))?;
+    let max_corr_distance = number(p, "max_corr_distance")?;
+    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(MAX_WORKERS);
+    let out = with_reference(call.sources, reference, |target, frame| {
+        let params = BestfitParams {
+            frame,
+            scope: scope.bestfit_scope(),
+            metric,
+            constraints: &constraints,
+            outlier,
+            stop,
+            max_corr_distance,
+            threads: workers,
+            cond_threshold: Threshold::default(),
+        };
+        bestfit(&cloud.points, target, &params, &AtomicBool::new(false)).map_err(|e| refused(e.code(), &e.to_string()))
+    })?;
+    let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
+    let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
+    let record = record(call, &scope, &stop, &out, digests);
+    let provisional = out.provisional().iter().map(|r| text(r.code())).collect();
+    let warnings = out.warnings().iter().map(|w| text(w.code())).collect();
+    let result = Fields::from([
+        ("stop_reason".into(), text(out.verdict().as_str())),
+        ("iterations".into(), V::Num(out.last_iteration() as f64)),
+        ("n_excluded".into(), V::Num(out.exclusion().map_or(0, |e| e.n_excluded()) as f64)),
+        ("record_digest".into(), text(value_digest(&record)?.as_str())),
+        ("record".into(), record),
+        ("warnings".into(), V::Arr(warnings)),
+        ("provisional".into(), V::Arr(provisional)),
+    ]);
+    Ok(Solved {
+        algorithm: out.algorithm_id(),
+        inputs: vec![ElementRef { id: measured, digest: cloud.digest }, ElementRef { id: reference, digest: known }],
+        params: ParamSet::new(),
+        local: relative(call.place.parent.as_ref(), pose)?,
+        status: if out.status() == FitStatus::Ok { AlignmentStatus::Ok } else { AlignmentStatus::NotConverged },
+        report: out.report().clone(),
+        diagnostics: Some(out.diagnostics().clone()),
+        result,
+    })
+}

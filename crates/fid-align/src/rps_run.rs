@@ -12,15 +12,17 @@ use crate::{
     PrincipalKind, Provenance, SolveStatus, SolverError, SolverOutput, SolverRegistry, Transform,
 };
 use fid_align_solve::{
+    rps321::RpsElement,
     rps_surface::{MeasuredSource, SurfaceParams, SurfaceProvider},
     rps_vector::*,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgesSet, ElementState};
+use fid_fit::contract::FittedFeature;
 use fid_geo_dist::{MeshTarget, SignTarget};
 use fid_geo_frame::Rigid;
 use fid_geo_index::PrimitiveBvh;
-use fid_geo_types::{FrameRef, Mesh};
+use fid_geo_types::{FrameRef, Mesh, PointSet};
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::{
@@ -45,8 +47,31 @@ pub struct Surface {
     pub bvh: PrimitiveBvh,
     pub frame: FrameRef,
 }
+/// The points of a measured element: a point set, a cloud, or the vertices of a mesh.
+pub struct Cloud {
+    pub digest: Digest,
+    pub points: PointSet,
+}
+/// A fitted or constructed feature.
+#[derive(Clone)]
+pub struct Feature {
+    pub digest: Digest,
+    pub feature: FittedFeature,
+    /// The largest distance from the feature's point to a point it was fitted to, metres.
+    pub extent: Option<f64>,
+}
+/// A CAD body with its topology.
+pub struct CadSource {
+    pub digest: Digest,
+    pub body: Box<fid_geo_cad::Body>,
+    pub frame: FrameRef,
+}
+/// The elements a command names, as they are in the project now or were when it ran.
 #[derive(Clone, Default)]
 pub struct Sources {
+    pub points: BTreeMap<Uuid, Arc<Cloud>>,
+    pub features: BTreeMap<Uuid, Feature>,
+    pub bodies: BTreeMap<Uuid, Arc<CadSource>>,
     pub hits: BTreeMap<Uuid, Hit>,
     /// None indicates a build without a surface provider. An empty map
     /// distinguishes a missing mesh from that case.
@@ -54,7 +79,60 @@ pub struct Sources {
 }
 impl crate::model::ElementLookup for Sources {
     fn digest_of(&self, key: &Uuid) -> Option<Digest> {
-        self.hits.get(key).map(|h| h.digest).or_else(|| self.surfaces.as_ref()?.get(key).map(|m| m.digest))
+        self.hits
+            .get(key)
+            .map(|h| h.digest)
+            .or_else(|| self.surfaces.as_ref()?.get(key).map(|m| m.digest))
+            .or_else(|| self.points.get(key).map(|c| c.digest))
+            .or_else(|| self.features.get(key).map(|f| f.digest))
+            .or_else(|| self.bodies.get(key).map(|b| b.digest))
+    }
+}
+impl Sources {
+    /// The only point of a one-point set.
+    fn single(&self, key: &Uuid) -> Option<(Digest, Option<Point>)> {
+        let cloud = self.points.get(key)?;
+        Some((cloud.digest, if cloud.points.len() == 1 { cloud.points.point(0) } else { None }))
+    }
+    /// A probed point: a hit with its nominal, or a one-point set, whose nominal the call must state.
+    fn touch(&self, key: &Uuid) -> Option<(Digest, Point, Option<&Hit>)> {
+        if let Some(h) = self.hits.get(key) {
+            return Some((h.digest, h.measured, Some(h)));
+        }
+        self.single(key).and_then(|(d, p)| Some((d, p?, None)))
+    }
+    /// What a classic 3-2-1 takes from an element: a feature or a one-point set.
+    pub(crate) fn rps_element(&self, key: &Uuid) -> Option<(Digest, Option<RpsElement>)> {
+        if let Some(f) = self.features.get(key) {
+            let element = match f.feature {
+                FittedFeature::Point { c } => Some(RpsElement::Point { position: c }),
+                FittedFeature::Line3 { p, d } => Some(RpsElement::Line { point: p, direction: d }),
+                FittedFeature::Plane { p, n } => Some(RpsElement::Plane { point: p, normal: n }),
+                FittedFeature::Circle3 { c, n, .. } => Some(RpsElement::Circle { center: c, normal: n }),
+                FittedFeature::Sphere { c, .. } => Some(RpsElement::Sphere { center: c }),
+                FittedFeature::Cylinder { p, d, .. } => Some(RpsElement::Cylinder { point: p, axis: d }),
+                FittedFeature::Cone { apex, d, .. } => Some(RpsElement::Cone { point: apex, axis: d }),
+                _ => None,
+            };
+            return Some((f.digest, element));
+        }
+        self.single(key).map(|(d, p)| (d, p.map(|position| RpsElement::Point { position })))
+    }
+    /// The one point that stands for an element: a fitted point or a centre, or a one-point set.
+    pub(crate) fn nominal_point(&self, key: &Uuid) -> Option<(Digest, Option<Point>)> {
+        if let Some(f) = self.features.get(key) {
+            let point = match f.feature {
+                FittedFeature::Point { c }
+                | FittedFeature::Circle3 { c, .. }
+                | FittedFeature::Sphere { c, .. }
+                | FittedFeature::Ellipse { c, .. }
+                | FittedFeature::Slot { c, .. }
+                | FittedFeature::Rectangle { c, .. } => Some(c),
+                _ => None,
+            };
+            return Some((f.digest, point));
+        }
+        self.single(key)
     }
 }
 enum Slot<'a, 'b> {
@@ -191,8 +269,8 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
             }
             (m.digest, None)
         } else {
-            let hit = sources.hits.get(&key).ok_or_else(|| miss(key))?;
-            (hit.digest, Some(hit))
+            let (digest, _, hit) = sources.touch(&key).ok_or_else(|| miss(key))?;
+            (digest, hit)
         };
         if seen.insert(key) {
             inputs.push(ElementRef { id: key, digest: source_digest })
@@ -228,7 +306,7 @@ fn prepare(cmd: &str, p: &Fields, sources: &Sources, parent: Transform) -> R<Pre
     let mut slots = vec![];
     for (pt, key) in points.iter().zip(keys) {
         slots.push(match pt.source {
-            SourceRef::Hit(_) => Slot::Hit(sources.hits.get(&key).ok_or_else(|| miss(key))?.measured),
+            SourceRef::Hit(_) => Slot::Hit(sources.touch(&key).ok_or_else(|| miss(key))?.1),
             SourceRef::Surface(_) => {
                 let (target, frame) = targets.get(&key).ok_or_else(|| miss(key))?;
                 let provider =
