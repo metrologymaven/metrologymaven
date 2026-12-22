@@ -12,6 +12,9 @@ enum Kind {
     Leaf,
 }
 
+/// The state of a list whose items are lines to read and not rows to choose from.
+pub(crate) const LINES: &str = "lines";
+
 fn kind(node: &UiNode) -> Kind {
     match node.role {
         UiRole::Table => Kind::Table,
@@ -128,7 +131,7 @@ impl Painter<'_> {
                     match pattern {
                         Pattern::Plain => {}
                         Pattern::Hatched => self.hatch(sample, slot),
-                        Pattern::Crossed => self.cross(sample, slot),
+                        Pattern::Crossed(tones) => self.cross(sample, tones.to_owned(), slot),
                         Pattern::NoData(second) => self.chequer(sample, *second, slot),
                     }
                     self.canvas.frame(sample, d.unit.max(1.), edge, slot);
@@ -152,12 +155,11 @@ impl Painter<'_> {
     }
 
     /// Crossed lines, as the 3D view draws them in every theme.
-    fn cross(&mut self, rect: Rect, clip: Rect) {
+    fn cross(&mut self, rect: Rect, [dark, light]: [Rgb8; 2], clip: Rect) {
         for y in 0..rect.h as u32 {
             for x in 0..rect.w as u32 {
-                let tone =
-                    fid_view::draw::outside_mark(x, y).map(|grey| if grey > 0.5 { "#ffffff" } else { "#000000" });
-                if let Some(ink) = tone.and_then(|t| Rgb8::parse_hex(t).ok()) {
+                if let Some(grey) = fid_view::draw::outside_mark(x, y) {
+                    let ink = if grey > 0.5 { light } else { dark };
                     self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
                 }
             }
@@ -210,6 +212,11 @@ impl Painter<'_> {
                     y += d.row;
                 }
                 y - at.y
+            }
+            // Lines to read, which take the height they need.
+            Kind::List if node.state_summary == LINES => {
+                let inner: Vec<&UiNode> = node.children.iter().collect();
+                self.stack(&inner, Rect { y: at.y - d.gap, ..at }, clip)
             }
             Kind::List => {
                 let mut y = at.y;

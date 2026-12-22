@@ -8,7 +8,7 @@ use fid_desktop::input::{Key, Mods};
 use fid_desktop::session::{pixels, Drag};
 use fid_desktop::view3d::View3d;
 use fid_render::frame::graph::WgpuSource;
-use fid_shell::{SelectMode, ThemeId, UiStyleToken};
+use fid_shell::{ElementState, SelectMode, ThemeId, UiStyleToken};
 use fid_store::OpenMode;
 
 #[test]
@@ -979,4 +979,87 @@ fn an_answer_that_is_too_long_is_not_called_whole() {
     assert_eq!((few.0, few.1), (true, false));
     let many = said(&mut session, 55);
     assert_eq!((many.1, many.2), (true, 501));
+}
+
+/// A deviation that was measured in an alignment which has changed since is not shown as a good one.
+#[test]
+fn a_deviation_in_an_outdated_alignment_says_so() {
+    let project = Project::new("outdated");
+    let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp");
+    let mut session = project.with_part(parts);
+    let before: Vec<String> = session.tree().shown().map(str::to_string).collect();
+    commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
+    let nominal = session.tree().shown().find(|id| !before.iter().any(|b| b == id)).unwrap().to_string();
+    let scan = points(&mut session, "Scan", sheet(8, |_, _| 0.));
+    let matrix = |session: &mut fid_desktop::Session, x: &str| {
+        let rows = ["1", "0", "0", x, "0", "1", "0", "0", "0", "0", "1", "0", "0", "0", "0", "1"];
+        let more = [("order", s("row_major")), ("length_unit", s("mm")), ("direction", s("data_to_reference"))];
+        let args = [&[("form", s("matrix4")), ("matrix", V::Arr(rows.map(s).to_vec()))][..], &more].concat();
+        commit(session, "align.set_matrix@1", &args)
+    };
+    let [first, second] = ["0", "5"].map(|x| matrix(&mut session, x));
+    let of = [("actual", s(&scan)), ("nominal", s(&nominal)), ("alignment", s(&first)), ("method", s("shortest"))];
+    let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
+    let field = commit(&mut session, "compare.surface_cad@1", &of);
+    let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    session.activate(&format!("viz.tree/{field}"));
+    let said = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let name = |id: &str| ax.get_str(id).map(|n| n.name.clone()).unwrap_or_default();
+        let state = session.tree().row(&field).unwrap().state;
+        let step = ax.iter().filter(|n| n.name.contains("Out of date") || n.name.contains("Outdated")).count();
+        let key = [name("viz.viewport/key_outdated"), name("viz.viewport/key_doubtful")];
+        (state, key, name("viz.details/alignment"), name("viz.details/doubts"), step)
+    };
+    let (state, key, alignment, doubts, _) = said(&mut session);
+    assert_eq!(state, ElementState::Current);
+    assert_eq!(key, ["", "Doubtful alignment, see Details"]);
+    assert_eq!(alignment, "Alignment: applied, and it still holds");
+    assert!(doubts.contains("it was typed in"), "{doubts}");
+
+    commit(&mut session, "align.set_parent@1", &[("alignment", s(&first)), ("parent", s(&second))]);
+    let (state, key, alignment, _, step) = said(&mut session);
+    assert_eq!(state, ElementState::Outdated);
+    assert_eq!(key[0], "Out of date: compare again");
+    assert_eq!(alignment, "Alignment: applied, but it has changed since. Compare again");
+    assert!(step >= 2, "the row, the key and the step of the workflow: {step}");
+    // Undone, it holds again.
+    commit(&mut session, "journal.undo@1", &[]);
+    assert_eq!(said(&mut session).0, ElementState::Current);
+}
+
+/// What does not fit into a panel is read with the keys.
+#[test]
+fn the_details_scroll_by_keys() {
+    let (_project, mut session) = project_with_map("keys-scroll");
+    let mut view = View3d::cpu();
+    let size = [900, 600];
+    let row = session.tree().shown().next().unwrap().to_string();
+    session.activate(&format!("viz.tree/{row}"));
+    let shown = still(&mut session, &mut view, size);
+    let button = "viz.details/element".to_string();
+    assert!(session.ax_tree(&shown.frame).unwrap().focusable_order().iter().any(|w| w.as_str() == button));
+    let mut top = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut view, size);
+        // Scrolled away, it has no place any more.
+        shown.frame.bounds.iter().find(|(w, _)| w.as_str() == button).map_or(f32::MIN, |(_, r)| r.y)
+    };
+    let start = top(&mut session);
+    // Tab leads into the panel.
+    for _ in 0..200 {
+        if session.focused_widget() == Some(button.as_str()) {
+            break;
+        }
+        session.key(Key::Tab, Mods::default());
+    }
+    assert_eq!(session.focused_widget(), Some(button.as_str()));
+    assert!(session.key(Key::Down, Mods::default()));
+    let one = top(&mut session);
+    session.key(Key::End, Mods::default());
+    let end = top(&mut session);
+    assert!(start > one && one > end, "{start} {one} {end}");
+    session.key(Key::Home, Mods::default());
+    assert_eq!(top(&mut session), start);
 }

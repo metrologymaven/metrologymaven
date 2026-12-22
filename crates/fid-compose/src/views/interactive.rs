@@ -1,6 +1,7 @@
 //! Resolve each viewport at its bound journal head. R1 picking uses a fresh
 //! ID table and frame so neither undo nor an earlier view can leave stale IDs.
 use super::*;
+use crate::inspection::align::Poses;
 use fid_geo_cmd::{geometry::bus::GeometryHost, TreeEntry};
 use fid_geo_types::GeometryElement;
 use fid_journal_cmd::BranchSource;
@@ -33,7 +34,7 @@ mod display;
 mod document;
 mod extreme;
 mod points;
-pub use colour::{KeyRow, Made, MappedField};
+pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
 
@@ -46,6 +47,7 @@ struct Interactive {
     branches: Arc<dyn BranchSource>,
     geometry: Arc<dyn GeometryHost>,
     scan: Option<Arc<crate::scan::Host>>,
+    poses: Arc<Poses>,
 }
 fn view_state(store: &Store, p: &CValue) -> Result<(String, ViewState), BusError> {
     let CValue::Obj(o) = p else { return Err(invalid("InvalidParams")) };
@@ -195,6 +197,9 @@ impl Interactive {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, ctx)?;
             colours.made = colour::made(&snapshot.project);
+            colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
+                self.poses.states(state, ctx)
+            })?;
             for (id, e) in snapshot.project.elements {
                 let element = match e {
                     Element::Cloud(c) => GeometryElement::PointCloud(std::sync::Arc::unwrap_or_clone(c.data)),
@@ -387,6 +392,7 @@ impl Handler for Interactive {
     }
 }
 fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::CommandDef>) -> Result<(), BusError> {
+    let poses = Arc::new(Poses::of(parts));
     for def in defs {
         let tool = def.id.to_string().replace('.', "_");
         set.register(
@@ -400,6 +406,7 @@ fn install(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<fid_registry::C
                 branches: parts.branches.clone(),
                 geometry: parts.geometry.clone(),
                 scan: parts.scan.clone(),
+                poses: Arc::clone(&poses),
             }),
         )?;
     }

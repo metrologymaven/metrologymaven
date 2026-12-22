@@ -1,6 +1,7 @@
 //! The panel `viz.details` (D-069): what the selected element is and how it was made, with the
 //! identifiers that the other panels leave out, and the provenance of the open project.
 use crate::names::{kind, say};
+use crate::paint::LINES;
 use crate::session::lock;
 use crate::DesktopError;
 use fid_canon::CValue;
@@ -91,7 +92,8 @@ pub(crate) fn panel(shown: Arc<Mutex<Shown>>, status: Arc<Mutex<StatusBar>>) -> 
             ui.heading("title", title.clone(), None);
             let shown = lock(&shown);
             match &shown.selected {
-                Some(selected) => element(ui, selected),
+                // One list, so that Tab leads here and the arrow keys then scroll the panel.
+                Some(selected) => ui.ax_list("element", title.clone(), LINES, |ui| element(ui, selected)),
                 None => ui.text("none", none.clone(), UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised),
             }
             if let Some((name, whole)) = &shown.answer {

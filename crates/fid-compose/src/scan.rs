@@ -755,6 +755,15 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
 }
 
+/// What each result says about the alignment that it was evaluated in, as it was recorded.
+pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
+    let of = |body: &V| {
+        let record = member(body, "alignment").cloned();
+        evaluated_in(body).into_iter().filter_map(move |(result, _)| Some((result, record.clone()?)))
+    };
+    view.project_events().iter().flat_map(|(_, e)| of(e.body()).collect::<Vec<_>>()).collect()
+}
+
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
 fn deleted_with(body: &V) -> Vec<Uuid> {
     let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));

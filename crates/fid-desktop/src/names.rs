@@ -23,6 +23,17 @@ fn what(made: &Made) -> &'static str {
     }
 }
 
+/// The message for a doubt about an alignment. The code itself is never shown.
+pub(crate) fn doubt(code: &str) -> &'static str {
+    match code {
+        "coarse_alignment" => "desktop.doubt.coarse",
+        "poor_fit" => "desktop.doubt.poor_fit",
+        "actual_not_an_input" => "desktop.doubt.other_scan",
+        "alignment_without_inputs" => "desktop.doubt.no_scan",
+        _ => "desktop.doubt.other",
+    }
+}
+
 /// The message with the name of a type.
 pub(crate) fn kind(kind: &str) -> &'static str {
     match kind {
@@ -82,7 +93,9 @@ pub(crate) fn with_made(
         };
         // The project does not follow it, but it is no better than what it was made from.
         let sound = |f: &String| states.get(f).is_none_or(|s| *s == ElementState::Current);
-        let state = if from.iter().all(sound) { ElementState::Current } else { ElementState::Outdated };
+        // Nor is a comparison whose alignment has changed since.
+        let placed = m.alignment.as_ref().is_none_or(|a| a.current != Some(false));
+        let state = if placed && from.iter().all(sound) { ElementState::Current } else { ElementState::Outdated };
         states.insert(id.clone(), state);
         start.insert(id.clone(), parent.clone().unwrap_or_else(|| id.clone()));
         labels.insert(id.clone(), label);

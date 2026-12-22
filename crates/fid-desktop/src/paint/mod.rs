@@ -12,6 +12,7 @@ mod table;
 
 pub use canvas::{Canvas, Rect};
 pub use font::{Face, Fonts};
+pub(crate) use node::LINES;
 
 use crate::DesktopError;
 use fid_shell::{DockTree, PanelId, Rgb8, SplitAxis, ThemeTokens, UiNode, UiStyleToken};
@@ -88,8 +89,8 @@ pub enum Pattern {
     Hatched,
     /// Chequered with this second colour.
     NoData(Rgb8),
-    /// Outside the tolerance limits.
-    Crossed,
+    /// Outside the tolerance limits: crossed lines, dark with a light edge.
+    Crossed([Rgb8; 2]),
 }
 
 /// The content of one panel.

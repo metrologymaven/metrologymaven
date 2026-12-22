@@ -1,7 +1,8 @@
 //! Keys, without the names of a windowing library.
+use crate::details::DETAILS_PANEL_ID;
 use crate::session::{Drag, Session};
 use fid_canon::CValue;
-use fid_shell::{SelectMode, TreeStep, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID};
+use fid_shell::{SelectMode, TreeStep, PROBLEMS_PANEL_ID, RESULTS_PANEL_ID, TREE_PANEL_ID, WHY_PANEL_ID};
 use fid_view::nav::StdView;
 use std::collections::BTreeMap;
 
@@ -61,9 +62,38 @@ impl Session {
         }
         match self.focused_panel().as_deref() {
             Some(TREE_PANEL_ID) => self.tree_key(key, mods),
-            Some(RESULTS_PANEL_ID | PROBLEMS_PANEL_ID) if key != Key::Enter => false,
+            Some(panel) if key != Key::Enter && Self::has_lines(panel) => self.scroll_key(panel, key),
+            // A press beside every widget of a panel gives the panel the focus.
+            None => match self.pressed_panel().filter(|p| Self::has_lines(p)) {
+                Some(panel) if self.scroll_key(&panel, key) => true,
+                _ => self.view_key(key),
+            },
             _ => self.view_key(key),
         }
+    }
+
+    /// Whether a panel holds lines to read, which can be more than fit.
+    fn has_lines(panel: &str) -> bool {
+        [RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
+    }
+
+    fn scroll_key(&mut self, panel: &str, key: Key) -> bool {
+        const PAGE: f32 = 8.;
+        // Further than any panel is long; painting brings it back to the end.
+        const ALL: f32 = 100_000.;
+        let lines = match key {
+            Key::Up => [0., 1.],
+            Key::Down => [0., -1.],
+            Key::PageUp => [0., PAGE],
+            Key::PageDown => [0., -PAGE],
+            Key::Home => [0., ALL],
+            Key::End => [0., -ALL],
+            Key::Left => [1., 0.],
+            Key::Right => [-1., 0.],
+            _ => return false,
+        };
+        self.scroll_panel(panel, lines);
+        true
     }
 
     fn shortcut(&mut self, key: Key, mods: Mods) -> bool {

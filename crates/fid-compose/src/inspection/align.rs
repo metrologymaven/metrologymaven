@@ -299,9 +299,18 @@ impl Poses {
         ctx: &HandlerCtx,
         result: Uuid,
     ) -> Result<Option<&'static str>, HandlerError> {
+        Ok(self.states(view, ctx)?.remove(&result))
+    }
+
+    /// The same for every result that was evaluated in an alignment.
+    pub(crate) fn states(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+    ) -> Result<BTreeMap<Uuid, &'static str>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
         self.0.outdated(view, &mut ws)?;
-        Ok(ws.states.get(&result).map(|s| s.as_str()))
+        Ok(ws.states.iter().map(|(id, s)| (*id, s.as_str())).collect())
     }
 }
 

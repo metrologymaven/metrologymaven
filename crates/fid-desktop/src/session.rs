@@ -70,6 +70,8 @@ struct ViewportChrome {
     reference: Option<bool>,
     /// Why the scene cannot be drawn.
     fault: Option<String>,
+    /// The deviation whose place cannot be seen from any direction.
+    hidden: Option<String>,
     /// The last refresh failed: the panels show the project as it was before.
     stale: bool,
     /// The deviation fields whose colours are shown.
@@ -101,6 +103,9 @@ struct Key3d {
     limits: Option<[Option<String>; 2]>,
     /// How many of all samples are outside the limits, when there are any.
     outside: Option<[u64; 2]>,
+    /// The alignment of the comparison has changed since, and whether there were doubts about it.
+    outdated: bool,
+    doubtful: bool,
     /// The highest and the lowest deviation as text, and their places.
     extremes: Vec<(String, Extreme)>,
 }
@@ -181,6 +186,10 @@ struct ViewportText {
     key: [MessageId; 8],
     /// No tolerance, a tolerance, and how a triangle is coloured.
     limits: [MessageId; 3],
+    /// A place that nothing shows.
+    hidden: MessageId,
+    /// A comparison that is out of date, and one in a doubtful alignment.
+    doubt: [MessageId; 2],
     /// The count outside the limits, the highest and the lowest deviation.
     worst: [MessageId; 3],
 }
@@ -217,6 +226,8 @@ pub struct Session {
     /// The size of the viewport in the last painted frame, in physical pixels.
     viewport: [u32; 2],
     scroll: BTreeMap<PanelId, [f32; 2]>,
+    /// The scale of the last painting.
+    scale: f32,
     focus: Option<WidgetId>,
     /// The widgets of the last accessibility tree that take the focus, in order.
     focusable: Vec<WidgetId>,
@@ -360,6 +371,7 @@ impl Session {
             camera: CameraController::new(camera),
             viewport: [1280, 720],
             scroll: BTreeMap::new(),
+            scale: 1.,
             focus: None,
             focusable: Vec::new(),
             commands: BTreeMap::new(),
@@ -663,6 +675,8 @@ impl Session {
                 let surface = self.scene.meshes.iter().any(|m| m.entity == f.element);
                 let (element, field) = (f.element.to_string(), f.field.to_string());
                 let (scan, name) = Default::default();
+                let made = self.frame.iter().flat_map(|w| w.made.iter()).rfind(|m| m.element == f.field);
+                let applied = made.and_then(|m| m.alignment.as_ref());
                 keys.push(Key3d {
                     element,
                     field,
@@ -673,7 +687,10 @@ impl Session {
                     no_data: f.no_data,
                     surface,
                     limits,
-                    outside: f.outside.map(|n| [n, f.samples]),
+                    outdated: applied.is_some_and(|a| a.current == Some(false)),
+                    doubtful: applied.and_then(|a| a.warnings.as_ref()).is_some_and(|w| !w.is_empty()),
+                    // A point without a value is neither inside nor outside.
+                    outside: f.outside.map(|n| [n, f.samples.saturating_sub(f.no_data)]),
                     extremes: f.extremes.iter().filter_map(|e| Some((f.text(e.value).ok()?, e.clone()))).collect(),
                 });
             }
@@ -681,6 +698,9 @@ impl Session {
         // A ring stays only on a place that a key still names.
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
         self.mark = self.mark.filter(named);
+        if chrome.keys != keys {
+            chrome.hidden = None;
+        }
         chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
@@ -935,14 +955,20 @@ impl Session {
             let chrome = lock(&self.chrome);
             let of = |(k, key): (usize, &Key3d)| {
                 let at = EXTREMES.iter().position(|e| button == format!("{}{e}", key_id(k)))?;
-                key.extremes.get(at).map(|(_, e)| e.clone())
+                key.extremes.get(at).cloned()
             };
             chrome.keys.iter().enumerate().find_map(of)
         };
-        let (Some(place), Some(bounds)) = (place, self.bounds()) else { return };
+        let (Some((value, place)), Some(bounds)) = (place, self.bounds()) else { return };
         let (now, view_port) = (self.camera.live, self.view_port());
         let towards = unit(sub(now.eye_m, now.target_m));
         let from = worst::eye_direction(&self.scene, place.at, place.facing, towards, bounds.radius_m);
+        // A ring on what lies before the place would name the wrong one.
+        lock(&self.chrome).hidden = from.is_none().then_some(value);
+        let Some(from) = from else {
+            self.mark = None;
+            return;
+        };
         // The present view, seen from there: the up direction is Z, or Y when the eye looks along Z.
         let up = if from == towards {
             now.up
@@ -962,15 +988,19 @@ impl Session {
         self.mark = Some(place.at);
     }
 
-    pub fn fit(&mut self) {
+    fn unmark(&mut self) {
         self.mark = None;
+        lock(&self.chrome).hidden = None;
+    }
+    pub fn fit(&mut self) {
+        self.unmark();
         if let Some(bounds) = self.bounds() {
             self.camera.fit_bounds(bounds, self.view_port(), false);
             self.fill_view();
         }
     }
     pub fn look_along(&mut self, view: StdView) {
-        self.mark = None;
+        self.unmark();
         let (tree, world) = (FrameTree::new(), None::<FrameId>);
         self.camera.apply_std_view(view, &tree, world, self.bounds(), self.view_port(), false);
         self.fill_view();
@@ -1111,6 +1141,7 @@ impl Session {
     /// Paints the window at a size and a scale. Panels that scroll by rows get as many rows as
     /// fit, so a second pass runs when the number changes.
     pub fn paint(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
+        self.scale = scale;
         self.fill_details();
         let mut frame = self.paint_once(fonts, size, scale)?;
         // A coloured surface without its key can be misread, so the window says that it is missing.
@@ -1210,14 +1241,30 @@ impl Session {
                 lines.push(("missing", say("desktop.details.no_map", &Args::new())));
             }
         }
-        lines.push(match made.and_then(|m| m.alignment.clone()) {
-            Some(id) => {
+        match made.and_then(|m| m.alignment.as_ref()) {
+            Some(applied) => {
                 // The tree lists no alignments yet; the line with the inputs has the identifier.
-                let name = tree.label(&id).unwrap_or_else(|| say("desktop.details.alignment_unnamed", &Args::new()));
-                ("alignment", say("desktop.details.alignment_unknown", &Args::new().with_text("name", name)))
+                let unnamed = || say("desktop.details.alignment_unnamed", &Args::new());
+                let args = Args::new().with_text("name", tree.label(&applied.id).unwrap_or_else(unnamed));
+                let id = match applied.current {
+                    Some(true) => "desktop.details.alignment_current",
+                    Some(false) => "desktop.details.alignment_outdated",
+                    None => "desktop.details.alignment_unknown",
+                };
+                lines.push(("alignment", say(id, &args)));
+                let doubts = match applied.warnings.as_deref() {
+                    None => say("desktop.doubt.unknown", &Args::new()),
+                    Some([]) => say("desktop.doubt.none", &Args::new()),
+                    Some(all) => {
+                        // The same words for two codes are said once.
+                        let words: BTreeSet<_> = all.iter().map(|w| say(names::doubt(w), &Args::new())).collect();
+                        words.into_iter().collect::<Vec<_>>().join("; ")
+                    }
+                };
+                lines.push(("doubts", doubts));
             }
-            None => ("alignment", say("desktop.details.no_alignment", &Args::new())),
-        });
+            None => lines.push(("alignment", say("desktop.details.no_alignment", &Args::new()))),
+        }
         lines.push(("decision", say("desktop.details.no_decision", &Args::new())));
         lines
     }
@@ -1302,9 +1349,9 @@ impl Session {
                         samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
                     }
                     // The mark lies over any band, so its sample has the background of the map.
-                    samples.extend(
-                        hex(MAP_BACKGROUND).map(|c| (format!("viz.viewport/{id}_outside"), (c, Pattern::Crossed))),
-                    );
+                    if let [Some(ground), Some(dark), Some(light)] = [MAP_BACKGROUND, [0; 3], [255; 3]].map(hex) {
+                        samples.insert(format!("viz.viewport/{id}_outside"), (ground, Pattern::Crossed([dark, light])));
+                    }
                     if let [Some(first), Some(second)] = NO_DATA_COLOURS.map(hex) {
                         samples.insert(format!("viz.viewport/{id}_no_data"), (first, Pattern::NoData(second)));
                     }
@@ -1356,7 +1403,13 @@ impl Session {
 
     /// Scrolls the panel at a point by text lines.
     pub fn scroll(&mut self, frame: &Frame, x: f32, y: f32, lines: [f32; 2], scale: f32) {
-        let Some(id) = frame.panel_at(x, y).cloned() else { return };
+        self.scale = scale;
+        if let Some(id) = frame.panel_at(x, y) {
+            self.scroll_panel(id.as_str(), lines);
+        }
+    }
+    pub(crate) fn scroll_panel(&mut self, panel: &str, lines: [f32; 2]) {
+        let Ok(id) = PanelId::parse(panel) else { return };
         let rows = |offset: usize| {
             let step = (lines[1].abs().round() as usize).max(usize::from(lines[1] != 0.));
             if lines[1] < 0. {
@@ -1383,7 +1436,7 @@ impl Session {
             }
             _ => {}
         }
-        let step = self.row_height(scale);
+        let step = self.row_height(self.scale);
         let at = self.scroll.entry(id.clone()).or_default();
         at[0] = (at[0] - lines[0] * step).max(0.);
         if id.as_str() != RESULTS_PANEL_ID {
@@ -1781,8 +1834,12 @@ impl Session {
 
     // ------------------------------------------------------------------ focus and names
 
-    pub(crate) fn focused_widget(&self) -> Option<&str> {
+    pub fn focused_widget(&self) -> Option<&str> {
         self.focus.as_ref().map(WidgetId::as_str)
+    }
+    /// The panel that was pressed last.
+    pub(crate) fn pressed_panel(&self) -> Option<String> {
+        self.dock.focused().map(|p| p.as_str().to_string())
     }
     pub(crate) fn focused_panel(&self) -> Option<String> {
         self.focus.as_ref().map(|f| f.panel_id().to_string())
@@ -2052,6 +2109,8 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
             msg("desktop.key.no_data")?,
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
+        hidden: msg("desktop.key.hidden")?,
+        doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
         worst: [msg("desktop.key.outside")?, msg("desktop.key.highest")?, msg("desktop.key.lowest")?],
         modes: [
             ("shaded", MeshDisplayMode::Shaded, msg("desktop.view.mode_shaded")?),
@@ -2113,6 +2172,10 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             let why = ui.message(&text.fault, &Args::new().with_text("why", why));
             ui.text("fault", why, UiStyleToken::StatusNonconforms, raised);
         }
+        if let Some(value) = &chrome.hidden {
+            let line = ui.message(&text.hidden, &Args::new().with_text("value", value));
+            ui.text("hidden", line, UiStyleToken::StatusStale, raised);
+        }
         if chrome.empty {
             ui.text("empty", text.empty.clone(), UiStyleToken::TextSecondary, raised);
         }
@@ -2138,6 +2201,12 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
         let line = |ui: &mut PanelUi, name: &str, label| {
             ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
         };
+        // Before the colours, what makes them unfit to judge by.
+        for (is, name, message) in [(key.outdated, "outdated", 0), (key.doubtful, "doubtful", 1)] {
+            if let (true, Some(message)) = (is, text.doubt.get(message)) {
+                line(ui, &format!("{id}_{name}"), ui.message(message, &Args::new()));
+            }
+        }
         // The highest bin first, as on a scale that stands upright.
         for (i, row) in key.rows.iter().enumerate().rev() {
             let args = |mut args: Args| {
@@ -2243,6 +2312,8 @@ mod tests {
             surface: true,
             limits: Some([Some("-0.1".into()), None]),
             outside: Some([3, 40]),
+            outdated: true,
+            doubtful: true,
             extremes: Vec::new(),
         }];
         let mut fonts = Fonts::bundled().unwrap();
@@ -2250,6 +2321,10 @@ mod tests {
         let ax = session.ax_tree(&still.frame).unwrap();
         let line = ax.get_str("viz.viewport/key_outside").unwrap();
         assert_eq!(line.name, "Outside the tolerance: 3 of 40 points");
+        for (id, text) in [("outdated", "Out of date: compare again"), ("doubtful", "Doubtful alignment, see Details")]
+        {
+            assert_eq!(ax.get_str(&format!("viz.viewport/key_{id}")).unwrap().name, text);
+        }
         assert_eq!(ax.get_str("viz.viewport/key_limits").unwrap().name, "Tolerance -0.1 to ...");
         // The sample before the text has the lines and the ground of the map.
         let at = still.frame.bounds.iter().find(|(w, _)| w.as_str() == "viz.viewport/key_outside").unwrap().1;

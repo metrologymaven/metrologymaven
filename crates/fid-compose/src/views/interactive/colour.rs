@@ -105,7 +105,46 @@ pub struct Made {
     /// compared with.
     pub from: Vec<Uuid>,
     /// The alignment that a comparison applied.
-    pub alignment: Option<String>,
+    pub alignment: Option<Applied>,
+}
+
+/// An alignment that a comparison was evaluated in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub id: String,
+    /// Whether it is still what it was then; none when the project does not follow it.
+    pub current: Option<bool>,
+    /// The codes of the doubts that were recorded with the comparison; none when nothing was recorded.
+    pub warnings: Option<Vec<String>>,
+}
+
+/// Adds to the comparisons what the project knows about their alignments: what was recorded with them,
+/// and whether that still holds. `states` is asked only when there is something to ask about.
+pub(super) fn follow(
+    made: &mut [Made],
+    records: &BTreeMap<Uuid, CValue>,
+    states: impl FnOnce() -> Result<BTreeMap<Uuid, &'static str>, HandlerError>,
+) -> Result<(), HandlerError> {
+    if !made.iter().any(|m| records.contains_key(&m.element)) {
+        return Ok(());
+    }
+    let states = states()?;
+    for m in made {
+        let Some(CValue::Obj(record)) = records.get(&m.element) else { continue };
+        let id = ["alignment", "frame"].iter().find_map(|k| match record.get(*k) {
+            Some(CValue::Str(id)) => Some(id.clone()),
+            _ => None,
+        });
+        let warnings = match record.get("warnings") {
+            Some(CValue::Arr(all)) => {
+                Some(all.iter().filter_map(|w| if let CValue::Str(w) = w { Some(w.clone()) } else { None }).collect())
+            }
+            _ => None,
+        };
+        let current = states.get(&m.element).map(|s| *s == "current");
+        m.alignment = id.map(|id| Applied { id, current, warnings });
+    }
+    Ok(())
 }
 
 /// The elements of the scan journal that still exist, in the order they were made.
@@ -129,7 +168,8 @@ pub(super) fn made(project: &fid_scan_cmd::Project) -> Vec<Made> {
                     });
                     let is_against = |id: &Uuid| against == Some(CValue::Str(id.to_string()));
                     from.sort_by_key(|id| (id != actual, !is_against(id)));
-                    alignment = Some(field.provenance().alignment_id.clone()).filter(|a| a != "identity");
+                    let id = Some(field.provenance().alignment_id.clone()).filter(|a| a != "identity");
+                    alignment = id.map(|id| Applied { id, current: None, warnings: None });
                     "scan.field"
                 }
             };
