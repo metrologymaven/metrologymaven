@@ -1028,3 +1028,59 @@ fn a_person_adopts_what_a_script_proposed() {
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// A number that is written as its bits.
+fn f64_of(v: &V) -> f64 {
+    let V::Str(bits) = v else { panic!("{v:?}") };
+    f64::from_bits(u64::from_str_radix(bits.trim_start_matches("0x"), 16).unwrap())
+}
+
+/// A length with a unit is converted once, also when `--unit` names the same unit: 10 mm became 0.01 mm.
+#[test]
+fn a_length_with_a_unit_is_not_converted_twice() {
+    let base = project("frame-units");
+    let typed_as = |name: &str, unit: Option<&str>| {
+        let mut argv = vec!["align", "create-frame", "--name", name, "--mode", "nested"];
+        argv.extend(["--translate", "10mm", "--translate", "0mm", "--translate", "0mm"]);
+        argv.extend(unit.into_iter().flat_map(|u| ["--unit", u]));
+        typed(&base, &argv)
+    };
+    let x = |made: &V, key: &str| f64_of(&arr(at(made, &[key, "t"]))[0]);
+    for (name, unit) in [("a", Some("mm")), ("b", None)] {
+        let (exit, env) = typed_as(name, unit);
+        assert_eq!(exit, ExitCode::Success, "{:?}", env.error);
+        assert_eq!(x(&env.result.unwrap(), "transform"), 0.01, "{unit:?}");
+    }
+    // As an agent sends it: with units, as plain numbers, and one of each.
+    let stated = |v: &str| obj(&[("value", s(v)), ("unit", s("mm"))]);
+    let zero = V::Num(0.0);
+    for (name, lengths, unit) in [
+        ("c", [stated("10"), stated("0"), stated("0")], Some("mm")),
+        ("d", [stated("10"), zero.clone(), zero.clone()], Some("mm")),
+        ("e", [V::Num(10.0), zero.clone(), zero.clone()], Some("mm")),
+        ("f", [V::Num(0.01), zero.clone(), zero.clone()], None),
+        ("g", [stated("10"), zero.clone(), zero], Some("in")),
+    ] {
+        let lengths = V::Arr(lengths.to_vec());
+        let mut call = vec![("name", s(name)), ("mode", s("nested")), ("translate", lengths)];
+        call.extend(unit.map(|u| ("unit", s(u))));
+        assert_eq!(x(&done(&base, "align.create_frame@1", &call), "transform"), 0.01, "{name}");
+    }
+    // A rotation has no unit, and may say so.
+    let one = |v: &str| obj(&[("value", s(v)), ("unit", s("1"))]);
+    let row = |a, b, c| V::Arr(vec![one(a), one(b), one(c)]);
+    let turned = V::Arr(vec![row("0", "-1", "0"), row("1", "0", "0"), row("0", "0", "1")]);
+    let lengths = V::Arr(["10", "0", "0"].map(stated).to_vec());
+    let call = [("name", s("h")), ("mode", s("nested")), ("translate", lengths), ("rotation", turned)];
+    assert_eq!(x(&done(&base, "align.create_frame@1", &call), "transform"), 0.01);
+    let (exit, env) = typed_as("no", Some("in"));
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("every length has its own unit"), "{env:?}");
+    // Read again from the journal, the frames are where they were made.
+    let listed = ran(&base, &["align", "list-frames"]);
+    assert_eq!(arr(at(&listed, &["frames"])).len(), 8);
+    for row in arr(at(&listed, &["frames"])) {
+        assert_eq!(x(row, "root_transform"), 0.01);
+    }
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}

@@ -120,3 +120,4 @@ pub use fid_align_solve::{
 pub use fid_geo_frame::Transform;
 /// The algorithm ID type (`module.feature.method@major.minor.patch`), shared with the kernel.
 pub use fid_kci::AlgorithmId;
+pub use workspace::WITH_UNIT;

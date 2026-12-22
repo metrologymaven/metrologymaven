@@ -513,8 +513,9 @@ impl<'a> Resolved<'a> {
                 *slot = n.si_value();
             }
         }
+        let entered = (!lits.is_empty()).then(|| value.clone());
         let literals = lits.into_iter().map(|(pointer, normalised)| NormalisedParam { pointer, normalised }).collect();
-        Ok(Validated { params: ValidParams::from_validated(normalised), entry_params: value, literals })
+        Ok(Validated { params: ValidParams::from_validated(normalised, entered), entry_params: value, literals })
     }
 
     /// Validates a handler's result value against the command's compiled `result_schema`

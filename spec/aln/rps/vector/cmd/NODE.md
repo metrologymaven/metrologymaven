@@ -41,6 +41,7 @@ The registry command `align.run_rps_vector@1` (PC-DMIS-style iterative alignment
 - **REQ-ALN.RPS.VECTOR.CMD-004** If a point's source is a measured surface while the surface provider is unavailable in the running build, then the command shall fail with `source_unavailable` naming the point.
 - **REQ-ALN.RPS.VECTOR.CMD-005** With `--dry-run`, the command shall run as R1 and return the would-be transform and per-point deviations, journaling nothing.
 - **REQ-ALN.RPS.VECTOR.CMD-006** The command shall register the solver for recompute with `ALN.MODEL.ELEM` and declare its convergence criteria in the manifest.
+- **REQ-ALN.RPS.VECTOR.CMD-007** The `unit` parameter shall apply only to lengths that are given as plain numbers; a length that states its unit shall be converted by that unit once, and when every length states one that differs from `unit`, the command shall fail with `unit_conflict`.
 
 ## Acceptance criteria
 
