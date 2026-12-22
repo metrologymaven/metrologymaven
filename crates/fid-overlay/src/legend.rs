@@ -106,19 +106,9 @@ impl Facts {
         if no_data && self.no_data > 0 {
             out.push(format!("{} without data", of(self.no_data)));
         }
-        // A tenth of a micrometre or finer in every unit, so a deviation never reads as zero.
-        let (unit, decimals) = match unit {
-            LengthUnit::M => (Unit::M, 7),
-            LengthUnit::Um => (Unit::Um, 1),
-            LengthUnit::In => (Unit::In, 6),
-            // The formatter has no centimetres or feet; the line says which unit it uses.
-            _ => (Unit::Mm, 4),
-        };
         out.push(match self.largest {
             Some(metres) => {
-                let precision = Precision::Decimals(decimals);
-                let spec = FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision, limits: None };
-                let text = format(metres, &spec).map_err(|_| Error::Unit)?.value;
+                let (text, unit) = length(metres, unit)?;
                 format!("Largest deviation {text} {}", unit.symbol())
             }
             None => "No point has a value".to_owned(),
@@ -129,6 +119,20 @@ impl Facts {
     pub fn lines(&self, unit: LengthUnit) -> Result<Vec<String>, Error> {
         Ok(framed(self.outside.is_none(), self.surface, self.counts(unit, false)?))
     }
+}
+/// A length as the kernel writes it, a tenth of a micrometre or finer in every unit, so that a deviation
+/// never reads as zero.
+pub(crate) fn length(metres: f64, unit: LengthUnit) -> Result<(String, Unit), Error> {
+    let (unit, decimals) = match unit {
+        LengthUnit::M => (Unit::M, 7),
+        LengthUnit::Um => (Unit::Um, 1),
+        LengthUnit::In => (Unit::In, 6),
+        // The formatter has no centimetres or feet; the text says which unit it uses.
+        _ => (Unit::Mm, 4),
+    };
+    let precision = Precision::Decimals(decimals);
+    let spec = FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision, limits: None };
+    Ok((format(metres, &spec).map_err(|_| Error::Unit)?.value, unit))
 }
 /// What holds for all of the map, around the counts.
 fn framed(no_limits: bool, surface: bool, counts: Vec<String>) -> Vec<String> {
@@ -320,9 +324,9 @@ pub fn samples<E>(
     Ok(Digest::from_bytes(digest_bytes(&digests).0))
 }
 
-const PANEL: [u8; 3] = [0x20, 0x28, 0x31];
-const TEXT: [u8; 3] = [0xF2, 0xF5, 0xF8];
-const QUIET: [u8; 3] = [0xB6, 0xC0, 0xCB];
+pub(crate) const PANEL: [u8; 3] = [0x20, 0x28, 0x31];
+pub(crate) const TEXT: [u8; 3] = [0xF2, 0xF5, 0xF8];
+pub(crate) const QUIET: [u8; 3] = [0xB6, 0xC0, 0xCB];
 /// Notes stand out from the rest of the text; no palette has this yellow.
 const NOTE: [u8; 3] = [0xFF, 0xD2, 0x4A];
 const NOTE_LOOK: Look = Look { colour: NOTE, strong: true, right: false };
@@ -366,7 +370,14 @@ impl Pen {
         Ok(units as f64 * size / f64::from(font.units_per_em()))
     }
     /// `at` is the left end of the baseline, in pixels from the top left corner.
-    fn write(&self, panel: &mut Panel, text: &str, at: [f64; 2], size: f64, look: Look) -> Result<(), Error> {
+    pub(crate) fn write(
+        &self,
+        panel: &mut Panel,
+        text: &str,
+        at: [f64; 2],
+        size: f64,
+        look: Look,
+    ) -> Result<(), Error> {
         let font = self.font(look.strong);
         let scale = size / f64::from(font.units_per_em());
         let mut x = if look.right { at[0] - self.width(text, size, look.strong)? } else { at[0] };
@@ -383,12 +394,12 @@ impl Pen {
     }
 }
 #[derive(Clone, Copy)]
-struct Look {
-    colour: [u8; 3],
-    strong: bool,
-    right: bool,
+pub(crate) struct Look {
+    pub colour: [u8; 3],
+    pub strong: bool,
+    pub right: bool,
 }
-const PLAIN: Look = Look { colour: TEXT, strong: false, right: false };
+pub(crate) const PLAIN: Look = Look { colour: TEXT, strong: false, right: false };
 
 /// Digits in groups of three.
 fn grouped(n: u64) -> String {
