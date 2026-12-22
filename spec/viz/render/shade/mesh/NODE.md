@@ -44,6 +44,9 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **REQ-VIZ.RENDER.SHADE.MESH-007** Where an opaque mesh without a section cap is drawn in colours of a legend in the shaded or shaded-with-edges mode, the renderer shall draw a contour on its visible pixels wherever its surface ends before the background, or before a surface that lies at least 12 pixels deeper than the surfaces on both sides fall there anyway.
 - **REQ-VIZ.RENDER.SHADE.MESH-008** The contour shall be 2 to 3 pixels wide at a picture height of 1080 and wider than the feature edges.
 - **REQ-VIZ.RENDER.SHADE.MESH-009** Where a strip of surface is narrow, the contour shall take about a sixth of its breadth at most on each side, so that the colours of the strip stay visible.
+- **REQ-VIZ.RENDER.SHADE.MESH-010** Where an opaque mesh is shown in the colours of its comparison with a nominal shape that was imported as a triangle mesh, and no part of either was selected for that comparison, the scene shall hold the lines at which a rounding of that shape, an arc of at least four steps of its triangles, begins or ends smoothly beside a flat that is at least as wide as one step, placed by the alignment of that comparison. In steps of at most 14 degrees it shall also hold those beside another arc that curves less than a fifth as much. Both hold where the last decimal of the coordinates turns a step by less than a thirtieth of its bend, which for three decimals of a millimetre and eight steps per quarter is a radius of about 2 mm.
+- **REQ-VIZ.RENDER.SHADE.MESH-011** The scene shall hold no such line that is shorter than five steps of its rounding; and if more than a sixth of what is found lies in such short lines that lead nowhere, or the sharp edges of the shape meet everywhere, as in a measured one, then none at all.
+- **REQ-VIZ.RENDER.SHADE.MESH-012** The renderer shall draw these lines paler and thinner than the feature edges, only where the surface of their body is seen within a distance along the view that the scene gives with them, and only where the nominal shape is turned to the viewer.
 
 ## Acceptance criteria
 
@@ -54,6 +57,9 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **AC-5** Given deviation exaggeration set to `100×`, then the HUD state reports `exaggerated = 100` and picking resolves to the undisplaced f64 surface.
 - **AC-6** Given two bodies of one legend colour, one before the other, strips one and five pixels wide, and plates 9 and 15 pixels before another one, when rendered on the software adapter, then a contour separates the bodies and surrounds the plate at 15 pixels only, the strips keep their colour, and the images match their goldens, with perspective and without.
 - **AC-7** Given a plane at a steep slope, a crease and a rough surface seen at a grazing angle, then the reference has a contour at their ends and none inside.
+- **AC-8** Given a nominal flange with a rounding of 4 mm between two known rings, a scan of it and their comparison after a turn and a shift, then the scene holds lines on these two rings only, in the frame of the scan, and says that they are nominal; seen through, it holds none.
+- **AC-9** Given cylinders, cones and balls in uneven steps, chamfers of two and three facets, surfaces that break off, a parabola and an ellipse, curves that swing to one side and the other, free forms on a grid, stretched balls, smooth curves with two to four decimals, and a flange and a wavy surface with noise from 3 micrometres up to the distance of their points, then no line is found.
+- **AC-10** Given a flat or a wall between two roundings, then each of its ends has a line; given a line with a gap, then the rest of it and every other line stays; given a box with rounded edges and corners, alone or beside another shape, then each of its edges has its two lines.
 
 ## Design
 
@@ -71,10 +77,11 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 
 ## Build prompt
 
-> In crate `fid-render`, add module `shade::mesh`: an opaque surface pass feeding the Unified Visibility Buffer with shaded, shaded-with-edges, wireframe, hidden-line, MatCap, zebra/isophote and curvature display modes, plus display-only normal-displacement deviation exaggeration (`1×`–`500×`, flagging the HUD and never affecting CPU picking); every triangle writes render ID and primitive index to the `Rg32Uint` ID / Visibility target; partition large meshes into 64–128 tri meshlets with GPU frustum + backface-cone + Hi-Z culling and indirect draws on T0/T1 (chunked indexed fallback on T2); extract feature edges on CPU at a 30° dihedral threshold cached by mesh digest and render them with analytical SDF anti-aliasing; publish displayed/total triangle and culled meshlet counts per frame. Positions are f32 offsets from f64 chunk origins. Tests AC-1..AC-7 with `fixtures/viz/golden-cube` and generated `mesh-bunny-like` (seed 41). Rules: CONSTITUTION §8; C2; D-051.
+> In crate `fid-render`, add module `shade::mesh`: an opaque surface pass feeding the Unified Visibility Buffer with shaded, shaded-with-edges, wireframe, hidden-line, MatCap, zebra/isophote and curvature display modes, plus display-only normal-displacement deviation exaggeration (`1×`–`500×`, flagging the HUD and never affecting CPU picking); every triangle writes render ID and primitive index to the `Rg32Uint` ID / Visibility target; partition large meshes into 64–128 tri meshlets with GPU frustum + backface-cone + Hi-Z culling and indirect draws on T0/T1 (chunked indexed fallback on T2); extract feature edges on CPU at a 30° dihedral threshold cached by mesh digest and render them with analytical SDF anti-aliasing; publish displayed/total triangle and culled meshlet counts per frame. Positions are f32 offsets from f64 chunk origins. Tests AC-1..AC-10 with `fixtures/viz/golden-cube` and generated `mesh-bunny-like` (seed 41). Rules: CONSTITUTION §8; C2; D-051.
 
 ## Open questions
 
+- **Nominal lines.** A flat that is one piece beside an edge of many pieces (a T-junction) gets no line there: the neighbours do not share an edge. Lofts, variable roundings and meshes with fewer triangles than their CAD system gave were tried in a second implementation only, and no real export of a CAD system was.
 - Meshlet DAG LOD and GPU-driven indirect culling are governed by D-051 (`research/viz-ux-sota/GPU-ARCHITECTURE.md`); P1a minimum may land chunked indexed draws first and add the meshlet cull pass behind the same `Pass` interface.
 
 ## Children
