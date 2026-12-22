@@ -43,6 +43,9 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-008** When the pointer is dragged or the wheel is turned over the viewport, the application shall move the camera through `VIZ.VIEW.CAMERA.NAV` and shall journal nothing.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-009** Where the project holds a deviation field with a colour map, the viewport shall colour the measured surface by the map's bins.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-010** On Windows and macOS, the application shall give the shell's accessibility tree to the platform through AccessKit.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-011** When started without a project, the application shall show a start screen, and nothing else, that creates a project in an approved folder by `project.create_project@1` and opens a recent one of `project.list_projects@1`.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-012** If a project does not open in a window, then the start screen shall say why, with the code and detail, and shall offer to open it for reading where that can help.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
 ## Acceptance criteria
 
@@ -54,6 +57,9 @@ The application a person starts. It opens a project through the composition root
 - **AC-6** Given a pointer drag over the viewport, then the camera changes and the journal does not.
 - **AC-7** Given a mesh comparison against a nominal, when its field has a colour map, then the viewport holds at least two distinct bin colours of that map.
 - **AC-8** Given the built accessibility tree, when it is converted for AccessKit, then every node keeps its role, name and bounds, and the focus names a node in the tree.
+- **AC-9** Given an approved folder and no project, when a name is typed and confirmed, then the project is created and shown, and the next start offers it first.
+- **AC-10** (error path) Given a project that another process holds open, when it is chosen on the start screen, then the screen names it as in use, and opening it for reading succeeds.
+- **AC-11** Given a list with a file of a known kind, one of a kind without an import command and one of an unknown kind, then only the first can be chosen, and choosing it imports it.
 
 ## Design
 
