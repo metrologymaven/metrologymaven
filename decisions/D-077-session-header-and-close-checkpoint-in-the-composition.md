@@ -25,6 +25,8 @@ REQ-CORE.JRN-014 wants a header at the start of every session, and `CORE.PRJ.CON
 
 5. **Verification has no limit on the number of checkpoints.** It reads them in the order of their sequence numbers next to the entries, one at a time. The limit of 65,536 would have made a long project impossible to verify for good.
 
+6. **The entries that a command appends itself count as well.** The entry that `project.save_project_as@1` leaves in the source gets the header like any other first entry. The head that the copy was made from is then the entry before the header, and the identity read accepts exactly that (`CORE.PRJ.CONT.LIFE`, "The source's entry of a save-as"). An older program refuses such a journal with `stale_head`.
+
 ## Alternatives rejected
 
 - **A checkpoint at every close.** See 4.
