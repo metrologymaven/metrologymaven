@@ -1022,6 +1022,7 @@ fn double_import_is_refused() {
     let cmd = generic(test_points(), test_mesh());
     let p =
         cmd.prepare(&env(&reg, &roots, &tree, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None).unwrap();
+    let there = p.event().entities[0];
     let mut t = tree.clone();
     p.commit(&mut t).unwrap();
     let before = digest(&t);
@@ -1030,7 +1031,6 @@ fn double_import_is_refused() {
         .unwrap_err();
     assert_eq!((err.code(), err.bus_code()), ("id_collision", ("conflict", "id_collision")));
     // It names the element that is there, also after somebody has called it otherwise.
-    let there = p.event().entities[0];
     let name = t.element(&there).unwrap().name().as_untrusted_str().to_string();
     let said = err.to_string();
     for part in [format!("\"{name}\""), there.to_string(), "undo that import".into(), "another stage".into()] {
@@ -1053,12 +1053,13 @@ fn the_caller_can_name_the_element() {
     params.name = Some("Gehäuse links".into());
     let named = cmd.prepare(&environment, &params, None).unwrap();
     assert_eq!(named.event().entities, plain.event().entities);
-    let created = |p: &fid_io_reg::env::import::PreparedImport| {
-        let mut t = tree.clone();
+    let created = |params: &ImportParams| {
+        let p = cmd.prepare(&environment, params, None).unwrap();
+        let (ids, mut t) = (p.event().entities.clone(), tree.clone());
         p.commit(&mut t).unwrap();
-        p.event().entities.iter().map(|id| t.element(id).unwrap().clone()).collect::<Vec<_>>()
+        ids.iter().map(|id| t.element(id).unwrap().clone()).collect::<Vec<_>>()
     };
-    let one = created(&named);
+    let one = created(&params);
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].name().as_untrusted_str(), "Gehäuse links");
     assert_eq!(st(obj(get(obj(one[0].meta()), PROVENANCE_META_KEY)), "source_file"), "ok.ftp");
@@ -1069,7 +1070,7 @@ fn the_caller_can_name_the_element() {
     assert_eq!(cmd.replay(&environment, plain.event(), plain.events()).unwrap(), ReplayOutcome::Identical);
     params.source = "root://in/names.ftp".into();
     let several = cmd.prepare(&environment, &params, None).unwrap();
-    let kept = created(&several).iter().filter(|e| !e.name().as_untrusted_str().starts_with("Gehäuse links")).count();
+    let kept = created(&params).iter().filter(|e| !e.name().as_untrusted_str().starts_with("Gehäuse links")).count();
     let said: Vec<_> = several.report().warnings().iter().filter(|w| w.code.as_str() == "name_not_for_all").collect();
     assert_eq!(said.len(), 1);
     assert!(said[0].detail.text().as_display().to_string().starts_with(&format!("{kept} of the 8 ")), "{said:?}");

@@ -1448,7 +1448,7 @@ impl StepHeaderInfo {
                         "#{}: the unit \"{name}\" is not known and is taken as {}, because the file gives it {} {}",
                         w.entity,
                         unit.symbol(),
-                        w.authored,
+                        w.authored.trim_end_matches('.'),
                         base.symbol()
                     )
                 }

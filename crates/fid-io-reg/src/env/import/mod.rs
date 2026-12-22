@@ -316,9 +316,9 @@ impl fmt::Display for ImportError {
             ImportError::Io(IoError::UnitRequired) | ImportError::Reader(IoError::UnitRequired) => {
                 f.write_str(UNIT_HELP)
             }
-            ImportError::Io(e @ IoError::LimitExceeded { limit, .. })
-                if matches!(limit, LimitKind::Bytes | LimitKind::Alloc | LimitKind::Elements) =>
-            {
+            ImportError::Io(
+                e @ IoError::LimitExceeded { limit: LimitKind::Bytes | LimitKind::Alloc | LimitKind::Elements, .. },
+            ) => {
                 write!(f, "{e}. Export the file again with fewer points or triangles, or in several parts")
             }
             ImportError::Io(e) => write!(f, "{e}"),

@@ -310,7 +310,6 @@ fn created_lines(made: &[CValue], out: &mut String) {
         _ => String::new(),
     };
     let field = |item: &CValue, key: &str| untrusted(&raw(item, key));
-    let designed = |item: &CValue| raw(item, "role") == "nominal";
     for item in made.iter().take(NAMED) {
         let kind = field(item, "type");
         let kind = match kind.as_str() {
