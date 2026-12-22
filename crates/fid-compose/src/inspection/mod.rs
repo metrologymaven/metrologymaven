@@ -30,6 +30,7 @@ use fid_registry::{CommandDef, DefError};
 use fid_report::{doc, style, tmpl::ver};
 use fid_report_forms::{layout::FormNumericFormatter, ppap};
 pub use kernel::GeometryInputs;
+pub(crate) use reports::book;
 pub use results::CatalogHost;
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
@@ -113,6 +114,7 @@ type Execute = fn(&Adapter, &dyn StateView, &V, &HandlerCtx, bool) -> Reply;
 struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
+    project: Uuid,
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
@@ -165,6 +167,7 @@ fn register(
             Box::new(Adapter {
                 command,
                 inputs: p.free.inspection.clone(),
+                project: p.project,
                 namespace: p.namespace,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
@@ -184,6 +187,7 @@ pub(crate) fn compound(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusEr
 pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, doc::command_defs(), reports::dispatch)?;
     register(s, p, ver::command_defs(), reports::dispatch)?;
+    crate::reporting::generate(s, p)?;
     register(s, p, style::commands::command_defs(), reports::dispatch)
 }
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
@@ -199,4 +203,8 @@ fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run
         ));
     }
     results::dispatch(a, v, args, c, dry_run)
+}
+/// How many solved alignments the project has at the head of `view`, of every kind.
+pub(crate) fn alignments(view: &dyn StateView) -> usize {
+    align::entities(view.project_events()).len()
 }

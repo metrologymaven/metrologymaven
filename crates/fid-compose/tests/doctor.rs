@@ -174,4 +174,6 @@ fn ac3_the_program_checks_this_machine_and_writes_nothing() {
     assert!(String::from_utf8_lossy(&text.stdout).starts_with("Metrology Maven doctor report\n"));
     assert_eq!(fid(&program, &home, &["doctor", "--nope"]).status.code(), Some(64));
     assert_eq!(fid(&program, &home, &["doctor", "--help"]).status.code(), Some(0));
+    // It has a copy of the whole program.
+    std::fs::remove_dir_all(&root).unwrap();
 }

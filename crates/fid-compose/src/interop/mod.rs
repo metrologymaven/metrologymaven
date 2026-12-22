@@ -57,17 +57,17 @@ fn missing(text: &str) -> BusError {
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.into(), v)).collect())
 }
-fn fields(v: &CValue) -> Result<&Fields, BusError> {
+pub(crate) fn fields(v: &CValue) -> Result<&Fields, BusError> {
     if let Obj(o) = v {
         Ok(o)
     } else {
         Err(bad("object required"))
     }
 }
-fn get<'a>(o: &'a Fields, k: &str) -> Result<&'a CValue, BusError> {
+pub(crate) fn get<'a>(o: &'a Fields, k: &str) -> Result<&'a CValue, BusError> {
     o.get(k).ok_or_else(|| bad(format!("missing {k}")))
 }
-fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
+pub(crate) fn text<'a>(o: &'a Fields, k: &str) -> Result<&'a str, BusError> {
     if let Str(s) = get(o, k)? {
         Ok(s)
     } else {

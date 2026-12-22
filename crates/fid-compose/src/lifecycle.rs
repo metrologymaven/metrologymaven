@@ -38,13 +38,13 @@ use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
 use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
 use fid_store::settings::machine_config_dir;
-use fid_store::Store;
+use fid_store::{Store, StoreWarning};
 use std::fmt;
 use std::fs::TryLockError;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::compose::{invariant, WORKING_BRANCH};
@@ -74,6 +74,22 @@ pub(crate) struct LifeParts {
     pub recent: Option<PathBuf>,
     /// The open project, if any.
     pub open: Option<Open>,
+    pub warnings: Warnings,
+}
+
+/// What the user of this process has to know and no answer says. The host and the handlers add to it, and
+/// the front end shows it ([`crate::host::HostTransport::take_warnings`]).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Warnings(Arc<Mutex<Vec<String>>>);
+
+impl Warnings {
+    pub fn lock_taken(&self, found: &[StoreWarning]) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(found.iter().map(life::lock_warning));
+    }
+
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 impl fmt::Debug for LifeParts {
@@ -264,6 +280,7 @@ impl Lifecycle {
             Arc::new(SystemClock),
             self.manifests()?,
         )?;
+        self.parts.warnings.lock_taken(session.store().lock_warnings());
         drop(session);
         // The list is of what the user opened.
         if !agent {

@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 fn graph() -> Option<FrameGraph> {
     match FrameGraph::create(&WgpuSource::new(), &[Backend::Software], None) {
         Ok(g) => Some(g),
-        Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => None,
+        Err(GraphError::NoAdapter { .. }) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of streaming").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }

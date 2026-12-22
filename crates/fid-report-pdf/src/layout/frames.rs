@@ -87,12 +87,19 @@ pub(super) fn place(
         })
         .collect();
     // A clipped table would drop rows, and with them results that do not conform, from the page and
-    // from its searchable text. A person has to make the frame larger.
-    if lost && matches!(block.content, content::Content::Table(_)) {
-        return Err(LayoutError::UnsupportedBlock {
-            block: block.id.clone(),
-            reason: "the table does not fit into its designer frame",
-        });
+    // from its searchable text. A clipped text could keep a value and lose the note that calls it
+    // claimed or provisional. A person has to make the frame larger.
+    let refused = match &block.content {
+        content::Content::Table(_) => Some("the table does not fit into its designer frame"),
+        content::Content::Text { parts, notes, .. }
+            if !notes.is_empty() || parts.iter().any(|p| matches!(p, content::Part::Whole(_))) =>
+        {
+            Some("the text has a value and does not fit into its designer frame")
+        }
+        content::Content::Text { .. } => None,
+    };
+    if let Some(reason) = refused.filter(|_| lost) {
+        return Err(LayoutError::UnsupportedBlock { block: block.id.clone(), reason });
     }
     if exceeded {
         overflow.insert(block.id.clone());

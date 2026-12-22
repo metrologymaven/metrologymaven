@@ -651,7 +651,7 @@ fn plan(
         }
         return Err(SettingsError::AdminSetting(format!(
             "{key} is an admin setting: {}",
-            ctx.machine.by_hand(key, value)
+            ctx.machine.by_hand(key, value, decl.allows(Scope::Machine))
         )));
     }
     if admin_command && !decl.admin() {

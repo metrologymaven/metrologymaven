@@ -6,7 +6,7 @@
 use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::{prepare, Prepared};
 use fid_cli::gate::PreSend;
-use fid_cli::tree::CliTree;
+use fid_cli::tree::{CliCommand, CliMajor, CliTree};
 use fid_compose::workspace_tree;
 use fid_surface::roots::PrincipalKind;
 
@@ -27,6 +27,13 @@ fn said(tree: &CliTree, argv: &[&str]) -> Option<String> {
         Prepared::Refused { envelope, .. } => Some(envelope.error.unwrap().message),
         other => panic!("{argv:?}: {other:?}"),
     }
+}
+
+/// The help as `fid` prints it: with the parameter schema of the command.
+fn help_of(tree: &CliTree, command: &CliCommand, major: &CliMajor) -> String {
+    let defs = fid_compose::workspace_defs().unwrap();
+    let def = defs.iter().find(|d| format!("{}@{}", d.id, d.major) == major.command_id.as_str()).unwrap();
+    tree.render_command_help(command, major, Some(&def.params_schema))
 }
 
 /// What to type instead of `value` alone.
@@ -107,7 +114,7 @@ fn the_help_says_that_the_unit_is_needed() {
     let tree = workspace_tree().unwrap();
     let help = |id: &str| {
         let command = tree.domains.values().flatten().find(|c| c.command_id == id).unwrap();
-        tree.render_command_help(command, command.default_major().unwrap())
+        help_of(&tree, command, command.default_major().unwrap())
     };
     let bins = help("compare.surface_bin");
     assert!(bins.contains("--bands (array, quantity=length, required)"), "{bins}");
@@ -125,7 +132,7 @@ fn what_is_written_as_a_text_needs_the_unit_too() {
     for (id, name, kind) in WRITTEN {
         let (command, major) = majors().find(|(_, m)| m.command_id.as_str() == id).unwrap();
         assert!(major.params.iter().any(|p| p.name == name), "{id} {name}");
-        let help = tree.render_command_help(command, major);
+        let help = help_of(&tree, command, major);
         if id == "align.set_matrix@1" {
             assert!(help.contains("needs --length-unit"), "{help}");
             continue;

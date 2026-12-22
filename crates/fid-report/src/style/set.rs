@@ -26,6 +26,14 @@ impl Error {
         }
     }
 }
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(reason) => write!(f, "{}: {reason}", self.code()),
+            _ => f.write_str(self.code()),
+        }
+    }
+}
 pub(crate) fn invalid(s: &str) -> Error {
     Error::Invalid(s.into())
 }

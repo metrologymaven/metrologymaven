@@ -355,7 +355,7 @@ pub fn parse_gate_ids(text: &str) -> Result<Vec<String>, Finding> {
 
 /// Strips a trailing `# comment` and trailing spaces from a YAML line (no `#` inside quotes
 /// is expected on the lines this parser reads: the `jobs:` line and job keys).
-fn strip_comment(line: &str) -> &str {
+pub(crate) fn strip_comment(line: &str) -> &str {
     let mut prev_space = true;
     for (i, c) in line.char_indices() {
         if c == '#' && prev_space {
@@ -753,7 +753,8 @@ mod tests {
         };
         assert!(codes("cargo xtask rel sums --out x").is_empty());
         assert!(codes("cargo xtask rel runbook-check").is_empty());
-        for bad in ["", "cargo xtask rel sign", "cargo xtask rel", "cargo run rel sums", "sums"] {
+        assert!(codes("cargo xtask rel sign").is_empty());
+        for bad in ["", "cargo xtask rel no-such-command", "cargo xtask rel", "cargo run rel sums", "sums"] {
             assert_eq!(codes(bad), vec![(Code::UnknownTool, "b".to_string())], "{bad:?}");
         }
     }

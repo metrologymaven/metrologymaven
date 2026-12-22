@@ -89,6 +89,8 @@ pub struct Snapshot {
     pub project: Project,
     /// Latest committed colour map per deviation field.
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
+    /// The mapped fields in the order in which their maps were set, the last one last.
+    pub map_order: Vec<Uuid>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
 }
@@ -145,6 +147,10 @@ impl Snapshot {
 }
 
 impl Host {
+    pub(crate) fn store(&self) -> &Store {
+        &self.store
+    }
+
     /// Last resident presentation at this exact working head. Never supply a
     /// stale overlay to a restored revision or a different branch.
     pub fn display(&self, view: &dyn StateView) -> Option<Arc<fid_scan_preview::display::Resident>> {
@@ -156,7 +162,12 @@ impl Host {
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
         let state = self.project(view, cancel)?;
-        Ok(Snapshot { project: state.project, color_maps: state.maps, chunks: state.chunks.versions })
+        Ok(Snapshot {
+            project: state.project,
+            color_maps: state.maps,
+            map_order: state.map_order,
+            chunks: state.chunks.versions,
+        })
     }
 
     fn project<'a>(&'a self, view: &dyn StateView, cancel: &'a CancelToken) -> Result<Projection<'a>, HandlerError> {
@@ -171,6 +182,7 @@ impl Host {
             owner: None,
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
+            map_order: Vec::new(),
             poses: BTreeMap::new(),
         };
         state.restore(view)?;
@@ -267,6 +279,7 @@ struct Projection<'a> {
     owner: Option<Caller>,
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
+    map_order: Vec<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
 }
@@ -719,6 +732,8 @@ impl Projection<'_> {
         let catalogue = Catalogue::shipped(resolution).map_err(|_| refused("unknown_palette"))?;
         let mut maps = Maps::new(self.project.namespace, BTreeSet::from([key.to_string()]), catalogue);
         let entry = maps.invoke_mcp("view_set_colormap", raw).map_err(|e| refused(&format!("{e:?}")))?;
+        self.map_order.retain(|f| *f != key);
+        self.map_order.push(key);
         self.maps.insert(key, maps.get(&entry.field).ok_or_else(mismatch)?.clone());
         Ok(obj([("spec_id", text(&entry.spec_id.to_string())), ("digest", text(entry.digest.as_str()))]))
     }
@@ -744,6 +759,15 @@ pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     let on = id(record, "alignment").or_else(|_| id(record, "frame"));
     let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
     outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// What each result says about the alignment that it was evaluated in, as it was recorded.
+pub(crate) fn alignment_records(view: &dyn StateView) -> BTreeMap<Uuid, V> {
+    let of = |body: &V| {
+        let record = member(body, "alignment").cloned();
+        evaluated_in(body).into_iter().filter_map(move |(result, _)| Some((result, record.clone()?)))
+    };
+    view.project_events().iter().flat_map(|(_, e)| of(e.body()).collect::<Vec<_>>()).collect()
 }
 
 /// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
@@ -836,6 +860,7 @@ impl Command {
                 owner: None,
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
+                map_order: Vec::new(),
                 poses: BTreeMap::new(),
             }
         } else {

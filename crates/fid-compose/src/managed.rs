@@ -66,6 +66,13 @@ pub fn machine_settings_findings() -> Vec<String> {
     }
 }
 
+/// Whether the computer can have a default for the setting `key`; also for one that is unknown here.
+pub fn has_a_default_of_the_computer(key: &str) -> bool {
+    let settings = fid_registry_build::workspace_catalogue().map(|c| fid_registry_build::workspace_settings(&c));
+    let decl = |s: &fid_store::settings::SettingsRegistry| s.get(key).is_none_or(|d| d.allows(Scope::Machine));
+    !matches!(&settings, Ok(Ok(s)) if !decl(s))
+}
+
 /// The machine settings of this computer, as they were at one moment.
 pub(crate) struct Administrator {
     pub machine: FileStore,
@@ -89,7 +96,12 @@ impl Stop {
     }
 
     pub fn error(&self, port: PortKind) -> HostError {
-        HostError::Store { code: MACHINE_SETTINGS_ERROR.to_string(), detail: self.text(port), holder: None }
+        HostError::Store {
+            code: MACHINE_SETTINGS_ERROR.to_string(),
+            detail: self.text(port),
+            holder: None,
+            advice: None,
+        }
     }
 
     fn text(&self, port: PortKind) -> String {
@@ -123,7 +135,9 @@ impl Administrator {
             Ok(machine) => Administrator { machine, stop: None, not_read: false, ignored },
             Err(why) => {
                 let machine = FileStore::refused(&why);
-                let not_read = matches!(why, MachineSettingsRefused::NotChecked(_)) && machine.path().exists();
+                use MachineSettingsRefused as R;
+                let not_read =
+                    matches!(why, R::FormerPlace(..)) || matches!(why, R::NotOnWindowsYet) && machine.path().exists();
                 Administrator { machine, stop: why.stops().then(|| Stop(why.to_string())), not_read, ignored }
             }
         })

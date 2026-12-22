@@ -286,7 +286,7 @@ impl FileStore {
             return Err(not_writable(why));
         }
         if self.origin != Origin::Path {
-            return Err(not_writable(&self.by_hand(change.0, change.1)));
+            return Err(not_writable(&self.by_hand(change.0, change.1, true)));
         }
         let mut loaded = self.load();
         if loaded.unreadable {
@@ -326,10 +326,10 @@ impl FileStore {
 
     /// How a machine setting is changed: no command does it (D-101, D-112 rule 9). `value` has passed the
     /// schema of the setting.
-    pub(crate) fn by_hand(&self, key: &str, value: Option<&CValue>) -> String {
+    pub(crate) fn by_hand(&self, key: &str, value: Option<&CValue>, default: bool) -> String {
         let value = value.and_then(|v| to_canonical_bytes(v).ok()).and_then(|b| String::from_utf8(b).ok());
         let value = value.map(|v| if v.len() > 200 { "(this value)".to_string() } else { v });
-        by_hand(&self.path, key, value.as_deref())
+        by_hand(&self.path, key, value.as_deref(), default)
     }
 
     /// Brings the file up to a committed change of its scope. An entry comes only from the
@@ -346,7 +346,7 @@ impl FileStore {
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
         if self.origin != Origin::Path {
-            return Err(fault(self.by_hand(key, value)));
+            return Err(fault(self.by_hand(key, value, true)));
         }
         let mut loaded = self.load();
         if loaded.unreadable {
@@ -369,8 +369,15 @@ impl FileStore {
 }
 
 /// What to write into the machine file at `path` for the setting `key`; without a value, what to take out.
-pub fn by_hand(path: &Path, key: &str, value: Option<&str>) -> String {
+/// `default`: the computer can have a value for it that a user may change. Otherwise the setting can only be
+/// locked, and a line in `values` would do nothing.
+pub fn by_hand(path: &Path, key: &str, value: Option<&str>, default: bool) -> String {
     let what = match value {
+        Some(v) if !default => format!(
+            "the line \"{key}\": {v} goes into \"locked\", in place of the line that is there for this setting. It \
+             holds for everybody then: each user has a value of their own otherwise, and there is no default of the \
+             computer. The file needs \"format\": \"{MACHINE_FORMAT}\""
+        ),
         Some(v) => format!(
             "the line \"{key}\": {v} goes into \"values\", in place of the line that is there for this setting. To \
              lock it for everybody it goes into \"locked\" instead, and not into both. The file needs \

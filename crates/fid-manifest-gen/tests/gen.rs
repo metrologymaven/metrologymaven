@@ -276,7 +276,7 @@ fn reserved_module_is_refused_in_the_configuration() {
 #[test]
 fn committed_constants_are_the_generated_none_form() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let kernel = fs::read(repo.join("crates/fid-kernel-wasm/src/manifest_core_digest.rs")).unwrap();
+    let kernel = fs::read(repo.join("crates/fid-kernel/src/manifest_core_digest.rs")).unwrap();
     assert_eq!(kernel, render_constant(None), "edit by fid-manifest-gen only");
     assert_eq!(read("ws/shim/src/manifest_core_digest.rs"), render_constant(None));
     assert_eq!(render_constant(Some(&core_digest())), read("expected-constant.rs"));
@@ -364,6 +364,18 @@ fn ac3_a_different_core_is_core_digest_mismatch() {
     assert_eq!(e.to_string(), "core_digest_mismatch: wasm-wasm32-wasip1");
     let unset = br#"{"error":"manifest_core_digest_unset"}"#.to_vec();
     assert_eq!(gen::finish(&core, &list, &mut fake(Ok((1, unset)))).unwrap_err().code(), "core_digest_mismatch");
+    // A `fid` that was built from another core (D-090).
+    let mut hosts = list.clone();
+    hosts.artifacts[0].role = "host".to_string();
+    hosts.artifacts[0].target = "x86_64-unknown-linux-gnu".to_string();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("gen-host");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("fid"), b"\x7fELF\x02\x01\x01\x00").unwrap();
+    hosts.artifacts[0].file = dir.join("fid").to_string_lossy().into_owned();
+    let mut other_fid = fake(Ok((0, expected_answer(&other).unwrap())));
+    let e = gen::finish(&core, &hosts, &mut other_fid).unwrap_err();
+    assert_eq!(e, GenError::CoreDigestMismatch { artifact: "host-x86_64-unknown-linux-gnu".to_string() });
+    assert_eq!(other_fid.commands, [[hosts.artifacts[0].file.clone(), "kernel-call".to_string()]]);
     // The right bytes with a kernel-error exit are still a mismatch.
     let right = read("expected-self-report.json");
     assert_eq!(
@@ -396,6 +408,14 @@ fn commands_are_derived_and_the_runtime_is_the_cores() {
         parse_artifacts(b"[[artifact]]\nrole = \"native\"\ntarget = \"x86_64-unknown-linux-gnu\"\nfile = \"./k\"\n")
             .unwrap();
     assert_eq!(native.artifacts[0].command(&native), Some(vec!["./k".to_string()]));
+    // `fid` runs as its file and the one argument with which it speaks the call protocol (D-090).
+    let text = b"[[artifact]]\nrole = \"host\"\ntarget = \"x86_64-unknown-linux-gnu\"\nfile = \"dist/fid\"\n";
+    let host = parse_artifacts(text).unwrap();
+    assert_eq!(host.artifacts[0].command(&host), Some(vec!["dist/fid".to_string(), "kernel-call".to_string()]));
+    assert_eq!(
+        (host.artifacts[0].kind(), host.artifacts[0].label().as_str()),
+        ("native", "host-x86_64-unknown-linux-gnu")
+    );
     // A runtime file other than the core's is refused before any artifact runs.
     let mut list = artifacts(&toy(), "artifacts.toml");
     list.runtime = Some(under(&toy(), "native-gate.toml"));

@@ -1,6 +1,6 @@
 [package]
 name = "fid-ctrl-acl"
-description = "Metrology Maven control-channel token file ACL shim for Windows: owner-only protected DACL and its check (spec node AUTO.CTRL.AUTH, named unsafe exception)"
+description = "Metrology Maven control-channel token file ACL shim for Windows: owner-only protected DACL and its check, and the check that only administrators can change the machine settings (spec nodes AUTO.CTRL.AUTH and CORE.STO.SET, named unsafe exception)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

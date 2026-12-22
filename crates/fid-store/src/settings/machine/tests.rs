@@ -38,12 +38,15 @@ fn keys(store: &FileStore) -> Vec<String> {
     loaded.values.into_keys().collect()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_refusal_says_what_is_wrong_and_where_to_read_on() {
     let p = PathBuf::from("/base/fiducial");
     assert_eq!(
         MachineSettingsRefused::NotOnlyAdministrators(p.clone()).to_string(),
-        "/base/fiducial is not used: users who are not administrators can change it. See docs/cli/first-project.md."
+        "/base/fiducial is not used: users who are not administrators can change it. An administrator has to make it \
+         anew if somebody else may have written it, and then: sudo chown root \"/base/fiducial\" and sudo \
+         chmod 755 \"/base/fiducial\". See docs/cli/first-project.md."
     );
     assert_eq!(
         MachineSettingsRefused::Link(p.clone(), Some("/nix/store/x".into())).to_string(),
@@ -51,8 +54,9 @@ fn a_refusal_says_what_is_wrong_and_where_to_read_on() {
          folder there. See docs/cli/first-project.md."
     );
     assert!(MachineSettingsRefused::Link(p.clone(), None).to_string().contains("it is a link. The administrator"));
-    let e = MachineSettingsRefused::Unreadable(p, io::ErrorKind::PermissionDenied).to_string();
+    let e = MachineSettingsRefused::Unreadable(p.join("settings.json"), io::ErrorKind::PermissionDenied).to_string();
     assert!(e.contains("cannot be read (permission denied)"), "{e}");
+    assert!(e.contains("sudo chmod 644 \"/base/fiducial/settings.json\""), "{e}");
 }
 
 /// The bytes that were checked are the ones that count: what the path names later changes nothing, and
@@ -78,16 +82,45 @@ fn the_path_is_not_opened_again() {
 #[test]
 fn the_settings_of_this_computer() {
     let base = machine_base().unwrap();
-    assert!(matches!(checked(None, &base, true, ROOT), Ok(Some(_))), "{}: {:?}", base.display(), read());
+    let folder = opened(None, &base, true).unwrap().unwrap();
+    assert_eq!(only_administrators(&folder, &base, sys::ADMINISTRATOR), Ok(()), "{:?}", read());
 }
 
-/// Until D-101 is built there, the answer is a refusal, also if there is no file.
-#[cfg(not(unix))]
+/// While the switch is off, the answer is a refusal, also if there is no file. When it is on, a computer
+/// without settings gives none and no refusal.
+#[cfg(windows)]
 #[test]
 fn the_settings_of_this_computer() {
-    let e = read().unwrap_err();
-    assert!(matches!(e, MachineSettingsRefused::NotChecked(_)), "{e}");
-    assert!(e.to_string().contains("is not used on Windows yet"), "{e}");
+    let (answer, file) = (read(), machine_config_dir().unwrap());
+    if !READ_ON_WINDOWS {
+        assert_eq!(answer, Err(MachineSettingsRefused::NotOnWindowsYet));
+    } else if !file.exists() && sys::former_file().is_none_or(|f| !f.exists()) {
+        assert_eq!(answer, Ok((file, None)));
+    }
+}
+
+/// The guide says what this version does on Windows.
+#[test]
+fn the_guide_and_the_switch_agree() {
+    let guide = include_str!("../../../../../docs/cli/first-project.md");
+    let not_yet = "Project folders cannot be approved on Windows yet";
+    assert_eq!(guide.contains(not_yet), !READ_ON_WINDOWS);
+    let e = MachineSettingsRefused::NotOnWindowsYet.to_string();
+    assert!(e.starts_with(not_yet) && e.ends_with("See docs/cli/first-project.md."), "{e}");
+}
+
+/// A file in the first folder has no say, but is not passed over in silence if there is no other.
+#[test]
+fn a_file_in_the_former_place_is_named() {
+    let t = Temp::new("former");
+    let (old, new) = (t.0.join("old.json"), t.file());
+    assert_eq!(check_former_place(None, &new), Ok(()));
+    assert_eq!(check_former_place(Some(old.clone()), &new), Ok(()));
+    std::fs::write(&old, OTHER).unwrap();
+    let e = check_former_place(Some(old.clone()), &new).unwrap_err();
+    assert_eq!(e, MachineSettingsRefused::FormerPlace(old.clone(), new.clone()));
+    let text = format!("{} is not used: the machine settings belong in {}. See", old.display(), new.display());
+    assert!(e.to_string().starts_with(&text), "{e}");
 }
 
 #[cfg(unix)]
@@ -147,6 +180,37 @@ mod unix {
         assert!(read(&t).is_ok());
         // Another owner than the administrator, whatever the permissions.
         assert_eq!(read_in(&t.0, me(&t) + 1), Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone())));
+    }
+
+    /// Without the folder there are no machine settings, whoever the system folder belongs to: in a
+    /// container it is often a user who has no name there.
+    #[test]
+    fn without_a_folder_nobody_is_asked() {
+        let t = Temp::new("container");
+        mode(&t.0, 0o777);
+        assert_eq!(read_in(&t.0, me(&t) + 1), Ok(None));
+        std::fs::create_dir(t.dir()).unwrap();
+        assert_eq!(read_in(&t.0, me(&t) + 1), Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone())));
+    }
+
+    /// The rules file of an earlier design has no say, and is not passed over either.
+    #[test]
+    fn an_old_policy_file_is_named() {
+        for alone in [false, true] {
+            let t = complete("policy");
+            if alone {
+                std::fs::remove_file(t.file()).unwrap();
+            }
+            let old = t.dir().join("policy.toml");
+            std::fs::write(&old, b"[locked]\n").unwrap();
+            let e = read(&t).unwrap_err();
+            assert_eq!(e, MachineSettingsRefused::OldPolicy(old.clone(), t.file()));
+            let text = e.to_string();
+            assert!(text.contains("move the rules into \"locked\" there and remove policy.toml"), "{text}");
+            std::fs::remove_file(&old).unwrap();
+            symlink("nowhere", &old).unwrap();
+            assert!(read(&t).is_err());
+        }
     }
 
     #[test]
@@ -220,7 +284,7 @@ fn a_link_cannot_write_to_the_terminal() {
 #[test]
 fn what_an_administrator_is_told_to_write_can_be_read() {
     let store = FileStore::read_already("/etc/fiducial/settings.json".into(), None).unwrap();
-    let said = store.by_hand("a.b", Some(&CValue::Num(4.0)));
+    let said = store.by_hand("a.b", Some(&CValue::Num(4.0)), true);
     assert!(said.contains("in /etc/fiducial/settings.json:"), "{said}");
     // The line and the format, cut out of the answer.
     let line = said.split("the line ").nth(1).and_then(|t| t.split(" goes into").next()).unwrap();
@@ -231,8 +295,11 @@ fn what_an_administrator_is_told_to_write_can_be_read() {
         let four = CValue::Num(4.0);
         assert_eq!(store.managed("a.b").cloned().or(store.stored("a.b")), Some(four), "{table}");
     }
-    let said = store.by_hand("a.b", None);
+    let said = store.by_hand("a.b", None, true);
     assert!(said.contains(r#"the line "a.b" is taken out"#) && !said.contains("locked"), "{said}");
+    // One that only a user has can be locked, and has no default of the computer.
+    let said = store.by_hand("a.b", Some(&CValue::Num(4.0)), false);
+    assert!(said.contains(r#"goes into "locked""#) && !said.contains(r#""values""#), "{said}");
 }
 
 fn read_text(text: &str) -> Result<FileStore, MachineSettingsRefused> {
@@ -291,11 +358,13 @@ fn a_file_that_is_not_used_stops_the_program() {
     let p = PathBuf::from("/base/fiducial");
     let stops = [
         R::NotOnlyAdministrators(p.clone()),
+        R::UnknownOwner(p.clone()),
+        R::OldPolicy(p.clone(), p.clone()),
         R::Link(p.clone(), None),
         R::OtherFormat(p.clone(), "x".into()),
         R::Rule(p.clone(), "x".into()),
         R::Unreadable(p.clone(), io::ErrorKind::Other),
     ];
     assert!(stops.iter().all(R::stops));
-    assert!(!R::UnknownFolder.stops() && !R::NotChecked(p).stops());
+    assert!(!R::UnknownFolder.stops() && !R::NotOnWindowsYet.stops() && !R::FormerPlace(p.clone(), p).stops());
 }

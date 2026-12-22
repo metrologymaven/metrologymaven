@@ -68,6 +68,9 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
         assert!(message.contains("/etc/fiducial/settings.json: the line \"bus.fs_roots\": <value>"), "{message}");
     }
     assert!(pc.shown(&["settings", "set-admin-value", "--help"]).contains("no command changes the machine settings"));
+    // A setting of each user has no default of the computer, so only a lock has an effect.
+    let only_user = pc.refused(None, &["settings", "set-admin-value", "--key", "report.grid_pitch"]).1;
+    assert!(only_user.contains("goes into \"locked\"") && !only_user.contains("\"values\""), "{only_user}");
     let short = pc.refused(None, &["settings", "set-admin-value@1", "--key=bus.fs_roots"]).1;
     assert!(short.contains("the line \"bus.fs_roots\": <value>"), "{short}");
     // A value that would stop every command is not one to write.
@@ -402,7 +405,14 @@ fn a_machine_file_that_others_can_change_stops_the_program() {
     pc.done(None, &["registry", "list-commands"]);
     std::fs::rename(pc.base.join("etc/kept"), &folder).unwrap();
 
+    // The rules file of an earlier design is not read, and not passed over either.
+    pc.administer("policy.toml", "[locked]\n\"report.grid_pitch\" = 25\n");
+    let old = "/etc/fiducial/policy.toml is not used: fid does not read such a file, and what is locked for everybody \
+               belongs in /etc/fiducial/settings.json.";
+    stopped(&pc, old);
     pc.administer("settings.json", &text);
+    stopped(&pc, old);
+    std::fs::remove_file(folder.join("policy.toml")).unwrap();
     assert!(!pc.said(&["doctor"]).1.contains("machine settings"));
     pc.done(None, &CREATE);
 }

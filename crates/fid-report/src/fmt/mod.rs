@@ -36,7 +36,12 @@
 //!    `acceptance_limits_unexpected`); their unit must be the one the formatter takes for
 //!    the display unit (`limit_unit_mismatch`).
 //!
-//! It then calls the formatter with the display unit, `Decimals(p)` and those limits, so the
+//! A value lies on a limit when its binary number is the one nearest to the limit: that is the number which
+//! the decimals of the limit give, although it is mostly a little above or below them. Such a value is on
+//! the inner side, and it gets the decimals with which the limit is shown (REQ-017). This is the one rule for
+//! all formats. It does not apply to `NONCONFORMS`: what was decided to be beyond a limit is shown beyond it.
+//!
+//! It then calls the formatter with the display unit, `Decimals(p)` and the other limits, so the
 //! kernel's side-preserving rule applies: a `NONCONFORMS` value is never rounded to look
 //! conforming (#200). The kernel's error is wrapped as `report.formatter_failed`. The result
 //! must come from the formatter asked for, in the unit asked for (`formatter_mismatch`).
@@ -78,12 +83,12 @@ pub use catalog::{Catalog, CatalogError, MAX_TEXT_BYTES, MESSAGES};
 pub use locale::{LocaleError, LocaleRules, MAX_LOCALE_ID_BYTES, MAX_MINUS_CHARS};
 pub use model::{
     Characteristic, DefaultDecimals, FmtContext, FmtError, GaugeId, InterpretationStatus, Label, LabelText, LimitSet,
-    LimitUnit, Marker, MarkerText, OutcomeText, Shown, ShownOutcome, SiValue, Side, UnitOverride, ValueKind,
-    ValueRecord, ValueText, Warning, WARN_DISPLAY_TIE, WARN_DISPLAY_UNDECIDABLE,
+    LimitUnit, Marker, MarkerText, OutcomeText, RecordDecision, Shown, ShownOutcome, SiValue, Side, UnitOverride,
+    ValueKind, ValueRecord, ValueText, Warning, WARN_DISPLAY_TIE, WARN_DISPLAY_UNDECIDABLE,
 };
 
 use fid_gdt::chars::record::EvaluationBasis;
-use fid_kdec::{Decision, Outcome, RuleId};
+use fid_kdec::{Outcome, RuleId};
 use fid_num::err::NumError;
 use fid_num::fmt::{self as kfmt, FormatSpec, Limits, Precision, Reported, SideOutcome, Unit};
 
@@ -156,22 +161,35 @@ fn fmt_value_inner(
     }
     let labels = labels(record)?;
     let unit = display_unit(rid, kind, ch, ctx)?;
-    let decimals = precision(rid, ch, unit, ctx)?;
+    let mut decimals = precision(rid, ch, unit, ctx)?;
     let outcome = record.decision.outcome();
-    let limits = decision_limits(record, ch)?.map(|l| to_kernel(rid, kind, unit, l)).transpose()?;
+    let mut limits = decision_limits(record, ch)?.map(|l| to_kernel(rid, kind, unit, l)).transpose()?;
+    let of_limits = limit_unit(kind, unit);
+    let mut on_limit = false;
+    if let Some(Limits { lower, upper }) = limits.as_mut().filter(|_| outcome != Some(Outcome::Nonconforms)) {
+        for side in [lower, upper] {
+            let Some(limit) = side.filter(|l| limit_si(kind, *l, of_limits) == Some(value)) else { continue };
+            decimals = decimals.max(limit_decimals(limit, of_limits, unit, decimals).0);
+            (*side, on_limit) = (None, true);
+        }
+    }
+    limits = limits.filter(|l| l.lower.is_some() || l.upper.is_some());
     let spec = FormatSpec { formatter: kind.formatter(), unit, precision: Precision::Decimals(decimals), limits };
     let rep = call(rid, formatter, value, &spec)?;
-    let side = side_of(rep.side);
-    if outcome == Outcome::Nonconforms && !matches!(side, Side::Above | Side::Below | Side::Undecidable) {
+    let side = match side_of(rep.side) {
+        Side::NotApplicable if on_limit => Side::Within,
+        side => side,
+    };
+    if outcome == Some(Outcome::Nonconforms) && !matches!(side, Side::Above | Side::Below | Side::Undecidable) {
         return Err(unformattable(rid, "nonconforms_not_beyond_limit"));
     }
-    if outcome == Outcome::Conforms && matches!(side, Side::Above | Side::Below) {
+    if outcome == Some(Outcome::Conforms) && matches!(side, Side::Above | Side::Below) {
         return Err(unformattable(rid, "conforms_beyond_limit"));
     }
     let mut markers = Vec::new();
     let mut warnings = Vec::new();
     let flagged = rep.tie_at_max_precision || side == Side::Undecidable;
-    if outcome == Outcome::Nonconforms && flagged {
+    if outcome == Some(Outcome::Nonconforms) && flagged {
         markers.push(Marker::Nonconformance);
     }
     if rep.tie_at_max_precision {
@@ -254,24 +272,36 @@ pub fn fmt_limit(
     let kind = ch.kind.ok_or_else(|| unformattable(cid, "no_formatter_kind"))?;
     let unit = display_unit(cid, kind, ch, ctx)?;
     let wanted = precision(cid, ch, unit, ctx)?;
-    let (decimals, markers) = match exact_decimals(limit, limit_unit, unit) {
-        Some((needed, sure)) => (wanted.min(sure).max(needed), Vec::new()),
-        None => (wanted.saturating_add(2).min(kfmt::MAX_DECIMALS), vec![Marker::RoundedLimit]),
-    };
-    #[allow(clippy::disallowed_methods)]
-    let raw = limit.to_f64().map_err(|_| unformattable(cid, "non_finite"))?;
-    let si = match (kind, limit_unit) {
-        (ValueKind::Angle, LimitUnit::Deg) => raw * (core::f64::consts::PI / 180.0),
-        (_, LimitUnit::Si) => raw,
-        (_, LimitUnit::Deg) => return Err(unformattable(cid, "limit_unit_mismatch")),
-    };
-    if !si.is_finite() {
-        return Err(unformattable(cid, "non_finite"));
+    let (decimals, rounded) = limit_decimals(limit, limit_unit, unit, wanted);
+    let markers = if rounded { vec![Marker::RoundedLimit] } else { Vec::new() };
+    if limit_unit == LimitUnit::Deg && kind != ValueKind::Angle {
+        return Err(unformattable(cid, "limit_unit_mismatch"));
     }
+    let si = limit_si(kind, limit, limit_unit).ok_or_else(|| unformattable(cid, "non_finite"))?;
     let spec = FormatSpec { formatter: kind.formatter(), unit, precision: Precision::Decimals(decimals), limits: None };
     let rep = call(cid, &kfmt::format, si, &spec)?;
     let side = side_of(rep.side);
     finish(cid, rep, side, markers, Vec::new(), Vec::new(), ctx)
+}
+
+/// The binary number nearest to `limit` in SI units, if there is one.
+fn limit_si(kind: ValueKind, limit: fid_num::kdec::Decimal, unit: LimitUnit) -> Option<f64> {
+    #[allow(clippy::disallowed_methods)]
+    let raw = limit.to_f64().ok()?;
+    let si = match (kind, unit) {
+        (ValueKind::Angle, LimitUnit::Deg) => raw * (core::f64::consts::PI / 180.0),
+        (_, LimitUnit::Si) => raw,
+        (_, LimitUnit::Deg) => return None,
+    };
+    si.is_finite().then_some(si)
+}
+
+/// The decimals with which a limit is shown where `wanted` are asked for, and whether that rounds it.
+fn limit_decimals(limit: fid_num::kdec::Decimal, of: LimitUnit, unit: Unit, wanted: u8) -> (u8, bool) {
+    match exact_decimals(limit, of, unit) {
+        Some((needed, sure)) => (wanted.min(sure).max(needed), false),
+        None => (wanted.saturating_add(2).min(kfmt::MAX_DECIMALS), true),
+    }
 }
 
 /// Most digits of a limit that its binary value is sure to give back.
@@ -343,7 +373,7 @@ pub fn fmt_uncertainty(
     let lbls = labels(record)?;
     let class = record.statement.class();
     if class == fid_kunc::EvidenceClass::Uec0 {
-        return Ok(UncertaintyText::NotEvaluated(Label::Uec(fid_kunc::EvidenceClass::Uec0).text(ctx.catalog)));
+        return Ok(UncertaintyText::NotEvaluated(ctx.catalog.text("report.uec.not_evaluated").to_owned()));
     }
     let class_label = Label::Uec(class).text(ctx.catalog);
     let Some(exp) = record.statement.expanded() else {
@@ -369,18 +399,15 @@ pub fn fmt_uncertainty(
 /// from another record.
 pub fn fmt_outcome(record: &ValueRecord<'_>, catalog: &Catalog) -> Result<OutcomeText, FmtError> {
     let provisional = interpretation_of(record)?;
-    let decision: &Decision = record.decision;
-    let outcome = decision.outcome();
+    let decision = record.decision;
     let rule = decision.rule().cloned();
-    let labels = if provisional {
-        let l = Label::ProvisionalInterpretation;
-        vec![LabelText { text: l.text(catalog), label: l }]
-    } else {
-        Vec::new()
-    };
+    let mut of_decision = decision.labels().into_iter();
+    let text = of_decision.next().map(|label| label.text(catalog)).unwrap_or_default();
+    let labels = provisional.then_some(Label::ProvisionalInterpretation).into_iter().chain(of_decision);
+    let labels = labels.map(|label| LabelText { text: label.text(catalog), label }).collect();
     Ok(OutcomeText {
-        outcome,
-        text: model::Label::Outcome(outcome).text(catalog),
+        outcome: decision.outcome(),
+        text,
         rule_text: rule.as_ref().map(ToString::to_string),
         rule,
         labels,
@@ -403,7 +430,7 @@ fn interpretation_of(record: &ValueRecord<'_>) -> Result<bool, FmtError> {
 pub fn labels(record: &ValueRecord<'_>) -> Result<Vec<Label>, FmtError> {
     let rid = record.id.as_str();
     let stmt = record.statement;
-    if record.decision.basis().is_some_and(|b| b.statement() != stmt.digest()) {
+    if record.decision.statement().is_some_and(|digest| digest != stmt.digest()) {
         return Err(unformattable(rid, "statement_mismatch"));
     }
     let provisional = interpretation_of(record)?;
@@ -411,7 +438,7 @@ pub fn labels(record: &ValueRecord<'_>) -> Result<Vec<Label>, FmtError> {
     if provisional {
         out.push(Label::ProvisionalInterpretation);
     }
-    out.push(Label::Outcome(record.decision.outcome()));
+    out.extend(record.decision.labels());
     if let Some(r) = record.decision.rule() {
         out.push(Label::Rule(r.clone()));
     }
@@ -493,7 +520,7 @@ fn same_place(decimals: u8, from: Unit, to: Unit) -> Option<u8> {
 fn decision_limits(record: &ValueRecord<'_>, ch: &Characteristic) -> Result<Option<LimitSet>, FmtError> {
     let rid = record.id.as_str();
     let guard_band = record.decision.rule().is_some_and(|r| matches!(r.id, RuleId::GuardBand { .. }));
-    let decided = matches!(record.decision.outcome(), Outcome::Conforms | Outcome::Nonconforms);
+    let decided = matches!(record.decision.outcome(), Some(Outcome::Conforms | Outcome::Nonconforms));
     match (guard_band, record.acceptance) {
         (true, Some(a)) => Ok(Some(a)),
         (true, None) if decided => Err(unformattable(rid, "acceptance_limits_missing")),

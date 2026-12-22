@@ -376,6 +376,11 @@ pub trait TargetTransport: BusTransport {
     /// The principal kind the session holds, as the bus derived it from the channel (`script`
     /// unless a `--confirm-human` upgrade succeeded). Never taken from argv or parameters.
     fn principal_kind(&self) -> PrincipalKind;
+    /// What the user has to know about the target and no answer says, each once: for example that the
+    /// lock of a program that crashed was taken over. It is shown as a warning.
+    fn take_warnings(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Called while the tracker waits and no event is pending.
     fn idle(&mut self) {
         std::thread::sleep(Duration::from_millis(1));

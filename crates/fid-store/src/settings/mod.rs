@@ -62,6 +62,9 @@ pub use commands::{
 };
 pub use decl::{DeclError, SettingDecl, SettingSource, SettingsRegistry, MANIFEST_FORMAT};
 pub use files::{by_hand, user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
+#[cfg(all(windows, feature = "test-probe"))]
+#[doc(hidden)]
+pub use machine::read_in_folder;
 pub use machine::{content::MACHINE_FORMAT, machine_config_dir, MachineSettingsRefused};
 pub use resolve::{resolve, Resolved, Sources};
 pub use table::{decode_record, encode_record, stage_project_value, ProjectTable, ProjectValues, Staged};

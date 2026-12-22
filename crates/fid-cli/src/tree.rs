@@ -17,7 +17,7 @@ use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_surface::{ArrayInput, ItemSpec, JsonTypes, ParamSpec, Projection};
 use fid_types::{CommandId, CommandName, Determinism, Digest, SideEffect};
 
-use crate::dispatch::{flag_of, has_flag, params_only};
+use crate::dispatch::params_only;
 use crate::units::Units;
 
 /// Surface name owned by the CLI emitter.
@@ -440,7 +440,9 @@ impl CliTree {
     }
 
     /// Renders `fid <domain> <verb-object> [--major <N>] --help` text (REQ-AUTO.CLI.TREE-004, AC-2).
-    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor) -> String {
+    /// `schema` is the parameter schema of that major in the manifest of this tree. With it the help says
+    /// what each parameter means; the tree alone has only their types.
+    pub fn render_command_help(&self, cmd: &CliCommand, major: &CliMajor, schema: Option<&CValue>) -> String {
         let mut out = String::new();
         out.push_str(&format!("{}\n", cmd.path.join(" ")));
         out.push_str(&format!("{}\n\n", major.summary));
@@ -456,47 +458,16 @@ impl CliTree {
             majors_list.join(", "),
             cmd.default_major().map_or(major.major, |m| m.major)
         ));
+        if let Some(schema) = schema {
+            out.push_str(&crate::help::params(cmd, major, schema));
+            return out;
+        }
         out.push_str("\nParameters:\n");
         if major.params.is_empty() {
             out.push_str("    (none)\n");
-        } else {
-            let mut typed = crate::written::takes(major.command_id.as_str());
-            for p in &major.params {
-                let mut meta = vec![p.ty.clone()];
-                // Of a list, what its elements are.
-                let kind = p.items.as_ref().map_or(&p.quantity_kind, |items| &items.quantity_kind);
-                if let Some(qk) = kind {
-                    meta.push(format!("quantity={qk}"));
-                    typed |= has_flag(&p.name) && matches!(qk.as_str(), "angle" | "area" | "length");
-                }
-                if let Some(u) = &p.unit {
-                    meta.push(format!("unit={u}"));
-                }
-                if p.required {
-                    meta.push("required".to_string());
-                }
-                if let Some(d) = &p.default {
-                    if let Ok(raw) = to_canonical_bytes(d) {
-                        if let Ok(s) = std::str::from_utf8(&raw) {
-                            meta.push(format!("default={s}"));
-                        }
-                    }
-                }
-                let (flag, meta) = (flag_of(&p.name), meta.join(", "));
-                if has_flag(&p.name) {
-                    out.push_str(&format!("    {flag} ({meta})\n"));
-                } else {
-                    out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
-                }
-            }
-            if major.command_id.as_str() == "align.set_matrix@1" {
-                out.push_str("\nA translation needs --length-unit, such as mm or in, unless it is zero.\n");
-            } else if typed {
-                out.push_str(
-                    "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone. In JSON, as in --params, it is a number in SI: m, m2 or rad.\n",
-                );
-            }
         }
+        major.params.iter().for_each(|p| out.push_str(&crate::help::heading(p)));
+        out.push_str(crate::help::unit_note(major));
         out
     }
 

@@ -128,5 +128,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 pub fn view_commands() -> Result<Vec<CommandDef>, DefError> {
     let mut all = crate::named::command_defs()?;
     all.extend(command_defs()?);
+    all.extend(crate::edits::command_defs()?);
     Ok(all)
 }

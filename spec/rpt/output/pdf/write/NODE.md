@@ -71,9 +71,8 @@ Golden resolved reports from `RPT.MODEL.BIND.GEN`; `fixtures/rpt/output/pdf/perf
 
 ## Partial build (not marked built)
 
-`write` gives the bytes of the file (REQ-001, REQ-002, AC-6), with the metadata record as the text entry `ExportMeta` of the information dictionary (REQ-003). `fid_report_out::pdf` adds the record, the dry run, the write through the sink and the event (REQ-004 to -006, AC-4, AC-5). Open before this node counts as built:
+`write` gives the bytes of the file (REQ-001, REQ-002, AC-6), with the metadata record as the text entry `ExportMeta` of the information dictionary (REQ-003). `fid_report_out::pdf` adds the record, the dry run, the write through the sink and the event (REQ-004 to -006, AC-4, AC-5). The command is registered and journaled since 2026-12-22 (`fid report export-pdf`). REQ-006 is its parameter `preview`, which writes no file and no journal entry, because the CLI keeps `--dry-run` for the dry run of the bus, which returns only events. Open before this node counts as built:
 
-- The command `report.export_pdf@1` is not in the registry, so nothing journals the event yet and the CLI and MCP do not offer the export. Fetching the resolved report and its page set-up belongs to it.
 - Images, and with them the 50-page fixture (REQ-007, AC-7).
 
 `fixtures/rpt/output/pdf/check_pdf.py` reads the recorded file with the Python standard library only. It compares every text and every rule of each page, with its place, with the recorded layout, counts the values and decisions against the report, and checks the cross-reference table, the page sizes, the tables of the embedded fonts, the ID and the metadata. On 2026-12-13 qpdf (through pikepdf), pypdf and MuPDF also read it without a complaint. It was not opened in Adobe Reader.

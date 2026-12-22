@@ -137,8 +137,9 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 /// Human-readable rendering of an envelope (REQ-AUTO.CLI.OUT-004). Deterministic (D0).
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
-/// `error[<code>]: <message>` when failed, `job:` / `request:` when present and the
-/// result as canonical JSON. Control characters in text from the bus are replaced.
+/// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
+/// project that the result is about, and the result as canonical JSON. Control characters in text
+/// from the bus are replaced.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
     if let Some(h) = &env.journal_entry_hash {
@@ -154,6 +155,9 @@ pub fn render_human(env: &Envelope) -> String {
         s.push_str(&format!("request: {}\n", sanitize(r)));
     }
     if let Some(r) = &env.result {
+        for line in project_lines(r) {
+            s.push_str(&format!("{}\n", sanitize(&line)));
+        }
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
         }
@@ -161,15 +165,28 @@ pub fn render_human(env: &Envelope) -> String {
     s
 }
 
-/// The characters that change the direction of text, and the separators of lines.
-const BIDI: [char; 14] = [
-    '\u{061c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}',
-    '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
-];
+/// The ID, folder and name of the project in a result, or of each one in its list of `projects`. The ID is
+/// first, because the name is any text.
+fn project_lines(result: &CValue) -> Vec<String> {
+    let line = |v: &CValue| {
+        let CValue::Obj(o) = v else { return None };
+        let field = |k: &str| if let Some(CValue::Str(s)) = o.get(k) { Some(s.as_str()) } else { None };
+        Some(format!("project {} in {}: {}", field("project")?, field("handle")?, field("label")?))
+    };
+    match result {
+        CValue::Obj(o) => match o.get("projects") {
+            Some(CValue::Arr(rows)) => rows.iter().filter_map(line).collect(),
+            _ => line(result).into_iter().collect(),
+        },
+        _ => Vec::new(),
+    }
+}
 
-/// Replaces control characters (including newlines and escape sequences) and those that change the
-/// direction of text, so that untrusted text cannot forge extra lines, drive the terminal or show
-/// something else than it says.
+/// Replaces control characters (including newlines and escape sequences) and the characters that turn the
+/// direction of the text or break a line, so untrusted text cannot forge extra lines, drive the terminal
+/// or show in another order than it has.
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() || BIDI.contains(&c) { '\u{fffd}' } else { c }).collect()
+    let turns =
+        |c| matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    s.chars().map(|c| if c.is_control() || turns(c) { '\u{fffd}' } else { c }).collect()
 }

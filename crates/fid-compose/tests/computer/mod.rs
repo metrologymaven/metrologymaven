@@ -83,6 +83,22 @@ impl Computer {
         command
     }
 
+    /// What the test `name` of this test program prints on that computer, where `variable` is set.
+    pub fn beside(&self, name: &str, variable: &str) -> String {
+        let out = Command::new("unshare")
+            .args(self.unshare)
+            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .arg(self.base.join("etc"))
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(variable, "1")
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", self.base.join("home"))
+            .output()
+            .unwrap();
+        format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+    }
+
     /// The result of a command of a user without a home.
     pub fn homeless(&self, args: &[&str]) -> CValue {
         let out = self.command(None, &[args, &["--json"]].concat()).env_remove("HOME").output().unwrap();
