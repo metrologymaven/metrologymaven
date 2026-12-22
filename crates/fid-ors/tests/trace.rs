@@ -470,3 +470,38 @@ fn a_licence_outside_the_spdx_grammar_is_licence_not_open() {
     let r = check_suite(&Suite::from_bundle(b.as_bytes()).unwrap(), Some(&dmt()), None).unwrap();
     assert_eq!(rows(&r), vec![(None, "licence_not_open".to_string(), "licence".to_string())]);
 }
+
+/// A case can state several values, such as a transform. Each fault is found where it is, and the
+/// findings are those of the reference script.
+#[test]
+fn a_case_with_several_values() {
+    let doc = json("several.json");
+    let suite = |v: &CValue| Suite::from_bundle(&fid_canon::to_canonical_bytes(v).unwrap()).unwrap();
+    let good = check_suite(&suite(get(&doc, "good")), None, None).unwrap();
+    assert_eq!((rows(&good), coverage(&good)), (Vec::new(), (1, 0, 0)));
+    let faults = arr(get(&doc, "faults"));
+    assert_eq!(faults.len(), 21);
+    for fault in faults {
+        // A case document names its findings without the case, as there is only one.
+        let r = check_suite(&suite(get(fault, "suite")), None, None).unwrap();
+        let found: Vec<(&str, &str)> = r.findings.iter().map(|f| (f.code, f.field.as_str())).collect();
+        let want: Vec<(&str, &str)> =
+            arr(get(fault, "findings")).iter().map(|f| (st(&arr(f)[0]), st(&arr(f)[1]))).collect();
+        assert_eq!(found, want, "{}", st(get(fault, "name")));
+    }
+}
+
+/// A changed component needs a new version like a changed single value (REQ-007).
+#[test]
+fn a_changed_component_needs_a_new_version() {
+    let doc = json("several.json");
+    let good = Suite::from_bundle(&fid_canon::to_canonical_bytes(get(&doc, "good")).unwrap()).unwrap();
+    let text = String::from_utf8(fid_canon::to_canonical_bytes(get(&doc, "good")).unwrap()).unwrap();
+    // 1e-9 to 2e-9 in the last tolerance.
+    let at = text.find("0x3e112e0be826d695").unwrap();
+    let changed = format!("{}0x3e212e0be826d695{}", &text[..at], &text[at + 18..]);
+    let changed = Suite::from_bundle(changed.as_bytes()).unwrap();
+    let r = check_suite(&changed, None, Some(&good)).unwrap();
+    let found: Vec<(&str, &str)> = r.findings.iter().map(|f| (f.code, f.field.as_str())).collect();
+    assert_eq!(found, [("version_not_bumped", "version")]);
+}

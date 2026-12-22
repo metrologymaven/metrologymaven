@@ -2358,6 +2358,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-ors-gen"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-num",
+ "fid-ors",
+ "fid-rdl",
+ "fid-rdl-gen",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-outreach"
 version = "0.0.1"
 dependencies = [

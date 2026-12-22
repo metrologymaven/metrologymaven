@@ -14,7 +14,7 @@ use fid_canon::{to_canonical_bytes, CValue};
 use fid_gps::dmt::ident::is_label;
 use fid_gps::dmt::row::is_reviewer_id;
 use fid_gps::dmt::{DmtKey, DmtTable};
-use fid_rdl::{is_control_or_format, licence_redistributable, RdlDataset, Tier};
+use fid_rdl::{is_control_or_format, licence_redistributable, Kind, RdlDataset, Tier};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -34,12 +34,16 @@ pub const CODES: [&str; 8] = [
 pub const MAX_CITATIONS: usize = 16;
 /// Accepted units of `expected` and `acceptance_tolerance`.
 pub const UNITS: [&str; 6] = ["m", "mm", "\u{00b5}m", "rad", "deg", "1"];
+/// Most named components of `expected`, and most tags.
+pub const MAX_COMPONENTS: usize = 16;
+/// Longest tag, in bytes.
+const MAX_TAG: usize = 32;
 /// Accepted dialects.
 pub const DIALECTS: [&str; 3] = ["ASME", "ISO_GPS", "none"];
 /// Accepted review statuses.
 pub const REVIEW_STATUSES: [&str; 3] = ["draft", "in_review", "reviewed"];
 
-const CASE_KEYS: [&str; 11] = [
+const CASE_KEYS: [&str; 12] = [
     "acceptance_tolerance",
     "basis",
     "case",
@@ -51,6 +55,7 @@ const CASE_KEYS: [&str; 11] = [
     "note",
     "review",
     "schema",
+    "tags",
 ];
 
 /// One finding.
@@ -199,6 +204,11 @@ fn value_field(o: &Map, name: &str, out: &mut Out, nonneg: bool) {
         out.push("case_incomplete", name);
         return;
     };
+    value_object(v, name, out, nonneg, &["unit", "value_hex"]);
+}
+
+/// An object with `value_hex` and `unit` at `name`, and no key outside `keys`.
+fn value_object(v: &CValue, name: &str, out: &mut Out, nonneg: bool, keys: &[&str]) {
     let CValue::Obj(vo) = v else {
         out.push("case_invalid", name);
         return;
@@ -213,9 +223,94 @@ fn value_field(o: &Map, name: &str, out: &mut Out, nonneg: bool) {
         Some(CValue::Str(s)) if UNITS.contains(&s.as_str()) => {}
         Some(_) => out.push("case_invalid", format!("{name}.unit")),
     }
-    if vo.keys().any(|k| k != "value_hex" && k != "unit") {
+    if vo.keys().any(|k| !keys.contains(&k.as_str())) {
         out.push("case_invalid", name);
     }
+}
+
+/// One component of a result with several values: its name, unit and value.
+fn component(v: &CValue) -> Option<(&str, &str, &str)> {
+    let CValue::Obj(o) = v else { return None };
+    let text = |k: &str| match o.get(k) {
+        Some(CValue::Str(s)) => Some(s.as_str()),
+        _ => None,
+    };
+    Some((text("name")?, text("unit")?, text("value_hex")?))
+}
+
+/// `expected` and `acceptance_tolerance` of a case with several values, such as a transform: two
+/// lists of `{name, unit, value_hex}` with the same names and units in the same order. Each expected
+/// component is, to the bit, the output of the data set with that name, so that a case never states
+/// two different truths. That makes the units those of SI.
+fn components(o: &Map, out: &mut Out) {
+    let before = out.list.len();
+    let mut lists = Vec::new();
+    for (name, nonneg) in [("expected", false), ("acceptance_tolerance", true)] {
+        match o.get(name) {
+            None => out.push("case_incomplete", name),
+            Some(CValue::Arr(items)) if (1..=MAX_COMPONENTS).contains(&items.len()) => {
+                for (i, item) in items.iter().enumerate() {
+                    let at = format!("{name}.{i}");
+                    value_object(item, &at, out, nonneg, &["name", "unit", "value_hex"]);
+                    if let CValue::Obj(c) = item {
+                        match c.get("name") {
+                            None => out.push("case_incomplete", format!("{at}.name")),
+                            Some(CValue::Str(_)) => {}
+                            Some(_) => out.push("case_invalid", format!("{at}.name")),
+                        }
+                    }
+                }
+                lists.push(items);
+            }
+            // A single value with a list, an empty list, or too many.
+            Some(_) => out.push("case_invalid", name),
+        }
+    }
+    let [expected, tolerance] = lists.as_slice() else { return };
+    if out.list.len() > before {
+        return;
+    }
+    let of = |items: &[CValue]| -> Vec<(String, String)> {
+        items.iter().filter_map(component).map(|(n, u, _)| (n.to_owned(), u.to_owned())).collect()
+    };
+    if of(expected) != of(tolerance) {
+        out.push("case_invalid", "acceptance_tolerance");
+    }
+    // An invalid data set has its own finding.
+    let Some(record) = o.get("dataset").and_then(|d| RdlDataset::from_value(d).ok()) else { return };
+    let mut seen = BTreeSet::new();
+    for (i, (name, unit, value)) in expected.iter().filter_map(component).enumerate() {
+        let same = record.reference().outputs.iter().any(|r| {
+            let si = match r.kind {
+                Kind::Length => "m",
+                Kind::Angle => "rad",
+                Kind::Dimensionless => "1",
+            };
+            r.name == name && r.value_hex.to_wire() == value && si == unit
+        });
+        if !same || !seen.insert(name) {
+            out.push("case_invalid", format!("expected.{i}"));
+        }
+    }
+}
+
+/// 1 to [`MAX_COMPONENTS`] tags, `[a-z][a-z0-9_]*`, strictly ascending.
+fn tags_ok(v: &CValue) -> bool {
+    let CValue::Arr(items) = v else { return false };
+    let tags: Option<Vec<&str>> = items
+        .iter()
+        .map(|t| match t {
+            CValue::Str(s) if s.len() <= MAX_TAG => Some(s.as_str()),
+            _ => None,
+        })
+        .collect();
+    let word = |t: &str| {
+        t.starts_with(|c: char| c.is_ascii_lowercase())
+            && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    tags.is_some_and(|t| {
+        (1..=MAX_COMPONENTS).contains(&t.len()) && t.iter().all(|t| word(t)) && t.windows(2).all(|w| w[0] < w[1])
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -313,8 +408,13 @@ fn check_case(c: &CValue, rows: Option<&DmtTable>) -> (Vec<(&'static str, String
         Some(_) => out.push("case_invalid", "dialect"),
     }
     // e, f. expected result and acceptance tolerance
-    value_field(o, "expected", &mut out, false);
-    value_field(o, "acceptance_tolerance", &mut out, true);
+    let several = |name: &str| matches!(o.get(name), Some(CValue::Arr(_)));
+    if several("expected") || several("acceptance_tolerance") {
+        components(o, &mut out);
+    } else {
+        value_field(o, "expected", &mut out, false);
+        value_field(o, "acceptance_tolerance", &mut out, true);
+    }
     // g. review
     match o.get("review") {
         None => out.push("case_incomplete", "review"),
@@ -385,7 +485,11 @@ fn check_case(c: &CValue, rows: Option<&DmtTable>) -> (Vec<(&'static str, String
             _ => out.push("case_invalid", "note"),
         }
     }
-    // i. unknown fields
+    // i. tags
+    if o.get("tags").is_some_and(|t| !tags_ok(t)) {
+        out.push("case_invalid", "tags");
+    }
+    // j. unknown fields
     if o.keys().any(|k| !CASE_KEYS.contains(&k.as_str())) {
         out.push("case_invalid", "case");
     }

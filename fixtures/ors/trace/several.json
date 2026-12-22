@@ -1,0 +1,2345 @@
+{
+ "about": "Cases with several values and tags. CC-BY-4.0.",
+ "faults": [
+  {
+   "findings": [
+    [
+     "case_incomplete",
+     "expected.1.value_hex"
+    ]
+   ],
+   "name": "no_value",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_incomplete",
+     "expected.0.name"
+    ]
+   ],
+   "name": "no_name",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "acceptance_tolerance.0.name"
+    ]
+   ],
+   "name": "name_is_a_number",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": 1.0,
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_incomplete",
+     "acceptance_tolerance.1.unit"
+    ]
+   ],
+   "name": "no_unit",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "acceptance_tolerance.1.value_hex"
+    ]
+   ],
+   "name": "negative_tolerance",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0xbe112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.0"
+    ]
+   ],
+   "name": "more_in_a_component",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000",
+        "x": "y"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.0"
+    ]
+   ],
+   "name": "not_an_object",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       "t_x",
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "acceptance_tolerance"
+    ]
+   ],
+   "name": "one_tolerance_for_all",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": {
+       "unit": "m",
+       "value_hex": "0x3e112e0be826d695"
+      },
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_incomplete",
+     "acceptance_tolerance"
+    ]
+   ],
+   "name": "no_tolerance",
+   "suite": {
+    "cases": [
+     {
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected"
+    ]
+   ],
+   "name": "empty",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "acceptance_tolerance"
+    ]
+   ],
+   "name": "a_tolerance_is_missing",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "acceptance_tolerance"
+    ]
+   ],
+   "name": "tolerances_in_another_order",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.1"
+    ]
+   ],
+   "name": "another_value_than_the_data_set",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fd0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.1"
+    ]
+   ],
+   "name": "not_in_the_data_set",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_y",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_y",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.0"
+    ]
+   ],
+   "name": "another_unit_than_the_data_set",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "mm",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "mm",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "expected.1"
+    ]
+   ],
+   "name": "twice",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "large_rotation",
+       "xfm_reference"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "tags"
+    ]
+   ],
+   "name": "tags_not_sorted",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "xfm_reference",
+       "large_rotation"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "tags"
+    ]
+   ],
+   "name": "tag_twice",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "a",
+       "a"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "tags"
+    ]
+   ],
+   "name": "tag_upper_case",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": [
+       "Large"
+      ]
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "tags"
+    ]
+   ],
+   "name": "no_tags_in_the_list",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": []
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  },
+  {
+   "findings": [
+    [
+     "case_invalid",
+     "tags"
+    ]
+   ],
+   "name": "tags_as_text",
+   "suite": {
+    "cases": [
+     {
+      "acceptance_tolerance": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3e112e0be826d695"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3e112e0be826d695"
+       }
+      ],
+      "basis": "closed_form_math",
+      "case": "ors:trace/transform.001",
+      "citations": "none",
+      "dataset": {
+       "aim": "gdt.synthetic.closed_form",
+       "cross_check": [],
+       "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+       "inputs": [
+        {
+         "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+         "role": "points",
+         "unit": "mm"
+        }
+       ],
+       "licence": "CC-BY-4.0",
+       "provenance": {
+        "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+       },
+       "reference": {
+        "outputs": [
+         {
+          "kind": "length",
+          "name": "t_x",
+          "test_uncertainty_hex": "0x3c80000000000000",
+          "value_hex": "0x3fd0000000000000"
+         },
+         {
+          "kind": "angle",
+          "name": "r_z",
+          "test_uncertainty_hex": "0x3c90000000000000",
+          "value_hex": "0x3fe0000000000000"
+         }
+        ],
+        "precision_digits": 17
+       },
+       "schema": "rdl-dataset/v1",
+       "tier": "O",
+       "visibility": "public"
+      },
+      "dialect": "none",
+      "expected": [
+       {
+        "name": "t_x",
+        "unit": "m",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "name": "r_z",
+        "unit": "rad",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "note": "Synthetic case; the clause number is invented for checker tests.",
+      "review": {
+       "authors": [
+        "case-author-a"
+       ],
+       "reviewers": [],
+       "status": "draft"
+      },
+      "schema": "ors-case/v1",
+      "tags": "large"
+     }
+    ],
+    "manifest": {
+     "cases": [
+      "ors:trace/transform.001"
+     ],
+     "changelog": [
+      {
+       "cases": [],
+       "reason": "Synthetic case with two values.",
+       "version": "1.0.0"
+      }
+     ],
+     "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+     "licence": "CC-BY-4.0",
+     "name": "ors-trace-several",
+     "schema": "ors-suite/v1",
+     "version": "1.0.0"
+    }
+   }
+  }
+ ],
+ "good": {
+  "cases": [
+   {
+    "acceptance_tolerance": [
+     {
+      "name": "t_x",
+      "unit": "m",
+      "value_hex": "0x3e112e0be826d695"
+     },
+     {
+      "name": "r_z",
+      "unit": "rad",
+      "value_hex": "0x3e112e0be826d695"
+     }
+    ],
+    "basis": "closed_form_math",
+    "case": "ors:trace/transform.001",
+    "citations": "none",
+    "dataset": {
+     "aim": "gdt.synthetic.closed_form",
+     "cross_check": [],
+     "id": "rdl:O/gdt.synthetic.closed_form/transform/0001",
+     "inputs": [
+      {
+       "digest": "sha256:8958cc173aab76e10dd98bbd0416148dfae41afc1e85d76661fbf22fadaca65f",
+       "role": "points",
+       "unit": "mm"
+      }
+     ],
+     "licence": "CC-BY-4.0",
+     "provenance": {
+      "source": "Synthetic fixture for the UNC.ORS.TRACE checker tests; not a measurement and not an interpretation of any standard."
+     },
+     "reference": {
+      "outputs": [
+       {
+        "kind": "length",
+        "name": "t_x",
+        "test_uncertainty_hex": "0x3c80000000000000",
+        "value_hex": "0x3fd0000000000000"
+       },
+       {
+        "kind": "angle",
+        "name": "r_z",
+        "test_uncertainty_hex": "0x3c90000000000000",
+        "value_hex": "0x3fe0000000000000"
+       }
+      ],
+      "precision_digits": 17
+     },
+     "schema": "rdl-dataset/v1",
+     "tier": "O",
+     "visibility": "public"
+    },
+    "dialect": "none",
+    "expected": [
+     {
+      "name": "t_x",
+      "unit": "m",
+      "value_hex": "0x3fd0000000000000"
+     },
+     {
+      "name": "r_z",
+      "unit": "rad",
+      "value_hex": "0x3fe0000000000000"
+     }
+    ],
+    "note": "Synthetic case; the clause number is invented for checker tests.",
+    "review": {
+     "authors": [
+      "case-author-a"
+     ],
+     "reviewers": [],
+     "status": "draft"
+    },
+    "schema": "ors-case/v1",
+    "tags": [
+     "large_rotation",
+     "xfm_reference"
+    ]
+   }
+  ],
+  "manifest": {
+   "cases": [
+    "ors:trace/transform.001"
+   ],
+   "changelog": [
+    {
+     "cases": [],
+     "reason": "Synthetic case with two values.",
+     "version": "1.0.0"
+    }
+   ],
+   "dmt_digest": "sha256:8b1559ad1ccdf3072720cd10553b056c83eabaa1f95482f1ddb66995439992e2",
+   "licence": "CC-BY-4.0",
+   "name": "ors-trace-several",
+   "schema": "ors-suite/v1",
+   "version": "1.0.0"
+  }
+ }
+}
