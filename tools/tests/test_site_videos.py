@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -122,6 +123,42 @@ class Videos(unittest.TestCase):
         self.assertEqual(sha(self.root / "media.webm"), digest)
         self.assertEqual(sha(self.root / "segments" / f"{digest}.webm"), digest)
         self.assertLess((self.root / "media.webm").stat().st_size, videos.MAX_MEDIA)
+
+    def test_the_site_worker_answers_byte_ranges_of_a_video_only(self) -> None:
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("needs Node, which runs the site worker outside Cloudflare")
+        worker = Path(self.tmp_worker()) / "worker.mjs"
+        shutil.copyfile(ROOT / "site/worker.js", worker)
+        script = """
+import worker from "./worker.mjs";
+const bytes = Uint8Array.from({ length: 100 }, (_, i) => i);
+const ask = async (type, headers = {}, method = "GET") => {
+  const env = { ASSETS: { fetch: async () => new Response(method === "HEAD" ? null : bytes, { headers: { "content-type": type } }) } };
+  const r = await worker.fetch(new Request("http://x/v", { headers, method }), env);
+  const b = new Uint8Array(await r.arrayBuffer());
+  return [r.status, r.headers.get("content-range"), b.length, b.length ? b[0] : -1, r.headers.has("content-security-policy")].join(" ");
+};
+const v = "video/webm";
+for (const line of [
+  await ask(v), await ask(v, { range: "bytes=0-1" }), await ask(v, { range: "bytes=90-" }),
+  await ask(v, { range: "bytes=-5" }), await ask(v, { range: "bytes=95-900" }), await ask(v, { range: "bytes=100-" }),
+  await ask(v, { range: "bytes=9-3" }), await ask(v, { range: "bytes=0-1,5-6" }),
+  await ask(v, { range: "bytes=0-1", "if-range": "x" }), await ask("text/html", { range: "bytes=0-1" }),
+]) console.log(line);
+"""
+        (worker.parent / "ask.mjs").write_text(script, encoding="utf-8")
+        run = subprocess.run([node, "ask.mjs"], cwd=worker.parent, capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.splitlines(), [
+            "200  100 0 true", "206 bytes 0-1/100 2 0 true", "206 bytes 90-99/100 10 90 true",
+            "206 bytes 95-99/100 5 95 true", "206 bytes 95-99/100 5 95 true", "416 bytes */100 0 -1 true",
+            "200  100 0 true", "200  100 0 true", "200  100 0 true", "200  100 0 true"])
+
+    def tmp_worker(self) -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
 
 
 if __name__ == "__main__":

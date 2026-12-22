@@ -3,6 +3,36 @@
 const RETIRED = [/^\/notes(\/|$)/, /^\/services\/?$/, /^\/examples\/?$/, /^\/catalogue\/?$/,
   /^\/zeiss-inspect-automation\/?$/, /^\/thanks\/?$/];
 
+// Static assets ignore Range requests, and a video element needs them to seek.
+// Answers one byte range of a complete video file; anything else passes through.
+function ranged(request, res) {
+  const type = res.headers.get("content-type") || "";
+  if (!type.startsWith("video/") || res.status !== 200 || request.method !== "GET") return res;
+  return slice(request, res);
+}
+
+async function slice(request, res) {
+  const headers = new Headers(res.headers);
+  headers.set("Accept-Ranges", "bytes");
+  const asked = /^bytes=(\d*)-(\d*)$/.exec((request.headers.get("range") || "").trim());
+  const reversed = asked && asked[1] && asked[2] && Number(asked[2]) < Number(asked[1]);
+  // If-Range is a condition this code does not evaluate, so the whole file is the safe answer.
+  if (!asked || (!asked[1] && !asked[2]) || reversed || request.headers.has("if-range")) {
+    return new Response(res.body, { status: 200, headers });
+  }
+  const body = await res.arrayBuffer();
+  const size = body.byteLength;
+  const first = asked[1] ? Number(asked[1]) : Math.max(0, size - Number(asked[2]));
+  const last = asked[1] && asked[2] ? Math.min(Number(asked[2]), size - 1) : size - 1;
+  headers.delete("Content-Length");
+  if (first >= size) {
+    headers.set("Content-Range", `bytes */${size}`);
+    return new Response(null, { status: 416, headers });
+  }
+  headers.set("Content-Range", `bytes ${first}-${last}/${size}`);
+  return new Response(body.slice(first, last + 1), { status: 206, headers });
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -13,7 +43,7 @@ export default {
     if (RETIRED.some((re) => re.test(url.pathname))) {
       return Response.redirect(`${url.origin}/`, 301);
     }
-    const res = await env.ASSETS.fetch(request);
+    const res = await ranged(request, await env.ASSETS.fetch(request));
     try {
       const type = res.headers.get("content-type") || "";
       if (request.method === "GET" && type.startsWith("text/html") && env.SITE_AE) {

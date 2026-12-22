@@ -86,7 +86,7 @@ def load() -> list[dict]:
 
 def size(path: Path) -> str:
     n = path.stat().st_size
-    return f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{n / 1e3:.0f} kB"
+    return f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{n / 1e3:.0f} kB" if n >= 1e3 else f"{n} bytes"
 
 
 def paragraphs(text: str) -> str:
@@ -151,7 +151,7 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <section class="sheet"><h2>What you see</h2>{paragraphs(v["body"])}</section>
 <section class="sheet"><h2>Points in each band</h2>
 <div class="tbl"><table><thead><tr><th>Deviation ({e(a["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>
-<p class="muted">From the frame manifest of this video. Result <span class="mono">{e(a["field_digest"])}</span>.</p></section>
+<p class="muted">From the frame manifest of this video. Result <span class="mono digest">{e(a["field_digest"])}</span>.</p></section>
 <section class="sheet"><h2>Transcript</h2>{transcript}</section>
 <section class="sheet"><h2>Files</h2><ul>{files}<li><a href="{base}/package.zip" download>Everything, as a ZIP</a> (@@PACKAGE_SIZE@@)</li></ul>
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p></section>"""
