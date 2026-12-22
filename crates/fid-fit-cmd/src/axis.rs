@@ -6,10 +6,10 @@
 //!
 //! | member | what |
 //! |---|---|
-//! | `reason` | null, or why there are no numbers: `fit_not_proven`, `other_direction`, `search_limit`, `tilt` |
+//! | `reason` | null, or why there are no numbers: `fit_not_proven`, `other_direction`, `search_limit`, `tilt`, `no_axis_left` |
 //! | `shift`, `tilt` | largest distance over the length of the points, and largest angle; null without a proof |
 //! | `projected_shift` | the largest distance over the projected zone; null without one or without a proof |
-//! | `region_limited` | the bound ends at the trust region, not at the points |
+//! | `region_limited` | the bound may end at the trust region and not at the points |
 //! | `resolved` | false when the search ended at its limits: the numbers hold but are wider than need be |
 
 // `FitError` is returned at most once per call, as in `fid-fit`.
@@ -30,7 +30,7 @@ use crate::defs::{angle, described, length, limited, object, saying, strs, three
 use crate::shape::{exactly, number, wrong, Members};
 use crate::{num, nums, obj, schema, FitCommand};
 
-const REASONS: [&str; 4] = ["fit_not_proven", "other_direction", "search_limit", "tilt"];
+const REASONS: [&str; 5] = ["fit_not_proven", "no_axis_left", "other_direction", "search_limit", "tilt"];
 const KEYS: [&str; 6] = ["projected_shift", "reason", "region_limited", "resolved", "shift", "tilt"];
 
 /// What a call asks for.
@@ -106,8 +106,8 @@ pub(crate) fn member(s: &AxisSpan) -> CValue {
     obj([
         ("projected_shift", or_null(b.and_then(|b| b.projected_shift_m))),
         ("reason", reason),
-        ("region_limited", CValue::Bool(b.is_some_and(|b| b.region_limited))),
-        ("resolved", CValue::Bool(b.is_some_and(|b| b.resolved))),
+        ("region_limited", b.map_or(CValue::Null, |b| CValue::Bool(b.region_limited))),
+        ("resolved", b.map_or(CValue::Null, |b| CValue::Bool(b.resolved))),
         ("shift", or_null(b.map(|b| b.shift_m))),
         ("tilt", or_null(b.map(|b| b.tilt_rad))),
     ])
@@ -131,15 +131,16 @@ pub(crate) fn check(c: &FitCommand, o: &Members, params: &Members) -> Result<(),
         Some(CValue::Arr(z)) if z.len() == 2 => true,
         _ => return Err(wrong("projected_zone is not two points")),
     };
-    if !["region_limited", "resolved"].iter().all(|k| matches!(b.get(*k), Some(CValue::Bool(_)))) {
-        return Err(wrong("region_limited or resolved is not true or false"));
-    }
     let null = |k: &str| b.get(k) == Some(&CValue::Null);
     let proven = match b.get("reason") {
         Some(CValue::Null) => true,
         Some(CValue::Str(s)) if REASONS.contains(&s.as_str()) => false,
         _ => return Err(wrong("the reason of axis_bound is unknown")),
     };
+    let is_bool = |k: &str| matches!(b.get(k), Some(CValue::Bool(_)));
+    if !["region_limited", "resolved"].iter().all(|k| if proven { is_bool(k) } else { null(k) }) {
+        return Err(wrong("region_limited or resolved does not suit the reason"));
+    }
     for (key, there) in [("shift", proven), ("tilt", proven), ("projected_shift", proven && zone)] {
         if there == null(key) || (there && number(b, key)? < 0.0) {
             return Err(wrong(&format!("{key} of axis_bound does not suit its reason")));
@@ -181,15 +182,15 @@ pub(crate) fn result() -> (&'static str, CValue) {
     let reason = obj([
         ("type", strs(&["string", "null"])),
         ("enum", CValue::Arr(why)),
-        ("description", crate::text("Null when the numbers are proven. Else why there are none: the fit is not proven (`fit_not_proven`), a cylinder in quite another direction is as good (`other_direction`), the search ran out of time (`search_limit`), or the axis leans too much against the start (`tilt`).")),
+        ("description", crate::text("Null when the numbers are proven. Else why there are none: the fit is not proven (`fit_not_proven`), a cylinder in quite another direction is as good (`other_direction`), the search ran out of time (`search_limit`), the axis leans too much against the start (`tilt`), or the numbers contradict each other (`no_axis_left`).")),
     ]);
     let t = object(
         &KEYS,
         vec![
             ("projected_shift", or_null(length(), "The same as `shift` over the projected zone.")),
             ("reason", reason),
-            ("region_limited", described("boolean", "The axes that are as good go on beyond the trust region: the numbers are due to `tr_fraction`, not to the points.")),
-            ("resolved", described("boolean", "False when the search stopped at its limits: the numbers hold but are wider than they need be.")),
+            ("region_limited", or_null(described("boolean", ""), "The axes that are as good may go on beyond the trust region: the numbers can be due to `tr_fraction` and not to the points. Null without numbers.")),
+            ("resolved", or_null(described("boolean", ""), "False when the search stopped at its limits: the numbers hold but are wider than they need be. Null without numbers.")),
             ("shift", or_null(length(), "Largest distance across the axis, over the length of the points, to any axis whose radius is within `gap` of the best.")),
             ("tilt", or_null(angle(), "Largest angle to any of them.")),
         ],

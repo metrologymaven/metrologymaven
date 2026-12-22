@@ -85,6 +85,9 @@ pub(super) struct Bounds {
     /// The largest `|t|`.
     pub turn: f64,
     pub at_wall: bool,
+    /// Whether any part of the first box is left. The set holds the axis of the fit, so without one the
+    /// numbers mean nothing.
+    pub any: bool,
     /// Every box ended small enough: otherwise the limits did, and the bounds are wider than need be.
     pub resolved: bool,
     pub boxes: u32,
@@ -130,7 +133,6 @@ struct Rows {
     /// Those that the programs have.
     rows: Vec<Row>,
     loose: f64,
-    at_wall: bool,
     /// The points that can cut a part of it.
     ids: Vec<u32>,
     /// One of them holds nowhere in the box.
@@ -192,14 +194,12 @@ impl Set<'_> {
         let slack = SLACK * self.size;
         let len = 2.0 * self.cloud.h;
         let (turn, lean) = (self.turn(h)?, red::norm2(&[x[2] - x[0], x[3] - x[1]])?);
-        let mut out =
-            Rows { all: Vec::new(), rows: Vec::new(), loose: 0.0, at_wall: false, ids: Vec::new(), none: false };
+        let mut out = Rows { all: Vec::new(), rows: Vec::new(), loose: 0.0, ids: Vec::new(), none: false };
         for (a, b) in &self.walls {
             let g = self.vary(*a);
             let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
             let b = b - red::dot(a, &x)? + slack;
             if b < reach {
-                out.at_wall = true;
                 if b < -reach {
                     out.none = true;
                     return Ok(out);
@@ -211,8 +211,9 @@ impl Set<'_> {
         let mut best: [Option<(Row, f64)>; TURNS * PLACES] = [None; TURNS * PLACES];
         work.distances += ids.len() as u64;
         for &i in ids {
-            // A point on the axis has no direction, and no use here.
+            // A point on the axis has no direction: it says nothing here, but does in a part of the box.
             let Ok(ft) = self.cloud.foot(i as usize, &x) else {
+                out.loose = f64::MAX;
                 out.ids.push(i);
                 continue;
             };
@@ -260,6 +261,19 @@ impl Set<'_> {
         // Those of the walls are in both.
         out.rows.extend(best.into_iter().flatten().map(|(r, _)| r));
         Ok(out)
+    }
+
+    /// Whether a wall passes through the box.
+    fn near_wall(&self, m: &[f64; 4], h: &[f64; 4]) -> Result<bool, FitError> {
+        let x = self.axis(m);
+        for (a, b) in &self.walls {
+            let g = self.vary(*a);
+            let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
+            if b - red::dot(a, &x)? < reach + SLACK * self.size {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The largest box bound of a target.
@@ -429,8 +443,15 @@ fn empty(rows: &[Row], vars: usize, work: &mut Work) -> Result<bool, FitError> {
 pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
     let vars = set.vars();
     let targets = set.targets.len();
-    let mut out =
-        Bounds { shift: vec![0.0; targets], turn: 0.0, at_wall: false, resolved: true, boxes: 0, programs: 0 };
+    let mut out = Bounds {
+        shift: vec![0.0; targets],
+        turn: 0.0,
+        at_wall: false,
+        any: false,
+        resolved: true,
+        boxes: 0,
+        programs: 0,
+    };
     let mut work = Work { programs: 0, distances: 0 };
     let mut h = [0.0; 4];
     h.iter_mut().take(vars).for_each(|h| *h = set.reach);
@@ -440,7 +461,7 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
     let floor = FLOOR * set.size;
     while let Some(Cell { mut m, mut h, mut ids, .. }) = heap.pop() {
         out.boxes += 1;
-        // Nothing here can add to what is known.
+        // Nothing here can add to what is known, nor say that the set reaches a wall.
         let adds = |out: &Bounds, m: &[f64; 4], h: &[f64; 4]| -> Result<bool, FitError> {
             for (k, known) in out.shift.iter().enumerate() {
                 if set.far(k, m, h)? > *known {
@@ -449,7 +470,9 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
             }
             Ok(set.far_turn(m, h)? > out.turn)
         };
-        if !adds(&out, &m, &h)? {
+        let asks = set.inner && !out.at_wall && set.near_wall(&m, &h)?;
+        if !asks && !adds(&out, &m, &h)? {
+            out.any = true;
             continue;
         }
         let spent = work.programs >= MAX_PROGRAMS || work.distances >= MAX_WORK;
@@ -462,11 +485,8 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
                 }
             }
             out.turn = total_max(out.turn, set.far_turn(&m, &h)?)?;
-            for (a, b) in &set.walls {
-                let g = set.vary(*a);
-                let reach = red::sum(&[g[0].abs() * h[0], g[1].abs() * h[1], g[2].abs() * h[2], g[3].abs() * h[3]])?;
-                out.at_wall = out.at_wall || b - red::dot(a, &set.axis(&m))? < reach + SLACK * set.size;
-            }
+            out.at_wall = out.at_wall || set.near_wall(&m, &h)?;
+            out.any = true;
             continue;
         }
         let (mut gone, mut fine);
@@ -504,7 +524,8 @@ pub(super) fn bounds(set: &Set<'_>) -> Result<Bounds, FitError> {
             }
             if fine && !shrunk {
                 // The polytope is as good as the set, and the programs saw it at the size of the box.
-                out.at_wall = out.at_wall || rows.at_wall;
+                out.at_wall = out.at_wall || set.near_wall(&to, &half)?;
+                out.any = true;
                 let off = set.off(&m);
                 for k in 0..targets {
                     let far = total_min(set.far(k, &m, &h)?, set.far(k, &to, &half)?)?;

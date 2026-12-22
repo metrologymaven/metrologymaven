@@ -499,3 +499,98 @@ fn time() {
         eprintln!("shaft {} points: fit {t1:?}, bound {:?} {s:?}", 25 * per, t.elapsed() - t1);
     }
 }
+
+/// The review of a99ce579: on very small bores a point can stand inside the fitted cylinder by more than `gap`.
+/// The set then has to reach down to the radius that the axis really has. It was empty, and an empty set
+/// counted as a proof of 0.
+#[test]
+fn small_bores() {
+    let mut seen = 0;
+    for (seed, r) in
+        [(218u64, 1e-4), (229, 1e-4), (198, 3e-5), (198, 1e-5)].into_iter().chain((1..60).map(|s| (s, 1e-5)))
+    {
+        let mut g = Rng(seed * 977 + 5);
+        let (rings, per) = (2 + (g.unit() * 4.0) as usize, 4 + (g.unit() * 14.0) as usize);
+        let len = 20.0 + 60.0 * g.unit();
+        let form = 10f64.powf(-6.0 + 4.0 * g.unit());
+        let mut xyz = Vec::new();
+        for k in 0..rings {
+            for j in 0..per {
+                let t = core::f64::consts::TAU * (j as f64 + 0.31 * k as f64) / per as f64;
+                let rho = 1.0 + form * g.sym();
+                let z = len * (k as f64 / (rings - 1) as f64 - 0.5);
+                xyz.extend([rho * t.cos() * r, rho * t.sin() * r, z * r]);
+            }
+        }
+        let params = FitParams::new(Method::MaximumInscribed);
+        let Ok(m) = mic_fit(&xyz, &params) else { continue };
+        if m.local_optimum_only {
+            continue;
+        }
+        let (p, d, rad) = cylinder(&m.feature);
+        let s = mic_axis_span(&PointsView::new(&xyz, None).unwrap(), &params, &m, None).unwrap();
+        let b = s.bound().unwrap_or_else(|| panic!("{seed} {r}: {s:?}"));
+        // An axis that is moved to the side by the gap has lost no more than that.
+        assert!(b.shift_m >= m.gap, "{seed} {r}: {b:?}");
+        seen += usize::from(m.max_violation > m.gap);
+        // In units of the radius, for the steps of the walk.
+        let scaled: Vec<f64> = xyz.iter().map(|x| x / r).collect();
+        let (tr, p) = (&m.trust_region, p.map(|x| x / r));
+        let region = tr.axis().map(|a| (tr.centre().map(|x| x / r), a, tr.inradius_m() / r));
+        let level = (rad - m.max_violation - m.gap) / r;
+        let t = Truth { xyz: &scaled, p, d, inner: true, level, parallel: false, region };
+        let z = scaled.chunks_exact(3).map(|x| dot(add([x[0], x[1], x[2]], -1.0, p), d));
+        let ends = z.fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), z| (l.min(z), h.max(z)));
+        let found = r * t.walk(ends.0, ends.1, ends, false, 1);
+        assert!(found <= b.shift_m, "{seed} {r}: {found:e} {b:?}");
+    }
+    assert!(seen > 0, "no bore with a violation above the gap");
+}
+
+/// An oblong bore whose two sides open a little to one end: the set runs along it to the wall of the region
+/// on the far side, where it adds nothing to the bound.
+#[test]
+fn a_wall_on_the_other_side_is_named() {
+    let mut rng = Rng(11);
+    let (mut touched, mut free) = (0, 0);
+    for _ in 0..300 {
+        let (cl, cr) = (0.3 * rng.unit(), 0.3 * rng.unit());
+        let taper = 1e-3 * 10f64.powf(-2.0 * rng.unit()) * if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+        let mut flat = Vec::new();
+        for i in 0..=30 {
+            let a = -cl + (cl + cr) * f64::from(i) / 30.0;
+            flat.extend([[a, 1.0 + taper * a], [a, -1.0 - taper * a]]);
+        }
+        for i in 1..24 {
+            let t = core::f64::consts::PI * f64::from(i) / 24.0;
+            flat.extend([[cr + t.sin(), t.cos()], [-cl - t.sin(), t.cos()]]);
+        }
+        let xyz: Vec<f64> =
+            flat.iter().flat_map(|p| [0.0, 0.02].map(|z| [0.01 * p[0], 0.01 * p[1], z])).flatten().collect();
+        let mut params = FitParams::new(Method::MaximumInscribed);
+        params.constraints.push(Constraint::FixedAxisDirection([0.0, 0.0, 1.0]));
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let share = 0.05 + 0.25 * rng.unit();
+        let Ok(mut m) = fit_mic_cylinder(&pts, &params, &MicParams::new(share, 1e-9), Some(5)) else { continue };
+        if m.local_optimum_only {
+            continue;
+        }
+        m.gap = m.gap.max(1e-2 * 10f64.powf(-6.0 + 3.5 * rng.unit()));
+        let s = mic_axis_span(&pts, &params, &m, None).unwrap();
+        let b = s.bound().unwrap();
+        // The start axis is on the line of symmetry, and the region ends where a facet crosses that.
+        let centre = xyz.chunks_exact(3).map(|p| p[0]).sum::<f64>() / (xyz.len() / 3) as f64;
+        let c = m.trust_region.centre();
+        let level = cylinder(&m.feature).2 - m.gap;
+        let on_wall = [c[0], c[1], -c[0], -c[1]].iter().any(|off| {
+            [1.0, -1.0].iter().any(|side| {
+                let x = centre + off + side * m.trust_region.inradius_m() * (1.0 - 1e-9);
+                off.abs() > 1e-9 && flat.iter().all(|p| (0.01 * p[0] - x).hypot(0.01 * p[1]) >= level)
+            })
+        });
+        touched += u32::from(on_wall && b.region_limited);
+        free += u32::from(!b.region_limited);
+        assert!(b.region_limited || !on_wall, "{m:?} {b:?}");
+    }
+    assert!(touched > 5 && free > 5, "{touched} {free}");
+}

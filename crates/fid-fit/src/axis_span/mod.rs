@@ -8,10 +8,11 @@
 //!
 //! # What is stated
 //!
-//! The set `A` holds every axis whose cylinder is within `gap` of the best radius: for an inscribed one no
-//! point nearer than `r - gap`, for a circumscribed one none farther than `r + gap`. The best radius is
-//! between `r` and those, so `A` holds the best axis, the reported one, and every one that differs from the
-//! best by `gap` at most.
+//! The reported radius `r` is that of the contacts, and another point can be on the wrong side of it by the
+//! fit's `max_violation`, `v`. The set `A` holds every axis whose cylinder is within `gap` of the best radius:
+//! for an inscribed one no point nearer than `r - v - gap`, for a circumscribed one none farther than `r + v +
+//! gap`. The reported axis has the true radius `r - v` or `r + v`, the best one is at least as good, so `A`
+//! holds the best axis, the reported one, and every one that differs from the best by `gap` at most.
 //!
 //! For every axis of `A`:
 //!
@@ -33,17 +34,21 @@
 //!
 //! # Procedure
 //!
-//! 1. A fit with `local_optimum_only` or `suspect_axis` is `NotProven` (`fit_not_proven`).
+//! 1. A fit with `local_optimum_only` or `suspect_axis` is `NotProven` (`fit_not_proven`). So is a search
+//!    that leaves no axis at all (`no_axis_left`): `A` holds the reported one, so something is wrong.
+//!    Below, `gap` stands for `gap + v`.
 //! 2. **Where to look.** Inscribed: the prism of the trust region, with its facets as walls.
 //!    Circumscribed: the cover of all directions of `mcc_cyl::global` shows that no direction more than
-//!    the chord [`NEAR`] from the axis has an enclosing cylinder of the radius `r + gap`; if one has, or the
-//!    limits run out, `NotProven` (`other_direction`, `search_limit`). An axis within `NEAR` with every
+//!    the chord [`NEAR`] from the axis has an enclosing cylinder of the radius `r + gap`. (Its lower bound from
+//!    a set of points is written down for radii up to `r`, and holds for any: with a point at `rho u + z D` from
+//!    an axis along `D`, `|(rho u + z D) x C| <= rho + |z| h`, and `|z|` is at most the point's distance from
+//!    the centroid.) If one has, or the limits run out, `NotProven` (`other_direction`, `search_limit`). An axis within `NEAR` with every
 //!    point inside passes both ends of the points at less than `2.05 (r + gap)` from the reported one.
 //!    Smaller chords are tried while that is quick. A fixed direction leaves the offset only.
 //!
 //!    The offset at mid-length `z = 0` for a chord whose angle is `a`: every direction has an enclosing
 //!    radius of at least `r - gap`, which is what the fit has proven. Seen along the direction of an axis of
-//!    `A`, the points lie in a circle of the radius `r + gap` about it, and in one of the radius `r + h sin(a)`
+//!    `A`, the points lie in a circle of the radius `r + gap` about it, and in one of the radius `r + gap + h sin(a)`
 //!    about the middle of the reported axis, `h` half the length. The centre of the smallest circle is within
 //!    `sqrt(R^2 - (r - gap)^2)` of the centre of any circle of the radius `R` around the points, so the two
 //!    are apart by no more than the sum of these.
@@ -66,7 +71,7 @@ use fid_num::f::{total_max, total_min};
 use fid_num::{red, NumError};
 
 use crate::contract::{
-    check_points, Constraint, FitError, FitParams, FittedFeature, Method, PointsView, Primitive, V3,
+    check_points, Constraint, FitError, FitParams, FittedFeature, Method, Normalisation, PointsView, Primitive, V3,
 };
 use crate::init;
 use crate::ls_lin::projection_frame;
@@ -99,7 +104,7 @@ pub struct AxisBound {
     pub tilt_rad: f64,
     /// The gap in the radius that the bounds are for.
     pub gap_m: f64,
-    /// The set reaches the boundary of the trust region.
+    /// The set may reach the boundary of the trust region, and go on beyond it.
     pub region_limited: bool,
     /// False when the limits ended the search: the bounds hold but are wider than they need be.
     pub resolved: bool,
@@ -111,7 +116,7 @@ pub struct AxisBound {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AxisSpan {
     Proven(AxisBound),
-    /// No bound: `fit_not_proven`, `other_direction`, `search_limit` or `tilt`.
+    /// No bound: `fit_not_proven`, `other_direction`, `search_limit`, `tilt` or `no_axis_left`.
     NotProven(&'static str),
 }
 
@@ -128,9 +133,10 @@ fn num(detail: &'static str) -> FitError {
     FitError::Num(NumError::Domain { op: OP, detail })
 }
 
-/// The largest coordinate.
-fn size(c: &Cloud) -> Result<f64, FitError> {
-    let mut s = c.h;
+/// The largest coordinate, for the rounding of the distances. The place of the reported axis has the rounding
+/// of its coordinates in metres, which is more on a part far from the origin.
+fn size(c: &Cloud, map: &Normalisation) -> Result<f64, FitError> {
+    let mut s = total_max(c.h, map.forward_length(red::norm2(&map.centroid())?)? / 32.0)?;
     for x in &c.l {
         s = total_max(s, x.abs())?;
     }
@@ -148,8 +154,11 @@ fn stations<'a>(at: impl Iterator<Item = &'a [f64]>, p: V3, d: V3) -> Result<[f6
     Ok(s)
 }
 
-fn answer(set: &Set<'_>, gap_m: f64, map: &crate::contract::Normalisation) -> Result<AxisSpan, FitError> {
+fn answer(set: &Set<'_>, gap_m: f64, map: &Normalisation) -> Result<AxisSpan, FitError> {
     let b = bounds(set)?;
+    if !b.any {
+        return Ok(AxisSpan::NotProven("no_axis_left"));
+    }
     let shift = |k: usize| b.shift.get(k).map(|s| map.inverse_length(*s)).transpose();
     Ok(AxisSpan::Proven(AxisBound {
         shift_m: shift(0)?.ok_or(num("target"))?,
@@ -194,7 +203,8 @@ pub fn mic_axis_span(
     let FittedFeature::Cylinder { p, d, r } = m.feature else { return Err(num("feature")) };
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     let map = *c.map();
-    let (p, r, gap) = (map.forward(p)?, map.forward_length(r)?, map.forward_length(m.gap)?);
+    let gap = map.forward_length(m.gap + m.max_violation)?;
+    let (p, r) = (map.forward(p)?, map.forward_length(r)?);
     let zone = projected.map(|z| Ok::<_, FitError>([map.forward(z[0])?, map.forward(z[1])?])).transpose()?;
     let tr = &m.trust_region;
     let (radius, inradius) = (map.forward_length(tr.radius_m())?, map.forward_length(tr.inradius_m())?);
@@ -214,7 +224,7 @@ pub fn mic_axis_span(
             .iter()
             .map(|a| Ok(([a[0], a[1], 0.0, 0.0], inradius + red::dot(a, &[start[0], start[1]])?)))
             .collect::<Result<Vec<_>, FitError>>()?;
-        let size = size(&cloud)? + radius;
+        let size = size(&cloud, &map)? + radius;
         let set = Set {
             cloud: &cloud,
             inner: true,
@@ -281,7 +291,7 @@ pub fn mic_axis_span(
         start: [0.0; 4],
         reach: radius,
         targets,
-        size: size(&cloud)? + radius,
+        size: size(&cloud, &map)? + radius,
     };
     answer(&set, m.gap, &map)
 }
@@ -308,7 +318,8 @@ pub fn mcc_axis_span(
     let FittedFeature::Cylinder { p, d, r } = m.feature else { return Err(num("feature")) };
     let (c, _) = check_points(Primitive::Cylinder, pts, &params.thresholds)?;
     let map = *c.map();
-    let (p, r, gap) = (map.forward(p)?, map.forward_length(r)?, map.forward_length(m.gap)?);
+    let gap = map.forward_length(m.gap + m.max_violation)?;
+    let (p, r) = (map.forward(p)?, map.forward_length(r)?);
     let zone = projected.map(|z| Ok::<_, FitError>([map.forward(z[0])?, map.forward(z[1])?])).transpose()?;
     let (e1, e2) = init::basis(d)?;
     let (frame, mut cloud) = Cloud::about(c.xyz(), (p, d), (e1, e2))?;
@@ -347,7 +358,7 @@ pub fn mcc_axis_span(
         (Vec::new(), 2.05 * level)
     } else {
         let tan = TAN * near;
-        let (about, least) = (r + cloud.h * tan + SLACK * r, r - gap);
+        let (about, least) = (level + cloud.h * tan, r - gap);
         let half = |x: f64| fid_num::f::sqrt(total_max(x * x - least * least, 0.0)?);
         let offset = SEC * (half(about)? + half(level + SLACK * r)?);
         let steep = 2.0 * cloud.h * tan;
@@ -371,7 +382,7 @@ pub fn mcc_axis_span(
         start: [0.0; 4],
         reach,
         targets,
-        size: size(&cloud)? + reach,
+        size: size(&cloud, &map)? + reach,
     };
     answer(&set, m.gap, &map)
 }
