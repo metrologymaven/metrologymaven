@@ -305,8 +305,54 @@
     return out;
   }
 
+  const TAB_CATEGORIES = [
+    { id: "all", label: "All Tools", tabs: null },
+    { id: "inspect", label: "Inspection & FAI", tabs: ["inspect", "form", "verify", "fai"] },
+    { id: "scan3d", label: "3D Scan & Mesh", tabs: ["scan", "mesh", "section", "edge", "poly"] },
+    { id: "gdt", label: "GD&T & Uncertainty", tabs: ["dmt", "fcf", "pattern", "unc", "risk"] },
+    { id: "geom", label: "Geometry & Alignment", tabs: ["primitives", "filter", "construct", "align", "nurbs"] },
+    { id: "kernel", label: "Kernel, QIF & Replay", tabs: ["kernel", "qif", "replay", "units"] },
+  ];
+
+  const TAB_CLI_SNIPPETS = {
+    inspect: `echo '{"op":"workbench.inspect_part","params":{"preset":"manifold_pass"}}' | cargo run -q -p fid-guide-wasm`,
+    scan: `echo '{"op":"workbench.scan_compare","params":{"preset":"stepped_block","metric":"point_to_plane"}}' | cargo run -q -p fid-guide-wasm`,
+    form: `echo '{"op":"workbench.form_fit","params":{"feature":"circle2d","unit":"mm","tolerance":0.05,"points":[[10.01,0],[7.07,7.07],[0,10.01],[-7.07,7.07],[-10.01,0],[-7.07,-7.07],[0,-10.01],[7.07,-7.07]]}}' | cargo run -q -p fid-guide-wasm`,
+    verify: `cargo run --release -p fid-slice -- --verify ./out/result-package.zip --json`,
+    mesh: `echo '{"op":"workbench.mesh_inspect","params":{"preset":"defective_bracket"}}' | cargo run -q -p fid-guide-wasm`,
+    section: `echo '{"op":"workbench.section_slice","params":{"preset":"flange_ring","mode":"parallel","axis":"z","count":4}}' | cargo run -q -p fid-guide-wasm`,
+    edge: `echo '{"op":"workbench.edge_analyze","params":{"profile":"machined_burr","burr_mm":0.18,"theta_deg":30}}' | cargo run -q -p fid-guide-wasm`,
+    poly: `echo '{"op":"workbench.cloud_mesh","params":{"preset":"wing_panel","smoothing":true}}' | cargo run -q -p fid-guide-wasm`,
+    dmt: `echo '{"op":"workbench.dmt_compare","params":{"callout":"size_envelope"}}' | cargo run -q -p fid-guide-wasm`,
+    fcf: `echo '{"op":"workbench.gdt_fcf","params":{"feature_kind":"hole","modifier":"MMC","actual_dia_mm":10.06,"dx_mm":0.055,"dy_mm":-0.042}}' | cargo run -q -p fid-guide-wasm`,
+    pattern: `echo '{"op":"workbench.pattern_eval","params":{"preset":"bolt_circle_6","modifier":"MMC"}}' | cargo run -q -p fid-guide-wasm`,
+    unc: `echo '{"op":"workbench.unc_budget","params":{"preset":"cmm_aluminum","temp_dist":"arcsine","seed":2026}}' | cargo run -q -p fid-guide-wasm`,
+    risk: `echo '{"op":"workbench.decision_risk","params":{"guard_r":1.0}}' | cargo run -q -p fid-guide-wasm`,
+    primitives: `echo '{"op":"workbench.primitive_fit","params":{"primitive":"cone","form_error_um":18.0,"noise_um":3.0}}' | cargo run -q -p fid-guide-wasm`,
+    filter: `echo '{"op":"workbench.filter_points","params":{"feature":"circle2","spike_count":4,"spike_um":140.0,"k":2.5}}' | cargo run -q -p fid-guide-wasm`,
+    construct: `echo '{"op":"workbench.construct_geom","params":{"kind":"plane_plane_int","angle_deg":60.0,"offset_mm":18.0}}' | cargo run -q -p fid-guide-wasm`,
+    align: `echo '{"op":"workbench.align_methods","params":{"shift_mm":14.0,"rot_deg":8.5,"pad_wear_um":35.0}}' | cargo run -q -p fid-guide-wasm`,
+    nurbs: `echo '{"op":"workbench.nurbs_eval","params":{"preset":"airfoil_suction","profile_tol_mm":0.12,"bump_um":42.0}}' | cargo run -q -p fid-guide-wasm`,
+    kernel: `echo '{"op":"workbench.kernel_eval","params":{"algorithm":"fit.cylinder.ls@1.0.0","form_um":14.0,"seed":2026}}' | cargo run -q -p fid-guide-wasm`,
+    qif: `echo '{"op":"workbench.qif_check","params":{"preset":"qif3_bearing_fai"}}' | cargo run -q -p fid-guide-wasm`,
+    replay: `echo '{"op":"workbench.replay_compare","params":{"determinism":"D1","same_manifest":false,"same_platform_class":false,"delta_nm":0.4}}' | cargo run -q -p fid-guide-wasm`,
+    units: `echo '{"op":"workbench.num_convert","params":{"mode":"length","value":25.00004,"decimals":3,"lower_limit":24.98,"upper_limit":25.0,"nominal_mm":25.0,"fit_code":"H7/g6"}}' | cargo run -q -p fid-guide-wasm`,
+    fai: `echo '{"op":"workbench.fai_export","params":{"preset":"aerospace_manifold_16","rule":"iso_guard_band"}}' | cargo run -q -p fid-guide-wasm`,
+  };
+
+  const SPC_CLI_SNIPPET = `echo '{"op":"workbench.spc_analyze","params":{"unit":"mm","lsl":19.98,"usl":20.02,"rule_set":"nelson","values":[20.001,19.999,20.002,19.998,20.0,20.001,19.999,20.0,19.998,20.001,19.999,20.0,19.997,19.999,20.001,20.003,20.005,20.007,20.009,20.012]}}' | cargo run -q -p fid-guide-wasm`;
+
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { runKernelWasm, verifyWasmDigest, tamperMemberInZip, bytesToBase64, base64ToBytes };
+    module.exports = {
+      runKernelWasm,
+      verifyWasmDigest,
+      tamperMemberInZip,
+      bytesToBase64,
+      base64ToBytes,
+      TAB_CATEGORIES,
+      TAB_CLI_SNIPPETS,
+      SPC_CLI_SNIPPET,
+    };
     return;
   }
 
@@ -1356,19 +1402,20 @@
   }
 
   // ---------------------------------------------------------------- Tab 3: Form, Fit & SPC
-  function mountFormSpcTab(panel) {
+  function mountFormSpcTab(panel, onSubModeChange) {
     let subMode = "form"; // "form" | "spc"
     const modeBar = el("div", { className: "lab-bar" });
     const formWrap = el("div", { className: "lab" });
     const spcWrap = el("div", { className: "lab" });
     panel.append(modeBar, formWrap, spcWrap);
 
-    function setSubMode(m) {
-      subMode = m;
-      formWrap.hidden = m !== "form";
-      spcWrap.hidden = m !== "spc";
+    function setSubMode(m, opts) {
+      subMode = m === "spc" ? "spc" : "form";
+      formWrap.hidden = subMode !== "form";
+      spcWrap.hidden = subMode !== "spc";
       renderModeBar();
-      if (m === "form") runForm();
+      if (typeof onSubModeChange === "function") onSubModeChange(subMode, opts);
+      if (subMode === "form") runForm();
       else runSpc();
     }
     function renderModeBar() {
@@ -1992,13 +2039,129 @@
 
     root.textContent = "";
     const tabsMeta = [];
+    const catBar = el("div", { className: "wb-cat-bar", role: "group", "aria-label": "Filter workbench tools by metrology discipline" });
     const tabBar = el("div", { className: "wb-tabs", role: "tablist", "aria-label": "Metrology Workbench tools" });
+    const panelsHost = el("div", { className: "wb-panels" });
     const panels = {};
     const tabBtns = {};
+    const catBtns = {};
     const ctrls = {};
     const ran = {};
+    let activeCategory = "all";
+    let activeTabId = "inspect";
+    let activeHash = "inspect";
+    let formSubMode = "form";
 
-    root.appendChild(tabBar);
+    function syncUrlHash(h) {
+      if (window.history && typeof window.history.replaceState === "function") {
+        const desired = "#" + h;
+        if ((window.location.hash || "").toLowerCase() !== desired) {
+          try {
+            window.history.replaceState(null, "", desired);
+          } catch (_) { /* ignore history restrictions */ }
+        }
+      }
+    }
+
+    catBar.appendChild(el("span", { className: "wb-cat-lbl", textContent: "Discipline:" }));
+    for (const cat of TAB_CATEGORIES) {
+      const cb = el("button", {
+        type: "button",
+        className: "lab-btn" + (cat.id === activeCategory ? " active" : ""),
+        id: "wb-cat-" + cat.id,
+        "aria-pressed": cat.id === activeCategory ? "true" : "false",
+        textContent: cat.label,
+        onclick: () => applyCategory(cat.id, true),
+      });
+      catBtns[cat.id] = cb;
+      catBar.appendChild(cb);
+    }
+
+    const cliCode = el("code", { className: "wb-cli-inline", id: "wb-active-cli", textContent: TAB_CLI_SNIPPETS.inspect });
+    const copyMsg = el("span", { className: "wb-copy-msg", "aria-live": "polite", textContent: "" });
+    let copyTimer = null;
+    function flashCopyMsg(msg) {
+      copyMsg.textContent = msg;
+      if (copyTimer != null) window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => { copyMsg.textContent = ""; }, 2200);
+    }
+    function copyText(text, okLabel) {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(text).then(
+          () => flashCopyMsg(okLabel),
+          () => flashCopyMsg("Clipboard blocked — select text manually")
+        );
+      } else {
+        flashCopyMsg("Clipboard unavailable in this browser context");
+      }
+    }
+    const toolBar = el("div", { className: "wb-tool-bar" }, [
+      el("div", { className: "wb-cli-wrap" }, [
+        el("span", { className: "wb-cat-lbl", textContent: "CLI:" }),
+        cliCode,
+      ]),
+      el("div", { className: "wb-actions" }, [
+        copyMsg,
+        el("button", {
+          type: "button",
+          className: "wb-mini-btn",
+          id: "wb-copy-cli",
+          textContent: "Copy CLI",
+          onclick: () => copyText(cliCode.textContent || "", "Copied CLI command"),
+        }),
+        el("button", {
+          type: "button",
+          className: "wb-mini-btn",
+          id: "wb-copy-link",
+          textContent: "Copy Deep Link",
+          onclick: () => {
+            try {
+              const u = new URL(window.location.href);
+              u.hash = "#" + activeHash;
+              copyText(u.toString(), "Copied #" + activeHash + " link");
+            } catch (_) {
+              copyText("#" + activeHash, "Copied #" + activeHash);
+            }
+          },
+        }),
+        el("button", {
+          type: "button",
+          className: "wb-mini-btn",
+          id: "wb-print-view",
+          textContent: "Print Report View",
+          onclick: () => { if (typeof window.print === "function") window.print(); },
+        }),
+      ]),
+    ]);
+
+    root.append(catBar, tabBar, panelsHost, toolBar);
+
+    function refreshCategoryCounts() {
+      for (const cat of TAB_CATEGORIES) {
+        const count = cat.tabs === null
+          ? tabsMeta.length
+          : tabsMeta.filter((t) => cat.tabs.includes(t.id)).length;
+        catBtns[cat.id].textContent = cat.label + " (" + count + ")";
+      }
+    }
+
+    function applyCategory(catId, autoSwitch) {
+      const cat = TAB_CATEGORIES.find((c) => c.id === catId) || TAB_CATEGORIES[0];
+      activeCategory = cat.id;
+      for (const c of TAB_CATEGORIES) {
+        const on = c.id === activeCategory;
+        catBtns[c.id].classList.toggle("active", on);
+        catBtns[c.id].setAttribute("aria-pressed", on ? "true" : "false");
+      }
+      for (const tm of tabsMeta) {
+        const show = cat.tabs === null || cat.tabs.includes(tm.id);
+        tabBtns[tm.id].hidden = !show;
+      }
+      if (autoSwitch && tabBtns[activeTabId] && tabBtns[activeTabId].hidden) {
+        const firstVisible = tabsMeta.find((t) => !tabBtns[t.id].hidden);
+        if (firstVisible) activate(firstVisible.id);
+      }
+    }
 
     function addTabDom(tm) {
       if (panels[tm.id]) return panels[tm.id];
@@ -2018,22 +2181,29 @@
         onclick: () => activate(tm.id),
       });
       b.addEventListener("keydown", (ev) => {
-        const idx = tabsMeta.findIndex((t) => t.id === tm.id);
+        const visible = tabsMeta.filter((t) => !tabBtns[t.id].hidden);
+        const idx = visible.findIndex((t) => t.id === tm.id);
+        if (idx < 0 || !visible.length) return;
         let next = null;
-        if (ev.key === "ArrowRight") next = (idx + 1) % tabsMeta.length;
-        else if (ev.key === "ArrowLeft") next = (idx - 1 + tabsMeta.length) % tabsMeta.length;
+        if (ev.key === "ArrowRight") next = (idx + 1) % visible.length;
+        else if (ev.key === "ArrowLeft") next = (idx - 1 + visible.length) % visible.length;
         else if (ev.key === "Home") next = 0;
-        else if (ev.key === "End") next = tabsMeta.length - 1;
+        else if (ev.key === "End") next = visible.length - 1;
         if (next != null) {
           ev.preventDefault();
-          const id = tabsMeta[next].id;
+          const id = visible[next].id;
           tabBtns[id].focus();
           activate(id);
         }
       });
       tabBtns[tm.id] = b;
       tabBar.appendChild(b);
-      root.appendChild(p);
+      panelsHost.appendChild(p);
+      refreshCategoryCounts();
+      const cat = TAB_CATEGORIES.find((c) => c.id === activeCategory);
+      if (cat && cat.tabs !== null && !cat.tabs.includes(tm.id)) {
+        b.hidden = true;
+      }
       return p;
     }
 
@@ -2044,10 +2214,19 @@
       }
     }
 
+    function onFormSubModeChange(mode, opts) {
+      formSubMode = mode === "spc" ? "spc" : "form";
+      if (activeTabId === "form") {
+        activeHash = formSubMode === "spc" ? "spc" : "form";
+        cliCode.textContent = formSubMode === "spc" ? SPC_CLI_SNIPPET : TAB_CLI_SNIPPETS.form;
+        if (!opts || opts.syncHash !== false) syncUrlHash(activeHash);
+      }
+    }
+
     for (const coreSpec of [
       { id: "inspect", label: "1. Part Inspection & Reports", mount: (p) => mountInspectTab(p, () => activate("verify", true)) },
       { id: "scan", label: "2. 3D Scan-to-CAD + ICP", mount: (p) => mountScanTab(p) },
-      { id: "form", label: "3. Form, Fit & SPC", mount: (p) => mountFormSpcTab(p) },
+      { id: "form", label: "3. Form, Fit & SPC", mount: (p) => mountFormSpcTab(p, onFormSubModeChange) },
       { id: "verify", label: "4. Package Verifier", mount: (p) => mountVerifyTab(p, ensureSamplePackage) },
     ]) {
       const p = addTabDom({ id: coreSpec.id, label: coreSpec.label });
@@ -2064,16 +2243,30 @@
     lateMountFn = (pt) => {
       mountPlugin(pt);
       const curHash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
-      if (curHash === pt.id) activate(pt.id, true);
+      if (curHash === pt.id) {
+        activate(pt.id, true, { syncHash: false });
+      } else if (tabBtns[activeTabId] && tabBtns[activeTabId].hidden && tabBtns[pt.id] && !tabBtns[pt.id].hidden) {
+        activate(pt.id, false, { syncHash: false });
+      }
     };
 
-    function activate(id, forceRun) {
+    function activate(id, forceRun, opts) {
+      const options = opts || {};
       const target = tabsMeta.some((t) => t.id === id) ? id : "inspect";
+      if (tabBtns[target] && tabBtns[target].hidden) {
+        applyCategory("all", false);
+      }
+      activeTabId = target;
+      activeHash = options.hashOverride || (target === "form" && formSubMode === "spc" ? "spc" : target);
       for (const tm of tabsMeta) {
         const on = tm.id === target;
         panels[tm.id].hidden = !on;
         tabBtns[tm.id].setAttribute("aria-selected", on ? "true" : "false");
         tabBtns[tm.id].setAttribute("tabindex", on ? "0" : "-1");
+      }
+      cliCode.textContent = activeHash === "spc" ? SPC_CLI_SNIPPET : (TAB_CLI_SNIPPETS[target] || TAB_CLI_SNIPPETS.inspect);
+      if (options.syncHash !== false) {
+        syncUrlHash(activeHash);
       }
       const ctrl = ctrls[target];
       if (!ctrl) return;
@@ -2085,14 +2278,30 @@
       }
     }
 
+    window.addEventListener("hashchange", () => {
+      const h = (window.location.hash || "").replace(/^#/, "").toLowerCase();
+      if (h === "spc") {
+        ran.form = true;
+        activate("form", false, { syncHash: false, hashOverride: "spc" });
+        if (ctrls.form && typeof ctrls.form.setSubMode === "function") ctrls.form.setSubMode("spc", { syncHash: false });
+      } else if (h === "form") {
+        ran.form = true;
+        activate("form", false, { syncHash: false, hashOverride: "form" });
+        if (ctrls.form && typeof ctrls.form.setSubMode === "function") ctrls.form.setSubMode("form", { syncHash: false });
+      } else if (tabsMeta.some((t) => t.id === h) && h !== activeTabId) {
+        activate(h, false, { syncHash: false });
+      }
+    });
+
     const hash = (window.location.hash || "").replace(/^#/, "").toLowerCase();
     if (hash === "spc") {
-      activate("form", false);
-      ctrls.form.setSubMode("spc");
+      ran.form = true;
+      activate("form", false, { syncHash: false, hashOverride: "spc" });
+      ctrls.form.setSubMode("spc", { syncHash: false });
     } else if (tabsMeta.some((t) => t.id === hash)) {
-      activate(hash, true);
+      activate(hash, true, { syncHash: false });
     } else {
-      activate("inspect", true);
+      activate("inspect", true, { syncHash: false });
     }
   }
 

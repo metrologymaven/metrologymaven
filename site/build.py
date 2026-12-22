@@ -76,7 +76,8 @@ APPS = [
 
 SHARED_CORE_DOMAINS = ["CORE", "KRN", "GEO", "AUTO", "FLOW", "AGENT", "PLAT", "ECO", "UX", "OUTR"]
 
-NAV = [("/", "Home"), ("/guide/workbench/", "Workbench"), ("/guide/", "Field Guide"), ("/apps/", "Apps"),
+NAV = [("/", "Home"), ("/guide/workbench/", "Workbench"), ("/benchmarks/", "Benchmarks"),
+       ("/quickstart/", "Quickstart"), ("/guide/", "Field Guide"), ("/apps/", "Apps"),
        ("/how-it-works/", "How it works"), ("/status/", "Status"), ("/roadmap/", "Roadmap"),
        ("/contribute/", "Contribute"), ("/company/", "Company")]
 
@@ -84,6 +85,8 @@ LOGO = ('<svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32
         '<circle cx="16" cy="16" r="9" fill="none" stroke="var(--sheet)" stroke-width="2"/>'
         '<path d="M16 3v7M16 22v7M3 16h7M22 16h7" stroke="var(--sheet)" stroke-width="2"/>'
         '<circle cx="16" cy="16" r="3.2" fill="var(--ruby)"/></svg>')
+
+BENCHMARKS_SCOREBOARD = ROOT / "benchmarks" / "scoreboard.json"
 
 
 # ---------------------------------------------------------------- data
@@ -152,6 +155,12 @@ def load():
                 raise SystemExit(f"{tf.name}: slug {topic.get('slug')!r} is not lower-case words joined by '-'")
             topics.append(topic)
         topics.sort(key=lambda t: (t.get("order", 999), t.get("slug", "")))
+    scoreboard = None
+    scoreboard_sha256 = None
+    if BENCHMARKS_SCOREBOARD.exists():
+        sb_bytes = BENCHMARKS_SCOREBOARD.read_bytes()
+        scoreboard = json.loads(sb_bytes.decode("utf-8"))
+        scoreboard_sha256 = "sha256:" + hashlib.sha256(sb_bytes).hexdigest()
     wasm_sha256 = None
     wasm_size = 0
     if WASM_SRC.exists():
@@ -166,6 +175,7 @@ def load():
             "phase_leaves": phase_leaves, "phase_built": phase_built,
             "seeds": seeds, "seed_rows": seed_rows, "decisions": decisions,
             "field_map": field_map, "topics": topics,
+            "scoreboard": scoreboard, "scoreboard_sha256": scoreboard_sha256,
             "wasm_sha256": wasm_sha256, "wasm_size": wasm_size,
             "leaves": sum(1 for n in nodes if n.status == "leaf"),
             "built": sum(1 for n in nodes if n.lst("built_in")),
@@ -259,23 +269,40 @@ def app_card(a, d, heading="h3") -> str:
 def home(d):
     s = d
     acc = sum(1 for x in s["decisions"] if x.get("status") == "accepted")
+    sb = s.get("scoreboard") or {}
+    sb_metrics = sb.get("metrics") or []
+    sb_total = len(sb_metrics)
+    sb_floors = sb.get("floors_met", 0)
+    sb_moonshots = sb.get("moonshots_met", 0)
+    sb_by_id = {m["id"]: m for m in sb_metrics}
+    sb_wcag = sb_by_id.get("p2.tokens.wcag_violations", {}).get("value")
+    wcag_phrase = f" and {_fmt_bench_num(sb_wcag)} WCAG 2.2 violations" if sb_wcag is not None else ""
+    sb_summary = (
+        f"{sb_floors}/{sb_total} floors met, {sb_moonshots}/{sb_total} moonshots reached, "
+        f"sub-picometre analytical oracles{wcag_phrase} — audited locally with fid-northstar."
+        if sb_total else
+        "Automated Floors vs Moonshots benchmarks covering speed, perceptual contrast, accessibility and analytical oracles."
+    )
+    sb_pill = f"{sb_moonshots}/{sb_total} Moonshots" if sb_total else "D-056 Suite"
     body = f"""
 <section class="hero">
 {fcf("⌖", "OPEN SOURCE", "DIMENSIONAL METROLOGY")}
 <h1>Open-source inspection software for scanners, CMMs and laser trackers</h1>
 <p class="lead">Metrology Maven is an open-source, QIF-native dimensional metrology platform for independent machine shops, quality labs and engineers. It is free to use, local-first, and every result can be re-checked by anyone. People and AI agents drive it through the same typed commands.</p>
-<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a><a class="btn" href="/status/">Live status</a></div>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Launch Live Workbench (23 tools)</a><a class="btn" href="/quickstart/">CLI &amp; MCP Quickstart</a><a class="btn" href="/benchmarks/">Live Benchmarks</a><a class="btn" href="/guide/">Interactive Field Guide</a><a class="btn" href="{REPO}">See it on GitHub</a></div>
 {notice(d)}
 </section>
 <section class="sheet" aria-labelledby="live-h">
-{fcf("▶", "LIVE IN BROWSER", "RUST WASM", "ZERO UPLOAD")}
-<h2 id="live-h">Run the real Rust metrology kernel right now — nothing leaves your browser</h2>
-<p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> executes Metrology Maven's pure-Rust workspace crates compiled to WebAssembly directly in your browser RAM.</p>
+{fcf("▶", "LIVE IN BROWSER", "23 RUST WASM TOOLS", "ZERO UPLOAD")}
+<h2 id="live-h">Run 23 real Rust metrology tools right now — nothing leaves your browser</h2>
+<p class="muted">No install, no account, zero data egress. The <a href="/guide/workbench/">Live Workbench</a> executes 21 Metrology Maven pure-Rust workspace crates compiled to WebAssembly directly in your browser RAM, with bit-identical D0 CLI parity.</p>
 <div class="grid">
-<a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">01 · fid-fit + fid-gps + fid-report-pdf + fid-pkg</span><h3>Part Inspection &amp; Report Pack</h3><p>Run 3-2-1 datum simulation, bore GD&amp;T and download a real deterministic PDF report, AS9102 Form 3 CSV and Result Package (.zip).</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#scan"><span class="tag">02 · fid-align-solve + fid-scan-cmp</span><h3>3D Scan-to-CAD + SE(3) ICP</h3><p>Orbit a 3D deviation colour map, toggle Before vs After SE(3) ICP best-fit alignment, lock axes and inspect RMS &amp; conditioning.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#form"><span class="tag">03 · fid-fit MZ + fid-kdec + fid-stats</span><h3>Minimum-Zone Form &amp; SPC</h3><p>Paste raw CMM hits or batch readings (mm or in) to compare LSQ vs exact minimum-zone form, ISO 14253-1 guard bands and Cp/Cpk + Nelson rules.</p><span class="pill ok">Live WASM</span></a>
-<a class="wb-home-card" href="/guide/workbench/#verify"><span class="tag">04 · fid-pkg + fid-canon</span><h3>Zero-Upload Package Verifier</h3><p>Drop any Result Package (.zip) or click 1-Byte Tamper Test to watch fail-closed SHA-256 manifest, in-toto statement and journal chain checks catch edits.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#inspect"><span class="tag">Inspection, Reports &amp; Batch FAI · 4 tools</span><h3>Part Inspection, AS9102 FAI &amp; Verifier</h3><p>3-2-1 datum inspection, 50-balloon AS9102/PPAP multi-page PDF + ZIP packs, exact minimum-zone form + SPC, and zero-upload tamper verification.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#scan"><span class="tag">3D Scan, Mesh &amp; DXF · 5 tools</span><h3>Scan-to-CAD ICP, Mesh Audit &amp; Slicing</h3><p>Orbit 3D SE(3) ICP colour maps, audit STL/OBJ watertightness, slice CAD R12 DXF cross-sections, measure trim-edge burrs and polygonize point clouds.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#dmt"><span class="tag">GD&amp;T, Uncertainty &amp; Risk · 5 tools</span><h3>ASME/ISO GD&amp;T, MMC, GUM &amp; Guard Bands</h3><p>Compare ASME Y14.5 vs ISO 1101 dialects, MMC/MMB bonus zones, PLTZF/FRTZF bolt patterns, GUM vs Monte Carlo budgets and ISO 14253-1 PFA/PFR risk.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#primitives"><span class="tag">Geometry &amp; Alignment · 5 tools</span><h3>8-Primitive Studio, Filters, RPS &amp; NURBS</h3><p>Gaussian LSQ + exact MZ/MIC/MCC fits across 8 primitives, robust MAD/Qn outlier disclosure, constructions, 3-2-1/Kabsch/RPS alignment and NURBS profiles.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/guide/workbench/#kernel"><span class="tag">Kernel, QIF &amp; Replay · 4 tools</span><h3>KCI Console, QIF 3.0 XML &amp; ISO 286 Fits</h3><p>Inspect all 16 registered kernel algorithms, test fail-closed QIF 3.0 zero-DTD security against XXE, classify REP-1 replays and compute KNP-1 + ISO 286 fits.</p><span class="pill ok">Live WASM</span></a>
+<a class="wb-home-card" href="/benchmarks/"><span class="tag">North Star Verification · D-056</span><h3>Zero-Human Benchmarks &amp; Oracles</h3><p>{e(sb_summary)}</p><span class="pill p">{e(sb_pill)}</span></a>
 </div>
 </section>
 <section class="sheet" aria-labelledby="apps-h">
@@ -787,15 +814,287 @@ def workbench_page(d):
 echo '{{"op":"workbench.kernel_eval","params":{{"algorithm":"fit.cylinder.ls@1.0.0"}}}}' | cargo run -q -p fid-guide-wasm
 echo '{{"op":"workbench.qif_check","params":{{"preset":"hostile_xxe_doctype"}}}}' | cargo run -q -p fid-guide-wasm
 echo '{{"op":"workbench.fai_export","params":{{"preset":"aerospace_manifold_16"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
-<p class="muted">Backed by pure-Rust crates: <code>fid-kernel</code>, <code>fid-kci</code>, <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-vreplay</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Want step-by-step math explanations? Open the <a href="/guide/">Executable Field Guide →</a></p>
+<p class="muted">Backed by pure-Rust crates: <code>fid-kernel</code>, <code>fid-kci</code>, <code>fid-fit</code>, <code>fid-filter</code>, <code>fid-construct</code>, <code>fid-geo-nurbs</code>, <code>fid-gps</code>, <code>fid-kunc</code>, <code>fid-kdec</code>, <code>fid-num</code>, <code>fid-canon</code>, <code>fid-pkg</code>, <code>fid-vreplay</code>, <code>fid-report-pdf</code>, <code>fid-scan-cmp</code>, <code>fid-scan-mesh</code>, <code>fid-scan-sect</code>, <code>fid-scan-edge</code>, <code>fid-scan-poly</code>, <code>fid-align-solve</code>, <code>fid-stats</code>. Explore more: <a href="/quickstart/">CLI &amp; MCP Quickstart →</a> · <a href="/benchmarks/">North Star Benchmarks →</a> · <a href="/guide/">Executable Field Guide →</a></p>
 </section>"""
     return page("/guide/workbench/", "Live Workbench", "Zero-upload browser metrology workbench: 3D inspection, deterministic PDF & AS9102 batch FAI packs, STL/OBJ mesh audit, SE(3) ICP scan-to-CAD, DXF cross-sections, edge burr analysis, point-cloud polygonization, ASME/ISO GD&T, MMC bonus & bolt patterns, GUM+MCM uncertainty, ISO 14253-1 risk, 8-primitive fitting, outlier filtering, constructions, alignment lab, NURBS freeform profiles, kernel registry, QIF 3.0 XML security audit, REP-1 replay diff, KNP-1 rounding & ISO 286 fits, minimum-zone form, SPC and package verification.", body, d,
                 extra_head='<script src="/workbench.js" defer></script>\n<script src="/workbench-scan3d.js" defer></script>\n<script src="/workbench-gdt.js" defer></script>\n<script src="/workbench-geom.js" defer></script>\n<script src="/workbench-dev.js" defer></script>\n')
 
 
+PILLAR_META = [
+    ("P1", "Speed, Scale & Throughput", "End-to-end pipeline latency, 100k-point plane fits, 2k-point cylinder fits, 3D scene projection, ICP, Voronoi roundness and zone sizing."),
+    ("P2", "Visual Readability & Layout", "WCAG 2.2 AA contrast, APCA perceptual contrast, Machado 2009 CVD separation, headless RGBA frame pixel audits, 3D viewport coverage and 500-callout occlusion."),
+    ("P3", "Prose, Error & Report Clarity", "AS9102 Form 3 CSV numeric round-trip parity, user-facing error rubrics and Flesch-Kincaid reading grade."),
+    ("P4", "Accessibility & Operator KLM", "AccessKit Tree/Table/RowHeader/ColumnHeader completeness and scripted Keystroke-Level Model (KLM) action budgets."),
+    ("P5", "Analytical Oracles & D0 Replay", "Sub-picometre ground-truth geometry, alignment, Voronoi MZ and tolerance-zone oracles plus repeated-run SHA-256 bit identity."),
+    ("P6", "Supply-Chain & Memory Hygiene", "Workspace lint inheritance, cargo-deny advisory exception retirement and peak process resident memory (VmHWM)."),
+]
+
+
+def _fmt_bench_num(val) -> str:
+    if isinstance(val, bool) or val is None:
+        return "–"
+    if isinstance(val, int) or (isinstance(val, float) and val.is_integer()):
+        return f"{int(val):,}"
+    av = abs(float(val))
+    if av >= 100.0:
+        return f"{val:,.2f}"
+    if av >= 1.0:
+        return f"{val:.2f}"
+    if av >= 0.01:
+        return f"{val:.3f}"
+    return f"{val:.4f}"
+
+
+def _bench_bar(pct: float, tone: str = "") -> str:
+    w = max(0.0, min(100.0, pct))
+    cls = f"bar {tone}".strip()
+    return (f'<svg class="{cls}" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">'
+            f'<rect width="{w:.1f}" height="8"/></svg>')
+
+
+def benchmarks_page(d):
+    sb = d.get("scoreboard")
+    if not sb or not sb.get("metrics"):
+        body = f"""
+<section class="hero">{fcf("★", "BENCHMARKS", "D-056")}
+<h1>North Star Benchmarks</h1>
+<p class="lead">No <code>benchmarks/scoreboard.json</code> artifact was present when this site was built. Run <code>cargo run --release -p fid-northstar -- check --baseline benchmarks/baseline.json --out benchmarks</code> locally.</p>
+</section>"""
+        return page("/benchmarks/", "Benchmarks", "Automated zero-human North Star benchmarks for Metrology Maven (D-056).", body, d)
+
+    metrics = sb["metrics"]
+    by_id = {m["id"]: m for m in metrics}
+    total = len(metrics)
+    floors_met = int(sb.get("floors_met", 0))
+    moonshots_met = int(sb.get("moonshots_met", 0))
+    ci_failures = len(sb.get("ci_failures") or [])
+    peak_rss = by_id.get("p6.memory.peak_rss_mib", {}).get("value")
+    d0_mismatch = by_id.get("p5.determinism.d0_mismatch_count", {}).get("value")
+    wcag_v = by_id.get("p2.tokens.wcag_violations", {}).get("value")
+    sb_sha = (d.get("scoreboard_sha256") or "")[:23]
+
+    # Pillar summary cards (include any future pillar IDs beyond P1..P6)
+    pillar_cards = []
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    for m in metrics:
+        grouped[m["pillar"]].append(m)
+
+    known_pids = {pid for pid, _, _ in PILLAR_META}
+    pillars_order = list(PILLAR_META) + [
+        (pid, f"Pillar {pid}", "Additional automated verification metrics reported by fid-northstar.")
+        for pid in sorted(grouped)
+        if pid not in known_pids
+    ]
+
+    for pid, ptitle, pdesc in pillars_order:
+        ms = grouped.get(pid, [])
+        if not ms:
+            continue
+        p_total = len(ms)
+        p_moon = sum(1 for m in ms if m.get("status") == "MOONSHOT")
+        p_floors = sum(1 for m in ms if m.get("status") in ("MOONSHOT", "FLOOR_OK"))
+        p_ci = sum(1 for m in ms if m.get("ci_gated"))
+        pct = 100.0 * p_moon / p_total
+        tone = "ok" if p_moon == p_total else ("warn" if p_floors < p_total else "")
+        if p_floors < p_total:
+            pill = f'<span class="pill red">{p_floors}/{p_total} Floors · {p_moon}/{p_total} Moonshots</span>'
+        elif p_moon == p_total:
+            pill = f'<span class="pill ok">{p_moon}/{p_total} Moonshots</span>'
+        else:
+            pill = f'<span class="pill p">{p_moon}/{p_total} Moonshots · {p_floors}/{p_total} Floors</span>'
+        pillar_cards.append(
+            f'<div class="card">'
+            f'<span class="tag">{e(pid)} · {p_ci} CI-gated</span>'
+            f'<h3>{e(ptitle)}</h3>'
+            f'<p>{e(pdesc)}</p>'
+            f'{_bench_bar(pct, tone)}'
+            f'<p>{pill}</p>'
+            f'</div>'
+        )
+
+    # Open moonshot gaps table
+    gap_rows = []
+    for g in sb.get("ranked_gaps") or []:
+        m = by_id.get(g["id"])
+        if not m:
+            continue
+        gap_pct = float(g.get("gap_pct", m.get("moonshot_gap_pct", 0.0)))
+        progress = max(0.0, min(100.0, 100.0 - gap_pct))
+        dir_arrow = "↓" if m.get("direction") == "lower" else "↑"
+        st = m.get("status", "FLOOR_OK")
+        st_badge = f' <span class="pill red">{e(st)}</span>' if st not in ("MOONSHOT", "FLOOR_OK") else ""
+        gap_rows.append(
+            f'<tr>'
+            f'<td class="mono">{e(m["id"])}{st_badge}</td>'
+            f'<td class="mono">{e(m["pillar"])}</td>'
+            f'<td class="n">{e(_fmt_bench_num(m["value"]))} {e(m["unit"])}</td>'
+            f'<td class="n">{dir_arrow} {e(_fmt_bench_num(m["effective_floor"]))}</td>'
+            f'<td class="n">{dir_arrow} {e(_fmt_bench_num(m["moonshot"]))}</td>'
+            f'<td class="n">{gap_pct:.2f}%</td>'
+            f'<td>{_bench_bar(progress, "warn")}</td>'
+            f'</tr>'
+        )
+    gaps_section = (
+        f'<div class="tbl"><table><thead><tr>'
+        f'<th>Metric ID</th><th>Pillar</th><th>Measured</th><th>Effective Floor</th><th>Moonshot</th><th>Gap</th><th>Progress</th>'
+        f'</tr></thead><tbody>{"".join(gap_rows)}</tbody></table></div>'
+        if gap_rows else
+        '<p><span class="pill ok">All Moonshot targets met</span></p>'
+    )
+
+    # Full ledger grouped by pillar
+    ledger_blocks = []
+    for pid, ptitle, _ in pillars_order:
+        ms = grouped.get(pid, [])
+        if not ms:
+            continue
+        rows = []
+        for m in ms:
+            st = m.get("status", "FLOOR_OK")
+            st_cls = "pill ok" if st == "MOONSHOT" else ("pill p" if st == "FLOOR_OK" else "pill red")
+            ci_tag = ' <span class="pill spec">CI</span>' if m.get("ci_gated") else ""
+            dir_sym = "≤" if m.get("direction") == "lower" else "≥"
+            raw_dig = m.get("digest") or ""
+            dig_html = f'<br><small class="mono muted">{e(raw_dig[:19])}…</small>' if raw_dig else ""
+            rows.append(
+                f'<tr>'
+                f'<td><span class="mono">{e(m["id"])}</span><br><small class="muted">{e(m["title"])}</small><br><small class="muted">Anti-gaming: {e(m["anti_gaming"])}</small></td>'
+                f'<td class="n"><b>{e(_fmt_bench_num(m["value"]))}</b> {e(m["unit"])}<br><small class="muted">{e(m.get("detail", ""))}</small></td>'
+                f'<td class="n">{dir_sym} {e(_fmt_bench_num(m["effective_floor"]))}</td>'
+                f'<td class="n">{dir_sym} {e(_fmt_bench_num(m["moonshot"]))}</td>'
+                f'<td><span class="{st_cls}">{e(st)}</span>{ci_tag}{dig_html}</td>'
+                f'</tr>'
+            )
+        ledger_blocks.append(
+            f'<h3>{e(pid)} — {e(ptitle)} ({len(ms)} metrics)</h3>'
+            f'<div class="tbl"><table><thead><tr>'
+            f'<th>Metric &amp; Anti-Gaming Invariant</th><th>Measured</th><th>Floor</th><th>Moonshot</th><th>Status</th>'
+            f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+        )
+
+    wcag_meta = f" and {_fmt_bench_num(wcag_v)} WCAG 2.2 violations" if wcag_v is not None else ""
+    body = f"""
+<section class="hero">
+{fcf("★", "NORTH STAR", "D-056", "ZERO HUMAN")}
+<h1>North Star Benchmarks &amp; Verification Oracles</h1>
+<p class="lead">Every number on this page is generated directly from <code>benchmarks/scoreboard.json</code> at commit <a class="mono" href="{REPO}/commit/{d['rev']}">{d['rev']}</a> (SHA-256 <code>{e(sb_sha)}…</code>). Floors lock CI against regressions; Moonshots pull optimization forward without ever relaxing accuracy or D0 determinism.</p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Try the Live Workbench</a><a class="btn" href="/quickstart/">Reproduce from CLI</a><a class="btn" href="{REPO}/blob/main/benchmarks/SCOREBOARD.md">Raw SCOREBOARD.md</a><a class="btn" href="{REPO}/blob/main/benchmarks/targets.toml">targets.toml</a></div>
+</section>
+<section class="sheet" aria-labelledby="bm-kpi-h">
+{fcf("1", "LIVE SUMMARY", f"{floors_met}/{total} FLOORS")}
+<h2 id="bm-kpi-h">Suite scorecard</h2>
+<div class="stats">
+<div class="stat"><b>{floors_met}/{total}</b><small>floors met</small></div>
+<div class="stat"><b>{moonshots_met}/{total}</b><small>moonshots reached</small></div>
+<div class="stat"><b>{ci_failures}</b><small>CI gate failures</small></div>
+<div class="stat"><b>{_fmt_bench_num(peak_rss)} MiB</b><small>peak RSS (VmHWM)</small></div>
+<div class="stat"><b>{_fmt_bench_num(d0_mismatch)}</b><small>D0 replay mismatches</small></div>
+<div class="stat"><b>{_fmt_bench_num(wcag_v)}</b><small>WCAG 2.2 violations</small></div>
+</div>
+<div class="grid">{"".join(pillar_cards)}</div>
+</section>
+<section class="sheet" aria-labelledby="bm-gaps-h">
+{fcf("2", "OPEN MOONSHOTS", f"{len(gap_rows)} REMAINING")}
+<h2 id="bm-gaps-h">Ranked open Moonshot optimization targets</h2>
+<p class="muted">Metrics that have not yet reached their Moonshot target are ranked below by remaining fraction between the initial manifest floor (<code>targets.toml</code>) and the Moonshot, while the Effective Floor column shows the monotonically ratcheted CI floor. Any floor failure is marked in red.</p>
+{gaps_section}
+</section>
+<section class="sheet" aria-labelledby="bm-ledger-h">
+{fcf("3", "FULL LEDGER", f"{total} METRICS")}
+<h2 id="bm-ledger-h">Complete verification ledger by pillar</h2>
+<p class="muted">Every metric records an anti-gaming invariant and a cryptographic SHA-256 artifact or oracle digest computed by <code>fid-northstar</code>.</p>
+{"".join(ledger_blocks)}
+</section>
+<section class="sheet" aria-labelledby="bm-cli-h">
+{fcf("CLI", "REPRODUCE", "FID-NORTHSTAR")}
+<h2 id="bm-cli-h">Run the complete suite on your own hardware</h2>
+<pre><code>cargo run --release -p fid-northstar -- check --baseline benchmarks/baseline.json --out /tmp/ns-check</code></pre>
+<p class="muted">Zero JavaScript on this page (<code>script-src 'none'</code>). See <a href="{REPO}/blob/main/decisions/D-056-north-star-zero-human-benchmarks.md">D-056</a> for ratchet rules and anti-gaming invariants.</p>
+</section>"""
+    return page("/benchmarks/", "Benchmarks", f"Automated zero-human North Star benchmarks for Metrology Maven: {floors_met}/{total} floors met, {moonshots_met}/{total} moonshots reached, sub-picometre oracles{wcag_meta}.", body, d)
+
+
+def quickstart_page(d):
+    wb_recipes = [
+        ("Part Inspection & PDF/ZIP", "#inspect", 'echo \'{"op":"workbench.inspect_part","params":{"preset":"manifold_pass"}}\' | cargo run -q -p fid-guide-wasm'),
+        ("3D Scan-to-CAD + SE(3) ICP", "#scan", 'echo \'{"op":"workbench.scan_compare","params":{"preset":"stepped_block","metric":"point_to_plane"}}\' | cargo run -q -p fid-guide-wasm'),
+        ("STL / OBJ Mesh Audit", "#mesh", 'echo \'{"op":"workbench.mesh_inspect","params":{"preset":"defective_bracket"}}\' | cargo run -q -p fid-guide-wasm'),
+        ("ASME vs ISO GD&T Dialect", "#dmt", 'echo \'{"op":"workbench.dmt_compare","params":{"callout":"size_envelope"}}\' | cargo run -q -p fid-guide-wasm'),
+        ("8-Primitive Fitting Studio", "#primitives", 'echo \'{"op":"workbench.primitive_fit","params":{"primitive":"cone","form_error_um":18.0,"noise_um":3.0}}\' | cargo run -q -p fid-guide-wasm'),
+        ("16-Algorithm Kernel KCI Console", "#kernel", 'echo \'{"op":"workbench.kernel_eval","params":{"algorithm":"fit.cylinder.ls@1.0.0","form_um":14.0,"seed":2026}}\' | cargo run -q -p fid-guide-wasm'),
+        ("QIF 3.0 Zero-DTD Security Audit", "#qif", 'echo \'{"op":"workbench.qif_check","params":{"preset":"hostile_xxe_doctype"}}\' | cargo run -q -p fid-guide-wasm'),
+        ("AS9102 / PPAP 50-Balloon FAI", "#fai", 'echo \'{"op":"workbench.fai_export","params":{"preset":"aerospace_manifold_16","rule":"iso_guard_band"}}\' | cargo run -q -p fid-guide-wasm'),
+    ]
+    recipe_rows = "".join(
+        f'<tr><td><a href="/guide/workbench/{e(anchor)}">{e(name)}</a></td><td><code>{e(cmd)}</code></td></tr>'
+        for name, anchor, cmd in wb_recipes
+    )
+    body = f"""
+<section class="hero">
+{fcf("▶", "QUICKSTART", "CLI + MCP", "ZERO LOCK-IN")}
+<h1>CLI, Verifier &amp; MCP Quickstart</h1>
+<p class="lead">Run Metrology Maven locally from the command line, verify Result Packages offline with zero network access, pipe deterministic JSON through the kernel, or inspect the typed MCP profile surface.</p>
+<div class="btns"><a class="btn primary" href="/guide/workbench/">Open Live Workbench (23 tools)</a><a class="btn" href="/benchmarks/">View North Star Benchmarks</a><a class="btn" href="{REPO}">Clone on GitHub</a></div>
+</section>
+<section class="sheet" aria-labelledby="qs-build-h">
+{fcf("1", "BUILD", "RUST WORKSPACE")}
+<h2 id="qs-build-h">Clone and build the core binaries</h2>
+<p class="muted">Requires Rust 1.89+ (<code>rustup</code>). Zero cloud services, zero licence servers, MIT OR Apache-2.0.</p>
+<pre><code>git clone {REPO}.git
+cd metrologymaven
+cargo build --release -p fid-slice -p fid-verify -p fid-guide-wasm -p fid-mcp -p fid-northstar</code></pre>
+</section>
+<section class="sheet" aria-labelledby="qs-slice-h">
+{fcf("2", "VERTICAL SLICE", "INSPECT + REPORT + VERIFY")}
+<h2 id="qs-slice-h">Run an end-to-end part inspection &amp; verify the Result Package</h2>
+<p class="muted"><code>fid-slice --demo</code> runs 3-2-1 datum establishment, GD&amp;T evaluation, and writes deterministic <code>form3.csv</code>, <code>records.json</code>, and a SHA-256 hash-chained <code>result-package.zip</code> (deterministic PDF packs are rendered via <code>fid-guide-wasm</code> or <code>fid-slice --balloon-demo</code>). Verify unsigned slice packages offline with <code>fid-slice --verify</code>, or verify cryptographically signed packages with <code>fid-verify --trust-root</code>.</p>
+<pre><code># 1. Run deterministic demo inspection into ./out/ (writes result-package.zip, form3.csv, records.json)
+cargo run --release -p fid-slice -- --demo --out ./out --json
+
+# 2. Verify the generated Result Package offline (exits 0 with VERIFIED)
+cargo run --release -p fid-slice -- --verify ./out/result-package.zip --json
+
+# 3. For cryptographically signed packages with journal/segment.jsonl, verify with a trust root:
+cargo run --release -p fid-verify -- --trust-root ./trusted-keys.json ./signed-package.zip --json</code></pre>
+<p class="muted">Want to test 1-byte tamper detection in your browser with zero install? Open <a href="/guide/workbench/#verify">Tab 4: Package Verifier →</a></p>
+</section>
+<section class="sheet" aria-labelledby="qs-wasm-h">
+{fcf("3", "D0 PARITY", "STDIN / STDOUT JSON")}
+<h2 id="qs-wasm-h">Call the exact same 23 Workbench operations from scripts</h2>
+<p class="muted">Every JSON envelope, SHA-256 digest, PDF report and DXF contour computed in the browser Workbench matches the native <code>fid-guide-wasm</code> binary bit for bit (determinism class D0).</p>
+<div class="tbl"><table><thead><tr><th>Browser Workbench Tool</th><th>Exact Local CLI Command</th></tr></thead><tbody>{recipe_rows}</tbody></table></div>
+</section>
+<section class="sheet" aria-labelledby="qs-mcp-h">
+{fcf("4", "AI AGENTS", "TYPED MCP SURFACE")}
+<h2 id="qs-mcp-h">Inspect the typed MCP profile surface</h2>
+<p class="muted">People and agents invoke the same registered commands through <code>fid-mcp</code>. Every command carries an explicit side-effect class, and shop-floor motion (<code>H1</code>), batch release (<code>H2</code>) and optional human conformance gates (<code>H3</code>) remain enforced by the bus.</p>
+<pre><code># Check the embedded core MCP profile and print its served/front-door command counts
+# (live MCP session transport lives in AUTO.MCP.SESS)
+cargo run -q -p fid-mcp -- --server core --print-profile
+
+# Example: inspect registered kernel algorithms and spec cards programmatically
+echo '{{"op":"workbench.kernel_eval","params":{{"algorithm":"fit.plane.mz@1.0.0"}}}}' | cargo run -q -p fid-guide-wasm</code></pre>
+<p class="muted">Read how the five-layer architecture and runtime gates work on <a href="/how-it-works/">How it works →</a></p>
+</section>
+<section class="sheet" aria-labelledby="qs-bench-h">
+{fcf("5", "BENCHMARKS & SITE", "LOCAL REBUILD")}
+<h2 id="qs-bench-h">Run the North Star benchmark suite &amp; rebuild the WASM site</h2>
+<pre><code># Run all {len((d.get("scoreboard") or {}).get("metrics") or []) or "North Star"} zero-human North Star checks (Floors vs Moonshots)
+cargo run --release -p fid-northstar -- check --baseline benchmarks/baseline.json --out /tmp/ns-check
+
+# Rebuild the reproducible wasm32-wasip1 kernel (remapping both $HOME and $PWD) and static site
+rustup target add wasm32-wasip1
+CARGO_TARGET_WASM32_WASIP1_RUSTFLAGS="--remap-path-prefix=$HOME=/~ --remap-path-prefix=$PWD=/src" \
+  cargo build --release --target wasm32-wasip1 -p fid-guide-wasm
+python3 site/build.py</code></pre>
+<p class="muted">Zero JavaScript on this page (<code>script-src 'none'</code>). Inspect live benchmark metrics on <a href="/benchmarks/">Benchmarks →</a> or spec progress on <a href="/status/">Status →</a></p>
+</section>"""
+    return page("/quickstart/", "Quickstart", "CLI, offline Result Package verifier, D0 JSON kernel, MCP profile surface and North Star benchmark quickstart cookbook for Metrology Maven.", body, d)
+
+
 def not_found(d):
     body = f"""<section class="hero">{fcf("404", "NOT FOUND")}<h1>That page isn't here</h1>
-<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/workbench/">Live Workbench</a>, the <a href="/guide/">Field Guide</a> or the <a href="/status/">status page</a>.</p></section>"""
+<p class="lead">This site was rebuilt for the open-source project. Try the <a href="/">home page</a>, the <a href="/guide/workbench/">Live Workbench</a>, <a href="/benchmarks/">Benchmarks</a>, <a href="/quickstart/">Quickstart</a>, the <a href="/guide/">Field Guide</a> or the <a href="/status/">status page</a>.</p></section>"""
     return page("/404", "Not found", "Page not found.", body, d)
 
 
@@ -821,7 +1120,7 @@ def stylesheet(path: Path) -> str:
 
 def main() -> int:
     d = load()
-    pages = [home(d), workbench_page(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
+    pages = [home(d), workbench_page(d), benchmarks_page(d), quickstart_page(d), apps_index(d), guide_index(d), how(d), status(d), roadmap(d), contribute(d), company(d), not_found(d)]
     pages += [app_page(a, d) for a in APPS]
     pages += [guide_topic_page(t, d) for t in d["topics"]]
     if DIST.exists():

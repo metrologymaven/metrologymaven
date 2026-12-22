@@ -170,3 +170,23 @@ footer.foot a{color:var(--ink-2)}
 .wb-home-card{border:1.5px solid var(--ink);background:var(--sheet);padding:14px;display:flex;flex-direction:column;gap:6px;text-decoration:none;color:var(--ink)}
 .wb-home-card:hover{border-color:var(--ruby)}
 .wb-home-card p{font-size:14px;color:var(--ink-2)}
+.wb-cat-bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px 10px;border:1px solid var(--rule);background:var(--paper)}
+.wb-cat-lbl{font:600 11.5px var(--mono);text-transform:uppercase;letter-spacing:.05em;color:var(--ink-2);margin-right:4px}
+.wb-tool-bar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;justify-content:space-between;border:1px solid var(--rule);background:var(--paper);padding:10px 12px}
+.wb-cli-wrap{display:flex;flex-wrap:wrap;gap:6px;align-items:center;flex:1 1 320px;min-width:0}
+.wb-cli-inline{font:12px/1.35 var(--mono);background:var(--sheet);border:1px solid var(--rule);padding:5px 8px;color:var(--ink);overflow-x:auto;max-width:100%;white-space:nowrap}
+.wb-copy-msg{font:600 12px var(--mono);color:var(--ok)}
+.bar.ok rect{fill:var(--ok)}
+.bar.warn rect{fill:var(--warn)}
+@media print{
+  body{background:var(--sheet);background-image:none;color:var(--ink);font-size:11pt}
+  header.top,footer.foot,.skip,.notice,.wb-tabs,.wb-cat-bar,.wb-tool-bar,.wb-downloads,.wb-actions,.wb-drop,.lab-bar,.btns{display:none!important}
+  main{padding:0;gap:14px}
+  .sheet{border-color:var(--ink);background:var(--sheet);color:var(--ink)}
+  .wb-stage,.wb-controls-box,.wb-verdict,.card,.stat{border-color:var(--ink);background:var(--sheet);color:var(--ink);break-inside:avoid}
+  a{color:var(--ink);text-decoration:none}
+  pre,code{border-color:var(--rule);background:var(--paper);white-space:pre-wrap;word-break:break-word}
+  table{font-size:9.5pt}
+  tr{break-inside:avoid}
+}
+
