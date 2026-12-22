@@ -257,6 +257,38 @@ fn a_corrected_resolution_survives_the_next_list() {
     assert_eq!(take("M;other;0.1mm;2026-12-01;2027-12-01", true), [1, 0, 0]);
 }
 
+/// The newest calibration by date stands. A person corrected the date of one, and an old list says the old date
+/// again: it must not become the calibration that counts, also if corrections may be replaced.
+#[test]
+fn an_older_calibration_never_replaces_a_newer_one() {
+    let lab = Lab::new("gauges-older");
+    let take = |row: &str| {
+        let text = format!("id;kind;resolution;calibrated_on;cal_due\n{row}\n");
+        std::fs::write(lab.0.join("in/g.csv"), text).unwrap();
+        let list = [("file", s("root:src/g.csv")), ("origin", s("List")), ("taken_on", s("2026-12-20"))];
+        lab.ok("unc.import_instrument@1", &[&list[..], &[("replace_corrections", CValue::Bool(true))]].concat())
+    };
+    take("M;other;0.01mm;2025-01-01;2028-01-01");
+    let state = || lab.ok("unc.show_instrument@1", &[("id", s("M"))]);
+    let wrong = at(&state(), &["history", "0", "digest"]).clone();
+    let right = [
+        ("id", s("M")),
+        ("kind", s("other")),
+        ("resolution", s("0.01mm")),
+        ("calibrated_on", s("2026-06-01")),
+        ("cal_due", s("2027-06-01")),
+        ("effective", s("2026-06-01")),
+        ("corrects", wrong),
+    ];
+    lab.ok("unc.update_instrument@1", &right);
+    let before = state();
+    let again = take("M;other;0.01mm;2025-01-01;2028-01-01");
+    assert_eq!((list(&again, &["updated"]).len(), list(&again, &["differs"])), (0, &[s("M")][..]), "{again:?}");
+    assert_eq!(state(), before);
+    let check = lab.ok("report.check_gauge@1", &[("gauge", s("M")), ("date", s("2027-12-01"))]);
+    assert_eq!(at(&check, &["calibration"]), &s("overdue"));
+}
+
 /// An entry can name an imported instrument model. That alone gives its readings no uncertainty.
 #[test]
 fn a_gauge_can_name_an_imported_instrument_model() {

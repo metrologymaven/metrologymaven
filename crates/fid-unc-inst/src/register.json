@@ -959,7 +959,7 @@
     "replace_corrections": {
      "type": "boolean",
      "default": false,
-     "description": "Take a calibration from the list again although a person has corrected it in this project. Without it such entries stay as they are and are named."
+     "description": "Take a calibration from the list again although a person has corrected it in this project. Without it such entries stay as they are and are named. A calibration that is older than the one in force is never taken."
     }
    }
   },

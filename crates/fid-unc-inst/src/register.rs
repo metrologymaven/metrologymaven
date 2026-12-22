@@ -461,7 +461,9 @@ impl InstrumentRegister {
             Self::fill(&mut Fields::from([("status".into(), text("active"))]), given, env)?;
             return Ok(Taken::Corrected);
         }
-        if last.is_retired() || !(newer || was_corrected) {
+        // The newest calibration by date stands, whatever was corrected on the way to it.
+        let older = date(given, "calibrated_on")?.is_some_and(|on| last.calibrated_on().is_some_and(|last| on < last));
+        if last.is_retired() || older || !(newer || was_corrected) {
             // The row is read all the same: a shorter interval or a wrong line must not go by in silence.
             let mut row = Fields::from([("status".into(), text("active"))]);
             Self::fill(&mut row, given, env)?;
