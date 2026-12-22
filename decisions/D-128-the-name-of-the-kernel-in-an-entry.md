@@ -1,7 +1,7 @@
 ---
 id: D-128
 title: How an entry names the kernel that calculated it
-status: open
+status: accepted
 raised_by: D-127
 blocks: []
 decide_by: 2027-01-31
@@ -9,6 +9,8 @@ updated: 2026-12-22
 ---
 
 # D-128: How an entry names the kernel that calculated it
+
+**Status: ACCEPTED 2026-12-22 by the coordinating session (D-052), with one change: the member of point 3 becomes part of the next header version that the owner of the entry format defines, and not a version of its own. The number 3 is taken by `replay_commit`. Only point 7 is begun.**
 
 ## Question
 
@@ -23,9 +25,9 @@ Every entry of the app records "no kernel attested", so no value of a real proje
 - *Release:* the constant that `fid-manifest-gen core` writes (D-090). It needs reference data that a person froze.
 - *Any other build:* a **development core**, made by a build script of `fid-kernel` from the bytes of the kernel's crates, `Cargo.lock` and the committed files in `kernel-build/`. It holds no target, path, time or compiler flags, so one commit gives the same digest on every machine, and `fid` and the WASM module agree. It names the sources and does not prove which compiler built them. `claude/mm-unc` has most of this in `fid-compose`; it moves to `fid-kernel` without its target and flags.
 
-**3. How everybody sees it.** A digest does not show what it names, so the entry says it. A header that names a development kernel has schema version 3 and the member `manifests.kernel_state: "development"`. All other headers keep their form. A reader that does not know version 3 refuses the entry. In the code `KernelAttestation` gets the value `Development(digest)`, and `attested_kernel()` gives nothing for it. So every reader of today stays strict. Surfaces that show the kernel say "calculated by a version that has not been released".
+**3. How everybody sees it.** A digest does not show what it names, so the entry says it. A header that names a development kernel has the next schema version (its number comes from `CORE.JRN.ENTRY`) and the member `manifests.kernel_state: "development"`. All other headers keep their form. A reader that does not know that version refuses the entry. In the code `KernelAttestation` gets the value `Development(digest)`, and `attested_kernel()` gives nothing for it. So every reader of today stays strict. Surfaces that show the kernel say "calculated by a version that has not been released".
 
-**4. Who puts it in.** The bus, when it builds the entry. The composition gives it the digest, the state and the algorithm IDs of the table. If the command declares an algorithm of the table, the entry names the kernel, otherwise the reserved digest. No command can set it. It means that this kernel was linked in and the command may use it; which algorithm ran stands in the value. The 12 fit algorithms outside the table (`fid-fit-cmd/tests/kernel_table.rs`) get no name until the table has them. A test fails if a value names an algorithm that its command does not declare.
+**4. Who puts it in.** The bus, when it builds the entry. The composition gives it the digest, the state and the algorithm IDs of the table. If the command declares an algorithm of the table, the entry names the kernel, otherwise the reserved digest. No command can set it. It means that this kernel was linked in and the command may use it; which algorithm ran stands in the value. The fit algorithms outside the table (`fid-fit-cmd/tests/kernel_table.rs`; the 12 inscribed and tangent ones are in it since 2026-12-22, the nominal curve, polyline and spline are not) get no name until the table has them. A test fails if a value names an algorithm that its command does not declare.
 
 **5. Verify and replay.**
 
@@ -39,7 +41,7 @@ The replay asks only entries whose command declares an algorithm of the table. W
 
 **6. Uncertainty.** Nothing gets looser. `kernel_manifest_unset` asks the table for the core digest of a release. The development digest is never attached to that table, so the answer stays. The state of D-108 keeps its mark and its limits. A test holds both.
 
-**7. Same bits.** H-1: the WASM module, the native kernel and the fit commands give the same output bytes for 100 % of the reference calls. The first two are tested already, each against `golden-v1.txt`. New: calls for every algorithm of the table, with refusals, few points and 10,000 points, and the same calls through the fit commands. One differing byte falsifies H-1. A pass holds for the calls and platforms that were run.
+**7. Same bits.** H-1: the WASM module, the native kernel and the fit commands give the same output bytes for 100 % of the reference calls. The first two are tested already, each against `golden-v1.txt`. Since 2026-12-22 the calls cover every algorithm of the table, and the same points and settings go through the fit commands. Not yet: 10,000 points. One differing byte falsifies H-1. A pass holds for the calls and platforms that were run.
 
 ## Options that were left out
 
@@ -51,7 +53,7 @@ The replay asks only entries whose command declares an algorithm of the table. W
 
 ## Order of work
 
-First the development core, after `claude/mm-unc` is in the base; then header version 3 and its readers, the bus, and H-1. The verifier is for `claude/mm-agentio`: its reader of the journal segment accepts schema version 1 only and needs 2 and 3.
+First the development core, after `claude/mm-unc` is in the base; then the header version and its readers, the bus, and H-1. The verifier is for `claude/mm-agentio`: its reader of the journal segment accepts schema version 1 only and needs the later ones.
 
 ## What is not certain
 
