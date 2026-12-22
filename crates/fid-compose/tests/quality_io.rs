@@ -314,7 +314,7 @@ fn an_imported_mesh_can_be_cleaned_and_compared() {
         };
         let on = |mesh: &str| ("mesh", s(mesh));
         let clean = run("mesh.remove_noise@1", &[on(&mesh), ("min_triangles", number(4.))]).0;
-        run("mesh.smooth@1", &[on(&mesh), ("max_displacement", number(0.001))]);
+        let smooth = run("mesh.smooth@1", &[on(&mesh), ("max_displacement", number(0.001))]).0;
         run("mesh.thin@1", &[on(&mesh), ("max_deviation", number(1e-5))]);
         run("mesh.repair@1", &[on(&clean)]);
         let (inverted, report) = run("mesh.invert_normals@1", &[on(&mesh)]);
@@ -326,6 +326,22 @@ fn an_imported_mesh_can_be_cleaned_and_compared() {
             [("actual", s(&clean)), ("reference", s(&mesh)), ("method", s("shortest")), ("max_distance", number(0.01))];
         let Obj(report) = run("compare.surface_actual@1", &compare).1 else { panic!() };
         assert_eq!(report["no_match"], number(0.));
+        // The file explains where the mesh is from, so its history is not unknown.
+        let Arr(origins) = &report["origins"] else { panic!() };
+        // No noise was there to remove.
+        let want = format!("as imported from {file}, nothing changed since");
+        assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
+        assert!(!report.contains_key("history_not_known"));
+        let compare = [
+            ("actual", s(&smooth)),
+            ("reference", s(&mesh)),
+            ("method", s("shortest")),
+            ("max_distance", number(0.01)),
+        ];
+        let Obj(report) = run("compare.surface_actual@1", &compare).1 else { panic!() };
+        let Arr(origins) = &report["origins"] else { panic!() };
+        let want = format!("as imported from {file}, changed_inputs says what was done since");
+        assert_eq!(text_at(&origins[0], &["origin"]).unwrap(), want);
         fs::remove_dir_all(base).unwrap();
     }
 }

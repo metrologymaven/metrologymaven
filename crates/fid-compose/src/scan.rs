@@ -18,6 +18,7 @@ use fid_geo_cmd::{
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_io_mesh::tmf;
+use fid_io_reg::env::import::ImportEvent;
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
@@ -362,6 +363,7 @@ impl Projection<'_> {
                 let item = tmf::decode_item(&bytes, &mut budget.map_err(|_| mismatch())?).map_err(|_| mismatch())?;
                 let mesh = item.placed().map_err(|_| mismatch())?;
                 self.project.elements.insert(handle, Element::Mesh(Box::new(mesh)));
+                self.project.origins.extend(Self::origin(view, &handle).map(|o| (handle, o)));
                 continue;
             }
             if entity.kind != POINT_SET_VALUE_KIND {
@@ -371,6 +373,7 @@ impl Projection<'_> {
             let rows = points_of(entity.body).map_err(|_| mismatch())?;
             let cloud = PointCloud::from_points(frame, &rows).map_err(|_| mismatch())?;
             self.project.elements.insert(handle, Element::Cloud(Box::new(Cloud::new(cloud))));
+            self.project.origins.entry(handle).or_insert_with(|| "entered as points in this project".into());
             self.chunks.versions.remove(&handle);
         }
         Ok(())
@@ -399,6 +402,16 @@ impl Projection<'_> {
             self.project.elements.insert(key, element);
         }
         Ok(())
+    }
+
+    /// The file an imported element came from, by the import that its provenance names.
+    fn origin(view: &dyn StateView, handle: &Uuid) -> Option<String> {
+        let entity = view.entity(&EntityId::new(&handle.to_string()).ok()?)?;
+        let named = string(member(member(entity.body, "meta")?, "provenance")?, "provenance_sha256").ok()?;
+        let record = view.entity(&EntityId::new(named).ok()?).filter(|e| e.kind == crate::interop::IMPORT_RECORD)?;
+        let source = ImportEvent::from_value(record.body).ok()?.source.to_string();
+        // The name only: a path says more of the computer than of the part.
+        source.rsplit(['/', '\\', ':']).next().map(|file| format!("as imported from {file}"))
     }
 
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {

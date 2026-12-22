@@ -33,6 +33,11 @@ pub struct Outside {
     pub worst: Vec<(Uuid, u64, f64)>,
     /// Points left out by name.
     pub excluded: u64,
+    /// Measured points that face the same way in line with the place, within the search radius beside that
+    /// line, but further than the search radius from the nominal. They were not judged.
+    pub far: u64,
+    /// The largest distance of them from the nominal in metres.
+    pub farthest: f64,
 }
 /// Most points named for one place.
 const NAMED: usize = 10;
@@ -61,6 +66,66 @@ fn vertex_normals(mesh: &fid_geo_types::Mesh) -> Vec<Option<V3>> {
         Some(s.map(|x| x / len))
     };
     sums.into_iter().map(unit).collect()
+}
+/// The largest distance from the nominal that is looked for, in metres.
+const FAR: f64 = 1e3;
+
+/// The least and largest coordinates; the least are the larger ones when there is no point.
+fn span(points: &PointBuffer) -> [V3; 2] {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in (0..points.len()).filter_map(|i| points.point(i)) {
+        for k in 0..3 {
+            low[k] = if p[k] < low[k] { p[k] } else { low[k] };
+            high[k] = if p[k] > high[k] { p[k] } else { high[k] };
+        }
+    }
+    [low, high]
+}
+
+/// The points within `radius` of the line through `centre` along `d`, but further than that from
+/// `centre` along it, ascending. `span` holds all points.
+fn in_line(
+    index: &PointIndex<'_>,
+    points: &PointBuffer,
+    span: &[V3; 2],
+    centre: V3,
+    d: V3,
+    radius: f64,
+) -> Result<Vec<u64>> {
+    let reach = fid_num::f::sqrt(2.).map_err(|_| invalid())? * radius;
+    // The part of the line that comes within `radius` of the box.
+    let (mut from, mut to) = (f64::NEG_INFINITY, f64::INFINITY);
+    for k in 0..3 {
+        let (low, high) = (span[0][k] - reach - centre[k], span[1][k] + reach - centre[k]);
+        if d[k].abs() < 1e-12 {
+            if low > 0. || high < 0. {
+                return Ok(Vec::new());
+            }
+            continue;
+        }
+        let (a, b) = (low / d[k], high / d[k]);
+        let (a, b) = if a < b { (a, b) } else { (b, a) };
+        from = if a > from { a } else { from };
+        to = if b < to { b } else { to };
+    }
+    let mut out = Vec::new();
+    // Balls of radius `reach` every `2 radius` hold the cylinder.
+    let mut at = from;
+    while at <= to {
+        let q = [0, 1, 2].map(|k| centre[k] + at * d[k]);
+        for near in index.radius(q, reach).map_err(|e| Error::new(e.code()))? {
+            let p = points.point(near.index).ok_or_else(invalid)?;
+            let v = [0, 1, 2].map(|k| p[k] - centre[k]);
+            let along = dot(v, d);
+            if along.abs() > radius && dot(v, v) - along * along <= radius * radius {
+                out.push(near.index);
+            }
+        }
+        at += 2. * radius;
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
 }
 fn turn(_: XformError) -> Error {
     invalid()
@@ -160,6 +225,7 @@ impl Project {
                     }
                 };
                 let index = PointIndex::build(points, 1).map_err(|e| Error::new(e.code()))?;
+                let span = span(points);
                 for ((probe, allowed), found) in probes.iter().zip(&mut out) {
                     if self.cancel.is_cancelled() {
                         return Err(Error::new("scan.cloud.cancelled"));
@@ -204,6 +270,21 @@ impl Project {
                         let at = found.worst.partition_point(|w| w.2.abs() >= d.abs());
                         found.worst.insert(at, (*root, near.index, d));
                         found.worst.truncate(NAMED);
+                    }
+                    for i in in_line(&index, points, &span, centre, facing, probe.search_radius)? {
+                        if normal_at(i).is_some_and(|n| dot(n, facing) < least) {
+                            continue;
+                        }
+                        let q = to.apply_point(&points.point(i).ok_or_else(invalid)?).map_err(turn)?;
+                        let nearest =
+                            DevParams { method: Method::Shortest, max_distance: FAR, max_angle: std::f64::consts::PI };
+                        let value =
+                            deviation(q, None, surface, &nearest).map_err(|e| Error::with(e.code(), e.to_string()))?;
+                        let DevResult::Valid(d) = value else { continue };
+                        if d.abs() > probe.search_radius {
+                            found.far += 1;
+                            found.farthest = if d.abs() > found.farthest { d.abs() } else { found.farthest };
+                        }
                     }
                 }
             }

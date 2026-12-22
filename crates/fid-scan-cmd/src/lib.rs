@@ -278,6 +278,8 @@ pub struct Project {
     pub threads: usize,
     /// What a command did to the shape of measured points, by the cloud or mesh it made.
     pub effects: BTreeMap<Uuid, Effect>,
+    /// Where elements that no scan command made come from, as `imported from part.3mf`. The host fills it in.
+    pub origins: BTreeMap<Uuid, String>,
 }
 
 /// What meshing a cloud, or taking points out of it, did to the shape.
@@ -460,6 +462,7 @@ impl Default for Project {
             cancel: Cancel::default(),
             threads: 1,
             effects: BTreeMap::new(),
+            origins: BTreeMap::new(),
         }
     }
 }

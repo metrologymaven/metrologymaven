@@ -13,10 +13,13 @@ use fid_kdec::eval::DEFAULT_WARN_RATIO;
 use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, Outcome, RuleId, RuleRef, Tolerance};
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
 use fid_num::kdec::Decimal;
-use fid_scan_cmd::trace::{named, unknown_history, Trace};
+use fid_scan_cmd::trace::{named, origins, Trace};
 use fid_scan_cmd::{Allowed, Displacement, Element, Excluded, Outside, Record};
 
 const UNIT: &str = "si:m";
+/// Said of measured points in line with a place that are further from the nominal than its search radius.
+const NOT_JUDGED: &str = "these measured points are further from the nominal than the search radius and were not \
+     judged: use a larger search radius, or they belong to the table or a fixture";
 /// What the displacement of a point covers and what it does not.
 const DISPLACEMENT_IS: &str = "the most that steps of this project after the scan can have changed the value by; the \
      noise and error of the scan itself are not in it and belong to the uncertainty";
@@ -59,9 +62,19 @@ fn optional(v: Option<f64>) -> CValue {
 fn outside(o: &Outside) -> CValue {
     let worst =
         o.worst.iter().map(|(id, i, d)| obj([("deviation", CValue::Num(*d)), ("point", text(&format!("{id}:{i}")))]));
+    let far = if o.far == 0 {
+        CValue::Null
+    } else {
+        obj([
+            ("count", CValue::Num(o.far as f64)),
+            ("largest_distance", CValue::Num(o.farthest)),
+            ("note", text(NOT_JUDGED)),
+        ])
+    };
     obj([
         ("count", CValue::Num(o.count as f64)),
         ("excluded", CValue::Num(o.excluded as f64)),
+        ("not_judged", far),
         ("worst", CValue::Arr(worst.collect())),
     ])
 }
@@ -151,7 +164,7 @@ impl Evaluated {
             ("unit".to_owned(), text(UNIT)),
         ]);
         report.extend(named(&self.traces));
-        report.extend(unknown_history(&self.traces));
+        report.extend(origins(&self.traces));
         if let Some(reason) = &self.exclusion_reason {
             report.insert("exclusion_reason".to_owned(), text(reason));
         }
@@ -456,7 +469,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let displaced = displaced.unwrap_or(Displacement { metres: whole * sides, whole_mesh: whole > 0. });
         item.displaced = displaced;
         let mut known = named(&before);
-        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded > 0);
+        let beside = item.outside.as_ref().filter(|o| o.count + o.excluded + o.far > 0);
         if let Some(o) = beside {
             known.push(("points_outside".into(), self::outside(o)));
             if let Ok(reason) = a.string("exclusion_reason") {

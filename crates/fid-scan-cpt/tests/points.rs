@@ -1290,3 +1290,32 @@ fn a_place_beside_a_cylinder_is_put_on_it() {
         assert!(e.code() == "scan.cmp.off_nominal" && e.to_string().contains("more than"), "{e}");
     }
 }
+
+/// Points of the table under the part and a gross error far above it are named, not judged.
+#[test]
+fn points_beyond_the_search_radius_are_named() {
+    for put in [same, turned] {
+        let up = put([0., 0., 1.]);
+        let part = flat(put, |_, _| 0.);
+        let mut points: Vec<V3> = (0..part.vertex_count()).map(|i| part.vertex(i).unwrap()).collect();
+        // Two of the table facing up in line with the place, one far beside it, one facing down.
+        points.extend([[0.0005, 0., -0.02], [0., 0.0005, -0.021], [0.008, 0., -0.02], [0., 0., -0.015]].map(put));
+        let mut normals = vec![up; points.len()];
+        *normals.last_mut().unwrap() = up.map(|v| -v);
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(flat(put, |_, _| 0.)));
+        p.elements.insert(id(2), oriented(&points, &normals));
+        p.origins.insert(id(2), "as imported from part.e57".into());
+        let mut w = World::new(p);
+        let point = w.create(&format!("{} {TOLERANCE} {RULE}", place(put([0.; 3]), up))).remove(0);
+        w.declare(&point, 1e-6);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+        assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None));
+        let far = field(field(row(&report, &point), "points_outside"), "not_judged");
+        assert_eq!(num(field(far, "count")), 2.);
+        assert!((num(field(far, "largest_distance")) - 0.021).abs() < 1e-9);
+        assert!(string(field(far, "note")).contains("not judged"));
+        let origin = &list(field(&report, "origins"))[0];
+        assert_eq!(string(field(origin, "origin")), "as imported from part.e57, nothing changed since");
+    }
+}

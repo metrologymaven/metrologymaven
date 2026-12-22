@@ -22,8 +22,8 @@ pub struct Trace {
     pub displacement: f64,
     /// What pair registrations said of their poses.
     pub fits: Vec<PairFit>,
-    /// The clouds and meshes at the beginning, which no command made.
-    pub roots: Vec<Uuid>,
+    /// The clouds and meshes at the beginning, which no command made, and where they come from.
+    pub roots: Vec<(Uuid, Option<String>)>,
 }
 
 impl Trace {
@@ -117,7 +117,7 @@ impl Project {
                 let (step, inputs) = self.made(at);
                 let measured = matches!(self.elements.get(&at), Some(Element::Cloud(_) | Element::Mesh(_)));
                 if measured && self.entry_of(at).is_none() {
-                    out.roots.push(at);
+                    out.roots.push((at, self.origins.get(&at).cloned()));
                 }
                 let new: Vec<Uuid> = inputs.iter().copied().filter(|i| seen.insert(*i)).collect();
                 todo.push((at, Some((step, inputs))));
@@ -153,16 +153,27 @@ impl Project {
         }
         let traces: Vec<(Uuid, Trace)> = pending.inputs.iter().map(|id| (*id, self.trace(*id))).collect();
         report.extend(named(&traces));
-        report.extend(unknown_history(&traces));
+        report.extend(origins(&traces));
     }
 }
 
-/// The member `history_not_known`: the elements that no command of the project made. What another program
-/// did to them, and how well their scans were placed to each other, cannot be said.
-pub fn unknown_history(traces: &[(Uuid, Trace)]) -> Option<(String, CValue)> {
-    let roots: BTreeSet<Uuid> = traces.iter().flat_map(|(_, t)| t.roots.iter().copied()).collect();
-    let roots: Vec<CValue> = roots.iter().map(|id| text(&id.to_string())).collect();
-    (!roots.is_empty()).then(|| ("history_not_known".to_string(), CValue::Arr(roots)))
+/// The members `origins`, for elements whose origin the project knows, and `history_not_known`, for those
+/// that nothing explains: what another program did to them, and how well their scans were placed to each
+/// other, cannot be said.
+pub fn origins(traces: &[(Uuid, Trace)]) -> Vec<(String, CValue)> {
+    let roots: BTreeMap<Uuid, Option<&str>> =
+        traces.iter().flat_map(|(_, t)| t.roots.iter().map(|(id, o)| (*id, o.as_deref()))).collect();
+    let changed = traces.iter().any(|(_, t)| !t.steps.is_empty());
+    let known = roots.iter().filter_map(|(id, origin)| {
+        let since = if changed { "changed_inputs says what was done since" } else { "nothing changed since" };
+        Some(obj([("element", text(&id.to_string())), ("origin", text(&format!("{}, {since}", (*origin)?)))]))
+    });
+    let unknown = roots.iter().filter(|(_, origin)| origin.is_none()).map(|(id, _)| text(&id.to_string()));
+    [("origins", known.collect::<Vec<_>>()), ("history_not_known", unknown.collect())]
+        .into_iter()
+        .filter(|(_, rows)| !rows.is_empty())
+        .map(|(key, rows)| (key.to_string(), CValue::Arr(rows)))
+        .collect()
 }
 
 /// The members `changed_inputs` and `registration_warnings` of a report, those that say something.
