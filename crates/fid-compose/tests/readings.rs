@@ -285,6 +285,11 @@ fn an_older_calibration_never_replaces_a_newer_one() {
     let again = take("M;other;0.01mm;2025-01-01;2028-01-01");
     assert_eq!((list(&again, &["updated"]).len(), list(&again, &["differs"])), (0, &[s("M")][..]), "{again:?}");
     assert_eq!(state(), before);
+    // A due date alone does not say that it is the old one.
+    std::fs::write(lab.0.join("in/g.csv"), "id;kind;resolution;cal_due\nM;other;0.01mm;2028-01-01\n").unwrap();
+    let list_of = [("file", s("root:src/g.csv")), ("origin", s("List")), ("taken_on", s("2026-12-20"))];
+    lab.ok("unc.import_instrument@1", &[&list_of[..], &[("replace_corrections", CValue::Bool(true))]].concat());
+    assert_eq!(state(), before);
     let check = lab.ok("report.check_gauge@1", &[("gauge", s("M")), ("date", s("2027-12-01"))]);
     assert_eq!(at(&check, &["calibration"]), &s("overdue"));
 }

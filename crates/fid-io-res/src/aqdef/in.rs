@@ -109,7 +109,8 @@ impl Times {
             Some(one_part && of.iter().all(|p| own.get(&(p.characteristic, n)) == Some(&1)))
         };
 
-        // Where a part begins to count anew, a number is one of the part in whose block it stands.
+        // Where a part begins to count anew, a number is one of the part in whose block it stands. If it does so
+        // for one characteristic, it does for the others, which may have lost a value.
         let mut highest: BTreeMap<u32, (u32, u32, u32)> = BTreeMap::new();
         let mut anew: BTreeSet<u32> = BTreeSet::new();
         for place in places {
@@ -131,9 +132,8 @@ impl Times {
             *behind.entry(*i).or_insert(true) &= *values > last(*i);
         }
         let elsewhere = |i: u32, n: u32, part: usize| {
-            let counts_anew = if i == 0 { !anew.is_empty() } else { anew.contains(&i) };
             let of = of_all.get(&n).map(Vec::as_slice).unwrap_or_default();
-            (counts_anew || behind.get(&i) != Some(&true))
+            (!anew.is_empty() || behind.get(&i) != Some(&true))
                 && of.iter().any(|p| (i == 0 || p.characteristic == i) && p.part as usize != part)
         };
 

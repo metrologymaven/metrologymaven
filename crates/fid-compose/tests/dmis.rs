@@ -121,7 +121,7 @@ fn ac3_deviations_that_the_flags_contradict_are_refused() {
     let answer = actual.take(Some("actuals"));
     assert_eq!(actual.results(), [("D".to_owned(), "12.012 mm - - - CONFORMS".to_owned())]);
     let why = &warnings(&answer, "limits_not_comparable")[0];
-    assert!(why.contains("of 1 of 1 results state allowed deviations") && why.contains("-0.05 to 0.05"), "{why}");
+    assert!(why.contains("of 1 of 1 results are read as allowed deviations") && why.contains("-0.05 to 0.05"), "{why}");
     let inside = File::new("dmis-inside", format!("{head}TA(D)=TOL/DIAM,0.04,OUTOL\n").as_bytes());
     assert!(inside.refused(Some("deviations")).contains("is between them"));
     let negative = File::new("dmis-negative", b"UNITS/MM,ANGDEC\nTA(D)=TOL/DIAM,-0.01,OUTOL\n");
@@ -340,7 +340,7 @@ fn results_that_fit_no_reading_are_refused() {
     for value in ["4.9", "0.01", "12"] {
         let row = format!("DIAM,{value},INTOL");
         let why = judged("dmis-no-fit", sizes, &["DIAM,10.0,INTOL", &row], "actuals", None).unwrap_err();
-        for part in ["sizes_contradicted", &row, "in line 12", "9.95 to 10.05", "not between them"] {
+        for part in ["sizes_contradicted", &row, "line 12", "9.95 to 10.05", "not between them"] {
             assert!(why.contains(part), "{part}: {why}");
         }
     }
@@ -374,4 +374,78 @@ fn limits_that_no_result_explains_are_asked_for() {
     let file = File::new("dmis-other-kind", text.as_bytes());
     file.take(Some("actuals"));
     assert_eq!(file.results()[1].1, "250.32 mm - - - NONCONFORMS");
+}
+
+/// Limits by label, results with their labels, what the caller says, and what comes out: the limits of each
+/// result in the order of the labels, or a part of the refusal.
+#[test]
+fn kinds_of_tolerance_decide_for_themselves() {
+    let of_size = "T(A)=TOL/DIAM,9.95,10.05\nTA(A)=TOL/DIAM,10.01,INTOL\n";
+    let x = "T(B)=TOL/CORTOL,XAXIS,-0.1,0.1\nTA(B)=TOL/CORTOL,XAXIS,";
+    let cases: Vec<(String, &str, Option<&str>, Result<&[&str], &str>)> = vec![
+        // A small part with wide limits is possible, and the caller can say so.
+        (
+            "T(A)=TOL/RAD,-0.4,0.4\nTA(A)=TOL/RAD,0.35,INTOL\n".into(),
+            "actuals",
+            None,
+            Err("say limits_are: deviations"),
+        ),
+        ("T(A)=TOL/RAD,-0.4,0.4\nTA(A)=TOL/RAD,0.35,INTOL\n".into(), "actuals", Some("deviations"), Ok(&["- -"])),
+        // Nominal 1 and 0.7 in tolerance.
+        ("T(A)=TOL/WIDTH,0.5,1.5\nTA(A)=TOL/WIDTH,-0.3,INTOL\n".into(), "deviations", None, Ok(&["- -"])),
+        ("T(A)=TOL/WIDTH,0.5,1.5\nTA(A)=TOL/WIDTH,-1.2,INTOL\n".into(), "deviations", None, Err("sizes_contradicted")),
+        // A coordinate at 0 beside others that state the limits of the place itself.
+        (
+            format!("{x}0.02,INTOL\nT(C)=TOL/CORTOL,XAXIS,24.9,25.1\nTA(C)=TOL/CORTOL,XAXIS,0.03,INTOL\n"),
+            "deviations",
+            None,
+            Ok(&["- -", "- -"]),
+        ),
+        // Sizes state their limits, coordinates the deviations, and a bad radius keeps its limits.
+        (
+            format!("{of_size}{x}25.03,INTOL\nT(C)=TOL/RAD,3.0,3.1\nTA(C)=TOL/RAD,8.0,OUTOL\n"),
+            "actuals",
+            None,
+            Ok(&["9.95 10.05", "- -", "3.0 3.1"]),
+        ),
+        // The answer of the caller is for the kinds that it fits.
+        (
+            format!("{of_size}{x}25.03,INTOL\nT(C)=TOL/RAD,0.3,0.31\nTA(C)=TOL/RAD,80,OUTOL\n"),
+            "actuals",
+            Some("sizes"),
+            Ok(&["9.95 10.05", "- -", "0.3 0.31"]),
+        ),
+        // Nominal 0.5 and measured 0.75, or a deviation of 0.25 that has to be 0.4 at least?
+        ("T(A)=TOL/WIDTH,0.4,0.6\nTA(A)=TOL/WIDTH,0.25,OUTOL\n".into(), "deviations", None, Err("limits_unclear")),
+        // The sizes show that this file states limits as they are, also around 0.
+        (format!("{of_size}{x}0.03,INTOL\n"), "actuals", None, Ok(&["9.95 10.05", "-0.1 0.1"])),
+        (
+            "T(A)=TOL/DIAM,-0.05,0.05\nTA(A)=TOL/DIAM,12.01,INTOL\n".into(),
+            "actuals",
+            Some("sizes"),
+            Err("limits_are is sizes"),
+        ),
+        (
+            "T(A)=TOL/DIAM,9.95,10.05\nTA(A)=TOL/DIAM,25.0,INTOL\nTA(A)=TOL/DIAM,16.0,OUTOL\n".into(),
+            "actuals",
+            None,
+            Err("not between them"),
+        ),
+    ];
+    for (n, (text, sizes, said, expected)) in cases.into_iter().enumerate() {
+        let file = File::new(&format!("dmis-kinds-{n}"), format!("UNITS/MM,ANGDEC\n{text}").as_bytes());
+        let said: Vec<_> = said.map(|l| ("limits_are", s(l))).into_iter().collect();
+        let reply = file.0.call(IMPORT, &File::params(Some(sizes), &said));
+        match (reply.error, expected) {
+            (Some(e), Err(part)) => assert!(e.message.contains(part), "{text}{}", e.message),
+            (None, Ok(limits)) => {
+                let found = file.results();
+                let found: Vec<_> =
+                    found.iter().map(|(_, r)| r.split(' ').collect::<Vec<_>>()[2..4].join(" ")).collect();
+                assert_eq!(found, limits, "{text}");
+                assert!(!warnings(&reply.result.unwrap(), "limits_read_as").is_empty(), "{text}");
+            }
+            (e, expected) => panic!("{text}{e:?} {expected:?}"),
+        }
+    }
 }

@@ -130,7 +130,7 @@ fn flag(row: &TolRow) -> Option<&'static str> {
 fn shown(row: &TolRow, value: &str) -> String {
     let limits = limits(row).map(|[(lo, _), (up, _)]| format!(" with the limits {lo} to {up}")).unwrap_or_default();
     let flag = flag(row).map(|f| format!(",{f}")).unwrap_or_default();
-    let label: String = row.label.chars().take(100).collect();
+    let label: String = row.label.chars().take(40).collect();
     format!("TA({label})=TOL/{},{value}{flag}{limits}", row.kind.word)
 }
 
@@ -280,13 +280,16 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     let of_size: Vec<_> = read.iter().filter(|(row, _)| !is_zone(row.kind)).cloned().collect();
     let mut warnings = Vec::new();
-    let mut comparable = BTreeMap::new();
+    let mut readings = limits::Readings::default();
     let sizes = said.sizes;
     match sizes {
         None if !of_size.is_empty() => return Err(unclear(&of_size)),
         None => {}
         Some(sizes) => {
-            comparable = limits::comparable(&of_size, sizes, said.limits)?;
+            readings = limits::readings(&of_size, sizes, said.limits)?;
+            for text in readings.said.iter().take(NAMED) {
+                warnings.push(("limits_read_as", format!("the limits were read: {text}")));
+            }
             let what = match sizes {
                 Sizes::Actuals => "measured values",
                 Sizes::Deviations => "deviations from nominal, so their nominal is 0",
@@ -311,7 +314,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
         let (lower, upper) = match sizes {
             _ if is_zone(row.kind) => (None, width(row)),
             Some(_) => match limits(row) {
-                Some([(lower, _), (upper, _)]) if comparable.get(row.kind.word) == Some(&true) => {
+                Some([(lower, _), (upper, _)]) if readings.comparable.get(row.kind.word) == Some(&true) => {
                     (Some(lower), Some(upper))
                 }
                 Some(_) => {
@@ -358,7 +361,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             "limits of the size itself, and the file has no nominal to take from them"
         };
         let text = format!(
-            "the tolerances of {} of {} results state {why}: the results have no limits, for example {example}",
+            "the tolerances of {} of {} results are read as {why}: the results have no limits, for example {example}",
             other_kind.len(),
             rows.len()
         );
