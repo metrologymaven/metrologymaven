@@ -53,6 +53,7 @@ Fixes what a command handler may touch. A handler gets an immutable `StateView` 
 - **Data structures (pinned):**
   - `trait StateView { fn entity(&self, id: &EntityId) -> Option<EntityRef<'_>>; fn head(&self) -> Digest; fn setting(&self, key: &SettingKey) -> Option<CValue>; }`. Every method takes `&self`; `EntityRef<'a> { id: &'a EntityId, kind: &'a str, body: &'a CValue }` holds shared references only. `head` is the branch head's `sha256:` `Digest` (`fid-canon`).
   - `trait Handler: Send + Sync { fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError>; }`. Synchronous: no handler call spans an await or a prompt.
+  - `Handler::unchanged(&self, result) -> bool` (default `false`): a W1 or W2 handler can say that its call changed nothing, because the request is satisfied already or the answer only shows what the call would do. Then the bus writes no entry. It holds only for an outcome without events, prepared files and approval.
   - `Event { type_id: EventType, body: CValue }`; envelope JSON `{"type": "...", "body": ...}`, exactly these two fields.
   - `EventType`: 1..=128 bytes, an ASCII letter first, then ASCII letters, digits, `_`, `.`, `@` (covers `ElementCreated` and registry effects such as `align.run_321@1`); compared byte for byte, case-sensitive.
   - `EntityId`: 1..=256 bytes, no control character (imported IDs are kept as text, CONSTITUTION §5). `SettingKey`: command-name grammar `[a-z0-9_.]`, alphanumeric at both ends, at most 128 bytes.

@@ -56,6 +56,7 @@ updated: 2026-12-22
 - **REQ-IO.RES.TRANS.DMIS-013** If one label stands for results of different kinds, directions or preceding features, then the answer shall name the label and what it stands for (`label_repeated`).
 - **REQ-IO.RES.TRANS.DMIS-012** If a `UNITS` statement is not understood, then the values after it shall have no unit, the answer shall say so, and an import with a given unit shall fail with `units_not_understood`.
 - **REQ-IO.RES.TRANS.DMIS-011** The answer shall name which reading of the sizes was used, each result that was left out with its line, and the statements that were not read by their kind, number and first line.
+- **REQ-IO.RES.TRANS.DMIS-017** If the first of the two numbers of a tolerance is larger than the second, then its results shall have no limits and the answer shall name how many they are and one of them (`limits_reversed`).
 - **REQ-IO.RES.TRANS.DMIS-016** If the caller says that the numbers are deviations, and one in tolerance and its limits look like a measured size, because the limits are more than 20 times their distance away from 0, then the import shall fail with `sizes_unclear`, unless `limits_are` says deviations too.
 
 ## Acceptance criteria

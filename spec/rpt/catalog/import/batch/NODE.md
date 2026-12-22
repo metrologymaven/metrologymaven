@@ -47,7 +47,7 @@ updated: 2026-12-22
 - **REQ-RPT.CATALOG.IMPORT.BATCH-011** The results of a folder shall be linked to the same characteristics as if its files had been imported one by one in the same order.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-012** Where the caller gives a unit, the answer shall say for each file and in total how many results got it, and a file in which every result states its unit shall be imported as it is.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-013** When the folder has tables and neither a column map nor readings are given, the command shall store nothing and shall answer with one reading for each kind of headings, with the first file that has it, its rows as REQ-IO.RES.CSV.IN-011 has them, and the complete command that stores exactly that.
-- **REQ-RPT.CATALOG.IMPORT.BATCH-014** If two tables with the same headings would be read in different ways, then the command shall name the second one as faulty.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-014** If two tables with the same headings would be read in different ways, then the command shall name the second one, in the order of the names, as faulty, both when it shows the readings and when it stores by them.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-015** If readings are given and the tables of the folder are others than those they were made for, or a table has headings that none of them has, then the command shall fail and store nothing.
 
 ## Acceptance criteria
@@ -58,13 +58,16 @@ updated: 2026-12-22
 - **AC-4** Given files that together do not fit into one entry, when the command that the answer gives is run until nothing is left, then every result is in the project exactly once, and one undo takes back one call.
 - **AC-5** (error path) Given a symbolic link in the folder, then it is faulty; given a subfolder, then it is read only with `recursive`; given an agent with a raw path, then it is refused.
 - **AC-6** (replay) Given the journal after AC-1, when it is read again, then the state of the project is the same.
+- **AC-7** Given two tables with the same headings, one with other headings and no map, when the command runs, then nothing is journaled and the answer has two readings and the command; when that command runs, then the three files are imported.
+- **AC-8** (error path) Given tables with the same headings in millimetres and in inch, with limits and with allowed deviations, when the shown readings are stored with `skip_faulty`, then only the files that were counted for them are imported; when one of the tables has changed since, then nothing is.
 
 ## Design
 
-- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { imported, results, units_filled, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
+- **Registry command:** `stats.import_history@1(folder, recursive=false, map?, builtin_map?, sheet?, reading?: [String], unit?, stage?, source_software?, source_version?, skip_faulty=false) -> { dry_run, readings, imported, results, units_filled, duplicates, changed, faulty, ignored, left, next }`, W2, reads files. Characteristics that the project does not have are created.
 - **Events:** the import events of the readers (`import.results_csv@1`, `import.results_aqdef@1`), one for each file.
 - **Algorithm:** list → order → hash, set duplicates and changed files aside → read every other file → stop if one is faulty → prepare the events in order until the entry is full → commit.
-- **Errors:** `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
+- **Readings:** tables are grouped by their headings, and the first in the order of the names says how a group is read. `file=` of a reading is made of the marks of all tables of its group, so that no table can be added, changed or removed between showing and storing. A person can take `file=` out.
+- **Errors:** `reading_of_another_file`, `reading_headings_missing`, `stats.import_faulty` with the files, `stats.import_too_many`, errors of the root policy.
 - **Determinism:** D0; IDs are those of the ordinary imports.
 - **Crates:** `fid-catalog` (`import::batch`: definition, order, sorting out, next command), `fid-compose` (files and events).
 
@@ -78,8 +81,7 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 
 ## Open questions
 
-- A call that finds nothing new still leaves an entry without events in the journal, because the bus lets only a W1 command say that nothing changed. One undo then takes back nothing.
-- A dry run writes nothing, and the caller learns only that the call would succeed: the bus gives the events of a dry run and not the answer of the handler. Without that answer the preview cannot name the files.
+- A call that finds nothing new still leaves an entry without events in the journal: the command says that nothing changed only when it shows readings. One undo then takes back nothing.
 - A file whose content is in another stage is a duplicate, also with `stage`. It goes into a second stage by an import of its own.
 - The import folder itself cannot be the folder, because a folder handle names something below its root. The refusal says so.
 - QIF Statistics files are ignored until their reader is built.
