@@ -1879,6 +1879,7 @@ dependencies = [
  "fid-gps",
  "fid-kci",
  "fid-kdec",
+ "fid-kernel",
  "fid-kunc",
  "fid-num",
  "fid-pkg",
@@ -1890,6 +1891,7 @@ dependencies = [
  "fid-scan-sect",
  "fid-stats",
  "fid-types",
+ "fid-vreplay",
 ]
 
 [[package]]

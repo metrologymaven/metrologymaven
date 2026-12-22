@@ -87,6 +87,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.construct_geom" => workbench::geom_ops::construct_geom(params),
         "workbench.align_methods" => workbench::geom_ops::align_methods(params),
         "workbench.nurbs_eval" => workbench::geom_ops::nurbs_eval(params),
+        "workbench.kernel_eval" => workbench::dev_ops::kernel_eval(params),
+        "workbench.qif_check" => workbench::dev_ops::qif_check(params),
+        "workbench.replay_compare" => workbench::dev_ops::replay_compare(params),
+        "workbench.num_convert" => workbench::dev_ops::num_convert(params),
+        "workbench.fai_export" => workbench::dev_ops::fai_export(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 
