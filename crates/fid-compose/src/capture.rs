@@ -8,6 +8,7 @@
 mod export;
 mod framing;
 mod labels;
+mod maps;
 mod placed;
 pub(crate) mod session;
 mod shape;
@@ -43,7 +44,7 @@ use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
     cmap::{
-        shade::{shade_field, Limits, Shade, MAP_BACKGROUND},
+        shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
     label::draw::{mark, written},
@@ -232,6 +233,7 @@ impl Subject {
     fn look_for_strays(&mut self) {
         if framing::strays(&self.points()) {
             self.hints.push("a few points far from all others make the rest small in the picture".to_owned());
+            self.about.insert("hints".into(), V::Arr(self.hints.iter().map(|h| text(h)).collect()));
         }
     }
 
@@ -303,6 +305,15 @@ impl Subject {
         Ok(legend::supersample(labels.map_or(px, |l| l.min(px))))
     }
 
+    /// Points have a size in pixels, so in a picture that is made larger and then reduced they have to be as
+    /// much larger.
+    fn enlarge_points(&mut self, by: u32) {
+        let by = u16::try_from(by).unwrap_or(1);
+        for sprite in self.scene.points.iter_mut().flat_map(|(_, all)| all) {
+            sprite.size_px = sprite.size_px.saturating_mul(by);
+        }
+    }
+
     /// Adds the legend or the notes as this view shows them, on top of everything drawn so far.
     fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
         if let Some((legend, pen)) = &self.legend {
@@ -361,6 +372,7 @@ fn field_subject(
     let samples = samples.map(|((&at, &value), &status)| Ok::<_, Refusal>((at, value, status)));
     let samples = legend::samples(samples, shape.triangles.iter().flatten().copied())?;
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
+    let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts);
     let target = Target::new(shape.element()?, false).map_err(|_| refuse("InvalidGeometry"))?;
     let targets = BTreeMap::from([(*actual, target)]);
     let colours = BTreeMap::from([(*actual, shading.samples)]);
@@ -372,6 +384,7 @@ fn field_subject(
         ("colormap_digest".to_owned(), text(map.digest().as_str())),
         ("band_set_digest".to_owned(), text(binned.band_set_digest.as_str())),
         ("alignment".to_owned(), placed.record),
+        ("maps".to_owned(), V::Arr(vec![shown.ok_or_else(|| refuse("unknown_color_map"))?])),
     ]);
     let labels = with_labels.then(|| {
         labels::Labels::of(id, state.project.labels(), input.display_unit, &|p| {
@@ -406,15 +419,33 @@ fn field_subject(
     })
 }
 
+/// The map of a field and what `views::interactive::colour` paints with it.
+fn shaded<'a>(
+    state: &'a Snapshot,
+    id: &Uuid,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(&'a spec::ColorMapSpec, Digest, Shading), BusError> {
+    let bad = || missing("unknown_color_map");
+    let map = state.color_maps.get(id).ok_or_else(bad)?;
+    let Some(Element::Field { field, .. }) = state.project.elements.get(id) else { return Err(bad()) };
+    let resolution = if map.input().edges_m.len() == 4 { Resolution::FiveStepCvd } else { Resolution::Native };
+    let catalogue = Catalogue::shipped(resolution).map_err(|_| bad())?;
+    let bands = spec::to_band_set(map).map_err(|_| bad())?;
+    let binned = state.project.compare_surface_bin(*id, field.digest(), &bands, None, cancelled);
+    let binned = binned.map_err(|e| missing(e.code()))?;
+    let shading = shade_field(map, &catalogue, &binned, field.values(), Limits::default()).map_err(|_| bad())?;
+    Ok((map, field.digest(), shading))
+}
+
 /// What a viewer knows an element by: its name in the project.
 fn name_of(id: &Uuid, state: &dyn StateView) -> String {
     let entity = EntityId::new(&id.to_string()).ok().and_then(|id| state.entity(&id));
     match entity.map(|e| e.body) {
         Some(V::Obj(body)) => match body.get("name") {
-            Some(V::Str(name)) => name.clone(),
-            _ => mark(id),
+            Some(V::Str(name)) if !name.trim().is_empty() => name.clone(),
+            _ => format!("No name [{}]", mark(id)),
         },
-        _ => mark(id),
+        _ => format!("No name [{}]", mark(id)),
     }
 }
 /// Names as they are written, each once: those that are alike get the ends of their IDs, or the whole IDs.
@@ -535,15 +566,19 @@ impl Shared {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             let (said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
             about.insert("alignments".to_owned(), records);
-            let mut facts = Vec::new();
+            let (mut facts, mut maps) = (Vec::new(), Vec::new());
             for (id, shades) in colours.iter().filter(shown) {
                 let surface = scene.meshes.iter().any(|m| m.entity == *id);
                 let of = |field: &&Uuid| matches!(snapshot.project.elements.get(field), Some(Element::Field { actual, .. }) if actual == id);
                 // Of several fields of one element the one whose map was set last is shown.
-                let field = snapshot.map_order.iter().rfind(of).and_then(|f| snapshot.color_maps.get(f));
-                let unit = field.ok_or_else(|| missing("unknown_color_map"))?.input().display_unit;
-                facts.push((id, name_of(id, state), Facts::of(shades, Limits::default(), surface), unit));
+                let field = snapshot.map_order.iter().rfind(of).ok_or_else(|| missing("unknown_color_map"))?;
+                let (map, digest, shading) = shaded(&snapshot, field, &|| ctx.cancel().is_cancelled())?;
+                let counted = Facts::of(shades, shading.limits, surface);
+                let shown = maps::record([id, field], digest, map, &shading, &counted);
+                maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
+                facts.push((id, name_of(id, state), counted, map.input().display_unit));
             }
+            about.insert("maps".to_owned(), V::Arr(maps));
             let pen = Pen::new().map_err(Refusal::from)?;
             let names = told_apart(facts.iter().map(|(id, name, ..)| (**id, written(name, &pen, **id))).collect());
             let named = names.into_iter().zip(facts).map(|(name, (_, _, facts, unit))| (name, facts, unit));
@@ -712,6 +747,7 @@ impl Animation {
         if dry_run {
             return Ok((vec![planned(RENDER_ANIMATION, notes)?], None));
         }
+        parts.iter_mut().for_each(|p| p.enlarge_points(format.supersample));
         let host = self.0.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
         let blobs = host.store().blobs();
         let mut refs = Vec::new();
@@ -1069,24 +1105,125 @@ mod tests {
     }
     const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 
-    /// A corner beyond the scale, one within it and one without data, in every order: the window and a
-    /// capture show the same field in the same colours, and both the corner that must be seen.
     /// Elements that were imported together have IDs that begin alike.
     #[test]
     fn alike_names_are_told_apart() {
         let id = |end: u128| Uuid::from_u128(0x0190_a3b2_0000_7000_8000_0000_0000_0000 + end);
         let pen = Pen::new().unwrap();
         let long = |end: &str| format!("{}{end}", "Housing of the front axle, left side ".repeat(2));
-        let given = [(1, "Scan 1".to_owned()), (2, "Scan 1".into()), (3, long("A")), (4, long("B")), (5, "Hub".into())];
+        let given = [
+            (1, "Scan 1".to_owned()),
+            (2, "Scan 1".into()),
+            (3, long("A")),
+            (4, long("B")),
+            (5, "Hub".into()),
+            (6, "Scan  1".into()),
+        ];
         let names = told_apart(given.iter().map(|(i, n)| (id(*i), written(n, &pen, id(*i)))).collect());
         assert_eq!(names[..2], ["Scan 1 [00000001]", "Scan 1 [00000002]"]);
         assert_eq!(names[4], "Hub");
         let different: std::collections::BTreeSet<_> = names.iter().collect();
-        assert_eq!(different.len(), 5, "{names:?}");
+        assert_eq!(different.len(), 6, "{names:?}");
+        assert_eq!(names[5], "Scan 1 [00000006]", "two spaces look like one");
         let same_end = told_apart(vec![(id(1), "A".into()), (id((1 << 40) + 1), "A".into())]);
         assert_ne!(same_end[0], same_end[1]);
     }
 
+    /// A plate of 1000 by 600 by 1 mm whose upper face is 0.4 mm too high from x = 600 mm on, against the
+    /// right one, with a label on each face at one place. As a mesh or as its points alone.
+    fn plate(cloud: bool) -> (Snapshot, Uuid) {
+        let at = |i: usize, z: f64| [(i % 21) as f64 * 0.05, (i / 21) as f64 * 0.05, z];
+        let faces = |first: usize| {
+            let cells = (0..12).flat_map(move |y| (0..20).map(move |x| first + y * 21 + x));
+            cells.flat_map(|a| [[a, a + 1, a + 22], [a, a + 22, a + 21]]).map(|t| t.map(|i| i as u64))
+        };
+        let high = |i: usize| if i % 21 >= 12 { 0.0014 } else { 0.001 };
+        let points = |lift: bool| -> Vec<Point> {
+            let top = (0..273).map(|i| at(i, if lift { high(i) } else { 0.001 }));
+            (0..273).map(|i| at(i, 0.)).chain(top).collect()
+        };
+        let frame = FrameRef::from_bytes([1; 16]);
+        // The lower face looks down.
+        let faces: Vec<[u64; 3]> = faces(0).map(|[a, b, c]| [a, c, b]).chain(faces(273)).collect();
+        let mesh = |points: &[Point]| Element::Mesh(Box::new(Mesh::from_points(frame, points, &faces).unwrap()));
+        let mut project = fid_scan_cmd::Project::default();
+        let [nominal, scan] = [1, 2].map(Uuid::from_u128);
+        project.elements.insert(nominal, mesh(&points(false)));
+        let scanned = points(true);
+        let element = if cloud {
+            let points = fid_geo_types::PointCloud::from_points(frame, &scanned).unwrap();
+            Element::Cloud(Box::new(fid_scan_cmd::Cloud::new(points)))
+        } else {
+            mesh(&scanned)
+        };
+        project.elements.insert(scan, element);
+        let raw = format!(
+            r#"{{"actual":"{scan}","nominal":"{nominal}","alignment":"none","method":"shortest","max_distance":0.0005,"max_angle":1}}"#
+        );
+        project.invoke_mcp("compare_surface_cad", raw.as_bytes()).unwrap();
+        let field = project.journal.last().unwrap().outputs[0].0;
+        for z in ["0", "0.0014"] {
+            let raw = format!(r#"{{"source":"{field}","at":[0.8,0.3,{z}],"snap":0.0004}}"#);
+            project.invoke_mcp("compare_point_add_label", raw.as_bytes()).unwrap();
+        }
+        let catalogue = Catalogue::shipped(Resolution::FiveStepCvd).unwrap();
+        let mut maps = spec::Maps::new(Uuid::from_u128(3), [field.to_string()].into(), catalogue);
+        let map = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
+        maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
+        let color_maps = [(field, maps.get(&field.to_string()).unwrap().clone())].into();
+        (Snapshot { project, color_maps, map_order: vec![field], chunks: BTreeMap::new() }, field)
+    }
+
+    /// The lower label is behind a wall of 1 mm on a part of 1 m, in both projections. The points of a cloud
+    /// hide nothing. `LOOK_DIR` keeps the pictures.
+    #[test]
+    #[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+    fn labels_on_a_thin_plate_and_on_a_cloud() {
+        let mut renderer = Renderer::new(true).unwrap();
+        for (name, cloud, ortho) in [("plate", false, false), ("plate-ortho", false, true), ("cloud", true, false)] {
+            let (state, field) = plate(cloud);
+            let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
+            let mut subject = field_subject(field, true, true, &state, placed, &|| false).unwrap();
+            let size = [1600, 900];
+            let mut view = default_view_state(size[0], size[1]);
+            let points = subject.points();
+            let sphere = BoundingSphere::from_points(&points).unwrap();
+            (view.camera.eye_m, view.camera.target_m, view.camera.up) = ([0.5, 0.3, 1.], [0.5, 0.3, 0.], [0., 1., 0.]);
+            if ortho {
+                view.camera.projection = fid_view::state::Projection::Ortho { height_m: 1. };
+                view.camera = fit_camera(&view.camera, sphere, view.viewport);
+            } else {
+                view.camera = fit_camera(&view.camera, sphere, view.viewport);
+                let seen = [view.camera];
+                let free = reserved(std::slice::from_ref(&subject), size).unwrap();
+                framing::closer(&mut view.camera, &seen, &framing::Cloud::of(points.into_iter()), size, free);
+            }
+            subject.place_labels(&view).unwrap();
+            subject.bind(&mut view).unwrap();
+            let V::Arr(labels) = &subject.about["labels"] else { panic!() };
+            let mut said: Vec<_> = labels.iter().map(|l| format!("{l:?}")).collect();
+            said.sort_by_key(|l| l.contains("0.4000"));
+            assert_eq!(said.len(), 2);
+            assert!(said[0].contains("0.0000") && said[1].contains("+0.4000"), "{name}: {said:?}");
+            assert_eq!([0, 1].map(|i| said[i].contains("behind the surface")), [!cloud, false], "{name}: {said:?}");
+            subject.draw_legend(&view).unwrap();
+            subject.enlarge_points(2);
+            let format =
+                Format { width: 1600, height: 900, background: Background::Solid(MAP_BACKGROUND), supersample: 2 };
+            let still = shot::still(&mut renderer, &subject.scene, &view, format).unwrap();
+            // Every point is as large as in the window: about five by five pixels.
+            // Right of the legend.
+            let part = still.rgba.chunks_exact(4).enumerate().filter(|(i, _)| i % 1600 > 700);
+            let orange = part.filter(|(_, p)| p[..3] == [0xe1, 0x99, 0x56]).count();
+            assert!(orange > 80 * 16, "{name}: {orange}");
+            if let Ok(dir) = std::env::var("LOOK_DIR") {
+                std::fs::write(format!("{dir}/{name}.png"), shot::png(&still).unwrap()).unwrap();
+            }
+        }
+    }
+
+    /// A corner beyond the scale, one within it and one without data, in every order: the window and a
+    /// capture show the same field in the same colours, and both the corner that must be seen.
     #[test]
     fn a_capture_has_the_colours_of_the_window() {
         let mut seen = std::collections::BTreeSet::new();

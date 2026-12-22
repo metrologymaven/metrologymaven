@@ -128,8 +128,10 @@ pub fn mark(id: &Uuid) -> String {
 /// A name in letters that the font has. One that is not written as it is gets the end of `id`, so that
 /// two of them can still be told apart.
 pub fn written(text: &str, pen: &Pen, id: Uuid) -> String {
-    let mut out: String = text.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
-    if text.chars().nth(NAME).is_some() {
+    // Several spaces look like one, so they are written as one, with the mark.
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = words.chars().take(NAME).map(|c| if pen.has(c) { c } else { '?' }).collect();
+    if words.chars().nth(NAME).is_some() {
         out.truncate(out.char_indices().nth(NAME - 3).map_or(out.len(), |(i, _)| i));
         out.push_str("...");
     }

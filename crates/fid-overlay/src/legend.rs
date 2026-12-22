@@ -103,6 +103,17 @@ impl Facts {
             surface,
         }
     }
+    /// For a manifest.
+    pub fn to_value(&self) -> V {
+        V::Obj(BTreeMap::from([
+            ("total".into(), V::Str(self.total.to_string())),
+            ("outside_limits".into(), self.outside.map_or(V::Null, |n| V::Str(n.to_string()))),
+            ("beyond_scale".into(), V::Str(self.beyond.to_string())),
+            ("no_data".into(), V::Str(self.no_data.to_string())),
+            ("largest_m".into(), self.largest.map_or(V::Null, |n| V::Num(n + 0.))),
+            ("triangles_show_worst_corner".into(), V::Bool(self.surface)),
+        ]))
+    }
     /// The counts and the largest distance, a text of the kernel's formatter in the display unit.
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
@@ -307,15 +318,6 @@ impl Legend {
                 ]))
             })
             .collect();
-        let number = |n: Option<f64>| n.map_or(V::Null, |n| V::Num(n + 0.));
-        let facts = V::Obj(BTreeMap::from([
-            ("total".into(), V::Str(self.facts.total.to_string())),
-            ("outside_limits".into(), self.facts.outside.map_or(V::Null, |n| V::Str(n.to_string()))),
-            ("beyond_scale".into(), V::Str(self.facts.beyond.to_string())),
-            ("no_data".into(), V::Str(self.facts.no_data.to_string())),
-            ("largest_m".into(), number(self.facts.largest)),
-            ("triangles_show_worst_corner".into(), V::Bool(self.facts.surface)),
-        ]));
         let mut out = BTreeMap::from([
             ("colormap".into(), text(self.spec.as_str())),
             ("content".into(), text(self.content.as_str())),
@@ -328,7 +330,7 @@ impl Legend {
             ("palette".into(), text(&self.palette)),
             ("rows".into(), V::Arr(rows)),
             ("unit".into(), text(self.unit.symbol())),
-            ("facts".into(), facts),
+            ("facts".into(), self.facts.to_value()),
         ]);
         if let Some(edges) = &self.exact_edges_m {
             out.insert("edges_rounded".into(), V::Bool(true));
@@ -519,10 +521,20 @@ fn lines(notes: &[String], pen: &Pen, size: f64, width: f64) -> Result<Vec<Strin
         let mut line = String::new();
         for word in note.split_whitespace() {
             let longer = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-            if line.is_empty() || pen.width(&longer, size, true)? <= width {
+            if pen.width(&longer, size, true)? <= width {
                 line = longer;
-            } else {
-                out.push(std::mem::replace(&mut line, word.to_owned()));
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            // A word that is longer than a row goes over several.
+            for c in word.chars() {
+                line.push(c);
+                if line.chars().count() > 1 && pen.width(&line, size, true)? > width {
+                    line.pop();
+                    out.push(std::mem::replace(&mut line, c.to_string()));
+                }
             }
         }
         out.push(line);
@@ -669,5 +681,23 @@ impl<'a> Layout<'a> {
             pen.write(&mut panel, line, [inner, y], size * 0.9, PLAIN)?;
         }
         Ok(panel.into_mesh())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    /// Two long names without a space stay whole, in as many rows as they take.
+    #[test]
+    fn a_word_that_is_longer_than_a_row_is_broken() {
+        let pen = Pen::new().unwrap();
+        let width = inner_width(20.);
+        for name in ["Gehaeuse_Vorderachse_links_Messung_2026", "Gehaeuse_Vorderachse_links_Messung_2027"] {
+            let rows = lines(&[format!("a {name}: b")], &pen, 20., width).unwrap();
+            assert_eq!(rows.concat().replace(' ', ""), format!("a{name}:b"));
+            assert!(rows.len() > 1 && rows.iter().all(|r| pen.width(r, 20., true).unwrap() <= width), "{rows:?}");
+        }
     }
 }

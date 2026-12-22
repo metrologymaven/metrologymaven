@@ -16,8 +16,8 @@ use fid_overlay::{
 use fid_project::Uuid;
 use fid_scan_cmd::{Judged, Label};
 use fid_view::{
-    draw::{cross, dot, sub, Mesh, Point, Scene},
-    state::ViewState,
+    draw::{cross, dot, sub, unit, Mesh, Point, Scene},
+    state::{Projection, ViewState},
 };
 
 pub(super) struct Labels {
@@ -138,7 +138,7 @@ impl Labels {
     ) -> Result<Option<String>, Refusal> {
         for c in &mut self.contents {
             c.remarks.retain(|r| r != FAR);
-            c.behind = behind(c.anchor_m, view.camera.eye_m, &scene.meshes);
+            c.behind = behind(c.anchor_m, view, &scene.meshes);
             if c.behind {
                 c.remarks.push(FAR.to_owned());
             }
@@ -200,24 +200,57 @@ const FAR: &str = "behind the surface";
 /// The key of the open mark.
 pub(super) const OPEN_MARK: &str = "Open mark: point behind the surface";
 
-/// Whether a surface lies between `p` and the eye (Möller and Trumbore). The surface that `p` lies on does
-/// not count: a hit nearer to it than a thousandth of the way.
-fn behind(p: Point, eye: Point, meshes: &[Mesh]) -> bool {
-    let way = sub(eye, p);
-    meshes.iter().flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t))).any(|[a, b, c]| {
-        let (ab, ac) = (sub(b.position, a.position), sub(c.position, a.position));
+/// Whether a surface that is drawn lies between the sample at `p` and the viewer (Möller and Trumbore). The
+/// triangles that touch the sample are its own surface: their plane meets the line of sight only there, so they
+/// can hide nothing. Every other one counts, however thin the wall is.
+fn behind(p: Point, view: &ViewState, meshes: &[Mesh]) -> bool {
+    let c = &view.camera;
+    let to_eye = sub(c.eye_m, p);
+    let way = match c.projection {
+        Projection::Perspective { .. } => to_eye,
+        // All lines of sight are parallel.
+        Projection::Ortho { .. } => {
+            let back = unit(sub(c.eye_m, c.target_m));
+            back.map(|v| v * dot(to_eye, back))
+        }
+    };
+    // Rounding, in parts of a triangle: a line of sight between two triangles does not slip through.
+    const EDGE: f64 = 1e-9;
+    let hides = |[a, b, c]: [Point; 3]| {
+        let (ab, ac) = (sub(b, a), sub(c, a));
         let n = cross(way, ac);
         let det = dot(ab, n);
         if det == 0. {
             return false;
         }
-        let from = sub(p, a.position);
+        let from = sub(p, a);
         let u = dot(from, n) / det;
         let q = cross(from, ab);
         let v = dot(way, q) / det;
         let t = dot(ac, q) / det;
-        u >= 0. && v >= 0. && u + v <= 1. && t > 1e-3 && t < 1.
-    })
+        if !(u >= -EDGE && v >= -EDGE && u + v <= 1. + EDGE && t > 0. && t < 1.) {
+            return false;
+        }
+        let hit: Point = std::array::from_fn(|k| p[k] + way[k] * t);
+        // What a clipping plane takes away hides nothing.
+        view.clips.iter().all(|c| dot(c.normal, hit) >= c.offset_m) && !touches(p, [a, b, c])
+    };
+    meshes.iter().flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t))).any(|t| hides(t.map(|v| v.position)))
+}
+/// Whether `p` is on the triangle, but for rounding: a hundred-millionth of its longest side.
+fn touches(p: Point, t: [Point; 3]) -> bool {
+    let length = |v: Point| dot(v, v).sqrt();
+    let sides = [0, 1, 2].map(|i| (t[i], sub(t[(i + 1) % 3], t[i])));
+    let near = sides.iter().map(|(_, s)| length(*s)).fold(0., f64::max) * 1e-8;
+    let on_side = |(a, s): &(Point, Point)| {
+        let v = sub(p, *a);
+        let along = (dot(v, *s) / dot(*s, *s)).clamp(0., 1.);
+        // A side without a length is a point.
+        length(std::array::from_fn(|k| v[k] - if along.is_nan() { 0. } else { s[k] * along })) <= near
+    };
+    let n = unit(cross(sides[0].1, sides[1].1));
+    let inside = sides.iter().all(|(a, s)| dot(cross(*s, sub(p, *a)), n) >= 0.);
+    sides.iter().any(on_side) || (inside && dot(sub(p, t[0]), n).abs() <= near)
 }
 
 #[cfg(test)]
@@ -269,6 +302,70 @@ mod tests {
         );
         assert_eq!(c.remarks.join(" "), "interpretation: provisional after 1 of 200 points were left out by a person");
         assert!(c.remarks.iter().all(|r| r.len() <= 40));
+    }
+
+    /// A closed plate of `across` metres with walls of `wall`, a grid of 20 by 20 on both faces.
+    fn plate(across: f64, wall: f64) -> Mesh {
+        let at = |i: usize, j: usize, z: f64| [across * i as f64 / 20., across * j as f64 / 20., z];
+        let mut faces = vec![];
+        for z in [0., wall] {
+            for i in 0..20 {
+                for j in 0..20 {
+                    let [a, b, c, d] = [at(i, j, z), at(i + 1, j, z), at(i + 1, j + 1, z), at(i, j + 1, z)];
+                    faces.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+        }
+        let corners = [[0, 0], [20, 0], [20, 20], [0, 20]];
+        for k in 0..4 {
+            let ([i, j], [m, n]) = (corners[k], corners[(k + 1) % 4]);
+            let [a, b, c, d] = [at(i, j, 0.), at(m, n, 0.), at(m, n, wall), at(i, j, wall)];
+            faces.extend([[a, b, c], [a, c, d]]);
+        }
+        let points: Vec<Point> = faces.iter().flatten().copied().collect();
+        let list: Vec<[u64; 3]> = (0..faces.len() as u64).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect();
+        let mesh = fid_geo_types::Mesh::from_points(fid_geo_types::FrameRef::from_bytes([0; 16]), &points, &list);
+        let target = fid_pick::Target::new(fid_geo_types::GeometryElement::Mesh(mesh.unwrap()), false).unwrap();
+        let targets = std::collections::BTreeMap::from([(Uuid::from_u128(5), target)]);
+        crate::views::interactive::scene(&targets, &Default::default()).unwrap().0.meshes.remove(0)
+    }
+
+    /// What is on the far side of a thin wall is behind it, on large and on tiny parts and in both projections.
+    #[test]
+    fn a_point_behind_a_thin_wall_is_behind_the_surface() {
+        for (across, walls) in [(1., [0.0005, 0.001, 0.003]), (1e-4, [5e-8, 1e-6, 1e-5])] {
+            for wall in walls {
+                let mesh = [plate(across, wall)];
+                let mut view = fid_view::state::default_view_state(800, 600);
+                for ortho in [false, true] {
+                    if ortho {
+                        view.camera.projection = Projection::Ortho { height_m: across };
+                    }
+                    for (x, y) in [(0.8, 0.3), (0.5, 0.5), (0.05, 0.95)] {
+                        let place = |z| [across * x, across * y, z];
+                        view.camera.target_m = [across / 2., across / 2., 0.];
+                        // From above, exactly and at a slant, then from below.
+                        for (dx, up) in [(0., true), (1., true), (0., false), (1., false)] {
+                            let z = if up { 2. } else { -2. } * across;
+                            view.camera.eye_m = [across * (0.5 + dx), across / 2., z];
+                            let seen = [behind(place(wall), &view, &mesh), behind(place(0.), &view, &mesh)];
+                            assert_eq!(seen, [!up, up], "{across} {wall} ortho {ortho} {x} {y} {dx} {up}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The upper face is cut away, so nothing hides the lower one.
+    #[test]
+    fn what_is_cut_away_hides_nothing() {
+        let mesh = [plate(1., 0.001)];
+        let mut view = fid_view::state::default_view_state(800, 600);
+        (view.camera.eye_m, view.camera.target_m) = ([0.5, 0.5, 2.], [0.5, 0.5, 0.]);
+        assert!(behind([0.8, 0.3, 0.], &view, &mesh));
+        view.clips = vec![fid_view::state::ClipPlane { id: 1, normal: [0., 0., -1.], offset_m: -0.0005 }];
+        assert!(!behind([0.8, 0.3, 0.], &view, &mesh));
     }
 
     /// Whatever a label says about a decision, a picture shows its value and nothing else.

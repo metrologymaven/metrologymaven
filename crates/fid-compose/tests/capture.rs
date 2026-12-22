@@ -1080,6 +1080,13 @@ fn the_map_that_was_set_last_is_the_one_that_is_shown() {
         let alone = e.result.unwrap();
         let alone = fid_canon::parse(&object(&dir, &text_at(&alone, &["manifest_digest"]).unwrap())).unwrap();
         assert_eq!(facts, words(find(&alone, "facts").unwrap()), "{i}");
+        // The manifest has the bands, the colours, the palette and the unit without a legend too.
+        let map = |m: &V| if let Some(V::Arr(maps)) = find(m, "maps") { maps.clone() } else { panic!() };
+        assert_eq!(map(&m), map(&alone), "{i}");
+        assert_eq!(text_at(&map(&m)[0], &["field"]).as_ref(), Some(&fields[i].0));
+        assert_eq!(text_at(&map(&m)[0], &["colormap", "display_unit"]).as_deref(), Some(unit));
+        let Some(V::Arr(bands)) = find(&map(&m)[0], "bands").cloned() else { panic!() };
+        assert_eq!((bands.len(), find(&bands[0], "to_m")), (5, Some(&V::Num(-0.0005))));
         let doubts = words(find(&m, "notes").unwrap());
         assert_eq!(doubts.contains(&"shown where it was measured".to_owned()), i != 0, "{i}: {doubts:?}");
         let largest = facts.iter().find(|l| l.contains("argest")).unwrap_or_else(|| panic!("{facts:?}"));

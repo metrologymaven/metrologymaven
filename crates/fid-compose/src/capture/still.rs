@@ -61,6 +61,7 @@ impl Screenshot {
             return Ok((vec![super::planned(TAKE_SCREENSHOT, notes)?], None));
         }
         let host = self.0.scan.as_ref().ok_or_else(|| missing("no project store"))?;
+        subject.enlarge_points(format.supersample);
         subject.draw_legend(&view)?;
         let mut renderer = Renderer::new(false).map_err(|e| Refusal::from(ShotError::Render(e)))?;
         let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
