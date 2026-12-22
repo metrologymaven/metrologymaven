@@ -20,7 +20,7 @@ mcp: []
 journal: []
 built_in: [fid-mcp]
 built_pr: 460
-updated: 2026-11-22
+updated: 2026-12-22
 ---
 
 # AUTO.MCP.SRV: Server partitioning and front-door tool sets
@@ -49,7 +49,7 @@ Decides which commands each MCP server profile serves and which at most 15 of th
 
 - **REQ-AUTO.MCP.SRV-001** A profile file shall declare a profile name (`[a-z][a-z0-9_]{1,31}`), the domains it serves, optional extra command IDs, and an ordered front-door list of command IDs, and nothing else.
 - **REQ-AUTO.MCP.SRV-002** The generator shall resolve each profile's served set as every projectable command (projection not `none`) in its domains plus its extra command IDs, and shall drop nothing silently.
-- **REQ-AUTO.MCP.SRV-003** Every profile's front door shall contain every command of the disclosure domain `tools` and shall hold at most 15 tools in total.
+- **REQ-AUTO.MCP.SRV-003** Every profile's front door shall contain every command of the disclosure domain `tools` and shall hold at most 15 tools in total. (What is listed to which client: REQ-AUTO.MCP.DISC-010.)
 - **REQ-AUTO.MCP.SRV-004** If a profile exceeds 15 front-door tools, names a front-door command it does not serve, or names a command that is unknown or has projection `none`, then generation shall fail with `profile_invalid` naming the profile and the entry.
 - **REQ-AUTO.MCP.SRV-005** If any projectable command in the manifest is served by no profile, then the CI check shall fail with `command_unserved` naming the command.
 - **REQ-AUTO.MCP.SRV-006** The generator shall write `mcp-profiles.json` as RFC 8785 canonical JSON, ordered by profile name and command ID, with the manifest digest.

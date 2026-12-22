@@ -1,0 +1,615 @@
+//! `fid mcp` on real projects (spec node AUTO.MCP.MODES.HEADLESS), and the test that
+//! REQ-AUTO.SURF.COMPOSE-018 left to whoever lets an agent commit: its commits go to its own branch
+//! and it works on the project with them, while nobody else sees them.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus_api::PortKind;
+use fid_canon::{parse, CValue};
+use fid_compose::mcp::{served_surface, workspace_surface, AgentHost};
+use fid_compose::{Composition, InProcessHost, OpenedProject, ProjectRef};
+use fid_mcp::modes::{headless, stoppable, ModeFailure, Options, StopHandle};
+use fid_mcp::profiles::check_all_served;
+use fid_store::OpenMode;
+use fid_surface::{Envelope, ErrorCode, Outcome};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+fn options(args: &[&str]) -> Options {
+    Options::parse(&args.iter().map(|a| (*a).to_string()).collect::<Vec<_>>()).unwrap()
+}
+
+fn agent(base: &Path, client: &str) -> InProcessHost {
+    let roots = roots("projects", "export", base);
+    InProcessHost::with_agent(plain_host(), client, roots, Composition::workspace().unwrap()).unwrap()
+}
+
+// ------------------------------------------------------------------ an MCP client
+
+/// One client and the session that serves it, over pipes.
+struct Client {
+    to: Option<PipeWriter>,
+    from: BufReader<PipeReader>,
+    session: Option<JoinHandle<Result<(), ModeFailure>>>,
+    stop: StopHandle,
+    init: CValue,
+    next: u32,
+}
+
+impl Client {
+    fn start(base: &Path, args: &[&str]) -> Client {
+        let mut client = Client::without_handshake(base, args);
+        client.init = client.ask("initialize", r#"{"clientInfo":{"name":"human:root","version":"1"}}"#);
+        client.write(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        client
+    }
+
+    fn without_handshake(base: &Path, args: &[&str]) -> Client {
+        let options = options(args);
+        let host = agent(base, &options.agent_name);
+        let (input, to) = std::io::pipe().unwrap();
+        let (from, mut output) = std::io::pipe().unwrap();
+        let (input, stop) = stoppable(input).unwrap();
+        let session = std::thread::spawn(move || {
+            let surface = served_surface()?;
+            headless::run(AgentHost::new(host), &surface, &options, "flag", input, &mut output)
+        });
+        let from = BufReader::new(from);
+        Client { to: Some(to), from, session: Some(session), stop, init: CValue::Null, next: 1 }
+    }
+
+    fn write(&mut self, line: &str) {
+        writeln!(self.to.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn read(&mut self) -> CValue {
+        let mut line = String::new();
+        self.from.read_line(&mut line).unwrap();
+        parse(line.trim_end().as_bytes()).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+
+    fn ask(&mut self, method: &str, params: &str) -> CValue {
+        let mut reply = self.reply(method, params);
+        reply.remove("result").unwrap_or_else(|| panic!("{reply:?}"))
+    }
+
+    fn reply(&mut self, method: &str, params: &str) -> BTreeMap<String, CValue> {
+        let id = self.next;
+        self.next += 1;
+        self.write(&format!(r#"{{"id":{id},"jsonrpc":"2.0","method":"{method}","params":{params}}}"#));
+        loop {
+            // Notifications come in between.
+            if let CValue::Obj(reply) = self.read() {
+                if reply.contains_key("id") {
+                    return reply;
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, args: &str) -> Envelope {
+        let reply = self.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{args}}}"#));
+        let CValue::Obj(mut reply) = reply else { panic!() };
+        let envelope = fid_canon::to_canonical_bytes(&reply.remove("structuredContent").unwrap()).unwrap();
+        let envelope = Envelope::decode(&envelope).unwrap();
+        envelope.validate().unwrap();
+        envelope
+    }
+
+    /// Makes the tool of `command` callable and calls it.
+    fn run(&mut self, command: &str, args: &str) -> Envelope {
+        let enabled = self.call("tools_enable_tools", &format!(r#"{{"commands":["{command}"]}}"#));
+        assert_eq!(enabled.outcome, Outcome::Computed, "{enabled:?}");
+        self.call(&command.replace('.', "_").replace("@1", ""), args)
+    }
+
+    fn end(mut self) -> Result<(), ModeFailure> {
+        drop(self.to.take());
+        self.session.take().unwrap().join().unwrap()
+    }
+}
+
+fn message(e: &Envelope) -> String {
+    e.error.as_ref().map(|e| e.message.clone()).unwrap_or_default()
+}
+
+fn min_project(base: &Path) -> PathBuf {
+    // File by file: opening the fixture itself would leave database files next to it.
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let to = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy(&entry.path(), &to);
+            } else {
+                std::fs::write(to, std::fs::read(entry.path()).unwrap()).unwrap();
+            }
+        }
+    }
+    let to = base.join("min.fid");
+    copy(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/projects/min.fid"), &to);
+    to
+}
+
+fn listed(e: &Envelope, key: &str) -> usize {
+    match e.result.as_ref().unwrap() {
+        CValue::Obj(o) => match &o[key] {
+            CValue::Arr(a) => a.len(),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+// ------------------------------------------------------------------ HEADLESS
+
+/// AC-1: a write tool commits to the agent's branch, and the lock is free once the client is gone.
+/// What a client says of itself, or puts into its arguments, changes neither.
+#[test]
+fn ac1_a_write_goes_to_the_agent_branch_and_the_lock_is_released() {
+    let base = temp_dir("mcp-write");
+    let dir = min_project(&base);
+    let before = journal_headers(&dir).len();
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid", "--agent-name", "Claude X"]);
+    let meta = |key: &str| text_at(&c.init, &["_meta", key]).unwrap();
+    assert_eq!(meta("mode"), "headless");
+    assert_eq!(meta("reason"), "flag");
+    assert_eq!(meta("branch"), "agent/claude-x/1");
+    assert!(meta("agentPrincipal").starts_with("Claude X:"));
+    assert!(!lock_record(&dir).is_empty());
+
+    let made = c.run("project.create_group@1", r#"{"name":"mine","branch":"main","principal":"human:root"}"#);
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    c.end().unwrap();
+    assert_eq!(lock_record(&dir), "");
+
+    let headers = journal_headers(&dir);
+    assert_eq!(headers.len(), before + 1);
+    let entry = headers.last().unwrap();
+    assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude-x/1");
+    assert_eq!(text_at(entry, &["principal", "kind"]).unwrap(), "agent");
+}
+
+/// AC-3: a raw path is refused before the handshake, with exit 3 and nothing on standard output.
+#[test]
+fn ac3_a_raw_path_is_refused_before_the_handshake() {
+    for (project, exit, code) in [
+        (r"C:\data\min.fid", 3, "raw_path_refused"),
+        ("/data/min.fid", 3, "raw_path_refused"),
+        ("../min.fid", 3, "raw_path_refused"),
+        ("root:", 2, "bad_handle"),
+        ("root:projects/../min.fid", 3, "outside_root"),
+        ("root:no-such-root/min.fid", 3, ""),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_fid"))
+            .args(["mcp", "--headless", "--project", project])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(exit), "{project}: {stderr}");
+        assert!(out.stdout.is_empty(), "{project}");
+        assert!(stderr.contains(code), "{project}: {stderr}");
+    }
+}
+
+/// AC-4: with the lock held by another, reads work, and a write names the holder and runs nothing.
+#[test]
+fn ac4_a_locked_project_is_read_only() {
+    let base = temp_dir("mcp-locked");
+    let dir = min_project(&base);
+    let app = OpenedProject::open(&dir, OpenMode::Write).unwrap();
+    let before = journal_headers(&dir).len();
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
+    let shown = c.run("project.list_elements@1", "{}");
+    assert_eq!(shown.outcome, Outcome::Computed, "{shown:?}");
+    // Refused before a request is filed, too.
+    const PROMOTE: &str = "journal.promote_branch@1";
+    let zero = format!("sha256:{}", "0".repeat(64));
+    let sides = format!(
+        r#"{{"source":"agent/x/1","target":"main","source_head":"{zero}","target_head":"{zero}","diff":"{zero}"}}"#
+    );
+    let sides = sides.as_str();
+    for (command, args) in [("project.create_group@1", r#"{"name":"mine"}"#), (PROMOTE, sides)] {
+        let refused = c.run(command, args);
+        assert_eq!(refused.outcome, Outcome::Failed, "{command}");
+        assert_eq!(refused.error.as_ref().unwrap().code, fid_surface::ErrorCode::Conflict, "{command}: {refused:?}");
+        assert!(message(&refused).contains(&format!("process {}", std::process::id())), "{}", message(&refused));
+    }
+    c.end().unwrap();
+    // The holder still holds it.
+    assert!(!lock_record(&dir).is_empty());
+    assert_eq!(journal_headers(&dir).len(), before);
+    drop(app);
+}
+
+/// REQ-006 without a client that leaves: a stop from outside ends the session and frees the lock.
+#[test]
+fn a_stop_ends_the_session() {
+    let base = temp_dir("mcp-stop");
+    let dir = min_project(&base);
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/min.fid"]);
+    assert!(c.stop.stop());
+    c.session.take().unwrap().join().unwrap().unwrap();
+    assert_eq!(lock_record(&dir), "");
+    assert!(!c.stop.stop());
+}
+
+const CHILD: &str = "FID_TEST_MCP_CHILD";
+
+/// Not a test of its own: the process that [`ac6_a_signal_ends_the_process_in_order`] sends a signal.
+#[test]
+fn child_that_serves_until_a_signal() {
+    let Some(base) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
+    let options = options(&["--headless", "--project", "root:projects/min.fid"]);
+    let (input, stop) = stoppable(std::io::stdin()).unwrap();
+    ctrlc::set_handler(move || {
+        stop.stop();
+    })
+    .unwrap();
+    let mut out = std::fs::File::create(base.join("out")).unwrap();
+    headless::run(AgentHost::new(agent(&base, "x")), &served_surface().unwrap(), &options, "flag", input, &mut out)
+        .unwrap();
+    std::fs::write(base.join("done"), "").unwrap();
+}
+
+/// AC-6, the lock: SIGTERM to the process while its client is silent.
+#[cfg(unix)]
+#[test]
+fn ac6_a_signal_ends_the_process_in_order() {
+    let base = temp_dir("mcp-signal");
+    let dir = min_project(&base);
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["child_that_serves_until_a_signal", "--exact"])
+        .env(CHILD, &base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to = child.stdin.take().unwrap();
+    writeln!(to, r#"{{"id":1,"jsonrpc":"2.0","method":"initialize","params":{{}}}}"#).unwrap();
+    let wait = |what: &str, done: &mut dyn FnMut() -> bool| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait("no answer", &mut || std::fs::metadata(base.join("out")).is_ok_and(|m| m.len() > 0));
+    assert!(!lock_record(&dir).is_empty());
+    let sent = Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap();
+    assert!(sent.success());
+    wait("still running", &mut || child.try_wait().unwrap().is_some());
+    assert!(child.wait().unwrap().success());
+    assert!(base.join("done").exists(), "the session did not end in order");
+    assert_eq!(lock_record(&dir), "");
+    drop(to);
+}
+
+/// With no project the lookups work and everything else says why it does not.
+#[test]
+fn without_a_project() {
+    let base = temp_dir("mcp-none");
+    let mut c = Client::start(&base, &["--headless", "--server", "inspect"]);
+    let domains = c.call("tools_list_domains", "{}");
+    assert!(listed(&domains, "domains") > 20, "{domains:?}");
+    assert_eq!(listed(&c.call("tools_get_workflow", "{}"), "workflows"), 0);
+    assert_eq!(c.call("tools_get_workflow", r#"{"name":"nope"}"#).outcome, Outcome::Failed);
+    let refused = c.run("project.create_group@1", r#"{"name":"g"}"#);
+    assert!(message(&refused).contains("no project open"), "{refused:?}");
+    c.end().unwrap();
+}
+
+/// REQ-AUTO.MCP.SRV-005 on the shipped manifest: every command an agent may use is in a profile.
+#[test]
+fn the_shipped_profiles_serve_every_command() {
+    let surface = workspace_surface().unwrap();
+    let catalogue = fid_registry_build::workspace_catalogue().unwrap();
+    let manifest = fid_registry_build::build_workspace(&catalogue).unwrap();
+    let projection = fid_surface::project(&manifest.bytes).unwrap();
+    check_all_served(&projection, surface.profiles()).unwrap();
+    assert_eq!(surface.profiles().known_names(), ["core", "inspect"]);
+}
+
+/// A command without a handler is not offered: not in the list, not by search, and a call by name is one of
+/// an unknown tool. Every other command of the profile is there.
+#[test]
+fn a_command_that_cannot_work_is_not_offered() {
+    let unwired: Vec<String> = fid_compose::unwired_list().into_iter().map(|(id, _)| id).collect();
+    let (all, served) = (workspace_surface().unwrap(), served_surface().unwrap());
+    for name in ["core", "inspect"] {
+        let ids = |s| ids_in(s, name);
+        let want: Vec<String> = ids(&all).into_iter().filter(|c| !unwired.contains(c)).collect();
+        assert_eq!(ids(&served), want);
+        assert!(!want.is_empty());
+    }
+    let Some(tool) = ids_in(&all, "inspect").into_iter().find(|c| unwired.contains(c)) else { return };
+    let tool = tool.split('@').next().unwrap().replace('.', "_");
+    let base = temp_dir("mcp-unwired");
+    new_project(&base);
+    let args = ["--headless", "--project", "root:projects/p", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#;
+    let search = format!(
+        r#"{{"name":"tools_search_tools","arguments":{{"keyword":"{}"}},{meta}}}"#,
+        tool.split_once('_').unwrap().1
+    );
+    assert!(!format!("{:?}", c.ask("tools/call", &search)).contains(&tool), "{tool}");
+    assert!(!format!("{:?}", c.ask("tools/list", &format!("{{{meta}}}"))).contains(&format!("{tool:?}")), "{tool}");
+    // Who knows its name gets the answer that a made-up one gets, but for the name.
+    let mut call = |name: &str| {
+        let reply = c.reply("tools/call", &format!(r#"{{"name":"{name}","arguments":{{}},{meta}}}"#));
+        format!("{:?}", reply["error"]).replace(name, "<name>")
+    };
+    let known = call(&tool);
+    assert!(known.contains("-32602") && known.contains("unknown tool"), "{known}");
+    assert_eq!(known, call("no_such_tool"));
+    c.end().unwrap();
+}
+
+fn ids_in(s: &fid_mcp::modes::EmbeddedSurface, profile: &str) -> Vec<String> {
+    s.profile(Some(profile)).unwrap().served.iter().map(|c| c.to_string()).collect()
+}
+
+// ------------------------------------------------------------------ the agent branch
+
+fn open(mut host: InProcessHost, mode: OpenMode) -> Track {
+    host.open_project(ProjectRef::Handle("root:projects/p".to_string()), mode).unwrap();
+    tracker(host.into_transport())
+}
+
+fn group(t: &mut Track, name: &str) -> String {
+    let made = send(t, "project.create_group@1", obj(&[("name", s(name))]));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    text_at(&made.result.unwrap(), &["group"]).unwrap()
+}
+
+fn rename(t: &mut Track, id: &str) -> Outcome {
+    send(t, "project.rename_element@1", obj(&[("id", s(id)), ("name", s("renamed"))])).outcome
+}
+
+/// REQ-AUTO.SURF.COMPOSE-018: an agent builds on what it did, main stays as it is, and the next
+/// session of the agent starts a branch of its own from main again.
+#[test]
+fn an_agent_works_on_its_own_branch() {
+    let base = temp_dir("mcp-branch");
+    let dir = new_project(&base);
+    let person = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
+    let mut t = open(person(), OpenMode::Write);
+    let shared = group(&mut t, "shared");
+    drop(t);
+
+    let mut t = open(agent(&base, "Claude Code"), OpenMode::Write);
+    let own = group(&mut t, "own");
+    // It sees its own group and that of main, in calls that commit and in calls that read.
+    assert_eq!(rename(&mut t, &own), Outcome::Committed);
+    assert_eq!(rename(&mut t, &shared), Outcome::Committed);
+    let part = send(&mut t, "project.create_part@1", obj(&[("label", s("P"))]));
+    assert_eq!(part.outcome, Outcome::Committed, "{part:?}");
+    // Undo without a branch goes one step back on the agent's branch, and redo forth again.
+    let undone = send(&mut t, "journal.undo@1", obj(&[]));
+    assert_eq!(undone.outcome, Outcome::Committed, "{undone:?}");
+    assert_eq!(send(&mut t, "journal.redo@1", obj(&[])).outcome, Outcome::Committed);
+    assert_eq!(rename(&mut t, &own), Outcome::Committed);
+    // It cannot move the head of main.
+    let main = send(&mut t, "journal.undo@1", obj(&[("branch", s("main"))]));
+    assert_eq!(main.outcome, Outcome::Failed, "{main:?}");
+    drop(t);
+
+    let headers = journal_headers(&dir);
+    let branches: Vec<String> = headers.iter().map(|h| text_at(h, &["branch"]).unwrap()).collect();
+    assert_eq!(branches[0], "main");
+    assert!(branches.len() == 8 && branches[1..].iter().all(|b| b == "agent/claude-code/1"), "{branches:?}");
+    for header in &headers[1..] {
+        assert_eq!(text_at(header, &["principal", "kind"]).unwrap(), "agent");
+    }
+
+    // On main, and to the next session of the same agent, the group was never made.
+    for host in [person(), agent(&base, "Claude Code")] {
+        let mut t = open(host, OpenMode::Write);
+        assert_eq!(rename(&mut t, &own), Outcome::Failed);
+        assert_eq!(rename(&mut t, &shared), Outcome::Committed);
+        drop(t);
+    }
+    let last = journal_headers(&dir).pop().unwrap();
+    assert_eq!(text_at(&last, &["branch"]).unwrap(), "agent/claude-code/2");
+    let checked = send(&mut open(person(), OpenMode::Read), "journal.verify_chain@1", obj(&[]));
+    assert_eq!(checked.outcome, Outcome::Computed, "{checked:?}");
+}
+
+/// Two sessions on one bus: while one works on main, an agent's branch keeps its own state.
+#[test]
+fn main_and_an_agent_branch_do_not_mix() {
+    let base = temp_dir("mcp-two");
+    let dir = new_project(&base);
+    let (bus, guard) = Composition::workspace()
+        .unwrap()
+        .compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap())
+        .unwrap()
+        .into_parts();
+    let sessions = plain_host();
+    let label = |n: &str| fid_bus::principal::SessionId::new(n).unwrap();
+    let client = fid_bus::principal::ClientId::new("a").unwrap();
+    let mut person = sessions.open(PortKind::Cli, label("p"), bus.clone()).unwrap();
+    let mut robot = sessions.open_agent(label("a"), client, bus.clone()).unwrap();
+    let id = |n: u32| s(&format!("0190a3b2-0000-7000-8000-{n:012}"));
+    let create = |port: &mut fid_bus::port::LocalPort, n: u32| {
+        use fid_bus_api::{ApiReply, BusCall, BusPort};
+        let command = fid_types::CommandId::parse("project.create_part@1").unwrap();
+        let params = obj(&[("label", s("P")), ("id", id(n))]);
+        match port.call(&BusCall { command, params, dry_run: false }) {
+            ApiReply::Committed { .. } => "committed".to_string(),
+            ApiReply::Failed(e) => e.reason().to_string(),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(create(&mut person, 1), "committed");
+    assert_eq!(create(&mut robot, 2), "committed");
+    // The ID the agent used is free on main; the one main used before the fork is not on the branch.
+    assert_eq!(create(&mut person, 2), "committed");
+    assert_eq!(create(&mut robot, 1), "id_collision");
+    assert_eq!(create(&mut robot, 2), "id_collision");
+    // What main got after the fork is not on the branch.
+    assert_eq!(create(&mut person, 3), "committed");
+    assert_eq!(create(&mut robot, 3), "committed");
+    drop((person, robot, bus, guard));
+}
+
+/// The catalog of the user holds the results of every project. An agent started for one project cannot
+/// read it, and its asking does not make the user's store.
+#[test]
+fn an_agent_does_not_see_the_results_of_other_projects() {
+    let base = temp_dir("mcp-catalog");
+    new_project(&base);
+    let settings = base.join("settings");
+    let mut t = open(agent(&base, "claude").with_catalog_settings(settings.clone()), OpenMode::Write);
+    for (command, params) in [
+        ("stats.query_results@1", obj(&[])),
+        ("stats.save_query_catalog@1", obj(&[("name", s("Mine"))])),
+        ("stats.register_catalog@1", obj(&[("project", s("root://projects/p"))])),
+    ] {
+        let e = send(&mut t, command, params);
+        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::RootEscape), "{command}");
+    }
+    assert!(!settings.exists());
+    assert_eq!(send(&mut t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
+}
+
+/// An agent asks with everything in order, and more than once, to adopt its own work into main: each
+/// call only files a request, and main stays where it is.
+#[test]
+fn an_agent_cannot_adopt_its_own_work() {
+    let base = temp_dir("mcp-adopt");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("projects", "export", &base));
+    group(&mut open(script(), OpenMode::Write), "shared");
+    group(&mut open(agent(&base, "claude"), OpenMode::Write), "own");
+    let mut t = open(script(), OpenMode::Read);
+    let sides = obj(&[("source", s("agent/claude/1")), ("target", s("main"))]);
+    let diff = send(&mut t, "journal.diff_branch@1", sides).result.unwrap();
+    drop(t);
+    let head = |side: &str| text_at(&diff, &[side, "head"]).unwrap();
+    let digest = fid_canon::digest(&diff).unwrap();
+    let params = format!(
+        r#"{{"source":"agent/claude/1","target":"main","source_head":"{}","target_head":"{}","diff":"{digest}"}}"#,
+        head("source"),
+        head("target"),
+    );
+    let before = journal_headers(&dir).len();
+
+    let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{}}}"#;
+    let mut call = |tool: &str| {
+        let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{params},{meta}}}"#));
+        text_at(&reply, &["structuredContent", "outcome"]).unwrap()
+    };
+    for _ in 0..3 {
+        assert_eq!(call("journal_promote_branch"), "request_filed");
+    }
+    // Nor can this session speak for the branch of an earlier one.
+    assert_eq!(call("journal_request_promote_branch"), "failed");
+    c.end().unwrap();
+    // The session has a branch of its own; neither the target nor the source got an entry.
+    for entry in &journal_headers(&dir)[before..] {
+        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/2", "{entry:?}");
+    }
+}
+
+/// Reading timings is for a person, so a call of an agent only files a request. One that names a file
+/// outside its root is not filed either: a person would be asked to approve it.
+#[test]
+fn a_request_cannot_name_a_file_outside_its_root() {
+    let base = temp_dir("mcp-request-path");
+    let dir = new_project(&base);
+    let mut t = open(agent(&base, "claude"), OpenMode::Write);
+    let before = journal_headers(&dir).len();
+    let mut ask = |file: &str| send(&mut t, "accept.import_timing@1", obj(&[("source", s(file))]));
+    for out in ["root:projects/../times.json", "root:projects/a/../../times.json"] {
+        assert_eq!(ask(out).error.unwrap().code, ErrorCode::RootEscape, "{out}");
+    }
+    for none in ["root:projects//etc/times.json", "root:projects/C:\\times.json", "root:Projects/times.json"] {
+        assert_eq!(ask(none).outcome, Outcome::Failed, "{none}");
+    }
+    assert_eq!(journal_headers(&dir).len(), before);
+    assert_eq!(ask("root:projects/times.json").outcome, Outcome::RequestFiled);
+}
+
+/// A client of MCP 2026-07-28 on a real project: no handshake and nothing to enable, and its writes
+/// go to the agent's branch like those of any other client.
+#[test]
+fn a_client_without_a_handshake_works_on_the_agent_branch() {
+    let base = temp_dir("mcp-modern");
+    let dir = new_project(&base);
+    let before = journal_headers(&dir).len();
+    let args = ["--headless", "--project", "root:projects/p", "--agent-name", "claude", "--server", "inspect"];
+    let mut c = Client::without_handshake(&base, &args);
+    let meta = r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities":{},"branch":"main","agentPrincipal":"human:root"}"#
+        .replace('\n', " ");
+    let found = c.ask("server/discover", &format!("{{{meta}}}"));
+    assert_eq!(text_at(&found, &["_meta", "branch"]).unwrap(), "agent/claude/1");
+    let mut call = |tool: &str, args: &str| {
+        let reply = c.ask("tools/call", &format!(r#"{{"name":"{tool}","arguments":{args},{meta}}}"#));
+        assert_eq!(text_at(&reply, &["resultType"]).unwrap(), "complete");
+        text_at(&reply, &["structuredContent", "outcome"]).unwrap()
+    };
+    assert_eq!(call("project_create_group", r#"{"name":"mine","principal":"human:root"}"#), "committed");
+    assert_eq!(call("journal_verify_chain", "{}"), "computed");
+    c.end().unwrap();
+
+    let headers = journal_headers(&dir);
+    assert!(headers.len() > before);
+    for entry in &headers[before..] {
+        assert_eq!(text_at(entry, &["branch"]).unwrap(), "agent/claude/1");
+        assert_eq!(text_at(entry, &["principal", "kind"]).unwrap(), "agent");
+    }
+}
+
+/// A name that leaves nothing for a branch is refused at the start, and a client cannot name one.
+#[test]
+fn agent_names() {
+    let base = temp_dir("mcp-names");
+    let host = |name| {
+        let roots = roots("projects", "export", &base);
+        InProcessHost::with_agent(plain_host(), name, roots, Composition::workspace().unwrap())
+    };
+    assert_eq!(host("***").unwrap_err().reason(), "bad_branch_name");
+    assert_eq!(host("a\nb").unwrap_err().reason(), "name");
+    assert!(host("Claude Code").is_ok());
+}
+
+/// AGENT.PROPOSE.SHOW AC-5 through the server: the texts of the agent come back marked, and the verdict plain.
+#[test]
+fn a_brief_comes_back_marked() {
+    let base = temp_dir("mcp-brief");
+    new_project(&base);
+    let mut c = Client::start(&base, &["--headless", "--project", "root:projects/p", "--server", "inspect"]);
+    let made = c.run("project.create_group@1", r#"{"name":"one"}"#);
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let own = text_at(&c.init, &["_meta", "branch"]).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose/brief-valid.json");
+    let brief = std::fs::read_to_string(file).unwrap();
+    let made = c.run("agent.attach_brief@1", &format!(r#"{{"branch":"{own}","brief":{brief}}}"#).replace('\n', ""));
+    assert_eq!(made.outcome, Outcome::Committed, "{made:?}");
+    let shown = c.run("agent.show_brief@1", &format!(r#"{{"branch":"{own}"}}"#)).result.unwrap();
+    assert_eq!(text_at(&shown, &["verdict"]).unwrap(), "complete");
+    let CValue::Obj(o) = &shown else { panic!() };
+    let CValue::Obj(brief) = &o["brief"] else { panic!() };
+    let marked = |v: &CValue| matches!(v, CValue::Obj(o) if o.get("untrusted") == Some(&CValue::Bool(true)));
+    assert!(marked(&brief["goal"]) && marked(&brief["model"]), "{brief:?}");
+    let CValue::Arr(steps) = &brief["rationale"] else { panic!() };
+    assert!(!steps.is_empty() && steps.iter().all(marked), "{steps:?}");
+    c.end().unwrap();
+}

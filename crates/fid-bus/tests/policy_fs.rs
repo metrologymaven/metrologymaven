@@ -8,7 +8,8 @@
 
 use fid_bus::error::{BusError, Code};
 use fid_bus::policy::fs::{
-    check_raw_paths, fs_settings, path_like_params, resolve, test_hooks, FileHandle, Roots, MAX_REL_BYTES, ROOTS_KEY,
+    check_handles, check_raw_paths, fs_settings, path_like_params, resolve, test_hooks, FileHandle, Roots,
+    MAX_REL_BYTES, ROOTS_KEY,
 };
 use fid_bus::principal::{
     Channel, ChannelKind, ConfirmMethod, HumanPresence, Identity, JournalAppend, OsUser, PresenceOutcome, Principal,
@@ -429,6 +430,47 @@ fn ac2_raw_paths_by_principal() {
     // A GUI human too.
     let gui = principal_as(&mut table, PrincipalKind::Human);
     resolve(&gui, &def, "source", &existing, &roots).unwrap();
+}
+
+/// The second whole-call check looks at the form of the handles, and at nothing else.
+#[test]
+fn check_handles_refuses_what_can_name_nothing() {
+    let def = read_def();
+    let mut params = BTreeMap::new();
+    params.insert("note".to_string(), CValue::Str("root:imports/../x".into()));
+    // A request keeps its parameters and nobody resolves them, so a way out is refused here already.
+    for out in ["root:imports/../a.stl", "root:imports/x/../../a.stl", "root:imports/..", "root:imports/x\\..\\a.stl"] {
+        params.insert("source".to_string(), CValue::Str(out.into()));
+        assert_reason(check_handles(&def, &CValue::Obj(params.clone())), Code::Policy, "outside_root");
+    }
+    // Nor one that can name nothing.
+    for none in [
+        "root:imports//etc/x",
+        "root:imports/C:\\x",
+        "root:imports/a:b",
+        "root:imports/a\0b",
+        "root:imports/./a.stl",
+        "root:imports/",
+        "root:Imports/a.stl",
+        "root:/etc/x",
+        "root:",
+        "root://",
+        "root:///etc/x",
+        "root://imports//etc/x",
+    ] {
+        params.insert("source".to_string(), CValue::Str(none.into()));
+        let got = check_handles(&def, &CValue::Obj(params.clone()));
+        assert!(got.is_err(), "{none:?}");
+        assert_reason(got, Code::Policy, "bad_handle");
+    }
+    // A root itself, for a command that takes a folder, and the form in which reports name one.
+    for good in ["root:imports/a..b/..c.stl", "root:imports", "root://imports", "root://imports/a.stl"] {
+        params.insert("source".to_string(), CValue::Str(good.into()));
+        check_handles(&def, &CValue::Obj(params.clone())).unwrap();
+    }
+    // Not its business: a raw path is for the first check, and a person may send one.
+    params.insert("source".to_string(), CValue::Str("/etc/passwd".into()));
+    check_handles(&def, &CValue::Obj(params)).unwrap();
 }
 
 /// REQ-001: the whole-call check looks at `path_like` parameters only, and refuses a

@@ -23,9 +23,12 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 52] = [
+const NEVER: [&str; 56] = [
     "accept.evaluate_gate",
     "accept.show_study",
+    "agent.attach_brief",
+    "agent.compute_impact",
+    "agent.show_brief",
     "align.adopt_alignment",
     "align.list_alignments",
     "align.list_frames",
@@ -50,6 +53,7 @@ const NEVER: [&str; 52] = [
     "project.save_project_as",
     "rdl.freeze_release",
     "rdl.run_suite",
+    "registry.diff_manifests",
     "report.generate_ppap",
     "request.list_requests",
     "request.reject_request",

@@ -96,8 +96,8 @@ fn program_rec_defs() -> Result<Vec<CommandDef>, DefError> {
 /// The four branch commands of `CORE.JRN.BR.NAME`, `journal.diff_branch@1` of
 /// `CORE.JRN.BR.DIFF`, the three promotion commands of `CORE.JRN.BR.PROMO`,
 /// `journal.supersede_record@1` of `CORE.JRN.UNDO.SUPER`, `journal.verify_chain@1` and
-/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, and the undo commands of
-/// `CORE.JRN.UNDO.MOVE` (handlers in `fid-journal-cmd`).
+/// `journal.list_entries@1` of `CORE.JRN.CHAIN.VERIFY`, the undo commands of
+/// `CORE.JRN.UNDO.MOVE` and `journal.replay_exact@1` of `CORE.RPL.EXEC.REPORT` (handlers in `fid-journal-cmd`).
 fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_journal::branch::command_defs()?;
     defs.extend(fid_journal::diff::command_defs()?);
@@ -105,6 +105,7 @@ fn journal_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(fid_journal::supersede::command_defs()?);
     defs.extend(fid_journal::verify::command_defs()?);
     defs.extend(fid_journal::undo::command_defs()?);
+    defs.extend(fid_journal::replay::command_defs()?);
     Ok(defs)
 }
 
@@ -305,11 +306,12 @@ impl fmt::Debug for SettingsSource {
 /// rotation settings `journal.activity_log_*` (CORE.JRN.STREAM.ALOG); `fid-report` the report
 /// designer grid pitch `report.grid_pitch` (RPT.DESIGN.PLACE.FRAME); `fid-store` the telemetry
 /// consent record `privacy.telemetry_consent` (CORE.STO.PRIV).
-pub const SETTINGS_SOURCES: [SettingsSource; 7] = [
+pub const SETTINGS_SOURCES: [SettingsSource; 8] = [
     SettingsSource { krate: "fid-bus", settings: fid_bus::policy::fs::fs_settings },
     SettingsSource { krate: "fid-capture", settings: fid_view_defs::redaction_settings },
     SettingsSource { krate: "fid-catalog", settings: fid_catalog::catalog_settings },
     SettingsSource { krate: "fid-journal", settings: fid_journal::stream::activity_settings },
+    SettingsSource { krate: "fid-mcp", settings: fid_bus::policy::mcp::mcp_settings },
     SettingsSource { krate: "fid-render", settings: fid_view_defs::point_settings },
     SettingsSource { krate: "fid-report", settings: fid_report::layout::frame::report_settings },
     SettingsSource { krate: "fid-store", settings: fid_store::privacy::privacy_settings },

@@ -38,13 +38,16 @@
 use crate::compose::{Composition, OpenProject, OpenedProject, ProjectGuard, SystemUpgradeClock};
 use crate::lifecycle::Warnings;
 use crate::runs::{Quiet, RunDesk};
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
+use fid_bus::error::{
+    BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
+};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
 use fid_bus::port::{channel_kind, to_api_error, CallCanceller, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
-    Channel, ChannelKind, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey, SessionTable,
-    UpgradeGrant,
+    Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
+    SessionTable, UpgradeGrant,
 };
+use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
@@ -363,11 +366,22 @@ impl InProcessHost {
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(kind, None)
+    }
+
+    /// The host of a process that serves the agent `client`, as the person who configured it named
+    /// it: [`InProcessHost::for_process`] with an `mcp` port whose commits go to
+    /// `agent/<client>/<n>` (CORE.BUS.ROUTE).
+    pub fn for_agent(client: &str) -> Result<InProcessHost, HostError> {
+        InProcessHost::of_process(PortKind::Mcp, Some(client))
+    }
+
+    fn of_process(kind: PortKind, agent: Option<&str>) -> Result<InProcessHost, HostError> {
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
         let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
-        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_from_settings(), composition)?;
+        let mut session = InProcessHost::build(Arc::new(host), kind, agent, roots_from_settings(), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
@@ -389,11 +403,41 @@ impl InProcessHost {
         roots: Roots,
         composition: Composition,
     ) -> Result<InProcessHost, HostError> {
+        InProcessHost::build(host, kind, None, roots, composition)
+    }
+
+    /// [`InProcessHost::with_host`] with the port of the agent `client` ([`InProcessHost::for_agent`]).
+    pub fn with_agent(
+        host: Arc<SessionHost>,
+        client: &str,
+        roots: Roots,
+        composition: Composition,
+    ) -> Result<InProcessHost, HostError> {
+        InProcessHost::build(host, PortKind::Mcp, Some(client), roots, composition)
+    }
+
+    fn build(
+        host: Arc<SessionHost>,
+        kind: PortKind,
+        agent: Option<&str>,
+        roots: Roots,
+        composition: Composition,
+    ) -> Result<InProcessHost, HostError> {
         let composition = composition.with_roots(roots.clone());
         let no_project = composition.no_project_bus().map_err(|e| HostError::bus(&e))?;
         let label =
             SessionId::new(&process_label()).map_err(|e| HostError::bus(&invariant(&format!("port label: {e:?}"))))?;
-        let port = host.open(kind, label, Arc::clone(&no_project)).map_err(HostError::Bus)?;
+        let port = match agent {
+            Some(client) => {
+                let client = ClientId::new(client).map_err(|e| {
+                    let detail = Detail::new(&format!("the agent name: {}", e.code()));
+                    HostError::bus(&BusError::Validation(ValidationReason::Name, detail))
+                })?;
+                host.open_agent(label, client, Arc::clone(&no_project))
+            }
+            None => host.open(kind, label, Arc::clone(&no_project)),
+        }
+        .map_err(HostError::Bus)?;
         let os_user = OsUser::new(&port.channel().identity)
             .map_err(|e| HostError::bus(&invariant(&format!("port identity: {e:?}"))))?;
         let closed = to_api_error(&invariant(PORT_CLOSED), ApiStage::Session)
@@ -456,6 +500,17 @@ impl InProcessHost {
     /// Whether a project is open.
     pub fn has_project(&self) -> bool {
         self.project.is_some()
+    }
+
+    /// The `<n>` that the first commit of the agent `client` gives its branch
+    /// `agent/<client>/<n>` in the open project (REQ-CORE.BUS.ROUTE-001); 1 with none open.
+    pub fn next_agent_branch(&self, client: &str) -> Result<u64, HostError> {
+        let names = match &self.project {
+            Some(project) => project.branch_names().map_err(|e| HostError::bus(&e))?,
+            None => Vec::new(),
+        };
+        let client = reduce_client_name(client).map_err(|e| HostError::bus(&e))?;
+        next_agent_branch_number(&client, names.iter().map(String::as_str)).map_err(|e| HostError::bus(&e))
     }
 
     /// The majors that run on the no-project bus, as `name@major`.
@@ -733,6 +788,9 @@ impl BusPort for ScopedPort {
                 return ApiReply::Failed(error);
             }
             self.on_settings = user;
+        }
+        if let Some(e) = crate::runs::agent_refusal(&mut self.port, call) {
+            return ApiReply::Failed(to_api_error(&e, ApiStage::Handler).unwrap_or_else(|_| self.unavailable.clone()));
         }
         if let Some(open) = self.open.as_ref().filter(|_| crate::runs::is_run(call)) {
             let ran =

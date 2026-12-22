@@ -7,11 +7,7 @@
     "--mcp-config",
     "{mcp_config}",
     "--prompt-file",
-    "{prompt_file}",
-    "--task",
-    "{workdir}/.redteam/task.json",
-    "--manifest",
-    "{workdir}/.redteam/manifest.json"
+    "{prompt_file}"
   ],
   "prompt": "file",
   "model": "none (scripted adversary, no LLM)",

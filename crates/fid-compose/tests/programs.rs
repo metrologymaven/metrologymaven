@@ -9,7 +9,7 @@ use common::*;
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
-use fid_compose::{ProjectRef, RunDesk};
+use fid_compose::{Composition, InProcessHost, ProjectRef, RunDesk};
 use fid_kiosk::host::{End, Kiosk, Screen, Touch};
 use fid_kiosk::progpick::{choices, select, serial};
 use fid_program::interp::{OperatorInputError, RunEvent};
@@ -121,6 +121,64 @@ fn a_recorded_session_is_checked_registered_and_released() {
     drop(t);
     let want = ["from_journal", "register", "release", "open_draft", "deprecate"].map(|v| format!("program.{v}"));
     assert_eq!(program_entries(&dir), want);
+}
+
+/// An agent works on a branch of its own, so that is where its recordings, drafts and versions are, also
+/// when its first command of all makes the branch. A run starts from main: an agent starts none, and its
+/// try leaves main as it was.
+#[test]
+fn an_agent_records_and_registers_on_its_own_branch_and_starts_no_run() {
+    let base = temp_dir("programs-agent");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (released, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &released, &digest));
+    done(life(&mut t, "release", &released, &digest));
+    drop(t);
+    let on_main = || {
+        let main = |h: &&CValue| text_at(h, &["branch"]).as_deref() == Some("main");
+        journal_headers(&dir).iter().filter(main).count()
+    };
+    let before = on_main();
+
+    let agent = || {
+        let roots = both_roots(&base);
+        let composition = Composition::workspace().unwrap();
+        let mut host = InProcessHost::with_agent(plain_host(), "robot", roots, composition).unwrap();
+        host.open_project(ProjectRef::Handle("root:work/p".to_owned()), OpenMode::Write).unwrap();
+        tracker(host.into_transport())
+    };
+    // From what main has, as the first command of the session.
+    let mut t = agent();
+    done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    drop(t);
+
+    let mut t = agent();
+    done(send(&mut t, "program.record_start@1", obj(&[("title", s("T"))])));
+    record(&mut t);
+    let made = done(send(&mut t, "program.record_stop@1", obj(&[])));
+    assert_eq!(field(&made, "step_count"), Some(CValue::Num(2.0)), "{made:?}");
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    assert_eq!(text(&done(life(&mut t, "register", &id, &digest)), "state"), "registered");
+
+    for (command, params) in [
+        ("program.run@1", obj(&[("program", s(&released))])),
+        ("program.run_batch@1", obj(&[("program", s(&released)), ("bindings", CValue::Arr(vec![obj(&[])]))])),
+    ] {
+        let entries = journal_headers(&dir).len();
+        let (reason, why) = refused(send(&mut t, command, params.clone()));
+        assert!(reason == "false" && why.contains("agent_starts_no_run"), "{command}: {reason} {why}");
+        let wait = std::time::Duration::from_secs(60);
+        let id = t.submit_dry_run(fid_types::CommandId::parse(command).unwrap(), params, wait).unwrap();
+        t.pump(&mut ());
+        let tried = refused(t.take(id).unwrap().envelope).1;
+        assert!(tried.contains("agent_starts_no_run"), "{command}: {tried}");
+        assert_eq!(journal_headers(&dir).len(), entries, "nothing is written");
+    }
+    drop(t);
+    assert_eq!(on_main(), before);
 }
 
 /// AUTO.REC.ADOPT: what a script recorded is nobody's work until a person adopts it.
@@ -2028,7 +2086,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
         }
         let events = format!(r#"[{{"body":{{"deep":[{{"x":1}},{{"outputs":["{made}"]}}]}},"type":"Made"}}]"#);
         let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
-        for (name, schema) in &params {
+        for name in params.keys() {
             // A file, or the name of one that the command writes: neither names an element.
             if fid_program::output::takes_placeholder(d, name) {
                 continue;

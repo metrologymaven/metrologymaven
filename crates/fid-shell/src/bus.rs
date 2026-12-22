@@ -219,6 +219,7 @@ mod tests {
 
     fn make_projection(cmd: &CommandId, side_effect: SideEffect) -> Projection {
         Projection {
+            guides: Vec::new(),
             manifest_digest: Digest::from_bytes([0x11; 32]),
             commands: vec![SurfaceProjection {
                 command_id: cmd.clone(),

@@ -15,7 +15,8 @@
 //!    `human` principal (a GUI session or an upgraded CLI session) may pass one; every other
 //!    kind gets `raw_path_refused`. The rule names agent and script; service, device and
 //!    system are refused too (fail closed). [`check_raw_paths`] applies the same rule to a
-//!    whole parameter object before anything else runs.
+//!    whole parameter object before anything else runs, and [`check_handles`] looks at the form of
+//!    the handles in it.
 //! 2. **Lexical check** ([`FileHandle::parse`], no file-system call): `bad_handle` for a
 //!    malformed root ID, an empty relative part or one naming the root itself, more than
 //!    [`MAX_REL_BYTES`] bytes, an absolute part, empty segments, `.`, NUL and control
@@ -896,7 +897,8 @@ fn raw_refused(kind: PrincipalKind) -> BusError {
 }
 
 /// REQ-001 for a whole call: every `path_like` parameter present in `params` must hold a string,
-/// and, for any principal but `human`, a handle. Commits nothing; run it before anything else.
+/// and, for any principal but `human`, a handle. Commits nothing; run it before anything else. Every
+/// surface applies the same rule before it calls the bus (`AUTO.SURF.ROOTS`).
 /// Errors: `policy/raw_path_refused`, `policy/bad_handle` (a non-string value);
 /// `internal/invariant_violated` for a nested `path_like` declaration.
 pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue) -> Result<(), BusError> {
@@ -914,6 +916,38 @@ pub fn check_raw_paths(principal: &Principal, def: &CommandDef, params: &CValue)
         }
     }
     Ok(())
+}
+
+/// The second check of a whole call, after [`check_raw_paths`]: every handle in it can name something. [`resolve`]
+/// refuses the others too, but a filed request keeps its parameters without ever resolving them, and it must
+/// not wait for a person with a text that can only be refused.
+/// Errors: `policy/outside_root` for a `..` segment, `policy/bad_handle`.
+pub fn check_handles(def: &CommandDef, params: &CValue) -> Result<(), BusError> {
+    let CValue::Obj(values) = params else { return Ok(()) };
+    for name in path_like_params(def) {
+        match values.get(&name) {
+            Some(CValue::Str(s)) if is_handle(s) => {
+                if s.split(['/', '\\']).any(|part| part == "..") {
+                    return Err(outside("the handle has a `..` segment"));
+                }
+                well_formed(s)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether a handle can name anything at all: a file or folder below a root, or, for a command that takes a
+/// folder, the root itself. Reports write their root as `root://<root id>`. Which of these a command takes, and
+/// whether there is such a root, is decided when it runs.
+fn well_formed(handle: &str) -> Result<(), BusError> {
+    let rest = handle.strip_prefix(HANDLE_PREFIX).unwrap_or(handle);
+    let rest = rest.strip_prefix("//").unwrap_or(rest);
+    if RootId::new(rest).is_some() {
+        return Ok(());
+    }
+    FileHandle::parse(&format!("{HANDLE_PREFIX}{rest}")).map(|_| ())
 }
 
 fn check_extension(name: &str, allowed: &BTreeSet<Ext>, root: Option<&Root>) -> Result<(), BusError> {
