@@ -3,7 +3,7 @@ id: D-089
 title: How a mapped measured value enters propagation
 status: proposed
 raised_by: UNC.MODEL.BIND
-blocks: []
+blocks: [UNC.PROP.LPU.CMD, UNC.PROP.MCM.CMD, UNC.PROP.SELECT]
 decide_by: 2027-01-31
 updated: 2026-12-22
 interpretation: provisional
@@ -26,15 +26,18 @@ UNC.MODEL.BIND stores the map and nothing evaluates it yet. The answer changes e
 Let an input declare a distribution with mean `m` and standard uncertainty `u`.
 
 1. **The value replaces the mean.** The estimate of the input is exactly `v`. The distribution is moved by `v - m`: its kind, width, degrees of freedom and `u` stay as declared. A Monte Carlo draw `x` of the declared distribution becomes `v + (x - m)`. Correlations stay as declared.
+   - **`u` has to describe `v` as it was obtained.** If `u` is that of a mean of `n` readings and `v` is one reading, `u` is too small by the square root of `n`, and a bad part can be accepted. A characteristic with several results is refused (`result_ambiguous`) unless the call names one. Nothing averages or picks silently.
+   - **`v` must not already have a correction that the model applies,** such as one for temperature. Where the source of `v` says which corrections it has, propagation is refused if the model applies one of them again. Where it does not say, the result shows that (`corrections_unknown`).
 2. **Relative only if declared.** `u` scales with the value only if the model declares the uncertainty of that input as relative. `uncertainty-model/v1` has no member for that, so today every `u` is absolute. Nothing guesses. When a later schema has it, a relative uncertainty at `v = 0` is refused, because no distribution here has a standard uncertainty of zero.
 3. **An uncertainty that comes with the value is never dropped or added silently.** Propagation is refused (`value_uncertainty_unresolved`, naming input and characteristic) if the mapped value has an uncertainty and the model does not say what to do with it. `uncertainty-model/v1` cannot say it, so today that is every such case.
    - It has one if its result carries an uncertainty statement of any class above UEC-0, or an uncertainty that was imported or declared.
    - **Without a known uncertainty** (no statement, or UEC-0) the value enters with only the `u` of the model. The result marks that input `value_uncertainty_unknown`, and the statement made from it says so too. Otherwise a characteristic that is evaluated before the one it uses would get a number that looks normal, and be refused if it is evaluated after it.
-   - There is one exception. A statement that propagation itself attached to the characteristic being evaluated is the previous output, not an input. It is left out, and a new one takes its place.
-4. **One value goes to one input.** If two inputs of a model would get the value of the same characteristic, the binding is refused (`value_used_twice`). As two independent inputs it would be counted as two measurements. One input can feed several operators instead.
-5. **Nothing leaves its bounds.** If the moved distribution of a quantity that cannot be negative, such as a form deviation, reaches below zero, propagation is refused (`value_out_of_bounds`). Cutting it off would be another distribution, which the model has to declare.
-6. **Parameters are not moved.** An operator can hold a nominal size as a parameter. `unc.contrib.thermal@1.0.0` holds the length, so a model made for 25 mm gives the thermal term of 25 mm for a part of 500 mm. Until a model can declare the range of values it was made for, propagation is refused (`value_out_of_range`) if a value is mapped into a model with such an operator and differs from the mean `m` by more than 1 % of `m`. [The 1 % is a placeholder, unverified.]
-7. **The result shows it.** For each mapped input it has `v`, `m`, `u` and the digest of the result that `v` comes from.
+   - There is one exception: the characteristic being evaluated itself (`value`). What it has is an uncertainty of the output, not of an input, whether propagation attached it, or it was declared or imported. The new statement takes its place, and the result shows the replaced one. Otherwise a declaration would block propagation for good, because no command withdraws one.
+4. **One value goes to one input.** If two inputs of a model would get the value of the same characteristic, the binding is refused (`value_used_twice`). Propagation refuses it as well, for bindings that were stored before this rule. As two independent inputs it would be counted as two measurements. One input can feed several operators instead.
+5. **Nothing is cut off.** A moved distribution can reach below zero for a quantity that cannot be negative, such as a form deviation. It is used as it is. Every normal distribution does so a little, and `uncertainty-model/v1` cannot say which input has a bound, so there is no rule to refuse by. The estimate itself is a measured value and is not negative. For the output, UNC.PROP.SELECT discloses the bias near zero.
+6. **Parameters are not moved.** An operator can hold a nominal size as a parameter. `unc.contrib.thermal@1.0.0` holds the length, so a model made for 25 mm gives the thermal term of 25 mm for a part of 500 mm, 20 times too small. The model does not say which input, if any, is that length, so the two cannot be compared. If any value is mapped into a model with an operator that holds a size, the result names the operator and the size, is flagged `operator_size_fixed`, and cannot be released. This holds until a model can tie a parameter to an input.
+7. **Correlation is asked for.** If inputs get the values of different characteristics and no correlation group joins these inputs, the result is flagged `correlation_not_declared`. Two characteristics of one measurement often share errors, and leaving that out can make `u` too small or too large.
+8. **The result shows it.** For each mapped input it has `v`, `m`, `u` and the digest of the result that `v` comes from.
 
 An input that is mapped to `model` keeps its distribution unchanged.
 
@@ -45,21 +48,23 @@ An input that is mapped to `model` keeps its distribution unchanged.
 | Scale `u` with `v / m` by default | It invents a relative uncertainty that nobody declared, and fails near zero |
 | Use the uncertainty of the value and drop that of the model | It loses whatever the model declares beyond it, such as the instrument |
 | Add both in quadrature | It counts twice what is in both, and nothing says whether something is |
-| Refuse always unless `v` is close to `m` | It needs a limit that no source gives. Rule 6 does it only where a wrong number would follow otherwise |
+| Refuse always unless `v` is close to `m` | It needs a limit that no source gives, and with `m = 0`, which is common, every value would be refused |
 
 ## What a model author has to know
 
 - `m` is only a placeholder once an input is mapped. A known bias written as a shifted mean is lost, so a correction has to be an input of its own.
-- An absolute `u` is used at any size. A model that was made for 25 mm gives the same `u` at 500 mm. An uncertainty that grows with length needs an operator that takes the length as an input. No such operator is shipped yet. The result shows `v - m`, and only rule 6 refuses it.
-- Two characteristics fitted to the same points are correlated. The model has to declare that in a correlation group. Nothing detects it yet.
+- An absolute `u` is used at any size. A model that was made for 25 mm gives the same `u` at 500 mm. An uncertainty that grows with length needs an operator that takes the length as an input. No such operator is shipped yet. The result shows `v - m`, and rule 6 holds back the release only where an operator holds a size.
+- Two characteristics fitted to the same points are correlated. The model has to declare that in a correlation group. Rule 7 flags it if it does not.
 
 ## Open questions
 
 - Is refusing by rule 3 too strict for a value with a calibration certificate, whose uncertainty is just the one that is needed? A schema with a declared rule (`replace` or `combine`) would settle it.
-- A model should declare the range of values it was made for. That replaces the 1 % of rule 6, and is best settled before this is accepted.
+- A model should declare the range of values it was made for. With that, and a parameter that is tied to an input, rule 6 can become a refusal of exactly the wrong cases.
 - Is the mark `value_uncertainty_unknown` enough, or should propagation refuse unless the model says that its `u` covers the value?
 
 ## Consequences
 
-- `unc.bind_model@1` refuses `value_used_twice` now. The three commands get the other refusals and the fields of rule 7 when they are built.
+- `unc.bind_model@1` refuses `value_used_twice` now. The three commands get the other refusals and the fields of rule 8 when they are built.
+- The marks and flags of rules 1, 3, 6 and 7 need a place in the uncertainty statement, which has none for them. That is a change of its format, to be made with the first of the three commands.
+- What a characteristic uses can still be evaluated later. Then the same call gives a marked number before and a refusal after. Both are visible, and neither looks like a complete result.
 - No stored model and no digest changes.
