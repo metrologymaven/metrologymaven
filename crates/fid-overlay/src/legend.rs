@@ -3,7 +3,8 @@
 //! count from the kernel's band result. Nothing is measured, binned or rounded here.
 //!
 //! This is the drawing that captures need (`VIZ.CAPTURE.ANIM`). Placement by command, the
-//! percentages and the histogram of `VIZ.OVERLAY.LEGEND` are not built.
+//! percentages, the histogram and the IDs of palette and formatter of `VIZ.OVERLAY.LEGEND` are not built: a
+//! visitor of a published picture cannot make anything of an ID, and the manifest has them.
 use crate::cmap::{
     shade::{Class, Limits, Shade, Shading, NO_DATA_COLOURS},
     spec::{self, ColorMapSpec, Mode},
@@ -520,7 +521,7 @@ impl Row {
 }
 
 /// A legend laid out for the size of a picture: title, notes, one row per band, points without data, the
-/// facts, and the digest of the content. Everything becomes smaller when it would not fit.
+/// facts. Everything becomes smaller when it would not fit.
 pub struct Layout<'a> {
     legend: &'a Legend,
     size: f64,

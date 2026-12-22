@@ -7,8 +7,113 @@ use fid_view::state::{Camera, Projection};
 /// Free on every side, as a part of the shorter side of the free area.
 const MARGIN: f64 = 0.05;
 const STEPS: usize = 4;
-/// Cameras of a turn that are looked at. Between two of them a point moves by less than the margin.
-pub(super) const TURN: u32 = 24;
+/// Largest step between the cameras of a turn that are looked at, in degrees. In half a step a point at the
+/// outside moves inwards by less than the margin.
+const TURN_STEP: f64 = 15.;
+
+/// The cameras to look at for `count` frames over `angle` degrees: total angle and number for
+/// [`fid_capture::anim::turntable`], which leaves out the last one. Every frame when there are few, else the
+/// arc that is really passed, once and to its very end.
+pub(super) fn turn(angle: f64, count: u32) -> (f64, u32) {
+    let frames = f64::from(count.max(1));
+    let passed = (angle * (frames - 1.) / frames).clamp(-360., 360.);
+    let steps = (passed.abs() / TURN_STEP).ceil().max(1.);
+    if frames <= steps + 1. {
+        (angle, count)
+    } else {
+        (passed * (steps + 1.) / steps, steps as u32 + 1)
+    }
+}
+
+/// Points in boxes, so that the furthest one in a direction is found without looking at all of them: tens of
+/// millions are looked at for every camera of a turn.
+pub(super) struct Cloud {
+    points: Vec<Point>,
+    cells: Vec<Cell>,
+}
+struct Cell {
+    corners: [Point; 8],
+    from: usize,
+    to: usize,
+}
+impl Cloud {
+    /// Boxes along each side.
+    const SIDE: usize = 16;
+
+    /// Points that are not finite are left out: they are drawn nowhere.
+    pub fn of(points: impl Iterator<Item = Point>) -> Self {
+        let points: Vec<Point> = points.filter(|p| p.iter().all(|v| v.is_finite())).collect();
+        let ends = |of: &[Point]| {
+            of.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(low, high), p| {
+                let k = |f: fn(f64, f64) -> f64, a: Point| std::array::from_fn(|i| f(a[i], p[i]));
+                (k(f64::min, low), k(f64::max, high))
+            })
+        };
+        let (low, high) = ends(&points);
+        let side = if points.len() < 4096 { 1 } else { Self::SIDE };
+        let cell = |p: &Point| {
+            let k = |i: usize| (((p[i] - low[i]) / (high[i] - low[i]) * side as f64) as usize).min(side - 1);
+            (k(0) * side + k(1)) * side + k(2)
+        };
+        // Where each box begins, and then every point into its box.
+        let mut begin = vec![0usize; side * side * side + 1];
+        for p in &points {
+            if let Some(n) = begin.get_mut(cell(p) + 1) {
+                *n += 1;
+            }
+        }
+        for i in 1..begin.len() {
+            begin[i] += begin[i - 1];
+        }
+        let mut next = begin.clone();
+        let mut sorted = vec![[0.; 3]; points.len()];
+        for p in &points {
+            if let Some(at) = next.get_mut(cell(p)) {
+                if let Some(place) = sorted.get_mut(*at) {
+                    *place = *p;
+                }
+                *at += 1;
+            }
+        }
+        let cells = begin.windows(2).filter(|w| w[0] < w[1]).map(|w| {
+            let (low, high) = ends(sorted.get(w[0]..w[1]).unwrap_or_default());
+            let corner = |c: usize| std::array::from_fn(|i| if c >> i & 1 == 1 { high[i] } else { low[i] });
+            Cell { corners: std::array::from_fn(corner), from: w[0], to: w[1] }
+        });
+        Self { cells: cells.collect(), points: sorted }
+    }
+
+    /// The largest value of `f`, and where. In a box `f` has to be largest at a corner, as a linear function is
+    /// and a quotient of two whose divisor stays positive.
+    fn top(&self, f: impl Fn(Point) -> f64) -> (f64, Point) {
+        let bound = |c: &Cell| c.corners.iter().map(|p| f(*p)).fold(f64::NEG_INFINITY, f64::max);
+        let bounds: Vec<f64> = self.cells.iter().map(bound).collect();
+        let first = bounds.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(i, _)| i);
+        let mut best = (f64::NEG_INFINITY, [f64::NAN; 3]);
+        for i in std::iter::once(first).chain(0..self.cells.len()) {
+            let (Some(cell), Some(bound)) = (self.cells.get(i), bounds.get(i)) else { continue };
+            if *bound > best.0 {
+                for p in self.points.get(cell.from..cell.to).unwrap_or_default() {
+                    let v = f(*p);
+                    if v > best.0 {
+                        best = (v, *p);
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// Points all over a sphere. A flight passes its middle nearer than its ends, so its ends keep the distance
+/// that the sphere needs.
+pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
+    let step = |i: i32, k: i32| f64::from(i / 7i32.pow(k as u32) % 7 - 3);
+    (0..343).map(move |i| [step(i, 0), step(i, 1), step(i, 2)]).filter(|d| *d != [0.; 3]).map(move |d| {
+        let d = unit(d);
+        std::array::from_fn(|k| centre[k] + radius * d[k])
+    })
+}
 
 /// Where the free area ends, as the tangent of the angle from the direction of view: right, left, up, down.
 fn limits(fov_y: f64, [w, h]: [u32; 2], reserved: f64) -> [f64; 4] {
@@ -26,7 +131,7 @@ fn limits(fov_y: f64, [w, h]: [u32; 2], reserved: f64) -> [f64; 4] {
 /// Moving the camera by `(x, y, d)` makes that `a - t z <= x - t d`, so of all points only the largest
 /// `a - t z` counts, for each of the four limits. Two opposite limits leave room for `x` as long as `d` is not
 /// larger than what follows from both.
-pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &[Point], size: [u32; 2], reserved: f64) {
+pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &Cloud, size: [u32; 2], reserved: f64) {
     let Projection::Perspective { fov_y_rad } = start.projection else { return };
     let limit = limits(fov_y_rad, size, reserved);
     let mut most = [f64::NEG_INFINITY; 4];
@@ -38,14 +143,20 @@ pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &[Point], s
     };
     for c in cameras {
         let [right, up, ahead] = axes(c);
-        for p in points {
-            let v = sub(*p, c.eye_m);
-            let (a, b, z) = (dot(v, right), dot(v, up), dot(v, ahead));
-            for (most, (side, t)) in most.iter_mut().zip([a, -a, b, -b].into_iter().zip(limit)) {
-                *most = most.max(side - t * z);
-            }
-            (near, far) = (near.min(z), far.max(z));
+        let at = |p: Point| {
+            let v = sub(p, c.eye_m);
+            [dot(v, right), dot(v, up), dot(v, ahead)]
+        };
+        let sides: [fn([f64; 3]) -> f64; 4] = [|v| v[0], |v| -v[0], |v| v[1], |v| -v[1]];
+        for (most, (side, t)) in most.iter_mut().zip(sides.into_iter().zip(limit)) {
+            let furthest = points.top(|p| {
+                let v = at(p);
+                side(v) - t * v[2]
+            });
+            *most = most.max(furthest.0);
         }
+        near = near.min(-points.top(|p| -at(p)[2]).0);
+        far = far.max(points.top(|p| at(p)[2]).0);
     }
     let [r, l, u, d] = most;
     let [tr, tl, tu, td] = limit;
@@ -67,14 +178,24 @@ pub(super) fn closer(start: &mut Camera, cameras: &[Camera], points: &[Point], s
         // The tangent and the depth of what is furthest right, left, up and down.
         let mut ends = [(f64::NEG_INFINITY, 0.); 4];
         for (eye, [right, up, forward]) in &seen {
-            for p in points {
-                let v = sub(*p, *eye);
+            let at = |p: Point| {
+                let v = sub(p, *eye);
                 let z = dot(v, *forward) - ahead;
-                let (a, b) = ((dot(v, *right) - across) / z, (dot(v, *up) - above) / z);
-                for (end, t) in ends.iter_mut().zip([a, -a, b, -b]) {
-                    if t > end.0 {
-                        *end = (t, z);
+                [(dot(v, *right) - across) / z, (dot(v, *up) - above) / z, z]
+            };
+            let sides: [fn([f64; 3]) -> f64; 4] = [|v| v[0], |v| -v[0], |v| v[1], |v| -v[1]];
+            for (end, side) in ends.iter_mut().zip(sides) {
+                // A corner of a box can be behind the camera, though no point is.
+                let (t, p) = points.top(|p| {
+                    let v = at(p);
+                    if v[2] > 0. {
+                        side(v)
+                    } else {
+                        f64::INFINITY
                     }
+                });
+                if t > end.0 {
+                    *end = (t, at(p)[2]);
                 }
             }
         }
@@ -128,7 +249,7 @@ mod tests {
             for eye in [[1., -1., 1.], [0.3, 0.1, 2.], [5., 0., 0.4]] {
                 let mut c = camera(eye);
                 let seen = [c];
-                closer(&mut c, &seen, &part(), size, reserved);
+                closer(&mut c, &seen, &Cloud::of(part().into_iter()), size, reserved);
                 let at: Vec<_> = part().iter().map(|p| pixel(&c, *p, size)).collect();
                 let range = |k: usize| at.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[k]), b.max(p[k])));
                 let (free, high) = (f64::from(size[0]) - reserved, f64::from(size[1]));
@@ -158,7 +279,7 @@ mod tests {
         let points: Vec<Point> = part().into_iter().map(|p| [p[0] + 0.07, p[1], p[2]]).collect();
         let mut c = camera([1., -1., 1.]);
         let all: Vec<_> = (0..24).map(|i| turned(&c, i)).collect();
-        closer(&mut c, &all, &points, size, 560.);
+        closer(&mut c, &all, &Cloud::of(points.iter().copied()), size, 560.);
         let margin = MARGIN * 1080.;
         let mut least = f64::MAX;
         for i in 0..24 {
@@ -174,12 +295,67 @@ mod tests {
     fn nothing_and_next_to_nothing_do_not_move_the_camera_into_it() {
         let mut c = camera([1., -1., 1.]);
         let seen = [c];
-        closer(&mut c, &seen, &[], [800, 600], 0.);
+        closer(&mut c, &seen, &Cloud::of(std::iter::empty()), [800, 600], 0.);
         assert_eq!(c.eye_m, [1., -1., 1.]);
         for points in [vec![[0.; 3]], vec![[0.; 3], [0.1, -0.1, 0.1]], vec![[1., -1., 1.]]] {
             let mut c = camera([1., -1., 1.]);
-            closer(&mut c, &seen, &points, [800, 600], 0.);
+            closer(&mut c, &seen, &Cloud::of(points.into_iter()), [800, 600], 0.);
             assert!(c.near_m >= 0. && c.eye_m.iter().chain(&c.target_m).all(|v| v.is_finite()), "{c:?}");
+        }
+    }
+
+    /// Any angle and number of frames: no frame of the turn loses a point, though only some are looked at.
+    #[test]
+    fn no_frame_of_a_turn_leaves_the_picture() {
+        use fid_capture::anim::{turntable, Axis};
+        use fid_view::state::default_view_state;
+        let mut seed = 5u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        let (size, reserved) = ([1280, 720], 370.);
+        let axis = Axis::new([0.; 3], [0., 0., 1.]).unwrap();
+        for case in 0..400 {
+            let angles =
+                [30., 45., 90., -90., 180., 270., 300., 359., 360., 720., 1080., 1440., 2160., 2880., -3240., 3600.];
+            let angle = angles[case % angles.len()];
+            let count = [1, 2, 7, 24, 25, 26, 60, 181][case / angles.len() % 8];
+            // A bar or a plate beside the axis, which is where a turn makes a difference.
+            let half = [0.1 * next().abs() + 0.001, 0.1 * next().abs() + 0.001, 0.1 * next().abs() + 0.001];
+            let centre = [0.2 * next(), 0.2 * next(), 0.1 * next()];
+            let corner =
+                |c: usize| std::array::from_fn(|i| centre[i] + if c >> i & 1 == 1 { half[i] } else { -half[i] });
+            let points: Vec<Point> = (0..8).map(corner).collect();
+            let mut start = default_view_state(size[0], size[1]);
+            start.camera = camera([1. + next(), -1. + next(), 1. + next()]);
+            let (total, looked) = turn(angle, count);
+            let seen: Vec<_> = turntable(&start, &axis, total, looked).unwrap().iter().map(|v| v.camera).collect();
+            closer(&mut start.camera, &seen, &Cloud::of(points.iter().copied()), size, reserved);
+            for (i, v) in turntable(&start, &axis, angle, count).unwrap().iter().enumerate() {
+                for p in &points {
+                    let [x, y] = pixel(&v.camera, *p, size);
+                    let inside = x >= reserved && x <= 1280. && (0. ..=720.).contains(&y);
+                    assert!(inside, "{angle} degrees, frame {i} of {count}: {x} {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_boxes_find_the_same_points_as_a_search_of_all() {
+        let mut seed = 9u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        let points: Vec<Point> = (0..20_000).map(|_| [next(), 0.3 * next(), 0.]).collect();
+        let cloud = Cloud::of(points.iter().copied().chain([[f64::NAN; 3], [f64::INFINITY, 0., 0.]]));
+        assert!(cloud.cells.len() > 100);
+        for _ in 0..200 {
+            let d = [next(), next(), next()];
+            let far = |p: Point| dot(p, d) / (2. + p[0]);
+            assert_eq!(cloud.top(far).0, points.iter().map(|p| far(*p)).fold(f64::MIN, f64::max));
         }
     }
 }

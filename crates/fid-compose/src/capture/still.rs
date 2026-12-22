@@ -50,7 +50,8 @@ impl Screenshot {
         }
         let mut subject = self.0.subject(args.text("field")?, overlays.flag("legend")?, state, ctx, &mut None)?;
         let store = self.0.views(state)?;
-        let view = self.0.view(args.text("view")?.unwrap_or("main"), &store, &subject, size)?;
+        let view =
+            self.0.view(args.text("view")?.unwrap_or("main"), &store, std::slice::from_ref(&subject), size, false)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
         format.supersample = format.supersample.max(subject.supersample(&view)?);
         let notes = super::notes_of([&subject]);

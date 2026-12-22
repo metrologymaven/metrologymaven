@@ -28,7 +28,7 @@ use fid_bus_api::{ApiReply, BusCall};
 use fid_canon::CValue as V;
 use fid_capture::{
     anim::{self, AnimError, Axis, Frame},
-    rec::policy::{Decision, MediaKind, Permission, Policy, Recording, RecordingPolicy},
+    rec::policy::{Decision, ForbidCause, MediaKind, Permission, Policy, Recording, RecordingPolicy},
     shot::{self, Background, Format, ShotError},
     track::sample,
     verify::{verify_recording, VerifyError},
@@ -55,6 +55,7 @@ use fid_render::{
     scene::idtab::IdTable,
 };
 use fid_scan_cmd::Element;
+use fid_store::settings::FileStore;
 use fid_types::{CommandId, Digest};
 use fid_view::{
     draw::{Point, Scene},
@@ -130,7 +131,15 @@ fn allowed(policy: &RecordingPolicy, kind: MediaKind) -> Result<(), BusError> {
     match policy.check(kind) {
         Decision::Allow => Ok(()),
         refused => {
-            Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&format!("PolicyForbidden: {refused}"))))
+            // The policy knows only that it has no value; the reason is with the file.
+            let why = match (&refused, FileStore::machine()) {
+                (Decision::Forbid { cause: ForbidCause::Unknown, .. }, Err(why)) => format!(" ({why})"),
+                _ => String::new(),
+            };
+            Err(BusError::Policy(
+                PolicyReason::ClassForbidden,
+                Detail::new(&format!("PolicyForbidden: {refused}{why}")),
+            ))
         }
     }
 }
@@ -191,6 +200,11 @@ struct Subject {
     about: BTreeMap<String, V>,
     /// Whether it shows a colour map.
     mapped: bool,
+}
+
+/// Pixels on the left that the text of any of these takes.
+fn reserved(parts: &[Subject], size: [u32; 2]) -> f64 {
+    parts.iter().map(|p| p.reserved(size)).fold(0., f64::max)
 }
 
 impl Subject {
@@ -432,8 +446,16 @@ impl Shared {
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
-    /// picture that the legend leaves free.
-    fn view(&self, name: &str, store: &Store, subject: &Subject, size: [u32; 2]) -> Result<ViewState, BusError> {
+    /// picture that the legend leaves free. `loose` leaves room for a camera that moves: a sphere around all.
+    fn view(
+        &self,
+        name: &str,
+        store: &Store,
+        parts: &[Subject],
+        size: [u32; 2],
+        loose: bool,
+    ) -> Result<ViewState, BusError> {
+        let subject = parts.first().ok_or_else(|| missing("nothing to show"))?;
         let mut view = if let Some(which) = name.strip_prefix("fit:") {
             let which = StdView::ALL.into_iter().find(|v| v.as_str() == which).ok_or_else(|| bad("UnknownView"))?;
             let mut view = default_view_state(size[0], size[1]);
@@ -441,12 +463,17 @@ impl Shared {
             view.camera.eye_m = dir.map(|d| -d);
             view.camera.target_m = [0.; 3];
             view.camera.up = up;
-            let points = subject.points();
+            let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
             let sphere = BoundingSphere::from_points(&points).ok_or_else(|| missing("nothing to show"))?;
             let c = &mut view.camera;
             *c = fit_camera(c, sphere, view.viewport);
             let seen = [*c];
-            framing::closer(c, &seen, &points, size, subject.reserved(size));
+            let cloud = if loose {
+                framing::Cloud::of(framing::around(sphere.center_m, sphere.radius_m))
+            } else {
+                framing::Cloud::of(points.into_iter())
+            };
+            framing::closer(c, &seen, &cloud, size, reserved(parts, size));
             view
         } else {
             views::interactive::view_state(store, &obj([("view", text(name))]))?.1
@@ -534,25 +561,23 @@ impl Animation {
         // Frame of the sequence at which each field begins: equal parts, to the frame.
         let begin = |part: usize| part * count as usize / fields.len();
         let store = self.0.views(state)?;
-        let subject = parts.first().ok_or_else(|| bad("InvalidParams"))?;
         let cameras = match &path {
             None => {
                 let name = args.text("start_view")?.unwrap_or("main");
-                let mut start = self.0.view(name, &store, subject, size)?;
-                let turn = |start: &ViewState, frames| anim::turntable(start, &axis, angle, frames);
+                let mut start = self.0.view(name, &store, &parts, size, true)?;
                 if name.starts_with("fit:") {
                     // All parts of the sequence, all around.
-                    let seen = turn(&start, count.min(framing::TURN)).map_err(Refusal::from)?;
+                    let (total, looked) = framing::turn(angle, count);
+                    let seen = anim::turntable(&start, &axis, total, looked).map_err(Refusal::from)?;
                     let seen: Vec<_> = seen.iter().map(|v| v.camera).collect();
-                    let points: Vec<_> = parts.iter().flat_map(Subject::points).collect();
-                    let reserved = parts.iter().map(|p| p.reserved(size)).fold(0., f64::max);
-                    framing::closer(&mut start.camera, &seen, &points, size, reserved);
+                    let cloud = framing::Cloud::of(parts.iter().flat_map(Subject::points));
+                    framing::closer(&mut start.camera, &seen, &cloud, size, reserved(&parts, size));
                 }
-                turn(&start, count).map_err(Refusal::from)?
+                anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
             Some(names) => {
                 let views =
-                    names.iter().map(|n| self.0.view(n, &store, subject, size)).collect::<Result<Vec<_>, _>>()?;
+                    names.iter().map(|n| self.0.view(n, &store, &parts, size, true)).collect::<Result<Vec<_>, _>>()?;
                 anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
             }
         };
