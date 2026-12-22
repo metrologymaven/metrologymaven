@@ -2,7 +2,7 @@
 """Makes the whole video in one go, from the made-up part to a package that the site accepts.
 
     python3 record.py --bin DIR --encoder VIDEO_ENCODE --work DIR --part DIR --exports DIR
-                      [--package DIR --frames 240 --fps 24 --width 1920 --height 1080 --supersample 2 --poster 60]
+                      [--package DIR --frames 180 --fps 15 --width 1920 --height 1080 --supersample 2 --poster 45]
 
 The --bin folder holds `fid`, `fid-outreach` and `examples/new_project`. --work, --part and --exports are the
 folders that the machine settings (`bus.fs_roots`) name as `work` (export), `part` (import) and `exports`
@@ -35,7 +35,7 @@ def main():
     for name in ["bin", "encoder", "work", "part", "exports"]:
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--package", type=Path, default=HERE.parent)
-    numbers = [("frames", 240), ("fps", 24), ("width", 1920), ("height", 1080), ("supersample", 2), ("poster", 60)]
+    numbers = [("frames", 180), ("fps", 15), ("width", 1920), ("height", 1080), ("supersample", 2), ("poster", 45)]
     for name, value in numbers:
         p.add_argument("--" + name, type=int, default=value)
     a = p.parse_args()

@@ -2,7 +2,7 @@
 """Runs the inspection of video 1 with the real `fid` program, one process per command.
 
     python3 run.py --fid FID --project root:work/flange --part root:part --log commands.jsonl
-                   [--frames 240 --width 1920 --height 1080 --supersample 2]
+                   [--frames 180 --width 1920 --height 1080 --supersample 2]
 
 The roots `work` (export) and `part` (import, holding nominal.3mf and scan.3mf) must be in the
 machine settings (`bus.fs_roots`), and the project folder must exist (`new_project`).
@@ -23,7 +23,7 @@ def main():
     p = argparse.ArgumentParser()
     for name in ["fid", "project", "part", "log"]:
         p.add_argument("--" + name, required=True)
-    for name, value in [("frames", 240), ("width", 1920), ("height", 1080), ("supersample", 2)]:
+    for name, value in [("frames", 180), ("width", 1920), ("height", 1080), ("supersample", 2)]:
         p.add_argument("--" + name, type=int, default=value)
     a = p.parse_args()
     log = open(a.log, "w", encoding="utf-8")
