@@ -1,5 +1,9 @@
 {
  "common": {
+  "coarse": {
+   "type": "boolean",
+   "description": "The place is a rough start only."
+  },
   "id": {
    "type": "string"
   },

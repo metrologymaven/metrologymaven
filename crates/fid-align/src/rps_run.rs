@@ -3,7 +3,7 @@
 //! recipe and all SI conversions are recorded, never a machine-local file path.
 use crate::{
     element::{id_value, obj, parse_id, transform_value},
-    store::{ensure_room, store_new, usable_parent},
+    store::{ensure_room, recorded_parent, store_new, usable_parent},
     workspace::{
         self as w, arr, field, id, invalid, length, lengths, optional, string, text, vector, EditError, Fields,
         Workspace, R,
@@ -413,11 +413,18 @@ impl Workspace {
     /// For live execution, supply the UUID assigned by the project's observation
     /// source. A preview needs no ID. The stored transform is parent-relative.
     pub fn run_rps(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
+        if let V::Obj(p) = v {
+            let parent = optional(p.get("parent"))?.map(|k| usable_parent(&self.model, &self.edges, k));
+            parent.transpose().map_err(|e| EditError::new(e.code()))?;
+        }
+        self.run_recorded(cmd, key, v, sources, actor)
+    }
+    fn run_recorded(&mut self, cmd: &str, key: Option<Uuid>, v: &V, sources: &Sources, actor: Actor<'_>) -> R<V> {
         let V::Obj(p) = v else { return Err(invalid()) };
         let alg = algorithm(cmd)?;
         let parent_id = optional(p.get("parent"))?;
         let parent = parent_id
-            .map(|k| usable_parent(&self.model, &self.edges, k))
+            .map(|k| recorded_parent(&self.model, &self.edges, k))
             .transpose()
             .map_err(|e| EditError::new(e.code()))?;
         let pose = parent_id
@@ -495,7 +502,7 @@ impl Workspace {
             kind: PrincipalKind::parse(string(field(&event, "kind")?)?).map_err(|_| invalid())?,
         };
         let mut stage = self.clone();
-        let result = stage.run_rps(
+        let result = stage.run_recorded(
             string(field(&event, "command")?)?,
             Some(id(field(&event, "entity")?)?),
             field(&event, "params")?,

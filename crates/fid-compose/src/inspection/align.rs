@@ -164,6 +164,10 @@ impl Command {
             let plan = ws.plan_recall(&params, &|s| self.elements.fitting(view, s, host)).map_err(refused)?;
             self.elements.resolve(view, ctx, &plan.params, &mut sources)?;
             ws.recall(&plan, Some(draw()?), &sources, actor).map_err(refused)?
+        } else if command == "align.delete_alignment@1" {
+            let mut now = ws.clone();
+            self.outdated(view, &mut now)?;
+            ws.delete_alignment(&params, &now.outdated()).map_err(refused)?
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;

@@ -32,7 +32,9 @@ use crate::{
     element::{id_value, obj, parse_id, transform_from, transform_value},
     rps_run::{Actor, Sources, ITERATIVE, VECTOR},
     store::{ensure_room, store_new, usable_parent},
-    workspace::{arr, field, graph, id, invalid, missing, optional, string, text, EditError, Fields, Workspace, R},
+    workspace::{
+        arr, field, graph, id, invalid, missing, optional, string, text, Doubt, EditError, Fields, Workspace, R,
+    },
     AlgorithmId, AlignError, Alignment, AlignmentDiagnostics, AlignmentSolver, AlignmentStatus, ElementRef, InputRef,
     ParamSet, PrincipalKind, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput,
     SolverRegistry, Transform,
@@ -120,15 +122,18 @@ impl Place {
     }
 }
 
-/// The frame a call names for its locks or its working plane, as `tree` has it.
-fn lock_frame(p: &Fields, tree: &FrameTree) -> R<Option<Transform>> {
+/// The frame a call names for its locks or its working plane, in `tree`.
+fn named_frame(p: &Fields, tree: &FrameTree) -> R<Option<FrameId>> {
     let Some(name) =
         ["lock_frame", "working_plane", "rps_frame"].iter().find_map(|k| p.get(*k)).map(string).transpose()?
     else {
         return Ok(None);
     };
-    let frame = tree.find_by_name(name).ok_or_else(|| EditError::with("frame_not_found", text(name)))?;
-    tree.resolve(frame, tree.world()).map(Some).map_err(graph)
+    tree.find_by_name(name).map(Some).ok_or_else(|| EditError::with("frame_not_found", text(name)))
+}
+
+fn lock_frame(p: &Fields, tree: &FrameTree) -> R<Option<Transform>> {
+    named_frame(p, tree)?.map(|f| tree.resolve(f, tree.world())).transpose().map_err(graph)
 }
 
 /// What a solver gives.
@@ -303,6 +308,20 @@ impl Workspace {
         key.map(|k| crate::compose_to_root(&self.model, k)).transpose().map_err(|e| EditError::new(e.code()))
     }
 
+    /// The doubt about the frame a call names for its locks. An alignment behind it that is not `ok` makes
+    /// the frame as unusable as it would be as a parent.
+    fn lock_frame_doubt(&self, p: &Fields) -> R<Doubt> {
+        let Some(frame) = named_frame(p, &self.tree()?)? else { return Ok(Doubt::default()) };
+        let doubt = self.frame_doubt(Uuid::from_bytes(frame.to_bytes()));
+        match doubt.status {
+            None => Ok(doubt),
+            Some(status) => {
+                let why = format!("an alignment behind the named frame is {}", status.as_str());
+                Err(EditError::with("frame_unusable", text(&why)))
+            }
+        }
+    }
+
     /// Runs `command`. With `key`, the UUIDv7 the project drew for it, the alignment is created and one
     /// event journaled; without one, nothing is stored and the result is what the run would give.
     /// An error stores nothing.
@@ -318,11 +337,16 @@ impl Workspace {
         let above = optional(p.get("parent"))?;
         let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
         let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
+        let doubt = self.lock_frame_doubt(p)?;
         let solved = solve(command, &Call { p, sources, place })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
         for (k, v) in quality(&solved.report) {
             result.entry(k.to_string()).or_insert(v);
+        }
+        // What is locked along the axes of a rough frame lies roughly.
+        if doubt.coarse {
+            result.insert("coarse".into(), V::Bool(true));
         }
         result.insert("algorithm".into(), text(solved.algorithm));
         result.insert("status".into(), text(solved.status.as_str()));
@@ -407,17 +431,11 @@ impl Workspace {
         let key = id(field(&o, "entity")?)?;
         let command = string(field(&o, "command")?)?;
         let V::Obj(p) = field(&o, "params")? else { return Err(invalid()) };
-        let mut a = Alignment::from_value(field(&o, "alignment")?).map_err(aligned)?;
+        let a = Alignment::from_value(field(&o, "alignment")?).map_err(aligned)?;
         if !is_run(command) || a.id() != key || a.params().recipe() != Some(value_digest(&V::Obj(p.clone()))?) {
             return Err(EditError::new("replay_mismatch"));
         }
         let place = Place::from_value(field(&o, "place")?)?;
-        // Events without `root_transform` are from builds in which these commands stored the root pose as if it
-        // were relative to the parent. Such an alignment has to be made again.
-        let old = !matches!(field(&o, "result")?, V::Obj(r) if r.contains_key("root_transform"));
-        if old && a.parent().is_some() && matches!(command, crate::RUN_321 | crate::RUN_POINT_PAIRS | PICK_PAIRS) {
-            a = a.with_status(AlignmentStatus::Outdated, None).map_err(aligned)?;
-        }
         let mut stage = self.clone();
         let edges = stage.edges_of(&a)?;
         stage.model.insert_stored(a).map_err(aligned)?;
@@ -489,37 +507,44 @@ impl Workspace {
     /// something of the parent's place: locked or open directions, a working plane. So are a stated matrix and
     /// an alignment that was moved below another parent, because they are where that parent puts them.
     pub fn is_coarse(&self, key: Uuid) -> bool {
-        let rough = |r: &V| matches!(r, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true)));
-        self.along_what_places(key, |k, result| self.rough.contains(&k) || rough(result))
+        self.what_places(key).into_iter().any(|k| {
+            let rough = |r: &V| matches!(r, V::Obj(o) if o.get("coarse") == Some(&V::Bool(true)));
+            self.rough.get(&k).is_some_and(|d| d.coarse)
+                || self.runs.get(&k).is_some_and(|(command, _, r)| command == PREALIGN_CMD || rough(r))
+        })
     }
 
     /// Whether `key` stands on a search whose best pose left the scan far from its reference.
     pub fn is_poor_fit(&self, key: Uuid) -> bool {
-        let poor = |r: &V| match r {
-            V::Obj(o) => matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT))),
-            _ => false,
-        };
-        self.along_what_places(key, |_, result| poor(result))
+        self.what_places(key).into_iter().any(|k| {
+            let warned = |o: &Fields| matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT)));
+            self.rough.get(&k).is_some_and(|d| d.poor_fit)
+                || matches!(self.runs.get(&k), Some((_, _, V::Obj(result))) if warned(result))
+        })
     }
 
-    /// Whether `is` holds for `key` or for an alignment above it that has a part in its place.
-    fn along_what_places(&self, key: Uuid, is: impl Fn(Uuid, &V) -> bool) -> bool {
-        let mut next = Some(key);
+    /// Whether `key` was put below another parent than the one it was made with, and moved by that.
+    pub(crate) fn was_moved(&self, key: Uuid) -> bool {
+        let Some((_, params, _)) = self.runs.get(&key) else { return false };
+        let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+        optional(params.get("parent")).ok().flatten() != parent && self.lifted.get(&key) != Some(&parent)
+    }
+
+    /// `key` and the alignments above it that have a part in its place.
+    pub(crate) fn what_places(&self, key: Uuid) -> Vec<Uuid> {
+        let (mut out, mut next) = (Vec::new(), Some(key));
         // The hierarchy is acyclic and at most as deep as the model is large.
         for _ in 0..=self.model.len() {
-            let Some(key) = next else { return false };
-            let Some((command, params, result)) = self.runs.get(&key) else { return self.rough.contains(&key) };
-            if is(key, result) {
-                return true;
-            }
-            let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
-            let moved = optional(params.get("parent")).ok().flatten() != parent;
+            let Some(key) = next else { break };
+            out.push(key);
+            let Some((command, params, result)) = self.runs.get(&key) else { break };
             let some = |v: Option<&V>| matches!(v, Some(V::Arr(a)) if !a.is_empty());
             let open = matches!(result, V::Obj(o) if some(o.get("free_dof")));
             let held = some(params.get("dof_locks")) || params.get("mode") == Some(&text("2d")) || open;
-            next = parent.filter(|_| moved || held || command == crate::SET_MATRIX);
+            let parent = self.model.get(&key).and_then(|a| a.parent().map(|p| p.id));
+            next = parent.filter(|_| held || command == crate::SET_MATRIX || self.was_moved(key));
         }
-        false
+        out
     }
 
     /// Exact replay: solves again and refuses an event that is not the same in every byte.

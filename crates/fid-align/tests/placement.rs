@@ -372,29 +372,155 @@ fn a_doubt_outlives_the_alignment_it_comes_from() {
     assert!(w.is_coarse(key(3)), "the matrix is where the rough alignment had it");
 }
 
-/// A run below a parent from a build that stored the root pose as a relative one is not usable any more.
-#[test]
-fn a_misplaced_run_of_an_earlier_build_is_outdated() {
-    let s = sources();
-    let mut w = Workspace::default();
-    matrix(&mut w, ROUGH, "\"250\"", None);
-    for (n, (command, p)) in calls().into_iter().enumerate() {
-        if ![RUN_321, PICK_PAIRS, RUN_POINT_PAIRS].contains(&command) {
-            continue;
-        }
-        let k = 0x40 + n as u8;
-        let mut live = w.clone();
-        live.run_solver(command, Some(key(k)), &json(&format!(r#"{{{p},"parent":"{}"}}"#, key(ROUGH))), &s, ACTOR)
-            .unwrap();
-        for old in [false, true] {
-            let V::Obj(mut event) = parse(live.journal().last().unwrap()).unwrap() else { panic!() };
-            if let (true, Some(V::Obj(result))) = (old, event.get_mut("result")) {
-                result.remove("root_transform").unwrap();
-            }
-            let mut opened = w.clone();
-            opened.restore_run(&fid_canon::to_canonical_bytes(&V::Obj(event)).unwrap()).unwrap();
-            let status = opened.model.get(&key(k)).unwrap().status().as_str();
-            assert_eq!(status, if old { "outdated" } else { "ok" }, "{command}");
+fn frame(w: &mut Workspace, n: u8, p: &str) {
+    w.execute("align.create_frame@1", Some(key(n)), &json(&format!(r#"{{"name":"f{n}",{p}}}"#))).unwrap();
+}
+fn status(w: &Workspace, n: u8) -> &'static str {
+    w.model.get(&key(n)).unwrap().status().as_str()
+}
+fn delete(n: u8, mode: &str) -> V {
+    json(&format!(r#"{{"alignment":"{}","mode":"{mode}"}}"#, key(n)))
+}
+/// Opens the journal of `w` again without solving.
+fn reopened(w: &Workspace) -> Workspace {
+    let mut out = Workspace::default();
+    for e in w.journal() {
+        if out.restore_run(e).is_err() {
+            out.replay(e).unwrap();
         }
     }
+    out
+}
+
+/// A scan that has changed makes its alignment outdated, which no event says. A deletion records it, so
+/// that a frame taken from the alignment is no way round afterwards.
+#[test]
+fn a_deletion_records_that_an_alignment_was_outdated() {
+    let s = sources();
+    let fit = calls().into_iter().find(|(command, _)| *command == BESTFIT_CMD).unwrap().1;
+    for (mode, stale) in [("re_parent", true), ("cascade", true), ("re_parent", false)] {
+        let mut w = Workspace::default();
+        w.run_solver(BESTFIT_CMD, Some(key(1)), &json(&format!("{{{fit}}}")), &s, ACTOR).unwrap();
+        matrix(&mut w, 2, "\"5\"", Some(1));
+        matrix(&mut w, 3, "\"5\"", Some(2));
+        matrix(&mut w, 4, "\"5\"", None);
+        frame(&mut w, 0x60, &format!(r#""mode":"from_alignment","source":"{}""#, key(1)));
+        frame(&mut w, 0x61, &format!(r#""mode":"from_alignment","source":"{}""#, key(4)));
+        // Another domain registers its results again when a project opens; a cascade would name them.
+        for n in [2, 3].into_iter().filter(|_| mode == "re_parent") {
+            w.add_result(key(0x70 + n), key(n)).unwrap();
+        }
+        let outdated = if stale {
+            let mut now = w.clone();
+            now.mark_outdated(|_| None).unwrap();
+            now.outdated()
+        } else {
+            Default::default()
+        };
+        let result = w.delete_alignment(&delete(1, mode), &outdated).unwrap();
+        let V::Obj(shown) = &result else { panic!() };
+        assert_eq!(shown.contains_key("outdated"), stale, "{result:?}");
+        for w in [w.clone(), reopened(&w)] {
+            let doubt = |n: u8| w.frame_doubt(key(n)).status.map(|s| s.as_str());
+            assert_eq!((doubt(0x60), doubt(0x61)), (stale.then_some("outdated"), None), "{mode}");
+            if mode == "re_parent" {
+                assert_eq!([2, 3, 4].map(|n| status(&w, n)), ["outdated", "outdated", "ok"]);
+            }
+        }
+        if mode == "re_parent" {
+            // What was evaluated in the moved alignments is outdated with them.
+            for n in [2, 3, 0x72, 0x73] {
+                assert_eq!(w.states.get(&key(n)).unwrap().as_str(), "outdated", "{n:x}");
+            }
+        }
+    }
+}
+
+/// Moving up keeps what is known about a pose: a poor fit stays one, and a fit that found its place itself
+/// does not become rough.
+#[test]
+fn moving_up_changes_no_mark() {
+    let s = sources();
+    let find = |c: &str| calls().into_iter().find(|(command, _)| *command == c).unwrap().1;
+    let quick = json(&format!(r#"{{{},"preset":"quick"}}"#, find(PICK_PAIRS)));
+    let mut w = Workspace::default();
+    w.run_solver(PICK_PAIRS, Some(key(1)), &quick, &s, ACTOR).unwrap();
+    // The same event as a search with a poor fit leaves it.
+    let V::Obj(mut event) = parse(&w.journal()[0]).unwrap() else { panic!() };
+    let Some(V::Obj(result)) = event.get_mut("result") else { panic!() };
+    result.insert("warnings".into(), json(r#"["coarse_alignment","poor_fit"]"#));
+    let mut w = Workspace::default();
+    w.restore_run(&fid_canon::to_canonical_bytes(&V::Obj(event)).unwrap()).unwrap();
+    matrix(&mut w, 2, "\"5\"", Some(1));
+    let below = json(&format!(r#"{{{},"parent":"{}"}}"#, find(BESTFIT_CMD), key(2)));
+    w.run_solver(BESTFIT_CMD, Some(key(3)), &below, &s, ACTOR).unwrap();
+    matrix(&mut w, 4, "\"5\"", Some(2));
+    let marks = |w: &Workspace| [3, 4].map(|n| (w.is_coarse(key(n)), w.is_poor_fit(key(n))));
+    assert_eq!(marks(&w), [(false, false), (true, true)]);
+    w.execute("align.delete_alignment@1", None, &delete(2, "re_parent")).unwrap();
+    assert_eq!(marks(&w), [(false, false), (true, true)], "below the search itself");
+    w.execute("align.delete_alignment@1", None, &delete(1, "re_parent")).unwrap();
+    assert_eq!(marks(&w), [(false, false), (true, true)], "below nothing");
+}
+
+/// The data behind a pose are those that had a part in it. A full fit takes nothing from its parent.
+#[test]
+fn the_data_behind_a_full_fit_are_its_own() {
+    let s = sources();
+    let find = |c: &str| calls().into_iter().find(|(command, _)| *command == c).unwrap().1;
+    let mut w = Workspace::default();
+    w.run_solver(BESTFIT_CMD, Some(key(1)), &json(&format!("{{{}}}", find(BESTFIT_CMD))), &s, ACTOR).unwrap();
+    let first: Vec<_> = w.data_behind(key(1)).iter().map(|r| r.id).collect();
+    let with = |p: &str| json(&format!(r#"{{{p},"parent":"{}"}}"#, key(1)));
+    w.run_solver(RUN_321, Some(key(2)), &with(&find(RUN_321)), &s, ACTOR).unwrap();
+    matrix(&mut w, 3, "\"5\"", Some(1));
+    let mut own: Vec<_> = w.model.get(&key(2)).unwrap().inputs().iter().map(|r| r.id).collect();
+    own.sort();
+    assert!(!own.is_empty() && !first.is_empty() && own.iter().all(|k| !first.contains(k)), "{own:?} {first:?}");
+    assert_eq!(w.data_behind(key(2)).iter().map(|r| r.id).collect::<Vec<_>>(), own);
+    assert_eq!(w.data_behind(key(3)).iter().map(|r| r.id).collect::<Vec<_>>(), first);
+}
+
+/// `root_transform` is every parent and then the transform itself.
+#[test]
+fn the_root_transform_goes_through_all_parents() {
+    let s = sources();
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, "\"5\"", None);
+    matrix(&mut w, 2, "\"7\"", Some(1));
+    let last = matrix(&mut w, 3, "\"11\"", Some(2));
+    let first = |v: &V| match v {
+        V::Arr(a) => num(&a[0]),
+        _ => panic!("{v:?}"),
+    };
+    let sum = fid_align::compose_to_root(&w.model, key(3)).unwrap().translation()[0];
+    assert_eq!(first(at(at(&last, "root_transform"), "t")), sum);
+    assert!((sum - 0.023).abs() < 1e-15 && (first(at(at(&last, "transform"), "t")) - 0.011).abs() < 1e-15);
+    let fit = calls().into_iter().find(|(command, _)| *command == BESTFIT_CMD).unwrap().1;
+    let solved = json(&format!(r#"{{{fit},"parent":"{}"}}"#, key(3)));
+    let solved = w.run_solver(BESTFIT_CMD, Some(key(4)), &solved, &s, ACTOR).unwrap();
+    let root = fid_align::compose_to_root(&w.model, key(4)).unwrap().translation();
+    let V::Arr(shown) = at(at(&solved, "root_transform"), "t") else { panic!() };
+    assert_eq!(shown.iter().map(num).collect::<Vec<_>>(), root.map(|v| if v == 0.0 { 0.0 } else { v }));
+}
+
+/// The directions of a lock are those of the frame it names: a rough frame gives a rough place, and a frame
+/// behind which an alignment failed gives none.
+#[test]
+fn a_lock_frame_passes_its_doubt_on() {
+    let s = sources();
+    let find = |c: &str| calls().into_iter().find(|(command, _)| *command == c).unwrap().1;
+    let mut w = Workspace::default();
+    let quick = json(&format!(r#"{{{},"preset":"quick"}}"#, find(PICK_PAIRS)));
+    w.run_solver(PICK_PAIRS, Some(key(1)), &quick, &s, ACTOR).unwrap();
+    let cut = json(&format!(r#"{{{},"max_iterations":1}}"#, find(BESTFIT_CMD)));
+    w.run_solver(BESTFIT_CMD, Some(key(2)), &cut, &s, ACTOR).unwrap();
+    for n in [1, 2] {
+        frame(&mut w, 0x60 + n, &format!(r#""mode":"from_alignment","source":"{}""#, key(n)));
+    }
+    let locked = |n: u8| json(&format!(r#"{{{},"dof_locks":["rz"],"lock_frame":"f{n}"}}"#, find(RUN_POINT_PAIRS)));
+    w.run_solver(RUN_POINT_PAIRS, Some(key(3)), &locked(0x61), &s, ACTOR).unwrap();
+    assert!(w.is_coarse(key(3)) && reopened(&w).is_coarse(key(3)));
+    let e = w.run_solver(RUN_POINT_PAIRS, Some(key(4)), &locked(0x62), &s, ACTOR).unwrap_err();
+    assert_eq!(e.code, "frame_unusable");
 }

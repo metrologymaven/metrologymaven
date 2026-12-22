@@ -698,6 +698,20 @@ fn a_saved_method_aligns_the_next_part() {
     activate(0);
     let again = ran(&base, &recall);
     assert_eq!(at(&again, &["run", "transform"]), at(&first, &["transform"]));
+
+    // The alignment of the second part does not hold for this one, and neither does a frame taken from it,
+    // also when the alignment is gone.
+    let frame = ["align", "create-frame", "--name", "taken", "--mode", "from_alignment", "--source", &id];
+    ran(&base, &frame);
+    let corners = rows_of(at(&runs[0], &["corners"]));
+    let points: Vec<String> = (0..4).map(|i| given(&base, &format!("corner {i}"), &corners[i..=i])).collect();
+    let pair = |p: &String| obj(&[("measured", obj(&[("element", s(p))])), ("reference", point([0.0; 3]))]);
+    let pairs = V::Arr(points.iter().map(pair).collect());
+    let locked = [("pairs", pairs), ("dof_locks", V::Arr(vec![s("rz")])), ("lock_frame", s("taken"))];
+    refused(&base, "align.run_point_pairs@1", &locked, "frame_unusable");
+    let gone = done(&base, "align.delete_alignment@1", &[("alignment", s(&id))]);
+    assert_eq!(at(&gone, &["outdated"]), &V::Arr(vec![s(&id)]));
+    refused(&base, "align.run_point_pairs@1", &locked, "frame_unusable");
     close();
     std::fs::remove_dir_all(base).unwrap();
 }

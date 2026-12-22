@@ -105,8 +105,11 @@ impl Workspace {
         };
         let c = fid_align_solve::compare(&a, &b, at).map_err(|e| EditError::new(e.code()))?;
         let status = |k| self.model.get(&k).map_or(V::Null, |a| text(a.status().as_str()));
-        let warnings =
-            if self.is_coarse(ka) || self.is_coarse(kb) { vec![text(crate::runs::COARSE_WARNING)] } else { Vec::new() };
+        let marks = [
+            (crate::runs::COARSE_WARNING, self.is_coarse(ka) || self.is_coarse(kb)),
+            (crate::runs::POOR_FIT, self.is_poor_fit(ka) || self.is_poor_fit(kb)),
+        ];
+        let warnings = marks.into_iter().filter(|m| m.1).map(|m| text(m.0)).collect();
         let point = |v: [f64; 3]| V::Arr(v.into_iter().map(V::Num).collect());
         Ok(obj([
             ("at", point(at)),
