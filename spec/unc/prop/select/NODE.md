@@ -47,6 +47,7 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
 - **REQ-UNC.PROP.SELECT-005** When `unc.compare_methods@1` runs, the system shall run LPU and MCM on the same model, inputs and seed, call `unc.prop.validate_lpu@1.0.0`, and return both results with `lpu_validated_by_mc`.
 - **REQ-UNC.PROP.SELECT-006** When `unc.propagate_commit@1` runs on a scratch statement, the system shall verify that its model digest, input digests and seed match the result's current inputs and attach it in one journal event, and if they do not match, then it shall fail with `stale_statement` and commit nothing.
 - **REQ-UNC.PROP.SELECT-007** If the result has no bound model, then `unc.propagate_auto@1` shall return a UEC-0 statement with reason from `UNC.UEC.CLASS` and shall not fail.
+- **REQ-UNC.PROP.SELECT-008** If the comparison of `unc.compare_methods@1` at one and the same coverage probability fails (JCGM 101:2008, clause 8 [unverified: clause numbering]), then the statement shall be that of the Monte Carlo run and the result shall say that linear propagation was not validated.
 
 ## Acceptance criteria
 
@@ -79,6 +80,8 @@ The user-facing propagation commands. `unc.propagate_auto@1` picks LPU or MCM by
   - **A later binding** leaves an attached statement as it is, as `UNC.MODEL.BIND` says for all existing results.
   - **Contributors** are stated for linear propagation. Not stated, and shown as that, are those of a Monte Carlo run, of which only approximations are known, of correlated inputs with a negative share, and of more than 1000 inputs.
   - **Sources.** A certificate on paper is cited as `declared`, because somebody typed it in.
+  - **Repeated readings** (type A) without a scaled t distribution get the mark `dof_unknown`, and the answer says what to change in the model. The scaled t distribution needs more than 2 degrees of freedom, so at least 4 readings.
+  - **The kernel.** The statement holds the digest of the manifest of its kernel, and of an unreleased one the mark (D-108).
   - **Attaching the same again** is refused (`already_attached`), except by a person who takes over a proposal.
   - **Bias.** `UNC.UEC.STMT` gets an optional member for the bias of REQ-004, for `MCM` only.
 - **Determinism:** D2 (MCM seeded); LPU paths are D0.
