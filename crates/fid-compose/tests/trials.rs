@@ -50,12 +50,16 @@ fn no_command_writes_when_it_is_only_tried() {
     }
 
     drop(session);
+    // A table that nobody described is only shown, so it is tried with its reading.
+    let table = [("source", s("root:src/t.csv")), ("source_software", s("S")), ("create_missing", Bool(true))];
+    let shown = lab.ok("import.results_csv@1", &table);
+    let reading = ("reading", at(&shown, &["metadata", "reading", "text"]).clone());
 
     // Those that succeed say what they would do, like the flag does.
     let source = |name: &str| ("source", s(&format!("root:src/{name}")));
     let more = [("source_software", s("S")), ("create_missing", Bool(true)), ("dry_run", Bool(true))];
     for (id, params) in [
-        ("import.results_csv@1", [&[source("t.csv")][..], &more].concat()),
+        ("import.results_csv@1", [&[source("t.csv"), reading.clone()][..], &more].concat()),
         ("import.results_aqdef@1", [&[source("t.dfq")][..], &more].concat()),
         ("import.mesh_3mf@1", vec![source("t.3mf"), ("dry_run", Bool(true))]),
         ("project.create_part@1", vec![("label", s("Q")), ("dry_run", Bool(true))]),
@@ -71,6 +75,9 @@ fn no_command_writes_when_it_is_only_tried() {
     let wrong = lab.refused("project.create_part@1", &[("label", s("Q")), ("dry_run", s("yes"))]);
     assert!(wrong.contains("dry_run"), "{wrong}");
     // `false` is no trial.
-    lab.ok("import.results_csv@1", &[&[source("t.csv")][..], &more[..2], &[("dry_run", Bool(false))]].concat());
+    lab.ok(
+        "import.results_csv@1",
+        &[&[source("t.csv"), reading][..], &more[..2], &[("dry_run", Bool(false))]].concat(),
+    );
     assert_eq!(lab.entries(), entries + 1);
 }

@@ -109,11 +109,9 @@ pub fn reads(program: &Program, manifest: &Manifest) -> Vec<Read> {
 /// The files that say how to read or judge others: a column map, a form, a list of cases. Only these
 /// may be shared by every run. Every other file a command reads counts as the file of a part, also that
 /// of a command nobody has thought of yet.
-pub const AUXILIARY_FILES: [(&str, &str); 9] = [
+pub const AUXILIARY_FILES: [(&str, &str); 7] = [
     ("import.results_csv", "map"),
     ("import.score_fidelity", "manifest"),
-    ("migrate.generate_coverage", "corpus"),
-    ("migrate.generate_coverage", "taxonomy"),
     ("migrate.import_form", "bindings"),
     ("migrate.import_form", "form"),
     ("rdl.run_selftest", "subset"),

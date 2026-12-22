@@ -1,0 +1,289 @@
+//! How a table is read, as one text that a person can see, change and give back (REQ-IO.RES.CSV.IN-011 to 013).
+//!
+//! `file=…,headings=…,separator=semicolon,decimal=comma,characteristic=1,actual=4,all=mm`: which column holds
+//! what, counted from 1, and for which file. Recognising headings only makes such a text; an import stores by it
+//! and by nothing else.
+
+use super::headings::{canonical, column_map, Found};
+use super::map::{DecimalMark, Delimiter, Field};
+use super::r#in::Row;
+use crate::exchange::{Error, Result};
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Name and version of this form, which the journal keeps with the text.
+pub const FORM: (&str, &str) = ("fid.reading", "1.0.0");
+/// Hexadecimal digits of a digest in the text.
+const DIGITS: usize = 16;
+/// Most characters of the text.
+const MAX_TEXT: usize = 512;
+/// Columns that a reading can name.
+const MAX_COLUMN: usize = 16_384;
+/// Rows in which the headings are looked for.
+pub(super) const FIRST_ROWS: usize = 30;
+
+const KEYS: [(&str, Field); 11] = [
+    ("id", Field::CharacteristicId),
+    ("characteristic", Field::CharacteristicName),
+    ("part", Field::PartId),
+    ("nominal", Field::Nominal),
+    ("lower", Field::LowerLimit),
+    ("upper", Field::UpperLimit),
+    ("actual", Field::Actual),
+    ("unit", Field::Unit),
+    ("status", Field::Status),
+    ("time", Field::TimestampText),
+    ("software", Field::SourceSoftware),
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+    /// The first digits of the SHA-256 of the file. What the program shows always has them. A person can take
+    /// them out: then the reading is for every table with these headings, as a map is.
+    pub file: Option<String>,
+    /// Those of its headings.
+    pub headings: String,
+    pub separator: Delimiter,
+    /// Absent if no number of the table has one.
+    pub decimal: Option<DecimalMark>,
+    /// Counted from 0.
+    pub columns: BTreeMap<Field, usize>,
+    /// The column of the feature, if that of the characteristic only says what of it.
+    pub feature: Option<usize>,
+    /// The unit of the rows that state none.
+    pub all: Option<String>,
+}
+
+fn short(bytes: &[u8]) -> String {
+    let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(bytes).0);
+    digest.hex().get(..DIGITS).unwrap_or_default().to_owned()
+}
+
+/// What `file=` says of a file.
+pub fn file_mark(bytes: &[u8]) -> String {
+    short(bytes)
+}
+
+/// What `headings=` says of a row.
+pub(super) fn headings_mark(row: &Row) -> String {
+    let mut text = String::new();
+    for (i, cell) in row.cells.iter().filter(|(_, c)| !c.trim().is_empty()) {
+        text.push_str(&format!("{i}\u{1f}{}\u{1e}", cell.trim().to_lowercase()));
+    }
+    short(text.as_bytes())
+}
+
+fn invalid(why: impl fmt::Display) -> Error {
+    Error { code: "reading_invalid", at: String::new(), column: why.to_string() }
+}
+
+/// A unit that can stand in the text: the word of the file, or a word in place of a sign.
+fn unit(text: &str) -> String {
+    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return text.to_owned();
+    }
+    let (unit, _) = canonical(text);
+    if unit == "\u{b0}" {
+        "deg".to_owned()
+    } else {
+        unit
+    }
+}
+
+impl Reading {
+    pub(super) fn new(file: String, row: &Row, separator: Delimiter, found: &Found) -> Reading {
+        let columns = found.map.columns().iter().filter_map(|c| Some((c.field, c.index? as usize))).collect();
+        Reading {
+            file: Some(file),
+            headings: headings_mark(row),
+            separator,
+            decimal: found.decimal,
+            columns,
+            feature: found.feature,
+            all: found.unit.as_deref().map(unit),
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Reading> {
+        if text.len() > MAX_TEXT {
+            return Err(invalid(format!("it has more than {MAX_TEXT} characters")));
+        }
+        let mut given: BTreeMap<&str, &str> = BTreeMap::new();
+        for pair in text.split(',') {
+            let (key, value) = pair.split_once('=').ok_or_else(|| invalid(format!("{pair:?} is no key=value")))?;
+            let (key, value) = (key.trim(), value.trim());
+            if given.insert(key, value).is_some() {
+                return Err(invalid(format!("{key:?} stands in it twice")));
+            }
+        }
+        let mark = |key: &str, value: &str| {
+            if value.len() == DIGITS && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                Ok(value.to_owned())
+            } else {
+                Err(invalid(format!("{key} has to be the {DIGITS} digits that the program showed")))
+            }
+        };
+        let file = given.remove("file").map(|value| mark("file", value)).transpose()?;
+        let headings = mark("headings", given.remove("headings").unwrap_or_default())?;
+        let separator = given.remove("separator").and_then(Delimiter::parse);
+        let separator = separator.ok_or_else(|| invalid("separator is semicolon, comma or tab"))?;
+        let decimal = match given.remove("decimal") {
+            None => None,
+            Some("comma") => Some(DecimalMark::Comma),
+            Some("point") => Some(DecimalMark::Point),
+            Some(_) => return Err(invalid("decimal is comma or point")),
+        };
+        if separator == Delimiter::Comma && decimal == Some(DecimalMark::Comma) {
+            return Err(invalid("a comma cannot stand between the columns and in the numbers"));
+        }
+        let column = |key: &str, value: &str| {
+            let n = value.parse::<usize>().ok().filter(|n| (1..=MAX_COLUMN).contains(n));
+            n.map(|n| n - 1).ok_or_else(|| invalid(format!("{key} is the number of a column, counted from 1")))
+        };
+        let mut columns = BTreeMap::new();
+        for (key, field) in KEYS {
+            if let Some(value) = given.remove(key) {
+                columns.insert(field, column(key, value)?);
+            }
+        }
+        let feature = given.remove("feature").map(|value| column("feature", value)).transpose()?;
+        let all = given.remove("all").map(str::to_owned);
+        if all.as_deref().is_some_and(|u| !super::r#in::is_unit(u)) {
+            return Err(invalid("all is a unit, such as mm, in or deg"));
+        }
+        if let Some(key) = given.keys().next() {
+            let known = KEYS.map(|(key, _)| key).join(", ");
+            return Err(invalid(format!("{key:?} is not known; the columns are {known} and feature")));
+        }
+        let reading = Reading { file, headings, separator, decimal, columns, feature, all };
+        reading.check()?;
+        Ok(reading)
+    }
+
+    fn check(&self) -> Result<()> {
+        let has = |f: Field| self.columns.contains_key(&f);
+        if !has(Field::Actual) || !has(Field::CharacteristicId) && !has(Field::CharacteristicName) {
+            return Err(invalid("it needs actual, and characteristic or id"));
+        }
+        if self.feature.is_some() && !has(Field::CharacteristicName) {
+            return Err(invalid("feature needs characteristic beside it"));
+        }
+        let mut all: Vec<usize> = self.columns.values().copied().chain(self.feature).collect();
+        all.sort_unstable();
+        if all.windows(2).any(|w| w.first() == w.last()) {
+            return Err(invalid("it names one column twice"));
+        }
+        Ok(())
+    }
+
+    /// The same way to read for another file.
+    pub fn for_file(&self, file: String) -> Reading {
+        Reading { file: Some(file), ..self.clone() }
+    }
+
+    /// Whether both read a table in the same way. That one has no number with a decimal mark says nothing.
+    pub fn same_way(&self, other: &Reading) -> bool {
+        let decimal = self.decimal.or(other.decimal);
+        let of = |r: &Reading| Reading { file: None, decimal, ..r.clone() };
+        (self.decimal.is_none() || other.decimal.is_none() || self.decimal == other.decimal) && of(self) == of(other)
+    }
+
+    /// The table by this reading: nothing in it is recognised.
+    pub(super) fn found(&self, rows: &[Row]) -> Result<Found> {
+        let place = rows.iter().take(FIRST_ROWS).position(|r| headings_mark(r) == self.headings);
+        let (before, row) =
+            place.and_then(|i| Some((i, rows.get(i)?))).ok_or(Error::from("reading_headings_missing"))?;
+        let beyond = self.columns.values().chain(&self.feature).find(|i| !row.cells.contains_key(i));
+        if let Some(i) = beyond {
+            return Err(invalid(format!("column {} has no heading in line {}", i + 1, row.line)));
+        }
+        let data = rows.get(before + 1..).unwrap_or_default();
+        let part = self.columns.get(&Field::PartId);
+        let parts = part.is_some_and(|i| data.iter().any(|r| r.cells.get(i).is_some_and(|c| !c.trim().is_empty())));
+        let comma = self.decimal == Some(DecimalMark::Comma);
+        let map = column_map(&self.columns, self.separator, comma, parts)?;
+        Ok(Found {
+            map,
+            before,
+            unit: self.all.clone(),
+            decimal: self.decimal,
+            feature: self.feature,
+            said: Vec::new(),
+        })
+    }
+}
+
+impl fmt::Display for Reading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(file) = &self.file {
+            write!(f, "file={file},")?;
+        }
+        write!(f, "headings={},separator={}", self.headings, self.separator.as_str())?;
+        if let Some(mark) = self.decimal {
+            write!(f, ",decimal={}", if mark == DecimalMark::Comma { "comma" } else { "point" })?;
+        }
+        if let Some(i) = self.feature {
+            write!(f, ",feature={}", i + 1)?;
+        }
+        for (key, field) in KEYS {
+            if let Some(i) = self.columns.get(&field) {
+                write!(f, ",{key}={}", i + 1)?;
+            }
+        }
+        match &self.all {
+            Some(unit) => write!(f, ",all={unit}"),
+            None => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "file=0123456789abcdef,headings=fedcba9876543210,separator=semicolon,decimal=comma,\
+                        feature=1,characteristic=2,lower=4,upper=5,actual=3,all=mm";
+
+    #[test]
+    fn a_reading_is_the_text_that_it_was_read_from() {
+        let reading = Reading::parse(TEXT).unwrap();
+        assert_eq!(reading.to_string(), TEXT);
+        assert_eq!(reading.columns.get(&Field::Actual), Some(&2));
+        let spaced = TEXT.replace(',', " , ");
+        assert_eq!(Reading::parse(&spaced).unwrap(), reading);
+        let any = TEXT.replace("file=0123456789abcdef,", "");
+        assert_eq!(Reading::parse(&any).unwrap().file, None);
+        assert_eq!(Reading::parse(&any).unwrap().to_string(), any);
+    }
+
+    #[test]
+    fn what_is_no_reading_is_refused_in_words() {
+        for (old, new, why) in [
+            ("actual=3", "actual=0", "counted from 1"),
+            ("actual=3", "actual=99999999999999999999", "counted from 1"),
+            (",actual=3", "", "needs actual"),
+            ("characteristic=2", "nominal=2", "characteristic or id"),
+            ("lower=4", "lower=5", "twice"),
+            ("lower=4", "actual=4", "twice"),
+            ("lower=4", "limit=4", "not known"),
+            ("all=mm", "all=furlong", "is a unit"),
+            ("all=mm", "all", "key=value"),
+            ("semicolon", "comma", "cannot stand between"),
+            ("semicolon", "pipe", "separator is"),
+            ("file=0", "file=G", "digits"),
+        ] {
+            let e = Reading::parse(&TEXT.replace(old, new)).unwrap_err();
+            assert!(e.code == "reading_invalid" && e.column.contains(why), "{new}: {e:?}");
+        }
+        assert!(Reading::parse("").is_err() && Reading::parse(&"a=1,".repeat(200)).is_err());
+    }
+
+    #[test]
+    fn no_decimal_mark_is_no_other_way_to_read() {
+        let reading = Reading::parse(TEXT).unwrap();
+        let of = |old: &str, new: &str| Reading::parse(&TEXT.replace(old, new)).unwrap();
+        assert!(reading.same_way(&of("decimal=comma,", "")) && reading.same_way(&of("file=0", "file=1")));
+        assert!(!reading.same_way(&of("comma", "point")) && !reading.same_way(&of("upper=5,", "")));
+    }
+}

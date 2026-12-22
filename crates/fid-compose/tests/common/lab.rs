@@ -76,6 +76,19 @@ impl Lab {
         reply.result.unwrap_or(Null)
     }
 
+    /// Imports tables that nobody described: the first call shows how they are read and stores nothing, the
+    /// second one stores them by that reading.
+    pub fn store(&self, command: &str, params: &[(&'static str, CValue)]) -> CValue {
+        let before = self.entries();
+        let seen = self.ok(command, params);
+        assert_eq!(self.entries(), before, "{command} stored a table that nobody described");
+        let reading = match &seen {
+            Obj(o) if o.contains_key("metadata") => at(&seen, &["metadata", "reading", "text"]).clone(),
+            _ => Arr(list(&seen, &["readings"]).iter().map(|r| at(r, &["reading"]).clone()).collect()),
+        };
+        self.ok(command, &[params, &[("reading", reading)]].concat())
+    }
+
     pub fn refused(&self, command: &str, params: &[(&str, CValue)]) -> String {
         let before = self.entries();
         let reply = self.call(command, params);

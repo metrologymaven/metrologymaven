@@ -2114,7 +2114,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason reading record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup suites symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -4058,12 +4058,13 @@ fn every_command_inside_a_run(explicit: bool) {
 #[test]
 fn every_file_a_command_reads_is_a_parts_unless_listed() {
     use fid_program::output::{is_part_file, AUXILIARY_FILES};
-    const PARTS: [&str; 7] = [
+    const PARTS: [&str; 8] = [
         "accept.import_timing.source",
         "import.mesh_3mf.source",
         "import.qif_json.source",
         "import.results_aqdef.source",
         "import.results_csv.source",
+        "import.results_dmis.source",
         "import.score_fidelity.source",
         "migrate.check_source.file",
     ];

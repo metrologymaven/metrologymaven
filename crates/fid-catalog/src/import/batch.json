@@ -2,7 +2,7 @@
   "id": "stats.import_history",
   "major": 1,
   "title": "Take over a folder of result files",
-  "description": "Imports the result files of a folder into the open project, in the order of their names. Files that are in are skipped, so it can be repeated until nothing is left.",
+  "description": "Imports the result files of a folder into the open project, in the order of their names. Files that are in are skipped, so it can be repeated until nothing is left. For tables without a map it stores nothing at first: the answer shows how each kind of table is read and the command that stores exactly that.",
   "params_schema": {
     "type": "object",
     "additionalProperties": false,
@@ -81,6 +81,17 @@
         "type": "boolean",
         "default": false,
         "description": "Import the other files even if some cannot be read, and list those. Without it nothing is imported until all files are good."
+      },
+      "reading": {
+        "type": "array",
+        "description": "How the tables are read, one text for each kind of headings, as the answer without it shows them. They are for exactly these files.",
+        "minItems": 1,
+        "maxItems": 100,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
       }
     },
     "examples": [
@@ -96,6 +107,7 @@
     "additionalProperties": false,
     "required": [
       "dry_run",
+      "readings",
       "imported",
       "results",
       "units_filled",
@@ -240,6 +252,56 @@
           "null"
         ],
         "description": "The command that goes on, if files are left."
+      },
+      "readings": {
+        "type": "array",
+        "description": "How the tables of the folder are read, if nobody said it. Then nothing was stored, and `next` is the command that stores it.",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "reading",
+            "first",
+            "files",
+            "results",
+            "as_it_would_be_stored",
+            "warnings"
+          ],
+          "properties": {
+            "reading": {
+              "type": "string",
+              "description": "Which column holds what, counted from 1."
+            },
+            "first": {
+              "type": "string",
+              "x-untrusted": true,
+              "description": "The first file that is read so."
+            },
+            "files": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "results": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "as_it_would_be_stored": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              },
+              "description": "The first rows of that file and the one that deviates most."
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              }
+            }
+          }
+        }
       }
     }
   },

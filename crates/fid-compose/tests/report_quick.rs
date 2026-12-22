@@ -22,7 +22,7 @@ impl Shop {
         computer.write("parts.csv", TABLE);
         computer.fid(&["project", "create-project", "--target", "root:work/p", "--label", label]);
         let import = ["import", "results-csv", "--source", "root:src/parts.csv", "--source-software", "Spreadsheet"];
-        computer.fid(&[&import[..], &["--create-missing"]].concat());
+        computer.store(&[&import[..], &["--create-missing"]].concat());
         Shop(computer)
     }
     fn done(&self, args: &[&str]) -> CValue {
@@ -137,10 +137,17 @@ fn a_name_gets_its_extension_and_a_wrong_one_is_refused_in_words() {
         ("export-pdf", "--name", "Teil 7", "letters"),
         ("export-pdf", "--name", "CON", "letters"),
         ("export-csv", "--base", "Gehäuse", "letters"),
+        ("export-pdf", "--name", "", "letters"),
+        ("export-csv", "--base", &"a".repeat(125), "at most 128"),
     ] {
         let refusal = shop.refused(&["report", command, flag, name]);
         assert!(refusal.contains("report.export_name_invalid") && refusal.contains(words), "{name}: {refusal}");
     }
+    // One of the files of an export is enough for the refusal.
+    std::fs::write(shop.0.base.join("work/x-01.csv"), "mine").unwrap();
+    let refusal = shop.refused(&["report", "export-csv", "--base", "x"]);
+    assert!(refusal.contains("x-01.csv already") && refusal.contains("--base"), "{refusal}");
+    std::fs::remove_file(shop.0.base.join("work/x-01.csv")).unwrap();
     for path in ["../a", "sub/a", r"sub\a"] {
         shop.refused(&["report", "export-pdf", "--name", path]);
     }
@@ -165,13 +172,23 @@ fn an_export_takes_the_report_changed_last() {
     // An export changes nothing in the project, so the undo takes the page back.
     shop.done(&["journal", "undo"]);
     assert_eq!(wrote("c"), second);
+    // Its pages are a part of a report too.
+    shop.done(&["report", "set-page-layout", "--report", &first, "--size", "A3"]);
+    assert_eq!(wrote("d"), first);
+    // Keeping the style of a report changes the template and not the report.
+    let own = "019a9f00-0009-7000-8000-000000000001";
+    shop.done(&["report", "save-template", "--template", own, "--from-report", &first]);
+    let third = make("Three");
+    shop.done(&["report", "save-style", "--template", own, "--name", "s", "--report", &first]);
+    assert_eq!(wrote("e"), third);
 }
 
 #[test]
 fn an_unknown_template_names_the_known_ones() {
     let shop = Shop::new("quick-unknown", "P");
     let before = shop.entries();
-    for name in ["char-tabel", "tmpl:nothing", "", "019a9f00-0001-7000-8000-00000000000f"] {
+    let long = "x".repeat(200);
+    for name in ["char-tabel", "tmpl:nothing", "", "019A9F00-0001-7000-8000-00000000000F", &long] {
         let refusal = shop.refused(&["report", "create-report", "--template", name]);
         for words in ["report.not_found", "char-table", "deviation-summary", "multistage-table"] {
             assert!(refusal.contains(words), "{name} without {words}: {refusal}");

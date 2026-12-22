@@ -98,6 +98,12 @@ pub struct Cell {
     pub start: Element,
 }
 impl Cell {
+    /// Whether the cell holds a number that is shown as a date or a time.
+    pub fn is_date(&self) -> bool {
+        matches!(self.kind, Kind::Number | Kind::Formula)
+            && self.format.as_ref().is_some_and(|f| shows_a_date(f.raw()))
+            && self.value().is_ok_and(|v| v.trim().parse::<f64>().is_ok())
+    }
     pub fn value(&self) -> std::result::Result<&str, &'static str> {
         if self.kind == Kind::Formula {
             self.cached.as_ref().map(XmlText::raw).ok_or("no_cached_value")
@@ -105,6 +111,28 @@ impl Cell {
             Ok(self.text.raw())
         }
     }
+}
+/// Whether a number format has a part of a date or a time in it, outside of quoted text.
+fn shows_a_date(format: &str) -> bool {
+    let mut chars = format.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => while chars.next().is_some_and(|c| c != '"') {},
+            // The character behind is text, or its width is left free.
+            '\\' | '_' | '*' => drop(chars.next()),
+            '[' => {
+                let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let elapsed =
+                    !inside.is_empty() && inside.chars().all(|c| matches!(c.to_ascii_lowercase(), 'h' | 'm' | 's'));
+                if elapsed {
+                    return true;
+                }
+            }
+            c if matches!(c.to_ascii_lowercase(), 'y' | 'd' | 'h' | 'm' | 's') => return true,
+            _ => {}
+        }
+    }
+    false
 }
 #[derive(Debug)]
 pub struct Sheet {
@@ -188,6 +216,14 @@ fn read_styles(pkg: &Package<'_>, budget: Budget) -> Result<(Vec<Option<XmlText>
         return Ok((vec![], budget));
     }
     let mut formats = BTreeMap::from([("1".to_owned(), XmlText::new("0")), ("2".to_owned(), XmlText::new("0.00"))]);
+    // The numbers of the built-in formats of dates and times, those of some languages among them. The file does
+    // not say how they look.
+    for id in (14..=17).chain(27..=31).chain([36]).chain(50..=58) {
+        formats.insert(id.to_string(), XmlText::new("yyyy-mm-dd"));
+    }
+    for id in (18..=22).chain(32..=35).chain(45..=47) {
+        formats.insert(id.to_string(), XmlText::new("h:mm:ss"));
+    }
     let mut styles = vec![];
     let b = events(pkg, "xl/styles.xml", budget, "styleSheet", |ev, p| {
         if let EventKind::Start(e) = ev {

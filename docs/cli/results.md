@@ -3,10 +3,25 @@
 `fid import results-csv` reads a table with one row for each result: CSV, TSV, or a sheet of an Excel workbook (`.xlsx`).
 
 ```sh
-fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --dry-run
+fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing
 ```
 
-`--dry-run` shows what was recognised and writes nothing. Leave it out to import. `--create-missing` adds the characteristics that the project does not have yet. `--source-software` says which program the results come from; the table can say it too, in a column `Software`.
+The program shows how it reads the table, with the first rows and the one that deviates most, and asks: `Store them like this? [y/N]`. Only `y` stores them. Look at the unit, the limits and the decimal mark.
+
+`--create-missing` adds the characteristics that the project does not have yet. `--source-software` says which program the results come from; the table can say it too, in a column `Software`.
+
+## In a script, and when a column is read wrongly
+
+Outside a terminal, and with `--json`, nothing is asked and nothing is stored. The answer has the command that stores what it shows (`next`). In it stands the reading:
+
+```sh
+fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --create-missing --reading "file=3f2a91c04d5e6f70,headings=0b1c2d3e4f506172,separator=semicolon,decimal=comma,characteristic=1,part=2,nominal=4,lower=5,upper=6,actual=3,all=mm"
+```
+
+- Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
+- `all` is the unit of the rows that state none.
+- `file` and `headings` tie the reading to this file. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings.
+- The next table with the same headings is offered with the reading that you stored.
 
 ## From the table to a PDF
 
@@ -20,7 +35,7 @@ The first command makes a report with one line for each imported characteristic.
 - The title of the report is the name of the project, and the file gets its name from the title. `--title` and `--name` say something else.
 - Without `--resolved`, an export takes the report that was made or changed last.
 - `--root root:out` is only needed on a computer with more than one folder for exports.
-- A file that is there already is not replaced. Give another `--name`, or `--overwrite`.
+- A file that is there already is not replaced. Give another `--name` (for `export-csv` another `--base`), or `--overwrite`.
 - `export-html`, `export-spreadsheet` and `export-csv` write the same report for a browser, for Excel and as plain tables.
 - `fid` states no measurement uncertainty and makes no decision for imported values. The report says so.
 
@@ -52,6 +67,14 @@ A table needs the characteristic and the measured value. Several parts need a co
 - A date in a workbook is read only if it is written as a text.
 - The words of a status are kept as they are. `OK`, `Pass`, `NOK`, `Fail` and similar words count as what the source says. It is not a decision of `fid`.
 - A column that is not recognised is named in the answer and not read.
+
+## What is refused
+
+- A cell of a column of numbers that the workbook keeps as a date. A spreadsheet turns a typed `10.01` into 10 January. Format the column as text or as numbers and type the value again.
+- A row with a cell to the right of the last heading.
+- A lower limit that is above the upper one.
+- A text such as `1,234` in a column whose other cells are numbers.
+- A table with commas between the columns in which no number has a decimal point, if digits stand behind a column of numbers: the comma can be the decimal mark.
 
 ## A map for other tables
 
@@ -86,7 +109,7 @@ If the headings are not recognised, a file says which column holds what. Put it 
 ## A folder with many files
 
 ```sh
-fid stats import-history --folder root:in/history --source-software PC-DMIS --dry-run
+fid stats import-history --folder root:in/history --source-software PC-DMIS
 ```
 
-It reads all tables and DFQ files of a folder in the order of their names, by the same rules.
+It reads all tables and DFQ files of a folder in the order of their names, by the same rules. It too shows first how each kind of table is read, and stores nothing before you say so.

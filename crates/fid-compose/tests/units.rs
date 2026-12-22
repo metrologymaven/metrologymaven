@@ -173,7 +173,7 @@ fn a_unit_column_is_known_by_its_header_and_its_cells() {
         let why = lab.refused("import.results_csv@1", &table(&lab, "r.csv", text.as_bytes(), false).with(Some("mm")));
         assert!(why.contains("unit_column_unread"), "{header}: {why}");
     }
-    let machine = "characteristic_id;actual;Production unit;unit\nA;1,0;Line 3;\nB;2,0;Line 4;mm;stray\n";
+    let machine = "characteristic_id;actual;Production unit;unit;;Note\nA;1,0;Line 3;\nB;2,0;Line 4;mm;stray\n";
     let (answer, units) = table(&lab, "r.csv", machine.as_bytes(), true).run(Some("mm"));
     assert_eq!((units.len(), filled(&answer).as_deref()), (2, Some("1")));
     let cells = |w: &&CValue| at(w, &["code"]) == &s("cells_without_header");

@@ -42,7 +42,7 @@ impl Shop {
         pc.write("parts.csv", TABLE);
         pc.create_project();
         let import = ["import", "results-csv", "--source", "root:src/parts.csv", "--source-software", "Spreadsheet"];
-        pc.fid(&[&import[..], &["--create-missing"]].concat());
+        pc.store(&[&import[..], &["--create-missing"]].concat());
         let made = pc.fid(&["report", "create-report", "--template", "char-table"]);
         let report = text_at(&made, &["report_id"]).unwrap();
         let page = text_at(&made, &["pages", "0", "page_id"]).unwrap();

@@ -1,7 +1,7 @@
 //! Shared checked result import and IO.REG command adapters.
 pub mod command;
 use crate::{
-    csv::map::{ColumnMap, Field},
+    csv::{map::Field, r#in::How, reading::Reading},
     trans::model::*,
 };
 use fid_canon::CValue;
@@ -30,7 +30,7 @@ impl Error {
 }
 /// What a person can do about a refusal that has only a code.
 pub fn next_step(e: &Error) -> Option<&'static str> {
-    let field = crate::csv::map::Field::parse(&e.column);
+    let field = crate::csv::map::Field::parse(e.column.lines().next().unwrap_or_default());
     Some(match e.code {
         "malformed" if e.column == "duplicate_row_key" => {
             "another row has the same characteristic and part. Number different parts in a column Part, and name what \
@@ -52,6 +52,26 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
             "the row does not say its part, and others do. Write it in every row, or leave such rows out with \
              --skip-bad-rows"
         }
+        "malformed" if e.column == "more_cells_than_headings" => {
+            "the row has a cell to the right of the last heading, so its cells can be in the wrong columns. If its \
+             numbers have a decimal comma, export the table with semicolons between the columns; else give every column \
+             a heading"
+        }
+        "date_in_a_column_of_numbers" => {
+            "the spreadsheet keeps this cell as a date, which happens when 10.01 is typed. Format the column as text or \
+             as numbers and type the value again"
+        }
+        "comma_beside_numbers" => {
+            "the cell is a text and the others of the column are numbers, so 1,234 can be 1.234 or 1234. Type it as a number"
+        }
+        "limits_reversed" => "correct the row, or leave such rows out with --skip-bad-rows",
+        "reading_of_another_file" => {
+            "the file is not the one that this reading was shown for. Import it without --reading to see how it is read"
+        }
+        "reading_headings_missing" => {
+            "none of the first rows has the headings of this reading. Import without --reading to see how the table is read"
+        }
+        "reading_invalid" => "import without --reading to see a right one, and change only its columns",
         "malformed" if field.is_some() => {
             "the cell is empty or not what this column holds. Correct it, or leave such rows out with --skip-bad-rows"
         }
@@ -75,6 +95,8 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
     })
 }
 pub type Result<T> = std::result::Result<T, Error>;
+/// The name under which the answer of an import that stored nothing has its reading.
+pub const READING: &str = "reading";
 pub const LINE: usize = 65536;
 pub const MAX_INPUT: usize = 64 << 20;
 pub type Warning = (&'static str, String);
@@ -96,6 +118,15 @@ pub struct Batch {
     pub dropped: Vec<Error>,
     pub normalized: usize,
     pub map: Option<CValue>,
+    /// How the table was read, if nobody said how: then it is shown and not stored.
+    pub shown: Option<Shown>,
+}
+/// A reading that nobody confirmed yet.
+#[derive(Debug)]
+pub struct Shown {
+    pub reading: Reading,
+    /// The first rows and the one that deviates most, as they would be stored.
+    pub rows: Vec<String>,
 }
 impl Batch {
     /// The characteristic of each result, and its name if the file has one.
@@ -231,7 +262,7 @@ impl Input<'_> {
             let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
             return Err(Error::malformed(line, drop.reason.as_str()));
         }
-        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, units_filled, map: None })
+        Ok(Batch { transcription, normalized: 0, dropped: vec![], warnings, units_filled, map: None, shown: None })
     }
 }
 pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: String) -> SourceRow {
@@ -271,7 +302,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
     }
 }
 pub enum Table<'a> {
-    Csv { map: Option<&'a ColumnMap>, sheet: Option<&'a str>, skip: bool },
+    Csv { how: How<'a>, sheet: Option<&'a str>, skip: bool },
     Aqdef,
     Dmis { said: crate::dmis::Said },
 }
@@ -324,13 +355,21 @@ impl import::Reader for Reader<'_> {
         if let Some(s) = self.input.version {
             o.insert("source_version".into(), CValue::Str(s.into()));
         }
-        if let Table::Csv { map, sheet, skip } = self.table {
-            let headings = || {
-                let (id, version) = crate::csv::headings::RULES;
-                let [id, version] = [id, version].map(|s| CValue::Str(s.into()));
-                CValue::Obj(BTreeMap::from([("id".to_owned(), id), ("version".to_owned(), version)]))
+        if let Table::Csv { how, sheet, skip } = self.table {
+            let text = |s: &str| CValue::Str(s.into());
+            let (id, version) = crate::csv::reading::FORM;
+            let form = BTreeMap::from([("id".to_owned(), text(id)), ("version".to_owned(), text(version))]);
+            let map = match how {
+                How::Map(map) => map.identity().to_cvalue(),
+                How::Reading(reading) => {
+                    let mut form = form;
+                    form.insert("reading".to_owned(), text(&reading.to_string()));
+                    CValue::Obj(form)
+                }
+                // Nothing is stored then.
+                How::Show(_) => CValue::Obj(form),
             };
-            o.insert("map".into(), map.map_or_else(headings, |map| map.identity().to_cvalue()));
+            o.insert("map".into(), map);
             o.insert("skip_bad_rows".into(), CValue::Bool(skip));
             if let Some(name) = sheet {
                 o.insert("sheet".into(), CValue::Str(name.into()));
@@ -363,7 +402,7 @@ impl import::Reader for Reader<'_> {
             bytes.extend_from_slice(buf.get(..n).ok_or_else(|| malformed("read"))?);
         }
         let batch = match &self.table {
-            Table::Csv { map, sheet, skip } => crate::csv::r#in::import(&bytes, *map, *sheet, *skip, &self.input),
+            Table::Csv { how, sheet, skip } => crate::csv::r#in::read(&bytes, *how, *sheet, *skip, &self.input),
             Table::Aqdef => crate::aqdef::r#in::import(&bytes, &self.input),
             Table::Dmis { said } => crate::dmis::import(&bytes, *said, &self.input),
         }
@@ -407,6 +446,21 @@ impl import::Reader for Reader<'_> {
             let filled = UntrustedText::new(&n.to_string());
             report.metadata(Code::new("units_filled").map_err(|_| malformed("code"))?, &filled);
             sink.declare("units_filled", filled);
+        }
+        if let Some(shown) = &batch.shown {
+            // Nobody has said that the table is read rightly, so nothing of it is stored.
+            let results = batch.transcription.results().len().to_string();
+            let mut say = |code: &str, text: &str| -> std::result::Result<(), IoError> {
+                report.metadata(Code::new(code).map_err(|_| malformed("code"))?, &UntrustedText::new(text));
+                Ok(())
+            };
+            say(READING, &shown.reading.to_string())?;
+            say("results", &results)?;
+            for row in &shown.rows {
+                let code = Code::new("as_it_would_be_stored").map_err(|_| malformed("code"))?;
+                report.warn(&code, None, &UntrustedText::new(row));
+            }
+            return Ok(());
         }
         let record = batch.transcription.record();
         sink.add_entity(

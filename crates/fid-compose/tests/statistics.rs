@@ -163,6 +163,9 @@ fn an_excluded_reading_is_named_and_moves_no_other_subgroup() {
 fn no_index_without_enough_values_or_one_tolerance() {
     let lab = Lab::new("stats-honest");
     let mut rows = Vec::new();
+    // A table with such limits is refused; a DFQ file is taken as it is.
+    let mut swapped = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 Swapped\nK2142/1 mm\n".to_owned();
+    swapped.push_str("K2110/1 25.020\nK2111/1 24.980\n");
     for i in 1..=30 {
         let value = 25.0 + f64::from(i % 5 - 2) / 100.0;
         if i <= 24 {
@@ -171,7 +174,7 @@ fn no_index_without_enough_values_or_one_tolerance() {
         let upper = if i == 30 { "25.030" } else { "25.020" };
         rows.push(format!("P{i};Moved;{value:.3};mm;24.980;{upper};"));
         rows.push(format!("P{i};Open;{value:.3};mm;;;"));
-        rows.push(format!("P{i};Swapped;{value:.3};mm;25.020;24.980;"));
+        swapped.push_str(&format!("K0001/1 {value:.3}\n"));
         // The source passes one value beyond its limit, and writes one limit in two ways.
         let (value, upper) = if i == 3 { (25.021, "25.02") } else { (value, "25.020") };
         rows.push(format!("P{i};Judged;{value:.3};mm;24.980;{upper};CONFORMS"));
@@ -179,6 +182,8 @@ fn no_index_without_enough_values_or_one_tolerance() {
         rows.push(format!("P{i};Same;25.020;mm;24.980;25.020;"));
     }
     lab.import("r.csv", &table(rows));
+    fs::write(lab.0.join("in/s.dfq"), swapped).unwrap();
+    lab.ok("import.results_aqdef@1", &[("source", s("root:src/s.dfq")), ("create_missing", CValue::Bool(true))]);
     let set = lab.everything();
     let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
     let row = |all: &CValue, name: &str| {
@@ -442,7 +447,9 @@ fn both_line_ends_are_read_unless_the_map_insists() {
     let more = [("source_software", s("Gauge")), ("create_missing", CValue::Bool(true))];
     lab.ok("import.results_csv@1", &[&named[..], &more].concat());
     // Without a map its headings say the same, so it is the same import again.
-    let why = lab.refused("import.results_csv@1", &[&named[..1], &more].concat());
+    let own = [&named[..1], &more].concat();
+    let reading = at(&lab.ok("import.results_csv@1", &own), &["metadata", "reading", "text"]).clone();
+    let why = lab.refused("import.results_csv@1", &[&own[..], &[("reading", reading)]].concat());
     assert!(why.contains("this file is in this stage already"), "{why}");
 }
 

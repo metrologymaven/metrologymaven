@@ -4,4 +4,5 @@ pub mod headings;
 pub mod r#in;
 pub mod map;
 pub mod out;
+pub mod reading;
 pub mod xlsx;

@@ -6,14 +6,11 @@
 
 use super::map::{self, ColumnMap, Field};
 use super::r#in::{is_unit, Row};
+use super::reading::FIRST_ROWS;
 use crate::exchange::{Error, Result};
 use fid_canon::CValue::{self, Arr, Bool, Num, Obj, Str};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Name and version of these rules, which the journal keeps in place of a map.
-pub const RULES: (&str, &str) = ("fid.headings", "1.0.0");
-/// The headings stand in one of the first rows that are not empty.
-const FIRST_ROWS: usize = 30;
 /// Headings that a message names.
 const NAMED: usize = 20;
 
@@ -159,6 +156,15 @@ fn number(cell: &str) -> Option<Option<char>> {
     }
 }
 
+/// Whether the mark in a number can also stand between thousands, as in `1,234`.
+pub(super) fn thousands(cell: &str, mark: char) -> bool {
+    let parts = cell.trim().trim_start_matches(['-', '+']).split_once(mark);
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    parts.is_some_and(|(whole, rest)| {
+        (1..=3).contains(&whole.len()) && !whole.starts_with('0') && rest.len() == 3 && digits(whole) && digits(rest)
+    })
+}
+
 /// How the import reads a table.
 pub(super) struct Found {
     pub map: ColumnMap,
@@ -166,6 +172,8 @@ pub(super) struct Found {
     pub before: usize,
     /// The unit in the headings or above them, for rows whose own cell says none.
     pub unit: Option<String>,
+    /// The decimal mark, if a number has one.
+    pub decimal: Option<map::DecimalMark>,
     /// The column of the feature, if another one says which of its characteristics it is.
     pub feature: Option<usize>,
     /// What was recognised and what was not, for the answer.
@@ -252,7 +260,7 @@ fn field_text(field: Field) -> &'static str {
 }
 
 /// One name for the units that people write in several ways, and whether it is one of length.
-fn canonical(unit: &str) -> (String, bool) {
+pub(super) fn canonical(unit: &str) -> (String, bool) {
     const LENGTHS: [(&str, &str); 7] = [
         ("mm", "millimeter|millimetre|millimeters|millimetres"),
         ("in", "inch|inches|zoll|\"|''"),
@@ -303,8 +311,17 @@ pub(super) fn is_summary(text: &str) -> bool {
 /// `Rectangle` and `Rechtwinkligkeit` are none.
 pub(super) fn is_angle(characteristic: &str) -> bool {
     let name = characteristic.to_lowercase();
-    let mut words = name.split(|c: char| !c.is_alphabetic());
-    words.any(|w| w.ends_with("winkel") || is_one_of(w, "angle|angles|neigung|\u{e1}ngulo|angulo|angolo"))
+    let words: Vec<&str> = name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
+    // The axes A, B and C of a machine or a frame turn.
+    let turns = |w: &[&str]| {
+        matches!(w, [axis, "a" | "b" | "c"] if is_one_of(axis, "axis|achse|axe|eje|asse|rotation"))
+            || matches!(w, ["a" | "b" | "c", axis] if is_one_of(axis, "axis|achse"))
+    };
+    let by_name = |w: &&str| {
+        w.ends_with("winkel")
+            || is_one_of(w, "angle|angles|angularity|neigung|\u{e1}ngulo|angulo|angolo|degree|degrees|grad")
+    };
+    words.iter().any(by_name) || words.windows(2).any(turns)
 }
 
 /// Whether the row has the headings once more, and whether they are the same.
@@ -328,6 +345,17 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         data.iter().filter_map(move |r| r.cells.get(&column)).map(|c| c.trim()).filter(|c| !c.is_empty())
     };
     let refused = |text: String| Error { code: "headings_unclear", at: row.line.to_string(), column: text };
+    let other_value = |chosen: &Heading| {
+        let measured = |h: &&Heading| {
+            let first = h.words.split(' ').next().unwrap_or_default();
+            h.column != chosen.column
+                && name(&h.words).is_none()
+                && is_one_of(first, "measured|actual|gemessener|gemessene|istwert|messwert")
+                && cells(h.column).next().is_some()
+                && cells(h.column).all(|c| number(c).is_some())
+        };
+        headings.iter().find(measured)
+    };
     let both = |one: &Heading, other: &Heading, what: &str| {
         refused(format!(
             "\"{}\" and \"{}\" both look like the {what}.\nRename one, or say with --map which one to read",
@@ -432,6 +460,12 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         ));
     }
 
+    if let Some(chosen) = columns.get(&Field::Actual) {
+        if let Some(other) = other_value(chosen) {
+            return Err(both(chosen, other, field_text(Field::Actual)));
+        }
+    }
+
     // The mark of the decimals, from every column that has numbers.
     let numeric = [Field::Actual, Field::Nominal, Field::LowerLimit, Field::UpperLimit];
     let of_numbers: Vec<usize> = columns.iter().filter(|(f, _)| numeric.contains(f)).map(|(_, h)| h.column).collect();
@@ -494,12 +528,35 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         (deviation, _) => deviation.is_some(),
     };
     if nominal.is_none() && !limits.is_empty() {
-        // Without a nominal only the values can show it: one is far larger than its limits.
+        // Without a nominal only the values can show it. One limit alone does not: 0.21 with an upper limit of
+        // 0.02 is a flatness that is out of tolerance.
         let far = |r: &Row| {
-            let largest = limits.iter().filter_map(|h| value(r, h)).map(f64::abs).reduce(f64::max)?;
-            Some(actual.and_then(|h| value(r, h))?.abs() > 10.0 * largest)
+            let given: Vec<f64> = limits.iter().filter_map(|h| value(r, h)).collect();
+            let largest = given.iter().copied().map(f64::abs).reduce(f64::max)?;
+            Some((given, actual.and_then(|h| value(r, h))?, largest))
         };
-        are_deviations = data.iter().filter_map(far).any(|far| far);
+        let shows = |r: &Row| match far(r)? {
+            (given, v, largest) => match given.as_slice() {
+                // Around zero, and the value outside: allowed deviations, or a result far off. Not guessed.
+                [low, high] if *low < 0.0 && *high > 0.0 => (v < *low || v > *high).then_some(true),
+                [low, _] if *low == 0.0 => None,
+                [_, _] => Some(v.abs() > 10.0 * largest),
+                _ => None,
+            },
+        };
+        let line_of = |wanted: bool| data.iter().find(|r| shows(r) == Some(wanted)).map(|r| r.line);
+        are_deviations = match (line_of(true), line_of(false)) {
+            (Some(deviation), Some(limit)) => {
+                return Err(refused(format!(
+                    "the limits in line {deviation} look like allowed deviations, and those in line {limit} like \
+                     limits.\nWrite the limits themselves in every row, or a column with the nominals"
+                )));
+            }
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            // No row has two limits that show it.
+            (None, None) => data.iter().filter_map(far).any(|(_, v, largest)| v.abs() > 10.0 * largest),
+        };
     }
     if are_deviations {
         tolerances.extend(limits.iter().map(|h| h.text.clone()));
@@ -547,17 +604,17 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     }
 
     // `10,01` in a table with commas and an empty last cell that is not written has as many cells as headings.
-    if let Some(actual) = actual.filter(|_| delimiter == map::Delimiter::Comma && marked.is_empty()) {
-        let next = headings.iter().find(|h| h.column == actual.column + 1);
-        if let Some(next) = next.filter(|n| !columns.values().any(|h| h.column == n.column)) {
-            let digits = |c: &str| c.bytes().all(|b| b.is_ascii_digit());
-            if cells(next.column).next().is_some() && cells(next.column).all(digits) {
-                return Err(refused(format!(
-                    "no number has a decimal point, and \"{}\" behind the measured value has only digits: they may be its \
-                     decimals.\nExport the table with semicolons between the columns",
-                    next.text
-                )));
-            }
+    if delimiter == map::Delimiter::Comma && marked.is_empty() {
+        let digits = |c: &str| c.bytes().all(|b| b.is_ascii_digit());
+        let behind = headings.iter().filter(|h| h.column > 0 && of_numbers.contains(&(h.column - 1)));
+        let mut decimals = behind.filter(|h| cells(h.column).next().is_some() && cells(h.column).all(digits));
+        if let Some(next) = decimals.next() {
+            return Err(refused(format!(
+                "no number has a decimal point, and \"{}\" behind a column of numbers has only digits: they can be the \
+                 decimals of the number before it.\nExport the table with semicolons between the columns, or write the \
+                 numbers with a point, such as 10.0",
+                next.text
+            )));
         }
     }
 
@@ -572,7 +629,11 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     pieces.extend(unit.as_ref().map(|(unit, place)| format!("the unit {unit} from {place}")));
     pieces.extend(marked.iter().filter(|(mark, _)| **mark == ',' || !comma).map(|(mark, example)| {
         let named = if *mark == ',' { "comma" } else { "point" };
-        format!("decimal {named}, so {example} is {}", example.replace(',', "."))
+        // `1.234` alone can also be one thousand two hundred and thirty-four.
+        let mut all = of_numbers.iter().flat_map(|c| cells(*c)).filter(|c| c.contains(*mark)).peekable();
+        let note =
+            if all.peek().is_some() && all.all(|c| thousands(c, *mark)) { ", not a number of thousands" } else { "" };
+        format!("decimal {named}, so {example} is {}{note}", example.replace(',', "."))
     }));
     for piece in pieces {
         if line.chars().count() + piece.chars().count() > 230 {
@@ -606,16 +667,23 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         said.push(("lines_not_read", format!("{above} above the headings in line {}", row.line)));
     }
     let parts = columns.get(&Field::PartId).is_some_and(|h| cells(h.column).next().is_some());
-    let map = column_map(&columns, delimiter, comma, parts)?;
-    Ok(Found { map, before, unit: unit.map(|(unit, _)| unit), feature: together.map(|h| h.column), said })
+    let places = columns.iter().map(|(field, heading)| (*field, heading.column)).collect();
+    let map = column_map(&places, delimiter, comma, parts)?;
+    let decimal = match (comma, marked.is_empty()) {
+        (true, _) => Some(map::DecimalMark::Comma),
+        (false, false) => Some(map::DecimalMark::Point),
+        (false, true) => None,
+    };
+    let (unit, feature) = (unit.map(|(unit, _)| unit), together.map(|h| h.column));
+    Ok(Found { map, before, unit, decimal, feature, said })
 }
 
 fn object<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-fn column_map(
-    columns: &BTreeMap<Field, &Heading>,
+pub(super) fn column_map(
+    columns: &BTreeMap<Field, usize>,
     delimiter: map::Delimiter,
     comma: bool,
     parts: bool,
@@ -629,10 +697,10 @@ fn column_map(
         ("quote", text(map::QUOTE)),
         ("encoding", text(map::ENCODING)),
     ]);
-    let column = |(field, heading): (&Field, &&Heading)| {
+    let column = |(field, column): (&Field, &usize)| {
         object([
             ("field", text(field.as_str())),
-            ("index", Num(heading.column as f64)),
+            ("index", Num(*column as f64)),
             // A part that stands only in the first row of its block would be lost for the others.
             ("required", Bool(*field == Field::Actual || *field == Field::PartId && parts)),
         ])
@@ -640,7 +708,7 @@ fn column_map(
     let whole = object([
         ("schema", text(map::SCHEMA)),
         ("id", text("headings")),
-        ("version", text(RULES.1)),
+        ("version", text("1.0.0")),
         ("layout", text("long")),
         ("dialect", dialect),
         ("columns", Arr(columns.iter().map(column).collect())),

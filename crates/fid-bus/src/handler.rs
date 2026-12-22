@@ -874,7 +874,8 @@ impl fmt::Debug for HandlerOutcome {
 /// fn main() {}
 /// ```
 pub trait Handler: Send + Sync {
-    /// A W1 handler can explicitly identify an already-satisfied request.
+    /// A W1 or W2 handler can explicitly say that its call changes nothing: the request is satisfied already,
+    /// or the answer only shows what the call would do.
     /// Only an empty, validated, synchronous outcome without prepared files
     /// or approvals can use this path. Other commands remain journaled.
     fn unchanged(&self, _result: &CValue) -> bool {

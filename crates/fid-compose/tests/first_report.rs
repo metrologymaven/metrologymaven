@@ -496,14 +496,37 @@ fn the_first_page_says_what_stands_out() {
 #[test]
 fn a_row_with_contradicting_limits_does_not_stop_the_report() {
     let pc = Computer::new("contradiction");
+    // The import of a table refuses such a row, that of a DFQ file takes what the file says.
     let rows = ["C1,25.000,25.012,24.980,25.020,mm,OK", "C2,8.000,8.001,8.025,7.975,mm,OK"];
     write_file(&pc, "wrong", &rows.map(str::to_owned));
-    import(&pc, "wrong", &[]);
+    let table = ["import", "results-csv", "--source", "root:in/wrong.csv", "--map", "root:in/map.json"];
+    let why = pc.refused(&[&table[..], &["--source-software", "Shop CMM", "--create-missing", "true"]].concat());
+    assert!(why.contains("limits_reversed") && why.contains("line 3"), "{why}");
+    let mut dfq = "K0100 2\r\nK1001 P\r\n".to_owned();
+    for (i, [name, value, low, high]) in
+        [["C1", "25.012", "24.980", "25.020"], ["C2", "8.001", "8.025", "7.975"]].iter().enumerate()
+    {
+        let n = i + 1;
+        dfq.push_str(&format!(
+            "K2001/{n} {name}\r\nK2142/{n} mm\r\nK2110/{n} {low}\r\nK2111/{n} {high}\r\nK0001/{n} {value}\r\n"
+        ));
+    }
+    std::fs::write(pc.base.join("in/wrong.dfq"), dfq).unwrap();
+    pc.done(&[
+        "import",
+        "results-aqdef",
+        "--source",
+        "root:in/wrong.dfq",
+        "--source-software",
+        "Shop CMM",
+        "--create-missing",
+        "true",
+    ]);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "wrong") {
         assert!(shown.contains("limits contradict each other"), "{format}: {shown}");
         assert!(shown.contains("8.001") && shown.contains("25.012"), "{format}: {shown}");
         if matches!(format, "PDF" | "HTML") {
-            let why = "1 of 2 values has limits that contradict each other, so it is only in the tables of the source file and not counted as an outcome: C2.";
+            let why = "1 of 2 values has limits that contradict each other, so it is only in the tables of the source file and not counted as an outcome: C2, part P, reading 1.";
             assert!(shown.contains(why), "{format}: {shown}");
         }
     }

@@ -8,15 +8,28 @@
   },
   "commands": {
     "export.results_aqdef": {
-      "params": {"profile": "piweb writes the fields that PiWeb reads; default writes all fields that the program has for this format. Neither has a field for the measuring time."},
-      "example": {"stages": "active", "target": "root:work/results.dfq"}
+      "params": {
+        "profile": "piweb writes the fields that PiWeb reads; default writes all fields that the program has for this format. Neither has a field for the measuring time."
+      },
+      "example": {
+        "stages": "active",
+        "target": "root:work/results.dfq"
+      }
     },
     "export.results_piweb": {
-      "params": {"target_dir": "The approved folder to write into, for example root:work. The name of the file is made from the stages."},
-      "example": {"stages": "active", "target_dir": "root:work"}
+      "params": {
+        "target_dir": "The approved folder to write into, for example root:work. The name of the file is made from the stages."
+      },
+      "example": {
+        "stages": "active",
+        "target_dir": "root:work"
+      }
     },
     "import.results_aqdef": {
-      "example": {"source": "root:in/results.dfq", "create_missing": true}
+      "example": {
+        "source": "root:in/results.dfq",
+        "create_missing": true
+      }
     },
     "import.results_dmis": {
       "params": {
@@ -35,7 +48,8 @@
       "params": {
         "map": "Only for a table whose headings are not recognised: a file that says which column holds what, for example root:in/map.json with {\"schema\":\"colmap@1\",\"id\":\"my.table\",\"version\":\"1.0.0\",\"layout\":\"long\",\"dialect\":{\"delimiter\":\"semicolon\",\"decimal_mark\":\",\",\"header\":true,\"quote\":\"rfc4180\",\"encoding\":\"utf-8\"},\"columns\":[{\"field\":\"characteristic_name\",\"header\":\"Pos\",\"required\":true},{\"field\":\"actual\",\"header\":\"Wert 1\",\"required\":true}]}. The fields and separators stand in docs/cli/results.md.",
         "sheet": "The sheet of an Excel workbook to read. It is needed if the workbook has several.",
-        "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import."
+        "skip_bad_rows": "Leave out rows that cannot be read and name them. Without it the first one stops the import.",
+        "reading": "Which column holds what, for exactly this file, as the answer without it shows it. Nothing is stored without it or a map. The columns are counted from 1 and can be changed: id, characteristic, feature, part, nominal, lower, upper, actual, unit, status, time, software; all is the unit of rows that state none. Without its first part, file=, it holds for every table with these headings."
       },
       "example": {
         "source": "root:in/parts.csv",

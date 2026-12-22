@@ -67,10 +67,10 @@ impl Book {
         let full = if name.starts_with("tmpl:") { name.to_owned() } else { format!("tmpl:{name}") };
         let made = if starter::resolve_starter_name(&full).is_some() {
             self.template(ver::APPLY_TEMPLATE, &call(full, true), ids)
-        } else if Uuid::parse(name).is_ok() {
-            match self.template(ver::APPLY_TEMPLATE, &call(name.to_owned(), false), ids) {
+        } else if let Ok(id) = Uuid::parse(name) {
+            match self.template(ver::APPLY_TEMPLATE, &call(id.to_string(), false), ids) {
                 Err(ver::VerError::NotFound { .. }) => {
-                    self.template(ver::APPLY_TEMPLATE, &call(name.to_owned(), true), ids)
+                    self.template(ver::APPLY_TEMPLATE, &call(id.to_string(), true), ids)
                 }
                 made => made,
             }
@@ -91,7 +91,9 @@ impl Book {
             (doc::CREATE_REPORT, Some(name)) => self.create_from(params, name, ids)?,
             _ => self.run(cmd, params, ids)?,
         };
-        if let Some(raw) = text(&result, "report_id").or_else(|| text(params, "report")) {
+        // Keeping the style of a report as a template changes nothing in the report.
+        let changed = (cmd != "report.save_style@1").then(|| text(params, "report")).flatten();
+        if let Some(raw) = text(&result, "report_id").or(changed) {
             self.active = Some(report_id(raw)?)
         }
         Ok(result)

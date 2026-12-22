@@ -72,6 +72,37 @@ impl Computer {
         envelope.result.unwrap_or(CValue::Null)
     }
 
+    /// Imports a table that nobody described: the first step shows how it is read, the second one stores it by
+    /// that reading.
+    pub fn store(&self, args: &[&str]) -> CValue {
+        let seen = self.fid(args);
+        let step = |v: CValue, key: &str| if let CValue::Obj(mut o) = v { o.remove(key) } else { None };
+        let reading = ["metadata", "reading", "text"].into_iter().try_fold(seen.clone(), step);
+        let Some(CValue::Str(reading)) = reading else { panic!("{args:?} shows no reading: {seen:?}") };
+        self.fid(&[args, &["--reading", &reading]].concat())
+    }
+
+    /// The program at a terminal, where a person types `keys`: its exit code and what the terminal shows.
+    pub fn at_a_terminal(&self, line: &str, keys: &str) -> (i32, String) {
+        let fid = env!("CARGO_BIN_EXE_fid");
+        let mut child = Command::new("unshare")
+            .args(self.unshare)
+            .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
+            .arg(self.base.join("etc"))
+            .args(["script", "-qec", &format!("{fid} {line}"), "/dev/null"])
+            .env_remove("XDG_CONFIG_HOME")
+            .env("HOME", self.base.join("home"))
+            .env("FID_PROJECT", "root:work/p")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), keys.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
     /// The result of a step that takes its parameters as JSON.
     pub fn fid_with(&self, args: &[&str], params: &str) -> CValue {
         let (code, envelope) = self.try_fid_with(args, params);

@@ -4,6 +4,7 @@
 mod forms;
 pub(crate) mod history;
 pub(crate) mod imports;
+mod readings;
 pub(crate) mod records;
 use crate::ProjectParts;
 use fid_bus::{
@@ -144,6 +145,10 @@ impl Handler for Adapter {
         let values = fields(params.value())?;
         (self.1)(host, view, tree.tree(), ctx, values, caps.dry_run()).map_err(HandlerError::Refused)
     }
+    /// An import that only shows how it reads a table.
+    fn unchanged(&self, result: &CValue) -> bool {
+        matches!(result, Obj(o) if o.get("dry_run") == Some(&Bool(true)))
+    }
     /// The imports of results: their reports have no ID but those that follow from the file.
     fn answers_dry_run(&self) -> bool {
         let id = self.0.id.as_str();
@@ -221,6 +226,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         }
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
+        let earlier;
         let plan = if host.id == cmd::IMPORT {
             let params = ImportParams::from_value(&Obj(values), false).map_err(bad)?;
             cmd::import_command().map_err(|e| bad(e.code))?.prepare(&env, &params, Some(&mut blobs))
@@ -238,7 +244,8 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 file: None,
                 unit: None,
             };
-            command::prepare(&host.id, &env, &Obj(values), input, Some(&mut blobs))
+            earlier = readings::earlier(view)?;
+            command::prepare(&host.id, &env, &Obj(values), input, &earlier, Some(&mut blobs))
         }
         .map_err(|e| match e.to_string() {
             again if again.starts_with("id_collision") => bad(format!(
@@ -246,6 +253,9 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             )),
             other => bad(other),
         })?;
+        if let Some(shown) = readings::shown(host, &plan, args)? {
+            return Ok(shown);
+        }
         return imports::staged_import(&plan, blobs).map(|o| if dry { imports::dry(o) } else { o });
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));

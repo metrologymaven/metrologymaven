@@ -69,7 +69,10 @@ fn result_tables() {
         assert_eq!(l.value(), r.value())
     }
     assert_eq!(csv::import(&[], None, None, false, &req).unwrap_err().code, "headings_not_recognised");
-    assert_eq!(parse("missing_actual.csv", None, false).unwrap_err(), Error::malformed(7, "actual"));
+    assert_eq!(
+        parse("missing_actual.csv", None, false).unwrap_err(),
+        Error::malformed(7, "actual\nnothing stands under \"actual\"")
+    );
     let c = parse("missing_actual.csv", None, true).unwrap();
     assert_eq!(c.dropped.len(), 1);
     assert_eq!(c.transcription.results().len(), 39);
@@ -199,7 +202,7 @@ fn command_roundtrip() {
     );
     roots.insert(RootId::new("out").unwrap(), RootAccess::Export, &dir);
     let map = csv::load_map(&roots, fid_io_reg::Principal::Agent, Some("root://in/user_map.json")).unwrap();
-    let reader = import_command(opts, Table::Csv { map: Some(&map), sheet: None, skip: false }).unwrap();
+    let reader = import_command(opts, Table::Csv { how: csv::How::Map(&map), sheet: None, skip: false }).unwrap();
     let history = import_command(input(), Table::Aqdef).unwrap();
     roots.insert(
         RootId::new("history").unwrap(),
@@ -229,7 +232,7 @@ fn command_roundtrip() {
     assert!(schema("export.results_piweb").contains("target_dir"));
     assert!(!schema("export.results_piweb").contains("\"source\""));
     let project_import =
-        |json: &[u8]| command::prepare(csv::COMMAND, &env, &fid_canon::parse(json).unwrap(), input(), None);
+        |json: &[u8]| command::prepare(csv::COMMAND, &env, &fid_canon::parse(json).unwrap(), input(), &[], None);
     let plan=project_import(br#"{"source":"root:in/missing_actual.csv","map":"root:in/user_map.json","source_software":"VendorC 2","skip_bad_rows":true}"#).unwrap();
     assert_eq!(plan.report().dropped_total(), 1);
     let plan=project_import(br#"{"source":"root://in/readings.xlsx","sheet":"Data","map":"root://in/user_map.json","source_software":"VendorC 2"}"#).unwrap();
@@ -733,7 +736,7 @@ fn a_table_with_blocks_and_remarks() {
     assert!(why(block).contains("malformed 3 feature"));
     let (rows, said) = of("Feature;LSL;USL;Actual\nBore;-0.05;0.05;20.01\nFlatness;0;0.05;0.01\n");
     assert!(rows[0].ends_with("- - - NOT_DECIDABLE") && said.contains("tolerances_not_read"), "{rows:?}");
-    assert!(why("Feature,Actual,Remark\nD,10,01\n").contains("may be its decimals"));
+    assert!(why("Feature,Actual,Remark\nD,10,01\n").contains("can be the decimals of"));
     assert_eq!(of("Characteristic,Nominal,Actual\nA,10,10.01,\n").0.len(), 1);
     let (rows, said) = of("Feature;Nominal;Lower limit;Upper limit;Actual\nB;10;-0.1;0.1;10\nC;0.2;-0.2;0.2;0.3\n");
     assert!(rows.iter().all(|r| r.contains("- - NOT")) && said.contains("tolerances_not_read"), "{rows:?}");
@@ -745,4 +748,145 @@ fn a_table_with_blocks_and_remarks() {
         !unit("Units: mm\nFeature;Axis;Actual\nAngle 1;A;90.1\n")
             && !unit("Units: mm\nFeature;Actual\nKegelwinkel;30\n")
     );
+}
+
+/// How a table is shown before it is stored: its reading and the rows.
+fn shown(bytes: &[u8]) -> std::result::Result<fid_io_res::exchange::Shown, Error> {
+    let mut req = input();
+    req.software = Some("S");
+    Ok(csv::import(bytes, None, None, false, &req)?.shown.unwrap())
+}
+
+#[test]
+fn what_is_shown_is_what_is_stored() {
+    let mut req = input();
+    req.software = Some("S");
+    let text = "Shop 7\nMerkmal;Teil;Soll;UTG;OTG;Ist [mm];Bem;Status\nD1;1;10;9,95;10,05;10,012;x;iO\n\
+                D2;1;5;4,9;5,1;5,0;;iO\nL1;1;20;19;21;20;;iO\nL2;1;8;7,975;8,025;8,031;;niO\nL3;1;3;2;4;3;;iO\n";
+    let first = csv::import(text.as_bytes(), None, None, false, &req).unwrap();
+    let seen = first.shown.as_ref().unwrap();
+    let reading = seen.reading.to_string();
+    for part in ["separator=semicolon", "decimal=comma", "characteristic=1", "part=2", "actual=6", "all=mm"] {
+        assert!(reading.contains(part), "{reading}");
+    }
+    assert_eq!(seen.rows.len(), 4, "{:?}", seen.rows);
+    assert_eq!(seen.rows[0], "line 3: D1, part 1: measured 10.012 mm, nominal 10, limits 9.95 to 10.05, status iO");
+    // The value furthest from its nominal is outside its limits here.
+    assert!(seen.rows[3].starts_with("line 6: L2") && seen.rows[3].contains("8.031"), "{:?}", seen.rows);
+
+    let by = fid_io_res::csv::reading::Reading::parse(&reading).unwrap();
+    let second = csv::read(text.as_bytes(), csv::How::Reading(&by), None, false, &req).unwrap();
+    assert!(second.shown.is_none());
+    assert_eq!(second.transcription.to_canonical_json(), first.transcription.to_canonical_json());
+
+    // One digit is another file.
+    let other = text.replace("10,012", "10,013");
+    let e = csv::read(other.as_bytes(), csv::How::Reading(&by), None, false, &req).unwrap_err();
+    assert_eq!(e.code, "reading_of_another_file");
+    // Without the mark of the file it is a map for these headings.
+    let any = fid_io_res::csv::reading::Reading { file: None, ..by.clone() };
+    csv::read(other.as_bytes(), csv::How::Reading(&any), None, false, &req).unwrap();
+    // A reading that a person changed is the one that is offered for the next table with these headings.
+    let own = fid_io_res::csv::reading::Reading::parse(&reading.replace("upper=5,", "")).unwrap();
+    let earlier = [own.clone(), by.clone()];
+    let next = csv::read(other.as_bytes(), csv::How::Show(&earlier), None, false, &req).unwrap();
+    assert_eq!(next.warnings[0].0, "read_as_before");
+    let next = next.shown.unwrap().reading;
+    assert!(next.same_way(&own) && next.file != own.file);
+    // Also one with headings that nobody knows.
+    let strange = other.replace("Ist [mm]", "Wert X");
+    assert_eq!(shown(strange.as_bytes()).unwrap_err().code, "headings_not_recognised");
+    let mark = shown(strange.replace("Wert X", "Ist").as_bytes()).unwrap().reading.headings;
+    assert_ne!(mark, by.headings);
+}
+
+#[test]
+fn a_spreadsheet_that_changed_a_typed_number_is_refused() {
+    let req = Input { software: Some("S"), ..input() };
+    let map = fid_io_res::csv::map::load_user_map_bytes(
+        br#"{"schema":"colmap@1","id":"t.t","version":"1.0.0","layout":"long","dialect":{"delimiter":"semicolon","decimal_mark":",","header":true,"quote":"rfc4180","encoding":"utf-8"},"columns":[{"field":"characteristic_name","header":"Merkmal","required":true},{"field":"actual","header":"Istwert [mm]","required":true}]}"#,
+    )
+    .unwrap();
+    for map in [None, Some(&map)] {
+        let read = |name: &str| csv::import(&data(&format!("csv/in/{name}")), map, None, false, &req);
+        assert_eq!(read("typed_right.xlsx").unwrap().transcription.results().len(), 2);
+        for name in ["typed_day.xlsx", "typed_own_day.xlsx", "typed_duration.xlsx"] {
+            let e = read(name).unwrap_err();
+            assert_eq!((e.code, e.at.as_str()), ("date_in_a_column_of_numbers", "Data!B3"), "{name}");
+            assert!(e.column.contains("Istwert [mm]"), "{e:?}");
+        }
+        assert_eq!(read("typed_comma.xlsx").unwrap_err().code, "comma_beside_numbers");
+    }
+}
+
+#[test]
+fn a_row_that_cannot_be_right_is_refused_also_with_a_map() {
+    let req = Input { software: Some("S"), ..input() };
+    let map = |delimiter: &str| {
+        let columns: Vec<String> = [("characteristic_name", 0), ("lower_limit", 1), ("upper_limit", 2), ("actual", 3)]
+            .iter()
+            .map(|(f, i)| format!(r#"{{"field":"{f}","index":{i},"required":true}}"#))
+            .collect();
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"t.t","version":"1.0.0","layout":"long","dialect":{{"delimiter":"{delimiter}","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"}},"columns":[{}]}}"#,
+            columns.join(",")
+        );
+        fid_io_res::csv::map::load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    let (comma, semicolon) = (map("comma"), map("semicolon"));
+    let why = |text: &str, map| {
+        let e = csv::import(text.as_bytes(), map, None, false, &req).unwrap_err();
+        format!("{} {} {}", e.code, e.at, e.column)
+    };
+    let wide = "Feature,LSL,USL,Actual\nD,9.95,10.05,10,01\n";
+    assert_eq!(why(wide, Some(&comma)), "malformed 2 more_cells_than_headings");
+    assert!(why(wide, None).contains("more cells than there are headings"));
+    let turned = "Feature;LSL;USL;Actual\nD;10.05;9.95;10.01\n";
+    for map in [Some(&semicolon), None] {
+        assert!(
+            why(turned, map).starts_with("limits_reversed 2 the lower limit 10.05 is above"),
+            "{}",
+            why(turned, map)
+        );
+    }
+    // Left out by the caller's wish, and named.
+    let batch = csv::import(format!("{turned}E;1;2;1.5\n").as_bytes(), None, None, true, &req).unwrap();
+    assert_eq!((batch.transcription.results().len(), batch.dropped.len()), (1, 1));
+}
+
+#[test]
+fn a_comma_that_can_be_a_decimal_mark_is_refused() {
+    for text in [
+        "Characteristic,Actual,Nominal\nBore,10,01\n",
+        "Feature,Nominal,Actual\nBore,10,5\nPin,9,95\n",
+        "Feature,Actual,Remark\nD,10,01\n",
+    ] {
+        let e = shown(text.as_bytes()).unwrap_err();
+        assert!(e.code == "headings_unclear" && e.column.contains("can be the decimals of"), "{text}: {e:?}");
+    }
+    shown(b"Feature,Nominal,Actual\nBore,10.0,10.5\nPin,9,95\n").unwrap();
+}
+
+#[test]
+fn limits_without_a_nominal_are_not_guessed_from_one_value() {
+    let of = |text: &str| by_headings(text).unwrap();
+    // A flatness far out of tolerance says nothing about the limits of the bore.
+    let (rows, _) =
+        of("Characteristic;LSL;USL;Actual [mm];Status\nBore D1;9.95;10.05;10.08;NOK\nFlatness A;;0.02;0.21;NOK\n");
+    assert!(rows[0].contains("9.95 10.05") && rows[1].contains("- - 0.02"), "{rows:?}");
+    let (rows, said) = of("Feature;LSL;USL;Actual\nWall;-0.05;0.05;0.30\n");
+    assert!(rows[0].contains("- - - NOT") && said.contains("tolerances_not_read"), "{rows:?} {said}");
+    let (rows, _) = of("Feature;LSL;USL;Actual\nOffset;-0.05;0.05;0.02\n");
+    assert!(rows[0].contains("-0.05 0.05"), "{rows:?}");
+}
+
+#[test]
+fn a_unit_above_the_table_and_two_values() {
+    let (rows, _) = by_headings("Units: mm\nFeature;Actual\nD;1\nAxis A;30.1\nB-Achse;12\nAxis X;4\n").unwrap();
+    let units: Vec<_> = rows.iter().map(|r| r.contains(" mm ")).collect();
+    assert_eq!(units, [true, false, false, true], "{rows:?}");
+    let e = by_headings("Feature;Value;Measured diameter\nD;1;2.5\n").unwrap_err();
+    assert!(e.contains("\"Value\" and \"Measured diameter\" both look like"), "{e}");
+    let (_, said) = by_headings("Feature;Actual;Measured by\nD;1.234;Ada\n").unwrap();
+    assert!(said.contains("1.234 is 1.234, not a number of thousands"), "{said}");
 }

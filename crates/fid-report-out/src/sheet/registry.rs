@@ -58,7 +58,7 @@ pub(crate) fn name_help(extension: &str) -> String {
 pub(crate) fn file_name(description: &str) -> CValue {
     obj([
         ("type", text("string")),
-        ("pattern", text(r"^[^/\\]+$")),
+        ("pattern", text(r"^[^/\\]*$")),
         ("maxLength", number(MAX_EXPORT_NAME_BYTES)),
         ("description", text(description)),
     ])

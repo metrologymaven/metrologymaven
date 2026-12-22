@@ -15,21 +15,33 @@ fn stem<'a>(name: &'a str, extension: &str) -> Option<&'a str> {
     end.eq_ignore_ascii_case(extension).then_some(stem)
 }
 
+/// What the names of the files of a format end with. Tables have several files, of which this is the longest.
+fn ending(extension: &str) -> String {
+    if extension == "csv" {
+        "-meta.json".to_owned()
+    } else {
+        format!(".{extension}")
+    }
+}
+
 /// The name that a person gave, without its extension. The extension of another format is refused: the file
 /// would not be what its name says.
 pub fn given<'a>(name: &'a str, extension: &str) -> Result<&'a str, ExportError> {
-    if let Some(stem) = stem(name, extension) {
-        return ExportName::parse(stem).map(|_| stem);
-    }
-    if EXTENSIONS.iter().any(|other| stem(name, other).is_some()) {
+    let own = stem(name, extension);
+    if own.is_none() && EXTENSIONS.iter().any(|other| stem(name, other).is_some()) {
         return Err(ExportError::NameInvalid);
     }
-    ExportName::parse(name).map(|_| name)
+    let name = own.unwrap_or(name);
+    ExportName::parse(name)?;
+    ExportName::parse(&format!("{name}{}", ending(extension))).map(|_| name)
 }
 
 /// A file name without extension from the title of a report.
 pub fn from_title(title: &str) -> String {
     let mut name = String::new();
+    // An umlaut can also be a letter and a sign above it.
+    let title = title.replace("a\u{308}", "ä").replace("o\u{308}", "ö").replace("u\u{308}", "ü");
+    let title = title.replace("A\u{308}", "Ä").replace("O\u{308}", "Ö").replace("U\u{308}", "Ü");
     for c in title.chars() {
         let own = [c as u8];
         let part = match c {
@@ -67,6 +79,7 @@ mod tests {
         for (title, name) in [
             ("Housing", "Housing"),
             ("Gehäuse 7/2", "Gehaeuse-7-2"),
+            ("Geha\u{308}use", "Gehaeuse"),
             ("Größe  –  ÜBER", "Groesse-UeBER"),
             ("Part no. 7_b", "Part-no.-7_b"),
             ("../../etc/passwd", "etc-passwd"),
@@ -101,5 +114,8 @@ mod tests {
         for bad in ["a.html", "a.CSV", ".pdf", "", "a b", "../a", "CON", "CON.pdf", "a/b", "a."] {
             assert_eq!(given(bad, "pdf"), Err(ExportError::NameInvalid), "{bad:?}");
         }
+        // With its ending a name has to fit too.
+        assert!(given(&"a".repeat(124), "pdf").is_ok() && given(&"a".repeat(125), "pdf").is_err());
+        assert!(given(&"a".repeat(118), "csv").is_ok() && given(&"a".repeat(119), "csv").is_err());
     }
 }

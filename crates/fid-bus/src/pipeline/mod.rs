@@ -2075,7 +2075,8 @@ impl Bus {
                         if own.is_some() { "did not append" } else { "may not append" }
                     )));
                 }
-                let unchanged = def.side_effect == SideEffect::W1 && approval.is_none() && ran.unchanged();
+                let writes = matches!(def.side_effect, SideEffect::W1 | SideEffect::W2);
+                let unchanged = writes && approval.is_none() && ran.unchanged();
                 let CheckedOutcome { checked, result, prepared: raw_prepared } = ran.check(&ctx)?;
                 let prepared = PreparedBatch::new(raw_prepared);
                 check_prepared_allowed(&prepared, def, inv.dry_run, read)?;

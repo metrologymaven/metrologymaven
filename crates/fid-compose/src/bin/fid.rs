@@ -22,7 +22,7 @@ use fid_cli::gate::PreSend;
 use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
-use fid_compose::{port_kind_for, workspace_params, workspace_tree, HostConnector, InProcessHost};
+use fid_compose::{port_kind_for, question, workspace_params, workspace_tree, HostConnector, InProcessHost};
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
@@ -211,9 +211,32 @@ impl HandleReader for CliInputs {
     }
 }
 
-/// Runs a registry command (`fid_cli::target::run`) over the in-process host.
+/// Runs a registry command. A person at a terminal is asked before a table is stored that nobody described.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     fid_compose::leftover::check();
+    let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if !person || !question::may_ask(args) {
+        return run(tree, version, args, &mut std::io::stdout().lock());
+    }
+    let mut answer = Vec::new();
+    let code = run(tree, version, &[args, &["--json".to_owned()]].concat(), &mut answer);
+    let Ok(answer) = Envelope::decode(answer.trim_ascii_end()) else { return code };
+    let asked = question::ask(&answer, &mut std::io::stdin().lock(), &mut std::io::stdout().lock());
+    match asked {
+        Ok(question::Decision::Nothing) => emit(false, &answer),
+        Ok(question::Decision::Keep) => ExitCode::SUCCESS,
+        Ok(question::Decision::Store(more)) => {
+            run(tree, version, &[args, &more].concat(), &mut std::io::stdout().lock())
+        }
+        Err(e) => {
+            eprintln!("error: the question could not be asked ({e}); nothing was stored");
+            Fx::Internal.into()
+        }
+    }
+}
+
+/// Runs a registry command (`fid_cli::target::run`) over the in-process host.
+fn run(tree: &CliTree, version: &str, args: &[String], stdout: &mut dyn Write) -> ExitCode {
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
     let connector = match host {
         Ok(connector) => Box::new(connector),
@@ -228,9 +251,8 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let mut parser = Args { stdin: &mut stdin, handles: &mut CliInputs };
     let dispatch = Dispatch { tree, version, args: &mut parser, gate: &PreSend, timeout: TIMEOUT };
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
-    let mut stdout = std::io::stdout().lock();
     let mut stderr = std::io::stderr().lock();
-    target::run(dispatch, args, project.as_deref(), connector, clock, keys, &mut (), &mut stdout, &mut stderr).into()
+    target::run(dispatch, args, project.as_deref(), connector, clock, keys, &mut (), stdout, &mut stderr).into()
 }
 
 /// Writes the final envelope through the single output sink.

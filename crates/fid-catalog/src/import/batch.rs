@@ -109,7 +109,12 @@ impl Known {
 /// The command line that continues with these parameters, as `sh` and PowerShell both take it. `None` if a
 /// value cannot be written for both.
 pub fn command_line(params: &[(String, String)]) -> Option<String> {
-    let mut line = String::from("fid stats import-history");
+    call_line("stats import-history", params)
+}
+
+/// A call of `command`, such as `import results-csv`, with these parameters.
+pub fn call_line(command: &str, params: &[(String, String)]) -> Option<String> {
+    let mut line = format!("fid {command}");
     for (name, value) in params {
         let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/".contains(c);
         line.push_str(&format!(" --{} ", name.replace('_', "-")));

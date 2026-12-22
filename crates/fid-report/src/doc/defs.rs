@@ -217,7 +217,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         "template",
                         obj([
                             ("type", text("string")),
-                            ("maxLength", num(64)),
+                            ("maxLength", num(MAX_TEXT_BYTES)),
                             (
                                 "description",
                                 text(

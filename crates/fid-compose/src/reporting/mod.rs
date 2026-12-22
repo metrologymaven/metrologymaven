@@ -340,7 +340,8 @@ impl Host {
         let extension = self.extension();
         let table = extension == "csv";
         // What the call says is checked before the report is filled in, which can take a while.
-        let given = text(args, if table { "base" } else { "name" }).ok();
+        let flag_of_name = if table { "base" } else { "name" };
+        let given = text(args, flag_of_name).ok();
         let given = given.map(|name| defaults::given(name, extension)).transpose()?;
         let id = match text(args, "root") {
             Ok(root) => root.trim_start_matches("root:").trim_start_matches('/').to_owned(),
@@ -359,7 +360,9 @@ impl Host {
         let first = if table { format!("{name}-meta.json") } else { name.clone() };
         match fs::resolve(ctx.principal(), &self.def, "root", &format!("root:{id}/{first}"), &self.roots) {
             Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) if overwrite => {}
-            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => return Err(defaults::exists(&id, &first)),
+            Err(BusError::Policy(PolicyReason::WouldOverwrite, _)) => {
+                return Err(defaults::exists(&id, &first, flag_of_name))
+            }
             checked => drop(checked?),
         }
         let roots = root_set(&self.roots)?;
@@ -372,7 +375,12 @@ impl Host {
         if !dry && content != Null && report.to_content_canonical_bytes().map_or(true, |b| b.len() > MAX_REPORT_BYTES) {
             return Err(bad("limit_exceeded: the report is too large for one journal entry"));
         }
-        let written = self.write(&request, &placement.setup, &sink, who(ctx), dry)?;
+        let written = self.write(&request, &placement.setup, &sink, who(ctx), dry).map_err(|e| {
+            // One of several files is there, and not the first.
+            let name =
+                e.detail().as_untrusted_str().strip_prefix("report.export_exists{").map(|n| n.trim_end_matches('}'));
+            name.map(|name| defaults::exists(&id, name, flag_of_name)).unwrap_or(e)
+        })?;
         let mut result = self.result(&report, &written, dry)?;
         if extension == "pdf" {
             add_warnings(&mut result, placement.warnings);

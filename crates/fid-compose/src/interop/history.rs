@@ -2,13 +2,16 @@
 //! project. Every file is read before the first event is made. The events are those of the ordinary imports,
 //! so nothing else has to know this command.
 
+use super::readings::{again, earlier};
 use super::*;
 use fid_bus::error::CancelledReason;
 use fid_bus::policy::fs::{resolve_read_folder, EntryKind};
 use fid_bus::policy::fs::{RootKind, Roots};
 use fid_catalog::import::batch::{by_name, command_line, Known, Standing, MAX_FILES};
 use fid_io_res::csv::map::{self, ColumnMap};
-use fid_io_res::csv::r#in as table;
+use fid_io_res::csv::r#in::{self as table, How};
+use fid_io_res::csv::reading::{file_mark, Reading};
+use fid_io_res::exchange::Shown;
 use fid_types::Digest;
 use std::io::Read as _;
 
@@ -134,7 +137,7 @@ fn read_file(roots: &RootSet, who: Principal, place: &str) -> Result<Vec<u8>, St
 
 /// The handle under which the open project can be named, if it is in an approved folder. An import folder
 /// opens for reading only. The innermost folder makes the shortest handle.
-fn project_handle(roots: &Roots, project: &std::path::Path) -> Option<String> {
+pub(super) fn project_handle(roots: &Roots, project: &std::path::Path) -> Option<String> {
     let project = std::fs::canonicalize(project).ok()?;
     let handles = roots.iter().filter(|root| root.kind() == RootKind::Export).filter_map(|root| {
         let below = project.strip_prefix(std::fs::canonicalize(root.path()).ok()?).ok()?;
@@ -163,13 +166,26 @@ struct Job<'a> {
     roots: RootSet,
     /// The parameters that the ordinary imports know too.
     shared: Fields,
-    map: Option<ColumnMap>,
+    tables: Tables,
     time: String,
     links: records::Characteristics,
 }
 
+/// How the tables of the folder are read.
+enum Tables {
+    Map(ColumnMap),
+    /// Each is for the tables with its headings.
+    Readings(Vec<Reading>),
+    /// Nobody said it: they are shown, and stored by another call. The readings are those of earlier imports.
+    Show(Vec<Reading>),
+}
+
 /// What reading a file to its end tells.
 struct Read {
+    /// How this table was read, if a reading said it.
+    reading: Option<Reading>,
+    /// How it would be read, if nobody said it.
+    shown: Option<Shown>,
     results: usize,
     warnings: Vec<CValue>,
     /// Results without a unit of their own that got the one of the caller.
@@ -200,14 +216,32 @@ impl Job<'_> {
 
     /// Reads a file to its end.
     fn check(&self, name: &str, bytes: &[u8]) -> Result<Read, String> {
-        let read = |unit: bool| {
+        let mut reading = None;
+        let mut read = |unit: bool| {
             let input = self.input(name, unit);
             if format(name) == Some(table::COMMAND) {
                 let sheet = match self.shared.get("sheet") {
                     Some(Str(s)) => Some(s.as_str()),
                     _ => None,
                 };
-                table::import(bytes, self.map.as_ref(), sheet, false, &input)
+                let one = |how: How<'_>| table::read(bytes, how, sheet, false, &input);
+                match &self.tables {
+                    Tables::Map(map) => one(How::Map(map)),
+                    Tables::Show(earlier) => one(How::Show(earlier)),
+                    Tables::Readings(all) => {
+                        for given in all {
+                            let own = given.for_file(file_mark(bytes));
+                            match one(How::Reading(&own)) {
+                                Err(e) if e.code == "reading_headings_missing" => {}
+                                other => {
+                                    reading = Some(own);
+                                    return other;
+                                }
+                            }
+                        }
+                        Err("reading_headings_missing".into())
+                    }
+                }
             } else {
                 aqdef::r#in::import(bytes, &input)
             }
@@ -217,13 +251,15 @@ impl Job<'_> {
             Err(e) if e.code == "unit_unused" => (read(false), false),
             other => (other, true),
         };
-        let batch = batch.map_err(|e| fault(&e))?;
+        let mut batch = batch.map_err(|e| fault(&e))?;
         let results = batch.transcription.results().len();
         if results == 0 {
             return Err("it has no results".to_owned());
         }
         let warnings = batch.warnings.iter().take(MAX_WARNINGS);
         Ok(Read {
+            reading,
+            shown: batch.shown.take(),
             results,
             warnings: warnings.map(|(code, detail)| Str(format!("{code}: {detail}"))).collect(),
             filled: batch.units_filled.unwrap_or(0),
@@ -236,7 +272,8 @@ impl Job<'_> {
     }
 
     /// The event that imports a file, and its size.
-    fn event(&self, name: &str, unit: bool, place: &str, content: &Digest) -> Result<(Event, usize), String> {
+    fn event(&self, name: &str, read: &Read, place: &str, content: &Digest) -> Result<(Event, usize), String> {
+        let unit = read.unit;
         let command = format(name).unwrap_or(table::COMMAND);
         let env = ImportEnv::new(
             &self.registry,
@@ -255,10 +292,13 @@ impl Job<'_> {
         if !unit {
             values.remove("unit");
         }
+        if let Some(reading) = &read.reading {
+            values.insert(exchange::READING.into(), Str(reading.to_string()));
+        }
         values.insert("source".into(), Str(place.to_owned()));
         values.insert("create_missing".into(), Bool(true));
         let mut blobs = MemoryBlobs::default();
-        let plan = command::prepare(command, &env, &Obj(values), self.input(name, unit), Some(&mut blobs))
+        let plan = command::prepare(command, &env, &Obj(values), self.input(name, unit), &[], Some(&mut blobs))
             .map_err(|e| e.to_string())?;
         if text(fields(&plan.event().provenance).map_err(|e| e.to_string())?, "sha256") != Ok(content.as_str()) {
             return Err("the file changed while it was read".to_owned());
@@ -293,7 +333,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     let found = list(host, ctx, folder, flag("recursive"))?;
 
     let mut shared = args.clone();
-    for key in ["folder", "recursive", "skip_faulty"] {
+    for key in ["folder", "recursive", "skip_faulty", exchange::READING] {
         shared.remove(key);
     }
     let roots = root_set(&host.roots)?;
@@ -317,7 +357,32 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         _ => label(tree, &tree.active_stage()),
     };
     let time = crate::host_time().utc;
-    let mut job = Job { host, tree, ctx, registry, roots, shared, map, time, links };
+    let place_of = |name: &str| format!("{}/{name}", folder.replacen("root:", "root://", 1));
+    // The readings are for these tables and no others, those that are in already among them.
+    let given = given_readings(args)?;
+    let mut mark = String::new();
+    if map.is_none() {
+        for name in found.files.iter().filter(|name| format(name) == Some(table::COMMAND)) {
+            // One that cannot be read is named below.
+            let bytes = read_file(&roots, who(ctx), &place_of(name)).unwrap_or_default();
+            mark.push_str(&file_mark(&bytes));
+        }
+        mark = file_mark(mark.as_bytes());
+    }
+    let tables = match (map, given) {
+        (Some(_), given) if !given.is_empty() => return Err(bad("a map and readings exclude each other")),
+        (Some(map), _) => Tables::Map(map),
+        (None, given) if given.is_empty() => Tables::Show(earlier(view)?),
+        (None, given) if given.iter().any(|r| r.file.as_ref().is_some_and(|file| *file != mark)) => {
+            return Err(bad(
+                "reading_of_another_file: the folder has other tables than those that these readings were shown for. \
+                 Import it without --reading to see how they are read",
+            ))
+        }
+        (None, given) => Tables::Readings(given),
+    };
+    let mut kinds: Vec<Kind> = Vec::new();
+    let mut job = Job { host, tree, ctx, registry, roots, shared, tables, time, links };
     let mut known = known(tree, view)?;
     let link = |name: String| (name, "it is a symbolic link, which is not followed".to_owned());
     let mut faulty: Vec<(String, String)> = found.links.into_iter().map(link).collect();
@@ -327,7 +392,6 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     }));
     let (mut duplicates, mut changed, mut imported, mut events) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let (mut size, mut results, mut filled, mut left) = (0, 0, 0, 0);
-    let place_of = |name: &str| format!("{}/{name}", folder.replacen("root:", "root://", 1));
     for name in &found.files {
         if ctx.cancel().is_cancelled() {
             return Err(BusError::Cancelled(CancelledReason::Requested, Detail::empty()));
@@ -352,16 +416,46 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
                 continue;
             }
         }
-        let read = match job.check(name, &bytes) {
+        let mut read = match job.check(name, &bytes) {
             Ok(read) => read,
             Err(why) => {
                 faulty.push((name.clone(), why));
                 continue;
             }
         };
+        if let Some(shown) = read.shown.take() {
+            match kinds.iter_mut().find(|k| k.reading.headings == shown.reading.headings) {
+                Some(kind) if kind.reading.same_way(&shown.reading) => {
+                    kind.files += 1;
+                    kind.results += read.results;
+                    kind.reading.decimal = kind.reading.decimal.or(shown.reading.decimal);
+                }
+                Some(kind) => {
+                    let why = format!(
+                        "it has the headings of {}, and its columns would be read in another way; import it by itself",
+                        kind.first
+                    );
+                    faulty.push((name.clone(), why));
+                    continue;
+                }
+                None => kinds.push(Kind {
+                    reading: shown.reading,
+                    first: name.clone(),
+                    files: 1,
+                    results: read.results,
+                    rows: shown.rows,
+                    warnings: std::mem::take(&mut read.warnings),
+                }),
+            }
+            for (id, name) in &read.characteristics {
+                job.links.add(id, name.as_deref());
+            }
+            known.add(&place, content, &target);
+            continue;
+        }
         // Once a file does not fit, the later ones wait too, or the order would be lost.
         if left == 0 || read.results >= TRY_SIZE {
-            match job.event(name, read.unit, &place, &content) {
+            match job.event(name, &read, &place, &content) {
                 Err(why) => {
                     faulty.push((name.clone(), why));
                     continue;
@@ -395,16 +489,28 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     if !faulty.is_empty() && !flag("skip_faulty") {
         return Err(refusal(&faulty));
     }
-    let next = if left == 0 {
+    let shows = !kinds.is_empty();
+    let project = || host.project.as_ref().and_then(|p| project_handle(&host.roots, p));
+    let next = if shows {
+        // Nobody has said that the tables are read rightly, so nothing of the folder is stored.
+        (events, imported) = (Vec::new(), Vec::new());
+        (results, filled, left) = (0, 0, 0);
+        let readings =
+            kinds.iter().map(|k| (exchange::READING.to_owned(), k.reading.for_file(mark.clone()).to_string()));
+        let readings: Vec<_> = readings.collect();
+        let all =
+            project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)], readings].concat());
+        Str(all.and_then(|all| command_line(&all)).unwrap_or_else(|| "the same command with these readings".to_owned()))
+    } else if left == 0 {
         CValue::Null
     } else {
         // Which project the caller named is not known here, so the command names it.
-        let project = host.project.as_ref().and_then(|p| project_handle(&host.roots, p));
-        let all = project.map(|handle| [again(args), vec![("project".to_owned(), handle)]].concat());
+        let all = project().map(|handle| [again(args, "folder"), vec![("project".to_owned(), handle)]].concat());
         all.and_then(|all| command_line(&all)).map_or_else(same_again, Str)
     };
     let answer = obj([
-        ("dry_run", Bool(dry)),
+        ("dry_run", Bool(dry || shows)),
+        ("readings", Arr(kinds.into_iter().map(|k| k.answer(&mark)).collect())),
         ("imported", Arr(imported)),
         ("results", count(results)),
         ("units_filled", count(filled)),
@@ -427,16 +533,36 @@ fn same_again() -> CValue {
     Str("the same command again".to_owned())
 }
 
-/// The parameters of this call, the folder first.
-fn again(args: &Fields) -> Vec<(String, String)> {
-    let written = |(key, value): (&String, &CValue)| match value {
-        Str(s) => Some((key.clone(), s.clone())),
-        Bool(b) => Some((key.clone(), b.to_string())),
-        _ => None,
+/// The tables of the folder that are read in one way, before anybody said that it is right.
+struct Kind {
+    reading: Reading,
+    /// The first file with these headings, and what it would store.
+    first: String,
+    files: usize,
+    results: usize,
+    rows: Vec<String>,
+    warnings: Vec<CValue>,
+}
+impl Kind {
+    fn answer(self, mark: &str) -> CValue {
+        obj([
+            ("reading", Str(self.reading.for_file(mark.to_owned()).to_string())),
+            ("first", Str(self.first)),
+            ("files", count(self.files)),
+            ("results", count(self.results)),
+            ("as_it_would_be_stored", Arr(self.rows.into_iter().map(Str).collect())),
+            ("warnings", Arr(self.warnings)),
+        ])
+    }
+}
+
+fn given_readings(args: &Fields) -> Result<Vec<Reading>, BusError> {
+    let Some(Arr(all)) = args.get(exchange::READING) else { return Ok(Vec::new()) };
+    let one = |v: &CValue| match v {
+        Str(text) => Reading::parse(text).map_err(|e| bad(fault(&e))),
+        _ => Err(bad("a reading is a text")),
     };
-    let mut all: Vec<_> = args.iter().filter_map(written).collect();
-    all.sort_by_key(|(key, _)| key != "folder");
-    all
+    all.iter().map(one).collect()
 }
 
 /// Every faulty file with its reason, as far as a message can hold them.

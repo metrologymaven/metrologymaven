@@ -23,7 +23,7 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 60] = [
+const NEVER: [&str; 107] = [
     "accept.evaluate_gate",
     "accept.show_study",
     "agent.attach_brief",
@@ -43,6 +43,7 @@ const NEVER: [&str; 60] = [
     "decide.set_default_rule",
     "doctor.run_check",
     "doctor.show_report",
+    "migrate.generate_coverage",
     "project.close_project",
     "project.create_project",
     "project.describe_element",
@@ -54,25 +55,71 @@ const NEVER: [&str; 60] = [
     "rdl.freeze_release",
     "rdl.run_suite",
     "registry.diff_manifests",
+    "report.add_balloon",
+    "report.add_char_balloon",
+    "report.add_drawing_balloon",
+    "report.carry_drawing_balloon",
+    "report.check_gauge",
+    "report.enter_reading",
+    "report.enter_series_reading",
+    "report.export_balloon_pack",
     "report.export_csv",
     "report.export_html",
     "report.export_pdf",
     "report.export_spreadsheet",
     "report.generate_ppap",
     "report.generate_report",
+    "report.list_balloon",
+    "report.list_drawing_balloon",
+    "report.list_reading",
+    "report.move_balloon",
+    "report.propose_balloons",
+    "report.relink_balloon",
+    "report.remove_balloon",
+    "report.renumber_balloon",
+    "report.set_chart_block",
+    "report.set_drawing_balloon",
+    "report.set_size_drawing_balloon",
+    "report.set_view_block",
+    "report.void_reading",
+    "stats.build_chart",
+    "stats.build_control_chart",
+    "stats.compare_parts",
+    "stats.compare_reference",
+    "stats.compute_capability",
+    "stats.compute_dataset",
+    "stats.compute_limits",
+    "stats.compute_summary",
+    "stats.exclude_dataset",
+    "stats.freeze_limits",
+    "stats.import_history",
+    "stats.list_dashboard",
+    "stats.list_dataset",
+    "stats.open_dashboard",
     "stats.query_results",
     "stats.register_catalog",
+    "stats.reinclude_dataset",
     "stats.reindex_catalog",
+    "stats.save_dashboard",
+    "stats.save_dataset",
     "stats.save_query_catalog",
+    "stats.step_dataset",
+    "stats.unfreeze_limits",
     "stats.unregister_catalog",
+    "unc.add_instrument",
     "unc.adopt_model",
     "unc.create_model",
     "unc.derive_instrument_model",
     "unc.explain_result",
+    "unc.import_instrument",
     "unc.import_instrument_model",
+    "unc.list_instrument",
     "unc.propagate_lpu",
     "unc.propagate_mcm",
+    "unc.retire_instrument",
+    "unc.show_instrument",
     "unc.show_statement",
+    "unc.update_instrument",
     "unc.validate_model",
     "view.highlight",
     "view.list_proposals",
@@ -87,7 +134,7 @@ const NEVER: [&str; 60] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 17] = [
+pub const CONDITIONAL: [&str; 19] = [
     "align.delete_alignment@1",
     "align.run_bestfit@1",
     "align.run_pick_pairs@1",
@@ -97,11 +144,13 @@ pub const CONDITIONAL: [&str; 17] = [
     "compare.surface_cad@1",
     "export.results_aqdef@1",
     "export.results_piweb@1",
+    "import.results_csv@1",
     "mesh.fill_hole@1",
     "migrate.check_form_map@1",
     "migrate.fill_form@1",
     "project.list_elements@1",
     "report.apply_template@1",
+    "report.create_report@1",
     "report.save_style@1",
     "report.set_block_style@1",
     "report.show_template@1",
@@ -110,7 +159,7 @@ pub const CONDITIONAL: [&str; 17] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 159] = [
+pub const ALLOWED: [&str; 165] = [
     "accept.check_fixes@1",
     "accept.import_timing@1",
     "align.compare_alignments@1",
@@ -216,7 +265,7 @@ pub const ALLOWED: [&str; 159] = [
     "import.mesh_3mf@1",
     "import.qif_json@1",
     "import.results_aqdef@1",
-    "import.results_csv@1",
+    "import.results_dmis@1",
     "import.score_fidelity@1",
     "mesh.fill_holes@1",
     "mesh.polygonize_cloud@1",
@@ -246,15 +295,21 @@ pub const ALLOWED: [&str; 159] = [
     "registry.show_manifest@1",
     "report.add_block@1",
     "report.add_page@1",
+    "report.align_block_layout@1",
     "report.apply_style@1",
     "report.create_ppap@1",
-    "report.create_report@1",
+    "report.group_block_layout@1",
     "report.list_template@1",
+    "report.move_block_layout@1",
+    "report.order_block_layout@1",
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
+    "report.set_break_block_layout@1",
     "report.set_header_ppap@1",
+    "report.set_page_layout@1",
     "report.set_style@1",
+    "report.show_page_layout@1",
     "report.show_report@1",
     "report.show_style@1",
     "unc.bind_instrument_model@1",
@@ -330,10 +385,19 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         Given::Value(v) => matches!(v, CValue::Str(s) if s == want),
     };
     let range = |name: &str| matches!(arg(name), Given::Value(CValue::Str(s)) if s.contains(".."));
+    let for_one_file = |name: &str| matches!(arg(name), Given::Value(CValue::Str(s)) if s.split(',').any(|pair| pair.trim().starts_with("file=")));
     let counted = |name: &str| matches!(arg(name), Given::Value(v) if by_index(v));
     let missing = |name: &str| matches!(arg(name), Given::Missing | Given::Value(CValue::Null));
     match command {
         "export.results_aqdef" | "export.results_piweb" if range("stages") => Some("stages names one stage, no range"),
+        // It would store nothing and still succeed.
+        "import.results_csv" if ["map", "builtin_map", "reading"].iter().all(|p| missing(p)) => {
+            Some("without a map or a reading it only shows how it reads the table")
+        }
+        "import.results_csv" if for_one_file("reading") => {
+            Some("the reading is for the file of one part; take file= out of it")
+        }
+        "report.create_report" if !missing("template") => Some("use report.apply_template with a version"),
         "migrate.check_form_map" | "migrate.fill_form" if !is("run", ACTIVE) => Some("run must be active"),
         "project.list_elements" if !is("state", "current") => Some("state must be current"),
         "report.apply_template" | "report.show_template" if missing("version") => Some("version must be given"),
@@ -476,5 +540,28 @@ mod tests {
         ] {
             assert!(bound(command, name, v), "{command} {name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod results_tables {
+    use super::*;
+
+    #[test]
+    fn a_table_that_nobody_described_is_no_step_of_a_program() {
+        let of = |args: &[(&str, &str)]| {
+            let args: Vec<(String, CValue)> =
+                args.iter().map(|(k, v)| ((*k).to_owned(), CValue::Str((*v).to_owned()))).collect();
+            let why = |name: &str| match args.iter().find(|(k, _)| k == name) {
+                Some((_, v)) => Given::Value(v),
+                None => Given::Missing,
+            };
+            unbound("import.results_csv", &why).is_some()
+        };
+        assert!(of(&[("source", "root:in/a.csv")]));
+        assert!(of(&[("reading", "file=0123456789abcdef,headings=0123456789abcdef,actual=1")]));
+        assert!(!of(&[("reading", "headings=0123456789abcdef,separator=comma,actual=1,id=2")]));
+        assert!(!of(&[("map", "root:in/map.json")]) && !of(&[("builtin_map", "fid.results.long@1")]));
+        assert!(unbound("import.results_csv", &|_| Given::Later).is_none());
     }
 }

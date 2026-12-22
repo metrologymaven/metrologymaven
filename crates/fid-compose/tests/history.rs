@@ -192,8 +192,8 @@ fn a_folder_outside_the_approved_ones_is_refused() {
         println!("{folder}: {}", with(folder));
     }
     let no_map = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
-    // The headings say what a map would.
-    let done = h.0.ok("stats.import_history@1", &no_map);
+    // The headings say what a map would, and a person or a script has to confirm it.
+    let done = h.0.store("stats.import_history@1", &no_map);
     assert_eq!((files(&done, "imported"), at(&done, &["results"])), (vec!["a.csv".to_owned()], &s("1")));
 }
 
@@ -412,4 +412,49 @@ fn a_dry_run_writes_nothing() {
     let part = h.0.dry("project.create_part@1", &[("label", s("P"))]).result.unwrap();
     assert!(matches!(&part, CValue::Obj(o) if o.keys().collect::<Vec<_>>() == ["events"]), "{part:?}");
     assert_eq!(h.0.entries(), before);
+}
+
+/// REQ-RPT.CATALOG.IMPORT.BATCH-013 to 015: a folder of tables without a map.
+#[test]
+fn tables_that_nobody_described_are_shown_first() {
+    let h = History::new("history-shown");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let command = "stats.import_history@1";
+    h.write("a1.csv", "Part;Feature;Actual [mm]\nP1;Bore;10,5\nP1;Pin;4\n");
+    h.write("a2.csv", "Part;Feature;Actual [mm]\nP2;Bore;10\nP2;Pin;4\n");
+    h.write("b.csv", "Merkmal;Istwert;Einheit\nNut;3,5;mm\n");
+    let before = h.0.entries();
+    let seen = h.0.ok(command, &folder);
+    assert_eq!((h.0.entries(), files(&seen, "imported")), (before, vec![]));
+    let kinds = list(&seen, &["readings"]);
+    let of = |i: usize, key: &str| text_at(&kinds[i], &[key]).unwrap();
+    assert_eq!(
+        (kinds.len(), of(0, "first"), of(0, "files"), of(0, "results")),
+        (2, "a1.csv".into(), "2".into(), "4".into())
+    );
+    assert!(of(0, "reading").contains("decimal=comma,characteristic=2,part=1,actual=3,all=mm"), "{}", of(0, "reading"));
+    let next = text_at(&seen, &["next"]).unwrap();
+    assert!(
+        next.starts_with("fid stats import-history --folder root:src/history")
+            && next.matches("--reading").count() == 2,
+        "{next}"
+    );
+
+    // Only for these files, and only if every table has its reading.
+    let readings: Vec<CValue> = kinds.iter().map(|k| at(k, &["reading"]).clone()).collect();
+    let with = |readings: &[CValue]| [&folder[..], &[("reading", CValue::Arr(readings.to_vec()))]].concat();
+    let why = h.0.refused(command, &with(&readings[..1]));
+    assert!(why.contains("b.csv") && why.contains("reading_headings_missing"), "{why}");
+    h.write("c.csv", "Merkmal;Istwert;Einheit\nNut;3,6;mm\n");
+    let why = h.0.refused(command, &with(&readings));
+    assert!(why.contains("reading_of_another_file"), "{why}");
+    fs::remove_file(h.0 .0.join("in/history/c.csv")).unwrap();
+    let done = h.0.ok(command, &with(&readings));
+    assert_eq!((h.0.entries(), files(&done, "imported").len(), at(&done, &["results"])), (before + 1, 3, &s("5")));
+
+    // The same headings read in two ways are not one kind.
+    h.write("d1.csv", "Feature;LSL;USL;Actual\nBore;9.95;10.05;10.01\n");
+    h.write("d2.csv", "Feature;LSL;USL;Actual\nBore;-0.05;0.05;10.01\n");
+    let why = h.0.refused(command, &folder);
+    assert!(why.contains("d2.csv") && why.contains("headings of d1.csv"), "{why}");
 }

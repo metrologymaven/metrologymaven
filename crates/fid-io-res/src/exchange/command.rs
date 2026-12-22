@@ -5,7 +5,11 @@ use super::*;
 use crate::{
     aqdef,
     csv::map::LONG_REF,
-    csv::{out::ResultRow, r#in as csv_input},
+    csv::{
+        out::ResultRow,
+        r#in::{self as csv_input, How},
+        reading::Reading,
+    },
     piweb,
 };
 use fid_canon::CValue::{Arr, Bool, Num, Obj, Str};
@@ -45,7 +49,8 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             "Imports the results of a CSV, TSV or Excel table with one row for each result. The columns are recognised by \
              their headings, for example Characteristic, Part, Actual, Unit, Nominal, Lower limit, Upper limit and Status, \
              in English, German and other languages; a unit can stand in a heading, as in Actual [mm]. The answer names \
-             what was recognised and what was not. With --dry-run it does so and writes nothing.",
+             what was recognised and what was not. Without a map or a reading nothing is stored: the answer shows how the \
+             table is read and the command that stores exactly that.",
         )),
         "import.results_aqdef" => Some((
             "Import results from a DFQ file",
@@ -83,6 +88,7 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
                 ])),
             );
             props.insert("sheet".into(), string());
+            props.insert("reading".into(), string());
             props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
             ["source"].as_slice()
         } else if name == "import.results_dmis" {
@@ -116,6 +122,15 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
             ["stages", "target"].as_slice()
         }
     };
+    if name == "import.results_csv" {
+        if let Obj(result) = &mut def.result_schema {
+            if let Some(Obj(shown)) = result.get_mut("properties") {
+                let text = "The command that stores the table as it is read here. Then nothing was stored.";
+                let next = [("type".into(), Str("string".into())), ("description".into(), Str(text.into()))];
+                shown.insert("next".into(), Obj(BTreeMap::from(next)));
+            }
+        }
+    }
     schema.insert("required".into(), Arr(required.iter().map(|k| Str((*k).into())).collect()));
     Ok(def)
 }
@@ -137,6 +152,17 @@ fn diagnostic(error: Error) -> ImportError {
     ImportError::Diagnostic { code: error.code, at: None, details: vec![] }
 }
 
+/// The refusal of a parameter, with its reason and what to do.
+fn said(error: Error) -> ImportError {
+    let next = next_step(&error).map(str::to_owned);
+    let details = [Some(error.column.clone()), next].into_iter().flatten().filter(|s| !s.is_empty());
+    ImportError::Diagnostic {
+        code: error.code,
+        at: None,
+        details: details.map(|s| ReportText::new(&UntrustedText::new(&s))).collect(),
+    }
+}
+
 /// Parse the actual registered parameters. The captured map identity, source,
 /// sheet and row policy are recorded by the common import envelope.
 pub fn prepare<'a>(
@@ -144,6 +170,7 @@ pub fn prepare<'a>(
     env: &ImportEnv<'_>,
     value: &'a CValue,
     mut input: Input<'a>,
+    earlier: &'a [Reading],
     blobs: Option<&mut dyn import::BlobSink>,
 ) -> std::result::Result<PreparedImport, ImportError> {
     let Obj(values) = value else { return Err(ImportError::BadParams("expected parameters")) };
@@ -159,7 +186,7 @@ pub fn prepare<'a>(
         let Bool(create) = value else { return Err(ImportError::BadParams("create_missing must be boolean")) };
         input.create_missing = create;
     }
-    let map;
+    let (map, reading);
     let table = match id {
         csv_input::COMMAND => {
             let named = field(values, "builtin_map").map_err(diagnostic)?;
@@ -179,6 +206,14 @@ pub fn prepare<'a>(
                 (None, None) => None,
             };
             generic.remove("builtin_map");
+            reading = field(values, "reading").map_err(diagnostic)?.map(Reading::parse).transpose().map_err(said)?;
+            generic.remove("reading");
+            let how = match (&map, &reading) {
+                (Some(_), Some(_)) => return Err(ImportError::BadParams("a map and a reading exclude each other")),
+                (Some(map), None) => How::Map(map),
+                (None, Some(reading)) => How::Reading(reading),
+                (None, None) => How::Show(earlier),
+            };
             let sheet = field(values, "sheet").map_err(diagnostic)?;
             let skip = match generic.remove("skip_bad_rows") {
                 Some(Bool(b)) => b,
@@ -187,7 +222,7 @@ pub fn prepare<'a>(
             };
             generic.remove("map");
             generic.remove("sheet");
-            Table::Csv { map: map.as_ref(), sheet, skip }
+            Table::Csv { how, sheet, skip }
         }
         aqdef::r#in::COMMAND => Table::Aqdef,
         crate::dmis::COMMAND => {
