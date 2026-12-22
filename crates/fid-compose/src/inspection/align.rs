@@ -350,7 +350,16 @@ impl Poses {
             let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
             let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
             let alone = ws.frame_unadopted(id).then_some(fid_align::NOT_ADOPTED);
-            (pose, None, rough.into_iter().chain(doubt.poor_fit.then_some(runs::POOR_FIT)).chain(alone).collect())
+            (
+                pose,
+                None,
+                rough
+                    .into_iter()
+                    .chain(doubt.poor_fit.then_some(runs::POOR_FIT))
+                    .chain(doubt.old_origin.then_some(fid_align::OLD_321_ORIGIN))
+                    .chain(alone)
+                    .collect(),
+            )
         } else {
             return Ok(None);
         };

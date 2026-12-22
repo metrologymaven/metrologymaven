@@ -164,7 +164,7 @@ pub use report::{
 pub use rps321::{
     solve_321_elements, solve_321_three_points, DirectionSource, Locus, Rps321Error, Rps321Solution, Rps321Tolerances,
     RpsElement, SignedAxis, DEFAULT_COLLINEAR_TOL_M, DEFAULT_PARALLEL_TOL_RAD, DEFAULT_TERTIARY_TOL_M,
-    RPS321_ALGORITHM_ID,
+    RPS321_ALGORITHM_ID, RPS321_ALGORITHM_ID_1_0,
 };
 pub use rps_surface::{
     MeasuredSource, SurfError, SurfaceEvaluation, SurfaceHit, SurfaceOutcome, SurfaceParams, SurfaceProvider,

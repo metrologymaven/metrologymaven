@@ -543,6 +543,9 @@ impl Workspace {
             ("n_used".into(), figure(&["n_used"])),
         ];
         out.extend(run.map(|r| ("command".into(), text(&r.0))));
+        if self.has_old_origin(key) {
+            out.push((crate::OLD_321_ORIGIN.into(), text(crate::OLD_321_ORIGIN_WORDS)));
+        }
         out
     }
 
@@ -615,6 +618,17 @@ impl Workspace {
             let warned = |o: &Fields| matches!(o.get("warnings"), Some(V::Arr(w)) if w.contains(&text(POOR_FIT)));
             self.rough.get(&k).is_some_and(|d| d.poor_fit)
                 || matches!(self.runs.get(&k), Some((_, _, V::Obj(result))) if warned(result))
+        })
+    }
+
+    /// Whether the place of `key` comes from a 3-2-1 whose version put the origin where the elements were probed. Which
+    /// elements they were is not in the event, so that one with a right origin is marked as well.
+    pub fn has_old_origin(&self, key: Uuid) -> bool {
+        self.what_places(key).into_iter().any(|k| {
+            let old = |a: &Alignment| a.algorithm().to_string() == fid_align_solve::RPS321_ALGORITHM_ID_1_0;
+            let of_elements = |p: &Fields| p.get("mode") != Some(&text("three_points"));
+            self.rough.get(&k).is_some_and(|d| d.old_origin)
+                || self.model.get(&k).is_some_and(old) && self.runs.get(&k).is_none_or(|r| of_elements(&r.1))
         })
     }
 

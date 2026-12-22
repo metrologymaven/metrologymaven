@@ -113,6 +113,7 @@ fn doubt(code: &str) -> String {
     match code {
         "coarse_alignment" => "It is only a rough one.".to_owned(),
         "poor_fit" => "The parts fit badly in it.".to_owned(),
+        fid_align::OLD_321_ORIGIN => format!("{}.", fid_align::OLD_321_ORIGIN_WORDS),
         "actual_not_an_input" => "It was made from another scan.".to_owned(),
         "alignment_without_inputs" => {
             "It was made from numbers only, so nothing shows that it belongs to this scan.".to_owned()

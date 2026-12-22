@@ -542,7 +542,7 @@ mod tests {
         let definition = AlignmentDefinition {
             name: "old".into(),
             command: crate::RUN_321.into(),
-            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.0.0", "@0.9.0"),
+            algorithm: fid_align_solve::RPS321_ALGORITHM_ID.replace("@1.1.0", "@0.9.0"),
             params: V::Null,
             inputs: vec![],
             parent: None,
