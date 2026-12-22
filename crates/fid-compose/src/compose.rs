@@ -1113,6 +1113,11 @@ fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
     undo_store(store, RECORD_STREAM, |_, _| false).map_err(|e| undo_bus_error(&e))
 }
 
+/// The commands that lead to the state at the entry `head`, whichever branch that is on.
+pub(crate) fn path_to(store: &Store, head: fid_types::Digest) -> Result<Vec<fid_types::Digest>, BusError> {
+    undo_tree(store)?.entry_path(head).map_err(|e| undo_bus_error(&e))
+}
+
 /// The payload digests of the commands in `path`.
 fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
     store

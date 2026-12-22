@@ -1,0 +1,110 @@
+//! From an empty project to a flatness and a position, their list and a report, with the `fid` program
+//! alone. Nobody confirms that a person is there (D-072).
+
+use super::{all_formats, new_report, text, Computer};
+use fid_canon::CValue;
+
+/// The first nine points of a grid with steps of 10 mm, in metres.
+fn grid(at: impl Fn(f64, f64) -> [f64; 3]) -> Vec<[f64; 3]> {
+    (0..9).map(|i| at(f64::from(i % 3) * 0.01, f64::from(i / 3) * 0.01)).collect()
+}
+
+fn id(pc: &Computer, field: &str, args: &[&str]) -> String {
+    text(&pc.done(args), &[field])
+}
+
+fn points(pc: &Computer, name: &str, points: &[[f64; 3]]) -> String {
+    let rows: Vec<String> = points.iter().map(|[x, y, z]| format!("--points=[{x},{y},{z}]")).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    id(pc, "element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
+}
+
+fn rows(listed: &CValue) -> Vec<CValue> {
+    let CValue::Obj(o) = listed else { panic!("{listed:?}") };
+    let CValue::Arr(rows) = &o["results"] else { panic!("{listed:?}") };
+    rows.clone()
+}
+
+#[test]
+fn points_become_a_flatness_a_position_and_a_report() {
+    let pc = Computer::new("gdt-walk");
+    let part = id(&pc, "part", &["project", "create-part", "--label", "Housing"]);
+    let revision = id(&pc, "revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id(&pc, "plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id(&pc, "run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+
+    // The rules and the standard of the plan. The project says that a script accepted the rules.
+    let shown = pc.done(&["gdt", "show-rules"]);
+    pc.done(&["gdt", "adopt-rules", "--table-digest", &text(&shown, &["table_digest"])]);
+    let profile = text(&shown, &["defaults_profile"]);
+    let standard = ["--standards", "std:asme:y14.5:2018", "--dialect", "ASME", "--defaults-profile", &profile];
+    pc.done(&[&["gdt", "set-plan-spec", "--plan", &plan], &standard[..]].concat());
+    assert_eq!(text(&pc.done(&["gdt", "show-rules"]), &["rules_accepted_by"]), "a script");
+
+    // The bottom is off by 1 um in a chequerboard, so its flatness is 2 um.
+    let bottom = grid(|u, v| [u, v, if ((u + v) * 100.0).round() % 2.0 == 0.0 { 1e-6 } else { -1e-6 }]);
+    let faces = [
+        ("A", points(&pc, "bottom", &bottom), ["--direction=0", "--direction=0", "--direction=-1"]),
+        ("B", points(&pc, "front", &grid(|u, v| [u, 0.0, v])), ["--direction=0", "--direction=-1", "--direction=0"]),
+        ("C", points(&pc, "left", &grid(|u, v| [0.0, u, v])), ["--direction=-1", "--direction=0", "--direction=0"]),
+    ];
+    for (label, feature, direction) in &faces {
+        let datum = ["--label", label, "--feature", feature, "--feature-type", "plane"];
+        pc.done(&[&["gdt", "define-datum"], &datum[..], &direction[..]].concat());
+    }
+    // A hole whose axis is 0.03 mm and 0.04 mm off its place: a position of 0.1 mm.
+    let ring = [(0.003, 0.0), (-0.003, 0.0), (0.0, 0.003), (0.0, -0.003), (0.0018, 0.0024), (-0.0018, -0.0024)];
+    let wall: Vec<[f64; 3]> =
+        [0.002, 0.018].iter().flat_map(|z| ring.map(|(x, y)| [0.01003 + x, 0.01004 + y, *z])).collect();
+    let hole = points(&pc, "hole", &wall);
+
+    let make =
+        |body: &str| id(&pc, "char", &["gdt", "create-characteristic", "--plan", &plan, "--characteristic", body]);
+    let flat = make(
+        r#"{"definition":{"designator":"1"},"fcf":{"segments":[{"tolerance":{"text":"0.05","unit":"mm"}}],"symbol":"Flatness"},"kind":{"qif":"Flatness"}}"#,
+    );
+    let datum = |(label, rank): (&str, &str)| {
+        format!(
+            r#"{{"datum":{{"datum":{{"component":"ACTUAL","label":"{label}","material":"NONE"}}}},"precedence":{{"known":"{rank}"}}}}"#
+        )
+    };
+    let datums = [("A", "PRIMARY"), ("B", "SECONDARY"), ("C", "TERTIARY")].map(datum).join(",");
+    let position = make(&format!(
+        r#"{{"definition":{{"designator":"2"}},"fcf":{{"segments":[{{"datums":[{datums}],"material":"NONE","tolerance":{{"text":"0.08","unit":"mm"}},"zone_shape":{{"diametrical":{{}}}}}}],"symbol":"Position"}},"kind":{{"qif":"Position"}}}}"#
+    ));
+
+    let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
+    let of_flat = ["--char", &flat, "--run", &run];
+    let of_position = ["--char", &position, "--run", &run];
+    let measured =
+        pc.done(&[&["check", "eval-flatness", "--points", &faces[0].1, size, "--one-setup"], &of_flat[..]].concat());
+    assert_eq!(text(&measured, &["interpretation"]), "provisional");
+    let place = ["--points", &hole, "--true-position", r#"{"mm":[10,-10,0]}"#];
+    pc.done(&[&["check", "eval-position"], &of_position[..], &place[..]].concat());
+
+    let decide = |of: &[&str]| {
+        let terms = ["--rule", "dr:simple-acceptance@1", "--expanded-uncertainty", r#"{"mm":0.004}"#];
+        let source = ["--coverage-factor", "2", "--basis", "certificate", "--uncertainty-of", "this_value"];
+        let point = ["--point-error", r#"{"mm":0.002}"#, "--point-error-basis", "certificate of the machine"];
+        pc.done(&[&["check", "record-decision"], of, &terms[..], &source[..], &point[..]].concat())
+    };
+    let flat_decision = decide(&of_flat);
+    let position_decision = decide(&of_position);
+    assert_eq!(text(&flat_decision, &["outcome"]), "CONFORMS", "{flat_decision:?}");
+    // Nothing says yet how far the fitted axis can be from the axis that the standard means.
+    assert_eq!(text(&position_decision, &["outcome"]), "NOT_DECIDABLE", "{position_decision:?}");
+
+    let listed = pc.done(&["gdt", "list-results"]);
+    let listed = rows(&listed);
+    let shown: Vec<_> = listed
+        .iter()
+        .map(|r| ["label", "value", "upper", "decision", "rules_accepted_by"].map(|k| text(r, &[k])))
+        .collect();
+    let want = [["1", "0.002", "0.05", "CONFORMS", "a script"], ["2", "0.1", "0.08", "NOT_DECIDABLE", "a script"]];
+    assert_eq!(shown, want.map(|r| r.map(str::to_owned)), "{listed:?}");
+    pc.done(&["journal", "verify-chain"]);
+
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "gdt") {
+        println!("{format}: {shown}");
+    }
+}

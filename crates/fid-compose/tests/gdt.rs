@@ -16,7 +16,7 @@ mod one_state;
 use common::*;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::ProjectRef;
+use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
 use fid_types::CommandId;

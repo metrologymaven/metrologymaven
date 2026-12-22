@@ -8,10 +8,11 @@ use fid_catalog::{
     CatalogEntryRow, CatalogError, CatalogText, DecisionOutcome, EntryStatus, EntryValue, EvaluationBasis,
     EvidenceLabels, Interpretation, RecordStatus, UecClass,
 };
+use fid_journal::promote::{PromoEvent, BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED};
 use fid_journal::{entry::Field, Journal, VerifiedEntry};
 use fid_store::{OpenMode, Store};
 use fid_types::Digest;
-use std::{path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::Path, sync::Arc};
 
 pub(super) struct Approved(pub Arc<Roots>);
 struct Snapshot {
@@ -109,20 +110,30 @@ fn row(v: &V, project_id: Uuid, journal_seq: u64, journal_entry_hash: Digest) ->
         entry_status: EntryStatus::Ok,
     })
 }
-fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogError> {
+/// The changes in `entry`. With `adopted` it is an entry of another branch that a promotion brought into
+/// the working branch, and only its checks and decisions are new to the catalog.
+fn decode(id: Uuid, mut entry: VerifiedEntry, adopted: bool) -> Result<JournalEntry, CatalogError> {
     use fid_journal::entry::HeaderBody;
     let hash = Digest::from_bytes(entry.header.hash.0);
     let outputs = match &entry.header.body {
         HeaderBody::Command(command) => command.outputs.as_slice(),
         _ => &[],
     };
+    // The checks of an agent stay on its branch until that is promoted, and must not replace a result
+    // of the working branch before.
+    let counts = adopted || entry.header.branch == crate::WORKING_BRANCH;
     let mut changes = Vec::new();
     let mut records = Vec::new();
     if let Some(V::Arr(events)) = entry.payload.values.remove(&Field::Events) {
         for event in events {
             let event = Event::from_value(event).map_err(|_| corrupt())?;
             let v = event.body();
-            let next = match event.type_id().as_str() {
+            let kind = event.type_id().as_str();
+            let of_gdt = crate::gdt::is_check(kind) || crate::gdt::is_decision(kind);
+            if (of_gdt && !counts) || (adopted && !of_gdt) {
+                continue;
+            }
+            let next = match kind {
                 "ResultRecordCommitted" | "ResultCommitted" => {
                     let result = row(v, id, entry.header.seq, hash).ok_or_else(corrupt)?;
                     records.push(result.record_id.clone());
@@ -135,13 +146,7 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
                     }
                     continue;
                 }
-                // The checks of an agent stay on its branch, and must not replace a result of the
-                // working branch here either.
-                kind if crate::gdt::is_check(kind)
-                    && (entry.header.branch != crate::WORKING_BRANCH || !crate::gdt::has_record(v)) =>
-                {
-                    continue
-                }
+                kind if crate::gdt::is_check(kind) && !crate::gdt::has_record(v) => continue,
                 kind if crate::gdt::is_check(kind) => {
                     let (result, digest) =
                         crate::gdt::catalog_row(id, v, hash, entry.header.seq, &entry.header.time.utc)
@@ -154,9 +159,6 @@ fn decode(id: Uuid, mut entry: VerifiedEntry) -> Result<JournalEntry, CatalogErr
                     continue;
                 }
                 kind if crate::gdt::is_decision(kind) => {
-                    if entry.header.branch != crate::WORKING_BRANCH {
-                        continue;
-                    }
                     Change::Decided(crate::gdt::decided_on(v, hash).ok_or_else(corrupt)?)
                 }
                 kind @ ("import.results_csv@1" | "import.results_aqdef@1") => {
@@ -220,25 +222,76 @@ impl JournalView for Snapshot {
         if position == 0 || position > self.head {
             return Err(corrupt());
         }
-        let after = if position == 1 {
+        let entry = self.entry(position)?;
+        let hash = Digest::from_bytes(entry.header.hash.0);
+        let mut changes = Vec::new();
+        for position in self.adopted(&entry)? {
+            changes.push(decode(self.id, self.entry(position)?, true)?.change);
+        }
+        changes.push(decode(self.id, entry, false)?.change);
+        Ok(JournalEntry { hash, change: Change::Batch(changes) })
+    }
+}
+impl Snapshot {
+    fn entry(&self, position: u64) -> Result<VerifiedEntry, CatalogError> {
+        let after = if position <= 1 {
             None
         } else {
             let hash = self.hash_at(position - 1).ok_or_else(corrupt)?;
             Some((position - 1, fid_journal::parse_digest(hash.as_str()).ok_or_else(corrupt)?))
         };
-        let mut record = None;
+        let mut found = None;
         Journal::visit_verified_range(
             &self.store,
             RECORD_STREAM,
             after,
             i64::try_from(position).map_err(|_| corrupt())?,
             |entry| {
-                record = Some(decode(self.id, entry)?);
+                found = Some(entry);
                 Ok::<_, CatalogError>(())
             },
         )
         .map_err(|_| corrupt())??;
-        record.ok_or_else(corrupt)
+        found.ok_or_else(corrupt)
+    }
+
+    /// The positions of the entries that `entry` brings into the working branch, if that is a promotion.
+    /// They are on the branch of their agent, and this is the one place where the catalog takes them.
+    fn adopted(&self, entry: &VerifiedEntry) -> Result<Vec<u64>, CatalogError> {
+        let Some(V::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(Vec::new()) };
+        let mut positions = Vec::new();
+        for event in events {
+            let event = Event::from_value(event.clone()).map_err(|_| corrupt())?;
+            let kind = event.type_id().as_str();
+            if ![BRANCH_PROMOTED, PROTECTED_BRANCH_PROMOTED].contains(&kind) {
+                continue;
+            }
+            let PromoEvent::Promoted(promoted) = PromoEvent::from_parts(kind, event.body()).map_err(|_| corrupt())?
+            else {
+                continue;
+            };
+            if promoted.binding.target.as_str() != crate::WORKING_BRANCH {
+                continue;
+            }
+            let path = |head| crate::compose::path_to(&self.store, head).map_err(|_| corrupt());
+            // What the working branch had is in the catalog already.
+            let had = promoted.binding.target_head.map_or(Ok(Vec::new()), path)?;
+            let had: BTreeSet<_> = had.into_iter().collect();
+            for hash in path(promoted.binding.source_head)?.iter().filter(|h| !had.contains(h)) {
+                let position = self
+                    .store
+                    .read(|conn| {
+                        conn.query_row(
+                            "SELECT seq FROM entries WHERE stream=?1 AND hash=?2",
+                            (RECORD_STREAM, hash.as_str()),
+                            |r| r.get::<_, i64>(0),
+                        )
+                    })
+                    .map_err(|_| corrupt())?;
+                positions.push(u64::try_from(position).map_err(|_| corrupt())?);
+            }
+        }
+        Ok(positions)
     }
 }
 
@@ -303,6 +356,7 @@ mod tests {
         let journal = decode(
             Uuid::from_u128(74),
             VerifiedEntry { header: entry.header, payload: entry.payload, decided_at: parent },
+            false,
         )
         .unwrap();
         assert!(

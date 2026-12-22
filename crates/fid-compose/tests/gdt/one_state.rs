@@ -167,24 +167,68 @@ fn an_undone_edit_is_gone() {
     assert_eq!(c.listed(&mut t), ("0.012".to_owned(), vec![], vec![]));
 }
 
-/// An agent writes on a branch of the project that is its own, which needs a client name. The program
-/// has no way to give one yet, so an agent changes nothing, least of all what a person sees.
+/// An assistant does all of it by itself, on a branch of its own: it changes the tolerance, checks and
+/// decides. Nobody else sees that before the branch is promoted. After that everybody does, the catalog
+/// too, and each entry names the assistant.
 #[test]
-fn an_agent_does_not_change_what_a_person_sees() {
+fn an_assistant_works_on_its_branch_and_is_named() {
     let c = case("gdt-one-agent");
-    let mut h = host(plain_host(), PortKind::Mcp, roots("work", "export", &c.base));
+    let roots = || roots("work", "export", &c.base);
+    let mut h = InProcessHost::with_agent(plain_host(), "Claude", roots(), Composition::workspace().unwrap()).unwrap();
     h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
     let mut t = tracker(h.into_transport());
-    let value = json(r#"{"text":"0.050","unit":"mm"}"#);
-    let set = CValue::Arr(vec![obj(&[("path", s("fcf/segments/0/tolerance")), ("value", value)])]);
-    let done = send(&mut t, "gdt.edit_characteristic@1", obj(&[("char", s(&c.char)), ("set", set)]));
-    assert_eq!(done.outcome, Outcome::Failed, "{done:?}");
-    assert!(format!("{done:?}").contains("agent_write_forbidden"), "{done:?}");
+    edit(&mut t, &c.char, "0.050");
+    c.check(&mut t);
+    let stored = ok(&mut t, "check.record_decision@1", &deciding(&c.char, &c.run));
+    assert_eq!(id(&stored, "outcome"), "CONFORMS", "{stored:?}");
+    let results = |t: &mut Track| array(&ok(t, "gdt.list_results@1", &[]), "results");
+    let [own] = results(&mut t).try_into().unwrap();
+    assert_eq!((id(&own, "decision"), id(&own, "rules_accepted_by")), ("CONFORMS".into(), "a person".into()));
+    assert!(array(&own, "marks").contains(&s("one_setup_by_agent")), "{own:?}");
+    assert!(format!("{own:?}").contains("the assistant claude"), "{own:?}");
     drop(t);
+
+    let catalog = || {
+        let host = host(plain_host(), PortKind::Cli, roots()).with_catalog_settings(c.base.join("settings"));
+        tracker(host.into_transport())
+    };
+    let registered = send(&mut catalog(), "stats.register_catalog@1", obj(&[("project", s("root://work/p"))]));
+    assert_eq!(registered.outcome, Outcome::Committed, "{registered:?}");
+    let catalogued = || {
+        assert_eq!(send(&mut catalog(), "stats.reindex_catalog@1", obj(&[])).outcome, Outcome::Committed);
+        array(&done(send(&mut catalog(), "stats.query_results@1", obj(&[]))), "entries")
+    };
     for person in [true, false] {
         let mut t = open(&c.base, person);
         assert_eq!(c.listed(&mut t), ("0.012".to_owned(), vec![], vec![]), "person: {person}");
+        assert_eq!(results(&mut t), vec![]);
     }
+    assert_eq!(catalogued(), vec![]);
+
+    let mut t = open(&c.base, true);
+    let branch = "agent/claude/1";
+    let diff = ok(&mut t, "journal.diff_branch@1", &[("source", s(branch)), ("target", s("main"))]);
+    let binding = [
+        ("source", s(branch)),
+        ("target", s("main")),
+        ("source_head", member(&diff, &["source", "head"])),
+        ("target_head", member(&diff, &["target", "head"])),
+        ("diff", s(&fid_canon::digest(&diff).unwrap().to_string())),
+    ];
+    ok(&mut t, "journal.promote_branch@1", &binding);
+    let (tolerance, changes, _) = c.listed(&mut t);
+    assert_eq!((tolerance.as_str(), id(&changes[0], "who")), ("0.050", "the assistant claude".to_owned()));
+    assert_eq!(id(&changes[0], "note"), "the tolerance is wider than before: changed by the assistant claude");
+    assert_eq!(results(&mut t), std::slice::from_ref(&own));
+    // Another check on the working branch replaces that of the assistant, in the catalog too.
+    edit(&mut t, &c.char, "0.040");
+    c.check(&mut t);
+    drop(t);
+    let entries = catalogued();
+    let status: Vec<_> =
+        entries.iter().map(|e| (id(e, "record_id") == id(&own, "id"), id(e, "record_status"))).collect();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(status.contains(&(true, "superseded".into())) && status.contains(&(false, "active".into())), "{status:?}");
 }
 
 /// The surface is twisted by 10 um. It is decided with 12 um, and after a program made it 8 um the

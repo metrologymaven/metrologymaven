@@ -8,6 +8,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "first_report/gdt.rs"]
+mod gdt;
 
 use common::{journal_headers, new_project, temp_dir, text_at};
 use fid_canon::CValue;
