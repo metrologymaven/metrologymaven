@@ -50,6 +50,8 @@ pub struct Legend {
     pub palette: String,
     pub field: Digest,
     pub spec: Digest,
+    /// What is doubtful about the values as a whole, such as a rough alignment. Drawn below the title.
+    pub notes: Vec<String>,
 }
 
 fn rgb(hex: &str) -> Result<[u8; 3], Error> {
@@ -130,6 +132,7 @@ impl Legend {
             palette: format!("{}@{}", input.palette.id, input.palette.version),
             field,
             spec: spec.digest(),
+            notes: Vec::new(),
         })
     }
 
@@ -149,7 +152,7 @@ impl Legend {
                 ]))
             })
             .collect();
-        V::Obj(BTreeMap::from([
+        let mut out = BTreeMap::from([
             ("colormap".into(), text(self.spec.as_str())),
             ("field".into(), text(self.field.as_str())),
             ("no_data".into(), V::Str(self.no_data.to_string())),
@@ -157,7 +160,11 @@ impl Legend {
             ("palette".into(), text(&self.palette)),
             ("rows".into(), V::Arr(rows)),
             ("unit".into(), text(&self.unit)),
-        ]))
+        ]);
+        if !self.notes.is_empty() {
+            out.insert("notes".into(), V::Arr(self.notes.iter().map(|n| text(n)).collect()));
+        }
+        V::Obj(out)
     }
     /// SHA-256 of the canonical content.
     pub fn digest(&self) -> Result<Digest, Error> {
@@ -172,6 +179,11 @@ pub const NO_DATA: [u8; 3] = [0x6E, 0x74, 0x7C];
 const PANEL: [u8; 3] = [0x20, 0x28, 0x31];
 const TEXT: [u8; 3] = [0xF2, 0xF5, 0xF8];
 const QUIET: [u8; 3] = [0xB6, 0xC0, 0xCB];
+/// Notes stand out from the rest of the text; no palette has this yellow.
+const NOTE: [u8; 3] = [0xFF, 0xD2, 0x4A];
+const NOTE_LOOK: Look = Look { colour: NOTE, strong: true, right: false };
+/// The height of a line of notes in units of the text height.
+const NOTE_STEP: f64 = 1.45;
 /// Width and margin of the panel in units of its text height.
 const WIDTH: f64 = 16.5;
 const MARGIN: f64 = 1.2;
@@ -257,14 +269,58 @@ pub fn reserved_px(view: &ViewState) -> f64 {
     text_px(view) * (WIDTH + MARGIN)
 }
 
-/// A panel at the left edge, centred in height: title, one row per band, points without a value
+/// The notes as lines that fit into a panel of `width`: broken between words, never cut.
+fn lines(notes: &[String], pen: &Pen, size: f64, width: f64) -> Result<Vec<String>, Error> {
+    let mut out: Vec<String> = Vec::new();
+    for note in notes {
+        let mut line = String::new();
+        for word in note.split_whitespace() {
+            let longer = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if line.is_empty() || pen.width(&longer, size, true)? <= width {
+                line = longer;
+            } else {
+                out.push(std::mem::replace(&mut line, word.to_owned()));
+            }
+        }
+        out.push(line);
+    }
+    Ok(out)
+}
+/// Width that the text of a panel has.
+fn inner_width(size: f64) -> f64 {
+    size * (WIDTH - 1.8)
+}
+
+/// Only the notes, at the lower left: for a picture that has colours but no legend.
+pub fn draw_notes(
+    notes: &[String],
+    pen: &Pen,
+    view: &ViewState,
+    entity: Uuid,
+    ids: &mut IdTable,
+) -> Result<Mesh, Error> {
+    let size = text_px(view);
+    let list = lines(notes, pen, size, inner_width(size))?;
+    let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
+    let height = size * (NOTE_STEP * list.len() as f64 + 1.);
+    let (left, top) = (size * MARGIN, f64::from(view.viewport.height_px) - height - size * MARGIN);
+    panel.rect([left, top, size * WIDTH, height], linear(PANEL));
+    panel.raise();
+    for (i, line) in list.iter().enumerate() {
+        pen.write(&mut panel, line, [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)], size, NOTE_LOOK)?;
+    }
+    Ok(panel.into_mesh())
+}
+
+/// A panel at the left edge, centred in height: title, notes, one row per band, points without a value
 /// and the digests that tie it to the result.
 pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
     let size = text_px(view);
     let step = size * 1.75;
     let small = size * 0.78;
     let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-    let height = size * 5.4 + step * (legend.rows.len() + 1) as f64 + small * 5.4;
+    let notes = lines(&legend.notes, pen, size, inner_width(size))?;
+    let height = size * (5.4 + NOTE_STEP * notes.len() as f64) + step * (legend.rows.len() + 1) as f64 + small * 5.4;
     let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
     let right = left + size * (WIDTH - 0.9);
     panel.rect([left, top, size * WIDTH, height], linear(PANEL));
@@ -273,6 +329,10 @@ pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mu
     let mut y = top + size * 1.8;
     let title = format!("Deviation ({})", legend.unit);
     pen.write(&mut panel, &title, [inner, y], size * 1.2, Look { strong: true, ..PLAIN })?;
+    for line in &notes {
+        y += size * NOTE_STEP;
+        pen.write(&mut panel, line, [inner, y], size, NOTE_LOOK)?;
+    }
     y += size * 1.8;
     let quiet = Look { colour: QUIET, ..PLAIN };
     pen.write(&mut panel, "Band", [inner, y], small, quiet)?;

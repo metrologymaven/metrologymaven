@@ -519,6 +519,32 @@ fn import(base: &Path, name: &str) -> String {
     id
 }
 
+/// The coloured field of the scan against the nominal in `alignment`: element, digest and the parameters.
+fn field_in(base: &Path, (scan, nominal): (&str, &str), alignment: &str, reach: f64) -> (String, String, V) {
+    let compare = obj(&[
+        ("actual", text(scan)),
+        ("nominal", text(nominal)),
+        ("alignment", text(alignment)),
+        ("method", text("shortest")),
+        ("max_distance", n(reach)),
+        ("max_angle", n(1.)),
+    ]);
+    let compared = done(base, "compare.surface_cad@1", compare.clone());
+    let V::Obj(o) = &compared else { panic!() };
+    let V::Arr(outputs) = &o["outputs"] else { panic!() };
+    let field = text_at(&outputs[0], &["element"]).unwrap();
+    let edges = ["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec();
+    let spec = obj(&[
+        ("mode", text("stepped")),
+        ("edges_m", V::Arr(edges)),
+        ("display_unit", text("mm")),
+        ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
+        ("out_of_range", text("clamp_hatch")),
+    ]);
+    done(base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", spec)]));
+    (field, text_at(&outputs[0], &["digest"]).unwrap(), compare)
+}
+
 /// Two files, compared where the scan lies in its file and after a best fit: the nominal and the
 /// scan, then element and digest of three fields. The last has the pose of the second, but no value
 /// where the scan is more than 0.1 mm off.
@@ -544,34 +570,14 @@ fn compared(base: &Path) -> (String, String, [(String, String); 3]) {
     ]);
     let as_it_lies = text_at(&done(base, "align.set_matrix@1", as_it_lies), &["alignment"]).unwrap();
     let fields = [(as_it_lies, 0.002), (fitted.clone(), 0.002), (fitted, 0.0001)].map(|(alignment, reach)| {
-        let compare = obj(&[
-            ("actual", text(&scan)),
-            ("nominal", text(&nominal)),
-            ("alignment", text(&alignment)),
-            ("method", text("shortest")),
-            ("max_distance", n(reach)),
-            ("max_angle", n(1.)),
-        ]);
-        let compared = done(base, "compare.surface_cad@1", compare.clone());
-        let V::Obj(o) = &compared else { panic!() };
-        let V::Arr(outputs) = &o["outputs"] else { panic!() };
-        let field = text_at(&outputs[0], &["element"]).unwrap();
-        let edges = ["-0.0005", "-0.0001", "0.0001", "0.0005"].map(text).to_vec();
-        let spec = obj(&[
-            ("mode", text("stepped")),
-            ("edges_m", V::Arr(edges)),
-            ("display_unit", text("mm")),
-            ("palette", obj(&[("id", text("pal.step.cvd")), ("version", n(1.))])),
-            ("out_of_range", text("clamp_hatch")),
-        ]);
-        done(base, "view.set_colormap@1", obj(&[("field", text(&field)), ("spec", spec)]));
+        let (field, digest, compare) = field_in(base, (&scan, &nominal), &alignment, reach);
         // An element that is not an alignment is refused as one.
         let mut wrong = compare;
         if let V::Obj(o) = &mut wrong {
             o.insert("alignment".into(), text(&nominal));
         }
         assert_eq!(send(&mut files(base), "compare.surface_cad@1", wrong).outcome, Outcome::Failed);
-        (field, text_at(&outputs[0], &["digest"]).unwrap())
+        (field, digest)
     });
     (nominal, scan, fields)
 }
@@ -657,6 +663,152 @@ fn the_committed_results_are_drawn_each_with_its_own_legend() {
     // From above, up is +y and right is +x.
     assert!(mean(&high, |i| i % 320) > mean(&fine, |i| i % 320) + 20);
     assert!(mean(&high, |i| i / 320) + 20 < mean(&fine, |i| i / 320));
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+fn alignment_of(base: &Path, field: &str) -> String {
+    let e =
+        send(&mut files(base), "compare.surface_bin@1", obj(&[("field", text(field)), ("bands", V::Arr(vec![n(0.)]))]));
+    text_at(&e.result.unwrap(), &["alignment", "alignment"]).unwrap()
+}
+fn picture(field: Option<&str>, legend: bool) -> V {
+    let mut p = vec![
+        ("view", text("fit:top")),
+        ("width", n(640.)),
+        ("height", n(360.)),
+        ("background", text("solid:#000000")),
+        ("overlays", obj(&[("legend", V::Bool(legend))])),
+    ];
+    p.extend(field.map(|f| ("field", text(f))));
+    obj(&p)
+}
+
+/// Without its alignment nothing says where the points of a field belong, so there is no picture of it.
+/// Refused before anything is drawn, so this needs no adapter.
+#[test]
+fn a_field_whose_alignment_is_deleted_is_not_drawn() {
+    let base = temp_dir("capture-deleted");
+    let dir = new_project(&base);
+    let (_, _, [_, (field, _), (other, _)]) = compared(&base);
+    let fitted = alignment_of(&base, &field);
+    done(&base, "align.delete_alignment@1", obj(&[("alignment", text(&fitted)), ("mode", text("re_parent"))]));
+    let before = journal_headers(&dir).len();
+    let fields = V::Arr(vec![text(&field), text(&other)]);
+    for (command, params) in [
+        (SHOT, picture(Some(&field), true)),
+        (SHOT, picture(Some(&field), false)),
+        (RENDER, turntable(2., &[("fields", fields)])),
+    ] {
+        let e = send(&mut files(&base), command, params);
+        assert_eq!(e.outcome, Outcome::Failed, "{e:?}");
+        assert!(format!("{e:?}").contains("alignment_deleted"), "{e:?}");
+    }
+    assert_eq!(journal_headers(&dir).len(), before);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn a_doubtful_alignment_is_said_in_the_picture_and_the_manifest() {
+    let base = temp_dir("capture-doubt");
+    let dir = new_project(&base);
+    let (nominal, scan, [(typed, _), (fine, _), (narrow, _)]) = compared(&base);
+    let both = (scan.as_str(), nominal.as_str());
+    let pair = |p: [f64; 3]| {
+        let at = |moved: [f64; 3]| V::Arr((0..3).map(|k| n(p[k] + moved[k])).collect());
+        obj(&[("measured", at([0.0004, -0.0006, 0.0003])), ("reference", at([0.; 3]))])
+    };
+    let pairs = [[0.; 3], [0.04, 0., 0.], [0., 0.04, 0.], [0., 0., -0.01]].map(pair).to_vec();
+    let quick = obj(&[("pairs", V::Arr(pairs)), ("preset", text("quick"))]);
+    let quick = text_at(&done(&base, "align.run_pick_pairs@1", quick), &["alignment"]).unwrap();
+    let rough = field_in(&base, both, &quick, 0.002).0;
+    let raw = field_in(&base, both, "none", 0.002).0;
+
+    // What the picture says is what the manifest says, with the legend and without it.
+    let said = |field: &str| -> Vec<String> {
+        let words = |v: &V| -> Vec<String> {
+            let V::Arr(list) = v else { panic!("{v:?}") };
+            list.iter().map(|v| text_at(v, &[]).unwrap()).collect()
+        };
+        let mut notes = vec![];
+        for legend in [true, false] {
+            let e = send(&mut files(&base), SHOT, picture(Some(field), legend));
+            assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+            let result = e.result.unwrap();
+            let of = |key: &str| object(&dir, &text_at(&result, &[key]).unwrap());
+            let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
+            if legend {
+                let V::Obj(shown) = &m["legend"] else { panic!() };
+                notes = shown.get("notes").map(words).unwrap_or_default();
+            }
+            let mut reader = png::Decoder::new(std::io::Cursor::new(of("image_digest"))).read_info().unwrap();
+            let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+            reader.next_frame(&mut rgba).unwrap();
+            let yellow = rgba.chunks_exact(4).filter(|p| p[..3] == [0xFF, 0xD2, 0x4A]).count();
+            assert_eq!(yellow > 40, !notes.is_empty(), "{yellow} pixels for {notes:?}, legend {legend}");
+            let V::Obj(on) = &m["alignment"] else { panic!() };
+            assert!(notes.len() >= words(&on["warnings"]).len());
+        }
+        notes
+    };
+    assert_eq!(said(&fine), [""; 0], "a best fit of this scan raises no question");
+    assert_eq!(said(&typed), ["alignment from typed numbers"]);
+    assert_eq!(said(&raw), ["not aligned"]);
+    assert_eq!(said(&rough), ["rough alignment", "alignment from typed numbers"]);
+    // The alignment moves after the comparison.
+    let (below, parent) = (alignment_of(&base, &fine), alignment_of(&base, &typed));
+    done(&base, "align.set_parent@1", obj(&[("alignment", text(&below)), ("parent", text(&parent))]));
+    assert_eq!(said(&fine), ["alignment outdated"]);
+    // Without a field, the picture has the colours that the viewport chose, and says whose they are.
+    let e = send(&mut files(&base), SHOT, picture(None, false));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    let V::Obj(m) =
+        fid_canon::parse(&object(&dir, &text_at(&e.result.unwrap(), &["manifest_digest"]).unwrap())).unwrap()
+    else {
+        panic!()
+    };
+    let V::Obj(on) = &m["alignments"] else { panic!() };
+    assert_eq!(on.keys().collect::<Vec<_>>(), [[&typed, &fine, &rough, &raw, &narrow].into_iter().max().unwrap()]);
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+/// Whoever reads a value off the picture compares a colour on the part with a colour of the legend.
+/// So on faces at any angle to the light, every band, the open ends and the points without a value
+/// have exactly the colour of their legend row. A shaded colour is a different one.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored. Fails until the unshaded colours of the viewer are merged"]
+fn the_part_has_exactly_the_colours_of_the_legend() {
+    let base = temp_dir("capture-colours");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    // Six strips: one for each band, and one too far away to have a value.
+    let strips = [-0.0008, -0.0003, 0., 0.0003, 0.0008, 0.0015];
+    corner(&base.join("in/scan.3mf"), 25, |x, _| strips[((x / 0.04 * 6.) as usize).min(5)], [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.001).0;
+    for view in ["top", "isometric"] {
+        let mut params = picture(Some(&field), true);
+        let V::Obj(p) = &mut params else { panic!() };
+        p.insert("view".into(), text(&format!("fit:{view}")));
+        let e = send(&mut files(&base), SHOT, params);
+        assert_eq!(e.outcome, Outcome::Committed, "{view}: {e:?}");
+        let result = e.result.unwrap();
+        let of = |key: &str| object(&dir, &text_at(&result, &[key]).unwrap());
+        let V::Obj(m) = fid_canon::parse(&of("manifest_digest")).unwrap() else { panic!() };
+        let V::Arr(rows) = m["legend"].clone().into_rows() else { panic!() };
+        let mut colours: Vec<_> = rows.iter().map(|r| text_at(r, &["colour"]).unwrap()).collect();
+        colours.push(text_at(&m["legend"], &["no_data_colour"]).unwrap());
+        let mut reader = png::Decoder::new(std::io::Cursor::new(of("image_digest"))).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgba).unwrap();
+        for hex in colours {
+            let c = u32::from_str_radix(&hex[1..], 16).unwrap().to_be_bytes();
+            // Right of the legend, so on the part.
+            let on_part = rgba.chunks_exact(4).enumerate().filter(|(i, p)| i % 640 > 300 && p[..3] == c[1..]).count();
+            assert!(on_part > 200, "{view}: {hex} covers {on_part} pixels of the part");
+        }
+    }
     std::fs::remove_dir_all(base).unwrap();
 }
 

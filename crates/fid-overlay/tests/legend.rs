@@ -15,7 +15,10 @@ use fid_scan_cmp::{
 };
 use fid_types::Digest;
 use fid_uuid::Uuid;
-use fid_view_state::{draw::Scene, state::default_view_state};
+use fid_view_state::{
+    draw::{cross, dot, sub, unit, Scene},
+    state::default_view_state,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const FIVE: &str = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
@@ -118,4 +121,41 @@ fn text_that_a_font_lacks_is_an_error_not_a_gap() {
     assert_eq!(pen.width("\u{4e2d}", 20., false), Err(Error::Font));
     let (plain, strong) = (pen.width("0.05", 20., false).unwrap(), pen.width("0.05", 20., true).unwrap());
     assert!(plain > 20. && strong > 20. && plain < 60.);
+}
+
+/// Notes widen nothing: a long one takes more lines. They are part of what the digest covers.
+#[test]
+fn notes_are_broken_into_lines_and_belong_to_the_content() {
+    let (spec, catalogue) = map(FIVE);
+    let mut l = Legend::new(&spec, &catalogue, &bins(&spec, FIELD), FIELD).unwrap();
+    let plain = l.digest().unwrap();
+    l.notes = vec!["rough alignment".into(), "alignment that a warning with a very long name is about".into()];
+    assert_ne!(l.digest().unwrap(), plain);
+    let pen = Pen::new().unwrap();
+    let mut view = default_view_state(640, 360);
+    view.camera.eye_m = [0.3, -0.4, 0.2];
+    view.camera.target_m = [0.; 3];
+    let size = legend::text_px(&view);
+    let room = legend::reserved_px(&view);
+    let entity = Uuid::from_u128(9);
+    let full = legend::draw(&l, &pen, &view, entity, &mut IdTable::new()).unwrap();
+    let short = legend::draw_notes(&l.notes, &pen, &view, entity, &mut IdTable::new()).unwrap();
+    assert!(pen.width(&l.notes[1], size, true).unwrap() > room, "one line would not fit");
+    // The picture plane from left to right: no corner lies beyond the room that is kept free.
+    let c = &view.camera;
+    let toward = sub(c.target_m, c.eye_m);
+    let right = unit(cross(toward, c.up));
+    let across = |m: &fid_view_state::draw::Mesh| {
+        let at = m.vertices.iter().map(|v| {
+            let d = sub(v.position, c.eye_m);
+            dot(d, right) / dot(d, unit(toward))
+        });
+        at.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)))
+    };
+    let l2 = Legend { notes: vec![], ..l.clone() };
+    let without = across(&legend::draw(&l2, &pen, &view, entity, &mut IdTable::new()).unwrap());
+    for mesh in [&full, &short] {
+        let (a, b) = across(mesh);
+        assert!((a - without.0).abs() < 1e-9 && (b - without.1).abs() < 1e-9, "{a} {b} {without:?}");
+    }
 }

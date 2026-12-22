@@ -6,9 +6,11 @@
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
 mod export;
+mod placed;
 pub(crate) mod session;
 mod still;
 use crate::{
+    inspection::align::Poses,
     scan::{Host, Snapshot},
     sources::ProjectParts,
     views::{self, interactive::Interactive},
@@ -34,7 +36,7 @@ use fid_capture_video::{
     pipe::{Finished, FrameMeta, SegmentWriter, Source, FORMAT as SEGMENT_FORMAT},
 };
 use fid_geo_cmd::scan_def::{obj, text};
-use fid_geo_frame::{Rigid, Transform};
+use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
     cmap::spec::{self, Catalogue, Mode, Resolution},
@@ -59,6 +61,7 @@ use fid_view_defs::capture::{
     ATTACH_SEGMENT, ATTACH_TRACK, EXPORT_MEDIA, GET_RECORDING_STATUS, RENDER_ANIMATION, START_RECORDING,
     STOP_RECORDING, TAKE_SCREENSHOT, VERIFY_MEDIA,
 };
+use placed::{Placed, DELETED};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -167,6 +170,8 @@ struct Subject {
     ids: IdTable,
     colormap: Option<Digest>,
     legend: Option<(Legend, Pen)>,
+    /// What the picture has to say when it has no legend.
+    notes: Option<(Vec<String>, Pen)>,
     about: BTreeMap<String, V>,
 }
 
@@ -197,22 +202,53 @@ impl Subject {
         Ok(())
     }
 
-    /// Adds the legend as this view shows it, on top of everything drawn so far.
+    /// Adds the legend or the notes as this view shows them, on top of everything drawn so far.
     fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
         if let Some((legend, pen)) = &self.legend {
             let mesh = legend::draw(legend, pen, view, LEGEND_ID, &mut self.ids)?;
+            self.scene.meshes.push(mesh);
+        }
+        if let Some((notes, pen)) = &self.notes {
+            let mesh = legend::draw_notes(notes, pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
         Ok(())
     }
 }
 
+/// The one place where a capture gets the colour of a band, from the rows that the legend draws, so
+/// the two cannot differ.
+struct BandColours {
+    /// Lowest band first.
+    bands: Vec<Rgb>,
+    no_data: Rgb,
+}
+impl BandColours {
+    fn of(legend: &Legend) -> Self {
+        // The rows are highest band first.
+        let bands = legend.rows.iter().rev().map(|r| legend::linear(r.colour)).collect();
+        Self { bands, no_data: legend::linear(legend.no_data_colour) }
+    }
+    fn at(&self, bin: u16) -> Option<Rgb> {
+        if bin == NO_DATA {
+            Some(self.no_data)
+        } else {
+            self.bands.get(usize::from(bin)).copied()
+        }
+    }
+}
+
 /// The actual geometry of a deviation field, placed by the alignment of the comparison and
 /// coloured by its committed colour map. Every spot of a mesh has the band of the nearest of the
 /// three measured points of its triangle, so no colour is shown that no point has.
-fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx) -> Result<Subject, Refusal> {
+fn field_subject(
+    id: Uuid,
+    with_legend: bool,
+    state: &Snapshot,
+    placed: Placed,
+    ctx: &HandlerCtx,
+) -> Result<Subject, Refusal> {
     let refuse = |s: &str| Refusal(missing(s));
-    let id = Uuid::parse(id).map_err(|_| Refusal(bad("unknown_field")))?;
     let Some(Element::Field { actual, field }) = state.project.elements.get(&id) else {
         return Err(refuse("unknown_field"));
     };
@@ -228,16 +264,10 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
         .project
         .compare_surface_bin(id, field.digest(), &bands, None, &|| ctx.cancel().is_cancelled())
         .map_err(|e| refuse(e.code()))?;
-    let legend = Legend::new(map, &catalogue, &binned, field.digest())?;
-    // The rows are highest band first.
-    let colours: Vec<Rgb> = legend.rows.iter().rev().map(|r| legend::linear(r.colour)).collect();
-    let none = legend::linear(legend.no_data_colour);
-    let colour = |bin: u16| if bin == NO_DATA { Some(none) } else { colours.get(usize::from(bin)).copied() };
-    let pose = Uuid::parse(&field.provenance().alignment_id)
-        .ok()
-        .and_then(|k| state.project.elements.get(&k))
-        .map_or(Rigid::IDENTITY, |e| if let Element::Alignment { pose, .. } = e { *pose } else { Rigid::IDENTITY });
-    let place = |p: Point| Transform::Rigid(pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
+    let mut legend = Legend::new(map, &catalogue, &binned, field.digest())?;
+    let colours = BandColours::of(&legend);
+    let colour = |bin| colours.at(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"));
+    let place = |p: Point| Transform::Rigid(placed.pose).apply_point(&p).map_err(|_| refuse("InvalidGeometry"));
 
     let mut ids = IdTable::new();
     let rid = ids.register(Some(Identity::Entity(*actual))).map_err(|_| refuse("TooManyEntities"))?.get();
@@ -270,7 +300,7 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
             let mut face = |bin: u16, shown: [Vertex; 3]| {
                 let first = narrow(vertices.len() as u64)?;
                 vertices.extend(shown);
-                let colour = colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?;
+                let colour = colour(bin)?;
                 triangles.push(Triangle { id: [rid, sub_id], corners: [first, first + 1, first + 2], colour });
                 Ok::<_, Refusal>(())
             };
@@ -301,7 +331,7 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
             sprites.push(Sprite {
                 id: [rid, narrow(i as u64)?],
                 position: place(cloud.data.point(i as u64).ok_or_else(|| refuse("InvalidGeometry"))?)?,
-                colour: colour(bin).ok_or_else(|| refuse("scan.cmp.bad_band_set"))?,
+                colour: colour(bin)?,
                 size_px: 5,
             });
         }
@@ -312,15 +342,21 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
         ("field_digest".to_owned(), text(field.digest().as_str())),
         ("colormap_digest".to_owned(), text(map.digest().as_str())),
         ("band_set_digest".to_owned(), text(binned.band_set_digest.as_str())),
+        ("alignment".to_owned(), placed.record),
     ]);
+    let mut notes = None;
     let legend = if with_legend {
+        legend.notes = placed.notes;
         about.insert("legend".into(), legend.to_value());
         about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         Some((legend, Pen::new()?))
     } else {
+        if !placed.notes.is_empty() {
+            notes = Some((placed.notes, Pen::new()?));
+        }
         None
     };
-    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, about })
+    Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about })
 }
 
 /// What every command that draws needs.
@@ -331,6 +367,7 @@ struct Shared {
     ids: SharedSource,
     policy: RecordingPolicy,
     encoder: Option<VideoEncoder>,
+    poses: Poses,
 }
 /// Makes the video encoder of this host. The workspace has none of its own (D-073).
 pub type VideoEncoder = fn() -> Box<dyn SegmentEncoder>;
@@ -343,6 +380,7 @@ impl Shared {
             ids: Arc::clone(&parts.ids),
             policy: parts.free.capture_policy,
             encoder: parts.free.video_encoder,
+            poses: Poses::of(parts),
         }
     }
 
@@ -360,14 +398,26 @@ impl Shared {
         if let Some(field) = field {
             let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
             let snapshot = host.snapshot(state, ctx.cancel())?;
-            return Ok(field_subject(field, with_legend, &snapshot, ctx)?);
+            let field = Uuid::parse(field).map_err(|_| bad("unknown_field"))?;
+            let placed = placed::of(field, &snapshot, &self.poses, state, ctx)?.ok_or_else(|| missing(DELETED))?;
+            return Ok(field_subject(field, with_legend, &snapshot, placed, ctx)?);
         }
         if with_legend {
             return Err(bad("legend needs field").into());
         }
         let (targets, colours) = self.viewer.targets(state, ctx, None)?;
         let (scene, ids) = views::interactive::scene(&targets, &colours)?;
-        Ok(Subject { scene, ids, colormap: None, legend: None, about: BTreeMap::new() })
+        let mut about = BTreeMap::new();
+        let mut notes = None;
+        if let (Some(host), false) = (&self.scan, colours.is_empty()) {
+            let snapshot = host.snapshot(state, ctx.cancel())?;
+            let (said, records) = placed::of_all(&snapshot, &self.poses, state, ctx)?;
+            about.insert("alignments".to_owned(), records);
+            if !said.is_empty() {
+                notes = Some((said, Pen::new().map_err(Refusal::from)?));
+            }
+        }
+        Ok(Subject { scene, ids, colormap: None, legend: None, notes, about })
     }
 
     /// A viewport, a saved view, or `fit:<standard view>`: everything shown fills the part of the
