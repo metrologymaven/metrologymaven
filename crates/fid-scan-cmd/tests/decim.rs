@@ -305,6 +305,37 @@ fn what_a_target_takes_away_is_reported() {
     }
 }
 
+/// The bound holds between the vertices too, on noisy plates with a rim and at every step of thinning.
+#[test]
+fn the_bound_holds_for_places_inside_triangles() {
+    // A fixed scatter of -1 to 1.
+    let scatter = |x: f64, y: f64| {
+        let k = (x * 2e3).round() as u64 * 41 + (y * 2e3).round() as u64;
+        (k.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f64 / (1u64 << 23) as f64 - 1.
+    };
+    let wave = |x: f64, y: f64| 0.0003 * (x / 0.002).sin() * (y / 0.003).cos();
+    for (noise, lean, limit) in [
+        (0., 0., "--max-deviation 0.01mm"),
+        (5e-6, 0.3, "--max-deviation 0.01mm"),
+        (5e-6, 0.3, "--target 200"),
+        (3e-5, 0., "--max-deviation 0.05mm"),
+        (3e-5, 1.2, "--target 40"),
+        (2e-4, 0.3, "--target 400"),
+    ] {
+        let part = plate(|x, y| wave(x, y) + noise * scatter(x, y) + lean * x);
+        let mut p = with(part);
+        let (made, report) = cli(&mut p, &format!("mesh thin --mesh {} {limit}", id(1))).unwrap();
+        let thin = shape(&p, made[0]);
+        // Refining puts vertices onto the input surface and moves none.
+        let fine = cli(&mut p, &format!("mesh refine --mesh {} --max-edge 0.1mm", id(1))).unwrap().0[0];
+        let (back, bound) = (farthest(&shape(&p, fine), &thin), num(field(&report, "max_surface_distance")));
+        println!("{noise} {lean} {limit}: {back} {bound}");
+        assert!(back > 0. && back <= bound + 1e-12, "{noise} {lean} {limit}: {back} {bound}");
+        // It is a bound: up to 3.4 times the true distance on these plates.
+        assert!(bound < 4. * back, "{noise} {lean} {limit}: {back} {bound}");
+    }
+}
+
 /// A flat plate cut fine: every collapse costs the same, and still no vertex may gather all the others.
 #[test]
 fn a_fine_flat_plate_is_thinned_soon() {

@@ -35,11 +35,37 @@ pub fn nearest_facing(
     n: Option<V>,
     reach: f64,
 ) -> Result<Option<Nearest>> {
-    let failed = |code| MeshOpError::Op { code };
-    let query = MeshQuery { max_distance: None, subset: None };
-    let MeshProjection::Hit(h) = surface.closest(q, &query).map_err(|e| failed(e.code()))? else { return Ok(None) };
-    let first = Nearest { tri: h.tri, foot: h.foot, dist: h.dist, feature: h.feature, facing: true };
+    let Some(first) = nearest(surface, q)? else { return Ok(None) };
     let Some(n) = n else { return Ok(Some(first)) };
+    facing_from(first, surface, bvh, q, n, reach).map(Some)
+}
+
+/// The triangle nearest to `q`, whichever way it faces. `None` for a surface without triangles.
+///
+/// # Errors
+///
+/// What the projection refuses.
+pub fn nearest(surface: &MeshTarget<'_>, q: V) -> Result<Option<Nearest>> {
+    let query = MeshQuery { max_distance: None, subset: None };
+    let hit = surface.closest(q, &query).map_err(|e| MeshOpError::Op { code: e.code() })?;
+    let MeshProjection::Hit(h) = hit else { return Ok(None) };
+    Ok(Some(Nearest { tri: h.tri, foot: h.foot, dist: h.dist, feature: h.feature, facing: true }))
+}
+
+/// [`nearest_facing`] when the nearest triangle of all, `first`, is known.
+///
+/// # Errors
+///
+/// What the projection refuses.
+pub fn facing_from(
+    first: Nearest,
+    surface: &MeshTarget<'_>,
+    bvh: &PrimitiveBvh,
+    q: V,
+    n: V,
+    reach: f64,
+) -> Result<Nearest> {
+    let failed = |code| MeshOpError::Op { code };
     let long = norm(n)?;
     let mesh = surface.mesh();
     let faces = |t: u64| -> Result<bool> {
@@ -47,10 +73,10 @@ pub fn nearest_facing(
         let m = cross(sub(b, a), sub(c, a));
         Ok(dot(m, n) >= OTHER * norm(m)? * long)
     };
-    if faces(h.tri)? {
-        return Ok(Some(first));
+    if faces(first.tri)? {
+        return Ok(first);
     }
-    let mut r = if h.dist > reach / 256. { h.dist } else { reach / 256. };
+    let mut r = if first.dist > reach / 256. { first.dist } else { reach / 256. };
     while r <= reach {
         r *= 2.;
         let mut best: Option<Nearest> = None;
@@ -65,9 +91,9 @@ pub fn nearest_facing(
                 best = Some(Nearest { tri: t, foot: f.foot, dist, feature: f.feature, facing: true });
             }
         }
-        if best.is_some() {
+        if let Some(best) = best {
             return Ok(best);
         }
     }
-    Ok(Some(Nearest { facing: false, ..first }))
+    Ok(Nearest { facing: false, ..first })
 }
