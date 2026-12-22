@@ -38,11 +38,12 @@ Stores the transcribed results of one imported file as one table instead of one 
 ## Requirements
 
 - **REQ-IO.RES.TRANS.TABLE-001** For every transcription, the table written from it shall give back the same results in the same order, each with the same canonical bytes as before.
-- **REQ-IO.RES.TRANS.TABLE-002** The ID of a result shall not be stored but derived from the digest of the file, the characteristic, the part and the occurrence, with the same inputs as `IO.RES.TRANS.MODEL`, so that it is the same ID as in a project made before.
-- **REQ-IO.RES.TRANS.TABLE-003** The table shall write a member once if it is the same in all rows, and each different text of a member once if it repeats.
+- **REQ-IO.RES.TRANS.TABLE-002** The ID of a result shall not be stored but derived from the namespace of the project, the digest of the file, the characteristic, the part and the occurrence, with the same inputs as `IO.RES.TRANS.MODEL`, so that it is the ID that the import gave.
+- **REQ-IO.RES.TRANS.TABLE-003** The table shall write a member once if it is the same in all rows, by its first value if it counts up by one from row to row, and each different text of a member once if that is shorter.
 - **REQ-IO.RES.TRANS.TABLE-004** Numbers of the source shall stay as written, never as binary numbers.
-- **REQ-IO.RES.TRANS.TABLE-005** When a table is read, the reader shall refuse it if a column has another length than the table has rows, an index points at no text, a member is unknown, two rows have the same ID, or it is not in the canonical form that the writer gives for its rows.
+- **REQ-IO.RES.TRANS.TABLE-005** When a table is read, the reader shall refuse it if a column has another length than the table has rows, an index points at no text, a text is not used, a member is unknown or missing, two rows have the same characteristic, part and occurrence, or a column does not have the form that the writer gives it.
 - **REQ-IO.RES.TRANS.TABLE-006** If a table has more than 1 048 576 rows, or its rows together would have more than 64 MiB of text, then the reader shall refuse it before it makes a row.
+- **REQ-IO.RES.TRANS.TABLE-009** The uncertainty statement of the results shall stand in the table as it was written at the import, and the outcome, its reason and the side of the limits shall be stored and not computed again, so that a later version of the program gives back the same bytes.
 - **REQ-IO.RES.TRANS.TABLE-007** Reading one row shall not need the others to be built.
 - **REQ-IO.RES.TRANS.TABLE-008** The table of 100 000 results with a characteristic, a part, a value of six digits, a unit and a line, over 8 characteristics and 12 500 parts, shall have at most 4 MiB in canonical form.
 
@@ -57,10 +58,10 @@ Stores the transcribed results of one imported file as one table instead of one 
 ## Design
 
 - **Registry commands:** none (library).
-- **Data structures:** `transcribed-table@1`: `{ schema, rows, texts: { <member>: [Text] }, columns: { <member>: Column } }`. A column is `{ all: <value> }` for one value in all rows, `{ of: [index] }` with indices into the texts of its member, or `{ each: [Text or null] }`. The members are those of `transcribed-result@1`, nested ones by their path (`as_reported.value`). Members that follow from others or from the file (ID, digests of the record, the uncertainty of a stated value, the source status text where the outcome says it) are not stored and are listed in the module documentation.
-- **Which form a column has** is no choice of the writer: `all` if all values are equal, else `of` if it is shorter in canonical bytes, else `each`. So a table has one form only.
+- **Data structures:** `transcribed-table@1`: `{ schema, file_sha256, record: { id, digest }, uncertainty, rows, columns: { <member>: Column } }`. A column is `{ all: <Text or null> }` for one value in all rows (null if there are none), `{ from: <Text> }` if it counts up by one, `{ texts: [Text or null], of: [index] }` with the texts in the order of their first use, or `{ each: [Text or null] }`. Numbers of rows and lines and yes or no are texts too. The members are those of `transcribed-result@1`, nested ones by their path (`as_reported.value`). Members that follow from others or from the file (ID, the value and unit as reported, the claims, the empty members) are not stored and are listed in the module documentation.
+- **Which form a column has** is no choice of the writer: `all` if all values are equal, else `from` if it applies, else `texts` with `of` if it is shorter in canonical bytes, else `each`. So a table has one form only.
 - **Algorithm:** one pass over the results collects the texts in the order of their first use, one pass writes the columns.
-- **Errors:** `table_malformed` with the member and row, `table_too_large`.
+- **Errors:** `table_malformed` with the member and what is wrong, `table_too_large`.
 - **Determinism:** D0.
 - **Performance budget:** writing and reading 100 000 rows in < 0.5 s each [unverified until measured].
 - **Crate:** `fid-io-res` (module `trans::table`).
