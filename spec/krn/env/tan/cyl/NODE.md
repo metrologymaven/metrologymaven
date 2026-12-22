@@ -67,10 +67,12 @@ The cylinder that touches a cylindrical surface from its material-free side: ins
 
 - None beyond the parent's constrained-L1 definition question.
 - **As built (2026-12-22).** Steps are linear programs, for L2 quadratic ones, on the true distances and not a `seq`/`cert` vertex: the optimum of the sums touches one to three points and is no vertex.
-- **What is proven.** With a fixed direction every variant, by a branch and bound to 1e-6 of the objective. With a free direction the minimax with a free radius, as far as the bound of `KRN.MZ.RND.CYL` goes (up to 1 % of the zone). The two sums and a given radius with a free direction are the best of the starts: `local_optimum_only`, `optimality: strict_local`, and the command says "not proven to be the best one". A bound over free directions is open.
+- **What is proven.** With a fixed direction every variant, by a branch and bound to 1e-6 of the objective, or to 1e-4 where clearance leaves many axes nearly as good. It is about cylinders with every point on the right side and an axis within half a radius of the least-squares one; a farther one can be better (seen on 2 of 6 210 small clouds with form of 0.3 radii). A result that itself needs `side_tol` is not called proven. With a free direction the minimax with a free radius, as far as the bound of `KRN.MZ.RND.CYL` goes (up to 1 % of the zone). The two sums and a given radius with a free direction are the best of the starts: `local_optimum_only`, `optimality: strict_local`, and the command says "not proven to be the best one". A bound over free directions is open.
 - **Reference.** The parts with a known optimum are made in `tests/tan_cyl.rs`, and there is no file `fixtures/fit/tan-cyl-v1`. AC-1 up to 100 000 points, ARM64 and exact replay are not covered.
 - A single ring of points is refused as coplanar also with a fixed direction, because the start is the least-squares cylinder.
-- A given radius with room at the optimum touches nothing: `Undefined{reason: no_contact}`.
+- A given radius with room at the optimum touches nothing: `Undefined{reason: no_contact}`. So the minimax and the squares seldom suit a simulator of a given size with ordinary clearance; the sum does. With a free direction this is about the best cylinder found.
+- `no_feasible_tangent` is about axes within half a radius of the least-squares one. A gauge that was not found and not excluded is `SideViolation`.
+- A shaft point exactly on the axis makes the least-squares start fail (`MultiStartFailed`).
 
 ## Children
 
