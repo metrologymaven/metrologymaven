@@ -46,6 +46,9 @@ updated: 2026-12-22
 - **REQ-RPT.CATALOG.IMPORT.BATCH-010** If the folder holds more than 10 000 files, then the command shall refuse it and journal nothing.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-011** The results of a folder shall be linked to the same characteristics as if its files had been imported one by one in the same order.
 - **REQ-RPT.CATALOG.IMPORT.BATCH-012** Where the caller gives a unit, the answer shall say for each file and in total how many results got it, and a file in which every result states its unit shall be imported as it is.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-013** When the folder has tables and neither a column map nor readings are given, the command shall store nothing and shall answer with one reading for each kind of headings, with the first file that has it, its rows as REQ-IO.RES.CSV.IN-011 has them, and the complete command that stores exactly that.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-014** If two tables with the same headings would be read in different ways, then the command shall name the second one as faulty.
+- **REQ-RPT.CATALOG.IMPORT.BATCH-015** If readings are given and the tables of the folder are others than those they were made for, or a table has headings that none of them has, then the command shall fail and store nothing.
 
 ## Acceptance criteria
 
