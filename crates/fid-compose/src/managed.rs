@@ -27,8 +27,7 @@ pub const MACHINE_SETTINGS_ERROR: &str = "machine_settings";
 
 /// What an agent is told instead of the reason, which can say where a link leads: to it no folder of a
 /// person is named (D-101).
-pub(crate) const FOR_AN_AGENT: &str =
-    "The machine settings are not used; a person can see why with `fid settings list-values`.";
+pub(crate) const FOR_AN_AGENT: &str = "The machine settings are not used; a person can see why with `fid doctor`.";
 
 /// The commands that run although the machine file is not used.
 const READS: [&str; 4] =
@@ -48,6 +47,23 @@ pub(crate) fn further(key: &str, value: &CValue) -> Result<(), String> {
         catalog_location(value, std::env::consts::OS, |k| std::env::var_os(k)).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// What a person should know about the machine settings, for `fid doctor`: why they are refused, or what
+/// in them is ignored. Empty if they are in order or not there.
+pub fn machine_settings_findings() -> Vec<String> {
+    match Administrator::read() {
+        Err(e) => vec![format!("the machine settings could not be checked: {e}")],
+        Ok(a) => match (a.stop, a.not_read) {
+            (Some(stop), _) => {
+                vec![format!("the machine settings are refused, so most commands do not run. {}", stop.0)]
+            }
+            (None, true) => {
+                vec![format!("the machine settings are not read. {}", a.machine.refusal().unwrap_or_default())]
+            }
+            (None, false) => a.ignored,
+        },
+    }
 }
 
 /// The machine settings of this computer, as they were at one moment.
@@ -81,7 +97,9 @@ impl Stop {
             PortKind::Mcp => FOR_AN_AGENT,
             PortKind::Cli | PortKind::Python | PortKind::Control => &self.0,
         };
-        format!("{why} Until that is mended no command runs but fid settings list-values; nothing was run")
+        format!(
+            "{why} Until that is mended no command runs but fid doctor and fid settings list-values; nothing was run"
+        )
     }
 }
 

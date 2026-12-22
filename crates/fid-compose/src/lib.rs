@@ -61,7 +61,7 @@ pub use host::{
 pub use interop::TreeSnapshot;
 pub use jobs::{job_owner, JobPool};
 pub use ledger::Ledger;
-pub use managed::MACHINE_SETTINGS_ERROR;
+pub use managed::{machine_settings_findings, MACHINE_SETTINGS_ERROR};
 pub use reads::Commands;
 pub use settings::SettingsFiles;
 pub use sources::{

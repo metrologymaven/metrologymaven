@@ -168,6 +168,13 @@ fn doctor(args: &[String]) -> ExitCode {
     let mut stderr = std::io::stderr().lock();
     match fid_doctor::cmd::Install::of_this_program(env!("CARGO_PKG_VERSION")) {
         Ok(install) => {
+            // Beside the report, which is about the computer and is passed on, and only with a check.
+            let other = |a: &String| ["--help", "-h", "show-report"].contains(&a.as_str());
+            if !args.iter().any(other) {
+                for finding in fid_compose::machine_settings_findings() {
+                    let _ = writeln!(stderr, "warning: {finding}");
+                }
+            }
             let (mut stdin, mut stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
             fid_doctor::cmd::cli(args, &install, &mut stdin, &mut stdout, &mut stderr).into()
         }

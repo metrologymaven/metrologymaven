@@ -148,6 +148,12 @@ impl Computer {
         String::from_utf8(self.process(None, args).stdout).unwrap()
     }
 
+    /// What the program prints and what it says beside it, whatever it thinks of it.
+    pub fn said(&self, args: &[&str]) -> (String, String) {
+        let out = self.process(None, args);
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    }
+
     /// What a command without a project says beside its result.
     pub fn warned(&self, args: &[&str]) -> String {
         let out = self.process(None, args);

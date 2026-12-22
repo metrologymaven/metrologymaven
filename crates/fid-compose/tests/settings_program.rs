@@ -362,8 +362,14 @@ fn a_machine_file_that_others_can_change_stops_the_program() {
         mode(&pc.base.join(path), good);
     }
     mode(&settings, 0o664);
-    let doctor = pc.shown(&["doctor", "--json"]);
+    // The report is about the computer and can be passed on; what is wrong here is said beside it.
+    let (doctor, said) = pc.said(&["doctor", "--json"]);
     assert!(doctor.starts_with('{') && !doctor.contains("not used"), "{doctor}");
+    let why = format!("/etc/fiducial/settings.json {others}");
+    assert!(said.contains("the machine settings are refused") && said.contains(&why), "{said}");
+    for quiet in [&["doctor", "--help"][..], &["doctor", "show-report", "/no/such/file"]] {
+        assert!(!pc.said(quiet).1.contains("refused"), "{quiet:?}");
+    }
     assert!(pc.shown(&["--help"]).contains("settings") && pc.shown(&["--version"]).contains(env!("CARGO_PKG_VERSION")));
     mode(&settings, 0o644);
     // A link, to a file that is in order and to none; a folder; too large.
@@ -397,6 +403,7 @@ fn a_machine_file_that_others_can_change_stops_the_program() {
     std::fs::rename(pc.base.join("etc/kept"), &folder).unwrap();
 
     pc.administer("settings.json", &text);
+    assert!(!pc.said(&["doctor"]).1.contains("machine settings"));
     pc.done(None, &CREATE);
 }
 
