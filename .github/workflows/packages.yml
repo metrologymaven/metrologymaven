@@ -19,8 +19,7 @@ on:
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
   push:
-    # claude/mm-release: temporary, to try the C runtime change on Windows.
-    branches: [main, claude/mm-release]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 permissions:
