@@ -825,8 +825,10 @@ fn first_fold(store: &Store, payloads: Vec<(String, String)>) -> Result<(Folded,
         }
         Ok(())
     })?;
-    if wanted.peek().is_some() {
-        return Err(invariant("a command on the way to the head is not in the order of the journal"));
+    // What is left was not among the entries that the identity was read from. The state needs it all the same,
+    // also where the identity cannot be read and is not needed.
+    for (hash, digest) in wanted {
+        folded.add(&hash, &digest, payload_of(store, &digest)?)?;
     }
     let namespace = if folded.identified {
         identity?.namespace()
@@ -855,21 +857,39 @@ fn undo_tree(store: &Store) -> Result<UndoTree, BusError> {
     undo_store(store, RECORD_STREAM, |_, _| false).map_err(|e| undo_bus_error(&e))
 }
 
+/// Refuses two payloads of one entry: only one of them can be that of the entry, and which one is checked
+/// when a project is opened says nothing about the other.
+fn one_each(payloads: Vec<(String, String)>) -> Result<Vec<(String, String)>, BusError> {
+    let twice = payloads.windows(2).find_map(|w| matches!(w, [a, b] if a.0 == b.0).then(|| w.first()).flatten());
+    match twice {
+        Some((hash, _)) => Err(invariant(&format!("the entry {hash} has two payloads"))),
+        None => Ok(payloads),
+    }
+}
+
 /// The payload digests of the commands in `path`.
 fn payloads_of(store: &Store, path: &[fid_types::Digest]) -> Result<Vec<(String, String)>, BusError> {
-    store
-        .read(|conn| {
-            let mut st = conn.prepare("SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
-            path.iter()
-                .map(|hash| st.query_row([hash.as_str()], |r| Ok((hash.as_str().to_owned(), r.get::<_, String>(0)?))))
-                .collect()
-        })
-        .map_err(storage)
+    let all = store.read(|conn| {
+        let mut st = conn.prepare("SELECT digest FROM entry_blobs WHERE entry_hash = ?1 AND role = 'payload'")?;
+        let mut out = Vec::with_capacity(path.len());
+        for hash in path {
+            for digest in st.query_map([hash.as_str()], |r| r.get::<_, String>(0))? {
+                out.push((hash.as_str().to_owned(), digest?));
+            }
+        }
+        Ok(out)
+    });
+    let all = one_each(all.map_err(storage)?)?;
+    if all.len() == path.len() {
+        Ok(all)
+    } else {
+        Err(invariant("a command on the way to the head has no payload"))
+    }
 }
 
 /// The payload digests of the command entries of `branch`, in sequence order.
 fn command_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>, BusError> {
-    store
+    let all = store
         .read(|conn| {
             let mut st = conn.prepare(
                 "SELECT e.hash, eb.digest FROM entries e JOIN entry_blobs eb ON eb.entry_hash = e.hash \
@@ -884,7 +904,8 @@ fn command_payloads(store: &Store, branch: &str) -> Result<Vec<(String, String)>
             }
             Ok(out)
         })
-        .map_err(storage)
+        .map_err(storage)?;
+    one_each(all)
 }
 
 type Containers = BTreeMap<Uuid, (EntityId, String, CValue)>;

@@ -199,3 +199,33 @@ fn a_changed_byte_in_an_entry_is_found() {
     p.in_journal(time, &time.replace("mono_ns", "mono_nt"));
     found(&p, "chain");
 }
+
+/// A second payload beside the right one, whichever of the two would be found first. One was checked and
+/// the other shown.
+#[test]
+fn a_second_payload_of_an_entry_is_refused() {
+    let p = Project::new("damage-second");
+    let right = p.blob(A);
+    let bytes = String::from_utf8(fs::read(&right).unwrap()).unwrap();
+    let address = |text: &str| digest_bytes(text.as_bytes()).to_string();
+    let entry = journal_headers(&p.0.join("p"))
+        .iter()
+        .filter(|h| text_at(h, &["command", "id"]).as_deref() == Some("project.create_part"))
+        .map(|h| text_at(h, &["hash"]).unwrap())
+        .next()
+        .unwrap();
+    for smaller in [true, false] {
+        let forged = (0..)
+            .map(|i| bytes.replacen("Part-A", "Forged", 2).replacen('{', &format!("{{\"a\":{i},"), 1))
+            .find(|text| (address(text) < address(&bytes)) == smaller)
+            .unwrap();
+        let store = fid_store::Store::open(&p.0.join("p"), OpenMode::Write).unwrap();
+        let mut txn = store.transaction();
+        let blob = txn.put_blob(forged.into_bytes()).unwrap().digest().to_string();
+        let row = [("entry_hash", entry.clone()), ("role", "payload".to_owned()), ("digest", blob)];
+        txn.insert("entry_blobs", &row.map(|(k, v)| (k, fid_store::Value::Text(v))));
+        txn.commit().unwrap();
+        drop(store);
+        found(&p, "has two payloads");
+    }
+}

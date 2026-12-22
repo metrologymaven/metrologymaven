@@ -549,35 +549,16 @@ pub fn read_store_identity(store: &Store) -> Result<Identity, BusError> {
 /// not read, check and parse them again. `each` gets no payload where there is none, or none that can
 /// be read, and none after an entry that refuses the identity: it reads what it needs itself then.
 ///
-/// The outer error is that of `each`, which ends the reading; the inner one refuses the identity.
+/// The outer error is that of `each`, which ends the reading; the inner one refuses the identity. If the
+/// entries cannot be listed, nothing is handed on.
 pub fn read_store_identity_with(
     store: &Store,
     mut each: impl FnMut(&str, Option<(&str, CValue)>) -> Result<(), BusError>,
 ) -> Result<Result<Identity, BusError>, BusError> {
-    let rows: Vec<(String, Vec<u8>)> = store
-        .read(|conn| {
-            let mut st = conn.prepare("SELECT hash, header FROM entries WHERE stream = ?1 ORDER BY seq ASC")?;
-            let iter = st.query_map([RECORD_STREAM], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
-            let mut out = Vec::new();
-            for row in iter {
-                out.push(row?);
-            }
-            Ok(out)
-        })
-        .map_err(txn_error_to_bus)?;
-
-    let payload_map: BTreeMap<String, String> = store
-        .read(|conn| {
-            let mut st = conn.prepare("SELECT entry_hash, digest FROM entry_blobs WHERE role = 'payload'")?;
-            let iter = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            let mut map = BTreeMap::new();
-            for row in iter {
-                let (h, dig) = row?;
-                map.insert(h, dig);
-            }
-            Ok(map)
-        })
-        .map_err(txn_error_to_bus)?;
+    let (rows, payload_map) = match entry_rows(store) {
+        Ok(found) => found,
+        Err(e) => return Ok(Err(e)),
+    };
 
     let mut reader = IdentityReader::new(StoreRecordBlobs(store.blobs()));
     let mut refused = None;
@@ -602,6 +583,37 @@ pub fn read_store_identity_with(
         Some(e) => Err(e),
         None => reader.finish().map_err(|e| identity_bus_error(&e)),
     })
+}
+
+/// The hash and header of every entry in their order, and the payload digest by entry hash.
+type EntryRows = (Vec<(String, Vec<u8>)>, BTreeMap<String, String>);
+
+fn entry_rows(store: &Store) -> Result<EntryRows, BusError> {
+    let rows: Vec<(String, Vec<u8>)> = store
+        .read(|conn| {
+            let mut st = conn.prepare("SELECT hash, header FROM entries WHERE stream = ?1 ORDER BY seq ASC")?;
+            let iter = st.query_map([RECORD_STREAM], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
+            let mut out = Vec::new();
+            for row in iter {
+                out.push(row?);
+            }
+            Ok(out)
+        })
+        .map_err(txn_error_to_bus)?;
+
+    let payload_map: BTreeMap<String, String> = store
+        .read(|conn| {
+            let mut st = conn.prepare("SELECT entry_hash, digest FROM entry_blobs WHERE role = 'payload'")?;
+            let iter = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            let mut map = BTreeMap::new();
+            for row in iter {
+                let (h, dig) = row?;
+                map.insert(h, dig);
+            }
+            Ok(map)
+        })
+        .map_err(txn_error_to_bus)?;
+    Ok((rows, payload_map))
 }
 
 /// One entry as the identity reader takes it; a payload that is gone is none.
