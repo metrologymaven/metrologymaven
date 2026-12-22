@@ -56,7 +56,7 @@ When a release candidate is tagged, replays every journal named in a content man
 ## Design
 
 - **Command:** `fid-outreach content-replay --root <dir> --fid <binary> --examples <dir> --release <tag> --out <dir> [--timeout <s>] [--json]`. Project tooling, not a registry command; nearest class W1 (writes the report into a local output directory).
-- **Replay invocation:** a command template in the tool's config, default `{fid} journal replay-cross-version --project {project} --journal {journal} --json` [unverified: the final CLI name is fixed by the CORE.RPL leaves]. The tool reads only the Replay Report's overall `outcome` and, if present, `first_divergence`.
+- **Replay invocation:** a command template in the tool's config, default `{fid} journal replay-exact --project {project} --branch main --json` (`journal.replay_exact@1`, REQ-CORE.RPL.EXEC.REPORT-004). The tool reads only the Replay Report's overall `outcome` and, if present, `first_divergence`.
 - **Algorithm:** load manifests with the PUB module (failing items reported as `NOT_REPLAYABLE`, reason `manifest_invalid`); for each item in sorted order resolve `{examples}/{example_project}`; spawn the process with a cleared environment except `PATH`, `HOME` and `TMPDIR`; wait with timeout (default 600 s); parse the report with a bounded JSON reader; hash it; collect; write the reports.
 - **Normalisation rules** (`normalise.toml`, `version` field): UUID pattern -> `<uuid>`; RFC 3339 date-time -> `<time>`; JSON keys ending `_ms` or `_s` under `timing` -> `<elapsed>`; the temporary directory prefix -> `<tmp>`. Applied in that order.
 - **Errors:** fatal `RootUnreadable`, `BinaryMissing`, `ExamplesUnreadable`; item reasons `manifest_invalid`, `example_missing`, `replay_failed`, `timeout`, `report_invalid`.
@@ -72,7 +72,7 @@ Synthetic fixtures under `fixtures/outr/repro/`: a stub `fid` script per platfor
 
 > Build the `content-replay` subcommand and the `normalise` module of the Rust outreach tooling crate `fid-outreach` (not product code; it runs a released `fid` binary as an external process and links no product crate). The crate already has a `content_check` module that parses content manifests (`kind`, `example_project`, `journal`, `journal_sha256`, `verified_release`); reuse it.
 >
-> Signature: `fid-outreach content-replay --root <dir> --fid <binary> --examples <dir> --release <tag> --out <dir> [--timeout <s>] [--json]`. For each manifest under `--root` (sorted), run the configured template (default `{fid} journal replay-cross-version --project {project} --journal {journal} --json`) with a cleared environment (keep `PATH`, `HOME`, `TMPDIR`), a timeout (default 600 s), and parse the Replay Report's `outcome`. Abnormal exit, timeout or unparsable report -> `NOT_REPLAYABLE` with reason `replay_failed`, `timeout` or `report_invalid`. Write `repro-<release>.json` (RFC 8785, items sorted by file: file, kind, journal, journal_sha256, outcome, reason, report_sha256) and `repro-<release>.md`. Exit 0 if all items are `IDENTICAL` or `EQUIVALENT`, 1 otherwise, 2 if the root, binary or examples directory is unreadable. Open no network connection.
+> Signature: `fid-outreach content-replay --root <dir> --fid <binary> --examples <dir> --release <tag> --out <dir> [--timeout <s>] [--json]`. For each manifest under `--root` (sorted), run the configured template (default `{fid} journal replay-exact --project {project} --branch main --json`) with a cleared environment (keep `PATH`, `HOME`, `TMPDIR`), a timeout (default 600 s), and parse the Replay Report's `outcome`. Abnormal exit, timeout or unparsable report -> `NOT_REPLAYABLE` with reason `replay_failed`, `timeout` or `report_invalid`. Write `repro-<release>.json` (RFC 8785, items sorted by file: file, kind, journal, journal_sha256, outcome, reason, report_sha256) and `repro-<release>.md`. Exit 0 if all items are `IDENTICAL` or `EQUIVALENT`, 1 otherwise, 2 if the root, binary or examples directory is unreadable. Open no network connection.
 >
 > `normalise(text) -> String` applies the versioned rules in `normalise.toml`: UUIDs -> `<uuid>`, RFC 3339 date-times -> `<time>`, timing fields -> `<elapsed>`, temporary directory prefix -> `<tmp>`, in that order.
 >
@@ -82,6 +82,7 @@ Synthetic fixtures under `fixtures/outr/repro/`: a stub `fid` script per platfor
 
 ## Open questions
 
+- The specified report of `journal.replay_exact@1` names its overall result `aggregate`, and `--json` puts it inside an answer whose own `outcome` is about the call. This tool reads `outcome` at the top level. It has only met stub programs so far, so it has to be fitted to the real answer once `CORE.RPL.EXEC.REPORT` is built.
 - Whether `EQUIVALENT` counts as current for tutorials with exact expected outputs is for maintainers (carried from OUTR.CONTENT.REPRO); this leaf treats it as current, and TUT.CHECK compares outputs after normalisation.
 - If CORE.RPL fixes exact mode (not cross-version) as the right mode for journals recorded on an earlier release, only the default template changes.
 
