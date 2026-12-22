@@ -45,6 +45,128 @@
       "synthetic": false
     },
     {
+      "key": "dmt:asme/angularity/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angularity",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.angularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/angularity/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "angularity",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.angularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
       "key": "dmt:asme/angularity/none@1",
       "dialect": "asme",
       "editions": [
@@ -572,6 +694,128 @@
       "synthetic": false
     },
     {
+      "key": "dmt:asme/parallelism/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "parallelism",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.parallelism@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/parallelism/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "parallelism",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.parallelism@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
       "key": "dmt:asme/parallelism/none@1",
       "dialect": "asme",
       "editions": [
@@ -637,6 +881,128 @@
         "state": "draft"
       },
       "notes": "Agent-written draft. No expert has reviewed it. Smallest zone parallel to the primary datum that holds the surface or the axis. The zone turns only over what the datums leave free.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/perpendicularity/lmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "perpendicularity",
+      "modifiers": [
+        "lmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.perpendicularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from least material is a bonus, reported apart.",
+      "synthetic": false
+    },
+    {
+      "key": "dmt:asme/perpendicularity/mmc@1",
+      "dialect": "asme",
+      "editions": [
+        "y14.5-2018"
+      ],
+      "characteristic": "perpendicularity",
+      "modifiers": [
+        "mmc"
+      ],
+      "clauses": [
+        {
+          "designator": "asme-y14.5",
+          "edition": "2018",
+          "clause": "9"
+        }
+      ],
+      "variants": [
+        {
+          "variant": "axis_ls_cylinder",
+          "steps": [
+            {
+              "kind": "association",
+              "alg": "fit.cylinder.ls@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "reduction",
+              "alg": "gps.derive.axis@1.0.0",
+              "params": {}
+            },
+            {
+              "kind": "evaluation",
+              "alg": "gdt.loc.orient@1.0.0",
+              "params": {
+                "free_rotation": "optimize",
+                "actual_size_def": "about_the_axis_smaller_bonus",
+                "bonus_cap": "opposite_limit"
+              }
+            }
+          ]
+        }
+      ],
+      "default_variant": "axis_ls_cylinder",
+      "actual_value": "av.asme.perpendicularity@1",
+      "decision_rule_hint": "dr.asme.unspecified@1",
+      "ors_cases": [],
+      "status": "partial",
+      "limitations": [
+        "agent_draft_unreviewed",
+        "axis_is_least_squares_not_mating",
+        "bonus_from_size_about_the_axis",
+        "clause_at_section_level_unverified",
+        "one_feature_one_segment"
+      ],
+      "review": {
+        "state": "draft"
+      },
+      "notes": "Agent-written draft. No expert has reviewed it. The orientation of the axis; the departure of the size from maximum material is a bonus, reported apart.",
       "synthetic": false
     },
     {
