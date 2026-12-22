@@ -65,7 +65,7 @@ Set opacity for individual entities or groups (by entity IDs or a semantic query
 
 ## Open questions
 
-- None blocking.
+- The query is the entity query of `VIZ.VIEW.VISIB.MODEL`. It is resolved when the command runs, and the view keeps one entry per entity: an entity that matches later stays opaque.
 
 ## Children
 
