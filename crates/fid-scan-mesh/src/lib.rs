@@ -26,6 +26,7 @@ pub mod decim;
 pub mod defects;
 pub mod edit;
 mod exact;
+pub mod facing;
 pub mod holes;
 pub mod repair;
 pub mod select;

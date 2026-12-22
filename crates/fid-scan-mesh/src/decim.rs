@@ -34,6 +34,7 @@
 //! along with a shared edge.
 use crate::cut::plane::{add_known, pick, pick_rows};
 use crate::edit::{add, cross, dot, edge, edges, norm, scale, sub, vertices, Result, Tri, BAD, STALE, V};
+use crate::facing::nearest_facing;
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
 };
@@ -613,14 +614,24 @@ pub fn thin(
     }
     let followed = !input.view().shifts().is_empty();
     let mut inside = 0.;
-    let around = Target::new(&output, &bvh)?;
+    let around = Target::new(&output, &bvh, mesh)?;
     for (i, t) in mesh.triangles().enumerate() {
         if i.is_multiple_of(256) {
             input.poll()?;
         }
         let mut p = [([0.; 3], 0, 0., [0.; 3]); 3];
-        for (p, v) in p.iter_mut().zip(t) {
-            *p = nearest(&output, mesh.vertex(v).ok_or(BAD)?)?;
+        let mut at = [[0.; 3]; 3];
+        for (p, v) in at.iter_mut().zip(t) {
+            *p = mesh.vertex(v).ok_or(BAD)?;
+        }
+        let (u, v, w) = (sub(at[1], at[0]), sub(at[2], at[0]), sub(at[2], at[1]));
+        let mut side = Side { normal: cross(u, v), edge: 0. };
+        for e in [u, v, w] {
+            let e = norm(e)?;
+            side.edge = if e > side.edge { e } else { side.edge };
+        }
+        for (p, q) in p.iter_mut().zip(at) {
+            *p = around.nearest(q, side)?;
         }
         let mut hit = |t: u64, amount: f64, edge: f64| {
             inside = if amount > inside { amount } else { inside };
@@ -631,7 +642,7 @@ pub fn thin(
                 shape.lost.absorbed.push((i as u64, t, edge + amount));
             }
         };
-        surface_distance(&around, p, HALVINGS + MORE, &mut hit)?;
+        surface_distance(&around, side, p, HALVINGS + MORE, &mut hit)?;
     }
     let report = ThinReport {
         before: count as u64,
@@ -663,10 +674,31 @@ struct Target<'t, 'm> {
     surface: &'t MeshTarget<'m>,
     bvh: &'t PrimitiveBvh,
     boundary: BTreeMap<u64, Vec<[V; 2]>>,
+    /// No place of the input is further than this from any place of the surface.
+    size: f64,
+}
+
+/// The input triangle that a piece is of: its normal of any length and its longest edge.
+#[derive(Clone, Copy)]
+struct Side {
+    normal: V,
+    edge: f64,
+}
+
+/// The diagonal of the box around the vertices.
+fn extent(mesh: &fid_geo_types::Mesh) -> Result<f64> {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for p in (0..mesh.vertex_count()).filter_map(|v| mesh.vertex(v)) {
+        for k in 0..3 {
+            low[k] = if p[k] < low[k] { p[k] } else { low[k] };
+            high[k] = if p[k] > high[k] { p[k] } else { high[k] };
+        }
+    }
+    norm(sub(high, low))
 }
 
 impl<'t, 'm> Target<'t, 'm> {
-    fn new(surface: &'t MeshTarget<'m>, bvh: &'t PrimitiveBvh) -> Result<Target<'t, 'm>> {
+    fn new(surface: &'t MeshTarget<'m>, bvh: &'t PrimitiveBvh, input: &fid_geo_types::Mesh) -> Result<Target<'t, 'm>> {
         let mesh = surface.mesh();
         let mut boundary: BTreeMap<u64, Vec<[V; 2]>> = BTreeMap::new();
         for (e, list) in edges(mesh).iter().filter(|(_, list)| list.len() != 2) {
@@ -675,7 +707,14 @@ impl<'t, 'm> Target<'t, 'm> {
                 boundary.entry(*t as u64).or_default().push(ends);
             }
         }
-        Ok(Target { surface, bvh, boundary })
+        Ok(Target { surface, bvh, boundary, size: extent(input)? + extent(mesh)? })
+    }
+
+    /// The nearest triangle that faces as the piece does. In a thin wall the other side may be nearer, but
+    /// it is not where the place went. If there is none within sixteen times its edge, that side is gone.
+    fn nearest(&self, q: V, side: Side) -> Result<Near> {
+        let h = nearest_facing(self.surface, self.bvh, q, Some(side.normal), 16. * side.edge)?.ok_or(BAD)?;
+        Ok((q, h.tri, if h.facing { h.dist } else { self.size }, h.foot))
     }
 
     /// Bounds how far a piece with these corners is from the surface where the surface is nearly flat.
@@ -740,14 +779,6 @@ impl<'t, 'm> Target<'t, 'm> {
     }
 }
 
-fn nearest(surface: &MeshTarget<'_>, q: V) -> Result<Near> {
-    let query = MeshQuery { max_distance: None, subset: None };
-    match surface.closest(q, &query).map_err(|e| MeshOpError::Op { code: e.code() })? {
-        MeshProjection::Hit(h) => Ok((q, h.tri, h.dist, h.foot)),
-        MeshProjection::NoHit => Err(BAD),
-    }
-}
-
 /// How far the surface of two triangles can be from a segment of length `edge` between them.
 ///
 /// If they share an edge and are a convex quadrilateral when laid flat, the segment and the way over the
@@ -786,6 +817,7 @@ fn bend(mesh: &fid_geo_types::Mesh, s: u64, t: u64, edge: f64) -> Result<f64> {
 /// surface; if they lie on two, every place of it is on a segment between the two ([`bend`]).
 fn surface_distance(
     target: &Target<'_, '_>,
+    side: Side,
     p: [Near; 3],
     halvings: u32,
     hit: &mut dyn FnMut(u64, f64, f64),
@@ -821,10 +853,10 @@ fn surface_distance(
         _ => loose,
     };
     if halvings > last && loose > LOOSE && loose > 0.5 * most {
-        let mid = |x: Near, y: Near| nearest(surface, scale(add(x.0, y.0), 0.5));
+        let mid = |x: Near, y: Near| target.nearest(scale(add(x.0, y.0), 0.5), side);
         let (ab, bc, ca) = (mid(a, b)?, mid(b, c)?, mid(c, a)?);
         for piece in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            surface_distance(target, piece, halvings - 1, hit)?;
+            surface_distance(target, side, piece, halvings - 1, hit)?;
         }
         return Ok(());
     }

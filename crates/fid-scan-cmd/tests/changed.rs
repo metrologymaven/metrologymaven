@@ -298,3 +298,39 @@ fn no_value_changes_by_more_than_the_displacement() {
         assert!(compared > 3900 && finite > 3500 && worst > 1e-7);
     }
 }
+
+/// A dent of 0.7 mm in a wall of 0.8 mm that meshing or thinning takes away: the other side is nearer to
+/// it than its own, but it moved by its whole depth.
+#[test]
+fn a_dent_near_the_other_side_of_a_thin_wall_moved_by_its_depth() {
+    let (n, step) = (80usize, 0.00025);
+    let (mut points, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    for side in 0..2usize {
+        let first = points.len() as u64;
+        for i in 0..(n + 1) * (n + 1) {
+            let (x, y) = ((i % (n + 1)) as f64 * step, (i / (n + 1)) as f64 * step);
+            let dent = side == 0 && i == n / 2 * (n + 1) + n / 2 + 1;
+            points.push([x, y, if dent { -0.0007 } else { -0.0008 * side as f64 }]);
+            normals.push([0., 0., if side == 0 { 1. } else { -1. }]);
+        }
+        for k in 0..n * n {
+            let a = first + (k / n * (n + 1) + k % n) as u64;
+            let (b, c, d) = (a + 1, a + n as u64 + 2, a + n as u64 + 1);
+            triangles.extend(if side == 0 { [[a, b, c], [a, c, d]] } else { [[a, c, b], [a, d, c]] });
+        }
+    }
+    let mut p = Project::default();
+    p.elements.insert(id(1), oriented(&points, &normals));
+    p.elements.insert(id(2), mesh(Mesh::from_points(FRAME, &points, &triangles).unwrap()));
+    let meshed =
+        cli(&mut p, &format!("mesh polygonize-cloud --cloud {} --resolution 0.6mm --max-gap 1.2mm", id(1))).unwrap();
+    assert!((num(field(&meshed.1, "largest_point_distance")) - 0.0007).abs() < 1e-5, "{:?}", meshed.1);
+    let thin = cli(&mut p, &format!("mesh thin --mesh {} --target 1300", id(2))).unwrap();
+    // The dent is gone if no vertex is that deep.
+    let shape = p.mesh(thin.0[0]).unwrap();
+    let deep = |z: f64| (-0.00078..-0.00002).contains(&z);
+    let left = (0..shape.mesh().vertex_count()).any(|v| deep(shape.mesh().vertex(v).unwrap()[2]));
+    assert!(left || num(field(&thin.1, "max_surface_distance")) > 0.00069, "{:?}", thin.1);
+    let place = ([(n / 2 + 1) as f64 * step, (n / 2) as f64 * step, 0.], [0., 0., 1.]);
+    assert!(p.displaced_at(meshed.0[0], &[place]).unwrap()[0].metres > 0.00069);
+}

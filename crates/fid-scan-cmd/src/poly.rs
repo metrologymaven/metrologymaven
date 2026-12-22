@@ -1,9 +1,10 @@
 //! Polygonization input gate, nearest-point fidelity and quality attachment.
 use super::*;
-use fid_geo_dist::{Feature, MeshProjection, MeshQuery, MeshTarget};
+use fid_geo_dist::{Feature, MeshTarget};
 use fid_geo_index::{PointIndex, PrimitiveBvh};
 use fid_geo_types::Aabb;
 use fid_scan_cloud::process::Queries;
+use fid_scan_mesh::facing::nearest_facing;
 use fid_scan_mesh::{mesh_quality, ShapeChange, Shift, DEFAULT_DEGENERATE_AREA};
 use fid_scan_poly::{
     ooc::{self, Budget, TileSource, Visitor},
@@ -196,7 +197,8 @@ fn length(v: [f64; 3]) -> Result<f64> {
 /// A point gives its distance to the nearest triangle, for places within one of its longest edges, and
 /// as much again as the point is off, up to another edge. Beside the rim there is no surface that could
 /// be wrong, so a point there gives only its height above the triangle, unless it is further beside than
-/// the longest edge of the mesh: then it belongs to no triangle and is counted.
+/// the longest edge of the mesh: then it belongs to no triangle and is counted. The nearest triangle is one
+/// that faces as the point does; a point without any near it is counted too.
 fn lost(
     p: &Project,
     clouds: &[&Cloud],
@@ -243,7 +245,6 @@ fn lost(
     let ids: Vec<u64> = (0..n).collect();
     let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|e| Error::new(e.code()))?;
     let target = MeshTarget::new(mesh, &bvh).map_err(|e| Error::new(e.code()))?;
-    let query = MeshQuery { max_distance: None, subset: None };
     let mut most = 0.;
     let mut far = 0u64;
     for c in clouds {
@@ -252,10 +253,12 @@ fn lost(
                 return Err(PolyError::Cancelled.into());
             }
             let q = c.data.point(i).ok_or_else(bad)?;
-            let MeshProjection::Hit(h) = target.closest(q, &query).map_err(|e| Error::new(e.code()))? else {
+            // In a thin wall the other side may be nearer than the surface that the point is of.
+            let Some(h) = nearest_facing(&target, &bvh, q, c.normal_at(i), 4. * widest)? else {
                 far += 1;
                 continue;
             };
+            far += u64::from(!h.facing);
             let edge = longest.get(h.tri as usize).copied().ok_or_else(bad)?;
             let (mut height, mut beside) = (h.dist, 0.);
             if h.dist > 0. && on_rim(h.tri, h.feature).ok_or_else(bad)? {
@@ -266,7 +269,7 @@ fn lost(
                 let size = length(normal)?;
                 if size > 0. {
                     height = dot(difference(q, h.foot), normal).abs() / size;
-                    let rest = h.dist2 - height * height;
+                    let rest = h.dist * h.dist - height * height;
                     beside = if rest > 0. { fid_num::f::sqrt(rest).map_err(|_| bad())? } else { 0. };
                 }
                 if beside > widest {

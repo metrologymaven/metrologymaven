@@ -145,7 +145,7 @@ struct Lineage {
 }
 
 impl Cloud {
-    fn normal_at(&self, i: u64) -> Option<V3> {
+    pub(super) fn normal_at(&self, i: u64) -> Option<V3> {
         match &self.sparse {
             Some(n) => n.vectors.get(i as usize).copied().flatten(),
             None => self.data.attributes().normal_at(i),
