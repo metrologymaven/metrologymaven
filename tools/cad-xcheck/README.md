@@ -15,7 +15,9 @@ Our STEP writer exports loose geometry, not solids. `src/stepx.rs` therefore add
 
 ## Results
 
-The same harness (`a6c04a0eb`) was run on 2026-12-22 against the crate sources of two commits. "Before" is `6b2c0c838` for the five source files changed up to `69b11e320` and `69b11e320` for the rest; "after" is `a6c04a0eb`. "Before" exits 1, "after" exits 0. Numbers are wrong answers of ours over queries, with the largest error; closed form decides.
+Runs of 2026-12-22. The numbers are wrong answers of ours over queries, with the largest error; closed form decides. **"0 wrong" holds for the shapes, placements and points that the harness asks, and for nothing else** (see below).
+
+The harness of `a6c04a0eb`, once with the crate sources of `6b2c0c838` for the five files changed up to `69b11e320` (and `69b11e320` for the rest), once with its own:
 
 | Check | Tolerance | Before `6b2c0c838` | After `a6c04a0eb` | springrep |
 |---|---|---|---|---|
@@ -26,6 +28,31 @@ The same harness (`a6c04a0eb`) was run on 2026-12-22 against the crate sources o
 
 The fixes are `caa97e871` (units), `5a3fd6f9f` (cones), `44361b122` (torus), `69b11e320` (ball ends), `e022ca066` and `a6c04a0eb` (refusals).
 
-**What this harness did not catch.** The ball-end error of `69b11e320` was found by an independent review, not here. The message of that commit says that the harness gained such ball ends. It did, but too few of their queries lay on the seam, and that version showed no ball-end error on the old code either. Only the crate test `a_ball_end_with_its_own_axis` did. The queries in the seam's half plane came with `a6c04a0eb`.
+The harness of the commit that added this paragraph, with the pole and side rules (`pcurve.rs`, `trim.rs`, `one.rs`) of `a6c04a0eb` and with its own:
 
-Findings still open are the entries of `KNOWN` in `src/report.rs`; every run prints their counts.
+| Check | Tolerance | Before `a6c04a0eb` | After | springrep |
+|---|---|---|---|---|
+| special positions: distance | 1e-6 mm | 65 of 3552 wrong, 34 mm; 267 more refused | 0 of 3552, 2.8e-13 mm | 0 of 3552 |
+| special positions: inside or outside, where stated | exact | 42 of 3271 wrong | 0 of 3538 | 0 of 3547 |
+| within 1e-5 mm of the boundary: distance (O6) | 1e-6 mm | 13 of 1477 wrong, 8.6e-6 mm | 0 of 1488, 1.7e-12 mm | not asked |
+| within 1e-5 mm of the boundary: inside or outside, where stated (O6) | exact | 5 of 199 wrong | 0 of 209 | not asked |
+
+*Special positions* are balls, ball ends, slits and half cones whose edges run through the poles of their surfaces, with angles of exactly 0, 30, 90 and 180 degrees, unplaced and at five placements.
+
+Still open, all listed in `KNOWN` in `src/report.rs`; every run prints their counts:
+
+| Finding | Count |
+|---|---|
+| O4: a normal is stated at the pole of a rational surface, where there is none | 3 of 6 |
+| O5: validation reports a self-intersecting loop on a sound body | 74 of 90 |
+| O7: a torus closed both ways is refused | 398 of 398 distances, 2 of 2 meshes |
+| O8: refused beside a corner that is a sphere's pole | 1 query |
+| O9: refused beside a trimmed B-spline | 3 of 1201 |
+| O10: no sign beyond a cone's apex; a pointed cone is not meshed | 10 of 10 signs, 2 of 2 meshes |
+| S1: springrep, nearest point on an ellipse beside its major axis | 12 of 81 |
+| S2: springrep, mesh leaves the promised chord | 47 of 321036 |
+
+**What this harness did not catch.** Two errors were found by independent reviews, not here.
+
+- The ball-end error of `69b11e320`. The message of that commit says that the harness gained such ball ends. It did, but too few of their queries lay on the seam, and that version showed no ball-end error on the old code either. Only the crate test `a_ball_end_with_its_own_axis` did. The queries in the seam's half plane came with `a6c04a0eb`.
+- The seam through a pole in `a6c04a0eb`: most of an unplaced ball leaning by 90 degrees was outside itself, while this harness reported 0 wrong. It had asked such balls only at random angles, which never meet the exact ties that the round angles of real files do. The special positions were added for that reason.
