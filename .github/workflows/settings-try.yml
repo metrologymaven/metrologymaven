@@ -61,7 +61,7 @@ jobs:
       - name: Build fid
         if: always()
         shell: pwsh
-        run: cargo build --locked -p fid-cli
+        run: cargo build --locked -p fid-compose --bin fid
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: always()
         with:
@@ -86,16 +86,12 @@ jobs:
           }
           Remove-Item -Recurse 'C:\Program Files\Fiducial'
           exit $bad
-      - name: The page for the first report, with the new place of the settings
+      - name: The page for the first report
         if: always()
         shell: pwsh
         run: |
           $env:PATH = "$PWD\target\debug;$env:PATH"
           $file = 'page\docs\cli\first-report.md'
-          $old = '`%ProgramData%\fiducial\settings.json`'
-          $text = [IO.File]::ReadAllText("$PWD\$file")
-          if (-not $text.Contains($old)) { throw 'the page has another place' }
-          [IO.File]::WriteAllText("$PWD\$file", $text.Replace($old, '`C:\Program Files\Fiducial\settings.json`'))
           cargo build --locked --manifest-path page\Cargo.toml -p fid-xtask
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $x = 'page\target\debug\fid-xtask.exe'
