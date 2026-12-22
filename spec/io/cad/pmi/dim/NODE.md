@@ -48,9 +48,9 @@ Maps semantic dimensions (sizes such as diameter, radius, length, angle and thic
 - **REQ-IO.CAD.PMI.DIM-006** If a dimension has neither a tolerance nor a mark as theoretically exact, then it shall be reported `untoleranced` with entity number, value and faces, and no tolerance shall be supplied for it.
 - **REQ-IO.CAD.PMI.DIM-007** Where the characteristic model demands a member that the file does not state, the mapper shall leave the member's record out and name what is missing in `asks`.
 - **REQ-IO.CAD.PMI.DIM-008** Every result shall carry the entity number of the dimension, the SHA-256 of the file and the state `read_from_file_not_confirmed`.
-- **REQ-IO.CAD.PMI.DIM-009** If a value has no known unit, or a unit of another quantity than its dimension, then the dimension shall be reported `unsupported` with cause `unit_unresolved` or `unit_mismatch`.
+- **REQ-IO.CAD.PMI.DIM-009** If a value has no known unit, or a unit or a measure of another quantity than its dimension, then the dimension shall be reported `unsupported` with cause `unit_unresolved`, `unit_mismatch` or `measure_mismatch`.
 - **REQ-IO.CAD.PMI.DIM-010** If a value read is implausible by itself, then the result shall say so in `doubts` (closed list in the Design), and the value shall stay as the file has it.
-- **REQ-IO.CAD.PMI.DIM-011** If one of the features of a dimension leads to no face or edge, or a dimension between two features names one twice, then the dimension shall be `unsupported` and name the feature.
+- **REQ-IO.CAD.PMI.DIM-011** If one of the features of a dimension leads to no face or edge that the reader can assign to it, or a dimension between two features names one twice, then the dimension shall be `unsupported` and name the feature.
 - **REQ-IO.CAD.PMI.DIM-012** What the file says about a dimension and the characteristic model has no member for shall be listed with the dimension in `remarks`, with entity number and text.
 - **REQ-IO.CAD.PMI.DIM-013** If the result would need more memory than the caller allows, then the mapper shall fail with `limit_exceeded` before it uses it.
 
@@ -79,13 +79,13 @@ Maps semantic dimensions (sizes such as diameter, radius, length, angle and thic
   - Modifiers: `statistical`, `free state condition`, `controlled radius` (radius only), `square` (kind `Square`), `common tolerance`, `continuous feature`; how the size is found (`two point size` LP, `local size defined by a sphere` LS, `least squares association criteria` GG, `maximum inscribed association criteria` GX, `minimum circumscribed association criteria` GN, circumference, area and volume diameter CC, CA, CV); which size counts (`maximum`, `minimum`, `average`, `median`, `mid range`, `range` `rank order size`: SX, SN, SA, SM, SD, SR); `any cross section` ACS, `specific fixed cross section` SCS. Two modifiers for one member are `unsupported` (`modifier_conflict`).
   - `theoretical` marks a theoretically exact dimension; `auxiliary` a reference dimension, which is reported as `untoleranced` with that word.
 - **Tolerances:** a plus-minus tolerance on the dimension gives deviations. Values named `upper limit` and `lower limit`, or qualified `maximum` and `minimum`, give limits of size; any other name than these and `nominal value` is `unsupported`; one of them alone is a one-sided limit. Both ways at once, or two plus-minus tolerances, are `unsupported` (`tolerance_conflict`).
-- **Remarks:** `modifier` (on a dimension without a characteristic, which has no member for it), `angle_selection`, `name` (of an angular dimension, a representation, a descriptive or compound item), `description` (of a location), `fit_source`.
-- **Doubts (closed list):** `angle_over_full_turn` (a value, limit or deviation), `tolerance_over_value` (a limit is further from the nominal value than that value is large; a value of zero says nothing), `nominal_outside_limits` (limits of size), `zero_width` (both limits are one number), `negative_size`, `fit_letter_case` (a capital letter for a shaft or a small one for a hole).
+- **Remarks:** `modifier` (on a dimension without a characteristic, which has no member for it), `angle_selection`, `name` (of an angular dimension, a representation, a descriptive or compound item, a tolerance value, a qualification), `description` (of a location or a qualification), `fit_source`.
+- **Doubts (closed list):** `angle_over_full_turn` (a value, limit or deviation), `tolerance_over_value` (a limit is further from the nominal value than that value is large; a value of zero says nothing), `nominal_outside_limits` (limits of size), `zero_width` (both limits are one number), `negative_size`, `fit_letter_case` (a capital letter for a shaft or a small one for a hole), `features_share_a_face`.
 - **Asks (closed list):** `analysis_mode` (whether a distance or an angle between features is taken along a line, in a plane or in space). The standard that applies is asked for once per file by the command, from `IO.CAD.PMI.CTX`.
 - **Algorithm:** ascending entity number; table lookup; the parts go through `Characteristic::new`, whose refusal makes the dimension `unsupported` with its reason.
-- **Errors:** none fatal; `unsupported` entries.
+- **Errors:** `limit_exceeded` (REQ-013); everything else is an `unsupported` entry.
 - **Determinism:** D0.
-- **Performance budget:** 10^5 pairs of a dimension and a face in < 1 s. A result grows with dimensions times faces, so it is charged to `max_alloc_bytes` of the caller (REQ-013).
+- **Performance budget:** 10^5 pairs of a dimension and a face in < 1 s. A result grows with dimensions times faces and with texts that several dimensions share, so all of it is charged to `max_alloc_bytes` of the caller (REQ-013).
 - **Crate:** `fid-io-pmi` (depends on `fid-gdt`, same layer; `fid-gdt` does not depend on it).
 
 ## Test fixtures
@@ -100,6 +100,8 @@ Hand-written AP242 fixtures under `fixtures/io/cad/pmi/dim/` (CC-BY-4.0).
 
 - 2026-12-22: the target was changed from the QIF types to the characteristic model of GDT, with the agreement of the coordinating session, because that is what the rest of the program evaluates. The way to QIF is `GDT.CHAR.MODEL.QIFMAP`. The parent node still speaks of QIF characteristics.
 - The words of modifiers other than those an independent exporter writes (`theoretical`, `auxiliary`) are from memory [unverified].
+- A plus-minus tolerance on something that is no dimension is in no list here; `IO.CAD.PMI.CMD` reports it with the rest of the graph.
+- A feature that is a derived aspect (a centre plane, a tangent) makes the dimension `unsupported`, even if the file gives it a face, until the reader models those types.
 
 ## Children
 
