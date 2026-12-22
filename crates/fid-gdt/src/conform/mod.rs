@@ -528,8 +528,6 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
             ("maximum", CValue::Num(most as f64)),
             ("minimum", CValue::Num(least as f64)),
             ("type", text("integer")),
-            ("x-quantity", text("dimensionless")),
-            ("x-unit", text("1")),
         ])
     };
     let (faces, tube, datum) = match id {
