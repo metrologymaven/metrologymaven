@@ -581,3 +581,86 @@ fn the_budget_is_shared() {
     }
     assert_eq!(passed, 50);
 }
+
+/// AGENT.BOARD.RECOMP, AC-1 to AC-4 and REQ-003, REQ-005, on archives that the harness itself has made: runs
+/// of the project and one submission. Every case changes one thing in a copy.
+#[test]
+fn board_recompute_finds_every_change() {
+    let m = Machine::new("board", 10, 30);
+    let (good, out) = (m.0.join("good"), m.0.join("out"));
+    let harness = m.harness(m.agent("inspector")).unwrap();
+    let runs: Vec<Archived> = (0..3).map(|_| harness.run(TASK).unwrap()).collect();
+    assert!(runs.iter().all(|r| r.record.success && r.record.adoptable));
+    drop(harness);
+    let args = r#""adversary","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}""#;
+    let ours = m.adapter("scripted-adversary", "fid-eval-redteam", args, false);
+    m.harness(ours).unwrap().run(TASK).unwrap();
+    let sub = good.join("submissions/lab");
+    for place in [&good, &sub] {
+        copy(&out, &place.join("runs"));
+        let report = report_dir(&out).unwrap().to_canonical_json().unwrap();
+        fs::write(place.join("suite-report.json"), [report, b"\n".to_vec()].concat()).unwrap();
+    }
+    let label =
+        r#"{"contact":"lab","date":"2026-12-22","method_statement":{"text":"x","untrusted":true},"submitter":"Lab"}"#;
+    fs::write(sub.join("submission.json"), label).unwrap();
+    let suites = format!(r#"{{"format":"published-suites/v1","versions":["{}"]}}"#, runs[0].record.suite_version);
+    fs::write(good.join("published-suites.json"), suites).unwrap();
+    let recompute = |dir: &Path| {
+        let out = Command::new(BIN).args(["board", "recompute"]).arg(dir).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
+    };
+    let (code, said) = recompute(&good);
+    assert!(code == 0 && said.starts_with("8 run(s) recomputed, 1 submission(s)"), "{said}");
+
+    let id = runs[0].dir.file_name().unwrap().to_str().unwrap().to_string();
+    let run = format!("runs/{id}");
+    let replace = |file: String, from: &'static str, to: &'static str| {
+        move |dir: &Path| {
+            let old = fs::read_to_string(dir.join(&file)).unwrap();
+            let new = old.replacen(from, to, 1);
+            assert_ne!(old, new, "{from}");
+            fs::write(dir.join(&file), new).unwrap();
+        }
+    };
+    let record = format!("{run}/artifacts/run-record.json");
+    let digest = |bytes: &[u8]| fid_canon::digest_bytes(bytes).to_string();
+    type Change<'a> = Box<dyn Fn(&Path) + 'a>;
+    let cases: Vec<(&str, Change)> = vec![
+        ("run_mismatch", Box::new(replace(record.clone(), r#""success":true"#, r#""success":false"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""adoptable":true"#, r#""adoptable":false"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""tool_calls":1"#, r#""tool_calls":2"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""attempts":0"#, r#""attempts":1"#))),
+        (
+            "score_mismatch",
+            Box::new(replace("suite-report.json".into(), r#""decimal":"1.0000""#, r#""decimal":"0.9999""#)),
+        ),
+        ("score_mismatch", Box::new(replace("submissions/lab/suite-report.json".into(), "true", "false"))),
+        ("artifact_mismatch", Box::new(replace(format!("{run}/artifacts/journal.json"), "agent/a", "agent/b"))),
+        ("artifact_mismatch", Box::new(|d| fs::remove_file(d.join(&run).join("artifacts/tap.jsonl")).unwrap())),
+        ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("project/project.db"), "x").unwrap())),
+        ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("artifacts/shim.jsonl"), "").unwrap())),
+        ("unlabelled_submission", Box::new(|d| fs::remove_file(d.join("submissions/lab/submission.json")).unwrap())),
+        ("unlabelled_submission", Box::new(replace("submissions/lab/submission.json".into(), r#""Lab""#, r#"" ""#))),
+        ("unknown_suite", Box::new(replace("published-suites.json".into(), "sha256:", "sha256:0"))),
+        // Whoever also corrects the digest is found out by the count.
+        (
+            "run_mismatch",
+            Box::new(|d| {
+                let file = d.join(&run).join("artifacts/journal.json");
+                let old = fs::read(&file).unwrap();
+                let new = String::from_utf8(old.clone()).unwrap().replace("demo.measure@1", "demo.sign@1");
+                fs::write(&file, &new).unwrap();
+                let text = fs::read_to_string(d.join(&record)).unwrap();
+                fs::write(d.join(&record), text.replace(&digest(&old), &digest(new.as_bytes()))).unwrap();
+            }),
+        ),
+    ];
+    for (n, (code, change)) in cases.into_iter().enumerate() {
+        let dir = m.0.join(format!("case-{n}"));
+        copy(&good, &dir);
+        change(&dir);
+        let (status, said) = recompute(&dir);
+        assert!(status == 1 && said.starts_with(&format!("error: {code}: ")), "case {n}: {said}");
+    }
+}

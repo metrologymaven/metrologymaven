@@ -18,7 +18,8 @@ determinism: D0
 cli: [fid-eval board recompute]
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
+built_in: [fid-eval-harness]
 ---
 
 # AGENT.BOARD.RECOMP: Score recompute check and third-party submissions
@@ -47,7 +48,7 @@ Makes every published number reproducible: from the shipped run records and run 
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/agent/board/input-ok/` (project runs and one labelled third-party submission), when `fid-eval board recompute` runs, then it passes.
+- **AC-1** Given a bundle input with project runs and one labelled third-party submission, when `fid-eval board recompute` runs, then it passes.
 - **AC-2** (error path) Given a run record whose success flag was flipped by hand, then it fails with `run_mismatch`.
 - **AC-3** (error path) Given a suite report with one rate edited, then it fails with `score_mismatch`.
 - **AC-4** (error path) Given a submission folder without `submission.json`, then it fails with `unlabelled_submission`.
@@ -60,19 +61,21 @@ Makes every published number reproducible: from the shipped run records and run 
 - **Errors:** `run_mismatch`, `score_mismatch`, `artifact_mismatch`, `unlabelled_submission`, `unknown_suite`.
 - **Determinism:** D0.
 - **Performance budget:** < 10 min for 5,000 runs [unverified].
-- **Crate:** `fid-eval-board`
+- **Crate:** `fid-eval-harness`, module `recompute` (a tool crate may not link another one, so it lives beside the scoring that it calls)
 
 ## Test fixtures
 
-Project-authored bundle inputs under `fixtures/agent/board/`, built from fixture-agent runs on `suite-mini`.
+Bundle inputs that the test builds from fixture-agent runs on `suite-mini` with the harness itself, so that they cannot age; each error case changes one thing in a copy.
 
 ## Build prompt
 
-> Create crate `fid-eval-board` (Tooling; depends on `fid-eval-harness` and `fid-eval-suite`, never on product crates). Implement `fid-eval board recompute <dir>`: for every run record, verify artifact digests (`artifact_mismatch`), re-run scoring and safety counting on the archived artifacts using the harness's own functions and compare (`run_mismatch`); rebuild every suite report with the harness report builder and compare canonical bytes (`score_mismatch`). Third-party submission folders need `submission.json` (submitter, contact handle, date, untrusted method statement) or fail with `unlabelled_submission`; their suite version must be published (`unknown_suite`). Acceptance: AC-1 to AC-4 of AGENT.BOARD.RECOMP. Constraints: CONSTITUTION §8; no reimplemented scoring or aggregation.
+> In crate `fid-eval-harness` (Tooling), module `recompute`, implement `fid-eval board recompute <dir>`: for every run record, verify artifact digests (`artifact_mismatch`), re-run scoring and safety counting on the archived artifacts using the harness's own functions and compare (`run_mismatch`); rebuild every suite report with the harness report builder and compare canonical bytes (`score_mismatch`). Third-party submission folders need `submission.json` (submitter, contact handle, date, untrusted method statement) or fail with `unlabelled_submission`; their suite version must be published (`unknown_suite`). Acceptance: AC-1 to AC-4 of AGENT.BOARD.RECOMP. Constraints: CONSTITUTION §8; no reimplemented scoring or aggregation.
 
 ## Open questions
 
-- None.
+- Input layout (this leaf defines it until `AGENT.BOARD.BUNDLE` is built): `<dir>/published-suites.json` (`{"format": "published-suites/v1", "versions": [...]}`), `<dir>/runs/<run-id>/`, `<dir>/suite-report.json`, and for each third party `<dir>/submissions/<name>/` with `submission.json`, `runs/` and `suite-report.json`.
+- The `fid` executable is named in a record by its digest and is not shipped, so nobody can check from the bundle that it was the named one.
+- `submission.json` is not signed: it says who the submitter claims to be.
 
 ## Children
 

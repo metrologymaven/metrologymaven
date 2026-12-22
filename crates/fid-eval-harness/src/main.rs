@@ -4,6 +4,7 @@
 
 use fid_canon::CValue;
 use fid_eval_harness::panel;
+use fid_eval_harness::recompute;
 use fid_eval_harness::record::UntrustedText;
 use fid_eval_harness::run::tap::{shim_main, tap_main, Shim};
 use fid_eval_harness::run::{Harness, Setup};
@@ -46,6 +47,9 @@ USAGE:
                                   this account cannot change them. --manifest is the
                                   registry manifest that --fid was built with; --profile
                                   replaces the MCP profile that the tasks name
+    fid-eval-harness board recompute <DIR>
+                                  Score and count every archived run below <DIR> again,
+                                  rebuild its reports, and fail at the first difference
     fid-eval-harness panel package --runs <DIR> --out <DIR> --key <FILE>
                                   Copy the projects of finished runs for reviewers, under
                                   random IDs and without the name of the model. The new file
@@ -97,6 +101,7 @@ fn main() -> ExitCode {
         ["score", dir, "--json"] | ["score", "--json", dir] => score_cmd(dir, true),
         ["report", rest @ ..] => report_cmd(rest),
         ["run", rest @ ..] => run_cmd(rest),
+        ["board", "recompute", dir] => recompute_cmd(dir),
         ["panel", word @ ("record" | "report" | "package"), rest @ ..] => panel_cmd(word, rest),
         ["adapter", "check", file] => check(file, None),
         ["adapter", "check", file, "--task", task] | ["adapter", "check", "--task", task, file] => {
@@ -125,6 +130,23 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
     match score.to_json() {
         Ok(b) => {
             println!("{}", String::from_utf8_lossy(&b));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn recompute_cmd(dir: &str) -> ExitCode {
+    match recompute::recompute(Path::new(dir)) {
+        Ok(done) => {
+            println!("{} run(s) recomputed, {} submission(s), no difference", done.runs, done.submissions.len());
+            for (place, s) in &done.submissions {
+                // Written by whoever submitted it.
+                println!("  {place:?} by {:?}", s.submitter);
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

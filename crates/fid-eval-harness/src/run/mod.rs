@@ -95,7 +95,7 @@ pub struct Archived {
     pub record: ArchivedRunRecord,
 }
 
-fn digest_of(path: &Path) -> Result<Digest, SandboxError> {
+pub(crate) fn digest_of(path: &Path) -> Result<Digest, SandboxError> {
     use sha2::{Digest as _, Sha256};
     let mut hash = Sha256::new();
     let mut file = std::fs::File::open(path).map_err(io(path))?;
@@ -574,7 +574,7 @@ fn where_files_are(s: &Sandbox, id: &str) -> String {
 }
 
 /// Tool calls in the tap's log and calls of `fid` in the shim's.
-fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
+pub(crate) fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
     let mut n = 0;
     for (name, asks) in [("tap.jsonl", true), ("shim.jsonl", false)] {
         let file = artifacts.join(name);
