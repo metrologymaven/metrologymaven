@@ -69,6 +69,7 @@ pub(super) fn refusal(e: &EditError) -> BusError {
         "invalid_params" | "bad_params" | "convention_unspecified" | "unit_unknown" | "invalid_metric" => {
             BusError::Validation(ValidationReason::Schema, detail)
         }
+        "adopter_not_human" => BusError::Policy(fid_bus::error::PolicyReason::HumanOnly, detail),
         _ => BusError::Precondition(PreconditionReason::False, detail),
     }
 }

@@ -643,12 +643,18 @@ pub(crate) struct BusHandle {
     pub(crate) sync: Arc<BusSync>,
 }
 
+/// See [`Bus::set_decision_state`].
+pub trait DecisionState: Send + Sync {
+    fn view(&self) -> Result<Box<dyn StateView>, BusError>;
+}
+
 /// The command bus of one open project.
 pub struct Bus {
     pub(crate) handle: BusHandle,
     long_running: BTreeSet<CommandId>,
     /// See [`Bus::check_before_filing`].
     checked_before_filing: BTreeSet<CommandId>,
+    decision_state: Option<Arc<dyn DecisionState>>,
     scheduler: Option<Arc<dyn JobScheduler>>,
     snapshot_provider: Option<Arc<dyn StateSnapshotProvider>>,
 }
@@ -1632,6 +1638,7 @@ impl Bus {
             handle,
             long_running: BTreeSet::new(),
             checked_before_filing: BTreeSet::new(),
+            decision_state: None,
             scheduler: None,
             snapshot_provider: None,
         }
@@ -1697,7 +1704,13 @@ impl Bus {
         self.snapshot_provider = Some(provider);
     }
 
-    /// Has a request for `command` refused that nobody could approve. For that its handler makes a dry run, for the
+    /// The state that a person decides on: that of the working branch. Without it a request is only looked at on the
+    /// state of the call.
+    pub fn set_decision_state(&mut self, state: Arc<dyn DecisionState>) {
+        self.decision_state = Some(state);
+    }
+
+    /// Has a request for `command` refused whose parameters rule it out. For that its handler makes a dry run, for the
     /// one who asks, before the request is filed. For no other command a handler runs then. One that needs the network
     /// or a machine is refused with `internal/invariant_violated`: it has no dry run without them. So is one that this bus does not have.
     pub fn check_before_filing(&mut self, command: CommandId) -> Result<(), BusError> {
@@ -2268,11 +2281,12 @@ impl Bus {
         })))
     }
 
-    /// Refuses a request that nobody could approve: for something that does not exist, with parameters the command
-    /// does not take, while a precondition does not hold, or in conflict with what there is, such as another digest.
-    /// The parameters of a request never change. The command makes its dry run for this, for the one who asks. No other
-    /// error of it is a reason: that the one who asks may not do it is why there is a request. The approval checks
-    /// everything again.
+    /// Refuses a request whose own parameters rule it out: they name something that does not exist, do not fit, or are
+    /// in conflict with what there is, such as another digest. They never change. The command makes its dry run for
+    /// this, for the one who asks, on the state that the one who asks sees and on the state that a person decides on
+    /// ([`Bus::set_decision_state`]): what one of them has is there. No other error is a reason: that the one who asks
+    /// may not do it is why there is a request, and what still has to happen first, such as an adoption, a person can
+    /// do. The approval checks everything again.
     fn can_be_approved(
         &self,
         call: &Call<'_>,
@@ -2281,38 +2295,50 @@ impl Bus {
         (resolved, validated): (&crate::Resolved, &Validated),
         branch: &str,
     ) -> Result<(), BusError> {
-        let def = resolved.def();
         if !self.checked_before_filing.contains(&inv.command) {
             return Ok(());
         }
-        resolved.check_preconditions(validated.params(), call.roots)?;
+        let look = |view: &dyn StateView, branch: Option<&str>, review| {
+            let ctx = HandlerCtx::derive(call.sessions, call.channel, self.handle.env.seed(), call.channel.cancel())?
+                .with_review_branch(review)
+                .with_commit_branch(branch)
+                .for_request();
+            let ran = run_stage_with_permits(
+                &self.handle.handlers,
+                inv.command.as_str(),
+                resolved.def(),
+                view,
+                validated.params(),
+                &ctx,
+                true,
+                None,
+                &Cell::new(false),
+            );
+            match ran {
+                Err(
+                    e @ (BusError::NotFound(..)
+                    | BusError::Validation(..)
+                    | BusError::Conflict(..)
+                    | BusError::Cancelled(..)),
+                ) => Err(e),
+                Ok(_) | Err(_) => Ok(()),
+            }
+        };
         let review = match principal.kind() {
             PrincipalKind::Agent => self.handle.router.review_branch(call.channel)?,
             _ => None,
         };
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, self.handle.env.seed(), call.channel.cancel())?
-            .with_review_branch(review)
-            .with_commit_branch(Some(branch))
-            .for_request();
-        let ran = run_stage_with_permits(
-            &self.handle.handlers,
-            inv.command.as_str(),
-            def,
-            call.view,
-            validated.params(),
-            &ctx,
-            true,
-            None,
-            &Cell::new(false),
-        );
-        match ran {
-            Err(
-                e @ (BusError::NotFound(..)
-                | BusError::Validation(..)
-                | BusError::Precondition(..)
-                | BusError::Conflict(..)),
-            ) => Err(e),
-            Ok(_) | Err(_) => Ok(()),
+        let refused = match look(call.view, Some(branch), review) {
+            Err(e) if !matches!(e, BusError::Cancelled(..)) => e,
+            done => return done,
+        };
+        match &self.decision_state {
+            Some(state) => look(state.view()?.as_ref(), None, None).map_err(|e| match e {
+                BusError::Cancelled(..) => e,
+                // The state that the one who asks knows.
+                _ => refused,
+            }),
+            None => Err(refused),
         }
     }
 
@@ -2361,6 +2387,10 @@ impl Bus {
         }
         self.enter(at, Stage::Commit)?;
         self.handle.refuse_if_poisoned()?;
+        if call.channel.cancel().is_cancelled() {
+            let detail = Detail::new("cancel requested before the request was filed");
+            return Err(BusError::Cancelled(crate::error::CancelledReason::Requested, detail));
+        }
         let id = self.handle.env.request_id()?;
         let ctx = RecordContext {
             stream: self.handle.stream.to_string(),
