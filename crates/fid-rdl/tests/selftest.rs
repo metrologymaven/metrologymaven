@@ -275,6 +275,21 @@ fn a_stated_refusal_is_counted_on_its_own() {
     }
 }
 
+/// Where nothing passed, nothing was confirmed: a run of stated refusals only is not complete.
+#[test]
+fn only_stated_refusals_confirm_nothing() {
+    let run = |verdicts: &[Verdict]| {
+        let mut r = run(&right(), BUILTIN_RELEASE, &mini(), None).unwrap();
+        r.cases.truncate(verdicts.len());
+        r.cases.iter_mut().zip(verdicts).for_each(|(c, v)| c.verdict = v.clone());
+        r.outcome()
+    };
+    let refused = Verdict::RefusedAsStated("algorithm_failed: insufficient_coverage".into());
+    assert_eq!(run(&[refused.clone(), refused.clone()]), "incomplete");
+    assert_eq!(run(&[refused.clone(), Verdict::Passed]), "passed_except_stated_refusals");
+    assert_eq!(run(&[refused, Verdict::Failed]), "failed");
+}
+
 fn input_of(id: &str) -> String {
     let files = mini();
     let all = records(&files);

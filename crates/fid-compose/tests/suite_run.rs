@@ -15,7 +15,7 @@ use fid_compose::{
     inspection, uncertainty, unwired_list, workspace_defs, Composition, HandlerSource, InProcessHost, ProjectRef,
     HANDLER_SOURCES,
 };
-use fid_ors::run::{replay, run, RunError, RunRecord, SuiteHost, WithBudget, RUN_SUITE};
+use fid_ors::run::{replay, run, RunError, RunRecord, SuiteHost, Verdict, WithBudget, RUN_SUITE};
 use fid_ors::SuiteStore;
 use fid_registry::CommandDef;
 use fid_replay::ReplayOutcome;
@@ -121,6 +121,25 @@ fn open(base: &Path, store: SuiteStore, host: Option<Arc<dyn SuiteHost + Send + 
     tracker(h.into_transport())
 }
 
+/// The body of the only run in the journal of a project.
+fn journaled(dir: &Path) -> CValue {
+    use fid_journal::{Field, Journal};
+    let store = fid_store::Store::open(dir, OpenMode::Write).unwrap();
+    let mut bodies = Vec::new();
+    let read = Journal::on_store(&store, "record").unwrap().for_each_verified_entry::<()>(|entry| {
+        let Some(CValue::Arr(events)) = entry.payload.values.get(&Field::Events) else { return Ok(()) };
+        for event in events {
+            let event = Event::from_value(event.clone()).unwrap();
+            assert_eq!(event.type_id().as_str(), RUN_SUITE);
+            bodies.push(event.body().clone());
+        }
+        Ok(())
+    });
+    read.unwrap().unwrap();
+    assert_eq!(bodies.len(), 1);
+    bodies.remove(0)
+}
+
 /// AC-1, AC-2, AC-3 and AC-6: eight outcomes as worked out by hand, one event, and the record in the
 /// journal replays to the byte.
 #[test]
@@ -148,7 +167,9 @@ fn ac1_ac2_ac3_ac6_the_mini_suites() {
     assert_eq!(headers.len(), 1);
     assert_eq!(text_at(&headers[0], &["command", "id"]).as_deref(), Some("rdl.run_suite"));
 
-    let bytes = fid_canon::to_canonical_bytes(&record).unwrap();
+    // What the journal holds is the record, and that replays.
+    let bytes = fid_canon::to_canonical_bytes(&journaled(&dir)).unwrap();
+    assert_eq!(bytes, fid_canon::to_canonical_bytes(&record).unwrap());
     assert_eq!(replay(&bytes, &with_sim(), &mini()), ReplayOutcome::Identical);
     // Without the command every case is an error, which is another record.
     let own = BusSuites::new(Composition::workspace().unwrap()).unwrap();
@@ -276,9 +297,247 @@ fn only_reads_without_a_project_are_called() {
         host.evaluate(&fid_canon::parse(doc.as_bytes()).unwrap()).unwrap_err()
     };
     for command in ["rdl.run_suite@1", "rdl.run_selftest@1", "project.create_part@1", "align.run_321_iterative@1"] {
-        assert_eq!(call(command), "needs_a_project", "{command}");
+        assert_eq!(call(command), "not_a_read", "{command}");
     }
+    assert_eq!(call("unc.explain_result@1"), "needs_a_project");
     // One that runs, and gives no such output.
     assert_eq!(call("rdl.list_suite@1"), "output_missing");
     assert_eq!(call("no.such@1"), "command_unknown");
+}
+
+fn digest(hex: &str) -> fid_types::Digest {
+    fid_types::Digest::parse(&format!("sha256:{}", hex.repeat(64))).unwrap()
+}
+
+/// Records that no run can give are refused when they are read, and shards that do not fit together or
+/// are without a case are not merged. The statistics and `passed` are right in every one of them.
+#[test]
+fn a_changed_record_is_refused() {
+    let whole = run(&with_sim(), &mini(), None, None).unwrap();
+    let read = |r: &RunRecord| RunRecord::from_canonical_bytes(&r.to_canonical_bytes().unwrap());
+    assert_eq!(read(&whole).unwrap(), whole);
+    let changed = |change: &dyn Fn(&mut RunRecord)| {
+        let mut r = whole.clone();
+        change(&mut r);
+        read(&r).unwrap_err().to_string()
+    };
+    for (why, change) in [
+        ("no such shard", &(|r: &mut RunRecord| r.shard = Some((5, 3))) as &dyn Fn(&mut RunRecord)),
+        ("no such shard", &|r| r.shard = Some((0, 0))),
+        ("wrong shard", &|r| r.shard = Some((0, 3))),
+        ("not in order", &|r| r.cases.push(r.cases[0].clone())),
+        ("not in order", &|r| r.cases.insert(0, r.cases[0].clone())),
+        ("suites are not in order", &|r| r.suites.swap(0, 1)),
+        ("not listed", &|r| drop(r.suites.remove(0))),
+        ("not all cases", &|r| drop(r.cases.remove(1))),
+        ("not all cases", &|r| r.cases[0].case = "ors:mini-a/length.000".into()),
+        ("its numbers", &|r| r.cases[0].worst = Some(5.0)),
+        ("its numbers", &|r| r.cases[0].worst = Some(-1.0)),
+        ("its numbers", &|r| r.cases[0].command = None),
+        // The failed case called a pass, and a pass called a failure.
+        ("its numbers", &|r| r.cases[1].verdict = Verdict::Passed),
+        ("its numbers", &|r| r.cases[1].verdict = Verdict::NotApplicable),
+        ("its numbers", &|r| r.cases[0].verdict = Verdict::Failed),
+    ] {
+        let e = changed(change);
+        assert!(e.contains(why), "{why}: {e}");
+    }
+    let mut value = whole.to_value();
+    let CValue::Obj(o) = &mut value else { panic!() };
+    o.insert("passed".into(), CValue::Bool(true));
+    let bytes = fid_canon::to_canonical_bytes(&value).unwrap();
+    assert!(RunRecord::from_canonical_bytes(&bytes).unwrap_err().to_string().contains("not the form"));
+
+    let shards: Vec<RunRecord> = (0..3).map(|i| run(&with_sim(), &mini(), None, Some((i, 3))).unwrap()).collect();
+    let merged = |change: &dyn Fn(&mut RunRecord, usize)| {
+        let mut all = shards.clone();
+        all.iter_mut().enumerate().for_each(|(i, s)| change(s, i));
+        RunRecord::merge(&all).map_err(|e| e.to_string())
+    };
+    assert_eq!(merged(&|_, _| ()).unwrap(), whole);
+    // Without the failed cases each shard is a record that can be read, but the list is not complete.
+    let without = |s: &mut RunRecord, _| s.cases.retain(|c| c.verdict != Verdict::Failed);
+    assert!(merged(&without).unwrap_err().contains("not all cases"));
+    let kernel = |s: &mut RunRecord, i| s.kernel_manifest_digest = (i == 1).then(|| digest("a"));
+    assert!(merged(&kernel).unwrap_err().contains("another kernel"));
+    let suite = |s: &mut RunRecord, i| {
+        if i == 2 {
+            s.suites[0].digest = digest("b");
+        }
+    };
+    assert!(merged(&suite).unwrap_err().contains("other suites"));
+    assert!(merged(&|s, i| s.shard = Some(((i as u32 + 1) % 3, 3))).unwrap_err().contains("wrong shard"));
+}
+
+/// The text of a file of a mini suite after `change`, and a store with only that suite. The digest of a
+/// changed input is entered in its case.
+fn edited(suite: &str, case: &str, input: &dyn Fn(String) -> String, doc: &dyn Fn(String) -> String) -> SuiteStore {
+    let dir = fixtures("run/mini").join(suite);
+    let mut store = SuiteStore::new();
+    store.load_dmt(&std::fs::read(fixtures("trace/dmt_stub.json")).unwrap()).unwrap();
+    let mut cases = Vec::new();
+    for entry in std::fs::read_dir(dir.join("cases")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut text = std::fs::read_to_string(&path).unwrap();
+        let at = text.find("\"inputs\":[{\"digest\":\"sha256:").unwrap() + 28;
+        let old = text[at..at + 64].to_owned();
+        let mut blob = std::fs::read_to_string(dir.join("inputs").join(&old)).unwrap();
+        if path.file_stem().unwrap() == case {
+            blob = input(blob);
+            text =
+                doc(text
+                    .replace(&old, fid_canon::digest_bytes(blob.as_bytes()).to_string().trim_start_matches("sha256:")));
+        }
+        store.add_input(blob.into_bytes());
+        cases.push(text);
+    }
+    let cases: Vec<&[u8]> = cases.iter().map(String::as_bytes).collect();
+    let manifest = std::fs::read(dir.join("suite.json")).unwrap();
+    store.install(fid_ors::Suite::from_json(&manifest, &cases).unwrap()).unwrap();
+    store
+}
+
+fn first_case(store: &SuiteStore, name: &str) -> (Verdict, Option<f64>) {
+    let record = run(&with_sim(), store, None, None).unwrap();
+    let case = record.cases.iter().find(|c| c.case.ends_with(name)).unwrap();
+    (case.verdict.clone(), case.worst)
+}
+
+fn once(from: &'static str, to: &'static str) -> impl Fn(String) -> String {
+    move |s| {
+        assert_eq!(s.matches(from).count(), 1, "{from} in {s}");
+        s.replace(from, to)
+    }
+}
+
+fn same(s: String) -> String {
+    s
+}
+
+/// The command has to be the one that the aim names, and the uncertainty of the reference of the kind of
+/// the number.
+#[test]
+fn a_case_for_another_command_or_kind_is_an_error() {
+    let error = |e: &str| (Verdict::Error(e.into()), None);
+    let code = |doc: &dyn Fn(String) -> String| first_case(&edited("mini-c", "angle.001", &same, doc), "angle.001");
+    assert_eq!(code(&same).0, Verdict::Passed);
+    let aim = |to: &'static str| move |s: String| s.replace("sim.give_answer.mini", to);
+    assert_eq!(code(&aim("sim.give_answers.mini")), error("command_is_not_the_aim"));
+    assert_eq!(code(&aim("sim.give.answer")), error("command_is_not_the_aim"));
+    // `ors-call/v1` can name any read; the aim says which one is tested.
+    let other = once("sim.give_answer@1", "registry.describe_command@1");
+    let store = edited("mini-c", "angle.001", &other, &same);
+    assert_eq!(first_case(&store, "angle.001"), error("command_is_not_the_aim"));
+    let record = run(&with_sim(), &store, None, None).unwrap();
+    assert_eq!(record.cases[0].command.as_deref(), Some("registry.describe_command@1"));
+    assert_eq!(code(&once("\"kind\":\"angle\"", "\"kind\":\"length\"")), error("case_not_comparable"));
+}
+
+/// Answers in every unit that `read` can name, against numbers that were worked out by hand.
+#[test]
+fn units_of_an_answer() {
+    let host = with_sim();
+    let input = |unit: &str| {
+        let doc = format!(
+            r#"{{"command":"sim.give_answer@1","params":{{"answer":{{"x":90}}}},"read":{{"values":{{"x":{{"path":["answer","x"],"unit":"{unit}"}}}}}},"schema":"ors-call/v1"}}"#
+        );
+        host.evaluate(&fid_canon::parse(doc.as_bytes()).unwrap())
+    };
+    for (unit, si) in
+        [("m", 90.0), ("mm", 0.09), ("\u{b5}m", 9e-5), ("rad", 90.0), ("deg", std::f64::consts::FRAC_PI_2), ("1", 90.0)]
+    {
+        let Ok(fid_ors::run::Answer::Values(v)) = input(unit) else { panic!("{unit}") };
+        assert!((v["x"] - si).abs() <= 1e-15 * si, "{unit}: {}", v["x"]);
+    }
+    assert_eq!(input("inch"), Err("input_invalid".into()));
+}
+
+/// Every number of a case counts, the ratio is the largest one, and a sum at the limit is rounded up.
+#[test]
+fn every_component_counts() {
+    let pose = |from, to| first_case(&edited("mini-a", "pose.001", &once(from, to), &same), "pose.001");
+    let (verdict, worst) = pose("\"r_z\":0.5", "\"r_z\":0.500000002");
+    assert_eq!(verdict, Verdict::Failed);
+    assert!((worst.unwrap() - 2.0).abs() < 1e-6);
+    let (verdict, worst) = pose("\"t_x\":0.25", "\"t_x\":0.25000000025");
+    assert_eq!(verdict, Verdict::Passed);
+    assert!((worst.unwrap() - 0.25).abs() < 1e-6);
+    let (verdict, worst) = pose("\"t_x\":0.25", "\"t_x\":0.250000003");
+    assert_eq!(verdict, Verdict::Failed);
+    assert!((worst.unwrap() - 3.0).abs() < 1e-6);
+    // Deviation and uncertainty are half a tolerance each: with rounding up that is too much.
+    let edge = edited("mini-c", "angle.001", &once("\"value\":0.5", "\"value\":0.75"), &|s| {
+        let tiny = format!("0x{:016x}", 1e-12_f64.to_bits());
+        let millionth = format!("0x{:016x}", 1e-6_f64.to_bits());
+        assert!(s.contains(&tiny) && s.contains(&millionth));
+        s.replace(&tiny, "0x3fd0000000000000").replace(&millionth, "0x3fe0000000000000")
+    });
+    let (verdict, worst) = first_case(&edge, "angle.001");
+    assert_eq!((verdict, worst), (Verdict::Failed, Some(1.0_f64.next_up())));
+}
+
+/// A run that is cancelled leaves nothing.
+#[test]
+fn a_cancelled_run_has_no_record() {
+    struct Stops(BusSuites, std::cell::Cell<u32>);
+    impl SuiteHost for Stops {
+        fn evaluate(&self, input: &CValue) -> Result<fid_ors::run::Answer, String> {
+            self.0.evaluate(input)
+        }
+        fn kernel_manifest_digest(&self) -> Option<fid_types::Digest> {
+            None
+        }
+        fn stopped(&self) -> Option<RunError> {
+            self.1.set(self.1.get() + 1);
+            (self.1.get() > 3).then_some(RunError::Cancelled)
+        }
+    }
+    let host = Stops(with_sim(), std::cell::Cell::new(0));
+    assert_eq!(run(&host, &mini(), None, None).unwrap_err(), RunError::Cancelled);
+    assert_eq!(host.1.get(), 4);
+}
+
+/// What the program for CI writes and how it ends.
+#[test]
+fn the_ci_program_and_its_files() {
+    let base = temp_dir("ors-ci-files");
+    let ci = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ors-ci")).args(args).output().unwrap();
+        (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap() + &String::from_utf8(out.stderr).unwrap())
+    };
+    let file = |n: &str| base.join(n).to_str().unwrap().to_owned();
+    let suite = |n: &str| fixtures("run/mini").join(n).to_str().unwrap().to_owned();
+    let table = fixtures("trace/dmt_stub.json").to_str().unwrap().to_owned();
+    let (record, stats) = (file("r.json"), file("s.json"));
+    // An older record does not survive a run that gives none.
+    std::fs::write(&record, "old").unwrap();
+    let (code, _) = ci(&["run", "--suite", &suite("mini-c"), "--budget-seconds", "0", "--record", &record]);
+    assert_eq!((code, Path::new(&record).exists()), (1, false));
+
+    let kernel = digest("c");
+    let kernel = kernel.as_str();
+    let named = ["--kernel-manifest-digest", kernel, "--stats", &stats, "--record", &record];
+    let (code, out) = ci(&[&["run", "--suite", &suite("mini-c")][..], &named].concat());
+    assert_eq!((code, out.contains("names no kernel")), (1, false), "{out}");
+    let bytes = std::fs::read(&record).unwrap();
+    let doc = fid_canon::parse(&std::fs::read(&stats).unwrap()).unwrap();
+    assert_eq!(text_at(&doc, &["schema"]).as_deref(), Some("ors-stats/v1"));
+    assert_eq!(text_at(&doc, &["kernel_manifest_digest"]).as_deref(), Some(kernel));
+    assert_eq!(
+        text_at(&doc, &["record_digest"]).unwrap(),
+        fid_types::Digest::from_bytes(fid_canon::digest_bytes(&bytes).0).as_str()
+    );
+    assert_eq!(get(&arr(get(&doc, "suites"))[0], "errors"), &CValue::Num(2.0));
+
+    // A shard with only the case that is not applicable has none that failed. The suite alone has.
+    let b = suite("mini-b");
+    let of = |n: u32, count| fid_ors::run::shard_of(&format!("ors:mini-b/flatness.00{n}"), count);
+    let count = (2..50).find(|c| of(3, *c) != of(1, *c) && of(3, *c) != of(2, *c)).unwrap();
+    let alone = format!("{}/{count}", of(3, count));
+    let (code, out) = ci(&["run", "--suite", &b, "--dmt", &table, "--shard", &alone, "--record", &file("one.json")]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("1 cases, 0 passed, 0 failed, 0 errors, 1 not applicable") && out.contains("names no kernel"));
+    assert_eq!(ci(&["merge", "--record", &record, &record]).0, 2);
+    assert!(Path::new(&record).exists());
+    std::fs::remove_dir_all(base).unwrap();
 }

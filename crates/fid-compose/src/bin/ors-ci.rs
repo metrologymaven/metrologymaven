@@ -3,20 +3,25 @@
 use fid_compose::suites::{load_dir, BusSuites};
 use fid_compose::Composition;
 use fid_ors::run::{run, RunError, RunRecord, WithBudget, MAX_RECORD_BYTES};
+use fid_types::Digest;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: ors-ci run --suite <dir> ... [--dmt <file> ...] [--shard <i>/<n>] [--budget-seconds <s>] --record <file>
-       ors-ci merge --record <file> <shard record> ...
+usage: ors-ci run --suite <dir> ... [--dmt <file> ...] [--shard <i>/<n>] [--budget-seconds <s>]
+                  [--kernel-manifest-digest <sha256:...>] --record <file> [--stats <file>]
+       ors-ci merge --record <file> [--stats <file>] <shard record> ...
 
 run    runs the suites in the directories with the commands of this program and writes the record.
        A case that rests on a decision table needs that table.
        It stops with budget_exceeded after 600 seconds, or the number given.
+       This program does not know the release manifest of its kernel. Without its digest the record names
+       no kernel, and the shards of different builds cannot be told apart.
 merge  puts the records of all shards together. The result is that of one run.
-Both print the statistics of each suite, made from the record. The program returns 0 if the suites
-pass, 1 if not or if there is no record, and 2 for a wrong command line.";
+Both print the statistics of each suite, made from the record, and write them to --stats. An older
+file of these names is removed first. The program returns 0 if the suites pass, 1 if not or if there
+is no record, and 2 for a wrong command line. A shard passes if none of its cases fails.";
 
 enum Failure {
     Usage(String),
@@ -42,6 +47,7 @@ fn work(args: &[String]) -> Result<bool, Failure> {
     let [step, rest @ ..] = args else { return Err(usage("run or merge is needed")) };
     let (mut tables, mut suites, mut part, mut budget, mut out, mut records) =
         (Vec::new(), Vec::new(), None, 600, None, Vec::new());
+    let (mut kernel, mut stats) = (None, None);
     let mut rest = rest.iter();
     while let Some(arg) = rest.next() {
         if !arg.starts_with("--") && step == "merge" {
@@ -51,6 +57,11 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         let value = rest.next().ok_or_else(|| Failure::Usage(format!("{arg} needs a value")))?;
         match (arg.as_str(), step.as_str()) {
             ("--record", _) => out = Some(value),
+            ("--stats", _) => stats = Some(value),
+            ("--kernel-manifest-digest", "run") => {
+                let digest = Digest::parse(value);
+                kernel = Some(digest.map_err(|_| usage("--kernel-manifest-digest is not sha256:<64 hex digits>"))?);
+            }
             ("--suite", "run") => suites.push(value),
             ("--dmt", "run") => tables.push(value),
             ("--shard", "run") => part = Some(shard(value).ok_or_else(|| usage("--shard is not <i>/<n>"))?),
@@ -61,8 +72,20 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         }
     }
     let out = out.ok_or_else(|| usage("--record is needed"))?;
+    if step == "run" && suites.is_empty() {
+        return Err(usage("--suite is needed"));
+    }
+    if records.contains(&out) || stats == Some(out) {
+        return Err(usage("a file is named twice"));
+    }
+    // A record from before is not taken for that of a run that failed.
+    for file in [Some(out), stats].into_iter().flatten() {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Failure::Work(format!("{file}: {e}"))),
+            _ => {}
+        }
+    }
     let record = match step.as_str() {
-        "run" if suites.is_empty() => return Err(usage("--suite is needed")),
         "run" => {
             let start = Instant::now();
             let mut store = fid_ors::SuiteStore::new();
@@ -74,7 +97,7 @@ fn work(args: &[String]) -> Result<bool, Failure> {
                 load_dir(&mut store, Path::new(dir)).map_err(Failure::Work)?;
             }
             let bus = |e: fid_bus::error::BusError| Failure::Work(e.to_string());
-            let host = BusSuites::new(Composition::workspace().map_err(bus)?).map_err(bus)?;
+            let host = BusSuites::new(Composition::workspace().map_err(bus)?).map_err(bus)?.of_kernel(kernel);
             let budget = Duration::from_secs(budget);
             run(&WithBudget { host: &host, elapsed: &|| start.elapsed(), budget }, &store, None, part)?
         }
@@ -92,6 +115,14 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         _ => return Err(Failure::Usage(format!("there is no step {step}"))),
     };
     std::fs::write(out, record.to_canonical_bytes()?).map_err(|e| Failure::Work(format!("{out}: {e}")))?;
+    if let Some(file) = stats {
+        let bytes = fid_canon::to_canonical_bytes(&record.stats_document()?);
+        let bytes = bytes.map_err(|_| Failure::Work("no canonical form".to_owned()))?;
+        std::fs::write(file, bytes).map_err(|e| Failure::Work(format!("{file}: {e}")))?;
+    }
+    if record.kernel_manifest_digest.is_none() {
+        println!("the record names no kernel");
+    }
     for (suite, s) in record.stats() {
         println!(
             "{suite}: {} cases, {} passed, {} failed, {} errors, {} not applicable",
@@ -99,7 +130,8 @@ fn work(args: &[String]) -> Result<bool, Failure> {
         );
     }
     // A shard can be without a case that passes; the merged record is what counts.
-    Ok(record.passed() || (record.shard.is_some() && record.cases.is_empty()))
+    let bad = record.stats().values().any(|s| s.failed + s.errors > 0);
+    Ok(if record.shard.is_some() { !bad } else { record.passed() })
 }
 
 fn main() -> ExitCode {

@@ -50,8 +50,8 @@ class Suites:
             "schema": "ors-case/v1",
             "case": cid,
             "dataset": {
-                "schema": "rdl-dataset/v1", "id": f"rdl:O/sim.answer.given/{suite}-{name.replace(chr(46), chr(45))}/0001", "tier": "O",
-                "aim": "sim.answer.given",
+                "schema": "rdl-dataset/v1", "id": f"rdl:O/sim.give_answer.mini/{suite}-{name.replace(chr(46), chr(45))}/0001", "tier": "O",
+                "aim": "sim.give_answer.mini",
                 "inputs": [{"digest": sha(text), "unit": "m", "role": "call"}],
                 "reference": {"precision_digits": 17, "outputs": [
                     {"name": n, "kind": KIND[SI[u][1]], "value_hex": hx(v / SI[u][0]), "test_uncertainty_hex": hx(du)}
@@ -78,7 +78,8 @@ class Suites:
             case["expected"] = [{"name": n, "unit": u, "value_hex": hx(v)} for n, v, u, _, _ in expected]
             case["acceptance_tolerance"] = [{"name": n, "unit": u, "value_hex": hx(t)} for n, _, u, _, t in expected]
         self.cases.setdefault(suite, {})[cid] = case
-        self.outcomes.append({"case": cid, "suite": f"ors-{suite}@1.0.0", "verdict": verdict, "detail": detail})
+        self.outcomes.append({"case": cid, "suite": f"ors-{suite}@1.0.0", "verdict": verdict, "detail": detail,
+                              "command": None if verdict == "not_applicable" else doc["command"]})
         if verdict in ("passed", "failed") and isinstance(expected, list):
             # The verdict given by hand is the one that exact numbers give.
             answers = params["answer"]

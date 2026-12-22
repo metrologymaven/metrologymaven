@@ -457,11 +457,11 @@ impl RunRecord {
     }
 
     /// The outcome of the run: `failed` with any case that failed, else `incomplete` with any that the
-    /// kernel has no algorithm for, else `passed_except_stated_refusals`, or `passed` if every case did.
+    /// kernel has no algorithm for or if none passed, else `passed_except_stated_refusals`, or `passed` if every case did.
     pub fn outcome(&self) -> &'static str {
         if self.failed_cases() > 0 {
             "failed"
-        } else if self.not_applicable_cases() > 0 {
+        } else if self.not_applicable_cases() > 0 || self.passed_cases() == 0 {
             "incomplete"
         } else if self.refused_as_stated_cases() > 0 {
             "passed_except_stated_refusals"

@@ -2,7 +2,8 @@
 //! results with what the cases state.
 //!
 //! **Who evaluates.** The runner calls no solver. It gives the input of a case to a [`SuiteHost`],
-//! which calls the registry command the input names through the command bus.
+//! which calls the registry command the input names through the command bus. That has to be the command
+//! the aim of the data set names: `align.run_321.exact` is a case for `align.run_321@1`.
 //!
 //! **What is compared.** A number passes if `|d| + U_d <= tolerance`, as in the self-test
 //! (`UNC.RDL.AST`): `U_d` is the uncertainty of the reference, and the left side is rounded up. Both
@@ -14,14 +15,16 @@
 //!
 //! **Shards.** A case belongs to the shard that the SHA-256 of its ID says, so the same case is in
 //! the same shard whatever else there is. [`RunRecord::merge`] puts a complete set of shards together
-//! and gives the record that one run would have given, to the byte. The record holds no time.
+//! and gives the record that one run would have given, to the byte. The record holds no time. It has the
+//! digest of the list of all cases of each suite, so a case that is missing from the shards is found. That
+//! guards against loss and mistakes; a record is not signed.
 
 use crate::check::check_suite;
 use crate::command::SuiteStore;
 use crate::suite::{parse_handle, Suite};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_gps::dmt::row::RowStatus;
-use fid_rdl::{BlobRef, HexF64, RdlDataset};
+use fid_rdl::{BlobRef, HexF64, Kind, RdlDataset};
 use fid_registry::{fid_command, fid_commands, FidSchema};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +34,8 @@ use std::fmt;
 pub const RUN_SUITE: &str = "rdl.run_suite@1";
 /// `schema` of a [`RunRecord`].
 pub const RUN_SCHEMA: &str = "ors-run/v1";
+/// `schema` of [`RunRecord::stats_document`].
+pub const STATS_SCHEMA: &str = "ors-stats/v1";
 /// Most shards.
 pub const MAX_SHARDS: u32 = 1024;
 /// Largest input of a case, in bytes.
@@ -142,6 +147,9 @@ pub enum Verdict {
 pub struct CaseOutcome {
     pub suite: String,
     pub case: String,
+    /// The command that was called. `None` if none was, for a case that is not applicable or an input
+    /// that names none.
+    pub command: Option<String>,
     pub verdict: Verdict,
     /// The largest `(|d| + U_d) / tolerance` of its numbers.
     pub worst: Option<f64>,
@@ -153,6 +161,15 @@ pub struct SuiteRef {
     pub handle: String,
     pub digest: Digest,
     pub dmt_digest: Digest,
+    /// Digest of the IDs of all its cases, whatever the shard ([`case_list_digest`]).
+    pub cases_digest: Digest,
+}
+
+/// Digest of the canonical list of case IDs, which are ascending.
+pub fn case_list_digest<'a>(ids: impl IntoIterator<Item = &'a str>) -> Result<Digest, RunError> {
+    let list = CValue::Arr(ids.into_iter().map(text).collect());
+    let bytes = to_canonical_bytes(&list).map_err(|_| RunError::Internal("no canonical form"))?;
+    Ok(Digest::from_bytes(digest_bytes(&bytes).0))
 }
 
 /// The record of a run.
@@ -223,8 +240,62 @@ impl RunRecord {
         !self.cases.iter().any(bad) && self.cases.iter().any(|c| c.verdict == Verdict::Passed)
     }
 
-    /// The statistics as a document (`ors-stats/v1`), made from the record and nothing else.
-    pub fn stats_value(&self) -> CValue {
+    /// The statistics as a document, `ors-stats/v1`, made from the record and nothing else. It names the
+    /// record by its digest.
+    pub fn stats_document(&self) -> Result<CValue, RunError> {
+        let record = Digest::from_bytes(digest_bytes(&self.to_canonical_bytes()?).0);
+        Ok(obj([
+            ("kernel_manifest_digest", self.kernel_manifest_digest.map_or(CValue::Null, |d| text(d.as_str()))),
+            ("passed", CValue::Bool(self.passed())),
+            ("record_digest", text(record.as_str())),
+            ("schema", text(STATS_SCHEMA)),
+            ("suites", self.stats_value()),
+        ]))
+    }
+
+    /// Whether this is a record that a run can write.
+    fn check(&self) -> Result<(), &'static str> {
+        if self.shard.is_some_and(|(index, count)| index >= count || count > MAX_SHARDS) {
+            return Err("no such shard");
+        }
+        if self.suites.is_empty() || !self.suites.windows(2).all(|w| matches!(w, [a, b] if a.handle < b.handle)) {
+            return Err("the suites are not in order");
+        }
+        let key = |c: &CaseOutcome| (c.suite.clone(), c.case.clone());
+        if !self.cases.windows(2).all(|w| matches!(w, [a, b] if key(a) < key(b))) {
+            return Err("the cases are not in order");
+        }
+        for c in &self.cases {
+            if !self.suites.iter().any(|s| s.handle == c.suite) {
+                return Err("a case of a suite that is not listed");
+            }
+            if self.shard.is_some_and(|(index, count)| shard_of(&c.case, count) != index) {
+                return Err("a case is in the wrong shard");
+            }
+            let fits = match (&c.verdict, c.worst) {
+                (Verdict::Passed, Some(x)) => (0.0..=1.0).contains(&x),
+                (Verdict::Failed, Some(x)) => x >= 1.0 && x.is_finite(),
+                (_, None) => true,
+                (Verdict::NotApplicable | Verdict::Error(_), Some(_)) => false,
+            };
+            let called = !matches!(c.verdict, Verdict::Passed | Verdict::Failed) || c.command.is_some();
+            if !fits || !called {
+                return Err("a verdict that its numbers do not give");
+            }
+        }
+        if self.shard.is_none() {
+            for s in &self.suites {
+                let ids = self.cases.iter().filter(|c| c.suite == s.handle).map(|c| c.case.as_str());
+                if case_list_digest(ids).ok() != Some(s.cases_digest) {
+                    return Err("not all cases of a suite");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The rows of the statistics.
+    fn stats_value(&self) -> CValue {
         let count = |n: u64| CValue::Num(n as f64);
         let rows = self.stats().into_iter().map(|(suite, s)| {
             obj([
@@ -244,6 +315,7 @@ impl RunRecord {
     pub fn to_value(&self) -> CValue {
         let suites = self.suites.iter().map(|s| {
             obj([
+                ("cases_digest", text(s.cases_digest.as_str())),
                 ("digest", text(s.digest.as_str())),
                 ("dmt_digest", text(s.dmt_digest.as_str())),
                 ("suite", text(&s.handle)),
@@ -258,6 +330,7 @@ impl RunRecord {
             };
             obj([
                 ("case", text(&c.case)),
+                ("command", c.command.as_deref().map_or(CValue::Null, text)),
                 ("detail", detail),
                 ("suite", text(&c.suite)),
                 ("verdict", text(verdict)),
@@ -283,8 +356,8 @@ impl RunRecord {
         to_canonical_bytes(&self.to_value()).map_err(|_| RunError::Internal("no canonical form"))
     }
 
-    /// Reads a record; only the exact bytes that a run writes are accepted, so its numbers are those of
-    /// its cases.
+    /// Reads a record. Its bytes have to be canonical, its numbers those of its cases, and its cases such
+    /// as a run can give.
     pub fn from_canonical_bytes(bytes: &[u8]) -> Result<RunRecord, RunError> {
         let value =
             parse_with_limits(bytes, MAX_RECORD_BYTES, MAX_DEPTH).map_err(|_| RunError::BadRecord("not JSON"))?;
@@ -292,6 +365,7 @@ impl RunRecord {
         if record.to_canonical_bytes()? != bytes {
             return Err(RunError::BadRecord("not the form that a run writes"));
         }
+        record.check().map_err(RunError::BadRecord)?;
         Ok(record)
     }
 
@@ -309,16 +383,13 @@ impl RunRecord {
             if s.suites != first.suites || s.kernel_manifest_digest != first.kernel_manifest_digest {
                 return Err(differ("of other suites or another kernel"));
             }
-            if s.cases.iter().any(|c| shard_of(&c.case, count) != index) {
-                return Err(differ("a case is in the wrong shard"));
-            }
+            s.check().map_err(differ)?;
         }
         let mut cases: Vec<CaseOutcome> = shards.iter().flat_map(|s| s.cases.iter().cloned()).collect();
         cases.sort_by(|a, b| (&a.suite, &a.case).cmp(&(&b.suite, &b.case)));
-        if cases.windows(2).any(|w| matches!(w, [a, b] if (&a.suite, &a.case) == (&b.suite, &b.case))) {
-            return Err(differ("a case is there twice"));
-        }
-        Ok(RunRecord { shard: None, cases, ..first.clone() })
+        let whole = RunRecord { shard: None, cases, ..first.clone() };
+        whole.check().map_err(differ)?;
+        Ok(whole)
     }
 }
 
@@ -347,6 +418,7 @@ fn read_record(v: &CValue) -> Option<RunRecord> {
             handle: string(s, "suite")?,
             digest: digest(s, "digest")?,
             dmt_digest: digest(s, "dmt_digest")?,
+            cases_digest: digest(s, "cases_digest")?,
         })
     });
     let cases = list("cases")?.iter().map(|c| {
@@ -362,7 +434,11 @@ fn read_record(v: &CValue) -> Option<RunRecord> {
             CValue::Str(s) => Some(crate::coverage::number(&text(s))?),
             _ => return None,
         };
-        Some(CaseOutcome { suite: string(c, "suite")?, case: string(c, "case")?, verdict, worst })
+        let command = match get(c, "command")? {
+            CValue::Null => None,
+            _ => Some(string(c, "command")?),
+        };
+        Some(CaseOutcome { suite: string(c, "suite")?, case: string(c, "case")?, command, verdict, worst })
     });
     Some(RunRecord {
         suites: suites.collect::<Option<_>>()?,
@@ -448,6 +524,15 @@ struct Stated {
     uncertainty: f64,
 }
 
+/// The coherent SI unit of a kind.
+fn unit_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Length => "m",
+        Kind::Angle => "rad",
+        Kind::Dimensionless => "1",
+    }
+}
+
 /// The name a single number has in the answer.
 pub const SINGLE: &str = "value";
 
@@ -462,7 +547,13 @@ fn stated(case: &CValue, record: &RdlDataset) -> Option<Vec<Stated>> {
             all => all.iter().find(|o| o.name == name),
         }?;
         let uncertainty = output.test_uncertainty_hex.value();
-        (unit == other).then(|| Stated { name: name.to_owned(), value, tolerance, uncertainty })
+        // The uncertainty is of the kind of the output, so it has to be that of the number.
+        (unit == other && unit == unit_of(output.kind)).then(|| Stated {
+            name: name.to_owned(),
+            value,
+            tolerance,
+            uncertainty,
+        })
     };
     match (get(case, "expected")?, get(case, "acceptance_tolerance")?) {
         (CValue::Arr(e), CValue::Arr(t)) if e.len() == t.len() => {
@@ -500,9 +591,22 @@ fn compare(case: &CValue, record: &RdlDataset, answer: &Answer) -> (Verdict, Opt
     (if pass { Verdict::Passed } else { Verdict::Failed }, worst)
 }
 
+/// Whether the aim of a data set names the command `id@major`: it is the ID, or the ID and more parts.
+fn is_for(aim: &str, command: &str) -> bool {
+    let Some((id, _)) = command.split_once('@') else { return false };
+    aim.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
 fn run_case(host: &dyn SuiteHost, store: &SuiteStore, suite: &Suite, id: &str) -> Result<CaseOutcome, RunError> {
     let case = suite.case(id).ok_or(RunError::Internal("a case is missing"))?;
-    let done = |(verdict, worst)| Ok(CaseOutcome { suite: suite.handle(), case: id.to_owned(), verdict, worst });
+    let outcome = |command: Option<&str>, (verdict, worst)| CaseOutcome {
+        suite: suite.handle(),
+        case: id.to_owned(),
+        command: command.map(str::to_owned),
+        verdict,
+        worst,
+    };
+    let done = |found| Ok(outcome(None, found));
     let error = |e: &str| (Verdict::Error(e.to_owned()), None);
     if let Some(row) = str_of(case, "dmt_row") {
         // The checker has found the row in the table.
@@ -516,10 +620,15 @@ fn run_case(host: &dyn SuiteHost, store: &SuiteStore, suite: &Suite, id: &str) -
     let [BlobRef { digest, .. }] = record.inputs() else { return done(error("not_one_input")) };
     let Some(bytes) = store.input(digest) else { return done(error("input_missing")) };
     let Ok(input) = parse_with_limits(bytes, MAX_INPUT_BYTES, MAX_DEPTH) else { return done(error("input_invalid")) };
-    done(match host.evaluate(&input) {
+    let Some(command) = str_of(&input, "command") else { return done(error("input_invalid")) };
+    if !is_for(record.aim(), command) {
+        return Ok(outcome(Some(command), error("command_is_not_the_aim")));
+    }
+    let found = match host.evaluate(&input) {
         Ok(answer) => compare(case, &record, &answer),
         Err(code) => error(&code),
-    })
+    };
+    Ok(outcome(Some(command), found))
 }
 
 /// Runs the installed suites `handles`, or all, or one shard of them. Suites with findings are not run.
@@ -561,7 +670,13 @@ pub fn run(
     };
     for suite in suites {
         let m = suite.manifest();
-        record.suites.push(SuiteRef { handle: suite.handle(), digest: suite.digest(), dmt_digest: m.dmt_digest });
+        let cases_digest = case_list_digest(m.cases.iter().map(String::as_str))?;
+        record.suites.push(SuiteRef {
+            handle: suite.handle(),
+            digest: suite.digest(),
+            dmt_digest: m.dmt_digest,
+            cases_digest,
+        });
         for id in &m.cases {
             if shard.is_some_and(|(index, count)| shard_of(id, count) != index) {
                 continue;

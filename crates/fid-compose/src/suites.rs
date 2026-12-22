@@ -6,9 +6,10 @@
 //! with `unit` one of `m`, `mm`, `µm`, `rad`, `deg` and `1`.
 //!
 //! **Which commands.** Only those of class R0 and R1 that run without a project. A case can then change
-//! nothing and see nothing of the open project. A command that needs a project gives the case the error
-//! `needs_a_project`, so its suite fails and is not passed over. The alignment commands are such, and
-//! their cases (`ors-align-input/v1`) give `input_not_supported` here.
+//! nothing and see nothing of the open project. A command of another class gives the case the error
+//! `not_a_read`, and a read that needs a project `needs_a_project`, so its suite fails and is not passed
+//! over. The alignment commands need one, and their cases (`ors-align-input/v1`) give
+//! `input_not_supported` here.
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
@@ -31,6 +32,7 @@ pub struct BusSuites {
     composition: Composition,
     free: BTreeSet<String>,
     port: Mutex<LocalPort>,
+    kernel: Option<Digest>,
 }
 
 impl std::fmt::Debug for BusSuites {
@@ -47,13 +49,21 @@ impl BusSuites {
         let label = SessionId::new("fid/reference-suites").map_err(|_| failed("session label"))?;
         let port =
             session.open(PortKind::Cli, label, composition.no_project_bus()?).map_err(|e| failed(e.to_string()))?;
-        Ok(BusSuites { free: composition.wired_free()?, composition, port: Mutex::new(port) })
+        Ok(BusSuites { free: composition.wired_free()?, composition, port: Mutex::new(port), kernel: None })
+    }
+
+    /// The same, for a kernel whose release manifest has the digest `kernel`.
+    pub fn of_kernel(self, kernel: Option<Digest>) -> BusSuites {
+        BusSuites { kernel, ..self }
     }
 
     fn call(&self, command: &str, params: &CValue) -> Result<CValue, String> {
         let id = CommandId::parse(command).map_err(|_| "command_unknown")?;
         let def = self.composition.def(command).ok_or("command_unknown")?;
-        if !matches!(def.side_effect, SideEffect::R0 | SideEffect::R1) || !self.free.contains(command) {
+        if !matches!(def.side_effect, SideEffect::R0 | SideEffect::R1) {
+            return Err("not_a_read".into());
+        }
+        if !self.free.contains(command) {
             return Err("needs_a_project".into());
         }
         let call = BusCall { command: id, params: params.clone(), dry_run: false };
@@ -120,7 +130,7 @@ impl SuiteHost for BusSuites {
     }
 
     fn kernel_manifest_digest(&self) -> Option<Digest> {
-        None
+        self.kernel
     }
 }
 
