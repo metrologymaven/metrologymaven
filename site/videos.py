@@ -38,6 +38,8 @@ VIDEOS = ROOT / "content" / "videos"
 ROSTER = VIDEOS / "roster.txt"
 DRAFTS = os.environ.get("SITE_DRAFTS") == "1"
 MAX_MEDIA = 5_000_000
+# Whose tags are the releases.
+REPOSITORY = ROOT
 e = html.escape
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 
@@ -78,6 +80,8 @@ def members(root: Path) -> list[Path]:
 def inconsistent(root: Path, fields: dict) -> list[str]:
     """Where the files of the package contradict each other or the journal."""
     out = []
+    if not fields.get("author"):
+        out.append("The manifest names no author, so nobody can tell whether the reviewer is another person.")
 
     def need(ok: bool, what: str) -> None:
         if not ok:
@@ -131,7 +135,7 @@ def released(tag: str) -> bool:
     if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", tag):
         return False
     try:
-        return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=ROOT,
+        return subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}^{{commit}}"], cwd=REPOSITORY,
                               capture_output=True, timeout=30).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
