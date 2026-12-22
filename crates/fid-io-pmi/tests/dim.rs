@@ -683,9 +683,9 @@ fn lines(o: &DimMapOut) -> Vec<String> {
 #[test]
 #[ignore = "needs the AP242 files of NIST in the folder FID_NIST_PMI (fixtures/io/cad/pmi/nist/README.md)"]
 fn ac13_the_files_of_nist() {
-    let folder = std::env::var("FID_NIST_PMI").expect("FID_NIST_PMI names the folder");
+    let folder = std::env::var("FID_NIST_PMI").unwrap();
     let expected = file("nist/expected.txt");
-    let mut got = String::from(expected.split_inclusive('\n').take_while(|l| l.starts_with('#')).collect::<String>());
+    let mut got: String = expected.split_inclusive('\n').take_while(|l| l.starts_with('#')).collect();
     let mut names: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().path()).collect();
     names.retain(|p| p.file_name().unwrap().to_string_lossy().contains("_ap242-"));
     names.sort();
