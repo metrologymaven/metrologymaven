@@ -39,7 +39,7 @@ Under [D-052](D-052-autonomous-zero-human-bottlenecks.md), the second option, pr
 3. For individuals, no moving range is formed across an excluded reading. The two readings beside it are not consecutive.
 4. `BY_PIECE{n}` is unchanged. A piece that loses a reading is already `INCOMPLETE_SUBGROUP`.
 
-Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are not covered by point 1. Whether they also hold their place in a block is open. A reading without an ordering key has no place to hold.
+Readings with an automatic reason, such as `NOT_DECIDABLE` or `NO_VALUE`, are not covered by point 1 (D-104 proposes that a value of another program keeps its place). Whether they also hold their place in a block is open. A reading without an ordering key has no place to hold.
 
 ## Consequences
 
