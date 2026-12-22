@@ -153,7 +153,8 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
 /// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA and the one of
 /// UNC.INST.MPE.DERIVE.
-/// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT and the self-test of UNC.RDL.AST.
+/// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT, the self-test of UNC.RDL.AST and the
+/// two release commands of UNC.RDL.FREEZE.CMD.
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and
 /// `agent.compute_impact@1` of AGENT.PROPOSE.IMPACT.
@@ -206,6 +207,7 @@ pub const SOURCES: [Source; 39] = [
         defs: || {
             let mut defs = fid_rdl::command_defs()?;
             defs.extend(fid_rdl::selftest::declarations().into_iter().map(|d| d.def));
+            defs.extend(fid_rdl::freeze::declarations().into_iter().map(|d| d.def));
             Ok(defs)
         },
     },

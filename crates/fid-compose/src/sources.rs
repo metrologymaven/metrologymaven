@@ -221,7 +221,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 39] = [
     src("fid-project-cmd", project_cmd),
     src("fid-qif", crate::interop::qif),
     src("fid-qual", none),
-    reads!("fid-rdl", crate::refdata::register),
+    HandlerSource { krate: "fid-rdl", project: crate::refdata::project, free: Some(crate::refdata::register) },
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
     src("fid-report", crate::inspection::report),
     src("fid-report-forms", crate::inspection::forms),

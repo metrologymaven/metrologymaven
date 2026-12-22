@@ -283,12 +283,17 @@ impl RdlRelease {
 
     /// The release file: RFC 8785 JSON of `{members, name, schema, suite_digest}`.
     pub fn canonical_bytes(&self) -> Result<Vec<u8>, ReleaseError> {
-        canonical(&obj([
+        canonical(&self.to_value())
+    }
+
+    /// The release file as a value.
+    pub fn to_value(&self) -> CValue {
+        obj([
             ("members", members_value(&self.members)),
             ("name", CValue::Str(self.name.clone())),
             ("schema", CValue::Str(RELEASE_SCHEMA.to_string())),
             ("suite_digest", CValue::Str(self.suite_digest.as_str().to_string())),
-        ]))
+        ])
     }
 
     /// The name, `rdl-release-<version>`.

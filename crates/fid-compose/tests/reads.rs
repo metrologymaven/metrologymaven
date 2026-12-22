@@ -14,7 +14,7 @@ use fid_store::OpenMode;
 use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::collections::BTreeSet;
 
-const READS: [&str; 14] = [
+const READS: [&str; 15] = [
     "accept.check_fixes@1",
     "import.score_fidelity@1",
     "migrate.check_source@1",
@@ -24,6 +24,7 @@ const READS: [&str; 14] = [
     "rdl.list_suite@1",
     "rdl.run_selftest@1",
     "rdl.show_dataset@1",
+    "rdl.show_release@1",
     "registry.describe_command@1",
     "registry.list_commands@1",
     "registry.show_manifest@1",
