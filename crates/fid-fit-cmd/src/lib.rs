@@ -26,6 +26,7 @@
 //! | `seed` | null: none of these fits draws a random number |
 //! | `feature` | `kind` and the numbers of the feature (`fid_fit::contract::FittedFeature`) |
 //! | `residuals`, `stats`, `diagnostics` | one residual for each point, in their order, and what follows |
+//! | `optimum` | whether the answer is proven to be the best one, in words ([`proof`]) |
 //! | `output_digest` | the digest of the exact result, every bit of each number (`contract::encode`) |
 //!
 //! The numbers of a `line2` and a `circle2` are coordinates in the projection plane, which the call
@@ -454,6 +455,10 @@ fn run_with(
     if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
         all.insert("rejection".to_string(), v);
     }
+    if let CValue::Obj(all) = &mut value {
+        let words = proof::words(all);
+        all.insert("optimum".to_string(), words);
+    }
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
     place.event(FEATURE_FITTED, value).map(Some).map_err(tree_error)
@@ -515,7 +520,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         }
     }
     if let Some(CValue::Obj(r)) = value.get("rejection") {
-        out.insert("rejection".to_string(), reject::shown(value, r));
+        out.insert("rejection".to_string(), reject::shown(r));
     }
     out.insert("optimum".to_string(), proof::words(value));
     out.insert("digest".to_string(), text(digest.as_str()));

@@ -9,6 +9,7 @@
 //! | `point_count`, `excluded`, `excluded_count`, `excluded_digest`, `status` | the points of the input, and those that were left out |
 //! | `impact` | null when none was; else the fit of all points, `before`, and what the exclusion changed. When that fit was refused, `before` is null and `refused` says with which error |
 //! | `record_digest` | the digest of the record (`fid_filter::disclose::ExclusionRecord::encode`) |
+//! | `warning` | null when no point was left out; else what to look at |
 //!
 //! `residuals`, and the points that a certificate names, are those of the kept points in their order.
 //! `off_plane` is about all points.
@@ -19,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use fid_bus::error::BusError;
+use fid_bus::error::{BusError, Detail};
 use fid_canon::CValue;
 use fid_filter::disclose::{ExclusionRecord, FitSnapshot};
 use fid_filter::policy::{
@@ -171,6 +172,11 @@ fn policy_error(e: &PolicyError) -> BusError {
 fn run_error(e: &RunError) -> BusError {
     match e {
         RunError::Fit(e) => fit_error(e),
+        // The class of the fit's error, with the advice of the run's.
+        RunError::NoFirstFit(f) => match fit_error(f) {
+            BusError::Precondition(why, _) => BusError::Precondition(why, Detail::new(&e.to_string())),
+            other => other,
+        },
         RunError::Policy(e) => policy_error(e),
         RunError::Disclose(_) | RunError::Cancelled => crate::internal(&e.to_string()),
     }
@@ -198,7 +204,11 @@ impl Rejection {
         let bad = |e: TreeError| crate::internal(&e.to_string());
         let feature = feature_value(&o.fit.feature).ok_or_else(|| crate::internal("no form of the feature"))?;
         let after = (feature_of(Some(&feature)).map_err(bad)?, o.fit.stats);
-        let rejection = again(c.primitive, &first, after).map_err(bad)?;
+        let mut rejection = again(c.primitive, &first, after).map_err(bad)?;
+        if let CValue::Obj(r) = &mut rejection {
+            let words = warning(&name_at(c), r);
+            r.insert("warning".to_string(), words);
+        }
         let found = Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None };
         Ok(Some((found, rejection)))
     }
@@ -377,12 +387,23 @@ fn again(p: Primitive, v: &CValue, after: FitSnapshot) -> Result<CValue, TreeErr
     value(&spec, run, &record).ok_or_else(|| wrong("the record has no form"))
 }
 
+/// The beginning of the algorithm ID of a fit, up to the version.
+fn name_at(c: &FitCommand) -> String {
+    format!("{}@", name_of(c))
+}
+
 /// Checks the member `rejection` of a stored fit of a `p` with this feature and these statistics.
 pub(crate) fn check(c: &FitCommand, v: &CValue, feature: FittedFeature, stats: ResidualStats) -> Result<(), TreeError> {
     if !matches!(c.fit, Runner::Plain(_)) {
         return Err(wrong("the fit does not run under a policy"));
     }
-    if again(c.primitive, v, (feature, stats))? != *v {
+    let CValue::Obj(mut own) = v.clone() else { return Err(wrong("rejection is not an object")) };
+    // It came later than the first values.
+    if own.remove("warning").is_some_and(|w| w != warning(&name_at(c), &own)) {
+        return Err(wrong("warning is not that of the rejection"));
+    }
+    let own = CValue::Obj(own);
+    if again(c.primitive, &own, (feature, stats))? != own {
         return Err(wrong("rejection is not that of its numbers"));
     }
     Ok(())
@@ -392,21 +413,35 @@ pub(crate) fn check(c: &FitCommand, v: &CValue, feature: FittedFeature, stats: R
 
 /// Most excluded points that the result of the command names.
 pub const SHOWN: usize = 100;
-/// What the result says when the fit is one of the form: there a point that stands out can be the answer.
+/// What the value and the result say when points were left out: of a fit that its extreme points decide...
 pub const FORM_WARNING: &str = "Points were left out of a fit that is decided by its extreme points. A real defect of the part can be among them, and the zone or the envelope no longer shows it: look at the excluded points before you use this value.";
+/// ...and of a least-squares fit.
+pub const WARNING: &str = "Points were left out. A real defect of the part, such as a dent, can be among them, and neither the feature nor its residuals show it any more: look at the excluded points before you use this value.";
 
-/// The member `rejection` of the result: that of the value with the first [`SHOWN`] of the excluded points
-/// (all of them stand in the project), and `warning`, null where there is none.
-pub(crate) fn shown(value: &Members, rejection: &Members) -> CValue {
+/// The words for a rejection of the algorithm `fit`: null when no point was left out.
+fn warning(fit: &str, rejection: &Members) -> CValue {
+    match rejection.get("excluded") {
+        Some(CValue::Arr(list)) if list.is_empty() => CValue::Null,
+        _ if fit.contains(".ls@") => crate::text(WARNING),
+        _ => crate::text(FORM_WARNING),
+    }
+}
+
+/// The member `rejection` of the result: that of the value with the first [`SHOWN`] of the excluded points,
+/// and `excluded_cut`, which says so when there are more.
+pub(crate) fn shown(rejection: &Members) -> CValue {
     let mut o = rejection.clone();
-    let mut any = false;
+    let mut cut = CValue::Null;
     if let Some(CValue::Arr(list)) = o.get_mut("excluded") {
-        any = !list.is_empty();
+        if list.len() > SHOWN {
+            let all = list.len();
+            cut = crate::text(&format!(
+                "only the first {SHOWN} of {all} excluded points are listed here; the stored value names all of them"
+            ));
+        }
         list.truncate(SHOWN);
     }
-    let least_squares = matches!(value.get("algorithm"), Some(CValue::Str(a)) if a.contains(".ls@"));
-    let warning = if any && !least_squares { crate::text(FORM_WARNING) } else { CValue::Null };
-    o.insert("warning".to_string(), warning);
+    o.insert("excluded_cut".to_string(), cut);
     CValue::Obj(o)
 }
 
@@ -528,10 +563,11 @@ fn rejection_schema() -> CValue {
         ],
     );
     object(
-        &KEYS.into_iter().chain(["warning"]).collect::<Vec<_>>(),
+        &KEYS.into_iter().chain(["excluded_cut", "warning"]).collect::<Vec<_>>(),
         vec![
             ("excluded", saying(list(described("integer", "Number of a point, from 0.")), "The points that were left out, in ascending order, at most the first 100. The stored value names all of them.")),
             ("excluded_count", described("integer", "How many points were left out.")),
+            ("excluded_cut", obj([("type", strs(&["string", "null"])), ("description", crate::text("Says so when `excluded` is only a part of them; else null."))])),
             ("excluded_digest", digest("The digest of the set of these points.")),
             ("impact", saying(nullable(impact), "What the exclusion changed; null when no point was left out.")),
             ("iterations", described("integer", "Rounds that were run.")),
@@ -541,7 +577,7 @@ fn rejection_schema() -> CValue {
             ("record_digest", digest("The digest of the exclusion record.")),
             ("status", described("string", "`decided`, or `zero_scale` when the residuals have no spread to judge by, so that no point was left out.")),
             ("stop", one_of(&StopCondition::ALL.map(StopCondition::code), "`fixed_point`: another round leaves out the same points. `cycle`: the policy goes round between several sets of points, and the result is one of several; another `k` or policy may settle. `iteration_limit`: neither was reached, and the result can still change.")),
-            ("warning", obj([("type", strs(&["string", "null"])), ("description", crate::text("What to look at before the value is used: given when points were left out of a zone or an envelope, which a real defect decides."))])),
+            ("warning", obj([("type", strs(&["string", "null"])), ("description", crate::text("What to look at before the value is used: given whenever points were left out; null when none was."))])),
         ],
     )
 }

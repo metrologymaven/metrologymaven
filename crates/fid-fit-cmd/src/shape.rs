@@ -225,8 +225,11 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
-    if all.contains_key("rejection") {
-        keys.push("rejection");
+    // The two came later than the first values.
+    for key in ["optimum", "rejection"] {
+        if all.contains_key(key) {
+            keys.push(key);
+        }
     }
     let o = exactly(Some(value), "it", &keys)?;
 
@@ -273,6 +276,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     }
     let stats = fit_stats(command.primitive, o)?;
     more::check(command, o, stats.n, &stats)?;
+    if o.get("optimum").is_some_and(|w| *w != crate::proof::words(o)) {
+        return Err(wrong("optimum is not what the other members say"));
+    }
     if let Some(v) = o.get("rejection") {
         crate::reject::check(command, v, feature, stats)?;
     }

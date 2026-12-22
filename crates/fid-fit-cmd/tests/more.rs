@@ -530,3 +530,25 @@ fn tangential_cylinders() {
         assert!(e.reason() == reason && detail.contains(says), "{e}: {detail}");
     }
 }
+
+/// An inscribed fit is proven in its region only: a keyhole has a larger circle in its other part.
+#[test]
+fn a_keyhole_is_proven_near_the_start_only() {
+    let mut points = Vec::new();
+    for (x, r, count) in [(0.0, 0.008, 360u32), (0.013, 0.009, 24)] {
+        for i in 0..count {
+            let a = std::f64::consts::TAU * f64::from(i) / f64::from(count);
+            let p = [x + r * a.cos(), r * a.sin(), 0.0];
+            let other = if x == 0.0 { [0.013, 0.009] } else { [0.0, 0.008] };
+            if (p[0] - other[0]).hypot(p[1]) > other[1] - 1e-9 {
+                points.push(p);
+            }
+        }
+    }
+    let c = command(Method::MaximumInscribed, Primitive::Circle2);
+    let up = ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]));
+    let body = fit(c, &state(&points), &[("tr_fraction", n(0.4)), up]).unwrap();
+    let (_, v) = value_of(&body).unwrap();
+    assert!((number(v, &["feature", "r"]) - 0.008).abs() < 1e-12);
+    assert_eq!(at(v, &["optimum"]), s("proven to be the best one within the searched region"));
+}

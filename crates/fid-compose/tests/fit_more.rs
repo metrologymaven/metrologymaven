@@ -161,8 +161,12 @@ fn zones_and_envelopes_of_a_shaft_section_and_a_shaft() {
             assert_eq!(text_at(&result, &["feature", "kind"]).as_deref(), Some(*kind));
             assert_eq!(member(&result, &["local_optimum_only"]), CValue::Bool(false), "{command}");
             // The search of the minimum-zone cylinder leaves up to a hundredth of the zone open.
-            let words = if command == "mz_cylinder" { "not proven" } else { "proven" };
-            assert_eq!(member(&result, &["optimum"]), s(&format!("{words} to be the best one")), "{command}");
+            let words = match command.as_str() {
+                "mz_cylinder" => "not proven to be the best one",
+                c if c.starts_with("mi_") => "proven to be the best one within the searched region",
+                _ => "proven to be the best one",
+            };
+            assert_eq!(member(&result, &["optimum"]), s(words), "{command}");
             let found = numbers(&member(&result, &["feature", "r"]))[0];
             match r {
                 Some(r) => assert!((found - r).abs() < 1e-11, "{command}: {found}"),
