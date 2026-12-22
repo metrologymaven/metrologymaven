@@ -35,7 +35,7 @@ def main(package, export, encoded, log, parts, poster):
         shutil.rmtree(root / name, ignore_errors=True)
     for name in ["journal", "viewtrack", "source"]:
         (root / name).mkdir(exist_ok=True)
-    for name in ["media.webm", "encoding.json"]:
+    for name in ["media.webm", "encoding.json", "reference.png"]:
         shutil.copyfile(encoded / name, root / name)
     shutil.copyfile(animation, root / "viewtrack" / "animation.json")
     shutil.copyfile(journal, root / "journal" / "entries.jsonl")

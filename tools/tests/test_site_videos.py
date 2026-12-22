@@ -193,12 +193,15 @@ class Videos(unittest.TestCase):
         shown = json.loads(track.read_text(encoding="utf-8"))
         shutil.rmtree(self.root / "segments")
         record = self.root / "encoding.json"
+        small = self.root / "reference.png"
+        small.write_bytes(b"small pictures")
         right = {
-            "format": "video-encoding@2",
+            "format": "video-encoding@3",
             "encoder": {"name": "rav1e", "version": "0.8.1", "quantizer": 60},
             "input": {"manifest": f"sha256:{sha(track)}", "frame_count": 300, "fps": 30,
                       "frames_sha256": videos.digest("\n".join(f["image"] for f in shown["frames"]).encode())},
             "output": {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size},
+            "reference": {"sha256": f"sha256:{sha(small)}", "bytes": small.stat().st_size},
             "compared": {"decoder": "dav1d 1.4.1", "min_psnr_db": "45.10", "mean_psnr_db": "47.00",
                          "worst_blocks": {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "3.00"},
                          **videos.LIMITS},
@@ -214,11 +217,11 @@ class Videos(unittest.TestCase):
         page = dict(videos.pages(shown, plain_page, lambda *a: "", {}))[f"/videos/{SLUG}/"]
         self.assertIn("Every frame comes from Metrology Maven", page)
         self.assertIn("rav1e 0.8.1, a separate tool", page)
-        self.assertIn("did not compare the pictures itself", page)
+        self.assertIn("compared with them", page)
         self.assertNotIn("the recorded segment, and the camera", page)
         for part, key, value in [
                 ("encoder", "name", "ffmpeg"), ("encoder", "version", "0.8.2"), ("output", "sha256", "sha256:" + "0" * 64),
-                ("output", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", 299),
+                ("output", "bytes", 5), ("reference", "sha256", "sha256:" + "0" * 64), ("reference", "bytes", 5), ("input", "manifest", "sha256:" + "0" * 64), ("input", "frame_count", 299),
                 ("input", "frames_sha256", "sha256:" + "0" * 64), ("compared", "min_psnr_db", "39.99"),
                 ("compared", "min_psnr_db", "inf"), ("compared", "min_psnr_db", 45.1),
                 ("compared", "worst_blocks", {"brightness_8x8": "6.00", "brightness_4x4": "15.00", "colour_8x8": "8.01"}),

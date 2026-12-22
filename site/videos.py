@@ -227,10 +227,13 @@ def encoding_faults(root: Path, track: Path, r: dict) -> list[str]:
     out = []
     media, shown = root / "media.webm", json.loads(track.read_text(encoding="utf-8"))
     listed = "\n".join(f["image"] for f in shown["frames"])
-    if r["format"] != "video-encoding@2" or {k: r["encoder"][k] for k in ENCODER} != ENCODER:
+    if r["format"] != "video-encoding@3" or {k: r["encoder"][k] for k in ENCODER} != ENCODER:
         out.append("The encoding record is of another tool.")
     if r["output"] != {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size}:
         out.append("The encoding record is of another file.")
+    small = root / "reference.png"
+    if r["reference"] != {"sha256": f"sha256:{sha(small)}", "bytes": small.stat().st_size}:
+        out.append("The small pictures of the frames are not those of the encoding record.")
     fps = r["input"]["fps"]
     if type(fps) is not int or not 1 <= fps <= 60:
         out.append("The encoding record has no frame rate.")
@@ -250,7 +253,7 @@ def about(track: Path, record: Path) -> dict:
     """What the page shows, taken from the frame manifest and the record of the encoded file: the
     segment manifest or encoding.json."""
     shown, r = json.loads(track.read_text(encoding="utf-8")), json.loads(record.read_text(encoding="utf-8"))
-    if r["format"] == "video-encoding@2":
+    if r["format"] == "video-encoding@3":
         fps, count = r["input"]["fps"], r["input"]["frame_count"]
     else:
         times = [int(t) for t in r["frame_mono_ns"]]
@@ -462,7 +465,7 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, {"the record of the encoding" if (root / "encoding.json").exists() else "the recorded segment"}, and the camera of every frame.</p>
 {made_by(root)}
 {left_out(root, f)}
-<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. {"The record of the encoding is a statement as well: this site checks that it is about this file and these frames, and did not compare the pictures itself. " if (root / "encoding.json").exists() else ""} The site cannot verify them. With the commands and files in the ZIP you can run the inspection again: the numbers come out the same, and so do the colours on the same graphics adapter and driver. The software draws new IDs, so digests that depend on them differ.</p></section>"""
+<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. {"The record of the encoding is a statement as well. The ZIP has a small picture of every frame, though, and a video goes online only after every picture of it was decoded again and compared with them. That finds a frame that is missing, added, exchanged or visibly another one, but not a small change in a corner of one. " if (root / "encoding.json").exists() else ""}With the commands and files in the ZIP you can run the inspection again: the numbers come out the same, and so do the colours on the same graphics adapter and driver. The software draws new IDs, so digests that depend on them differ.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
 
 
