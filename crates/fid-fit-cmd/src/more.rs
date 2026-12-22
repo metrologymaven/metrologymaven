@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `seed` | the seed of the random starts, for a fit that draws them; null for the others |
 //! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
-//! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
+//! | `local_optimum_only` | whether some starts ended at another result; false is no proof. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
 //! | `chain` and others | of a polyline: [`crate::chain`] |
 //! | `curve` and others | of a spline: [`crate::spline`] |
@@ -224,6 +224,10 @@ pub(crate) fn given(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<f6
 /// Reads the parameters of this module from a call; `min_coverage` goes to `params`.
 pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut FitParams) -> Result<Extra, BusError> {
     if let Some(x) = given(o, "min_coverage")? {
+        // A setting without effect is not taken in silence.
+        if !c.coverage {
+            return Err(schema("min_coverage has no effect on this fit"));
+        }
         params.thresholds.min_coverage = x;
     }
     let seed = match given(o, "seed")? {
@@ -778,7 +782,7 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     let about = "What proves the result; null for a least-squares fit and for a result that is exact or was proven by a search.";
     let all = [
         ("certificate", saying(CValue::Obj(certificate), about)),
-        ("local_optimum_only", described("boolean", "A better fit could not be ruled out.")),
+        ("local_optimum_only", described("boolean", "Some starts of the search ended at another result, or a place was left out: doubt this one. False is no proof; `optimum` says whether there is one.")),
         ("zone_width", saying(length(), "Width of the zone; for a line in space its diameter.")),
     ];
     let keys = keys(c);

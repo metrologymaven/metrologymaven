@@ -7,8 +7,9 @@
 //! reference with a material boundary modifier (`A(M)`, `A(L)`) is refused
 //! (`unsupported_material_boundary{label}`, the D-045 first-review subset is RMB only), never
 //! read as RMB. An internal cylindrical datum feature (a bore) is refused with
-//! `unsupported_datum_type_p1a{label}` (`feature_type` `internal_cylinder`): its simulator, the
-//! maximum inscribed cylinder (`KRN.ENV.MIC.CYL`), is not built, and no axis is ever made up.
+//! `unsupported_datum_type_p1a{label}` (`feature_type` `internal_cylinder`), also where the chain names its
+//! simulator, the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`): the evidence of one is not yet in the document.
+//! A shaft that lies along the first plane is a datum, held square to the plane's normal.
 //! Other feature types are refused the same way. Datums with datum targets are refused
 //! (`datum_targets_unsupported{label}`, owned by `GDT.DRF.COMMON`).
 //!
@@ -157,7 +158,7 @@ pub enum BuildError {
         label: String,
     },
     /// `unsupported_datum_type_p1a{label}`: the datum feature is neither planar nor an external
-    /// cylinder (an internal cylinder's simulator, `KRN.ENV.MIC.CYL`, is not built).
+    /// cylinder.
     UnsupportedDatumType {
         /// The label.
         label: String,
@@ -257,6 +258,11 @@ impl fmt::Display for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let c = self.code();
         match self {
+            BuildError::UnsupportedDatumType { label, feature_type: "internal_cylinder" } => write!(
+                f,
+                "{c}{{{}}}: it is a bore, and this command takes planes and external cylinders as datum features only",
+                label.escape_debug()
+            ),
             BuildError::BadParams { reason: r }
             | BuildError::BadDatumReference { reason: r }
             | BuildError::Event { reason: r } => write!(f, "{c}{{{r}}}"),
@@ -632,10 +638,27 @@ fn digest_or_null(d: Option<Digest>) -> CValue {
     d.map_or(CValue::Null, |d| s(d.as_str()))
 }
 
+/// What the document says of the size of a cylinder: whether another one can be smaller, where that was looked for,
+/// and that it is not about the axis.
+pub(crate) const OPTIMA: [&str; 3] = [
+    "proven to be the smallest one; how far its axis can be from one as good is not known",
+    "proven to be the smallest one within the searched region; how far its axis can be from one as good is not known",
+    "not proven to be the smallest one",
+];
+
+fn optimum(e: &DatumEvidence) -> &'static str {
+    match (e.proven, e.optimality) {
+        (true, "global_in_region") => OPTIMA[1],
+        (true, _) => OPTIMA[0],
+        (false, _) => OPTIMA[2],
+    }
+}
+
 /// The `fit` object of a datum row. A cylinder's also holds `cross_check` (for a free
 /// direction `{outcome: passed, caps, full_tests, depth}`, the global cross-check and its
 /// work; `null` for a fixed one), `gap` (metres: how much smaller another envelope could be),
-/// `optimum` (the same in words) and `seed`; a plane's has none of them, so planar documents are
+/// `optimum` (the same in words, [`OPTIMA`]) and `seed`, `null` for a
+/// cylinder held square to the first datum (`about_z`), which draws none and has no certificate; a plane's has none of them, so planar documents are
 /// unchanged.
 fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
     let mut v = obj([
@@ -663,8 +686,7 @@ fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
             m.insert("cross_check".to_owned(), check);
             // Seeds are small integers (0 today), exact as JSON numbers.
             m.insert("gap".to_owned(), s(&hex(e.gap)));
-            let words = if e.proven { "proven" } else { "not proven" };
-            m.insert("optimum".to_owned(), s(&format!("{words} to be the smallest one")));
+            m.insert("optimum".to_owned(), s(optimum(e)));
             m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
         }
     }
@@ -816,6 +838,11 @@ pub(crate) fn build_for(
         let planar = def.feature_type() == FeatureType::Plane;
         if planar != (m.kind == MeasuredKind::Plane) {
             return Err(BuildError::MeasurementInvalid { feature: echo(feature), reason: "kind_mismatch" });
+        }
+        // Also where a chain names the inscribed cylinder: this document cannot yet say what is proven of one.
+        if m.kind == MeasuredKind::Cylinder(CylinderSide::Internal) {
+            let label = def.label().as_str().to_owned();
+            return Err(BuildError::UnsupportedDatumType { label, feature_type: "internal_cylinder" });
         }
         measured.push(m);
     }

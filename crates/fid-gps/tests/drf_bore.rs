@@ -5,18 +5,18 @@
 
 use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{Fit, FittedFeature, PointsView};
-use fid_fit::held_cyl::Hold;
+use fid_fit::held_cyl::{HeldCylinder, Hold};
 use fid_fit::mcc_cyl::{CrossOutcome, Optimality};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinder, MicCylinderFit};
 use fid_gps::dmt::{AlgId, DmtKey};
 use fid_gps::drf::bore_sim::{
-    accept_bore, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_held, simulate_shaft_axis,
-    BORE_BOUNDARY, BORE_REGION, MIC_SEED,
+    accept_bore, accept_held, bore_params, mic_algorithm_id, simulate_bore, simulate_bore_axis, simulate_held,
+    simulate_shaft_axis, BORE_BOUNDARY, BORE_REGION, MIC_SEED,
 };
 use fid_gps::drf::build::SimGeometry;
 use fid_gps::drf::cyl_sim::{build_measured_drf, CylinderSide, MeasuredFeature, MeasuredKind, Simulators};
-use fid_gps::drf::plane_sim::SimError;
+use fid_gps::drf::plane_sim::{Orientation, SimError};
 use std::f64::consts::TAU;
 
 const R: f64 = 0.01;
@@ -121,7 +121,30 @@ fn a_cross_hole_is_held_square_to_the_first_plane() {
     let kind = MeasuredKind::Cylinder(CylinderSide::External);
     let features = [feature("A", &a, [0.0, 0.0, -1.0], MeasuredKind::Plane), feature("B", &b, [1.0, 0.0, 0.0], kind)];
     let e = build_measured_drf(&features, &sims(&chain).unwrap(), &row).unwrap_err();
-    assert_eq!(e.to_string(), "flagged_fit{B}");
+    // The refusal says why, with the numbers and what helps.
+    let said = e.to_string();
+    assert!(said.starts_with("flagged_fit{B}: ") && said.contains(" m, and ") && said.contains("check"), "{said}");
+}
+
+/// Each refusal of a held cylinder has its own reason.
+#[test]
+fn a_refused_held_cylinder_says_why() {
+    let (q, d) = cross_hole(0.0);
+    let hold = Hold::Across { normal: [0.0, 0.0, 1.0], near: d, height: None };
+    let (good, _, _) = simulate_held("B", CylinderSide::Internal, &q, &hold, None).unwrap();
+    type Change = fn(&mut HeldCylinder);
+    let cases: [(Change, &str); 4] = [
+        (|m| m.radius *= 1.3, "The feature is not where"),
+        (|m| m.residuals[0] = 0.5 * R, "stray points"),
+        (|m| m.gap = 1e-4, "More points"),
+        (|m| m.gap = f64::NAN, "More points"),
+    ];
+    for (change, says) in cases {
+        let mut m = good.clone();
+        change(&mut m);
+        let said = accept_held("B", &m, Orientation::AboutZ).unwrap_err();
+        assert!(said.code() == "flagged_fit" && said.to_string().contains(says), "{said}");
+    }
 }
 
 /// Holds with a place: the hole of the frame at its basic distance from a parallel axis, and at its basic place.

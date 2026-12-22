@@ -1,6 +1,7 @@
-//! For which features a minimum-zone fit is defined, and which algorithm it is (spec node
+//! For which features a minimum-zone fit is offered, and which algorithm it is (spec node
 //! `KRN.MZ.EXT.UNDEF`). Everything else is refused as `method_undefined`, so that nobody gets the result of
-//! another method in its place.
+//! another method in its place. That is no statement about the zone: a drawing can ask for the profile of a
+//! torus, a paraboloid or a free-form curve, whose zone exists and is not computed here.
 //!
 //! [`TABLE`] is sorted by `primitive`, the feature segment of the algorithm. All but the last one are the
 //! primitives of the contract by their slugs; `curve2d` places a given curve and has no primitive of its own

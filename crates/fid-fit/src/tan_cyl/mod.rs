@@ -175,9 +175,12 @@ pub struct TanCylinderResult {
     pub optimality: Optimality,
     /// The optimum is not proven.
     pub local_optimum_only: bool,
-    /// Every start that gave a cylinder gave this one, to the relative tolerance `rock_tol` of the objective.
+    /// Every start gave this cylinder, to the relative tolerance `rock_tol` of the objective. False when one gave
+    /// none.
     pub agreement: bool,
     pub starts: u32,
+    /// Starts that gave a cylinder.
+    pub ended: u32,
     pub rock: RockReport,
 }
 
@@ -483,6 +486,8 @@ pub fn fit_tan_cylinder(
     for x in &starts {
         take(x, &mut found)?;
     }
+    // Starts that gave no cylinder do not agree with one.
+    let ended = found.len();
     let best = |found: &[(f64, Axis)]| -> Option<usize> {
         // The first of equals.
         let mut at: Option<usize> = None;
@@ -589,8 +594,9 @@ pub fn fit_tan_cylinder(
         max_violation: map.inverse_length(axis.out)?,
         optimality: if proven { Optimality::Global } else { Optimality::StrictLocal },
         local_optimum_only: !proven,
-        agreement: found.iter().all(|(v, _)| v - value <= tp.rock_tol * value + nothing),
+        agreement: ended == starts.len() && found.iter().all(|(v, _)| v - value <= tp.rock_tol * value + nothing),
         starts: starts.len() as u32,
+        ended: ended as u32,
         rock,
     })
 }

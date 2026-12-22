@@ -399,3 +399,30 @@ fn clearance_is_proven() {
         assert_eq!(m.optimality, Optimality::Global, "{clearance} {r}");
     }
 }
+
+/// Starts that give no cylinder do not agree with one: on few points with a given radius that hardly fits, some
+/// starts fail while the others meet.
+#[test]
+fn failed_starts_do_not_agree() {
+    let mut u = random(11);
+    let (mut all, mut some) = (0, 0);
+    for k in 0..60 {
+        let q: Vec<f64> = (0..10)
+            .flat_map(|_| {
+                let (a, z) = (TAU * u(), 0.03 * u());
+                let r = R + 2e-5 * (u() - 0.5);
+                place(r * a.cos(), r * a.sin(), z)
+            })
+            .collect();
+        let few = TanCylinderParams { starts: 10, ..how(TanVariant::ExternalMinimax, Side::Inner) };
+        let Ok(r) = run(&q, &params(None, Some(R + 1e-6 * f64::from(k % 30))), &few) else { continue };
+        assert!(r.ended <= r.starts);
+        if r.ended < r.starts {
+            some += 1;
+            assert!(!r.agreement, "{k}: {} of {} starts ended", r.ended, r.starts);
+        } else {
+            all += 1;
+        }
+    }
+    assert!(all > 0 && some > 5, "{all} {some}");
+}

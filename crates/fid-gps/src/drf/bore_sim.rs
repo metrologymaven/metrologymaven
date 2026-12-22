@@ -22,7 +22,7 @@
 //! [`simulate_held`] is for a bore or shaft whose axis the datums before it hold more than a direction does
 //! (`fid_fit::held_cyl`): square to the first one's normal and free about it, at a distance from it, or from
 //! a second plane or bore. Its optimum is proven over the region of [`HELD_REGION`] of the radius about the start, up to
-//! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}`. So is one that is
+//! `gap`; a fit that is not proven to [`HELD_GAP`] of the form is refused, `flagged_fit{label}` with the reason. So is one that is
 //! not about the feature: with a radius or a form that differs by more than [`HELD_FORM`] from the least-squares
 //! radius of the points seen along the start axis. A held axis cannot follow a feature that is not where the hold
 //! puts it.
@@ -158,7 +158,7 @@ pub fn simulate_shaft_axis(
     Ok((r, ev, span))
 }
 
-/// The evidence of a held cylinder, or its refusal.
+/// The evidence of a held cylinder, or its refusal, which says what is wrong, the numbers and what helps.
 pub fn accept_held(
     label: &str,
     m: &HeldCylinder,
@@ -167,9 +167,27 @@ pub fn accept_held(
     let accepted = m.clone().summary().map_err(|e| fit_error(label, e))?;
     let form = accepted.stats.max - accepted.stats.min;
     let far = (m.radius - m.seen_radius).abs();
-    let about = form <= HELD_FORM * m.seen_radius && far <= HELD_FORM * m.seen_radius;
-    if !(about && (m.gap <= PROVEN_ABS || m.gap <= HELD_GAP * form)) {
-        return Err(SimError::FlaggedFit { label: label.to_owned() });
+    let limit = HELD_FORM * m.seen_radius;
+    let refused = |why| Err(SimError::HeldFit { label: label.to_owned(), why });
+    // A NaN is not within anything.
+    let within = |x: f64, most: f64| x <= most;
+    if !within(far, limit) {
+        return refused(format!(
+            "held by the datums before it, the cylinder has a radius of {:.4e} m, and its points alone show {:.4e} m; they may differ by {limit:.1e} m. The feature is not where these datums put it: check the points, the nominal direction and the order of the datums",
+            m.radius, m.seen_radius
+        ));
+    }
+    if !within(form, limit) {
+        return refused(format!(
+            "about the axis that the datums before it hold, the points have a form of {form:.4e} m, and {limit:.1e} m is allowed. The feature is not where these datums put it, or has stray points: check the points, the nominal direction and the order of the datums"
+        ));
+    }
+    let allowed = if PROVEN_ABS > HELD_GAP * form { PROVEN_ABS } else { HELD_GAP * form };
+    if !within(m.gap, allowed) {
+        return refused(format!(
+            "the search ended before it was proven that no better cylinder exists: another radius can be better by {:.1e} m, and {allowed:.1e} m is allowed. More points, or points over a longer part of the feature, help; a few points on a short pin mostly do not hold its axis",
+            m.gap
+        ));
     }
     let alg = m.algorithm.to_string();
     let optimality = if m.free == 0 { "closed_form" } else { "global_in_region" };

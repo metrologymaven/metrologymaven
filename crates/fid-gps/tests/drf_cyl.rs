@@ -228,6 +228,7 @@ fn every_case_matches_the_reference() {
                 }
                 SimError::UnsupportedDatumType { label }
                 | SimError::FlaggedFit { label }
+                | SimError::HeldFit { label, .. }
                 | SimError::OrientationUnsupported { label }
                 | SimError::ObliqueDatum { label } => assert_eq!(label, st(&e["label"]), "{}", c.name),
                 other => panic!("{}: unexpected {other}", c.name),

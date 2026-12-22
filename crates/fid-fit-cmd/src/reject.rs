@@ -616,7 +616,13 @@ fn result_schema() -> CValue {
             ("element", defs::id("The new feature's ID.")),
             ("feature", feature_schema()),
             ("frame", saying(frame, "The coordinates of a fit in a plane.")),
-            ("local_optimum_only", described("boolean", "A better fit could not be ruled out.")),
+            (
+                "local_optimum_only",
+                described(
+                    "boolean",
+                    "Some starts of the search ended at another result: doubt this one. False is no proof.",
+                ),
+            ),
             ("off_plane", saying(off, "How far all points of the input lie from the projection plane.")),
             crate::proof::schema(),
             ("output_digest", digest("The digest of the exact result of the kernel.")),

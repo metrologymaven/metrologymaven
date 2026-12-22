@@ -983,7 +983,10 @@ fn cylindrical_refusals_are_typed_and_journal_nothing() {
             "simulation_failed" => format!("simulation_failed{{{}:{}}}", st(&e["label"]), st(&e["code"])),
             code => format!("{code}{{{}}}", st(&e["label"])),
         };
-        assert_eq!(refused(&w, datums), want, "{case}");
+        let said = refused(&w, datums);
+        // A bore and a held cylinder are refused with a reason in words.
+        let more = ["h_internal", "a_h_internal", "a_l_lying"].contains(&case);
+        assert!(if more { said.starts_with(&format!("{want}: ")) } else { said == want }, "{case}: {said}");
     }
     let e = w.build(&mut DrfStore::new(), H, &["A", "H"], false).unwrap_err();
     assert!(matches!(e, BuildError::UnsupportedDatumType { feature_type: "internal_cylinder", .. }), "{e:?}");
@@ -1025,6 +1028,51 @@ fn cylindrical_drfs_carry_the_label_and_replay_through_the_pinned_register() {
 
 /// An edit of a datum row and its `fit` object.
 type RowEdit = dyn Fn(&mut BTreeMap<String, CValue>, &mut BTreeMap<String, CValue>);
+
+/// A good shaft of radius 4 mm that lies along A: wall 5 um inside of two rings of three contacts.
+fn lying_shaft() -> (Vec<f64>, [f64; 3]) {
+    let ((_, up, _), (_, d, _)) = (cyl_datum("A"), cyl_datum("L"));
+    let s = [up[1] * d[2] - up[2] * d[1], up[2] * d[0] - up[0] * d[2], up[0] * d[1] - up[1] * d[0]];
+    let mut q = Vec::new();
+    for k in 0..7 {
+        for i in 0..24 {
+            let a = std::f64::consts::TAU * f64::from(i) / 24.0;
+            let touch = (k == 1 && i % 8 == 0) || (k == 5 && i % 8 == 4);
+            let r = if touch { 0.004 } else { 0.004 - 5e-6 + 1e-6 * (5.0 * a + f64::from(k)).sin() };
+            let z = 0.006 * f64::from(k);
+            q.extend([0, 1, 2].map(|j| z * d[j] + r * a.cos() * s[j] + (0.03 + r * a.sin()) * up[j]));
+        }
+    }
+    (q, d)
+}
+
+/// A shaft that lies along the first plane is held square to its normal: the document says so, that the size is
+/// proven where it was looked for, and that this is not about the axis; and it conforms to the schemas.
+#[test]
+fn a_lying_shaft_is_a_datum_and_its_document_conforms() {
+    let mut w = cyl_world();
+    let (q, d) = lying_shaft();
+    w.points.insert_cylinder("fl", q, d, CylinderSide::External).unwrap();
+    let built = w.build(&mut DrfStore::new(), H, &["A", "L"], false).unwrap();
+    let result = fid_canon::parse(&built.to_json_bytes().unwrap()).unwrap();
+    let document = fid_canon::parse(built.drf_bytes()).unwrap();
+    let schema = |c: fid_registry::CommandDef| Compiled::compile(&c.result_schema).unwrap();
+    valid(&schema(build_command_def().unwrap()), &result, "build result");
+    valid(&schema(get_command_def().unwrap()), &document, "get result");
+    let fit = obj(&obj(&arr(&obj(&document)["datums"])[1])["fit"]).clone();
+    assert_eq!((&fit["certificate"], &fit["seed"], &fit["cross_check"]), (&CValue::Null, &CValue::Null, &CValue::Null));
+    assert_eq!((st(&fit["orientation"]), st(&fit["optimality"])), ("about_z", "global_in_region"));
+    let said = st(&fit["optimum"]);
+    assert!(
+        said.starts_with("proven") && said.contains("within the searched region") && said.contains("axis"),
+        "{said}"
+    );
+    // An upright one is proven without a region.
+    let built = w.build(&mut DrfStore::new(), H, &["B"], false).unwrap();
+    let document = fid_canon::parse(built.drf_bytes()).unwrap();
+    let said = st(&obj(&obj(&arr(&obj(&document)["datums"])[0])["fit"])["optimum"]).to_owned();
+    assert!(!said.contains("region"), "{said}");
+}
 
 /// The cylindrical documents conform to the published schemas, and the schema is not vacuous
 /// for them: an internal side or an unchecked free fit is refused.

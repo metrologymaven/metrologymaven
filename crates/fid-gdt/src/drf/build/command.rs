@@ -260,16 +260,14 @@ fn fit_schema(cylinder: bool) -> CValue {
         "output_digest",
     ];
     let (optimality, orientation): (&[&str], &[&str]) = if cylinder {
-        (&["global", "strict_local_cross_checked"], &["fixed", "free"])
+        (&["global", "global_in_region", "strict_local_cross_checked"], &["about_z", "fixed", "free"])
     } else {
         (&["closed_form", "closed_form_enumerated", "global", "strict_local"], &["about_z", "fixed", "free"])
     };
     let mut props = vec![
         ("candidates", typed("integer")),
-        (
-            "certificate",
-            if cylinder { digest.clone() } else { obj([("anyOf", CValue::Arr(vec![digest.clone(), typed("null")]))]) },
-        ),
+        // Null for a plane by formula, and for a cylinder that stands on its search.
+        ("certificate", obj([("anyOf", CValue::Arr(vec![digest.clone(), typed("null")]))])),
         ("contacts", obj([("type", text("array")), ("items", typed("integer"))])),
         ("local_optimum_only", obj([("type", text("boolean")), ("enum", CValue::Arr(vec![CValue::Bool(false)]))])),
         ("max_violation", hex_pattern()),
@@ -292,9 +290,8 @@ fn fit_schema(cylinder: bool) -> CValue {
         );
         props.push(("cross_check", obj([("anyOf", CValue::Arr(vec![check, typed("null")]))])));
         props.push(("gap", hex_pattern()));
-        let words = ["proven to be the smallest one", "not proven to be the smallest one"];
-        props.push(("optimum", obj([("type", text("string")), ("enum", strs(&words))])));
-        props.push(("seed", typed("integer")));
+        props.push(("optimum", obj([("type", text("string")), ("enum", strs(&super::OPTIMA))])));
+        props.push(("seed", obj([("anyOf", CValue::Arr(vec![typed("integer"), typed("null")]))])));
     }
     let props = CValue::Obj(props.into_iter().map(|(k, v)| (k.to_owned(), v)).collect());
     closed(&required, props)

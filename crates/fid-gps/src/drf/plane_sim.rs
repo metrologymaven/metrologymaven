@@ -160,10 +160,12 @@ pub struct DatumEvidence {
     /// The multi-start seed of a cylinder fit; `None` for planes.
     pub seed: Option<u64>,
     /// How much smaller (m) another envelope could still be: what the cross-check left open, which can be a
-    /// hundredth of the form. 0 for planes, whose `optimality` says what is known.
+    /// hundredth of the form. 0 for planes, whose `optimality` says what is known. It is about the size only and
+    /// says nothing about the position of the axis: another cylinder as good can have its axis elsewhere, and
+    /// `bore_sim::simulate_bore_axis`, `simulate_shaft_axis` and `simulate_held` say how far.
     pub gap: f64,
     /// Whether that gap is too small to matter (`cyl_sim::PROVEN_REL`); for planes, whether the optimum is
-    /// more than a strict local one.
+    /// more than a strict local one. It says nothing about the position of an axis.
     pub proven: bool,
 }
 
@@ -236,6 +238,14 @@ pub enum SimError {
         /// The datum.
         label: String,
     },
+    /// `flagged_fit{label}` with the reason in words: a cylinder whose axis the datums before it hold, and that
+    /// is not about its feature or not proven (`bore_sim::accept_held`).
+    HeldFit {
+        /// The datum.
+        label: String,
+        /// What is wrong, the numbers, and what helps.
+        why: String,
+    },
     /// `off_nominal{label}`: the constrained optimum lies at 90 degrees to the nominal.
     OffNominal {
         /// The datum.
@@ -268,7 +278,7 @@ impl SimError {
             SimError::ObliqueDatum { .. } => "oblique_datum_unsupported",
             SimError::Fit { .. } => "simulation_failed",
             SimError::NotCertified { .. } => "not_certified",
-            SimError::FlaggedFit { .. } => "flagged_fit",
+            SimError::FlaggedFit { .. } | SimError::HeldFit { .. } => "flagged_fit",
             SimError::OffNominal { .. } => "off_nominal",
             SimError::UnsupportedDatumType { .. } => "unsupported_datum_type_p1a",
             SimError::OrientationUnsupported { .. } => "orientation_constraint_unsupported",
@@ -288,6 +298,7 @@ impl fmt::Display for SimError {
             | SimError::OffNominal { label: s }
             | SimError::UnsupportedDatumType { label: s }
             | SimError::OrientationUnsupported { label: s } => write!(f, "{}{{{}}}", self.code(), s.escape_debug()),
+            SimError::HeldFit { label, why } => write!(f, "{}{{{}}}: {why}", self.code(), label.escape_debug()),
             SimError::Fit { label, code } => write!(f, "{}{{{}:{code}}}", self.code(), label.escape_debug()),
         }
     }

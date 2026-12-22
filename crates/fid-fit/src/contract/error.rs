@@ -208,6 +208,9 @@ impl fmt::Display for FitError {
             FitError::NotConverged { iterations, reason, .. } => {
                 write!(f, "fit: not converged after {iterations} iterations ({})", reason.as_str())
             }
+            FitError::MethodUndefined { primitive, method: Method::MinimumZone } => {
+                write!(f, "fit: no minimum-zone fit is offered for {}", primitive.slug())
+            }
             FitError::MethodUndefined { primitive, method } => {
                 write!(f, "fit: method {} undefined for {}", method.slug(), primitive.slug())
             }
@@ -228,6 +231,10 @@ impl fmt::Display for FitError {
                 write!(f, "fit: point {index} lies {violation:e} m on the material-free side, beyond side_tol")
             }
             FitError::InvalidParams { field } => write!(f, "fit: invalid parameter {field}"),
+            FitError::Undefined { reason: reason @ "no_feasible_tangent" } => write!(
+                f,
+                "fit: undefined ({reason}): no such cylinder has its axis within half a radius of the least-squares one; farther axes were not searched"
+            ),
             FitError::Undefined { reason } => write!(f, "fit: undefined ({reason})"),
             FitError::UnboundedEnvelope { boundary_distance_m } => write!(
                 f,

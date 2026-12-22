@@ -349,7 +349,9 @@ fn fit_cylinder(
 
 /// Simulates every datum in precedence order and builds the DRF (module documentation). `sims`
 /// are the simulators of the resolved DMT row's chain and `row` its key; each datum records the
-/// simulator of its kind and the row. Pure and deterministic; every outcome is a returned
+/// simulator of its kind and the row. The evidence of a cylinder is about its size and says nothing about how far
+/// its axis can be from another one that is as good; the simulators with an axis bound do
+/// ([`super::bore_sim`]). Pure and deterministic; every outcome is a returned
 /// `Result`.
 pub fn build_measured_drf(
     features: &[MeasuredFeature<'_>],
