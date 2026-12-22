@@ -30,7 +30,7 @@ mod read;
 
 pub use read::{read_pmi, read_pmi_with};
 
-use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit};
+use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit, StepText};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -52,7 +52,7 @@ pub const LINK_COST: u64 = 16;
 /// Nominal bytes charged per index or visited-set entry (map node share included).
 pub const INDEX_COST: u64 = 64;
 /// Nominal bytes charged per value, on top of its lexeme length.
-pub const VALUE_COST: u64 = 160;
+pub const VALUE_COST: u64 = 256;
 
 /// The three-way classification (REQ-IO.CAD.PMI.READ-001).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,6 +91,8 @@ pub enum PmiKind {
     ToleranceValue,
     /// A limits-and-fits designation.
     LimitsAndFits,
+    /// A tolerance zone or its form.
+    ToleranceZone,
     /// A shape aspect (plain or composite).
     ShapeAspect,
     /// A datum feature.
@@ -119,6 +121,7 @@ impl PmiKind {
             PmiKind::PlusMinus => "plus_minus",
             PmiKind::ToleranceValue => "tolerance_value",
             PmiKind::LimitsAndFits => "limits_and_fits",
+            PmiKind::ToleranceZone => "tolerance_zone",
             PmiKind::ShapeAspect => "shape_aspect",
             PmiKind::DatumFeature => "datum_feature",
             PmiKind::Datum => "datum",
@@ -169,15 +172,14 @@ impl UnsupportedReason {
     }
 }
 
-/// The unit of a value, read from its unit context.
+/// The unit of a value: that of its context or, if none assigns it, what its entity defines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ValueUnit {
     /// The context's effective length unit.
     Length(StepLengthUnit),
     /// The context's plane-angle unit.
     Angle(AngleUnit),
-    /// No context assigns the measure's unit, or the unit is neither a length nor a
-    /// plane angle, or it is not defined.
+    /// The unit is neither a length nor a plane angle, or it is not defined or not known.
     Unresolved,
 }
 
@@ -197,6 +199,8 @@ impl ValueUnit {
 pub struct PmiValue {
     /// The measure-with-unit instance carrying the value.
     pub measure: u64,
+    /// The name of the representation item that carries it. Text of the file: untrusted.
+    pub name: Option<StepText>,
     /// The measure type name (`LENGTH_MEASURE`, ...), when the value is typed.
     pub measure_type: Option<Ident>,
     /// For a real, its authored lexeme as the file spells it. For an integer, its decimal
@@ -209,6 +213,19 @@ pub struct PmiValue {
     pub unit_ctx: Option<u64>,
     /// The unit.
     pub unit: ValueUnit,
+}
+
+/// An entry in the representation of a dimension that is no value (REQ-IO.CAD.PMI.READ-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiNote {
+    /// The entity number.
+    pub entity: u64,
+    /// Its type names.
+    pub types: Vec<Ident>,
+    /// The text of a descriptive item or the name of a qualifier. Text of the file: untrusted.
+    pub text: Option<StepText>,
+    /// For a qualifier, the value it belongs to.
+    pub measure: Option<u64>,
 }
 
 /// One graph item.
@@ -236,6 +253,8 @@ pub struct PmiItem {
     pub presented_by: Vec<u64>,
     /// Numeric values in parameter order.
     pub values: Vec<PmiValue>,
+    /// On a dimension representation: what its representation has besides values.
+    pub notes: Vec<PmiNote>,
     /// The instance's parts as parsed.
     pub raw: Vec<(Ident, Vec<Param>)>,
 }

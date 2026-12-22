@@ -43,8 +43,8 @@ pub use brep::{build_bodies, BrepBuild, BrepError, BrepOptions, StepBody};
 pub use error::{Bound, StepError};
 pub use geom::{map_geometry, GeomError, GeomMap, GeomOptions};
 pub use header::{
-    resolve_header, AngleUnit, HeaderError, HeaderOptions, HeaderWarning, StepHeaderInfo, StepLengthUnit, StepSchema,
-    Uncertainty, UnitContext, WarningDetail,
+    defined_unit, resolve_header, AngleUnit, DefinedUnit, HeaderError, HeaderOptions, HeaderWarning, StepHeaderInfo,
+    StepLengthUnit, StepSchema, Uncertainty, UnitContext, WarningDetail,
 };
 pub use print::{print, print_with, PrintOptions, RealStyle};
 pub use product::{products, Products};

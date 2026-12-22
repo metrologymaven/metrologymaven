@@ -2,10 +2,10 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiValue, ValueUnit, IDENT_COST, INDEX_COST,
-    ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiValue, ValueUnit, IDENT_COST,
+    INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
-use fid_io_step::{Instance, P21File, Param, StepHeaderInfo};
+use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Bytes charged for the decimal form of an integer value (an i64 has at most 20).
@@ -146,6 +146,19 @@ fn unit_kind(inst: &Instance) -> UnitKind {
         }
     }
     UnitKind::Other
+}
+
+/// The members of a compound item: one list, plain or as a typed value.
+fn compound_members(inst: &Instance) -> Option<&[Param]> {
+    let mut p = attr(inst, "COMPOUND_REPRESENTATION_ITEM", if inst.parts.len() == 1 { 1 } else { 0 })?;
+    if let Param::Typed(_, inner) = p {
+        p = inner;
+    }
+    if let Param::List(xs) = p {
+        Some(xs)
+    } else {
+        None
+    }
 }
 
 /// The first list parameter of the `GLOBAL_UNIT_ASSIGNED_CONTEXT` part.
@@ -329,6 +342,7 @@ impl Ctx<'_> {
             refs: Vec::new(),
             presented_by: Vec::new(),
             values: Vec::new(),
+            notes: Vec::new(),
             raw: inst.parts.clone(),
         })
     }
@@ -389,7 +403,15 @@ impl Ctx<'_> {
             Param::Int(_) => MAX_INT_TEXT,
             _ => 0,
         };
-        self.meter.charge(VALUE_COST.saturating_add(text))?;
+        let name = match mi.parts.iter().find(|(n, _)| n.as_str() == "REPRESENTATION_ITEM") {
+            Some((_, p)) => p.first(),
+            None => None,
+        };
+        let name = match name {
+            Some(Param::Str(t)) if t.len() > 0 => Some(t),
+            _ => None,
+        };
+        self.meter.charge(VALUE_COST.saturating_add(text).saturating_add(name.map_or(0, |t| len64(t.len()))))?;
         let lexeme: Option<Box<str>> = match inner {
             Param::Real(_, Some(l)) => Some(Box::from(l.as_str())),
             Param::Int(i) => Some(i.to_string().into_boxed_str()),
@@ -404,8 +426,17 @@ impl Ctx<'_> {
             None => self.idx.unit_ctx.get(&u).copied(),
         };
         let mut unit = ValueUnit::Unresolved;
+        let assigned = unit_ctx.is_some_and(|c| self.idx.pairs.contains(&(c, u)));
+        if !assigned {
+            // Exporters write a unit entity for the values of tolerances alone.
+            unit = match defined_unit(file, u) {
+                Some(DefinedUnit::Length(l)) => ValueUnit::Length(l),
+                Some(DefinedUnit::Angle(a)) => ValueUnit::Angle(a),
+                None => ValueUnit::Unresolved,
+            };
+        }
         if let (Some(ui), Some(c)) = (unit_inst, unit_ctx) {
-            if self.idx.pairs.contains(&(c, u)) {
+            if assigned {
                 if let Some(uc) = self.header.contexts.get(&c) {
                     unit = match unit_kind(ui) {
                         UnitKind::Length => ValueUnit::Length(uc.length_unit),
@@ -415,7 +446,15 @@ impl Ctx<'_> {
                 }
             }
         }
-        item.values.push(PmiValue { measure: m, measure_type, lexeme, unit_entity: Some(u), unit_ctx, unit });
+        item.values.push(PmiValue {
+            measure: m,
+            name: name.cloned(),
+            measure_type,
+            lexeme,
+            unit_entity: Some(u),
+            unit_ctx,
+            unit,
+        });
         Ok(())
     }
 
@@ -431,16 +470,76 @@ impl Ctx<'_> {
         let Some(Param::List(xs)) = attr(ri, "REPRESENTATION", 1) else {
             return Err(malformed(rep, "representation_items"));
         };
-        for x in xs {
+        // Compound items hold further items; each entity is visited once.
+        let mut seen = BTreeSet::new();
+        let mut todo: Vec<&Param> = xs.iter().rev().collect();
+        let mut charged = 0u64;
+        while let Some(x) = todo.pop() {
             self.meter.step(1)?;
             let Param::Ref(x) = x else { return Err(malformed(rep, "representation_items")) };
             let x = *x;
-            match file.data.get(&x) {
-                None => self.push(&mut item.link_unresolved, x)?,
-                Some(xi) if is_measure(xi) => self.value(item, x, Some(ctx))?,
-                Some(_) => {}
+            if !seen.insert(x) {
+                continue;
+            }
+            self.meter.charge(INDEX_COST)?;
+            charged = charged.saturating_add(INDEX_COST);
+            let Some(xi) = file.data.get(&x) else {
+                self.push(&mut item.link_unresolved, x)?;
+                continue;
+            };
+            if is_measure(xi) {
+                self.value(item, x, Some(ctx))?;
+                self.qualifiers(xi, item)?;
+            } else if has(xi, "COMPOUND_REPRESENTATION_ITEM") {
+                match compound_members(xi) {
+                    Some(members) => {
+                        let cost = LINK_COST.saturating_mul(len64(members.len()));
+                        self.meter.charge(cost)?;
+                        charged = charged.saturating_add(cost);
+                        todo.extend(members.iter().rev());
+                    }
+                    None => self.note(xi, None, None, item)?,
+                }
+            } else {
+                self.note(xi, attr(xi, "DESCRIPTIVE_REPRESENTATION_ITEM", 1), None, item)?;
             }
         }
+        self.meter.release(charged);
+        Ok(())
+    }
+
+    /// The qualifiers of a value, each with its name (REQ-IO.CAD.PMI.READ-006).
+    fn qualifiers(&mut self, measure: &Instance, item: &mut PmiItem) -> Result<(), PmiError> {
+        let list = measure.parts.iter().find(|(n, _)| n.as_str() == "QUALIFIED_REPRESENTATION_ITEM");
+        let Some(Param::List(list)) = list.and_then(|(_, p)| p.last()) else { return Ok(()) };
+        let file = self.file;
+        for q in list {
+            self.meter.step(1)?;
+            let Param::Ref(q) = q else { return Err(malformed(measure.number, "value_qualifier")) };
+            match file.data.get(q) {
+                Some(qi) => self.note(qi, attr(qi, "TYPE_QUALIFIER", 0), Some(measure.number), item)?,
+                None => self.push(&mut item.link_unresolved, *q)?,
+            }
+        }
+        Ok(())
+    }
+
+    fn note(
+        &mut self,
+        inst: &Instance,
+        text: Option<&Param>,
+        measure: Option<u64>,
+        item: &mut PmiItem,
+    ) -> Result<(), PmiError> {
+        let known = has_any(inst, &["DESCRIPTIVE_REPRESENTATION_ITEM", "TYPE_QUALIFIER"]);
+        let text = match text {
+            Some(Param::Str(t)) if known => Some(t),
+            _ => None,
+        };
+        let names = IDENT_COST.saturating_mul(len64(inst.parts.len()));
+        self.meter.charge(ITEM_COST.saturating_add(names).saturating_add(text.map_or(0, |t| len64(t.len()))))?;
+        let types = inst.names().cloned().collect();
+        item.notes.push(PmiNote { entity: inst.number, types, text: text.cloned(), measure });
         Ok(())
     }
 
@@ -490,7 +589,7 @@ impl Ctx<'_> {
             let features = if *kind == PmiKind::Datum { idx.rev.get(&a) } else { None };
             let own = match kind {
                 PmiKind::Tolerance => 1,
-                PmiKind::Dimension if has(ai, "DIMENSIONAL_SIZE") => 1,
+                PmiKind::Dimension if has_any(ai, names::SIZES) => 1,
                 PmiKind::Dimension => 2,
                 _ => 0,
             };
@@ -502,7 +601,7 @@ impl Ctx<'_> {
             todo.reserve(count);
             match kind {
                 PmiKind::Tolerance => todo.push(req_ref(ai, "GEOMETRIC_TOLERANCE", 3, "tolerance_target")?),
-                PmiKind::Dimension if has(ai, "DIMENSIONAL_SIZE") => {
+                PmiKind::Dimension if has_any(ai, names::SIZES) => {
                     todo.push(req_ref(ai, "DIMENSIONAL_SIZE", 0, "dimension_aspect")?)
                 }
                 PmiKind::Dimension => {

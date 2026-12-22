@@ -127,6 +127,40 @@ fn ac1_flatness_semantic() {
     assert_eq!(g.count(PmiClass::GraphicOnly), 0);
 }
 
+/// Files that an independent program wrote (`fixtures/io/cad/pmi/occt`).
+fn occt(name: &str) -> PmiGraph {
+    read_fixture(&format!("../occt/{name}.stp"))
+}
+
+#[test]
+fn ac6_a_unit_that_only_the_value_names_and_the_zone() {
+    let g = occt("position_mmc_abc");
+    let t = g.items.values().find(|i| i.kind == PmiKind::Tolerance).unwrap();
+    // The exporter says metre for a value it was given in millimetres (README there).
+    assert_eq!((t.values[0].lexeme.as_deref(), t.values[0].unit_ctx), (Some("0.1"), None));
+    assert_eq!(t.values[0].unit, ValueUnit::Length(StepLengthUnit::M));
+    let zones: Vec<_> = g.items.values().filter(|i| i.kind == PmiKind::ToleranceZone).collect();
+    assert_eq!(zones.len(), 2);
+    assert!(zones.iter().all(|z| z.class == PmiClass::Semantic));
+    assert!(zones.iter().any(|z| z.refs.contains(&t.entity)));
+}
+
+#[test]
+fn ac7_words_qualifiers_and_names_of_a_dimension() {
+    let text = |t: &fid_io_step::StepText| t.to_untrusted().as_display().to_string();
+    let rep = |name: &str| {
+        let g = occt(name);
+        let i = g.items.values().find(|i| i.kind == PmiKind::DimensionRepresentation).unwrap().clone();
+        let notes: Vec<_> = i.notes.iter().map(|n| (text(n.text.as_ref().unwrap()), n.measure.is_some())).collect();
+        let names: Vec<_> = i.values.iter().map(|v| text(v.name.as_ref().unwrap())).collect();
+        (notes, names)
+    };
+    let word = |w: &str, q: bool| (w.to_string(), q);
+    assert_eq!(rep("dim_modifiers").0, [word("statistical", false), word("free state condition", false)]);
+    assert_eq!(rep("dim_max").0, [word("maximum", true)]);
+    assert_eq!(rep("limits"), (vec![], ["nominal value", "lower limit", "upper limit"].map(String::from).to_vec()));
+}
+
 #[test]
 fn association_to_a_bare_shape_aspect_stays_graphic_only() {
     // A shape aspect is not a characteristic, so presenting it does not make the

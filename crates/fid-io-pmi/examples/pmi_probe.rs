@@ -27,8 +27,13 @@ fn probe(path: &str) -> Result<(), String> {
         let values: Vec<String> =
             i.values.iter().map(|v| format!("{} {}", v.lexeme.as_deref().unwrap_or("?"), v.unit.as_str())).collect();
         let why = i.unsupported.map_or("", |u| u.as_str());
+        let notes: Vec<String> = i
+            .notes
+            .iter()
+            .map(|n| n.text.as_ref().map_or(format!("#{}", n.entity), |t| t.to_untrusted().as_display().to_string()))
+            .collect();
         println!(
-            "  #{} {} {why} {} {} faces {:?} refs {:?} values {values:?}",
+            "  #{} {} {why} {} {} faces {:?} refs {:?} values {values:?} notes {notes:?}",
             i.entity,
             i.class.as_str(),
             i.kind.as_str(),

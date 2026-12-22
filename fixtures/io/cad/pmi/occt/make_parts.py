@@ -50,10 +50,11 @@ class Part:
         q=TDF_LabelSequence()
         for n in names: q.Append(s.f[n])
         return q
-    def dim(s,kind,first,second=(),value=0.,tol=None,mods=(),fit=None,qual=None):
+    def dim(s,kind,first,second=(),value=0.,tol=None,mods=(),fit=None,qual=None,limits=None):
         l=s.dt.AddDimension(); s.dt.SetDimension(s.seq(first),s.seq(second),l)
         o=D.XCAFDimTolObjects_DimensionObject(); o.SetType(K('DimensionType_'+kind)); o.SetValue(value)
         if tol: o.SetLowerTolValue(tol[0]); o.SetUpperTolValue(tol[1])
+        if limits: o.SetLowerBound(limits[0]); o.SetUpperBound(limits[1])
         for m in mods: o.AddModifier(K('DimensionModif_'+m))
         if fit: o.SetClassOfTolerance(fit[0],K('DimensionFormVariance_'+fit[1]),K('DimensionGrade_IT'+fit[2]))
         if qual: o.SetQualifier(K('DimensionQualifier_'+qual))
@@ -81,6 +82,10 @@ cases={
  'basic':lambda p:p.dim('Location_LinearDistance',['x0'],['hole1'],value=25.),
  'dim_modifiers':lambda p:p.dim('Size_Diameter',['hole1'],value=10.,tol=(0.05,0.1),mods=('StatisticalTolerance','FreeStateCondition')),
  'dim_max':lambda p:p.dim('Size_Diameter',['hole1'],value=10.,qual='Max'),
+ 'limits':lambda p:p.dim('Size_Diameter',['hole1'],limits=(9.95,10.05)),
+ 'angle':lambda p:p.dim('Location_Angular',['x0'],['y0'],value=90.,tol=(0.5,0.5)),
+ 'square':lambda p:p.dim('Size_Thickness',['x0','x1'],value=100.,tol=(0.1,0.1),mods=('Square','TwoPointSize')),
+ 'centre_outer':lambda p:p.dim('Location_LinearDistance_FromCenterToOuter',['hole1'],['x0'],value=25.,tol=(0.1,0.1)),
  'flatness':lambda p:p.tol('Flatness',['z0'],0.05),
  'position_mmc_abc':lambda p:p.tol('Position',['hole1','hole2'],0.1,'Diameter','M',datums=ABC),
  'position_mmb':lambda p:p.tol('Position',['hole1'],0.1,'Diameter',datums=[ABC[0],(2,'B','hole2',('MaximumMaterialRequirement',))]),

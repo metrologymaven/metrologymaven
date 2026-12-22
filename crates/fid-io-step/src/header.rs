@@ -844,6 +844,25 @@ impl<'f> Walk<'f> {
     }
 }
 
+/// What a unit entity defines by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefinedUnit {
+    /// A length.
+    Length(StepLengthUnit),
+    /// A plane angle.
+    Angle(AngleUnit),
+}
+
+/// The unit that entity `n` defines by itself, whether or not a context assigns it. `None` for
+/// another quantity, an unknown unit and an entity that is no valid unit.
+pub fn defined_unit(file: &P21File, n: u64) -> Option<DefinedUnit> {
+    match Walk::new(file).classify(n) {
+        Ok(Kind::Length(u)) => Some(DefinedUnit::Length(u)),
+        Ok(Kind::Angle(a)) => Some(DefinedUnit::Angle(a)),
+        Ok(Kind::Other) | Err(_) => None,
+    }
+}
+
 fn ref_list(ctx: u64, params: &[Param], max: usize, bound: HeaderBound) -> Result<Vec<u64>, HeaderError> {
     let items = match params {
         [Param::List(items)] => items,

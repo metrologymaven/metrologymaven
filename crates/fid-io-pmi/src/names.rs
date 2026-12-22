@@ -32,6 +32,8 @@ pub const TOLERANCE_TYPES: &[&str] = &[
 pub const SUPPORTED: &[(&str, PmiKind)] = &[
     ("ALL_AROUND_SHAPE_ASPECT", PmiKind::ShapeAspect),
     ("ANGULARITY_TOLERANCE", PmiKind::Tolerance),
+    ("ANGULAR_LOCATION", PmiKind::Dimension),
+    ("ANGULAR_SIZE", PmiKind::Dimension),
     ("CIRCULAR_RUNOUT_TOLERANCE", PmiKind::Tolerance),
     ("COAXIALITY_TOLERANCE", PmiKind::Tolerance),
     ("COMPOSITE_GROUP_SHAPE_ASPECT", PmiKind::ShapeAspect),
@@ -66,13 +68,13 @@ pub const SUPPORTED: &[(&str, PmiKind)] = &[
     ("SURFACE_PROFILE_TOLERANCE", PmiKind::Tolerance),
     ("SYMMETRY_TOLERANCE", PmiKind::Tolerance),
     ("TOLERANCE_VALUE", PmiKind::ToleranceValue),
+    ("TOLERANCE_ZONE", PmiKind::ToleranceZone),
+    ("TOLERANCE_ZONE_FORM", PmiKind::ToleranceZone),
     ("TOTAL_RUNOUT_TOLERANCE", PmiKind::Tolerance),
 ];
 
 /// Further PMI-related names that the word rules below do not catch (all unsupported).
 pub const EXTRA_RELATED: &[&str] = &[
-    "ANGULAR_LOCATION",
-    "ANGULAR_SIZE",
     "APEX",
     "CENTRE_OF_SYMMETRY",
     "EXTENSION",
@@ -82,6 +84,9 @@ pub const EXTRA_RELATED: &[&str] = &[
     "PERPENDICULAR_TO",
     "TANGENT",
 ];
+
+/// Dimensions of one feature; the others are between two.
+pub const SIZES: &[&str] = &["ANGULAR_SIZE", "DIMENSIONAL_SIZE"];
 
 /// Shape-aspect names whose members (related aspects of a `SHAPE_ASPECT_RELATIONSHIP`)
 /// contribute their geometry.

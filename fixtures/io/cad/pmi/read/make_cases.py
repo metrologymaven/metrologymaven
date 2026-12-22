@@ -343,6 +343,10 @@ for _n in TOLERANCE_TYPES | TOLERANCE_FORMS:
 KIND.update({
     "DIMENSIONAL_SIZE": "dimension",
     "DIMENSIONAL_LOCATION": "dimension",
+    "ANGULAR_SIZE": "dimension",
+    "ANGULAR_LOCATION": "dimension",
+    "TOLERANCE_ZONE": "tolerance_zone",
+    "TOLERANCE_ZONE_FORM": "tolerance_zone",
     "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION": "dimension_representation",
     "PLUS_MINUS_TOLERANCE": "plus_minus",
     "TOLERANCE_VALUE": "tolerance_value",
@@ -361,7 +365,7 @@ KIND.update({
 })
 COMPOSITE = {"COMPOSITE_SHAPE_ASPECT", "COMPOSITE_GROUP_SHAPE_ASPECT", "ALL_AROUND_SHAPE_ASPECT"}
 EXTRA_RELATED = {
-    "ANGULAR_LOCATION", "ANGULAR_SIZE", "APEX", "CENTRE_OF_SYMMETRY", "EXTENSION", "GEOMETRIC_ALIGNMENT",
+    "APEX", "CENTRE_OF_SYMMETRY", "EXTENSION", "GEOMETRIC_ALIGNMENT",
     "GEOMETRIC_INTERSECTION", "PARALLEL_OFFSET", "PERPENDICULAR_TO", "TANGENT",
 }
 GEOMETRY_KINDS = {"tolerance", "dimension", "shape_aspect", "datum_feature", "datum", "datum_target"}
@@ -470,6 +474,19 @@ def unit_kind(inst):
 PREFIX_SYMBOL = {None: "m", "CENTI": "cm", "MILLI": "mm", "MICRO": "um", "NANO": "nm"}
 
 
+def own_unit(inst):
+    """What an SI unit entity says by itself (the invented files have no other kind outside a context)."""
+    for name, params in inst.parts:
+        if name == "SI_UNIT":
+            prefix = params[-2].v if isinstance(params[-2], Enum) else None
+            if params[-1].v == "METRE":
+                return PREFIX_SYMBOL.get(prefix, "unresolved")
+            if params[-1].v == "RADIAN" and prefix is None:
+                return "radian"
+    return "unresolved"
+
+
+
 def context_units(data):
     """Per geometric context: (length symbol, angle name), from SI units only (fixtures use no others)."""
     out = {}
@@ -562,7 +579,9 @@ def oracle(data):
         if not ctx_given:
             ctx = unit_ctx.get(u)
         unit = "unresolved"
-        if u in data and ctx is not None and (ctx, u) in pairs and ctx in ctx_units:
+        if u in data and (ctx is None or (ctx, u) not in pairs):
+            unit = own_unit(data[u])
+        elif u in data and ctx in ctx_units:
             k = unit_kind(data[u])
             lu, au = ctx_units[ctx]
             if k == "length" and lu is not None:
@@ -619,7 +638,7 @@ def oracle(data):
                 if ca[1] == "tolerance":
                     todo.append(attr(ai, "GEOMETRIC_TOLERANCE", 3).n)
                 elif ca[1] == "dimension":
-                    if "DIMENSIONAL_SIZE" in ai.names():
+                    if {"DIMENSIONAL_SIZE", "ANGULAR_SIZE"} & set(ai.names()):
                         todo.append(attr(ai, "DIMENSIONAL_SIZE", 0).n)
                     else:
                         todo.append(attr(ai, "SHAPE_ASPECT_RELATIONSHIP", 2).n)
