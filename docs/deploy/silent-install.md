@@ -38,6 +38,8 @@ The commands run through `fid-unattended.sh`, a small script without a network c
 
 `<program>` is `fid` or `fid-verify`, and `<app>` the name of an app as people see it.
 
+An app also needs libraries of the window system. `dpkg` and `rpm` do not fetch them. Install an app with `apt-get install -y ./<file>.deb` or `dnf install -y ./<file>.rpm` after the `--`; these use the network if a library is missing.
+
 ### Linux: `.deb`
 
 Ubuntu. As an administrator:
