@@ -46,12 +46,14 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
 - **REQ-IO.CAD.PMI.TOL-001** Every geometric tolerance of the graph shall be a segment of exactly one mapped tolerance, or be reported `unsupported` with entity number and reason.
 - **REQ-IO.CAD.PMI.TOL-002** A tolerance shall refer to the datum system that the file names; if `IO.CAD.PMI.DAT` could not take that system over, then the tolerance shall be `unsupported` with cause `datum_system_unsupported`.
 - **REQ-IO.CAD.PMI.TOL-003** Every value shall keep the digits and the unit of the file.
-- **REQ-IO.CAD.PMI.TOL-004** If the type, a modifier, a zone form or a companion of a tolerance has no row in the tables, or two of them contradict each other, then the tolerance shall be `unsupported` with the missing name.
-- **REQ-IO.CAD.PMI.TOL-005** Tolerances of one kind and one set of faces that the file ties as `composite` shall become the segments of one frame in the order of the file; if one of them is unsupported or the order is not clear, then all of them shall be `unsupported`.
+- **REQ-IO.CAD.PMI.TOL-004** If the type, a modifier, a zone form or a companion of a tolerance has no row in the tables, or two of them contradict each other, then the tolerance shall be `unsupported` with the missing name; the same if a toleranced aspect or a member of it is of a type that the reader does not model, or an instance has another number of attributes than its type.
+- **REQ-IO.CAD.PMI.TOL-005** Tolerances of one kind and one set of faces that the file ties as `composite`, once or several times, shall become the segments of one frame in the order of the file; if one of them is unsupported or the order is not clear, then all of them shall be `unsupported`.
 - **REQ-IO.CAD.PMI.TOL-006** The displacement of an unequal zone shall be kept as authored, and its meaning (the part of the zone outside the material, or the shift of its middle) shall be named in `asks`, as shall the referenced component of datums; the characteristic shall be made only with the answers.
 - **REQ-IO.CAD.PMI.TOL-007** If the file has no zone for a tolerance whose kind needs one, then the mapper shall take the zone that has no diameter sign and, where a toleranced face is a cylinder or a sphere, say so in `doubts`.
 - **REQ-IO.CAD.PMI.TOL-008** If a value has a length unit that no dimension of the file uses, a unit at least a hundred times that of the geometry, or a unit read by its factor alone, is negative, is zero without a material modifier, a lower segment is larger than the one above, a kind that needs a datum has none, or the datum system has doubts, then `doubts` shall say so.
-- **REQ-IO.CAD.PMI.TOL-009** What the file says about a tolerance and the characteristic has no member for shall be listed in `remarks`.
+- **REQ-IO.CAD.PMI.TOL-009** What the file says about a tolerance and the characteristic has no member for shall be listed in `remarks`, also what it says about the toleranced aspect, its members, the zone, its boundaries and the relationships.
+- **REQ-IO.CAD.PMI.TOL-012** If the file has a text at the tolerance or its feature, then `doubts` shall have `text_at_feature`, because the text can limit the tolerance.
+- **REQ-IO.CAD.PMI.TOL-013** If two mapped tolerances that are not tied as composite have one kind, one set of faces and one datum system with the same modifiers, and neither is per unit, then `doubts` of both shall have `second_frame_alike`.
 - **REQ-IO.CAD.PMI.TOL-010** Every zone, zone form, projected zone and relationship of tolerances that no tolerance uses shall be listed in `unused`.
 - **REQ-IO.CAD.PMI.TOL-011** If the result would need more memory than the caller allows, then the mapper shall fail with `limit_exceeded` before it uses it.
 
@@ -64,11 +66,14 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
 - **AC-5** (error path) Given a tolerance whose datum system is unsupported, then `datum_system_unsupported` and the system's entity.
 - **AC-6** Given `fixtures/io/cad/pmi/tol/composite.stp` (position 0.5 to A|B|C over 0.2 to A), then one frame with two segments in this order; given a third tied to the second, then three; given another kind, other faces, a ring or two lower ones for one upper, then all are `unsupported`.
 - **AC-7** Given each modifier of the table on a kind that has its member, then that member is set; on another kind the tolerance is `unsupported`.
-- **AC-8** Given a position without a zone on a hole, then `no_diameter_sign`; on planes, then no such doubt.
+- **AC-8** Given a position without a zone on a hole, then `no_diameter_sign`; on planes, then no such doubt; the same for a straightness.
 - **AC-9** Given each fault of REQ-008, then its doubt, and the value unchanged; given 0.05 with the unit metre on a part in millimetres, then `unit_beyond_part`; given a tolerance in millimetres in a file whose dimensions are in inches, then `unit_not_of_dimensions`; given a part in millimetres with all PMI in inches, then neither.
 - **AC-10** Given the parts of `fixtures/io/cad/pmi/occt/` with tolerances, then kind, value as written, zone, modifiers, datums and faces are those the case asked for, and `unit_beyond_part` marks the wrong unit that this exporter writes.
 - **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their tolerances are those of `fixtures/io/cad/pmi/nist/expected-tolerances.txt`, which was compared with the drawings and indexes of NIST.
-- **AC-12** Given changed fixtures and arbitrary bytes, then no panic, and every tolerance, zone and relationship is in a result.
+- **AC-12** Given changed fixtures and arbitrary bytes, then no panic, every tolerance is in a result, and every zone and relationship is in `unused` or names a tolerance.
+- **AC-14** (error path) Given a toleranced aspect of a type that is not modelled (between, continuous, centre of symmetry, derived, or an unknown one), directly or in a group, then `unsupported` with the type; given names and descriptions on the aspect, a member, the zone or the relationship, boundaries of a projected or runout zone, or a member that is all around, then a remark for each.
+- **AC-15** Given a `semantic text` on the toleranced aspect or a member, then a remark with the text and `text_at_feature`; given two positions of one hole to A|B|C that nothing ties, then `second_frame_alike` on both; given one of them to A only, a flatness beside one per unit area, or the two tied as composite, then not.
+- **AC-16** Given 30,000 tolerances in one zone with 30,000 projections, then the mapping ends in less than 5 s in a release build, with a result or `limit_exceeded`.
 - **AC-13** (error path) Given many tolerances on one large feature and a small allowance, then `limit_exceeded`.
 
 ## Design
@@ -79,7 +84,7 @@ Takes each geometric tolerance of a `PmiGraph` over as a characteristic of `GDT.
 - **Tables** (`interpretation: provisional`; names as an independent exporter and the files of the NIST MBE PMI project have them [unverified: against the CAx-IF recommended practices]).
   - Types: one row for each of the 15; roundness is `Circularity`.
   - Modifiers: maximum and least material requirement (`material`); reciprocity requirement beside one of them; free state, statistical tolerance, common zone (members of the definition); tangent plane, each radial element, not convex (members of the segment). Separate requirement is a remark, because a group for it can only be made where all tolerances are known. Any other is `unsupported`.
-  - Zone forms: `cylindrical or circular`, `within a cylinder`, `within a circle`: diametrical. `spherical`, `within a sphere`: spherical. `between two equidistant surfaces`, `between two parallel planes`, `between two equidistant curves`: no diameter sign. On a kind whose frame has no zone the form is a remark.
+  - Zone forms: `cylindrical or circular`, `within a cylinder`, `within a circle`: diametrical. `spherical`, `within a sphere`: spherical. `between two equidistant surfaces`, `between two parallel planes`, `between two equidistant curves`: no diameter sign. `between two concentric circles`, `between two coaxial cylinders`: the zone of a kind whose frame has none; on any other kind `zone_not_for_this_tolerance`. On a kind whose frame has no zone the form is a remark.
   - The angle of a runout zone, for which the frame has no member, is a remark (`runout_direction`).
   - Relationships: `composite`, from the upper to the lower segment. A relationship of another name is a remark on both.
 - **Per unit:** the value is that per unit and none is for the whole, because the file has one value. Straightness per length; flatness per area, whose circular size is a diameter. Any other kind is `unsupported`.
@@ -101,6 +106,7 @@ Hand-written AP242 fixtures under `fixtures/io/cad/pmi/tol/` (CC-BY-4.0), made b
 - 2026-12-22: the target was changed from the QIF types to the characteristic model of GDT, as for `IO.CAD.PMI.DIM`. An acceptance criterion with a value for the whole and one per area in one tolerance was dropped, because the file has one value for a tolerance.
 - The displacement: the three unequal profiles of the NIST files have the number that stands after the U sign on the drawing. Whether other exporters write the shift of the middle there is not known, so it is asked for.
 - One NIST file (`ftc_09`) has its dimensions in inches and all geometric tolerances with the inch numbers in millimetres, 25 times too small. The doubt `unit_not_of_dimensions` answers it. Four files have the geometry in millimetres and all PMI in inches, which is no fault.
+- A straightness on a cylinder without a zone can be that of its lines, for which no sign is right. `no_diameter_sign` says only that the file does not tell the two apart.
 - That a missing zone means no diameter sign is a reading of how exporters write files [unverified].
 
 ## Children
