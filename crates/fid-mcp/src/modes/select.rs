@@ -98,6 +98,10 @@ pub const APP_REACHABLE: &str = "app_reachable";
 /// No app was running, and the setting said what to do.
 pub const BY_SETTING: &str = "setting";
 
+/// The way on for a person whose client found no app.
+const WITHOUT_AN_APP: &str = "to work without one, start `fid mcp --project root:<root id>/<project>` \
+                              (docs/cli/connect-an-agent.md)";
+
 /// Chooses the mode (module documentation). `action` is read only when no app is running.
 pub fn resolve_mode<P: Probe>(
     options: &Options,
@@ -110,7 +114,11 @@ pub fn resolve_mode<P: Probe>(
         return Err(ModeFailure::usage("mode_conflict", "--bridge and --headless exclude each other"));
     }
     if options.bridge {
-        return Ok(ModeChoice::Bridge { app: probe.probe(limits.bridge)?, reason: BY_FLAG });
+        let app = probe.probe(limits.bridge).map_err(|e| match e.code == APP_UNREACHABLE {
+            true => ModeFailure::new(&e.code, e.exit, &format!("{}; {WITHOUT_AN_APP}", e.detail)),
+            false => e,
+        })?;
+        return Ok(ModeChoice::Bridge { app, reason: BY_FLAG });
     }
     if options.headless || options.project.is_some() {
         return Ok(ModeChoice::Headless { reason: BY_FLAG });
@@ -125,10 +133,7 @@ pub fn resolve_mode<P: Probe>(
         AppClosedAction::Refuse => Err(ModeFailure::new(
             APP_UNREACHABLE,
             EXIT_NOT_RUN,
-            &format!(
-                "no app is running ({}); start it, or use --headless --project root:<root id>/<path>",
-                gone.detail
-            ),
+            &format!("no app is running ({}); {WITHOUT_AN_APP}", gone.detail),
         )),
         AppClosedAction::Launch => {
             launcher.launch().map_err(|e| ModeFailure::new("app_launch_failed", EXIT_FAILED, &e))?;

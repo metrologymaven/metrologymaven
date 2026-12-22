@@ -471,6 +471,9 @@ pub struct SessionConfig {
     /// `AUTO.MCP.MODES.SELECT`). Reserved session keys (`agentPrincipal`, `branch`, `profile`,
     /// `sessionId`) cannot be overridden.
     pub init_meta: BTreeMap<String, CValue>,
+    /// Added to the `instructions` of the server: what the client should know of this session, and tell its person,
+    /// before the first call (REQ-AUTO.MCP.SESS-019). Text of the program, never of a project.
+    pub notice: Option<String>,
     /// Asked while the session waits, so that no job runs on and no project stays locked for a client that has gone
     /// (REQ-AUTO.MCP.SESS-018).
     pub watch: ClientWatch,
@@ -490,6 +493,7 @@ impl Default for SessionConfig {
             long_running_timeout: DEFAULT_LONG_RUNNING_TIMEOUT,
             long_running_commands: BTreeSet::new(),
             init_meta: BTreeMap::new(),
+            notice: None,
             watch: ClientWatch::default(),
         }
     }
@@ -1477,6 +1481,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let mut result = BTreeMap::new();
         result.insert("_meta".to_string(), CValue::Obj(meta));
         result.insert("capabilities".to_string(), CValue::Obj(capabilities));
+        result.insert("instructions".to_string(), CValue::Str(self.instructions(Era::Handshake)));
         result.insert("protocolVersion".to_string(), CValue::Str(version.to_string()));
         result.insert("serverInfo".to_string(), CValue::Obj(server_info));
 
@@ -1642,14 +1647,14 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         };
 
         // Step 1 (D-035): unknown, disabled/unserved, and forbidden M1/S1/A0/root-config tools
-        // return the exact same -32602 error shape and message format.
+        // return the exact same -32602 error shape and message format, with the same way on.
         let callable = if self.era == Era::Modern { &self.served_tools } else { &self.enabled_tools };
         let entry = if callable.contains(&tool_name) { self.catalog.get(&tool_name).cloned() } else { None };
         let Some(entry) = entry else {
             let resp = error_response(
                 Some(&id),
                 ERR_INVALID_PARAMS,
-                format!("unknown tool: {}", safe_echo_tool_name(&tool_name)),
+                format!("unknown tool: {}{}", safe_echo_tool_name(&tool_name), self.era.how_to_find_a_tool()),
             );
             write_canonical_line(out, &resp)?;
             return Ok(());

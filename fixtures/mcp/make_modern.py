@@ -96,7 +96,7 @@ def transcript():
     yield ask("tools/call", {"name": "rpt_release_report"}), [
         ok("CallToolResult", called("rpt.release_report@1", "request_filed", request_id="req-1"))]
     yield ask("tools/call", {"name": "motion_move_axis"}), [
-        error("JSONRPCErrorResponse", -32602, "unknown tool: motion_move_axis")]
+        error("JSONRPCErrorResponse", -32602, "unknown tool: motion_move_axis; find commands with tools_search_tools")]
     yield ask("tools/list", m=meta("2027-01-01")), [error(
         "UnsupportedProtocolVersionError", -32022, "unsupported protocol version",
         {**supported, "requested": "2027-01-01"})]

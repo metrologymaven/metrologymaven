@@ -162,7 +162,7 @@ impl Options {
                         "--server" => &mut o.server,
                         "--agent-name" => &mut agent,
                         "--tools" => &mut tools,
-                        _ => return Err(usage(format!("unknown mcp option `{name}`"))),
+                        _ => return Err(usage(format!("unknown mcp option `{name}`; `fid mcp --help` lists them"))),
                     };
                     let value = joined.or_else(|| rest.next().cloned()).filter(|v| !v.is_empty());
                     let Some(value) = value else { return Err(usage(format!("{name} needs a value"))) };
@@ -206,7 +206,8 @@ pub fn check_project(project: &str) -> Result<(), ModeFailure> {
     Err(ModeFailure::new(
         "raw_path_refused",
         EXIT_POLICY,
-        "--project takes a root:<root id>/<path> handle below an approved root, never a path",
+        "--project takes a root:<root id>/<path> handle below an approved root, never a path \
+         (docs/cli/connect-an-agent.md)",
     ))
 }
 
@@ -523,7 +524,7 @@ pub fn run_session<T, R, W>(
     options: &Options,
     transport: ModeTransport<T>,
     branch_index: Option<u64>,
-    (mode, reason): (&str, &str),
+    (mode, reason, notice): (&str, &str, Option<&str>),
     input: R,
     output: &mut W,
 ) -> Result<(), ModeFailure>
@@ -540,6 +541,7 @@ where
         list_front_door: options.front_door,
         call_timeout: transport.call_timeout,
         watch: options.watch.clone(),
+        notice: notice.map(str::to_string),
         init_meta: BTreeMap::from([
             ("manifestDigest".to_string(), text(surface.manifest_digest())),
             ("mode".to_string(), text(mode)),

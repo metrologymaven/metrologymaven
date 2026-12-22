@@ -107,5 +107,5 @@ where
     let profile = surface.profile(options.server.as_deref())?;
     let transport = ModeTransport::new(app, Access::Bus, surface, &profile);
     // The app names the branch of its session; what is not known here is not told.
-    run_session(surface, options, transport, None, ("bridge", reason), input, output)
+    run_session(surface, options, transport, None, ("bridge", reason, None), input, output)
 }

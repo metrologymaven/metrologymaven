@@ -31,6 +31,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// The end of every refusal of a tool name for a client that began with `initialize`.
+const WAY_ON: &str = "; find commands with tools_search_tools and enable their tools with tools_enable_tools";
+
 fn fixtures_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("fixtures").join("mcp")
 }
@@ -1115,7 +1118,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         let msg = parse_jsonl(&line_out).remove(0);
         let err_obj = obj_get(&msg, "error");
         assert_eq!(as_num(obj_get(err_obj, "code")), f64::from(ERR_INVALID_PARAMS));
-        assert_eq!(as_str(obj_get(err_obj, "message")), format!("unknown tool: {name}"));
+        assert_eq!(as_str(obj_get(err_obj, "message")), format!("unknown tool: {name}{WAY_ON}"));
     }
 
     // Hostile tool name with bidi/delimiters is redacted to `<invalid>`.
@@ -1127,7 +1130,7 @@ fn security_d035_roots_audit_sink_taint_and_non_agent_fail_closed() {
         )
         .unwrap();
     let hmsg = parse_jsonl(&hostile_out).remove(0);
-    assert_eq!(as_str(obj_get(obj_get(&hmsg, "error"), "message")), "unknown tool: <invalid>");
+    assert_eq!(as_str(obj_get(obj_get(&hmsg, "error"), "message")), format!("unknown tool: <invalid>{WAY_ON}"));
     assert!(bus.calls().is_empty(), "none of the unknown/forbidden tool calls may hit the bus");
 
     // 4. AUTO.SURF.ROOTS raw-path refusal before bus vs valid root: handle reaching bus.

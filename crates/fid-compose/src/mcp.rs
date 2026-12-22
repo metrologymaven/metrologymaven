@@ -19,8 +19,8 @@ use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
 use fid_mcp::watch::ClientWatch;
 use fid_store::settings::{
-    resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning, SettingsRegistry, Sources,
-    WarningReason,
+    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingWarning,
+    SettingsRegistry, Sources, WarningReason,
 };
 use fid_store::OpenMode;
 use std::io::Write;
@@ -37,6 +37,8 @@ fid mcp: Model Context Protocol server for AI clients (AUTO.MCP), over standard 
 USAGE:
     fid mcp [--project root:<root id>/<path>] [--server <profile>] [--agent-name <name>]
     fid mcp --bridge [--server <profile>]
+
+How to connect an AI client, step by step: docs/cli/connect-an-agent.md
 
 OPTIONS:
     --project HANDLE   Serve this project from this process, with no window: for writing if its
@@ -74,7 +76,24 @@ impl AgentHost {
     }
 }
 
-/// How the process ends for a project that did not open.
+/// How the process ends for a project that did not open, with what to do about it.
+fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
+    const CREATE: &str = "`fid project create-project --target root:<root id>/<project> --label <name>` creates one";
+    let told = failure(e);
+    let (code, way_on) = match (e.code(), e.reason()) {
+        ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),
+        ("policy", "bad_handle") => ("bad_handle", "write --project root:<root id>/<project>".to_string()),
+        ("policy", "bad_root") if told.detail.ends_with("the root is not configured") => {
+            let root = handle.split('/').next().unwrap_or(handle);
+            let file = machine_config_dir().map_or_else(String::new, |f| format!(" in {}", f.display()));
+            ("bad_root", format!("{root} is no approved folder; their IDs are in the setting bus.fs_roots{file}"))
+        }
+        _ => return told,
+    };
+    ModeFailure::new(code, told.exit, &format!("{} ({way_on})", told.detail))
+}
+
+/// How the process ends for an error of the host.
 fn failure(e: &HostError) -> ModeFailure {
     let (code, exit) = match (e.code(), e.reason()) {
         ("policy", "bad_handle") => ("bad_handle", EXIT_USAGE),
@@ -91,8 +110,9 @@ impl HeadlessHost for AgentHost {
     fn open(self, project: Option<&str>, agent: &str) -> Result<Opened<HostTransport>, ModeFailure> {
         let AgentHost(mut host) = self;
         let mut access = Access::Bus;
-        if let Some(handle) = project {
-            let handle = ProjectRef::Handle(handle.to_string());
+        if let Some(name) = project {
+            let failure = |e: &HostError| not_opened(e, name);
+            let handle = ProjectRef::Handle(name.to_string());
             match host.open_project(handle.clone(), OpenMode::Write) {
                 Ok(()) => {}
                 Err(HostError::Store { code, holder, .. }) if code == "locked" => {
@@ -185,8 +205,8 @@ impl AppLauncher for NoLauncher {
     }
 }
 
-/// The value of [`APP_CLOSED_ACTION`] in the settings `sources`. A setting that cannot be read
-/// refuses.
+/// The value of [`APP_CLOSED_ACTION`] in the settings `sources`. A file that cannot be read refuses, as
+/// does a value that is not valid, whatever the other file says (D-101, point 3).
 pub fn app_closed_action(sources: &Sources<'_>) -> AppClosedAction {
     explained_action(sources).0
 }
@@ -208,7 +228,8 @@ fn explained_action(sources: &Sources<'_>) -> (AppClosedAction, Vec<String>) {
         Some(key) => key == APP_CLOSED_ACTION,
         None => w.reason == WarningReason::Unreadable,
     };
-    (action, warnings.into_iter().filter(ours).map(|w| w.to_string()).collect())
+    let reasons: Vec<String> = warnings.into_iter().filter(ours).map(|w| w.to_string()).collect();
+    (if reasons.is_empty() { action } else { AppClosedAction::Refuse }, reasons)
 }
 
 /// [`app_closed_action`] of the settings files of this user and machine. Tells on standard error why
@@ -285,6 +306,13 @@ mod tests {
 
         let machine = store(Scope::Machine, dir.join("none.json"));
         assert_eq!(action_of(user(), machine), (AppClosedAction::Headless, vec![]));
+
+        // Nor does the user's file decide beside a machine file that has the setting, which is no machine rule.
+        let wrong = dir.join("machine.json");
+        std::fs::write(&wrong, values).unwrap();
+        let (action, reasons) = action_of(user(), store(Scope::Machine, wrong));
+        assert_eq!(action, AppClosedAction::Refuse);
+        assert_eq!(reasons, ["setting mcp.app_closed_action in scope machine: scope_not_allowed"]);
 
         let path = PathBuf::from("/etc/fid/settings.json");
         let why = fid_store::settings::MachineSettingsRefused::NotOnlyAdministrators(path).to_string();

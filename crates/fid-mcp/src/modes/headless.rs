@@ -11,6 +11,12 @@ use crate::session::McpTransport;
 use fid_surface::jobs::MAX_WAIT;
 use std::io::{Read, Write};
 
+/// What the client of a session without a project is told. An agent cannot create or open one: it has no such
+/// tool.
+pub const NO_PROJECT: &str = "No project is open in this session, so a command on a project answers `no project \
+open`. You cannot open or create one. Tell the person who started you to add `--project root:<root id>/<project>` to \
+the arguments of `fid mcp`; docs/cli/connect-an-agent.md shows the steps.";
+
 /// What the composition root opened for a session.
 #[derive(Debug)]
 pub struct Opened<T> {
@@ -67,5 +73,6 @@ where
         .map_err(|e| ModeFailure::new("io_error", EXIT_FAILED, &format!("the bus thread: {e}")))?;
     // A bus in this process cannot get lost, so a long command is waited for. The client can cancel.
     let transport = ModeTransport::new(bus, opened.access, surface, &profile).with_call_timeout(MAX_WAIT);
-    run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason), input, output)
+    let notice = options.project.is_none().then_some(NO_PROJECT);
+    run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason, notice), input, output)
 }

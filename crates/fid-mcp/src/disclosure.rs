@@ -393,7 +393,10 @@ pub fn search_tools_counted(
     };
     for key in map.keys() {
         if !matches!(key.as_str(), "keyword" | "domain" | "cursor") {
-            return validation_err(CMD_SEARCH_TOOLS, "unknown parameter in tools.search_tools@1");
+            return validation_err(
+                CMD_SEARCH_TOOLS,
+                "unknown parameter in tools.search_tools@1, which takes `keyword`, `domain` and `cursor`",
+            );
         }
     }
 
@@ -526,7 +529,7 @@ pub fn describe_tool(catalog: &SessionCatalog, profile: &ResolvedProfile, args: 
     };
     for key in map.keys() {
         if key != "command" {
-            return validation_err(CMD_DESCRIBE_TOOL, "unknown parameter in tools.describe_tool@1");
+            return validation_err(CMD_DESCRIBE_TOOL, "unknown parameter in tools.describe_tool@1, which takes `command`, for example `project.list_features@1`");
         }
     }
     let Some(CValue::Str(raw_command)) = map.get("command") else {
@@ -566,7 +569,7 @@ pub(crate) fn resolve_invoke_readonly<'a>(
         if !matches!(key.as_str(), "command" | "args") {
             return ReadonlyTarget::Rejected(Box::new(validation_err(
                 CMD_INVOKE_READONLY,
-                "unknown parameter in tools.invoke_readonly@1",
+                "unknown parameter in tools.invoke_readonly@1, which takes `command` and `args`",
             )));
         }
     }
@@ -631,7 +634,10 @@ pub(crate) fn parse_enable_commands(args: &CValue) -> Result<Vec<&str>, Box<Enve
     };
     for key in map.keys() {
         if key != "commands" {
-            return Err(Box::new(validation_err(CMD_ENABLE_TOOLS, "unknown parameter in tools.enable_tools@1")));
+            return Err(Box::new(validation_err(
+                CMD_ENABLE_TOOLS,
+                "unknown parameter in tools.enable_tools@1, which takes `commands`, an array of command IDs",
+            )));
         }
     }
     let Some(CValue::Arr(items)) = map.get("commands") else {

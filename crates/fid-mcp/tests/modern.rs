@@ -248,7 +248,10 @@ fn disc_ac9_tools_are_called_by_name_and_never_enabled() {
     for name in ["motion_move_axis", "trust_sign_record", "plugin_install_pack", "no_such_tool"] {
         let e = one(&mut s, &call(5, name, "{}"));
         assert_eq!(at(&e, "error.code"), &CValue::Num(-32602.0));
-        assert_eq!(at(&e, "error.message"), &text(&format!("unknown tool: {name}")));
+        assert_eq!(
+            at(&e, "error.message"),
+            &text(&format!("unknown tool: {name}; find commands with tools_search_tools"))
+        );
     }
     assert_eq!(ran.lock().unwrap().len(), 1);
 }
@@ -499,6 +502,10 @@ fn a_stop_lets_nothing_more_begin() {
     c.send(&call(5, "align_set_datum", "{}"));
     c.send(&modern(6, "server/discover", "{}"));
     assert_eq!(at(&c.next().1, "id"), &CValue::Num(6.0));
+    // The first one has to run already: a stop before that would let not even it begin.
+    while c.ran.lock().unwrap().is_empty() {
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert!(c.stop.stop());
     let (rest, ran, ended) = c.over();
     ended.unwrap();
