@@ -214,12 +214,25 @@ fn the_lts_feed_lists_supported_lines() {
     let extra = ["--lts-lines", lines.as_str()];
     assert_eq!(feed("lts", "manifest-lts.json", Some("previous-lts.json"), &t, &extra), (0, String::new()));
     assert!(written(&t, "lts") == read("expected-lts.json"));
-    // A supported line without an entry is named.
+    // A client takes a line without an entry for ended, so a supported one is not left out unless the
+    // operator says that it ends.
     let two = format!("{}/lines.toml", t.path());
     let more = std::fs::read_to_string(&lines).unwrap().replace("end = \"2026-11-30\"", "end = \"2030-11-30\"");
     std::fs::write(&two, more).unwrap();
-    let r = feed("lts", "manifest-lts.json", None, &t, &["--first", "--lts-lines", &two]);
-    assert_eq!(r, (0, "warning: FEED-LINE-ABSENT 1.1: supported, but in no entry\n".into()));
+    let first = |extra: &[&str]| {
+        let _ = std::fs::remove_file(t.0.join("lts.json"));
+        let args = [&["--first", "--lts-lines", two.as_str()][..], extra].concat();
+        let r = feed("lts", "manifest-lts.json", None, &t, &args);
+        (r.0, r.1, t.0.join("lts.json").exists())
+    };
+    assert_eq!(first(&[]), (1, "FEED-LINE-ABSENT 1.1\n".into(), false));
+    assert_eq!(first(&["--line-ends", "1.1"]), (0, String::new(), true));
+    // It names a line that is supported and left out, and nothing else.
+    for wrong in ["1.2", "1.0", "1.1,1.2", "1", ""] {
+        let r = first(&["--line-ends", wrong]);
+        assert!(r.0 == 2 && !r.2, "{wrong:?}: {r:?}");
+    }
+    assert_eq!(feed("stable", "manifest-lts.json", None, &t, &["--first", "--line-ends", "1.1"]).0, 2);
     let ended = feed("lts", "manifest-lts-ended.json", Some("previous-lts.json"), &t, &extra);
     assert_eq!(ended, (1, "FEED-LTS-LINE 1.1\n".into()));
 }

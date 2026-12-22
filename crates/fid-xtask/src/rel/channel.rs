@@ -41,7 +41,7 @@ pub const USAGE: &str = "usage: cargo xtask rel promote-check --tag vX.Y.Z --his
        cargo xtask rel manifest --artefacts <dir> --plan <package-plan.json> --release <json> \
                          --venues <release/venues.toml> --out <dir> [--key-class release|nightly]
        cargo xtask rel feed --channel nightly|beta|stable|lts --manifest <release-manifest.json> \
-                         (--previous <feed.json> | --first) --published-at <YYYY-MM-DDThh:mm:ssZ> [--lts-lines <release/lts.toml>] [--sequence <n>] --out <dir>";
+                         (--previous <feed.json> | --first) --published-at <YYYY-MM-DDThh:mm:ssZ> [--lts-lines <release/lts.toml> [--line-ends <X.Y,..>]] [--sequence <n>] --out <dir>";
 
 type Obj = BTreeMap<String, CValue>;
 
@@ -421,6 +421,8 @@ pub struct FeedInputs<'a> {
     pub previous: Option<&'a Path>,
     /// `release/lts.toml`, for the lts channel.
     pub lts_lines: Option<&'a Path>,
+    /// `--line-ends`: supported lts lines that this feed leaves out on purpose.
+    pub line_ends: BTreeSet<String>,
     /// When this feed is published. Not the date of the release: a feed is renewed before it
     /// expires, also without a new release.
     pub published_at: &'a str,
@@ -500,10 +502,10 @@ fn plus_days(t: &str, days: i64) -> Result<String, Fail> {
     Ok(format!("{year:04}-{month:02}-{day:02}{}", t.get(10..).unwrap_or("T00:00:00Z")))
 }
 
-/// REQ-003 to REQ-006: the feed payload that announces a release, and the supported lts lines it has no
-/// entry for. Those are named and not refused: the tool cannot tell a line without a release yet from a
-/// forgotten one, and a line must be able to start.
-pub fn feed(i: &FeedInputs<'_>) -> Result<(Vec<u8>, Vec<String>), Fail> {
+/// REQ-003 to REQ-006: the feed payload that announces a release. A supported lts line without an entry
+/// is refused: installed programs take a line that the feed does not list for ended. Only the operator
+/// can say that it does end ([`FeedInputs::line_ends`]).
+pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
     let channel = i.channel.name();
     let manifest = json(i.manifest)?;
     let m = as_obj(&manifest, "manifest")?;
@@ -564,7 +566,6 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<(Vec<u8>, Vec<String>), Fail> {
         ("sequence", CValue::Num(f64::from(sequence))),
         ("signing_key", text(own_key)),
     ];
-    let mut without = Vec::new();
     if i.channel == Channel::Lts {
         let path = i.lts_lines.ok_or_else(|| bad("the lts feed needs --lts-lines"))?;
         let supported = supported_lines(path, &published)?;
@@ -587,7 +588,15 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<(Vec<u8>, Vec<String>), Fail> {
             }
         }
         lines.insert(own, release);
-        without = supported.iter().filter(|l| !lines.contains_key(l)).map(|(a, b)| format!("{a}.{b}")).collect();
+        let absent = supported.iter().filter(|l| !lines.contains_key(l)).map(|(a, b)| format!("{a}.{b}"));
+        let absent: BTreeSet<String> = absent.collect();
+        if let Some(wrong) = i.line_ends.difference(&absent).next() {
+            return Err(bad(format!("--line-ends {wrong}: not a supported line without an entry")));
+        }
+        let forgotten: Vec<String> = absent.difference(&i.line_ends).map(|l| format!("FEED-LINE-ABSENT {l}")).collect();
+        if !forgotten.is_empty() {
+            return Err(Fail::Refused(forgotten));
+        }
         let row = |((a, b), latest): ((u64, u64), CValue)| {
             object(vec![("latest", latest), ("line", text(&format!("{a}.{b}")))])
         };
@@ -598,7 +607,7 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<(Vec<u8>, Vec<String>), Fail> {
         }
         out.push(("latest", release));
     }
-    Ok((bytes(&object(out))?, without))
+    bytes(&object(out))
 }
 
 // ------------------------------------------------------------------ command line
@@ -664,8 +673,16 @@ fn run(args: &[String]) -> Result<(), Fail> {
             write(need("--out")?, MANIFEST_FILE, manifest(&inputs)?)
         }
         "feed" => {
-            let keys =
-                ["--channel", "--manifest", "--previous", "--published-at", "--lts-lines", "--sequence", "--out"];
+            let keys = [
+                "--channel",
+                "--manifest",
+                "--previous",
+                "--published-at",
+                "--lts-lines",
+                "--line-ends",
+                "--sequence",
+                "--out",
+            ];
             let o = options(rest, &keys, &["--first"])?;
             let need = |k: &str| o.get(k).copied().ok_or_else(|| bad(format!("missing {k}\n{USAGE}")));
             // A forgotten previous feed would start again at sequence 1, which every installed
@@ -681,12 +698,16 @@ fn run(args: &[String]) -> Result<(), Fail> {
                 manifest: Path::new(need("--manifest")?),
                 previous: o.get("--previous").map(|p| Path::new(*p)),
                 lts_lines: o.get("--lts-lines").map(|p| Path::new(*p)),
+                line_ends: o
+                    .get("--line-ends")
+                    .map_or_else(BTreeSet::new, |l| l.split(',').map(str::to_string).collect()),
                 published_at: need("--published-at")?,
                 sequence: sequence.transpose()?,
             };
-            let (payload, without) = feed(&inputs)?;
-            without.iter().for_each(|l| eprintln!("warning: FEED-LINE-ABSENT {l}: supported, but in no entry"));
-            write(need("--out")?, &format!("{channel}.json"), payload)
+            if !inputs.line_ends.is_empty() && inputs.channel != Channel::Lts {
+                return Err(bad("--line-ends is for the lts feed"));
+            }
+            write(need("--out")?, &format!("{channel}.json"), feed(&inputs)?)
         }
         other => Err(bad(format!("unknown subcommand {other:?}\n{USAGE}"))),
     }
