@@ -20,6 +20,7 @@ if [ "${1:-}" = inside ]; then
         # Then only installing and removing is tried, and the result says so.
         if "$1" --help 2>&1 | grep -qF "usage: $program <root:"; then
             echo "::warning title=window not on this base yet::$program asks for a project and has no start screen"
+            [ -e /tmp/window ] || echo untried >/tmp/window
             return 0
         fi
         n=0
@@ -36,6 +37,7 @@ if [ "${1:-}" = inside ]; then
         done
     }
     case "$step" in
+    result) if [ -e /tmp/window ]; then echo "installed and removed; its window was not tried"; else echo "passed"; fi ;;
     install)
         if [ "$deb" ]; then
             apt-get update -qq
@@ -101,4 +103,4 @@ docker exec "$app" sh /window.sh inside start "$@"
 docker exec "$app" sh /window.sh inside remove "$@"
 docker exec "$app" install -d -o 1234 -g 1234 /home/tester
 docker exec -u 1234:1234 -e HOME=/home/tester "$app" sh /window.sh inside user "$@"
-echo "window.sh: $1 passed on $image"
+echo "window.sh: $1 $(docker exec "$app" sh /window.sh inside result "$@") on $image"
