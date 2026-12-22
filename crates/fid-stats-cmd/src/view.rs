@@ -5,7 +5,9 @@ use crate::chart::{build_chart, series_json, ChartKind};
 use crate::control::{build_control_chart, control_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
 use crate::dashboard_format::{count, extremum, number, ref_line};
-use crate::dataset::{comparable, key, with_lost, Column, ExclusionReason, Materialised, Snapshot, AS_STATED};
+use crate::dataset::{
+    comparable, key, with_lost, Column, ExclusionReason, LimitState, Materialised, Snapshot, AS_STATED,
+};
 use crate::definition::OrderKey;
 use crate::dispatch::{DispatchError, StatsSession};
 use crate::invoke::{obj, text};
@@ -91,6 +93,9 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
         ("uncertainty".into(), text("NOT_EVALUATED")),
         ("pieces".into(), count(r.pieces)?),
     ]);
+    if r.without_place() > 0 {
+        fields.insert("without_place".into(), count(u64::from(r.without_place()))?);
+    }
     if r.stated() {
         fields.insert("values".into(), text(AS_STATED));
     }
@@ -189,15 +194,20 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
     if let Some(order) = reorder {
         for col in &mut chars {
             col.by_time = order == OrderKey::RunTime;
-            if !comparable(col) {
-                return Err("stats.times_not_comparable");
-            }
             for entry in &mut col.entries {
                 let missing = "stats.missing_order_key";
                 let (stage, time, row) = (entry.stage_position, entry.run_time, entry.part_sequence);
                 entry.key = key(order, entry.stated, stage, time, row).ok_or(missing)?;
             }
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));
+            // This fault is one of the order, and the tile has another one than the data set.
+            if col.limits == LimitState::TimesMixed {
+                col.limits = LimitState::Model;
+                col.read_limits();
+            }
+            if !comparable(col) {
+                col.limits = LimitState::TimesMixed;
+            }
         }
     }
     Ok(Cow::Owned(Materialised {
@@ -221,6 +231,7 @@ struct Plot {
     labels: Vec<CValue>,
     violations: Vec<CValue>,
     order: Option<&'static str>,
+    without_place: u32,
 }
 
 fn lines(series: &ChartSeries, unit: &str) -> TileResult<Vec<CValue>> {
@@ -310,6 +321,7 @@ fn evaluate(
                         charts: vec![series_json(&series).map_err(|e| e.code())?],
                         violations: Vec::new(),
                         order: c.order_note(),
+                        without_place: c.without_place,
                     })
                 };
                 plots.push((c.characteristic.as_str(), shown()));
@@ -327,8 +339,12 @@ fn evaluate(
                 let shown = || {
                     let result =
                         build_control_chart(session, data, &request, Some(rules), false).map_err(|e| e.code())?;
-                    let mut plot =
-                        Plot { labels: lines(&result.location, &c.unit)?, order: result.order, ..Plot::default() };
+                    let mut plot = Plot {
+                        labels: lines(&result.location, &c.unit)?,
+                        order: result.order,
+                        without_place: result.without_place,
+                        ..Plot::default()
+                    };
                     plot.labels.extend(lines(&result.dispersion, &c.unit)?);
                     let CValue::Obj(mut fields) = control_value(&result).map_err(|e| e.code())? else {
                         return Err("stats.chart_invalid");
@@ -357,11 +373,11 @@ fn evaluate(
     let mut violations = Vec::new();
     let mut labels = Vec::new();
     let mut missing = Vec::new();
-    let mut order = None;
+    let mut notes = Vec::new();
     for (id, plot) in plots {
         match plot {
             Ok(plot) => {
-                order = order.or(plot.order);
+                notes.push((id, plot.order, plot.without_place));
                 characteristics.extend(plot.charts.iter().map(|_| text(id)));
                 charts.extend(plot.charts);
                 violations.extend(plot.violations);
@@ -378,8 +394,21 @@ fn evaluate(
         ("characteristics".to_owned(), CValue::Arr(characteristics)),
         ("violations".to_owned(), CValue::Arr(violations)),
     ]);
-    if let Some(order) = order {
+    // One sentence for all, or one for each: what is true of one file is not true of another.
+    let same = notes.windows(2).all(|n| matches!(n, [a, b] if a.1 == b.1));
+    if let (true, Some((_, Some(order), _))) = (same, notes.first()) {
         body.insert("order".to_owned(), text(order));
+    }
+    if !same || notes.iter().any(|n| n.2 > 0) {
+        let mut rows = Vec::with_capacity(notes.len());
+        for (id, order, without) in notes {
+            rows.push(obj([
+                ("characteristic", text(id)),
+                ("order", order.map_or(CValue::Null, text)),
+                ("without_place", count(u64::from(without))?),
+            ]));
+        }
+        body.insert("notes".to_owned(), CValue::Arr(rows));
     }
     if !missing.is_empty() {
         let rows = missing

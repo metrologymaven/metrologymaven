@@ -32,7 +32,7 @@ fn close(what: &str, found: &CValue, expected: &CValue) {
     let Str(expected) = expected else { panic!("{what}: {expected:?}") };
     let expected: f64 = expected.parse().unwrap();
     println!("{what}: {found} | {expected}");
-    assert!((found - expected).abs() <= 1e-12 * expected.abs().max(1.0), "{what}: {found} is not {expected}");
+    assert!((found - expected).abs() <= 1e-12 * expected.abs(), "{what}: {found} is not {expected}");
 }
 
 fn line<'a>(chart: &'a CValue, panel: &str, kind: &str) -> &'a CValue {

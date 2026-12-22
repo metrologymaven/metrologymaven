@@ -496,14 +496,34 @@ fn the_times_of_a_file_give_the_order() {
     let why = lab.refused("stats.build_control_chart@1", &chart(&mixed, "Mixed"));
     assert!(why.contains("stats.times_not_comparable"), "{why}");
     // A tile in the order of time is no way around it.
-    let tile = obj(&[("title", s("t")), ("kind", s("TREND")), ("params", obj(&[("order", s("run-time"))]))]);
-    let board = [("name", s("t")), ("dataset", s(&set("Mixed", "part-sequence"))), ("tiles", Arr(vec![tile]))];
-    let board = text_at(&lab.ok("stats.save_dashboard@1", &[("dashboard", obj(&board))]), &["id"]).unwrap();
-    let shown = lab.ok("stats.open_dashboard@1", &[("dashboard", s(&board))]);
-    assert_eq!(at(&shown, &["tiles", "0", "body", "status"]), &s("stats.times_not_comparable"), "{shown:?}");
+    let both = |order: &str| {
+        let (source, chars) = (obj(&[("runs", s("all"))]), Arr(vec![s("Mixed"), s("Zoned")]));
+        let def = obj(&[("name", s("both")), ("source", source), ("order", s(order)), ("chars", chars)]);
+        text_at(&lab.ok("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap()
+    };
+    let open = |set: &str, order: &str| {
+        let tile = obj(&[("title", s("t")), ("kind", s("TREND")), ("params", obj(&[("order", s(order))]))]);
+        let board = [("name", s("t")), ("dataset", s(set)), ("tiles", Arr(vec![tile]))];
+        let board = text_at(&lab.ok("stats.save_dashboard@1", &[("dashboard", obj(&board))]), &["id"]).unwrap();
+        lab.ok("stats.open_dashboard@1", &[("dashboard", s(&board))])
+    };
+    let shown = open(&both("part-sequence"), "run-time");
+    let body = at(&shown, &["tiles", "0", "body"]);
+    let of = |body: &CValue, name: &str| {
+        let rows =
+            list(body, &["not_shown"]).iter().filter(|r| text_at(r, &["characteristic"]).unwrap().ends_with(name));
+        rows.map(|r| text_at(r, &["status"]).unwrap()).collect::<Vec<_>>()
+    };
+    // It stops its characteristic, and the clean one is shown, with a sentence of its own.
+    assert_eq!(of(body, "/Mixed"), ["stats.times_not_comparable"], "{body:?}");
+    assert_eq!((list(body, &["charts"]).len(), at(body, &["order"])), (1, &s(time)));
+    // In the order of the rows, no time is needed, also when the data set asks for one.
+    let shown = open(&both("run-time"), "part-sequence");
+    let body = at(&shown, &["tiles", "0", "body"]);
+    assert_eq!(list(body, &["charts"]).len(), 2, "{body:?}");
     // Times that cannot be read are not the same as none.
     lab.import("unread.csv", &file("Unread", &|i| format!("3/1/2026 08:{i:02}"), &|_| "25".into()));
-    let unread = "in the order of the rows; the file states times that this program cannot read";
+    let unread = "in the order of the rows; the file states times that this program could not use";
     assert_eq!(order("Unread", "part-sequence"), (unread.into(), "P30".into()));
     assert_eq!(at(&capability(&lab, &set("Mixed", "part-sequence"), "Mixed"), &["status"]), &s("OK"));
     let some = set("Some", "run-time");

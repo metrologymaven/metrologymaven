@@ -232,7 +232,7 @@ pub struct Candidate {
     pub run_time: Option<i64>,
     /// `run_time` is that of a clock whose zone the source does not state.
     pub local_time: bool,
-    /// The source states a time that cannot be read.
+    /// The source states a time that cannot be read, or one that belongs to no value for certain.
     pub unread_time: bool,
     pub part_sequence: Option<i64>,
     pub order_key: Option<OrderValue>,
@@ -367,7 +367,7 @@ impl Column {
 
     /// Take the limits from the used values where the model gives none. Limits that differ are no
     /// limits: choosing one pair would judge some of the values by a tolerance they were not made to.
-    fn read_limits(&mut self) {
+    pub(crate) fn read_limits(&mut self) {
         if self.limits == LimitState::Model && self.nominal.is_none() {
             let mut stated = self.entries.iter().filter_map(|e| e.nominal.as_ref());
             let first = stated.next();
@@ -456,7 +456,7 @@ pub struct Materialised {
 pub const ROW_ORDER: &str = "in the order of the rows; the file states no times";
 /// The source states times, but the order asked for is another one.
 pub const ROW_ORDER_TIMED: &str = "in the order of the rows, and not of the times that the file states";
-pub const ROW_ORDER_UNREAD: &str = "in the order of the rows; the file states times that this program cannot read";
+pub const ROW_ORDER_UNREAD: &str = "in the order of the rows; the file states times that this program could not use";
 pub const TIME_ORDER: &str = "in the order of the times that the source states";
 pub const TIME_ORDER_LOCAL: &str =
     "in the order of the times that the source states; it does not state their time zone";
@@ -469,6 +469,9 @@ impl Column {
     pub fn order_note(&self) -> Option<&'static str> {
         let stated = || self.entries.iter().filter(|e| e.stated);
         stated().next()?;
+        if !comparable(self) {
+            return None;
+        }
         Some(match (self.by_time, stated().any(|e| e.local_time), stated().any(|e| e.run_time.is_some())) {
             (true, false, _) => TIME_ORDER,
             (true, true, _) => TIME_ORDER_LOCAL,

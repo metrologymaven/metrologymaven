@@ -142,6 +142,14 @@ fn finite(source: Option<&str>) -> (Option<f64>, bool) {
 fn row(body: &CValue) -> Option<Row> {
     let at = text(body, &["as_reported", "measured_at", "text"]);
     let time = at.and_then(MeasuredAt::parse);
+    let reported = Fields::get(
+        match body {
+            CValue::Obj(o) => o,
+            _ => return None,
+        },
+        "as_reported",
+    );
+    let unplaced = matches!(reported, Some(CValue::Obj(r)) if r.contains_key("time_unplaced"));
     let (value, unreadable) = finite(text(body, &["value", "text"]));
     let (kind, unit) = unit(text(body, &["value", "unit"]));
     Some(Row {
@@ -153,7 +161,7 @@ fn row(body: &CValue) -> Option<Row> {
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
         limits: limits(body),
         nominal: text(body, &["as_reported", "nominal"]).and_then(Limit::parse),
-        unread_time: at.is_some() && time.is_none(),
+        unread_time: (at.is_some() && time.is_none()) || unplaced,
         time,
     })
 }

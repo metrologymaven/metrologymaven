@@ -119,6 +119,7 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
         upper_limit: text(o, "upper_limit", at)?,
         nominal: text(o, "nominal", at)?,
         measured_at: text(o, "measured_at", at)?,
+        time_unplaced: false,
         has_points: flag(o, "has_points", at)?,
         has_features: flag(o, "has_features", at)?,
     })

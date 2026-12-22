@@ -35,7 +35,7 @@ An invented example: 50 parts, measured every four minutes, with a bore (25.000 
 | Flatness | Mean moving range | 0.0032653 | 0.0032653 |
 | Flatness | Upper limit of the moving range | 0.0106743 | 0.0106743 |
 
-Both agree to twelve digits; the test `crates/fid-compose/tests/fifty_parts.rs` compares them each time it runs.
+Both agree to twelve significant digits; the test `crates/fid-compose/tests/fifty_parts.rs` compares them each time it runs.
 
 What the program says beside the indices:
 

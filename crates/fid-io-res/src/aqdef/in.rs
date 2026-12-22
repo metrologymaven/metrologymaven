@@ -11,6 +11,89 @@ use crate::{
 const TIME: &str = "K0004";
 /// Longest time text.
 const MAX_TIME: usize = 64;
+
+/// The times of a file. Each one is given to its reading, or named.
+#[derive(Default)]
+struct Times {
+    /// By characteristic, 0 for all of them, and occurrence.
+    placed: BTreeMap<(u32, u32), String>,
+    /// Two times for one reading.
+    twice: BTreeSet<(u32, u32)>,
+    /// Those without a number, by the reading that they follow.
+    unnumbered: BTreeSet<(u32, u32)>,
+    /// Characteristics whose times without a number do not follow their readings, so that none can be placed.
+    unclear: BTreeSet<u32>,
+    unplaced: Vec<String>,
+    /// Characteristics with a time that is not used, 0 for all.
+    lost: BTreeSet<u32>,
+}
+
+impl Times {
+    fn line(&mut self, line: &str, repetitions: &BTreeMap<u32, u32>) {
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        let index: Option<Vec<u32>> = key.split('/').skip(1).map(|i| i.parse().ok()).collect();
+        let at = match index.as_deref() {
+            Some([i, n]) => Some((*i, *n)),
+            // It follows its reading, in a file that numbers neither.
+            Some([i]) if *i > 0 => match repetitions.get(i).map(|n| (*i, *n)) {
+                Some(at) if !self.placed.contains_key(&at) => {
+                    self.unnumbered.insert(at);
+                    Some(at)
+                }
+                _ => {
+                    self.unclear.insert(*i);
+                    None
+                }
+            },
+            _ => None,
+        };
+        let usable = value.len() <= MAX_TIME && !value.trim().is_empty();
+        match at.filter(|_| usable) {
+            Some(at) => {
+                if self.placed.get(&at).is_some_and(|other| other != value) {
+                    self.twice.insert(at);
+                    self.lose(at.0, key);
+                } else {
+                    self.placed.insert(at, value.to_owned());
+                }
+            }
+            None => self.lose(index.and_then(|i| i.first().copied()).unwrap_or(0), key),
+        }
+    }
+
+    fn lose(&mut self, characteristic: u32, key: &str) {
+        self.lost.insert(characteristic);
+        self.unplaced.push(key.chars().take(MAX_TIME).collect());
+    }
+
+    /// Gives each row its time, and returns the keys of the times that belong to no row for certain.
+    fn place(mut self, rows: &mut [crate::trans::model::SourceRow], places: &[(u32, u32)]) -> Vec<String> {
+        for (at, time) in std::mem::take(&mut self.placed) {
+            let unclear = self.unnumbered.contains(&at) && self.unclear.contains(&at.0);
+            if unclear || self.twice.contains(&at) {
+                self.lose(at.0, &format!("{TIME}/{}/{}", at.0, at.1));
+            } else {
+                self.placed.insert(at, time);
+            }
+        }
+        let mut used = BTreeSet::new();
+        for (row, (i, n)) in rows.iter_mut().zip(places) {
+            let found = [(*i, *n), (0, *n)].into_iter().find_map(|at| Some((at, self.placed.get(&at)?)));
+            if let Some((at, time)) = found {
+                row.measured_at = Some(time.clone());
+                used.insert(at);
+            }
+        }
+        let unused: Vec<_> = self.placed.keys().copied().filter(|at| !used.contains(at)).collect();
+        for (i, n) in unused {
+            self.lose(i, &format!("{TIME}/{i}/{n}"));
+        }
+        for (row, (i, _)) in rows.iter_mut().zip(places) {
+            row.time_unplaced = row.measured_at.is_none() && (self.lost.contains(i) || self.lost.contains(&0));
+        }
+        self.unplaced
+    }
+}
 pub const COMMAND: &str = "import.results_aqdef@1";
 pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
@@ -25,19 +108,19 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut rows = vec![];
     let mut warnings = vec![];
     let mut normalized = 0;
-    // By characteristic, 0 for all of them, and occurrence.
-    let mut times = BTreeMap::<(u32, u32), String>::new();
+    let mut times = Times::default();
     let mut places = vec![];
-    // Characteristics whose times without a number do not follow their readings, so that none can be placed.
-    let mut unclear = BTreeSet::new();
-    let mut unnumbered = BTreeSet::new();
-    let mut unplaced = vec![];
     let mut repetitions = BTreeMap::<u32, u32>::new();
     let data = crate::csv::map::decode_utf8(bytes).map_err(|_| "malformed")?;
     for (line, s) in data.lines().enumerate() {
         let malformed = || Error::malformed(line + 1, "dfq");
         if s.len() > exchange::LINE || s.contains(['\r', '\0']) {
             return Err(malformed());
+        }
+        if s.strip_prefix(TIME).is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ' '])) {
+            raw.push(SourceText::new(s));
+            times.line(s, &repetitions);
+            continue;
         }
         let (key, value) = s.split_once(' ').ok_or_else(malformed)?;
         let mut pieces = key.split('/');
@@ -52,30 +135,6 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         }
         let Some(row) = table.fields.get(k) else {
             raw.push(SourceText::new(s));
-            if k == TIME {
-                let at = match (i, stage) {
-                    (Some(i), Some(n)) => Some((i, n)),
-                    // It follows its reading, in a file that numbers neither.
-                    (Some(i), None) => match repetitions.get(&i) {
-                        Some(n) if !times.contains_key(&(i, *n)) => {
-                            unnumbered.insert((i, *n));
-                            Some((i, *n))
-                        }
-                        _ => {
-                            unclear.insert(i);
-                            None
-                        }
-                    },
-                    _ => None,
-                };
-                match at {
-                    Some(at) if value.len() <= MAX_TIME && !value.trim().is_empty() && !times.contains_key(&at) => {
-                        times.insert(at, value.into());
-                    }
-                    _ => unplaced.push(key.to_owned()),
-                }
-                continue;
-            }
             warnings.push(("kfield_unmapped", k.into()));
             continue;
         };
@@ -130,23 +189,7 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
     }
-    let mut used = BTreeSet::new();
-    times.retain(|at, _| {
-        let clear = !(unnumbered.contains(at) && unclear.contains(&at.0));
-        if !clear {
-            unplaced.push(format!("{TIME}/{}", at.0));
-        }
-        clear
-    });
-    for (row, (i, n)) in rows.iter_mut().zip(places) {
-        let found = [(i, n), (0, n)].into_iter().find_map(|at| Some((at, times.get(&at)?)));
-        if let Some((at, time)) = found {
-            row.measured_at = Some(time.clone());
-            used.insert(at);
-        }
-    }
-    unplaced.extend(times.keys().filter(|at| !used.contains(at)).map(|(i, n)| format!("{TIME}/{i}/{n}")));
-    warnings.extend(unplaced.into_iter().map(|key| ("time_unplaced", key)));
+    warnings.extend(times.place(&mut rows, &places).into_iter().map(|key| ("time_unplaced", key)));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
     batch.normalized = normalized;
     batch.warnings = warnings;

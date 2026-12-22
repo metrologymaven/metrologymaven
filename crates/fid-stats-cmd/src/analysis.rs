@@ -189,6 +189,10 @@ impl<'a> CapabilityIndex<'a> {
         self.column.entries.iter().any(|e| e.stated)
     }
 
+    pub(crate) fn without_place(&self) -> u32 {
+        self.column.without_place
+    }
+
     pub(crate) fn order_note(&self) -> Option<&'static str> {
         self.column.order_note()
     }

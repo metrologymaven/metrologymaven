@@ -75,7 +75,8 @@ const MAX_DRAWING: u64 = 6_000_000;
 fn too_large(size: u64) -> BusError {
     invalid(format!(
         "report.limit_exceeded: this drawing has {}.{} MB, and one of more than 6 MB cannot be kept in a project; export \
-         it with a lower resolution, or each sheet as a file of its own",
+         it with a lower resolution, or each sheet as a file of its own, with a \
+         revision label of its own",
         size / 1_000_000,
         size % 1_000_000 / 100_000
     ))

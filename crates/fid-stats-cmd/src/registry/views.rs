@@ -226,11 +226,17 @@ fn dashboard_view() -> CValue {
             ("order", choice(&ORDER_NOTES)),
             ("estimator", kind("string")),
             ("constants", kind("string")),
+            ("without_place", value_text()),
         ],
-        &["estimator", "constants", "values", "order"],
+        &["estimator", "constants", "values", "order", "without_place"],
     );
     let row = closed([("characteristic", label()), ("cells", cells), ("basis", basis)], &["basis"]);
     let not_shown = array(record([("characteristic", label()), ("status", source_id())]));
+    let notes = array(record([
+        ("characteristic", label()),
+        ("order", nullable(choice(&ORDER_NOTES))),
+        ("without_place", value_text()),
+    ]));
     let body = vec![
         record([("table", array(row))]),
         closed(
@@ -240,8 +246,9 @@ fn dashboard_view() -> CValue {
                 ("violations", violations(true)),
                 ("not_shown", not_shown),
                 ("order", choice(&ORDER_NOTES)),
+                ("notes", notes),
             ],
-            &["not_shown", "order"],
+            &["not_shown", "order", "notes"],
         ),
         record([("status", source_id())]),
     ];

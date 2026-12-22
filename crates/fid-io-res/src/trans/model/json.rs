@@ -97,6 +97,9 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
         if let Some(nominal) = &a.nominal {
             fields.insert("nominal".into(), t(nominal));
         }
+        if a.time_unplaced {
+            fields.insert("time_unplaced".into(), CValue::Bool(true));
+        }
         if let Some(at) = &a.measured_at {
             let zone = super::time::zone_text(at.raw());
             fields.insert("measured_at".into(), obj([("text", t(at)), ("zone", CValue::Str(zone))]));

@@ -254,6 +254,21 @@ fn top_level_rules() {
     assert_eq!(v.reference(), "acme.t@10");
 }
 
+/// A map that says nothing about line ends leaves them open, and one that does insists.
+#[test]
+fn a_map_can_leave_the_line_end_open() {
+    let map = |end: &str| {
+        let text = format!(
+            r#"{{"schema":"colmap@1","id":"acme.t","version":"1.0.0","layout":"long","dialect":{{"delimiter":"comma",
+"decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"{end}}},
+"columns":[{{"field":"characteristic_id","header":"ID","required":true}}]}}"#
+        );
+        load_user_map_bytes(text.as_bytes()).unwrap()
+    };
+    assert!(map("").dialect().any_line_ending());
+    assert!(!map(r#","line_ending":"lf""#).dialect().any_line_ending());
+}
+
 #[test]
 fn dialect_rules() {
     let d = DIALECT;
@@ -266,7 +281,7 @@ fn dialect_rules() {
         (d.replace(r#""utf-8""#, r#""latin-1""#), "bad_encoding"),
         (d.replace(r#""utf-8""#, r#""UTF-8""#), "bad_encoding"),
         (d.replace(r#""lf""#, r#""cr""#), "bad_line_ending"),
-        (d.replace(r#","line_ending":"lf""#, ""), "missing_key"),
+        (d.replace(r#","quote":"rfc4180""#, ""), "missing_key"),
         (d.replace(r#""line_ending":"lf""#, r#""line_ending":"lf","escape":"\\""#), "unknown_key"),
         (d.replace(r#""decimal_mark":".""#, r#""decimal_mark":",""#), "decimal_comma_with_comma_delimiter"),
     ];

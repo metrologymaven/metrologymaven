@@ -62,6 +62,27 @@ impl fmt::Display for ControlError {
         match self {
             Self::Stats(e) => e.fmt(f),
             Self::Series(e) => e.fmt(f),
+            Self::UnitsDiffer => write!(
+                f,
+                "{}: some values are in another unit or in none; exclude them, with a reason, or import them again",
+                self.code()
+            ),
+            Self::ValuesUnreadable => {
+                write!(f, "{}: some values are no finite number; exclude them, with a reason", self.code())
+            }
+            Self::TimesMissing => write!(
+                f,
+                "{}: some values have no time that can be read; exclude them, with a reason, or use the order \
+                 part-sequence",
+                self.code()
+            ),
+            Self::TimesNotComparable => write!(
+                f,
+                "{}: some values state the zone of their time and others do not, so nothing says which came first; use \
+                 the order part-sequence, or exclude the ones or the others",
+                self.code()
+            ),
+            Self::NominalsDiffer => write!(f, "{}: the values were given with different nominals", self.code()),
             _ => f.write_str(self.code()),
         }
     }

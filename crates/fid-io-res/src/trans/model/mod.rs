@@ -290,6 +290,8 @@ pub struct SourceRow {
     pub nominal: Option<String>,
     /// Time of measurement as the source states it.
     pub measured_at: Option<String>,
+    /// The source has a time that may be that of this value, but does not say so for certain.
+    pub time_unplaced: bool,
     /// The source also holds this value's measured points.
     pub has_points: bool,
     /// The source also holds this value's fitted features.
@@ -446,6 +448,7 @@ pub struct AsReported {
     pub upper_limit: Option<SourceText>,
     pub nominal: Option<SourceText>,
     pub measured_at: Option<SourceText>,
+    pub time_unplaced: bool,
 }
 
 /// One transcribed result: the CONSTITUTION §5 fields with status `transcribed`.
@@ -819,6 +822,7 @@ pub fn transcribe_with_fields(
                 upper_limit: text(&row.upper_limit),
                 nominal: text(&row.nominal),
                 measured_at: text(&row.measured_at),
+                time_unplaced: row.time_unplaced,
             },
         });
     }

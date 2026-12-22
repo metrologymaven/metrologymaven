@@ -368,8 +368,16 @@ fn a_dfq_time_without_its_reading_is_named() {
     assert_eq!(read(follows), all("t1,first,t3", ""));
     // In front of the readings nothing says which one is meant.
     let before = "K0004/1 t1\nK0001/1 1\nK0004/1 t2\nK0001/1 1\n";
-    assert_eq!(read(before), all(",first", "time_unplaced K0004/1,time_unplaced K0004/1"));
-    let lines = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/7 late\nK0004/0 all\nK0004/1/1  \nK0004/1/2 twice\n";
-    let named = "time_unplaced K0004/0,time_unplaced K0004/1/1,time_unplaced K0004/1/2,time_unplaced K0004/1/7";
-    assert_eq!(read(lines), all(",first", named));
+    assert_eq!(read(before), all(",first", "time_unplaced K0004/1,time_unplaced K0004/1/1"));
+    // Two times for one reading: neither is taken. The same one twice is one.
+    let twice = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/1 a\nK0004/1/1 b\nK0004/1/2 first\n";
+    assert_eq!(read(twice), all(",first", "time_unplaced K0004/1/1,time_unplaced K0004/1/1"));
+    let odd = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/7 late\nK0004/0 all\nK0004/1/1\nK0004/1/1/1 x\nK0004/x x\nK0004\n";
+    let (times, named) = read(odd);
+    assert_eq!((times.as_str(), named.split(',').count()), (",first", 6), "{named}");
+    // The result says that its file has times, so that nobody says there are none.
+    let text = "K0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK0004/1 t\nK0001/1 1\n";
+    let batch = dfq::import(text.as_bytes(), &input()).unwrap();
+    let json = batch.transcription.results()[0].to_canonical_json().unwrap();
+    assert!(String::from_utf8(json).unwrap().contains(r#""time_unplaced":true"#));
 }

@@ -246,6 +246,9 @@
         "nominal": {
           "$ref": "#/$defs/text"
         },
+        "time_unplaced": {
+          "const": true
+        },
         "measured_at": {
           "type": "object",
           "additionalProperties": false,
