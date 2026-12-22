@@ -78,11 +78,13 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     let radii = idx.radii.into_iter().map(|(f, (lexeme, c))| (f, PmiRadius { lexeme, unit: unit(c) })).collect();
     let planes = idx.planes.into_iter().map(|(f, (point, normal, c))| (f, PmiPlane { point, normal, unit: unit(c) }));
     let planes = planes.collect();
+    let of = |c: &u64| header.contexts.get(c).map(|c| c.length_unit);
+    let body_units = idx.body_contexts.iter().filter_map(of).collect();
     let by_factor = header.warnings.iter().filter(|w| w.code == "length_unit_by_factor").map(|w| w.entity);
     let mut guessed_units: BTreeSet<u64> = by_factor.collect();
     let contexts: Vec<u64> = idx.pairs.iter().filter(|(_, u)| guessed_units.contains(u)).map(|(c, _)| *c).collect();
     guessed_units.extend(contexts);
-    Ok(PmiGraph { items, radii, planes, guessed_units, body_contexts: idx.body_contexts, proposed_context })
+    Ok(PmiGraph { items, radii, planes, guessed_units, body_units, body_contexts: idx.body_contexts, proposed_context })
 }
 
 /// Allocation and work accounting.

@@ -61,8 +61,14 @@ item 160 class=unsupported kind=datum_feature reason=mixed_presentation types=AN
 item 161 class=graphic_only kind=presentation reason=- types=ANNOTATION_CURVE_OCCURRENCE+ANNOTATION_OCCURRENCE+GEOMETRIC_REPRESENTATION_ITEM+REPRESENTATION_ITEM+STYLED_ITEM links=- unresolved=- refs=- presented_by=- values=-
 item 163 class=semantic kind=tolerance reason=- types=STRAIGHTNESS_TOLERANCE links=30 unresolved=995 refs=110 presented_by=- values=162:LENGTH_MEASURE:0.3:995:-:unresolved
 item 166 class=semantic kind=tolerance reason=- types=ROUNDNESS_TOLERANCE links=30 unresolved=- refs=110 presented_by=- values=165:LENGTH_MEASURE:5.E-01:164:-:um
-count 35
-scan 35
+item 171 class=semantic kind=tolerance_zone reason=- types=PROJECTED_ZONE_DEFINITION links=- unresolved=- refs=106,138 presented_by=- values=170:LENGTH_MEASURE:20.:10:14:mm
+item 172 class=semantic kind=tolerance_relation reason=- types=GEOMETRIC_TOLERANCE_RELATIONSHIP links=- unresolved=- refs=109,118 presented_by=- values=-
+item 173 class=semantic kind=tolerance reason=- types=GEOMETRIC_TOLERANCE+SURFACE_PROFILE_TOLERANCE+UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE links=30 unresolved=998 refs=114 presented_by=- values=117:LENGTH_MEASURE:0.02:10:14:mm;108:LENGTH_MEASURE:0.1:10:14:mm
+item 174 class=semantic kind=tolerance_zone reason=- types=RUNOUT_ZONE_DEFINITION links=- unresolved=- refs=138,175 presented_by=- values=-
+item 175 class=semantic kind=tolerance_zone reason=- types=RUNOUT_ZONE_ORIENTATION links=- unresolved=- refs=- presented_by=- values=136:PLANE_ANGLE_MEASURE:0.5:11:14:radian
+item 176 class=unsupported kind=unknown reason=type_not_supported types=NON_UNIFORM_ZONE_DEFINITION links=- unresolved=- refs=138 presented_by=- values=-
+count 41
+scan 41
 == flatness_semantic.stp
 item 60 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
 item 63 class=semantic kind=tolerance reason=- types=FLATNESS_TOLERANCE links=30 unresolved=- refs=60 presented_by=74 values=62:LENGTH_MEASURE:0.05:10:14:mm
@@ -75,6 +81,6 @@ count 1
 scan 1
 == unknown_complex.stp
 item 60 class=semantic kind=shape_aspect reason=- types=SHAPE_ASPECT links=30 unresolved=- refs=- presented_by=- values=-
-item 63 class=unsupported kind=tolerance reason=type_not_supported types=GEOMETRIC_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MODIFIERS+STRAIGHTNESS_TOLERANCE links=- unresolved=- refs=60 presented_by=- values=-
+item 63 class=unsupported kind=tolerance reason=type_not_supported types=GEOMETRIC_TOLERANCE+GEOMETRIC_TOLERANCE_WITH_MODIFIERS+GEOMETRIC_TOLERANCE_WITH_NO_SUCH_LEAF+STRAIGHTNESS_TOLERANCE links=- unresolved=- refs=60 presented_by=- values=-
 count 2
 scan 2

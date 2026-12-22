@@ -225,6 +225,7 @@ python fixtures/io/cad/iges/sect/make_fixtures.py --check
 python fixtures/io/cad/pmi/dat/make_cases.py --check
 python fixtures/io/cad/pmi/dim/make_cases.py --check
 python fixtures/io/cad/pmi/read/make_cases.py --check
+python fixtures/io/cad/pmi/tol/make_cases.py --check
 python fixtures/io/cad/step/brep/make_cases.py --check
 python fixtures/io/cad/step/geom/make_cases.py --check
 python fixtures/io/cad/step/hdr/make_cases.py --check

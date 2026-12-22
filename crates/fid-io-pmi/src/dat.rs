@@ -379,7 +379,7 @@ fn is_datum_item(item: &PmiItem) -> bool {
 }
 
 /// Attribute `i` that `part` declares. An instance of one part has the `inherited` ones before it.
-fn own<'a>(item: &'a PmiItem, part: &str, i: usize, inherited: usize) -> Option<&'a Param> {
+pub(crate) fn own<'a>(item: &'a PmiItem, part: &str, i: usize, inherited: usize) -> Option<&'a Param> {
     match item.raw.as_slice() {
         [(_, p)] => p.get(i.checked_add(inherited)?),
         _ => param(item, part, i),
@@ -387,10 +387,10 @@ fn own<'a>(item: &'a PmiItem, part: &str, i: usize, inherited: usize) -> Option<
 }
 
 /// Attributes of a shape aspect before those of its subtypes.
-const ASPECT: usize = 4;
+pub(crate) const ASPECT: usize = 4;
 
 /// An item that can be used as it is: of a known type, and with nothing undefined.
-fn usable(item: &PmiItem) -> Result<(), Refused> {
+pub(crate) fn usable(item: &PmiItem) -> Result<(), Refused> {
     if item.class != PmiClass::Semantic {
         return unknown(item.entity, "type_not_supported", types(item));
     }

@@ -134,6 +134,9 @@ pub enum Ask {
     AnalysisMode,
     /// Whether a datum is taken from the nominal or from the measured feature.
     ReferencedComponent,
+    /// Whether the number of an unequal profile zone is its part outside the material or the shift
+    /// of its middle.
+    DisplacementMeaning,
 }
 
 impl Ask {
@@ -142,6 +145,7 @@ impl Ask {
         match self {
             Ask::AnalysisMode => "analysis_mode",
             Ask::ReferencedComponent => "referenced_component",
+            Ask::DisplacementMeaning => "displacement_meaning",
         }
     }
 }
@@ -204,7 +208,7 @@ impl Doubt {
 pub struct Remark {
     /// The entity that says it.
     pub entity: u64,
-    /// What it is, for a dimension: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`; beside a datum also `qualifier`, `placement` or `relationship`.
+    /// What it is, for a dimension: `designed`, `direction`, `datum_feature`, `value_format`, `other_geometry`, `modifier`, `angle_selection`, `name`, `description` or `fit_source`; beside a datum or tolerance also `qualifier`, `zone`, `projection_end`, `runout_direction`, `all_around`, `placement` or `relationship`.
     pub what: &'static str,
     /// The words of the file.
     pub text: UntrustedText,

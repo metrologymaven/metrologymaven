@@ -212,8 +212,8 @@ d[61] = gisu(60, Ref(30))
 d[62] = length(Real("0.05"))
 d[64] = length(Real("0.2"))
 d[63] = cplx(("GEOMETRIC_TOLERANCE", "straightness", "", Ref(62), Ref(60)),
-             ("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE", Ref(64)),
              ("GEOMETRIC_TOLERANCE_WITH_MODIFIERS", [Enum("MAXIMUM_MATERIAL_REQUIREMENT")]),
+             ("GEOMETRIC_TOLERANCE_WITH_NO_SUCH_LEAF", Ref(64)),
              ("STRAIGHTNESS_TOLERANCE",))
 FIXTURES["unknown_complex.stp"] = ("AC-3: tolerance #63 with an unmodelled complex-entity leaf.", d)
 
@@ -317,6 +317,15 @@ d[160] = cplx(("ANNOTATION_OCCURRENCE",), ("DATUM_FEATURE",), ("SHAPE_ASPECT", "
               ("STYLED_ITEM", "", [Ref(73)], Ref(72)))
 d[161] = cplx(("ANNOTATION_CURVE_OCCURRENCE",), ("ANNOTATION_OCCURRENCE",), ("GEOMETRIC_REPRESENTATION_ITEM",),
               ("REPRESENTATION_ITEM", ""), ("STYLED_ITEM", "", [Ref(73)], Ref(72)))
+# a projected zone, a relationship, an unequal profile, and a zone definition of an unsupported type
+d[170] = length(Real("20."))
+d[171] = simple("PROJECTED_ZONE_DEFINITION", Ref(138), [], Ref(106), Ref(170))
+d[172] = simple("GEOMETRIC_TOLERANCE_RELATIONSHIP", "composite", "", Ref(109), Ref(118))
+d[173] = cplx(("GEOMETRIC_TOLERANCE", "", "", Ref(117), Ref(114)), ("SURFACE_PROFILE_TOLERANCE",),
+              ("UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE", Ref(108)))
+d[174] = simple("RUNOUT_ZONE_DEFINITION", Ref(138), [], Ref(175))
+d[175] = simple("RUNOUT_ZONE_ORIENTATION", Ref(136))
+d[176] = simple("NON_UNIFORM_ZONE_DEFINITION", Ref(138), [])
 # unit not defined; unit in no context
 d[162] = length(Real("0.3"), unit=995)
 d[163] = simple("STRAIGHTNESS_TOLERANCE", "s", "", Ref(162), Ref(110))
@@ -391,6 +400,7 @@ TOLERANCE_TYPES = {
 TOLERANCE_FORMS = {
     "GEOMETRIC_TOLERANCE", "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE", "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
     "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT", "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT",
+    "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE", "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE",
 }
 KIND = {}
 for _n in TOLERANCE_TYPES | TOLERANCE_FORMS:
@@ -404,6 +414,11 @@ KIND.update({
     "ANGULAR_LOCATION": "dimension",
     "TOLERANCE_ZONE": "tolerance_zone",
     "TOLERANCE_ZONE_FORM": "tolerance_zone",
+    "TOLERANCE_ZONE_DEFINITION": "tolerance_zone",
+    "PROJECTED_ZONE_DEFINITION": "tolerance_zone",
+    "RUNOUT_ZONE_DEFINITION": "tolerance_zone",
+    "RUNOUT_ZONE_ORIENTATION": "tolerance_zone",
+    "GEOMETRIC_TOLERANCE_RELATIONSHIP": "tolerance_relation",
     "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION": "dimension_representation",
     "PLUS_MINUS_TOLERANCE": "plus_minus",
     "TOLERANCE_VALUE": "tolerance_value",
@@ -427,6 +442,7 @@ EXTRA_RELATED = {
     "APEX", "CENTRE_OF_SYMMETRY", "EXTENSION", "EXTERNALLY_DEFINED_DIMENSION_DEFINITION",
     "GEOMETRIC_ALIGNMENT",
     "GEOMETRIC_INTERSECTION", "PARALLEL_OFFSET", "PERPENDICULAR_TO", "TANGENT",
+    "NON_UNIFORM_ZONE_DEFINITION",
 }
 GEOMETRY_KINDS = {"tolerance", "dimension", "shape_aspect", "datum_feature", "datum", "datum_target"}
 USAGE_NAMES = {"ITEM_IDENTIFIED_REPRESENTATION_USAGE", "GEOMETRIC_ITEM_SPECIFIC_USAGE",

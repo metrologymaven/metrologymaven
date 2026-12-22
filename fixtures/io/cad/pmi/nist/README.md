@@ -1,6 +1,6 @@
 # The AP242 files of the NIST MBE PMI project
 
-The files themselves are **not in this repository**. D-038 allows outside data in the test suites only as an optional local file with a digest. Here are the digests and what this program reads from the files (`expected.txt` the dimensions, `expected-datums.txt` the datums), and what became of the comparison with the drawings.
+The files themselves are **not in this repository**. D-038 allows outside data in the test suites only as an optional local file with a digest. Here are the digests and what this program reads from the files (`expected.txt` the dimensions, `expected-datums.txt` the datums, `expected-tolerances.txt` the geometric tolerances), and what became of the comparison with the drawings.
 
 **Source:** [MBE PMI Validation and Conformance Testing](https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0), National Institute of Standards and Technology, whom we thank for them. Archive `NIST-PMI-STEP-Files.zip`, fetched 2026-12-22, SHA-256 `8fa78429e6d8d9b0d7681d223b6aa9ec98c3772185c55b1a0e3679b21c181911`.
 
@@ -12,7 +12,7 @@ To repeat the test:
 
     curl -L -o nist.zip https://www.nist.gov/document/nist-pmi-step-files
     unzip nist.zip
-    FID_NIST_PMI=$PWD/NIST-PMI-STEP-Files cargo test -p fid-io-pmi --test dim --test dat of_nist -- --ignored
+    FID_NIST_PMI=$PWD/NIST-PMI-STEP-Files cargo test -p fid-io-pmi --test dim --test dat --test tol of_nist -- --ignored
 
 ## Dimensions compared with what NIST drew (2026-12-22)
 
@@ -82,3 +82,34 @@ By the same agent; a second one compared labels, targets, order, common datums, 
 - **Not data:** that L1 and L2 of `ftc_10` are movable; the file says it only in the text of a note.
 - **Faces of the datum:** four files leave nine datum features without a face and tie the face to the datum itself. The first version of the mapper reported these nine as without a face, and this page said that the file has none; the review found it.
 - Three files (`ftc_08`, `ftc_11`, `stc_10`) tie a datum feature to its face through a second aspect (`IO.CAD.PMI.READ`, REQ-012).
+
+## Geometric tolerances compared with what NIST drew (2026-12-22)
+
+By the first agent. `ftc_*`: kind, value and datums with modifiers were compared by a script with the text of NIST's feature indexes; zone, projection and the modifiers of the value were not, because the text has them as symbols that the script does not read. `ctc_*` and `stc_*`: every frame by eye with the drawings. Nobody has repeated it. That the faces are the drawn ones was not checked. A composite frame counts once; the 17 files have 362 tolerances in 320 frames.
+
+| File | Frames in the file | As drawn | Wrong in the file | Unsupported | On the drawing, not data |
+|---|---|---|---|---|---|
+| ctc_01 | 6 | 6 | 0 | 0 | 0 |
+| ctc_02 | 22 | 21 | 1 | 0 | 0 |
+| ctc_03 | 13 | 13 | 0 | 0 | 0 |
+| ctc_04 | 5 | 4 | 0 | 1 | 0 |
+| ctc_05 | 10 | 9 | 0 | 1 | 0 |
+| ftc_06 | 24 | 23 | 0 | 1 | 0 |
+| ftc_07 | 21 | 20 | 0 | 1 | 0 |
+| ftc_08 | 27 | 27 | 0 | 0 | 1 |
+| ftc_08 tg | 0 | 0 | 0 | 0 | 0 |
+| ftc_09 | 29 | 0 | 29 | 0 | 0 |
+| ftc_10 | 37 | 33 | 0 | 4 | 0 |
+| ftc_11 | 4 | 4 | 0 | 0 | 0 |
+| stc_06 | 21 | 21 | 0 | 0 | 1 |
+| stc_07 | 16 | 8 | 0 | 8 | 1 |
+| stc_08 | 26 | 25 | 0 | 1 | 0 |
+| stc_09 | 25 | 25 | 0 | 0 | 0 |
+| stc_10 | 34 | 34 | 0 | 0 | 1 |
+| Sum | 320 | 273 | 30 | 17 | 4 |
+
+- **Wrong in the file:** all of `ftc_09`: its dimensions are in inches, its tolerances have the inch numbers with the unit millimetre (.010 inch is 0.010 mm), 25 times too small. Each has the doubt `unit_not_of_dimensions`, and no tolerance of another file has it. `ctc_02` #82 says 0.254 mm, the drawing 0.25; nothing doubts it.
+- **Unsupported:** 13 frames whose feature the file gives as curves only (`stc_07` 8, `ftc_10` 3, `ctc_04`, `ctc_05`), and the general notes on the whole part of `ftc_06`, `ftc_07`, `ftc_10` and `stc_08`.
+- **Not data:** the profile of a general note in `ftc_08`, `stc_06`, `stc_07` and `stc_10`.
+- `ftc_10` #19248: the index says .08, the file 0.8, and so does the drawing of `stc_10` for the same hole.
+- `no_diameter_sign` occurs on 15 tolerances of holes and slots. The six of `ctc_03`, `stc_09` and `stc_10` are drawn without the sign too, so the doubt is one to look at and no fault of the file; the others are in `ftc_09` and `ftc_10`, whose drawings were not looked at for it.

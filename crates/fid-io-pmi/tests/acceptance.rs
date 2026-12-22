@@ -163,6 +163,11 @@ fn occt(name: &str) -> PmiGraph {
     read_fixture(&format!("../occt/{name}.stp"))
 }
 
+/// The runout zone and its angle, which this exporter writes beside every round zone.
+fn has_runout(i: &PmiItem) -> bool {
+    i.types.iter().any(|t| t.as_str().starts_with("RUNOUT_ZONE"))
+}
+
 #[test]
 fn ac6_a_unit_that_only_the_value_names_and_the_zone() {
     let g = occt("position_mmc_abc");
@@ -170,7 +175,7 @@ fn ac6_a_unit_that_only_the_value_names_and_the_zone() {
     // The exporter says metre for a value it was given in millimetres (README there).
     assert_eq!((t.values[0].lexeme.as_deref(), t.values[0].unit_ctx), (Some("0.1"), None));
     assert_eq!(t.values[0].unit, ValueUnit::Length(StepLengthUnit::M));
-    let zones: Vec<_> = g.items.values().filter(|i| i.kind == PmiKind::ToleranceZone).collect();
+    let zones: Vec<_> = g.items.values().filter(|i| i.kind == PmiKind::ToleranceZone && !has_runout(i)).collect();
     assert_eq!(zones.len(), 2);
     assert!(zones.iter().all(|z| z.class == PmiClass::Semantic));
     assert!(zones.iter().any(|z| z.refs.contains(&t.entity)));
@@ -269,8 +274,8 @@ fn ac3_unknown_complex() {
         names,
         [
             "GEOMETRIC_TOLERANCE",
-            "GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE",
             "GEOMETRIC_TOLERANCE_WITH_MODIFIERS",
+            "GEOMETRIC_TOLERANCE_WITH_NO_SUCH_LEAF",
             "STRAIGHTNESS_TOLERANCE"
         ]
     );

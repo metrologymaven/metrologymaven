@@ -29,6 +29,7 @@ pub mod dat;
 pub mod dim;
 pub mod names;
 mod read;
+pub mod tol;
 
 pub use read::{read_pmi, read_pmi_with};
 
@@ -93,8 +94,10 @@ pub enum PmiKind {
     ToleranceValue,
     /// A limits-and-fits designation.
     LimitsAndFits,
-    /// A tolerance zone or its form.
+    /// A tolerance zone, its form or its projection.
     ToleranceZone,
+    /// A relationship between two geometric tolerances.
+    ToleranceRelation,
     /// A shape aspect (plain or composite).
     ShapeAspect,
     /// A datum feature.
@@ -124,6 +127,7 @@ impl PmiKind {
             PmiKind::ToleranceValue => "tolerance_value",
             PmiKind::LimitsAndFits => "limits_and_fits",
             PmiKind::ToleranceZone => "tolerance_zone",
+            PmiKind::ToleranceRelation => "tolerance_relation",
             PmiKind::ShapeAspect => "shape_aspect",
             PmiKind::DatumFeature => "datum_feature",
             PmiKind::Datum => "datum",
@@ -338,6 +342,8 @@ pub struct PmiGraph {
     pub proposed_context: Option<context::ProposedSpecContext>,
     /// The contexts of the representations that the usages take geometry from.
     pub body_contexts: BTreeSet<u64>,
+    /// The length units of the representations that the usages take geometry from.
+    pub body_units: BTreeSet<StepLengthUnit>,
     /// The radii of the faces that usages name, where the surface has one.
     pub radii: BTreeMap<u64, PmiRadius>,
     /// The planes of the faces that usages name.

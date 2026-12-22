@@ -1,11 +1,12 @@
 //! Reads STEP files and prints what became of their PMI: the classes of the items, the
-//! unsupported types, and every dimension and datum by its list. A tool for the people who work on the
+//! unsupported types, and every dimension, datum and tolerance by its list. A tool for the people who work on the
 //! reader.
 //!
 //! `cargo run -p fid-io-pmi --example dim_probe -- [-v] FILE...`
 
 use fid_io_pmi::dat::map_datums;
 use fid_io_pmi::dim::{map_dimensions, AuthoredValue, Remark};
+use fid_io_pmi::tol::map_tolerances;
 use fid_io_pmi::{read_pmi, PmiClass, PmiGraph};
 use fid_io_reg::{Budget, LimitRequest, Principal};
 use fid_io_step::{parse_with, resolve_header, HeaderOptions, ParseOptions};
@@ -86,7 +87,8 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
     for u in &o.unused {
         println!("    unused #{} {} {} because of #{} {:?}", u.entity, u.kind.as_str(), u.cause, u.because, u.values);
     }
-    let o = map_datums(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let datums = map_datums(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    let o = &datums;
     println!("  datums: {}, systems: {}, unsupported: {}", o.datums.len(), o.systems.len(), o.unsupported.len());
     for u in &o.unsupported {
         let name = u.name.as_ref().map(|n| n.as_display().to_string()).unwrap_or_default();
@@ -118,6 +120,29 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
                 s.boxes.iter().map(|b| b.members.iter().map(one).collect::<Vec<_>>().join("-")).collect();
             println!("    #{} {} {:?}", s.entity, boxes.join(" | "), s.doubts);
             show(&s.remarks);
+        }
+    }
+    let o = map_tolerances(&graph, &datums, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
+    println!("  tolerances: {}, unsupported: {}, unused: {}", o.tolerances.len(), o.unsupported.len(), o.unused.len());
+    for u in o.unsupported.iter().chain(&o.unused) {
+        let name = u.name.as_ref().map(|n| n.as_display().to_string()).unwrap_or_default();
+        println!("    #{} {} {} because of #{} {name}", u.entity, u.kind.as_str(), u.cause, u.because);
+    }
+    if all {
+        for t in &o.tolerances {
+            println!("    #{} {:?} {:?} {:?} asks {:?}", t.entity, t.kind, t.faces, t.doubts, t.asks);
+            for s in &t.segments {
+                println!(
+                    "      #{} {} {} {:?} {:?} system {:?}",
+                    s.entity,
+                    s.value.quantity.text(),
+                    s.value.quantity.unit().symbol(),
+                    s.segment.zone_shape,
+                    s.segment.material,
+                    s.system
+                );
+            }
+            show(&t.remarks);
         }
     }
     Ok(())

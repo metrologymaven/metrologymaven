@@ -1,8 +1,9 @@
-//! Reading PMI and mapping dimensions and datums on arbitrary bytes never panics, and every
-//! dimension and every datum item of the graph is in the results.
+//! Reading PMI and mapping dimensions, datums and tolerances on arbitrary bytes never panics,
+//! and every one of them of the graph is in the results.
 #![no_main]
 
 use fid_gdt::chars::model::enums::ReferencedComponent;
+use fid_io_pmi::tol::{map_tolerances_with, Answers, DisplacementMeaning};
 use fid_io_pmi::{dat::map_datums_with, dim::map_dimensions_with, read_pmi_with, PmiItem, PmiKind, PmiOptions};
 use fid_io_step::{resolve_header, HeaderOptions};
 use fid_types::Digest;
@@ -39,6 +40,17 @@ fuzz_target!(|data: &[u8]| {
         }
         let kinds = [PmiKind::Datum, PmiKind::DatumFeature, PmiKind::DatumTarget, PmiKind::DatumSystem];
         assert!(of(&kinds).is_subset(&found));
+        if let Ok(t) = map_tolerances_with(&graph, &o, &digest, &opts) {
+            let mut all: Vec<u64> = t.tolerances.iter().flat_map(|t| &t.segments).map(|s| s.entity).collect();
+            all.extend(t.unsupported.iter().map(|u| u.entity));
+            all.sort_unstable();
+            assert!(all.iter().copied().eq(of(&[PmiKind::Tolerance])));
+            let answers = Answers {
+                component: Some(ReferencedComponent::Actual),
+                displacement: Some(DisplacementMeaning::Outside),
+            };
+            assert!(t.tolerances.iter().all(|t| t.characteristic(&o, &answers).is_ok()));
+        }
         // Modifiers with a value are entities without a place of their own in the result.
         let is = |i: &PmiItem, name: &str| i.types.iter().any(|t| t.as_str() == name);
         assert!(graph.items.values().all(|i| {

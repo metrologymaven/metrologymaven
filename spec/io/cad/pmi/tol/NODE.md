@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-io-pmi]
 satisfies: [REQ-IO.CAD.PMI-001, REQ-IO.CAD.PMI-004, REQ-IO.CAD.PMI-005]
 covers: []
 depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DIM, IO.CAD.PMI.DAT, GDT.CHAR.MODEL.TYPES]
