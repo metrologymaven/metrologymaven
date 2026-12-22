@@ -1046,8 +1046,8 @@ fn forged_headers_differ(lab: Lab) {
     fs::remove_dir_all(&lab.base).unwrap();
 }
 
-/// D-107, 5: a path of the computer is for a person only. An entry of a script with one cannot have come
-/// about, unless the rules were others then.
+/// D-107, 5: a path of the computer is for a person only, so an entry of a script with one is never a
+/// match. That is a rule of the program that no entry names, so it does not accuse the entry either.
 #[test]
 fn a_script_with_the_path_of_a_person_is_no_match() {
     let mut lab = Lab::new("replay-raw-script");
@@ -1056,7 +1056,7 @@ fn a_script_with_the_path_of_a_person_is_no_match() {
     lab.step("import.qif_json@1", &[("source", s(&path))], Who::Human);
     let project = lab.base.join("p");
     let like = entries(&project).pop().unwrap();
-    for (n, outcome) in ["DIVERGENT", "NOT_REPLAYABLE", "NOT_REPLAYABLE"].into_iter().enumerate() {
+    for n in 0..3 {
         let base = lab.base.join(format!("forged-{n}"));
         copy_dir(&lab.steps[0].before.join("p"), &base.join("p"));
         copy_dir(&project.join("blobs"), &base.join("p/blobs"));
@@ -1076,8 +1076,8 @@ fn a_script_with_the_path_of_a_person_is_no_match() {
         let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
         h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
         let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
-        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), outcome, "{n}: {report:?}");
-        assert!(format!("{report:?}").contains("cannot have made the entry"), "{report:?}");
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{n}: {report:?}");
+        assert!(format!("{report:?}").contains("this program refuses the command"), "{report:?}");
     }
     fs::remove_dir_all(&lab.base).unwrap();
 }

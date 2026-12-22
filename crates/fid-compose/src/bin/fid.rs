@@ -44,7 +44,7 @@ fn main() -> ExitCode {
     }
     // The worker process of `journal.replay_verify@1`. No person or script calls it.
     if args == [REPLAY_WORKER] {
-        return match replay_worker(&mut std::io::stdin().lock(), &mut std::io::stdout().lock()) {
+        return match replay_worker(std::io::stdin(), &mut std::io::stdout().lock()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => Fx::Failed.into(),
         };

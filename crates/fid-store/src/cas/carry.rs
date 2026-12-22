@@ -3,6 +3,20 @@
 use super::{BlobStore, CasError, Digest, PutOpts, Stored, MAX_BLOB_READ};
 
 impl BlobStore {
+    /// Reads the object `digest`, the blob and all that it lists, and compares it with its address.
+    /// `not_found` names the first blob that is not there, `integrity` the first one with other bytes.
+    pub fn check_object(&self, digest: &Digest) -> Result<(), CasError> {
+        self.sound_parts(digest).map(|_| ())
+    }
+
+    fn sound_parts(&self, digest: &Digest) -> Result<Vec<Digest>, CasError> {
+        match self.check_stored(digest)? {
+            Stored::Missing(d) => Err(CasError::NotFound(d)),
+            Stored::Corrupt(d) => Err(CasError::Integrity(d)),
+            Stored::Sound(parts) => Ok(parts),
+        }
+    }
+
     /// Puts the object `digest` of `from` here: the blob, and the chunks or objects that it lists.
     /// What is here already is not read again. `not_found` names the first blob that `from` lacks,
     /// `integrity` the first one with other bytes than its address says.
@@ -12,11 +26,7 @@ impl BlobStore {
         if self.has_blob(digest)? {
             return Ok(());
         }
-        let parts = match from.check_stored(digest)? {
-            Stored::Missing(d) => return Err(CasError::NotFound(d)),
-            Stored::Corrupt(d) => return Err(CasError::Integrity(d)),
-            Stored::Sound(parts) => parts,
-        };
+        let parts = from.sound_parts(digest)?;
         // The object itself comes last: once it is here, all of it is.
         for part in parts.iter().rev() {
             if self.has_blob(part)? {
@@ -50,6 +60,14 @@ mod tests {
         b.carry(&a, &group).unwrap();
         assert_eq!(b.read_object(&object, large.len() as u64).unwrap(), large);
         assert!(matches!(b.check_stored(&group).unwrap(), Stored::Sound(_)));
+
+        // Every part is read, not only the blob itself.
+        a.check_object(&group).unwrap();
+        let part = *a.sound_parts(&object).unwrap().last().unwrap();
+        std::fs::write(a.path_of(&part), b"other").unwrap();
+        assert!(matches!(a.check_object(&group), Err(CasError::Integrity(d)) if d == part));
+        std::fs::remove_file(a.path_of(&part)).unwrap();
+        assert!(matches!(a.check_object(&group), Err(CasError::NotFound(d)) if d == part));
 
         let small = a.put_bytes(b"small", PutOpts::default()).unwrap().digest();
         std::fs::write(a.path_of(&small), b"other").unwrap();

@@ -4,12 +4,15 @@
 //! on standard input and gives the report on standard output. It opens the project for reading only,
 //! has none of the caller's environment and settings, and on Linux no network if the system lets a user
 //! make an empty network namespace. Whatever happens to it, the project and the caller are not touched.
+//!
+//! The caller keeps the standard input open. When that ends, the caller is gone, and the worker stops,
+//! as it does when its time is over.
 
 use super::replay::{Mode, Replayer};
 use super::*;
 use fid_bus::handler::{CancelSource, CancelToken};
 use fid_journal_cmd::ReplayQuery;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 /// The first argument of the worker process. It is no command and in no help.
@@ -28,6 +31,9 @@ const LAST: Duration = Duration::from_secs(10);
 const UNSHARE: &str = "/usr/bin/unshare";
 /// Its exit code when it cannot. The worker itself never ends with it.
 const UNSHARE_FAILED: i32 = 1;
+
+/// How the folder of a replay begins, which the worker deletes when its caller is gone.
+pub(super) const SCRATCH: &str = "fid-replay-";
 
 fn failed(why: impl fmt::Display) -> BusError {
     BusError::Internal(InternalReason::Storage, Detail::new(&format!("the verifier: {why}")))
@@ -125,9 +131,9 @@ fn run(mut command: Command, task: &[u8], cancel: &CancelToken) -> Result<Ran, B
             stdout.take(MAX_REPORT + 1).read_to_end(&mut out).map(|_| out)
         })
         .map_err(failed)?;
-    // A worker that ends early closes its end; its status then tells.
-    let _ = stdin.write_all(task);
-    drop(stdin);
+    // A worker that ends early closes its end; its status then tells. The pipe stays open until this
+    // process is done with the worker, or is gone.
+    let _ = stdin.write_all(task).and_then(|()| stdin.write_all(b"\n")).and_then(|()| stdin.flush());
     let mut end = Instant::now() + BUDGET;
     let status: Option<ExitStatus> = loop {
         if let Some(status) = child.0.try_wait().map_err(failed)? {
@@ -143,6 +149,7 @@ fn run(mut command: Command, task: &[u8], cancel: &CancelToken) -> Result<Ran, B
         std::thread::sleep(POLL);
     };
     drop(child);
+    drop(stdin);
     let out = reader.join().map_err(|_| failed("reading the report"))?.map_err(failed)?;
     let whole = status.is_some_and(|s| s.success()) && out.len() as u64 <= MAX_REPORT;
     Ok(if whole { Ran::Report(out) } else { Ran::Failed(status.and_then(|s| s.code())) })
@@ -216,6 +223,17 @@ fn open(path: PathBuf, read_only: bool) -> Result<Store, String> {
     Store::open_at(&Folder { path, id, read_only }, OpenMode::Read).map_err(|e| e.to_string())
 }
 
+/// The exit code of a worker that is stopped in the middle of a command.
+const LEFT: i32 = 3;
+
+/// Deletes the folder that the caller has made for this worker and cannot delete any more.
+fn forsake(folder: &Path) {
+    if folder.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with(SCRATCH)) {
+        // It may be gone already, and nobody is left to hear of a failure.
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
 /// Whether this process has no way to a network: Linux shows no interface but the loopback.
 fn no_network() -> bool {
     let Ok(devices) = std::fs::read_to_string("/proc/self/net/dev") else { return false };
@@ -223,20 +241,58 @@ fn no_network() -> bool {
     names.all(|name| name == "lo")
 }
 
-/// The whole worker process: reads a task from `input` and writes its report to `output`. An error
-/// ends the process with a failure, and its caller then reports that nothing was checked.
-pub fn replay_worker(input: &mut dyn Read, output: &mut dyn Write) -> Result<(), String> {
+/// Sets `source` once `input` ends, which says that the caller is gone, or after `budget`. If the process
+/// has not ended [`LAST`] later, because a command does not stop, `end` ends it.
+fn watch(
+    mut input: impl Read + Send + 'static,
+    source: Arc<CancelSource>,
+    budget: Duration,
+    end: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&gone);
+    std::thread::Builder::new().name("caller".to_string()).spawn(move || {
+        let _ = std::io::copy(&mut input, &mut std::io::sink());
+        seen.store(true, std::sync::atomic::Ordering::Release);
+    })?;
+    std::thread::Builder::new().name("limit".to_string()).spawn(move || {
+        let limit = Instant::now() + budget;
+        while !gone.load(std::sync::atomic::Ordering::Acquire) && Instant::now() < limit {
+            std::thread::sleep(POLL);
+        }
+        source.cancel();
+        std::thread::sleep(LAST);
+        end();
+    })?;
+    Ok(())
+}
+
+/// The whole worker process: reads a task, one line, from `input` and writes its report to `output`. An
+/// error ends the process with a failure, and its caller then reports that nothing was checked.
+/// It is for a process of its own: it may end it.
+pub fn replay_worker(input: impl Read + Send + 'static, output: &mut dyn Write) -> Result<(), String> {
+    let mut input = std::io::BufReader::new(input);
     let mut bytes = Vec::new();
-    input.take(MAX_TASK + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    input.by_ref().take(MAX_TASK + 1).read_until(b'\n', &mut bytes).map_err(|e| e.to_string())?;
     let (path, immutable, scratch, query) = read_task(&bytes).ok_or("the task is malformed")?;
+    let source = Arc::new(CancelSource::new());
+    let folder = scratch.clone();
+    watch(input, Arc::clone(&source), BUDGET, move || {
+        forsake(&folder);
+        std::process::exit(LEFT);
+    })
+    .map_err(|e| e.to_string())?;
     let store = open(path, immutable)?;
     let composition = Composition::workspace().map_err(|e| e.to_string())?;
     let mut replayer = Replayer::of(composition, Arc::new(store)).map_err(|e| e.to_string())?;
-    replayer.scratch = Some(scratch);
+    replayer.scratch = Some(scratch.clone());
     let mode = Mode::Verify { no_network: no_network() };
-    // Whoever cancels ends the process.
-    let source = CancelSource::new();
     let report = replayer.replay_in(mode, &query, &source.token()).map_err(|e| e.to_string())?;
+    if source.is_cancelled() {
+        // Nobody reads it: the caller is gone, or has given up at the same limit.
+        forsake(&scratch);
+        return Err("the caller is gone, or the time is over".to_string());
+    }
     let bytes = to_canonical_bytes(&report).map_err(|e| e.to_string())?;
     output.write_all(&bytes).and_then(|()| output.flush()).map_err(|e| e.to_string())
 }
@@ -301,7 +357,7 @@ mod tests {
         drop(journal);
         // It fills its folder and never ends.
         let program = base.path().join("slow");
-        let script = "#!/bin/sh\ntask=$(cat)\ndir=${task#*\\\"scratch\\\":\\\"}\necho x > \"${dir%%\\\"*}/copy\"\nexec sleep 60\n";
+        let script = "#!/bin/sh\nread -r task\ndir=${task#*\\\"scratch\\\":\\\"}\necho x > \"${dir%%\\\"*}/copy\"\nexec sleep 60\n";
         std::fs::write(&program, script).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let mut composition = Composition::workspace().unwrap();
@@ -330,5 +386,27 @@ mod tests {
         assert_eq!(report["cancelled"], CValue::Bool(true));
         assert_eq!(report["aggregate"], text("NOT_REPLAYABLE"));
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    }
+
+    /// The worker is told to stop when its caller is gone or its time is over, and is ended if it does not.
+    #[test]
+    fn a_worker_stops_without_its_caller() {
+        let (here, there) = std::io::pipe().unwrap();
+        let source = Arc::new(CancelSource::new());
+        watch(here, Arc::clone(&source), Duration::from_secs(600), || {}).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!source.is_cancelled());
+        drop(there);
+        let begun = Instant::now();
+        while !source.is_cancelled() {
+            assert!(begun.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(POLL);
+        }
+        let (here, _there) = std::io::pipe().unwrap();
+        let source = Arc::new(CancelSource::new());
+        let (ended, end) = std::sync::mpsc::channel();
+        watch(here, Arc::clone(&source), Duration::from_millis(50), move || ended.send(()).unwrap()).unwrap();
+        end.recv_timeout(LAST + Duration::from_secs(20)).unwrap();
+        assert!(source.is_cancelled());
     }
 }

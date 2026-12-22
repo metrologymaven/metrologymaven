@@ -85,8 +85,12 @@ pub struct RecordedRunParts {
 pub enum NotRun {
     /// No replay runs such a command, for the reason given.
     Never(String),
-    /// By the rules of this program the principal that the entry names cannot run the command.
+    /// By the registry and the matrix of rights of this program, the principal that the entry names cannot
+    /// run the command.
     NotAllowed(String),
+    /// Another rule of this program refused the call. Nothing in the entry says which rules there were
+    /// then, so it says nothing about the entry.
+    Refused(String),
     /// The command failed, although its entry says that it succeeded.
     Failed(BusError),
     /// The command gave nothing to append.
@@ -321,8 +325,8 @@ impl RecordedRun {
             (Some(draft), _) => Ok(draft),
             // It may have failed because it was stopped, whatever it says.
             (None, _) if cancel.is_cancelled() => Err(NotRun::Cancelled),
-            // A rule of the policy that looks at the arguments, such as a path that only a person may give.
-            (None, Err((_, e @ BusError::Policy(..)))) => Err(NotRun::NotAllowed(e.to_string())),
+            // Such as that only a person may give a path of the computer.
+            (None, Err((_, e @ BusError::Policy(..)))) => Err(NotRun::Refused(e.to_string())),
             (None, Err((_, e))) => Err(NotRun::Failed(e)),
             (None, Ok(_)) => Err(NotRun::NoEntry),
         }

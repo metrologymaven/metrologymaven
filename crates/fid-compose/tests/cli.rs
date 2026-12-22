@@ -9,6 +9,7 @@ use common::{
 };
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
+use fid_canon::CValue;
 use fid_cli::args::{Args, HandleReader};
 use fid_cli::dispatch::Dispatch;
 use fid_cli::gate::PreSend;
@@ -529,6 +530,48 @@ fn a_sent_project_is_replayed_without_touching_it() {
         let name = e.unwrap().file_name().into_string().unwrap_or_default();
         !name.starts_with(&format!("fid-replay-{}-", std::process::id()))
     }));
+}
+
+/// REQ-CORE.RPL.EXEC.VERIFY-008: a worker whose caller is gone gives no report, ends and deletes the
+/// folder of the caller. With its caller it gives one.
+#[test]
+fn a_worker_without_its_caller_ends() {
+    use std::io::{Read, Write};
+    let _one = REPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+    let base = temp_dir("cli-orphan");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    for label in ["P", "Q", "R"] {
+        let (exit, _) = fid(script(), &["project", "create-part", "--project", "root:work/p", "--label", label]);
+        assert_eq!(exit, ExitCode::Success);
+    }
+    for gone in [false, true] {
+        let scratch = base.join(format!("fid-replay-{gone}"));
+        std::fs::create_dir(&scratch).unwrap();
+        let task = common::obj(&[
+            ("immutable", CValue::Bool(false)),
+            ("project", CValue::Str(dir.to_str().unwrap().into())),
+            ("scratch", CValue::Str(scratch.to_str().unwrap().into())),
+        ]);
+        let mut worker = std::process::Command::new(env!("CARGO_BIN_EXE_fid"))
+            .arg("replay-worker")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = worker.stdin.take();
+        let line = [fid_canon::to_canonical_bytes(&task).unwrap(), b"\n".to_vec()].concat();
+        stdin.as_mut().unwrap().write_all(&line).unwrap();
+        if gone {
+            stdin = None;
+        }
+        let mut out = Vec::new();
+        worker.stdout.take().unwrap().read_to_end(&mut out).unwrap();
+        assert_eq!(worker.wait().unwrap().success(), !gone);
+        assert_eq!(out.is_empty(), gone, "{}", String::from_utf8_lossy(&out));
+        assert_eq!(scratch.exists(), !gone);
+        drop(stdin);
+    }
 }
 
 /// REQ-CORE.RPL.EXEC.VERIFY-007: a verifier that ends without a report has checked nothing.

@@ -475,13 +475,13 @@ fn a_cloud_of_more_chunks_than_an_entry_names_replays() {
 }
 
 /// D-107, 5: an entry of a script for a command that only a person may run cannot have come about as it
-/// says. If it names another registry, the rules may have been others.
+/// says. If it names another registry or another matrix of rights, the rules may have been others.
 #[test]
 fn an_entry_that_its_principal_could_not_make_is_no_match() {
     let base = temp_dir("replay-rights");
     let dir = new_project(&base);
     points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
-    let copies = ["same", "script", "older"].map(|name| {
+    let copies = ["same", "script", "older", "matrix"].map(|name| {
         std::fs::create_dir(base.join(name)).unwrap();
         let copy = base.join(name).join("p");
         copy_dir(&dir, &copy);
@@ -502,7 +502,14 @@ fn an_entry_that_its_principal_could_not_make_is_no_match() {
     append_as(&copies[0], "main", &like, record, PrincipalKind::Human, now, |_| {});
     append_as(&copies[1], "main", &like, record, PrincipalKind::Script, now, |_| {});
     append_as(&copies[2], "main", &like, record, PrincipalKind::Script, other, |_| {});
-    for (name, outcome) in [("same", "IDENTICAL"), ("script", "DIVERGENT"), ("older", "NOT_REPLAYABLE")] {
+    let mut matrix = record.cloned().unwrap();
+    let CValue::Obj(fields) = &mut matrix else { panic!() };
+    let Some(CValue::Obj(context)) = fields.get_mut("context") else { panic!() };
+    assert!(context.insert("policy".to_string(), s("other")).is_some());
+    append_as(&copies[3], "main", &like, Some(&matrix), PrincipalKind::Script, now, |_| {});
+    let cases =
+        [("same", "IDENTICAL"), ("script", "DIVERGENT"), ("older", "NOT_REPLAYABLE"), ("matrix", "NOT_REPLAYABLE")];
+    for (name, outcome) in cases {
         let report = replay(&mut open(&base.join(name), OpenMode::Read), &[]);
         let item = list(&report, "entries").last().unwrap();
         assert_eq!(at(item, &["outcome"]), outcome, "{name}: {report:?}");
@@ -536,5 +543,76 @@ fn work_that_ends_on_another_branch_is_named() {
     // Who names the branch or an end asks for that part only.
     for params in [vec![("branch", s("main"))], vec![("to_seq", s("2"))]] {
         assert_eq!(at(&replay(&mut t, &params), &["aggregate"]), "IDENTICAL");
+    }
+}
+
+/// REQ-009: a command that runs again writes the same blobs, so a match also needs those of the project.
+/// Each blob that an entry names is lost once and changed once.
+#[test]
+fn a_blob_that_the_project_has_lost_is_no_match() {
+    let base = temp_dir("replay-blobs");
+    let dir = new_project(&base);
+    {
+        let mut t = open(&base, OpenMode::Write);
+        let ring = points(&mut t, "ring", &ring(0.0));
+        let p = [("to", s("chunked")), ("element", s(&ring)), ("max_chunk_points", CValue::Num(8.0))];
+        made(&mut t, "geo.convert_chunks@1", &p);
+    }
+    let blobs: Vec<std::path::PathBuf> = {
+        let store = fid_store::Store::open(&dir, OpenMode::Read).unwrap();
+        let sql = "SELECT DISTINCT digest FROM entry_blobs WHERE role <> 'payload'";
+        let digests: Vec<String> =
+            store.read(|c| c.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()).unwrap();
+        digests.iter().map(|d| store.blobs().path_of(&fid_types::Digest::parse(d).unwrap())).collect()
+    };
+    assert!(blobs.len() > 3, "{blobs:?}");
+    let aggregate = || at(&replay(&mut open(&base, OpenMode::Read), &[]), &["aggregate"]);
+    assert_eq!(aggregate(), "IDENTICAL");
+    for blob in blobs {
+        let whole = std::fs::read(&blob).unwrap();
+        std::fs::remove_file(&blob).unwrap();
+        let report = replay(&mut open(&base, OpenMode::Read), &[]);
+        assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+        let item = list(&report, "entries").last().unwrap();
+        assert!(at(item, &["reason"]).contains("a blob that the entry names cannot be read"), "{item:?}");
+        let mut other = whole.clone();
+        *other.last_mut().unwrap() ^= 1;
+        std::fs::write(&blob, other).unwrap();
+        assert_eq!(aggregate(), "NOT_REPLAYABLE");
+        std::fs::write(&blob, whole).unwrap();
+    }
+    assert_eq!(aggregate(), "IDENTICAL");
+}
+
+/// REQ-009: a last entry whose row names another stream is not left out silently, whatever was asked for.
+#[test]
+fn an_entry_in_another_stream_is_named() {
+    let base = temp_dir("replay-stream");
+    let dir = new_project(&base);
+    points(&mut open(&base, OpenMode::Write), "a", &ring(0.0));
+    points(&mut open(&base, OpenMode::Write), "b", &ring(0.1));
+    {
+        let (location, lock) = fid_store::ProjectLocation::open(&dir, OpenMode::Write).unwrap();
+        let db = fid_store::schema::open_write(&location, &lock.unwrap()).unwrap();
+        let sql = "UPDATE entries SET stream = 'other' WHERE seq = (SELECT max(seq) FROM entries)";
+        // The table takes no changes, so whoever changes it takes its triggers away and puts them back.
+        let c = db.connection();
+        let find = "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'entries'";
+        let mut st = c.prepare(find).unwrap();
+        let triggers: Vec<(String, String)> =
+            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        for (name, _) in &triggers {
+            c.execute_batch(&format!("DROP TRIGGER {name}")).unwrap();
+        }
+        assert_eq!(c.execute(sql, []).unwrap(), 1);
+        for (_, create) in &triggers {
+            c.execute_batch(create).unwrap();
+        }
+    }
+    for params in [vec![], vec![("branch", s("main"))]] {
+        let report = replay(&mut open(&base, OpenMode::Read), &params);
+        assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+        let [hidden] = list(&report, "other_branches") else { panic!("{report:?}") };
+        assert_eq!(at(hidden, &["kind"]), "command in the stream other");
     }
 }
