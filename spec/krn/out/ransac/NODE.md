@@ -17,7 +17,8 @@ determinism: D2
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-16
+built_in: [fid-filter]
+updated: 2026-12-22
 ---
 
 # KRN.OUT.RANSAC: Seeded RANSAC consensus policy
@@ -66,7 +67,7 @@ Random sample consensus for heavily contaminated data: repeatedly fit a minimal 
 
 ## Open questions
 
-- **Built, not flagged (2026-12-22).** `fid-filter` module `ransac`, reached through `fit.reject_outliers@1`. AC-1, AC-3 and AC-4 have passing tests (`tests/ransac.rs`), and the masks are the same on x86-64, emulated ARM64 and wasm32. The wasm32 run used the WASI of Node.js and not wasmtime, which AC-2 names.
+- **Built (2026-12-22).** `fid-filter` module `ransac`, reached through `fit.reject_outliers@1`. All four criteria have passing tests in `tests/ransac.rs`: the sets are those of an independent model, and their digests (AC-2) were worked out from the fixture with Python. Both were met on Linux x86-64, on ARM64 under emulation (QEMU) and on wasm32 under wasmtime 52. No ARM64 machine was used.
 
 ## Children
 
