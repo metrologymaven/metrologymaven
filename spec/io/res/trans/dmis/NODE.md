@@ -46,11 +46,12 @@ updated: 2026-12-22
 - **REQ-IO.RES.TRANS.DMIS-003** Each result shall link to the characteristic whose ID or name is the DMIS label; if none matches and `create_missing` is false, then the import shall fail with `characteristic_not_found` as the other results imports do.
 - **REQ-IO.RES.TRANS.DMIS-004** Each result shall carry the evaluation basis `RESULTS_ONLY`: the file does not say which feature a result is about.
 - **REQ-IO.RES.TRANS.DMIS-005** The import shall follow the import envelope: one journal event on success, nothing on failure, `dry_run` supported.
-- **REQ-IO.RES.TRANS.DMIS-006** The number of each result shall stay as written, with the unit in force at its statement; the unit words of DMIS shall be written as the unit symbols of the program, and any other word unchanged.
+- **REQ-IO.RES.TRANS.DMIS-006** The number of each result shall stay as written, except that a missing zero before or after the point is added, with the unit in force at its statement; the unit words of DMIS shall be written as the unit symbols of the program, and any other word unchanged.
 - **REQ-IO.RES.TRANS.DMIS-007** If the file has a result for a size, a distance, an angle between directions or a coordinate and the caller does not say whether these numbers are measured values or deviations (`sizes_are`), then the import shall fail with `sizes_unclear` and show one such line with its limits and both readings in words.
-- **REQ-IO.RES.TRANS.DMIS-008** Where these numbers are deviations, the limits of the tolerance shall be the limits of the result and its nominal shall be 0; where they are measured values, the result shall have no limits, and the answer shall say how many results lack them.
-- **REQ-IO.RES.TRANS.DMIS-009** If the numbers are said to be deviations and one lies outside its limits with `INTOL` or inside them with `OUTOL`, or if they are said to be measured values and the number of a size or distance is not positive, or is flagged `INTOL` and no larger than limits that lie on both sides of zero, then the import shall fail with `sizes_contradicted` and show the line.
+- **REQ-IO.RES.TRANS.DMIS-008** Limits that lie around 0 shall be the limits of a deviation, with nominal 0; limits that are far from 0 compared with their distance shall be the limits of a measured value. In every other case the result shall have no limits, and the answer shall say how many results lack them.
+- **REQ-IO.RES.TRANS.DMIS-009** If a number lies outside its limits with `INTOL` or inside them with `OUTOL`, by more than half of its last digit, or if a diameter, radius or width that is said to be measured is not positive, or is flagged `INTOL` and no larger than limits on both sides of zero, then the import shall fail with `sizes_contradicted` and show the line. A distance or coordinate may be zero or negative.
 - **REQ-IO.RES.TRANS.DMIS-010** The upper limit of a result for the width of a zone shall be the one number of its tolerance in the same file and unit, unless a material condition enlarges the zone.
+- **REQ-IO.RES.TRANS.DMIS-013** If one label stands for results of different kinds, directions or preceding features, then the answer shall name the label and what it stands for (`label_repeated`).
 - **REQ-IO.RES.TRANS.DMIS-012** If a `UNITS` statement is not understood, then the values after it shall have no unit, the answer shall say so, and an import with a given unit shall fail with `units_not_understood`.
 - **REQ-IO.RES.TRANS.DMIS-011** The answer shall name which reading of the sizes was used, each result that was left out with its line, and the statements that were not read by their kind, number and first line.
 
@@ -83,6 +84,8 @@ updated: 2026-12-22
 
 ## Open questions
 
+- One `sizes_are` holds for the whole file. A file that has angles as values and diameters as deviations cannot be imported correctly; the answer counts the results of each kind so that it can be seen.
+- An entry of the journal holds about 4,000 results, so a file with more has to be split.
 - The grammar and the meaning of the numbers rest on public sources only. No file of a real CMM has been read. `[unverified]`
 - The part that was measured is named by statements that the grammar does not know; the results have no part number.
 
