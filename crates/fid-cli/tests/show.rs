@@ -47,6 +47,30 @@ fn a_list_is_a_table() {
     assert_eq!(shown(&computed("[]"), 80, false, None), "Nothing found.\n");
 }
 
+/// AC-9: a name that two entries have does not tell them apart, so these have their ID.
+#[test]
+fn entries_of_one_name_have_their_id() {
+    let env = computed(&format!(
+        r#"[{{"id":"{ONE}","name":"Top","state":"a"}},{{"id":"{TWO}","name":"Top","state":"b"}},
+        {{"id":"{TWO}","name":"Side","state":"b"}}]"#
+    ));
+    let said = shown(&env, 100, false, None);
+    let lines: Vec<&str> = said.lines().take(4).map(str::trim_end).collect();
+    let blank = " ".repeat(36);
+    assert_eq!(
+        lines,
+        [
+            format!("Name  ID{}  State", &blank[2..]),
+            format!("Top   {ONE}  a"),
+            format!("Top   {TWO}  b"),
+            format!("Side  {blank}  b")
+        ]
+    );
+    // Also where each entry is a block.
+    let narrow = shown(&env, 40, false, None);
+    assert!(narrow.contains(ONE) && narrow.matches(TWO).count() == 1, "{narrow}");
+}
+
 /// AC-10: too wide for the terminal: first without what is the same for all, then as blocks.
 #[test]
 fn a_table_fits_the_terminal() {

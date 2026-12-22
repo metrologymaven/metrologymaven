@@ -235,7 +235,7 @@ impl Show<'_> {
             !there.is_empty() && there.iter().all(|s| is_id(s) || digest(s).is_some())
         };
         let named = keys.iter().any(|k| !silent(k) && of(k).iter().any(|v| str_of(v).is_some_and(|s| !s.is_empty())));
-        let kept: Vec<&str> = keys
+        let mut kept: Vec<&str> = keys
             .iter()
             .copied()
             .filter(|k| {
@@ -243,16 +243,41 @@ impl Show<'_> {
                 !silent(k) || ids || !named
             })
             .collect();
+        // Two entries of one name: only the ID tells which is which, so these have it whole.
+        let names: Vec<Option<String>> = match kept.first().filter(|k| NAMES.contains(*k)) {
+            Some(key) => rows.iter().map(|r| r.get(*key).and_then(|v| cells.text(v))).collect(),
+            None => vec![],
+        };
+        let twice = |i: usize| {
+            let name = names.get(i).and_then(Option::as_ref);
+            name.is_some_and(|name| names.iter().flatten().filter(|other| *other == name).count() > 1)
+        };
+        let id = keys.iter().copied().find(|k| *k == "id").or_else(|| keys.iter().copied().find(|k| silent(k)));
+        let id = id.filter(|k| !kept.contains(k) && of(k).iter().any(|v| str_of(v).is_some_and(is_id)));
+        let told: Vec<Obj>;
+        let mut rows = rows;
+        let with: Vec<&Obj>;
+        if let Some(id) = id.filter(|_| (0..rows.len()).any(twice)) {
+            told = (0..rows.len())
+                .zip(rows)
+                .map(|(i, r)| {
+                    r.iter().filter(|(k, _)| *k != id || twice(i)).map(|(k, v)| (k.clone(), v.clone())).collect()
+                })
+                .collect();
+            with = told.iter().collect();
+            rows = &with;
+            kept.insert(1, id);
+        }
+        let whole = Show { people: self.people, whole: true, hidden: self.hidden };
+        let cell = |key: &str, v: &CValue| if Some(key) == id { whole.cell(v) } else { cells.cell(v) };
         if !self.people.ids && keys.iter().any(|k| of(k).iter().any(|v| str_of(v).is_some_and(is_id))) {
             self.hidden.set(true);
         }
         // A text in several lines, or a list of its own, does not fit in a cell.
-        let nested = rows.iter().any(|r| kept.iter().any(|k| r.get(*k).is_some_and(|v| cells.cell(v).is_none())));
+        let nested = rows.iter().any(|r| kept.iter().any(|k| r.get(*k).is_some_and(|v| cell(k, v).is_none())));
         let mut columns: Vec<(String, Vec<String>)> = kept
             .iter()
-            .map(|k| {
-                (label(k), rows.iter().map(|r| r.get(*k).and_then(|v| cells.cell(v)).unwrap_or_default()).collect())
-            })
+            .map(|k| (label(k), rows.iter().map(|r| r.get(*k).and_then(|v| cell(k, v)).unwrap_or_default()).collect()))
             .filter(|(_, texts): &(String, Vec<String>)| texts.iter().any(|t| !t.is_empty()))
             .collect();
         // Too wide: what is the same for all is said once, below.
@@ -289,7 +314,8 @@ impl Show<'_> {
                 out.push('\n');
             }
             let row: Obj = kept.iter().filter_map(|k| Some(((*k).to_string(), (*row.get(*k)?).clone()))).collect();
-            cells.object(out, &row, indent, depth + 1);
+            // Any ID that is left in a block tells it from another one.
+            if id.is_some() { &whole } else { &cells }.object(out, &row, indent, depth + 1);
         }
     }
 
