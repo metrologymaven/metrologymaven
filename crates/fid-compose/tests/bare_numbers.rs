@@ -280,7 +280,8 @@ fn a_length_in_typed_json_has_its_unit() {
     let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     let pair = |x: &str| format!(r#"{{"measured":[0,0,0],"reference":[{x},0,0]}}"#);
     let mm = r#"{"unit":"mm","value":"1"}"#;
-    let cases: [(&[&str], &dyn Fn(&str) -> String); 6] = [
+    type Case<'a> = (&'a [&'a str], &'a dyn Fn(&str) -> String);
+    let cases: [Case; 6] = [
         (&["align", "run-point-pairs", "--pairs"], &pair),
         (&["align", "run-pick-pairs", "--pairs"], &pair),
         (&["align", "run-rps", "--points"], &|x| {
