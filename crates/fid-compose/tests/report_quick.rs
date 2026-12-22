@@ -96,6 +96,8 @@ fn a_report_and_its_files_need_no_id() {
     let files = shop.files("work");
     assert!(files.contains(&"Gehaeuse-7-2-meta.json".to_owned()), "{files:?}");
     assert!(std::fs::read(shop.0.base.join("work/Gehaeuse-7-2.pdf")).unwrap().starts_with(b"%PDF"));
+    let html = std::fs::read_to_string(shop.0.base.join("work/Gehaeuse-7-2.html")).unwrap();
+    assert!(html.contains("Gehäuse 7/2") && !html.contains("Gehäuse 7/2, Gehäuse 7/2"), "the title twice");
 
     // The file is there: nothing is replaced without a word, and the refusal has both ways on.
     let entries = shop.entries();

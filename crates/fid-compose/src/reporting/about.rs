@@ -616,7 +616,8 @@ pub(super) fn add(
 
     let title = of.map(|(_, title)| title).filter(|title| !title.trim().is_empty());
     let title = title.unwrap_or_else(|| "Measurement report".to_owned());
-    let footer = format!("{title}, {}", state.label);
+    // The name of the project is the title of a report that got none.
+    let footer = if title == state.label { title.clone() } else { format!("{title}, {}", state.label) };
     let title = blocks.text("title.heading", &title)?;
     for page in &mut pages {
         // An empty page of the report stays an empty page, and says so.
