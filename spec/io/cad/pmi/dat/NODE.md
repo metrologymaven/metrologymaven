@@ -64,7 +64,7 @@ Takes the datums of a `PmiGraph` over into the types that GDT works with: labels
 - **AC-8** Given each fault of REQ-008 in a hand-made file, then its doubt is there and the value unchanged; given an undefined reference, a feature without a datum, a target of two datums, a reference outside a system or a datum type that the reader does not model, then it is `unsupported`, never missing.
 - **AC-9** Given the parts of `fixtures/io/cad/pmi/occt/` with datums, which an independent program wrote, then datums, faces, boxes, modifiers and targets are those the case asked for, or what README.md there says the program made of them.
 - **AC-10** (error path) Given 100 datums on one feature with 1000 faces and an allowance of 1 MiB, then `limit_exceeded`.
-- **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their datums and systems are those of `fixtures/io/cad/pmi/nist/expected.txt`, which was compared with the drawings and indexes of NIST by hand.
+- **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their datums and systems are those of `fixtures/io/cad/pmi/nist/expected-datums.txt`, which was compared with the drawings and indexes of NIST by hand.
 - **AC-12** Given arbitrary bytes, then reading PMI and mapping dimensions and datums never panics.
 
 ## Design
