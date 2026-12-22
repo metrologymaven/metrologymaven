@@ -18,8 +18,7 @@ on:
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
   push:
-    # claude/mm-release: temporary, for the first Windows and macOS runs of the smoke tests.
-    branches: [main, claude/mm-release]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 permissions:
