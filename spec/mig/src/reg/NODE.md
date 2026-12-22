@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-mig, fid-xtask]
 satisfies: [REQ-MIG.SRC-001, REQ-MIG.SRC-002, REQ-MIG.SRC-005, REQ-MIG.SRC-006]
 covers: []
 depends_on: [IO.REG.DETECT, CORE.JRN.CANON]
@@ -81,7 +82,7 @@ The source register as data (`mig-sources@1`): one entry per incumbent artefact 
 
 - The registry manifest needs a format catalogue (the IO.REG.DETECT descriptor IDs, for example a top-level `formats` array of `{id}` objects) before any open format can be named here; until then `sources-check` refuses every non-native format. To be settled with CORE.REG.MAN and IO.REG.DETECT.
 
-- `fid migrate list-sources` is not built yet. `fid-cli` has no dispatch path to registry commands: it has no bus client and no registry-built command table (AUTO.SURF), and linking `fid-mig` directly is a surface side door (`lint_crate_graph`, `surface_dep fid-cli -> fid-mig -> fid-registry`). Until AUTO.SURF gives `fid` a bus dispatch, `migrate.list_sources@1` is reachable through the bus and MCP (`migrate_list_sources`) only. AC-5 and AC-6 are tested at the command (`run_list_sources`) in `crates/fid-mig/tests/src_reg.rs`; their CLI form stays open, so this leaf is not marked built.
+- **As built.** Module `src::reg` of `fid-mig`, the check in `fid-xtask`, the command wired in `fid-compose`. The command reads only the register embedded in the program, which has no entries yet. So AC-5 and AC-6 are tested on `register-ok.json` at the command function (`crates/fid-mig/tests/src_reg.rs`), and `the_migration_sources_as_typed` (`crates/fid-compose/tests/bin.rs`) shows that `fid` gives that function's result for the filter and the format as typed.
 
 - The production register's initial content (which incumbent products and export routes to list) needs a human reviewer and, per D-033's condition, counsel review before release [unverified export routes].
 
