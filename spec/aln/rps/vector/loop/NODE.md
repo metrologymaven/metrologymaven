@@ -49,7 +49,7 @@ The pure R1 entry `solve_vector_points` shared by the sheet-metal vector-point a
 - **REQ-ALN.RPS.VECTOR.LOOP-002** The solver shall then compute T_{k+1} minimising the sum of e_i(T)^2 over locked, non-excluded points, starting from T_k, by Gauss-Newton with QR steps (KRN.SOLV.NLLS).
 - **REQ-ALN.RPS.VECTOR.LOOP-003** Before each solve, if the locked-direction Jacobian at T_k has rank below 6 (singular values below 1e-9 of the largest [unverified]), then the solver shall fail with `rps_dof_mismatch` reporting lock count, rank and the excluded points.
 - **REQ-ALN.RPS.VECTOR.LOOP-004** With exactly 6 effective locks the mode shall be recorded as `exact`; with more, as `least_squares`.
-- **REQ-ALN.RPS.VECTOR.LOOP-005** The loop shall stop with `converged` when the largest absolute change of any locked deviation between iterations is below the threshold (default 1e-6 m [unverified]), or with `not_converged` at the iteration limit (default 50), recording count, reason and the per-iteration largest change.
+- **REQ-ALN.RPS.VECTOR.LOOP-005** The loop shall stop with `converged` when the largest absolute change of any locked deviation between iterations is below the threshold (default 1e-6 m, for points on a surface 1e-9 m), the excluded points are the same, and what is left is at most the threshold: with six effective locks the largest locked deviation itself, with more the estimate of ALN.BFIT.STOP REQ-007 from the changes, the change of the next solve included. It shall stop with `not_converged` at the iteration limit (default 50), recording count, reason and the per-iteration largest change, and name the points that did not settle.
 - **REQ-ALN.RPS.VECTOR.LOOP-006** Given noise-free synthetic vector points with a known transform, the converged locked deviations shall be at most 1e-9 m [unverified].
 - **REQ-ALN.RPS.VECTOR.LOOP-007** The residual report shall list every point's deviation along its nominal vector at the final pose, marking unlocked points `not_locked` and excluded points with their reason.
 - **REQ-ALN.RPS.VECTOR.LOOP-008** The solver shall be single-threaded under KNP-1 with a fixed schedule and declare class D0.
@@ -65,7 +65,7 @@ The pure R1 entry `solve_vector_points` shared by the sheet-metal vector-point a
 
 - **Registry command(s):** none; R1 library entry `solve_vector_points(points: &[VectorPoint], provider: &dyn DeviationProvider, params: &VectorParams, start: &Rigid) -> Result<VectorOutput, VectorError>`.
 - **Data structures:** `VectorPoint { name, nominal: P3, vector: UnitV3, locked: bool, source: SourceRef }`; `trait DeviationProvider { fn counterpart(&self, i, pose: &Rigid) -> Result<Counterpart, ProviderError>; }` with `Counterpart = At(q) | Excluded(reason)`; `VectorParams { threshold, max_iterations }`; `VectorOutput { pose, status, mode, iterations, history, report, diagnostics, excluded }`.
-- **Algorithm:** as REQ-001 to REQ-005; algorithm ID `align.rps.vector_points@1.0.0`.
+- **Algorithm:** as REQ-001 to REQ-005; algorithm ID `align.rps.vector_points@1.1.0`. Version 1.0.0, which looked at the last change alone, stays for the runs that are recorded with it (`VectorParams::of_version_1_0`), because a project opens such a run by solving it again.
 - **Errors:** `rps_dof_mismatch`, `nan_in_iteration`, solver errors passed through.
 - **Determinism:** D0.
 - **Performance budget:** 200 points, 50 iterations in under 10 ms with the hit provider [unverified until measured].

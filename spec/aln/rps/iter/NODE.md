@@ -35,7 +35,7 @@ The iterative 3-2-1 used when the inputs are points measured at nominal location
 
 ## Requirements
 
-- **REQ-ALN.RPS.ITER-001** When `align.run_321_iterative` runs, the system shall repeat transform, deviation re-derivation and 3-2-1 re-solve until the largest change in any locked-direction deviation is below the threshold (default 1e-6 m [unverified]) or the iteration limit (default 50) is reached.
+- **REQ-ALN.RPS.ITER-001** When `align.run_321_iterative` runs, the system shall repeat transform, deviation re-derivation and 3-2-1 re-solve until the largest change in any locked-direction deviation is below the threshold (default 1e-6 m [unverified]) and no more than that is left, or the iteration limit (default 50) is reached.
 - **REQ-ALN.RPS.ITER-002** The alignment shall record the iteration count, the stopping reason and the per-iteration largest change, and a stop by iteration limit shall give status `not_converged`.
 - **REQ-ALN.RPS.ITER-003** If a group has fewer than its minimum points (3, 2, 1), then the command shall fail with `insufficient_group_points` naming the group, and journal nothing.
 - **REQ-ALN.RPS.ITER-004** Given noise-free synthetic points with a known transform, the converged pose shall reproduce every point's nominal along its nominal direction within 1e-9 m [unverified].
@@ -57,7 +57,7 @@ The iterative 3-2-1 used when the inputs are points measured at nominal location
 
 - **Registry command:** `align.run_321_iterative@1` (W2; dry-run R1). Params: `primary`, `secondary`, `tertiary`: lists of `{ point: ElementId, nominal: Coord, direction: Vec3 }` (nominal and direction default from the point element's nominal when it has one); `threshold: Length = 1e-6 m`; `max_iterations: u32 = 50`; `parent?`. Result: `{ alignment, status, iterations, per_group_rms }`.
 - **Data structures:** none new; groups map onto `VectorPoint { locked: true, source: Hit }`.
-- **Algorithm:** validate group sizes; convert units once (journaled); map to vector points; `solve_vector_points` with the hit provider from the parent's composed pose; wrap through `ALN.MODEL.ELEM` with algorithm ID `align.rps.iterative_321@1.0.0`.
+- **Algorithm:** validate group sizes; convert units once (journaled); map to vector points; `solve_vector_points` with the hit provider from the parent's composed pose; wrap through `ALN.MODEL.ELEM` with algorithm ID `align.rps.iterative_321@1.1.0` (1.0.0 for older runs, see ALN.RPS.VECTOR.LOOP).
 - **Errors:** `insufficient_group_points{group}`, `invalid_vector`, `element_not_found`, loop errors passed through.
 - **Determinism:** D0 (fixed schedule, single-threaded loop).
 - **Performance budget:** under 2 ms for 20 points [unverified until measured].

@@ -48,6 +48,23 @@ fn register(w: &mut Workspace, i: usize) {
     w.states.insert(uid(i), ElementState::Current);
 }
 fn replay(before: &Workspace, after: &Workspace, data: &Sources) {
+    // The same call as version 1.0.0 recorded it (D-091): it opens with that rule and gives the same bytes.
+    let recorded = include_str!("../../../fixtures/aln/model/recorded/rps-66993f337.jsonl");
+    let params = |e: &[u8]| object(&load(e))["params"].clone();
+    let now = params(after.journal().last().unwrap());
+    let old: Vec<_> = recorded.lines().filter(|l| params(l.as_bytes()) == now).collect();
+    assert_eq!(old.len(), 1);
+    let mut then = before.clone();
+    then.replay_rps(old[0].as_bytes(), data).unwrap();
+    assert_eq!(then.journal().last().unwrap(), old[0].as_bytes());
+    assert!(then.model.get(&uid(200)).unwrap().algorithm().to_string().ends_with("@1.0.0"));
+    let mut registry = SolverRegistry::new();
+    then.register_rps(&mut registry, Arc::new(data.clone())).unwrap();
+    let digest = then.model.get(&uid(200)).unwrap().digest();
+    let input = then.model.get(&uid(200)).unwrap().inputs()[0].id;
+    then.model.recompute(&[input], &registry, data, &then.edges).unwrap();
+    assert_eq!(then.model.get(&uid(200)).unwrap().digest(), digest, "solved again by its own rule");
+
     let mut same = before.clone();
     same.replay_rps(after.journal().last().unwrap(), data).unwrap();
     assert_eq!(after.journal(), same.journal());
@@ -244,8 +261,23 @@ fn surface_provider_and_iteration_limit() {
         Some(BTreeMap::from([(uid(1), Arc::new(Surface { digest: Digest::from_bytes([9; 32]), frame, mesh, bvh }))]));
     let before = w.clone();
     let result = w.run_rps(VECTOR, Some(uid(200)), &params, &data, actor()).unwrap();
-    assert_eq!(object(&result)["status"], s("not_converged"));
+    let shown = object(&result);
+    assert_eq!((&shown["status"], &shown["estimated_rest_m"]), (&s("not_converged"), &V::Null));
+    assert!(matches!(&shown["advice"], V::Str(a) if a.contains("raise max_iterations")), "{:?}", shown["advice"]);
     assert_eq!(w.model.len(), 1);
+    replay(&before, &w, &data);
+    // On a surface the default leaves no more than 1e-9 m (D-091).
+    let V::Obj(mut free) = params else { panic!() };
+    free.remove("max_iterations");
+    let mut w = before.clone();
+    let result = w.run_rps(VECTOR, Some(uid(200)), &V::Obj(free), &data, actor()).unwrap();
+    let shown = object(&result);
+    assert_eq!((&shown["status"], &shown["advice"]), (&s("converged"), &V::Null));
+    assert!(num(&shown["estimated_rest_m"]) <= 1e-9 && values(&shown["unsettled"]).is_empty());
+    assert!(values(&shown["deviations"])
+        .iter()
+        .zip(values(&panel["points"]))
+        .all(|(d, p)| { object(p)["locked"] != V::Bool(true) || num(d).abs() <= 1e-9 }));
     replay(&before, &w, &data);
 }
 

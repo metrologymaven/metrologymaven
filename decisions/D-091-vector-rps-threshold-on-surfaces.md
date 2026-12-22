@@ -1,7 +1,7 @@
 ---
 id: D-091
 title: Change threshold of the vector RPS loop on surface data
-status: open
+status: accepted
 raised_by: ALN.RPS.VECTOR.SURF AC-1
 blocks: [ALN.RPS.VECTOR.SURF]
 decide_by: 2027-01-31
@@ -57,7 +57,24 @@ A line can meet another facet from solve to solve. Does the loop settle to 1e-9 
 | Panel, cells of 100 mm | 0 / 10 / 50 / 200 µm | 0 of 80 | 4 / 4 / 4 / 5 | 0.003 / 0.02 / 0.02 / 0.02 |
 | Panel, cells of 20 mm | 0 / 10 / 50 / 200 µm | 0 of 80 | 3 / 4 / 4 / 6 | 0.001 / 0.01 / 0.02 / 0.09 |
 
-All 320 runs settle. On a closed mesh the place where a line meets it moves without a jump, so a change of facet does not make the loop hop; q grows with the slope of the facets against the locked direction. The test `noisy_meshes_settle_as_well` keeps a part of this. **Not covered:** meshes with holes or steps, where the counterpart does jump. There a run can end `not_converged` at the limit, which is the right answer.
+All 320 runs settle. On a closed mesh the place where a line meets it moves without a jump, so a change of facet does not make the loop hop; q grows with the slope of the facets against the locked direction. The test `noisy_meshes_settle_as_well` keeps a part of this. Where the mesh has a hole or a step, the counterpart does jump; see the next section.
+
+## Holes and steps next to a lock
+
+Measured with the rule below, threshold 1e-9 m, limit 50, 20 µm of noise. The edge of a hole or a step is moved across the first lock from -1.5 to 1.5 mm in 121 places, with 3 seeds each: 363 runs per cell. The number is the most solves that a run took.
+
+| Mesh | Plain | Hole 8 mm | Hole 20 mm | Step 0.2 mm, gap / wall | Step 1 mm, gap / wall |
+|---|---|---|---|---|---|
+| Bracket, cells of 15 mm | 6 | 6 | 6 | 7 / 20 | 8 / 36 |
+| Bracket, cells of 1.9 mm | 5 | 6 | 6 | 6 / 14 | 7 / 25 |
+| Sheet 0.6 x 0.4 m, cells of 5 mm | 4 | 4 | 4 | 5 / 5 | 5 / 5 |
+| Panel, cells of 20 mm | 4 | 4 | 4, **4 runs did not settle** | 4 / 4 | 5 / 6 |
+
+10,160 of 10,164 runs settle. In the four others the lock is 0.025 to 0.05 mm from the edge of a hole. It finds the surface at one pose and loses it at the next, so the run goes back and forth. It ends `not_converged`, names this lock and says to move or unlock it. A hole smaller than the cells of the mesh is not in the mesh (the hole of 8 mm in cells of 15 and 20 mm).
+
+About half of the runs beside a hole end with that lock in the hole. It is excluded then, as before, and the seven others hold the part: `converged`, with the lock in the list `excluded`. A wall takes up to 36 solves, because on it the counterpart slides along its height.
+
+All of these meshes are made up. No scan of a real part was used.
 
 ## Options
 
@@ -81,8 +98,10 @@ The defaults are 1e-9 m when a point has a surface source and 1e-6 m for hits, w
 
 **Older projects.** A run of this command is opened by solving it again. So version 1.0.0 of the algorithm stays in the code with its rule and its default, and an event that names it is opened with it. New runs get 1.1.0.
 
-The leaf stays without `built_in` until this is decided.
-
 ## Decision
 
-_Open._
+Accepted on 2026-12-22 by the coordinating session: the third option, under the condition that meshes with holes and steps are measured before the code goes in, and that a run that does not settle ends `not_converged` with the best pose marked as such and with what would help, never with a larger threshold taken silently. The measurement is above.
+
+In the code the third rule also counts the change of the next solve, with its ratio to the last one, as D-092 does with the full step. It is calculated with the counterparts held and not taken.
+
+With six locks the rule bounds the deviations that REQ-005 speaks of. The pose can be further off than that by the condition number of the locks.

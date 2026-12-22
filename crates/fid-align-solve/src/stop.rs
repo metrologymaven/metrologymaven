@@ -590,7 +590,7 @@ pub(crate) fn larger_rest(a: Rest, b: Rest) -> Rest {
 
 /// The steps of one quantity.
 #[derive(Debug, Clone, Default)]
-struct Track {
+pub(crate) struct Track {
     floor: f64,
     /// No estimate is below twice this.
     least: f64,
@@ -605,7 +605,11 @@ struct Track {
 }
 
 impl Track {
-    fn step(&mut self, step: f64) {
+    pub(crate) fn with_floor(floor: f64) -> Track {
+        Track { floor, least: floor * PART, ..Track::default() }
+    }
+
+    pub(crate) fn step(&mut self, step: f64) {
         if self.steps.len() > RATIOS {
             self.steps.remove(0);
         }
@@ -621,7 +625,7 @@ impl Track {
         self.last = Some(step);
     }
 
-    fn restart(&mut self) {
+    pub(crate) fn restart(&mut self) {
         (self.last, self.settled) = (None, false);
         self.ratios.clear();
         self.steps.clear();
@@ -637,13 +641,13 @@ impl Track {
     }
 
     /// What is left when the next full step is `next`: that, and what the steps after it add.
-    fn rest_with(&self, next: f64) -> Option<f64> {
+    pub(crate) fn rest_with(&self, next: f64) -> Option<f64> {
         let mut then = self.clone();
         then.step(next);
         Some(REST_SAFETY * next + then.rest()?)
     }
 
-    fn rest(&self) -> Option<f64> {
+    pub(crate) fn rest(&self) -> Option<f64> {
         let step = self.last?;
         let mut newest = self.steps.iter().rev().map(|s| larger(*s, self.least));
         let now = newest.next()?;
@@ -701,7 +705,7 @@ impl StopMonitor {
             ..criteria
         };
         let f0 = check_value(0, "objective", start_objective, false)?;
-        let track = Track { floor: STEP_ROUNDING, least: STEP_ROUNDING * PART, ..Track::default() };
+        let track = Track::with_floor(STEP_ROUNDING);
         Ok(StopMonitor {
             translation: track.clone(),
             rotation: track,

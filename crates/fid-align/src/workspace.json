@@ -378,7 +378,7 @@
     "id": "align.run_321_iterative",
     "major": 1,
     "title": "Solve an iterative 3-2-1 alignment",
-    "description": "Solve an iterative 3-2-1 alignment. Stop when the largest change in locked deviation is below threshold (default 0.000001 m), with a stable exclusion set. At the limit (default 50) retain the last pose as not_converged.",
+    "description": "Solve an iterative 3-2-1 alignment. Converged when the largest change in locked deviation is below threshold and no more than that is left, with a stable exclusion set. The default is 0.000001 m, and 0.000000001 m with points on a surface. At the limit (default 50) retain the last pose as not_converged.",
     "params_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -447,6 +447,28 @@
         "stop_reason": {
           "type": "string"
         },
+        "estimated_rest_m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "x-quantity": "length",
+          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily."
+        },
+        "unsettled": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "The locked points, by index, that kept the run from settling."
+        },
+        "advice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What would help a run that did not converge."
+        },
         "transform": {
           "type": "object",
           "description": "Relative to the parent alignment, or to the root without one."
@@ -526,7 +548,7 @@
       "ProjectOperation"
     ],
     "algorithms": [
-      "align.rps.iterative_321@1.0.0"
+      "align.rps.iterative_321@1.1.0"
     ],
     "exposure": [
       "cli",
@@ -545,7 +567,7 @@
     "id": "align.run_rps_vector",
     "major": 1,
     "title": "Align by locked vector points",
-    "description": "Align by locked vector points. Stop when the largest change in locked deviation is below threshold (default 0.000001 m), with a stable exclusion set. At the limit (default 50) retain the last pose as not_converged.",
+    "description": "Align by locked vector points. Converged when the largest change in locked deviation is below threshold and no more than that is left, with a stable exclusion set. The default is 0.000001 m, and 0.000000001 m with points on a surface. At the limit (default 50) retain the last pose as not_converged.",
     "params_schema": {
       "type": "object",
       "additionalProperties": false,
@@ -604,6 +626,28 @@
         "stop_reason": {
           "type": "string"
         },
+        "estimated_rest_m": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "x-quantity": "length",
+          "description": "What is left of the locked deviations, metres. With six locks the largest deviation itself; with more it is estimated from how the changes shrink, not a proven bound, and null when they do not shrink steadily."
+        },
+        "unsettled": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "The locked points, by index, that kept the run from settling."
+        },
+        "advice": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "What would help a run that did not converge."
+        },
         "transform": {
           "type": "object",
           "description": "Relative to the parent alignment, or to the root without one."
@@ -683,7 +727,7 @@
       "ProjectOperation"
     ],
     "algorithms": [
-      "align.rps.vector_points@1.0.0"
+      "align.rps.vector_points@1.1.0"
     ],
     "exposure": [
       "cli",

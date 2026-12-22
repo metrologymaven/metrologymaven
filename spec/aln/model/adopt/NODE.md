@@ -103,6 +103,7 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
   - Of a definition only the parameters count (REQ-008), not how the alignment it was saved from turned out or what that stood on. The block names the alignment the numbers came from, also when that is deleted. It goes when a person adopts that content or the recalled alignment.
   - Every save of a definition is its own: an agent that puts back what a person has replaced makes a proposal, although the content is one the person once saved.
   - An agent that makes another alignment active (`align.set_active@1`) chooses where a person's next comparison is made. The event names the agent, but nothing blocks. This needs a decision.
+  - No command takes back an adoption that was a mistake. This belongs with D-072, which is not decided.
   - An adoption is a W3 record, so `journal.undo@1` stops there (`released_record`). REQ-009 is for branches that come together. That case is tested on journals put together by hand, because no command merges branches yet.
   - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
   - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.

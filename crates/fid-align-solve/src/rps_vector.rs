@@ -30,8 +30,11 @@
 //! The *largest change* of state `k` is the total-order maximum of `|e_i^(k) - e_i^(k-1)|`
 //! over the locked points with a counterpart in both states (`None` when there is none). The
 //! run stops with [`VectorStatus::Converged`] at the first `k` whose largest change is below
-//! the threshold (strictly) **and** whose set of excluded locked points equals that of state
-//! `k - 1` (a changed exclusion set is never read as settled: [`VectorIteration::exclusions_changed`]);
+//! the threshold (strictly), whose set of excluded locked points equals that of state
+//! `k - 1` (a changed exclusion set is never read as settled: [`VectorIteration::exclusions_changed`])
+//! **and** where no more than the threshold is left ([`VectorOutput::rest`], D-091): with six
+//! effective locks the largest locked deviation itself, with more the estimate of
+//! `ALN.BFIT.STOP` from the changes and from the change that the next solve would make;
 //! otherwise with [`VectorStatus::NotConverged`] after `max_iterations` solves. The history
 //! (`ALN.QA.HIST`) has one row per solve: the objective `sum e_i^2` of state `k` over its
 //! effective locks (`red::sum_sq`), the translation increment `red::norm2(t_k - t_{k-1})` of
@@ -147,17 +150,22 @@ use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow, 
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
+use crate::stop::{Track, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 
 /// Algorithm ID of [`solve_vector_points`].
-pub const VECTOR_ALGORITHM_ID: &str = "align.rps.vector_points@1.0.0";
+pub const VECTOR_ALGORITHM_ID: &str = "align.rps.vector_points@1.1.0";
+/// The algorithm ID of a run with [`VectorParams::of_version_1_0`].
+pub const VECTOR_ALGORITHM_1_0: &str = "align.rps.vector_points@1.0.0";
 /// The determinism class of [`solve_vector_points`] (REQ-ALN.RPS.VECTOR.LOOP-008).
 pub const VECTOR_DETERMINISM: Determinism = Determinism::D0;
 /// The side-effect class of [`solve_vector_points`]: a pure read (R1).
 pub const VECTOR_SIDE_EFFECT: SideEffect = SideEffect::R1;
 /// The default change threshold, metres (REQ-005), `[unverified]`.
 pub const DEFAULT_VECTOR_THRESHOLD_M: f64 = 1e-6;
+/// The default threshold where a point lies on a surface, metres (D-091).
+pub const SURFACE_THRESHOLD_M: f64 = 1e-9;
 /// The default iteration limit (REQ-005).
 pub const DEFAULT_VECTOR_MAX_ITERATIONS: u32 = 50;
 /// The largest accepted iteration limit, so a run is bounded.
@@ -318,6 +326,8 @@ pub struct VectorParams {
     threshold_m: f64,
     max_iterations: u32,
     basis: ThresholdBasis,
+    /// The rule of version 1.0.0, which looks at the last change alone.
+    earlier: bool,
 }
 
 impl VectorParams {
@@ -326,7 +336,11 @@ impl VectorParams {
         threshold_m: DEFAULT_VECTOR_THRESHOLD_M,
         max_iterations: DEFAULT_VECTOR_MAX_ITERATIONS,
         basis: ThresholdBasis::DefaultUnverified,
+        earlier: false,
     };
+    /// The same for points on a surface, `1e-9 m`: there the counterparts slide, and a small change says less (D-091).
+    pub const SURFACE_DEFAULT: VectorParams =
+        VectorParams { threshold_m: SURFACE_THRESHOLD_M, ..VectorParams::DEFAULT };
 
     /// Caller-set values: a finite threshold above zero (`invalid_threshold`; it is checked
     /// against the resolution floor during the run) and `1..=MAX_VECTOR_ITERATIONS` iterations
@@ -338,7 +352,13 @@ impl VectorParams {
         if !(1..=MAX_VECTOR_ITERATIONS).contains(&max_iterations) {
             return Err(VectorError::InvalidMaxIterations { value: max_iterations });
         }
-        Ok(VectorParams { threshold_m, max_iterations, basis: ThresholdBasis::Caller })
+        Ok(VectorParams { threshold_m, max_iterations, basis: ThresholdBasis::Caller, earlier: false })
+    }
+
+    /// These parameters with the rule of version 1.0.0, for the runs that are recorded with it: `converged` as soon
+    /// as the last change is below the threshold.
+    pub fn of_version_1_0(self) -> VectorParams {
+        VectorParams { earlier: true, ..self }
     }
 
     /// The change threshold, metres.
@@ -673,9 +693,39 @@ pub struct VectorOutput {
     report: ResidualReport,
     diagnostics: AlignmentDiagnostics,
     provisional: Vec<VectorProvisional>,
+    rest: Option<f64>,
+    unsettled: Vec<u64>,
 }
 
 impl VectorOutput {
+    /// What is estimated to be left of the locked deviations, metres (D-091). With exactly six locks it is the largest
+    /// deviation itself. With more it is estimated from how the changes shrink, no proven bound, and `None` when they
+    /// do not shrink steadily. Always `None` for a run of version 1.0.0.
+    pub fn rest(&self) -> Option<f64> {
+        self.rest
+    }
+
+    /// The locked points that kept a run from settling: those that found or lost the surface in the last iteration, or
+    /// if there are none those that changed by the threshold or more, ascending. Empty for a converged run.
+    pub fn unsettled(&self) -> &[u64] {
+        &self.unsettled
+    }
+
+    /// What would help a run that did not converge.
+    pub fn advice(&self) -> Option<&'static str> {
+        if self.status == VectorStatus::Converged {
+            None
+        } else if self.iterations.last().is_some_and(|i| i.exclusions_changed) {
+            Some("points find and lose the surface in turn: move them away from holes and edges, or unlock them")
+        } else if self.rest.is_some() {
+            Some("the changes still shrink: raise max_iterations, or allow a larger threshold")
+        } else if self.last_iteration < 3 {
+            Some("too few solves to tell how near it is: raise max_iterations")
+        } else {
+            Some("the deviations do not settle: move the unsettled points away from steps and edges, or unlock them")
+        }
+    }
+
     /// Converged or not converged.
     pub fn status(&self) -> VectorStatus {
         self.status
@@ -715,7 +765,11 @@ impl VectorOutput {
 
     /// The algorithm ID, [`VECTOR_ALGORITHM_ID`].
     pub fn algorithm_id(&self) -> &'static str {
-        VECTOR_ALGORITHM_ID
+        if self.params.earlier {
+            VECTOR_ALGORITHM_1_0
+        } else {
+            VECTOR_ALGORITHM_ID
+        }
     }
 
     /// The convergence history (one row per solve). Its `final_pose()` is the returned pose:
@@ -1243,6 +1297,53 @@ fn final_diagnostics(
     Ok(diag.with_history(history.clone()))
 }
 
+fn far(a: f64, b: f64) -> f64 {
+    let b = b.abs();
+    if b > a {
+        b
+    } else {
+        a
+    }
+}
+
+/// The largest change of a locked deviation by the next solve, with the counterparts held where they are. `None` when
+/// there is no such solve.
+fn next_change(
+    cs: &ConstraintSet,
+    st: &State,
+    points: &[VectorPoint],
+    iteration: u64,
+) -> Result<Option<f64>, VectorError> {
+    let lin = match inner_solve(cs, st, points, iteration) {
+        Ok((lin, _)) => lin,
+        Err(VectorError::AllocationFailed) => return Err(VectorError::AllocationFailed),
+        Err(_) => return Ok(None),
+    };
+    let to = Transform::Rigid(lin.pose());
+    let mut most = 0.0;
+    for &i in &st.active {
+        let (Some(Some(q)), Some(Some(e)), Some(p)) = (st.q.get(i), st.dev.get(i), points.get(i)) else {
+            return Err(VectorError::Internal("active index"));
+        };
+        let Ok(y) = to.apply_point(q) else { return Ok(None) };
+        most = far(most, dot3(&sub(&y, &p.nominal), &p.vector) - e);
+    }
+    Ok(Some(most).filter(|m| m.is_finite()))
+}
+
+/// The locked points that found or lost their counterpart from `a` to `b`. If there are none, those that changed by
+/// `threshold` or more: a point that comes and goes moves all others.
+fn restless(points: &[VectorPoint], a: &State, b: &State, threshold: f64) -> Vec<u64> {
+    let rows = || points.iter().zip(a.dev.iter().zip(&b.dev)).enumerate().filter(|(_, (p, _))| p.locked);
+    let flips = rows().filter(|(_, (_, (x, y)))| x.is_some() != y.is_some());
+    let flips: Vec<u64> = flips.map(|(i, _)| i as u64).collect();
+    if !flips.is_empty() {
+        return flips;
+    }
+    let far = |x: &Option<f64>, y: &Option<f64>| x.zip(*y).is_some_and(|(x, y)| (y - x).abs() >= threshold);
+    rows().filter(|(_, (_, (x, y)))| far(x, y)).map(|(i, _)| i as u64).collect()
+}
+
 // ------------------------------------------------------------------ the entry point
 
 /// The vector-point locked-direction solve (module docs; REQ-ALN.RPS.VECTOR.LOOP-001 to
@@ -1266,6 +1367,10 @@ pub fn solve_vector_points(
     statuses.push(cur.status(None, false, None));
     let mut recorder = HistoryRecorder::new();
     let mut status = VectorStatus::NotConverged;
+    let reach =
+        |st: &State| st.y.iter().flatten().chain(points.iter().map(|p| &p.nominal)).flatten().copied().fold(1.0, far);
+    let mut track = Track::with_floor(STEP_ROUNDING * reach(&cur));
+    let (mut rest, mut unsettled) = (None, Vec::new());
     for k in 1..=u64::from(params.max_iterations()) {
         let (lin, inner) = inner_solve(&cs, &cur, points, k)?;
         let (dt, dr) = increments(&cur.lin.pose(), &lin.pose(), k)?;
@@ -1285,10 +1390,40 @@ pub fn solve_vector_points(
         row.d_rotation = Some(dr);
         statuses.try_reserve(1).map_err(|_| VectorError::AllocationFailed)?;
         statuses.push(row);
-        cur = next;
-        if !changed && max_change.is_some_and(|c| c < threshold) {
-            status = VectorStatus::Converged;
-            break;
+        let before = core::mem::replace(&mut cur, next);
+        let small = !changed && max_change.is_some_and(|c| c < threshold);
+        if params.earlier {
+            if small {
+                status = VectorStatus::Converged;
+                break;
+            }
+            continue;
+        }
+        match max_change {
+            Some(change) if !changed => track.step(change),
+            // Other points hold the part now, so that the changes before say nothing.
+            _ => track.restart(),
+        }
+        rest = if cur.mode() == VectorMode::Exact {
+            // Six locks can be met, so what is left of them is left.
+            Some(cur.active.iter().filter_map(|&i| cur.dev.get(i).copied().flatten()).map(f64::abs).fold(0.0, far))
+        } else {
+            track.rest()
+        };
+        if small && rest.is_some_and(|r| r <= threshold) {
+            if cur.mode() == VectorMode::Exact {
+                status = VectorStatus::Converged;
+                break;
+            }
+            // The next solve without taking it: its change counts with its ratio to the last one.
+            rest = next_change(&cs, &cur, points, k)?.and_then(|c| track.rest_with(c));
+            if rest.is_some_and(|r| r <= threshold) {
+                status = VectorStatus::Converged;
+                break;
+            }
+        }
+        if k == u64::from(params.max_iterations()) {
+            unsettled = restless(points, &before, &cur, threshold);
         }
     }
     let stopped_by = match status {
@@ -1326,5 +1461,7 @@ pub fn solve_vector_points(
         report,
         diagnostics,
         provisional,
+        rest,
+        unsettled,
     })
 }

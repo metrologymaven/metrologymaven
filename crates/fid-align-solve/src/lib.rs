@@ -174,8 +174,9 @@ pub use rps_vector::{
     solve_vector_points, Counterpart, DeviationProvider, HitProvider, InnerSolve, PointResult, PointStatus,
     ProviderError, SourceRef, VectorError, VectorIteration, VectorMode, VectorOutput, VectorParams, VectorPoint,
     VectorProvisional, VectorStatus, DEFAULT_VECTOR_MAX_ITERATIONS, DEFAULT_VECTOR_THRESHOLD_M, INNER_NLLS,
-    MAX_POINT_NAME_BYTES, MAX_VECTOR_ITERATIONS, MAX_VECTOR_POINTS, RPS_RANK_REL, THRESHOLD_FLOOR_M, THRESHOLD_REL,
-    UNIT_VECTOR_TOL, VECTOR_ALGORITHM_ID, VECTOR_DETERMINISM, VECTOR_SIDE_EFFECT,
+    MAX_POINT_NAME_BYTES, MAX_VECTOR_ITERATIONS, MAX_VECTOR_POINTS, RPS_RANK_REL, SURFACE_THRESHOLD_M,
+    THRESHOLD_FLOOR_M, THRESHOLD_REL, UNIT_VECTOR_TOL, VECTOR_ALGORITHM_1_0, VECTOR_ALGORITHM_ID, VECTOR_DETERMINISM,
+    VECTOR_SIDE_EFFECT,
 };
 pub use stop::{
     Converged, CriterionDecl, FitStatus, Rest, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped, Verdict,

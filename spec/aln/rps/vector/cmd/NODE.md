@@ -52,7 +52,7 @@ The registry command `align.run_rps_vector@1` (PC-DMIS-style iterative alignment
 
 ## Design
 
-- **Registry command:** `align.run_rps_vector@1` (W2; dry-run R1). Params: `points: [{ name, nominal: Coord, vector: Vec3, locked: bool, source: Hit{ element } | Surface{ mesh } }]`, `threshold: Length = 1e-6 m`, `max_iterations: u32 = 50`, `search_length: Length = 5 mm`, `parent?`. Result: `{ alignment, status, mode, iterations }`.
+- **Registry command:** `align.run_rps_vector@1` (W2; dry-run R1). Params: `points: [{ name, nominal: Coord, vector: Vec3, locked: bool, source: Hit{ element } | Surface{ mesh } }]`, `threshold: Length` (1e-9 m with a point on a surface, else 1e-6 m), `max_iterations: u32 = 50`, `search_length: Length = 5 mm`, `parent?`. Result: `{ alignment, status, mode, iterations }`.
 - **Algorithm:** validate and convert; build a composite provider (hit provider for `Hit`, `SurfaceProvider` for `Surface`); call `solve_vector_points` from the parent's composed pose; wrap through `ALN.MODEL.ELEM`.
 - **Errors:** `invalid_vector`, `element_not_found`, `source_unavailable`, loop errors passed through.
 - **Determinism:** D0 (fixed schedule).

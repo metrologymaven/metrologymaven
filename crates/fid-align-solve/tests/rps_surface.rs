@@ -14,8 +14,7 @@
 //!   rules on a unit square of two triangles.
 //! - AC-4: the same run on 1, 3 and 8 threads, compared bit for bit.
 //!
-//! The build is partial: AC-1 is met only with a caller-tightened change threshold; at the
-//! loop's default threshold the gap is pinned (`ac1_gap_at_default_threshold_is_pinned`).
+//! AC-1 is met with the default for surfaces, 1e-9 m (D-091).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align_solve::{
@@ -39,7 +38,7 @@ const LOCKED_TOL: f64 = 1e-9;
 /// Pose entries and deviations against the exact construction.
 const EXACT_TOL: f64 = 1e-12;
 /// The caller-tightened change threshold of the fixture runs. The default 1e-6 m stops before
-/// AC-1's 1e-9 m on this panel (pinned in `ac1_gap_at_default_threshold_is_pinned`).
+/// AC-1's 1e-9 m on this panel (pinned in `ac1_at_the_default_for_surfaces`).
 const THRESHOLD: f64 = 1e-13;
 
 // ------------------------------------------------------------------ a small JSON reader
@@ -407,7 +406,7 @@ fn fingerprint(out: &VectorOutput) -> String {
 /// AC-1 with a caller-tightened change threshold (1e-13 m): this shows the provider and loop
 /// reach AC-1's 1e-9 m when the caller tightens the threshold. It does not meet AC-1 as
 /// written (that names no threshold, so the defaults apply: see
-/// `ac1_gap_at_default_threshold_is_pinned`).
+/// `ac1_at_the_default_for_surfaces`).
 #[test]
 fn ac1_panel_converges_with_a_tightened_threshold() {
     let p = panel();
@@ -748,37 +747,23 @@ fn provider_errors_are_attributed_to_their_point() {
     assert_eq!(last.refused(), 1);
 }
 
-/// AC-1 gap at the loop's default parameters (the build is partial): AC-1 names no change
-/// threshold, so it applies with `VectorParams::DEFAULT` (1e-6 m, REQ-ALN.RPS.VECTOR-003).
-/// On this panel the run stops `converged` after three solves (last change about 4.3e-8 m)
-/// while the counterparts are still sliding along the skin facets, and point s4's locked
-/// deviation is about -2.14e-9 m: above AC-1's 1e-9 m. This test pins that gap; the conflict
-/// between the 1e-6 m default and REQ-ALN.RPS.VECTOR-005's 1e-9 m is recorded in the Open
-/// questions of ALN.RPS.VECTOR.
+/// AC-1 with the default for surfaces (D-091). With the default for hits, 1e-6 m, more than 1e-9 m may be left, and
+/// with the rule of version 1.0.0 it was.
 #[test]
-fn ac1_gap_at_default_threshold_is_pinned() {
+fn ac1_at_the_default_for_surfaces() {
     let p = panel();
     let target = SignTarget::new(MeshTarget::new(&p.mesh, &p.bvh).unwrap()).unwrap();
     let provider =
         SurfaceProvider::new(MeasuredSource::Mesh(&target), frame(), &p.points, &SurfaceParams::DEFAULT).unwrap();
     assert_eq!(provider.provisional(), vec![SurfaceProvisional::DefaultSearchLength]);
-    let out = solve_vector_points(&p.points, &provider, &VectorParams::DEFAULT, &Rigid::IDENTITY).unwrap();
-    assert_eq!(out.status(), VectorStatus::Converged);
-    assert_eq!(out.last_iteration(), 3);
-    let last = out.iterations().last().unwrap().max_change_m.unwrap();
-    assert!((1e-8..VectorParams::DEFAULT.threshold_m()).contains(&last), "last change {last:e}");
-    let mut worst = (0usize, 0.0f64);
-    for (i, (r, q)) in out.points().iter().zip(&p.points).enumerate() {
-        if q.locked {
-            let d = r.deviation_m.unwrap().abs();
-            if d > worst.1 {
-                worst = (i, d);
-            }
-        }
-    }
-    assert_eq!(p.points[worst.0].name, "s4");
-    assert!(worst.1 > LOCKED_TOL, "AC-1 is not met at the defaults: {:e} m", worst.1);
-    assert!(worst.1 < 1e-8, "the gap is small: {:e} m", worst.1);
+    let worst = |params: &VectorParams| {
+        let out = solve_vector_points(&p.points, &provider, params, &Rigid::IDENTITY).unwrap();
+        assert_eq!(out.status(), VectorStatus::Converged);
+        let locked = out.points().iter().zip(&p.points).filter(|(_, q)| q.locked);
+        locked.map(|(r, _)| r.deviation_m.unwrap().abs()).fold(0.0, f64::max)
+    };
+    assert!(worst(&VectorParams::SURFACE_DEFAULT) <= LOCKED_TOL);
+    assert!(worst(&VectorParams::DEFAULT.of_version_1_0()) > LOCKED_TOL);
 }
 
 /// What a threshold costs and gives on the panel (the numbers of D-091): the largest locked deviation and
@@ -820,9 +805,36 @@ struct Made {
     /// Every vertex is moved by up to this much along each axis, metres, by a rule that depends on `seed`.
     noise: f64,
     seed: u64,
+    /// What is next to the first lock.
+    next: Next,
+    /// How far the first lock is moved along X, metres: across the edge of what is next to it.
+    nudge: f64,
 }
 
-const PLAIN: Made = Made { a: 0.0, b: 0.0, r: 0.0, n: 0, clamps: [(0, 0); 4], side: [0.0; 3], noise: 0.0, seed: 1 };
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    Skin,
+    /// A hole that begins at the lock and goes this far.
+    Hole(f64),
+    /// The skin beyond the lock lies this much higher, with a gap or with a wall between.
+    Step {
+        height: f64,
+        wall: bool,
+    },
+}
+
+const PLAIN: Made = Made {
+    a: 0.0,
+    b: 0.0,
+    r: 0.0,
+    n: 0,
+    clamps: [(0, 0); 4],
+    side: [0.0; 3],
+    noise: 0.0,
+    seed: 1,
+    next: Next::Skin,
+    nudge: 0.0,
+};
 
 fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
     let z = |x: f64| x * x / (2.0 * m.r);
@@ -834,11 +846,22 @@ fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
         tris.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
     };
     let low = -m.a / 2.0;
+    let grid = |d: i32| (m.n as i32 / 2 + d) as usize;
+    let (edge, middle) = (at(grid(m.clamps[0].0), m.a), at(grid(m.clamps[0].1), m.b));
     for i in 0..m.n {
         let (x0, x1, y0, y1) = (at(i, m.a), at(i + 1, m.a), at(i, m.b), at(i + 1, m.b));
+        let beyond = (x0 + x1) / 2.0 > edge;
+        let up = if let Next::Step { height, .. } = m.next { height * f64::from(u8::from(beyond)) } else { 0.0 };
         for j in 0..m.n {
             let (v0, v1) = (at(j, m.b), at(j + 1, m.b));
-            quad([[x0, v0, z(x0)], [x1, v0, z(x1)], [x1, v1, z(x1)], [x0, v1, z(x0)]]);
+            let inside = matches!(m.next, Next::Hole(far) if beyond && (x0 + x1) / 2.0 < edge + far
+                && ((v0 + v1) / 2.0 - middle).abs() < far / 2.0);
+            if !inside {
+                quad([[x0, v0, z(x0) + up], [x1, v0, z(x1) + up], [x1, v1, z(x1) + up], [x0, v1, z(x0) + up]]);
+            }
+            if matches!(m.next, Next::Step { wall: true, .. }) && beyond && (x0 - edge).abs() < 1e-9 {
+                quad([[x0, v0, z(x0)], [x0, v0, z(x0) + up], [x0, v1, z(x0) + up], [x0, v1, z(x0)]]);
+            }
         }
         quad([[x1, m.b, low], [x0, m.b, low], [x0, m.b, z(x0)], [x1, m.b, z(x1)]]);
         quad([[m.a, y0, low], [m.a, y1, low], [m.a, y1, z(m.a)], [m.a, y0, z(m.a)]]);
@@ -865,7 +888,7 @@ fn made(m: &Made) -> (Mesh, PrimitiveBvh, Vec<VectorPoint>) {
     };
     for (k, (i, j)) in m.clamps.into_iter().enumerate() {
         let index = |d: i32| (m.n as i32 / 2 + d) as usize;
-        let (x, y) = (at(index(i), m.a), at(index(j), m.b));
+        let (x, y) = (at(index(i), m.a) + if k == 0 { m.nudge } else { 0.0 }, at(index(j), m.b));
         let size = (1.0 + (x / m.r) * (x / m.r)).sqrt();
         lock(format!("s{k}"), [x, y, z(x)], [-x / m.r / size, 0.0, 1.0 / size]);
     }
@@ -970,4 +993,87 @@ fn noisy_meshes_settle_as_well() {
         }
     }
     assert!(worst.0 <= 15 && worst.1 > 0.3 && worst.1 < 0.7, "{worst:?}");
+}
+
+/// D-091 next to a hole or a step: the edge is moved across the first lock. Every run settles, or ends
+/// `not_converged` and names that lock. What it says to be left is checked against a run with a threshold a
+/// thousand times smaller.
+#[test]
+fn locks_next_to_holes_and_steps() {
+    let bracket = Made { a: 0.06, b: 0.04, r: 0.08, side: [-0.2, 0.1, 0.3], noise: 2e-5, ..PLAIN };
+    let panel = Made { a: 1.2, b: 0.7, r: 9.0, side: [0.6, 0.7, 0.8], noise: 2e-5, ..PLAIN };
+    let coarse = Made { n: 8, clamps: [(-1, -1), (1, -1), (-1, 1), (2, 1)], ..bracket };
+    let panel = Made { n: 120, clamps: [(40, -10), (50, -10), (40, 10), (50, 10)], ..panel };
+    let step = |wall| Next::Step { height: 1e-3, wall };
+    let mut cases: Vec<Made> = Vec::new();
+    for next in [Next::Hole(0.02), step(false), step(true)] {
+        cases.extend((-10..=10).map(|k| Made { next, nudge: 1.5e-4 * f64::from(k), ..coarse }));
+    }
+    // The lock finds the surface at one pose and loses it at the next.
+    for (nudge, seed) in [(2.5e-5, 1), (2.5e-5, 2), (2.5e-5, 3), (5e-5, 1), (5e-5, 2), (5e-5, 3)] {
+        cases.push(Made { next: Next::Hole(0.02), nudge, seed, ..panel });
+    }
+    let (mut open, mut lost) = (0, 0);
+    for m in &cases {
+        let (mesh, bvh, points) = made(m);
+        let target = SignTarget::new(MeshTarget::new(&mesh, &bvh).unwrap()).unwrap();
+        let source = MeasuredSource::Mesh(&target);
+        let provider = SurfaceProvider::new(source, frame(), &points, &SurfaceParams::DEFAULT).unwrap();
+        let run = |p: &VectorParams| solve_vector_points(&points, &provider, p, &Rigid::IDENTITY).unwrap();
+        let out = run(&VectorParams::SURFACE_DEFAULT);
+        lost += usize::from(!out.excluded().is_empty());
+        if out.status() != VectorStatus::Converged {
+            assert_eq!(out.unsettled(), [0], "only the lock at the edge");
+            assert!(out.final_pose().is_none() && out.advice().unwrap().contains("holes and edges"));
+            open += 1;
+            continue;
+        }
+        let tight = run(&VectorParams::new(1e-12, 200).unwrap());
+        assert_eq!((tight.status(), out.unsettled().len()), (VectorStatus::Converged, 0));
+        let pairs = out.points().iter().zip(tight.points());
+        let off = pairs.filter_map(|(a, b)| Some((a.deviation_m? - b.deviation_m?).abs())).fold(0.0, f64::max);
+        assert!(off <= out.rest().unwrap() + 1e-14 && out.rest().unwrap() <= 1e-9, "{off:e} of {:?}", out.rest());
+    }
+    assert!(open >= 1 && lost >= 5, "{open} {lost}");
+}
+
+/// Where a point lies on the surface depends on the pose, so that a solve only makes `1 - q` of the way.
+struct Sliding<'a> {
+    points: &'a [VectorPoint],
+    q: f64,
+}
+impl DeviationProvider for Sliding<'_> {
+    fn counterpart(&self, i: usize, pose: &Rigid) -> Result<Counterpart, fid_align_solve::ProviderError> {
+        let (p, to) = (&self.points[i], Transform::Rigid(*pose));
+        let y = to.apply_point(&[p.nominal[0] + 3e-4, p.nominal[1] - 2e-4, p.nominal[2] + 4e-4]).unwrap();
+        let e: f64 = (0..3).map(|k| (y[k] - p.nominal[k]) * p.vector[k]).sum();
+        let y: V3 = std::array::from_fn(|k| y[k] - self.q * e * p.vector[k]);
+        Ok(Counterpart::At(to.inverse().unwrap().apply_point(&y).unwrap()))
+    }
+}
+
+/// D-091: a small change does not mean that little is left. The rule of version 1.0.0 stopped with more than the
+/// threshold left, and runs that are recorded with it still do.
+#[test]
+fn a_sliding_surface_is_not_done_early() {
+    let (_, _, points) = made(&Made { a: 0.06, b: 0.04, r: 0.08, n: 8, side: [-0.2, 0.1, 0.3], ..PLAIN });
+    // Four locks at different places along the skin, or six locks in all.
+    let mut points = points;
+    for (p, (x, y)) in points.iter_mut().zip([(-0.03, -0.02), (0.03, -0.02), (-0.03, 0.02), (0.04, 0.03)]) {
+        p.nominal = [x, y, x * x / 0.16];
+    }
+    let six: Vec<VectorPoint> = points[..3].iter().chain(&points[4..6]).chain(&points[7..]).cloned().collect();
+    for points in [&points, &six] {
+        for q in [0.3, 0.75, 0.97] {
+            let provider = Sliding { points, q };
+            let left = |o: &VectorOutput| o.points().iter().map(|p| p.deviation_m.unwrap().abs()).fold(0.0, f64::max);
+            let params = VectorParams::new(1e-9, 1000).unwrap();
+            let out = solve_vector_points(points, &provider, &params, &Rigid::IDENTITY).unwrap();
+            assert_eq!(out.status(), VectorStatus::Converged);
+            assert!(left(&out) <= out.rest().unwrap() && out.rest().unwrap() <= 1e-9, "{q}: {:e}", left(&out));
+            let old = solve_vector_points(points, &provider, &params.of_version_1_0(), &Rigid::IDENTITY).unwrap();
+            assert_eq!((old.status(), old.rest()), (VectorStatus::Converged, None));
+            assert_eq!(left(&old) > 1e-9, q > 0.5, "{q}: {:e}", left(&old));
+        }
+    }
 }
