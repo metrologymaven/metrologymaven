@@ -94,6 +94,9 @@ fid-unc-inst = { path = "../fid-unc-inst" }
 # Unix: the real user ID through rustix 1 (safe wrappers; already in the lock with these
 # features through fid-ctrl). Windows: the SID of the process token through fid-ctrl-acl (the
 # named `unsafe` exception of D-048, layer services).
+# Scratch copies without a name of the files a program run reads. Already in the lock.
+tempfile = "3"
+
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs", "process"] }
 

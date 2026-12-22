@@ -323,11 +323,16 @@ struct RootEntry {
 #[cfg(any(test, feature = "test-hooks"))]
 type RaceHook = Box<dyn Fn() + Send + Sync>;
 
+/// Looks at a file opened for import before its reader gets it, under the handle as given, and gives
+/// it or another one in its place; an error refuses the import.
+type ReadGuard = Box<dyn Fn(&str, File) -> io::Result<File> + Send + Sync>;
+
 /// The configured roots (read-only here: configuration belongs to CORE settings) and the
 /// resolver.
 #[derive(Default)]
 pub struct RootSet {
     roots: BTreeMap<RootId, RootEntry>,
+    read_guard: Option<ReadGuard>,
     fs_calls: AtomicU64,
     #[cfg(any(test, feature = "test-hooks"))]
     race_hook: Option<RaceHook>,
@@ -354,6 +359,11 @@ impl RootSet {
     /// Adds or replaces a root.
     pub fn insert(&mut self, id: RootId, access: RootAccess, path: impl Into<PathBuf>) {
         self.roots.insert(id, RootEntry { access, path: path.into() });
+    }
+
+    /// Puts `guard` before every file that [`RootSet::resolve_import`] opens by a handle.
+    pub fn guard_reads(&mut self, guard: impl Fn(&str, File) -> io::Result<File> + Send + Sync + 'static) {
+        self.read_guard = Some(Box::new(guard));
     }
 
     /// The configured folder of the export root `id`, or `None` if there is no such root.
@@ -468,6 +478,10 @@ impl RootSet {
             Err(e) => return Err(self.open_failed(e, &canon, handle.rel.components())),
         };
         let warnings = self.check_file(&file)?;
+        let file = match &self.read_guard {
+            Some(guard) => guard(input, file).map_err(io_err)?,
+            None => file,
+        };
         Ok(ImportFile { file, root: Some(handle.root), path: rel, warnings })
     }
 

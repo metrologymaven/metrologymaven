@@ -61,7 +61,7 @@ use fid_program::stage::{
     computed_stages, is_stage_arg, unbound, Given, RecordedStage, ACTIVE, NOT_STAGE_BOUND, STAGE_READ_ONLY,
 };
 use fid_program::{Program, Uuid7};
-use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
+use fid_registry::{CommandDef, CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -193,8 +193,6 @@ struct TargetBus<'a> {
     program: String,
     elements: Own,
     stage: OwnStage,
-    /// The files the run recorded when it started, with the code of a change.
-    recorded: BTreeMap<String, (&'static str, Digest)>,
 }
 
 /// An input of the run has changed since it started.
@@ -353,25 +351,6 @@ impl TargetBus<'_> {
     }
 }
 
-impl TargetBus<'_> {
-    /// Why the step would read another file than the one the run recorded when it started: an
-    /// operator step before it can take hours. The step opens the file once more, so a change in the
-    /// moment between is not seen.
-    fn changed(&self, def: &CommandDef, args: &BTreeMap<String, CValue>) -> Option<(&'static str, String)> {
-        let reads = args.iter().filter(|(name, _)| def.fs_effect == FsEffect::ReadRoot && is_file(def, name));
-        for (param, v) in reads {
-            let CValue::Str(file) = v else { continue };
-            let Some((code, recorded)) = self.recorded.get(file) else { continue };
-            match self.bus.file_digest(self.target.principal(), def, param, file) {
-                Ok(now) if now == *recorded => {}
-                Ok(_) => return Some((*code, format!("{file} is not the file it was when the run started"))),
-                Err(why) => return Some((*code, format!("{file}: {why}"))),
-            }
-        }
-        None
-    }
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -393,13 +372,15 @@ impl StepBus for TargetBus<'_> {
             let what = format!("{id} is neither made by this run nor shared, bound or answered");
             return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
         }
-        if let Some((code, what)) = def.and_then(|def| self.changed(def, args)) {
-            return StepReply::Failed { code: code.to_owned(), detail: message(&what) };
-        }
         let mut inv = Invocation::new(step.command.clone(), sent.clone());
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
         inv.program_step = Some(ProgramStepRef { program: self.program.clone(), step: step.step.step_id.to_string() });
-        match self.target.commit(self.bus, &step.branch, &inv) {
+        let done = self.target.commit(self.bus, &step.branch, &inv);
+        // Whatever the command made of it, it did not get a file the run recorded.
+        if let Some((code, what)) = self.bus.refused_file() {
+            return StepReply::Failed { code: code.to_owned(), detail: message(&what) };
+        }
+        match done {
             Ok(CommandResult::Done { result, entry, events, .. }) => {
                 let result = result.unwrap_or(CValue::Null);
                 if entry.is_some() {
@@ -532,12 +513,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     };
     let place: BTreeMap<Uuid7, usize> =
         plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
-    let inputs = plan.record.inputs().values().map(|i| (&i.handle, i.sha256));
-    let own = inputs.chain(plan.record.step_files().iter().map(|(f, d)| (f, *d)));
-    let mut recorded: BTreeMap<_, _> = own.map(|(f, d)| (f.clone(), (INPUT_CHANGED, d))).collect();
-    recorded.extend(plan.record.shared_files().iter().map(|(f, d)| (f.clone(), (SHARED_FILE_CHANGED, *d))));
-    let mut port =
-        TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements, stage, recorded };
+    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements, stage };
     let mut last = None;
     let end = loop {
         match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {

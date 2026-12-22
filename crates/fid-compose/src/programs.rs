@@ -37,6 +37,9 @@ fn invariant(what: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
 }
 
+/// What reads one journal: its entries, the undo tree and the branch table.
+pub(crate) type JournalSources = (Arc<dyn EntrySource>, Arc<dyn UndoSource>, Arc<dyn BranchSource>);
+
 /// The project as the program commands see it.
 pub(crate) struct Host {
     entries: Arc<dyn EntrySource>,
@@ -55,10 +58,8 @@ impl Host {
     fn new(parts: &ProjectParts) -> Host {
         let (entries, undo) = (Arc::clone(&parts.entries), Arc::clone(&parts.undo));
         Host::over(
-            entries,
+            (entries, undo, Arc::clone(&parts.branches)),
             parts.seen.clone(),
-            undo,
-            Arc::clone(&parts.branches),
             &parts.free,
             Arc::clone(&parts.ids),
             parts.namespace,
@@ -68,10 +69,8 @@ impl Host {
 
     /// The host of the program commands of `branch`, over the sources of one journal.
     pub(crate) fn over(
-        entries: Arc<dyn EntrySource>,
+        (entries, undo, branches): JournalSources,
         seen: Option<Arc<Seen>>,
-        undo: Arc<dyn UndoSource>,
-        branches: Arc<dyn BranchSource>,
         free: &FreeParts,
         ids: SharedSource,
         namespace: Uuid,

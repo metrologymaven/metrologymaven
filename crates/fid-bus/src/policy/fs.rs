@@ -114,6 +114,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 use unicode_normalization::is_nfc;
 
 mod read_folder;
@@ -558,11 +559,44 @@ impl fmt::Display for RootsError {
 
 impl std::error::Error for RootsError {}
 
+/// Looks at a file that was opened for reading before anybody gets it, under the handle it was asked
+/// for by, and gives it or another one in its place; an error refuses the read.
+#[derive(Clone)]
+pub struct ReadGuard(Arc<Look>);
+
+type Look = dyn Fn(&str, File) -> std::io::Result<File> + Send + Sync;
+
+impl ReadGuard {
+    pub fn new(look: impl Fn(&str, File) -> std::io::Result<File> + Send + Sync + 'static) -> ReadGuard {
+        ReadGuard(Arc::new(look))
+    }
+
+    /// What the reader of `handle` gets for the opened `file`.
+    pub fn pass(&self, handle: &str, file: File) -> std::io::Result<File> {
+        (self.0)(handle, file)
+    }
+}
+
+impl fmt::Debug for ReadGuard {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ReadGuard")
+    }
+}
+
+impl PartialEq for ReadGuard {
+    fn eq(&self, other: &ReadGuard) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ReadGuard {}
+
 /// A read-only snapshot of the approved roots. There is no API to add or change a root; a
 /// snapshot is built only from the setting's value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Roots {
     roots: BTreeMap<RootId, Root>,
+    guard: Option<ReadGuard>,
 }
 
 impl Roots {
@@ -615,7 +649,7 @@ impl Roots {
             }
             roots.insert(id.clone(), Root { id, kind, path, extensions });
         }
-        Ok(Roots { roots })
+        Ok(Roots { roots, guard: None })
     }
 
     /// Reads [`ROOTS_KEY`] through the settings layer (CORE.STO.SET, read only), with the
@@ -635,6 +669,17 @@ impl Roots {
         let (values, warnings) = resolve_settings(&registry, sources, |d| d.key() == ROOTS_KEY);
         let value = values.into_iter().find(|r| r.key == ROOTS_KEY).ok_or_else(|| RootsError("not resolved".into()))?;
         Ok((Roots::parse_value(&value.value)?, warnings))
+    }
+
+    /// The same roots, with `guard` before every file that is read by a handle. It can only refuse
+    /// or replace what the rules here have let through.
+    pub fn guarded(&self, guard: ReadGuard) -> Roots {
+        Roots { roots: self.roots.clone(), guard: Some(guard) }
+    }
+
+    /// The guard, for a reader that opens files below these roots itself.
+    pub fn guard(&self) -> Option<&ReadGuard> {
+        self.guard.as_ref()
     }
 
     /// The root with this ID.
@@ -831,6 +876,8 @@ pub struct ResolvedPath {
     rel: PathBuf,
     root: Option<RootId>,
     access: Access,
+    /// The guard of the roots and the handle as it was asked for.
+    guard: Option<(ReadGuard, String)>,
 }
 
 impl ResolvedPath {
@@ -858,7 +905,13 @@ impl ResolvedPath {
         if self.access != Access::Read {
             return Err(invariant("open_read on a write_root path"));
         }
-        open_checked(&self.dir, &self.rel, self.root.is_some())
+        let file = open_checked(&self.dir, &self.rel, self.root.is_some())?;
+        match &self.guard {
+            Some((guard, handle)) => guard
+                .pass(handle, file)
+                .map_err(|e| BusError::Precondition(PreconditionReason::False, Detail::new(&e.to_string()))),
+            None => Ok(file),
+        }
     }
 
     /// Creates the resolved file for writing through the held root folder. It must not exist:
@@ -1197,7 +1250,9 @@ pub fn resolve(
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-    resolve_handle(handle, access, &allowed, roots)
+    let mut path = resolve_handle(handle, access, &allowed, roots)?;
+    path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
+    Ok(path)
 }
 
 /// Open a CLI input document for the bounded reader using an approved import handle.
@@ -1237,7 +1292,7 @@ fn resolve_handle(
             // The same checks the handler's open repeats: regular file, not a link or reparse
             // point, one hard link.
             drop(open_checked(&dir, &rel, true)?);
-            Ok(ResolvedPath { dir, rel, root: Some(handle.root), access })
+            Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
         }
         Access::Write => {
             let (last, folders) = segs.split_last().ok_or_else(|| bad_handle("the handle names the root itself"))?;
@@ -1256,7 +1311,7 @@ fn resolve_handle(
                     Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Ok(ResolvedPath { dir, rel, root: Some(handle.root), access })
+                    Ok(ResolvedPath { dir, rel, root: Some(handle.root), access, guard: None })
                 }
                 Err(e) => Err(io_refusal(&e)),
             }
@@ -1286,7 +1341,7 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
             check_extension(name.to_str().unwrap_or(""), allowed, None)?;
             let parent = full.parent().ok_or_else(|| bad_handle("the raw path names no file"))?;
             let dir = Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(|e| io_refusal(&e))?;
-            Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access })
+            Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
         }
         Access::Write => {
             let parent = p.parent().ok_or_else(|| bad_handle("the raw path names no file"))?;
@@ -1297,7 +1352,7 @@ fn resolve_raw(access: Access, value: &str, allowed: &BTreeSet<Ext>) -> Result<R
                     Err(policy(PolicyReason::WouldOverwrite, "the target already exists; write_root never overwrites"))
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access })
+                    Ok(ResolvedPath { dir, rel: PathBuf::from(name), root: None, access, guard: None })
                 }
                 Err(e) => Err(io_refusal(&e)),
             }

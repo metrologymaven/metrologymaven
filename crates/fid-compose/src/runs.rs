@@ -23,8 +23,8 @@
 //! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
+use crate::pins::Pins;
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
-use fid_bus::policy::fs::resolve;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -35,16 +35,14 @@ use fid_journal::GENESIS_PREV;
 use fid_program::interp::RunEvent;
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
-use fid_registry::CommandDef;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
-use fid_run::sha256_stream;
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
     RunPlan, RunRecord,
 };
-use fid_types::{CommandId, Digest};
+use fid_types::CommandId;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -61,6 +59,8 @@ struct Session<'a> {
     working: &'a Arc<LocalBus>,
     port: RefCell<&'a mut LocalPort>,
     run: RefCell<Option<(String, ForkedBus)>>,
+    /// The files the run recorded, before its steps read them.
+    pins: Arc<Pins>,
 }
 
 impl Session<'_> {
@@ -71,7 +71,7 @@ impl Session<'_> {
         } else {
             let mut run = self.run.borrow_mut();
             if run.is_none() {
-                *run = Some((branch.to_owned(), self.composition.forked_bus(self.open, branch)?));
+                *run = Some((branch.to_owned(), self.composition.forked_bus(self.open, branch, &self.pins)?));
             }
             match run.as_ref() {
                 Some((name, forked)) if name == branch => Arc::clone(&forked.bus),
@@ -103,16 +103,8 @@ impl RunBus for Session<'_> {
         runs_at(&host, forked.view()?.as_ref(), run_id)
     }
 
-    fn file_digest(
-        &self,
-        principal: &Principal,
-        def: &CommandDef,
-        param: &str,
-        handle: &str,
-    ) -> Result<Digest, String> {
-        let file = resolve(principal, def, param, handle, &self.composition.free_parts().roots);
-        let file = file.and_then(|f| f.open_read()).map_err(|e| e.detail().as_untrusted_str().to_owned())?;
-        sha256_stream(file)
+    fn refused_file(&self) -> Option<(&'static str, String)> {
+        self.pins.refused()
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
@@ -248,7 +240,8 @@ fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, Api
 fn one(place: &Place<'_>, port: &mut LocalPort, desk: &mut dyn RunDesk, record: RunRecord) -> Result<Ran, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
     let Place { composition, open, working, control } = place;
-    let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None) };
+    let pins = Arc::new(Pins::new(&record, &open.scratch()));
+    let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
     let done = steps(&session, record, &principal, control, desk);
     let back = session.attach(WORKING_BRANCH);
     let ran = done?;

@@ -29,6 +29,7 @@ mod host;
 pub mod inspection;
 mod interop;
 mod lifecycle;
+mod pins;
 pub mod presence;
 mod programs;
 mod quality;

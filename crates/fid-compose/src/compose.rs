@@ -27,6 +27,7 @@
 //! project is deterministic in content.
 
 use crate::lifecycle::{LifeParts, Open};
+use crate::pins::Pins;
 use crate::reads::Commands;
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
@@ -38,6 +39,7 @@ use fid_bus::pipeline::{
     journal_error, AppendFailure, AppendOutcome, Bus, BusEnv, BusParts, CommitHook, CommitRecord, OutputSource,
     RecordJournal, StagedFold, Watch,
 };
+use fid_bus::policy::fs::ReadGuard;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{CallParts, JournalId, LocalBus, UpgradeJournal};
 use fid_bus::principal::{Channel, JournalAppend, UpgradeClock, UpgradeContext};
@@ -614,15 +616,16 @@ impl Composition {
             ids: Arc::new(Mutex::new(SystemSource)),
             working: OnceLock::new(),
         });
-        let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, GENESIS_PREV)?;
+        let (bus, state) = self.branch_bus(&open, WORKING_BRANCH, held, at, None)?;
         // Set once, here: the cell is new.
         let _ = open.working.set(state);
         let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), open: Some(open), hold: Some(guard) };
         Ok(ComposedProject { bus, guard })
     }
 
-    /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. While
-    /// the branch has no entry of its own its head is `unborn`, the state it was created at. Every
+    /// The bus of branch `branch` of an open project, whose state is `held` at head `at`. A
+    /// run's branch has `pins`, the files it recorded, and no entry yet: until then its head is `at`, the
+    /// state it was created at. Every
     /// bus of one project shares its journal, its branch table and its upgrade journal's identity,
     /// so a port keeps its grant between them (REQ-CORE.BUS.PORT-015).
     fn branch_bus(
@@ -631,7 +634,7 @@ impl Composition {
         branch: &str,
         held: Held,
         at: Digest,
-        unborn: Digest,
+        pins: Option<&Arc<Pins>>,
     ) -> Result<(Arc<LocalBus>, Arc<ProjectState>), BusError> {
         let upgrades = open.journal.as_ref().map(|(id, journal)| {
             let ctx = UpgradeContext {
@@ -645,7 +648,7 @@ impl Composition {
             cell: Mutex::new(Cell { held, pending: 0, at }),
             journal: Arc::clone(&open.record),
             branch: branch.to_string(),
-            unborn,
+            unborn: if pins.is_some() { at } else { GENESIS_PREV },
             past: Some(Past {
                 store: Arc::clone(&open.store),
                 namespace: open.namespace,
@@ -683,6 +686,12 @@ impl Composition {
             free: FreeParts {
                 project_root: Some(Arc::new(open.root.clone())),
                 life: open.life.clone(),
+                roots: match pins.map(Arc::clone) {
+                    Some(pins) => {
+                        Arc::new(self.free.roots.guarded(ReadGuard::new(move |handle, file| pins.pass(handle, file))))
+                    }
+                    None => Arc::clone(&self.free.roots),
+                },
                 ..self.free.clone()
             },
         };
@@ -702,7 +711,12 @@ impl Composition {
 
     /// The bus of `branch`, which another branch's head was forked to and which has no entry of
     /// its own yet: the branch of a program run (`crate::runs`).
-    pub(crate) fn forked_bus(&self, open: &Arc<OpenProject>, branch: &str) -> Result<ForkedBus, BusError> {
+    pub(crate) fn forked_bus(
+        &self,
+        open: &Arc<OpenProject>,
+        branch: &str,
+        pins: &Arc<Pins>,
+    ) -> Result<ForkedBus, BusError> {
         let table = open.history.branches()?;
         let from = table.head(branch).ok_or_else(|| invariant(&format!("{branch} has no fork point")))?;
         if open.record.branch_head(branch)?.is_some() {
@@ -721,7 +735,7 @@ impl Composition {
             }
         };
         let from = Digest(from.to_bytes());
-        let (bus, state) = self.branch_bus(open, branch, held, from, from)?;
+        let (bus, state) = self.branch_bus(open, branch, held, from, Some(pins))?;
         Ok(ForkedBus { bus, state })
     }
 }
@@ -760,6 +774,11 @@ pub(crate) struct OpenProject {
 }
 
 impl OpenProject {
+    /// Where a run keeps the copies of the files it reads.
+    pub(crate) fn scratch(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+
     /// Whether the project is open for writing.
     pub(crate) fn is_writable(&self) -> bool {
         self.journal.is_some()
@@ -792,10 +811,8 @@ impl OpenProject {
     pub(crate) fn programs(&self, free: &FreeParts, branch: &str) -> crate::programs::Host {
         let history = || Arc::clone(&self.history);
         crate::programs::Host::over(
-            history(),
+            (history(), history(), history()),
             Some(Arc::clone(&self.history.folds)),
-            history(),
-            history(),
             free,
             Arc::clone(&self.ids),
             self.namespace,

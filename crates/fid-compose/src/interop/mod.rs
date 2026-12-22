@@ -94,6 +94,9 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
         };
         io.insert(RootId::new(r.id().as_str()).ok_or_else(|| bad("invalid root ID"))?, access, r.path());
     }
+    if let Some(guard) = roots.guard().cloned() {
+        io.guard_reads(move |handle, file| guard.pass(&handle.replacen("root://", "root:", 1), file));
+    }
     Ok(io)
 }
 /// Direct IO.REG uses root://id/..., while policy::fs uses root:id/....
