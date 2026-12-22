@@ -495,6 +495,22 @@ fn a_name_of_another_module_is_no_cycle() {
     }
 }
 
+/// AC-5 of KRN.NUM.PRED.SPHERE and AC-2 of KRN.NUM.PRED.ADOPT: the exact predicates have no finding, their tests
+/// included.
+#[test]
+fn the_predicates_are_clean() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fid-num");
+    let files = enumerate_files(&root, &[], &BTreeSet::new()).unwrap();
+    let mut seen = 0;
+    for file in files.iter().filter(|f| f.starts_with("src/pred/")) {
+        let f = FileRef { crate_name: "fid-num", crate_version: "0.0.1", file, crate_files: &files };
+        let out = scan_file(f, &read(&root.join(file)), &Config::default());
+        assert!(out.findings.is_empty(), "{file}: {:?}", out.findings);
+        seen += 1;
+    }
+    assert!(seen >= 7, "{seen}");
+}
+
 /// The square root of the facade is a note where the config names the facade, by its whole path or by the module; without
 /// that entry it is a finding, and so is one of the standard library in any case.
 #[test]

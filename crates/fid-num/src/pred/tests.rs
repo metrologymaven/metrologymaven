@@ -71,7 +71,7 @@ fn expansion<const N: usize>(parts: &[f64]) -> Expansion<N> {
 #[test]
 fn the_fixture() {
     let mut seen = std::collections::BTreeMap::new();
-    let text = std::fs::read_to_string(format!("{}/{FIXTURE}", fid_testkit::WORKSPACE_ROOT)).unwrap();
+    let text = fid_testkit::workspace_text(FIXTURE);
     for line in text.lines().filter(|l| !l.starts_with('#')) {
         let (op, rest) = line.split_once(' ').unwrap();
         *seen.entry(op).or_insert(0) += 1;

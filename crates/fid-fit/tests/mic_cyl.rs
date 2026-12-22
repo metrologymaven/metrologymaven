@@ -1,5 +1,10 @@
 //! `KRN.ENV.MIC.CYL`: the maximum inscribed cylinder against the planted bores of
 //! `fixtures/fit/make_mic_cyl_fixtures.py`.
+//!
+//! On wasm32 run this file with wasmtime and not with Node.js. Node 22.24 (V8) crashes with SIGSEGV after
+//! `a_fixed_direction_is_the_circle`, in about half of the runs and in all of them with `--single-threaded`: the
+//! garbage collector of V8 fails while it walks an optimised frame (`CommonFrame::IterateTurbofanOptimizedFrame`), at
+//! about 110 MB. wasmtime 52 ran the same binary five times of five.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::result_large_err)]
 
 #[path = "common/synth.rs"]
