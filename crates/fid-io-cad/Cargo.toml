@@ -1,0 +1,29 @@
+[package]
+name = "fid-io-cad"
+description = "Metrology Maven CAD import: the command import.cad_step@1 on the IO.REG import skeleton, its limits, its thread and its answer (spec node IO.CAD.STEP.CMD)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# Layer services. Only workspace crates, no third-party crate of its own.
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+# Bodies, their encoding and digest (GEO.CAD.TOPO, kernel layer).
+fid-geo-cad = { path = "../fid-geo-cad" }
+# The import skeleton, limits, roots and provenance (IO.REG).
+fid-io-reg = { path = "../fid-io-reg" }
+fid-io-step = { path = "../fid-io-step" }
+fid-registry = { path = "../fid-registry" }
+# The shape of a chunked object, so that a body above one blob has its address before it is
+# stored (CORE.STO.CAS, model layer).
+fid-store = { path = "../fid-store" }
+fid-types = { path = "../fid-types" }
+fid-uuid = { path = "../fid-uuid" }
+
+[dev-dependencies]
+fid-project = { path = "../fid-project" }
+
+[lints]
+workspace = true

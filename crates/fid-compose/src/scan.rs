@@ -1,7 +1,7 @@
 //! Scan commands on the open project's bus. The only mutable projection lives
 //! for one invocation. A losing concurrent call, a dry run or an undo cannot
 //! publish a stale handle. Imported assets come from the trusted host at open.
-use crate::{compose::invariant, inspection::align::Poses, scan_mesh, ProjectParts};
+use crate::{cad, compose::invariant, inspection::align::Poses, scan_mesh, ProjectParts};
 use fid_bus::error::{BusError, Detail, PreconditionReason};
 use fid_bus::handler::{
     CancelToken, EntityId, Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet,
@@ -9,15 +9,17 @@ use fid_bus::handler::{
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
 use fid_geo_cmd::{
+    cad_topo::load_body,
     geometry::bus::GeometryState,
     given::{points_of, POINT_SET_TYPE, POINT_SET_VALUE_KIND},
     ooc_cmds::{self, Clouds, Job, Version, BUILD_LOD, CONVERT, VERIFY},
     scan_def::{obj, text},
     valued, TreeEntry,
 };
-use fid_geo_frame::Rigid;
+use fid_geo_frame::{FrameId, Rigid};
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
+use fid_io_cad::step::BODY_TYPE;
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
@@ -147,6 +149,9 @@ impl Snapshot {
 impl Host {
     pub(crate) fn store(&self) -> &Store {
         &self.store
+    }
+    pub(crate) fn shared_store(&self) -> Arc<Store> {
+        Arc::clone(&self.store)
     }
 
     /// Last resident presentation at this exact working head. Never supply a
@@ -334,6 +339,10 @@ impl Projection<'_> {
                 bindings.insert(s.clone(), text(key.as_str()));
                 continue;
             }
+            if let Some(key) = cad::current(view, self.project.namespace, &handle)? {
+                bindings.insert(s.clone(), text(key.as_str()));
+                continue;
+            }
             let entity = EntityId::new(s)?;
             if view.entity(&entity).is_none_or(|e| e.kind != POINT_SET_TYPE) {
                 continue;
@@ -356,6 +365,13 @@ impl Projection<'_> {
                 continue;
             }
             let V::Str(key) = key else { return Err(mismatch()) };
+            if view.entity(&EntityId::new(&handle.to_string())?).is_some_and(|e| e.kind == BODY_TYPE) {
+                let object = Digest::parse(key).map_err(|_| mismatch())?;
+                let body = Box::new(cad::stored(&self.host.store, &object)?);
+                let frame = FrameRef::from_bytes(FrameId::WORLD.to_bytes());
+                self.project.elements.insert(handle, Element::Cad { body, frame });
+                continue;
+            }
             if view.entity(&EntityId::new(key)?).is_some_and(|e| e.kind == scan_mesh::VALUE_KIND) {
                 self.project.elements.insert(handle, Element::Mesh(Box::new(scan_mesh::stored(view, key)?)));
                 continue;
@@ -387,7 +403,8 @@ impl Projection<'_> {
             if self.project.elements.contains_key(&key) {
                 continue;
             }
-            let Some(TreeEntry::Geometry(entry)) = self.host.geometry.tree.get(&key) else { continue };
+            let geometry = &self.host.geometry;
+            let Some(TreeEntry::Geometry(entry)) = geometry.tree.get(&key) else { continue };
             let element = match &entry.element {
                 GeometryElement::PointCloud(cloud) => Element::Cloud(Box::new(Cloud::new(cloud.clone()))),
                 GeometryElement::PointSet(set) => {
@@ -396,7 +413,11 @@ impl Projection<'_> {
                     Element::Cloud(Box::new(Cloud::new(cloud)))
                 }
                 GeometryElement::Mesh(mesh) => Element::Mesh(Box::new(mesh.clone())),
-                GeometryElement::CadBody(_) => continue,
+                GeometryElement::CadBody(_) => {
+                    let (reference, body) = load_body(&geometry.tree, geometry.source.as_ref(), key)
+                        .map_err(|e| refused(&format!("{} {}", e.code, e.detail)))?;
+                    Element::Cad { body: Box::new(body), frame: reference.frame() }
+                }
             };
             self.project.elements.insert(key, element);
         }

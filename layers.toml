@@ -182,6 +182,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 # Shared offline corpus manifest and scratch scorer (IO.CORP.SCORE).
 "fid-io-score" = "services"
 "fid-io-step" = "services"
+# import.cad_step@1 (IO.CAD.STEP.CMD): the STEP reader on the import skeleton, its thread and its answer.
+"fid-io-cad" = "services"
 # Bounded fixed-column IGES section parser and writer (IO.CAD.IGES.SECT): needs fid-io-reg (services).
 "fid-io-iges" = "services"
 # CAD export plan (IO.CAD.EXPORT.BOUND): elements moved into the target frame and bounded; the

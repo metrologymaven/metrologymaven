@@ -26,6 +26,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::cad::IMPORT_STEP;
 use crate::lifecycle::{LifeParts, Open};
 use crate::reads::Commands;
 use crate::sources::{
@@ -136,7 +137,10 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
+    TREE_EVENTS.contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
+        || kind == IMPORT_STEP
 }
 
 /// Whether an event of this type brings a value.
@@ -154,7 +158,7 @@ pub(crate) fn invariant(detail: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(detail))
 }
 
-fn storage(e: impl fmt::Display) -> BusError {
+pub(crate) fn storage(e: impl fmt::Display) -> BusError {
     BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))
 }
 
@@ -552,6 +556,7 @@ impl Composition {
         if let Some(load) = &self.scan_loader {
             load(namespace, &mut inputs)?;
         }
+        base.source = Arc::new(crate::cad::Bodies::new(Arc::clone(&scan), Arc::clone(&base.source)));
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
@@ -929,7 +934,12 @@ impl Folded {
             add_value(&mut values, &e.event_type, &e.body)?;
         }
         for event in &self.geometry {
-            Arc::make_mut(&mut geometry).apply(event)?;
+            let geometry = Arc::make_mut(&mut geometry);
+            if event.type_id().as_str() == IMPORT_STEP {
+                crate::cad::apply(geometry, event.body())?;
+            } else {
+                geometry.apply(event)?;
+            }
         }
         distinct(&self.containers, &tree, &geometry)?;
         Ok(Held {
@@ -999,6 +1009,9 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
             } else if in_tree(kind) {
                 without_metadata(&event)?;
                 tree.push(TreeEvent::new(kind, event.body().clone()));
+                if kind == IMPORT_STEP {
+                    out.geometry.push(event);
+                }
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1015,6 +1028,7 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
     let bad = |e| invariant(&format!("element tree: {e}"));
     let mut types = ElementTypeRegistry::new();
     crate::interop::register_types(&mut types).map_err(bad)?;
+    crate::cad::register_types(&mut types).map_err(bad)?;
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
@@ -1172,6 +1186,9 @@ impl Held {
             } else if in_tree(kind) {
                 without_metadata(e)?;
                 tree.push(e.clone());
+                if kind == IMPORT_STEP {
+                    crate::cad::apply(Arc::make_mut(&mut self.geometry), e.body())?;
+                }
             } else if UNFOLDED_EVENTS.contains(&kind) {
                 return Err(unfolded(kind));
             }
@@ -1325,6 +1342,7 @@ fn state_events() -> Watch {
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
         .chain(crate::interop::IMPORTS)
+        .chain([IMPORT_STEP])
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }

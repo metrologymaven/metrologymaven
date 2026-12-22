@@ -35,6 +35,7 @@ fid-geo-cmd = { path = "../fid-geo-cmd" }
 # `device.show_devices@1` (HAL.ACQ.SESS.REG), read through
 # `fid_hal_runtime::registry::command_defs()`. Layer engine; already in the lock.
 fid-hal-runtime = { path = "../fid-hal-runtime" }
+fid-io-cad = { path = "../fid-io-cad" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-jobs = { path = "../fid-jobs" }

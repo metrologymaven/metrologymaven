@@ -22,6 +22,10 @@ pub trait BodySource {
         Ok(reference.source_digest())
     }
     fn read_blob(&self, digest: &Digest) -> Result<Vec<u8>>;
+    /// An import kept the body with this digest as the object at this address. The two differ for
+    /// a body whose encoding is longer than one blob of the store. A source that has no use for it
+    /// ignores it.
+    fn kept_as(&self, _body: Digest, _object: Digest) {}
 }
 #[cfg(not(target_family = "wasm"))]
 impl BodySource for fid_store::BlobStore {

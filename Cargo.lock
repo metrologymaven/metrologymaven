@@ -1636,6 +1636,7 @@ dependencies = [
  "fid-geo-types",
  "fid-hal-idl",
  "fid-inbox",
+ "fid-io-cad",
  "fid-io-cad-export",
  "fid-io-mesh",
  "fid-io-reg",
@@ -2218,6 +2219,21 @@ dependencies = [
  "fid-platform-core",
  "fid-types",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "fid-io-cad"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-cad",
+ "fid-io-reg",
+ "fid-io-step",
+ "fid-project",
+ "fid-registry",
+ "fid-store",
+ "fid-types",
+ "fid-uuid",
 ]
 
 [[package]]
@@ -2932,6 +2948,7 @@ dependencies = [
  "fid-geo-cmd",
  "fid-geo-types",
  "fid-hal-runtime",
+ "fid-io-cad",
  "fid-io-cad-export",
  "fid-io-mesh",
  "fid-io-reg",

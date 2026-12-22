@@ -153,6 +153,10 @@ pub fn tree_events(event_type: &str, body: &CValue, element_type: &str) -> Resul
     ])
 }
 
+fn broken(m: String) -> BusError {
+    BusError::Internal(InternalReason::InvariantViolated, Detail::new(&m))
+}
+
 /// The value of `element` in `stage`, with its digest. `bad_reference` when there is no element of
 /// this type, `precondition/false` when it has no current value there.
 pub fn current_value<'v>(
@@ -161,7 +165,20 @@ pub fn current_value<'v>(
     element_type: &str,
     stage: &Uuid,
 ) -> Result<(Digest, &'v CValue), BusError> {
-    let broken = |m: String| BusError::Internal(InternalReason::InvariantViolated, Detail::new(&m));
+    let digest = current_digest(view, element, element_type, stage)?;
+    let value = view.entity(&EntityId::new(digest.as_str())?).map(|e| e.body);
+    let value = value.ok_or_else(|| broken(format!("the project does not hold the value {digest}")))?;
+    Ok((digest, value))
+}
+
+/// The digest that `element` has in `stage`. Refuses like [`current_value`], for elements whose
+/// value is not in the state view, such as CAD bodies.
+pub fn current_digest(
+    view: &dyn StateView,
+    element: &Uuid,
+    element_type: &str,
+    stage: &Uuid,
+) -> Result<Digest, BusError> {
     let body = match view.entity(&EntityId::new(&element.to_string())?) {
         Some(e) if e.kind == element_type => e.body,
         _ => {
@@ -169,7 +186,13 @@ pub fn current_value<'v>(
             return Err(BusError::Validation(ValidationReason::BadReference, Detail::new(&m)));
         }
     };
-    let member = |v: &'v CValue, k: &str| if let CValue::Obj(o) = v { o.get(k) } else { None };
+    fn member<'v>(v: &'v CValue, k: &str) -> Option<&'v CValue> {
+        if let CValue::Obj(o) = v {
+            o.get(k)
+        } else {
+            None
+        }
+    }
     let slot = member(body, "slots").and_then(|s| member(s, &stage.to_string()));
     let slot = slot.ok_or_else(|| broken(format!("element {element} has no slot for stage {stage}")))?;
     let digest = match (member(slot, "state"), member(slot, "digest")) {
@@ -179,8 +202,5 @@ pub fn current_value<'v>(
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&m)));
         }
     };
-    let value = view.entity(&EntityId::new(digest)?).map(|e| e.body);
-    let value = value.ok_or_else(|| broken(format!("the project does not hold the value {digest}")))?;
-    let digest = Digest::parse(digest).map_err(|_| broken("a slot without a digest".to_string()))?;
-    Ok((digest, value))
+    Digest::parse(digest).map_err(|_| broken("a slot without a digest".to_string()))
 }

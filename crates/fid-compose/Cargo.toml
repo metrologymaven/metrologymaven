@@ -42,6 +42,7 @@ fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-index = { path = "../fid-geo-index" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-io-cad = { path = "../fid-io-cad" }
 fid-io-cad-export = { path = "../fid-io-cad-export" }
 fid-io-mesh = { path = "../fid-io-mesh" }
 fid-io-score = { path = "../fid-io-score" }

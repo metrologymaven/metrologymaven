@@ -28,6 +28,7 @@ use fid_geo_cmd::{
 use fid_geo_frame::FrameId;
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointSet};
+use fid_io_cad::step::BODY_TYPE;
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
 use fid_types::Digest;
@@ -124,7 +125,7 @@ impl Elements {
     /// The digest of what an element is now, `None` when it is gone from the active stage.
     pub(super) fn digest(&self, view: &dyn StateView, id: &Uuid, host: &Sources) -> Option<Digest> {
         let tree = self.tree(view).ok()?;
-        if tree.tree().element(id).is_some() {
+        if tree.tree().element(id).is_some_and(|e| e.type_id() != BODY_TYPE) {
             return current(tree.tree(), id);
         }
         host.digest_of(id).or_else(|| self.outside(view, None, id).ok().flatten().map(|(digest, _)| digest))
@@ -190,7 +191,9 @@ impl Elements {
             };
         }
         let tree = self.tree(view)?;
-        let (digest, loaded) = if let Some(element) = tree.tree().element(&id) {
+        // What a CAD body is stands in the geometry of the project, under the ID of its element.
+        let valued = tree.tree().element(&id).filter(|e| e.type_id() != BODY_TYPE);
+        let (digest, loaded) = if let Some(element) = valued {
             let digest = at.or_else(|| current(tree.tree(), &id)).ok_or_else(|| {
                 let why = format!("element {id} has no current value in the active stage");
                 BusError::Precondition(PreconditionReason::False, Detail::new(&why))

@@ -115,6 +115,8 @@ pub(crate) struct Host {
     ids: fid_project_cmd::SharedSource,
     tree: Option<TreeSnapshot>,
     pub(crate) namespace: Uuid,
+    /// Absent only when checking coverage.
+    pub(crate) store: Option<Arc<fid_store::Store>>,
     pub(crate) def: CommandDef,
     pub(crate) id: String,
 }
@@ -151,6 +153,7 @@ pub(crate) fn register(
             ids: Arc::clone(&parts.ids),
             tree: parts.tree.clone(),
             namespace: parts.namespace,
+            store: parts.scan.as_ref().map(|s| s.shared_store()),
             def: def.clone(),
             id,
         };
