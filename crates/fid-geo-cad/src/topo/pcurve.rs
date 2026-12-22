@@ -412,7 +412,7 @@ impl<'a> Surf<'a> {
 
     /// Points at which a whole line of constant `v` is one point: the poles of a sphere, the apex
     /// of a cone; each with its `(0, v)`.
-    fn poles(&self) -> Vec<([f64; DIM], [f64; 3])> {
+    pub(crate) fn poles(&self) -> Vec<([f64; DIM], [f64; 3])> {
         let vs = match self {
             Surf::A(AnalyticSurface::Sphere(_)) => vec![FRAC_PI_2, -FRAC_PI_2],
             Surf::A(AnalyticSurface::Cone(c)) => match fid_num::f::tan(c.half_angle()) {

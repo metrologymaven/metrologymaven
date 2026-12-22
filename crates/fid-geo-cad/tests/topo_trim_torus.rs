@@ -11,8 +11,8 @@ mod torus;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use fid_geo_cad::{
-    classify_uv, derive_pcurves, mesh_face, tessellate_edges, validate, EdgeTessParams, FaceFailReason, FaceIx,
-    FaceMeshParams, Sense, TrimClass, TrimIndex, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
+    classify_uv, derive_pcurves, mesh_face, tessellate_edges, validate, EdgeTessParams, FaceIx, FaceMeshParams, Sense,
+    TrimClass, TrimIndex, DEFAULT_TOL_M, DEFAULT_VALID_TOL_M,
 };
 use solids::{turns, Rng, Shape, IDENTITY, SKEW};
 use torus::{band_face, holds, torus_face, Band, Rect};
@@ -148,22 +148,21 @@ fn a_whole_torus() {
     }
 }
 
-/// A patch meshes. A face bounded by windows only is refused, because the mesher has no chart
-/// boundary to cut the torus open along; it must never return the windows as the face.
+/// The mesh covers the material and never the windows, whichever of the two the loops run round.
 #[test]
 fn the_mesher_never_returns_the_windows() {
     for rects in cases() {
-        let patch = !rects[0].hole;
         for sense in [Sense::Same, Sense::Reversed] {
             let body = torus_face(SKEW, 30.0, 10.0, sense, &rects, false).unwrap();
             let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
             let edges = tessellate_edges(&body, &pc, &EdgeTessParams::new(1e-5, 0.2).unwrap()).unwrap();
             let f = body.loops()[0].face();
-            let r = mesh_face(&body, &pc, &edges, f, &FaceMeshParams::new(1e-5).unwrap());
-            if patch {
-                assert!(r.unwrap().tris().len() > 10);
-            } else {
-                assert_eq!(r.unwrap_err().reason, FaceFailReason::CentroidNotInside { class: TrimClass::Outside });
+            let m = mesh_face(&body, &pc, &edges, f, &FaceMeshParams::new(1e-5).unwrap()).unwrap();
+            assert!(m.tris().len() > 10);
+            for t in m.tris() {
+                let uv = t.map(|v| m.verts()[v as usize].uv());
+                let c = [0, 1].map(|i| (uv[0][i] + uv[1][i] + uv[2][i]) / 3.0);
+                assert!(holds(&rects, c), "{rects:?} {sense:?} at {c:?}");
             }
         }
     }

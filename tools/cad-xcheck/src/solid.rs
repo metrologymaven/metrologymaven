@@ -503,6 +503,23 @@ fn six_volumes(t: [P3; 3]) -> f64 {
     a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
 }
 
+/// Meshes of solids with faces that no polygon of the parameter chart bounds.
+pub fn cut_open(r: &mut Report) -> Res<()> {
+    let shapes = [
+        Shape::Cut(17.0, 9.0, 0.2, 0.4),
+        Shape::Cut(17.0, -12.0, FRAC_PI_2, 0.0),
+        Shape::Cut(17.0, 0.0, FRAC_PI_2, 0.0),
+        Shape::HalfCone(9.0, 14.0),
+        Shape::Pin(5.0, 12.0, 0.3, 0.0),
+    ];
+    for shape in shapes {
+        for at in [IDENTITY, SKEW] {
+            tessellation(r, &Part { name: "part", shape, at })?;
+        }
+    }
+    Ok(())
+}
+
 pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
     let label = part.label();
     let o = part.body()?;
@@ -584,20 +601,26 @@ pub fn tessellation(r: &mut Report, part: &Part) -> Res<()> {
             }
         }
     }
-    let tag = match part.shape {
-        Shape::Cone(_, 0.0, _) => " of a pointed cone [O10]",
-        _ => "",
-    };
     if missing.is_empty() {
-        r.yes(&format!("4 our mesher meshes every face{tag}"), Who::Ours, true, || label.clone());
+        r.yes("4 our mesher meshes every face", Who::Ours, true, || label.clone());
         let open = sides.values().filter(|&&n| n != 0).count();
         r.yes("4 our face meshes close along every edge", Who::Ours, open == 0, || {
             format!("{label}: {open} open sides")
         });
-        let rel = volume / part.exact().volume - 1.0;
+        // Seeds a chord's length apart each way leave the diagonals at most two chords deep.
+        let exact = part.exact();
+        r.diff(
+            "4 our mesh encloses the volume",
+            Who::Ours,
+            (volume - exact.volume).abs() / exact.area,
+            2.0 * CHORD,
+            "mm",
+            || label.clone(),
+        );
+        let rel = volume / exact.volume - 1.0;
         r.note(format!("{label}: our mesh at chord {CHORD} mm deviates {worst:.2e} mm inside faces (no bound promised), volume off by {rel:.1e}"));
     } else {
-        r.refused(&format!("4 our mesher meshes every face{tag}"), Who::Ours, 0.0, "", || {
+        r.refused("4 our mesher meshes every face", Who::Ours, 0.0, "", || {
             format!("{label}: refused {} of {}: {missing:?}", missing.len(), faces.len())
         });
     }
