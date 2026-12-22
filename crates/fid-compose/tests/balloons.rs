@@ -174,6 +174,50 @@ fn balloons_are_carried_to_the_next_revision() {
     assert_eq!(list(&all, &["revisions"]).len(), 2);
 }
 
+/// The preview of a carry writes nothing, and the carry can follow.
+#[test]
+fn the_preview_of_a_carry_leaves_no_entry() {
+    let p = Part::new("balloons-preview");
+    let (b, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    p.lab.ok("report.add_char_balloon@1", &p.callout(&b, &sheets[0], 1000));
+    let (c, _) = p.import("carry_two_revs/rev_c.pdf", "C");
+    let entries = p.lab.entries();
+    let carry = [("from", s(&b)), ("to", s(&c))];
+    let preview = p.lab.dry("report.carry_drawing_balloon@1", &carry);
+    assert_eq!(preview.outcome, fid_surface::Outcome::DryRun, "{preview:?}");
+    assert!(preview.journal_entry_hash.is_none());
+    assert_eq!((p.lab.entries(), p.numbers(&c).len()), (entries, 0));
+    p.lab.ok("report.carry_drawing_balloon@1", &carry);
+    assert_eq!((p.lab.entries(), p.numbers(&c)), (entries + 1, vec!["1".to_owned()]));
+}
+
+/// A renumbering is one step: undo gives every balloon its old number, redo the new one.
+#[test]
+fn a_renumbering_can_be_undone_and_done_again() {
+    let p = Part::new("balloons-undo");
+    let (rev, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    let add = |x| text_at(&p.lab.ok("report.add_char_balloon@1", &p.callout(&rev, &sheets[0], x)), &["balloon", "id"]);
+    let ids = [1000, 3000, 5000].map(|x| add(x).unwrap());
+    let by_id = || {
+        let all = p.lab.ok("report.list_balloon@1", &[("drawing_rev", s(&rev))]);
+        let number = |id: &String| {
+            let of = |b: &&CValue| text_at(b, &["id"]).as_ref() == Some(id);
+            text_at(list(&all, &["balloons"]).iter().find(of).unwrap(), &["number"]).unwrap()
+        };
+        ids.each_ref().map(number)
+    };
+    let before = by_id();
+    assert_eq!(before, ["1", "2", "3"]);
+    let insert = [("drawing_rev", s(&rev)), ("mode", s("insert")), ("balloon", s(&ids[2])), ("number", s("1"))];
+    p.lab.ok("report.renumber_balloon@1", &insert);
+    let after = by_id();
+    assert_eq!(after, ["2", "3", "1"]);
+    p.lab.ok("journal.undo@1", &[]);
+    assert_eq!(by_id(), before);
+    p.lab.ok("journal.redo@1", &[]);
+    assert_eq!(by_id(), after);
+}
+
 /// A scan without a resolution has no size until somebody states it.
 #[test]
 fn a_scan_gets_its_size() {

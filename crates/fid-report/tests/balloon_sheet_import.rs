@@ -26,9 +26,9 @@ use fid_replay::ReplayOutcome;
 use fid_report::balloon::register::{BalloonRegister, RegisterSink};
 use fid_report::balloon::sheet::{
     add_drawing_balloon, command_defs, digest_bytes, execute, list_drawing_balloon, list_drawing_value, replay_exact,
-    set_size_drawing_balloon, AddDrawingParams, CasDrawingBlobs, DeterministicV7Gen, DrawingEvent, DrawingStore,
-    ImportEnv, ListDrawingParams, MemoryDrawingBlobs, RevisionId, SetSizeParams, SheetError, SheetInfo, SheetStatus,
-    SizeSpec, ADD_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
+    restore_added, set_size_drawing_balloon, AddDrawingParams, CasDrawingBlobs, DeterministicV7Gen, DrawingEvent,
+    DrawingRevId, DrawingStore, ImportEnv, ListDrawingParams, MemoryDrawingBlobs, RevisionId, SetSizeParams,
+    SheetError, SheetInfo, SheetStatus, SizeSpec, ADD_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
 };
 use fid_store::cas::BlobStore;
 
@@ -201,6 +201,51 @@ fn ac2_and_ac6_nodpi_png_needs_size_set_dpi_and_exact_replay() {
     let bad_run = replay_exact(&round_tripped, &tampered);
     assert_eq!(bad_run.outcome, ReplayOutcome::Divergent);
     assert_eq!(bad_run.first_mismatch, Some(0));
+}
+
+/// An import comes back from its event and its sheets alone: no drawing file and no stored source is there.
+/// Sheets that are not those of the import are refused, and leave the store empty.
+#[test]
+fn restore_added_needs_no_drawing_and_refuses_other_sheets() {
+    let (roots, mut blobs) = (roots_for_drawings(), MemoryDrawingBlobs::new());
+    let mut ids = DeterministicV7Gen::new(1_760_000_000_300);
+    let mut store = DrawingStore::new();
+    let mut env = ImportEnv { roots: &roots, principal: Principal::Agent, blobs: &mut blobs, ids: &mut ids };
+    let params = AddDrawingParams {
+        part_rev: part_rev_id(3),
+        file: "root://drawings/three_pages.pdf".into(),
+        drawing_number: "D-300".into(),
+        revision_label: "A".into(),
+        title: None,
+        dry_run: false,
+    };
+    let made = add_drawing_balloon(&mut store, &mut env, &params).expect("import");
+    let stored = DrawingEvent::from_value(&store.journal()[0].to_value()).expect("event");
+    let DrawingEvent::AddDrawingBalloon(add) = stored else { panic!("{stored:?}") };
+
+    let mut again = DrawingStore::new();
+    restore_added(&mut again, &add, made.sheets.clone()).expect("the sheets of the import");
+    for sheet in &made.sheets {
+        assert_eq!(again.sheet(sheet.id), Some(sheet));
+    }
+    assert_eq!(again.journal(), store.journal());
+    // The same revision a second time.
+    assert_eq!(restore_added(&mut again, &add, made.sheets.clone()), Err(ReplayOutcome::Divergent));
+
+    let mut wider = made.sheets.clone();
+    wider[1].width_cmm += 1;
+    let mut swapped = made.sheets.clone();
+    swapped.swap(0, 2);
+    let mut unready = made.sheets.clone();
+    unready[0].status = SheetStatus::NeedsSize;
+    let mut foreign = made.sheets.clone();
+    foreign[0].drawing_rev =
+        DrawingRevId::new(Uuid::from_bytes([1, 0x90, 0, 0, 0, 1, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 9])).unwrap();
+    for sheets in [wider, swapped, unready, foreign, made.sheets[..2].to_vec(), Vec::new()] {
+        let mut empty = DrawingStore::new();
+        assert_eq!(restore_added(&mut empty, &add, sheets), Err(ReplayOutcome::Divergent));
+        assert!(empty.journal().is_empty() && empty.sheet(made.sheets[0].id).is_none());
+    }
 }
 
 // ------------------------------------------------------------------ AC-3
