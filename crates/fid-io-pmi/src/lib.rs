@@ -41,7 +41,7 @@ pub const DEFAULT_MAX_ITEMS: usize = 1_000_000;
 /// Default limit on the tracked allocation of the graph and its indexes, in bytes.
 pub const DEFAULT_MAX_ALLOC_BYTES: u64 = 1 << 30;
 /// Default limit on work steps (parameters visited, index entries, closure steps).
-pub const DEFAULT_MAX_WORK: u64 = 200_000_000;
+pub const DEFAULT_MAX_WORK: u64 = 20_000_000;
 
 /// Nominal bytes charged per graph item: the item, its map entry and node share.
 pub const ITEM_COST: u64 = 512;
@@ -279,6 +279,17 @@ pub struct PmiRadius {
     pub unit: ValueUnit,
 }
 
+/// The plane of a face (REQ-IO.CAD.PMI.READ-014), for comparisons only.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PmiPlane {
+    /// A point of it.
+    pub point: [f64; 3],
+    /// Its normal, of length one.
+    pub normal: [f64; 3],
+    /// The length unit of the representation that the usage names.
+    pub unit: ValueUnit,
+}
+
 /// One graph item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PmiItem {
@@ -329,6 +340,10 @@ pub struct PmiGraph {
     pub body_contexts: BTreeSet<u64>,
     /// The radii of the faces that usages name, where the surface has one.
     pub radii: BTreeMap<u64, PmiRadius>,
+    /// The planes of the faces that usages name.
+    pub planes: BTreeMap<u64, PmiPlane>,
+    /// Unit entities that were read by their factor alone, and the contexts that assign one.
+    pub guessed_units: BTreeSet<u64>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }

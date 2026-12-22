@@ -52,8 +52,8 @@
 #944 unsupported no_geometry
 #945 unsupported no_geometry
 == nist_ftc_06_asme1_ap242-e2.stp sha256:b87afb7f25adc0d44d12e182209d50f0b085b533c0742fb8ffd58f4c87403447
-#149 DistanceBetween 0.500000000002 in deviations -0.02 in .. 0.02 in
-#150 DistanceBetween 0.56250000000225 in deviations -0.02000000000008 in .. 0.02000000000008 in
+#149 DistanceBetween 0.500000000002 in deviations -0.02 in .. 0.02 in ?differs_from_model
+#150 DistanceBetween 0.56250000000225 in deviations -0.02000000000008 in .. 0.02000000000008 in ?differs_from_model
 #151 DistanceBetween 0.309999999999999 in deviations -0.02 in .. 0.02 in
 #152 DistanceBetween 12.000000000048 in deviations -0.01000000000004 in .. 0.01000000000004 in
 #153 DistanceBetween 0.500000000002 in deviations -0.008000000000032 in .. 0.008000000000032 in
@@ -165,13 +165,13 @@
 #111 unsupported qualifier_unknown
 == nist_stc_06_asme1_ap242-e3.stp sha256:71777c28da76da0e8a667e4cbe792d5f72c09b5c56440c9744d3d50ca96ecc8d
 #8621 Diameter 0.8125 in deviations -0.02 in .. 0.02 in
-#8654 Thickness 0.5625 in deviations -0.02 in .. 0.02 in
+#8654 Thickness 0.5625 in deviations -0.02 in .. 0.02 in ?differs_from_model
 #8744 Diameter 0.25 in deviations -0.008 in .. 0.008 in
 #8765 Thickness 0.5 in deviations -0.05 in .. 0.05 in
 #8864 Diameter 0.4 in deviations -0.01 in .. 0.01 in
 #8885 Thickness 0.3125 in deviations -0.02 in .. 0.02 in
 #8982 Diameter 0.415 in deviations -0.008 in .. 0.008 in
-#9022 Thickness 0.5 in deviations -0.02 in .. 0.02 in
+#9022 Thickness 0.5 in deviations -0.02 in .. 0.02 in ?differs_from_model
 #9112 Diameter 0.5625 in deviations -0.008 in .. 0.008 in
 #9195 Radius 0.5 in deviations -0.02 in .. 0.02 in
 #9432 Radius 0.125 in deviations -0.02 in .. 0.02 in
@@ -236,8 +236,8 @@
 #171 Diameter 0.228000000000912 in deviations -0.001 in .. 0.005 in
 #172 Diameter 0.242000000000969 in deviations -0.001 in .. 0.005 in
 == nist_stc_09_asme1_ap242-e3.stp sha256:737423afcb223b87d92a4ea7646a97d8d55fb21cc24ba2fb72b952336bcf1fad
-#7689 CurveLength 0.375 in deviations -0.008 in .. 0.008 in
-#7742 CurveLength 0.25 in deviations -0.01 in .. 0.01 in
+#7689 CurveLength 0.375 in deviations -0.008 in .. 0.008 in ?curve_length_on_planes
+#7742 CurveLength 0.25 in deviations -0.01 in .. 0.01 in ?curve_length_on_planes
 #7768 Diameter 0.25 in deviations -0.008 in .. 0.008 in
 #7806 Diameter 0.25 in deviations 0.0 in .. 0.003 in
 #7830 Diameter 0.375 in deviations -0.008 in .. 0.008 in
@@ -250,7 +250,7 @@
 #8074 Diameter 0.281 in deviations -0.008 in .. 0.008 in
 #8125 CurveLength 1.5 in deviations -0.012 in .. 0.012 in
 #8178 CurveLength 1.0 in deviations -0.02 in .. 0.02 in
-#8243 CurveLength 0.14 in deviations -0.008 in .. 0.008 in
+#8243 CurveLength 0.14 in deviations -0.008 in .. 0.008 in ?curve_length_on_planes
 #8350 CurveLength 0.03 in deviations -0.01 in .. 0.01 in
 #8396 Diameter 0.234 in deviations -0.008 in .. 0.008 in
 #8431 Diameter 0.234 in deviations -0.008 in .. 0.008 in
@@ -265,13 +265,13 @@
 #296 Diameter 2.5 mm deviations -0.15 mm .. 0.15 mm
 #297 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
 #298 Diameter 6 mm deviations -0.15 mm .. 0.15 mm
-#299 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size
+#299 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size ?plane_in_round_size
 #300 Thickness 2 mm deviations -0.25 mm .. 0.25 mm
 #301 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm
 #302 Thickness 35 mm deviations -1 mm .. 1 mm
-#303 Diameter 10 mm deviations -0.25 mm .. 0.25 mm
+#303 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?plane_in_round_size
 #304 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
-#307 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size
+#307 Diameter 10 mm deviations -0.25 mm .. 0.25 mm ?face_of_other_size ?plane_in_round_size
 #308 Thickness 10 mm deviations -0.2 mm .. 0.2 mm
 #310 Diameter 3.5 mm deviations -0.2 mm .. 0.2 mm
 #311 Diameter 5.5 mm deviations -0.2 mm .. 0.2 mm

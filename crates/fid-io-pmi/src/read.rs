@@ -2,7 +2,7 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiRadius,
+    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiPlane, PmiRadius,
     PmiRelation, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
@@ -76,7 +76,13 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
         c.map_or(ValueUnit::Unresolved, |c| ValueUnit::Length(c.length_unit))
     };
     let radii = idx.radii.into_iter().map(|(f, (lexeme, c))| (f, PmiRadius { lexeme, unit: unit(c) })).collect();
-    Ok(PmiGraph { items, radii, body_contexts: idx.body_contexts, proposed_context })
+    let planes = idx.planes.into_iter().map(|(f, (point, normal, c))| (f, PmiPlane { point, normal, unit: unit(c) }));
+    let planes = planes.collect();
+    let by_factor = header.warnings.iter().filter(|w| w.code == "length_unit_by_factor").map(|w| w.entity);
+    let mut guessed_units: BTreeSet<u64> = by_factor.collect();
+    let contexts: Vec<u64> = idx.pairs.iter().filter(|(_, u)| guessed_units.contains(u)).map(|(c, _)| *c).collect();
+    guessed_units.extend(contexts);
+    Ok(PmiGraph { items, radii, planes, guessed_units, body_contexts: idx.body_contexts, proposed_context })
 }
 
 /// Allocation and work accounting.
@@ -147,14 +153,44 @@ fn is_same_feature(p: Option<&Param>) -> bool {
     matches!(p, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE)
 }
 
-/// The radius of the cylinder or sphere of a face, as spelled.
-fn radius(file: &P21File, face: u64) -> Option<&str> {
+/// The surface of a face.
+fn surface(file: &P21File, face: u64) -> Option<&Instance> {
     let face = file.data.get(&face)?;
     if !has_any(face, &["ADVANCED_FACE", "FACE_SURFACE"]) {
         return None;
     }
     let Some(Param::Ref(surface)) = attr(face, "FACE_SURFACE", 2) else { return None };
-    let surface = file.data.get(surface)?;
+    file.data.get(surface)
+}
+
+/// A point of the plane of a face, and its normal with length one.
+fn plane(file: &P21File, face: u64) -> Option<([f64; 3], [f64; 3])> {
+    let only = |i: &Instance, name: &str| i.parts.len() == 1 && has(i, name);
+    let to = |p: Option<&Param>| match p {
+        Some(Param::Ref(r)) => file.data.get(r),
+        _ => None,
+    };
+    let numbers = |i: &Instance| match attr(i, "", 1) {
+        Some(Param::List(l)) => match l.as_slice() {
+            [Param::Real(x, _), Param::Real(y, _), Param::Real(z, _)] => Some([*x, *y, *z]),
+            _ => None,
+        },
+        _ => None,
+    };
+    let surface = surface(file, face).filter(|s| only(s, "PLANE"))?;
+    let place = to(attr(surface, "", 1)).filter(|p| only(p, "AXIS2_PLACEMENT_3D"))?;
+    let point = to(attr(place, "", 1)).filter(|p| only(p, "CARTESIAN_POINT")).and_then(numbers)?;
+    let normal = match attr(place, "", 2) {
+        Some(Param::Unset) => [0.0, 0.0, 1.0],
+        axis => to(axis).filter(|p| only(p, "DIRECTION")).and_then(numbers)?,
+    };
+    let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+    (length.is_normal()).then(|| (point, normal.map(|n| n / length)))
+}
+
+/// The radius of the cylinder or sphere of a face, as spelled.
+fn radius(file: &P21File, face: u64) -> Option<&str> {
+    let surface = surface(file, face)?;
     match (surface.parts.as_slice(), attr(surface, "", 2)) {
         ([(n, _)], Some(Param::Real(_, Some(l))))
             if matches!(n.as_str(), "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE") =>
@@ -249,6 +285,9 @@ fn assigned_units(inst: &Instance) -> Option<&[Param]> {
     })
 }
 
+/// Point and normal of a plane, and the context they are given in.
+type PlaneIn = ([f64; 3], [f64; 3], Option<u64>);
+
 /// The classification of every instance and the link-entity indexes.
 struct Index {
     /// PMI items only.
@@ -268,6 +307,8 @@ struct Index {
     body_contexts: BTreeSet<u64>,
     /// Face to its radius and the context of the representation it was named in.
     radii: BTreeMap<u64, (Box<str>, Option<u64>)>,
+    /// Face to a point and the normal of its plane, and the context as for `radii`.
+    planes: BTreeMap<u64, PlaneIn>,
     /// Datum feature to the aspects that it is.
     same: BTreeMap<u64, Vec<u64>>,
     /// Datum target to its shape representations.
@@ -291,6 +332,7 @@ impl Index {
             relations: BTreeMap::new(),
             body_contexts: BTreeSet::new(),
             radii: BTreeMap::new(),
+            planes: BTreeMap::new(),
             same: BTreeMap::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
@@ -382,6 +424,11 @@ impl Index {
                     }
                     for &face in &items {
                         meter.step(1)?;
+                        if let Some((p, n)) = plane(file, face) {
+                            if idx.planes.insert(face, (p, n, context)).is_none() {
+                                meter.charge(INDEX_COST.saturating_mul(2))?;
+                            }
+                        }
                         if let Some(r) = radius(file, face).filter(|_| !idx.radii.contains_key(&face)) {
                             meter.charge(INDEX_COST.saturating_add(len64(r.len())))?;
                             idx.radii.insert(face, (Box::from(r), context));

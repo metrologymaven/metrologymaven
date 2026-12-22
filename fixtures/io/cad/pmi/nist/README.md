@@ -16,33 +16,39 @@ To repeat the test:
 
 ## Dimensions compared with what NIST drew (2026-12-22)
 
-By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the feature and specification indexes that NIST gives for them (their drawings were not looked at, except `ftc_11`). Nobody has repeated it. A callout such as `4X` counts once. "Right" has kind, value, limits and unit as drawn; that the faces are the drawn ones was not checked. "Not data" is on the drawing, but in the file at most as lines or text.
+By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the feature and specification indexes that NIST gives for them. A second agent then compared 78 of them with the drawings again and the faces of all with the text of the files through a reader of its own; what it found is worked in here. A callout such as `4X` counts once.
 
-| File | Right | Wrong | Named as unsupported | Not data in the file | Missing without a word |
-|---|---|---|---|---|---|
-| ctc_01 | 8 | 0 | 0 | 0 | 0 |
-| ctc_02 | 7 | 0 | 0 | 0 | 0 |
-| ctc_03 | 9 | 0 | 0 | 0 | 0 |
-| ctc_04 | 8 | 0 | 2 | 0 | 0 |
-| ctc_05 | 2 | 0 | 4 | 0 | 0 |
-| ftc_06 | 20 | 0 | 4 | 2 | 0 |
-| ftc_07 | 17 | 0 | 0 | 0 | 0 |
-| ftc_08 | 10 | 0 | 0 | 0 | 0 |
-| ftc_08 tg | 0 | 0 | 0 | 10 | 0 |
-| ftc_09 | 20 | 1 | 0 | 2 | 0 |
-| ftc_10 | 20 | 0 | 6 | 0 | 0 |
-| ftc_11 | 4 | 0 | 2 | 0 | 0 |
-| stc_06 | 17 | 0 | 0 | 1 | 0 |
-| stc_07 | 11 | 0 | 0 | 4 | 0 |
-| stc_08 | 7 | 0 | 0 | 0 | 0 |
-| stc_09 | 22 | 0 | 0 | 0 | 0 |
-| stc_10 | 18 | 0 | 3 | 3 | 0 |
-| Sum | 200 | 1 | 21 | 22 | 0 |
+- "Right" has kind, value, limits and unit as drawn.
+- "Wrong" is a value or a kind that the file has otherwise than the drawing.
+- "Not data" is on the drawing, but in the file at most as lines or text.
+- "Wrong faces" are dimensions, counted in one of the other columns too, that the file ties to faces they do not belong to. For the rest the faces are those that the file names; whether they are the drawn ones was looked at only for some.
 
-- **The wrong one**, `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, with the doubt `differs_from_model`, because the face it belongs to has a diameter of 8 mm. No other dimension of the 17 files has that doubt.
-- **Two with a face of another size** (`face_of_other_size`): `stc_10` #299 and #307, counterbores of 10 mm, which the file ties also to a wall of the smaller hole through them.
+| File | Right | Wrong | Named as unsupported | Not data in the file | Missing without a word | Wrong faces |
+|---|---|---|---|---|---|---|
+| ctc_01 | 8 | 0 | 0 | 0 | 0 | 0 |
+| ctc_02 | 7 | 0 | 0 | 0 | 0 | 0 |
+| ctc_03 | 9 | 0 | 0 | 0 | 0 | 0 |
+| ctc_04 | 8 | 0 | 2 | 0 | 0 | 0 |
+| ctc_05 | 2 | 0 | 4 | 0 | 0 | 0 |
+| ftc_06 | 20 | 0 | 4 | 2 | 0 | 2 |
+| ftc_07 | 17 | 0 | 0 | 0 | 0 | 0 |
+| ftc_08 | 10 | 0 | 0 | 0 | 0 | 0 |
+| ftc_08 tg | 0 | 0 | 0 | 10 | 0 | 0 |
+| ftc_09 | 20 | 1 | 0 | 2 | 0 | 0 |
+| ftc_10 | 20 | 0 | 6 | 2 | 0 | 0 |
+| ftc_11 | 4 | 0 | 2 | 0 | 0 | 0 |
+| stc_06 | 17 | 0 | 0 | 1 | 0 | 2 |
+| stc_07 | 11 | 0 | 0 | 4 | 0 | 0 |
+| stc_08 | 7 | 0 | 0 | 0 | 0 | 0 |
+| stc_09 | 15 | 7 | 0 | 0 | 0 | 0 |
+| stc_10 | 18 | 0 | 3 | 5 | 0 | 3 |
+| Sum | 193 | 8 | 21 | 26 | 0 | 7 |
+
+- **Wrong:** `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, with the doubt `differs_from_model`, because the face it belongs to has a diameter of 8 mm. The other seven are in `stc_09` (#7689, #7742, #8125, #8178, #8243, #8350, #8604): straight widths, lengths and chamfers, which the file calls curve lengths. Three of them lie on planes and have the doubt `curve_length_on_planes`; the others lie on edges and cylinders and have none.
+- **Wrong faces:** `ftc_06` #149, #150 and `stc_06` #8654, #9022 are tied to planes that are one and the same or not as far apart as the value (`differs_from_model`); `stc_10` #299, #303 and #307, counterbores of 10 mm, have a plane among their faces (`plane_in_round_size`), and the first and the last also a wall of a smaller hole (`face_of_other_size`).
+- No other dimension of the 17 files has one of these doubts.
 - **Unsupported:** features without a face or edge, mostly lines and thread curves (13, among them the basic dimensions of `ctc_05` and the reference dimensions of `ftc_06`), the fit G6 written as `'G6','hole',''` or `'G','','6'` (6), sizes with the qualifier `average` (2).
-- **Not data:** `stc_07` ties the texts of four depths to the radius of a groove; `stc_10` has the diameter and depth of the M3 threads, but their class only as text; `ftc_08` tg has no data of PMI at all, as NIST says.
+- **Not data:** `stc_07` ties the texts of four depths to the radius of a groove; `stc_10` has the diameter and depth of the M3 threads, but their class only as text; `ftc_08` tg has no data of PMI at all, as NIST says; `ftc_10` and `stc_10` have the radii 0.2 and 0.15 MAX only as text.
 - `ctc_01`, `ctc_03`: five dimensions that carry a geometric tolerance have no value in the file and none on the drawing. They are listed as untoleranced and not counted here. `ftc_09` #9192 (3.000 inch, `unsupported`) is not in the index and not counted either.
 - `ctc_03` and others write .438 as `0.438000000001753`. That is the number of the file; how many decimals to show is a remark.
 

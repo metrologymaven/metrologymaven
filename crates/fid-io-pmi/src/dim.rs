@@ -10,7 +10,9 @@
 
 use crate::names::SIZE_AND_DATUM;
 use crate::read::Meter;
-use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiValue, ValueUnit};
+use crate::{
+    PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlane, PmiValue, ValueUnit, INDEX_COST,
+};
 use fid_gdt::chars::dprof::CharId;
 use fid_gdt::chars::model::charac::{
     AngleLimits, DimensionModifiers, Item, LengthLimits, LimitsAndFits, Nominal, Target, ToleranceLimits,
@@ -25,7 +27,7 @@ use fid_geo_frame::units::{AngleUnit as FrameAngle, AuthoredQuantity, LengthUnit
 use fid_io_reg::UntrustedText;
 use fid_io_step::{AngleUnit, Ident, Param, StepLengthUnit, StepText};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The state of the tables (AGENTS.md rule 13).
 pub const INTERPRETATION: &str = "provisional";
@@ -147,10 +149,14 @@ impl Ask {
 /// What looks wrong in the file and was kept (REQ-IO.CAD.PMI.DIM-010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Doubt {
-    /// An angle above a full turn.
-    AngleOverFullTurn,
-    /// A limit is further from the nominal value than that value is large.
-    ToleranceOverValue,
+    /// An angle above a half turn, as degrees with the unit radian give.
+    AngleOverHalfTurn,
+    /// A limit is at least half as far from the nominal value as that value is large.
+    LargeTolerance,
+    /// The limits have another unit than the nominal value.
+    UnitsDiffer,
+    /// The name of the unit is not known, and it was read by its factor alone.
+    UnitByFactor,
     /// The nominal value is not between the limits of size.
     NominalOutsideLimits,
     /// Both limits are one number.
@@ -165,14 +171,20 @@ pub enum Doubt {
     DiffersFromModel,
     /// Some faces of the dimension have another size in the model, and others the one it says.
     FaceOfOtherSize,
+    /// A diameter or a radius belongs to a plane face, too.
+    PlaneInRoundSize,
+    /// A curve length lies on plane faces only.
+    CurveLengthOnPlanes,
 }
 
 impl Doubt {
     /// The stable name.
     pub fn as_str(self) -> &'static str {
         match self {
-            Doubt::AngleOverFullTurn => "angle_over_full_turn",
-            Doubt::ToleranceOverValue => "tolerance_over_value",
+            Doubt::AngleOverHalfTurn => "angle_over_half_turn",
+            Doubt::LargeTolerance => "large_tolerance",
+            Doubt::UnitsDiffer => "units_differ",
+            Doubt::UnitByFactor => "unit_by_factor",
             Doubt::NominalOutsideLimits => "nominal_outside_limits",
             Doubt::ZeroWidth => "zero_width",
             Doubt::NegativeSize => "negative_size",
@@ -180,6 +192,8 @@ impl Doubt {
             Doubt::FeaturesShareAFace => "features_share_a_face",
             Doubt::DiffersFromModel => "differs_from_model",
             Doubt::FaceOfOtherSize => "face_of_other_size",
+            Doubt::PlaneInRoundSize => "plane_in_round_size",
+            Doubt::CurveLengthOnPlanes => "curve_length_on_planes",
         }
     }
 }
@@ -251,6 +265,24 @@ pub struct UnsupportedDimension {
     pub name: Option<UntrustedText>,
 }
 
+/// Something that should belong to a dimension and does not (REQ-IO.CAD.PMI.DIM-016). A dimension
+/// that lost it this way looks like one without a tolerance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnusedValue {
+    /// The entity number.
+    pub entity: u64,
+    /// What it is.
+    pub kind: PmiKind,
+    /// The entity that is the reason; the item itself if no other is.
+    pub because: u64,
+    /// The stable reason: `reference_undefined`, `type_not_supported`, `no_dimension` or `not_named`.
+    pub cause: &'static str,
+    /// Its numbers as the file spells them, with their units.
+    pub values: Vec<(Box<str>, ValueUnit)>,
+    /// The code of a fit.
+    pub fit: Option<UntrustedText>,
+}
+
 /// Every dimension of a graph, each in one list, each list by entity number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DimMapOut {
@@ -268,6 +300,8 @@ pub struct DimMapOut {
     pub untoleranced: Vec<PlainDimension>,
     /// Dimensions that could not be taken over.
     pub unsupported: Vec<UnsupportedDimension>,
+    /// Tolerances, limits, fits and values that belong to no dimension of the file.
+    pub unused: Vec<UnusedValue>,
 }
 
 pub(crate) struct Refused {
@@ -562,7 +596,7 @@ const TIE: &str = "MEASURE_QUALIFICATION";
 const FORMAT: &str = "VALUE_FORMAT_TYPE_QUALIFIER";
 
 pub(crate) fn is_qualifier(n: &PmiNote) -> bool {
-    !has_type(n, TIE) && !has_type(n, FORMAT) && !is_design(n)
+    !has_type(n, TIE) && (!has_type(n, FORMAT) || has_type(n, "TYPE_QUALIFIER")) && !is_design(n)
 }
 
 /// The value is the one that the design states, which every value here is.
@@ -674,19 +708,25 @@ impl Limits {
     }
 
     /// What looks wrong about the limits beside this nominal value.
-    fn doubts(&self, value: Option<&AuthoredValue>, family: Family, out: &mut Vec<Doubt>) {
+    fn doubts(&self, nominal: Option<&AuthoredValue>, family: Family, out: &mut Vec<Doubt>) {
         let si = |v: &Option<AuthoredValue>| v.as_ref().map(|v| v.quantity.si());
         let (lower, upper) = (si(&self.lower), si(&self.upper));
         let ends = || [lower, upper].into_iter().flatten();
-        let value = value.map(|v| v.quantity.si());
-        if family == Family::Angular && ends().chain(value).any(|v| v.abs() > core::f64::consts::TAU) {
-            out.push(Doubt::AngleOverFullTurn);
+        let value = nominal.map(|v| v.quantity.si());
+        if family == Family::Angular && ends().chain(value).any(|v| v.abs() > core::f64::consts::PI) {
+            out.push(Doubt::AngleOverHalfTurn);
         }
         if let Some(value) = value.filter(|v| *v != 0.0) {
             let from = if self.as_limits { value } else { 0.0 };
-            if ends().any(|l| (l - from).abs() > value.abs()) {
-                out.push(Doubt::ToleranceOverValue);
+            if ends().any(|l| (l - from).abs() >= LARGE * value.abs()) {
+                out.push(Doubt::LargeTolerance);
             }
+        }
+        let unit = |v: &Option<AuthoredValue>| v.as_ref().map(|v| v.quantity.unit());
+        let units = [nominal.map(|v| v.quantity.unit()), unit(&self.lower), unit(&self.upper)];
+        let mut units = units.into_iter().flatten();
+        if units.next().is_some_and(|first| units.any(|u| u != first)) {
+            out.push(Doubt::UnitsDiffer);
         }
         if let Some(value) = value.filter(|_| self.as_limits) {
             if lower.is_some_and(|l| value < l) || upper.is_some_and(|u| value > u) {
@@ -702,6 +742,9 @@ impl Limits {
     }
 }
 
+/// The part of a value that a tolerance on it does not reach on a usual drawing.
+const LARGE: f64 = 0.5;
+
 /// Relative difference between a value and the model that is not yet doubted.
 const MODEL_ROUNDING: f64 = 1e-3;
 
@@ -716,28 +759,97 @@ fn allowed(limits: &ToleranceLimits, value: f64) -> [Option<f64>; 2] {
     }
 }
 
-/// Whether faces have another size than the dimension says, outside its `limits`, which are the
-/// lowest and the highest value allowed (REQ-IO.CAD.PMI.DIM-014).
-fn differs(graph: &PmiGraph, kind: QifKind, faces: &[u64], value: f64, limits: [Option<f64>; 2]) -> Option<Doubt> {
-    let per_radius = match kind {
-        QifKind::Diameter | QifKind::SphericalDiameter => 2.0,
-        QifKind::Radius | QifKind::SphericalRadius => 1.0,
-        _ => return None,
-    };
-    let size = |f: &u64| {
-        let r = graph.radii.get(f)?;
-        Some(number(&r.lexeme, unit_of(r.unit)?, *f).ok()?.quantity.si() * per_radius)
+/// What the faces say against a value or, without one, against its `limits`, which are the lowest
+/// and the highest value allowed (REQ-IO.CAD.PMI.DIM-014 and -015).
+fn against_model(
+    graph: &PmiGraph,
+    kind: QifKind,
+    faces: &[u64],
+    sides: Option<&[Vec<u64>; 2]>,
+    value: Option<f64>,
+    limits: [Option<f64>; 2],
+) -> Vec<Doubt> {
+    let value = match (value, limits) {
+        (Some(v), _) => v,
+        (None, [Some(a), Some(b)]) => f64::midpoint(a, b),
+        _ => return Vec::new(),
     };
     let other = |m: f64| {
         let allowed = limits[0].is_none_or(|l| m >= l) && limits[1].is_none_or(|l| m <= l);
         let limited = limits.iter().any(Option::is_some);
         (m - value).abs() > MODEL_ROUNDING * value.abs() && !(limited && allowed)
     };
+    // The planes of a feature, if it has nothing else.
+    let planes = |faces: &[u64]| -> Option<Vec<PmiPlane>> {
+        faces.iter().map(|f| graph.planes.get(f).copied()).collect::<Option<_>>().filter(|p: &Vec<_>| !p.is_empty())
+    };
+    let mut out = Vec::new();
+    let per_radius = match kind {
+        QifKind::Diameter | QifKind::SphericalDiameter => 2.0,
+        QifKind::Radius | QifKind::SphericalRadius => 1.0,
+        QifKind::CurveLength => {
+            out.extend(planes(faces).map(|_| Doubt::CurveLengthOnPlanes));
+            return out;
+        }
+        QifKind::Thickness | QifKind::Square | QifKind::DistanceBetween => {
+            let ends = match sides {
+                Some([a, b]) => planes(a).zip(planes(b)),
+                None => planes(faces).map(|p| (p.clone(), p)),
+            };
+            if let Some((a, b)) = ends {
+                out.extend(apart(&a, &b, sides.is_none(), other).then_some(Doubt::DiffersFromModel));
+            }
+            return out;
+        }
+        _ => return out,
+    };
+    let size = |f: &u64| {
+        let r = graph.radii.get(f)?;
+        Some(number(&r.lexeme, unit_of(r.unit)?, *f).ok()?.quantity.si() * per_radius)
+    };
     let sizes = || faces.iter().filter_map(size);
-    if !sizes().any(other) {
-        return None;
+    if sizes().any(other) {
+        out.push(if sizes().all(other) { Doubt::DiffersFromModel } else { Doubt::FaceOfOtherSize });
     }
-    Some(if sizes().all(other) { Doubt::DiffersFromModel } else { Doubt::FaceOfOtherSize })
+    if faces.iter().any(|f| graph.planes.contains_key(f)) {
+        out.push(Doubt::PlaneInRoundSize);
+    }
+    out
+}
+
+/// Most pairs of planes that are compared for one dimension.
+const MAX_PAIRS: usize = 10_000;
+
+/// Whether some of these planes are parallel and every parallel pair is as far apart as `other`
+/// refuses. `same` if both lists are those of one feature.
+fn apart(a: &[PmiPlane], b: &[PmiPlane], same: bool, other: impl Fn(f64) -> bool) -> bool {
+    if a.len().saturating_mul(b.len()) > MAX_PAIRS {
+        return false;
+    }
+    let mut parallel = false;
+    for (i, p) in a.iter().enumerate() {
+        for q in b.iter().skip(if same { i.saturating_add(1) } else { 0 }) {
+            let (Some(p_unit), Some(q_unit)) = (metres(p.unit), metres(q.unit)) else { return false };
+            let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+            if dot(p.normal, q.normal).abs() < 1.0 - 1e-9 {
+                continue;
+            }
+            let between = (dot(q.point, p.normal) * q_unit - dot(p.point, p.normal) * p_unit).abs();
+            if !other(between) {
+                return false;
+            }
+            parallel = true;
+        }
+    }
+    parallel
+}
+
+/// A length unit in metres.
+fn metres(u: ValueUnit) -> Option<f64> {
+    match u {
+        ValueUnit::Length(l) => Some(l.factor_m()),
+        _ => None,
+    }
 }
 
 /// A fit such as H7, whether its letter suits its zone, and the source it names.
@@ -860,11 +972,15 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         text: UntrustedText::from_string(format!("#{entity}")),
     }));
     let read = |v: Option<&PmiValue>| v.map(|v| authored(v, family)).transpose();
+    let guessed = |v: &PmiValue| v.unit_entity.is_some_and(|u| graph.guessed_units.contains(&u));
     let value = read(values.nominal)?;
     let sized = Limits { lower: read(values.lower)?, upper: read(values.upper)?, as_limits: true };
     let has_sizes = sized.lower.is_some() || sized.upper.is_some();
 
     let mut doubts = Vec::new();
+    if [values.nominal, values.lower, values.upper].into_iter().flatten().any(guessed) {
+        doubts.push(Doubt::UnitByFactor);
+    }
     if let Some([a, b]) = &sides {
         // Both lists are sorted.
         if a.iter().any(|f| b.binary_search(f).is_ok()) {
@@ -917,6 +1033,9 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
                         as_limits: false,
                     };
                     l.doubts(value.as_ref(), family, &mut doubts);
+                    if [lower, upper].into_iter().any(guessed) && !doubts.contains(&Doubt::UnitByFactor) {
+                        doubts.push(Doubt::UnitByFactor);
+                    }
                     tie_remarks(&r.notes, &mut remarks);
                     for v in [lower, upper] {
                         let name = v.name.as_ref().map(StepText::to_untrusted);
@@ -936,7 +1055,8 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
                 return refuse(n, "no_value");
             }
             sized.doubts(value.as_ref(), family, &mut doubts);
-            doubts.extend(value.as_ref().and_then(|v| differs(graph, kind, &faces, v.quantity.si(), [None; 2])));
+            let nominal_si = value.as_ref().map(|v| v.quantity.si());
+            doubts.extend(against_model(graph, kind, &faces, sides.as_ref(), nominal_si, [None; 2]));
             remarks.extend(said.words);
             let reference = said.reference;
             let plain = PlainDimension { entity: n, kind, value, faces, sides, remarks, reference, doubts };
@@ -947,9 +1067,9 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         return refuse(n, "tolerance_conflict");
     }
 
-    if let Some(v) = value.as_ref().map(|v| v.quantity.si()) {
-        doubts.extend(differs(graph, kind, &faces, v, allowed(&limits, v)));
-    }
+    let nominal_si = value.as_ref().map(|v| v.quantity.si());
+    let ends = allowed(&limits, nominal_si.unwrap_or(0.0));
+    doubts.extend(against_model(graph, kind, &faces, sides.as_ref(), nominal_si, ends));
 
     // The nominal record of a kind between two features demands what no file says.
     let mut asks = Vec::new();
@@ -1033,6 +1153,48 @@ pub(crate) fn charge_texts(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiE
     Ok(())
 }
 
+/// What a plus-minus tolerance names as its range.
+fn range_of<'g>(graph: &'g PmiGraph, tolerance: &PmiItem) -> Option<&'g PmiItem> {
+    ref_of(param(tolerance, "PLUS_MINUS_TOLERANCE", 0)).and_then(|r| graph.items.get(&r))
+}
+
+/// The tolerances, limits, fits and representations that no dimension uses.
+fn unused(graph: &PmiGraph, meter: &mut Meter) -> Result<Vec<UnusedValue>, PmiError> {
+    let of = |kind: PmiKind| graph.items.values().filter(move |i| i.kind == kind);
+    // A range is told with the tolerance that names it.
+    let mut named = BTreeSet::new();
+    for t in of(PmiKind::PlusMinus) {
+        meter.charge(INDEX_COST)?;
+        named.extend(range_of(graph, t).map(|r| r.entity));
+    }
+    let mut out = Vec::new();
+    let ranges = of(PmiKind::ToleranceValue).chain(of(PmiKind::LimitsAndFits)).filter(|i| !named.contains(&i.entity));
+    for item in of(PmiKind::PlusMinus).chain(of(PmiKind::DimensionRepresentation)).chain(ranges) {
+        meter.step(u64::try_from(item.refs.len()).unwrap_or(u64::MAX))?;
+        if item.refs.iter().any(|r| graph.items.get(r).is_some_and(is_dimension)) {
+            continue;
+        }
+        let range = range_of(graph, item).unwrap_or(item);
+        charge_texts(item, meter)?;
+        charge_texts(range, meter)?;
+        let count = u64::try_from(range.values.len()).unwrap_or(u64::MAX);
+        meter.charge(REMARK_COST.saturating_mul(count.saturating_add(1)))?;
+        let (because, cause) = match item.link_unresolved.first() {
+            _ if item.class != PmiClass::Semantic => (item.entity, "type_not_supported"),
+            Some(&missing) => (missing, "reference_undefined"),
+            None if matches!(item.kind, PmiKind::ToleranceValue | PmiKind::LimitsAndFits) => (item.entity, "not_named"),
+            None => (item.entity, "no_dimension"),
+        };
+        let values = range.values.iter().filter_map(|v| Some((v.lexeme.clone()?, v.unit))).collect();
+        let part = |i| text_of(param(range, "LIMITS_AND_FITS", i)).map(word).unwrap_or_default();
+        let fit = (range.kind == PmiKind::LimitsAndFits)
+            .then(|| UntrustedText::from_string(format!("{}{} {}", part(0), part(2), part(1))));
+        out.push(UnusedValue { entity: item.entity, kind: item.kind, because, cause, values, fit });
+    }
+    out.sort_by_key(|u| u.entity);
+    Ok(out)
+}
+
 /// Maps every dimension of `graph` within the default bounds. `file` is the SHA-256 of the file
 /// the graph was read from.
 pub fn map_dimensions(graph: &PmiGraph, file: &Digest) -> Result<DimMapOut, PmiError> {
@@ -1052,6 +1214,7 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         basics: Vec::new(),
         untoleranced: Vec::new(),
         unsupported: Vec::new(),
+        unused: unused(graph, &mut meter)?,
     };
     for item in graph.items.values().filter(|i| is_dimension(i)) {
         let faces = u64::try_from(item.links.len()).unwrap_or(u64::MAX);

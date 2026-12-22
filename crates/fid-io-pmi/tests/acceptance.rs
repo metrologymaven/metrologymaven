@@ -445,8 +445,19 @@ fn ac10_a_position_with_an_undefined_part_and_bounds_of_target_shapes() {
 #[test]
 fn ac11_radii_of_cylinders_and_spheres() {
     let text = std::fs::read_to_string(dir().join("../dim/dia_pm.stp")).unwrap();
-    let sphere = "#6=SPHERICAL_SURFACE('',#2,2.5E0);\n#31=ADVANCED_FACE('right',(),#6,.T.);";
-    let g = read_text(&text.replace("#31=ADVANCED_FACE('right',(),#3,.T.);", sphere)).unwrap();
+    let sphere = "#8=SPHERICAL_SURFACE('',#2,2.5E0);\n#31=ADVANCED_FACE('right',(),#8,.T.);";
+    let g = read_text(&text.replace("#31=ADVANCED_FACE('right',(),#7,.T.);", sphere)).unwrap();
     let radii: Vec<_> = g.radii.iter().map(|(f, r)| (*f, &*r.lexeme, r.unit.as_str())).collect();
     assert_eq!(radii, [(31, "2.5E0", "mm"), (32, "10.", "mm")]);
+    let g = read_text(&text).unwrap();
+    let planes: Vec<_> = g.planes.iter().map(|(f, p)| (*f, p.point, p.normal, p.unit.as_str())).collect();
+    let up = [0.0, 0.0, 1.0];
+    assert_eq!(planes, [(30, [0.0; 3], up, "mm"), (31, [0.0, 0.0, 50.0], up, "mm")]);
+    // A direction of any length, and one without a length.
+    let tilted = text.replace(
+        "#6=AXIS2_PLACEMENT_3D('',#5,$,$)",
+        "#8=DIRECTION('',(0.,-3.,4.));\n#6=AXIS2_PLACEMENT_3D('',#5,#8,$)",
+    );
+    assert_eq!(read_text(&tilted).unwrap().planes[&31].normal, [0.0, -0.6, 0.8]);
+    assert!(!read_text(&tilted.replace("-3.,4.", "0.,0.")).unwrap().planes.contains_key(&31));
 }

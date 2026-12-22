@@ -83,6 +83,9 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
             }
         }
     }
+    for u in &o.unused {
+        println!("    unused #{} {} {} because of #{} {:?}", u.entity, u.kind.as_str(), u.cause, u.because, u.values);
+    }
     let o = map_datums(&graph, &Digest::from_bytes([0; 32])).map_err(|e| e.to_string())?;
     println!("  datums: {}, systems: {}, unsupported: {}", o.datums.len(), o.systems.len(), o.unsupported.len());
     for u in &o.unsupported {

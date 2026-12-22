@@ -252,13 +252,13 @@ fn ac8_limits_of_size_and_doubts() {
     assert_eq!(limits(&m), (some("9.95 mm"), some("10.05 mm"), true));
     let m = only(&file("occt/angle.stp"));
     assert_eq!((kind(&m), q(&m.value.as_ref().unwrap().quantity)), (QifKind::AngleBetween, "90 rad".into()));
-    assert_eq!((m.doubts.as_slice(), m.asks.as_slice()), (&[Doubt::AngleOverFullTurn][..], &[Ask::AnalysisMode][..]));
+    assert_eq!((m.doubts.as_slice(), m.asks.as_slice()), (&[Doubt::AngleOverHalfTurn][..], &[Ask::AnalysisMode][..]));
     // 0.1 m on a diameter of 20 mm.
     let metre = "#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#70=";
     let text =
         file("dim/dia_pm.stp").replace("#70=", metre).replace("LENGTH_MEASURE(0.1),#10", "LENGTH_MEASURE(0.1),#13");
     let m = only(&text);
-    assert_eq!((limits(&m).1, m.doubts.as_slice()), (some("0.1 m"), &[Doubt::ToleranceOverValue][..]));
+    assert_eq!((limits(&m).1, m.doubts.as_slice()), (some("0.1 m"), &[Doubt::LargeTolerance, Doubt::UnitsDiffer][..]));
 }
 
 /// `dia_pm.stp` with one text exchanged.
@@ -496,7 +496,7 @@ fn ac14_a_value_that_is_not_that_of_the_model() {
     // Within the limits the model can be drawn at another size.
     assert_eq!(doubts(&dia("#2,10.)", "#2,10.04)")), none);
     assert_eq!(doubts(&dia("#2,10.)", "#2,10.06)")), ["differs_from_model"]);
-    let two = "#33=ADVANCED_FACE('',(),#5,.T.);\n#5=CYLINDRICAL_SURFACE('',#2,3.);\n\
+    let two = "#33=ADVANCED_FACE('',(),#8,.T.);\n#8=CYLINDRICAL_SURFACE('',#2,3.);\n\
                #53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#33);\n#60=";
     assert_eq!(doubts(&dia("#60=", two)), ["face_of_other_size"]);
     let radius = dia("'diameter'", "'radius'");
@@ -513,10 +513,10 @@ fn doubts_of_each_kind() {
     assert_eq!(doubts(&dia("(-5.E-02)", "(0.1)")), ["zero_width"]);
     assert_eq!(doubts(&dia("(20.)", "(-20.)")), ["negative_size", "differs_from_model"]);
     assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(9.99)")), ["nominal_outside_limits"]);
-    assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(30.)")), ["tolerance_over_value"]);
-    // A deviation above a full turn, on a value of zero.
+    assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(30.)")), ["large_tolerance"]);
+    // A deviation above a half turn, on a value of zero; its unit is the degree, that of the value not.
     let turn = angle("SMALL").replace("(30.)", "(0.)").replace("MEASURE(0.1)", "MEASURE(400.)");
-    assert_eq!(doubts(&turn), ["angle_over_full_turn"]);
+    assert_eq!(doubts(&turn), ["angle_over_half_turn", "units_differ"]);
     let fit = file("dim/fit_h7.stp");
     assert_eq!(doubts(&fit.replace("'H','hole'", "'h','hole'")), ["fit_letter_case"]);
     let shaft = fit.replace("'H','hole'", "'h','shaft'");
@@ -592,10 +592,10 @@ fn angles_between_features_and_remaining_doubts() {
     assert_eq!(remarks(&m.remarks), want);
     let doubts = |t: &str| only(t).doubts;
     let turn = angle("SMALL").replace("(30.)", "(-400.)");
-    assert_eq!(doubts(&turn), [Doubt::AngleOverFullTurn, Doubt::NegativeSize]);
+    assert_eq!(doubts(&turn), [Doubt::AngleOverHalfTurn, Doubt::UnitsDiffer, Doubt::NegativeSize]);
     let limits = file("occt/limits.stp");
     assert_eq!(doubts(&limits.replace("(9.95)", "(10.01)")), [Doubt::NominalOutsideLimits]);
-    assert_eq!(doubts(&limits.replace("(9.95)", "(-1.)")), [Doubt::ToleranceOverValue, Doubt::NegativeSize]);
+    assert_eq!(doubts(&limits.replace("(9.95)", "(-1.)")), [Doubt::LargeTolerance, Doubt::NegativeSize]);
     assert_eq!(
         doubts(&file("dim/fit_h7.stp").replace("(20.)", "(-20.)")),
         [Doubt::NegativeSize, Doubt::DiffersFromModel]
@@ -743,4 +743,89 @@ fn ac13_the_files_of_nist() {
         std::fs::write(out, &got).unwrap();
     }
     assert!(got == expected, "other dimensions than in expected.txt; FID_NIST_PMI_OUT=<file> writes them");
+}
+
+fn said(text: &str) -> Vec<&'static str> {
+    only(text).doubts.iter().map(|d| d.as_str()).collect()
+}
+
+/// The faces #30 and #31 are parallel planes 50 mm apart.
+#[test]
+fn ac15_planes_that_are_not_as_far_apart_as_the_file_says() {
+    let text = file("dim/distance_between.stp");
+    let none: [&str; 0] = [];
+    assert_eq!(said(&text), none);
+    let at = |z: &str| text.replace("(0.,0.,50.)", &format!("(0.,0.,{z})"));
+    assert_eq!(said(&at("0.")), ["differs_from_model"]);
+    assert_eq!(said(&at("40.")), ["differs_from_model"]);
+    assert_eq!(said(&at("-50.1")), none);
+    // Planes that meet are no distance to compare with.
+    let tilted = at("40.")
+        .replace("#6=AXIS2_PLACEMENT_3D('',#5,$,$)", "#8=DIRECTION('',(0.,1.,1.));\n#6=AXIS2_PLACEMENT_3D('',#5,#8,$)");
+    assert_eq!(said(&tilted), none);
+    // A thickness has both planes in one feature.
+    let on = "#53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#31);\n#60=DIMENSIONAL_SIZE(#42,'thickness');";
+    let thick = |value: &str| {
+        let t = dia(DIAMETER, on).replace(
+            "#52=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#32)",
+            "#52=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#30)",
+        );
+        t.replace("(20.)", value)
+    };
+    assert_eq!(said(&thick("(50.)")), none);
+    assert_eq!(said(&thick("(20.)")), ["differs_from_model"]);
+    assert_eq!(said(&thick("(20.)").replace("'thickness'", "'curve length'")), ["curve_length_on_planes"]);
+    assert_eq!(said(&thick("(20.)").replace("'thickness'", "'diameter'")), ["plane_in_round_size"]);
+}
+
+#[test]
+fn ac16_a_tolerance_that_lost_its_dimension() {
+    let list = |t: &str| {
+        let o = map(t);
+        let values = |u: &fid_io_pmi::dim::UnusedValue| {
+            u.values.iter().map(|(v, u)| format!("{v} {}", u.as_str())).collect::<Vec<_>>().join(" ")
+        };
+        let fit =
+            |u: &fid_io_pmi::dim::UnusedValue| u.fit.as_ref().map_or(String::new(), |f| f.as_display().to_string());
+        let all: Vec<_> = o.unused.iter().map(|u| (u.entity, u.cause, u.because, values(u) + &fit(u))).collect();
+        (counts(&o), all)
+    };
+    let text = file("dim/dia_pm.stp");
+    assert_eq!(list(&text), ([1, 0, 0, 0], vec![]));
+    let both = "-5.E-02 mm 0.1 mm".to_string();
+    let lost = list(&text.replace("(#72,#60)", "(#72,#999)"));
+    assert_eq!(lost, ([0, 0, 1, 0], vec![(73, "reference_undefined", 999, both.clone())]));
+    let lost = list(&text.replace("(#72,#60)", "(#72,#42)"));
+    assert_eq!(lost, ([0, 0, 1, 0], vec![(73, "no_dimension", 73, both.clone())]));
+    let lost = list(&text.replace("#73=PLUS_MINUS_TOLERANCE(#72,#60);\n", ""));
+    assert_eq!(lost, ([0, 0, 1, 0], vec![(72, "not_named", 72, both)]));
+    let lost = list(&text.replace("REPRESENTATION(#60,#62)", "REPRESENTATION(#999,#62)").replace("#73=", "#74="));
+    assert_eq!(lost.1, vec![(63, "reference_undefined", 999, "20. mm".into())]);
+    let lost = list(&file("dim/fit_h7.stp").replace("(#72,#60)", "(#72,#999)"));
+    assert_eq!(lost.1, vec![(73, "reference_undefined", 999, "H7 hole".into())]);
+}
+
+#[test]
+fn ac17_units_of_the_limits() {
+    let metre = "#13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n#70=";
+    let with = |nominal: &str, limit: &str| {
+        let t = dia("#70=", metre)
+            .replace("(20.)", &format!("({nominal})"))
+            .replace("#2,10.)", &format!("#2,{}.)", if nominal == "20." { 10 } else { 50 }));
+        t.replace("(-5.E-02),#10)", &format!("(-{limit}),#13)")).replace("(0.1),#10)", &format!("({limit}),#13)"))
+    };
+    assert_eq!(said(&with("100.", "0.05")), ["large_tolerance", "units_differ"]);
+    assert_eq!(said(&with("20.", "0.02")), ["large_tolerance", "units_differ"]);
+    assert_eq!(said(&with("20.", "0.0001")), ["units_differ"]);
+    // The unit of the whole file has a name that says nothing.
+    let shop = "#10=(CONVERSION_BASED_UNIT('SHOP UNIT',#14)LENGTH_UNIT()NAMED_UNIT(#15));\n\
+                #13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+                #14=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#13);\n\
+                #15=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);";
+    let text = dia("#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));", shop);
+    assert_eq!(said(&text), ["unit_by_factor"]);
+    // One entity that is the maximum and a number format at once.
+    let both = "#80=(TYPE_QUALIFIER('maximum')VALUE_FORMAT_TYPE_QUALIFIER('NR2 2.3'));\n#81=MEASURE_QUALIFICATION('','',#61,(#80));\n#70=";
+    let m = only(&dia("#73=PLUS_MINUS_TOLERANCE(#72,#60);", "").replace("#70=", both));
+    assert_eq!(limits(&m), (None, some("20 mm"), true));
 }

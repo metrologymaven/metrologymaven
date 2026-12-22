@@ -124,6 +124,8 @@ pub enum DatumDoubt {
     TargetWithoutPosition,
     /// A size of the form of the target is not given.
     SizeMissing,
+    /// The name of a unit is not known, and it was read by its factor alone.
+    UnitByFactor,
     /// The position is in another representation context than the geometry of the part.
     PositionInOtherContext,
     /// A size is zero or less.
@@ -147,6 +149,7 @@ impl DatumDoubt {
             DatumDoubt::TargetWithoutFace => "target_without_face",
             DatumDoubt::TargetWithoutPosition => "target_without_position",
             DatumDoubt::SizeMissing => "size_missing",
+            DatumDoubt::UnitByFactor => "unit_by_factor",
             DatumDoubt::PositionInOtherContext => "position_in_other_context",
             DatumDoubt::SizeNotPositive => "size_not_positive",
             DatumDoubt::DatumTwice => "datum_twice",
@@ -533,6 +536,10 @@ fn target(
     }
     if found.len() < names.len() {
         doubts.push(DatumDoubt::SizeMissing);
+    }
+    let mut units = item.values.iter().filter_map(|v| v.unit_entity).chain(placement.iter().filter_map(|p| p.context));
+    if units.any(|u| graph.guessed_units.contains(&u)) {
+        doubts.push(DatumDoubt::UnitByFactor);
     }
     doubts.sort_unstable();
     doubts.dedup();
