@@ -67,4 +67,5 @@ IMPORT (drawing revision import), COORD (sheet coordinate system), CARRY (carry 
 | ID | Title | Satisfies | Covers |
 |---|---|---|---|
 | RPT.BALLOON.SHEET.IMPORT | Drawing revision import and sheet coordinates (leaf) | 001 002 003 004 005 | none |
+| RPT.BALLOON.SHEET.CHUNK | Large drawings stored in chunks (leaf) | 005 | none |
 | RPT.BALLOON.SHEET.CARRY | Carry balloons forward to a new drawing revision (leaf) | 006 | none |
