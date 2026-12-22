@@ -20,7 +20,7 @@ use fid_canon::CValue;
 use fid_geo_cad::{Defect, DefectKind, EntityIx, TopologyId};
 use fid_geo_frame::Rigid;
 use fid_io_reg::detect::{Matcher, Origin, Phase, Signature, VersionRange};
-use fid_io_reg::env::import::{Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::env::import::{unit_differs, Counted, ElementSize, ImportCommand, ImportError, Reader, StageSink};
 use fid_io_reg::prov::{ReaderId, ReaderInfo, UnitSource, VersionToken};
 use fid_io_reg::report::{Code, FormatId, ReportBuilder, ReportPos, TypeName};
 use fid_io_reg::{
@@ -29,7 +29,7 @@ use fid_io_reg::{
 };
 use fid_io_step::brep::{extent, Adjustment, AdjustmentCode, BrepBuild, BrepError, BrepOptions, Omitted, StepBody};
 use fid_io_step::{
-    build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderOptions, P21File, ParseOptions,
+    build_bodies, parse_with, read_products, resolve_header, AsmError, HeaderError, HeaderOptions, P21File, ParseOptions,
     ProductTree, StepError, StepHeaderInfo,
 };
 use fid_uuid::{uuid_v5, Uuid};
@@ -172,7 +172,17 @@ fn read_file(
     stop: &dyn Fn() -> bool,
 ) -> Result<Read, Refused> {
     let file = parse_with(bytes, budget, &ParseOptions::default())?;
-    let header = resolve_header(&file, options).map_err(|e| Refused::File(e.code(), None, e.to_string()))?;
+    let header = resolve_header(&file, options).map_err(|e| {
+        let declared = || {
+            let header = resolve_header(&file, &HeaderOptions::default()).ok()?;
+            Some(header.primary_context()?.length_unit.to_length_unit())
+        };
+        let about = match (&e, options.unit) {
+            (HeaderError::UnitConflict { .. }, Some(given)) => declared().map(|d| unit_differs(d, given)),
+            _ => None,
+        };
+        Refused::File(e.code(), None, about.unwrap_or_else(|| e.to_string()))
+    })?;
     let build = build_bodies(&file, &header, &BrepOptions::default(), &|n| body_id(source, n), budget, stop)?;
     let numbers: BTreeSet<u64> = build.bodies.iter().map(|b| b.entity).collect();
     // Without a body there is nothing to place, and the report says what the file has instead.
@@ -425,7 +435,6 @@ impl Reader for StepReader {
             Err(Refused::Cancelled) => return Err(IoError::Io { kind: std::io::ErrorKind::Interrupted, at: end }),
             Err(Refused::Reader(e)) => return Err(e),
             Err(Refused::File("unit_required", ..)) => return Err(IoError::UnitRequired),
-            Err(Refused::File("unit_conflict", ..)) => return Err(IoError::UnitConflict),
             Err(Refused::File(code, at, about)) => return Err(sink.reject(code, at, [about])),
         };
         sink.source().budget_mut().charge_alloc(budget.alloc_used(), end)?;

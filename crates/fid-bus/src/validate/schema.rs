@@ -160,6 +160,16 @@ impl Fail {
     }
 }
 
+/// The values of an `enum` in its message, when they are few. They come from the schema.
+fn not_allowed(allowed: &[Vec<u8>]) -> String {
+    let values: Vec<_> = allowed.iter().map(|v| String::from_utf8_lossy(v)).collect();
+    let values = values.join(", ");
+    match values.len() <= 200 {
+        true => format!("value is not one of {values}"),
+        false => "value is not one of the allowed values".into(),
+    }
+}
+
 fn note(best: &mut Option<Fail>, f: Fail) {
     match best {
         Some(b) if !f.before(b) => {}
@@ -980,8 +990,8 @@ impl Eval<'_> {
             if o.konst.as_ref().is_some_and(|k| *k != c) {
                 note(best, Fail::schema(ptr, "const", "value differs from the constant"));
             }
-            if o.enumeration.as_ref().is_some_and(|e| !e.contains(&c)) {
-                note(best, Fail::schema(ptr, "enum", "value is not one of the allowed values"));
+            if let Some(allowed) = o.enumeration.as_ref().filter(|e| !e.contains(&c)) {
+                note(best, Fail::schema(ptr, "enum", &not_allowed(allowed)));
             }
         }
         if let CValue::Num(x) = inst {

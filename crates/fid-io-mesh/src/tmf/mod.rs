@@ -175,7 +175,7 @@ impl import::Reader for Codec {
         }
         let caller = sink.caller_unit();
         let model = read(&data, caller, self.override_unit(opts), sink.source().budget_mut())
-            .map_err(|e| sink.reject(e.code, None, e.limit.into_iter().map(str::to_owned)))?;
+            .map_err(|e| sink.reject(e.code, None, e.limit.map(str::to_owned).or(e.text)))?;
         sink.declare_unit(model.declared);
         sink.declare("model_unit", UntrustedText::new(model.declared.symbol()));
         if model.ignored_extensions > 0 {
@@ -283,8 +283,9 @@ pub fn prepare(
     }
     let mut p = import::ImportParams::from_value(&Obj(params), false).map_err(|e| e.code())?;
     normalize(&mut p.source);
-    import_command()?.prepare(env, &p, blobs).map_err(|e| match e {
+    import_command()?.prepare(env, &p, blobs).map_err(|e| match &e {
         import::ImportError::Diagnostic { code, details, .. } => {
+            let code = *code;
             let limit = LimitKind::ALL
                 .iter()
                 .map(|kind| kind.as_str())
@@ -299,11 +300,16 @@ pub fn prepare(
                     "namespaces",
                 ])
                 .find(|key| details.first().is_some_and(|d| d.text() == &UntrustedText::new(key)));
-            Error { code, limit, text: None }
+            let text = details.first().filter(|_| limit.is_none()).map(|d| d.text().as_display().to_string());
+            Error { code, limit, text }
         }
-        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.into(),
-        import::ImportError::Tree(_) => Error { code: e.code(), limit: None, text: Some(e.to_string()) },
-        _ => e.code().into(),
+        import::ImportError::Reader(error) | import::ImportError::Io(error) => error.clone().into(),
+        _ => {
+            // The code goes in front of the text again.
+            let text = e.to_string();
+            let text = text.strip_prefix(e.code()).and_then(|t| t.strip_prefix(": ")).unwrap_or(&text);
+            Error { code: e.code(), limit: None, text: Some(text).filter(|t| *t != e.code()).map(str::to_owned) }
+        }
     })
 }
 pub fn run_export(

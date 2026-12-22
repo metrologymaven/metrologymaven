@@ -200,7 +200,12 @@ pub(super) fn read(data: &[u8], caller: Option<LengthUnit>, replace: bool, budge
                             return Err("unsupported_extension".into());
                         }
                         declared = to_unit(attr(&e, "unit").unwrap_or("millimeter"))?;
-                        unit = resolve_unit(Some(declared), caller, replace)?.unit();
+                        unit = resolve_unit(Some(declared), caller, replace)
+                            .map_err(|e| Error {
+                                text: caller.map(|given| fid_io_reg::env::import::unit_differs(declared, given)),
+                                ..e.into()
+                            })?
+                            .unit();
                     }
                     ("model", "resources") if !resources && !built => resources = true,
                     ("model", "build") if resources && !built => built = true,

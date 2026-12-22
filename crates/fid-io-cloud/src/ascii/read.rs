@@ -246,7 +246,14 @@ impl Reader for AsciiReader {
         }
         if given.map.is_none() && !given.confirm {
             report.warn(&code("mapping_not_confirmed")?, None, &UntrustedText::new(&shown));
-            sink.report_only();
+            sink.ask(
+                "mapping_not_confirmed",
+                &format!(
+                    "nothing was imported yet. From their headings the columns would be read as `{shown}`, counted \
+                     from 0. If that is right, give the option `confirm_mapping`: true. If not, give the right one as \
+                     the option `map`"
+                ),
+            );
             return Ok(());
         }
         for (key, value) in [("mapping", shown.as_str()), ("delimiter", delimiter.as_str()), ("role", role.as_str())] {

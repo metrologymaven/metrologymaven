@@ -323,8 +323,9 @@ impl fmt::Display for ImportError {
                 if let Some(pos) = at {
                     write!(f, " at {pos}")?;
                 }
-                for detail in details {
-                    write!(f, " {}", detail.text().as_display())?;
+                for (i, detail) in details.iter().enumerate() {
+                    let between = if i == 0 { ": " } else { " " };
+                    write!(f, "{between}{}", detail.text().as_display())?;
                 }
                 Ok(())
             }
@@ -540,6 +541,12 @@ fn call_it(name: &str, entities: &mut [StagedEntity], report: &mut ReportBuilder
     Ok(())
 }
 
+/// The sentence about a file that declares another unit than the caller gave.
+pub fn unit_differs(declared: LengthUnit, given: LengthUnit) -> String {
+    let (declared, given) = (declared.symbol(), given.symbol());
+    format!("leave the unit out: the file says that it is in `{declared}`, and the unit given is `{given}`")
+}
+
 /// The warning about a unit in a comment or a title that is not the one the caller gave.
 const UNIT_TEXT_DIFFERS: &str = "unit_text_differs";
 
@@ -677,7 +684,8 @@ pub struct StageSink<'s, 'b> {
     /// By the place of the entity in `entities`.
     sizes: BTreeMap<usize, (SizeIn, ElementSize)>,
     parts: BTreeSet<Digest>,
-    report_only: bool,
+    /// What the reader needs to know first.
+    asks: Option<(&'static str, crate::ReportText)>,
     declared_unit: Option<LengthUnit>,
     caller_unit: Option<LengthUnit>,
     format_version: Option<VersionToken>,
@@ -855,10 +863,11 @@ impl<'s> StageSink<'s, '_> {
         Ok(address)
     }
 
-    /// Turns the import into a dry run: it reports, and commits nothing. For a reader that needs an
-    /// answer from the caller first. Call it before anything is staged.
-    pub fn report_only(&mut self) {
-        self.report_only = true;
+    /// The reader needs an answer from the caller first. A dry run reports what it has found so far. Any
+    /// other import is refused with `code` and `why`, because it would look as if something was imported.
+    /// Call it before anything is staged.
+    pub fn ask(&mut self, code: &'static str, why: &str) {
+        self.asks = Some((code, crate::ReportText::new(&UntrustedText::new(why))));
     }
 
     /// A comment or a title of a file whose format has no unit. When it names one that is not the one the
@@ -1053,7 +1062,7 @@ impl ImportParams {
         };
         let unit = match o.get("unit") {
             None => None,
-            Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: not a length unit"))?),
+            Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: give one of `m`, `cm`, `mm`, `um`, `nm`, `in`, `ft`, `thou`"))?),
             Some(_) => return Err(ImportError::BadParams("unit must be a string")),
         };
         let role = match o.get(ROLE) {
@@ -1777,7 +1786,7 @@ fn prepare_with<R: Reader + ?Sized>(
         entities: Vec::new(),
         sizes: BTreeMap::new(),
         parts: BTreeSet::new(),
-        report_only: false,
+        asks: None,
         declared_unit: None,
         caller_unit: params.unit,
         format_version: None,
@@ -1811,7 +1820,7 @@ fn prepare_with<R: Reader + ?Sized>(
         mut entities,
         sizes,
         parts,
-        report_only,
+        asks,
         declared_unit,
         format_version,
         declared,
@@ -1822,7 +1831,10 @@ fn prepare_with<R: Reader + ?Sized>(
         call_it(name, &mut entities, &mut report)?;
     }
     unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?;
-    let dry_run = params.dry_run || report_only;
+    let dry_run = params.dry_run;
+    if let Some((code, why)) = asks.filter(|_| !dry_run) {
+        return Err(ImportError::Diagnostic { code, at: None, details: vec![why] });
+    }
     let blobs = blobs.filter(|_| !dry_run);
     let (digest, mut budget) = finished(env, src.finish())?;
     // The checked copy of the tree, before it is made.
@@ -1831,7 +1843,12 @@ fn prepare_with<R: Reader + ?Sized>(
     // 6./7. Provenance, report, manifest, events, record.
     let unit =
         match (crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader)), &named_unit) {
-            (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
+            (Err(IoError::UnitConflict), _) => {
+            let why = declared_unit.zip(params.unit).map(|(declared, given)| unit_differs(declared, given));
+            let details = why.iter().map(|why| crate::ReportText::new(&UntrustedText::new(why))).collect();
+            return Err(ImportError::Diagnostic { code: "unit_conflict", at: None, details });
+        }
+        (Err(IoError::UnitRequired), Some((said, unit))) if declared_unit.is_none() => {
                 return Err(ImportError::UnitOnlyInText { said: said.clone(), unit: *unit })
             }
             (unit, _) => unit?,
