@@ -277,8 +277,8 @@ pub struct KinkHit {
 pub struct LpuResult {
     pub model_digest: Digest,
     pub covariance_digest: Digest,
-    /// The estimates of the inputs, in ID order, if one of them is not the expectation of its
-    /// distribution.
+    /// The estimates of the inputs, in ID order, if an input is mapped or an estimate is not the
+    /// expectation of its distribution.
     pub estimates: Option<Vec<f64>>,
     pub profile: LpuProfile,
     /// In ID order.

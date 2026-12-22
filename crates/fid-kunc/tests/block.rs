@@ -1049,7 +1049,10 @@ fn a_plan_at_estimates() {
     assert_eq!(canon(&block(&same)), canon(&block(&plan)));
 
     let x: Vec<f64> = means.values().iter().map(|x| x + 0.5).collect();
-    let moved = SamplingPlan::at(&v, &Estimates::new(&v, &x).unwrap()).unwrap();
+    let every = |x: &[f64]| Estimates::new(&v, &x.iter().map(|x| Some(*x)).collect::<Vec<_>>()).unwrap();
+    let moved = SamplingPlan::at(&v, &every(&x)).unwrap();
+    // Mapped to the expectation is mapped as well.
+    assert_ne!(SamplingPlan::at(&v, &every(means.values())).unwrap().digest(), plan.digest());
     assert_eq!(moved.model_digest(), v.model().digest());
     assert_ne!(moved.digest(), plan.digest());
     let bits: Vec<String> = x.iter().map(|x| format!("\"{:016x}\"", x.to_bits())).collect();
@@ -1082,8 +1085,8 @@ fn a_draw_moves_by_the_difference() {
         let before = sum(&means);
         // The operators are linear, so moving one input moves every output by the same amount.
         for i in 0..means.values().len() {
-            let mut x = means.values().to_vec();
-            x[i] += 1024.0;
+            let mut x = vec![None; means.values().len()];
+            x[i] = Some(means.values()[i] + 1024.0);
             let after = sum(&Estimates::new(&v, &x).unwrap());
             let by = after[0] - before[0];
             assert!(by.abs() > 1.0, "input {i}: {by}");

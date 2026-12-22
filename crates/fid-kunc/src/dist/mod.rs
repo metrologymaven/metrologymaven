@@ -327,6 +327,16 @@ impl Distribution {
         }
     }
 
+    /// Whether it is bounded and one of its ends is exactly zero: an effect in one direction only.
+    pub fn ends_at_zero(&self) -> bool {
+        match self.params {
+            Params::Rect { a, b } | Params::Tri { a, b, .. } | Params::Arcsine { a, b } | Params::Trap { a, b, .. } => {
+                a == 0.0 || b == 0.0
+            }
+            Params::Normal { .. } | Params::ScaledT { .. } => false,
+        }
+    }
+
     /// The expectation from the closed form (REQ-UNC.MODEL.DIST-003).
     pub fn expectation(&self) -> Result<f64, DistError> {
         const OP: &str = "unc.dist.expectation";

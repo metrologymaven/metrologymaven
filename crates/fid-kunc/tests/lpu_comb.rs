@@ -994,7 +994,8 @@ fn run_at(k: &Kernel, m: &ValidModel, estimates: &Estimates) -> Result<LpuResult
     propagate_lpu_at(m, &engine, estimates, &[], &LpuProfile::DEFAULT)
 }
 
-/// Estimates that are the expectations change no bit of a result, and it does not name them.
+/// Without a mapped input no bit of a result changes, and it does not name estimates. An input that is mapped
+/// to a value equal to its expectation gives the same numbers, and the result names the estimates.
 #[test]
 fn estimates_equal_to_the_means_change_nothing() {
     for m in [
@@ -1006,15 +1007,18 @@ fn estimates_equal_to_the_means_change_nothing() {
         let k = Kernel::new("");
         let before = k.run(&m, &[], &LpuProfile::DEFAULT).unwrap();
         let means = Estimates::of_means(&m).unwrap();
-        // A negative zero is equal to zero.
-        let again: Vec<f64> = means.values().iter().map(|x| if *x == 0.0 { -0.0 } else { *x }).collect();
-        for e in [means, Estimates::new(&m, &again).unwrap()] {
-            assert!(!e.is_moved());
+        assert!(!means.is_mapped());
+        for e in [means.clone(), Estimates::new(&m, &vec![None; means.values().len()]).unwrap()] {
             let at = run_at(&k, &m, &e).unwrap();
-            assert_eq!(at.estimates, None);
-            assert_eq!(at.canonical_json().unwrap(), before.canonical_json().unwrap());
-            assert_eq!(at.outputs[0].y.to_bits(), before.outputs[0].y.to_bits());
+            assert_eq!((at.estimates.clone(), at.canonical_json().unwrap()), (None, before.canonical_json().unwrap()));
         }
+        // The first input whose distribution can be mapped.
+        let first = m.model().inputs().iter().position(|i| !i.distribution.ends_at_zero()).unwrap();
+        let mut some = vec![None; means.values().len()];
+        some[first] = Some(if means.values()[first] == 0.0 { -0.0 } else { means.values()[first] });
+        let at = run_at(&k, &m, &Estimates::new(&m, &some).unwrap()).unwrap();
+        assert_eq!((at.outputs.clone(), at.kinks.clone()), (before.outputs.clone(), before.kinks.clone()));
+        assert_eq!(at.estimates.unwrap(), means.values());
     }
 }
 
@@ -1022,43 +1026,46 @@ fn estimates_equal_to_the_means_change_nothing() {
 #[test]
 fn other_estimates_are_like_other_means() {
     let k = Kernel::new("");
-    let product = |a: f64, b: f64| {
-        one(vec![normal("a", a, 0.1), normal("b", b, 0.2)], PRODUCT, nothing(), &[&[1.0, 0.5], &[0.5, 1.0]])
-    };
+    let rho: &[&[f64]] = &[&[1.0, 0.5], &[0.5, 1.0]];
+    let product = |a: f64, b: f64| one(vec![normal("a", a, 0.1), normal("b", b, 0.2)], PRODUCT, nothing(), rho);
+    let both = |m: &ValidModel, a: f64, b: f64| Estimates::new(m, &[Some(a), Some(b)]).unwrap();
     let (stored, moved) = (product(0.0, 0.0), product(0.1, 7.3));
-    let at = run_at(&k, &stored, &Estimates::new(&stored, &[0.1, 7.3]).unwrap()).unwrap();
+    let at = run_at(&k, &stored, &both(&stored, 0.1, 7.3)).unwrap();
     let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
     assert_eq!(at.outputs, want.outputs);
     assert_eq!(at.outputs[0].sensitivities, [7.3, 0.1]);
-    assert_eq!(
-        (at.model_digest, at.covariance_digest),
-        (stored.model().digest(), { k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap().covariance_digest })
-    );
+    let near_zero = k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap();
+    assert_eq!((at.model_digest, at.covariance_digest), (stored.model().digest(), near_zero.covariance_digest));
     assert_eq!(at.estimates.as_deref(), Some(&[0.1, 7.3][..]));
     let doc = String::from_utf8(at.canonical_json().unwrap()).unwrap();
     assert!(doc.contains(r#""estimates":["3fb999999999999a","401d333333333333"]"#), "{doc}");
-    // Only one of them is another one: all are named.
-    let one_moved = run_at(&k, &moved, &Estimates::new(&moved, &[0.1, 7.0]).unwrap()).unwrap();
-    assert_eq!(one_moved.estimates.as_deref(), Some(&[0.1, 7.0][..]));
+    // Only one of them is mapped: all are named.
+    let one_mapped = run_at(&k, &moved, &Estimates::new(&moved, &[None, Some(7.0)]).unwrap()).unwrap();
+    assert_eq!(one_mapped.estimates.as_deref(), Some(&[0.1, 7.0][..]));
 
     // The nonlinearity is assessed at the same point: a product at zero is no straight line, and far from
     // zero it is one.
     let engine = Engine { manifest: &k.manifest, kernel: &k.table, tangents: &k.tangents };
     let assess = |m: &ValidModel, r: &LpuResult| assess_nonlinearity(m, &engine, r).unwrap().remove(0);
-    assert_eq!(assess(&stored, &at), assess(&moved, &want));
-    let far = run_at(&k, &stored, &Estimates::new(&stored, &[100.0, 200.0]).unwrap()).unwrap();
-    let near_zero = k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap();
+    let (a, b) = (assess(&stored, &at), assess(&moved, &want));
+    assert_eq!((a.verdict, a.v1), (b.verdict, b.v1));
+    near(a.v2, b.v2, 1e-12);
+    let far = run_at(&k, &stored, &both(&stored, 100.0, 200.0)).unwrap();
     assert_eq!(assess(&stored, &far).verdict, NlinVerdict::LinearAdequate);
     assert_eq!(assess(&stored, &near_zero).verdict, NlinVerdict::UseMcm);
+    // The other way round: a model that is fine where it was made is not where it is used.
+    let made_far = product(100.0, 200.0);
+    let used_at_zero = run_at(&k, &made_far, &both(&made_far, 0.0, 0.0)).unwrap();
+    assert_eq!(assess(&made_far, &used_at_zero).verdict, NlinVerdict::UseMcm);
 
     // A distribution that is no normal one moves as a whole, also one that leans.
     let shape = |by: f64| {
-        let tri = Distribution::tri(q(by), q(3.0 + by), q(1.0 + by)).unwrap();
+        let tri = Distribution::tri(q(1.0 + by), q(4.0 + by), q(2.0 + by)).unwrap();
         one(vec![input("a", InputSourceKind::Declared, tri), normal("b", 2.0, 0.5)], PRODUCT, nothing(), &[])
     };
     let (stored, moved) = (shape(0.0), shape(8.0));
-    let x = Estimates::of_means(&moved).unwrap().values().to_vec();
-    let at = run_at(&k, &stored, &Estimates::new(&stored, &x).unwrap()).unwrap();
+    let x = Estimates::of_means(&moved).unwrap().values()[0];
+    let at = run_at(&k, &stored, &Estimates::new(&stored, &[Some(x), None]).unwrap()).unwrap();
     let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
     near(at.outputs[0].u_c, want.outputs[0].u_c, 1e-15);
     let (a, b) = (assess(&stored, &at), assess(&moved, &want));
@@ -1069,10 +1076,30 @@ fn other_estimates_are_like_other_means() {
 #[test]
 fn estimates_that_are_refused() {
     let m = sum(vec![normal("a", 0.0, 1.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
-    let code = |x: &[f64]| Estimates::new(&m, x).unwrap_err().code();
-    assert_eq!((code(&[1.0]), code(&[1.0, 2.0, 3.0])), ("estimate_count", "estimate_count"));
-    assert_eq!((code(&[1.0, f64::NAN]), code(&[f64::INFINITY, 0.0])), ("estimate_not_finite", "estimate_not_finite"));
+    let code = |m: &ValidModel, x: &[Option<f64>]| Estimates::new(m, x).unwrap_err().code();
+    assert_eq!((code(&m, &[None]), code(&m, &[None; 3])), ("estimate_count", "estimate_count"));
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert_eq!(code(&m, &[None, Some(bad)]), "estimate_not_finite");
+    }
     let other = sum(vec![normal("a", 0.0, 2.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
     let e = run_at(&Kernel::new(""), &m, &Estimates::of_means(&other).unwrap()).unwrap_err();
     assert_eq!(e, LpuError::Comb(CombError::Values));
+
+    // D-089 rule 5: an effect in one direction only. Not mapped, or with both ends off zero, it is fine.
+    let one_unit = |x| Quantity::new(x, UnitCode::One);
+    for (d, one_sided) in [
+        (Distribution::rect(q(0.0), q(2.0)), true),
+        (Distribution::rect(q(-2.0), q(0.0)), true),
+        (Distribution::tri(q(0.0), q(2.0), q(0.5)), true),
+        (Distribution::arcsine(q(0.0), q(2.0)), true),
+        (Distribution::trap(q(-1.0), q(0.0), one_unit(0.5)), true),
+        (Distribution::rect(q(-1.0), q(2.0)), false),
+        (Distribution::rect(q(1e-300), q(2.0)), false),
+        (Distribution::normal(q(0.0), q(2.0)), false),
+    ] {
+        let m = sum(vec![input("a", InputSourceKind::Declared, d.unwrap()), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+        assert!(Estimates::new(&m, &[None, Some(1.0)]).is_ok());
+        let found = Estimates::new(&m, &[Some(1.0), None]).map_err(|e| e.code());
+        assert_eq!(found.err(), one_sided.then_some("one_sided_distribution_mapped"));
+    }
 }

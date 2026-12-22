@@ -1,18 +1,20 @@
 //! The estimates at which a stored model is propagated, one for each input. Spec nodes
 //! `UNC.PROP.LPU.COMB` and `UNC.PROP.MCM.BLOCK`.
 //!
-//! The estimate of an input is the expectation of its distribution, unless a measured value takes its
-//! place. The model stays the stored one, with its digest: linear propagation is evaluated at the
-//! estimates, with the standard uncertainties of the distributions, and a Monte Carlo draw `x` becomes
-//! `x + (estimate - expectation)`. So nothing about the distribution changes but its place, and the value
-//! that is reported belongs to exactly the estimates that were given.
+//! The estimate of an input is the expectation `m` of its distribution, unless a measured value `v` takes
+//! its place (D-089 rule 1); the input is then *mapped*. The model stays the stored one, with its digest:
+//! linear propagation is evaluated at the estimates, with the standard uncertainties of the distributions,
+//! and a Monte Carlo draw `x` of a mapped input becomes `v + (x - m)`, in this order. A draw of any other
+//! input stays `x`.
 //!
-//! An estimate equal to the expectation changes nothing, not one bit: no shift is added, and the results
-//! do not name estimates. If one differs, the result of linear propagation and the sampling plan name all
-//! of them, by their bits.
+//! Without a mapped input nothing changes, not one bit, and the results do not name estimates. With one, the
+//! result of linear propagation and the sampling plan name all of them by their bits, also if `v` is equal
+//! to `m`.
 //!
-//! **Whether a value may take the place of the expectation is not decided here.** A distribution can be
-//! moved out of the range that is possible for its quantity. The caller has to look at that.
+//! **A bounded distribution with an end at exactly zero is refused** (D-089 rule 5). It describes an effect
+//! in one direction only, and its mean is part of what it says; moving it would drop that. Other bounds that
+//! have a physical reason cannot be recognised. Whether a moved distribution reaches values that its quantity
+//! cannot have is for the caller to look at.
 
 use std::fmt;
 
@@ -28,6 +30,8 @@ pub enum EstimateError {
     Count { expected: usize, found: usize },
     /// The value for the input with this ordinal is no finite number, or is too far away.
     NotFinite { ordinal: usize },
+    /// The input with this ordinal is mapped, and its distribution has an end at exactly zero.
+    OneSided { ordinal: usize },
     /// A distribution has no expectation.
     Dist(DistError),
 }
@@ -38,6 +42,7 @@ impl EstimateError {
         match self {
             EstimateError::Count { .. } => "estimate_count",
             EstimateError::NotFinite { .. } => "estimate_not_finite",
+            EstimateError::OneSided { .. } => ONE_SIDED,
             EstimateError::Dist(e) => e.code(),
         }
     }
@@ -47,7 +52,9 @@ impl fmt::Display for EstimateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EstimateError::Count { expected, found } => write!(f, "{}: {found} for {expected} inputs", self.code()),
-            EstimateError::NotFinite { ordinal } => write!(f, "{}: input {ordinal}", self.code()),
+            EstimateError::NotFinite { ordinal } | EstimateError::OneSided { ordinal } => {
+                write!(f, "{}: input {ordinal}", self.code())
+            }
             EstimateError::Dist(_) => f.write_str(self.code()),
         }
     }
@@ -55,38 +62,47 @@ impl fmt::Display for EstimateError {
 
 impl std::error::Error for EstimateError {}
 
+/// The code for a mapped input whose distribution has an end at exactly zero.
+pub const ONE_SIDED: &str = "one_sided_distribution_mapped";
+
 /// One estimate for each input of a model, in the order of its inputs (by ID).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Estimates {
     model: Digest,
     values: Vec<f64>,
-    /// `value - expectation`, 0 where they are equal.
-    shifts: Vec<f64>,
+    /// The expectation of every mapped input.
+    mapped: Vec<Option<f64>>,
 }
 
 impl Estimates {
-    /// The expectations of the distributions.
+    /// The expectations of the distributions: no input is mapped.
     pub fn of_means(model: &ValidModel) -> Result<Estimates, EstimateError> {
         let values = expectations(model.model()).map_err(EstimateError::Dist)?;
-        let shifts = vec![0.0; values.len()];
-        Ok(Estimates { model: model.model().digest(), values, shifts })
+        let mapped = vec![None; values.len()];
+        Ok(Estimates { model: model.model().digest(), values, mapped })
     }
 
-    /// The given values.
-    pub fn new(model: &ValidModel, values: &[f64]) -> Result<Estimates, EstimateError> {
+    /// The measured value of each mapped input, and `None` for the others.
+    pub fn new(model: &ValidModel, measured: &[Option<f64>]) -> Result<Estimates, EstimateError> {
         let mut out = Estimates::of_means(model)?;
-        if values.len() != out.values.len() {
-            return Err(EstimateError::Count { expected: out.values.len(), found: values.len() });
+        if measured.len() != out.values.len() {
+            return Err(EstimateError::Count { expected: out.values.len(), found: measured.len() });
         }
-        for (ordinal, ((own, shift), value)) in out.values.iter_mut().zip(&mut out.shifts).zip(values).enumerate() {
-            let difference = value - *own;
-            if !value.is_finite() || !difference.is_finite() {
+        for (ordinal, (input, value)) in model.model().inputs().iter().zip(measured).enumerate() {
+            let (Some(value), Some(estimate), Some(mapped)) =
+                (value, out.values.get_mut(ordinal), out.mapped.get_mut(ordinal))
+            else {
+                continue;
+            };
+            if !(value.is_finite() && (value - *estimate).is_finite()) {
                 return Err(EstimateError::NotFinite { ordinal });
             }
-            // Equal as numbers: the bits of the expectation stay, also those of a zero.
-            if difference != 0.0 {
-                (*own, *shift) = (*value, difference);
+            if input.distribution.ends_at_zero() {
+                return Err(EstimateError::OneSided { ordinal });
             }
+            *mapped = Some(*estimate);
+            // A negative zero is zero.
+            *estimate = value + 0.0;
         }
         Ok(out)
     }
@@ -101,24 +117,24 @@ impl Estimates {
         self.model
     }
 
-    /// What a draw of each input is moved by.
-    pub(crate) fn shifts(&self) -> &[f64] {
-        &self.shifts
+    /// Whether any input is mapped.
+    pub fn is_mapped(&self) -> bool {
+        self.mapped.iter().any(Option::is_some)
     }
 
-    /// Whether any is not the expectation.
-    pub fn is_moved(&self) -> bool {
-        self.shifts.iter().any(|s| *s != 0.0)
+    /// The draws `x`, one of each input, at the estimates.
+    pub(crate) fn place(&self, x: &mut [f64]) {
+        for ((x, mean), value) in x.iter_mut().zip(&self.mapped).zip(&self.values) {
+            if let Some(mean) = mean {
+                *x = placed(*x, *mean, *value);
+            }
+        }
     }
 }
 
-/// A draw moved by `shift`. A shift of 0 leaves every bit as it is, also those of a negative zero.
-pub(crate) fn moved(x: f64, shift: f64) -> f64 {
-    if shift == 0.0 {
-        x
-    } else {
-        x + shift
-    }
+/// A draw `x` of a distribution with the expectation `mean`, at the estimate `value`.
+pub(crate) fn placed(x: f64, mean: f64, value: f64) -> f64 {
+    value + (x - mean)
 }
 
 /// The expectation of every input.

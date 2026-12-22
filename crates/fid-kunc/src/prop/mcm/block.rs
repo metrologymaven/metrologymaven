@@ -47,9 +47,9 @@
 //! ascending stream order, `stream` as a decimal string, `kind` the distribution kind or
 //! `mv_normal`); [`SamplingPlan::digest`] is SHA-256 over it, the block's *inputs digest*.
 //!
-//! [`SamplingPlan::at`] is the plan for given estimates ([`crate::prop::estimates`]): every draw is moved by
-//! `estimate - expectation`. If any is not 0, the canonical JSON has the member `estimates` with the bits
-//! of all of them in input order, so that blocks at other estimates have another inputs digest.
+//! [`SamplingPlan::at`] is the plan for given estimates ([`crate::prop::estimates`]): a draw `x` of a
+//! mapped input becomes `estimate + (x - expectation)`. If an input is mapped, the canonical JSON has the
+//! member `estimates` with the bits of all of them in input order, so that blocks at other estimates have another inputs digest.
 //!
 //! # Trials (pinned order)
 //!
@@ -104,7 +104,7 @@ use super::McmError;
 use crate::dist::{Correlation, DistError, Distribution, Kind, MvNormal, Params, Quantity};
 use crate::dist::{MAX_GAMMA_INDEX, MAX_MV_INDEX};
 use crate::model::{ValidModel, VALUE_PORT};
-use crate::prop::estimates::{moved, Estimates};
+use crate::prop::estimates::Estimates;
 
 /// Algorithm ID of this rule set.
 pub const ALGORITHM_ID: &str = "unc.prop.mcm_block@1.0.0";
@@ -222,8 +222,8 @@ impl Sampler {
 pub struct SamplingPlan {
     model_digest: Digest,
     samplers: Vec<Sampler>,
-    /// Per input, what is added to its draws.
-    shifts: Vec<f64>,
+    /// The estimates, if an input is mapped.
+    estimates: Option<Estimates>,
     inputs: usize,
     canonical: Vec<u8>,
     digest: Digest,
@@ -257,10 +257,10 @@ impl SamplingPlan {
         if estimates.model_digest() != model.model().digest() {
             return Err(McmError::BlockSpecMismatch { field: "estimates" });
         }
-        SamplingPlan::plan(model, Some(estimates).filter(|e| e.is_moved()))
+        SamplingPlan::plan(model, Some(estimates).filter(|e| e.is_mapped()))
     }
 
-    fn plan(model: &ValidModel, moved: Option<&Estimates>) -> Result<SamplingPlan, McmError> {
+    fn plan(model: &ValidModel, mapped: Option<&Estimates>) -> Result<SamplingPlan, McmError> {
         let m = model.model();
         let inputs = m.inputs();
         let ordinal = |id: &str| inputs.binary_search_by(|n| n.id.as_bytes().cmp(id.as_bytes())).ok();
@@ -316,14 +316,20 @@ impl SamplingPlan {
             ("model".to_owned(), Json::Str(m.digest().as_str().to_owned())),
             ("samplers".to_owned(), Json::Arr(docs)),
         ];
-        if let Some(e) = moved {
-            let bits = e.values().iter().map(|x| Json::Str(format!("{:016x}", (x + 0.0).to_bits())));
+        if let Some(e) = mapped {
+            let bits = e.values().iter().map(|x| Json::Str(format!("{:016x}", x.to_bits())));
             doc.push(("estimates".to_owned(), Json::Arr(bits.collect())));
         }
-        let shifts = moved.map_or_else(|| vec![0.0; inputs.len()], |e| e.shifts().to_vec());
         let canonical = to_canonical(&Json::Obj(doc)).map_err(|_| McmError::Internal { detail: "plan_encoding" })?;
         let digest = sha256_digest(&canonical);
-        Ok(SamplingPlan { model_digest: m.digest(), samplers, shifts, inputs: inputs.len(), canonical, digest })
+        Ok(SamplingPlan {
+            model_digest: m.digest(),
+            samplers,
+            estimates: mapped.cloned(),
+            inputs: inputs.len(),
+            canonical,
+            digest,
+        })
     }
 
     /// The inputs digest: SHA-256 of [`Self::canonical_json`].
@@ -501,8 +507,8 @@ fn trial(model: &BlockModel<'_>, plan: &SamplingPlan, seed: u64, t: u64, v: &mut
             }
         }
     }
-    for (x, shift) in v.iter_mut().zip(&plan.shifts) {
-        *x = moved(*x, *shift);
+    if let Some(estimates) = &plan.estimates {
+        estimates.place(&mut v[..model.inputs]);
     }
     // REQ-UNC.PROP.MCM.BLOCK-004 for samples (the samplers already refuse non-finite draws).
     if v[..model.inputs].iter().any(|x| !x.is_finite()) {

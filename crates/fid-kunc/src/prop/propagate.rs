@@ -86,7 +86,7 @@ pub fn propagate_lpu(
 }
 
 /// [`propagate_lpu`] with every input at its estimate. The uncertainties are those of the stored
-/// distributions, and the result names the stored model and, if one is not the expectation, the
+/// distributions, and the result names the stored model and, if an input is mapped, the
 /// estimates. Estimates for another model are refused with the code `values`.
 pub fn propagate_lpu_at(
     model: &ValidModel,
@@ -119,5 +119,10 @@ fn at(
         TrialError::Fail(code, detail) => LpuError::OperatorFailed { code, detail },
         TrialError::Abort(e) => LpuError::Kernel(e),
     })?;
-    Ok(combine(model, &values, engine.tangents, dof, profile)?)
+    let mut result = combine(model, &values, engine.tangents, dof, profile)?;
+    if let Some(e) = estimates.filter(|e| e.is_mapped()) {
+        // Also if every measured value happens to be the expectation.
+        result.estimates = Some(e.values().to_vec());
+    }
+    Ok(result)
 }
