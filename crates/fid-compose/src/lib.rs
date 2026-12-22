@@ -37,6 +37,7 @@ mod quality;
 mod quality_io;
 mod reads;
 mod refdata;
+mod requests;
 mod run_stage;
 mod runs;
 pub mod scan;
