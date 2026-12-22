@@ -534,8 +534,7 @@ impl Composition {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
-        let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let namespace = namespace_of(&scan, folded.identified)?;
+        let (folded, namespace) = first_fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
         let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
         let undoable = self
@@ -802,14 +801,36 @@ impl ComposedProject {
 
 // ------------------------------------------------------------------ reading a project
 
-/// The project namespace: the namespace of its identity record when the working branch holds a
-/// `ProjectIdentified` event (a record that does not verify is refused), else the layout UUID
-/// of `CORE.STO.LAYOUT`.
-fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
-    if identified {
-        return Ok(fid_project_cmd::lifecycle::read_store_identity(store)?.namespace());
+/// The state after `payloads` and the project namespace, when a project is opened. The namespace is
+/// that of its identity record when one of the payloads holds a `ProjectIdentified` event (a record
+/// that does not verify is refused), else the layout UUID of `CORE.STO.LAYOUT`.
+///
+/// The identity is read from every entry and the state from those that lead to the head, so both
+/// are read in one pass: a payload is read, hashed and parsed once.
+fn first_fold(store: &Store, payloads: Vec<(String, String)>) -> Result<(Folded, Uuid), BusError> {
+    // Both are in the order of the sequence: an entry comes after the one it follows.
+    let mut wanted = payloads.into_iter().peekable();
+    let mut folded = Folded::new();
+    let identity = fid_project_cmd::lifecycle::read_store_identity_with(store, |entry, read| {
+        let mut read = read;
+        while let Some((hash, digest)) = wanted.next_if(|(hash, _)| hash == entry) {
+            let payload = match read.take() {
+                Some((of, payload)) if of == digest => payload,
+                _ => payload_of(store, &digest)?,
+            };
+            folded.add(&hash, &digest, payload)?;
+        }
+        Ok(())
+    })?;
+    if wanted.peek().is_some() {
+        return Err(invariant("a command on the way to the head is not in the order of the journal"));
     }
-    Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))
+    let namespace = if folded.identified {
+        identity?.namespace()
+    } else {
+        Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))?
+    };
+    Ok((folded, namespace))
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without
@@ -913,11 +934,68 @@ struct Folded {
 }
 
 impl Folded {
+    fn new() -> Folded {
+        Folded {
+            operations: Vec::new(),
+            geometry: Vec::new(),
+            containers: Containers::new(),
+            tree: Vec::new(),
+            identified: false,
+        }
+    }
+
+    /// Reads the state events in the payload of the command `hash`, the next one in commit order;
+    /// refuses an event of [`UNFOLDED_EVENTS`] and a container created twice.
+    fn add(&mut self, hash: &str, digest: &str, payload: CValue) -> Result<(), BusError> {
+        let CValue::Obj(mut p) = payload else { return Err(invariant("payload is not an object")) };
+        let Some(CValue::Arr(events)) = p.remove("events") else { return Ok(()) };
+        let mut tree = Vec::new();
+        for event in events {
+            let event = Event::from_value(event).map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
+            let kind = event.type_id().as_str();
+            if kind == CONTAINER_CREATED {
+                let (id, entity) = container_of(event.body())?;
+                if self.containers.insert(id, entity).is_some() {
+                    return Err(invariant(&format!("container {id} is created twice")));
+                }
+                continue;
+            } else if kind == PROJECT_IDENTIFIED {
+                self.identified = true;
+                continue;
+            }
+            let operation = operation(&event)?;
+            let is_operation = operation.is_some();
+            if let Some(operation) = operation {
+                self.operations.push((entry_hash(hash)?, Arc::new(operation)));
+            }
+            if !is_operation && is_geometry_event(kind) {
+                without_metadata(&event)?;
+                self.geometry.push(event);
+            } else if in_tree(kind) {
+                without_metadata(&event)?;
+                let (kind, body) = event.into_parts();
+                tree.push(TreeEvent::new(kind.as_str(), body));
+            } else if !is_operation && UNFOLDED_EVENTS.contains(&kind) {
+                return Err(unfolded(kind));
+            }
+        }
+        if !tree.is_empty() {
+            self.tree.push(tree);
+        }
+        Ok(())
+    }
+
     fn held(self, namespace: Uuid, mut geometry: Arc<GeometryState>) -> Result<Held, BusError> {
         let tree = replay_tree(namespace, &self.tree)?;
         let mut values = Values::new();
-        for e in self.tree.iter().flatten() {
-            add_value(&mut values, &e.event_type, &e.body)?;
+        for e in self.tree.into_iter().flatten() {
+            if crate::interop::IMPORTS.contains(&e.event_type.as_str()) {
+                for (id, value) in crate::interop::into_values(&e.event_type, e.body)? {
+                    values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value)));
+                }
+            } else {
+                add_value(&mut values, &e.event_type, &e.body)?;
+            }
         }
         for event in &self.geometry {
             Arc::make_mut(&mut geometry).apply(event)?;
@@ -950,58 +1028,24 @@ fn without_metadata(event: &Event) -> Result<(), BusError> {
     }
 }
 
-/// Reads the state events in `payloads`, one of each command in commit order; refuses an event of
-/// [`UNFOLDED_EVENTS`] and a container created twice.
+/// The state after the commands of `payloads`, in commit order.
 fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusError> {
-    let mut out = Folded {
-        operations: Vec::new(),
-        geometry: Vec::new(),
-        containers: Containers::new(),
-        tree: Vec::new(),
-        identified: false,
-    };
+    let mut out = Folded::new();
     for (hash, digest) in payloads {
-        let d = parse_digest(&digest).ok_or_else(|| invariant("malformed payload digest"))?;
-        let bytes = store
-            .blobs()
-            .read_object(&fid_types::Digest::from_bytes(d.0), MAX_PAYLOAD_BYTES)
-            .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&format!("payload {digest}: {e}"))))?;
-        let payload = parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
-            .map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
-        let CValue::Obj(mut p) = payload else { return Err(invariant("payload is not an object")) };
-        let Some(CValue::Arr(events)) = p.remove("events") else { continue };
-        let mut tree = Vec::new();
-        for event in events {
-            let event = Event::from_value(event).map_err(|e| invariant(&format!("payload {digest}: {e}")))?;
-            let kind = event.type_id().as_str();
-            if kind == CONTAINER_CREATED {
-                let (id, entity) = container_of(event.body())?;
-                if out.containers.insert(id, entity).is_some() {
-                    return Err(invariant(&format!("container {id} is created twice")));
-                }
-            } else if kind == PROJECT_IDENTIFIED {
-                out.identified = true;
-            } else if let Some(operation) = operation(&event)? {
-                out.operations.push((entry_hash(&hash)?, Arc::new(operation)));
-                if in_tree(kind) {
-                    without_metadata(&event)?;
-                    tree.push(TreeEvent::new(kind, event.body().clone()));
-                }
-            } else if is_geometry_event(kind) {
-                without_metadata(&event)?;
-                out.geometry.push(event);
-            } else if in_tree(kind) {
-                without_metadata(&event)?;
-                tree.push(TreeEvent::new(kind, event.body().clone()));
-            } else if UNFOLDED_EVENTS.contains(&kind) {
-                return Err(unfolded(kind));
-            }
-        }
-        if !tree.is_empty() {
-            out.tree.push(tree);
-        }
+        out.add(&hash, &digest, payload_of(store, &digest)?)?;
     }
     Ok(out)
+}
+
+/// The payload stored under `digest`, which its bytes must have.
+fn payload_of(store: &Store, digest: &str) -> Result<CValue, BusError> {
+    let d = parse_digest(digest).ok_or_else(|| invariant("malformed payload digest"))?;
+    let bytes = store
+        .blobs()
+        .read_object(&fid_types::Digest::from_bytes(d.0), MAX_PAYLOAD_BYTES)
+        .map_err(|e| BusError::Internal(InternalReason::Storage, Detail::new(&format!("payload {digest}: {e}"))))?;
+    parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
+        .map_err(|e| invariant(&format!("payload {digest}: {e}")))
 }
 
 /// The element tree after `commits`, each applied whole or not at all.

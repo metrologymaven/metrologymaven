@@ -414,6 +414,11 @@ impl Event {
         &self.body
     }
 
+    /// The event type and the body, for one who keeps them.
+    pub fn into_parts(self) -> (EventType, CValue) {
+        (self.type_id, self.body)
+    }
+
     /// The envelope `{"body": ..., "type": "..."}`.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();

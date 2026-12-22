@@ -28,7 +28,7 @@ use fid_journal::verify::{verify_store, VerifyOptions, VerifyReport};
 use fid_project::container::ID_PATTERN;
 use fid_project::id::{uuid_v7, ObservationSource};
 use fid_project::lifecycle::{
-    read_identity, Identity, IdentityError, IdentityRecord, JournalEntry, RecordBlobs, SavedAsRecord, SourceRef,
+    Identity, IdentityError, IdentityReader, IdentityRecord, JournalEntry, RecordBlobs, SavedAsRecord, SourceRef,
     CLOSE_PROJECT, CREATE_PROJECT, LIST_PROJECTS, MAIN, OPEN_PROJECT, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED,
     PROJECT_SAVED_AS, RECORD_STREAM, SAVE_PROJECT_AS,
 };
@@ -536,10 +536,24 @@ fn journal_error_to_bus(e: JournalError) -> BusError {
     }
 }
 
-/// Reads and verifies the project's identity from `store` using `fid_project::lifecycle::read_identity`
-/// (`REQ-008`, `REQ-009`, AC-6, AC-7), supplying `promoted_from` from each verified entry header
-/// and loading payloads and record blobs through the safe CAS object reader.
+/// Reads and verifies the project's identity from `store` using
+/// `fid_project::lifecycle::IdentityReader` (`REQ-008`, `REQ-009`, AC-6, AC-7), supplying
+/// `promoted_from` from each verified entry header and loading payloads and record blobs through the
+/// safe CAS object reader.
 pub fn read_store_identity(store: &Store) -> Result<Identity, BusError> {
+    read_store_identity_with(store, |_, _| Ok(()))?
+}
+
+/// [`read_store_identity`], which hands each entry on when it has read it: the entry's hash, and its
+/// payload with the digest under which it was read, so that a caller who needs the payloads too does
+/// not read, check and parse them again. `each` gets no payload where there is none, or none that can
+/// be read, and none after an entry that refuses the identity: it reads what it needs itself then.
+///
+/// The outer error is that of `each`, which ends the reading; the inner one refuses the identity.
+pub fn read_store_identity_with(
+    store: &Store,
+    mut each: impl FnMut(&str, Option<(&str, CValue)>) -> Result<(), BusError>,
+) -> Result<Result<Identity, BusError>, BusError> {
     let rows: Vec<(String, Vec<u8>)> = store
         .read(|conn| {
             let mut st = conn.prepare("SELECT hash, header FROM entries WHERE stream = ?1 ORDER BY seq ASC")?;
@@ -565,37 +579,58 @@ pub fn read_store_identity(store: &Store) -> Result<Identity, BusError> {
         })
         .map_err(txn_error_to_bus)?;
 
-    let blobs = store.blobs();
-    let mut entries = Vec::with_capacity(rows.len());
-    for (hash, hdr_bytes) in rows {
-        let header = parse_with_limits(&hdr_bytes, 1024 * 1024, MAX_DEPTH)
-            .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?;
-        let promoted_from = match &header {
-            CValue::Obj(o) => match o.get("promoted_from") {
-                Some(CValue::Str(s)) => parse_digest(s),
-                _ => None,
-            },
-            _ => None,
-        };
-        let payload = if let Some(pdig_str) = payload_map.get(&hash) {
-            let pdig = parse_digest(pdig_str)
-                .ok_or_else(|| BusError::Internal(InternalReason::InvariantViolated, d("bad payload digest")))?;
-            match blobs.read_object(&store_digest(pdig), MAX_PAYLOAD_BYTES) {
-                Ok(bytes) => {
-                    let pv = parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
-                        .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?;
-                    Some(pv)
+    let mut reader = IdentityReader::new(StoreRecordBlobs(store.blobs()));
+    let mut refused = None;
+    for (hash, header) in rows {
+        let digest = payload_map.get(&hash);
+        let payload = match refused {
+            Some(_) => None,
+            None => match journal_entry(store, &header, digest) {
+                Err(e) => {
+                    refused = Some(e);
+                    None
                 }
+                Ok(entry) => {
+                    refused = reader.push(&entry).err().map(|e| identity_bus_error(&e));
+                    entry.payload
+                }
+            },
+        };
+        each(&hash, digest.map(String::as_str).zip(payload))?;
+    }
+    Ok(match refused {
+        Some(e) => Err(e),
+        None => reader.finish().map_err(|e| identity_bus_error(&e)),
+    })
+}
+
+/// One entry as the identity reader takes it; a payload that is gone is none.
+fn journal_entry(store: &Store, header: &[u8], payload: Option<&String>) -> Result<JournalEntry, BusError> {
+    let header = parse_with_limits(header, 1024 * 1024, MAX_DEPTH)
+        .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?;
+    let promoted_from = match &header {
+        CValue::Obj(o) => match o.get("promoted_from") {
+            Some(CValue::Str(s)) => parse_digest(s),
+            _ => None,
+        },
+        _ => None,
+    };
+    let payload = match payload {
+        None => None,
+        Some(digest) => {
+            let digest = parse_digest(digest)
+                .ok_or_else(|| BusError::Internal(InternalReason::InvariantViolated, d("bad payload digest")))?;
+            match store.blobs().read_object(&store_digest(digest), MAX_PAYLOAD_BYTES) {
+                Ok(bytes) => Some(
+                    parse_with_limits(&bytes, MAX_PAYLOAD_BYTES as usize, MAX_DEPTH)
+                        .map_err(|e| BusError::Internal(InternalReason::InvariantViolated, d(e)))?,
+                ),
                 Err(CasError::NotFound(_)) => None,
                 Err(e) => return Err(BusError::Internal(InternalReason::Storage, d(e))),
             }
-        } else {
-            None
-        };
-        entries.push(JournalEntry { header, payload, promoted_from });
-    }
-
-    read_identity(entries, StoreRecordBlobs(blobs)).map_err(|e| identity_bus_error(&e))
+        }
+    };
+    Ok(JournalEntry { header, payload, promoted_from })
 }
 
 fn read_branches_and_head(store: &Store) -> Result<(Vec<String>, CanonDigest), BusError> {

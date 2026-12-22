@@ -700,7 +700,7 @@ fn parse_header(v: &CValue) -> Result<Header, String> {
 
 /// The events of a stored payload, checked against the header's `events_commit`:
 /// `(type, body)` per event.
-fn payload_events(payload: &CValue, events_commit: &Digest) -> Result<Vec<(String, CValue)>, String> {
+fn payload_events<'a>(payload: &'a CValue, events_commit: &Digest) -> Result<Vec<(&'a str, &'a CValue)>, String> {
     let CValue::Obj(p) = payload else { return Err("payload is not an object".into()) };
     let Some(CValue::Obj(salts)) = field(p, "salts") else { return Err("payload has no salts".into()) };
     let salt = text(salts, "events").ok_or("payload has no events salt")?;
@@ -718,7 +718,7 @@ fn payload_events(payload: &CValue, events_commit: &Digest) -> Result<Vec<(Strin
         }
         let ty = text(env, "type").ok_or("an event has no type")?;
         let body = field(env, "body").ok_or("an event has no body")?;
-        out.push((ty.to_string(), body.clone()));
+        out.push((ty, body));
     }
     Ok(out)
 }
@@ -896,7 +896,7 @@ impl<B: RecordBlobs> IdentityReader<B> {
         }
         let has_effect = events
             .as_ref()
-            .is_some_and(|ev| ev.iter().any(|(t, _)| IDENTITY_EFFECTS.iter().any(|(name, _)| name == t)));
+            .is_some_and(|ev| ev.iter().any(|(t, _)| IDENTITY_EFFECTS.iter().any(|(name, _)| *name == *t)));
         if !owner && !has_effect && records.is_empty() {
             return Ok(());
         }
@@ -934,7 +934,7 @@ impl<B: RecordBlobs> IdentityReader<B> {
                 &format!("class {} {}, not {want_class} D0", c.class, c.determinism),
             ));
         }
-        let (Some((entity, record)), Some((ty, body))) = (records.first(), events.first()) else {
+        let (Some((entity, record)), Some(&(ty, body))) = (records.first(), events.first()) else {
             return Err(refuse(Refusal::BadShape, "no record or event"));
         };
         if entity.as_deref() != Some(record.project().to_string().as_str()) {
