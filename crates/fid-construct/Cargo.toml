@@ -11,6 +11,7 @@ repository.workspace = true
 fid-geo-cad = { path = "../fid-geo-cad" }
 fid-geo-frame = { path = "../fid-geo-frame" }
 fid-geo-nurbs = { path = "../fid-geo-nurbs" }
+fid-geo-types = { path = "../fid-geo-types" }
 fid-fit = { path = "../fid-fit" }
 fid-kci = { path = "../fid-kci" }
 fid-num = { path = "../fid-num" }

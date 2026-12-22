@@ -456,7 +456,7 @@ fn winding(uv: &[[f64; 2]]) -> Result<Ordering, ConstructError> {
 /// A sum without rounding: non-overlapping terms in ascending magnitude (Shewchuk's grow-expansion,
 /// Dekker's product, no FMA). Exact while no product under- or overflows.
 #[derive(Default)]
-struct Exact(Vec<f64>);
+pub(super) struct Exact(Vec<f64>);
 
 impl Exact {
     fn add(&mut self, x: f64) {
@@ -476,7 +476,7 @@ impl Exact {
         }
         self.0 = out;
     }
-    fn add_product(&mut self, a: f64, b: f64) {
+    pub(super) fn add_product(&mut self, a: f64, b: f64) {
         let split = |v: f64| {
             let c = 134_217_729.0 * v;
             let high = c - (c - v);
@@ -486,6 +486,10 @@ impl Exact {
         let ((ah, al), (bh, bl)) = (split(a), split(b));
         self.add(((ah * bh - p) + ah * bl + al * bh) + al * bl);
         self.add(p);
+    }
+    /// The sum to within about one rounding.
+    pub(super) fn estimate(&self) -> f64 {
+        self.0.iter().sum()
     }
     fn sign(&self) -> Ordering {
         self.0.last().map_or(Ordering::Equal, |x| x.total_cmp(&0.0))

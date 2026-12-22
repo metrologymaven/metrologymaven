@@ -26,7 +26,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-fit" = "kernel"
 # Kernel assembly (KRN.MAN.ASM): the one algorithm table; KNP-1, only fid-fit, fid-kci and fid-solv.
 "fid-kernel" = "kernel"
-# Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
+# Construction contract (KRN.CONS.DECL): KNP-1, only fid-fit, fid-kci, fid-num, fid-types; the section
+# cuts (KRN.CONS.DERIV.SECT) add fid-geo-cad, fid-geo-frame, fid-geo-nurbs and fid-geo-types.
 "fid-construct" = "kernel"
 # Outlier policies and point selection (KRN.OUT.POL first): KNP-1, only fid-fit, fid-kci, fid-num, fid-types.
 "fid-filter" = "kernel"
