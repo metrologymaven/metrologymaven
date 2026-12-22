@@ -383,6 +383,8 @@ impl Walker<'_> {
                 Some(p) if p.value_of_record => {
                     self.step_diag(DiagCode::ExpressionValueOfRecord, id, &slot, v.span, vec![echo(name)]);
                 }
+                Some(ParamInfo { ty: Some(pt), .. })
+                    if v.literal.is_none() && v.ty.as_ref().is_some_and(|t| names_it(pt, t)) => {}
                 Some(ParamInfo { ty: Some(pt), .. }) => self.assign_check(id, &slot, pt, &v),
                 _ => {}
             }
@@ -542,6 +544,15 @@ fn obj(v: &CValue) -> Option<&BTreeMap<String, CValue>> {
         CValue::Obj(m) => Some(m),
         _ => None,
     }
+}
+
+/// Whether a computed text goes into a parameter that takes the ID of an element, or such an ID into one that
+/// takes a text. A text written into the expression is no ID (AC-4). Most commands declare the IDs in their answers as texts, so their type cannot say what they name:
+/// the command looks the ID up and refuses one of another kind, and a run refuses what is not its own. A
+/// file is no such ID.
+fn names_it(target: &Type, value: &Type) -> bool {
+    let id = |t: &Type| matches!(t, Type::Element(e) if e != "data_handle");
+    (id(target) && *value == Type::Str) || (*target == Type::Str && id(value))
 }
 
 fn is_entity(e: &str) -> bool {
