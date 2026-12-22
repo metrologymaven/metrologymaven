@@ -2,6 +2,8 @@
 
 An invented example: 50 parts, measured every four minutes, with a bore (25.000 mm, limits 24.980 and 25.020) and a flatness (at most 0.030 mm).
 
+**The two images are drawn by a separate script, `draw.py`, from the numbers that `fid` answered.** The program itself has no command yet that draws a chart.
+
 ![Control chart of the bore](control-chart-bore.svg)
 
 ![Control chart of the flatness](control-chart-flatness.svg)
@@ -59,4 +61,4 @@ fid stats build-control-chart --dataset $SET --char Flatness --chart imr --json 
 python3 draw.py
 ```
 
-**The images are not made by `fid`.** The program answers with the points and lines of a chart, and has no command yet that draws one. `draw.py` draws exactly these points and lines and computes nothing else.
+`draw.py` draws exactly the points and lines of the two chart answers and computes nothing else.

@@ -168,6 +168,41 @@ pub fn add_char_balloon(
     Ok(CharBalloon { event, balloon, dry_run })
 }
 
+/// The numbers of the characteristic model, and those that a drawing in inches prints.
+const NUMBER: &str = r"^[+-]?[0-9]+(\.[0-9]+)?$";
+const PRINTED: &str = r"^[+-]?([0-9]+(\.[0-9]+)?|\.[0-9]+)$";
+
+/// The schema of the characteristic model for what stands on a drawing: `.5000` is a number there.
+pub(super) fn as_printed(schema: CValue) -> CValue {
+    match schema {
+        CValue::Str(s) if s == NUMBER => CValue::Str(PRINTED.to_owned()),
+        CValue::Obj(o) => CValue::Obj(o.into_iter().map(|(k, v)| (k, as_printed(v))).collect()),
+        CValue::Arr(a) => CValue::Arr(a.into_iter().map(as_printed).collect()),
+        other => other,
+    }
+}
+
+/// The same characteristic with the zero that the model wants in front of the point of each quantity.
+fn with_zeros(v: &CValue) -> CValue {
+    match v {
+        CValue::Obj(o) => {
+            let quantity = o.len() == 2 && o.contains_key("unit");
+            let part = |(k, v): (&String, &CValue)| {
+                let v = match v {
+                    CValue::Str(s) if quantity && k == "text" && s.trim_start_matches(['+', '-']).starts_with('.') => {
+                        CValue::Str(s.replacen('.', "0.", 1))
+                    }
+                    v => with_zeros(v),
+                };
+                (k.clone(), v)
+            };
+            CValue::Obj(o.iter().map(part).collect())
+        }
+        CValue::Arr(a) => CValue::Arr(a.iter().map(with_zeros).collect()),
+        other => other.clone(),
+    }
+}
+
 const PARAMS: [&str; 10] =
     ["anchor", "characteristic", "dialect", "drawing_rev", "label", "mode", "number", "plan", "sheet", "zone"];
 
@@ -187,7 +222,8 @@ impl AddCharBalloon {
         let Some(CValue::Str(plan)) = m.get("plan") else { return Err(CharBalloonError::BadParams("plan")) };
         let place = Placement::from_params(m)?;
         let input = m.get("characteristic").ok_or(CharBalloonError::BadParams("characteristic"))?;
-        let characteristic = CharacteristicInput::from_value(input).map_err(|e| CharBalloonError::Char(e.into()))?;
+        let characteristic =
+            CharacteristicInput::from_value(&with_zeros(input)).map_err(|e| CharBalloonError::Char(e.into()))?;
         Ok(AddCharBalloon { dialect, plan: plan.clone(), characteristic, place })
     }
 }

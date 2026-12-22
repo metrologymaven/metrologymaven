@@ -41,7 +41,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     params.extend(placement_schema());
     let params = CValue::Obj(params.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
     let required = ["anchor", "characteristic", "drawing_rev", "label", "plan", "sheet"];
-    let params = with_defs(object(&required, params), defs);
+    let params = super::command::as_printed(with_defs(object(&required, params), defs));
 
     let mut defs = Defs::new();
     let governing_spec = obj([

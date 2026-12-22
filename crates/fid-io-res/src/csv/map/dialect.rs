@@ -137,6 +137,8 @@ pub struct Dialect {
     decimal_mark: DecimalMark,
     header: bool,
     line_ending: LineEnding,
+    /// The map says nothing about line ends: written is LF, and both are read.
+    any_line_ending: bool,
 }
 
 fn malformed(at: usize, reason: &'static str) -> IoError {
@@ -155,9 +157,17 @@ impl Dialect {
         if delimiter == Delimiter::Comma && decimal_mark == DecimalMark::Comma {
             return Err(REASON_COMMA_COMMA);
         }
-        Ok(Dialect { delimiter, decimal_mark, header, line_ending })
+        Ok(Dialect { delimiter, decimal_mark, header, line_ending, any_line_ending: false })
     }
 
+    /// The dialect of a map that leaves the line end open.
+    pub fn with_any_line_ending(self) -> Dialect {
+        Dialect { any_line_ending: true, ..self }
+    }
+    /// Whether a table with either line end is read.
+    pub fn any_line_ending(&self) -> bool {
+        self.any_line_ending
+    }
     /// Field delimiter.
     pub fn delimiter(&self) -> Delimiter {
         self.delimiter

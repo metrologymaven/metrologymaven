@@ -10,8 +10,6 @@ use fid_canon::CValue;
 use fid_registry::{CommandDef, DefError};
 
 const LIFECYCLE_SINCE: &str = "2026-12-14";
-/// `root://<root-id>`.
-const ROOT_PATTERN: &str = "^root://[^/]+$";
 const BASE_PATTERN: &str = "^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$";
 const DIGEST_PATTERN: &str = "^sha256:[0-9a-f]{64}$";
 const COUNT_PATTERN: &str = "^(0|[1-9][0-9]{0,9})$";
@@ -44,9 +42,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 "out_dir",
                 obj([
                     ("type", text("string")),
-                    ("pattern", text(ROOT_PATTERN)),
                     ("path_like", CValue::Bool(true)),
-                    ("description", text("The export root to write into, as root://<root-id>.")),
+                    ("description", text("The approved export folder to write into, for example root:work.")),
                 ]),
             ),
             ("outcome_marking", flag(false, "Mark each balloon with the decision on its characteristic.")),

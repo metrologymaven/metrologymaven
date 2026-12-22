@@ -32,7 +32,8 @@
 //! - `layout` is `long` (one row per result) or `wide` (one row per part, one column
 //!   group per characteristic) (`bad_layout`);
 //! - `delimiter` is `comma`, `semicolon` or `tab`; `decimal_mark` is `.` or `,`;
-//!   `quote` is `rfc4180`; `encoding` is `utf-8`; `line_ending` is `lf` or `crlf`
+//!   `quote` is `rfc4180`; `encoding` is `utf-8`; `line_ending` is `lf` or `crlf`, and may be
+//!   left out, so that a table with either is read; a map that has it insists on it
 //!   (`bad_delimiter`, `bad_decimal_mark`, `bad_quote`, `bad_encoding`, `bad_line_ending`);
 //!   decimal comma with comma delimiter fails (`decimal_comma_with_comma_delimiter`);
 //! - `columns` holds 1 to [`MAX_COLUMNS`] columns (`no_columns`, `too_many_columns`);
@@ -460,7 +461,7 @@ fn from_json(bytes: &[u8], origin: Origin) -> Result<ColumnMap, ColMapError> {
 
 fn parse_dialect(v: &CValue) -> Result<Dialect, ColMapError> {
     let o = as_obj(v, None)?;
-    check_keys(o, &["decimal_mark", "delimiter", "encoding", "header", "line_ending", "quote"], &[], None)?;
+    check_keys(o, &["decimal_mark", "delimiter", "encoding", "header", "quote"], &["line_ending"], None)?;
     let delimiter =
         Delimiter::parse(as_str(get(o, "delimiter", None)?, None)?).ok_or_else(|| invalid("bad_delimiter"))?;
     let decimal_mark =
@@ -471,6 +472,10 @@ fn parse_dialect(v: &CValue) -> Result<Dialect, ColMapError> {
     }
     if as_str(get(o, "encoding", None)?, None)? != ENCODING {
         return Err(invalid("bad_encoding"));
+    }
+    if !o.contains_key("line_ending") {
+        let open = Dialect::new(delimiter, decimal_mark, header, LineEnding::Lf).map_err(invalid)?;
+        return Ok(open.with_any_line_ending());
     }
     let line_ending =
         LineEnding::parse(as_str(get(o, "line_ending", None)?, None)?).ok_or_else(|| invalid("bad_line_ending"))?;

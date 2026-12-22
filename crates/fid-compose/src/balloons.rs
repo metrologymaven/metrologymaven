@@ -339,6 +339,25 @@ impl Adapter {
         Ok(HandlerOutcome::with_result(vec![event], Some(wire(&proposals.to_value())?)))
     }
 
+    /// An approved export folder, written `root:work` or `root://work`, as the library wants it.
+    fn folder(&self, given: &str) -> Result<String, BusError> {
+        let name = given.strip_prefix("root:").map(|n| n.strip_prefix("//").unwrap_or(n).trim_end_matches('/'));
+        let roots = self.roots.iter().filter(|r| r.kind() == RootKind::Export);
+        let folders: Vec<_> = roots.map(|r| r.id().as_str()).collect();
+        if let Some(name) = name.filter(|n| folders.contains(n)) {
+            return Ok(format!("root://{name}"));
+        }
+        let example = folders.first().copied().unwrap_or("work");
+        let known = if folders.is_empty() {
+            "no folder is approved for export yet".to_owned()
+        } else {
+            format!("approved for export: {}", folders.join(", "))
+        };
+        Err(invalid(format!(
+            "out_dir: name an approved folder and nothing below it, for example root:{example}; {known}"
+        )))
+    }
+
     fn export(
         &self,
         state: &State,
@@ -346,7 +365,8 @@ impl Adapter {
         ctx: &HandlerCtx,
         dry_run: bool,
     ) -> Result<HandlerOutcome, BusError> {
-        let request = refuse!(PackRequest::from_value(params))?;
+        let mut request = refuse!(PackRequest::from_value(params))?;
+        request.out_dir = self.folder(&request.out_dir)?;
         let roots = root_set(&self.roots)?;
         // Each export root of the machine settings is meant as a local folder. The sink itself refuses
         // one that lies on a network file system.

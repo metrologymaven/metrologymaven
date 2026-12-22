@@ -404,6 +404,47 @@ fn a_query_on_passed_parts_cannot_hide_the_bad_ones() {
     assert!(number(row, &["ppk"]) < 0.2, "{row:?}");
 }
 
+/// A CSV file from Windows or from Linux is read by a map that says nothing about line ends. A map that insists
+/// says what it found.
+#[test]
+fn both_line_ends_are_read_unless_the_map_insists() {
+    let lab = Lab::new("stats-lines");
+    let text = table((1..=3).map(|i| format!("P{i};\"Bo\nre\";25.0{i};mm;;;")));
+    let open = MAP.replace(r#","line_ending":"lf""#, "");
+    let windows = text.replace(";;;\n", ";;;\r\n").replace("status\n", "status\r\n");
+    let import = |name: &str, map: &str, text: &str| {
+        // No two files have the same parts.
+        let text = text.replace("\nP", &format!("\n{name}"));
+        fs::write(lab.0.join("in/m.json"), map).unwrap();
+        fs::write(lab.0.join("in").join(name), text).unwrap();
+        let source = s(&format!("root:src/{name}"));
+        let who = ("source_software", s("Gauge"));
+        lab.call(
+            "import.results_csv@1",
+            &[("source", source), ("map", s("root:src/m.json")), who, ("create_missing", CValue::Bool(true))],
+        )
+    };
+    for (name, map, text) in
+        [("a.csv", open.as_str(), windows.as_str()), ("b.csv", &open, &text), ("c.csv", MAP, &text)]
+    {
+        let reply = import(name, map, text);
+        assert!(reply.error.is_none(), "{name}: {reply:?}");
+    }
+    let crlf = MAP.replace(r#""line_ending":"lf""#, r#""line_ending":"crlf""#);
+    for (map, text, found) in [(MAP, windows.as_str(), "the file has crlf"), (&crlf, &text, "the file has lf")] {
+        let why = import("d.csv", map, text).error.expect("another line end").message;
+        assert!(why.contains(found) && why.contains("leave line_ending out"), "{why}");
+    }
+    // The map of the program goes by its name, for a file with its columns.
+    let own = "characteristic_id,actual,unit,part_id\r\nBore,25.01,mm,P9\r\n";
+    fs::write(lab.0.join("in/own.csv"), own).unwrap();
+    let named = [("source", s("root:src/own.csv")), ("builtin_map", s("fid.results.long@1"))];
+    let more = [("source_software", s("Gauge")), ("create_missing", CValue::Bool(true))];
+    lab.ok("import.results_csv@1", &[&named[..], &more].concat());
+    let why = lab.refused("import.results_csv@1", &[&named[..1], &more].concat());
+    assert!(why.contains("builtin_map"), "{why}");
+}
+
 /// Times and nominals come from the file. A chart in the order of time says so, and one that is not, too.
 #[test]
 fn the_times_of_a_file_give_the_order() {

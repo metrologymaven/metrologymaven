@@ -1,7 +1,7 @@
 //! CSV, TSV and XLSX imports via a versioned column map.
 use crate::{
     csv::{
-        map::{self, ColumnMap, Field, FieldType, Layout},
+        map::{self, ColumnMap, Field, FieldType, Layout, LineEnding, Origin},
         out, xlsx,
     },
     exchange::*,
@@ -19,8 +19,36 @@ fn delimited(bytes: &[u8], map: &ColumnMap) -> Result<Vec<Row>> {
     if let Some(i) = text.split('\n').position(|s| s.len() > LINE) {
         return Err(Error::malformed(i + 1, "line_limit"));
     }
+    // Split at LF, and take the CR away where there is one. A quoted field keeps its own line ends.
+    let mut records = out::split_records(text, LineEnding::Lf.terminator());
+    let ended = text.ends_with('\n');
+    let last = records.len();
+    let wanted = d.line_ending();
     let mut line = 1;
-    out::split_records(text, d.line_ending().terminator())
+    for (i, record) in records.iter_mut().enumerate() {
+        let (body, found) = match record.strip_suffix('\r') {
+            Some(body) => (body, LineEnding::Crlf),
+            None => (*record, LineEnding::Lf),
+        };
+        let has_end = i + 1 < last || ended;
+        // The built-in maps have a line end for writing. Only a map of the user insists on it.
+        if has_end && found != wanted && !d.any_line_ending() && map.origin() == Origin::User {
+            return Err(Error::malformed(
+                line,
+                format!(
+                    "line_ending: the file has {} and the map says {}; leave line_ending out of the map to read both",
+                    found.as_str(),
+                    wanted.as_str()
+                ),
+            ));
+        }
+        line += 1 + body.bytes().filter(|b| *b == b'\n').count();
+        if has_end {
+            *record = body;
+        }
+    }
+    line = 1;
+    records
         .into_iter()
         .map(|s| {
             if s.len() > LINE {

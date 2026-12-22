@@ -213,6 +213,33 @@ fn a_sheet_can_get_another_size_when_its_balloons_are_gone() {
     assert_eq!(p.numbers(&rev), ["1"]);
 }
 
+/// `.5000` on an inch drawing is 0.5000, and a folder that cannot be written to is explained.
+#[test]
+fn an_inch_value_without_a_zero_and_a_wrong_folder() {
+    let p = Part::new("balloons-inch");
+    let (rev, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    let mut callout = p.callout(&rev, &sheets[0], 1000);
+    let size = |text: &str| {
+        parse(&format!(
+            r#"{{"definition":{{}},"dimension":{{"limits":{{"linear":{{"as_limits":false,"max":{{"text":"+.0010","unit":"in"}},
+"min":{{"text":"-.0005","unit":"in"}}}}}}}},"kind":{{"qif":"Diameter"}},"nominal":{{"target":{{"length":{{"text":"{text}","unit":"in"}}}}}}}}"#
+        ))
+    };
+    let place = callout.iter().position(|(k, _)| *k == "characteristic").unwrap();
+    callout[place].1 = size(".");
+    p.lab.refused("report.add_char_balloon@1", &callout);
+    callout[place].1 = size(".5000");
+    p.lab.ok("report.add_char_balloon@1", &callout);
+    let out = |folder: &str| [("drawing_rev", s(&rev)), ("out_dir", s(folder))];
+    for wrong in ["root:nowhere", "root:work/below", "root:src"] {
+        let why = p.lab.refused("report.export_balloon_pack@1", &out(wrong));
+        assert!(why.contains("for example root:work"), "{wrong}: {why}");
+    }
+    p.lab.ok("report.export_balloon_pack@1", &out("root:work"));
+    let table = fs::read_to_string(p.lab.0.join("form3-starter.csv")).unwrap();
+    assert!(table.contains("0.5000") && table.contains("-0.0005"), "{table}");
+}
+
 /// A drawing that cannot be kept is refused before it is read.
 #[test]
 fn a_drawing_that_is_too_large_is_refused_at_once() {
@@ -316,7 +343,7 @@ fn the_program_balloons_a_drawing() {
     ]);
     let all = pc.fid(&["report", "list-balloon", "--drawing-rev", &drawing]);
     assert_eq!(list(&all, &["balloons"]).len(), 1);
-    pc.fid(&["report", "export-balloon-pack", "--drawing-rev", &drawing, "--out-dir", "root://work"]);
+    pc.fid(&["report", "export-balloon-pack", "--drawing-rev", &drawing, "--out-dir", "root:work"]);
     assert!(pc.base.join("work/ballooned.pdf").is_file());
     let table = fs::read_to_string(pc.base.join("work/form3-starter.csv")).unwrap();
     assert!(table.contains("ASME (edition not stated)"), "{table}");

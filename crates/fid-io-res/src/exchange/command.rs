@@ -4,6 +4,7 @@
 use super::*;
 use crate::{
     aqdef,
+    csv::map::LONG_REF,
     csv::{out::ResultRow, r#in as csv_input},
     piweb,
 };
@@ -44,9 +45,20 @@ pub(super) fn project(mut def: CommandDef) -> std::result::Result<CommandDef, De
         props.insert("create_missing".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
         if name == "import.results_csv" {
             props.insert("map".into(), handle(Some("json")));
+            props.insert(
+                "builtin_map".into(),
+                Obj(BTreeMap::from([
+                    ("type".into(), Str("string".into())),
+                    ("enum".into(), Arr(vec![Str(LONG_REF.into())])),
+                    (
+                        "description".into(),
+                        Str("A map of the program by its name, in place of a map file. Its columns are those that the CSV export writes.".into()),
+                    ),
+                ])),
+            );
             props.insert("sheet".into(), string());
             props.insert("skip_bad_rows".into(), Obj(BTreeMap::from([("type".into(), Str("boolean".into()))])));
-            ["source", "map"].as_slice()
+            ["source"].as_slice()
         } else {
             ["source"].as_slice()
         }
@@ -117,13 +129,28 @@ pub fn prepare<'a>(
     let map;
     let table = match id {
         csv_input::COMMAND => {
-            let path = field(values, "map").map_err(diagnostic)?.ok_or_else(|| diagnostic("colmap_required".into()))?;
-            if !path.ends_with(".json") {
-                return Err(ImportError::Io(IoError::FormatMismatch));
-            }
-            let path = io_handle(path);
-            let file = env.roots.resolve_import(env.principal, &path)?;
-            map = crate::csv::map::load_user_map(file.file).map_err(|e| diagnostic(e.code().into()))?;
+            let named = field(values, "builtin_map").map_err(diagnostic)?;
+            map = match (field(values, "map").map_err(diagnostic)?, named) {
+                (Some(path), None) => {
+                    if !path.ends_with(".json") {
+                        return Err(ImportError::Io(IoError::FormatMismatch));
+                    }
+                    let path = io_handle(path);
+                    let file = env.roots.resolve_import(env.principal, &path)?;
+                    crate::csv::map::load_user_map(file.file).map_err(|e| diagnostic(e.code().into()))?
+                }
+                (None, Some(name)) => crate::csv::map::builtin(name).map_err(|e| diagnostic(e.code().into()))?,
+                (Some(_), Some(_)) => return Err(ImportError::BadParams("map and builtin_map exclude each other")),
+                (None, None) => {
+                    let help = "give a map file with map, or a map of the program with builtin_map";
+                    return Err(ImportError::Diagnostic {
+                        code: "colmap_required",
+                        at: None,
+                        details: vec![fid_io_reg::ReportText::new(&fid_io_reg::UntrustedText::new(help))],
+                    });
+                }
+            };
+            generic.remove("builtin_map");
             let sheet = field(values, "sheet").map_err(diagnostic)?;
             let skip = match generic.remove("skip_bad_rows") {
                 Some(Bool(b)) => b,
