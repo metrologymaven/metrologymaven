@@ -424,11 +424,11 @@ impl InstrumentModel {
     }
 }
 
-fn s(v: &str) -> CValue {
+pub(crate) fn s(v: &str) -> CValue {
     CValue::Str(v.to_owned())
 }
 
-fn obj<const N: usize>(members: [(&str, CValue); N]) -> CValue {
+pub(crate) fn obj<const N: usize>(members: [(&str, CValue); N]) -> CValue {
     CValue::Obj(members.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
@@ -500,13 +500,13 @@ pub fn split_id(id: &str) -> Option<(&str, &str)> {
 }
 
 /// An object's members with the pointer of the object, checked against the allowed keys.
-struct Members {
+pub(crate) struct Members {
     o: BTreeMap<String, CValue>,
     at: String,
 }
 
 impl Members {
-    fn of(v: CValue, at: &str, allowed: &[&str]) -> Result<Members, ModelError> {
+    pub(crate) fn of(v: CValue, at: &str, allowed: &[&str]) -> Result<Members, ModelError> {
         let CValue::Obj(o) = v else { return Err(invalid(at)) };
         // BTreeMap order is byte order: the first unknown member in sorted order.
         if let Some(k) = o.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -515,19 +515,19 @@ impl Members {
         Ok(Members { o, at: at.to_owned() })
     }
 
-    fn ptr(&self, k: &str) -> String {
+    pub(crate) fn ptr(&self, k: &str) -> String {
         pointer(&self.at, k)
     }
 
-    fn take(&mut self, k: &str) -> Option<CValue> {
+    pub(crate) fn take(&mut self, k: &str) -> Option<CValue> {
         self.o.remove(k)
     }
 
-    fn need(&mut self, k: &str) -> Result<CValue, ModelError> {
+    pub(crate) fn need(&mut self, k: &str) -> Result<CValue, ModelError> {
         self.take(k).ok_or_else(|| invalid(&self.ptr(k)))
     }
 
-    fn string(&mut self, k: &str) -> Result<String, ModelError> {
+    pub(crate) fn string(&mut self, k: &str) -> Result<String, ModelError> {
         match self.need(k)? {
             CValue::Str(v) => Ok(v),
             _ => Err(invalid(&self.ptr(k))),
@@ -554,7 +554,7 @@ pub fn shown_name(k: &str) -> String {
 }
 
 /// RFC 6901: `~` is `~0` and `/` is `~1`.
-fn pointer(at: &str, key: &str) -> String {
+pub(crate) fn pointer(at: &str, key: &str) -> String {
     format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
@@ -604,7 +604,7 @@ fn read_source(v: Option<CValue>) -> Result<UntrustedString, ModelError> {
     }
 }
 
-fn array(v: CValue, at: &str, max: usize) -> Result<Vec<CValue>, ModelError> {
+pub(crate) fn array(v: CValue, at: &str, max: usize) -> Result<Vec<CValue>, ModelError> {
     match v {
         CValue::Arr(a) if !a.is_empty() && a.len() <= max => Ok(a),
         _ => Err(invalid(at)),
@@ -612,7 +612,7 @@ fn array(v: CValue, at: &str, max: usize) -> Result<Vec<CValue>, ModelError> {
 }
 
 /// A number member in a unit with power of ten `shift`.
-fn number(m: &mut Members, k: &str, shift: i32) -> Result<f64, ModelError> {
+pub(crate) fn number(m: &mut Members, k: &str, shift: i32) -> Result<f64, ModelError> {
     let t = m.string(k)?;
     number_to_si(&t, shift).ok_or_else(|| invalid(&m.ptr(k)))
 }

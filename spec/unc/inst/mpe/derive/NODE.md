@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid unc derive-instrument-model]
 mcp: [unc_derive_instrument_model]
 journal: [unc.derive_instrument_model@1]
+built_in: [fid-unc-inst]
 updated: 2026-11-17
 ---
 

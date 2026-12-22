@@ -23,9 +23,11 @@ use fid_registry::def::Projection;
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 use fid_unc::model_store::{BlobKey, ModelBlobs, ModelFiles, RecordedEntry};
+use fid_unc_inst::mpe::command::params as derive_params;
 use fid_unc_inst::{
-    cli_params, command_defs, declarations, invoke_cli, invoke_mcp, mcp_params, replay, BindTarget, DeviceDirectory,
-    DeviceRecord, InstCall, InstCtx, InstError, InstEvent, InstJournal, InstrumentStore,
+    cli_params, command_defs, declarations, derive_instrument_model, invoke_cli, invoke_mcp, mcp_params, replay,
+    BindTarget, DeriveCtx, DeriveResult, DeviceDirectory, DeviceRecord, InstCall, InstCtx, InstError, InstEvent,
+    InstJournal, InstrumentStore, MpeMaps,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -614,7 +616,7 @@ fn declarations_validate_and_calls_and_results_conform_to_their_schemas() {
         ]
     );
     assert!(decls.iter().all(|d| d.def.major == 1 && !d.def.human_only));
-    assert_eq!(command_defs().unwrap().len(), 3);
+    assert_eq!(command_defs().unwrap().len(), 4);
     let tools: Vec<String> = decls.iter().map(|d| fid_registry::tool_name(&d.def.id, d.def.major)).collect();
     assert_eq!(tools, ["unc_import_instrument_model", "unc_show_instrument_model", "unc_bind_instrument_model"]);
     let raw: Vec<_> = decls.iter().map(fid_registry::decl::CommandDecl::to_validation).collect();
@@ -709,4 +711,112 @@ fn surface_readers_refuse_undeclared_and_malformed_input() {
     ] {
         assert_eq!(mcp_params(tool, raw).unwrap_err().code(), "bad_params", "{tool}");
     }
+}
+
+// ------------------------------------------------------------------ UNC.INST.MPE.DERIVE
+
+const EXAMPLE: &str = "im:example-device@1.0.0";
+
+/// The invented tables under `fixtures/unc/inst/mpe/`.
+struct Tables;
+
+impl MpeMaps for Tables {
+    fn map(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(match id {
+            "mpe-map/example@1.0.0" => Some(read("mpe/map_example.json")),
+            "mpe-map/example-draft@1.0.0" => Some(read("mpe/map_draft.json")),
+            // A host that keeps a table under another name.
+            "mpe-map/other@1.0.0" => Some(read("mpe/map_example.json")),
+            _ => None,
+        })
+    }
+}
+
+impl World {
+    fn derive(&mut self, p: &Principal, dry_run: bool, params: &str) -> Result<DeriveResult, InstError> {
+        let params = derive_params(params.as_bytes())?;
+        derive_instrument_model(&mut DeriveCtx { inst: self.ctx(p, MAIN), maps: &Tables, dry_run }, params)
+    }
+}
+
+const DERIVE: &str = r#"{"map":"mpe-map/example@1.0.0","values":"mpe/datasheet_example.json"}"#;
+
+/// AC-1 and AC-5: one event, and an exact replay of it, together with a binding of the model.
+#[test]
+fn derive_stores_the_model_and_replays_identically() {
+    let mut table = SessionTable::new();
+    let a = alice(&mut table);
+    let mut w = World::new();
+    let done = w.derive(&a, false, DERIVE).unwrap();
+    assert_eq!((done.model.as_str(), done.outcome.as_str(), done.draft_map), (EXAMPLE, "stored", false));
+    assert_eq!(w.journal.entries.len(), 1);
+    assert_eq!(w.derive(&a, false, DERIVE).unwrap().outcome.as_str(), "already_stored");
+    w.cli(&a, MAIN, &["unc", "bind-instrument-model", "--model", EXAMPLE, "--project"]).unwrap();
+    assert_eq!(w.journal.entries.len(), 2);
+
+    // Shown with the record it came from.
+    let shown = parse(&w.cli(&a, MAIN, &["unc", "show-instrument-model", "--id", EXAMPLE]).unwrap()).unwrap();
+    let CValue::Obj(shown) = shown else { panic!() };
+    assert_eq!(shown["derivation"], CValue::Str(done.record.clone()));
+    assert_eq!(shown["canonical"], CValue::Str(done.canonical.clone()));
+
+    let start = InstrumentStore::new();
+    let r = replay(&start, &w.blobs, &w.journal.entries);
+    assert_eq!((r.outcome, r.steps.len()), (ReplayOutcome::Identical, 2));
+    assert!(r.store.matches(&w.store));
+    // A host that rebuilds its store from the journal has the same one.
+    let mut again = InstrumentStore::new();
+    for e in &w.journal.entries {
+        again.restore(&InstEvent::from_canonical_bytes(&e.event).unwrap(), e.journal_entry, &w.blobs).unwrap();
+    }
+    assert!(r.store.matches(&again));
+
+    // An event that names other evidence, a record digest that is not that of the record, and
+    // evidence that is gone.
+    let forged = |edit: &dyn Fn(&mut fid_unc_inst::DeriveEvent)| {
+        let InstEvent::Derive(mut e) = InstEvent::from_canonical_bytes(&w.journal.entries[0].event).unwrap() else {
+            panic!()
+        };
+        edit(&mut e);
+        let event = InstEvent::Derive(e).to_canonical_bytes().unwrap();
+        replay(&start, &w.blobs, &[RecordedEntry { event, ..w.journal.entries[0].clone() }]).outcome
+    };
+    assert_eq!(forged(&|_| {}), ReplayOutcome::Identical);
+    assert_eq!(forged(&|e| e.evidence = e.blob), ReplayOutcome::Divergent);
+    assert_eq!(forged(&|e| e.derivation_digest = e.digest), ReplayOutcome::Divergent);
+    assert_eq!(forged(&|e| e.model = "im:other@1.0.0".into()), ReplayOutcome::Divergent);
+    assert_eq!(replay(&start, &MemBlobs::default(), &w.journal.entries).outcome, ReplayOutcome::NotReplayable);
+}
+
+/// AC-2 and AC-3, and what else is refused. Nothing is kept of any of it.
+#[test]
+fn derive_refusals_and_dry_runs_commit_nothing() {
+    let mut table = SessionTable::new();
+    let a = alice(&mut table);
+    let mut w = World::new();
+    let mut refused = |params: &str| w.derive(&a, false, params).unwrap_err();
+    let e = refused(r#"{"map":"mpe-map/example@1.0.0","values":"mpe/datasheet_missing.json"}"#);
+    assert_eq!((e.code(), e.to_string().contains("EX_P")), ("term_missing", true));
+    let draft = r#"{"map":"mpe-map/example-draft@1.0.0","values":"mpe/datasheet_example.json"}"#;
+    assert_eq!(refused(draft).code(), "map_not_reviewed");
+    for (params, code) in [
+        (r#"{"map":"mpe-map/none@1.0.0","values":"mpe/datasheet_example.json"}"#, "map_not_found"),
+        (r#"{"map":"mpe-map/other@1.0.0","values":"mpe/datasheet_example.json"}"#, "map_not_found"),
+        (r#"{"map":"example","values":"mpe/datasheet_example.json"}"#, "bad_params"),
+        (r#"{"map":"mpe-map/example@1.0.0","values":"mpe/none.json"}"#, "file_unreadable"),
+        (r#"{"map":"mpe-map/example@1.0.0"}"#, "bad_params"),
+        (r#"{"map":"mpe-map/example@1.0.0","values":"mpe/datasheet_example.json","branch":"x"}"#, "bad_params"),
+    ] {
+        assert_eq!(refused(params).code(), code, "{params}");
+    }
+
+    for (params, draft_map) in [(draft, true), (DERIVE, false)] {
+        let scratch = w.derive(&a, true, params).unwrap();
+        assert_eq!((scratch.draft_map, scratch.outcome.as_str()), (draft_map, "dry_run"));
+    }
+    assert!(w.journal.entries.is_empty() && w.blobs.len() == 0 && w.store == InstrumentStore::new());
+
+    // An agent on the working branch.
+    let agent = principal(&mut table, PrincipalKind::Agent, "claude-client");
+    assert_eq!(w.derive(&agent, false, DERIVE).unwrap_err().code(), "policy_refused");
 }

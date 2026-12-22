@@ -302,3 +302,48 @@ fn the_reference_suites_of_the_host_are_listed_and_checked_without_a_project() {
     let none = done(ask(&mut session(fid_ors::SuiteStore::new()), "rdl.list_suite@1", &[]), &Outcome::Computed);
     assert_eq!(none, CValue::Arr(vec![]));
 }
+
+/// `UNC.INST.MPE.DERIVE` AC-1 to AC-3 on the bus, with an invented table of the host.
+#[test]
+fn an_instrument_model_is_derived_from_a_datasheet() {
+    let base = project("unc-mpe", &["unc/inst/mpe/datasheet_example.json", "unc/inst/mpe/datasheet_missing.json"]);
+    let maps = [("example", "map_example.json"), ("example-draft", "map_draft.json")]
+        .map(|(id, f)| (format!("mpe-map/{id}@1.0.0"), read(&format!("unc/inst/mpe/{f}"))));
+    let inputs = || uncertainty::Inputs { mpe_maps: maps.clone().into(), ..Default::default() };
+    let mut t = session(&base, PortKind::Cli, inputs());
+    let params = |map: &str, file: &str| {
+        obj(&[("map", CValue::Str(format!("mpe-map/{map}@1.0.0"))), ("values", CValue::Str(format!("root:in/{file}")))])
+    };
+    let derive = |t: &mut Track, map: &str, file: &str| send(t, "unc.derive_instrument_model@1", params(map, file));
+    let before = journal_headers(&base.join("p")).len();
+    let (code, why) = refused(derive(&mut t, "example", "datasheet_missing.json"));
+    assert_eq!(code, ErrorCode::ValidationError, "{why}");
+    assert!(why.contains("term_missing: EX_P"), "{why}");
+    let (code, why) = refused(derive(&mut t, "example-draft", "datasheet_example.json"));
+    assert_eq!(code, ErrorCode::PreconditionFailed, "{why}");
+    assert!(why.contains("map_not_reviewed"), "{why}");
+    assert_eq!(refused(derive(&mut t, "none", "datasheet_example.json")).0, ErrorCode::NotFound);
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let command = fid_types::CommandId::parse("unc.derive_instrument_model@1").unwrap();
+    let id = t.submit_dry_run(
+        command,
+        params("example-draft", "datasheet_example.json"),
+        std::time::Duration::from_secs(60),
+    );
+    t.pump(&mut ());
+    let scratch = t.take(id.unwrap()).unwrap().envelope;
+    assert_eq!(scratch.outcome, Outcome::DryRun, "{scratch:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+
+    let made = done(derive(&mut t, "example", "datasheet_example.json"), &Outcome::Committed);
+    assert_eq!((text(&made, "model"), text(&made, "outcome")), ("im:example-device@1.0.0".into(), "stored".into()));
+    drop(t);
+    // Reopened by a program without the table: the evidence is in the project.
+    let mut t = script(&base);
+    let shown = done(ask(&mut t, "unc.show_instrument_model@1", &[("id", &text(&made, "model"))]), &Outcome::Computed);
+    assert_eq!(text(&shown, "derivation"), text(&made, "record"));
+    let bind = obj(&[("model", CValue::Str(text(&made, "model"))), ("project", CValue::Bool(true))]);
+    done(send(&mut t, "unc.bind_instrument_model@1", bind), &Outcome::Committed);
+    assert_eq!(refused(derive(&mut t, "example", "datasheet_example.json")).0, ErrorCode::NotFound);
+    std::fs::remove_dir_all(base).unwrap();
+}

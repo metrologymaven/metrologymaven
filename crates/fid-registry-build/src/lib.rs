@@ -150,7 +150,8 @@ fn report_defs() -> Result<Vec<CommandDef>, DefError> {
 /// `migrate.list_sources@1` of MIG.SRC.REG and `migrate.generate_coverage@1` of MIG.COVER.GEN.
 /// `fid-scan-mesh-cmd` declares `mesh.invert_normals@1` of SCAN.MESHOP.CUT.INVERT.
 /// `fid-hal-runtime` declares `device.show_devices@1` of HAL.ACQ.SESS.REG.
-/// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA.
+/// `fid-unc-inst` declares the three instrument-model commands of UNC.INST.SCHEMA and the one of
+/// UNC.INST.MPE.DERIVE.
 /// `fid-rdl` declares the two dataset reads of UNC.RDL.FORMAT and the self-test of UNC.RDL.AST.
 /// `fid-dec` declares the seven decision commands of UNC.DEC.DEFAULT and UNC.DEC.BIND.
 /// `fid-agent` declares `agent.attach_brief@1` of AGENT.PROPOSE.BRIEF and

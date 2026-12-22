@@ -99,6 +99,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "unc.bind_instrument_model@1",
     "unc.create_model@1",
     "unc.declare_uncertainty@1",
+    "unc.derive_instrument_model@1",
     "unc.import_instrument_model@1",
     "NamedViewSaved",
     "NamedViewRenamed",

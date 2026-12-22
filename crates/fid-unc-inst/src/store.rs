@@ -16,6 +16,7 @@
 use crate::command::{binding_from, stored_from};
 use crate::event::InstEvent;
 use crate::model::{split_id, InstrumentModel};
+use crate::mpe::command::{read_derivation, stored_from_derive};
 use crate::InstError;
 use fid_kci::kci::sha256_digest;
 use fid_types::Digest;
@@ -35,6 +36,8 @@ pub struct StoredInstrumentModel {
     pub author_kind: AuthorKind,
     /// The journal entry that imported it.
     pub imported_entry: u64,
+    /// For a model derived from a datasheet, the table, the values and the record it came from.
+    pub derivation: Option<BlobKey>,
 }
 
 /// What a model is bound to.
@@ -151,6 +154,12 @@ impl InstrumentStore {
                 self.insert_model(stored)
             }
             InstEvent::Bind(e) => self.set_binding(binding_from(e, entry)),
+            InstEvent::Derive(e) => {
+                let stored = stored_from_derive(e, entry);
+                read_back(&stored, blobs)?;
+                read_derivation(&stored, blobs)?;
+                self.insert_model(stored)
+            }
         }
     }
 

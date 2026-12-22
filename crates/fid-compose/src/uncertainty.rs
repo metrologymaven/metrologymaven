@@ -38,8 +38,8 @@ use fid_unc::model_store::{
     RunningKernel, StoreError, UncCtx, CREATE_MODEL,
 };
 use fid_unc_inst::{
-    self as inst, DeviceDirectory, DeviceRecord, InstCtx, InstError, InstEvent, InstJournal, InstrumentStore,
-    BIND_INSTRUMENT_MODEL, IMPORT_INSTRUMENT_MODEL,
+    self as inst, DeriveCtx, DeviceDirectory, DeviceRecord, InstCtx, InstError, InstEvent, InstJournal,
+    InstrumentStore, MpeError, MpeMaps, BIND_INSTRUMENT_MODEL, DERIVE_INSTRUMENT_MODEL, IMPORT_INSTRUMENT_MODEL,
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -65,6 +65,9 @@ pub struct Inputs {
     pub release_manifest: Option<Arc<dyn ReleaseManifestSource + Send + Sync>>,
     /// The connected devices.
     pub devices: Option<Arc<dyn DeviceDirectory + Send + Sync>>,
+    /// The tables that say what the accuracy terms of a datasheet stand for (`mpe-map/v1`), by ID.
+    /// The program ships none: each needs the review of a person who knows the standard.
+    pub mpe_maps: BTreeMap<String, Vec<u8>>,
     /// The released and staged reference suites.
     pub suites: SuiteStore,
     /// Releases of reference data by name, beside the one the program carries.
@@ -88,6 +91,12 @@ impl Inputs {
     /// Where its release manifest comes from.
     pub(crate) fn manifest_source(&self) -> &dyn ReleaseManifestSource {
         self.release_manifest.as_deref().map_or(&Absent as &dyn ReleaseManifestSource, |m| m)
+    }
+}
+
+impl MpeMaps for Inputs {
+    fn map(&self, id: &str) -> Result<Option<Vec<u8>>, String> {
+        Ok(self.mpe_maps.get(id).cloned())
     }
 }
 
@@ -175,6 +184,9 @@ fn inst_error(e: &InstError) -> BusError {
         InstError::BadParams { .. } => invalid(e),
         InstError::PolicyRefused { reason } => policy(reason, e),
         InstError::FileUnreadable { .. } | InstError::Model(_) | InstError::DescriptorInvalid { .. } => artifact(e),
+        InstError::Mpe(MpeError::MapNotFound) => unknown(e),
+        InstError::Mpe(MpeError::MapNotReviewed) => not_now(e),
+        InstError::Mpe(_) => artifact(e),
         InstError::VersionConflict { .. } | InstError::DigestMismatch { .. } => differs(e),
         InstError::ModelNotFound { .. } | InstError::DeviceNotFound { .. } => unknown(e),
         InstError::DeviceUnavailable { .. } => not_now(e),
@@ -213,8 +225,9 @@ impl ModelBlobs for Documents {
 struct Files<'a> {
     principal: &'a Principal,
     roots: &'a Roots,
-    /// The definition with `file` declared as the path it is.
+    /// The definition with `param` declared as the path it is.
     def: &'a CommandDef,
+    param: &'static str,
     refused: RefCell<Option<BusError>>,
 }
 
@@ -223,7 +236,7 @@ impl Files<'_> {
         if !is_handle(handle) {
             return Err(BusError::Policy(PolicyReason::RawPathRefused, Detail::new("an import handle is required")));
         }
-        let file = resolve(self.principal, self.def, "file", handle, self.roots)?.open_read()?;
+        let file = resolve(self.principal, self.def, self.param, handle, self.roots)?.open_read()?;
         let mut bytes = Vec::new();
         file.take(limit as u64 + 1)
             .read_to_end(&mut bytes)
@@ -246,14 +259,16 @@ impl ModelFiles for Files<'_> {
     }
 }
 
-/// `def` with its `file` parameter declared as a path to a `.json` file, for the checks of the bus.
+/// `def` with its `file` or `values` parameter declared as a path to a `.json` file, for the checks of the bus.
 fn with_file(def: &CommandDef) -> CommandDef {
     let mut def = def.clone();
     if let CValue::Obj(schema) = &mut def.params_schema {
         if let Some(CValue::Obj(properties)) = schema.get_mut("properties") {
-            if let Some(CValue::Obj(file)) = properties.get_mut("file") {
-                file.insert("path_like".to_owned(), CValue::Bool(true));
-                file.insert("x-extensions".to_owned(), CValue::Arr(vec![CValue::Str("json".to_owned())]));
+            for name in ["file", "values"] {
+                if let Some(CValue::Obj(file)) = properties.get_mut(name) {
+                    file.insert("path_like".to_owned(), CValue::Bool(true));
+                    file.insert("x-extensions".to_owned(), CValue::Arr(vec![CValue::Str("json".to_owned())]));
+                }
             }
         }
     }
@@ -368,7 +383,8 @@ impl Adapter {
     }
 
     fn files<'a>(&'a self, ctx: &'a HandlerCtx) -> Files<'a> {
-        Files { principal: ctx.principal(), roots: &self.roots, def: &self.def, refused: RefCell::new(None) }
+        let param = if self.def.effects.iter().any(|e| e == DERIVE_INSTRUMENT_MODEL) { "values" } else { "file" };
+        Files { principal: ctx.principal(), roots: &self.roots, def: &self.def, param, refused: RefCell::new(None) }
     }
 
     fn answer(
@@ -447,7 +463,9 @@ fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, d
 fn instrument(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Reply {
     let blobs = Documents::default();
     let mut store = InstrumentStore::new();
-    for (at, record) in committed(view, &[IMPORT_INSTRUMENT_MODEL, BIND_INSTRUMENT_MODEL], &blobs)? {
+    for (at, record) in
+        committed(view, &[IMPORT_INSTRUMENT_MODEL, BIND_INSTRUMENT_MODEL, DERIVE_INSTRUMENT_MODEL], &blobs)?
+    {
         let event = InstEvent::from_canonical_bytes(&record).map_err(|e| failed(e.0))?;
         store.restore(&event, at, &blobs).map_err(failed)?;
     }
@@ -464,16 +482,24 @@ fn instrument(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerC
         journal: &mut journal,
     };
     let (tool, raw) = a.call(params)?;
-    let bytes =
-        inst::invoke_mcp(&mut call, &tool, &raw).map_err(|e| files.refused.take().unwrap_or_else(|| inst_error(&e)))?;
+    let reply = if files.param == "values" {
+        let mut call = DeriveCtx { inst: call, maps: a.inputs(), dry_run };
+        let derived = inst::mpe::command::params(&raw).and_then(|p| inst::derive_instrument_model(&mut call, p));
+        derived.map(|d| d.to_value()).map_err(|e| files.refused.take().unwrap_or_else(|| inst_error(&e)))?
+    } else {
+        let bytes = inst::invoke_mcp(&mut call, &tool, &raw)
+            .map_err(|e| files.refused.take().unwrap_or_else(|| inst_error(&e)))?;
+        result_of(&bytes)?
+    };
     let events = journal.events.iter().map(|e| {
         let documents = match e {
             InstEvent::Import(i) => vec![i.blob],
             InstEvent::Bind(b) => b.device.iter().map(|d| d.evidence).collect(),
+            InstEvent::Derive(d) => vec![d.blob, d.evidence],
         };
         sealed(e.command(), e.to_value(), &documents, &blobs)
     });
-    Ok((events.collect::<Result<_, _>>()?, result_of(&bytes)?))
+    Ok((events.collect::<Result<_, _>>()?, reply))
 }
 
 fn register(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: Run) -> Result<(), BusError> {
