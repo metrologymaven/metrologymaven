@@ -1,6 +1,6 @@
 [package]
 name = "fid-journal"
-description = "Metrology Maven semantic journal: entry model and salted commitments, atomic durable append, branch heads and checkpoints, chain verification and entry listing, named branches, branch diff, branch promotion, stream routing and the P0 Activity Log (spec nodes CORE.JRN.ENTRY, CORE.JRN.CHAIN.APPEND, CORE.JRN.CHAIN.CKPT, CORE.JRN.CHAIN.VERIFY, CORE.JRN.BR.NAME, CORE.JRN.BR.DIFF, CORE.JRN.BR.PROMO, CORE.JRN.STREAM.ALOG)"
+description = "Metrology Maven semantic journal: entry model and salted commitments, atomic durable append, branch heads and checkpoints, chain verification and entry listing, named branches, branch diff, branch promotion, stream routing, P0 Activity Log, and Access Ledger format, HMAC-SHA-256 pseudonyms, chained stream and checkpoint anchoring (spec nodes CORE.JRN.ENTRY, CORE.JRN.CHAIN.APPEND, CORE.JRN.CHAIN.CKPT, CORE.JRN.CHAIN.VERIFY, CORE.JRN.BR.NAME, CORE.JRN.BR.DIFF, CORE.JRN.BR.PROMO, CORE.JRN.STREAM.ALOG, CORE.JRN.STREAM.LEDGER)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,11 @@ fid-canon = { path = "../fid-canon" }
 fid-kci = { path = "../fid-kci" }
 fid-types = { path = "../fid-types" }
 getrandom = "0.2"
+# CORE.JRN.STREAM.LEDGER (D-062): keyed HMAC-SHA-256 pseudonyms use the vetted workspace
+# RustCrypto crates (already in Cargo.lock via fid-ctrl), never an in-house SHA-256.
+hmac = "0.13"
+sha2 = "0.11"
+zeroize = "1"
 # Project database and blob store (CORE.STO.SQL, CORE.STO.CAS), same layer (model). fid-store
 # is the only storage writer (storage-writers.toml); this crate reaches SQLite only through it.
 fid-store = { path = "../fid-store", optional = true }

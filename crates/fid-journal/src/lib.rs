@@ -33,6 +33,12 @@
 //!
 //! Module `stream` (`CORE.JRN.STREAM.ALOG`) routes completed calls to their stream and writes
 //! the P0 Activity Log; with feature `store` it also declares the Activity Log settings.
+//!
+//! Module `ledger` (`CORE.JRN.STREAM.LEDGER`) defines the Access Ledger entry format
+//! (`schema/access-ledger-entry.schema.json`), the per-tenant HMAC-SHA-256 [`Pseudonymiser`]
+//! (`D-062`), untrusted self-asserted client bounds (C6), raw external identity rejection,
+//! and with feature `store` the chained [`AccessLedger`] stream and [`LedgerHeadProvider`]
+//! checkpoint anchoring.
 
 #[cfg(feature = "store")]
 pub mod append;
@@ -40,6 +46,7 @@ pub mod branch;
 pub mod checkpoint;
 pub mod diff;
 pub mod entry;
+pub mod ledger;
 pub mod promote;
 pub mod stream;
 pub mod supersede;
@@ -77,3 +84,14 @@ pub use entry::{
     IDENT_PATTERN, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1, SCHEMA_V2, SCHEMA_VERSION, SEQ_PATTERN,
     SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
 };
+
+pub use ledger::{
+    build_ledger, validate_ledger_entry_value, validate_ledger_payload_value, validate_reason_text,
+    verify_ledger_commitment, verify_ledger_entry_value, BuiltLedgerEntry, EgressRecord, LedgerDecision, LedgerDraft,
+    LedgerEntry, LedgerError, LedgerField, LedgerPayload, LedgerSaltSource, Pseudonym, Pseudonymiser,
+    RecordedLedgerSalts, SelfAsserted, TenantKey, Untrusted, ACCESS_LEDGER_KIND, ACCESS_LEDGER_STREAM,
+    COMMAND_REF_PATTERN, LEDGER_SCHEMA_VERSION, LEDGER_SHAPES, MAX_CLIENT_FIELD_BYTES, MAX_LEDGER_VALUE_DEPTH,
+    MAX_TENANT_KEY_BYTES, MIN_TENANT_KEY_BYTES, PSEUDONYM_PATTERN, PSEUDONYM_PREFIX, TOOL_PATTERN, TRACE_ID_PATTERN,
+};
+#[cfg(feature = "store")]
+pub use ledger::{AccessLedger, AccessLedgerRef, LedgerAppendRequest, LedgerHeadProvider};

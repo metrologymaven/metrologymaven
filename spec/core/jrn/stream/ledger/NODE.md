@@ -9,6 +9,7 @@ phase: P1b
 size: M
 owners: []
 claimed_by:
+built_in: [fid-journal]
 satisfies: [REQ-CORE.JRN.STREAM-004, REQ-CORE.JRN.STREAM-005, REQ-CORE.JRN.STREAM-006]
 covers: []
 depends_on: [CORE.JRN.ENTRY, CORE.JRN.CHAIN.APPEND, CORE.JRN.CHAIN.CKPT, CORE.JRN.CANON]
@@ -17,7 +18,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-14
 ---
 
 # CORE.JRN.STREAM.LEDGER: Access Ledger format, pseudonyms and anchoring

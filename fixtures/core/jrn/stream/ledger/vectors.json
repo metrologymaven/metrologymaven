@@ -1,0 +1,438 @@
+{
+  "description": "Independent HMAC-SHA-256 pseudonym and Access Ledger entry test vectors for CORE.JRN.STREAM.LEDGER (AC-1). Test-only keys only. CC-BY-4.0.",
+  "schema_version": 1,
+  "pseudonym_vectors": [
+    {
+      "name": "ascii_email_32b",
+      "tenant": "tenant_32b",
+      "key_bytes": 32,
+      "key_hex": "56b1d4486429d7f7bf751fc03a33c749bc97a1ef244dcf6579c5c65333a1bf5e",
+      "identity": "alice@example.com",
+      "canonical_identity": "\"alice@example.com\"",
+      "expected_pseudonym": "hmac-sha256:518533034b525447bccdfd387dfc2c1847798cb11e3d04d2b59650dca2a9345b"
+    },
+    {
+      "name": "ascii_email_alt_tenant_32b",
+      "tenant": "tenant_alt_32b",
+      "key_bytes": 32,
+      "key_hex": "a737527908052be078be7afdfc29a86c889441dbcbbff755199ce160d3d1949d",
+      "identity": "alice@example.com",
+      "canonical_identity": "\"alice@example.com\"",
+      "expected_pseudonym": "hmac-sha256:374cf8b6698d6774cdda8490b1db625c67227648da97a94832905940df56bef0"
+    },
+    {
+      "name": "ascii_email_48b",
+      "tenant": "tenant_48b",
+      "key_bytes": 48,
+      "key_hex": "c99453d12c9d8c16b7254bca486b4c36b5c7a742726918ba22c8f69ea023e6f7069c1b415cd8be4d5b877726239509e0",
+      "identity": "alice@example.com",
+      "canonical_identity": "\"alice@example.com\"",
+      "expected_pseudonym": "hmac-sha256:86938a7372268edef93a49d19ab11aaff7d0979cc23a3f04f1e447499438d8e4"
+    },
+    {
+      "name": "ascii_email_64b_block_edge",
+      "tenant": "tenant_64b",
+      "key_bytes": 64,
+      "key_hex": "298c701145a8c16d92992eb009c8922d39eabb0a651aa5cced5987d0cd2e08004c4e3760da4c66a2bbdad3797ded2ff5b1429c306ae976cac25fe7dcdd94d839",
+      "identity": "alice@example.com",
+      "canonical_identity": "\"alice@example.com\"",
+      "expected_pseudonym": "hmac-sha256:7fbb36574269b050e5ed595bcc44552297d4d8e9abb5756376832aaaa872b812"
+    },
+    {
+      "name": "ascii_email_65b_over_block",
+      "tenant": "tenant_65b",
+      "key_bytes": 65,
+      "key_hex": "99bb94e9c87dd0ddf71b49141c2fa986377d76a04fb7e22b435f69c60622f46d653d7751c3ca52ba2d3601da96b38f2a1ceb6ea5316ee44ff90037c2bb31c3698e",
+      "identity": "alice@example.com",
+      "canonical_identity": "\"alice@example.com\"",
+      "expected_pseudonym": "hmac-sha256:2bf049c2af9dc94885fac6c842d4be3102b18e87ec4a514a12d42330c63abbaa"
+    },
+    {
+      "name": "unicode_latin_email_32b",
+      "tenant": "tenant_32b",
+      "key_bytes": 32,
+      "key_hex": "56b1d4486429d7f7bf751fc03a33c749bc97a1ef244dcf6579c5c65333a1bf5e",
+      "identity": "élise@métrologie.example",
+      "canonical_identity": "\"élise@métrologie.example\"",
+      "expected_pseudonym": "hmac-sha256:1a0709a3772a0a6d4c9e69fcbf7a2fc29ff90d28ecc14403ffc727df527a428d"
+    },
+    {
+      "name": "unicode_cjk_email_48b",
+      "tenant": "tenant_48b",
+      "key_bytes": 48,
+      "key_hex": "c99453d12c9d8c16b7254bca486b4c36b5c7a742726918ba22c8f69ea023e6f7069c1b415cd8be4d5b877726239509e0",
+      "identity": "用户@例え.jp",
+      "canonical_identity": "\"用户@例え.jp\"",
+      "expected_pseudonym": "hmac-sha256:309f3db45fc9fc586c07596a60603339fcbc510f60d2f1091a2a9e4ad22480fa"
+    },
+    {
+      "name": "escaped_string_64b",
+      "tenant": "tenant_64b",
+      "key_bytes": 64,
+      "key_hex": "298c701145a8c16d92992eb009c8922d39eabb0a651aa5cced5987d0cd2e08004c4e3760da4c66a2bbdad3797ded2ff5b1429c306ae976cac25fe7dcdd94d839",
+      "identity": "user \"quoted\" \\ slash\ttab",
+      "canonical_identity": "\"user \\\"quoted\\\" \\\\ slash\\ttab\"",
+      "expected_pseudonym": "hmac-sha256:9d4ea5434732bcd58e5df4c6176da6dc0be6c29cd6d0e88f65309093d048f6dd"
+    },
+    {
+      "name": "empty_string_32b",
+      "tenant": "tenant_32b",
+      "key_bytes": 32,
+      "key_hex": "56b1d4486429d7f7bf751fc03a33c749bc97a1ef244dcf6579c5c65333a1bf5e",
+      "identity": "",
+      "canonical_identity": "\"\"",
+      "expected_pseudonym": "hmac-sha256:99db76d06272fa13b193a36164248e246d5bd4f2b5a706f22ffc99498ab705e6"
+    },
+    {
+      "name": "structured_oidc_unsorted_32b",
+      "tenant": "tenant_32b",
+      "key_bytes": 32,
+      "key_hex": "56b1d4486429d7f7bf751fc03a33c749bc97a1ef244dcf6579c5c65333a1bf5e",
+      "identity": {
+        "sub": "usr-001",
+        "iss": "https://idp.example.com",
+        "aud": "metrology"
+      },
+      "canonical_identity": "{\"aud\":\"metrology\",\"iss\":\"https://idp.example.com\",\"sub\":\"usr-001\"}",
+      "expected_pseudonym": "hmac-sha256:cd305d4bc8af1262de045121c3566e68e650d9f2037faacaf2ae594feea80eac"
+    },
+    {
+      "name": "structured_nested_unicode_65b",
+      "tenant": "tenant_65b",
+      "key_bytes": 65,
+      "key_hex": "99bb94e9c87dd0ddf71b49141c2fa986377d76a04fb7e22b435f69c60622f46d653d7751c3ca52ba2d3601da96b38f2a1ceb6ea5316ee44ff90037c2bb31c3698e",
+      "identity": {
+        "ζ": [
+          1,
+          true,
+          null
+        ],
+        "a": "ok",
+        "b": {
+          "z": 2,
+          "a": 1
+        }
+      },
+      "canonical_identity": "{\"a\":\"ok\",\"b\":{\"a\":1,\"z\":2},\"ζ\":[1,true,null]}",
+      "expected_pseudonym": "hmac-sha256:5f0287ab9aecbcc3633d55659ecffa7161500d6db1b389efb6fa834cbf5aab7c"
+    },
+    {
+      "name": "integer_identity_32b",
+      "tenant": "tenant_32b",
+      "key_bytes": 32,
+      "key_hex": "56b1d4486429d7f7bf751fc03a33c749bc97a1ef244dcf6579c5c65333a1bf5e",
+      "identity": 42,
+      "canonical_identity": "42",
+      "expected_pseudonym": "hmac-sha256:e26ebb2369472698fa3ee4a16a78796557d1f062f398d3b652b85e51c1b4137f"
+    },
+    {
+      "name": "boolean_identity_alt_32b",
+      "tenant": "tenant_alt_32b",
+      "key_bytes": 32,
+      "key_hex": "a737527908052be078be7afdfc29a86c889441dbcbbff755199ce160d3d1949d",
+      "identity": true,
+      "canonical_identity": "true",
+      "expected_pseudonym": "hmac-sha256:d9482a3d7af4dc824b972da9a04248b368c1001aac5c21c7a1fe7f847870ca9c"
+    }
+  ],
+  "entry_vectors": [
+    {
+      "name": "allowed_full",
+      "seq": "1",
+      "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "salts": {
+        "identity": "74fb0e9b373ec74dfad01aaf4738a9de",
+        "on_behalf_of": "51fddc2644f6a26a4e53934a218ef258",
+        "args": "fc1f14ac399a6171a26763b7ec04d178",
+        "result": "1682664f0268c023d68874d7d58c8dd5",
+        "reason": "ccafd26230af5f27610937d0a54a8478"
+      },
+      "draft": {
+        "stream": "access_ledger",
+        "branch": "main",
+        "logical_parent": null,
+        "time": {
+          "utc": "2026-12-14T12:00:00Z",
+          "mono_ns": "1000000",
+          "sync": "ntp"
+        },
+        "principal_kind": "script",
+        "principal_pseudonym": "hmac-sha256:518533034b525447bccdfd387dfc2c1847798cb11e3d04d2b59650dca2a9345b",
+        "on_behalf_of_pseudonym": "hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae",
+        "ai_assistance": "none",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "reason": "quarterly audit read",
+        "client": {
+          "client_name": "Metrology CLI",
+          "client_version": "0.9.1",
+          "model_name": "none"
+        },
+        "tool": "journal_list_entries",
+        "inner_command": "journal.list_entries@1",
+        "args": {
+          "branch": "main",
+          "from_seq": "1"
+        },
+        "result": {
+          "count": 12
+        },
+        "decision": "allowed",
+        "consent_ref": "consent-2026-q4-001",
+        "trace_id": "trace:01945a2c-0001",
+        "linked_entry": "sha256:cec9ceca86f4c62d39fba26ff4f6cb304be6bfc3e4e3d648ca7af330351eb941"
+      },
+      "expected_entry": {
+        "schema_version": 1,
+        "kind": "access_ledger",
+        "stream": "access_ledger",
+        "seq": "1",
+        "prev": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "branch": "main",
+        "logical_parent": null,
+        "time": {
+          "utc": "2026-12-14T12:00:00Z",
+          "mono_ns": "1000000",
+          "sync": "ntp"
+        },
+        "principal": {
+          "kind": "script",
+          "commit": "sha256:14a456c11a449e05ddc02b0e11b97a7f08ab9e026c136a20a4c01080b9660a98",
+          "on_behalf_of_commit": "sha256:4a5217f9619a4005d08e237e2777dccd135cabd2502f4cecfb22ccb66e601e74"
+        },
+        "ai_assistance": "none",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "principal_pseudonym": "hmac-sha256:518533034b525447bccdfd387dfc2c1847798cb11e3d04d2b59650dca2a9345b",
+        "client": {
+          "client_name": "Metrology CLI",
+          "client_version": "0.9.1",
+          "model_name": "none"
+        },
+        "tool": "journal_list_entries",
+        "inner_command": "journal.list_entries@1",
+        "args_commit": "sha256:fdf5835ddaf65ab939140922acaf091046cc1ecd4918814dd1099b8859bd4e29",
+        "result_commit": "sha256:887ca5fa8703ce40fea1e2739acd68d754a0bcafb2b732f9762513196aedac10",
+        "decision": "allowed",
+        "trace_id": "trace:01945a2c-0001",
+        "reason_commit": "sha256:0d3579549f776e745ff858da63db81107f8ae19d9c3bd8bfeb3e3ba37bf2ab36",
+        "consent_ref": "consent-2026-q4-001",
+        "linked_entry": "sha256:cec9ceca86f4c62d39fba26ff4f6cb304be6bfc3e4e3d648ca7af330351eb941",
+        "hash": "sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45"
+      },
+      "expected_canonical_entry": "{\"ai_assistance\":\"none\",\"args_commit\":\"sha256:fdf5835ddaf65ab939140922acaf091046cc1ecd4918814dd1099b8859bd4e29\",\"branch\":\"main\",\"client\":{\"client_name\":\"Metrology CLI\",\"client_version\":\"0.9.1\",\"model_name\":\"none\"},\"consent_ref\":\"consent-2026-q4-001\",\"decision\":\"allowed\",\"hash\":\"sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45\",\"inner_command\":\"journal.list_entries@1\",\"kind\":\"access_ledger\",\"linked_entry\":\"sha256:cec9ceca86f4c62d39fba26ff4f6cb304be6bfc3e4e3d648ca7af330351eb941\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"registry\":\"sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d\"},\"prev\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\",\"principal\":{\"commit\":\"sha256:14a456c11a449e05ddc02b0e11b97a7f08ab9e026c136a20a4c01080b9660a98\",\"kind\":\"script\",\"on_behalf_of_commit\":\"sha256:4a5217f9619a4005d08e237e2777dccd135cabd2502f4cecfb22ccb66e601e74\"},\"principal_pseudonym\":\"hmac-sha256:518533034b525447bccdfd387dfc2c1847798cb11e3d04d2b59650dca2a9345b\",\"reason_commit\":\"sha256:0d3579549f776e745ff858da63db81107f8ae19d9c3bd8bfeb3e3ba37bf2ab36\",\"result_commit\":\"sha256:887ca5fa8703ce40fea1e2739acd68d754a0bcafb2b732f9762513196aedac10\",\"schema_version\":1,\"seq\":\"1\",\"stream\":\"access_ledger\",\"time\":{\"mono_ns\":\"1000000\",\"sync\":\"ntp\",\"utc\":\"2026-12-14T12:00:00Z\"},\"tool\":\"journal_list_entries\",\"trace_id\":\"trace:01945a2c-0001\"}",
+      "expected_hash": "sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45",
+      "expected_payload": {
+        "identity": "hmac-sha256:518533034b525447bccdfd387dfc2c1847798cb11e3d04d2b59650dca2a9345b",
+        "on_behalf_of": "hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae",
+        "args": {
+          "branch": "main",
+          "from_seq": "1"
+        },
+        "result": {
+          "count": 12
+        },
+        "reason": "quarterly audit read",
+        "salts": {
+          "identity": "74fb0e9b373ec74dfad01aaf4738a9de",
+          "on_behalf_of": "51fddc2644f6a26a4e53934a218ef258",
+          "args": "fc1f14ac399a6171a26763b7ec04d178",
+          "result": "1682664f0268c023d68874d7d58c8dd5",
+          "reason": "ccafd26230af5f27610937d0a54a8478"
+        }
+      }
+    },
+    {
+      "name": "denied_minimal",
+      "seq": "2",
+      "prev": "sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45",
+      "salts": {
+        "identity": "698d54e7aaede43fd64d631cfb986058",
+        "args": "e71ae9a26d475c592eecf8f45184d7bd",
+        "result": "b3cf6ab88c657602ca83375c3b25dbf5"
+      },
+      "draft": {
+        "stream": "access_ledger",
+        "branch": "main",
+        "logical_parent": null,
+        "time": {
+          "utc": "2026-12-14T12:00:05Z",
+          "mono_ns": "6000000",
+          "sync": "ntp"
+        },
+        "principal_kind": "agent",
+        "principal_pseudonym": "hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae",
+        "ai_assistance": "executed",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "client": {},
+        "tool": "report_read_summary",
+        "inner_command": "report.read_summary@1",
+        "args": {
+          "id": "rpt-42"
+        },
+        "result": {
+          "denied": "no_consent"
+        },
+        "decision": "denied",
+        "trace_id": "trace:01945a2c-0002"
+      },
+      "expected_entry": {
+        "schema_version": 1,
+        "kind": "access_ledger",
+        "stream": "access_ledger",
+        "seq": "2",
+        "prev": "sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45",
+        "branch": "main",
+        "logical_parent": null,
+        "time": {
+          "utc": "2026-12-14T12:00:05Z",
+          "mono_ns": "6000000",
+          "sync": "ntp"
+        },
+        "principal": {
+          "kind": "agent",
+          "commit": "sha256:94a890f5a222ef2e9ce444aacb9b54b52f3a96df6869dc2c28ebaaccc2cf05ba"
+        },
+        "ai_assistance": "executed",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "principal_pseudonym": "hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae",
+        "client": {},
+        "tool": "report_read_summary",
+        "inner_command": "report.read_summary@1",
+        "args_commit": "sha256:57d10a4505546e0de9043424811156fef95b06e2978aef97bf639464ba3544c3",
+        "result_commit": "sha256:edf9f2a7d1065c6eeedfa602cba58145d389382f43999d554cf3103e9990e296",
+        "decision": "denied",
+        "trace_id": "trace:01945a2c-0002",
+        "hash": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d"
+      },
+      "expected_canonical_entry": "{\"ai_assistance\":\"executed\",\"args_commit\":\"sha256:57d10a4505546e0de9043424811156fef95b06e2978aef97bf639464ba3544c3\",\"branch\":\"main\",\"client\":{},\"decision\":\"denied\",\"hash\":\"sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d\",\"inner_command\":\"report.read_summary@1\",\"kind\":\"access_ledger\",\"logical_parent\":null,\"manifests\":{\"kernel\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"registry\":\"sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d\"},\"prev\":\"sha256:20eb771a4c7745a8c4ab4a5d004244ef4e3d7cf635d9bd2e62237f2806dadc45\",\"principal\":{\"commit\":\"sha256:94a890f5a222ef2e9ce444aacb9b54b52f3a96df6869dc2c28ebaaccc2cf05ba\",\"kind\":\"agent\"},\"principal_pseudonym\":\"hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae\",\"result_commit\":\"sha256:edf9f2a7d1065c6eeedfa602cba58145d389382f43999d554cf3103e9990e296\",\"schema_version\":1,\"seq\":\"2\",\"stream\":\"access_ledger\",\"time\":{\"mono_ns\":\"6000000\",\"sync\":\"ntp\",\"utc\":\"2026-12-14T12:00:05Z\"},\"tool\":\"report_read_summary\",\"trace_id\":\"trace:01945a2c-0002\"}",
+      "expected_hash": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d",
+      "expected_payload": {
+        "identity": "hmac-sha256:9f698569b7cfd1ce5e6245b5847e53dd2b971a497476a5fb2eab62e45f5d73ae",
+        "args": {
+          "id": "rpt-42"
+        },
+        "result": {
+          "denied": "no_consent"
+        },
+        "salts": {
+          "identity": "698d54e7aaede43fd64d631cfb986058",
+          "args": "e71ae9a26d475c592eecf8f45184d7bd",
+          "result": "b3cf6ab88c657602ca83375c3b25dbf5"
+        }
+      }
+    },
+    {
+      "name": "request_filed_egress",
+      "seq": "3",
+      "prev": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d",
+      "salts": {
+        "identity": "3129a4c85af7111853dc78deffbe86e1",
+        "args": "091e15c256dcc902f367ba5f59d26f1a",
+        "result": "15c944cba45e2ff47c8023675242c7c6"
+      },
+      "draft": {
+        "stream": "access_ledger",
+        "branch": "main",
+        "logical_parent": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d",
+        "time": {
+          "utc": "2026-12-14T12:00:10Z",
+          "mono_ns": "11000000",
+          "sync": "ntp"
+        },
+        "principal_kind": "service",
+        "principal_pseudonym": "hmac-sha256:fa199a3a6d4d856bfe2ebaf1dbae33421bd1b91bf29a0cb077bf0d7ee6f1edbe",
+        "ai_assistance": "suggested",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "client": {
+          "client_name": "Server Gateway",
+          "model_name": "assistant-v2"
+        },
+        "tool": "egress_send",
+        "inner_command": "egress.send@1",
+        "args": {
+          "destination": "https://records.example.com/v1/upload"
+        },
+        "result": {
+          "request_id": "req-0007"
+        },
+        "decision": "request_filed",
+        "approval_ref": "approval-req-0007",
+        "egress": {
+          "artifact": "sha256:c865ad7043cf11cb14e4d929c3a87183aa9a2193f4ebf6ef6209f6b1b9c84160",
+          "destination": "https://records.example.com/v1/upload"
+        },
+        "trace_id": "trace:01945a2c-0003"
+      },
+      "expected_entry": {
+        "schema_version": 1,
+        "kind": "access_ledger",
+        "stream": "access_ledger",
+        "seq": "3",
+        "prev": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d",
+        "branch": "main",
+        "logical_parent": "sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d",
+        "time": {
+          "utc": "2026-12-14T12:00:10Z",
+          "mono_ns": "11000000",
+          "sync": "ntp"
+        },
+        "principal": {
+          "kind": "service",
+          "commit": "sha256:3256a7974122e055597d3db315776bb11da950b8de55601e989cae4eb8b4204f"
+        },
+        "ai_assistance": "suggested",
+        "manifests": {
+          "registry": "sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d",
+          "kernel": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "principal_pseudonym": "hmac-sha256:fa199a3a6d4d856bfe2ebaf1dbae33421bd1b91bf29a0cb077bf0d7ee6f1edbe",
+        "client": {
+          "client_name": "Server Gateway",
+          "model_name": "assistant-v2"
+        },
+        "tool": "egress_send",
+        "inner_command": "egress.send@1",
+        "args_commit": "sha256:4978ff4c715be542cb7f6ef786c54533bde8dd921f2747ad0414a66f2608de05",
+        "result_commit": "sha256:dafdbda5e5f8bd45cbf8fa2ed1bd06edea814dfe910caa88c85adf79b09ce8c9",
+        "decision": "request_filed",
+        "trace_id": "trace:01945a2c-0003",
+        "approval_ref": "approval-req-0007",
+        "egress": {
+          "artifact": "sha256:c865ad7043cf11cb14e4d929c3a87183aa9a2193f4ebf6ef6209f6b1b9c84160",
+          "destination": "https://records.example.com/v1/upload"
+        },
+        "hash": "sha256:b99592097a618c2cb756139401bb56396ca1595f888f725c8d3e7bbe0d722753"
+      },
+      "expected_canonical_entry": "{\"ai_assistance\":\"suggested\",\"approval_ref\":\"approval-req-0007\",\"args_commit\":\"sha256:4978ff4c715be542cb7f6ef786c54533bde8dd921f2747ad0414a66f2608de05\",\"branch\":\"main\",\"client\":{\"client_name\":\"Server Gateway\",\"model_name\":\"assistant-v2\"},\"decision\":\"request_filed\",\"egress\":{\"artifact\":\"sha256:c865ad7043cf11cb14e4d929c3a87183aa9a2193f4ebf6ef6209f6b1b9c84160\",\"destination\":\"https://records.example.com/v1/upload\"},\"hash\":\"sha256:b99592097a618c2cb756139401bb56396ca1595f888f725c8d3e7bbe0d722753\",\"inner_command\":\"egress.send@1\",\"kind\":\"access_ledger\",\"logical_parent\":\"sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d\",\"manifests\":{\"kernel\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"registry\":\"sha256:998390c8d7f948f95ba9755c69480c24d26fda1f87d90b53e8fd886d6683b78d\"},\"prev\":\"sha256:ef300c35f90500092ad110124795f470d156839f9725cb803189974ba915a33d\",\"principal\":{\"commit\":\"sha256:3256a7974122e055597d3db315776bb11da950b8de55601e989cae4eb8b4204f\",\"kind\":\"service\"},\"principal_pseudonym\":\"hmac-sha256:fa199a3a6d4d856bfe2ebaf1dbae33421bd1b91bf29a0cb077bf0d7ee6f1edbe\",\"result_commit\":\"sha256:dafdbda5e5f8bd45cbf8fa2ed1bd06edea814dfe910caa88c85adf79b09ce8c9\",\"schema_version\":1,\"seq\":\"3\",\"stream\":\"access_ledger\",\"time\":{\"mono_ns\":\"11000000\",\"sync\":\"ntp\",\"utc\":\"2026-12-14T12:00:10Z\"},\"tool\":\"egress_send\",\"trace_id\":\"trace:01945a2c-0003\"}",
+      "expected_hash": "sha256:b99592097a618c2cb756139401bb56396ca1595f888f725c8d3e7bbe0d722753",
+      "expected_payload": {
+        "identity": "hmac-sha256:fa199a3a6d4d856bfe2ebaf1dbae33421bd1b91bf29a0cb077bf0d7ee6f1edbe",
+        "args": {
+          "destination": "https://records.example.com/v1/upload"
+        },
+        "result": {
+          "request_id": "req-0007"
+        },
+        "salts": {
+          "identity": "3129a4c85af7111853dc78deffbe86e1",
+          "args": "091e15c256dcc902f367ba5f59d26f1a",
+          "result": "15c944cba45e2ff47c8023675242c7c6"
+        }
+      }
+    }
+  ]
+}

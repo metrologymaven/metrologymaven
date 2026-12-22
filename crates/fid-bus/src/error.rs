@@ -22,28 +22,7 @@ pub const MAX_CATALOG_DEPTH: usize = 8;
 
 // ------------------------------------------------------------------ untrusted detail
 
-/// A value that came from outside the trust boundary (CONSTITUTION C6). Surfaces may
-/// display it but must never parse it or act on it. Lives in `fid-bus` for now; lower
-/// layers that need it later may move it down.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-pub struct Untrusted<T>(T);
-
-impl<T> Untrusted<T> {
-    /// Marks `value` as untrusted.
-    pub fn new(value: T) -> Self {
-        Untrusted(value)
-    }
-
-    /// The untrusted value, for display or storage only.
-    pub fn as_untrusted(&self) -> &T {
-        &self.0
-    }
-
-    /// Unwraps the untrusted value.
-    pub fn into_untrusted(self) -> T {
-        self.0
-    }
-}
+pub use fid_types::Untrusted;
 
 /// Appended to a [`Detail`] that was cut short; counted within [`MAX_DETAIL_CHARS`].
 pub const TRUNCATION_MARKER: &str = "\u{2026}[truncated]";
