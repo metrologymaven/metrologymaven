@@ -127,11 +127,12 @@ pub fn params_schema(reg: &Registry, with_format: bool) -> Result<CValue, Export
             ("description", text("Writer options, checked against the format's options schema.")),
         ]),
     );
-    props.insert("overwrite".into(), flag("Replace an existing regular file at the target."));
     props.insert(
         "force_extension".into(),
         flag("Write even if the target extension names another format. Human principals only."),
     );
+    // No `overwrite`: the bus never writes over a file (CORE.BUS.POL.FS-005), so a caller cannot ask
+    // for it. `ExportParams::overwrite` stays for callers that write without the bus.
     props.insert("dry_run".into(), flag("Serialise and report only; create no file."));
     let required: &[&str] = if with_format { &["format", "source", "target"] } else { &["source", "target"] };
     Ok(obj([
@@ -285,19 +286,20 @@ pub fn format_def(reg: &Registry, format: &FormatId, taken: &[&str]) -> Result<C
         .map_err(|_| ExportError::Internal("invalid command definition"))
 }
 
-/// The skeleton's `source` of an export command refers to a project element, but imported meshes
-/// and clouds have the types of their crates (`geo.mesh`). The host resolves each ID against the active stage
-/// under the journal's head guard, as it does for 3MF.
-pub fn plain_source(def: &mut fid_registry::CommandDef) {
-    use fid_canon::CValue::{Arr, Obj};
-    let Obj(schema) = &mut def.params_schema else { return };
-    let Some(Obj(props)) = schema.get_mut("properties") else { return };
-    let Some(Obj(source)) = props.get_mut("source") else { return };
-    let Some(Arr(forms)) = source.get_mut("anyOf") else { return };
-    for form in forms {
-        if let Obj(fields) = form {
-            fields.remove("x-ref");
-            fields.remove("x-selector");
-        }
+/// The `source` of an export of one mesh or one cloud: one ID, so that a program can take it without
+/// quotes. The skeleton allows a list and refers to a project element, but imported meshes and clouds
+/// have the types of their crates (`geo.mesh`). The host resolves the ID against the active stage under
+/// the journal's head guard, as it does for 3MF. Commands that import are left alone.
+pub fn single_source(def: &mut fid_registry::CommandDef) {
+    let CValue::Obj(schema) = &mut def.params_schema else { return };
+    let Some(CValue::Obj(props)) = schema.get_mut("properties") else { return };
+    // The source of an import is a file, and stays as it is.
+    let Some(source) = props.get_mut("source") else { return };
+    if matches!(source, CValue::Obj(o) if o.contains_key("anyOf")) {
+        *source = obj([
+            ("type", text("string")),
+            ("pattern", text(ENTITY_ID_PATTERN)),
+            ("description", text("The mesh or point cloud to export.")),
+        ]);
     }
 }

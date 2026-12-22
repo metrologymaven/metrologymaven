@@ -52,7 +52,7 @@ pub fn mesh_command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry
     for made in [stl::stl_command_defs(&reg), ply::ply_command_defs(&reg), obj::obj_command_defs(&reg)] {
         defs.extend(made.map_err(fid_registry::DefError::BadId)?);
     }
-    defs.iter_mut().for_each(fid_io_reg::env::export::command::plain_source);
+    defs.iter_mut().for_each(fid_io_reg::env::export::command::single_source);
     Ok(defs)
 }
 

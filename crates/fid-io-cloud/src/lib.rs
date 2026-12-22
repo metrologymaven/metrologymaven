@@ -35,6 +35,6 @@ pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::Def
             defs.push(export::command::format_def(&reg, &id, &[]).map_err(|e| bad(e.to_string()))?);
         }
     }
-    defs.iter_mut().for_each(fid_io_reg::env::export::command::plain_source);
+    defs.iter_mut().for_each(fid_io_reg::env::export::command::single_source);
     Ok(defs)
 }

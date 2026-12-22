@@ -412,6 +412,22 @@ fn the_listings_name_the_formats_and_a_result_table_names_its_own_command() {
         formats.iter().map(|f| text_at(f, &["id"]).unwrap()).collect::<Vec<_>>()
     };
     let (read, written) = (ids("import.list_formats@1"), ids("export.list_formats@1"));
+    // One list for the app and for `fid`: the formats in it are those that have a command, each with
+    // the extensions of its files.
+    for (domain, listed) in [("import", &read), ("export", &written)] {
+        let commands = call(&base, "registry.list_commands@1", &[("domain", s(domain))]).result.unwrap();
+        let commands = list(&commands, "commands").iter().map(|c| text_at(c, &["id"]).unwrap());
+        let mut of_commands: Vec<String> = commands
+            .map(|c| c.split_once('.').unwrap().1.replace('_', "-"))
+            // A score of an exchange that was read elsewhere, and no format of a file.
+            .filter(|f| !["file", "list-formats", "score-fidelity"].contains(&f.as_str()))
+            .collect();
+        of_commands.sort();
+        assert_eq!(listed, &of_commands, "{domain}");
+        let answer = call(&base, &format!("{domain}.list_formats@1"), &[]).result.unwrap();
+        let V::Arr(formats) = answer else { panic!() };
+        assert!(formats.iter().all(|f| !list(f, "extensions").is_empty()), "{formats:?}");
+    }
     assert!(read.iter().any(|f| f == "cloud-e57"), "{read:?}");
     for format in ["cloud-ascii", "cloud-las", "mesh-3mf", "mesh-obj", "mesh-ply", "mesh-stl"] {
         assert!(read.iter().any(|f| f == format), "{read:?}");
@@ -601,9 +617,11 @@ fn a_second_import_of_a_file_says_how_to_go_on() {
     let package = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     fs::copy(package, base.join("in/cube.3mf")).unwrap();
     let source = [("source", s("root:src/cube.3mf"))];
-    commit(&base, "import.mesh_3mf@1", &source);
+    let cube = imported(&commit(&base, "import.mesh_3mf@1", &source));
     let refused = refusal(call(&base, "import.mesh_3mf@1", &source));
-    assert!(refused.contains("already") && refused.contains("undo"), "{refused}");
+    for part in ["id_collision", "already", &cube, "undo", "stage"] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
     fs::remove_dir_all(base).unwrap();
 }
 
@@ -660,8 +678,7 @@ fn an_alignment_keeps_its_scan_when_another_stage_is_active() {
     fs::remove_dir_all(base).unwrap();
 }
 
-/// A file that is in the way stays as it is. The bus writes new files only, so `overwrite` does not
-/// change that.
+/// A file that is in the way stays as it is: the bus writes new files only.
 #[test]
 fn an_export_never_replaces_an_ordinary_file() {
     let base = start("export-over");
@@ -670,14 +687,12 @@ fn an_export_never_replaces_an_ordinary_file() {
     let id = imported(&commit(&base, "import.mesh_stl@1", &[("source", s("root:src/part.stl")), ("unit", s("mm"))]));
     let there = base.join("mine.obj");
     fs::write(&there, "my own notes\n").unwrap();
-    let mut params = in_mm(&id, "mine.obj").to_vec();
-    for overwrite in [false, true] {
-        params.push(("overwrite", V::Bool(overwrite)));
-        let refused = refusal(call(&base, "export.mesh_obj@1", &params));
-        assert!(refused.contains("already exists"), "{refused}");
-        assert_eq!(fs::read_to_string(&there).unwrap(), "my own notes\n");
-        params.pop();
-    }
+    let refused = refusal(call(&base, "export.mesh_obj@1", &in_mm(&id, "mine.obj")));
+    assert!(refused.contains("already exists") && refused.contains("another name"), "{refused}");
+    // Nor can it be asked for.
+    let over = [in_mm(&id, "mine.obj").to_vec(), vec![("overwrite", V::Bool(true))]].concat();
+    refusal(call(&base, "export.mesh_obj@1", &over));
+    assert_eq!(fs::read_to_string(&there).unwrap(), "my own notes\n");
     commit(&base, "export.mesh_obj@1", &in_mm(&id, "new.obj"));
     let left = fs::read_dir(&base).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
     assert!(!left.into_iter().any(|n| n.contains("tmp") || n.contains("part")), "a temporary file is left");
