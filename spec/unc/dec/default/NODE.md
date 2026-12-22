@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-dec]
 satisfies: [REQ-UNC.DEC-001, REQ-UNC.DEC-003, REQ-UNC.DEC-004, REQ-UNC.DEC-005]
 covers: []
 depends_on: [UNC.DEC.TYPE, UNC.DEC.EVAL, UNC.DEC.RISK, CORE]

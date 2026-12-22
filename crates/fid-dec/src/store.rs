@@ -1,0 +1,361 @@
+//! The rules chosen on a branch, and the events that choose them.
+
+use crate::command::{ADOPT_RULE, BIND_RULE, CHANGE_RULE, SET_DEFAULT_RULE};
+use crate::resolve::RuleBook;
+use crate::DecError;
+use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_kdec::rule::RuleRef;
+use fid_replay::ReplayOutcome;
+use fid_unc::model_store::AuthorKind;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Most characteristics one call binds.
+pub const MAX_TARGETS: usize = 10_000;
+/// Largest event, in bytes.
+pub const MAX_EVENT_BYTES: usize = 12 * 1024 * 1024;
+const MAX_EVENT_DEPTH: usize = 4;
+
+/// What a rule is bound to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Target {
+    /// Every characteristic without a binding of its own.
+    Plan,
+    /// One characteristic.
+    Characteristic(String),
+}
+
+/// A binding in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binding {
+    /// Its ID.
+    pub id: String,
+    /// The rule.
+    pub rule: RuleRef,
+    /// Who made it.
+    pub author_kind: AuthorKind,
+    /// The person who adopted it.
+    pub adopted_by: Option<String>,
+}
+
+impl Binding {
+    /// Whether no person has answered for it.
+    pub fn is_proposal(&self) -> bool {
+        self.author_kind != AuthorKind::Human && self.adopted_by.is_none()
+    }
+}
+
+/// The mark `rule_changed_after_measurement` of a result (REQ-UNC.DEC.BIND-003). The time of the
+/// change is that of its journal entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeMark {
+    /// The characteristic.
+    pub characteristic: String,
+    /// The result.
+    pub result: String,
+    /// The rule before, if there was one.
+    pub old_rule: Option<RuleRef>,
+    /// The rule since.
+    pub new_rule: RuleRef,
+    /// Why. Untrusted text.
+    pub reason: String,
+    /// Who changed it.
+    pub by: String,
+}
+
+/// One result a change concerns: characteristic, result and the rule before.
+pub type Marked = (String, String, Option<RuleRef>);
+
+/// A committed event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecEvent {
+    /// `decide.bind_rule@1` or, with a reason, `decide.change_rule@1`.
+    Bind {
+        /// The new bindings: target and ID.
+        bindings: Vec<(Target, String)>,
+        /// The rule.
+        rule: RuleRef,
+        /// The reason and the marks of a change.
+        change: Option<(String, Vec<Marked>)>,
+        /// The author principal kind.
+        author_kind: AuthorKind,
+        /// The bus-derived principal identity.
+        by: String,
+        /// The branch.
+        branch: String,
+    },
+    /// `decide.adopt_rule@1`.
+    Adopt { binding: String, by: String, branch: String },
+    /// `decide.set_default_rule@1`.
+    Default { previous: Option<RuleRef>, rule: RuleRef, by: String, branch: String },
+}
+
+fn text(s: &str) -> CValue {
+    CValue::Str(s.to_owned())
+}
+
+fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+    CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn rule_or_null(rule: &Option<RuleRef>) -> CValue {
+    rule.as_ref().map_or(CValue::Null, |r| text(&r.to_string()))
+}
+
+type Fields = BTreeMap<String, CValue>;
+
+fn fields(v: &CValue) -> Result<&Fields, DecError> {
+    match v {
+        CValue::Obj(o) => Ok(o),
+        _ => Err(DecError::BadEvent("not an object")),
+    }
+}
+
+fn string(o: &Fields, k: &str) -> Result<String, DecError> {
+    match o.get(k) {
+        Some(CValue::Str(s)) => Ok(s.clone()),
+        _ => Err(DecError::BadEvent("missing or mistyped key")),
+    }
+}
+
+fn rule_of(o: &Fields, k: &str) -> Result<RuleRef, DecError> {
+    RuleRef::parse(&string(o, k)?).map_err(|_| DecError::BadEvent("bad rule"))
+}
+
+fn optional_rule(o: &Fields, k: &str) -> Result<Option<RuleRef>, DecError> {
+    if o.get(k) == Some(&CValue::Null) {
+        Ok(None)
+    } else {
+        rule_of(o, k).map(Some)
+    }
+}
+
+fn list<'a>(o: &'a Fields, k: &str) -> Result<&'a [CValue], DecError> {
+    match o.get(k) {
+        Some(CValue::Arr(a)) => Ok(a),
+        _ => Err(DecError::BadEvent("missing or mistyped key")),
+    }
+}
+
+impl DecEvent {
+    /// The command ID with major, which is the event type.
+    pub fn command(&self) -> &'static str {
+        match self {
+            DecEvent::Bind { change: None, .. } => BIND_RULE,
+            DecEvent::Bind { change: Some(_), .. } => CHANGE_RULE,
+            DecEvent::Adopt { .. } => ADOPT_RULE,
+            DecEvent::Default { .. } => SET_DEFAULT_RULE,
+        }
+    }
+
+    /// The JSON value.
+    pub fn to_value(&self) -> CValue {
+        let command = ("command", text(self.command()));
+        match self {
+            DecEvent::Bind { bindings, rule, change, author_kind, by, branch } => {
+                let rows = bindings.iter().map(|(target, id)| {
+                    let mut o = Fields::from([("binding".to_owned(), text(id))]);
+                    if let Target::Characteristic(c) = target {
+                        o.insert("characteristic".to_owned(), text(c));
+                    }
+                    CValue::Obj(o)
+                });
+                let bindings = CValue::Arr(rows.collect());
+                let kind = ("author_kind", text(author_kind.as_str()));
+                let who = [("by", text(by)), ("branch", text(branch))];
+                let [by, branch] = who;
+                let rule = ("rule", text(&rule.to_string()));
+                match change {
+                    None => obj([kind, ("bindings", bindings), branch, by, command, rule]),
+                    Some((reason, marks)) => {
+                        let marks = marks.iter().map(|(c, r, old)| {
+                            obj([("characteristic", text(c)), ("old_rule", rule_or_null(old)), ("result", text(r))])
+                        });
+                        let marks = ("marks", CValue::Arr(marks.collect()));
+                        obj([kind, ("bindings", bindings), branch, by, command, marks, ("reason", text(reason)), rule])
+                    }
+                }
+            }
+            DecEvent::Adopt { binding, by, branch } => {
+                obj([("binding", text(binding)), ("branch", text(branch)), ("by", text(by)), command])
+            }
+            DecEvent::Default { previous, rule, by, branch } => obj([
+                ("branch", text(branch)),
+                ("by", text(by)),
+                command,
+                ("previous", rule_or_null(previous)),
+                ("rule", text(&rule.to_string())),
+            ]),
+        }
+    }
+
+    /// Canonical JSON bytes, no trailing newline.
+    pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, DecError> {
+        to_canonical_bytes(&self.to_value()).map_err(|_| DecError::Internal("no canonical form"))
+    }
+
+    /// Reads recorded bytes; they must be the canonical form of a valid event.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<DecEvent, DecError> {
+        let v =
+            parse_with_limits(bytes, MAX_EVENT_BYTES, MAX_EVENT_DEPTH).map_err(|_| DecError::BadEvent("not JSON"))?;
+        let o = fields(&v)?;
+        let command = string(o, "command")?;
+        let (by, branch) = (string(o, "by")?, string(o, "branch")?);
+        let event = match command.as_str() {
+            BIND_RULE | CHANGE_RULE => {
+                let mut bindings = Vec::new();
+                for row in list(o, "bindings")? {
+                    let row = fields(row)?;
+                    let target = match row.get("characteristic") {
+                        None => Target::Plan,
+                        Some(_) => Target::Characteristic(string(row, "characteristic")?),
+                    };
+                    bindings.push((target, string(row, "binding")?));
+                }
+                let change = if command == CHANGE_RULE {
+                    let mut marks = Vec::new();
+                    for row in list(o, "marks")? {
+                        let row = fields(row)?;
+                        let old = optional_rule(row, "old_rule")?;
+                        marks.push((string(row, "characteristic")?, string(row, "result")?, old));
+                    }
+                    Some((string(o, "reason")?, marks))
+                } else {
+                    None
+                };
+                DecEvent::Bind {
+                    bindings,
+                    rule: rule_of(o, "rule")?,
+                    change,
+                    author_kind: AuthorKind::parse(&string(o, "author_kind")?)
+                        .ok_or(DecError::BadEvent("bad author_kind"))?,
+                    by,
+                    branch,
+                }
+            }
+            ADOPT_RULE => DecEvent::Adopt { binding: string(o, "binding")?, by, branch },
+            SET_DEFAULT_RULE => {
+                DecEvent::Default { previous: optional_rule(o, "previous")?, rule: rule_of(o, "rule")?, by, branch }
+            }
+            _ => return Err(DecError::BadEvent("unknown command")),
+        };
+        if event.to_canonical_bytes()? != bytes {
+            return Err(DecError::BadEvent("not the canonical form of an event"));
+        }
+        Ok(event)
+    }
+}
+
+/// The rules chosen on one branch, rebuilt from its committed events.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Rules {
+    bindings: BTreeMap<Target, Binding>,
+    tenant: Option<RuleRef>,
+    marks: BTreeMap<String, Vec<ChangeMark>>,
+}
+
+impl Rules {
+    /// The binding of a characteristic.
+    pub fn of_characteristic(&self, id: &str) -> Option<&Binding> {
+        self.bindings.get(&Target::Characteristic(id.to_owned()))
+    }
+
+    /// The default of the plan.
+    pub fn plan_default(&self) -> Option<&Binding> {
+        self.bindings.get(&Target::Plan)
+    }
+
+    /// The binding of a target.
+    pub fn of(&self, target: &Target) -> Option<&Binding> {
+        self.bindings.get(target)
+    }
+
+    /// The default of the tenant.
+    pub fn tenant_default(&self) -> Option<&RuleRef> {
+        self.tenant.as_ref()
+    }
+
+    /// The marks of a result, oldest first.
+    pub fn marks(&self, result: &str) -> &[ChangeMark] {
+        self.marks.get(result).map_or(&[], Vec::as_slice)
+    }
+
+    /// The binding in force with this ID.
+    pub fn binding(&self, id: &str) -> Option<&Binding> {
+        self.bindings.values().find(|b| b.id == id)
+    }
+
+    /// Takes over a committed event, whole or not at all.
+    pub fn restore(&mut self, event: &DecEvent) -> Result<(), DecError> {
+        match event {
+            DecEvent::Bind { bindings, rule, change, author_kind, by, .. } => {
+                let targets: BTreeSet<&Target> = bindings.iter().map(|(t, _)| t).collect();
+                let ids: BTreeSet<&String> = bindings.iter().map(|(_, id)| id).collect();
+                if bindings.is_empty() || targets.len() != bindings.len() || ids.len() != bindings.len() {
+                    return Err(DecError::BadEvent("targets and binding IDs must be distinct"));
+                }
+                if ids.iter().any(|id| self.binding(id).is_some()) {
+                    return Err(DecError::BadEvent("a binding ID is used again"));
+                }
+                if let Some((_, marks)) = change {
+                    // What a binding of the characteristic says about the old rule is checkable here.
+                    let wrong = marks
+                        .iter()
+                        .any(|(c, _, old)| self.of_characteristic(c).is_some_and(|b| old.as_ref() != Some(&b.rule)));
+                    if wrong {
+                        return Err(DecError::BadEvent("the old rule of a mark is not the one that was bound"));
+                    }
+                }
+                for (target, id) in bindings {
+                    let binding =
+                        Binding { id: id.clone(), rule: rule.clone(), author_kind: *author_kind, adopted_by: None };
+                    self.bindings.insert(target.clone(), binding);
+                }
+                let (reason, marks) = change.as_ref().map_or(("", &[][..]), |(r, m)| (r.as_str(), m.as_slice()));
+                for (characteristic, result, old_rule) in marks {
+                    self.marks.entry(result.clone()).or_default().push(ChangeMark {
+                        characteristic: characteristic.clone(),
+                        result: result.clone(),
+                        old_rule: old_rule.clone(),
+                        new_rule: rule.clone(),
+                        reason: reason.to_owned(),
+                        by: by.clone(),
+                    });
+                }
+            }
+            DecEvent::Adopt { binding, by, .. } => {
+                let found = self.bindings.values_mut().find(|b| b.id == *binding);
+                let found = found.ok_or(DecError::BindingNotFound)?;
+                if !found.is_proposal() {
+                    return Err(DecError::NotAProposal);
+                }
+                found.adopted_by = Some(by.clone());
+            }
+            DecEvent::Default { previous, rule, .. } => {
+                if *previous != self.tenant {
+                    return Err(DecError::BadEvent("the previous default is not the one in force"));
+                }
+                self.tenant = Some(rule.clone());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Exact replay of recorded events from `start`: each must be the canonical form of an event that
+/// names rules of `book` and fits the rules before it.
+pub fn replay(start: &Rules, book: &RuleBook, events: &[Vec<u8>]) -> (ReplayOutcome, Rules) {
+    let mut state = start.clone();
+    for bytes in events {
+        let Ok(event) = DecEvent::from_canonical_bytes(bytes) else {
+            return (ReplayOutcome::NotReplayable, state);
+        };
+        let known = match &event {
+            DecEvent::Bind { rule, .. } | DecEvent::Default { rule, .. } => book.named(&rule.to_string()).is_ok(),
+            DecEvent::Adopt { .. } => true,
+        };
+        if !known || state.restore(&event).is_err() {
+            return (ReplayOutcome::Divergent, state);
+        }
+    }
+    (ReplayOutcome::Identical, state)
+}
