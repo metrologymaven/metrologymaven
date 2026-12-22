@@ -55,6 +55,9 @@ pub struct ProjectParts {
     /// The project namespace (the identity record's, or the layout UUID of a project whose
     /// Record Journal is empty).
     pub namespace: Uuid,
+    /// The ID that names the project to people and in reports: the identity record's, or the layout
+    /// UUID. A copy made by save-as has another one, but the same namespace.
+    pub project: Uuid,
     /// The observation source of new IDs (the system clock and the OS CSPRNG).
     pub ids: SharedSource,
     /// The working branch calls commit to.

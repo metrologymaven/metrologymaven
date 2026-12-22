@@ -332,6 +332,7 @@ impl Composition {
         let namespace = Uuid::from_u128(0x0190_0000_0000_4000_8000_0000_0000_0001);
         let parts = ProjectParts {
             namespace,
+            project: namespace,
             revisions: None,
             scan: None,
             tree: None,
@@ -504,7 +505,7 @@ impl Composition {
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let namespace = namespace_of(&scan, folded.identified)?;
+        let (namespace, project_id) = identity_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
         // No state comes before the entry that made the project, whatever its definition says.
         let undoable = self
@@ -571,6 +572,7 @@ impl Composition {
         });
         let parts = ProjectParts {
             namespace,
+            project: project_id,
             revisions: Some(state.clone()),
             scan: Some(Arc::new(scan_host)),
             geometry: state.clone(),
@@ -771,14 +773,16 @@ impl ComposedProject {
 
 // ------------------------------------------------------------------ reading a project
 
-/// The project namespace: the namespace of its identity record when the working branch holds a
-/// `ProjectIdentified` event (a record that does not verify is refused), else the layout UUID
-/// of `CORE.STO.LAYOUT`.
-fn namespace_of(store: &Store, identified: bool) -> Result<Uuid, BusError> {
+/// The namespace and the ID of a project: those of its identity record when the working branch
+/// holds a `ProjectIdentified` event (a record that does not verify is refused), else the layout
+/// UUID of `CORE.STO.LAYOUT` for both.
+fn identity_of(store: &Store, identified: bool) -> Result<(Uuid, Uuid), BusError> {
     if identified {
-        return Ok(fid_project_cmd::lifecycle::read_store_identity(store)?.namespace());
+        let identity = fid_project_cmd::lifecycle::read_store_identity(store)?;
+        return Ok((identity.namespace(), identity.project()));
     }
-    Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))
+    let layout = Uuid::parse(store.location().uuid()).map_err(|e| invariant(&format!("layout uuid: {e:?}")))?;
+    Ok((layout, layout))
 }
 
 /// The payload digests of the commands that lead to the head of `branch`, in their order. Without

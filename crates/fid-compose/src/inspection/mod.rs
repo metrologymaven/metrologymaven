@@ -114,7 +114,7 @@ type Execute = fn(&Adapter, &dyn StateView, &V, &HandlerCtx, bool) -> Reply;
 struct Adapter {
     command: String,
     inputs: Arc<Inputs>,
-    namespace: Uuid,
+    project: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
     catalog_path: Option<std::path::PathBuf>,
@@ -166,7 +166,7 @@ fn register(
             Box::new(Adapter {
                 command,
                 inputs: p.free.inspection.clone(),
-                namespace: p.namespace,
+                project: p.project,
                 entries: p.entries.clone(),
                 roots: p.free.roots.clone(),
                 catalog_path: p.free.catalog_path.clone(),
