@@ -98,7 +98,7 @@ fid settings set-value --key units.length --scope user --value '"in"'
 fid settings set-value --key units.angle --scope user --value '"rad"'
 ```
 
-`--si` shows every number in SI, and `--json` always is SI. A length that you type has its own unit, for example `--unit in`.
+`--si` shows every number in SI, and `--json` always is SI. What you type is never taken from these settings: a length, an area or an angle needs its unit, so that a script means the same for everyone. Write `--max-distance 0.5mm` or `--max-distance 0.02in`, and a list as `--bands -0.3mm,0,0.3mm`. `0.5` alone is refused, and the message says what to type; only `0` may stand alone. In JSON, as in `--params`, a number is in SI: metres, square metres or radians.
 
 ## 4. Undo and check
 

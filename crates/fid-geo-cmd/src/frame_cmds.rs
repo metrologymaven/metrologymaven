@@ -1465,7 +1465,10 @@ pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
     if let Ok(v) = s.parse::<f64>() {
         // Zero is the same angle in every unit. Any other number needs one: 90 is not 90 rad.
         if v != 0.0 {
-            return Err(GeoCmdError::BadQuantity(format!("the angle {} has no unit", kept(s))));
+            return Err(GeoCmdError::BadQuantity(format!(
+                "the angle {0} has no unit. Say the unit: {0}deg or {0}rad",
+                kept(s)
+            )));
         }
         return Ok(0.0);
     }

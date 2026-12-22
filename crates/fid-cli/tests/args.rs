@@ -157,12 +157,25 @@ fn a_pure_number_needs_no_unit() {
         assert!(message.contains("is not a decimal number (dimensionless; accepted units: 1)"), "{message}");
     }
     // Every other quantity still needs its unit, and so does this one with another unit declared.
-    assert!(sent_by(&tree, &["--offset", "0"], b"").unwrap_err().contains("has no unit"));
+    assert!(sent_by(&tree, &["--offset", "1"], b"").unwrap_err().contains("has no unit"));
     for kind in ["angle", "time", "mass", "ratio", "dimensionless"] {
         let [mass, other] = load(kind);
         let tree = tree_with(&[(&mass, &other)]);
-        let message = sent_by(&tree, &["--load", "0"], b"").unwrap_err();
+        let message = sent_by(&tree, &["--load", "2"], b"").unwrap_err();
         assert!(message.contains("has no unit"), "{kind}: {message}");
+    }
+}
+
+/// REQ-008: zero is the same length in every unit. It arrives with its digits, in SI. The zero of a kind
+/// for which that is not said still needs its unit.
+#[test]
+fn a_length_of_zero_needs_no_unit() {
+    for raw in ["0", "0.000", "-0", "0e5"] {
+        assert_eq!(sent(&["--offset", raw], b""), Ok(format!(r#"{{"offset":{{"unit":"m","value":"{raw}"}}}}"#)));
+    }
+    assert!(refused("--load", "0").contains("has no unit (mass"));
+    for raw in ["0.0001", "1e-300", "1e-9999999999"] {
+        assert!(refused("--offset", raw).contains("Say the unit"), "{raw}");
     }
 }
 
@@ -173,7 +186,12 @@ fn a_quantity_without_a_unit_is_refused_with_the_accepted_ones() {
         let message = refused("--offset", raw);
         assert!(message.contains("has no unit"), "{message}");
         assert!(message.contains("length; accepted units: cm, ft, in, m, mm, nm, thou, um"), "{message}");
+        let raw = raw.trim();
+        assert!(message.contains(&format!(" has no unit. Say the unit: {raw}mm or {raw}in (")), "{message}");
     }
+    // What a message would cut is not proposed.
+    let long = refused("--offset", &format!("1{}", "0".repeat(80)));
+    assert!(long.contains("Say the unit: 0.1mm or 0.1in ("), "{long}");
     // The catalogue has no unit of mass: the declared one is named.
     assert!(refused("--load", "30").contains("(mass; declared unit: kg)"));
     for raw in [

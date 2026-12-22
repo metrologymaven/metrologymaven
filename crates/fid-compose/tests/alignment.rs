@@ -785,7 +785,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         // How many distances are 20 um, to a nanometre.
         let hits = |result: &V| -> f64 {
             let field = text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
-            let bins = ran(&base, &["compare", "surface-bin", "--field", &field, "--bands", "0.000019999,0.000020001"]);
+            let bins = ran(&base, &["compare", "surface-bin", "--field", &field, "--bands", "19.999um,20.001um"]);
             num(at(&arr(at(&bins, &["summary"]))[1], &["count"]))
         };
         let says = |argv: &[&str], code: &str| {
@@ -827,7 +827,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let coarse = |v: &V| arr(at(v, &["warnings"])).contains(&s("coarse_alignment"));
         assert!(coarse(at(&rough, &["report", "alignment"])));
         let field = |result: &V| text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
-        let bins = |field: &str| ran(&base, &["compare", "surface-bin", "--field", field, "--bands", "0,0.00001"]);
+        let bins = |field: &str| ran(&base, &["compare", "surface-bin", "--field", field, "--bands", "0,10um"]);
         let shown = bins(&field(&rough));
         assert!(coarse(at(&shown, &["alignment"])), "{shown:?}");
         assert_eq!(at(&shown, &["alignment_state"]), &s("current"));
@@ -869,7 +869,7 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let scaled = text_at(&ran(&base, &[&argv[..], &more].concat()), &["alignment"]).unwrap();
         says(&[&compare[..], &["--alignment", &scaled]].concat(), "alignment_not_rigid");
         done(&base, "align.delete_alignment@1", &[("alignment", s(&quick)), ("mode", s("cascade"))]);
-        says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,0.00001"], "field_not_found");
+        says(&["compare", "surface-bin", "--field", &field(&rough), "--bands", "0,10um"], "field_not_found");
 
         // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
         // make it usable; the earlier result itself stays.

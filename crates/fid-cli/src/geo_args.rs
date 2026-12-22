@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use fid_canon::{to_canonical_bytes, CValue};
 
-use crate::args::split_quantity;
+use crate::args::{split_quantity, without_unit};
 
 /// Most indexes one `--indices` may stand for; the command accepts no more either.
 const MAX_INDICES: u64 = 1_000_000;
@@ -24,7 +24,7 @@ fn positionals(cmd: &str) -> Option<&'static [&'static str]> {
         "geo.delete_frame@1" | "geo.set_transform@1" => &["--frame"],
         "project.set_recompute_mode@1" => &["--mode"],
         "project.show_dependencies@1" => &["--element"],
-        "geo.convert_units@1" | "geo.create_frame@1" | "geo.resolve_transform@1" => &[],
+        "geo.convert_units@1" | "geo.create_frame@1" | "geo.project_points@1" | "geo.resolve_transform@1" => &[],
         _ => return None,
     })
 }
@@ -115,6 +115,15 @@ pub(crate) fn expand(cmd: &str, rest: &[String]) -> Result<Option<Vec<String>>, 
                     out.push(format!("{flag}={}", part.trim()));
                 }
             }
+            // These two take the length as one text.
+            ("geo.project_points@1", "--max-distance") | ("geo.query_radius@1", "--radius")
+                if !value.starts_with('{') =>
+            {
+                out.push(match split_quantity(value.trim()) {
+                    Some((number, "")) => format!("{flag}={number}{}", unit_of_zero(number)?),
+                    _ => format!("{flag}={value}"),
+                });
+            }
             ("geo.grow_selection@1", "--radius") if !value.starts_with('{') => {
                 out.push(format!("--radius={}", length(value)?));
             }
@@ -135,11 +144,18 @@ fn object<const N: usize>(members: [(&str, &str); N]) -> Result<String, String> 
     String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
+/// The unit that is sent for a length without one, which only zero may be.
+fn unit_of_zero(number: &str) -> Result<&'static str, String> {
+    without_unit(number, "length")
+        .map_err(|advice| format!("`{}` has no unit{advice}", crate::args::escaped(number, 60)))
+}
+
 /// `10 mm` as an authored length, digits and unit as typed.
 fn length(raw: &str) -> Result<String, String> {
     match split_quantity(raw.trim()) {
-        Some((value, unit)) if !unit.is_empty() => object([("text", value), ("unit", unit)]),
-        _ => Err(format!("`{}` is not a length with a unit, such as 10 mm", crate::args::escaped(raw, 60))),
+        Some((value, "")) => object([("text", value), ("unit", unit_of_zero(value)?)]),
+        Some((value, unit)) => object([("text", value), ("unit", unit)]),
+        None => Err(format!("`{}` is not a length with a unit, such as 10 mm", crate::args::escaped(raw, 60))),
     }
 }
 

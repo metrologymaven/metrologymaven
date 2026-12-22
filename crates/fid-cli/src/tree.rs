@@ -404,7 +404,7 @@ impl CliTree {
         out.push_str("    fid --version\n");
         out.push_str("    fid --help [--json]\n\n");
         out.push_str(
-            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number.\n\n",
+            "Without --json, lengths, areas and angles that a command declares are shown in mm, mm^2\nand deg, or as the settings units.length (mm, in) and units.angle (deg, rad) of the user\nsay, with 15 digits; a number without a unit is SI. --si shows all of them in SI, with\nevery digit of the stored number.\n\nA length, area or angle that you type needs its unit, such as 0.1mm or 0.1in, whatever the\nsettings say; only 0 may stand alone. A number in JSON, as in --params, is in SI.\n\n",
         );
         out.push_str("DOMAINS:\n");
         for (domain, cmds) in &self.domains {
@@ -460,10 +460,14 @@ impl CliTree {
         if major.params.is_empty() {
             out.push_str("    (none)\n");
         } else {
+            let mut typed = false;
             for p in &major.params {
                 let mut meta = vec![p.ty.clone()];
-                if let Some(qk) = &p.quantity_kind {
+                // Of a list, what its elements are.
+                let kind = p.items.as_ref().map_or(&p.quantity_kind, |items| &items.quantity_kind);
+                if let Some(qk) = kind {
                     meta.push(format!("quantity={qk}"));
+                    typed |= has_flag(&p.name) && matches!(qk.as_str(), "angle" | "area" | "length");
                 }
                 if let Some(u) = &p.unit {
                     meta.push(format!("unit={u}"));
@@ -484,6 +488,11 @@ impl CliTree {
                 } else {
                     out.push_str(&format!("    {} ({meta}; only through --params)\n", p.name));
                 }
+            }
+            if typed {
+                out.push_str(
+                    "\nA length, area or angle needs its unit, such as 0.1mm or 0.1in, 0.1m2, 0.1deg or 0.1rad; only 0\nmay stand alone. In JSON, as in --params, it is a number in SI: m, m2 or rad.\n",
+                );
             }
         }
         out

@@ -127,8 +127,8 @@ fn documented_scan_forms_reach_the_real_project_boundary() {
     for args in [
         vec!["geo", "verify-chunks", id],
         vec!["cloud", "orient-normals", "--cloud", id, "--propagate", "--axis", "z"],
-        vec!["compare", "surface-bin", "--field", id, "--bands", "-0.0003,-0.0001,0.0001,0.0003"],
-        vec!["cloud", "subsample-grid", "--cloud", id, "--spacing", "0.002"],
+        vec!["compare", "surface-bin", "--field", id, "--bands", "-0.3mm,-0.1mm,0.1mm,0.3mm"],
+        vec!["cloud", "subsample-grid", "--cloud", id, "--spacing", "2mm"],
         vec!["mesh", "fill-hole", "--mesh", id, "--loop", "1"],
         vec!["view", "set-colormap", "--field", id, "--spec", "cmap-5bin.json"],
         vec!["cloud", "register-global", "--scans", id, id, id],

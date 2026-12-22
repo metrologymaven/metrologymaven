@@ -5,7 +5,7 @@
 //!
 //! | Declared | Text |
 //! |---|---|
-//! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm` |
+//! | `x-quantity` | a decimal with a unit, `12.700mm` or `12.700 mm`; a length, an area or an angle of zero needs none |
 //! | `x-quantity` of kind `dimensionless` | a decimal; its one unit, `1`, may be left out |
 //! | text only | taken as it is |
 //! | boolean only | `true` or `false`; the flag alone is `true` |
@@ -43,6 +43,11 @@ pub const UNITS: [(&str, &[&str]); 5] = [
 
 /// The kind of pure numbers. It has one unit, so a number without one can mean nothing else (REQ-007).
 const PURE: (&str, &str) = ("dimensionless", "1");
+
+/// The kinds of which zero needs no unit (REQ-008), each with the unit that is sent for it and with the
+/// units that a message proposes for any other number.
+const ZERO: [(&str, &str, &[&str]); 3] =
+    [("angle", "rad", &["deg", "rad"]), ("area", "m2", &["m2"]), ("length", "m", &["mm", "in"])];
 
 /// Longest part of a typed text that a message repeats, in characters.
 const SHOWN_CHARS: usize = 60;
@@ -217,6 +222,27 @@ fn is_invisible(c: char) -> bool {
     !matches!(c, '"' | '\'' | '\\') && c.escape_debug().len() > 1
 }
 
+/// The unit that is sent for a decimal without one, if it is zero, which is the same in every unit.
+/// Otherwise what to type, as `. Say the unit: 0.1mm or 0.1in`: it is not guessed, neither as SI nor as
+/// the unit that the user has set, because the same script must mean the same for everyone.
+pub(crate) fn without_unit(value: &str, kind: &str) -> Result<&'static str, String> {
+    let Some((_, unit, proposed)) = ZERO.iter().find(|(k, ..)| *k == kind) else { return Err(String::new()) };
+    if decimal(value).is_some_and(|(_, digits, _)| digits.is_empty()) {
+        return Ok(unit);
+    }
+    // A number that a message would cut is not repeated: what is proposed can be typed.
+    let value = if value.len() <= SHOWN_CHARS { value } else { "0.1" };
+    let forms: Vec<String> = proposed.iter().map(|unit| format!("{value}{unit}")).collect();
+    Err(format!(". Say the unit: {}", forms.join(" or ")))
+}
+
+fn sent(value: &str, unit: &str) -> CValue {
+    CValue::Obj(BTreeMap::from([
+        ("unit".to_string(), CValue::Str(unit.to_string())),
+        ("value".to_string(), CValue::Str(value.to_string())),
+    ]))
+}
+
 fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<CValue, String> {
     let accepted = || match (UNITS.iter().find(|(k, _)| *k == kind), declared_unit) {
         (Some((_, units)), _) => format!("accepted units: {}", units.join(", ")),
@@ -226,11 +252,11 @@ fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<
     // Not where the manifest declares another unit for the kind than this program knows.
     let pure = kind == PURE.0 && matches!(declared_unit, None | Some("1"));
     match split_quantity(raw).map(|(value, unit)| (value, if unit.is_empty() && pure { PURE.1 } else { unit })) {
-        Some((value, "")) => Err(format!("{} has no unit ({kind}; {})", shown(value), accepted())),
-        Some((value, unit)) => Ok(CValue::Obj(BTreeMap::from([
-            ("unit".to_string(), CValue::Str(unit.to_string())),
-            ("value".to_string(), CValue::Str(value.to_string())),
-        ]))),
+        Some((value, "")) => match without_unit(value, kind) {
+            Ok(unit) => Ok(sent(value, unit)),
+            Err(advice) => Err(format!("{} has no unit{advice} ({kind}; {})", shown(value), accepted())),
+        },
+        Some((value, unit)) => Ok(sent(value, unit)),
         None if pure => Err(format!("{} is not a decimal number ({kind}; {})", shown(raw), accepted())),
         None => Err(format!("{} is not a decimal number with a unit ({kind}; {})", shown(raw), accepted())),
     }
