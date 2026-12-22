@@ -46,6 +46,8 @@ Gives each run its own place: before the first step, it creates a journal branch
 - **REQ-AUTO.RUN.EXEC.BRANCH-003** The returned `RunTarget` shall route every commit made under the run to branch `run/<run_id>`, and if a commit would land on any other branch, then it shall be refused with `wrong_branch`.
 - **REQ-AUTO.RUN.EXEC.BRANCH-004** If branch creation or the Run entity write fails, then the system shall return `run_setup_failed` with the cause and shall leave no Run entity without a branch.
 - **REQ-AUTO.RUN.EXEC.BRANCH-005** When a run ends, the system shall write its final outcome to the Run entity on the run branch exactly once, and a second finalisation shall be refused with `already_final`.
+- **REQ-AUTO.RUN.EXEC.BRANCH-006** When a run starts, its first entry shall also open a stage of its own, make it the active one and give it the values of the shared elements ([D-099](../../../../../decisions/D-099-one-stage-per-program-run.md)).
+- **REQ-AUTO.RUN.EXEC.BRANCH-007** If a step of a run would write into a stage other than the run's own, then the run shall stop with `stage_read_only`.
 
 ## Acceptance criteria
 
@@ -54,6 +56,11 @@ Gives each run its own place: before the first step, it creates a journal branch
 - **AC-3** (error path) Given a test bus that fails `project.create_run@1`, then `run_setup_failed` is returned and no Run entity exists on any branch.
 - **AC-4** (error path) Given a `RunTarget`, when a test commit is routed to `main`, then it is refused with `wrong_branch`.
 - **AC-5** Given a finalised run, when finalisation is called again, then `already_final` and the entity is unchanged.
+- **AC-6** Given a program recorded on a results file that `main` holds, when it runs on a second file, on that file again and on the recorded file, then every run succeeds, and the file it exports from the active stage holds the results of its own part and none of the recorded part's.
+- **AC-7** Given two runs of the same file, then their stages differ in ID and label, their entities differ in ID, and each run branch's active stage is its own.
+- **AC-8** (error path) Given a run whose second step fails, then the outcome is `failed` and the run branch still holds the stage and what the first step wrote.
+- **AC-9** Given a program that uses a shared element and one that uses an unshared element of `main`, then the first reads the element's value in the run's stage and the second does not start.
+- **AC-10** (error path) Given a program with a command or argument D-099 does not allow, then `program.check@1` reports `not_stage_bound` at that step.
 
 ## Design
 
