@@ -199,7 +199,10 @@ impl Adapter {
                         .map_err(|e| bad(e.code()))?;
                 }
                 let failed = |e: proto::DeclarationError| bad(&format!("{} {e:?}", e.code()));
-                let raw = proto::StudyStore::read(ctx.principal(), &self.roots, args).map_err(failed)?;
+                let raw = match observe::replay_file()? {
+                    Some(raw) => raw.to_vec(),
+                    None => proto::StudyStore::read(ctx.principal(), &self.roots, args).map_err(failed)?,
+                };
                 let result = store.declare_bytes(&raw).map_err(failed)?;
                 let blobs =
                     if publish { Some(observe::blobs(self.project.as_deref().map(|p| p.as_path()))?) } else { None };
@@ -218,7 +221,10 @@ impl Adapter {
                 let mut store = timing(state, base)?;
                 let handle = text(args, "source").ok_or_else(|| bad("invalid_params"))?;
                 let source = Approved { actor: ctx.principal(), roots: &self.roots };
-                let raw = source.read(handle, MAX_FILE).map_err(study_error)?;
+                let raw = match observe::replay_file()? {
+                    Some(raw) => raw.to_vec(),
+                    None => source.read(handle, MAX_FILE).map_err(study_error)?,
+                };
                 let result = store.import_timing(PrincipalKind::Human, &Contents(&raw), handle).map_err(study_error)?;
                 let event = store.journal().last().ok_or_else(|| bad("missing study event"))?;
                 let blobs = if publish { Some(observe::blobs(Some(base))?) } else { None };

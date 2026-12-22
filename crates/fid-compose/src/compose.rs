@@ -76,6 +76,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod replay;
+mod worker;
+pub use worker::{replay_worker, REPLAY_WORKER};
+
 /// The Record Journal stream every bus commits to.
 pub const RECORD_STREAM: &str = "record";
 /// The working branch of every session composed here.
@@ -224,6 +228,7 @@ type ScanLoader = dyn Fn(Uuid, &mut crate::scan::Inputs) -> Result<(), BusError>
 type GeometryLoader = dyn Fn(Uuid, &mut GeometryState) -> Result<(), BusError> + Send + Sync;
 
 /// The command table and handler sources every bus of a process is built from.
+#[derive(Clone)]
 pub struct Composition {
     scan_loader: Option<Arc<ScanLoader>>,
     geometry_loader: Option<Arc<GeometryLoader>>,
@@ -233,6 +238,8 @@ pub struct Composition {
     sources: Vec<HandlerSource>,
     unwired: Vec<(String, String)>,
     free: FreeParts,
+    /// The program that `journal.replay_verify@1` starts as its worker.
+    verifier: Option<Arc<PathBuf>>,
 }
 
 impl fmt::Debug for Composition {
@@ -291,6 +298,7 @@ impl Composition {
             sources,
             unwired,
             free,
+            verifier: None,
         })
     }
 
@@ -330,6 +338,7 @@ impl Composition {
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
             undo: Arc::new(NoProjectJournal),
+            replay: None,
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -370,6 +379,11 @@ impl Composition {
     pub fn with_roots(mut self, roots: fid_bus::policy::fs::Roots) -> Self {
         self.free.roots = Arc::new(roots);
         self
+    }
+
+    /// The `fid` program, which has the worker of `journal.replay_verify@1` ([`REPLAY_WORKER`]).
+    pub(crate) fn set_verifier(&mut self, program: PathBuf) {
+        self.verifier = Some(Arc::new(program));
     }
 
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
@@ -457,6 +471,7 @@ impl Composition {
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
+        env: Arc<dyn BusEnv>,
         activity: PathBuf,
     ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
@@ -473,7 +488,7 @@ impl Composition {
             router: Arc::new(router),
             journal,
             streams: Streams::new(activity),
-            env: Arc::new(SystemEnv),
+            env,
             stream: RECORD_STREAM.to_string(),
             manifests: self.manifests,
         });
@@ -488,7 +503,7 @@ impl Composition {
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
         let activity = std::env::temp_dir().join("fid-no-project-activity");
-        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
+        let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, Arc::new(SystemEnv), activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
 
@@ -497,11 +512,24 @@ impl Composition {
     /// journal on the working branch; a read-only one gets none, so nothing can be recorded on
     /// it. Refused when the working branch holds events this composition cannot fold.
     pub fn compose_project(&self, project: OpenedProject) -> Result<ComposedProject, BusError> {
+        self.compose(project, None).map(|(composed, _)| composed)
+    }
+
+    /// [`Composition::compose_project`], or with `again` the bus of a replay on a scratch project.
+    /// Also the state behind the bus.
+    fn compose(
+        &self,
+        project: OpenedProject,
+        again: Option<replay::Again>,
+    ) -> Result<(ComposedProject, Arc<ProjectState>), BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
-        let namespace = namespace_of(&scan, folded.identified)?;
+        let (namespace, identified) = match &again {
+            Some(a) => (a.namespace, a.identified),
+            None => (namespace_of(&scan, folded.identified)?, folded.identified),
+        };
         let root = scan.location().root().to_path_buf();
         let undoable =
             self.defs.iter().filter(|(_, def)| def.undo == Undo::HeadMove).map(|(id, _)| id.clone()).collect();
@@ -513,8 +541,8 @@ impl Composition {
             Inner::Writable { .. } => Some(Arc::new(BranchHook::new(history.branches()?))),
             Inner::ReadOnly { .. } => None,
         };
-        let identified = folded.identified;
-        let reads_only = matches!(project.inner, Inner::ReadOnly { .. });
+        // A replay sets the state itself.
+        let reads_only = matches!(project.inner, Inner::ReadOnly { .. }) && again.is_none();
         let mut base = GeometryState::new(namespace);
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
@@ -548,14 +576,21 @@ impl Composition {
                     (record, None, ProjectHold::ReadOnly(store))
                 }
             };
+        let replays = again.is_some();
+        let mut env: Arc<dyn BusEnv> = Arc::new(SystemEnv);
+        let (mut record, mut upgrades, mut table) = (record, upgrades, table);
+        if let Some(a) = again {
+            (record, upgrades, table, env) = (a.journal, None, Some(a.table), a.env);
+        }
+        let past = Past { store: scan, namespace, identified, base };
         let state = Arc::new(ProjectState {
             cell: Mutex::new(Cell { held, pending: 0, at }),
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
-            past: Some(Past { store: scan, namespace, identified, base }),
+            past: Some(past.clone()),
             reads_only,
         });
-        let parts = ProjectParts {
+        let mut parts = ProjectParts {
             namespace,
             revisions: Some(state.clone()),
             scan: Some(Arc::new(scan_host)),
@@ -580,10 +615,15 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
+            replay: None,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
+        // A replay has no replay inside.
+        if !replays {
+            parts.replay = Some(Arc::new(replay::Replayer { composition: self.clone(), past }));
+        }
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
+        let mut bus = self.bus(handlers, record, table, env, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
             displays: self.free.displays.clone(),
@@ -595,12 +635,10 @@ impl Composition {
         if let Some(opening) = &opening {
             bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
         }
-        let parts: Arc<dyn CallParts> = state;
+        let parts: Arc<dyn CallParts> = Arc::clone(&state) as Arc<dyn CallParts>;
         let bus = Arc::new(LocalBus::new(bus, parts, upgrades));
-        Ok(ComposedProject {
-            bus: Arc::clone(&bus),
-            guard: ProjectGuard { bus: Some(bus), hold: Some(guard), opening },
-        })
+        let guard = ProjectGuard { bus: Some(Arc::clone(&bus)), hold: Some(guard), opening };
+        Ok((ComposedProject { bus, guard }, state))
     }
 }
 
@@ -1217,6 +1255,17 @@ impl Held {
         distinct(&self.containers, &self.tree, &self.geometry)
     }
 
+    /// Notes the operations among the `events` of the entry with `hash`, which [`Held::apply`] leaves
+    /// out because an event does not know its entry, nor who wrote it.
+    fn note_operations(&mut self, hash: Digest, origin: &EventOrigin, events: &[Event]) -> Result<(), BusError> {
+        for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
+            without_metadata(event)?;
+            Arc::make_mut(&mut self.operations).push((hash, Arc::new(event.clone())));
+            Arc::make_mut(&mut self.origins).insert(hash.0, origin.clone());
+        }
+        Ok(())
+    }
+
     fn body(&self, id: &Uuid) -> Option<&CValue> {
         self.containers
             .get(id)
@@ -1283,6 +1332,7 @@ struct ProjectState {
 }
 
 /// The entries of an open project and what never changes while it is open.
+#[derive(Clone)]
 struct Past {
     base: Arc<GeometryState>,
     store: Arc<Store>,
@@ -1301,6 +1351,17 @@ impl Past {
             ));
         }
         folded.held(self.namespace, Arc::clone(&self.base))
+    }
+
+    /// The project at the entry `head`, whichever branch that is on.
+    fn at(&self, head: &Digest) -> Result<Held, BusError> {
+        let path = if *head == GENESIS_PREV {
+            Vec::new()
+        } else {
+            let head = fid_types::Digest::from_bytes(head.0);
+            undo_tree(&self.store)?.entry_path(head).map_err(|e| undo_bus_error(&e))?
+        };
+        fold(&self.store, payloads_of(&self.store, &path)?)?.held(self.namespace, Arc::clone(&self.base))
     }
 
     /// The project after the move `from` one state `to` another on `branch`, read again from the
@@ -1369,27 +1430,33 @@ impl OutputSource for ProjectState {
         let before = self.cell.lock().map_err(|_| poisoned())?.held.clone();
         let mut after = before.clone();
         after.apply(events)?;
-        let mut outputs = after.changed_from(&before)?;
-        for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
-            let CValue::Obj(m) = event.body() else { continue };
-            let Some(values) = m.get("project_outputs") else { continue };
-            let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
-            for item in items {
-                let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
-                let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
-                    return Err(invariant("incomplete project output"));
-                };
-                let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
-                let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
-                outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
-            }
-        }
-        outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
-        if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
-            return Err(invariant("duplicate project output"));
-        }
-        Ok(outputs)
+        outputs_between(&before, &after, events)
     }
+}
+
+/// The outputs of a commit of `events` that leads from `before` to `after`: every entity that
+/// changed, and what an operation says it made.
+fn outputs_between(before: &Held, after: &Held, events: &[Event]) -> Result<Vec<OutputDigest>, BusError> {
+    let mut outputs = after.changed_from(before)?;
+    for event in events.iter().filter(|e| e.type_id().as_str() == "ProjectOperation") {
+        let CValue::Obj(m) = event.body() else { continue };
+        let Some(values) = m.get("project_outputs") else { continue };
+        let CValue::Arr(items) = values else { return Err(invariant("bad project output list")) };
+        for item in items {
+            let CValue::Obj(row) = item else { return Err(invariant("bad project output")) };
+            let (Some(CValue::Str(id)), Some(CValue::Str(hash))) = (row.get("element"), row.get("digest")) else {
+                return Err(invariant("incomplete project output"));
+            };
+            let id = Uuid::parse(id).map_err(|_| invariant("invalid project output ID"))?;
+            let digest = fid_types::Digest::parse(hash).map_err(|_| invariant("invalid project output digest"))?;
+            outputs.push(OutputDigest { entity: Some(id.to_string()), digest: Digest(digest.to_bytes()) });
+        }
+    }
+    outputs.sort_by(|a, b| a.entity.cmp(&b.entity));
+    if outputs.windows(2).any(|w| w[0].entity == w[1].entity) {
+        return Err(invariant("duplicate project output"));
+    }
+    Ok(outputs)
 }
 
 fn poisoned() -> BusError {
@@ -1521,12 +1588,8 @@ impl StagedFold for StagedState<'_> {
             self.held = past.after(&header.branch, &moved.from, &moved.to)?;
         } else {
             self.held.apply(events)?;
-            for event in events.iter().filter(|e| PROJECT_OPERATIONS.contains(&e.type_id().as_str())) {
-                without_metadata(event)?;
-                Arc::make_mut(&mut self.held.operations).push((record.hash(), Arc::new(event.clone())));
-                let origin = EventOrigin { principal: header.principal.kind, branch: header.branch.clone() };
-                Arc::make_mut(&mut self.held.origins).insert(record.hash().0, origin);
-            }
+            let origin = EventOrigin { principal: header.principal.kind, branch: header.branch.clone() };
+            self.held.note_operations(record.hash(), &origin, events)?;
             if !events.iter().any(|e| matches!(e.type_id().as_str(), "ViewportLayoutSet" | "NamedViewRestored")) {
                 return Ok(());
             }

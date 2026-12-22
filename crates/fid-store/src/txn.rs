@@ -418,7 +418,7 @@ impl Store {
     }
 
     /// Whether the store was opened `immutable` from a read-only folder ([`Store::open_at`]).
-    pub(crate) fn is_immutable(&self) -> bool {
+    pub fn is_immutable(&self) -> bool {
         self.immutable
     }
 

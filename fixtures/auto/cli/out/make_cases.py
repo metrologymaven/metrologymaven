@@ -66,6 +66,14 @@ case("accepted", env("accepted", job_id="job-7"), 1, human=["accepted", "job-7"]
 case("not_run timeout", env("not_run"), 6, human=["not_run"])
 case("no_reply timeout", env("no_reply"), 7, human=["no_reply"])
 case("request filed", env("request_filed", request_id="req-42"), 8, human=["request_filed", "req-42"])
+# REQ-AUTO.CLI.OUT-005: the report of a replay decides. 9 differs, 10 not everything checked.
+for name, aggregate, code in [
+    ("replay identical", "IDENTICAL", 0),
+    ("replay differs", "DIVERGENT", 9),
+    ("replay incomplete", "NOT_REPLAYABLE", 10),
+]:
+    report = {"aggregate": aggregate, "cancelled": False, "signature": "not_checked", "trusted_head": "not_checked"}
+    case(name, env("computed", command_id="journal.replay_exact@1", result=report), code, human=["computed"])
 # Design, Errors: an envelope that cannot be encoded (committed without a journal hash)
 # is exit 1, nothing on stdout, an internal_error envelope on stderr.
 case("unencodable envelope", env("committed"), 1, stdout_lines=0)

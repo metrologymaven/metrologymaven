@@ -345,6 +345,13 @@ impl InProcessHost {
         Ok(session)
     }
 
+    /// Lets `journal.replay_verify@1` start `program` as its worker, which must be `fid` of the same
+    /// build. Without it the command is refused. Call it before a project is opened.
+    pub fn with_verifier(mut self, program: PathBuf) -> InProcessHost {
+        self.composition.set_verifier(program);
+        self
+    }
+
     /// A host over a given session host, roots and composition, with one port of `kind` on the
     /// no-project bus labelled `fid/<process id>`. The desktop app passes its own session host
     /// (with its listed provider); tests pass fakes.

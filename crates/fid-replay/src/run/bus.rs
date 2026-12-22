@@ -56,6 +56,11 @@ pub struct BusStepError {
 }
 
 impl BusStepError {
+    /// The code of a step that this bus cannot replay, for the reason in the message. The step is
+    /// then `NOT_REPLAYABLE`; every other error of a bus is `DIVERGENT`, because the recorded call
+    /// succeeded.
+    pub const NOT_REPLAYABLE: &'static str = "not_replayable";
+
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self { code: code.into(), message: message.into() }
     }

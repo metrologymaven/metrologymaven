@@ -88,6 +88,12 @@ pub(crate) fn who(ctx: &HandlerCtx) -> Principal {
 }
 pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
     let mut io = RootSet::new();
+    if let Some(folders) = observe::replay_roots() {
+        for (id, folder) in folders {
+            io.insert(RootId::new(&id).ok_or_else(|| bad("invalid root ID"))?, RootAccess::Export, folder);
+        }
+        return Ok(io);
+    }
     for r in roots.iter() {
         let access = match r.kind() {
             RootKind::Import => RootAccess::Import,
@@ -100,7 +106,10 @@ pub(crate) fn root_set(roots: &Roots) -> Result<RootSet, BusError> {
 /// Direct IO.REG uses root://id/..., while policy::fs uses root:id/....
 pub(crate) fn file(roots: &Roots, ctx: &HandlerCtx, def: &CommandDef, k: &str, path: &str) -> Result<String, BusError> {
     let path = path.replacen("root://", "root:", 1);
-    fs::resolve(ctx.principal(), def, k, &path, roots)?;
+    // The recorded call has passed the policy, and a replay reaches no root of this computer.
+    if observe::replay_roots().is_none() {
+        fs::resolve(ctx.principal(), def, k, &path, roots)?;
+    }
     Ok(if path.starts_with("root:") { path.replacen("root:", "root://", 1) } else { path })
 }
 pub(crate) fn payload<'a>(view: &'a dyn StateView, key: &fid_types::Digest) -> Result<&'a CValue, BusError> {

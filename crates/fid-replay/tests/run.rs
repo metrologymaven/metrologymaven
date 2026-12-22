@@ -173,6 +173,7 @@ fn load_fixture(raw: &str) -> LoadedFixture {
                 payload,
                 recorded_outputs,
                 recorded_decisions,
+                decisions_unavailable: false,
                 recorded_limits,
                 observations: Vec::new(),
                 inline_observations: BTreeMap::new(),
@@ -343,6 +344,7 @@ fn build_synthetic_command_entry(
         payload: Some(built.payload),
         recorded_outputs,
         recorded_decisions,
+        decisions_unavailable: false,
         recorded_limits: Vec::new(),
         observations: Vec::new(),
         inline_observations: BTreeMap::new(),
@@ -351,6 +353,59 @@ fn build_synthetic_command_entry(
 
 fn requester() -> Requester {
     Requester::new(PrincipalKind::Human, "alice@lab").unwrap()
+}
+
+/// REQ-008 and AC-6: a source that does not know the recorded decisions never gives a match for a step
+/// that decides something, and does not hide what else differs.
+#[test]
+fn ac6_unavailable_decisions_are_no_match() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let mut entries = fx.entries.clone();
+    for e in &mut entries {
+        e.recorded_decisions.clear();
+        e.decisions_unavailable = true;
+    }
+    let source = MemSpanSource::new(entries);
+    let catalog = ReplayCatalog::from_decls(&fx.decls, &ReplayLimits::default()).unwrap();
+    let empty_tol: BTreeMap<String, Tolerance> = BTreeMap::new();
+    for changed in [false, true] {
+        let mut bus = ReplayDispatchTable::new();
+        bus.register_fn(CommandId::parse("demo.set@1").unwrap(), State::Active, move |ctx| {
+            let mut out = demo_set_v1_handler(ctx)?;
+            if changed {
+                out.events.clear();
+            }
+            Ok(out)
+        })
+        .unwrap();
+        let recorded_span = span_to_recorded_span(&fx.entries).unwrap();
+        let blobs: BTreeMap<Digest, Vec<u8>> = BTreeMap::new();
+        let obs = ObservationSource::new(&recorded_span, &blobs);
+        let run = replay_span(
+            Span::new(&fx.branch, 1, 5).unwrap(),
+            &source,
+            &obs,
+            &catalog,
+            &bus,
+            requester(),
+            DemoKvState::default(),
+            &mut ScratchSink::new(),
+            &ReplayCancelSource::new().token(),
+            ReplayConfig::new(fx.kernel_manifest, true),
+        )
+        .unwrap();
+        let want = if changed { ReplayOutcome::Divergent } else { ReplayOutcome::NotReplayable };
+        assert_eq!(run.aggregate_outcome(&empty_tol, Some(&obs)).unwrap(), want);
+    }
+}
+
+/// REQ-009 and AC-7: a span that ends after the last entry held is refused, not shortened.
+#[test]
+fn ac7_a_span_that_is_not_held_is_refused() {
+    let fx = load_fixture(FIXTURE_SESSION_50);
+    let source = MemSpanSource::new(fx.entries[..49].to_vec());
+    assert!(source.entries(&Span::new(&fx.branch, 1, 49).unwrap()).is_ok());
+    assert!(source.entries(&Span::new(&fx.branch, 1, 50).unwrap()).is_err());
 }
 
 // ------------------------------------------------------------------ AC-1
@@ -3118,6 +3173,8 @@ fn w2_sec_8_hardening_cluster_8a_through_8f() {
         state_digest: Digest::from_bytes([0x02; 32]),
         committed: false,
         dispatched: false,
+        events_compared: true,
+        events_differ: false,
         error: Some(StepError::PayloadCommitmentMismatch("tampered".into())),
         observation_fault: None,
     };

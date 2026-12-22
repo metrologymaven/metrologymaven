@@ -43,6 +43,7 @@ pub trait RevisionSource: Send + Sync {
 }
 
 /// What an entry's `project` registration gets from one open project.
+#[derive(Clone)]
 pub struct ProjectParts {
     /// Unavailable in registration-only coverage checks.
     pub revisions: Option<Arc<dyn RevisionSource>>,
@@ -69,6 +70,8 @@ pub struct ProjectParts {
     pub entries: Arc<dyn fid_inbox::EntrySource>,
     /// The states that those entries lead through.
     pub undo: Arc<dyn UndoSource>,
+    /// What replays that journal. None on the bus that a replay runs its commands on.
+    pub replay: Option<Arc<dyn fid_journal_cmd::ReplaySource>>,
     /// What the reads get, with a project as without one.
     pub free: FreeParts,
 }
@@ -165,7 +168,8 @@ fn journal_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusErro
     fid_journal_cmd::register(set, &parts.branches)?;
     fid_journal_cmd::register_diff(set, &parts.branches, &parts.diffs)?;
     fid_journal_cmd::register_history(set, &parts.history)?;
-    fid_journal_cmd::register_undo(set, &parts.undo)
+    fid_journal_cmd::register_undo(set, &parts.undo)?;
+    fid_journal_cmd::register_replay(set, parts.replay.as_ref())
 }
 
 fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {

@@ -506,8 +506,19 @@ fn req011_read_only_open_writes_nothing() {
     }
     assert_eq!(snapshot(&root), before);
     assert_eq!(Store::open_at(&ro, OpenMode::Write).unwrap_err().code(), "invariant_violated");
-    std::fs::write(root.join(format!("{DB_FILE}-wal")), b"").unwrap();
-    assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable");
+    // Files with content may hold commits that the database lacks.
+    for suffix in ["-wal", "-journal"] {
+        let file = root.join(format!("{DB_FILE}{suffix}"));
+        std::fs::write(&file, b"x").unwrap();
+        assert_eq!(Store::open_at(&ro, OpenMode::Read).unwrap_err().code(), "read_only_unavailable", "{suffix}");
+        std::fs::remove_file(file).unwrap();
+    }
+    // What a session that only reads leaves behind holds nothing.
+    assert_eq!(entries(&Store::open(&root, OpenMode::Read).unwrap()).len(), 3);
+    assert_eq!(std::fs::metadata(root.join(format!("{DB_FILE}-wal"))).unwrap().len(), 0);
+    let before = snapshot(&root);
+    assert_eq!(entries(&Store::open_at(&ro, OpenMode::Read).unwrap()).len(), 3);
+    assert_eq!(snapshot(&root), before);
 }
 
 /// REQ-011: a read-only open probes the project's `lock` without writing; a writer holding it

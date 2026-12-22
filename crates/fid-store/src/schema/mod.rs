@@ -340,9 +340,10 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 
 /// Opens `project.db` of a read-only project folder (`CORE.STO.LAYOUT` REQ-011, a folder
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
-/// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Such a file
-/// already present means the database cannot be read without the WAL, so the open fails with
-/// `read_only_unavailable`. The same schema and integrity checks as [`open_read`] run.
+/// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. A `-wal` or
+/// `-journal` file with content means the database cannot be read without it, so the open fails with
+/// `read_only_unavailable`. An empty one holds nothing, nor does a `-shm` file, the index of the WAL:
+/// a project that was last open for reading has both. The same schema and integrity checks as [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
     let root = std::fs::canonicalize(loc.root()).map_err(StoreError::Io)?;
@@ -350,6 +351,7 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
         match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::Io(e).into()),
+            Ok(m) if m.is_file() && (m.len() == 0 || suffix == "-shm") => {}
             Ok(_) => return Err(StoreError::ReadOnlyUnavailable.into()),
         }
     }

@@ -52,6 +52,7 @@ const LIMIT: &str = "time limits and progress of a job: they can stop a command 
 const NOT_CALLED: &str = "for the program or the tests of its crate; no handler of the composition calls it";
 const RAW_ARGS: &str = "reads a file named on the command line of its crate; the bus passes values";
 const OBSERVED: &str = "the wrapper itself, or read outside a command";
+const REPLAYS: &str = "runs recorded commands again, in a scratch folder and a process of its own; commits nothing";
 const READS: &str = "used by commands that commit nothing";
 const CATALOG: &str = "the user's catalog of projects, which its commands name as the gap `host.projects`";
 const TYPES: &str = "defines or passes on the source that the composition replaces by `observe`";
@@ -67,6 +68,8 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-cli/src/", SURFACE),
     ("fid-compose/src/bin/", SURFACE),
     ("fid-compose/src/compose.rs", OBSERVED),
+    ("fid-compose/src/compose/replay.rs", REPLAYS),
+    ("fid-compose/src/compose/worker.rs", REPLAYS),
     ("fid-compose/src/host.rs", SURFACE),
     ("fid-compose/src/observe.rs", OBSERVED),
     ("fid-compose/src/presence.rs", NOT_CALLED),

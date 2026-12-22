@@ -57,11 +57,13 @@ use std::sync::Arc;
 
 mod history;
 mod promote;
+mod replay;
 mod supersede;
 mod undo;
 
 pub use history::{read_bus_error, register_history, run_history, HistoryHandler, HistoryOp, HistorySource};
 pub use promote::{parse_params, promote_bus_error, register_promote, run_promote, PromoteHandler, PromoteWiring};
+pub use replay::{register_replay, ReplayQuery, ReplaySource};
 pub use supersede::{
     entry_for_call, parse_supersede, register_supersede, run_supersede, supersede_bus_error, SupersedeHandler,
     SupersedeSource,

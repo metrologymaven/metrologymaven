@@ -25,6 +25,7 @@
 //! manifest digest it returns the manifest bytes. A consumer that must send exactly the bytes
 //! of a digest (egress) also checks that the result hashes to it.
 
+mod carry;
 mod refs;
 pub use refs::{reference_group, MAX_REFERENCES};
 

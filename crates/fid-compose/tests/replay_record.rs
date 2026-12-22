@@ -260,7 +260,48 @@ fn check(lab: &Lab) -> BTreeMap<String, BTreeSet<String>> {
             assert_eq!((redone.decisions, redone.values), (record.decisions, record.values), "{name}");
         }
     }
+    replayed_by_the_program(lab, &all, &gaps);
     gaps
+}
+
+/// The commands of a person that `journal.replay_exact@1` cannot run.
+const ONLY_A_PERSON: [&str; 5] = [
+    "accept.import_timing@1",
+    // From a path of the computer; the event names the kind of principal as well.
+    "import.qif_json@1",
+    "journal.protect_branch@1",
+    "journal.set_branch_coediting@1",
+    "migrate.adopt_form_map@1",
+];
+
+/// `journal.replay_exact@1` says the same of the project: every entry but those of `gaps` is
+/// identical, and the project is as it was.
+fn replayed_by_the_program(lab: &Lab, all: &[VerifiedEntry], gaps: &BTreeMap<String, BTreeSet<String>>) {
+    let roots = roots("work", "export", &lab.base);
+    let mut h = host(plain_host(), PortKind::Cli, roots);
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let envelope = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[]));
+    assert_eq!(envelope.outcome, Outcome::Computed, "{envelope:?}");
+    let report = envelope.result.unwrap();
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    assert_eq!(items.len(), lab.steps.len());
+    let (mut wrong, mut whole) = (Vec::new(), true);
+    for (item, step) in items.iter().zip(&lab.steps) {
+        assert_eq!(text_at(item, &["command"]).unwrap(), step.command);
+        // A replay is nobody, so what only a person may do is not checked.
+        let refused = step.who == Who::Human && ONLY_A_PERSON.contains(&step.command.as_str());
+        let expected = if refused || gaps.contains_key(&step.command) { "NOT_REPLAYABLE" } else { "IDENTICAL" };
+        whole &= expected == "IDENTICAL";
+        if text_at(item, &["outcome"]).unwrap() != expected {
+            wrong.push(format!("{}: {:?}", step.command, text_at(item, &["reason"])));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), items.len(), wrong.join("\n"));
+    let aggregate = if whole { "IDENTICAL" } else { "NOT_REPLAYABLE" };
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), aggregate);
+    let after: Vec<_> = entries(&lab.base.join("p")).iter().map(|e| e.header.hash).collect();
+    assert_eq!(after, all.iter().map(|e| e.header.hash).collect::<Vec<_>>());
 }
 
 /// Runs a command whose result is one ID, whatever it is called, and returns that.
@@ -854,4 +895,35 @@ fn every_command_that_commits_is_replayed_or_named() {
     // The list of the audited commands is what this file runs, no more and no less.
     let audited: Vec<_> = AUDITED.iter().map(|id| (*id).to_string()).collect();
     assert_eq!(audited, ran.into_iter().collect::<Vec<_>>());
+}
+
+/// REPORT AC-3: without the copy of its file an import is not replayed, the report names the file, and
+/// what comes after the import is still checked.
+#[test]
+fn an_import_without_its_file_is_named() {
+    let mut lab = Lab::new("replay-lost");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    lab.points("after", &[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
+    let project = lab.base.join("p");
+    let record = record_of(&entries(&project)[1]);
+    let Some(ObservedInput::Blob { digest, .. }) = record.observations.iter().find(|o| o.kind() == EXTERNAL_FILE)
+    else {
+        panic!("{record:?}")
+    };
+    let store = Store::open(&project, OpenMode::Read).unwrap();
+    let file = store.blobs().path_of(&fid_types::Digest::from_bytes(digest.0));
+    drop(store);
+    fs::remove_file(file).unwrap();
+
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &lab.base));
+    h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+    let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+    assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "NOT_REPLAYABLE", "{report:?}");
+    let Obj(fields) = &report else { panic!() };
+    let Arr(items) = &fields["entries"] else { panic!() };
+    let outcomes: Vec<_> = items.iter().map(|i| text_at(i, &["outcome"]).unwrap()).collect();
+    assert_eq!(outcomes, ["NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
+    assert!(text_at(&items[0], &["reason"]).unwrap().contains(&digest.to_string()), "{report:?}");
+    fs::remove_dir_all(&lab.base).unwrap();
 }

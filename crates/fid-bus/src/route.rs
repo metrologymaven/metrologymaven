@@ -261,6 +261,12 @@ impl BranchHook {
         Ok(BranchHook::new(branches))
     }
 
+    /// Puts `branches` in place of the table, for a replay that moves through a journal.
+    pub fn replace(&self, branches: Branches) -> Result<(), BusError> {
+        *self.lock_branches()? = branches;
+        Ok(())
+    }
+
     fn lock_branches(&self) -> Result<MutexGuard<'_, Branches>, BusError> {
         self.branches.lock().map_err(|_| invariant("the branch hook's lock is poisoned"))
     }

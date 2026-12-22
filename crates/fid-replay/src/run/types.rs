@@ -629,6 +629,9 @@ pub struct ReplayEntry {
     /// Recorded conformance decisions or characteristic statuses (e.g. `CONFORMS`,
     /// `NONCONFORMS`, `INDETERMINATE`, `NOT_DECIDABLE`), in order.
     pub recorded_decisions: Vec<String>,
+    /// The source does not know what was decided, so `recorded_decisions` is empty for that reason.
+    /// A step that decides something is then never a match.
+    pub decisions_unavailable: bool,
     /// Recorded decision limits for marginal annotation checks (`CORE.RPL.CLASS`).
     pub recorded_limits: Vec<Limit>,
     /// Recorded class-N observations in consumption order (`CORE.RPL.EXEC.SUBST`).
@@ -645,6 +648,7 @@ impl ReplayEntry {
             payload,
             recorded_outputs: Vec::new(),
             recorded_decisions: Vec::new(),
+            decisions_unavailable: false,
             recorded_limits: Vec::new(),
             observations: Vec::new(),
             inline_observations: BTreeMap::new(),
@@ -1077,6 +1081,12 @@ pub struct StepRecord {
     pub state_digest: Digest,
     pub committed: bool,
     pub dispatched: bool,
+    /// The events were compared with the recorded ones. Not for a step that did not run to its end,
+    /// nor for a migrated one, whose major may emit other events.
+    pub events_compared: bool,
+    /// The compared events differ. An `EQUIVALENT` step can have this: its outputs explain the
+    /// outcome, and a report has to show that the events changed as well.
+    pub events_differ: bool,
     pub error: Option<StepError>,
     pub observation_fault: Option<String>,
 }

@@ -26,7 +26,7 @@ use fid_project_cmd::SharedSource;
 use fid_store::cas::{BlobStore, PutOpts, CHUNK_SIZE};
 use fid_store::layout::BLOBS_DIR;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -81,6 +81,16 @@ struct Recorded {
     /// The record of the call that runs now, for what it decides.
     made: CallRecord,
     fault: Option<Mismatch>,
+    outside: Option<Outside>,
+}
+
+/// What a replay has in place of the files and folders outside the project.
+#[derive(Clone, Default)]
+pub(crate) struct Outside {
+    /// The recorded files, by digest.
+    pub(crate) files: BTreeMap<[u8; 32], Arc<[u8]>>,
+    /// An empty folder for each approved root that the command names.
+    pub(crate) roots: BTreeMap<String, PathBuf>,
 }
 
 impl Recorded {
@@ -156,9 +166,24 @@ pub fn with_recorded<T>(
     salts: &RecordedSalts,
     run: impl FnOnce() -> T,
 ) -> (T, Result<(), Mismatch>) {
+    replay(record, salts, None, run)
+}
+
+/// [`with_recorded`]; with `outside`, the command touches no file or folder but those.
+pub(crate) fn replay<T>(
+    record: &ReplayRecord,
+    salts: &RecordedSalts,
+    outside: Option<Outside>,
+    run: impl FnOnce() -> T,
+) -> (T, Result<(), Mismatch>) {
     let next = record.observations.iter().cloned().collect();
-    let recorded =
-        Arc::new(Mutex::new(Recorded { next, salts: salts.clone(), made: CallRecord::default(), fault: None }));
+    let recorded = Arc::new(Mutex::new(Recorded {
+        next,
+        salts: salts.clone(),
+        made: CallRecord::default(),
+        fault: None,
+        outside,
+    }));
     let out = {
         let _scope = Scope::open(Call::Recorded(Arc::clone(&recorded)));
         run()
@@ -366,6 +391,23 @@ pub(crate) fn utc_now() -> Result<String, BusError> {
 
 // ------------------------------------------------------------------ files
 
+/// The folders that stand for the approved roots during a replay; `None` when the real ones count.
+pub(crate) fn replay_roots() -> Option<BTreeMap<String, PathBuf>> {
+    let Some(Call::Recorded(r)) = current() else { return None };
+    let r = r.lock().ok()?;
+    r.outside.as_ref().map(|o| o.roots.clone())
+}
+
+/// The bytes that a command reads next from a file, during a replay that has them; `None` when the
+/// file itself is read. The caller hands them to [`record_file`] like bytes that it has read.
+pub(crate) fn replay_file() -> Result<Option<Arc<[u8]>>, BusError> {
+    let Some(Call::Recorded(r)) = current() else { return Ok(None) };
+    let r = r.lock().map_err(|_| not_replayed())?;
+    let Some(outside) = &r.outside else { return Ok(None) };
+    let Some(ObservedInput::Blob { digest, .. }) = r.next.front() else { return Err(not_replayed()) };
+    outside.files.get(&digest.0).cloned().map(Some).ok_or_else(not_replayed)
+}
+
 /// The files that one command reads from approved roots. Each is read once, here, and pinned in
 /// the [`RootSet`]: a reader that opens the handle afterwards gets the recorded bytes, whatever
 /// has become of the file (D-076, 10).
@@ -387,6 +429,15 @@ impl Files {
     ) -> Result<Files, BusError> {
         let mut files = Files { store, read: Vec::new(), large: Vec::new() };
         for handle in handles {
+            if let Some(bytes) = replay_file()? {
+                let digest = digest_bytes(&bytes);
+                observe_file(digest, files.store.is_some())?;
+                let (path, warnings) = file_facts(PathBuf::new(), Vec::new())?;
+                let root = fid_io_reg::RootHandle::parse(handle).ok().map(|h| h.root);
+                roots.pin(handle, PinnedFile { root, path, warnings, bytes: Arc::clone(&bytes) });
+                files.read.push((digest, bytes));
+                continue;
+            }
             let mut bytes = Vec::new();
             let mut opened = roots.resolve_import(principal, handle).ok();
             let read = opened.as_mut().and_then(|r| (&mut r.file).take(CHUNK_SIZE + 1).read_to_end(&mut bytes).ok());

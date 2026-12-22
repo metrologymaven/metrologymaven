@@ -455,3 +455,93 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     assert_eq!(journal_headers(&project), headers);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// What `fid` answers and how it ends, for a project in `folder/p` that a root for imports leads to:
+/// nothing there may be written.
+fn sent(folder: &std::path::Path, argv: &[&str]) -> (u8, Envelope) {
+    let host = host(plain_host(), PortKind::Cli, roots("sent", "import", folder))
+        .with_verifier(env!("CARGO_BIN_EXE_fid").into());
+    let (exit, envelope) = fid(host, &[argv, &["--project", "root:sent/p"]].concat());
+    (exit.code(), envelope)
+}
+
+fn listing(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                out.push((path.clone(), std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// REPORT AC-1, AC-4, REQ-009, REQ-010: a project that somebody else sent is replayed as it lies
+/// there, in this process and in the worker, and the exit code says what came out.
+#[test]
+fn a_sent_project_is_replayed_without_touching_it() {
+    let base = temp_dir("cli-replay");
+    let dir = new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    for label in ["P", "Q", "R"] {
+        let (exit, e) = fid(script(), &["project", "create-part", "--project", "root:work/p", "--label", label]);
+        assert_eq!(exit, ExitCode::Success, "{e:?}");
+    }
+    let (exit, _) = fid(script(), &["journal", "undo", "--project", "root:work/p"]);
+    assert_eq!(exit, ExitCode::Success);
+    let head = text_at(journal_headers(&dir).last().unwrap(), &["hash"]).unwrap();
+    let before = listing(&dir);
+
+    let other = format!("sha256:{}", "7".repeat(64));
+    for command in ["replay-exact", "replay-verify"] {
+        let (exit, envelope) = sent(&base, &["journal", command]);
+        assert_eq!((exit, &envelope.outcome), (0, &Outcome::Computed), "{envelope:?}");
+        let report = envelope.result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "IDENTICAL");
+        assert_eq!(text_at(&report, &["head"]).unwrap(), head);
+        assert_eq!(text_at(&report, &["mode"]).unwrap(), command.replace("replay-", ""));
+        let shown = format!("{report:?}");
+        assert_eq!(shown.matches("\"outcome\": Str(\"IDENTICAL\")").count(), 4, "{shown}");
+        assert_eq!(shown.contains("os_network_denial"), command == "replay-verify");
+        // The same head from another source, and another one.
+        let (exit, envelope) = sent(&base, &["journal", command, "--trusted-head", &head]);
+        assert_eq!(exit, 0, "{envelope:?}");
+        assert_eq!(text_at(&envelope.result.unwrap(), &["trusted_head"]).unwrap(), "same");
+        let (exit, envelope) = sent(&base, &["journal", command, "--trusted-head", &other]);
+        assert_eq!(exit, 9, "{envelope:?}");
+    }
+    // A kernel that this program does not have checks nothing.
+    let (exit, envelope) = sent(&base, &["journal", "replay-verify", "--kernel", &other]);
+    assert_eq!(exit, 10, "{envelope:?}");
+    assert!(format!("{envelope:?}").contains("this program does not have it"));
+    assert_eq!(listing(&dir), before);
+    assert!(std::fs::read_dir(std::env::temp_dir()).unwrap().all(|e| {
+        let name = e.unwrap().file_name().into_string().unwrap_or_default();
+        !name.starts_with(&format!("fid-replay-{}", std::process::id()))
+    }));
+}
+
+/// REQ-CORE.RPL.EXEC.VERIFY-007: a verifier that ends without a report has checked nothing.
+#[cfg(unix)]
+#[test]
+fn a_verifier_that_fails_is_no_success() {
+    let base = temp_dir("cli-verifier");
+    new_project(&base);
+    let script = || host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+    let (exit, _) = fid(script(), &["project", "create-part", "--project", "root:work/p", "--label", "P"]);
+    assert_eq!(exit, ExitCode::Success);
+    let verify = ["journal", "replay-verify", "--project", "root:work/p"];
+    for program in ["/bin/false", "/bin/echo", "/nonexistent"] {
+        let (exit, envelope) = fid(script().with_verifier(program.into()), &verify);
+        assert!(exit.code() == 10 || envelope.outcome == Outcome::Failed, "{program}: {envelope:?}");
+        assert_ne!(exit, ExitCode::Success);
+    }
+    let (exit, envelope) = fid(script(), &verify);
+    assert_eq!((exit, &envelope.outcome), (ExitCode::Failed, &Outcome::Failed), "{envelope:?}");
+}

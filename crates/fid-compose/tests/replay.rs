@@ -1,0 +1,415 @@
+//! `journal.replay_exact@1` on a real project (spec node CORE.RPL.EXEC.REPORT): every recorded
+//! change is run again by its own handler and compared bit by bit, and nothing that could not be
+//! compared is called a match.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_bus_api::PortKind;
+use fid_canon::CValue;
+use fid_compose::{host_time, ProjectRef};
+use fid_journal::append::{AppendRequest, Journal};
+use fid_journal::{
+    AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, Manifests, PrincipalDraft, ReplayRecord,
+};
+use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
+use fid_store::{OpenMode, ProjectLocation, Store};
+use fid_surface::{ErrorCode, Outcome};
+use fid_types::{PrincipalKind, SideEffect};
+use std::path::Path;
+
+fn s(text: &str) -> CValue {
+    CValue::Str(text.to_string())
+}
+
+fn nums(v: &[f64]) -> CValue {
+    CValue::Arr(v.iter().map(|x| CValue::Num(*x)).collect())
+}
+
+fn open(base: &Path, mode: OpenMode) -> Track {
+    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), mode).unwrap();
+    tracker(h.into_transport())
+}
+
+fn made(t: &mut Track, command: &str, params: &[(&str, CValue)]) -> String {
+    let e = send(t, command, obj(params));
+    assert_eq!(e.outcome, Outcome::Committed, "{command}: {e:?}");
+    text_at(&e.result.unwrap(), &["element"]).unwrap_or_default()
+}
+
+fn points(t: &mut Track, name: &str, points: &[[f64; 3]]) -> String {
+    let rows = CValue::Arr(points.iter().map(|p| nums(p)).collect());
+    made(t, "geo.create_point_set@1", &[("name", s(name)), ("points", rows)])
+}
+
+/// Points near a circle of radius 0.01 m about (x, 0, 0), not exactly on it.
+fn ring(x: f64) -> Vec<[f64; 3]> {
+    (0..24)
+        .map(|i| {
+            let a = f64::from(i) * 0.26;
+            let r = 0.01 + 1e-6 * f64::from(i % 5);
+            [x + r * a.cos(), r * a.sin(), 1e-7 * f64::from(i % 3)]
+        })
+        .collect()
+}
+
+/// Points near the line through the origin along (1, 1, 0).
+fn edge() -> Vec<[f64; 3]> {
+    (0..20).map(f64::from).map(|i| [0.001 * i, 0.001 * i + 1e-7 * (i % 3.0), 1e-7 * (i % 2.0)]).collect()
+}
+
+fn ball() -> Vec<[f64; 3]> {
+    (0..40)
+        .map(|i| {
+            let (a, z) = (f64::from(i) * 0.7, f64::from(i) / 20.0 - 0.975);
+            let r = 0.02 + 1e-6 * f64::from(i % 7);
+            let h = (1.0 - z * z).sqrt();
+            [r * h * a.cos(), r * h * a.sin(), r * z]
+        })
+        .collect()
+}
+
+fn replay(t: &mut Track, params: &[(&str, CValue)]) -> CValue {
+    let e = send(t, "journal.replay_exact@1", obj(params));
+    assert_eq!(e.outcome, Outcome::Computed, "{e:?}");
+    let report = e.result.unwrap();
+    let def = fid_journal::replay::command_defs().unwrap().remove(0);
+    assert!(conforms(&def.result_schema, &report), "{report:?}");
+    report
+}
+
+/// The entry headers as the open project lists them.
+fn journal_headers_of(t: &mut Track) -> Vec<CValue> {
+    let e = send(t, "journal.list_entries@1", obj(&[]));
+    list(&e.result.unwrap(), "headers").to_vec()
+}
+
+fn at(v: &CValue, path: &[&str]) -> String {
+    text_at(v, path).unwrap_or_else(|| panic!("no {path:?} in {v:?}"))
+}
+
+fn list<'a>(v: &'a CValue, key: &str) -> &'a [CValue] {
+    match v {
+        CValue::Obj(o) => match &o[key] {
+            CValue::Arr(a) => a,
+            other => panic!("{key}: {other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// (command, outcome) of every entry.
+fn outcomes(report: &CValue) -> Vec<(String, String)> {
+    list(report, "entries").iter().map(|e| (at(e, &["command"]), at(e, &["outcome"]))).collect()
+}
+
+/// A project with every kind of change that a replay supports.
+fn work(t: &mut Track) {
+    let ring1 = points(t, "ring 1", &ring(0.0));
+    let ring2 = points(t, "ring 2", &ring(0.1));
+    let edge = points(t, "edge", &edge());
+    let ball = points(t, "ball", &ball());
+    let plane = [("plane_normal", nums(&[0.0, 0.0, 1.0])), ("plane_point", nums(&[0.0, 0.0, 0.0]))];
+    for (kind, element, flat) in [
+        ("point", &ball, false),
+        ("line2", &edge, true),
+        ("line3", &edge, false),
+        ("plane", &ring1, false),
+        ("circle2", &ring1, true),
+        ("circle3", &ring2, false),
+        ("sphere", &ball, false),
+    ] {
+        let mut params = vec![("element", s(element)), ("name", s(kind))];
+        if flat {
+            params.extend(plane.clone());
+        }
+        made(t, &format!("fit.ls_{kind}@1"), &params);
+    }
+    let a = made(t, "fit.ls_circle3@1", &[("element", s(&ring1)), ("name", s("a"))]);
+    let b = made(t, "fit.ls_circle3@1", &[("element", s(&ring2)), ("name", s("b"))]);
+    assert_eq!(send(t, "project.create_group@1", obj(&[("name", s("g"))])).outcome, Outcome::Committed);
+    assert_eq!(
+        send(t, "project.rename_element@1", obj(&[("id", s(&a)), ("name", s("hole a"))])).outcome,
+        Outcome::Committed
+    );
+    let both = CValue::Arr(vec![s(&a), s(&b)]);
+    made(t, "construct.midpoint_elements@1", &[("inputs", both), ("name", s("m"))]);
+    for (command, key) in [("project.create_part@1", "label"), ("geo.create_layer@1", "name")] {
+        let e = send(t, command, obj(&[(key, s("x"))]));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    }
+}
+
+/// AC-5 of KRN.LSQ.LIN and its like: committed fits replay to the same bits, from a closed project
+/// that was opened again, and nothing is written.
+#[test]
+fn committed_fits_replay_identically() {
+    let base = temp_dir("replay-fits");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    work(&mut t);
+    drop(t);
+
+    let before = journal_headers(&dir);
+    let mut t = open(&base, OpenMode::Read);
+    let report = replay(&mut t, &[]);
+    let outcomes = outcomes(&report);
+    assert_eq!(outcomes.len(), before.len());
+    for (item, (command, outcome)) in list(&report, "entries").iter().zip(&outcomes) {
+        assert_eq!(outcome, "IDENTICAL", "{command}: {item:?}");
+    }
+    for kind in ["point", "line2", "line3", "plane", "circle2", "circle3", "sphere"] {
+        assert!(outcomes.iter().any(|(c, _)| *c == format!("fit.ls_{kind}@1")), "{kind}");
+    }
+    assert_eq!(at(&report, &["aggregate"]), "IDENTICAL");
+    for fact in ["signature", "trusted_head"] {
+        assert_eq!(at(&report, &[fact]), "not_checked");
+    }
+    assert_eq!(at(&report, &["head"]), at(before.last().unwrap(), &["hash"]));
+    // An unreleased kernel is never called attested.
+    assert!(format!("{:?}", report).contains("\"attested\": Bool(false)"));
+
+    // Twice the same, and a part of it.
+    assert_eq!(replay(&mut t, &[]), report);
+    let part = replay(&mut t, &[("from_seq", s("4")), ("to_seq", s("6"))]);
+    assert_eq!(list(&part, "entries").len(), 3);
+    assert_eq!(at(&part, &["aggregate"]), "IDENTICAL");
+    drop(t);
+    assert_eq!(journal_headers(&dir), before);
+}
+
+/// Undo moves the head; what follows is replayed from the state it really started from. The undo
+/// is planned again as well.
+#[test]
+fn a_replay_follows_undo() {
+    let base = temp_dir("replay-undo");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    made(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("gone"))]);
+    assert_eq!(send(&mut t, "journal.undo@1", obj(&[])).outcome, Outcome::Committed);
+    made(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("kept"))]);
+    let report = replay(&mut t, &[]);
+    assert!(outcomes(&report).iter().all(|(_, o)| o == "IDENTICAL"), "{report:?}");
+    assert_eq!((outcomes(&report).len(), at(&report, &["aggregate"]).as_str()), (4, "IDENTICAL"));
+    assert_eq!(outcomes(&report)[2].0, "journal.undo@1");
+    assert!(list(&report, "skipped").is_empty());
+    let [header] = list(&report, "no_change") else { panic!("{report:?}") };
+    assert_eq!(at(header, &["kind"]), "session_header");
+    // Back to a fork, and on to the newer of its two states.
+    for command in ["journal.undo@1", "journal.redo@1"] {
+        assert_eq!(send(&mut t, command, obj(&[])).outcome, Outcome::Committed);
+    }
+    let last = outcomes(&replay(&mut t, &[])).split_off(4);
+    assert_eq!(last, ["undo", "redo"].map(|c| (format!("journal.{c}@1"), "IDENTICAL".to_string())));
+}
+
+/// A container says who made it. What a script and a person recorded is run again for each of
+/// them, whoever asks for the replay.
+#[test]
+fn a_replay_acts_for_whoever_recorded_the_change() {
+    let base = temp_dir("replay-who");
+    let dir = new_project(&base);
+    let part = |t: &mut Track| {
+        let e = send(t, "project.create_part@1", obj(&[("label", s("P"))]));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    };
+    part(&mut open(&base, OpenMode::Write));
+    let mut person = host(confirming_host(), PortKind::Cli, roots("work", "export", &base));
+    person.confirm_human().unwrap();
+    person.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    part(&mut tracker(person.into_transport()));
+    let kinds: Vec<String> = journal_headers(&dir).iter().map(|h| at(h, &["principal", "kind"])).collect();
+    assert!(["script", "human"].iter().all(|k| kinds.iter().any(|x| x == k)), "{kinds:?}");
+
+    let report = replay(&mut open(&base, OpenMode::Read), &[]);
+    assert_eq!(outcomes(&report).len(), 2, "{report:?}");
+    assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "{report:?}");
+}
+
+/// A conversion names its output in the event only, and the next one reads that event. The result
+/// does not depend on where the replay begins.
+#[test]
+fn conversions_replay_from_any_entry() {
+    let base = temp_dir("replay-chunks");
+    new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    let sizes = |to: &str| vec![("to", s(to))];
+    let chunked = {
+        let mut p = sizes("chunked");
+        p.extend([("element", s(&ring)), ("max_chunk_points", CValue::Num(8.0))]);
+        made(&mut t, "geo.convert_chunks@1", &p)
+    };
+    let mut p = sizes("memory");
+    p.push(("element", s(&chunked)));
+    made(&mut t, "geo.convert_chunks@1", &p);
+    for from in ["1", "2", "3"] {
+        let report = replay(&mut t, &[("from_seq", s(from))]);
+        assert_eq!(at(&report, &["aggregate"]), "IDENTICAL", "from {from}: {report:?}");
+        assert!(list(&report, "skipped").is_empty());
+    }
+}
+
+fn entries(dir: &Path, to: u64) -> Vec<ReplayEntry> {
+    let store = Store::open(dir, OpenMode::Read).unwrap();
+    StoreSpanSource::from_store(&store).entries(&Span::new("main", 1, to).unwrap()).unwrap()
+}
+
+/// Appends a copy of `like` to the journal, past the bus, after `change` has had its events.
+fn forge(dir: &Path, like: &ReplayEntry, change: impl FnOnce(&mut CValue)) {
+    append(dir, like, like.payload.as_ref().unwrap().values.get(&Field::Replay), change);
+}
+
+fn append(dir: &Path, like: &ReplayEntry, record: Option<&CValue>, change: impl FnOnce(&mut CValue)) {
+    let HeaderBody::Command(c) = &like.header.body else { panic!() };
+    let payload = like.payload.as_ref().unwrap();
+    let mut events = payload.values[&Field::Events].clone();
+    change(&mut events);
+    let CValue::Arr(events) = events else { panic!() };
+    let (location, lock) = ProjectLocation::open(dir, OpenMode::Write).unwrap();
+    let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let logical_parent = like.header.logical_parent;
+    let body = DraftBody::Command(CommandDraft {
+        id: c.id.clone(),
+        major: c.major,
+        class: SideEffect::W2,
+        determinism: c.determinism,
+        seed: c.seed,
+        args: payload.values[&Field::Args].clone(),
+        events,
+        inputs: vec![],
+        consumed_r1: vec![],
+        outputs: c.outputs.clone(),
+        algorithms: vec![],
+        event_sources: vec![],
+        replay: record.map(|r| Box::new(ReplayRecord::from_value(r).unwrap())),
+    });
+    let draft = EntryDraft {
+        stream: "record".into(),
+        branch: "main".into(),
+        logical_parent,
+        time: host_time(),
+        principal: PrincipalDraft {
+            kind: PrincipalKind::Script,
+            identity: payload.values[&Field::Identity].clone(),
+            on_behalf_of: None,
+        },
+        ai_assistance: AiAssistance::None,
+        manifests: Manifests { ..like.header.manifests },
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body,
+    };
+    let mut req = AppendRequest::new(draft);
+    // Some commands put a commitment of their entry in an event.
+    req.salts = Some(payload.recorded_salts());
+    journal.append(req).unwrap();
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
+}
+
+fn edit(events: &mut CValue, from: &str, to: &str) {
+    let text = String::from_utf8(fid_canon::to_canonical_bytes(events).unwrap()).unwrap();
+    assert!(text.contains(from), "{from} is not in {text}");
+    *events = fid_canon::parse(text.replace(from, to).as_bytes()).unwrap();
+}
+
+/// A recorded result that the kernel does not give is found, and the entries around it keep their
+/// outcomes. The recorded value is in good form with a digest that fits it, so only the replay can
+/// tell.
+#[test]
+fn a_changed_result_is_divergent() {
+    let base = temp_dir("replay-forged");
+    let dir = new_project(&base);
+    let ring = points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let copies = ["same", "radius", "id"].map(|name| {
+        std::fs::create_dir(base.join(name)).unwrap();
+        let copy = base.join(name).join("p");
+        copy_dir(&dir, &copy);
+        copy
+    });
+    let fit = made(&mut open(&base, OpenMode::Write), "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("c"))]);
+    let last = journal_headers(&dir).len() as u64 + 2;
+    let like = entries(&dir, last).pop().unwrap();
+    // An honest copy, one whose radius is 1 unit in the last place larger, and one with another ID than
+    // its recorded draws give.
+    forge(&copies[0], &like, |_| {});
+    forge(&copies[1], &like, |events| {
+        let CValue::Arr(items) = events else { panic!() };
+        let CValue::Obj(event) = &mut items[0] else { panic!() };
+        let Some(CValue::Obj(body)) = event.get_mut("body") else { panic!() };
+        let Some(CValue::Obj(value)) = body.get_mut("value") else { panic!("{body:?}") };
+        let Some(CValue::Obj(feature)) = value.get_mut("feature") else { panic!("{value:?}") };
+        let Some(CValue::Num(radius)) = feature.get_mut("r") else { panic!("{feature:?}") };
+        *radius = f64::from_bits(radius.to_bits() + 1);
+        let digest = fid_canon::digest(&CValue::Obj(value.clone())).unwrap().to_string();
+        body.insert("digest".into(), s(&digest));
+    });
+    forge(&copies[2], &like, |events| edit(events, &fit, "0190a3b2-0000-7000-8000-000000000001"));
+    for (name, outcome) in [("same", "IDENTICAL"), ("radius", "DIVERGENT"), ("id", "DIVERGENT")] {
+        let mut t = open(&base.join(name), OpenMode::Write);
+        made(&mut t, "fit.ls_plane@1", &[("element", s(&ring)), ("name", s("after"))]);
+        let report = replay(&mut t, &[]);
+        let got: Vec<String> = outcomes(&report).into_iter().map(|(_, o)| o).collect();
+        assert_eq!(got, ["IDENTICAL", outcome, "IDENTICAL"], "{name}: {report:?}");
+        assert_eq!(at(&report, &["aggregate"]), outcome);
+        let item = format!("{:?}", list(&report, "entries")[1]);
+        assert!(item.contains(&format!("\"events_differ\": Bool({})", outcome == "DIVERGENT")), "{item}");
+    }
+}
+
+/// An entry of a program that recorded no inputs, a branch that does not exist and a span with nothing
+/// in it are never a match.
+#[test]
+fn what_cannot_be_compared_is_not_a_match() {
+    let base = temp_dir("replay-other");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let ring = points(&mut t, "ring", &ring(0.0));
+    let older = base.join("older");
+    std::fs::create_dir(&older).unwrap();
+    copy_dir(&dir, &older.join("p"));
+    made(&mut t, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("c"))]);
+    append(&older.join("p"), &entries(&dir, 3).pop().unwrap(), None, |_| {});
+    let mut o = open(&older, OpenMode::Write);
+    made(&mut o, "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("d"))]);
+    let report = replay(&mut o, &[]);
+    assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+    let got: Vec<String> = outcomes(&report).into_iter().map(|(_, o)| o).collect();
+    assert_eq!(got, ["IDENTICAL", "NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
+    let item = &list(&report, "entries")[1];
+    assert!(at(item, &["reason"]).contains("record"), "{item:?}");
+    assert!(format!("{item:?}").contains("\"events_compared\": Bool(false)"));
+
+    let head = at(journal_headers_of(&mut t).last().unwrap(), &["hash"]);
+    let e = send(&mut t, "journal.create_branch@1", obj(&[("name", s("trial")), ("from", s(&head))]));
+    assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+    for (params, code) in [
+        (vec![("branch", s("nowhere"))], ErrorCode::NotFound),
+        // It exists and has no entry.
+        (vec![("branch", s("trial"))], ErrorCode::ValidationError),
+        (vec![("from_seq", s("2")), ("to_seq", s("1"))], ErrorCode::ValidationError),
+        (vec![("to_seq", s("99"))], ErrorCode::ValidationError),
+        (vec![("to_seq", s("99999999999999999999"))], ErrorCode::ValidationError),
+        (vec![("kernel", s("sha256:00"))], ErrorCode::ValidationError),
+    ] {
+        let e = send(&mut t, "journal.replay_exact@1", obj(&params));
+        assert_eq!((&e.outcome, &e.error.as_ref().unwrap().code), (&Outcome::Failed, &code), "{params:?}: {e:?}");
+    }
+    drop(t);
+    assert!(journal_headers(&dir).len() >= 2);
+}

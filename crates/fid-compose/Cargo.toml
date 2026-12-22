@@ -24,6 +24,8 @@ fid-render = { path = "../fid-render" }
 fid-scan-cmd = { path = "../fid-scan-cmd" }
 fid-scan-preview = { path = "../fid-scan-preview" }
 serde_json = "1"
+# The scratch project of a replay.
+tempfile = "3"
 base64 = "0.23"
 fid-accept = { path = "../fid-accept" }
 fid-align = { path = "../fid-align" }
@@ -62,6 +64,8 @@ fid-mig = { path = "../fid-mig" }
 fid-journal = { path = "../fid-journal", features = ["store"] }
 # The handlers of the branch commands. Layer engine.
 fid-journal-cmd = { path = "../fid-journal-cmd" }
+# The loop and the comparison of a replay (journal.replay_exact@1). Layer engine.
+fid-replay = { path = "../fid-replay", features = ["store"] }
 # The element tree, observation sources and UUIDs of the project state view.
 fid-project = { path = "../fid-project" }
 # The first wired handlers (CORE.PRJ.TREE.QUERY, CORE.PRJ.CONT.HIER) and the project identity.
