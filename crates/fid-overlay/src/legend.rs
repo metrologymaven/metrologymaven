@@ -565,13 +565,17 @@ impl NotePanel {
     pub fn smallest_px(&self) -> f64 {
         self.size * 0.9
     }
-    /// At the lower left.
+    /// Where the panel stands, in pixels: left, top, width and height. At the lower left.
+    pub fn rect(&self, view: &ViewState) -> [f64; 4] {
+        let height = self.size * (NOTE_STEP * self.lines.len() as f64 + 1.);
+        let left = self.size * MARGIN;
+        [left, f64::from(view.viewport.height_px) - height - left, self.size * WIDTH, height]
+    }
     pub fn draw(&self, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
         let size = self.size;
         let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-        let height = size * (NOTE_STEP * self.lines.len() as f64 + 1.);
-        let (left, top) = (size * MARGIN, f64::from(view.viewport.height_px) - height - size * MARGIN);
-        panel.rect([left, top, size * WIDTH, height], linear(PANEL));
+        let [left, top, wide, height] = self.rect(view);
+        panel.rect([left, top, wide, height], linear(PANEL));
         panel.raise();
         for (i, (line, high, look)) in self.lines.iter().enumerate() {
             let at = [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)];
@@ -638,15 +642,19 @@ impl<'a> Layout<'a> {
     pub fn smallest_px(&self) -> f64 {
         (self.size * SMALL).min(self.label)
     }
-    /// At the left edge, centred in height.
+    /// Where the panel stands, in pixels: left, top, width and height. At the left edge, centred in height.
+    pub fn rect(&self, view: &ViewState) -> [f64; 4] {
+        let top = (f64::from(view.viewport.height_px) - self.height).max(0.) / 2.;
+        [self.size * MARGIN, top, self.size * WIDTH, self.height]
+    }
     pub fn draw(&self, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
-        let Self { legend, size, label, height, .. } = *self;
+        let Self { legend, size, label, .. } = *self;
         let step = size * 1.75;
         let small = size * SMALL;
         let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-        let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
+        let [left, top, wide, height] = self.rect(view);
         let right = left + size * (WIDTH - 0.9);
-        panel.rect([left, top, size * WIDTH, height], linear(PANEL));
+        panel.rect([left, top, wide, height], linear(PANEL));
         panel.raise();
         let inner = left + size * 0.9;
         let mut y = top + size * 1.8;

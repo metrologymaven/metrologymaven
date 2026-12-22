@@ -53,6 +53,9 @@ impl Screenshot {
         let store = self.0.views(state)?;
         let mut view = self.0.view(name, &store, std::slice::from_ref(&subject), size, false)?;
         subject.place_labels(&view)?;
+        if !name.starts_with("fit:") {
+            subject.look_behind_panel(std::slice::from_ref(&view))?;
+        }
         subject.bind(&mut view)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
         format.supersample = format.supersample.max(subject.supersample(&view)?);

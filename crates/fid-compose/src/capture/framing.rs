@@ -134,6 +134,24 @@ pub(super) fn strays(points: &[Point]) -> bool {
     points.len() >= 1000 && all > 3. * most
 }
 
+/// Whether a triangle and a rectangle (left, top, width, height) in the picture have a place in common: no
+/// side of either has them on different sides.
+pub(super) fn meets([x, y, w, h]: [f64; 4], t: [[f64; 2]; 3]) -> bool {
+    let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+    let apart = |[u, v]: [f64; 2]| {
+        let range = |all: &[[f64; 2]]| {
+            let along = all.iter().map(|p| p[0] * u + p[1] * v);
+            along.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s), b.max(s)))
+        };
+        let ((a, b), (c, d)) = (range(&corners), range(&t));
+        b <= c || d <= a
+    };
+    let across = |i: usize| [t[i][1] - t[(i + 1) % 3][1], t[(i + 1) % 3][0] - t[i][0]];
+    // A side without a length separates nothing.
+    let sides = (0..3).map(across).filter(|a| *a != [0.; 2]);
+    ![[1., 0.], [0., 1.]].into_iter().chain(sides).any(apart)
+}
+
 /// Points all over a sphere: from every side it takes the same room, so a camera that keeps its distance
 /// keeps it in the picture.
 pub(super) fn around(centre: Point, radius: f64) -> impl Iterator<Item = Point> {
@@ -408,6 +426,23 @@ mod tests {
         let part: Vec<Point> = (0..5000).map(|i| [f64::from(i) * 1e-4, f64::from(i % 7) * 1e-3, 0.]).collect();
         assert!(!strays(&part) && !strays(&part[..500]) && !strays(&[]));
         assert!(strays(&[part, vec![[0., 0., 5.]]].concat()));
+    }
+
+    #[test]
+    fn a_triangle_meets_a_rectangle_or_passes_it() {
+        let panel = [10., 10., 20., 20.];
+        // Around all of it, a corner within, across without a corner within.
+        for t in [
+            [[-90., 0.], [90., 0.], [20., 200.]],
+            [[25., 25.], [80., 80.], [80., 90.]],
+            [[0., 15.], [50., 15.], [50., 16.]],
+        ] {
+            assert!(meets(panel, t), "{t:?}");
+        }
+        // Beside it, and past a corner although the boxes around both overlap.
+        for t in [[[40., 0.], [50., 0.], [50., 90.]], [[28., 50.], [50., 28.], [50., 50.]]] {
+            assert!(!meets(panel, t), "{t:?}");
+        }
     }
 
     #[test]

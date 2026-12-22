@@ -47,7 +47,7 @@ use fid_overlay::{
         shade::{shade_field, Limits, Shade, Shading, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
-    label::draw::{mark, written},
+    label::draw::{mark, project, written},
     legend::{self, Facts, Legend, NotePanel, Pen},
 };
 use fid_pick::Target;
@@ -232,9 +232,42 @@ impl Subject {
     /// Says it when a few points far from all the others decide how small everything is.
     fn look_for_strays(&mut self) {
         if framing::strays(&self.points()) {
-            self.hints.push("a few points far from all others make the rest small in the picture".to_owned());
-            self.about.insert("hints".into(), V::Arr(self.hints.iter().map(|h| text(h)).collect()));
+            self.hint("a few points far from all others make the rest small in the picture");
         }
+    }
+
+    fn hint(&mut self, what: &str) {
+        self.hints.push(what.to_owned());
+        self.about.insert("hints".into(), V::Arr(self.hints.iter().map(|h| text(h)).collect()));
+    }
+
+    /// Says it when the legend or the notes stand on the part in one of these views. A `fit:` view leaves
+    /// room for them; a saved view is shown as it was saved. Of a long flight around a large scan only some
+    /// frames are looked at, evenly spread.
+    fn look_behind_panel(&mut self, views: &[ViewState]) -> Result<(), Refusal> {
+        const MOST: usize = 100_000_000;
+        let one = self.scene.meshes.iter().map(|m| m.triangles.len()).sum::<usize>()
+            + self.scene.points.iter().map(|(_, all)| all.len()).sum::<usize>();
+        let every = (views.len().saturating_mul(one) / MOST).max(1);
+        for view in views.iter().step_by(every) {
+            let panel = match (&self.legend, &self.notes) {
+                (Some((legend, pen)), _) => legend::Layout::new(legend, pen, view)?.rect(view),
+                (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.rect(view),
+                _ => return Ok(()),
+            };
+            let at = |p: Point| project(view, p);
+            let covers = |t: [Point; 3]| match t.map(at) {
+                [Some(a), Some(b), Some(c)] => framing::meets(panel, [a, b, c]),
+                _ => false,
+            };
+            let mut triangles = self.scene.meshes.iter().flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t)));
+            let mut points = self.scene.points.iter().flat_map(|(_, all)| all);
+            if triangles.any(|t| covers(t.map(|v| v.position))) || points.any(|p| covers([p.position; 3])) {
+                self.hint("the legend covers a part of what is shown; a view that begins with fit: leaves room for it");
+                return Ok(());
+            }
+        }
+        Ok(())
     }
 
     /// Pixels on the left that the legend or the notes take.
@@ -737,6 +770,16 @@ impl Animation {
                 anim::path(&views, each.unwrap_or(2), around).map_err(Refusal::from)?
             }
         };
+        let named = match &path {
+            None => !framed,
+            Some(names) => names.iter().any(|n| !n.starts_with("fit:")),
+        };
+        if named {
+            for (i, part) in parts.iter_mut().enumerate() {
+                let end = if i + 1 < fields.len() { begin(i + 1) } else { cameras.len() };
+                part.look_behind_panel(cameras.get(begin(i)..end).unwrap_or_default())?;
+            }
+        }
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
         for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
             format.supersample = format.supersample.max(part.supersample(view)?);
@@ -1200,6 +1243,9 @@ mod tests {
             }
             subject.place_labels(&view).unwrap();
             subject.bind(&mut view).unwrap();
+            subject.look_behind_panel(std::slice::from_ref(&view)).unwrap();
+            // Only the parallel view was not framed beside the legend.
+            assert_eq!(subject.hints.len(), usize::from(ortho), "{name}: {:?}", subject.hints);
             let V::Arr(labels) = &subject.about["labels"] else { panic!() };
             let mut said: Vec<_> = labels.iter().map(|l| format!("{l:?}")).collect();
             said.sort_by_key(|l| l.contains("0.4000"));

@@ -195,7 +195,9 @@ fn screenshot() -> Spec {
                     "labels",
                     field(
                         "boolean",
-                        "Draw the labels on the field beside the part, each with a line to its point. Needs field.",
+                        "Draw the labels on the field beside the part, each with a line to its point. Needs field. \
+                         A label says when a surface hides its point. The points of a cloud hide nothing, so of two \
+                         that lie over each other the picture does not say which is in front.",
                     ),
                 ),
             ]),
