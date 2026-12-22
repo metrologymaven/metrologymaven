@@ -13,13 +13,14 @@
 //! removal, [`disclose::ExclusionRecord`], with its impact disclosure (the fit before and
 //! after the exclusion and their differences) and its canonical encoding. [`ransac`] (spec node
 //! `KRN.OUT.RANSAC`) is the seeded consensus policy, and [`run`] (spec node `KRN.OUT.RUN`) the loop
-//! that rejects and fits again. Point selection (`KRN.OUT.SEL`) is a separate leaf.
+//! that rejects and fits again. [`select`] (spec node `KRN.OUT.SEL`) names the points to use before any fit.
 
 pub mod disclose;
 pub mod gate;
 pub mod policy;
 pub mod ransac;
 pub mod run;
+pub mod select;
 pub mod stat;
 
 mod residual;

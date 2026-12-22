@@ -477,10 +477,11 @@ fn the_definitions_follow_the_rows() {
     let defs = command_defs().unwrap();
     let said: Vec<String> =
         defs.iter().map(|d| format!("{}@{} {} {}", d.id, d.major, d.algorithms[0], d.side_effect.as_str())).collect();
-    // The last one, `fit.reject_outliers@1`, can draw random numbers (tests/reject.rs).
-    let (last, fits) = defs.split_last().unwrap();
-    assert!(fits.iter().all(|d| at(&d.to_value(), &["determinism"]) == s("D0")));
-    assert_eq!(at(&last.to_value(), &["determinism"]), s("D2"));
+    // Only `fit.reject_outliers@1` can draw random numbers (tests/reject.rs).
+    for d in &defs {
+        let class = if d.id == "fit.reject_outliers" { "D2" } else { "D0" };
+        assert_eq!(at(&d.to_value(), &["determinism"]), s(class), "{}", d.id);
+    }
     let kinds = ["point", "line2", "line3", "plane", "circle2", "circle3", "sphere"];
     // The others are in tests/more.rs.
     assert_eq!(said[..7], kinds.map(|k| format!("fit.ls_{k}@1 fit.{k}.ls@1.0.0 W2")));

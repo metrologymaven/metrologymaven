@@ -199,13 +199,20 @@ pub fn point_set_value(points: &[[f64; 3]]) -> CValue {
     ])
 }
 
-/// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives.
+/// The member of the value of a point set that was selected from another one (`KRN.OUT.SEL`): from which,
+/// and which points. Whoever makes such a value checks it.
+pub const SELECTION: &str = "selection";
+
+/// The points of a value, in metres. `Err` when it is not exactly what [`point_set_value`] gives, but for
+/// a [`SELECTION`], which says where the points come from and changes none.
 /// [`MAX_GIVEN_POINTS`] is a rule for calls and not checked here, so that a project opens also when a
 /// later version allows fewer.
 pub fn points_of(value: &CValue) -> Result<Vec<[f64; 3]>, GivenError> {
     let CValue::Obj(o) = value else { return Err(params("the value is not an object")) };
     let points = some(read_points(o.get("points").unwrap_or(&CValue::Null))?)?;
-    if point_set_value(&points) != *value {
+    let CValue::Obj(plain) = point_set_value(&points) else { return Err(params("the value is not an object")) };
+    let more = usize::from(o.contains_key(SELECTION));
+    if o.len() != plain.len() + more || plain.iter().any(|(k, v)| o.get(k) != Some(v)) {
         return Err(params("the value is not a point set in the world frame"));
     }
     Ok(points)
@@ -255,6 +262,9 @@ pub fn create_point_set(
 pub fn value_of(body: &CValue) -> Result<(Digest, &CValue), TreeError> {
     let (digest, value) = valued::read(POINT_SET_CREATED, body)?;
     points_of(value).map_err(|e| TreeError::Schema(e.to_string()))?;
+    if matches!(value, CValue::Obj(o) if o.contains_key(SELECTION)) {
+        return Err(TreeError::Schema("a point set that was given is no selection".to_string()));
+    }
     Ok((digest, value))
 }
 

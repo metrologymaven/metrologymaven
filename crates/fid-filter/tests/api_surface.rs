@@ -57,6 +57,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "fid-filter/src/run.rs::reject_outliers",
         "the reject-and-refit loop (KRN.OUT.RUN): reduces through apply() only, and gives fits with their record",
     ),
+    (
+        "fid-filter/src/select.rs::select_points",
+        "which points a caller names, before any fit (KRN.OUT.SEL): indices with the record of the rest, no reduced set",
+    ),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::exclusion", "accessor: the record of what apply() excluded"),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::is_reduced", "accessor: whether apply() excluded anything"),
     (

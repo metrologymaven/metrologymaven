@@ -438,8 +438,8 @@ fn a_forged_value_is_refused() {
 #[test]
 fn the_definitions_follow_the_rows() {
     let defs = command_defs().unwrap();
-    // The last one is `fit.reject_outliers@1` (tests/reject.rs).
-    assert_eq!(defs.len(), commands().count() + 1);
+    // The last two are `fit.reject_outliers@1` (tests/reject.rs) and `fit.select_points@1` (tests/select.rs).
+    assert_eq!(defs.len(), commands().count() + 2);
     let (mut names, mut titles) = (Vec::new(), Vec::new());
     for (c, d) in commands().zip(&defs) {
         names.push(d.id.to_string());
@@ -498,7 +498,7 @@ fn the_definitions_follow_the_rows() {
             "fit.mi_cylinder",
         ]
     );
-    titles.push(defs[defs.len() - 1].title.clone());
+    titles.extend(defs[commands().count()..].iter().map(|d| d.title.clone()));
     titles.sort();
     titles.dedup();
     assert_eq!(titles.len(), defs.len(), "two commands with one title");

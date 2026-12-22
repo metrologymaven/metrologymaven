@@ -91,6 +91,18 @@ pub(crate) fn coordinates(len: f64, items: CValue, d: &str) -> CValue {
     ])
 }
 
+/// The name of a new element.
+pub(crate) fn name_schema() -> CValue {
+    obj([
+        ("type", text("string")),
+        ("x-untrusted", CValue::Bool(true)),
+        (
+            "description",
+            text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
+        ),
+    ])
+}
+
 /// A `sha256:` digest. With the pattern an agent gets it as trusted text.
 pub fn digest(d: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text("^sha256:[0-9a-f]{64}$")), ("description", text(d))])
@@ -159,17 +171,7 @@ fn common_params() -> Vec<(&'static str, CValue)> {
             ]),
         ),
         ("id", id("Imported ID of the new feature, kept unchanged; omit it to get a new UUIDv7.")),
-        (
-            "name",
-            obj([
-                ("type", text("string")),
-                ("x-untrusted", CValue::Bool(true)),
-                (
-                    "description",
-                    text("Untrusted name, 0 to 256 characters, no control or bidi control, NFC (else validation/name). Need not be unique."),
-                ),
-            ]),
-        ),
+        ("name", name_schema()),
         ("parent", id("Parent group UUID; the root group if omitted.")),
     ]
 }
@@ -383,7 +385,8 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     ]))
 }
 
-/// The definitions of the fit commands, in the order of [`commands`], and of `fit.reject_outliers@1`.
+/// The definitions of the fit commands, in the order of [`commands`], of `fit.reject_outliers@1`, and of
+/// `fit.select_points@1`.
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let bad = |e: String| DefError::BadAlgorithm(e);
     let mut rows = ls_lin::command_rows().map_err(|e| bad(e.to_string()))?;
@@ -403,5 +406,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut algorithms: Vec<String> = reject::fits().filter_map(algorithm).map(|r| r.algorithm.to_string()).collect();
     algorithms.extend(reject::policy_algorithms());
     defs.push(reject::def(&algorithms, common_params(), REJECT_SINCE)?);
+    defs.push(crate::select::command_def()?);
     Ok(defs)
 }

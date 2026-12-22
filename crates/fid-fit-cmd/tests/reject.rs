@@ -356,9 +356,8 @@ fn a_far_point_is_a_case_for_ransac() {
 #[test]
 fn the_definition_names_every_fit() {
     let defs = command_defs().unwrap();
-    let last = &defs[defs.len() - 1];
-    let value = last.to_value();
-    assert_eq!(at(&value, &["id"]), s(COMMAND));
+    let mine = defs.iter().find(|d| d.id == COMMAND).unwrap();
+    let value = mine.to_value();
     let CValue::Arr(names) = at(&value, &["params_schema", "properties", "fit", "enum"]) else { panic!() };
     assert_eq!(names, fits().map(|c| s(&name_of(c))).collect::<Vec<_>>());
     let CValue::Arr(algorithms) = at(&value, &["algorithms"]) else { panic!() };

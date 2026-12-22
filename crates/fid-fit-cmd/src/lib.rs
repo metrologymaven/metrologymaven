@@ -1,7 +1,7 @@
 //! The least-squares fits as commands: `fit.ls_point@1`, `fit.ls_line2@1`, `fit.ls_line3@1`,
 //! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. The cylinder, the
 //! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`], and
-//! `fit.reject_outliers@1` in [`reject`]. Spec node
+//! `fit.reject_outliers@1` in [`reject`], and `fit.select_points@1` in [`select`]. Spec node
 //! `KRN.LSQ.CMD` (CONSTITUTION C1: every number comes from the kernel, C3: the journal holds what
 //! was computed from what, §8 no panics).
 //!
@@ -47,6 +47,7 @@ pub mod more;
 mod outline;
 pub mod proof;
 pub mod reject;
+pub mod select;
 pub mod shape;
 mod tangent;
 
@@ -505,7 +506,8 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
         registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
     }
-    registry.register_event(FEATURE_FITTED, translate)
+    registry.register_event(FEATURE_FITTED, translate)?;
+    select::register_types(registry)
 }
 
 // ------------------------------------------------------------------ bus
@@ -589,11 +591,11 @@ impl Handler for FitHandler {
 /// Registers every command with its handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("fit definitions: {e}")))?;
-    // The last definition is that of `fit.reject_outliers@1`.
+    // After the fits comes the definition of `fit.reject_outliers@1`, and the last one is that of [`select`].
     for (command, def) in commands().copied().map(Some).chain([None]).zip(defs) {
         set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
     }
-    Ok(())
+    select::register(set, namespace, source)
 }
 
 #[cfg(test)]

@@ -23,11 +23,13 @@ pub enum PolicyError {
     /// A mask names `index` more than once; `index` is the smallest repeated one. A method
     /// that names a point twice has miscounted, so the mask is refused rather than merged.
     DuplicateIndex { index: u32 },
+    /// No point has the source tag `tag` that a selection names (`KRN.OUT.SEL` REQ-002).
+    UnknownSource { tag: u16 },
     /// Nominal distances were given to a method that does not use them (`required: false`),
     /// or not given to a gate method that needs them (`required: true`).
     NominalDistances { required: bool },
     /// An input that must have one value per point does not: `what` is `residuals`,
-    /// `nominal_distances` or `mask`.
+    /// `nominal_distances`, `tags` or `mask`.
     LengthMismatch { what: &'static str, expected: usize, got: usize },
     /// No sample of a consensus method agrees with enough points (`KRN.OUT.RANSAC` REQ-004).
     NoConsensus,
@@ -46,6 +48,7 @@ impl PolicyError {
             PolicyError::ExcessiveExclusion { .. } => "excessive_exclusion",
             PolicyError::IndexOutOfRange { .. } => "index_out_of_range",
             PolicyError::DuplicateIndex { .. } => "duplicate_index",
+            PolicyError::UnknownSource { .. } => "unknown_source",
             PolicyError::NominalDistances { .. } => "nominal_distances",
             PolicyError::LengthMismatch { .. } => "length_mismatch",
             PolicyError::NoConsensus => "no_consensus",
@@ -67,6 +70,7 @@ impl fmt::Display for PolicyError {
             }
             PolicyError::IndexOutOfRange { index } => write!(f, "index_out_of_range: {index}"),
             PolicyError::DuplicateIndex { index } => write!(f, "duplicate_index: {index}"),
+            PolicyError::UnknownSource { tag } => write!(f, "unknown_source: no point has the tag {tag}"),
             PolicyError::NominalDistances { required: true } => {
                 write!(f, "nominal_distances: the method needs them and none were given")
             }
