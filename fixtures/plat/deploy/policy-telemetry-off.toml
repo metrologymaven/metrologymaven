@@ -1,0 +1,5 @@
+[meta]
+description = "Telemetry stays off"
+
+[telemetry]
+enabled = false

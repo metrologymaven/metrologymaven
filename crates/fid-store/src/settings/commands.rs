@@ -607,6 +607,9 @@ fn plan(
             crate::privacy::SET_TELEMETRY_CONSENT
         )));
     }
+    if ctx.machine.managed(key).is_some() {
+        return Err(locked(key));
+    }
     // 2. Admin flag (REQ-005, REQ-006).
     let admin_command = command == SET_ADMIN_VALUE;
     if decl.admin() && !admin_command {
@@ -690,6 +693,11 @@ fn plan(
         },
     };
     Ok((entry, target, created))
+}
+
+/// The refusal to change what the policy file of an administrator sets.
+pub(crate) fn locked(key: &str) -> SettingsError {
+    SettingsError::ScopeNotWritable(format!("{key} is locked by the policy file of an administrator"))
 }
 
 /// The entry of a change and the result of its command, for a host that commits the entry itself

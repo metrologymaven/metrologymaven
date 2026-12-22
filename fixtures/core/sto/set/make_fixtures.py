@@ -31,7 +31,7 @@ SCOPES = ["project", "user", "machine"]
 # ------------------------------------------------------------------ golden schemas
 
 SCOPE = {"type": "string", "enum": ["project", "user", "machine"]}
-SOURCE = {"type": "string", "enum": ["project", "user", "machine", "default"]}
+SOURCE = {"type": "string", "enum": ["managed", "project", "user", "machine", "default"]}
 VALUE = {"description": "A JSON value; checked against the declared schema of the key."}
 KEY = {"type": "string", "pattern": KEY_PATTERN, "maxLength": 128}
 

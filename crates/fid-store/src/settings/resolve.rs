@@ -4,7 +4,8 @@
 //! stored value that passes the key's schema is the effective value, reported with its scope.
 //! A stored value that fails (bad JSON shape, too large, wrong schema) is never used: a
 //! [`SettingWarning`] naming the key and scope is recorded and the next scope is read, then the
-//! default. A value stored in a scope the key does not allow is ignored with a warning too.
+//! default. Before all of them comes a value of the administrator's policy file
+//! (`PLAT.DEPLOY.MCONF`, [`FileStore::with_managed`]). A value stored in a scope the key does not allow is ignored with a warning too.
 
 use super::check::validate_value;
 use super::decl::{SettingDecl, SettingsRegistry};
@@ -88,6 +89,10 @@ pub(crate) fn resolve_one(
     loads: &Loads,
     warnings: &mut Vec<SettingWarning>,
 ) -> Resolved {
+    if let Some(value) = sources.machine.managed(decl.key()) {
+        // What else is stored does not count, so nothing about it is said either.
+        return Resolved { key: decl.key().to_string(), value: value.clone(), source: Source::Managed };
+    }
     let mut found = None;
     for scope in Scope::ALL {
         let allowed = decl.allows(scope);

@@ -46,6 +46,7 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
+use fid_policy::ManagedPolicy;
 use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -240,9 +241,14 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
-/// unreadable setting gives no roots, so every handle is refused (fail closed).
+/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`), or of the
+/// policy file. An unreadable setting or policy gives no roots, so every handle is refused (fail
+/// closed).
 pub fn roots_from_settings() -> Roots {
+    crate::managed_policy().map_or_else(|_| Roots::default(), |policy| roots_under(&policy))
+}
+
+fn roots_under(policy: &ManagedPolicy) -> Roots {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
     let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
@@ -251,6 +257,7 @@ pub fn roots_from_settings() -> Roots {
     let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
         return Roots::default();
     };
+    let machine = machine.with_managed(policy.locked().clone());
     Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
         .map_or_else(|_| Roots::default(), |(r, _)| r)
 }
@@ -316,6 +323,7 @@ pub struct InProcessHost {
     composition: Composition,
     roots: Roots,
     catalog_settings: Option<PathBuf>,
+    policy: ManagedPolicy,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -333,12 +341,16 @@ impl InProcessHost {
     /// provider [`PRESENCE_PROVIDERS`] lists for the platform (none today), the shipped
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
+    ///
+    /// A policy file of an administrator that cannot be used is an error with the code
+    /// [`crate::POLICY_FILE_ERROR`]; the program must end with its message (`PLAT.DEPLOY.MCONF`).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
+        let policy = crate::managed_policy()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
         let composition = Composition::workspace().map_err(|e| HostError::bus(&e))?;
-        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_from_settings(), composition)?;
+        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_under(&policy), composition)?;
         if let Some(path) = fid_catalog::default_catalog_path(std::env::consts::OS, |key| std::env::var_os(key)) {
             session.composition.set_catalog_path(path);
         }
@@ -350,9 +362,10 @@ impl InProcessHost {
         }
         let machine = machine_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let (Some(user), Some(machine)) = (user, machine) {
-            session =
-                session.with_settings_files(SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?)?;
+            let files = SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?.with_policy(&policy);
+            session = session.with_settings_files(files)?;
         }
+        session.policy = policy;
         Ok(session)
     }
 
@@ -385,7 +398,13 @@ impl InProcessHost {
             composition,
             roots,
             catalog_settings: None,
+            policy: ManagedPolicy::default(),
         })
+    }
+
+    /// The settings that the policy file of this computer locks.
+    pub fn policy(&self) -> &ManagedPolicy {
+        &self.policy
     }
 
     /// The principal kind the bus derives for the port now; for a closed port, the kind before

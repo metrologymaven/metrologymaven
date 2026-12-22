@@ -45,6 +45,8 @@ pub const SHOW_PRIVACY: &str = "settings.show_privacy@1";
 /// Reason reported by `settings.show_privacy@1` when stored consent lapsed because the shipped
 /// telemetry description changed (REQ-CORE.STO.PRIV-005).
 pub const REASON_DESCRIPTION_CHANGED: &str = "description_changed";
+/// Reason reported when the policy file of an administrator keeps telemetry off.
+pub const REASON_MANAGED: &str = "managed";
 /// `format` of `telemetry-description.json`.
 pub const TELEMETRY_DESCRIPTION_FORMAT: &str = "fid-telemetry-description/1";
 /// `format` of `offline_session.json`.
@@ -475,6 +477,9 @@ fn plan(ctx: &PrivacyCtx<'_>, params: SetTelemetryConsentParams) -> Result<Plann
     if ctx.caller.kind != PrincipalKind::Human {
         return Err(SettingsError::Policy(format!("{SET_TELEMETRY_CONSENT} commits only for a human principal")));
     }
+    if ctx.user.managed(TELEMETRY_CONSENT_KEY).is_some() {
+        return Err(crate::settings::locked(TELEMETRY_CONSENT_KEY));
+    }
     // 2. Scope check: telemetry consent is a user-scope setting.
     if ctx.user.scope() != Scope::User {
         return Err(SettingsError::ScopeNotAllowed(format!("{TELEMETRY_CONSENT_KEY} is stored only in scope user")));
@@ -543,6 +548,10 @@ pub fn show_privacy(ctx: &PrivacyCtx<'_>, _params: ShowPrivacyParams) -> Result<
         changed_by_kind: None,
         description_digest: current_digest.clone(),
     };
+    if ctx.user.managed(TELEMETRY_CONSENT_KEY).is_some() {
+        // A policy can switch it off and never on (C7).
+        return Ok(ShowPrivacyResult { reason: Some(REASON_MANAGED.to_string()), ..default_off });
+    }
     let loaded = ctx.user.load();
     if loaded.unreadable {
         ctx.log.warn(&SettingWarning { key: None, scope: ctx.user.scope(), reason: WarningReason::Unreadable });

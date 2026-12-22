@@ -137,3 +137,70 @@ fn a_new_process_has_no_jobs() {
         }
     }
 }
+
+/// PLAT.DEPLOY.MCONF: what an administrator's policy file sets counts for everybody, also before the
+/// first project, and cannot be changed.
+#[test]
+fn a_policy_file_locks_settings() {
+    let pc = Computer::new("policy");
+    let policy = pc.base.join("etc/fiducial/policy.toml");
+    let roots = format!(
+        "[bus]\nfs_roots = [{{ id = 'work', kind = 'export', path = '{}' }}]\n",
+        pc.base.join("work").display()
+    );
+    pc.done(None, &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "50"]);
+    std::fs::write(
+        &policy,
+        format!("{roots}[report]\ngrid_pitch = 25\n[privacy]\ntelemetry_consent = {{ consent = false }}\n"),
+    )
+    .unwrap();
+    let row = |key: &str| {
+        let CValue::Arr(rows) = pc.done(None, &["settings", "list-values"]).1 else { panic!() };
+        let row = rows.into_iter().find(|r| text_at(r, &["key"]).as_deref() == Some(key)).unwrap();
+        let CValue::Obj(o) = row else { panic!() };
+        (o["value"].clone(), o["source_scope"].clone())
+    };
+    let managed = CValue::Str("managed".into());
+    assert_eq!(row("report.grid_pitch"), (CValue::Num(25.0), managed.clone()));
+    assert_eq!(row("bus.fs_roots").1, managed);
+    // The approved folder is that of the policy.
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+
+    for change in [
+        &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "75"][..],
+        &["settings", "reset-value", "--key", "report.grid_pitch", "--scope", "user"],
+    ] {
+        let (code, message) = pc.refused(None, change);
+        assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
+        assert!(message.contains("locked by the policy file"), "{message}");
+    }
+    let privacy = pc.done(None, &["settings", "show-privacy"]).1;
+    assert_eq!(text_at(&privacy, &["reason"]).as_deref(), Some("managed"));
+
+    // Without the policy the value of the user is back.
+    std::fs::remove_file(&policy).unwrap();
+    assert_eq!(row("report.grid_pitch"), (CValue::Num(50.0), CValue::Str("user".into())));
+}
+
+/// REQ-PLAT.DEPLOY.MCONF-004: with a policy file that cannot be used nothing runs.
+#[test]
+fn a_policy_file_that_cannot_be_used_stops_the_program() {
+    let pc = Computer::with_project("policy-bad");
+    let policy = pc.base.join("etc/fiducial/policy.toml");
+    let entries = pc.entries();
+    for (text, said) in [
+        ("[report]\n\ngrid_pich = 25", "/etc/fiducial/policy.toml, line 3: there is no setting report.grid_pich"),
+        ("[report]\ngrid_pitch = 'wide'", "line 2: report.grid_pitch: "),
+        ("[privacy]\ntelemetry_consent = { consent = true }", "a policy can switch telemetry off and not on"),
+        ("[report", "line 1: "),
+    ] {
+        std::fs::write(&policy, text).unwrap();
+        for command in [&["project", "create-group", "--name", "g"][..], &["settings", "list-values"]] {
+            let (code, message) = pc.no(command);
+            assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
+            assert!(message.contains(said) && message.contains("nothing was run"), "{message}");
+        }
+    }
+    std::fs::remove_file(&policy).unwrap();
+    assert_eq!(pc.entries(), entries);
+}

@@ -20,6 +20,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// `format` of a settings file.
 pub const FILE_FORMAT: &str = "fid-settings/1";
@@ -73,11 +74,15 @@ pub(crate) struct Loaded {
 }
 
 /// One settings file of the user or machine scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FileStore {
     scope: Scope,
     path: PathBuf,
+    managed: Arc<Managed>,
 }
+
+/// The values that an administrator's policy file gives (`PLAT.DEPLOY.MCONF`), by key.
+type Managed = BTreeMap<String, CValue>;
 
 impl FileStore {
     /// A store for `scope` at `path`. `scope` must be [`Scope::User`] or [`Scope::Machine`];
@@ -86,7 +91,21 @@ impl FileStore {
         if scope == Scope::Project {
             return Err(SettingsError::Validation("project values are not stored in a settings file".into()));
         }
-        Ok(FileStore { scope, path })
+        Ok(FileStore { scope, path, managed: Arc::default() })
+    }
+
+    /// The same store on a computer whose policy file sets `managed`. In the machine store these
+    /// values stand before those of every scope, whatever a key allows, and none of these keys can
+    /// be changed ([`Source::Managed`](super::Source)). In the user store only the telemetry consent
+    /// counts. The program that reads the policy file has checked them against the schemas.
+    pub fn with_managed(mut self, managed: Managed) -> FileStore {
+        self.managed = Arc::new(managed);
+        self
+    }
+
+    /// The value the policy file gives `key`.
+    pub fn managed(&self, key: &str) -> Option<&CValue> {
+        self.managed.get(key)
     }
 
     /// The scope this file holds.

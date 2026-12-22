@@ -51,6 +51,7 @@ pub use check::{
     check_setting_schema, validate_value, wire_form, ValueError, MAX_EXACT_INTEGER, MAX_SCHEMA_DEPTH,
     SUPPORTED_KEYWORDS,
 };
+pub(crate) use commands::locked;
 pub use commands::{
     declarations, invoke, is_agent_branch, list_to_value, list_values, plan_change, replay_outcome, reset_value,
     set_admin_value, set_value, Caller, ChangeEntry, IgnoredValue, Invocation, JournalTarget, ListValuesParams,
@@ -110,9 +111,11 @@ impl fmt::Display for Scope {
     }
 }
 
-/// The scope that supplied an effective value: one of the [`Scope`]s, or the default.
+/// Where an effective value comes from: one of the [`Scope`]s, the default, or the policy file of an
+/// administrator, which locks the setting.
 #[derive(FidSchema, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Source {
+    Managed,
     Project,
     User,
     Machine,
@@ -123,6 +126,7 @@ impl Source {
     /// The wire string.
     pub fn as_str(self) -> &'static str {
         match self {
+            Source::Managed => "managed",
             Source::Project => "project",
             Source::User => "user",
             Source::Machine => "machine",

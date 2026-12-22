@@ -928,3 +928,22 @@ fn config_locations() {
     assert_eq!(user_config_dir("linux", rel), None);
     assert!(FileStore::new(Scope::Project, PathBuf::from("/x")).is_err());
 }
+
+/// PLAT.DEPLOY.MCONF: a value of the policy file stands before every scope, and nobody changes it.
+#[test]
+fn a_managed_value_counts_and_cannot_be_changed() {
+    let mut env = Env::new("managed");
+    env.set(HUMAN, None, LENGTH, Scope::User, num(0.5)).unwrap();
+    let managed = BTreeMap::from([(LENGTH.to_string(), num(0.3)), (ROOTS.to_string(), roots())]);
+    env.machine = env.machine.clone().with_managed(managed);
+    env.project.0.borrow_mut().insert(LENGTH.into(), encode_record(Some(&num(0.2))).unwrap());
+    let CValue::Arr(rows) = env.list(HUMAN, MAIN) else { panic!() };
+    for (key, value) in [(LENGTH, num(0.3)), (ROOTS, roots())] {
+        let is = |r: &&CValue| matches!(r, CValue::Obj(o) if o["key"] == CValue::Str(key.into()));
+        let Some(CValue::Obj(row)) = rows.iter().find(is) else { panic!() };
+        assert_eq!((&row["value"], &row["source_scope"]), (&value, &CValue::Str("managed".into())));
+    }
+    let refused = |r: Result<CValue, SettingsError>| r.unwrap_err().code();
+    assert_eq!(refused(env.set(HUMAN, None, LENGTH, Scope::User, num(0.6))), "scope_not_writable");
+    assert_eq!(refused(env.reset(HUMAN, None, LENGTH, Scope::User)), "scope_not_writable");
+}

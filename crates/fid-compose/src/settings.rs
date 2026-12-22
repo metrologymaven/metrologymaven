@@ -58,6 +58,12 @@ impl SettingsFiles {
         Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)? })
     }
 
+    /// The files on a computer with this policy.
+    pub fn with_policy(self, policy: &fid_policy::ManagedPolicy) -> SettingsFiles {
+        let managed = || policy.locked().clone();
+        SettingsFiles { user: self.user.with_managed(managed()), machine: self.machine.with_managed(managed()) }
+    }
+
     fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {
         match entry.scope() {
             Scope::Project => Ok(()),

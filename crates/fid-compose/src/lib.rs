@@ -33,6 +33,7 @@ mod interop;
 mod jobs;
 mod ledger;
 mod lifecycle;
+mod managed;
 pub mod presence;
 mod quality;
 mod quality_io;
@@ -56,6 +57,7 @@ pub use host::{
 pub use interop::TreeSnapshot;
 pub use jobs::{job_owner, JobPool};
 pub use ledger::Ledger;
+pub use managed::{managed_policy, POLICY_FILE_ERROR};
 pub use reads::Commands;
 pub use settings::SettingsFiles;
 pub use sources::{
