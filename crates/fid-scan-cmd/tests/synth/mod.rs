@@ -81,7 +81,57 @@ pub fn cli(p: &mut Project, line: &str) -> Result<(Vec<Uuid>, V), Error> {
     let out = p.invoke_cli(words[0], words[1], &words[2..])?;
     let V::Arr(rows) = field(&out, "outputs") else { panic!() };
     let ids = rows.iter().map(|r| Uuid::parse(string(field(r, "element"))).unwrap()).collect();
+    quantities(&fid_scan_cmd::command_defs().unwrap(), &words, &out);
     Ok((ids, field(&out, "report").clone()))
+}
+
+/// Members whose numbers are neither lengths nor angles.
+const PLAIN: &str = "above added_points added_triangles actual_points b below bin bins boundary_edges cell \
+    components components_removed condition_number count created degenerate_triangles degenerates_removed \
+    discarded duplicates_removed edge_limited edge_limited_count excluded fins_removed flipped fraction ids index \
+    indices input_points invalid inverted_triangles inward kept labels layers leverage loop_id n negated_normals \
+    negative no_data_count no_match nonmanifold_edges normal output_points persistence point points \
+    points_far_from_mesh positive relocated removed removed_points removed_triangles rings scan_id share \
+    shared_scan_ids skipped_triangles t triangles triangles_after triangles_before triangles_removed u \
+    unscored_cells v valid vertices vertices_split welded_vertices within";
+
+/// Whether the result of a command line has the members that its schema requires, and every number in it
+/// is a length by the schema, says its unit in its name, or is known to have none.
+pub fn quantities(defs: &[fid_registry::CommandDef], words: &[&str], result: &V) {
+    let id = format!("{}.{}", words[0], words[1].replace('-', "_"));
+    let named = |d: &&fid_registry::CommandDef| {
+        let own = d.id.to_string();
+        own == id
+    };
+    let schema = &defs.iter().find(named).unwrap().result_schema;
+    let V::Obj(members) = result else { panic!() };
+    assert_eq!(string(field(schema, "type")), "object");
+    if let V::Obj(o) = schema {
+        if let Some(required) = o.get("required") {
+            assert!(list(required).iter().all(|k| members.contains_key(string(k))), "{id}: {result:?}");
+        }
+        if o.get("additionalProperties") == Some(&V::Bool(false)) {
+            let V::Obj(known) = field(schema, "properties") else { panic!() };
+            assert!(members.keys().all(|k| known.contains_key(k)), "{id}: {result:?}");
+        }
+    }
+    fn walk(id: &str, name: &str, v: &V, schema: Option<&V>) {
+        let get = |v: Option<&V>, k: &str| if let Some(V::Obj(o)) = v { o.get(k).cloned() } else { None };
+        match v {
+            V::Obj(o) => {
+                let known = get(schema, "properties");
+                o.iter().for_each(|(k, v)| walk(id, k, v, get(known.as_ref(), k).as_ref()));
+            }
+            V::Arr(a) => a.iter().for_each(|v| walk(id, name, v, get(schema, "items").as_ref())),
+            V::Num(x) => {
+                let said =
+                    get(schema, "x-quantity").is_some() || ["_m", "_m2", "_rad"].iter().any(|u| name.ends_with(u));
+                assert!(said || PLAIN.split_whitespace().any(|p| p == name), "{id}: what is {name} = {x}?");
+            }
+            _ => {}
+        }
+    }
+    walk(&id, "", result, Some(schema));
 }
 pub fn field<'a>(v: &'a V, k: &str) -> &'a V {
     let V::Obj(o) = v else { panic!("{k} of {v:?}") };

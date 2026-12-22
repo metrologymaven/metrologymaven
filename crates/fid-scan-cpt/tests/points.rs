@@ -86,7 +86,9 @@ impl World {
             plans: &self.plans,
         };
         let words: Vec<&str> = line.split_whitespace().collect();
-        self.state.invoke_cli(&env, &mut self.ids, who, &words)
+        let out = self.state.invoke_cli(&env, &mut self.ids, who, &words)?;
+        quantities(&command_defs().unwrap(), &words, &out);
+        Ok(out)
     }
     /// The IDs of the points a command creates.
     fn create(&mut self, line: &str) -> Vec<String> {

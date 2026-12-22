@@ -219,3 +219,14 @@ fn a_turned_cad_face_selects_the_same_triangles() {
         assert_eq!(region(&p, made), want, "face {}", 3 + k);
     }
 }
+
+/// A name that nothing has is not a selection whose element changed.
+#[test]
+fn an_unknown_selection_is_not_a_stale_one() {
+    let mut p = Project::default();
+    let (part, _) = step_plate(3, STEPS, |_, _| false);
+    p.elements.insert(id(1), mesh(part));
+    let line = format!("mesh smooth --mesh {} --selection {} --max-displacement 1e-4", id(1), id(7));
+    let e = cli(&mut p, &line).unwrap_err();
+    assert_eq!((e.code, e.detail.contains(&id(7).to_string())), ("geo.selection.not_found", true));
+}

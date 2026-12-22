@@ -23,7 +23,7 @@ impl Spec {
             if read { "R1" } else { "W2" },
             if self.id == "cloud.subsample_random" { "D2" } else { "D0" },
             schema(self.fields),
-            if read { obj([("type", text("object"))]) } else { schema(&[("outputs", "array"), ("report", "object")]) },
+            quantities::result_schema(self.id, read),
         )
     }
     fn kind(&self, key: &str) -> Result<&str> {

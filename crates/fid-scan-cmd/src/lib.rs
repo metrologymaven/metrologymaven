@@ -19,6 +19,7 @@ mod place;
 mod point;
 pub use overlap_view::ChunkedScan;
 mod poly;
+mod quantities;
 mod recompute;
 mod record;
 mod repair;
@@ -313,7 +314,10 @@ impl Project {
         if !args.has(key) {
             return Ok(None);
         }
-        let (target, digest, mask) = self.chosen(args.id(key)?, rows).ok_or_else(|| Error::new(stale))?;
+        let chosen = args.id(key)?;
+        let (target, digest, mask) = self
+            .chosen(chosen, rows)
+            .ok_or_else(|| Error::with("geo.selection.not_found", format!("there is no selection {chosen}")))?;
         if target != id || self.elements.get(&id).is_none_or(|v| v.digest() != digest) {
             return Err(Error::new(stale));
         }
