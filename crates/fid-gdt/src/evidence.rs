@@ -146,13 +146,14 @@ pub fn enough(points: &[V3], least: usize, spread: Spread) -> Result<(), TooFew>
     Ok(())
 }
 
-/// Whether at least half of the points of `of` are points of `other`, to the last bit. No machine
-/// measures a coordinate twice alike, so then they are the same measurement. Two faces can share the
-/// points of an edge when somebody typed them in.
+/// Whether points of `of` are points of `other`, to the last bit: at least half of them, or some that
+/// are not on one line. No machine measures a coordinate twice alike, so then a feature would be
+/// compared with itself. Two faces can share the points of an edge when somebody typed them in.
 pub fn same_measurement(of: &[V3], other: &[V3]) -> bool {
     let bits = |p: &V3| p.map(|x| (x + 0.0).to_bits());
     let other: BTreeSet<[u64; 3]> = other.iter().map(bits).collect();
-    2 * of.iter().filter(|p| other.contains(&bits(p))).count() >= of.len()
+    let shared: Vec<V3> = of.iter().filter(|p| other.contains(&bits(p))).copied().collect();
+    2 * shared.len() >= of.len() || enough(&shared, 3, Spread::Plane).is_ok()
 }
 
 /// Whether these directions from a centre leave no arc open that is longer than a third of the
@@ -411,6 +412,20 @@ mod tests {
 
     fn code(points: &[V3], least: usize, spread: Spread) -> &'static str {
         enough(points, least, spread).map_or_else(|e| e.code, |()| "enough")
+    }
+
+    /// A face against a plane through some of its own points is always near it. An edge is part of
+    /// two faces.
+    #[test]
+    fn some_of_its_own_points_are_still_its_own() {
+        let face: Vec<V3> = (0..9).map(|i| [f64::from(i % 3), f64::from(i / 3), 0.0]).collect();
+        let some = [face[0], face[2], face[7]];
+        assert!(same_measurement(&face, &some));
+        assert!(same_measurement(&some, &face));
+        assert!(same_measurement(&face[..1], &face));
+        let wall: Vec<V3> = (0..9).map(|i| [f64::from(i % 3), 0.0, f64::from(i / 3)]).collect();
+        assert!(!same_measurement(&face, &wall));
+        assert!(!same_measurement(&face, &[[0.0, 0.0, 1.0]]));
     }
 
     #[test]
