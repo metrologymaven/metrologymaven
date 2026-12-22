@@ -326,7 +326,7 @@ impl Workspace {
         event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
         self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
         self.saved_by(&made, actor)?;
-        let before = self.standing();
+        let before = self.standing_of_persons();
         self.definitions.insert(name.into(), made);
         self.narrowed_by(&before, actor)?;
         Ok(result)
@@ -351,6 +351,15 @@ impl Workspace {
     fn chosen(&self, d: &AlignmentDefinition, parent: Option<Uuid>) -> R<BTreeSet<Version>> {
         let named = d.parent.iter().filter(|_| parent.is_none()).map(|n| self.parent_named(n));
         std::iter::once(self.saved(&d.name)).chain(named).collect()
+    }
+
+    /// The alignments of persons that stand for each definition: made or adopted by one at some time.
+    pub(crate) fn standing_of_persons(&self) -> BTreeMap<String, BTreeSet<Uuid>> {
+        let mut out = self.standing();
+        for keys in out.values_mut() {
+            keys.retain(|k| self.was_a_persons(*k));
+        }
+        out
     }
 
     /// The alignments that stand for each definition.

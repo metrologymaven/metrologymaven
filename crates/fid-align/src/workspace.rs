@@ -298,7 +298,7 @@ impl Workspace {
         }
         let agent = actor.filter(|a| a.kind != crate::PrincipalKind::Human);
         let takes_away = agent.is_some() && matches!(command, DELETE | crate::SET_PARENT);
-        let before = if takes_away { stage.standing() } else { BTreeMap::new() };
+        let before = if takes_away { stage.standing_of_persons() } else { BTreeMap::new() };
         let result = match command {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p, actor)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,

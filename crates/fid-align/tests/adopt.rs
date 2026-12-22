@@ -744,6 +744,27 @@ fn an_agent_does_not_narrow_the_choice() {
     }
 }
 
+/// REQ-008: an agent that takes away what it had made itself has chosen nothing: what stands is what stood before.
+#[test]
+fn an_agent_may_tidy_up_after_itself() {
+    let mut w = chain();
+    save_as(&mut w, 0, "base", &PERSON);
+    save_as(&mut w, 1, "child", &PERSON);
+    recall_as(&mut w, 0x20, "base", AGENT);
+    delete(&mut w, 0x20, "reject", Some(&AGENT));
+    recall_as(&mut w, 0x21, "child", PERSON);
+    assert_eq!((state(&w, 0x21), blocks(&w, 0x21)), (ProvenanceState::Human, vec![]));
+    delete(&mut w, 0x21, "reject", Some(&PERSON));
+
+    // One of a person that the agent has changed first is not its own.
+    recall_as(&mut w, 0x22, "base", PERSON);
+    put(&mut w, 0x22, &key(2).to_string(), &AGENT);
+    delete(&mut w, 0x22, "reject", Some(&AGENT));
+    recall_as(&mut w, 0x23, "child", PERSON);
+    assert_eq!(state(&w, 0x23), ProvenanceState::Proposed);
+    replays(&w);
+}
+
 /// REQ-003: what a frame was taken from is known after the frames in between are gone, and an adoption is shown only
 /// while nothing unadopted came in after it.
 #[test]

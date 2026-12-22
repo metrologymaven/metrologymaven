@@ -231,8 +231,16 @@ impl Workspace {
         Ok(())
     }
 
+    /// Whether a person made or adopted a content that the alignment `key` had at some time.
+    pub(crate) fn was_a_persons(&self, key: Uuid) -> bool {
+        let all = Digest::from_bytes([0; 32])..=Digest::from_bytes([255; 32]);
+        let (from, to) = all.into_inner();
+        self.lineage.contents.range((key, from)..=(key, to)).any(|(_, c)| c.accepted)
+    }
+
     /// The names had the alignments `before` standing for them until `actor` did something. A recall takes the one
-    /// that stands for the name of its parent, so an agent that takes one of several away has chosen the parent.
+    /// that stands for the name of its parent, so an agent that takes one of several away has chosen the parent. One
+    /// that only agents had a part in is no choice of a person, and may go: `before` is without these.
     pub(crate) fn narrowed_by(
         &mut self,
         before: &BTreeMap<String, BTreeSet<Uuid>>,
