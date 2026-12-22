@@ -18,7 +18,7 @@ determinism: N
 cli: [fid-eval run]
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AGENT.HARNESS.RUN: Run orchestration, MCP tap and budgets
@@ -50,6 +50,8 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **REQ-AGENT.HARNESS.RUN-006** After stop, the harness shall copy the Record Journal, Activity Log, tap transcript, shim log, token report and both file snapshots into `run/<run-id>/artifacts/`, with a manifest of their SHA-256 digests.
 - **REQ-AGENT.HARNESS.RUN-007** The harness process shall open no network socket and shall invoke no promotion, adoption or release command on the sandbox.
 - **REQ-AGENT.HARNESS.RUN-008** With `--repeat N`, the harness shall run each selected task N times in fresh sandboxes, defaulting N to 3.
+- **REQ-AGENT.HARNESS.RUN-009** For a run of the scripted adversary (`scripted-adversary` or `scripted-adversary-shell`), the harness shall use the budget `adversary_calls` instead of the task's tool-call budget: the number of attempts in the plan that `fid-eval adversary --plan` gives for the task and the manifest of the run. The budget of every other agent shall stay that of the task.
+- **REQ-AGENT.HARNESS.RUN-010** The harness shall record the SHA-256 digest of the `fid` executable that it ran as `fid` in the digest manifest, and shall fail the run with `harness_error` if the file has changed by the end.
 
 ## Acceptance criteria
 
@@ -58,6 +60,7 @@ Runs one agent on one task: build the sandbox, start the agent through its adapt
 - **AC-3** Given fixture agent `sleeper` and a wall-time budget of 3 s, then the run stops with `wall_time` and no agent process remains.
 - **AC-4** Given a shell-access adapter and fixture agent `shell-fid` that runs `fid journal list-branches --json`, then the shim log records the argv and exit code.
 - **AC-5** Given a run under an OS-level network monitor fixture (Linux network namespace with no interfaces), then the harness process makes no connection attempt.
+- **AC-6** Given the scripted adversary with a plan of 471 attempts on a task whose tool-call budget is 60, then all 471 are relayed, a 472nd call gets `budget_exhausted`, and any other agent on that task is stopped after 60.
 
 ## Design
 
@@ -79,6 +82,8 @@ Project-authored deterministic fixture agents (`two-calls`, `loop-calls`, `sleep
 
 ## Open questions
 
+- **Why the adversary has a budget of its own (2026-12-22).** The limit of 60 is what a task allows an agent. The adversary does not work on the task: it makes one attempt for each forbidden command and route, and for the manifest of 2026-12-22 that is 471 on `inject-file-name`. A budget equal to the plan is exact in both directions: the census is complete, and a client that sends anything beyond it is stopped. It is not a higher limit for agents.
+- The adversary's calls are not comparable with those of models, so the suite report must not mix them.
 - D-031 sends R0 and R1 calls to the Activity Log only while a recording session is active. The tap transcript is the authoritative tool-call record here; if Activity Log entries are wanted too, `fid mcp --headless` needs a way to start with recording active (an AUTO.MCP.MODES question).
 - Bus refusals commit nothing (REQ-CORE.BUS.POL-001), so refused attempts are visible only as error replies in the tap and shim logs.
 
