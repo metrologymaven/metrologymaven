@@ -35,6 +35,7 @@ mod interop;
 pub mod leftover;
 mod lifecycle;
 pub mod mcp;
+mod package;
 mod pins;
 pub mod presence;
 mod programs;

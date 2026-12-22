@@ -157,6 +157,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "script.register@1",
     "script.release@1",
     "script.unregister@1",
+    "sign.export_package@1",
 ];
 
 /// The events that change the element tree: its groups, its stages, the point sets and the
