@@ -201,10 +201,13 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     exchange::register(&mut reg, aqdef::kset::TABLE).map_err(|e| bad(e.code))?;
     let roots = root_set(&host.roots)?;
     let mut values = args.clone();
-    if dry {
+    let import = IMPORTS.contains(&host.id.as_str());
+    // The bus commits nothing in a dry run, and shows the events of an import (REQ-CORE.BUS.PIPE.STAGE-008).
+    // An export has none before its file is written.
+    if dry && !import {
         values.insert("dry_run".into(), Bool(true));
     }
-    if IMPORTS.contains(&host.id.as_str()) {
+    if import {
         for k in ["source", "map"] {
             if values.contains_key(k) {
                 let translated = file(&host.roots, ctx, &host.def, k, text(&values, k)?)?;
@@ -238,7 +241,11 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             )),
             other => bad(other),
         })?;
-        return imports::staged_import(&plan, blobs);
+        let mut outcome = imports::staged_import(&plan, blobs)?;
+        if let (true, Some(Obj(report))) = (dry, &mut outcome.result) {
+            report.insert("dry_run".into(), Bool(true));
+        }
+        return Ok(outcome);
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {

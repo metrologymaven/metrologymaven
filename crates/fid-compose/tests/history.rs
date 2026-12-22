@@ -405,6 +405,9 @@ fn a_dry_run_writes_nothing() {
     let single = [&single[..], &[("create_missing", Bool(true))]].concat();
     let report = h.0.dry("import.results_csv@1", &single).result.unwrap();
     assert_eq!(at(&report, &["answer", "entity_counts", "results.transcribed_result"]), &s("1"));
+    assert_eq!(at(&report, &["answer", "dry_run"]), &Bool(true));
+    let CValue::Arr(events) = at(&report, &["events"]) else { panic!("{report:?}") };
+    assert_eq!(events.len(), 1);
     let part = h.0.dry("project.create_part@1", &[("label", s("P"))]).result.unwrap();
     assert!(matches!(&part, CValue::Obj(o) if o.keys().collect::<Vec<_>>() == ["events"]), "{part:?}");
     assert_eq!(h.0.entries(), before);
