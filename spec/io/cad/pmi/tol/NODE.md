@@ -11,13 +11,13 @@ owners: []
 claimed_by:
 satisfies: [REQ-IO.CAD.PMI-001, REQ-IO.CAD.PMI-004, REQ-IO.CAD.PMI-005]
 covers: []
-depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DAT, IO.QIF.GEN, IO.QIF.IDS]
+depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DAT, GDT.CHAR.MODEL.TYPES]
 side_effect: R1
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.CAD.PMI.TOL: Geometric tolerances to QIF characteristics
@@ -75,6 +75,8 @@ Hand-written AP242 fixtures under `fixtures/io/cad/pmi/tol/` (CC-BY-4.0).
 ## Open questions
 
 - Composite position and profile tolerances: which AP242 encodings are semantically representable in QIF without interpretation [unverified]; until checked, they map to `unsupported`.
+
+- 2026-12-22: the target is the characteristic model of GDT (`fid_gdt::chars::model::Characteristic`), not the QIF types named above; `IO.CAD.PMI.DIM` has the reasons and the common rules (digits of the file, `asks`, state `read_from_file_not_confirmed`, cause `unit_unresolved`), which hold here too. The requirements and the Design get their final words before this leaf is built, after `IO.CAD.PMI.DAT`.
 
 ## Children
 
