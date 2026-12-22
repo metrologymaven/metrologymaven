@@ -298,8 +298,10 @@ impl Projection<'_> {
             .iter()
             .filter_map(|key| member(params, key))
             .collect();
-        if let Some(V::Arr(scans)) = member(params, "scans") {
-            candidates.extend(scans);
+        for key in ["scans", "clouds", "meshes"] {
+            if let Some(V::Arr(ids)) = member(params, key) {
+                candidates.extend(ids);
+            }
         }
         let mut bindings = BTreeMap::new();
         for value in candidates {
@@ -341,8 +343,10 @@ impl Projection<'_> {
             .iter()
             .filter_map(|key| member(params, key))
             .collect();
-        if let Some(V::Arr(scans)) = member(params, "scans") {
-            candidates.extend(scans);
+        for key in ["scans", "clouds", "meshes"] {
+            if let Some(V::Arr(ids)) = member(params, key) {
+                candidates.extend(ids);
+            }
         }
         for value in candidates {
             let V::Str(s) = value else { return Err(invalid()) };

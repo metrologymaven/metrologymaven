@@ -6,6 +6,7 @@ mod compare;
 mod cut;
 mod decim;
 pub use compare::SURFACE_BIN;
+mod group;
 mod label;
 mod mesh;
 mod poly;
@@ -66,6 +67,7 @@ fn specs() -> impl Iterator<Item = &'static Spec> {
         .chain(select::SPECS)
         .chain(decim::SPECS)
         .chain(repair::SPECS)
+        .chain(group::SPECS)
 }
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
     specs().map(Spec::definition).collect()
@@ -282,6 +284,8 @@ impl Project {
             decim::run(self, spec.id, a)
         } else if repair::SPECS.iter().any(|s| s.id == spec.id) {
             repair::run(self, spec.id, a)
+        } else if group::SPECS.iter().any(|s| s.id == spec.id) {
+            group::run(self, spec.id, a)
         } else if spec.id.starts_with("mesh.") {
             mesh::run(self, spec.id, a)
         } else {

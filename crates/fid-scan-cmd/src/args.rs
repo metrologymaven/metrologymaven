@@ -120,6 +120,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
     if matches!(
         key,
         "resolution"
+            | "cell"
             | "max_gap"
             | "max_deviation"
             | "max_distance"

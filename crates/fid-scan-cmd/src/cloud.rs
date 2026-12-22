@@ -148,6 +148,10 @@ impl Project {
             let pending = self.compute(spec, &a, Some(&mut src))?;
             return self.publish(spec, params, pending);
         }
+        if spec.id != poly::SPEC.id && !SPECS.iter().any(|s| s.id == spec.id) {
+            let pending = self.compute(spec, &a, None)?;
+            return self.publish(spec, params, pending);
+        }
         let mut index = ChunkedIndex::new(m, store, cache, Default::default(), Provenance::Untrusted)
             .map_err(|e| Error::new(e.code()))?;
         index.verify().map_err(|e| Error::new(e.code()))?;

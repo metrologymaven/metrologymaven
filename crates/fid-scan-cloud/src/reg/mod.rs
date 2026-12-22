@@ -12,6 +12,6 @@ pub mod mask;
 pub mod overlap;
 pub mod report;
 pub mod target;
-mod uuid;
+pub(crate) mod uuid;
 
 pub mod global;
