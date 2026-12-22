@@ -380,7 +380,7 @@ fn an_edge_nearby_does_not_hold_the_part() {
 fn points_on_sharp_edges_converge() {
     let shape = roof(0.0);
     for n in [1usize, 4] {
-        for noise in [0.0, 1e-6, 1e-4] {
+        for noise in [0.0, 3e-9, 1e-7, 1e-6, 1e-4] {
             for seed in 0..8 {
                 let mut dice = Dice(31 * seed + 5);
                 let start = inverse(&dice.pose(0.01, 1e-3));
@@ -469,4 +469,39 @@ fn points_beyond_the_patches_do_not_pull() {
     let out = out.unwrap();
     let pose = out.final_pose().unwrap_or_else(|| panic!("{} {:?}", out.verdict(), out.advice())).pose();
     assert!(pose.t().iter().all(|x| x.abs() < 1e-12), "{:?}", pose.t());
+}
+
+/// A box of 100 x 60 x 40 mm and a scan of it with n x n squares on each side, whose points lie on the edges too. The
+/// files are binary STL, so the coordinates have single precision in millimetres. With n = 1, 2 and 4 point to plane
+/// ran for all its iterations, though the fit was right to 1e-9 m.
+#[test]
+fn an_stl_scan_of_a_box_converges() {
+    let stl = |p: P3| p.map(|x| f64::from((x * 1e3) as f32) * 1e-3);
+    let size = [0.1, 0.06, 0.04];
+    let corners = (0..8).map(|k| stl(from_fn(|i| if k >> i & 1 == 1 { size[i] } else { 0.0 }))).collect();
+    let side = [[0u64, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7]];
+    let ends = [[0u64, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]];
+    let nominal = Shape { points: corners, faces: [&side[..], &ends].concat() };
+    let (s, c) = 0.004f64.sin_cos();
+    let moved: Pose = ([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], [4e-4, -3e-4, 2e-4]);
+    for n in [1usize, 2, 3, 4, 20] {
+        let mut points: Vec<P3> = Vec::new();
+        for i in 0..=n {
+            for j in 0..=n {
+                for k in (0..=n).filter(|k| [i, j, *k].iter().any(|x| *x == 0 || *x == n)) {
+                    points.push([i, j, k].map(|x| x as f64 / n as f64));
+                }
+            }
+        }
+        let scan: Vec<P3> = points.iter().map(|p| stl(put(&moved, from_fn(|i| p[i] * size[i])))).collect();
+        for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+            let out = nominal.fit(&scan, metric, StopCriteria::default()).unwrap();
+            let what = format!("{n} {metric:?}: {} after {}", out.verdict(), out.last_iteration());
+            let end = out.final_pose().unwrap_or_else(|| panic!("{what}")).pose();
+            let end = (end.r(), end.t());
+            let off = scan.iter().zip(&points).map(|(p, q)| len(sub(put(&end, *p), from_fn(|i| q[i] * size[i]))));
+            // Single precision is worth 4e-9 m at 100 mm.
+            assert!(off.fold(0.0, f64::max) < 1.5e-8 && out.last_iteration() <= 12, "{what}");
+        }
+    }
 }

@@ -1081,13 +1081,10 @@ fn evaluate(
         valid: c.valid.clone(),
         reason: c.reason.clone(),
     };
-    let mut used_n = Vec::new();
-    if p.metric == Metric::PointToPoint {
-        used_n = reserve(n_used as usize)?;
-        for (s, (nv, w)) in corr_l.normal.iter().zip(&w_eff).enumerate() {
-            if *w > 0.0 && c.valid.get(s) == Some(&true) {
-                used_n.push((*nv, *w));
-            }
+    let mut used_n = reserve(n_used as usize)?;
+    for (s, (nv, w)) in corr_l.normal.iter().zip(&w_eff).enumerate() {
+        if *w > 0.0 && c.valid.get(s) == Some(&true) {
+            used_n.push((*nv, *w));
         }
     }
     let rows = build_rows(p.metric, &moved_l, &corr_l, &w_eff, &ctx.free_cs)
@@ -1311,6 +1308,29 @@ fn distance_rows(
     Ok((!open).then_some((jp, r)))
 }
 
+/// The rows of a step of `point_to_plane` that pulls every point towards its foot, three for each: the same gradient
+/// as the rows of the metric, and as much resistance to every motion.
+fn pulled_rows(st: &State, cs: &ConstraintSet, iteration: u64) -> Result<(Jacobian, Vec<f64>), BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
+    let map = TwistMap::new(&st.lin);
+    let free: Vec<usize> = cs.locks().free().map(|d| d as usize).collect();
+    let mut data = reserve(st.used_n.len().saturating_mul(3 * free.len()))?;
+    let mut r = reserve(st.used_n.len().saturating_mul(3))?;
+    for (((n, w), y), value) in st.used_n.iter().zip(&st.used_l).zip(&st.r) {
+        let root = f::sqrt(*w).map_err(numeric)?;
+        for (k, along) in n.iter().enumerate() {
+            let e: V3 = core::array::from_fn(|i| if i == k { root } else { 0.0 });
+            let [a, b, c] = cross(y, &e);
+            let row = map.row([e[0], e[1], e[2], a, b, c]);
+            let row = row.ok_or(BestfitError::NonFinite { iteration, op: "parameter_jacobian" })?;
+            data.extend(free.iter().filter_map(|d| row.get(*d).copied()));
+            r.push(value * along);
+        }
+    }
+    let rows = Jacobian::from_rows(free.len(), data).ok_or(BestfitError::Internal("pulled rows"))?;
+    Ok((rows, r))
+}
+
 /// Refuses an unobservable step; returns the diagnostics' other warning (`ill_conditioned`).
 fn check_observable(
     st: &State,
@@ -1347,7 +1367,7 @@ const PULL_FACTOR: f64 = 8.0;
 /// The step of Newton from the state `st` ([`crate::newton`]), with the curvature that every point adds there. The
 /// points that take part now do, whatever a limit or a policy would say of them a little to the side. `None` when
 /// nothing holds the part, or the step cannot be calculated.
-fn whole_step(ctx: &Ctx<'_, '_, '_, '_>, st: &State, cancel: &AtomicBool) -> Option<Vec<f64>> {
+fn whole_step(ctx: &Ctx<'_, '_, '_, '_>, st: &State, finer: i32, cancel: &AtomicBool) -> Option<Vec<f64>> {
     let locks = ctx.params.constraints.locks();
     let valid = &st.corr.correspondences().valid;
     let out = |s: &usize| st.excluded.binary_search(s).is_ok();
@@ -1366,7 +1386,8 @@ fn whole_step(ctx: &Ctx<'_, '_, '_, '_>, st: &State, cancel: &AtomicBool) -> Opt
     }
     let directions = newton::directions(motion, free.len())?;
     let blur = STEP_ROUNDING * DISTANCE_ROUNDING * reach;
-    let (g, noise) = curve::curvature(ctx, st, &used, &free, &directions, (size, blur), cancel)?;
+    let (g, noise) =
+        curve::curvature(ctx, st, &used, &free, &directions, (curve::nudge(size, blur, finer), blur), cancel)?;
     newton::solve(&g, &(st.jp.clone(), st.r.clone()), &directions, noise)
 }
 
@@ -1564,6 +1585,8 @@ pub fn bestfit(
     let mut verdict = Verdict::Continue;
     // The part of the pull in the steps of point to point: 1 is the ordinary step.
     let (mut slow, mut pull) = (false, 1.0f64);
+    // How often a step of Newton did not hold what it promised.
+    let mut finer = 0i32;
     let (mut whole, mut again, mut pause): (Option<Vec<f64>>, u64, u64) = (None, 0, 2);
     for k in 1..=params.stop.max_iterations {
         if cancel.load(Ordering::Acquire) {
@@ -1579,6 +1602,7 @@ pub fn bestfit(
                 Ok(a) => Some(a).filter(better),
             };
             failed = taken.is_none();
+            finer += i32::from(failed);
         }
         // Only the steps of Newton that were taken say whether the curvature is right.
         let tried = taken.is_some();
@@ -1602,7 +1626,18 @@ pub fn bestfit(
         let was_whole = tried;
         let (next, dt, dr, st) = match taken {
             Some(taken) => taken,
-            None => advance(&ctx, &cur, &free, &solve_step(&cur.jp, &cur.r, k)?, k, cancel)?,
+            None => {
+                let ordinary = advance(&ctx, &cur, &free, &solve_step(&cur.jp, &cur.r, k)?, k, cancel)?;
+                // Next to edges a step along the distances can go too far. The one that pulls every point towards its
+                // foot never raises the objective.
+                let kinks = params.metric == Metric::PointToPlane && cur.corr.holds().contains(&Hold::Held);
+                if kinks && !better(&ordinary) {
+                    let (rows, r) = pulled_rows(&cur, cs, k)?;
+                    advance(&ctx, &cur, &free, &solve_step(&rows, &r, k)?, k, cancel)?
+                } else {
+                    ordinary
+                }
+            }
         };
         recorder
             .record(IterationRow {
@@ -1622,11 +1657,13 @@ pub fn bestfit(
                 if !ends && k < again {
                     return None;
                 }
-                let Some(step) = whole_step(&ctx, &st, cancel) else {
+                let Some(step) = whole_step(&ctx, &st, finer, cancel) else {
                     failed = true;
                     return None;
                 };
                 let (to, _, dt, dr) = go(cs, &st.lin, &next, &step, k).ok()?;
+                let slow = |(t, r): (f64, f64)| dt > 0.5 * t && dr > 0.5 * r;
+                finer += i32::from(newton.is_some_and(slow));
                 onward = Some(to.iter().zip(&next).map(|(a, b)| a - b).collect());
                 Some(Next::Checked { now: (dt, dr), before: newton })
             })

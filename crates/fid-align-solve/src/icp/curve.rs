@@ -35,8 +35,12 @@ use super::metric::Metric;
 
 type V3 = [f64; 3];
 
-/// How far a point is moved, as a part of the size of the data.
+/// How far a point is moved, as a part of the size of the data, at first.
 const NUDGE: f64 = 1e-7;
+/// By how much finer it is each time.
+const FINER: f64 = 0.031_25;
+/// The least move, as a multiple of the rounding of a coordinate.
+const LEAST: f64 = 1e4;
 /// A pull that changes by more than this many times the step has jumped.
 const JUMP: f64 = 16.0;
 /// Points per block of the sums.
@@ -67,8 +71,16 @@ fn across(u: &V3) -> Option<[V3; 2]> {
     Some([a, cross(u, &a)])
 }
 
+/// How far the points are moved for data of `size` with coordinates that are off by `blur`. `finer` says how often a step
+/// with the curvature found so far did not hold what it promised: then the pull has kinks that are closer than the
+/// move, and a smaller one is taken.
+pub(super) fn nudge(size: f64, blur: f64, finer: i32) -> f64 {
+    let smaller = |x: f64, _| if x * FINER > LEAST * blur { x * FINER } else { x };
+    (0..finer).fold(NUDGE * size, smaller)
+}
+
 /// The derivative of the gradient at `st` along the directions, row by row, from the points `used`, and how much of it
-/// can be noise. `free` are the parameters that the directions are in, `size` is that of the data and `blur` the
+/// can be noise. `free` are the parameters that the directions are in, `nudge` is that move and `blur` the
 /// rounding of a coordinate.
 pub(super) fn curvature(
     ctx: &Ctx<'_, '_, '_, '_>,
@@ -76,12 +88,11 @@ pub(super) fn curvature(
     used: &[usize],
     free: &[usize],
     directions: &[Vec<f64>],
-    (size, blur): (f64, f64),
+    (nudge, blur): (f64, f64),
     cancel: &AtomicBool,
 ) -> Option<(Vec<f64>, f64)> {
     let (p, n) = (ctx.params, directions.len());
     let c = st.corr.correspondences();
-    let nudge = NUDGE * size;
     let short = 16.0 * blur;
 
     // The place, the pull and its three directions for each point.
