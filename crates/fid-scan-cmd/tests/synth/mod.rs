@@ -410,3 +410,30 @@ pub fn edge_fixture(name: &str) -> Mesh {
     }
     Mesh::from_points(FRAME, &points, &triangles).unwrap()
 }
+
+/// A capped cylinder about z from 0 to `height`, moved by the rotation `put`.
+pub fn cylinder_body(radius: f64, height: f64, put: impl Fn([f64; 3]) -> [f64; 3]) -> Body {
+    let frame = |origin, axis, ref_dir| Frame { origin: put(origin), axis: put(axis), ref_dir: put(ref_dir) };
+    let (up, x) = ([0., 0., 1.], [1., 0., 0.]);
+    let mut b = BodyBuilder::new([0x52; 16]);
+    let ends = [0., height].map(|z| {
+        let v = b.add_vertex(put([radius, 0., z]), None);
+        let circle = CurveDef::analytic(CurveParams::Circle { frame: frame([0., 0., z], up, x), radius }).unwrap();
+        (v, b.add_edge(Some(circle), v, v, [0., TAU], None))
+    });
+    let line = CurveDef::analytic(CurveParams::Line { frame: frame([radius, 0., 0.], x, up) }).unwrap();
+    let seam = b.add_edge(Some(line), ends[0].0, ends[1].0, [0., height], None);
+    let side = [(ends[0].1, Sense::Same), (seam, Sense::Same), (ends[1].1, Sense::Reversed), (seam, Sense::Reversed)]
+        .map(|(e, s)| b.add_coedge(e, s, None, None));
+    let side = b.add_loop(side.to_vec(), true, None);
+    let round = SurfaceDef::analytic(SurfaceParams::Cylinder { frame: frame([0.; 3], up, x), radius }).unwrap();
+    let mut faces = vec![b.add_face(round, Sense::Same, vec![side], None)];
+    for (e, s, z, axis) in [(ends[0].1, Sense::Reversed, 0., [0., 0., -1.]), (ends[1].1, Sense::Same, height, up)] {
+        let c = b.add_coedge(e, s, None, None);
+        let l = b.add_loop(vec![c], true, None);
+        let flat = SurfaceDef::analytic(SurfaceParams::Plane { frame: frame([0., 0., z], axis, x) }).unwrap();
+        faces.push(b.add_face(flat, Sense::Same, vec![l], None));
+    }
+    b.add_shell(faces, true);
+    b.build().unwrap()
+}

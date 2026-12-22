@@ -9,6 +9,7 @@
 //! see [`whisk`]).
 
 mod bytes;
+pub mod cad;
 pub mod cut;
 pub mod def;
 pub mod slice;

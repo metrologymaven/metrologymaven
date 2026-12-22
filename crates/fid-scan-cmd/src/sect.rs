@@ -20,6 +20,7 @@ use fid_geo_cmd::AuthoredLength;
 use fid_geo_frame::{AngleUnit, AuthoredQuantity, Transform, Unit};
 use fid_geo_types::{FrameRef, PointSource};
 use fid_scan_sect::{
+    cad::cut_cad,
     cut::{Actual, Curve, CutError, Cutter, Nominal, PlaneSection, Role, SectionElement, Source},
     def,
     slice::{base_point, slabs, Frame2d, SliceElement},
@@ -92,7 +93,7 @@ impl From<SectError> for Error {
 }
 impl From<CutError> for Error {
     fn from(e: CutError) -> Self {
-        Error::new(e.code())
+        Error::with(e.code(), e.to_string())
     }
 }
 impl From<WhiskError> for Error {
@@ -397,12 +398,21 @@ fn create(p: &Project, a: &Args, stream: Option<&mut dyn PointSource>) -> Result
         }
     }
     if let Some(id) = nominal {
-        let mut cutter = Err(Error::new("scan.sect.bad_source"));
-        if matches!(p.elements.get(&id), Some(Element::Mesh(_) | Element::DerivedMesh(_))) {
-            cutter = Ok(Cutter::new(p.mesh(id)?.mesh(), &|q| Some(*q), &|_| false)?);
+        if let Some(Element::Cad { body, .. }) = p.elements.get(&id) {
+            for section in &mut sections {
+                check(p)?;
+                section.nominal = Some(cut_cad(body, &section.plane, chordal_tolerance)?);
+            }
         }
-        let cutter = cutter?;
-        for section in &mut sections {
+        let cutter = match p.elements.get(&id) {
+            Some(Element::Cad { .. }) => None,
+            Some(Element::Mesh(_) | Element::DerivedMesh(_)) => {
+                Some(Cutter::new(p.mesh(id)?.mesh(), &|q| Some(*q), &|_| false)?)
+            }
+            _ => return Err(Error::new("scan.sect.bad_source")),
+        };
+        for (section, cutter) in sections.iter_mut().zip(std::iter::repeat(&cutter)) {
+            let Some(cutter) = cutter else { break };
             check(p)?;
             section.nominal = Some(Nominal {
                 curves: cutter.cut(&section.plane)?,

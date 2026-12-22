@@ -2972,6 +2972,7 @@ dependencies = [
  "fid-fit",
  "fid-geo-cad",
  "fid-geo-frame",
+ "fid-geo-nurbs",
  "fid-geo-types",
  "fid-kci",
  "fid-num",

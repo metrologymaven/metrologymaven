@@ -5,7 +5,7 @@
 
 use fid_construct::contract::{ConstructError, Measure, UndefinedReason};
 use fid_construct::deriv_sect::{
-    cut_analytic_face, cut_single_analytic_face, FaceSegment, SectionParams, SectionPlane,
+    cut_analytic_face, cut_cad_body, cut_single_analytic_face, FaceSegment, SectionParams, SectionPlane,
 };
 use fid_geo_cad::{
     derive_pcurves, Body, BodyBuilder, CurveDef, CurveParams, EntityIx, FaceIx, Frame, Sense, SurfaceDef,
@@ -393,5 +393,47 @@ fn planes_through_edges_and_corners() {
         assert_eq!(lengths.len(), 6);
         assert!(lengths[..4].iter().all(|l| (l - 0.1).abs() < 1e-12));
         assert!(lengths[4..].iter().all(|l| (l - 0.02f64.sqrt()).abs() < 1e-12));
+    }
+}
+
+/// Whole bodies: one closed curve with the area of the shape, however the plane meets edges and corners.
+#[test]
+fn a_body_gives_closed_curves() {
+    let area = |uv: &[[f64; 2]]| {
+        let n = uv.len();
+        0.5 * (0..n).map(|i| uv[i][0] * uv[(i + 1) % n][1] - uv[(i + 1) % n][0] * uv[i][1]).sum::<f64>()
+    };
+    for pose in POSES {
+        let cube = cube(pose, 0.1);
+        let round = cylinder(pose, 0.02, [0., 0.1]);
+        let level = cut_cad_body(&round, None, &pose.plane([0., 0., 0.03], [0., 0., 1.]), &standard()).unwrap();
+        // Chords of a circle within a micrometre: slightly less than its area.
+        let circle = TAU / 2. * 0.0004;
+        assert!(area(&level.branches[0].uv) < circle && area(&level.branches[0].uv) > circle * (1. - 2e-4));
+        // Through four edges, through two edges of the cube, and through three of its corners.
+        let cases: [(&Body, V3, V3, usize, f64); 5] = [
+            (&cube, [0.05; 3], [1., 2., 2.], 6, 1.3125e-2),
+            (&cube, [0.05; 3], [0., 0., 1.], 4, 0.01),
+            (&cube, [0.; 3], [1., -1., 0.], 4, 0.01 * 2f64.sqrt()),
+            (&cube, [0.1, 0., 0.], [1., 1., 1.], 3, 0.005 * 3f64.sqrt()),
+            (&round, [0.012, 0., 0.], [1., 0., 0.], 4, 0.0032),
+        ];
+        for (body, at, normal, corners, want) in cases {
+            let cut = cut_cad_body(body, None, &pose.plane(at, normal), &standard()).unwrap();
+            assert_eq!(cut.branches.len(), 1, "{normal:?}");
+            let b = &cut.branches[0];
+            assert!(b.closed && b.uv.len() == corners && b.source_ids.len() == corners, "{normal:?} {}", b.uv.len());
+            assert!((area(&b.uv) - want).abs() < 1e-13, "{normal:?} {}", area(&b.uv));
+        }
+        // Two boxes of one body would give two; one face alone gives an open curve.
+        let one = cut_cad_body(&cube, Some(&[face(&cube, "f0")]), &pose.plane([0.05; 3], [0., 0., 1.]), &standard());
+        assert!(matches!(&one.unwrap().branches[..], [b] if !b.closed && b.uv.len() == 2));
+        let missed = cut_cad_body(&cube, None, &pose.plane([0., 0., 0.2], [0., 0., 1.]), &standard()).unwrap_err();
+        assert!(matches!(missed, ConstructError::Undefined { reason: UndefinedReason::PlaneMissesSurface }));
+        // A face in the plane has no curve of its own.
+        assert!(matches!(
+            cut_cad_body(&cube, None, &pose.plane([0.; 3], [0., 0., 1.]), &standard()),
+            Err(ConstructError::IllConditioned(_))
+        ));
     }
 }

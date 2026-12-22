@@ -41,6 +41,8 @@ pub enum CutError {
     NonFinite,
     /// A mesh index is out of range.
     Mesh,
+    /// The construction of the nominal curves refused, and why.
+    Nominal(&'static str),
     Cancelled,
 }
 
@@ -52,6 +54,7 @@ impl CutError {
             CutError::Source => "scan.sect.bad_source",
             CutError::NonFinite => "scan.sect.non_finite",
             CutError::Mesh => "scan.sect.bad_mesh",
+            CutError::Nominal(_) => "scan.sect.nominal_refused",
             CutError::Cancelled => "scan.sect.cancelled",
         }
     }
@@ -59,7 +62,11 @@ impl CutError {
 
 impl std::fmt::Display for CutError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.code())
+        f.write_str(self.code())?;
+        match self {
+            CutError::Nominal(why) => write!(f, ": {why}"),
+            _ => Ok(()),
+        }
     }
 }
 impl std::error::Error for CutError {}

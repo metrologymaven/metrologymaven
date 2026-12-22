@@ -429,3 +429,91 @@ fn a_slice_with_too_few_points_gives_the_error_of_the_fit() {
     assert_eq!(cli(&mut p, &line).unwrap_err().code, "scan.sect.bad_thickness");
     assert!(matches!(field(p.journal.last().map(|e| &e.params).unwrap(), "thickness"), V::Num(_)));
 }
+
+fn moved(m: &Mesh, put: impl Fn([f64; 3]) -> [f64; 3]) -> Mesh {
+    let points: Vec<[f64; 3]> = (0..m.vertex_count()).map(|i| put(m.vertex(i).unwrap())).collect();
+    Mesh::from_points(m.frame(), &points, &m.triangles().collect::<Vec<_>>()).unwrap()
+}
+fn words(v: [f64; 3]) -> String {
+    v.map(|x| x.to_string()).join("/")
+}
+
+/// The nominal is CAD: exact circles within the tolerance, and whiskers from them to the scan, for the
+/// part as drawn and turned.
+#[test]
+fn a_scan_is_compared_with_the_section_of_its_cad() {
+    for put in [|q| q, turned] {
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(moved(&offset(None), put)));
+        p.elements.insert(id(2), Element::Cad { body: Box::new(cylinder_body(0.02, 0.1, put)), frame: FRAME });
+        let start = p.clone();
+        let def = format!(
+            "parallel:point={},normal={},step=0.02,count=4",
+            words(put([0., 0., 0.01])),
+            words(put([0., 0., 1.]))
+        );
+        let create = format!("compare section-create --def {def} --actual {} --nominal {} --json", id(1), id(2));
+        let (made, report) = cli(&mut p, &create).unwrap();
+        let rows = list(field(&report, "planes"));
+        assert_eq!(rows.len(), 4);
+        assert_eq!(string(field(&rows[0], "nominal_algorithm")), "construct.cut_section.cad@1.0.0");
+        let Element::Section(s) = &p.elements[&made[0]] else { panic!() };
+        for (k, plane) in s.element.planes.iter().enumerate() {
+            let curves = &plane.nominal.as_ref().unwrap().curves;
+            assert!(curves.len() == 1 && curves[0].closed);
+            let (axis, foot) = (put([0., 0., 1.]), put([0., 0., 0.01 + 0.02 * k as f64]));
+            for (q, n) in curves[0].points.iter().zip(&curves[0].normals) {
+                let d: [f64; 3] = std::array::from_fn(|k| q[k] - foot[k]);
+                let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+                assert!(dot(d, axis).abs() < 1e-9 && (dot(d, d).sqrt() - 0.02).abs() < 1e-9);
+                assert!(dot(*n, d) / 0.02 > 0.999, "outward");
+            }
+            // The chords stay within the micrometre of the default tolerance.
+            let widest = (0..curves[0].points.len())
+                .filter_map(|i| curves[0].segment(i))
+                .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt());
+            let widest = widest.fold(0., f64::max);
+            assert!(0.02 - (0.0004 - widest * widest / 4.).sqrt() <= 1.0001e-6, "{widest}");
+        }
+        let line = format!("compare section-compare --section {} --spacing 1mm --max-distance 2mm", made[0]);
+        let report = cli(&mut p, &line).unwrap().1;
+        for row in list(field(&report, "planes")) {
+            // One half of the scan is 0.1 mm larger; facets and chords take about a micrometre each.
+            assert!((num(field(row, "max")) - 1e-4).abs() < 2.5e-6 && num(field(row, "min")).abs() < 2.5e-6, "{row:?}");
+        }
+        replays(&p, start);
+    }
+}
+
+/// A part with steps: the outline has its area, and a plane in a face or a cone is refused with a reason.
+#[test]
+fn a_stepped_part_gives_its_outline_and_refusals_say_why() {
+    for put in [|q| q, turned] {
+        let mut p = Project::default();
+        p.elements.insert(id(2), Element::Cad { body: Box::new(step_plate_body_at(put)), frame: FRAME });
+        let across = |y: f64| format!("single:point={},normal={}", words(put([0., y, 0.])), words(put([0., 1., 0.])));
+        let line = format!("compare section-create --def {} --nominal {}", across(0.01), id(2));
+        let (made, _) = cli(&mut p, &line).unwrap();
+        let Element::Section(s) = &p.elements[&made[0]] else { panic!() };
+        let curves = &s.element.planes[0].nominal.as_ref().unwrap().curves;
+        assert!(curves.len() == 1 && curves[0].closed);
+        // Twice the area is the sum of the cross products about a point of the plane.
+        let o = put([0., 0.01, 0.]);
+        let mut sum = [0.; 3];
+        for (a, b) in (0..curves[0].points.len()).filter_map(|i| curves[0].segment(i)) {
+            let (a, b): ([f64; 3], [f64; 3]) =
+                (std::array::from_fn(|k| a[k] - o[k]), std::array::from_fn(|k| b[k] - o[k]));
+            sum[0] += a[1] * b[2] - a[2] * b[1];
+            sum[1] += a[2] * b[0] - a[0] * b[2];
+            sum[2] += a[0] * b[1] - a[1] * b[0];
+        }
+        let area = 0.5 * (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+        assert!((area - WIDTH * (STEPS[0] + STEPS[1] + STEPS[2])).abs() < 1e-14, "{area}");
+        let line = format!("compare section-create --def {} --nominal {}", across(0.), id(2));
+        let e = cli(&mut p, &line).unwrap_err();
+        assert!(e.code == "scan.sect.nominal_refused" && e.detail.contains("lies in a face"), "{e:?}");
+        let line = format!("compare section-create --def {} --nominal {}", across(0.5), id(2));
+        let report = cli(&mut p, &line).unwrap().1;
+        assert!(list(field(&list(field(&report, "planes"))[0], "nominal_curves")).is_empty());
+    }
+}
