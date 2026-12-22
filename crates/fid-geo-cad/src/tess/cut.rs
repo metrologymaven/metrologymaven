@@ -927,7 +927,7 @@ pub(super) fn open(job: Job<'_>, loops: &[(Poly, [i64; 2])], work: &mut u64) -> 
     }
     let (lo, hi) = uv_box(corners.iter().map(|c| c.1));
     let metric = metric_at(s, lo, hi)?;
-    let h = seed_grid(s, lo, hi, metric, params)?.spacing.map(|x| x.0);
+    let h = seed_grid(s, lo, hi, metric, params, None)?.spacing.map(|x| x.0);
     let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_)));
     let parts = |a: [f64; 2], b: [f64; 2]| -> usize {
         let Some(h) = h else { return 1 };

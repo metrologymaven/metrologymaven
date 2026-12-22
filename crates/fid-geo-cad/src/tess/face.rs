@@ -108,13 +108,16 @@
 //! 9. **Distance from the surface.** The centroid and the three side midpoints of every triangle
 //!    are measured against the untrimmed surface: an analytic one in closed form, a NURBS one by
 //!    projection from the parameters of the point, which never gives less than the true distance.
+//!    What a triangle spans without noticing is found from the other side: in every knot span of a
+//!    NURBS surface up to [`SPAN_PROBES`]^2 points of the surface are measured against the triangle
+//!    whose part of the chart holds them, so that a detail narrower than a triangle counts.
 //!    The largest is [`FaceMesh::deviation_m`]. It may be [`FAR_CHORDS`]` * t`, or as many times
 //!    the sagitta of the spacing used, where the grid of rule 5 is least curved, if `max_seeds`
 //!    widened it, and twice the distance of the
 //!    midpoints of the boundary segments, which the caller sampled. Beyond that the face is meshed again with seeds as much closer ([`FaceNote::SeedsCloser`]), as long as that
-//!    helps; a face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle
-//!    that runs through the inside of a part never comes out. Points between the four are not
-//!    measured: a guaranteed bound is GEO.CAD.TESS.REFINE's.
+//!    helps, on a NURBS surface with the curvature at those points too in rule 5; a face that stays farther away is [`FaceFailReason::FarFromSurface`]. So a triangle
+//!    that runs through the inside of a part never comes out. What lies between
+//!    these points is not measured: a guaranteed bound is GEO.CAD.TESS.REFINE's.
 //!
 //! # Bounds
 //!
@@ -164,6 +167,8 @@ pub const REG_PER_CELL: usize = 8;
 /// seed grid has a circumradius of `h / sqrt 2` and stays within `kappa h^2 / 4 = 2 t`; this allows
 /// one of twice that radius.
 pub const FAR_CHORDS: f64 = 8.0;
+/// Most points per direction at which a knot span of a NURBS surface is compared with the mesh.
+pub const SPAN_PROBES: usize = 3;
 /// Most times a face is meshed again with closer seeds.
 const MAX_CLOSER: usize = 5;
 /// Newton steps of the projection onto a NURBS surface.
@@ -424,8 +429,9 @@ pub struct FaceMesh {
 }
 
 impl FaceMesh {
-    /// The largest distance from the surface of a triangle's centroid or a side's midpoint, metres
-    /// (rule 9).
+    /// The largest distance between the triangles and the surface at the points of rule 9, metres:
+    /// at the centroid and the side midpoints of each triangle, and at up to nine points of each knot
+    /// span of a NURBS surface. A measurement, not a proven bound.
     pub fn deviation_m(&self) -> f64 {
         self.deviation_m
     }
@@ -583,6 +589,101 @@ fn distance(s: Surf<'_>, q: [f64; 3], uv: [f64; 2]) -> f64 {
         at = [into(at[0] + step[0], u0, u1), into(at[1] + step[1], v0, v1)];
     }
     best
+}
+
+/// Where the knot spans of a NURBS surface are compared with the mesh, along one parameter.
+pub(super) struct Probes {
+    at: Vec<f64>,
+    lo: f64,
+    period: Option<f64>,
+}
+
+impl Probes {
+    /// For `u` and `v`; `None` on an analytic surface, which has no detail that its grid of
+    /// curvatures does not show.
+    fn of(s: Surf<'_>) -> Option<[Probes; 2]> {
+        let Surf::N(n) = s else { return None };
+        let of = |knots: &[f64], degree: usize, (lo, hi): (f64, f64), periodic: bool| {
+            // A span of degree 1 has no bend inside.
+            let m = if degree > 1 { SPAN_PROBES } else { 1 };
+            let mut at = Vec::new();
+            for w in knots.windows(2) {
+                let &[a, b] = w else { continue };
+                if a < b && a >= lo && b <= hi {
+                    at.extend((0..m).map(|i| a + ((b - a) * (2 * i + 1) as f64) / (2 * m) as f64));
+                }
+            }
+            Probes { at, lo, period: periodic.then_some(hi - lo) }
+        };
+        let (du, dv) = n.domain();
+        Some([
+            of(n.knots_u().as_slice(), n.degree_u(), du, n.periodic_u()),
+            of(n.knots_v().as_slice(), n.degree_v(), dv, n.periodic_v()),
+        ])
+    }
+
+    /// Those in `[a, b]`, on a closed surface in the copy of the chart that holds them.
+    fn between(&self, a: f64, b: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        let first = self.period.map_or(0.0, |p| ((a - self.lo) / p).floor());
+        let last = self.period.map_or(0.0, |p| ((b - self.lo) / p).floor());
+        let mut copy = first;
+        while copy <= last && copy - first <= 2.0 {
+            let shift = self.period.map_or(0.0, |p| copy * p);
+            let from = self.at.partition_point(|x| x + shift < a);
+            out.extend(self.at.iter().skip(from).map(|x| x + shift).take_while(|x| *x <= b));
+            copy += 1.0;
+        }
+        out
+    }
+}
+
+/// The largest distance from the triangle `ps` of the surface points in `probes` that lie in its
+/// part `uvs` of the chart.
+fn missed(s: Surf<'_>, probes: &[Probes; 2], uvs: [[f64; 2]; 3], ps: [[f64; 3]; 3]) -> f64 {
+    let side = |a: [f64; 2], b: [f64; 2], q: [f64; 2]| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+    let turn = side(uvs[0], uvs[1], uvs[2]);
+    let (lo, hi) = uv_box(uvs.iter().copied());
+    let [us, vs] = [0, 1].map(|k| probes[k].between(lo[k], hi[k]));
+    let mut worst = 0.0;
+    for &v in &vs {
+        for &u in &us {
+            let q = [u, v];
+            if (0..3).any(|k| side(uvs[k], uvs[(k + 1) % 3], q) * turn < 0.0) {
+                continue;
+            }
+            worst = larger(worst, s.point(q).map_or(f64::INFINITY, |p| from_triangle(p, ps)));
+        }
+    }
+    worst
+}
+
+/// The distance of `q` from a triangle.
+fn from_triangle(q: [f64; 3], t: [[f64; 3]; 3]) -> f64 {
+    let normal = cross(sub3(t[1], t[0]), sub3(t[2], t[0]));
+    let mut best = f64::INFINITY;
+    let mut over = true;
+    for k in 0..3 {
+        let (a, along) = (t[k], sub3(t[(k + 1) % 3], t[k]));
+        let e = sub3(q, a);
+        over &= dot3(cross(normal, along), e) >= 0.0;
+        let len2 = dot3(along, along);
+        let x = if len2 > 0.0 { dot3(e, along) / len2 } else { 0.0 };
+        let x = if x < 0.0 { 0.0 } else { smaller(x, 1.0) };
+        let foot = core::array::from_fn(|i| a[i] + x * along[i]);
+        best = smaller(best, norm3(sub3(q, foot)).unwrap_or(f64::INFINITY));
+    }
+    match norm3(normal) {
+        Some(n) if over && n > 0.0 => {
+            let d = dot3(sub3(q, t[0]), normal) / n;
+            if d < 0.0 {
+                -d
+            } else {
+                d
+            }
+        }
+        _ => best,
+    }
 }
 
 fn smaller(a: f64, b: f64) -> f64 {
@@ -1379,12 +1480,19 @@ fn close(
     let mut seeded = *params;
     let mut far = None;
     let mut last = f64::INFINITY;
+    let mut spans = false;
+    let spline = body.face(face).is_some_and(|f| f.surface().as_nurbs().is_some());
     for _ in 0..=MAX_CLOSER {
-        match run(body, pcurves, edges, face, [params, &seeded], turned) {
+        match run(body, pcurves, edges, face, [params, &seeded], spans, turned) {
             Err(Fail::FarFromSurface { deviation_m, limit_m }) => {
                 far = Some(Fail::FarFromSurface { deviation_m, limit_m });
                 if deviation_m.is_infinite() || deviation_m > 0.75 * last {
                     break;
+                }
+                if spline && !spans {
+                    // First only look at the curvature more closely.
+                    spans = true;
+                    continue;
                 }
                 last = deviation_m;
                 seeded.chordal_m *= 0.5 * (limit_m / deviation_m);
@@ -1528,6 +1636,7 @@ pub(super) fn seed_grid(
     hi: [f64; 2],
     metric: [f64; 2],
     params: &FaceMeshParams,
+    probes: Option<&[Probes; 2]>,
 ) -> Result<SeedGrid, Fail> {
     let mut out = SeedGrid { kappa: 0.0, least: 0.0, skipped: 0, spacing: None, n: [1, 1] };
     let mut least = f64::INFINITY;
@@ -1542,6 +1651,17 @@ pub(super) fn seed_grid(
                     least = smaller(least, k);
                 }
                 None => out.skipped += 1,
+            }
+        }
+    }
+    if let Some([us, vs]) = probes {
+        let us = us.between(lo[0], hi[0]);
+        for v in vs.between(lo[1], hi[1]) {
+            for &u in &us {
+                if let Some(k) = kappa_at(s, [u, v]) {
+                    out.kappa = larger(out.kappa, k);
+                    least = smaller(least, k);
+                }
             }
         }
     }
@@ -1580,6 +1700,7 @@ fn run(
     edges: &EdgeTess,
     face: FaceIx,
     [asked, params]: [&FaceMeshParams; 2],
+    spans: bool,
     turned: Option<&AnalyticSurface>,
 ) -> Result<FaceMesh, Fail> {
     asked.check()?;
@@ -1640,7 +1761,8 @@ fn run(
     };
     let (lo, hi) = uv_box(polys.iter().flat_map(|p| p.0.iter().map(|b| b.uv)));
     let [su, sv] = metric_at(s, lo, hi)?;
-    let grid = seed_grid(s, lo, hi, [su, sv], params)?;
+    let probes = Probes::of(s);
+    let grid = seed_grid(s, lo, hi, [su, sv], params, probes.as_ref().filter(|_| spans))?;
     // The apex of a cone: every point of the pole line gets columns, and there are no seeds.
     let apex = matches!(s, Surf::A(AnalyticSurface::Cone(_))) && cut::meets_pole(s, &polys);
     if apex || cuts > 0 {
@@ -1986,6 +2108,9 @@ fn run(
         for k in 0..3 {
             let j = (k + 1) % 3;
             deviation_m = larger(deviation_m, distance(s, mid(ps[k], ps[j]), mid(uvs[k], uvs[j])));
+        }
+        if let Some(probes) = &probes {
+            deviation_m = larger(deviation_m, missed(s, probes, uvs, ps));
         }
         for k in 0..3 {
             let (a, b) = (end(x[k]), end(x[(k + 1) % 3]));

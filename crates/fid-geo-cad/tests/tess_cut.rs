@@ -17,6 +17,7 @@ use fid_geo_cad::{
     FaceFailReason, FaceIx, FaceMeshParams, FaceNote, Frame, Sense, SurfaceDef, SurfaceParams, VertexRef,
     DEFAULT_TOL_M,
 };
+use fid_geo_nurbs::{NurbsSurface, NurbsSurfaceParts, Surface};
 use solids::{add, cross, diff, dot, len, metres, sc, turns, Place, Shape, IDENTITY, P3, SKEW};
 use torus::{band_face, torus_face, Band, Rect};
 
@@ -223,6 +224,81 @@ fn fat_tori() {
         closer += m.closer;
     }
     assert!(closer > 0);
+}
+
+/// A square sheet of 100 mm with 40 x 40 knot spans, flat but for one control point `up` metres high:
+/// a bump four spans wide, 4/9 `up` high.
+fn sheet(up: f64) -> (Body, NurbsSurface) {
+    let (spans, n) = (40, 43);
+    let mut knots = vec![0.0; 3];
+    knots.extend((0..=spans).map(|k| f64::from(k) / f64::from(spans)));
+    knots.extend([1.0; 3]);
+    // At the Greville places x and y are linear in u and v.
+    let place = |i: usize| 0.1 * (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+    let high = |i, j| if (i, j) == (17, 9) { up } else { 0.0 };
+    let ctrl = (0..n * n).map(|k| (k / n, k % n)).map(|(i, j)| [place(i), place(j), high(i, j)]).collect();
+    let s = NurbsSurface::new(NurbsSurfaceParts {
+        degree_u: 3,
+        degree_v: 3,
+        knots_u: knots.clone(),
+        knots_v: knots.clone(),
+        n_u: n,
+        n_v: n,
+        ctrl,
+        weights: None,
+        periodic_u: false,
+        periodic_v: false,
+    })
+    .unwrap();
+    let mut b = BodyBuilder::new(*b"sheet-with-bump.");
+    let corners = [[0.0, 0.0, 0.0], [0.1, 0.0, 0.0], [0.1, 0.1, 0.0], [0.0, 0.1, 0.0]];
+    let vs = corners.map(|p| b.add_vertex(p, None));
+    let cs = (0..4).map(|k| {
+        let (p, q) = (corners[k], corners[(k + 1) % 4]);
+        let frame = Frame { origin: p, axis: [0.0, 0.0, 1.0], ref_dir: sc(diff(q, p), 1.0 / len(diff(q, p))) };
+        let line = CurveDef::analytic(CurveParams::Line { frame }).unwrap();
+        let e = b.add_edge(Some(line), vs[k], vs[(k + 1) % 4], [0.0, 0.1], None);
+        b.add_coedge(e, Sense::Same, None, None)
+    });
+    let cs = cs.collect();
+    let l = b.add_loop(cs, true, None);
+    let f = b.add_face(SurfaceDef::nurbs(s.clone()).unwrap(), Sense::Same, vec![l], None);
+    b.add_shell(vec![f], false);
+    (b.build().unwrap(), s)
+}
+
+/// A detail that lies between the corners, the middles of the sides and the centroids of large
+/// triangles is seen: the mesh follows it, or says how far it is off.
+#[test]
+fn a_bump_narrower_than_a_triangle() {
+    for up in [2e-3, 2e-4, 5e-5] {
+        for t in [1e-5, 1e-4] {
+            let (body, s) = sheet(up);
+            let m = Joined::of(&body, t).unwrap();
+            // The height of the mesh over (x, y).
+            let height = |x: f64, y: f64| {
+                m.tris.iter().find_map(|t| {
+                    let [a, b, c] = t.map(|i| m.points[i]);
+                    let side = |p: P3, q: P3| (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]);
+                    let (wa, wb, wc) = (side(b, c), side(c, a), side(a, b));
+                    let in_it = wa >= 0.0 && wb >= 0.0 && wc >= 0.0;
+                    in_it.then(|| (wa * a[2] + wb * b[2] + wc * c[2]) / (wa + wb + wc))
+                })
+            };
+            let mut far = 0.0f64;
+            for i in 0..=28 {
+                for j in 0..=28 {
+                    let (u, v) = ((14.0 + f64::from(i) / 7.0 + 1e-6) / 40.0, (6.0 + f64::from(j) / 7.0 + 2e-6) / 40.0);
+                    let p = s.eval(u, v, 0).unwrap().p;
+                    far = far.max((p[2] - height(p[0], p[1]).unwrap()).abs());
+                }
+            }
+            let name = format!("{up} {t} {} triangles, {far:e} m off, says {:e}", m.tris.len(), m.deviation);
+            println!("{name}");
+            assert!(far <= 12.0 * t, "{name}");
+            assert!(far <= 1.5 * m.deviation + 1e-9, "{name}");
+        }
+    }
 }
 
 /// Volume in closed form, cubic millimetres.
