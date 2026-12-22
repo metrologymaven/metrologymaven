@@ -108,6 +108,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
         unit: get(Unit),
         status,
         status_text,
+        nominal: get(Nominal),
         lower_limit: get(LowerLimit),
         upper_limit: get(UpperLimit),
         decision_rule: get(DecisionRule),

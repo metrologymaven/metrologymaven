@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fid_canon::CValue;
 use fid_types::Digest;
 
-use super::{SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
+use super::{AsReported, SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
 use super::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED, TRANSCRIPTION_SCHEMA};
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
@@ -82,7 +82,6 @@ fn uncertainty(r: &TranscribedResult) -> Result<CValue, TransError> {
 }
 
 pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> {
-    let a = &r.as_reported;
     let result = obj([
         ("schema", s(RESULT_SCHEMA)),
         ("id", s(&r.id.to_string())),
@@ -117,21 +116,27 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
         ("algorithm", CValue::Null),
         ("kernel_version", CValue::Null),
         ("input_digests", CValue::Arr(r.input_digests().iter().map(d).collect())),
-        (
-            "as_reported",
-            obj([
-                ("value", t(&a.value)),
-                ("unit", opt(a.unit.as_ref())),
-                ("status", opt(a.status.as_ref())),
-                ("uncertainty", opt(a.uncertainty.as_ref())),
-                ("decision_rule", opt(a.decision_rule.as_ref())),
-                ("outcome", opt(a.outcome.as_ref())),
-                ("lower_limit", opt(a.lower_limit.as_ref())),
-                ("upper_limit", opt(a.upper_limit.as_ref())),
-            ]),
-        ),
+        ("as_reported", as_reported(&r.as_reported)),
     ]);
     Ok(with_occurrence(result, r.source_occurrence))
+}
+
+/// `nominal` is there only if the source states one, so results without it keep their bytes.
+fn as_reported(a: &AsReported) -> CValue {
+    let mut value = obj([
+        ("value", t(&a.value)),
+        ("unit", opt(a.unit.as_ref())),
+        ("status", opt(a.status.as_ref())),
+        ("uncertainty", opt(a.uncertainty.as_ref())),
+        ("decision_rule", opt(a.decision_rule.as_ref())),
+        ("outcome", opt(a.outcome.as_ref())),
+        ("lower_limit", opt(a.lower_limit.as_ref())),
+        ("upper_limit", opt(a.upper_limit.as_ref())),
+    ]);
+    if let (CValue::Obj(fields), Some(nominal)) = (&mut value, &a.nominal) {
+        fields.insert("nominal".into(), t(nominal));
+    }
+    value
 }
 
 pub(super) fn transcription_value(x: &Transcription) -> Result<CValue, TransError> {

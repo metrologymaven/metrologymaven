@@ -277,6 +277,8 @@ pub struct SourceRow {
     pub decision_rule: Option<String>,
     /// Outcome as the source states it.
     pub outcome: Option<String>,
+    /// Nominal value as the source states it (decimal text, the row's unit).
+    pub nominal: Option<String>,
     /// Lower limit as the source states it (decimal text, the row's unit).
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
@@ -433,6 +435,8 @@ pub struct AsReported {
     pub uncertainty: Option<SourceText>,
     pub decision_rule: Option<SourceText>,
     pub outcome: Option<SourceText>,
+    /// Absent from the canonical JSON if the source states none.
+    pub nominal: Option<SourceText>,
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
 }
@@ -663,6 +667,7 @@ fn too_long(row: &SourceRow) -> bool {
         &row.uncertainty,
         &row.decision_rule,
         &row.outcome,
+        &row.nominal,
         &row.lower_limit,
         &row.upper_limit,
     ]
@@ -802,6 +807,7 @@ pub fn transcribe_with_fields(
                 uncertainty: text(&row.uncertainty),
                 decision_rule: text(&row.decision_rule),
                 outcome: text(&row.outcome),
+                nominal: text(&row.nominal),
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
             },
