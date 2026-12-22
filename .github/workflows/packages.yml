@@ -21,8 +21,7 @@ on:
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
   push:
-    # Temporary: one run of this branch before it is merged; removed afterwards.
-    branches: [main, claude/mm-release]
+    branches: [main]
     paths: *paths
   workflow_dispatch:
 permissions:
