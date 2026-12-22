@@ -98,7 +98,7 @@ def circle(points):
     else:
         raise SystemExit("the solver does not converge")
     m = residuals(x, points, u, v, n)[1]
-    first = next(a for a in m if a != 0)
+    first = next(a for a in reversed(m) if abs(a) >= 0.4375)
     return x[:3], [a if first > 0 else -a for a in m], x[5]
 
 

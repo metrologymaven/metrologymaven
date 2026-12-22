@@ -11,7 +11,7 @@
 // `FitError` is large by design (see the note in `fid-fit`'s lib.rs); the helpers return it whole.
 #![allow(clippy::result_large_err)]
 
-use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, Weights};
+use fid_fit::contract::{sign_turns, Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, Weights};
 use fid_fit::tan_plane::{
     algorithm_id, command_row, encode, fit_tan_plane, output_digest, Optimality, TanPlane, TanPlaneParams,
     TanPlaneResult,
@@ -436,14 +436,17 @@ fn point_normals_side() {
 }
 
 /// The `Fit` trait: the contract summary of the same fit. Residuals are signed as the contract
-/// has them (positive on the canonical normal's side): pins-small's outward normal has a
-/// positive first component, so the sign rule keeps it and the residuals are `-depth`;
-/// slant-far's has a negative first component, so the rule flips it and they are `+depth`. The
+/// has them (positive on the canonical normal's side): the sign rule (D-098)
+/// keeps the outward normal of pins-small, so the residuals are `-depth`; it turns that of
+/// slant-far, mirrored in the origin, round, and they are `+depth`. The
 /// gap is the certificate's value bound times the form scale and the scale.
 #[test]
 fn fit_trait_summary() {
     for (name, flipped) in [("pins-small", false), ("slant-far", true)] {
-        let c = case(name);
+        let mut c = case(name);
+        if flipped {
+            c.xyz.iter_mut().chain(c.outward.iter_mut()).for_each(|x| *x = -*x);
+        }
         let pts = PointsView::new(&c.xyz, None).unwrap();
         let f = TanPlane::new(tparams(&c, Some(TanVariant::ConstrainedL1))).unwrap();
         assert_eq!(f.algorithm_id().to_string(), "fit.plane.tan_l1@1.0.0");
@@ -455,8 +458,8 @@ fn fit_trait_summary() {
             FittedFeature::Plane { n, .. } => n,
             _ => panic!("not a plane"),
         };
-        assert_eq!(n[0] < 0.0, flipped, "{name}");
-        assert_eq!(cn[0] * n[0] < 0.0, flipped, "{name}");
+        assert_eq!(sign_turns(&n), flipped, "{name} {n:?}");
+        assert_eq!((0..3).map(|k| cn[k] * n[k]).sum::<f64>() < 0.0, flipped, "{name}");
         let want: Vec<f64> = r.residuals.iter().map(|&d| if flipped { d } else { 0.0 - d }).collect();
         assert_eq!(s.residuals, want, "{name}");
         if flipped {

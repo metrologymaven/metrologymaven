@@ -356,7 +356,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// fallback to `tsqr::<4>` (`g33 > 1e-6 * m.s2`, `res2 > 1e-10 * m.s2`), normalized `basis_fast`
 /// frames, and Weyl-certified `sym_eig(M2)` principal axes; all independent 60-digit Decimal
 /// oracle tolerances remain unchanged and pass.
-const OUTPUT_PIN: &str = "sha256:06513b8f1d74abcf0a61c293d0269b8fb85005682e99cc3bcd19088c36c55823";
+const OUTPUT_PIN: &str = "sha256:0ddfc8dfb7cdd2c0c997215745ec16cfb7f19898227feb093c7b927dbb4c1963";
 
 #[test]
 fn ac2_output_bits_pinned() {

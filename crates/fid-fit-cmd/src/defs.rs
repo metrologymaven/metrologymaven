@@ -209,7 +209,7 @@ fn result_schema(c: &FitCommand) -> CValue {
     // These are given in space, though they are fitted in a plane.
     let flat = c.plane && !matches!(p, Primitive::Ellipse | Primitive::Slot | Primitive::Rectangle);
     let (n, place) = if flat { (2.0, " Two coordinates in `frame`.") } else { (3.0, "") };
-    let sign = "The first component that is not 0 is positive.";
+    let sign = "The last component of a size of at least 0.4375 is positive, whatever the side of the material.";
     let part = |key: &'static str| match key {
         "c" => coordinates(n, length(), &format!("Centre.{place}")),
         "a" | "b" => saying(length(), "Half the longer (a) or the shorter (b) axis."),
