@@ -469,20 +469,20 @@ pub fn search_tools_counted(
 
     let offset = match cursor {
         None => 0usize,
-        Some(raw) => match {
+        Some(raw) => {
             work.folded = work.folded.saturating_add(matched.len());
-            parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched)
-        } {
-            Some(off) => off,
-            None => {
-                return Envelope::failed(
-                    CMD_SEARCH_TOOLS,
-                    ErrorCode::BadCursor,
-                    "invalid or expired search cursor",
-                    None,
-                );
+            match parse_and_verify_cursor(raw, catalog, profile, domain, needle_lower, &matched) {
+                Some(off) => off,
+                None => {
+                    return Envelope::failed(
+                        CMD_SEARCH_TOOLS,
+                        ErrorCode::BadCursor,
+                        "invalid or expired search cursor",
+                        None,
+                    );
+                }
             }
-        },
+        }
     };
 
     let end = offset.saturating_add(MAX_SEARCH_PAGE_SIZE).min(matched.len());
