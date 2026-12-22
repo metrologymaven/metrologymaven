@@ -34,7 +34,7 @@ The application a person starts. It opens a project through the composition root
 ## Requirements
 
 - **REQ-VIZ.SHELL.DOCK.WINDOW-001** When started with a project, the application shall open it through `fid-compose` and shall read and change it only by registry commands submitted through `ShellBus`.
-- **REQ-VIZ.SHELL.DOCK.WINDOW-002** While a project is open, the window shall show the element tree, a 3D viewport, the results table and the problems panel, with content read from that project.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-002** While a project is open, the window shall show the element tree, a 3D viewport, the results and the problems panel, with content read from that project.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-003** If the project cannot be opened, then the application shall show the error code and detail and shall exit with a non-zero status in headless mode.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-004** Where a `wgpu` adapter can present to the window, the application shall sample the 3D texture on the device that rendered it, with no GPU-to-CPU copy on the interactive path.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-005** Where no such adapter exists, the application shall draw the viewport on the CPU and present the whole frame through a CPU surface, and shall say so in the window.
