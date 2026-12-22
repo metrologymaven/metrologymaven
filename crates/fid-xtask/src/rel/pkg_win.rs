@@ -438,6 +438,11 @@ mod tests {
             assert!(text.contains(want), "{want}\n{text}");
         }
         assert!(!text.contains("CustomAction"));
+        // The settings of the machine are beside the packages (D-101): not in them, and with no rights,
+        // removal of files or folders with contents that could touch them.
+        for not in ["settings.json", "Permission", "RemoveFile", "RemoveFolderEx", "CreateFolder"] {
+            assert!(!text.contains(not), "{not}");
+        }
         // A beta refuses to replace its release or a later beta; a release has nothing to refuse.
         assert_eq!(text.matches("<RegistrySearch ").count(), 4);
         assert!(text.contains("(USERNUMBER = &quot;1.4.0&quot; AND USERORDER &gt; 1)"), "{text}");

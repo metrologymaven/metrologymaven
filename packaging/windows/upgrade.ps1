@@ -79,8 +79,24 @@ foreach ($scope in 'user', 'machine') {
     }
     $code = Msi '/i' $from.Path; Assert ($code -eq 0) "install of $($from.Version): $code"
     Check $from.Version
+    # The settings of the machine, which an administrator writes by hand (D-101), are beside the packages
+    # and no part of them: the folder has the rights of Program Files, and the file outlives everything.
+    $settings = Join-Path $base 'settings.json'
+    $text = '{"format":"fid-settings/1","values":{}}'
+    function CheckSettings([string]$When) {
+        if ($scope -eq 'machine') { Assert ((Test-Path $settings) -and (Get-Content -Raw $settings) -ceq $text) "$When`: the machine settings changed or are gone" }
+    }
+    if ($scope -eq 'machine') {
+        Assert (-not (Test-Path $settings)) 'the package brought a settings file'
+        $rights = Get-Acl $base
+        Assert (-not $rights.AreAccessRulesProtected -and @($rights.Access | Where-Object { -not $_.IsInherited }).Count -eq 0) "$base has rights of its own: $($rights.Sddl)"
+        Assert ($rights.Owner -in (Get-Acl $env:ProgramFiles).Owner, 'NT AUTHORITY\SYSTEM', 'BUILTIN\Administrators') "$base belongs to $($rights.Owner)"
+        "  machine: $base belongs to $($rights.Owner), all rights inherited"
+        [IO.File]::WriteAllText($settings, $text)
+    }
     $code = Msi '/i' $to.Path; Assert ($code -eq 0) "upgrade to $($to.Version): $code"
     Check $to.Version
+    CheckSettings 'after the upgrade'
     $code = Msi '/i' $from.Path; Assert ($code -eq 1603) "the way back to $($from.Version): $code, not 1603"
     Check $to.Version
     # As from the list of installed programs, which knows no .msi file: with the command in its entry.
@@ -89,6 +105,16 @@ foreach ($scope in 'user', 'machine') {
     Assert ($remove -match '(?i)^msiexec(\.exe)? +/[ix] *(\{[0-9A-F-]+\})$' -and $Matches[2] -eq $product) "the command to remove it: $remove"
     $code = (Start-Process msiexec.exe -ArgumentList "/x $product /qn /norestart" -Wait -PassThru).ExitCode
     Assert ($code -eq 0) "removal with $remove`: $code"
+    CheckSettings 'after the removal'
+    if ($scope -eq 'machine') {
+        Assert (@(Get-ChildItem -Recurse -Force $base).Count -eq 1) "left beside the settings: $((Get-ChildItem -Recurse -Force $base).FullName)"
+        $code = Msi '/i' $to.Path; Assert ($code -eq 0) "install beside the settings: $code"
+        CheckSettings 'after another install'
+        $code = Msi '/x' $to.Path; Assert ($code -eq 0) "removal beside the settings: $code"
+        CheckSettings 'after another removal'
+        Remove-Item $settings
+        Remove-Item $base
+    }
     Assert (-not (Test-Path $base) -and -not (Test-Path $key)) 'something is left after the removal'
     Assert (@(Installed).Count -eq 0 -and @(Listed).Count -eq 0) 'Windows still lists it'
     Assert ([Environment]::GetEnvironmentVariable('PATH', $target).Trim(';') -eq "$path".Trim(';')) 'PATH is not as before'

@@ -47,7 +47,9 @@ old version stays. The last line it prints names the script that removes the pro
 
 `msiexec` exits with 0 when it worked. With `/qn` it shows no window.
 
-An upgrade or removal leaves your projects and settings alone.
+An upgrade or removal leaves your projects and settings alone. That includes the settings file of the
+computer, if an administrator made one: it stays after the program is removed. Delete it by hand if you no
+longer need it.
 
 ## Check the computer and the install
 
