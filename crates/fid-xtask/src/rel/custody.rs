@@ -30,7 +30,7 @@ const ALL_SECRETS: [&str; 4] = ["secrets:inherit", "tojson(secrets)", "secrets["
 pub const USAGE: &str = "usage: cargo xtask rel custody-check --workflows <dir>\n       \
      cargo xtask rel approvers-check --members <json>\n       \
      cargo xtask rel approval-record --approvals <json> --tag <tag> --presign-digest <sha256:...> \
-     --run-id <id> --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
+     --run-id <id> --started-by <login> --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
@@ -154,11 +154,13 @@ pub struct Approved<'a> {
     pub tag: &'a str,
     pub presign_digest: &'a str,
     pub run_id: &'a str,
+    /// Who started the run: pushed the tag, or started it by hand.
+    pub started_by: &'a str,
     pub at: &'a str,
 }
 
 /// `approval.json` from the answer of `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`:
-/// the last person who approved [`ENVIRONMENT`], and nobody rejected it.
+/// the last person who approved [`ENVIRONMENT`], not the one who started the run, and nobody rejected it.
 pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, String> {
     parse_tag(what.tag).map_err(|e| e.to_string())?;
     what.presign_digest.parse::<Digest>().map_err(|_| "the pre-sign digest is not sha256:<64 hex>".to_string())?;
@@ -167,6 +169,9 @@ pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, Strin
     }
     if what.run_id.is_empty() || !what.run_id.bytes().all(|b| b.is_ascii_digit()) {
         return Err("--run-id is not a number".into());
+    }
+    if what.started_by.is_empty() {
+        return Err("--started-by is empty".into());
     }
     let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("approvals: {}", e.code()))?;
     let CValue::Arr(rows) = doc else { return Err("approvals: not a list".into()) };
@@ -193,6 +198,9 @@ pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, Strin
         if field(o.get("user"), "type").as_deref() != Some("User") || login.ends_with("[bot]") {
             return Err(format!("{login:?} is not a person"));
         }
+        if login.eq_ignore_ascii_case(what.started_by) {
+            return Err(format!("{login:?} started this release and approved it"));
+        }
         approver = Some(login);
     }
     let approver = approver.ok_or_else(|| format!("nobody approved {ENVIRONMENT}"))?;
@@ -202,18 +210,20 @@ pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, Strin
         ("approver", &approver),
         ("approved_at", what.at),
         ("run_id", what.run_id),
+        ("started_by", what.started_by),
     ];
     let doc = CValue::Obj(rows.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect());
     to_canonical_bytes(&doc).map_err(|e| e.to_string())
 }
 
 fn record(args: &[&str]) -> Result<(), String> {
-    let ["--approvals", json, "--tag", tag, "--presign-digest", presign_digest, "--run-id", run_id, "--at", at, "--out", out] =
+    let ["--approvals", json, "--tag", tag, "--presign-digest", presign_digest, "--run-id", run_id, "--started-by", started_by, "--at", at, "--out", out] =
         args
     else {
         return Err(USAGE.into());
     };
-    let bytes = approval_record(&input::read(Path::new(json))?, Approved { tag, presign_digest, run_id, at })?;
+    let bytes =
+        approval_record(&input::read(Path::new(json))?, Approved { tag, presign_digest, run_id, started_by, at })?;
     std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))
 }
 

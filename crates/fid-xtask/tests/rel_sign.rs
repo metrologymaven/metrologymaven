@@ -3,6 +3,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_xtask::rel::custody::{approval_record, check_approvers, check_workflow, check_workflows, Approved};
+use fid_xtask::rel::keys::{check, KeyRow, KeysError, TEST_KEYS};
+use fid_xtask::rel::sign::{presign_digest, sign, Key, KeyClass, Published, Request, SignFail};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -25,23 +27,47 @@ impl Temp {
         Temp(dir)
     }
 
-    fn sign(&self, inputs: &str, key: &str, class: &str, approval: bool) -> Output {
-        self.sign_to("out", inputs, key, class, approval)
+    /// Signs `set` (`ok`, `lts`, `nightly`) with its approval, as the run it is for, with a test key whose
+    /// class is what `KEYS.md` would say.
+    fn sign_as(&self, set: &str, class: KeyClass, key: &str, listed: &str) -> Result<Files, SignFail> {
+        let approval = self.0.join(format!("{set}-approval.json"));
+        self.request(set, class, key, listed, approval.exists().then_some(&approval), Some("4711"))
     }
 
-    fn sign_to(&self, out: &str, inputs: &str, key: &str, class: &str, approval: bool) -> Output {
+    fn request(
+        &self,
+        set: &str,
+        class: KeyClass,
+        key: &str,
+        listed: &str,
+        approval: Option<&PathBuf>,
+        run_id: Option<&str>,
+    ) -> Result<Files, SignFail> {
+        let rows = [row(key, listed)];
+        sign(&Request {
+            approval: approval.map(PathBuf::as_path),
+            run_id,
+            inputs: &self.0.join(set),
+            class,
+            key: &|| Ok(Key::from_pem(&pem(key)).unwrap()),
+            published: Published { rows: &rows, allow_test_keys: true },
+        })
+    }
+
+    fn release(&self, set: &str) -> Result<Files, SignFail> {
+        self.sign_as(set, KeyClass::Release, "release", "release")
+    }
+
+    /// The command line, with a key folder of its own.
+    fn cli(&self, args: &[&str], key: Option<&str>) -> Output {
+        std::fs::create_dir_all(self.0.join("keys")).unwrap();
+        if !self.0.join("KEYS.md").exists() {
+            std::fs::write(self.0.join("KEYS.md"), format!("{TABLE}\n")).unwrap();
+        }
         let mut c = Command::new(env!("CARGO_BIN_EXE_fid-xtask"));
-        c.args(["rel", "sign", "--inputs", inputs, "--key-env", "TEST_KEY", "--out", out]).current_dir(&self.0);
-        if !class.is_empty() {
-            c.args(["--key-class", class]);
-        }
-        if approval {
-            c.args(["--approval", "approval.json"]);
-        }
-        c.env_remove("TEST_KEY");
-        if !key.is_empty() {
-            c.env("TEST_KEY", std::fs::read_to_string(fixtures().join(format!("{key}-NEVER-TRUST.pem"))).unwrap());
-        }
+        c.args(["rel", "sign", "--inputs", "ok", "--approval", "ok-approval.json", "--run-id", "4711", "--out", "out"]);
+        c.args(args).current_dir(&self.0).env_remove("TEST_KEY");
+        key.map(|k| c.env("TEST_KEY", k));
         c.output().unwrap()
     }
 
@@ -66,6 +92,38 @@ impl Drop for Temp {
     }
 }
 
+type Files = Vec<(String, Vec<u8>)>;
+
+const TABLE: &str = "| File | Class | Fingerprint | Valid from | Valid until | Status |\n|---|---|---|---|---|---|";
+
+fn pem(key: &str) -> String {
+    std::fs::read_to_string(fixtures().join(format!("{key}-NEVER-TRUST.pem"))).unwrap()
+}
+
+fn row(key: &str, class: &str) -> KeyRow {
+    let fingerprint = TEST_KEYS[usize::from(key == "nightly")].to_string();
+    let text = |s: &str| s.to_string();
+    KeyRow {
+        file: text("k.pem"),
+        class: text(class),
+        fingerprint,
+        valid_from: text("2026-01-01"),
+        valid_until: text("2099-01-01"),
+        status: text("active"),
+    }
+}
+
+fn code<T>(r: Result<T, SignFail>) -> String {
+    match r {
+        Ok(_) => "signed".into(),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn starts(got: String, want: &str) {
+    assert!(got.starts_with(want), "expected {want}, got: {got}");
+}
+
 /// Every file below `dir`, relative and sorted.
 fn files(dir: &Path) -> Vec<PathBuf> {
     fn walk(at: &Path, base: &Path, out: &mut Vec<PathBuf>) {
@@ -84,39 +142,33 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn same_tree(a: &Path, b: &Path) {
-    assert_eq!(files(a), files(b));
-    for f in files(a) {
-        assert!(std::fs::read(a.join(&f)).unwrap() == std::fs::read(b.join(&f)).unwrap(), "{} differs", f.display());
+fn same_as_reference(got: &Files, set: &str) {
+    let dir = fixtures().join(format!("expected-{set}"));
+    let mut names: Vec<PathBuf> = got.iter().map(|(n, _)| PathBuf::from(n)).collect();
+    names.sort();
+    assert_eq!(names, files(&dir));
+    for (name, bytes) in got {
+        assert!(std::fs::read(dir.join(name)).unwrap() == *bytes, "{set}: {name} differs");
     }
 }
 
 #[test]
 fn an_approved_release_gets_the_signatures_of_the_reference() {
-    // AC-1, AC-7
+    // AC-1, AC-7, and REQ-007: what comes out has nothing of the key.
     let t = Temp::new("ok");
-    // The class is `release` when the call does not say.
-    let first = t.sign("ok", "release", "", true);
-    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-    assert!(t.sign_to("again", "ok", "release", "release", true).status.success());
-    same_tree(&t.0.join("out"), &fixtures().join("expected-ok"));
-    same_tree(&t.0.join("out"), &t.0.join("again"));
-    // REQ-007: what was written and printed has nothing of the key.
-    let pem = std::fs::read_to_string(fixtures().join("release-NEVER-TRUST.pem")).unwrap();
-    let secret = pem.lines().nth(1).unwrap();
-    let mut seen = [first.stdout, first.stderr].concat();
-    for f in files(&t.0.join("out")) {
-        seen.extend(std::fs::read(t.0.join("out").join(f)).unwrap());
+    for set in ["ok", "lts"] {
+        let got = t.release(set).unwrap();
+        same_as_reference(&got, set);
+        assert!(got == t.release(set).unwrap());
+        let secret = pem("release").lines().nth(1).unwrap().to_string();
+        assert!(got.iter().all(|(_, b)| !String::from_utf8_lossy(b).contains(&secret)));
     }
-    assert!(!String::from_utf8_lossy(&seen).contains(secret));
 }
 
 #[test]
 fn a_nightly_build_is_signed_with_the_nightly_key_and_no_approval() {
     let t = Temp::new("nightly");
-    let o = t.sign("nightly", "nightly", "nightly", false);
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    same_tree(&t.0.join("out"), &fixtures().join("expected-nightly"));
+    same_as_reference(&t.sign_as("nightly", KeyClass::Nightly, "nightly", "nightly").unwrap(), "nightly");
 }
 
 #[test]
@@ -124,17 +176,17 @@ fn any_change_after_the_approval_stops_the_signing() {
     // AC-2: a byte, a new file, a missing file, the verdict.
     type Change = fn(&Path);
     let changes: [(&str, Change); 4] = [
-        ("byte", |p| std::fs::write(p.join("fid-1.4.0-ubuntu.deb"), "unsigned ubuntu.deB\n").unwrap()),
+        ("byte", |p| std::fs::write(p.join("metrologymaven-fid-1.4.0-windows-x86_64.msi"), "x").unwrap()),
         ("new", |p| std::fs::write(p.join("more.zip"), "x").unwrap()),
-        ("gone", |p| std::fs::remove_file(p.join("fid-1.4.0-ubuntu.deb.spdx.json")).unwrap()),
+        ("gone", |p| std::fs::remove_file(p.join("metrologymaven-fid-1.4.0-ubuntu-x86_64.deb")).unwrap()),
         ("gates", |p| std::fs::write(p.join("release-gates.json"), "{}").unwrap()),
     ];
     for (name, change) in changes {
         let t = Temp::new(name);
         change(&t.0.join("ok/presign"));
-        t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-DIGEST-MISMATCH");
-        // The key is not needed to find that out.
-        t.refused(&t.sign("ok", "", "release", true), 1, "SIGN-DIGEST-MISMATCH");
+        starts(code(t.release("ok")), "SIGN-DIGEST-MISMATCH");
+        let o = t.cli(&["--key-env", "TEST_KEY"], None);
+        t.refused(&o, 1, "SIGN-DIGEST-MISMATCH");
     }
 }
 
@@ -142,60 +194,199 @@ fn any_change_after_the_approval_stops_the_signing() {
 fn nothing_is_signed_without_a_complete_approval() {
     // AC-3
     let t = Temp::new("approval");
-    t.refused(&t.sign("ok", "release", "release", false), 1, "SIGN-NO-APPROVAL");
-    std::fs::remove_file(t.0.join("approval.json")).unwrap();
-    t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-NO-APPROVAL");
-    for (from, to) in [
-        ("\"a-person\"", "\"\""),
-        ("\"a-person\"", "\"helper[bot]\""),
-        ("\"2026-12-01T09:00:00Z\"", "\"yesterday\""),
-        ("\"run_id\"", "\"run\""),
-        ("\"v1.4.0\"", "\"1.4\""),
+    let none = t.request("ok", KeyClass::Release, "release", "release", None, Some("4711"));
+    starts(code(none), "SIGN-NO-APPROVAL");
+    let gone = t.0.join("gone.json");
+    starts(
+        code(t.request("ok", KeyClass::Release, "release", "release", Some(&gone), Some("4711"))),
+        "SIGN-NO-APPROVAL",
+    );
+    for (from, to, want) in [
+        ("\"a-person\"", "\"\"", "SIGN-NO-APPROVAL"),
+        ("\"a-person\"", "\"helper[bot]\"", "SIGN-NO-APPROVAL"),
+        ("\"2026-12-01T09:00:00Z\"", "\"yesterday\"", "SIGN-NO-APPROVAL"),
+        ("\"run_id\"", "\"run\"", "SIGN-NO-APPROVAL"),
+        ("\"started_by\"", "\"by\"", "SIGN-NO-APPROVAL"),
+        ("\"v1.4.0\"", "\"1.4\"", "SIGN-NO-APPROVAL"),
+        // The one who started the release may not approve it, however the name is written.
+        ("\"a-person\"", "\"B-Person\"", "SIGN-SELF-APPROVAL"),
     ] {
-        std::fs::copy(fixtures().join("approval.json"), t.0.join("approval.json")).unwrap();
-        t.edit("approval.json", from, to);
-        t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-NO-APPROVAL");
+        std::fs::copy(fixtures().join("ok-approval.json"), t.0.join("ok-approval.json")).unwrap();
+        t.edit("ok-approval.json", from, to);
+        starts(code(t.release("ok")), want);
     }
 }
 
-/// Approves what is in `ok/presign` now.
-fn approve_again(t: &Temp, tag: &str) {
-    let old = fid_xtask::rel::sign::presign_digest(&fixtures().join("ok/presign")).unwrap();
-    let new = fid_xtask::rel::sign::presign_digest(&t.0.join("ok/presign")).unwrap();
-    t.edit("approval.json", &old, &new);
-    t.edit("approval.json", "v1.4.0", tag);
+#[test]
+fn an_approval_is_good_for_its_own_run_only() {
+    let t = Temp::new("run");
+    let approval = t.0.join("ok-approval.json");
+    for run in [None, Some("4712"), Some("")] {
+        starts(
+            code(t.request("ok", KeyClass::Release, "release", "release", Some(&approval), run)),
+            "SIGN-NO-APPROVAL it was given in run 4711",
+        );
+    }
+}
+
+/// Approves what is in `<set>/presign` now.
+fn approve_again(t: &Temp, set: &str) {
+    let old = presign_digest(&fixtures().join(set).join("presign")).unwrap();
+    let new = presign_digest(&t.0.join(set).join("presign")).unwrap();
+    std::fs::copy(fixtures().join(format!("{set}-approval.json")), t.0.join(format!("{set}-approval.json"))).unwrap();
+    t.edit(&format!("{set}-approval.json"), &old, &new);
 }
 
 #[test]
-fn a_blocked_release_or_one_of_another_tag_is_not_signed() {
-    let t = Temp::new("block");
-    t.edit("ok/presign/release-gates.json", "\"pass\"", "\"block\"");
-    approve_again(&t, "v1.4.0");
-    t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-GATES");
-    let t = Temp::new("tag");
-    approve_again(&t, "v1.5.0");
-    t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-GATES");
-    t.edit("ok/presign/release-gates.json", "v1.4.0", "v1.5.0");
-    std::fs::copy(fixtures().join("approval.json"), t.0.join("approval.json")).unwrap();
-    approve_again(&t, "v1.5.0");
-    t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-RELEASE-MISMATCH");
+fn only_what_the_gates_passed_is_signed() {
+    let gates = "ok/presign/release-gates.json";
+    for (from, to, want) in [
+        ("\"pass\"", "\"block\"", "SIGN-GATES"),
+        ("\"v1.4.0\"", "\"v1.5.0\"", "SIGN-GATES"),
+        ("\"channel\":\"stable\"", "\"channel\":\"none\"", "SIGN-GATES"),
+        // v1.4.0 is no beta. It can be an LTS release, but these statements are of a stable one.
+        ("\"channel\":\"stable\"", "\"channel\":\"beta\"", "SIGN-GATES"),
+        ("\"channel\":\"stable\"", "\"channel\":\"lts\"", "SIGN-RELEASE-MISMATCH"),
+    ] {
+        let t = Temp::new("gates");
+        t.edit(gates, from, to);
+        approve_again(&t, "ok");
+        starts(code(t.release("ok")), want);
+    }
+    // Another release, approved and passed: these statements are not its own.
+    let t = Temp::new("other");
+    t.edit(gates, "v1.4.0", "v1.5.0");
+    approve_again(&t, "ok");
+    t.edit("ok-approval.json", "v1.4.0", "v1.5.0");
+    starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
+}
+
+#[test]
+fn only_the_approved_files_are_signed() {
+    let deb = "metrologymaven-fid-1.4.0-ubuntu-x86_64.deb";
+    let sha = |bytes: &[u8]| fid_canon::digest_bytes(bytes).to_string().replace("sha256:", "");
+    let old = sha(&std::fs::read(fixtures().join("ok/presign").join(deb)).unwrap());
+    let everywhere = ["SHA256SUMS", "sums-statement.json", "release-manifest.json", "feeds/stable.json"];
+    let put = |t: &Temp, file: &str| t.edit(&format!("ok/statements/{file}"), &old, &sha(b"other"));
+
+    // No system signs a .deb, so another one was not approved, even where all statements agree.
+    let t = Temp::new("deb");
+    everywhere.iter().for_each(|f| put(&t, f));
+    starts(code(t.release("ok")), &format!("SIGN-RELEASE-MISMATCH {deb} is not the file that was approved"));
+    // The statements have to agree with each other.
+    for file in everywhere {
+        let t = Temp::new("one");
+        put(&t, file);
+        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
+    }
+    // A file that nobody approved, and an approved one that is not there.
+    for (more, want) in [(true, "SIGN-RELEASE-MISMATCH"), (false, "SIGN-RELEASE-MISMATCH")] {
+        let t = Temp::new("files");
+        let presign = t.0.join("ok/presign");
+        if more {
+            std::fs::remove_file(presign.join(deb)).unwrap();
+        } else {
+            std::fs::write(presign.join("more.deb"), "x").unwrap();
+        }
+        approve_again(&t, "ok");
+        starts(code(t.release("ok")), want);
+    }
+}
+
+#[test]
+fn a_feed_is_the_one_of_the_approved_release() {
+    // The feed of another version, channel, address or key.
+    for (from, to, want) in [
+        ("\"version\":\"1.4.0\"", "\"version\":\"1.3.0\"", "SIGN-RELEASE-MISMATCH"),
+        ("https://releases.example/", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
+        ("https://metrologymaven.example/download", "https://evil.example/", "SIGN-RELEASE-MISMATCH"),
+        ("\"signing_key\":\"release\"", "\"signing_key\":\"nightly\"", "SIGN-KEY-CLASS"),
+    ] {
+        let t = Temp::new("feed");
+        t.edit("ok/statements/feeds/stable.json", from, to);
+        starts(code(t.release("ok")), want);
+    }
+    let t = Temp::new("two");
+    let feeds = |set: &str| t.0.join(set).join("statements/feeds");
+    std::fs::copy(feeds("lts").join("lts.json"), feeds("ok").join("lts.json")).unwrap();
+    starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH feeds/lts.json");
+    // The other lines of an LTS feed stay as they were approved.
+    let t = Temp::new("lts");
+    t.edit("lts/statements/feeds/lts.json", "1.0.9", "1.0.8");
+    starts(code(t.release("lts")), "SIGN-RELEASE-MISMATCH");
+    let t = Temp::new("previous");
+    std::fs::remove_file(t.0.join("lts/presign/previous-feed.json")).unwrap();
+    approve_again(&t, "lts");
+    starts(code(t.release("lts")), "SIGN-RELEASE-MISMATCH");
 }
 
 #[test]
 fn a_key_signs_only_payloads_of_its_class() {
-    // AC-4: release payloads with the nightly key, all of them and one feed among nightly ones.
     let t = Temp::new("class");
-    t.refused(&t.sign("ok", "nightly", "nightly", false), 1, "SIGN-KEY-CLASS");
-    t.refused(&t.sign("ok", "nightly", "nightly", true), 1, "SIGN-KEY-CLASS");
+    use KeyClass::{Nightly, Release};
+    // AC-4: what the caller says does not fit the payload.
+    starts(code(t.sign_as("ok", Nightly, "nightly", "nightly")), "SIGN-KEY-CLASS");
+    let nobody = t.request("ok", Nightly, "nightly", "nightly", None, None);
+    starts(code(nobody), "SIGN-KEY-CLASS");
     let feeds = |set: &str, name: &str| t.0.join(set).join("statements/feeds").join(name);
     std::fs::copy(feeds("ok", "stable.json"), feeds("nightly", "stable.json")).unwrap();
-    t.refused(&t.sign("nightly", "nightly", "nightly", false), 1, "SIGN-KEY-CLASS feeds/stable.json");
-    std::fs::copy(feeds("nightly", "nightly.json"), feeds("ok", "nightly.json")).unwrap();
-    t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-KEY-CLASS feeds/nightly.json");
-    // A feed under the name of another channel.
-    std::fs::copy(feeds("ok", "stable.json"), feeds("nightly", "nightly.json")).unwrap();
+    starts(code(t.sign_as("nightly", Nightly, "nightly", "nightly")), "SIGN-KEY-CLASS feeds/stable.json");
     std::fs::remove_file(feeds("nightly", "stable.json")).unwrap();
-    t.refused(&t.sign("nightly", "nightly", "nightly", false), 2, "SIGN-INPUT feeds/nightly.json");
+    // It fits, but the key is not what the caller says.
+    starts(code(t.sign_as("nightly", Nightly, "release", "release")), "SIGN-KEY-CLASS");
+    starts(code(t.sign_as("ok", Release, "nightly", "nightly")), "SIGN-KEY-CLASS");
+    starts(code(t.sign_as("ok", Release, "release", "packaging")), "SIGN-KEY-CLASS");
+    // A key that is retired or not listed.
+    let approval = t.0.join("ok-approval.json");
+    let with = |rows: &[KeyRow], allow_test_keys: bool| {
+        code(sign(&Request {
+            approval: Some(&approval),
+            run_id: Some("4711"),
+            inputs: &t.0.join("ok"),
+            class: Release,
+            key: &|| Ok(Key::from_pem(&pem("release")).unwrap()),
+            published: Published { rows, allow_test_keys },
+        }))
+    };
+    let listed = row("release", "release");
+    assert_eq!(with(std::slice::from_ref(&listed), true), "signed");
+    starts(with(&[], true), "SIGN-KEY-UNAVAILABLE KEYS.md has no active key");
+    starts(with(&[KeyRow { status: "retired".into(), ..listed.clone() }], true), "SIGN-KEY-UNAVAILABLE");
+    starts(with(&[listed], false), "SIGN-KEY-UNAVAILABLE");
+}
+
+#[test]
+fn the_command_line_never_takes_a_test_key() {
+    let t = Temp::new("testkey");
+    let o = t.cli(&["--key-env", "TEST_KEY"], Some(&pem("release")));
+    t.refused(&o, 1, "SIGN-KEY-UNAVAILABLE");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("test key"));
+    // Nor does the list of the project's keys, where the check is on the public half.
+    std::fs::write(
+        t.0.join("KEYS.md"),
+        format!("{TABLE}\n| `k.pem` | release | {} | 2026-01-01 | 2099-01-01 | active |\n", TEST_KEYS[0]),
+    )
+    .unwrap();
+    let public = "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n";
+    std::fs::write(t.0.join("keys/k.pem"), public).unwrap();
+    let found = check(&t.0.join("keys"), &t.0.join("KEYS.md"), "2026-12-22").unwrap_err();
+    assert_eq!(found, [KeysError::TestKey("k.pem".into())]);
+    t.refused(&t.cli(&["--key-env", "TEST_KEY"], Some(&pem("release"))), 2, "SIGN-INPUT KEYS-TEST-KEY");
+}
+
+#[test]
+fn every_private_key_in_the_fixtures_is_a_known_test_key() {
+    let root = fixtures().join("../..");
+    let mut seen = 0;
+    for file in files(&root).iter().filter(|f| f.extension().is_some_and(|e| e == "pem")) {
+        let text = std::fs::read_to_string(root.join(file)).unwrap();
+        if let Ok(key) = Key::from_pem(&text) {
+            let fingerprint = fid_sign_core::Signer::public_key(&key).fingerprint().to_string();
+            assert!(TEST_KEYS.contains(&fingerprint.as_str()), "{}", file.display());
+            seen += 1;
+        }
+    }
+    assert!(seen >= 3, "{seen}");
 }
 
 #[test]
@@ -203,42 +394,41 @@ fn statements_that_disagree_are_not_signed() {
     for (file, from, to) in [
         ("sums-statement.json", "\"release\":\"1.4.0\"", "\"release\":\"1.4.1\""),
         ("evidence-statement.json", "\"release\":\"1.4.0\"", "\"release\":\"1.4.1\""),
+        ("evidence-statement.json", "\"channel\":\"stable\"", "\"channel\":\"lts\""),
+        ("evidence-statement.json", "\"commit\":\"c", "\"commit\":\"d"),
         ("release-manifest.json", "\"version\":\"1.4.0\"", "\"version\":\"1.4.1\""),
         ("release-manifest.json", "\"channel\":\"stable\"", "\"channel\":\"beta\""),
         ("SHA256SUMS", ".msi\n", ".msi \n"),
     ] {
         let t = Temp::new("disagree");
         t.edit(&format!("ok/statements/{file}"), from, to);
-        t.refused(&t.sign("ok", "release", "release", true), 1, "SIGN-RELEASE-MISMATCH");
+        starts(code(t.release("ok")), "SIGN-RELEASE-MISMATCH");
     }
     for file in ["evidence-statement.json", "SHA256SUMS", "feeds/stable.json"] {
         let t = Temp::new("missing");
         std::fs::remove_file(t.0.join("ok/statements").join(file)).unwrap();
-        let _ = std::fs::remove_file(t.0.join("ok/statements/feeds/lts.json"));
-        t.refused(&t.sign("ok", "release", "release", true), 2, "SIGN-INPUT");
+        starts(code(t.release("ok")), "SIGN-INPUT");
     }
 }
 
 #[test]
-fn a_key_that_is_not_there_or_not_one_is_named_but_never_shown() {
+fn a_key_that_is_not_there_or_not_one_is_never_shown() {
     let t = Temp::new("key");
-    t.refused(&t.sign("ok", "", "release", true), 1, "SIGN-KEY-UNAVAILABLE TEST_KEY: the variable is not set");
-    let mut c = Command::new(env!("CARGO_BIN_EXE_fid-xtask"));
-    c.args(["rel", "sign", "--approval", "approval.json", "--inputs", "ok", "--out", "out"]).current_dir(&t.0);
-    for bad in ["hunter2", "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n"] {
-        c.env("TEST_KEY", bad);
-        let o = Command::new(c.get_program())
-            .args(c.get_args())
-            .args(["--key-env", "TEST_KEY"])
-            .env("TEST_KEY", bad)
-            .current_dir(&t.0)
-            .output()
-            .unwrap();
+    t.refused(&t.cli(&["--key-env", "TEST_KEY"], None), 1, "SIGN-KEY-UNAVAILABLE TEST_KEY: the variable is not set");
+    let secret = "MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v";
+    let wrapped = format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----\n");
+    for (name, value) in [
+        ("TEST_KEY", secret),
+        ("TEST_KEY", &wrapped),
+        // The key where the name of its variable should be.
+        (secret, ""),
+        (&wrapped, ""),
+    ] {
+        let o = t.cli(&["--key-env", name], Some(value));
         t.refused(&o, 1, "SIGN-KEY-UNAVAILABLE");
-        assert!(!String::from_utf8_lossy(&o.stderr).contains("hunter2"));
+        assert!(!String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).contains(secret));
     }
-    let o = c.args(["--pkcs11", "pkcs11:token=x"]).output().unwrap();
-    t.refused(&o, 1, "SIGN-KEY-UNAVAILABLE");
+    t.refused(&t.cli(&["--pkcs11", "pkcs11:token=x"], None), 1, "SIGN-KEY-UNAVAILABLE");
 }
 
 #[test]
@@ -246,8 +436,7 @@ fn an_output_folder_with_files_is_refused() {
     let t = Temp::new("full");
     std::fs::create_dir(t.0.join("out")).unwrap();
     std::fs::write(t.0.join("out/old"), "x").unwrap();
-    let o = t.sign("ok", "release", "release", true);
-    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(t.cli(&["--key-env", "TEST_KEY"], None).status.code(), Some(2));
     assert_eq!(files(&t.0.join("out")), [PathBuf::from("old")]);
 }
 
@@ -335,16 +524,22 @@ fn a_bot_among_the_approvers_is_found() {
 #[test]
 fn the_approval_record_is_the_one_the_signing_asks_for() {
     // REQ-003
-    let expected = std::fs::read(fixtures().join("approval.json")).unwrap();
-    let digest = fid_xtask::rel::sign::presign_digest(&fixtures().join("ok/presign")).unwrap();
-    let what = Approved { tag: "v1.4.0", presign_digest: &digest, run_id: "4711", at: "2026-12-01T09:00:00Z" };
+    let expected = std::fs::read(fixtures().join("ok-approval.json")).unwrap();
+    let digest = presign_digest(&fixtures().join("ok/presign")).unwrap();
+    let what = Approved {
+        tag: "v1.4.0",
+        presign_digest: &digest,
+        run_id: "4711",
+        started_by: "b-person",
+        at: "2026-12-01T09:00:00Z",
+    };
     let row = |state: &str, environment: &str, login: &str, kind: &str| {
         format!(
             r#"{{"state":"{state}","comment":"","environments":[{{"name":"{environment}"}}],"user":{{"login":"{login}","type":"{kind}"}}}}"#
         )
     };
     let good = row("approved", "release-signing", "a-person", "User");
-    let other = row("rejected", "docs", "b-person", "User");
+    let other = row("rejected", "docs", "c-person", "User");
     assert_eq!(approval_record(format!("[{other},{good}]").as_bytes(), what).unwrap(), expected);
     for bad in [
         "[]".to_string(),
@@ -360,6 +555,8 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
         Approved { tag: "1.4.0", ..what },
         Approved { presign_digest: "sha256:00", ..what },
         Approved { run_id: "", ..what },
+        Approved { started_by: "", ..what },
+        Approved { started_by: "A-Person", ..what },
         Approved { at: "now", ..what },
     ] {
         assert!(approval_record(list.as_bytes(), wrong).is_err(), "{wrong:?}");

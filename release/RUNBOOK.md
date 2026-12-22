@@ -368,7 +368,9 @@ the next step).
 - Status: planned
 
 `cargo xtask rel sign` signs them (spec node ECO.REL.SIGN.CUSTODY): releases with the release key
-after sign-approval, nightly builds with the separate nightly key. Planned: the job, the keys and the
+after sign-approval, nightly builds with the separate nightly key. It needs the channel feed, so the job has
+to run `rel feed` first; the step `feeds` then only publishes it. It does not sign update bundles
+(PLAT.DEPLOY.UPDATE) or key transitions, and takes no hardware token. Planned: the job, the keys and the
 protected environment `release-signing` that alone holds the release key.
 
 ### 25. `publish`: Publish the artefacts to the enabled venues

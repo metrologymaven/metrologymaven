@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Fixtures of ECO.REL.SIGN.CUSTODY (CC-BY-4.0 project data) and an independent reference.
 
-Writes a release that was approved (ok/, approval.json), a nightly build (nightly/), and the envelopes
-and OpenSSH signatures `rel sign` has to make of them. All signatures are computed here, with the
+Writes a release that was approved (ok/, ok-approval.json), an LTS release (lts/, lts-approval.json), a
+nightly build (nightly/), and the envelopes, OpenSSH signatures and records `rel sign` has to make of them. All signatures are computed here, with the
 Ed25519 and PAE code of fixtures/dsse/make_fixtures.py (Python only, checked against RFC 8032).
 
 TEST KEYS, NEVER TRUST: release-NEVER-TRUST.pem and nightly-NEVER-TRUST.pem are the published seeds of
@@ -44,10 +44,8 @@ def pem(seed):
 
 
 def envelope(kind, payload, seed):
-    public = dsse.ed_public(seed)
-    keyid = sha(bytes.fromhex("302a300506032b6570032100") + public)
     sig = dsse.ed_sign(seed, dsse.pae(kind.encode(), payload))
-    signatures = [{"keyid": keyid, "sig": base64.b64encode(sig).decode()}]
+    signatures = [{"keyid": keyid(seed), "sig": base64.b64encode(sig).decode()}]
     return canon({"payload": base64.b64encode(payload).decode(), "payloadType": kind, "signatures": signatures})
 
 
@@ -76,35 +74,76 @@ def sums(artefacts, version):
     return {"SHA256SUMS": text, "sums-statement.json": canon({"artefacts": rows, "release": version})}
 
 
-def build():
-    out = {}
-    presign = {f"fid-1.4.0-{n}": f"unsigned {n}\n".encode() for n in ("windows.zip", "ubuntu.deb", "ubuntu.deb.spdx.json")}
-    presign["release-gates.json"] = canon(
-        {"channel": "stable", "disabled_venues": [], "gates": [], "pre_tag": False, "release": "v1.4.0",
+def approval(presign, tag):
+    digest = "sha256:" + sha(canon([{"name": n, "sha256": "sha256:" + sha(b)} for n, b in sorted(presign.items())]))
+    record = {"approved_at": "2026-12-01T09:00:00Z", "approver": "a-person", "presign_digest": digest}
+    return canon({**record, "run_id": "4711", "started_by": "b-person", "tag": tag}), digest
+
+
+def gates(channel, tag):
+    return canon(
+        {"channel": channel, "disabled_venues": [], "gates": [], "pre_tag": False, "release": tag,
          "schema": "release-gates/1", "stage": "approval", "verdict": "pass"}
     )
-    digest = "sha256:" + sha(canon([{"name": n, "sha256": "sha256:" + sha(b)} for n, b in sorted(presign.items())]))
-    out["approval.json"] = canon(
-        {"approved_at": "2026-12-01T09:00:00Z", "approver": "a-person", "presign_digest": digest, "run_id": "4711", "tag": "v1.4.0"}
-    )
-    evidence = {"channel": "stable", "commit": COMMIT, "members": [], "release": "1.4.0", "schema": "qual-evidence-statement/1"}
+
+
+def evidence(channel, version):
+    return canon({"channel": channel, "commit": COMMIT, "members": [], "release": version, "schema": "qual-evidence-statement/1"})
+
+
+def record(keyid, digest, tag, changed):
+    rows = [{"name": n, "approved_sha256": sha(a), "sha256": sha(b)} for n, a, b in changed]
+    return canon({"changed_by_signing": rows, "keyid": keyid, "presign_digest": digest, "run_id": "4711", "tag": tag})
+
+
+def keyid(seed):
+    return sha(bytes.fromhex("302a300506032b6570032100") + dsse.ed_public(seed))
+
+
+def build():
+    out = {}
+    read = lambda name: (CHANNEL / name).read_bytes()  # noqa: E731
     artefacts = {p.name: p.read_bytes() for p in sorted((CHANNEL / "artefacts").iterdir())}
+    # The systems sign the Windows files and the .rpm, so those had other bytes when they were approved.
+    signed = [n for n in artefacts if "windows" in n or n.endswith(".rpm")]
+    presign = {n: b"unsigned " + b if n in signed else b for n, b in artefacts.items()}
+    presign["release-gates.json"] = gates("stable", "v1.4.0")
+    out["ok-approval.json"], digest = approval(presign, "v1.4.0")
+    summed = {n: b for n, b in artefacts.items() if not n.endswith(".spdx.json")}
     stable = {
-        **sums(artefacts, "1.4.0"),
-        "release-manifest.json": (CHANNEL / "expected-manifest.json").read_bytes(),
-        "evidence-statement.json": canon(evidence),
-        "feeds/stable.json": (CHANNEL / "expected-stable.json").read_bytes(),
-        "feeds/lts.json": (CHANNEL / "expected-lts.json").read_bytes(),
+        **sums(summed, "1.4.0"),
+        "release-manifest.json": read("expected-manifest.json"),
+        "evidence-statement.json": evidence("stable", "1.4.0"),
+        "feeds/stable.json": read("expected-stable.json"),
     }
-    manifest = (CHANNEL / "manifest-nightly.json").read_bytes()
+    out["expected-ok/signing-record.json"] = record(
+        keyid(KEYS["release"]), digest, "v1.4.0", [(n, presign[n], artefacts[n]) for n in sorted(signed)]
+    )
+
+    # An LTS release whose feed keeps the line of an older one.
+    feed = json.loads(read("expected-lts.json"))
+    older = json.loads(json.dumps(feed["lines"][0]).replace("1.2.4", "1.0.9").replace('"1.2"', '"1.0"'))
+    previous = canon({**feed, "lines": [older], "sequence": feed["sequence"] - 1})
+    lts_presign = {"previous-feed.json": previous, "release-gates.json": gates("lts", "v1.2.4")}
+    out["lts-approval.json"], lts_digest = approval(lts_presign, "v1.2.4")
+    lts = {
+        **sums({}, "1.2.4"),
+        "release-manifest.json": read("manifest-lts.json"),
+        "evidence-statement.json": evidence("lts", "1.2.4"),
+        "feeds/lts.json": canon({**feed, "lines": [older, *feed["lines"]]}),
+    }
+    out["expected-lts/signing-record.json"] = record(keyid(KEYS["release"]), lts_digest, "v1.2.4", [])
+
+    manifest = read("manifest-nightly.json")
     nightly = {
-        **sums({"fid-nightly.zip": b"signed zip\n"}, json.loads(manifest)["version"]),
+        **sums({}, json.loads(manifest)["version"]),
         "release-manifest.json": manifest,
-        "feeds/nightly.json": (CHANNEL / "expected-nightly.json").read_bytes(),
+        "feeds/nightly.json": read("expected-nightly.json"),
     }
     out |= {f"ok/presign/{n}": b for n, b in presign.items()}
+    out |= {f"lts/presign/{n}": b for n, b in lts_presign.items()}
     kinds = {"sums-statement": "release-sums", "release-manifest": "release-manifest", "evidence-statement": "release-evidence"}
-    for folder, key, files in (("ok", "release", stable), ("nightly", "nightly", nightly)):
+    for folder, key, files in (("ok", "release", stable), ("lts", "release", lts), ("nightly", "nightly", nightly)):
         seed = KEYS[key]
         for name, b in files.items():
             out[f"{folder}/statements/{name}"] = b
