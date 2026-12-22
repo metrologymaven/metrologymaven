@@ -215,11 +215,18 @@ fn lifecycle_on(kind: PortKind) {
         assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("no_such_command", name)));
     }
     for (command, answer) in catalog {
-        assert_eq!(detail(&answer, "bus_reason").as_deref(), Some("outside_root"), "{command}: {answer:?}");
+        let (code, message) = error_of(answer);
+        let name = command.trim_end_matches("@1");
+        assert_eq!((code, message), (ErrorCode::NotFound, unknown.replace("project.no_such_command", name)));
     }
     assert_eq!(detail(&opened, "bus_reason").as_deref(), Some("agent_write_forbidden"), "{opened:?}");
-    let message = error_of(opened).1;
-    assert!(message.contains("import root"), "{message}");
+    let refused = error_of(opened);
+    assert!(refused.1.contains("import root"), "{}", refused.1);
+    // The answer does not tell what is in the folder.
+    for source in ["root:work/missing", "root:work/missing/p", "root:work/p/format", "root:work/p/blobs"] {
+        let params = CValue::Obj([("source".to_string(), CValue::Str(source.to_owned()))].into());
+        assert_eq!(error_of(send(&mut free, "project.open_project@1", params)), refused, "{source}");
+    }
     let raw = CValue::Obj([("source".to_string(), CValue::Str(work.join("p").display().to_string()))].into());
     let refused = send(&mut free, "project.open_project@1", raw);
     assert_eq!(detail(&refused, "bus_reason").as_deref(), Some("raw_path_refused"), "{refused:?}");
@@ -285,12 +292,8 @@ fn a_session_of_the_control_channel_is_an_agent() {
     }
     let open = call(&mut port, "project.open_project@1", r#"{"source":"root:work/p"}"#);
     assert_eq!(open, "policy/agent_write_forbidden");
-    // The read reaches the handler, which refuses it. The four writes are refused before it, because
-    // this session has no client name to write a branch for.
     for (command, params) in CATALOG {
-        let read = command == "stats.query_results@1";
-        let refused = if read { "policy/outside_root" } else { "policy/agent_write_forbidden" };
-        assert_eq!(call(&mut port, command, params), refused, "{command}");
+        assert_eq!(call(&mut port, command, params), "not_found/unknown_command", "{command}");
     }
     // The project stays open here, and SQLite notes in its shared memory where a reader is.
     let mut changed = changed(&before, &contents(&base));

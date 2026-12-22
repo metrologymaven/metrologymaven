@@ -144,11 +144,11 @@ fn a_project_open_for_reading_is_not_written() {
     create(&mut session(&base, PortKind::Cli, "export", None), "root:work/p", "Housing");
     let before = journal_headers(&base.join("p"));
     let mut free = session(&base, PortKind::Mcp, "import", None);
-    // A read beside a writer leaves SQLite's own files, and without writing the database cannot be
-    // read past them (CORE.STO.LAYOUT REQ-011).
-    let refused = send(&mut free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
-    assert_eq!(refusal(&refused).0, ErrorCode::PreconditionFailed, "{refused:?}");
-    // What a writer leaves can be read from an import root.
+    // Reading the journal left SQLite's own files, the log of them empty: the project opens past them,
+    // as it does after a writer (CORE.STO.LAYOUT REQ-011).
+    assert_eq!(std::fs::metadata(base.join("p/project.db-wal")).unwrap().len(), 0);
+    let opened = send(&mut free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
+    assert_eq!(opened.outcome, Outcome::Computed, "{opened:?}");
     let mut t = session(&base, PortKind::Cli, "export", Some(("root:work/p", OpenMode::Write)));
     assert_eq!(send(&mut t, GROUP, obj(&[("name", s("a"))])).outcome, Outcome::Committed);
     drop(t);

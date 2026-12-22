@@ -490,3 +490,35 @@ fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
         assert!(!err.contains("alwayss") && !err.contains("view.other"), "{err}");
     }
 }
+
+/// LIFE AC-8 as a user meets it: a project that was written, read and closed is copied into an import
+/// folder and read there. Nothing in the folder changes, and nothing is written.
+#[test]
+fn a_used_project_opens_from_an_import_folder() {
+    let pc = Computer::new("import");
+    let (work, inbox) = (pc.base.join("work"), pc.base.join("in"));
+    pc.approve(&[("work", "export", &work), ("in", "import", &inbox)]);
+    let project = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(project, &["project", "create-part", "--label", "Bracket"]);
+    let (_, there) = pc.done(project, &["project", "list-elements"]);
+    assert!(work.join("p/project.db-wal").exists(), "the case of this test: a read left an empty log");
+    let copied = Command::new("cp").arg("-r").arg(work.join("p")).arg(&inbox).status().unwrap();
+    assert!(copied.success());
+    let files = || {
+        let listed = Command::new("sh")
+            .args(["-c", r#"cd "$0" && find . -type f -exec sha256sum {} + | sort -k2 && find . -type d | sort"#])
+            .arg(inbox.join("p"))
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    let before = files();
+    assert!(before.contains("project.db"));
+    let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:in/p"]);
+    let CValue::Obj(opened) = opened else { panic!("{opened:?}") };
+    assert_eq!(opened.get("read_only"), Some(&CValue::Bool(true)));
+    assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
+    pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
+    assert_eq!(files(), before);
+}

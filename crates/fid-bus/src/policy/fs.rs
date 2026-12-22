@@ -619,6 +619,9 @@ pub struct Roots {
     refused: Option<String>,
 }
 
+/// How many roots a refusal names.
+const MAX_NAMED_ROOTS: usize = 16;
+
 impl Roots {
     /// Reads the value of [`ROOTS_KEY`]: an array of `{id, kind, path, extensions?}`. The whole
     /// value is refused on any error: unknown field, malformed or duplicate ID, unknown kind, a
@@ -739,13 +742,31 @@ impl Roots {
         Ok(())
     }
 
-    /// The root with this ID, or the refusal of a handle that names it.
-    pub(crate) fn approved(&self, id: &RootId) -> Result<&Root, BusError> {
-        let root = self.get(id);
-        if root.is_none() {
-            self.check_usable()?;
+    /// The root with this ID, or the refusal of a handle that names it: it says which roots there are. Only
+    /// a caller known to be no agent (`caller`) also reads which one was asked for, and what the others
+    /// are for.
+    pub(crate) fn approved(&self, id: &RootId, caller: Option<PrincipalKind>) -> Result<&Root, BusError> {
+        if let Some(root) = self.get(id) {
+            return Ok(root);
         }
-        root.ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))
+        self.check_usable()?;
+        let agent = caller.is_none_or(|kind| kind == PrincipalKind::Agent);
+        let named = |r: &Root| if agent { r.id.to_string() } else { format!("{} ({})", r.id, r.kind.as_str()) };
+        let mut roots = self.iter().take(MAX_NAMED_ROOTS).map(named).collect::<Vec<_>>().join(", ");
+        match self.len() {
+            0 => roots = "none".to_owned(),
+            n if n > MAX_NAMED_ROOTS => roots.push_str(", ..."),
+            _ => {}
+        }
+        let asked = if agent { "the root".to_owned() } else { format!("the root `{id}`") };
+        Err(policy(PolicyReason::BadRoot, &format!("{asked} is not configured; approved roots: {roots}")))
+    }
+
+    /// Whether `value` is a handle that names an export root. Looks at nothing below the root, so a
+    /// refusal that depends on it says nothing about what is there.
+    pub fn names_export_root(&self, value: &str) -> bool {
+        let root = FileHandle::parse(value).ok().and_then(|h| self.get(&h.root));
+        root.is_some_and(|r| r.kind == RootKind::Export)
     }
 
     /// The root with this ID.
@@ -1355,7 +1376,8 @@ pub fn resolve(
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-    let mut path = resolve_handle(handle, access, &allowed, roots).inspect_err(|e| tell(roots, access, value, e))?;
+    let mut path =
+        resolve_handle(kind, handle, access, &allowed, roots).inspect_err(|e| tell(roots, access, value, e))?;
     path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
     Ok(path)
 }
@@ -1375,16 +1397,18 @@ fn tell(roots: &Roots, access: Access, value: &str, e: &BusError) {
 pub fn open_json_input(roots: &Roots, value: &str) -> Result<File, BusError> {
     let handle = FileHandle::parse(value)?;
     let json = Ext::new("json").ok_or_else(|| invariant("invalid JSON extension"))?;
-    resolve_handle(handle, Access::Read, &BTreeSet::from([json]), roots)?.open_read()
+    // Only the command line reads its input this way.
+    resolve_handle(PrincipalKind::Script, handle, Access::Read, &BTreeSet::from([json]), roots)?.open_read()
 }
 
 fn resolve_handle(
+    caller: PrincipalKind,
     handle: FileHandle,
     access: Access,
     allowed: &BTreeSet<Ext>,
     roots: &Roots,
 ) -> Result<ResolvedPath, BusError> {
-    let root = roots.approved(&handle.root)?;
+    let root = roots.approved(&handle.root, Some(caller))?;
     if root.kind != access.root_kind() {
         return Err(policy(PolicyReason::BadRoot, &format!("root {} is an {} root", root.id, root.kind.as_str())));
     }
@@ -2006,7 +2030,7 @@ fn resolve_folder_for(
         if handle.rel.segments().iter().any(|s| is_copy_name(s)) {
             return Err(bad_handle("the name is reserved for a copy in progress"));
         }
-        let root = roots.approved(&handle.root)?;
+        let root = roots.approved(&handle.root, Some(kind))?;
         match (folder_use, root.kind) {
             (FolderUse::Write, RootKind::Import) => {
                 return Err(policy(PolicyReason::BadRoot, &format!("root {} is an import root", root.id)))

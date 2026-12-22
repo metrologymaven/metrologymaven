@@ -901,10 +901,11 @@ fn a_failed_creation_leaves_nothing() {
     let mut user = User::new("fault", 901);
     let work = user.env.work_dir.clone();
     type Cause = (fn() -> StoreError, &'static str);
-    let causes: [Cause; 3] = [
+    let causes: [Cause; 4] = [
         (|| StoreError::Io(std::io::ErrorKind::StorageFull.into()), "internal/storage"),
         (|| StoreError::Io(std::io::ErrorKind::ReadOnlyFilesystem.into()), "precondition/false"),
         (|| StoreError::NetworkFsUnsupported, "precondition/false"),
+        (|| StoreError::RenameUnsupported, "precondition/false"),
     ];
     for step in [TempLocked, Opened, Finished, Closed, Synced, BeforeRename, Renamed, IdentityChecked] {
         for (cause, expected) in causes {
@@ -997,4 +998,31 @@ fn labels_are_counted_in_characters() {
         assert_eq!(code(&user.create("root:work/b", bad).err().unwrap()), "validation/label", "{bad:?}");
     }
     assert_eq!(names(&user.env.work_dir), ["a"]);
+}
+
+/// If a creation or a save-as fails with its folder in place and the folder cannot be taken back,
+/// the error says that it is still there.
+#[test]
+fn a_folder_that_cannot_be_taken_back_is_named() {
+    let mut user = User::new("remains", 906);
+    let source = user.create("root:work/h", "H").unwrap();
+    let fault = |s| {
+        let failing = matches!(s, CopyStep::Renamed | CopyStep::TakingBack);
+        failing.then(|| StoreError::Io(std::io::Error::other(format!("no {s:?}"))))
+    };
+    set_copy_fault(Some(Box::new(fault)));
+    let saved = user.save(&source, "root:exports/copy").unwrap_err();
+    let made = user.create("root:work/new", "New").err().unwrap();
+    set_copy_fault(None);
+    for (e, folder) in [(&saved, user.env.exports_dir.join("copy")), (&made, user.env.work_dir.join("new"))] {
+        assert_eq!(code(e), "internal/storage");
+        let said = e.detail().as_untrusted_str();
+        for part in ["copy_remains", "at the target", "no Renamed", "no TakingBack"] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert!(folder.join("format").exists());
+    }
+    assert!(saved.detail().as_untrusted_str().contains("root:exports/copy is a complete copy"), "{saved}");
+    assert!(read_store_identity(source.store()).unwrap().saved_as.is_empty());
+    close_project(source).unwrap();
 }
