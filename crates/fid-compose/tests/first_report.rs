@@ -268,7 +268,12 @@ fn rows_that_were_not_imported_are_named() {
         let results = shown.find("25.012").unwrap();
         assert!(shown.find("--fail--").unwrap() < results, "{format}: {shown}");
         if ["PDF", "HTML"].contains(&format) {
-            assert!(shown.contains("3 rows of the source files were not imported"), "{format}: {shown}");
+            assert!(
+                shown.contains(
+                    "3 rows were not imported and are missing here: C2 (file says NOK), C3, no name in the file"
+                ),
+                "{format}: {shown}"
+            );
         }
     }
 }
@@ -453,8 +458,8 @@ fn the_first_page_says_what_stands_out() {
         "Measured: the source file does not say when",
         "Imported: 20",
         "State of the project: 20",
-        "2 of 62 values are outside their limits.",
-        "This report does not decide whether a value conforms.",
+        "2 of 62 values are outside their limits: Z9, Z10 (file says OK).",
+        "60 values are inside their limits.",
         "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
         "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
     ] {
@@ -498,7 +503,7 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
         assert!(shown.contains("limits contradict each other"), "{format}: {shown}");
         assert!(shown.contains("8.001") && shown.contains("25.012"), "{format}: {shown}");
         if matches!(format, "PDF" | "HTML") {
-            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file, and the counts of outcomes leave it out.";
+            let why = "1 of 2 values has limits that contradict each other, so it is only in the tables of the source file and not counted as an outcome: C2.";
             assert!(shown.contains(why), "{format}: {shown}");
         }
     }
@@ -519,8 +524,8 @@ fn a_bad_part_without_limits_does_not_read_as_fine() {
         }
         if matches!(format, "PDF" | "HTML") {
             for fact in [
-                "1 of 3 values could be compared with limits; it is inside its limits. 2 values have no limits.",
-                "2 values another status than OK: \"Fehler\" for 1 value, \"n.i.O\" for 1 value.",
+                "2 of 3 values have no limits, and the source file gives them another status than OK: Bore (n.i.O), Slot (Fehler).",
+                "1 value is inside its limits.",
                 "Bore 8.4 mm 8.0 mm 0.4 mm none no limits in the file n.i.O",
             ] {
                 assert!(shown.contains(fact), "{format}: {fact}: {shown}");
@@ -606,8 +611,16 @@ fn a_deviation_summary_without_a_decision_is_one_sentence() {
             }
         }
         if matches!(format, "PDF" | "HTML") {
-            assert_eq!(shown.matches("No value was decided in this project").count(), 1, "{format}: {shown}");
-            assert!(shown.contains("Uncertainty: not evaluated."), "{format}: {shown}");
+            assert_eq!(
+                shown
+                    .matches(
+                        "Nothing was decided in this project, so this report cannot say which characteristics conform"
+                    )
+                    .count(),
+                1,
+                "{format}: {shown}"
+            );
+            assert!(shown.contains("Uncertainty was not evaluated, so this report"), "{format}: {shown}");
             assert!(!shown.contains("This page of the report is empty"), "{format}: {shown}");
         }
     }
@@ -654,7 +667,7 @@ fn a_scan_comparison_is_in_the_report() {
             "Mean deviation 0.0030 mm",
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
-            "This report does not decide whether a part conforms.",
+            "so this report does not decide whether a part conforms.",
             "Nobody has signed this project",
         ] {
             assert!(shown.contains(fact), "{fact}: {shown}");

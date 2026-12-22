@@ -18,8 +18,8 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_WHOLE: usize = 40;
 /// Most rows of a table above the results, so that both of them have room on the first page.
 const MAX_FIRST: usize = 20;
-/// Most words of the source files that a sentence repeats, and the longest that it repeats whole.
-const MAX_CLAIMS: usize = 5;
+/// Most names that a line of the first facts lists, and the longest text of a file that it repeats whole.
+const MAX_NAMES: usize = 5;
 const MAX_CLAIM: usize = 40;
 /// The words with which programs say that a value is in order, without dots and blanks. A person sees the
 /// values with any other word first: a word that is not known here can mean that a part is bad.
@@ -75,14 +75,6 @@ fn count(n: usize, one: &str) -> String {
         format!("1 {one}")
     } else {
         format!("{n} {one}s")
-    }
-}
-
-fn is(n: usize) -> &'static str {
-    if n == 1 {
-        "is"
-    } else {
-        "are"
     }
 }
 
@@ -178,7 +170,8 @@ fn said(text: &Option<String>) -> &str {
 /// Whether the file says something else than that the value is in order.
 fn not_ok(i: &Imported) -> bool {
     i.status.as_ref().is_some_and(|status| {
-        let word: String = status.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
+        let word: String =
+            status.chars().filter(|c| *c != '.' && !c.is_whitespace()).flat_map(char::to_uppercase).collect();
         !OK.contains(&word.as_str())
     })
 }
@@ -267,100 +260,134 @@ fn claim(status: &str) -> String {
     short
 }
 
-/// How many values are where. A value without limits to compare with is not said to be inside of them.
-fn places(all: &[Imported], said: Option<&str>) -> String {
-    let at = |places: &[Place]| all.iter().filter(|i| places.contains(&i.place)).count();
-    let (n, outside) = (all.len(), at(&[Place::Above, Place::Below]));
-    let compared = outside + at(&[Place::Inside]);
-    let of = count(n, "value");
-    let said = said.map(|said| format!(" ({said})")).unwrap_or_default();
-    match (compared, outside) {
-        (0, _) if n == 1 => "The only value could not be compared with limits.".to_owned(),
-        (0, _) => format!("None of {of} could be compared with limits."),
-        (_, 0) if n == 1 => "The only value is inside its limits.".to_owned(),
-        (_, 0) if compared == n => format!("None of {of} is outside its limits."),
-        (1, 0) => format!("1 of {of} could be compared with limits; it is inside its limits."),
-        (_, 0) => format!("{compared} of {of} could be compared with limits; they are inside their limits."),
-        _ => {
-            let its = if outside == 1 { "its" } else { "their" };
-            let are = format!("{} outside {its} limits{said}", is(outside));
-            if compared == n {
-                format!("{outside} of {of} {are}.")
-            } else if compared == outside {
-                let it = if outside == 1 { "it" } else { "they" };
-                format!("{compared} of {of} could be compared with limits; {it} {are}.")
-            } else {
-                format!("{compared} of {of} could be compared with limits; {outside} of them {are}.")
-            }
+/// The names of `rows` in their order, each with its note. Rows of the same name are one. `all` is how many
+/// rows there are, if `rows` has only the first ones.
+fn names<'a>(rows: impl Iterator<Item = (Option<&'a str>, Option<String>)>, all: usize) -> String {
+    let mut found: Vec<(Option<&str>, usize, BTreeSet<String>)> = vec![];
+    for (name, note) in rows {
+        let at = found.iter().position(|(n, ..)| *n == name).unwrap_or(found.len());
+        if at == found.len() {
+            found.push((name, 0, BTreeSet::new()));
         }
+        if let Some((_, times, notes)) = found.get_mut(at) {
+            *times += 1;
+            notes.extend(note);
+        }
+    }
+    let mut listed = 0;
+    let mut names: Vec<String> = vec![];
+    for (name, times, notes) in found.into_iter().take(MAX_NAMES) {
+        listed += times;
+        let times = (times > 1).then(|| format!("{times} values"));
+        let notes: Vec<String> = times.into_iter().chain(notes.into_iter().take(MAX_NAMES)).collect();
+        let notes = if notes.is_empty() { String::new() } else { format!(" ({})", notes.join(", ")) };
+        names.push(format!("{}{notes}", name.map_or_else(|| "no name in the file".to_owned(), claim)));
+    }
+    let list = names.join(", ");
+    match all.saturating_sub(listed) {
+        0 => list,
+        more => format!("{list} and {more} more"),
     }
 }
 
-/// What the files say about their values as a whole. Nothing of it is a decision.
-fn summary(all: &[Imported], files: &[SourceFile]) -> String {
-    let at = |place: Place| all.iter().filter(|i| i.place == place).count();
-    let have = |n: usize, one: &str| format!("{} {one}", count(n, "value"));
-    // What the files say about the values outside, if they say the same about all of them.
-    let outside: Vec<&Imported> = all.iter().filter(|i| matches!(i.place, Place::Above | Place::Below)).collect();
-    let claims: BTreeSet<Option<&str>> = outside.iter().map(|i| i.status.as_deref()).collect();
-    let several = outside.iter().map(|i| i.file).collect::<BTreeSet<_>>().len() > 1;
-    let file = if several { "the source files say" } else { "the source file says" };
-    let of_outside = match claims.first() {
-        Some(Some(said)) if claims.len() == 1 => Some(format!("{file} {}", claim(said))),
-        Some(None) if claims.len() == 1 => Some(format!("{file} nothing about it")),
-        _ => None,
+/// The status of a row in the words of its file, as the note of its name.
+fn says(status: Option<&str>) -> Option<String> {
+    status.map(|status| format!("file says {}", claim(status)))
+}
+
+/// What a person should know first about the values of the files, the worst first and one fact in a line.
+/// Nothing of it is a decision.
+///
+/// The lines about the limits have every value once, so their numbers add up. A value without limits to compare with is never said
+/// to be inside of them.
+fn first_facts(all: &[Imported], files: &[SourceFile]) -> Vec<String> {
+    let mut lines: Vec<String> = vec![];
+    let outside = |i: &&Imported| matches!(i.place, Place::Above | Place::Below);
+    let at = |place: Place, bad: bool| move |i: &&Imported| i.place == place && not_ok(i) == bad;
+    let how_many = |n: usize, first: bool| match n {
+        1 if all.len() == 1 => "The only value".to_owned(),
+        _ if n == all.len() => format!("All {n} values"),
+        _ if first => format!("{n} of {} values", all.len()),
+        _ => count(n, "value"),
     };
-    let mut said_first = vec![places(all, of_outside.as_deref())];
-    let contradiction = at(Place::Contradiction);
-    if contradiction > 0 {
-        let (it, is) = if contradiction == 1 { ("it", "is") } else { ("they", "are") };
-        said_first.push(format!(
-            "The limits of {} contradict each other, so {it} {is} only in the tables of the source file, and the \
-             counts of outcomes leave {} out.",
-            count(contradiction, "value"),
-            if contradiction == 1 { "it" } else { "them" }
-        ));
-    }
-    let without = at(Place::NoLimits);
-    if without > 0 {
-        let verb = if without == 1 { "has no limits" } else { "have no limits" };
-        said_first.push(format!("{}.", have(without, verb)));
-    }
-    let unknown = at(Place::Unknown);
-    if unknown > 0 {
-        let verb = if unknown == 1 { "has limits" } else { "have limits" };
-        said_first.push(format!("{} that cannot be read.", have(unknown, verb)));
-    }
-    // What the files say of the others, in their own words.
-    let named = |i: &&Imported| of_outside.is_none() || !matches!(i.place, Place::Above | Place::Below);
-    let mut words: BTreeMap<String, usize> = BTreeMap::new();
-    for status in all.iter().filter(|i| not_ok(i)).filter(named).filter_map(|i| i.status.as_deref()) {
-        *words.entry(claim(status)).or_default() += 1;
-    }
-    if !words.is_empty() {
-        let values: usize = words.values().sum();
-        let more = if all.iter().filter(|i| not_ok(i)).count() > values { "other " } else { "" };
-        let file = if files.len() > 1 { "The source files give" } else { "The source file gives" };
-        let mut list: Vec<String> =
-            words.iter().take(MAX_CLAIMS).map(|(word, n)| format!("\"{word}\" for {}", count(*n, "value"))).collect();
-        if words.len() > MAX_CLAIMS {
-            list.push(count(words.len() - MAX_CLAIMS, "more word"));
+    let mut line = |rows: Vec<&Imported>, [one, more]: [&str; 2], note: &dyn Fn(&Imported) -> Option<String>| {
+        if !rows.is_empty() {
+            let values = how_many(rows.len(), lines.is_empty());
+            let names = names(rows.iter().map(|i| (Some(i.name.as_str()), note(i))), rows.len());
+            lines.push(format!("{values} {}: {names}.", if rows.len() == 1 { one } else { more }));
         }
-        said_first.push(format!(
-            "{file} {} another status than OK: {}.",
-            count(values, &format!("{more}value")),
-            list.join(", ")
-        ));
+    };
+    let bad = |i: &Imported| says(i.status.as_deref().filter(|_| not_ok(i)));
+
+    // That the file calls a value good that is outside is worth a word.
+    line(all.iter().filter(outside).collect(), ["is outside its limits", "are outside their limits"], &|i| {
+        says(i.status.as_deref().filter(|_| !not_ok(i)))
+    });
+    line(
+        all.iter().filter(at(Place::Inside, true)).collect(),
+        [
+            "is inside its limits, but the source file gives it another status than OK",
+            "are inside their limits, but the source file gives them another status than OK",
+        ],
+        &|i| i.status.as_deref().map(claim),
+    );
+    line(
+        all.iter().filter(at(Place::NoLimits, true)).collect(),
+        [
+            "has no limits, and the source file gives it another status than OK",
+            "have no limits, and the source file gives them another status than OK",
+        ],
+        &|i| i.status.as_deref().map(claim),
+    );
+    line(
+        all.iter().filter(|i| i.place == Place::Contradiction).collect(),
+        [
+            "has limits that contradict each other, so it is only in the tables of the source file and not counted \
+             as an outcome",
+            "have limits that contradict each other, so they are only in the tables of the source file and not \
+             counted as outcomes",
+        ],
+        &bad,
+    );
+    line(
+        all.iter().filter(|i| i.place == Place::Unknown).collect(),
+        ["has limits that cannot be read", "have limits that cannot be read"],
+        &bad,
+    );
+    if all.is_empty() && !files.is_empty() {
+        lines.push("No value was imported.".to_owned());
     }
     let skipped: usize = files.iter().map(|f| f.skipped_count).sum();
     if skipped > 0 {
-        let (were, their) = if skipped == 1 { ("was", "Its") } else { ("were", "Their") };
-        said_first.push(format!(
-            "{} of the source files {were} not imported. {their} values are missing in this report.",
-            count(skipped, "row")
-        ));
+        let rows = files.iter().flat_map(|f| &f.skipped);
+        let names = names(rows.map(|row| (row.characteristic.as_deref(), says(row.status.as_deref()))), skipped);
+        let were = if skipped == 1 { "was not imported and is" } else { "were not imported and are" };
+        lines.push(format!("{} {were} missing here: {names}.", count(skipped, "row")));
     }
-    said_first.join(" ")
+    let without: Vec<&Imported> = all.iter().filter(at(Place::NoLimits, false)).collect();
+    if !without.is_empty() {
+        let have = if without.len() == 1 { "has no limits" } else { "have no limits" };
+        lines.push(format!("{} {have} to compare with.", how_many(without.len(), lines.is_empty())));
+    }
+    let inside = all.iter().filter(at(Place::Inside, false)).count();
+    if inside > 0 {
+        let are = if inside == 1 { "is inside its limits" } else { "are inside their limits" };
+        lines.push(format!("{} {are}.", how_many(inside, lines.is_empty())));
+    }
+    // These are in one of the lines above as well.
+    let hidden: Vec<&Imported> = all.iter().filter(|i| !i.shown && i.place != Place::Contradiction).collect();
+    if !hidden.is_empty() {
+        let what = if hidden.len() == 1 {
+            "has a unit or a number that the other tables cannot show, so it is only in the tables of the source \
+             file and not counted as an outcome"
+        } else {
+            "have a unit or a number that the other tables cannot show, so they are only in the tables of the source \
+             file and not counted as outcomes"
+        };
+        let names = names(hidden.iter().map(|i| (Some(i.name.as_str()), None)), hidden.len());
+        lines.push(format!("{} {what}: {names}.", count(hidden.len(), "value")));
+    }
+    lines
 }
 
 /// One name if there is one, or how many there are.
@@ -492,8 +519,8 @@ pub(super) fn add(
         label_stages(&mut block.payload, &labels);
     }
 
-    let undecided = "No value was decided in this project, so this report counts no outcomes and lists no \
-                     nonconforming characteristics.";
+    let undecided = "Nothing was decided in this project, so this report cannot say which characteristics conform \
+                     and which do not.";
     for page in &mut pages {
         let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
         page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
@@ -501,28 +528,15 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let first = match (known, comparisons.is_empty()) {
+    let mut first = first_facts(&data.imported, &data.files);
+    let undecided =
+        |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
+    first.push(match (known, comparisons.is_empty()) {
         (false, true) => "This project has no results.".to_owned(),
-        (false, false) => "Uncertainty: not evaluated. This report does not decide whether a part conforms.".to_owned(),
-        (true, _) => format!(
-            "{} Uncertainty: not evaluated. This report does not decide whether a value conforms.",
-            summary(&data.imported, &data.files)
-        ),
-    };
-    blocks.add_text("uncertainty", &first)?;
-    let left_out = data.imported.iter().filter(|i| !i.shown && i.place != Place::Contradiction).count();
-    if left_out > 0 {
-        let (have, stand, it) = if left_out == 1 { ("has", "stands", "it") } else { ("have", "stand", "them") };
-        blocks.add_text(
-            "left_out",
-            &format!(
-                "{} {have} no unit that this report can show, or a number that it cannot read or that is too long, \
-                 and {stand} only in the table \"As the source files state it\". The counts of outcomes \
-                 leave {it} out.",
-                count(left_out, "value")
-            ),
-        )?;
-    }
+        (false, false) => undecided("part"),
+        (true, _) => undecided("value"),
+    });
+    blocks.add_text("uncertainty", &first.join("\n"))?;
     let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
     // What is outside of its limits comes first, so that no number of other words can push it off the page.
     out.sort_by_key(|i| !misplaced(i));
@@ -625,10 +639,11 @@ pub(super) fn add(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reporting::data::Skipped;
 
-    fn value(place: Place, status: Option<&str>) -> Imported {
+    fn value(name: &str, place: Place, status: Option<&str>) -> Imported {
         Imported {
-            name: "Bore".to_owned(),
+            name: name.to_owned(),
             part: None,
             stage: Uuid::from_u128(1),
             value: "8.4 mm".to_owned(),
@@ -640,69 +655,121 @@ mod tests {
             uncertainty: None,
             measured: None,
             file: 0,
-            shown: false,
+            shown: true,
         }
     }
 
-    /// Only a value that was compared with limits is said to be inside or outside of them, and a word of the
-    /// file that is not known as "in order" is repeated.
+    /// Only a value that was compared with limits is said to be inside or outside of them, what is worst comes
+    /// first, and a word of the file that is not known as "in order" is repeated.
     #[test]
-    fn the_first_sentence_never_makes_a_part_look_better() {
+    fn the_first_lines_never_make_a_part_look_better() {
         use Place::{Above, Below, Contradiction, Inside, NoLimits, Unknown};
         let ok = Some("OK");
-        for (values, words) in [
-            (&[(Inside, ok)][..], "The only value is inside its limits."),
-            (&[(Inside, ok), (Inside, None)], "None of 2 values is outside its limits."),
+        const OTHER: &str = "the source file gives it another status than OK";
+        for (values, lines) in [
+            (&[("A", Inside, ok)][..], &["The only value is inside its limits."][..]),
+            (&[("A", Inside, ok), ("B", Inside, None)], &["All 2 values are inside their limits."]),
+            (&[("A", NoLimits, None)], &["The only value has no limits to compare with."]),
+            (&[("A", Below, None)], &["The only value is outside its limits: A."]),
             (
-                &[(NoLimits, Some("n.i.O")), (NoLimits, Some("Fehler")), (Inside, ok)],
-                "1 of 3 values could be compared with limits; it is inside its limits. 2 values have no limits. The \
-                 source file gives 2 values another status than OK: \"Fehler\" for 1 value, \"n.i.O\" for 1 value.",
+                &[("Bore", NoLimits, Some("n.i.O")), ("Slot", NoLimits, Some("Fehler")), ("Pin", Inside, ok)],
+                &[
+                    "2 of 3 values have no limits, and the source file gives them another status than OK: Bore \
+                     (n.i.O), Slot (Fehler).",
+                    "1 value is inside its limits.",
+                ],
             ),
             (
-                &[(NoLimits, Some("NOK")), (NoLimits, ok)],
-                "None of 2 values could be compared with limits. 2 values have no limits. The source file gives 1 \
-                 value another status than OK: \"NOK\" for 1 value.",
-            ),
-            (&[(NoLimits, None)], "The only value could not be compared with limits. 1 value has no limits."),
-            (
-                &[(Above, Some("NOK")), (Contradiction, Some("i.O.")), (Inside, ok)],
-                "2 of 3 values could be compared with limits; 1 of them is outside its limits (the source file says \
-                 NOK). The limits of 1 value contradict each other, so it is only in the tables of the source file, \
-                 and the counts of outcomes leave it out.",
+                &[("A", NoLimits, ok), ("B", NoLimits, Some("NOK"))],
+                &[
+                    &format!("1 of 2 values has no limits, and {OTHER}: B (NOK)."),
+                    "1 value has no limits to compare with.",
+                ],
             ),
             (
-                &[(Above, ok), (Below, Some("NOK")), (Inside, Some("warn")), (Inside, Some("warn"))],
-                "2 of 4 values are outside their limits. The source file gives 3 values another status than OK: \
-                 \"NOK\" for 1 value, \"warn\" for 2 values.",
+                &[("A", Inside, Some("NOK")), ("B", Contradiction, Some("i.O.")), ("C", Above, Some("NOK"))],
+                &[
+                    "1 of 3 values is outside its limits: C.",
+                    &format!("1 value is inside its limits, but {OTHER}: A (NOK)."),
+                    "1 value has limits that contradict each other, so it is only in the tables of the source file \
+                     and not counted as an outcome: B.",
+                ],
             ),
             (
-                &[(Above, ok), (Unknown, Some("?"))],
-                "1 of 2 values could be compared with limits; it is outside its limits (the source file says OK). 1 \
-                 value has limits that cannot be read. The source file gives 1 value another status than OK: \"?\" \
-                 for 1 value.",
-            ),
-            (
-                &[(Above, Some("NOK")), (Inside, Some("NOK"))],
-                "1 of 2 values is outside its limits (the source file says NOK). The source file gives 1 other value \
-                 another status than OK: \"NOK\" for 1 value.",
+                &[("A", Above, ok), ("A", Below, Some("NOK")), ("A", Unknown, Some("?")), ("B", Unknown, ok)],
+                &[
+                    "2 of 4 values are outside their limits: A (2 values, file says OK).",
+                    "2 values have limits that cannot be read: A (file says ?), B.",
+                ],
             ),
         ] {
-            let all: Vec<_> = values.iter().map(|(place, status)| value(*place, *status)).collect();
-            assert_eq!(summary(&all, &[]), words);
+            let all: Vec<_> = values.iter().map(|(name, place, status)| value(name, *place, *status)).collect();
+            assert_eq!(first_facts(&all, &[]), lines);
         }
-        let claims: Vec<_> = (0..7).map(|n| value(NoLimits, Some(["a", "b", "c", "d", "e", "f", "g"][n]))).collect();
-        assert!(summary(&claims, &[]).ends_with("\"e\" for 1 value, 2 more words."));
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let all = names.map(|name| value(name, Above, None));
+        assert_eq!(first_facts(&all, &[]), ["All 7 values are outside their limits: a, b, c, d, e and 2 more."]);
         assert_eq!(claim(&"long\n word ".repeat(9)).chars().count(), MAX_CLAIM + 1);
+    }
+
+    /// A row that is missing comes before what is in order, and a value that only one table has is named.
+    #[test]
+    fn what_is_missing_is_named() {
+        let row = |name: Option<&str>| Skipped {
+            at: "7".to_owned(),
+            characteristic: name.map(str::to_owned),
+            value: None,
+            status: Some("NOK".to_owned()),
+            why: String::new(),
+        };
+        let file = || SourceFile {
+            software: String::new(),
+            sha256: String::new(),
+            imported_at: String::new(),
+            skipped: vec![row(Some("Step")), row(None)],
+            skipped_count: 4,
+        };
+        let none = first_facts(&[], &[file()]);
+        assert_eq!((none.len(), none[0].as_str()), (2, "No value was imported."));
+        let hidden = Imported { shown: false, ..value("Hardness", Place::Inside, None) };
+        assert_eq!(
+            first_facts(&[hidden], &[file()]),
+            [
+                "4 rows were not imported and are missing here: Step (file says NOK), no name in the file (file says \
+                 NOK) and 2 more.",
+                "The only value is inside its limits.",
+                "1 value has a unit or a number that the other tables cannot show, so it is only in the tables of \
+                 the source file and not counted as an outcome: Hardness.",
+            ]
+        );
     }
 
     #[test]
     fn only_a_word_that_is_known_to_mean_so_is_in_order() {
         for word in ["OK", "ok", " Ok. ", "i.O.", "I.O", "io", "in Ordnung", "PASS", "Within tolerance", "conforms"] {
-            assert!(!not_ok(&value(Place::Inside, Some(word))), "{word}");
+            assert!(!not_ok(&value("A", Place::Inside, Some(word))), "{word}");
         }
-        for word in ["NOK", "n.i.O", "n.i.O.", "N.I.O", "Fehler", "not ok", "KO", "0", "1", "?", "OK?NO", "warn"] {
-            assert!(stands_out(&value(Place::Inside, Some(word))), "{word}");
+        for word in [
+            "!OK",
+            "\u{2260} OK",
+            "OK?",
+            "OK*",
+            "(OK)",
+            "NOK",
+            "n.i.O",
+            "n.i.O.",
+            "N.I.O",
+            "Fehler",
+            "not ok",
+            "KO",
+            "0",
+            "1",
+            "?",
+            "OK?NO",
+            "warn",
+        ] {
+            assert!(stands_out(&value("A", Place::Inside, Some(word))), "{word}");
         }
-        assert!(!stands_out(&value(Place::NoLimits, None)));
+        assert!(!stands_out(&value("A", Place::NoLimits, None)));
     }
 }
