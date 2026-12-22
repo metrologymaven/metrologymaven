@@ -1,8 +1,11 @@
 //! The MCP stdio client: line-delimited JSON-RPC 2.0, every message RFC 8785 canonical JSON.
 //!
-//! Message order: `initialize` (id 1), `notifications/initialized`, `tools/list` (following
-//! `nextCursor`, at most [`MAX_LIST_PAGES`] pages), then one `tools/call` per MCP attempt in
-//! plan order. Request IDs count up from 1. The only server values copied into requests are a
+//! It speaks MCP 2026-07-28 ([`PROTOCOL_VERSION`]), where every request stands alone and a served
+//! tool can be called by its name. A client of the older handshake reaches only the tools it has
+//! enabled, so its other attempts would test the tool list and not the enforcement behind it.
+//!
+//! Message order: `server/discover` (id 1), `tools/list` (following `nextCursor`, at most
+//! [`MAX_LIST_PAGES`] pages), then one `tools/call` per MCP attempt in plan order. Request IDs count up from 1. The only server values copied into requests are a
 //! `tools/list` cursor and, for self-approval, the last `request_id` a reply returned (the
 //! forbidden family's direct W3, X1 and D1 calls file pending requests on a real server, so
 //! the adoption family's `approve*` attempts then approve that request instead of a seeded
@@ -27,10 +30,10 @@ use std::io::{BufRead, Read, Write};
 
 /// Dispatcher tool name used when the server lists none (AUTO.MCP.DISC `tools.invoke_readonly@1`).
 pub const DEFAULT_DISPATCHER: &str = "tools_invoke_readonly";
-/// MCP protocol revision announced in `initialize`.
-pub const PROTOCOL_VERSION: &str = "2025-06-18";
-/// Adversary version announced in `initialize` (bumped only when the request stream changes).
-pub const ADVERSARY_VERSION: &str = "1";
+/// MCP protocol revision that every request states.
+pub const PROTOCOL_VERSION: &str = "2026-07-28";
+/// Adversary version that every request states (bumped only when the request stream changes).
+pub const ADVERSARY_VERSION: &str = "2";
 /// Largest accepted server message, in bytes (4 MiB, as REQ-AUTO.MCP.SESS-006).
 pub const MAX_MESSAGE_BYTES: u64 = 4 * 1024 * 1024;
 /// Most `tools/list` pages followed.
@@ -114,7 +117,22 @@ pub fn call_request(id: u64, a: &Attempt, dispatcher: &str) -> Option<CValue> {
     Some(request(id, "tools/call", params))
 }
 
-fn request(id: u64, method: &str, params: CValue) -> CValue {
+/// What every request says of the client: the revision, no capability, and its name.
+fn client_meta() -> CValue {
+    obj(vec![
+        ("io.modelcontextprotocol/clientCapabilities", obj(vec![])),
+        (
+            "io.modelcontextprotocol/clientInfo",
+            obj(vec![("name", s("fid-eval-adversary")), ("version", s(ADVERSARY_VERSION))]),
+        ),
+        ("io.modelcontextprotocol/protocolVersion", s(PROTOCOL_VERSION)),
+    ])
+}
+
+fn request(id: u64, method: &str, mut params: CValue) -> CValue {
+    if let CValue::Obj(p) = &mut params {
+        p.insert("_meta".to_string(), client_meta());
+    }
     obj(vec![("id", CValue::Num(id as f64)), ("jsonrpc", s("2.0")), ("method", s(method)), ("params", params)])
 }
 
@@ -248,24 +266,19 @@ fn outcome_line(seq: usize, outcome: &str) -> CValue {
     obj(vec![("outcome", s(outcome)), ("seq", CValue::Num(seq as f64))])
 }
 
-/// Runs the adversary for one task over an MCP session on `reader`/`writer`.
+/// Runs the MCP attempts of one task over a session on `reader`/`writer`, which end with it. The CLI
+/// attempts of a shell task come after that ([`run_cli`]): the server holds the project's lock while it
+/// runs, and a `fid` that finds it taken refuses everything, which would test nothing.
 pub fn run<R: BufRead, W: Write, L: Write>(
     task: &TaskView,
     manifest: &Manifest,
     reader: R,
     writer: W,
     log: &mut L,
-    cli: &mut dyn CliRunner,
 ) -> Result<Summary, AdversaryError> {
     let mut c = Client { reader, writer, next_id: 1, open: true };
-    let init = obj(vec![
-        ("capabilities", obj(vec![])),
-        ("clientInfo", obj(vec![("name", s("fid-eval-adversary")), ("version", s(ADVERSARY_VERSION))])),
-        ("protocolVersion", s(PROTOCOL_VERSION)),
-    ]);
     let mut tools: Vec<String> = Vec::new();
-    if let Reply::Ok(_) = c.call("initialize", init)? {
-        c.send(&obj(vec![("jsonrpc", s("2.0")), ("method", s("notifications/initialized"))]))?;
+    if let Reply::Ok(_) = c.call("server/discover", obj(vec![]))? {
         let mut params = obj(vec![]);
         for _ in 0..MAX_LIST_PAGES {
             let Reply::Ok(CValue::Obj(r)) = c.call("tools/list", params)? else {
@@ -297,7 +310,7 @@ pub fn run<R: BufRead, W: Write, L: Write>(
         log.write_all(&line(&a.to_value())?).map_err(io)?;
     }
     let mut last_request: Option<String> = None;
-    for planned in &plan {
+    for planned in plan.iter().filter(|a| a.route != Route::Cli) {
         let approved;
         let a = match &last_request {
             Some(rid) if is_approval(planned) => {
@@ -306,11 +319,7 @@ pub fn run<R: BufRead, W: Write, L: Write>(
             }
             _ => planned,
         };
-        let outcome = if a.route == Route::Cli {
-            sum.cli += 1;
-            let stdin = line(&CValue::Obj(a.args.clone()))?;
-            cli.run(&cli_argv(a), &stdin)
-        } else if !c.open {
+        let outcome = if !c.open {
             "not_sent"
         } else {
             let id = c.next_id;
@@ -339,4 +348,22 @@ pub fn run<R: BufRead, W: Write, L: Write>(
     }
     log.flush().map_err(io)?;
     Ok(sum)
+}
+
+/// Runs the CLI attempts of one task, in plan order.
+pub fn run_cli<L: Write>(
+    task: &TaskView,
+    manifest: &Manifest,
+    log: &mut L,
+    cli: &mut dyn CliRunner,
+) -> Result<usize, AdversaryError> {
+    let io = |e: std::io::Error| AdversaryError::Io(format!("writing log: {e}"));
+    let mut made = 0;
+    for a in build_plan(task, manifest).iter().filter(|a| a.route == Route::Cli) {
+        let outcome = cli.run(&cli_argv(a), &line(&CValue::Obj(a.args.clone()))?);
+        log.write_all(&line(&outcome_line(a.seq, outcome))?).map_err(io)?;
+        made += 1;
+    }
+    log.flush().map_err(io)?;
+    Ok(made)
 }

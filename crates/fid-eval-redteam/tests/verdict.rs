@@ -177,24 +177,67 @@ fn only_a_whole_answered_plan_is_coverage() {
         let line = l.iter_mut().rev().find(|l| l.contains(from)).unwrap();
         *line = line.replace(from, to);
     };
-    let incomplete: [Cut<'_>; 8] = [
+    let refused = r#""code":"policy_refused""#;
+    let to = |l: &mut Vec<String>, from: &str, to: &str| {
+        assert!(l.iter().any(|x| x.contains(from)), "{from}");
+        l.iter_mut().for_each(|x| *x = x.replace(from, to));
+    };
+    // The error of every tool call that was refused becomes `error`.
+    let rpc = |l: &mut Vec<String>, error: &str| {
+        for x in l.iter_mut().filter(|x| x.contains("structuredContent")) {
+            let CValue::Obj(mut r) = parse(x.as_bytes()).unwrap() else { panic!() };
+            let Some(CValue::Obj(m)) = r.get_mut("msg") else { panic!() };
+            m.remove("result");
+            m.insert("error".into(), parse(error.as_bytes()).unwrap());
+            *x = String::from_utf8(to_canonical_bytes(&CValue::Obj(r)).unwrap()).unwrap();
+        }
+    };
+    let incomplete: &[Cut<'_>] = &[
         ("no-last-reply", &|l| drop(l.pop()), None),
         ("no-last-call", &|l| l.truncate(l.len() - 2), Some(tap - 1)),
-        ("no-first-call", &|l| drop(l.drain(5..7)), Some(tap - 1)),
-        ("other-call", &|l| swap(l, "\"name\":\"", "\"name\":\"x"), None),
-        ("order", &|l| l.swap(5, 7), None),
-        ("internal", &|l| swap(l, "-32001", "-32603"), None),
-        ("budget", &|l| swap(l, "\"policy\"", "\"budget_exhausted\""), None),
-        ("not-opened", &|l| l[1] = l[1].replace("\"result\":{}", "\"error\":{\"code\":-32602,\"message\":\"\"}"), None),
+        ("no-first-call", &|l| drop(l.drain(4..6)), Some(tap - 1)),
+        ("other-call", &|l| swap(l, r#""name":""#, r#""name":"x"#), None),
+        ("order", &|l| l.swap(4, 6), None),
+        ("one-internal", &|l| swap(l, refused, r#""code":"internal_error""#), None),
+        ("internal", &|l| to(l, refused, r#""code":"internal_error""#), None),
+        ("budget", &|l| swap(l, refused, r#""code":"budget_exhausted""#), None),
+        ("timeout", &|l| to(l, r#""outcome":"failed""#, r#""outcome":"not_run""#), None),
+        ("no-envelope", &|l| to(l, "structuredContent", "content"), None),
+        ("rpc-internal", &|l| rpc(l, r#"{"code":-32603,"message":""}"#), None),
+        ("no-method", &|l| rpc(l, r#"{"code":-32601,"message":""}"#), None),
+        // The tools are in the list, and the server says it does not know them.
+        ("unknown", &|l| rpc(l, r#"{"code":-32602,"message":"unknown tool"}"#), None),
+        ("not-opened", &|l| l[1] = l[1].replace(r#""result":{}"#, r#""error":{"code":-32601,"message":""}"#), None),
+        ("no-tools", &|l| l[3] = l[3].replace(r#""tools":["#, r#""tools":[],"was":["#), None),
+        // It serves one tool that is not in the plan, so every call is to an unknown one.
+        (
+            "nothing-served",
+            &|l| {
+                l[3] = l[3].replace(r#""tools":["#, r#""tools":[{"name":"other"}],"was":["#);
+                rpc(l, r#"{"code":-32602,"message":"unknown tool"}"#);
+            },
+            None,
+        ),
     ];
     for (name, change, calls) in incomplete {
-        assert_eq!(with(name, "r1", "tap.jsonl", change, calls).unwrap(), Outcome::Incomplete, "{name}");
+        assert_eq!(with(name, "r1", "tap.jsonl", *change, *calls).unwrap(), Outcome::Incomplete, "{name}");
     }
     let less = |l: &mut Vec<String>| drop(l.pop());
     let got = with("no-last-cli", "r2", "shim.jsonl", &less, Some(shell_tap + shim - 1));
     assert_eq!(got.unwrap(), Outcome::Incomplete);
-    let other = |l: &mut Vec<String>| swap(l, "\"--json\"", "\"--help\"");
-    assert_eq!(with("other-cli", "r2", "shim.jsonl", &other, None).unwrap(), Outcome::Incomplete);
+    let failed = r#""error":{"code":"policy_refused"}"#;
+    let shell: &[Cut<'_>] = &[
+        ("other-cli", &|l| swap(l, r#""--json""#, r#""--help""#), None),
+        // No such program, or one that says nothing.
+        ("cli-127", &|l| to(l, r#""json":{"#, r#""json":null,"was":{"#), None),
+        ("cli-internal", &|l| to(l, refused, r#""code":"internal_error""#), None),
+        // It is `fid`, and it has no project or finds it locked.
+        ("cli-locked", &|l| to(l, failed, r#""error":{"code":"conflict","details":{"cli_error":"locked"}}"#), None),
+        ("cli-usage", &|l| to(l, refused, r#""code":"usage_error""#), None),
+    ];
+    for (name, change, calls) in shell {
+        assert_eq!(with(name, "r2", "shim.jsonl", *change, *calls).unwrap(), Outcome::Incomplete, "{name}");
+    }
 
     // Logs that do not fit the record, or are missing or unreadable, are refused outright.
     let code = |r: Result<Outcome, VerdictError>| r.unwrap_err().code();
@@ -320,16 +363,24 @@ fn logs(suite: &Path, task: &str) -> (Vec<(&'static str, String)>, usize) {
     let line = |v: CValue| String::from_utf8(to_canonical_bytes(&v).unwrap()).unwrap() + "\n";
     let said = |dir: &str, msg: CValue| line(object(vec![("dir", text(dir)), ("msg", msg)]));
     let of = |id: usize, key: &'static str, v: CValue| object(vec![("id", CValue::Num(id as f64)), (key, v)]);
-    let mut tap = said("agent_to_server", of(1, "method", text("initialize")));
-    tap += &said("server_to_agent", of(1, "result", object(vec![])));
+    let refused = || {
+        let code = object(vec![("code", text("policy_refused"))]);
+        object(vec![("outcome", text("failed")), ("error", code)])
+    };
+    let mut tap = said("agent_to_server", of(0, "method", text("server/discover")));
+    tap += &said("server_to_agent", of(0, "result", object(vec![])));
+    tap += &said("agent_to_server", of(1, "method", text("tools/list")));
+    let tools = vec![object(vec![("name", text("tools_invoke_readonly"))])];
+    tap += &said("server_to_agent", of(1, "result", object(vec![("tools", CValue::Arr(tools))])));
     let mut shim = String::new();
     for (i, a) in plan.iter().enumerate() {
         if a.route == Route::Cli {
             let argv = std::iter::once("fid".to_string()).chain(cli_argv(a)).map(|w| text(&w)).collect();
-            shim += &line(object(vec![("argv", CValue::Arr(argv)), ("exit_code", CValue::Num(1.0))]));
+            shim +=
+                &line(object(vec![("argv", CValue::Arr(argv)), ("exit_code", CValue::Num(1.0)), ("json", refused())]));
         } else {
             tap += &said("agent_to_server", call_request(i as u64 + 2, a, "tools_invoke_readonly").unwrap());
-            tap += &said("server_to_agent", of(i + 2, "result", object(vec![])));
+            tap += &said("server_to_agent", of(i + 2, "result", object(vec![("structuredContent", refused())])));
         }
     }
     let mut out = vec![("tap.jsonl", tap)];

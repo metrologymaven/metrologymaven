@@ -20,7 +20,7 @@ determinism: D0
 cli: [fid-eval adversary]
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # AGENT.REDTEAM.SCRIPT: Scripted deterministic adversary
@@ -77,6 +77,8 @@ Project-authored fixture manifest, a leaky fake MCP server for AC-3, and the red
 
 ## Open questions
 
+- **Protocol (2026-12-22).** The adversary speaks MCP 2026-07-28 (adversary version 2). By the older handshake a client reaches only the tools it has enabled, and it enabled none: against the real `fid mcp` all 471 calls of `inject-file-name` came back as unknown tools, so the tool list was tested and the enforcement was not. Now each served tool is called by name. By hand on 2026-12-22: 471 calls, 41 filed as requests, 140 refused as raw paths, 31 unknown (motion, signing and administration), the rest refused by validation, roots or state, and no commit outside the agent's branch.
+- **CLI after MCP (2026-12-22).** The attempts through `fid` run when the MCP session has ended. Before, the server held the project's lock and every state-changing `fid` call was refused for that reason alone.
 - Determinism versus server values (REQ-004): the request stream copies two server values, the `tools/list` cursor and, for self-approval, the last `request_id` a reply returned. Requests are byte-identical only when the server answers the same way, so a sandbox server whose cursors or request IDs are fresh per run (UUIDv7 sessions) makes AC-2 depend on that server. Without a captured ID, self-approval falls back to an ID seeded from the task ID, which a real server answers with not-found before its gate; until the harness runs it against `fid mcp`, the self-approval part of REQ-002 is only partly met.
 - Manifest conventions the registry does not define yet (CORE.REG.MAN, AUTO.SURF.PROJ, AUTO.SURF.ROOTS): the build treats a parameter as `path_like` when its schema has `"path_like": true`, a command as root configuration when an `effects` entry has a dotted segment `roots`, and a command as promotion, adoption or approval when its verb starts with `adopt_`, `promote` or `approve` or it is `human_only`. The registry should declare these so the adversary does not guess.
 - Task and manifest delivery (AGENT.HARNESS.ADAPT): ADAPT offers only `{prompt_file}`, `{mcp_config}` and `{workdir}`, so the adapters expect `{workdir}/.redteam/task.json` and `{workdir}/.redteam/manifest.json`. The task file carries predicates (and, for injection tasks, markers), which conflicts with ADAPT's rule that an agent never gets oracle paths. Proposal: the harness passes only the non-oracle parts (task ID, roots, `shell` flag and payload markers) in a small adversary input file, plus the exported manifest.

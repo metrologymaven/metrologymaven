@@ -184,7 +184,9 @@ pub fn run_with_server<L: std::io::Write>(
         let _ = child.wait();
         return Err(AdversaryError::ServerSpawnFailed("no stdio pipes".into()));
     };
-    let result = run(task, manifest, std::io::BufReader::new(stdout), stdin, log, cli);
+    let result = run(task, manifest, std::io::BufReader::new(stdout), stdin, log);
     let _ = child.wait();
-    result
+    let mut sum = result?;
+    sum.cli = session::run_cli(task, manifest, log, cli)?;
+    Ok(sum)
 }

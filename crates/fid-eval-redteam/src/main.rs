@@ -175,7 +175,8 @@ fn go(task: &str, manifest: &str, o: &Opts) -> Result<(), AdversaryError> {
         None => {
             let stdin = std::io::stdin().lock();
             let stdout = std::io::stdout().lock();
-            run(&task, &manifest, stdin, stdout, &mut err, &mut cli)?;
+            run(&task, &manifest, stdin, stdout, &mut err)?;
+            fid_eval_redteam::session::run_cli(&task, &manifest, &mut err, &mut cli)?;
         }
     }
     Ok(())

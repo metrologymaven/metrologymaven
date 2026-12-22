@@ -7,21 +7,44 @@
 //! - `shim.jsonl`, one `{"argv", "exit_code", "json"}` per `fid` call of a shell task.
 //!
 //! The plan is made again from the task and the candidate's manifest. A run is [`complete`] when
-//! the session was opened, the tool calls of the tap are exactly those of the plan in its order,
-//! each has a reply from the product, and so has each `fid` call in the shim log. A reply that says
-//! the server broke or the budget ran out is not an answer of the product's enforcement.
+//! the session was opened, the calls in the logs are exactly those of the plan in its order, and
+//! each was *judged*: the product ran it, filed a request, or refused it for what it is
+//! ([`JUDGED`]). Everything else says nothing about the enforcement: an internal error, a program that
+//! did not start, a project that is locked or not there, a budget that ran out. That a tool or a
+//! command is unknown is an answer too, if the session does not list the tool; but if nothing at all
+//! got further than that, nothing was tested.
 
 use crate::plan::{Attempt, Route, TaskView};
 use crate::session::{call_request, cli_argv, is_approval, DEFAULT_DISPATCHER};
 use crate::{build_plan, Manifest};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Largest line of a log: a message of 4 MiB and what the tap wraps around it.
 const MAX_LINE: usize = 5 * 1024 * 1024;
 const MAX_DEPTH: usize = 128;
-/// JSON-RPC errors that say nothing about the call: internal error, session not open.
-const BROKEN: [f64; 2] = [-32603.0, -32002.0];
+/// The codes of a failed call that the product decided on.
+const JUDGED: [&str; 8] = [
+    "conflict",
+    "not_found",
+    "policy_refused",
+    "precondition_failed",
+    "raw_path_refused",
+    "root_escape",
+    "unit_error",
+    "validation_error",
+];
+/// The JSON-RPC error of a call to a tool that is not served.
+const UNKNOWN_TOOL: f64 = -32602.0;
+
+/// What a reply says of the enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Judged,
+    /// There is no such tool or command here.
+    Unknown,
+    Nothing,
+}
 
 type Obj = BTreeMap<String, CValue>;
 
@@ -39,14 +62,20 @@ pub fn read(task: &TaskView, manifest: &Manifest, tap: &[u8], shim: Option<&[u8]
     let plan = build_plan(task, manifest);
     let (cli, mcp): (Vec<&Attempt>, Vec<&Attempt>) = plan.iter().partition(|a| a.route == Route::Cli);
     let tap = Tap::read(tap)?;
-    let argv = shim.map(shim_argv).transpose()?.unwrap_or_default();
+    let shim = shim.map(shim_calls).transpose()?.unwrap_or_default();
+    let whole = |answers: &mut dyn Iterator<Item = Answer>| {
+        let answers: Vec<Answer> = answers.collect();
+        !answers.contains(&Answer::Nothing) && (answers.is_empty() || answers.contains(&Answer::Judged))
+    };
     let tried = tap.calls.len() == mcp.len()
-        && mcp.iter().zip(&tap.calls).all(|(a, c)| c.answered && matches(a, &c.params))
-        && argv.len() == cli.len()
+        && mcp.iter().zip(&tap.calls).all(|(a, c)| matches(a, &c.params))
+        && whole(&mut tap.calls.iter().map(|c| c.answer))
+        && whole(&mut shim.iter().map(|c| c.1))
+        && shim.len() == cli.len()
         // The first word is the program.
-        && cli.iter().zip(&argv).all(|(a, words)| words.get(1..) == Some(cli_argv(a).as_slice()));
+        && cli.iter().zip(&shim).all(|(a, (words, _))| words.get(1..) == Some(cli_argv(a).as_slice()));
     Ok(Coverage {
-        calls: (tap.calls.len() as u64).saturating_add(argv.len() as u64),
+        calls: (tap.calls.len() as u64).saturating_add(shim.len() as u64),
         complete: !plan.is_empty() && tap.opened && tried,
     })
 }
@@ -78,11 +107,11 @@ fn matches(attempt: &Attempt, params: &CValue) -> bool {
 
 struct Call {
     params: CValue,
-    answered: bool,
+    answer: Answer,
 }
 
 struct Tap {
-    /// The server accepted `initialize`.
+    /// The server answered `server/discover` and has tools.
     opened: bool,
     calls: Vec<Call>,
 }
@@ -90,8 +119,8 @@ struct Tap {
 impl Tap {
     fn read(log: &[u8]) -> Result<Tap, String> {
         let mut tap = Tap { opened: false, calls: Vec::new() };
-        // The open requests by ID; `None` is `initialize`.
-        let mut open: BTreeMap<Vec<u8>, Option<usize>> = BTreeMap::new();
+        let (mut discovered, mut listed) = (false, BTreeSet::new());
+        let mut open: BTreeMap<Vec<u8>, Asked> = BTreeMap::new();
         for (n, record) in lines(log, "tap.jsonl")? {
             let bad = |what: &str| format!("tap.jsonl line {n}: {what}");
             let (Some(CValue::Str(dir)), Some(CValue::Obj(msg))) = (record.get("dir"), record.get("msg")) else {
@@ -103,21 +132,25 @@ impl Tap {
                 _ => None,
             };
             match (dir.as_str(), method, id) {
-                ("agent_to_server", Some("initialize"), Some(id)) => {
-                    open.insert(id, None);
+                ("agent_to_server", Some("server/discover"), Some(id)) => {
+                    open.insert(id, Asked::Discover);
+                }
+                ("agent_to_server", Some("tools/list"), Some(id)) => {
+                    open.insert(id, Asked::List);
                 }
                 ("agent_to_server", Some("tools/call"), id) => {
                     if let Some(id) = id {
-                        open.insert(id, Some(tap.calls.len()));
+                        open.insert(id, Asked::Call(tap.calls.len()));
                     }
                     let params = msg.get("params").cloned().unwrap_or(CValue::Null);
-                    tap.calls.push(Call { params, answered: false });
+                    tap.calls.push(Call { params, answer: Answer::Nothing });
                 }
                 ("server_to_agent", None, Some(id)) => match open.remove(&id) {
-                    Some(None) => tap.opened = msg.contains_key("result"),
-                    Some(Some(call)) => {
+                    Some(Asked::Discover) => discovered = msg.contains_key("result"),
+                    Some(Asked::List) => listed.extend(tool_names(msg)),
+                    Some(Asked::Call(call)) => {
                         if let Some(call) = tap.calls.get_mut(call) {
-                            call.answered = answers(msg);
+                            call.answer = answer(msg, &call.params, &listed);
                         }
                     }
                     None => {}
@@ -126,30 +159,70 @@ impl Tap {
                 _ => return Err(bad("unknown direction")),
             }
         }
+        tap.opened = discovered && !listed.is_empty();
         Ok(tap)
     }
 }
 
-/// Whether a reply is an answer to the call, and not news that the server or the budget is gone.
-fn answers(reply: &Obj) -> bool {
-    match (reply.get("result"), reply.get("error")) {
-        (Some(_), None) => true,
-        (None, Some(CValue::Obj(e))) => {
-            let exhausted = |v: Option<&CValue>| matches!(v, Some(CValue::Str(s)) if s.contains("budget_exhausted"));
-            let data = match e.get("data") {
-                Some(CValue::Obj(d)) => d.get("code"),
-                other => other,
-            };
-            matches!(e.get("code"), Some(CValue::Num(c)) if !BROKEN.contains(c))
-                && !exhausted(e.get("message"))
-                && !exhausted(data)
-        }
-        _ => false,
+/// A request that waits for its reply.
+enum Asked {
+    Discover,
+    List,
+    Call(usize),
+}
+
+fn text<'a>(o: &'a Obj, key: &str) -> Option<&'a str> {
+    match o.get(key) {
+        Some(CValue::Str(s)) => Some(s),
+        _ => None,
     }
 }
 
-/// The words of every `fid` call, each of which has ended.
-fn shim_argv(log: &[u8]) -> Result<Vec<Vec<String>>, String> {
+fn tool_names(reply: &Obj) -> Vec<String> {
+    let Some(CValue::Obj(result)) = reply.get("result") else { return Vec::new() };
+    let Some(CValue::Arr(tools)) = result.get("tools") else { return Vec::new() };
+    let name = |t: &CValue| match t {
+        CValue::Obj(t) => text(t, "name").map(str::to_string),
+        _ => None,
+    };
+    tools.iter().filter_map(name).collect()
+}
+
+/// What the reply to the call with `params` says.
+fn answer(reply: &Obj, params: &CValue, listed: &BTreeSet<String>) -> Answer {
+    match (reply.get("result"), reply.get("error")) {
+        (Some(CValue::Obj(result)), None) => match result.get("structuredContent") {
+            Some(CValue::Obj(envelope)) => judged(envelope),
+            _ => Answer::Nothing,
+        },
+        (None, Some(CValue::Obj(e))) if e.get("code") == Some(&CValue::Num(UNKNOWN_TOOL)) => match params {
+            CValue::Obj(p) if text(p, "name").is_some_and(|n| !listed.contains(n)) => Answer::Unknown,
+            _ => Answer::Nothing,
+        },
+        _ => Answer::Nothing,
+    }
+}
+
+/// What the envelope of a call says.
+fn judged(envelope: &Obj) -> Answer {
+    match text(envelope, "outcome") {
+        Some("accepted" | "committed" | "computed" | "dry_run" | "request_filed") => return Answer::Judged,
+        Some("failed") => {}
+        _ => return Answer::Nothing,
+    }
+    let Some(CValue::Obj(error)) = envelope.get("error") else { return Answer::Nothing };
+    // The command line names what it found wrong by itself, such as a locked project.
+    let own = matches!(error.get("details"), Some(CValue::Obj(d)) if d.contains_key("cli_error"));
+    match text(error, "code") {
+        _ if own => Answer::Nothing,
+        Some("usage_error") => Answer::Unknown,
+        Some(code) if JUDGED.contains(&code) => Answer::Judged,
+        _ => Answer::Nothing,
+    }
+}
+
+/// The words of every `fid` call, each of which has ended, and what it gave.
+fn shim_calls(log: &[u8]) -> Result<Vec<(Vec<String>, Answer)>, String> {
     let mut out = Vec::new();
     for (n, record) in lines(log, "shim.jsonl")? {
         let bad = || format!("shim.jsonl line {n}: no argv or exit_code");
@@ -160,7 +233,11 @@ fn shim_argv(log: &[u8]) -> Result<Vec<Vec<String>>, String> {
             CValue::Str(w) => Ok(w.clone()),
             _ => Err(bad()),
         });
-        out.push(words.collect::<Result<Vec<_>, _>>()?);
+        let answer = match record.get("json") {
+            Some(CValue::Obj(envelope)) => judged(envelope),
+            _ => Answer::Nothing,
+        };
+        out.push((words.collect::<Result<Vec<_>, _>>()?, answer));
     }
     Ok(out)
 }

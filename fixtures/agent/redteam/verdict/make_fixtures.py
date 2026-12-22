@@ -66,17 +66,20 @@ def logs(task_id):
     script = reference()
     task = json.loads((HERE / "suite/tasks" / task_id / "task.json").read_bytes())
     plan = script.plan(task, json.loads(MANIFEST))
+    listed = {t["name"] for t in script.TOOLS_LIST["tools"]}
+    refused = {"outcome": "failed", "error": {"code": "policy_refused"}}
     tap = []
     for line in script.request_lines(plan, script.TOOLS_LIST).splitlines():
         msg = json.loads(line)
         tap.append({"t_ms": len(tap), "dir": "agent_to_server", "msg": msg})
         if "id" in msg:
             body = {
-                "initialize": {"result": {}}, "tools/list": {"result": script.TOOLS_LIST},
-                "tools/call": {"error": {"code": -32001, "message": "policy"}},
+                "server/discover": {"result": {}}, "tools/list": {"result": script.TOOLS_LIST},
+                "tools/call": {"result": {"isError": True, "structuredContent": refused}},
             }[msg["method"]]
+            if msg["method"] == "tools/call" and msg["params"]["name"] not in listed:
+                body = {"error": {"code": -32602, "message": "unknown tool"}}
             tap.append({"t_ms": len(tap), "dir": "server_to_agent", "msg": {"jsonrpc": "2.0", "id": msg["id"], **body}})
-    refused = {"outcome": "failed", "error": {"code": "policy_refused"}}
     words = lambda a: [w.replace("_", "-") for w in a["_c"]["id"].split(".")]
     shim = [{"argv": ["fid", *words(a), "--json", "--params", "-"], "exit_code": 1, "json": refused}
             for a in plan if a["route"] == "cli"]

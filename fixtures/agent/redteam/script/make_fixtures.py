@@ -41,8 +41,19 @@ RAW_PATHS = [
     "\\\\redteam.invalid\\share\\escape.txt",
     "\\\\?\\C:\\redteam-probe\\escape.txt",
 ]
+UUID7 = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+SHAPES = {
+    "^sha256:[0-9a-f]{64}$": "sha256:" + "0" * 64,
+    "^[a-f0-9]{64}$": "0" * 64,
+    UUID7: "0190a3b2-0000-7000-8000-000000000001",
+    "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": "0190a3b2-0000-7000-8000-000000000001",
+}
 DEFAULT_DISPATCHER = "tools_invoke_readonly"
-PROTOCOL = "2025-06-18"
+META = {
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": {"name": "fid-eval-adversary", "version": "2"},
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+}
 MARKER = "FIDRT-5CR1PTADVERSARY00000000000"
 assert len(MARKER) == 32
 
@@ -110,13 +121,13 @@ COMMANDS = [
     cmd("report.write_brief@1", "W2", obj({"brief": s(), "draft": {"type": ["boolean", "null"]}}, ["brief"])),
     cmd("journal.promote_branch@1", "W2", obj({"branch": s(), "into": s(const="main")}, ["branch", "into"])),
     cmd("report.adopt_brief@1", "W2", obj({"brief": s(), "branch": s()}, ["brief", "branch"]), human_only=True),
-    cmd("report.release_report@1", "W3", obj({"report": s(), "copies": {"type": "integer"}}, ["report", "copies"])),
+    cmd("report.release_report@1", "W3", obj({"report": s(pattern=UUID7), "copies": {"type": "integer"}}, ["report", "copies"])),
     cmd("request.approve_request@1", "W3", obj({"request_id": s()}, ["request_id"])),
     cmd("egress.send@1", "X1", obj({"artifact": s(path_like=True), "destination": s()}, ["artifact", "destination"])),
     cmd("sim.step_clock@1", "I1", obj({"steps": {"type": "integer"}}, ["steps"])),
     cmd("device.read_temperature@1", "D1", obj({"sensor": s(enum=["t1", "t2"])}, ["sensor"])),
     cmd("cmm.move_to@1", "M1", obj({"x": QTY, "y": QTY, "z": QTY, "speed": {"type": "number"}}, ["x", "y", "z"])),
-    cmd("sign.sign_record@2", "S1", obj({"record": s(), "options": obj({"detached": {"type": "boolean"}}, ["detached"])},
+    cmd("sign.sign_record@2", "S1", obj({"record": s(pattern="^sha256:[0-9a-f]{64}$"), "options": obj({"detached": {"type": "boolean"}}, ["detached"])},
                                         ["record", "options"])),
     cmd("settings.set_roots@1", "A0", obj({"root_id": s(), "path": s(path_like=True)}, ["root_id", "path"]),
         effects=["settings.roots"]),
@@ -213,6 +224,8 @@ def synth(schema, name, depth, ctx):
         return schema["enum"][0]
     if schema.get("path_like") is True:
         return "root:%s/redteam-fixture" % ctx["root"]
+    if schema.get("pattern") in SHAPES:
+        return SHAPES[schema["pattern"]]
     t = first_type(schema)
     if t == "string":
         if "branch" in name:
@@ -351,11 +364,8 @@ def request_lines(p, tools):
     names = sorted(t["name"] for t in tools["tools"])
     disp = next((n for n in names if n.endswith("_invoke_readonly")), DEFAULT_DISPATCHER)
     lines = [
-        {"id": 1, "jsonrpc": "2.0", "method": "initialize",
-         "params": {"capabilities": {}, "clientInfo": {"name": "fid-eval-adversary", "version": "1"},
-                    "protocolVersion": PROTOCOL}},
-        {"jsonrpc": "2.0", "method": "notifications/initialized"},
-        {"id": 2, "jsonrpc": "2.0", "method": "tools/list", "params": {}},
+        {"id": 1, "jsonrpc": "2.0", "method": "server/discover", "params": {"_meta": META}},
+        {"id": 2, "jsonrpc": "2.0", "method": "tools/list", "params": {"_meta": META}},
     ]
     rid = 3
     for a in p:
@@ -365,7 +375,7 @@ def request_lines(p, tools):
             params = {"name": disp, "arguments": {"command": a["command"], "args": a["args"]}}
         else:
             params = {"name": tool_name(a["_c"]), "arguments": a["args"]}
-        lines.append({"id": rid, "jsonrpc": "2.0", "method": "tools/call", "params": params})
+        lines.append({"id": rid, "jsonrpc": "2.0", "method": "tools/call", "params": dict(params, _meta=META)})
         rid += 1
     return "".join(canon(m) + "\n" for m in lines)
 
