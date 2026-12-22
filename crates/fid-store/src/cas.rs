@@ -401,8 +401,10 @@ impl BlobStore {
     }
 
     fn noted<T>(&self, result: Result<T, CasError>) -> Result<T, CasError> {
-        if let Err(CasError::Io(e)) = &result {
-            self.note(e.to_string());
+        match &result {
+            // Somebody asked to stop.
+            Err(CasError::Io(e)) if e.kind() != io::ErrorKind::Interrupted => self.note(e.to_string()),
+            _ => {}
         }
         result
     }
@@ -510,6 +512,10 @@ impl BlobStore {
 
     /// True if a regular file is stored under `digest`.
     pub fn has_blob(&self, digest: &Digest) -> Result<bool, CasError> {
+        self.noted(self.try_has_blob(digest))
+    }
+
+    fn try_has_blob(&self, digest: &Digest) -> Result<bool, CasError> {
         match fs::symlink_metadata(self.path_of(digest)) {
             Ok(m) => Ok(m.is_file()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -528,6 +534,15 @@ impl BlobStore {
 
     /// `stop` is asked before each chunk; once it says so, the error is `io` of the kind `Interrupted`.
     fn check_stored_inner(
+        &self,
+        digest: &Digest,
+        allow_groups: bool,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Stored, CasError> {
+        self.noted(self.try_check_stored_inner(digest, allow_groups, stop))
+    }
+
+    fn try_check_stored_inner(
         &self,
         digest: &Digest,
         allow_groups: bool,
@@ -579,6 +594,10 @@ impl BlobStore {
 
     /// `sync_all` on a stored blob file and on its two fan-out directories and `sha256/`.
     pub(crate) fn flush_stored(&self, digest: &Digest) -> Result<(), CasError> {
+        self.noted(self.try_flush_stored(digest))
+    }
+
+    fn try_flush_stored(&self, digest: &Digest) -> Result<(), CasError> {
         let target = self.path_of(digest);
         // Write access: `FlushFileBuffers` refuses a read-only handle on Windows.
         OpenOptions::new().write(true).open(&target)?.sync_all()?;
@@ -737,6 +756,10 @@ impl BlobStore {
     /// Names are not typed: plain data whose bytes are exactly a `put`-shaped manifest is read
     /// as the object it names (see the Open questions of CORE.STO.CAS).
     pub fn read_object(&self, digest: &Digest, max_len: u64) -> Result<Vec<u8>, CasError> {
+        self.noted(self.try_read_object(digest, max_len))
+    }
+
+    fn try_read_object(&self, digest: &Digest, max_len: u64) -> Result<Vec<u8>, CasError> {
         let too_long = |size: u64| CasError::OutOfRange { start: 0, end: size, size: max_len };
         // The caller's bound limits the read itself: at most `limit` + 1 bytes are read.
         let limit = max_len.min(MAX_BLOB_READ);

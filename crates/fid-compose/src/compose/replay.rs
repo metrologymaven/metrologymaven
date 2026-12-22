@@ -1076,8 +1076,8 @@ impl Replayer {
             .map_err(storage)?;
         let mut sizes: BTreeMap<u64, u64> = BTreeMap::new();
         for (seq, digest) in payloads {
-            let digest = fid_types::Digest::parse(&digest).map_err(|_| invariant("malformed payload digest"))?;
             // A payload that is not there takes no memory; its entry says that it is missing.
+            let Ok(digest) = fid_types::Digest::parse(&digest) else { continue };
             let size = std::fs::metadata(self.past.store.blobs().path_of(&digest)).map_or(0, |m| m.len());
             let sum = sizes.entry(u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?).or_default();
             *sum = sum.saturating_add(size);
@@ -1201,9 +1201,13 @@ impl Replayer {
             })
             .map_err(storage)?;
         let mut listed: BTreeMap<u64, BTreeSet<fid_types::Digest>> = BTreeMap::new();
+        let mut malformed = BTreeSet::new();
         for (seq, digest) in rows {
             let seq = u64::try_from(seq).map_err(|_| invariant("a sequence is negative"))?;
-            let digest = fid_types::Digest::parse(&digest).map_err(|_| invariant("malformed blob digest"))?;
+            let Ok(digest) = fid_types::Digest::parse(&digest) else {
+                malformed.insert(seq);
+                continue;
+            };
             listed.entry(seq).or_default().insert(digest);
         }
         let mut out = BTreeMap::new();
@@ -1211,6 +1215,9 @@ impl Replayer {
             let seq = entry.header.seq;
             let listed = listed.remove(&seq).unwrap_or_default();
             let lost = match named(entry) {
+                _ if malformed.contains(&seq) => {
+                    Some("the project lists something for the entry that is no digest".to_string())
+                }
                 Err(why) => Some(why),
                 Ok(named) if !named.is_subset(&listed) => {
                     Some("the project does not list a blob that the entry names".to_string())
@@ -1489,7 +1496,7 @@ impl Replayer {
         let used = fid_types::Digest::from_bytes(self.composition.manifests.kernel.0);
         if let Some(kernel) = query.kernel.filter(|k| *k != used) {
             let why = format!("kernel {kernel}: this program does not have it");
-            return self.refuse(mode, &span, query, &why, false, Proof::default());
+            return self.refuse(mode, &span, query, &why, false, Proof::none(&why));
         }
         let proof = Proof::of(&self.past.store, &span, cancel);
         let done = match &self.unread {
@@ -1574,7 +1581,7 @@ impl Replayer {
             ("signature", text("not_checked")),
             ("trusted_head", text(trusted)),
             ("journal", found.proof.to_value()),
-            ("does_not_show", found.proof.limits(query)),
+            ("does_not_show", found.proof.limits(query, (trusted == "same").then_some(seq))),
             ("recorded_by", recorded_by),
             ("aggregate", text(aggregate.as_str())),
             ("cancelled", CValue::Bool(found.cancelled)),

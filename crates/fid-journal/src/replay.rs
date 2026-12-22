@@ -13,18 +13,35 @@ pub const REPLAY_VERIFY: &str = "journal.replay_verify";
 /// What a report says next to its outcome when entries name a person (D-107).
 pub const NOT_CHECKED: &str = "The file says a person made these entries. This was not checked. IDENTICAL confirms \
                                the calculation, not an approval.";
-/// What the outcome of a replay does not show, in words for its report (REQ-018). `part`: the caller
-/// named an end of the span. `after`: the entries after the last checkpoint, if the journal is sound.
-/// `trusted`: the caller gave the hash of the last entry. `copied`: the project is a copy, and this is its
-/// first entry of its own.
-pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool, copied: Option<u64>) -> Vec<String> {
+/// What decides which sentences [`does_not_show`] gives.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NotShown {
+    /// The journal was checked.
+    pub checked: bool,
+    /// The caller named an end of the span.
+    pub part: bool,
+    /// The entries after the last checkpoint, if the journal is sound.
+    pub after: Option<u64>,
+    /// The last entry of the journal has the hash that the caller trusts.
+    pub whole: bool,
+    /// The project is a copy, and this is its first entry of its own.
+    pub copied: Option<u64>,
+}
+
+/// What the outcome of a replay does not show, in words for its report (REQ-018).
+pub fn does_not_show(of: &NotShown) -> Vec<String> {
+    let NotShown { checked, part, after, whole, copied } = *of;
+    let looked_at = if checked {
+        "Only the journal, its payloads, blobs, checkpoints and heads were looked at. The tables for settings, \
+         idempotency, snapshots and anchors were not, but for whether what they name is there."
+    } else {
+        "The journal was not checked, and so nothing in this project was."
+    };
     let mut out = vec![
         "What a command read from outside its project (the context, observed values, files, times and random \
          numbers) is copied from the recording. The replay does not show that it was true."
             .to_string(),
-        "Only the journal, its payloads, blobs, checkpoints and heads were looked at. The tables for settings, \
-         idempotency, snapshots and anchors were not."
-            .to_string(),
+        looked_at.to_string(),
         "No signature was checked. Whoever can write the project can also have written the whole journal anew, \
          and that can be IDENTICAL."
             .to_string(),
@@ -42,14 +59,14 @@ pub fn does_not_show(part: bool, after: Option<u64>, trusted: bool, copied: Opti
              another project; this one holds them, but whether that one still does was not looked at."
         ));
     }
-    if !trusted {
+    if !whole {
         let after = match after {
             Some(n) => format!("{n} entries follow the last checkpoint"),
             None => "how many entries follow the last checkpoint is not known".to_string(),
         };
         out.push(format!(
             "Entries that were cut from the end are only noticed if a checkpoint after them is left ({after}). \
-             Give the hash of the last entry as trusted_head to know that none is missing."
+             Replay the whole branch with the hash of the last entry as trusted_head to know that none is missing."
         ));
     }
     out

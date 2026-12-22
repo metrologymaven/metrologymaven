@@ -474,14 +474,21 @@ impl Store {
         let conn = guard.connection();
         conn.execute_batch("PRAGMA query_only=ON; BEGIN DEFERRED")?;
         let out = f(conn);
-        if let Err(rusqlite::Error::SqliteFailure(e, _)) = &out {
-            use rusqlite::ErrorCode::{CannotOpen, DiskFull, OutOfMemory, SystemIoFailure};
+        if let Err(e) = &out {
+            self.note(e);
+        }
+        reset(conn, self.mode)?;
+        Ok(out?)
+    }
+
+    /// Notes a failure of the disk under the database for [`BlobStore::disk_error`].
+    fn note(&self, e: &rusqlite::Error) {
+        use rusqlite::ErrorCode::{CannotOpen, DiskFull, OutOfMemory, SystemIoFailure};
+        if let rusqlite::Error::SqliteFailure(e, _) = e {
             if matches!(e.code, CannotOpen | DiskFull | OutOfMemory | SystemIoFailure) {
                 self.blobs.note(e.to_string());
             }
         }
-        reset(conn, self.mode)?;
-        Ok(out?)
     }
 
     /// Installs or removes a `CommitProbe` (tests only).
@@ -670,6 +677,15 @@ impl Txn<'_> {
     /// Commits: blobs durable first, then all rows in one SQLite transaction (module docs).
     /// On any error nothing of the rows is visible; blobs already put stay, unreferenced.
     pub fn commit(self) -> Result<Committed, TxnError> {
+        let store = self.store;
+        let done = self.try_commit();
+        if let Err(TxnError::Sqlite(e)) = &done {
+            store.note(e);
+        }
+        done
+    }
+
+    fn try_commit(self) -> Result<Committed, TxnError> {
         let store = self.store;
         if store.mode != OpenMode::Write {
             return Err(TxnError::ReadOnly);

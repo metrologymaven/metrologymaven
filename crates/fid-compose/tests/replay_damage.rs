@@ -10,7 +10,7 @@ use fid_bus_api::PortKind;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, MAX_DEPTH};
 use fid_compose::{Composition, InProcessHost, ProjectRef};
 use fid_store::{OpenMode, ProjectLocation, Store};
-use fid_surface::Outcome;
+use fid_surface::{ErrorCode, Outcome};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +18,7 @@ use std::sync::Mutex;
 
 /// The columns that do not count, from the Design of the spec node: a change may leave `IDENTICAL`.
 /// A table without a column stands for all of its columns and rows; `gone` is a removed row.
-const DO_NOT_COUNT: [(&str, &str); 9] = [
+const DO_NOT_COUNT: [(&str, &str); 11] = [
     ("entries", "cut after the last checkpoint"),
     ("checkpoints", "id"),
     ("checkpoints", "gone"),
@@ -26,10 +26,12 @@ const DO_NOT_COUNT: [(&str, &str); 9] = [
     ("checkpoints", "body.reason"),
     ("checkpoints", "body.time"),
     // An older entry of the same branch, or no row: the table is only a cache.
-    ("heads", "entry_hash"),
+    ("heads", "an older entry"),
     ("heads", "gone"),
     ("idempotency", ""),
     ("settings_current", ""),
+    ("snapshots", ""),
+    ("anchors", ""),
 ];
 
 fn s(text: &str) -> CValue {
@@ -51,20 +53,29 @@ fn points(t: &mut Track, name: &str) -> String {
 }
 
 fn script(base: &Path) -> Track {
-    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+    let root = |id: &str, kind: &str, path: &Path| {
+        obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(path.to_str().unwrap()))])
+    };
+    let roots = [root("work", "export", base), root("src", "import", &base.join("in"))];
+    let roots = fid_bus::policy::fs::Roots::from_value(&CValue::Arr(roots.to_vec())).unwrap();
+    let mut h = host(plain_host(), PortKind::Cli, roots);
     h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
     tracker(h.into_transport())
 }
 
-/// Three sessions: a cloud and its chunks, whose entry names blobs; an undo and another cloud; the
+/// Three sessions: a file, a cloud and its chunks, whose entry names blobs; an undo and another cloud; the
 /// confirmation of a person and a change by them.
 fn project(base: &Path) -> PathBuf {
+    std::fs::create_dir(base.join("in")).unwrap();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/component.3mf");
+    std::fs::copy(file, base.join("in/component.3mf")).unwrap();
     let h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
     let made = [("target", s("root:work/p")), ("label", s("Housing"))];
     run(&mut tracker(h.into_transport()), "project.create_project@1", &made);
     let dir = base.join("p");
     {
         let mut t = script(base);
+        run(&mut t, "import.mesh_3mf@1", &[("source", s("root:src/component.3mf"))]);
         let ring = points(&mut t, "ring");
         let p = [("to", s("chunked")), ("element", s(&ring)), ("max_chunk_points", CValue::Num(8.0))];
         run(&mut t, "geo.convert_chunks@1", &p);
@@ -103,7 +114,11 @@ fn replay(program: &Composition, base: &Path, branch: Option<&str>) -> Option<CV
     h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).ok()?;
     let params: Vec<_> = branch.map(|b| ("branch", s(b))).into_iter().collect();
     let e = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&params));
-    // A branch without entries is an error of the call.
+    // A question for a branch that has no entries any more is an error of the caller.
+    if let (None, Some(error)) = (&e.result, &e.error) {
+        let caller = [ErrorCode::NotFound, ErrorCode::ValidationError].contains(&error.code);
+        assert!(caller, "an open project gives no report: {error:?}");
+    }
     e.result
 }
 
@@ -199,6 +214,7 @@ fn others(name: &str, sql: &str) -> Vec<(String, String)> {
         let mut cut = bytes.clone();
         cut.pop();
         let mut out = vec![plain(format!("X'{}'", hex(&cut))), plain("X''".to_string())];
+        out.push(plain(format!("CAST({sql} AS TEXT)")));
         // Each member of a document by itself, still a document.
         if let Ok(CValue::Obj(fields)) = parse_with_limits(&bytes, 1 << 24, MAX_DEPTH) {
             for (key, value) in &fields {
@@ -225,7 +241,12 @@ fn others(name: &str, sql: &str) -> Vec<(String, String)> {
         return out;
     }
     let text = sql.trim_matches('\'');
-    vec![plain(format!("'{}'", turned(text))), plain("NULL".to_string()), plain("''".to_string())]
+    vec![
+        plain(format!("'{}'", turned(text))),
+        plain("NULL".to_string()),
+        plain("''".to_string()),
+        plain(format!("CAST({sql} AS BLOB)")),
+    ]
 }
 
 type Change = Box<dyn Fn(&Path) -> bool + Send + Sync>;
@@ -277,7 +298,7 @@ fn try_all(program: &Composition, base: &Path, dir: &Path, cases: &[Case]) -> (P
             "NOT_REPLAYABLE"
                 if at(report, &["counts", "divergent"]) == "0" && text_at(report, &["journal", "reason"]).is_some() => {
             }
-            _ => bad.lock().unwrap().push(format!("{name}: {report:?}")),
+            _ => bad.lock().unwrap().push(format!("{name}: {report:.600?}")),
         }
     };
     std::thread::scope(|scope| {
@@ -304,7 +325,9 @@ fn try_all(program: &Composition, base: &Path, dir: &Path, cases: &[Case]) -> (P
                     });
                     if before.is_some_and(|n| n <= enough(&case.table)) {
                         let report = worker(&copy, &base.join("fid-replay-0"), &[]);
-                        report.map(|r| judge(case, &r, "in the process"));
+                        if let Some(report) = report {
+                            judge(case, &report, "in the process");
+                        }
                     }
                 }
                 std::fs::remove_dir_all(&base).unwrap();
@@ -366,10 +389,24 @@ fn covered_damage_is_named_by_the_verifier() {
     }
     assert!(!words.contains("Only the span"), "{words}");
     let head = at(&sound, &["head"]);
-    let part = worker(&dir, &base.join("fid-replay-1"), &[("from_seq", s("7")), ("trusted_head", s(&head))]).unwrap();
+    let part = worker(&dir, &base.join("fid-replay-1"), &[("from_seq", s("8")), ("trusted_head", s(&head))]).unwrap();
     assert_eq!(at(&part, &["aggregate"]), "IDENTICAL", "{part:?}");
     let words = says(&part);
     assert!(words.contains("Only the span was replayed") && !words.contains("cut from the end"), "{words}");
+    // The hash of an earlier entry, or another one, tells nothing about the end.
+    let CValue::Obj(all) = &part else { panic!() };
+    let CValue::Arr(entries) = &all["entries"] else { panic!() };
+    let (seq, early) = (at(&entries[0], &["seq"]), at(&entries[0], &["entry"]));
+    for (i, (to, trusted, says_so)) in [(&seq, &early, "same"), (&seq, &head, "other")].into_iter().enumerate() {
+        let query = [("to_seq", s(to)), ("trusted_head", s(trusted))];
+        let report = worker(&dir, &base.join(format!("fid-replay-early-{i}")), &query).unwrap();
+        assert_eq!(at(&report, &["trusted_head"]), says_so, "{report:?}");
+        assert!(says(&report).contains("cut from the end"), "{report:?}");
+    }
+    let unknown = [("kernel", s(&format!("sha256:{}", "1".repeat(64))))];
+    let report = worker(&dir, &base.join("fid-replay-kernel"), &unknown).unwrap();
+    assert!(says(&report).contains("The journal was not checked"), "{report:?}");
+    assert!(at(&report, &["journal", "reason"]).contains("kernel"), "{report:?}");
 
     let header = |seq: i64, change: fn(&mut BTreeMap<String, CValue>)| -> Change {
         let (old, bytes) = payload_row(&dir, seq);
@@ -387,12 +424,12 @@ fn covered_damage_is_named_by_the_verifier() {
     };
     // What is done, the entry that has to be named, and the reason.
     let cases: Vec<(&str, Change, &str, &str)> = vec![
-        ("the end is cut off below a checkpoint", sql(remove("> 4")), "5", "checkpoint/truncated"),
+        ("the end is cut off below a checkpoint", sql(remove("> 4")), "6", "checkpoint/truncated"),
         ("an entry between two others is gone", sql(remove("= 11")), "11", "sequence/gap"),
         ("the header of a session has another person", header(1, other_identity), "1", "blob/payload_mismatch"),
-        ("the header of a session is empty", header(6, empty), "6", "blob/payload_mismatch"),
-        ("a confirmation has another person", header(10, other_identity), "10", "blob/payload_mismatch"),
-        ("a command has other parameters", header(7, other_args), "7", "blob/payload_mismatch"),
+        ("the header of a session is empty", header(7, empty), "7", "blob/payload_mismatch"),
+        ("a confirmation has another person", header(11, other_identity), "11", "blob/payload_mismatch"),
+        ("a command has other parameters", header(8, other_args), "8", "blob/payload_mismatch"),
     ];
     for (i, (what, change, seq, why)) in cases.into_iter().enumerate() {
         let copy = base.join(format!("copy-{i}"));
@@ -418,6 +455,31 @@ fn damage_in_any_place_is_no_match_and_no_difference() {
     let sound = replay(&program, &base, None).unwrap();
     assert_eq!(at(&sound, &["aggregate"]), "IDENTICAL", "{sound:?}");
     assert_eq!(at(&sound, &["journal", "state"]), "sound");
+
+    // Rows in the tables that this work does not fill.
+    let at_entry = |seq: u64| format!("(SELECT hash FROM entries WHERE seq = {seq})");
+    let digest = format!("'sha256:{}'", "0".repeat(64));
+    let filled = [
+        format!(
+            "INSERT INTO idempotency (branch, key, args_digest, entry_hash, result_digest) \
+             VALUES ('main', 'k', {digest}, {}, {digest})",
+            at_entry(4)
+        ),
+        format!("INSERT INTO settings_current (key, value, entry_hash) VALUES ('a.b', X'31', {})", at_entry(4)),
+        format!(
+            "INSERT INTO snapshots (entry_hash, format_version, state_digest, content_digest, size) \
+             VALUES ({}, 1, {digest}, {digest}, 0)",
+            at_entry(4)
+        ),
+        "INSERT INTO anchors (checkpoint_id, kind, body) SELECT min(id), 'x', X'31' FROM checkpoints".to_string(),
+        // Another one, which no anchor names.
+        "INSERT INTO checkpoints (stream, entry_hash, body) SELECT stream, entry_hash, body FROM checkpoints LIMIT 1"
+            .to_string(),
+    ];
+    for sql in filled {
+        assert!(raw(&dir, std::slice::from_ref(&sql)), "{sql}");
+    }
+    assert_eq!(at(&replay(&program, &base, None).unwrap(), &["aggregate"]), "IDENTICAL");
 
     let rows = rows(&dir);
     let last: i64 = rows.iter().filter(|r| r.table == "entries").count() as i64;
@@ -447,7 +509,26 @@ fn damage_in_any_place_is_no_match_and_no_difference() {
     };
     for seq in 1..last {
         let head = format!("UPDATE heads SET entry_hash = {}", hash_of(seq));
-        cases.push(case("heads", "entry_hash", format!("entry {seq}"), sql(vec![head])));
+        cases.push(case("heads", "an older entry", format!("entry {seq}"), sql(vec![head])));
+    }
+    // A row that no entry has written: another blob of the project, and no digest at all.
+    let place = "SELECT e.hash FROM entries e WHERE e.seq =";
+    for seq in 1..=last {
+        for (role, digest) in [
+            (
+                "ref",
+                format!("(SELECT digest FROM entry_blobs WHERE entry_hash = ({place} {seq}) AND role = 'payload')"),
+            ),
+            ("ref", "(SELECT digest FROM entry_blobs WHERE role = 'source')".to_string()),
+            ("source", "(SELECT digest FROM entry_blobs WHERE role = 'ref' LIMIT 1)".to_string()),
+            ("ref", "'sha256:zz'".to_string()),
+            ("payload", "'sha256:12'".to_string()),
+        ] {
+            let add = format!(
+                "INSERT INTO entry_blobs (entry_hash, role, digest) VALUES (({place} {seq}), '{role}', {digest})"
+            );
+            cases.push(case("entry_blobs", "added", format!("{seq} {role} {digest}"), sql(vec![add])));
+        }
     }
     // Every blob.
     let blobs = {

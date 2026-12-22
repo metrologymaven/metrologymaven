@@ -5,7 +5,7 @@
 use super::*;
 use fid_bus::handler::CancelToken;
 use fid_bus::recorded_run::{differs, NotRun};
-use fid_journal::replay::does_not_show;
+use fid_journal::replay::{does_not_show, NotShown};
 use fid_journal::verify::{verify_store_with, Walked, AGENT_MAX_ENTRIES, DEFAULT_MAX_BLOBS};
 use fid_journal::{
     AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, PrincipalDraft, VerifiedEntry,
@@ -35,7 +35,7 @@ pub(super) struct Proof {
     /// How many entries of the journal have lost something that the chain cannot tell, and the first.
     others: u64,
     first: Option<(u64, String)>,
-    /// A row that names an entry which is not there.
+    /// What the tables say that no program has written.
     orphan: Option<String>,
     /// The projects that the journal comes from, the oldest first and this one last, with the first
     /// sequence of each. Empty for a project that no command has made.
@@ -86,11 +86,7 @@ fn lacks(entry: &Walked<'_>) -> Result<(), String> {
         return Err("missing: the project does not list a blob that the entry names".to_string());
     }
     if named.len() < entry.refs.len() {
-        // Some commands name a record of their own at another place of the payload.
-        payload.values().chain([outputs]).for_each(|v| digests(v, &mut named));
-        if !entry.refs.is_subset(&named) {
-            return Err("damaged: the project lists a blob for the entry that it does not name".to_string());
-        }
+        return Err("damaged: the project lists a blob for the entry that it does not name".to_string());
     }
     Ok(())
 }
@@ -98,14 +94,46 @@ fn lacks(entry: &Walked<'_>) -> Result<(), String> {
 /// The tables whose rows name an entry.
 const NAMING: [&str; 6] = ["entry_blobs", "heads", "snapshots", "checkpoints", "idempotency", "settings_current"];
 
-/// The table with a row that names an entry which is not there. Somebody has removed the entry.
-fn orphans(store: &Store) -> Result<Option<&'static str>, BusError> {
+/// The type of every column that a replay reads and that the program always fills.
+const TYPES: [(&str, &str, &str); 15] = [
+    ("entries", "seq", "integer"),
+    ("entries", "hash", "text"),
+    ("entries", "stream", "text"),
+    ("entries", "branch", "text"),
+    ("entries", "kind", "text"),
+    ("entries", "prev_hash", "text"),
+    ("entries", "header", "blob"),
+    ("entry_blobs", "entry_hash", "text"),
+    ("entry_blobs", "role", "text"),
+    ("entry_blobs", "digest", "text"),
+    ("checkpoints", "stream", "text"),
+    ("checkpoints", "entry_hash", "text"),
+    ("checkpoints", "body", "blob"),
+    ("heads", "branch", "text"),
+    ("heads", "entry_hash", "text"),
+];
+
+/// What the tables say that no program has written: a row that names an entry or a checkpoint which is not
+/// there, so somebody has removed it, or a value of another type.
+fn orphans(store: &Store) -> Result<Option<String>, BusError> {
     for table in NAMING {
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM {table} t WHERE NOT EXISTS (SELECT 1 FROM entries e WHERE e.hash = t.entry_hash))"
         );
         if store.read(|conn| conn.query_row(&sql, [], |r| r.get::<_, bool>(0))).map_err(storage)? {
-            return Ok(Some(table));
+            return Ok(Some(format!("a row of the table {table} names an entry that is gone")));
+        }
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM anchors a WHERE NOT EXISTS \
+               (SELECT 1 FROM checkpoints c WHERE c.id = a.checkpoint_id))";
+    if store.read(|conn| conn.query_row(sql, [], |r| r.get::<_, bool>(0))).map_err(storage)? {
+        return Ok(Some("a row of the table anchors names a checkpoint that is gone".to_string()));
+    }
+    // The chain reads every column whatever its type is, and the replay does not.
+    for (table, column, of) in TYPES {
+        let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE typeof({column}) <> '{of}')");
+        if store.read(|conn| conn.query_row(&sql, [], |r| r.get::<_, bool>(0))).map_err(storage)? {
+            return Ok(Some(format!("the column {column} of the table {table} holds a value of another type")));
         }
     }
     Ok(None)
@@ -177,9 +205,7 @@ impl Proof {
         if matches!(&proof.chain, Chain::Checked(report) if report.ok()) {
             match orphans(store) {
                 Ok(None) => {}
-                Ok(Some(table)) => {
-                    proof.orphan = Some(format!("damaged: a row of the table {table} names an entry that is gone"));
-                }
+                Ok(Some(why)) => proof.orphan = Some(format!("damaged: {why}")),
                 Err(e) => proof.chain = Chain::Unknown(e.to_string()),
             }
         }
@@ -272,24 +298,27 @@ impl Proof {
         CValue::Arr(self.projects.iter().map(item).collect())
     }
 
-    /// What the outcome does not show, in words.
-    pub(super) fn limits(&self, query: &ReplayQuery) -> CValue {
-        let part = query.from_seq.is_some() || query.to_seq.is_some();
-        let after = match &self.chain {
-            Chain::Checked(report) => report.checked.after_checkpoint,
+    /// Nothing was checked, because of `why`.
+    pub(super) fn none(why: &str) -> Proof {
+        Proof { chain: Chain::Unknown(why.to_string()), ..Proof::default() }
+    }
+
+    /// What the outcome does not show, in words. `head` is the last entry that was replayed, if it has the
+    /// hash that the caller trusts.
+    pub(super) fn limits(&self, query: &ReplayQuery, head: Option<u64>) -> CValue {
+        let checked = match &self.chain {
+            Chain::Checked(report) => Some(&report.checked),
             Chain::NotChecked | Chain::Unknown(_) => None,
         };
-        CValue::Arr(
-            does_not_show(
-                part,
-                after,
-                query.trusted_head.is_some(),
-                self.projects.last().filter(|(from, _)| *from > 1).map(|(from, _)| *from),
-            )
-            .into_iter()
-            .map(CValue::Str)
-            .collect(),
-        )
+        let shown = NotShown {
+            checked: checked.is_some(),
+            part: query.from_seq.is_some() || query.to_seq.is_some(),
+            after: checked.and_then(|c| c.after_checkpoint),
+            // Only the last entry of the journal tells that nothing came after it.
+            whole: head.is_some() && head == checked.map(|c| c.entries),
+            copied: self.projects.last().filter(|(from, _)| *from > 1).map(|(from, _)| *from),
+        };
+        CValue::Arr(does_not_show(&shown).into_iter().map(CValue::Str).collect())
     }
 }
 

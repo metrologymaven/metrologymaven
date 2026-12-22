@@ -188,9 +188,9 @@ impl Replayer {
         let why = if cancelled {
             "resource: the replay was cancelled"
         } else {
-            "resource: the worker ended without a report"
+            "not checked: the process that verifies ended without a report"
         };
-        self.refuse(Mode::Verify { no_network: false }, &span, query, why, cancelled, Default::default())
+        self.refuse(Mode::Verify { no_network: false }, &span, query, why, cancelled, super::proof::Proof::none(why))
     }
 }
 
