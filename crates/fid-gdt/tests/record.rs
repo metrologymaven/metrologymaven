@@ -283,6 +283,33 @@ fn bound_rule_without_unc_decision_is_unc_no_decision() {
     assert!(r.decision().unc().is_none());
 }
 
+/// AC-11: a doubt withholds a decision, and nothing else passes for one.
+#[test]
+fn ac11_a_doubt_is_not_decidable_and_names_the_rule() {
+    let o = inputs();
+    let stmt = statement(s(&o, "uncertainty_statement"));
+    let rule = stub_rule(&o);
+    let base = || builder_with(&o, "decision", Some(Uncertainty::of(&stmt)), None, None);
+    let mut sentences = Vec::new();
+    for (reason, wire) in [
+        (NotDecidableReason::ShapeChanged, "shape_changed"),
+        (NotDecidableReason::DoubtfulRegistration, "doubtful_registration"),
+    ] {
+        let r = base().doubt(&rule, reason).finish().unwrap();
+        assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some(wire)));
+        assert_eq!((r.decision().rule(), r.decision().gdt_reason()), (Some(&rule), Some(reason)));
+        assert!(r.decision().unc().is_none() && r.decision().basis().is_none());
+        assert!(String::from_utf8_lossy(r.canonical_json()).contains(&format!(r#""reason":"{wire}""#)));
+        assert!(base().doubt(&rule, reason).bind_decision(Some(&rule), None).finish().is_err());
+        sentences.push(reason.sentence());
+    }
+    assert!(sentences[0] != sentences[1] && sentences.iter().all(|s| s.ends_with('.')));
+    for reason in [NotDecidableReason::NoRuleBound, NotDecidableReason::UncNoDecision] {
+        let e = base().doubt(&rule, reason).finish().unwrap_err();
+        assert_eq!(e, RecordError::InvalidDecision { reason: "doubt" });
+    }
+}
+
 #[test]
 fn ac4_uec0_with_a_value_is_refused() {
     let o = inputs();
