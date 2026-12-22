@@ -149,7 +149,7 @@ fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
     };
     std::fs::remove_dir_all(base.0.join("Gone")).unwrap();
     let ax = press(&mut session, "Gone");
-    assert!(name(&ax, "problem").unwrap().starts_with("work/Gone is not there any more."));
+    assert!(name(&ax, "problem").unwrap().starts_with("work/Gone cannot be found."));
     assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none());
     assert_eq!(name(&ax, "support").as_deref(), Some("Details for support"));
     session.activate("viz.start/support");
@@ -201,7 +201,7 @@ fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
         std::fs::remove_dir_all(&blobs).unwrap();
         std::fs::create_dir(&blobs).unwrap();
         let ax = press(&mut session, "Part");
-        assert!(!name(&ax, "problem").unwrap().contains("not there any more"));
+        assert!(!name(&ax, "problem").unwrap().contains("cannot be found"));
     }
     // A name that is a link is taken, and nothing is made behind it.
     #[cfg(unix)]
@@ -316,6 +316,38 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert!(before_press > 0);
     look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
     assert!(told(&mut look) >= before_press);
+    // It is a sentence without a code, painted to its end.
+    let shown = still(&mut look, &mut View3d::cpu(), [1000, 700]);
+    keep("look-refused", &shown);
+    let ax_now = look.ax_tree(&shown.frame).unwrap();
+    let said: Vec<_> = ax_now
+        .iter()
+        .filter(|n| n.id.panel_id() == "viz.problems" && n.name.contains("opened only to look at"))
+        .collect();
+    assert!(said.iter().all(|n| n.name.starts_with("This project was opened")), "{said:?}");
+    let sentence = said.iter().rfind(|n| n.id.as_str().ends_with("/message")).unwrap();
+    let id = sentence.id.to_string();
+    // In a panel that is too low for it, it can be scrolled to its end, and back.
+    let bottom = |s: &mut Session| {
+        let shown = still(s, &mut View3d::cpu(), [1000, 700]);
+        (shown.frame.bounds.get(&id).map(|b| b.bottom()), shown.frame)
+    };
+    let (first, frame) = bottom(&mut look);
+    let panel = frame.panels.iter().find(|(p, _)| p.as_str() == "viz.problems").unwrap().1.body;
+    let height = panel.bottom();
+    for _ in 0..12 {
+        look.scroll(&frame, panel.x + 5., height - 5., [0., -1.], 1.);
+        bottom(&mut look);
+    }
+    let (last, end) = bottom(&mut look);
+    assert!(first.is_none_or(|b| b > height) && last.unwrap() <= height, "{first:?} {last:?} {height}");
+    let row = end.bounds.get(&id).unwrap();
+    assert!(row.h > 40., "one line cannot hold it: {row:?}");
+    for _ in 0..12 {
+        look.scroll(&frame, panel.x + 5., height - 5., [0., 1.], 1.);
+        bottom(&mut look);
+    }
+    assert_eq!(bottom(&mut look).0, first);
     look.tree().select(&scan, fid_shell::SelectMode::Replace).unwrap();
     look.accessible_action(&format!("viz.tree/{scan}"), accesskit::Action::Focus, None);
     look.key(Key::F2, Mods::default());
@@ -472,7 +504,75 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     second.activate("viz.start/open_0");
     assert!(second.open_chosen().is_none());
     let said = name(&seen(&mut second, "start-damaged"), "problem").unwrap();
-    assert!(said.starts_with("There is no project of this program in work/Part, or it cannot be read."), "{said}");
+    assert!(said.contains("may be sound") && !said.contains("backup"), "{said}");
+}
+
+/// A sound project that a copy, a stray file or a lack of access keeps from opening: nobody is told to
+/// put an older copy in its place, and with the cause gone it opens as before.
+#[test]
+fn a_project_that_may_be_sound_is_never_replaced_by_a_backup() {
+    let base = Project::new("start-sound");
+    let mut session = start(&base.0);
+    typed(&mut session, "Part");
+    session.key(Key::Enter, Mods::default());
+    let mut made = session.open_chosen().unwrap();
+    points(&mut made, "Scan", sheet(3, |_, _| 0.));
+    drop(made);
+    let part = base.0.join("Part");
+    let tries = |state: &str| {
+        let mut session = start(&base.0);
+        session.activate("viz.start/open_0");
+        assert!(session.open_chosen().is_none(), "{state}: it opened");
+        let said = name(&seen(&mut session, &format!("start-sound-{state}")), "problem").unwrap();
+        assert!(
+            !said.contains("backup") && !said.contains("damaged") && !said.contains("no project"),
+            "{state}: {said}"
+        );
+        assert!(!said.contains("new project"), "{state}: {said}");
+    };
+    let opens = |state: &str| {
+        let mut session = start(&base.0);
+        session.activate("viz.start/open_0");
+        assert_eq!(session.open_chosen().expect(state).tree().len(), 1, "{state}");
+    };
+    // A copy that leaves out empty folders.
+    std::fs::remove_dir(part.join("tmp")).unwrap();
+    tries("tmp");
+    std::fs::create_dir(part.join("tmp")).unwrap();
+    // A stray file of another program or of an older copy.
+    std::fs::write(part.join("project.db-journal"), b"stray").unwrap();
+    tries("journal");
+    std::fs::remove_file(part.join("project.db-journal")).unwrap();
+    opens("as it was");
+
+    // What may not be read. The superuser may read everything, so this needs an ordinary user.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &std::path::Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&part, 0);
+        if std::fs::read_dir(&part).is_ok() {
+            mode(&part, 0o755);
+            eprintln!("SKIPPED: refused access, because this user may read everything; run it as an ordinary user");
+            return;
+        }
+        tries("folder");
+        mode(&part, 0o755);
+        for file in ["format", "project.db", "blobs", "tmp"] {
+            let path = part.join(file);
+            let before = std::fs::metadata(&path).unwrap().permissions().mode();
+            mode(&path, 0);
+            tries(file);
+            mode(&path, before);
+        }
+        // The folder that was approved, too.
+        mode(&base.0, 0o300);
+        tries("approved");
+        mode(&base.0, 0o755);
+        opens("allowed again");
+    }
 }
 
 #[test]
@@ -570,7 +670,10 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     session.close_dialog();
 
     // An empty folder says how files get there, and a refusal is said.
-    let mut answers = vec![Err("refused".to_string()), Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))]))];
+    const SAID: &str = "The files in part could not be listed. Press the folder to try again. \
+                        If it stays like this, show the details below to whoever helps you.";
+    let mut answers =
+        vec![Err("import_folder_missing: x".to_string()), Ok(obj(&[("files", fid_canon::CValue::Arr(vec![]))]))];
     session.set_file_lister(Box::new(move |_| answers.pop().unwrap()));
     session.open_files();
     let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
@@ -579,7 +682,13 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     session.activate("viz.files/folder_0");
     let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
     let ax = session.ax_tree(&shown.frame).unwrap();
-    assert_eq!(ax.get_str("viz.files/problem").unwrap().name, "The files in part could not be listed. Detail: refused");
+    assert_eq!(ax.get_str("viz.files/problem").unwrap().name, SAID);
+    // What the command said waits behind a button, as on the start screen.
+    assert!(ax.iter().all(|n| !n.name.contains("import_folder")));
+    session.activate("viz.files/support");
+    let shown = still(&mut session, &mut View3d::cpu(), [1000, 700]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert_eq!(ax.get_str("viz.files/support_text").unwrap().name, "import_folder_missing: x");
     session.key(Key::Escape, Mods::default());
     assert_eq!(session.dialog(), None);
 }

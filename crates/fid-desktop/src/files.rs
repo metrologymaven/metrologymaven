@@ -84,6 +84,9 @@ pub(crate) struct Files {
     asking: Option<usize>,
     first: usize,
     problem: Option<String>,
+    /// What the command said about it, for whoever helps, and whether that is on show.
+    support: Option<String>,
+    support_open: bool,
 }
 
 impl Files {
@@ -107,6 +110,9 @@ fn string(v: &CValue, key: &str) -> Option<String> {
         _ => None,
     }
 }
+
+/// Ends of names that say nothing about what is in the file.
+const MANY: &[&str] = &[".csv", ".tsv", ".txt", ".dat", ".asc", ".json", ".xml"];
 
 /// The command that imports a format: they have the same name.
 fn command_for(kind: &str) -> Option<CommandId> {
@@ -143,7 +149,13 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
                 Some(_) => true,
             }
             || (matches!(member("kind"), None | Some(CValue::Null)) && !kinds.is_empty());
-        if odd {
+        let name = string(row, "name")?;
+        // The end of this name does not tell, and the answer does not say that it knows: a table of
+        // results that is read as points would be wrong without a word.
+        let unsaid = !kinds.is_empty()
+            && matches!(member("other_kinds"), None | Some(CValue::Null))
+            && MANY.iter().any(|end| name.to_lowercase().ends_with(end));
+        if odd || unsaid {
             kinds.push("?".into());
         }
         let mut before = BTreeSet::new();
@@ -151,7 +163,7 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
         let handle = handle(row, "handle");
         let command = |k: &String| Some((k.clone(), command_for(k).filter(|c| known(c))?));
         Some(File {
-            name: string(row, "name")?,
+            name,
             commands: if handle.is_some() { kinds.iter().filter_map(command).collect() } else { Vec::new() },
             handle,
             kinds,
@@ -171,7 +183,9 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
     let unnamed = (rows.len() + folders.len()).saturating_sub(files.len() + below.len());
     // A total that cannot be read may be a larger one.
     let short = |key: &str, rows: usize| match o.get(key) {
-        None | Some(CValue::Null) => false,
+        None => false,
+        // Whoever sent `null` did not know.
+        Some(CValue::Null) => true,
         total => whole(total).is_none_or(|n| usize::try_from(n).is_ok_and(|n| n > rows)),
     };
     let cut = !matches!(o.get("complete"), None | Some(CValue::Bool(true)))
@@ -214,6 +228,14 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
             ui.heading("choose", choose.clone(), None);
             if let Some(problem) = &files.problem {
                 ui.text("problem", UntrustedText::from_content(problem), UiStyleToken::StatusNonconforms, ground);
+            }
+            if let Some(support) = &files.support {
+                let id = if files.support_open { "support_hide" } else { "support_show" };
+                let label = say(ui, id, &Args::new());
+                ui.button("support", label, None, "enabled");
+                if files.support_open {
+                    ui.text("support_text", UntrustedText::from_content(support), soft, ground);
+                }
             }
             if files.folders.is_empty() {
                 let line = say(ui, "no_folder", &Args::new());
@@ -402,7 +424,7 @@ impl Session {
                 let args = BTreeMap::from([("folder".to_string(), CValue::Str(handle))]);
                 match self.ask("import.list_files@1", args) {
                     Ok(r) if matches!(r.outcome, Outcome::Computed) => Ok(r.result.unwrap_or(CValue::Null)),
-                    Ok(r) => Err(r.error.map(|e| e.message).unwrap_or_default()),
+                    Ok(r) => Err(r.error.map(|e| self.support(e.code.as_str(), &e.message)).unwrap_or_default()),
                     Err(e) => Err(e.to_string()),
                 }
             }
@@ -411,15 +433,17 @@ impl Session {
             let known = |c: &CommandId| self.dialogs.knows(c);
             read(&a, known).ok_or_else(|| "the answer has no list of files".to_string())
         });
-        let (listing, problem) = match read {
-            Ok(listing) => (listing, None),
+        let (listing, problem, support) = match read {
+            Ok(listing) => (listing, None, None),
             Err(why) => {
-                let args = Args::new().with_text("folder", &name).with_text("why", why);
-                (Listing::default(), Some(names::say(self.words(), "desktop.files.cannot_list", &args)))
+                let said =
+                    names::say(self.words(), "desktop.files.cannot_list", &Args::new().with_text("folder", &name));
+                (Listing::default(), Some(said), Some(why))
             }
         };
         let mut shown = lock(&self.files);
         (shown.listing, shown.first, shown.problem, shown.asking) = (listing, 0, problem, None);
+        (shown.support, shown.support_open) = (support, false);
         drop(shown);
         self.another_list();
     }
@@ -442,6 +466,9 @@ impl Session {
                 lock(&self.files).path.push(below);
                 self.list_folder();
             }
+        } else if widget == "support" {
+            let mut files = lock(&self.files);
+            files.support_open = !files.support_open;
         } else if widget == "up" {
             lock(&self.files).path.pop();
             self.list_folder();

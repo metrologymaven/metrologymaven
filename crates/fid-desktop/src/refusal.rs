@@ -6,8 +6,7 @@
 pub(crate) enum Cause {
     /// The project, or the folder to make it in, is not there.
     Missing,
-    /// The folder is there and holds no project that can be recognised.
-    NoProject,
+    /// What it holds is certainly not what was written. Only this leads to a copy from the backup.
     Damaged,
     /// The record of what was done does not check out; the project can still be read.
     Broken,
@@ -33,6 +32,9 @@ pub(crate) enum Cause {
     Full,
     Network,
     Newer,
+    /// Everything else, and whatever a sound project can give too: a folder or a file that may not be
+    /// read and an empty folder that a copy left out come as "no project", and a file beside a sound
+    /// database as an invalid one.
     Unknown,
 }
 
@@ -49,10 +51,9 @@ fn known(code: &str, import_only: bool) -> Option<Cause> {
         "network_fs_unsupported" => Cause::Network,
         "layout_too_new" | "schema_too_new" => Cause::Newer,
         "path_too_long" => Cause::TooLong,
-        "not_a_project" => Cause::NoProject,
         "not_found" => Cause::Missing,
         "chain_invalid" => Cause::Broken,
-        "schema_invalid" | "integrity" | "blob_corrupt" | "corrupt_blob" | "manifest_invalid" => Cause::Damaged,
+        "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
         _ => return None,
     })
 }
@@ -67,8 +68,8 @@ impl Cause {
     pub(crate) fn of(code: &str, detail: &str, import_only: bool) -> Self {
         // One error wraps another, each with its code before a colon; the innermost names the cause.
         let inner = detail.rsplit(": ").find_map(|part| match part.trim() {
-            // The project is there and lacks a record of its own.
-            "not_found" if code != "not_found" => Some(Self::Damaged),
+            // The project is there; a record of its own was not found.
+            "not_found" if code != "not_found" => Some(Self::Unknown),
             part => known(part, import_only),
         });
         if let Some(cause) = inner.or_else(|| known(code, import_only)) {
@@ -82,9 +83,10 @@ impl Cause {
             Self::Denied
         } else if says(&["does not exist", "root is not available"]) {
             Self::Missing
-        } else if says(&["no valid project format file"]) {
-            Self::NoProject
-        } else if says(&["is malformed", "malformed database", "is not a database"]) {
+        } else if says(&["malformed database schema"]) {
+            // SQLite also says this of a schema that it does not know yet.
+            Self::Unknown
+        } else if says(&["image is malformed", "is not a database", "database is corrupt: ", "quick_check: "]) {
             Self::Damaged
         } else {
             Self::Unknown
@@ -95,7 +97,6 @@ impl Cause {
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::Missing => "missing",
-            Self::NoProject => "no_project",
             Self::Damaged => "damaged",
             Self::Broken => "broken",
             Self::LockUnclear => "lock_unclear",
@@ -172,7 +173,7 @@ mod tests {
             ("bad_handle", "malformed root ID", Cause::BadName),
             ("false", "the folder does not exist", Cause::Missing),
             ("false", "the approved root is not available", Cause::Missing),
-            ("false", "the folder has no valid project format file", Cause::NoProject),
+            ("false", "the folder has no valid project format file", Cause::Unknown),
             ("false", "the operating system does not permit this in that folder", Cause::Denied),
             ("false", &denied, Cause::Denied),
             ("append_failed", &journal("sqlite: attempt to write a readonly database"), Cause::Denied),
@@ -180,11 +181,16 @@ mod tests {
             ("false", "network_fs_unsupported: write opens need a local disk", Cause::Network),
             ("append_failed", &journal("schema_too_new: database is at version 9"), Cause::Newer),
             ("layout_too_new", "layout_too_new: layout 9, this build supports up to 3", Cause::Newer),
-            ("append_failed", &journal("schema_invalid: x"), Cause::Damaged),
+            ("append_failed", &journal("schema_invalid: x"), Cause::Unknown),
+            ("append_failed", &journal("schema_invalid: leftover rollback journal project.db-journal"), Cause::Unknown),
+            ("append_failed", &journal("schema_invalid: quick_check: row 4 missing"), Cause::Damaged),
+            ("append_failed", &journal("schema_invalid: database is corrupt: x"), Cause::Damaged),
+            ("not_a_project", "not_a_project: missing tmp/", Cause::Unknown),
+            ("integrity", "integrity: sha256:0a", Cause::Damaged),
             ("append_failed", &journal("sqlite: database disk image is malformed"), Cause::Damaged),
-            ("storage", "payload sha256:0a: not_found: sha256:0a", Cause::Damaged),
+            ("storage", "payload sha256:0a: not_found: sha256:0a", Cause::Unknown),
             ("not_found", "not_found: it is gone", Cause::Missing),
-            ("append_failed", &journal("sqlite: malformed database schema (x)"), Cause::Damaged),
+            ("append_failed", &journal("sqlite: malformed database schema (x)"), Cause::Unknown),
             ("chain_invalid", "chain_invalid: entry 4", Cause::Broken),
             ("storage", "path_too_long: 300 characters, limit 240", Cause::TooLong),
             ("would_overwrite", "the target already exists; write_root never overwrites", Cause::Taken),
@@ -195,7 +201,7 @@ mod tests {
             assert_eq!(Cause::of(code, detail, false), cause, "{code}: {detail}");
         }
         assert_eq!(Cause::of("bad_root", "", true), Cause::ImportOnly);
-        for never in [Cause::Unapproved, Cause::Missing, Cause::NoProject, Cause::Newer, Cause::ByPath] {
+        for never in [Cause::Unapproved, Cause::Missing, Cause::Newer, Cause::ByPath] {
             assert!(!never.perhaps_readable(), "{never:?}");
         }
         // Refused access and a lost drive cannot be tried here, so their words are looked up.

@@ -385,7 +385,7 @@ impl Session {
     pub(crate) fn refuse_write(&self) -> bool {
         if self.read_only {
             let said = names::say(self.text.as_ref(), "desktop.read_only.reason", &Args::new());
-            self.tell(ProblemSeverity::Info, "read_only", &said);
+            self.remark("read_only", &said);
         }
         self.read_only
     }
@@ -877,12 +877,24 @@ impl Session {
         }
     }
     pub(crate) fn report(&self, code: &str, detail: &str) {
-        self.tell(ProblemSeverity::Error, code, detail);
-    }
-    fn tell(&self, severity: ProblemSeverity, code: &str, detail: &str) {
         let diagnostic = fid_shell::ProblemDiagnostic::new(code, "fid-desktop", detail);
         // The panel holds a bounded number of rows; a full one already asks for attention.
-        let _ = lock(&self.problems).push_diagnostic(severity, None, diagnostic);
+        let _ = lock(&self.problems).push_diagnostic(ProblemSeverity::Error, None, diagnostic);
+    }
+
+    /// Says something to the person in the problems panel: a sentence, without a code.
+    fn remark(&self, key: &str, text: &str) {
+        let (Ok(reason), Ok(message)) =
+            (fid_shell::ReasonCode::parse(&format!("desktop.{key}")), MessageId::parse("desktop.note"))
+        else {
+            return;
+        };
+        let source = fid_shell::ProblemSource::Diagnostic;
+        let args = Args::new().with_text("text", text);
+        let severity = ProblemSeverity::Info;
+        let note =
+            fid_shell::Problem::new(severity, None, reason, message, args, source, FixContext::new(), None, false);
+        let _ = lock(&self.problems).push_problem(note);
     }
 
     /// Submits a command and shows the project as it is afterwards.
@@ -939,7 +951,7 @@ impl Session {
                 }
             }
         };
-        self.tell(ProblemSeverity::Info, "result", &names::say(self.text.as_ref(), id, &args));
+        self.remark("result", &names::say(self.text.as_ref(), id, &args));
     }
 
     // ------------------------------------------------------------------ commands that take time
@@ -1068,7 +1080,7 @@ impl Session {
         if stopped {
             let name = self.dialogs.title(&waited.command, self.text.as_ref());
             let said = names::say(self.text.as_ref(), "desktop.view.cancelled", &Args::new().with_text("name", name));
-            self.tell(ProblemSeverity::Info, "cancelled", &said);
+            self.remark("cancelled", &said);
         }
         // Only what was written is news: a failure has its own row, and an answer changed nothing.
         if waited.cancelled && reply.outcome == Outcome::Committed {
@@ -1077,7 +1089,7 @@ impl Session {
             let steps = ["journal.undo@1", "journal.redo@1"].contains(&waited.command.as_str());
             let id = if steps { "desktop.view.too_late" } else { "desktop.view.too_late_undo" };
             let said = names::say(self.text.as_ref(), id, &Args::new().with_text("name", name));
-            self.tell(ProblemSeverity::Info, "cancelled", &said);
+            self.remark("cancelled", &said);
         }
         // What was typed is not lost: the form comes back, with what the bus says about it.
         if waited.form && failed && self.dialog.is_none() {
@@ -1699,9 +1711,16 @@ impl Session {
                 results.set_scroll_offset(to);
             }
             PROBLEMS_PANEL_ID => {
+                // Rows of several lines can be taller than the panel: at the last ones it goes on by
+                // lines, and back up by those first.
                 let mut problems = lock(&self.problems);
-                let to = rows(problems.scroll_offset());
-                return problems.set_scroll_offset(to);
+                let last = problems.len().saturating_sub(problems.max_visible_rows());
+                let within = self.scroll.get(&id).is_some_and(|at| at[1] > 0.);
+                let by_lines = if lines[1] < 0. { problems.scroll_offset() >= last } else { within };
+                if !by_lines {
+                    let to = rows(problems.scroll_offset()).min(last);
+                    return problems.set_scroll_offset(to);
+                }
             }
             _ => {}
         }
@@ -1721,7 +1740,7 @@ impl Session {
         let id = match &hit.target {
             Target::Tab(_) => return Ok(()),
             Target::Locked(why) => {
-                self.tell(ProblemSeverity::Info, "locked", why);
+                self.remark("locked", why);
                 return Ok(());
             }
             Target::Outside => {
@@ -2262,7 +2281,7 @@ impl Session {
             let args = Args::new().with_text("name", tree.label(id).unwrap_or_default());
             let said = names::say(self.text.as_ref(), "desktop.no_rename", &args);
             drop(tree);
-            return self.tell(ProblemSeverity::Info, "rename", &said);
+            return self.remark("rename", &said);
         }
         if let Some(id) = focused {
             if let Err(e) = tree.begin_rename(&id) {

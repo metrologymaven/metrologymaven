@@ -223,6 +223,8 @@ impl Painter<'_> {
             }
             Kind::List => {
                 let mut y = at.y;
+                // A sentence in a row is read to its end.
+                let before = std::mem::replace(&mut self.whole, true);
                 let line = self.colour(UiStyleToken::BorderSubtle);
                 for item in &node.children {
                     let h = if item.children.is_empty() {
@@ -234,6 +236,7 @@ impl Painter<'_> {
                     self.canvas.fill(Rect::new(at.x, y + h - 1., at.w, 1.), line, clip);
                     y += h + 1.;
                 }
+                self.whole = before;
                 y - at.y
             }
             Kind::Group if node.children.iter().all(|c| c.children.is_empty()) => {

@@ -51,6 +51,8 @@ enum Doubt {
     Unreadable,
     NoValue,
     NoLimits,
+    /// The value is not within the limits that it is said to keep.
+    AgainstLimits,
     NoDecision,
     UnknownDecision(String),
 }
@@ -90,6 +92,34 @@ impl Finding {
             || self.left_out != Some(0)
             || self.unit == Field::Missing
             || no_u
+    }
+    /// How far the value lies beyond a limit, in its unit; negative within the limits. None without
+    /// numbers to tell by.
+    fn excess(&self) -> Option<f64> {
+        let number = |f: &Field| if let Field::Text(t) = f { t.parse::<f64>().ok() } else { None };
+        let value = number(&self.value)?;
+        let over = number(&self.upper).map(|u| value - u);
+        let under = number(&self.lower).map(|l| l - value);
+        over.into_iter().chain(under).reduce(f64::max)
+    }
+    /// The same to compare results by: lengths in millimetres, whatever their unit. What has another
+    /// unit has no place among them and comes after.
+    fn excess_in_order(&self) -> (u8, f64) {
+        let Field::Text(unit) = &self.unit else { return (2, 0.) };
+        let scale = match unit.as_str() {
+            "mm" => Some(1.),
+            "m" => Some(1000.),
+            "cm" => Some(10.),
+            "um" | "\u{b5}m" | "\u{3bc}m" => Some(0.001),
+            "nm" => Some(0.000_001),
+            "in" | "inch" => Some(25.4),
+            _ => None,
+        };
+        match (self.excess(), scale) {
+            (Some(e), Some(scale)) => (0, e * scale),
+            (Some(e), None) => (1, e),
+            (None, _) => (2, 0.),
+        }
     }
     /// The order of the list: outside, then without a decision, then out of date, then in tolerance,
     /// with a reservation first.
@@ -220,7 +250,7 @@ fn read_one(row: &CValue) -> Finding {
         (None, Field::Text(d)) => (ResultOutcome::NotEvaluated, Some(Doubt::UnknownDecision(d))),
         (None, _) => (ResultOutcome::NotEvaluated, Some(Doubt::NoDecision)),
     };
-    Finding {
+    let mut finding = Finding {
         name,
         id,
         outcome,
@@ -239,17 +269,33 @@ fn read_one(row: &CValue) -> Finding {
         left_out: whole(member(row, "left_out")),
         claimed: flag(row, "claimed"),
         provisional: flag(row, "provisional"),
+    };
+    // The window decides nothing, but it does not show a decision as good that its own numbers deny.
+    if finding.outcome == ResultOutcome::Conforms && finding.excess().is_some_and(|e| e > 0.) {
+        (finding.outcome, finding.doubt) = (ResultOutcome::NotEvaluated, Some(Doubt::AgainstLimits));
     }
+    finding
 }
 
-/// The results of an answer, those that need attention first and otherwise in its order.
+/// The results of an answer, those that need attention first. Of those outside their limits the one that
+/// is furthest out is on top; otherwise they keep the order of the answer.
 fn read(answer: &CValue) -> Option<(Vec<Finding>, bool)> {
     let Some(CValue::Arr(rows)) = member(answer, "results") else { return None };
     let mut all: Vec<_> = rows.iter().map(read_one).collect();
-    all.sort_by_key(Finding::rank);
-    let more = member(answer, "results_total")
-        .is_some_and(|n| whole(Some(n)).is_none_or(|n| usize::try_from(n).is_ok_and(|n| n > rows.len())));
-    let cut = more || !matches!(member(answer, "complete"), None | Some(CValue::Bool(true)));
+    all.sort_by(|a, b| {
+        let further = || {
+            let ((x, a), (y, b)) = (a.excess_in_order(), b.excess_in_order());
+            x.cmp(&y).then(b.total_cmp(&a))
+        };
+        let out = a.outcome == ResultOutcome::Nonconforms;
+        a.rank().cmp(&b.rank()).then_with(|| if out { further() } else { std::cmp::Ordering::Equal })
+    });
+    // `null` here is no yes: whoever sent it did not know.
+    let CValue::Obj(told) = answer else { return None };
+    let more = told
+        .get("results_total")
+        .is_some_and(|n| *n == CValue::Null || whole(Some(n)).is_none_or(|n| n > rows.len() as u64));
+    let cut = more || !matches!(told.get("complete"), None | Some(CValue::Bool(true)));
     Some((all, cut))
 }
 
@@ -422,6 +468,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::Unreadable) => line("doubt_unreadable", Args::new(), ink),
         Some(Doubt::NoValue) => line("doubt_no_value", Args::new(), ink),
         Some(Doubt::NoLimits) => line("doubt_no_limits", Args::new(), ink),
+        Some(Doubt::AgainstLimits) => line("doubt_against_limits", Args::new(), ink),
         Some(Doubt::NoDecision) => line("doubt_no_decision", Args::new(), ink),
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
@@ -500,7 +547,7 @@ mod tests {
         };
         let good = row("good", &[("new_field", "7"), ("outdated", "false"), ("left_out", "0")]);
         assert!(good.outcome == ResultOutcome::Conforms && !good.needs_attention());
-        let cases: [(&str, &str, &str); 28] = [
+        let cases: [(&str, &str, &str); 32] = [
             ("outdated", "true", "STALE"),
             ("outdated", "\"true\"", "STALE"),
             ("outdated", "[\"a\"]", "STALE"),
@@ -511,6 +558,10 @@ mod tests {
             ("lower", "0", "NOT_EVALUATED"),
             ("nominal", "0", "NOT_EVALUATED"),
             ("upper", "null", "NOT_EVALUATED"),
+            ("value", "\"5\"", "NOT_EVALUATED"),
+            ("upper", "\"0.999\"", "NOT_EVALUATED"),
+            ("lower", "\"1.5\"", "NOT_EVALUATED"),
+            ("lower", "\"3\"", "NOT_EVALUATED"),
             ("uncertainty", "0.1", "NOT_EVALUATED"),
             ("uncertainty_calculated", "0.1", "NOT_EVALUATED"),
             ("uncertainty_kind", "\"DECLARED\"", "NOT_EVALUATED"),
@@ -556,10 +607,38 @@ mod tests {
             (r#","complete":true,"results_total":4"#, false),
             (r#","complete":false"#, true),
             (r#","results_total":"5""#, true),
+            (r#","complete":null"#, true),
+            (r#","complete":true,"results_total":null"#, true),
         ];
         for (more, cut) in cut {
             assert_eq!(list(more).1, cut, "{more}");
         }
         assert!(read(&CValue::Null).is_none());
+        // On a limit is within it, and what is said to be in tolerance and is not says so.
+        assert_eq!(row("on", &[("value", "\"2\"")]).outcome, ResultOutcome::Conforms);
+        assert_eq!(row("against", &[("value", "\"5\"")]).doubt, Some(Doubt::AgainstLimits));
+    }
+
+    #[test]
+    fn what_is_furthest_out_is_on_top() {
+        let rows = [
+            ("slightly", "10.1", "mm"),
+            ("no value", "-", "mm"),
+            ("angle", "10.5", "deg"),
+            ("most", "0.6", "in"),
+            ("below", "-30", "um"),
+            ("more", "10.2", "mm"),
+        ];
+        let rows = rows.map(|(id, value, unit)| {
+            let limit = if unit == "in" { 0.5 } else { 10. };
+            let row = format!(
+                r#"{{"id":"{id}","decision":"NONCONFORMS","value":"{value}","unit":"{unit}","lower":"0","upper":"{limit}"}}"#
+            );
+            fid_canon::parse(row.as_bytes()).unwrap()
+        });
+        let (all, _) = read(&CValue::Obj(BTreeMap::from([("results".into(), CValue::Arr(rows.into()))]))).unwrap();
+        let order: Vec<_> = all.into_iter().map(|f| f.id).collect();
+        let expected = ["most", "more", "slightly", "below", "angle", "no value"];
+        assert_eq!(order, expected.map(|id| Field::Text(id.into())));
     }
 }

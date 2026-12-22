@@ -252,7 +252,7 @@ impl Session {
     }
 
     /// The line for whoever helps.
-    fn support(&self, code: &str, detail: &str) -> String {
+    pub(crate) fn support(&self, code: &str, detail: &str) -> String {
         let (line, cut) = support(code, detail);
         if !cut {
             return line;
