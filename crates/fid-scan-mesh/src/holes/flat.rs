@@ -133,7 +133,12 @@ fn triangulate(r: &[u64], v: &[V], faces: &BTreeMap<[u64; 2], V>) -> Result<Vec<
     }
     let bend = |a: V, b: V| -> Result<f64> {
         let d = norm(a)? * norm(b)?;
-        Ok(if d > 0. { 1. - (dot(a, b) / d).clamp(-1., 1.) } else { 0. })
+        if d > 0. {
+            let c = dot(a, b) / d;
+            let c = if c < -1. { -1. } else { c };
+            return Ok(1. - if c > 1. { 1. } else { c });
+        }
+        Ok(0.)
     };
     for len in 2..n {
         for i in 0..n - len {
