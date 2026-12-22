@@ -59,7 +59,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **REQ-AUTO.MCP.SESS-015** When a client cancels a call by revision 2026-07-28 whose command the bus runs as a job, the server shall request cancellation of that job.
 - **REQ-AUTO.MCP.SESS-016** If a cancelled call committed a change or filed a request all the same, then the next result of a call that reaches the bus shall carry a warning that names its command and its journal entry or request; every such call shall be named once, and counted if there are more than 16. If it ended without a reply, the warning shall say that it may have been carried out and that the journal has to be read before it is repeated. Both hold for ordinary calls and for jobs.
 - **REQ-AUTO.MCP.SESS-017** When the server answers a `tools/call` of protocol revision 2026-07-28, the answer shall name the branch of the session in `_meta.branch`, unless the client has no project and so no branch.
-- **REQ-AUTO.MCP.SESS-018** While a job or a call runs, if the client has closed its end of the output, then the server shall end the session and cancel what runs, also when it has nothing to write.
+- **REQ-AUTO.MCP.SESS-018** If the client has closed its end of the output, then the server shall end the session, request the cancellation of its jobs and withdraw the calls that have not begun, also when it has nothing to write.
 
 ## Acceptance criteria
 
@@ -74,7 +74,7 @@ The MCP server runtime: the stdio transport, revision 2026-07-28 per request and
 - **AC-9** Given a command that runs for 2 s and a second call queued behind it, when `server/discover` is sent and the second call is cancelled, then discover is answered in under 200 ms, the second command never reaches the bus and gets no response.
 - **AC-10** Given an independent client of revision 2026-07-28 and one of 2025-06-18, then each lists tools and completes a call against the built `fid mcp`.
 - **AC-11** Given a call that commits after it was cancelled and the same call sent again, then the answer to the second names the command and the entry of the first, in its content too, and the answer after that does not.
-- **AC-12** Given a running job whose last progress was read, when the client closes its output and keeps its input open, then the session ends with `frame_write` and the bus has received `job.cancel_job@1`.
+- **AC-12** Given a running job whose last progress was read, when the client closes its output and keeps its input open, then the session ends with `frame_write` and the bus has received `job.cancel_job@1`; with nothing running the session ends the same way.
 
 ## Design
 
@@ -96,7 +96,7 @@ Recorded JSON-RPC transcripts under `fixtures/mcp/` (project-authored); fake bus
 
 ## Open questions
 
-- **A client that no longer reads (2026-12-22).** The protocol gives a server nothing to send as a sign of life: progress has to rise, and a line that is no message is not allowed. So the server asks the operating system about its output (`fid_mcp::watch`). That works for pipes and sockets on Linux; on macOS it is not tested, and on Windows such a client is noticed only with the next write. A client that ends altogether closes the input too, which ends the session everywhere.
+- **A client that no longer reads (2026-12-22).** The protocol gives a server nothing to send as a sign of life: progress has to rise, and a line that is no message is not allowed. So the server asks the operating system about its output (`fid_mcp::watch`). On Linux that finds a closed pipe or Unix socket. It does not find a peer that has only stopped receiving, or a TCP peer that closed in order; those are noticed with the next write, and so is every such client on Windows. macOS is not tested. A command that the bus of `fid mcp --headless` has begun is not interrupted: it may still commit, and the project stays locked until it ends. A client that ends altogether closes the input too, which ends the session everywhere.
 - **Not marked `built_in` (2026-12-22).** REQ-003 holds only for a bus that reports jobs, and no shipped one does yet: a headless `fid mcp` answers with the final result, because the bus in the process runs the command inside the send (D-070 point 7).
 - **AC-10 evidence** (2026-12-22, by hand, debug build). Each client listed tools and completed a call that the server answers itself and one that the bus runs. 2026-07-28: the official Python client 2.4.0 (`fixtures/mcp/interop.py`) and TypeScript client 2.6.0. 2025-11-25: the same two when told to. 2025-06-18: the official TypeScript SDK 1.17.0, whose newest revision that is.
 - **Conformance:** `make_modern.py --schema` checks the expected answers of AC-6 against the published JSON Schema (13 of 13). The schema is not kept in this repository.

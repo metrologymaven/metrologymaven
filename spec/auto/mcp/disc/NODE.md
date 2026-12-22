@@ -78,7 +78,7 @@ Makes every projectable command a server profile serves reachable even though on
 - **Algorithm:** every handler first filters the projection by `served(profile)` and `projection != none`; search matches keyword case-insensitively against command ID, title and help summary with a fixed ASCII case fold; failures for hidden, unknown and unserved commands share one code path to keep messages identical.
 - **Errors:** `not_found`, `policy_refused`, `tool_cap_reached`, `no_mcp_session`, `bad_cursor`.
 - **Determinism:** D0 for search and describe; dispatcher results inherit the invoked command's class.
-- **Performance budget:** search over 5,000 commands < 20 ms [unverified until measured].
+- **Performance budget:** search over 5,000 commands < 20 ms, not measured on reference hardware. The test counts the work instead (commands looked at, bytes searched, bytes copied for a page) and only prints the time: on a loaded machine a debug build took 38 ms.
 - **Crate:** `fid-mcp` (module `disclosure`); commands registered from this crate.
 
 ## Test fixtures
