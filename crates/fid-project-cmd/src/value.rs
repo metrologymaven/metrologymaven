@@ -229,6 +229,7 @@ fn value_schema() -> CValue {
                 some(&["constraints"], &|| with(constraints.concat())),
                 some(&["outline"], &corner),
                 some(&["thresholds"], &|| with(some(&["min_coverage"], &angle))),
+                some(&["tangent"], &|| with(some(&["side_tol"], &length))),
                 some(&["trust_region"], &|| with(some(&["boundary_tol"], &length))),
                 some(&["values"], &|| with(given.concat())),
             ]
@@ -243,13 +244,23 @@ fn value_schema() -> CValue {
     let axis_bound = [some(&["projected_shift", "shift"], &length), some(&["tilt"], &angle)];
     let before = || with([some(&["feature"], &|| with(feature.concat())), some(&["stats"], &stats)].concat());
     let impact = || with([some(&["before"], &before), some(&["stats_delta"], &stats)].concat());
+    // The objective of the variant with squares is an area.
+    let area = || of("area", "m2");
+    let tangent = |variants: &[&str], objective: &dyn Fn() -> CValue| {
+        let all = variants.iter().map(|v| text(v)).collect();
+        let variant = obj([("enum", CValue::Arr(all))]);
+        let own = [some(&["max_violation"], &length), some(&["objective"], objective)].concat();
+        with([own, vec![("variant".to_string(), variant)]].concat())
+    };
+    let lengths = tangent(&["external_minimax", "constrained_l1"], &length);
+    let tangent = obj([("anyOf", CValue::Arr(vec![lengths, tangent(&["constrained_l2"], &area)]))]);
     let policy = || with(some(&["threshold_m"], &length));
     let made = vec![
         ("axis_bound".to_string(), with(axis_bound.concat())),
         ("certificate".to_string(), with(some(&["gap"], &length))),
         ("outline".to_string(), with(outline.concat())),
         ("rejection".to_string(), with([some(&["impact"], &impact), some(&["policy"], &policy)].concat())),
-        ("tangent".to_string(), with(some(&["max_violation", "objective"], &length))),
+        ("tangent".to_string(), tangent),
         ("zone_width".to_string(), length()),
         ("diagnostics".to_string(), measured()),
         ("frame".to_string(), with(some(&["origin"], &|| list(length())))),

@@ -48,6 +48,11 @@ pub fn length() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("length")), ("x-unit", text("m"))])
 }
 
+/// An area, or a square of lengths, in square metres.
+pub fn area() -> CValue {
+    obj([("type", text("number")), ("x-quantity", text("area")), ("x-unit", text("m2"))])
+}
+
 /// A number without a unit.
 pub fn ratio() -> CValue {
     obj([("type", text("number")), ("x-quantity", text("dimensionless")), ("x-unit", text("1"))])

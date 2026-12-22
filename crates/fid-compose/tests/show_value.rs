@@ -135,6 +135,10 @@ fn units(schema: &CValue, path: &str, out: &mut std::collections::BTreeSet<Strin
         if u != "1" {
             out.insert(format!("{path} {q}"));
         }
+        assert!(
+            ["angle rad", "area m2", "length m", "dimensionless 1"].contains(&&*format!("{q} {u}")),
+            "{path}: {q} {u}"
+        );
     }
     if let Some(CValue::Obj(members)) = o.get("properties") {
         members.iter().for_each(|(k, v)| units(v, &format!("{path}.{k}"), out));
@@ -160,23 +164,98 @@ fn a_shown_value_has_the_units_of_the_command_that_made_it() {
     let mut wanted = std::collections::BTreeSet::new();
     made.for_each(|(_, schema)| units(schema, "", &mut wanted));
     assert!(wanted.len() > 20, "{wanted:?}");
-    // What a call was given has other names in the value.
-    for given in [
-        "axis_bound.projected_zone[][] length",
-        "constraints.plane.point[] length",
-        "constraints.radius length",
-        "outline.corner_radius length",
-        "outline.width length",
-        "thresholds.min_coverage angle",
-        "trust_region.boundary_tol length",
-    ] {
-        wanted.insert(format!(".params.{given}"));
-    }
+    // The one number of a value that no call gives and no result shows.
+    wanted.insert(".params.trust_region.boundary_tol length".to_string());
     for (name, quantity) in given_numbers() {
         wanted.insert(format!(".params.values.{name} {quantity}"));
     }
     let missing: Vec<_> = wanted.difference(&known).collect();
     assert!(missing.is_empty(), "{missing:?}");
+
+    // What a fit was given stands in the value under another path, with the same name at its end.
+    let mut given = std::collections::BTreeSet::new();
+    for def in fid_fit_cmd::command_defs().unwrap() {
+        units(&def.params_schema, "", &mut given);
+    }
+    assert!(given.contains(".side_tol length") && given.contains(".plane_point[] length"), "{given:?}");
+    let flat = |path: &str| path.replace(['.', '_'], ".");
+    let stored: Vec<String> =
+        known.iter().filter(|p| p.starts_with(".params.") || p.contains(".policy.")).map(|p| flat(p)).collect();
+    let missing: Vec<_> = given.iter().filter(|p| !stored.iter().any(|s| s.ends_with(&flat(p)))).collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// A member that is a square, by its name or its description, has no unit of a length.
+#[test]
+fn a_square_is_no_length() {
+    fn walk(schema: &CValue, path: &str, seen: &mut Vec<String>) {
+        let CValue::Obj(o) = schema else { return };
+        let of = |k: &str| if let Some(CValue::Str(t)) = o.get(k) { t.to_lowercase() } else { String::new() };
+        let name = path.rsplit('.').next().unwrap();
+        let said = ["root mean square", "least squares", "least-squares", "square root"]
+            .iter()
+            .fold(of("description"), |d, words| d.replace(words, ""));
+        let square = ["squares", "squared", "square metre", "variance"].iter().any(|w| said.contains(w))
+            || ["cost", "variance", "squared", "chi2", "sse"].contains(&name)
+            || name.ends_with("_sq")
+            || name.ends_with("_m2");
+        if square {
+            seen.push(path.to_string());
+            assert!(!["m", "rad"].contains(&&*of("x-unit")), "{path}: {schema:?}");
+        }
+        if let Some(CValue::Obj(members)) = o.get("properties") {
+            members.iter().for_each(|(k, v)| walk(v, &format!("{path}.{k}"), seen));
+        }
+        if let Some(items) = o.get("items") {
+            walk(items, path, seen);
+        }
+        for choice in ["anyOf", "oneOf", "allOf"] {
+            if let Some(CValue::Arr(branches)) = o.get(choice) {
+                branches.iter().for_each(|b| walk(b, path, seen));
+            }
+        }
+    }
+    let mut seen = Vec::new();
+    for (id, schema) in fid_compose::workspace_tree().unwrap().results.iter() {
+        walk(schema, id, &mut seen);
+    }
+    assert!(seen.iter().any(|p| p == "fit.tan_plane@1.tangent.objective"), "{seen:?}");
+}
+
+/// The sum of the squares of depths of 1 mm and 2 mm is 5 mm^2, as the fit prints it and as the value
+/// that is stored; the sum of the depths is 3 mm.
+#[test]
+fn the_objective_of_a_tangential_plane_is_printed_with_its_unit() {
+    let base = temp_dir("show-tangent");
+    new_project(&base);
+    let results = fid_compose::workspace_tree().unwrap().results;
+    let mut t = open(&base, OpenMode::Write);
+    let mm = 1e-3;
+    // Four corners on the plane, and two points below it.
+    let corners = [[0.0, 0.0, 0.0], [90.0 * mm, 0.0, 0.0], [0.0, 90.0 * mm, 0.0], [90.0 * mm, 90.0 * mm, 0.0]];
+    let below = [[40.0 * mm, 40.0 * mm, -mm], [50.0 * mm, 50.0 * mm, -2.0 * mm]];
+    let points = point_set(&mut t, &[&corners[..], &below].concat());
+    for (variant, want) in [("constrained_l2", "5 mm^2"), ("constrained_l1", "3 mm"), ("external_minimax", "2 mm")] {
+        let up = CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec());
+        let given = [
+            ("element", s(&points)),
+            ("name", s(variant)),
+            ("variant", s(variant)),
+            ("outward", up.clone()),
+            ("direction", up),
+        ];
+        let fitted = send(&mut t, "fit.tan_plane@1", obj(&given));
+        assert_eq!(fitted.outcome, Outcome::Committed, "{fitted:?}");
+        let fitted = fitted.result.unwrap();
+        let shown = show(&mut t, &text_at(&fitted, &["element"]).unwrap(), None).result.unwrap();
+        for (command, result, at) in [
+            ("fit.tan_plane@1", &fitted, &["tangent", "objective"][..]),
+            ("project.show_value@1", &shown, &["value", "tangent", "objective"]),
+        ] {
+            let read = fid_cli::units::readable(result, results.get(command), Default::default());
+            assert_eq!(text_at(&read, at).as_deref(), Some(want), "{command} {variant}: {read:?}");
+        }
+    }
 }
 
 /// The numbers with a unit that the construct commands take by name, besides the thresholds.

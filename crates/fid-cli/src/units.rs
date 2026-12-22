@@ -2,11 +2,11 @@
 //!
 //! Every result is SI. [`readable`] is the one place where the readable output turns it into the
 //! units of the shop floor: a length into millimetres, an angle into degrees, each with its unit
-//! beside it. It works on any command, because it goes by what the result says about itself:
+//! beside it, and an area or a square of lengths into square millimetres. It works on any command, because it goes by what the result says about itself:
 //!
 //! 1. the result schema of the command, where a number has `x-quantity` and `x-unit`;
 //! 2. an object `{"unit": "m", "value": ...}`;
-//! 3. a member whose name ends with `_m` or `_rad`, which is how this program names SI numbers.
+//! 3. a member whose name ends with `_m`, `_m2` or `_rad`, which is how this program names SI numbers.
 //!
 //! A number about which none of the three says anything stays as it is: a guess could turn a count
 //! into a length. A text that somebody wrote, such as `12.70 mm`, is never touched. A
@@ -19,6 +19,17 @@ use std::collections::BTreeMap;
 
 use fid_canon::CValue;
 use fid_num::fmt::{self, FormatSpec, FormatterId, Precision, Unit};
+
+/// How many of a unit of length are a metre.
+fn per_metre(unit: Unit) -> Option<f64> {
+    match unit {
+        Unit::M => Some(1.0),
+        Unit::Mm => Some(1e3),
+        Unit::Um => Some(1e6),
+        Unit::In => Some(1.0 / 0.0254),
+        Unit::One | Unit::Rad | Unit::Deg | Unit::Dms => None,
+    }
+}
 
 /// The units of the readable output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +54,7 @@ const MAX_DEPTH: usize = 128;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Quantity {
     Length,
+    Area,
     Angle,
 }
 
@@ -117,7 +129,10 @@ fn fits(schema: &CValue, value: &CValue) -> bool {
         && required
         && o.iter().all(|(k, v)| match known.and_then(|p| member(p, k)) {
             // Only what names a branch: a text or a choice. The rest is not checked again here.
-            Some(s) => member(s, "const").is_none_or(|c| c == v),
+            Some(s) => {
+                let one_of = !matches!(member(s, "enum"), Some(CValue::Arr(all)) if !all.contains(v));
+                one_of && member(s, "const").is_none_or(|c| c == v)
+            }
             None => !closed,
         })
 }
@@ -146,11 +161,12 @@ impl<'s> Walk<'s> {
     }
 
     /// What the number is: by the schemas, or, when they say nothing about it, `otherwise`. Two that
-    /// disagree, and a quantity that is neither a length nor an angle, are no such quantity.
+    /// disagree, and a quantity that is none of these, are no such quantity.
     fn quantity(&self, schemas: &[&CValue], otherwise: Option<Quantity>) -> Option<Quantity> {
         let mut found = schemas.iter().filter_map(|s| {
             match (str_of(member(s, "x-quantity"))?, str_of(member(s, "x-unit")).unwrap_or_default()) {
                 ("length", "m" | "") => Some(Some(Quantity::Length)),
+                ("area", "m2" | "") => Some(Some(Quantity::Area)),
                 ("angle", "rad" | "") => Some(Some(Quantity::Angle)),
                 _ => Some(None),
             }
@@ -223,10 +239,9 @@ impl<'s> Walk<'s> {
                 !matches!(member(s, "additionalProperties"), Some(CValue::Obj(_)))
                     || member(s, "properties").is_some_and(|p| member(p, key).is_some())
             });
-            let (short, named) = match key.strip_suffix("_m").map(|k| (k, Quantity::Length)) {
-                Some((k, q)) => (k, Some(q)),
-                None => key.strip_suffix("_rad").map_or((key.as_str(), None), |k| (k, Some(Quantity::Angle))),
-            };
+            let ends = [("_m", Quantity::Length), ("_m2", Quantity::Area), ("_rad", Quantity::Angle)];
+            let named = ends.into_iter().find_map(|(end, q)| Some((key.strip_suffix(end)?, Some(q))));
+            let (short, named) = named.unwrap_or((key.as_str(), None));
             let named = named.filter(|_| ours);
             let shown = self.value(v, &next, named, metres, depth + 1);
             // `distance_m` is no name for millimetres.
@@ -242,6 +257,7 @@ impl<'s> Walk<'s> {
     fn pair(&self, o: &BTreeMap<String, CValue>, metres: f64, depth: usize) -> Option<CValue> {
         let q = match o.get("unit") {
             Some(CValue::Str(u)) if u == "m" => Quantity::Length,
+            Some(CValue::Str(u)) if u == "m2" => Quantity::Area,
             Some(CValue::Str(u)) if u == "rad" => Quantity::Angle,
             _ => return None,
         };
@@ -263,15 +279,16 @@ impl<'s> Walk<'s> {
         Some(CValue::Obj(out))
     }
 
-    fn unit(&self, q: Quantity) -> Unit {
+    fn symbol(&self, q: Quantity) -> String {
         match q {
-            Quantity::Length => self.units.length,
-            Quantity::Angle => self.units.angle,
+            Quantity::Length => self.units.length.symbol().to_string(),
+            Quantity::Area => format!("{}^2", self.units.length.symbol()),
+            Quantity::Angle => self.units.angle.symbol().to_string(),
         }
     }
 
     fn text(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
-        Some(format!("{} {}", self.digits(x, q, metres)?, self.unit(q).symbol()))
+        Some(format!("{} {}", self.digits(x, q, metres)?, self.symbol(q)))
     }
 
     fn list(&self, all: &[(f64, Quantity)], metres: f64) -> Option<String> {
@@ -280,18 +297,21 @@ impl<'s> Walk<'s> {
             return None;
         }
         let each: Option<Vec<_>> = all.iter().map(|(x, q)| self.digits(*x, *q, metres)).collect();
-        Some(format!("[{}] {}", each?.join(", "), self.unit(q).symbol()))
+        Some(format!("[{}] {}", each?.join(", "), self.symbol(q)))
     }
 
     /// The digits of `x` in the unit of `q`. `None` for a number that has none.
     fn digits(&self, x: f64, q: Quantity, metres: f64) -> Option<String> {
-        let (formatter, x) = match q {
-            Quantity::Length if metres.is_nan() => return None,
-            Quantity::Length if metres != 1.0 => (FormatterId::LENGTH_V1, x * metres),
-            Quantity::Length => (FormatterId::LENGTH_V1, x),
-            Quantity::Angle => (FormatterId::ANGLE_V1, x),
+        let length = self.units.length;
+        let (formatter, unit, x) = match q {
+            Quantity::Length | Quantity::Area if metres.is_nan() => return None,
+            Quantity::Length if metres != 1.0 => (FormatterId::LENGTH_V1, length, x * metres),
+            Quantity::Length => (FormatterId::LENGTH_V1, length, x),
+            // The formatter divides by the unit once, and this does it once before.
+            Quantity::Area => (FormatterId::LENGTH_V1, length, x * metres * metres * per_metre(length)?),
+            Quantity::Angle => (FormatterId::ANGLE_V1, self.units.angle, x),
         };
-        let spec = FormatSpec { formatter, unit: self.unit(q), precision: DIGITS, limits: None };
+        let spec = FormatSpec { formatter, unit, precision: DIGITS, limits: None };
         let text = fmt::format(x, &spec).ok()?.value;
         let plain =
             |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s }.to_string();
