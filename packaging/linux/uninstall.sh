@@ -3,48 +3,32 @@
 # else. Projects and settings stay. Needs no root rights and no network.
 set -eu
 
-package='@PACKAGE@'
-
 fail() {
     echo "uninstall.sh: $1" >&2
     exit 1
 }
 
 [ $# -eq 0 ] || fail "this script takes no options"
-[ -n "${HOME:-}" ] || fail "HOME is not set"
-data="${XDG_DATA_HOME:-}"
-case "$data" in
-/*) ;;
-*) data="$HOME/.local/share" ;;
-esac
-while [ "${data%/}" != "$data" ] && [ "$data" != / ]; do data=${data%/}; done
-app="$data/@APP_DIR@"
-root="$app/$package"
-receipt="$app/receipts/$package"
-[ -f "$receipt/files" ] || fail "@TITLE@ is not installed in $app"
 
-# Removes a folder and its parents while they are empty, up to but not including the data root.
-prune() {
-    dir=$1
-    while [ "$dir" != "$data" ] && [ "$dir" != "$HOME" ] && [ "$dir" != / ]; do
-        rmdir -- "$dir" 2>/dev/null || return 0
-        dir=$(dirname -- "$dir")
-    done
-}
+@COMMON@
 
-# Whether a folder between the program folder and a file in it is a link, which leads elsewhere.
-moved() {
-    d=$(dirname -- "$1")
-    while :; do
-        [ ! -L "$d" ] || return 0
-        [ "$d" != "$root" ] || return 1
-        d=$(dirname -- "$d")
-    done
-}
+[ -d "$app" ] || fail "@TITLE@ is not installed in $app"
+take_lock
+trap leave EXIT
+trap 'exit 1' HUP INT TERM
+# An install that was interrupted: first back to what was installed before it.
+unfinished=no
+[ ! -d "$work" ] || unfinished=yes
+undo
+if [ ! -f "$receipt/files" ]; then
+    [ "$unfinished" = yes ] || fail "@TITLE@ is not installed in $app"
+    echo "Removed an unfinished install of @TITLE@. Projects and settings were not touched."
+    exit 0
+fi
 
 while IFS= read -r f; do
     case "$f" in
-    "$root"/* | "$data"/* | "$HOME/.local/bin"/*) ;;
+    "$root"/* | "$data"/* | "$bin"/*) ;;
     *) fail "the receipt lists a path outside the install folders: $f" ;;
     esac
     case "$f" in
@@ -52,7 +36,7 @@ while IFS= read -r f; do
     esac
     # A command link that was replaced by something else is not ours any more.
     case "$f" in
-    "$HOME/.local/bin"/*)
+    "$bin"/*)
         [ -L "$f" ] || continue
         case "$(readlink -- "$f")" in
         "$root"/*) ;;
@@ -61,7 +45,7 @@ while IFS= read -r f; do
         ;;
     "$root"/*)
         if moved "$f"; then
-            echo "uninstall.sh: left alone, a folder above it is a link: $f" >&2
+            echo "uninstall.sh: left alone, a folder above it was replaced: $f" >&2
             continue
         fi
         ;;
@@ -72,19 +56,10 @@ while IFS= read -r f; do
 done <"$receipt/files"
 while IFS= read -r f; do
     case "$f" in
-    "$HOME/.local/bin"/*) ;;
+    "$bin"/*) ;;
     *) prune "$(dirname -- "$f")" ;;
     esac
 done <"$receipt/files"
 
-rm -f -- "$receipt/files" "$receipt/version" "$receipt/uninstall.sh"
-# What an interrupted install left is of no use any more.
-for d in "$app/.new-$package-"*; do
-    pid=${d##*/.new-"$package"-}
-    case "$pid" in
-    '' | *[!0-9]*) continue ;;
-    esac
-    [ ! -d "$d" ] || kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
-done
-prune "$receipt"
-echo "Removed @TITLE@. Projects and settings were not touched."
+rm -f -- "$receipt/version" "$receipt/uninstall.sh" "$receipt/files"
+echo "Removed @TITLE@. Projects and settings were not touched." || true

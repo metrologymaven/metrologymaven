@@ -94,7 +94,10 @@ fn portable(b: &Build, e: &Entry, desk: Option<&Integration>) -> Result<Vec<u8>,
     let title = e.title();
     let app_dir = app_dir(&b.workspace)?;
     let reg_dir = format!("{PRODUCT}/apps.d");
+    let common = read_text(&b.workspace.join(TEMPLATES).join("common.sh"))?;
     let slots = [
+        // First, since it has slots of its own.
+        ("COMMON", common.trim_end()),
         ("TITLE", title.as_str()),
         ("VERSION", &b.plan.version),
         ("PACKAGE", &e.package),

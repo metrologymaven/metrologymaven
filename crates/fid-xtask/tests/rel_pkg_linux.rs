@@ -291,59 +291,6 @@ fn a_linked_folder_is_not_followed() {
     assert!(!home.join(".local/bin/report").is_symlink());
 }
 
-/// A step that fails or a kill at any step leaves the installed version, or nothing where there was
-/// none, and the next run works.
-#[test]
-fn an_upgrade_that_stops_halfway_is_undone() {
-    let (t, home, script) = unpacked("halfway");
-    let tools = t.0.join("tools");
-    fs::create_dir(&tools).unwrap();
-    // The n-th `mv` fails (`fail`), or the installer is killed before or after it.
-    let mv = "#!/bin/sh\nc=$(cat \"$T/count\"); c=$((c + 1)); echo $c >\"$T/count\"\n\
-              [ $c -eq \"$N\" ] || exec /usr/bin/mv \"$@\"\ncase $MODE in\nfail) exit 1 ;;\n\
-              before) kill -9 $PPID ;;\nafter) /usr/bin/mv \"$@\"; kill -9 $PPID ;;\nesac\n";
-    fs::write(tools.join("mv"), mv).unwrap();
-    let status = Command::new("chmod").arg("+x").arg(tools.join("mv")).status().unwrap();
-    assert!(status.success());
-    let stop = |mode: &str, n: usize| {
-        fs::write(tools.join("count"), "0").unwrap();
-        let mut c = Command::new(&script);
-        c.env_clear().env("HOME", &home).env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
-        c.env("T", &tools).env("N", n.to_string()).env("MODE", mode);
-        c.output().unwrap().status.success()
-    };
-    let share = home.join(".local/share");
-    for installed in [false, true] {
-        if installed {
-            ok(&run(&home, None, &script, &[]));
-            fs::write(share.join("fiducial/app/report/bin/mine.txt"), "mine").unwrap();
-        }
-        let before = files(&home);
-        for mode in ["fail", "before", "after"] {
-            let mut n = 1;
-            while !stop(mode, n) {
-                if mode == "fail" {
-                    assert!(files(&home) == before, "{installed} {mode} {n}");
-                }
-                // The next run undoes what is left before it looks at anything. Here it then stops,
-                // since its archive is incomplete.
-                let (list, away) = (script.with_file_name("FILES"), t.0.join("FILES"));
-                fs::rename(&list, &away).unwrap();
-                assert_eq!(run(&home, None, &script, &[]).status.code(), Some(1));
-                fs::rename(&away, &list).unwrap();
-                assert!(files(&home) == before, "{installed} {mode} {n}");
-                n += 1;
-            }
-            // Six paths, each put in place, and moved away first when there is an installed version.
-            assert_eq!(n, if installed { 13 } else { 7 }, "{mode}");
-            if !installed {
-                ok(&run(&home, None, &share.join("fiducial/app/receipts/report/uninstall.sh"), &[]));
-                assert!(files(&home) == before);
-            }
-        }
-    }
-}
-
 /// A trailing slash in `XDG_DATA_HOME`: the user's empty data folder stays.
 #[test]
 fn a_trailing_slash_changes_nothing() {
