@@ -4,8 +4,8 @@ use fid_gdt::chars::dprof::Branch;
 use fid_gdt::chars::interp::{requires_provisional_label, Interpreted};
 use fid_gdt::chars::model::Wire;
 use fid_gdt::chars::record::{
-    AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, Quantity, ResultRecord, ResultRecordBuilder,
-    RunId, Uncertainty,
+    AlgorithmRef, EvaluationBasis, InputDigests, KernelVersion, Measurand, NotDecidableReason, Quantity, ResultRecord,
+    ResultRecordBuilder, RunId, Uncertainty,
 };
 use fid_gdt::resolve::{resolve_chain, CharacteristicRef, CHAR_SCHEMA};
 use fid_gps::resolve::Resolution;
@@ -301,12 +301,17 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     let traces: Vec<(Uuid, Trace)> = inputs.iter().map(|(id, _)| (*id, s.project.trace(*id))).collect();
     let run = match a.string("run") {
         Ok(r) => r.to_owned(),
-        // One run per set of measured data, points as they are defined, and uncertainties.
+        // One run per set of measured data with what happened to it, points as they are defined, and uncertainties.
         Err(_) => {
             let mut bytes: Vec<u8> = inputs.iter().flat_map(|(_, d)| d.to_bytes()).collect();
             for q in &asked {
                 bytes.extend(q.digest.to_bytes());
                 bytes.extend(env.statements.get(&q.id).map_or(Digest::TOMBSTONE, |s| s.digest()).to_bytes());
+            }
+            // Two meshes can be equal although only one of them lost something on the way.
+            let before = named(&traces);
+            if !before.is_empty() {
+                bytes.extend(hash(&canonical(&CValue::Obj(before.into_iter().collect()))?).to_bytes());
             }
             let digest = hash(&bytes);
             format!("scan-{}", digest.as_str().trim_start_matches("sha256:"))
@@ -380,9 +385,9 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                             || at(value - moved)?.outcome() != decision.outcome()
                             || at(value + moved)?.outcome() != decision.outcome())
                     {
-                        doubt = Some("shape_changed");
+                        doubt = Some(NotDecidableReason::ShapeChanged);
                     } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
-                        doubt = Some("doubtful_registration");
+                        doubt = Some(NotDecidableReason::DoubtfulRegistration);
                     }
                 }
                 doubt.is_none().then_some(decision)
@@ -398,17 +403,19 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .evaluation_basis(EvaluationBasis::Points)
             .value(Quantity::new(value, UNIT)?)
             .uncertainty(Uncertainty::of(&statement))
-            .bind_decision(q.point.decision_rule.as_ref(), decision)
             .spec(gs.clone())
             .algorithm(AlgorithmRef::parse(&algorithm)?)
             .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
             .input_digests(InputDigests::new(digests)?)
             .resolved(&chain)
             .interpretation(&[row], Some(profile.doc()), env.register);
+        let record = match (doubt, &q.point.decision_rule) {
+            (Some(reason), Some(rule)) => record.doubt(rule, reason),
+            (_, rule) => record.bind_decision(rule.as_ref(), decision),
+        };
         let trial = record.clone().journal_entry(Digest::TOMBSTONE).finish()?;
         item.outcome = trial.decision().outcome().to_owned();
-        // The record has no word for a doubt of SCAN: there it is a rule without a decision.
-        item.reason = doubt.or(trial.decision().reason()).map(str::to_owned);
+        item.reason = trial.decision().reason().map(str::to_owned);
         item.record = Some(record);
         item.trial = Some(trial);
         items.push(item);

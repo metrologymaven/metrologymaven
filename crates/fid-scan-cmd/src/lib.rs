@@ -96,6 +96,25 @@ pub struct Registration {
     pub fit: Option<PairFit>,
 }
 
+impl Registration {
+    /// What is known of the pose. A pose that nothing was said about, and one accepted although the solver
+    /// had not settled, are in doubt as well.
+    pub fn fits(&self) -> Vec<PairFit> {
+        let doubt = |code, words: &str| PairFit {
+            warnings: vec![code],
+            condition_number: None,
+            pose_uncertainty: None,
+            weakness: Some(words.into()),
+        };
+        let unknown = "it is not known how well this registration fixes the pose of the scans";
+        let mut out = vec![self.fit.clone().unwrap_or_else(|| doubt("pose_not_known", unknown))];
+        if self.marker.status().as_str() != "converged" {
+            out.push(doubt("not_converged", "the registration was accepted before it had settled"));
+        }
+        out
+    }
+}
+
 /// How well a pair registration fixes the pose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairFit {
@@ -253,6 +272,8 @@ pub struct Project {
     pub cancel: Cancel,
     /// Worker threads of the thickness methods, 1 to 256; the results do not depend on it.
     pub threads: usize,
+    /// What meshing did to the shape, by the mesh it made.
+    pub meshed: BTreeMap<Uuid, fid_scan_mesh::ShapeChange>,
 }
 struct Pending {
     inputs: Vec<Uuid>,
@@ -381,6 +402,7 @@ impl Project {
             outputs.push((id, d));
             results.push(obj([("element", text(&id.to_string())), ("digest", text(d.as_str()))]));
         }
+        let meshed = poly::change(&pending.report);
         let result = obj([("outputs", CValue::Arr(results)), ("report", pending.report)]);
         let result_digest = hash(&result)?;
         let entry = JournalEntry { command, params, inputs, outputs, result_digest };
@@ -403,6 +425,9 @@ impl Project {
         } else {
             for ((id, _), el) in entry.outputs.iter().zip(pending.outputs) {
                 self.elements.insert(*id, el);
+                if let Some(change) = meshed {
+                    self.meshed.insert(*id, change);
+                }
             }
         }
         self.journal.push(entry);
@@ -419,6 +444,7 @@ impl Default for Project {
             journal: Vec::new(),
             cancel: Cancel::default(),
             threads: 1,
+            meshed: BTreeMap::new(),
         }
     }
 }

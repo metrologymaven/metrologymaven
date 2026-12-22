@@ -31,9 +31,13 @@ impl RecomputeRunner for Runner {
         _: &OverlayView,
     ) -> std::result::Result<ElementRunOutput, String> {
         let mut p = self.0.borrow_mut();
-        let (slot, element) = p.derive(&recorded.command, &recorded.args, id).map_err(|e| e.code.to_string())?;
+        let (slot, element, meshed) =
+            p.derive(&recorded.command, &recorded.args, id).map_err(|e| e.code.to_string())?;
         let digest = element.digest();
         p.elements.insert(id, element);
+        if let Some(change) = meshed {
+            p.meshed.insert(id, change);
+        }
         let body = obj([("digest", text(digest.as_str())), ("output", CValue::Num(slot as f64))]);
         Ok(ElementRunOutput { output_digest: canon(digest), events: Vec::new(), updated_body: body })
     }
@@ -41,7 +45,12 @@ impl RecomputeRunner for Runner {
 
 impl Project {
     /// Computes again the output `id` of a recorded command, without publishing it.
-    fn derive(&self, command: &str, args: &CValue, id: Uuid) -> Result<(usize, Element)> {
+    fn derive(
+        &self,
+        command: &str,
+        args: &CValue,
+        id: Uuid,
+    ) -> Result<(usize, Element, Option<fid_scan_mesh::ShapeChange>)> {
         let entry = self
             .journal
             .iter()
@@ -50,12 +59,13 @@ impl Project {
             .ok_or_else(bad)?;
         let slot = entry.outputs.iter().position(|(o, _)| *o == id).ok_or_else(bad)?;
         let spec = specs().find(|s| s.id == entry.command.name()).ok_or_else(bad)?;
-        let mut outputs = self.compute(spec, &Args::new(spec, args)?, None)?.outputs;
+        let made = self.compute(spec, &Args::new(spec, args)?, None)?;
+        let (mut outputs, meshed) = (made.outputs, poly::change(&made.report));
         // Another number of outputs would silently drop or misplace an element.
         if outputs.len() != entry.outputs.len() {
             return Err(Error::new("scan.recompute_shape"));
         }
-        Ok((slot, outputs.swap_remove(slot)))
+        Ok((slot, outputs.swap_remove(slot), meshed))
     }
 
     /// Replaces the content of an element that no command made and recomputes every dependent.

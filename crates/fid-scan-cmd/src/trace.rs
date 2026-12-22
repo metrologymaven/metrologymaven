@@ -85,6 +85,9 @@ impl Project {
                 };
                 (entry.command.name().to_string(), ShapeChange { removed_points: removed, ..Default::default() })
             }
+            (Some(Element::Mesh(_)), Some(entry)) => {
+                (entry.command.name().to_string(), self.meshed.get(&id).copied().unwrap_or_default())
+            }
             _ => return (None, inputs),
         };
         (change.is_some().then_some(Step { command, element: id, change }), inputs)
@@ -114,16 +117,7 @@ impl Project {
             sums.insert(at, most + step.as_ref().map_or(0., |s| s.change.max_displacement));
             out.steps.extend(step);
             if let Some(Element::Cloud(c)) = self.elements.get(&at) {
-                let Some(r) = &c.registration else { continue };
-                // A pose that was accepted although the solver had not settled is in doubt as well.
-                let open = PairFit {
-                    warnings: vec!["not_converged"],
-                    condition_number: None,
-                    pose_uncertainty: None,
-                    weakness: None,
-                };
-                let unsettled = (r.marker.status().as_str() != "converged").then_some(open);
-                for fit in r.fit.clone().into_iter().chain(unsettled) {
+                for fit in c.registration.iter().flat_map(Registration::fits) {
                     if !out.fits.contains(&fit) {
                         out.fits.push(fit);
                     }

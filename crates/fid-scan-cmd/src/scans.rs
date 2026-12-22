@@ -123,6 +123,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let CValue::Obj(mut report) = report else { return Err(bad()) };
     // That digest is of the reduced cloud, which is no element; the journal names the inputs.
     report.remove("input_digest");
+    report.extend(poly::lost(p, &clouds, &mesh)?);
     let count = |v: u64| CValue::Num(v as f64);
     let rows = reduced.contributions.iter().map(|c| obj([("kept", count(c.kept)), ("discarded", count(c.discarded))]));
     let more = [
@@ -140,6 +141,8 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
 
 /// What the registration of the scans warned about, each once.
 pub(super) fn registration_warnings(clouds: &[&Cloud]) -> CValue {
-    let said = trace::warnings(clouds.iter().filter_map(|c| c.registration.as_ref()?.fit.as_ref()));
+    let fits: Vec<PairFit> =
+        clouds.iter().filter_map(|c| c.registration.as_ref()).flat_map(Registration::fits).collect();
+    let said = trace::warnings(fits.iter());
     CValue::Arr(said.into_iter().map(text).collect())
 }

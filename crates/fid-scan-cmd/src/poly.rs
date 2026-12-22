@@ -1,9 +1,10 @@
 //! Polygonization input gate, nearest-point fidelity and quality attachment.
 use super::*;
-use fid_geo_index::PointIndex;
+use fid_geo_dist::{Feature, MeshProjection, MeshQuery, MeshTarget};
+use fid_geo_index::{PointIndex, PrimitiveBvh};
 use fid_geo_types::Aabb;
 use fid_scan_cloud::process::Queries;
-use fid_scan_mesh::{mesh_quality, DEFAULT_DEGENERATE_AREA};
+use fid_scan_mesh::{mesh_quality, ShapeChange, DEFAULT_DEGENERATE_AREA};
 use fid_scan_poly::{
     ooc::{self, Budget, TileSource, Visitor},
     PolyError, PrepParams, ReconParams,
@@ -107,8 +108,76 @@ pub fn reconstruct_chunks<S: fid_geo_ooc::ChunkStore>(
 
 pub(super) fn run(p: &Project, a: &Args, q: Option<(&dyn TileSource, &dyn Queries)>) -> Result<Pending> {
     let handle = a.id("cloud")?;
-    let (mesh, rows) = reconstruct(p.cloud(handle)?, a, q)?;
+    let cloud = p.cloud(handle)?;
+    let (mesh, mut rows) = reconstruct(cloud, a, q)?;
+    if let CValue::Obj(rows) = &mut rows {
+        rows.extend(lost(p, &[cloud], &mesh)?);
+    }
     Ok(Pending { inputs: vec![handle], outputs: vec![Element::Mesh(Box::new(mesh))], report: rows })
+}
+
+const VERTEX_DISTANCE: &str = "largest_deviation";
+const POINT_DISTANCE: &str = "largest_point_distance";
+const BESIDE: &str = "points_beside_mesh";
+
+/// The shape that `mesh` lost, as members of a report: the largest distance in metres of a point of
+/// `clouds` from it, and the number of points beside it. Those are nearest to its rim, where it has no
+/// surface that could be wrong.
+pub(super) fn lost(p: &Project, clouds: &[&Cloud], mesh: &fid_geo_types::Mesh) -> Result<[(String, CValue); 2]> {
+    let mut edges: Vec<[u64; 2]> = mesh
+        .triangles()
+        .flat_map(|[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| if a < b { [a, b] } else { [b, a] })
+        .collect();
+    edges.sort_unstable();
+    let rim: Vec<[u64; 2]> = edges.chunk_by(|a, b| a == b).filter(|e| e.len() == 1).map(|e| e[0]).collect();
+    let corners: BTreeSet<u64> = rim.iter().flatten().copied().collect();
+    let on_rim = |tri: u64, feature: Feature| -> Option<bool> {
+        let t = mesh.triangle(tri)?;
+        let at = |i: u8| t.get(usize::from(i % 3)).copied();
+        Some(match feature {
+            Feature::Interior => false,
+            Feature::Vertex(i) => corners.contains(&at(i)?),
+            Feature::Edge(i) => {
+                let (a, b) = (at(i)?, at(i + 1)?);
+                rim.binary_search(&if a < b { [a, b] } else { [b, a] }).is_ok()
+            }
+        })
+    };
+    let ids: Vec<u64> = (0..mesh.triangle_count()).collect();
+    let bvh = PrimitiveBvh::build(mesh, &ids, 1).map_err(|e| Error::new(e.code()))?;
+    let target = MeshTarget::new(mesh, &bvh).map_err(|e| Error::new(e.code()))?;
+    let query = MeshQuery { max_distance: None, subset: None };
+    let mut most = 0.;
+    let mut beside = 0u64;
+    for c in clouds {
+        for i in 0..c.data.len() {
+            if i.is_multiple_of(4096) && p.cancel.is_cancelled() {
+                return Err(PolyError::Cancelled.into());
+            }
+            let q = c.data.point(i).ok_or_else(bad)?;
+            if let MeshProjection::Hit(h) = target.closest(q, &query).map_err(|e| Error::new(e.code()))? {
+                if h.dist > 0. && on_rim(h.tri, h.feature).ok_or_else(bad)? {
+                    beside += 1;
+                } else if h.dist > most {
+                    most = h.dist;
+                }
+            }
+        }
+    }
+    Ok([(POINT_DISTANCE.into(), CValue::Num(most)), (BESIDE.into(), CValue::Num(beside as f64))])
+}
+
+/// What meshing did to the shape, from its report; `None` for the report of another command.
+pub(super) fn change(report: &CValue) -> Option<ShapeChange> {
+    let CValue::Obj(o) = report else { return None };
+    let number = |k: &str| if let Some(CValue::Num(v)) = o.get(k) { Some(*v) } else { None };
+    let (vertices, points) = (number(VERTEX_DISTANCE)?, number(POINT_DISTANCE)?);
+    Some(ShapeChange {
+        max_displacement: if points > vertices { points } else { vertices },
+        removed_points: number(BESIDE)? as u64,
+        ..Default::default()
+    })
 }
 
 /// The checked mesh of one cloud, and its report. Also the last step of `mesh.polygonize_scans`.
@@ -195,7 +264,7 @@ pub(super) fn reconstruct(
         ("max_gap", CValue::Num(g)),
         ("smoothing", CValue::Bool(prep.smoothing)),
         ("sharp_edges", CValue::Bool(prep.sharp_edges)),
-        ("largest_deviation", CValue::Num(max)),
+        (VERTEX_DISTANCE, CValue::Num(max)),
         ("mesh_quality", summary),
     ]);
     Ok((out.mesh, report))

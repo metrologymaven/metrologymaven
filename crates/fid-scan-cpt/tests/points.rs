@@ -669,7 +669,8 @@ fn a_smoothed_peak_is_not_a_good_part() {
             assert_eq!(string(field(&list(field(named, "steps"))[0], "command")), "mesh.smooth");
             assert!(num(field(named, "max_displacement")) > 0.0002);
             let r = w.record(&report, &point);
-            assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("unc_no_decision")));
+            assert_eq!((r.decision().outcome(), r.decision().reason()), ("NOT_DECIDABLE", Some("shape_changed")));
+            assert_eq!(r.decision().rule().unwrap().to_string(), "dr:simple-acceptance@1");
             // The point, the data and what had happened to it.
             assert_eq!(r.input_digests().len(), 3);
         }
@@ -756,6 +757,7 @@ fn a_doubtful_pose_decides_nothing() {
         let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
         assert!(num(field(row(&report, &point), "value")).abs() < 2e-6);
         assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
+        assert_eq!(w.record(&report, &point).decision().reason(), Some("doubtful_registration"));
         let named: Vec<&str> = list(field(&report, "registration_warnings")).iter().map(string).collect();
         assert!(named.contains(&"weak_pose") && named.contains(&words.as_str()), "{named:?}");
     }
@@ -865,4 +867,102 @@ fn a_thickness_of_a_changed_mesh_decides_nothing() {
     let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
     assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
     assert!(!list(field(&report, "changed_inputs")).is_empty());
+}
+
+/// AC-11: a peak between the vertices of a coarse mesh is lost, and the meshing is named with its height.
+#[test]
+fn a_peak_lost_in_meshing_decides_nothing() {
+    for put in [same, turned] {
+        let mut p = Project::default();
+        p.elements.insert(id(1), mesh(flat(put, |_, _| 0.)));
+        // 0.25 mm between points, and a peak only 0.3 mm wide.
+        let bump = |x: f64, y: f64| if x.abs().max(y.abs()) < 1e-5 { 0.0003 } else { 0. };
+        for (k, part) in [(2, flat(put, bump)), (3, flat(put, |_, _| 0.))] {
+            let points: Vec<V3> = (0..part.vertex_count()).map(|i| part.vertex(i).unwrap()).collect();
+            p.elements.insert(id(k), oriented(&points, &vec![put([0., 0., 1.]); points.len()]));
+        }
+        let made = [2, 3].map(|k| {
+            let line = format!("mesh polygonize-cloud --cloud {} --resolution 2mm --max-gap 4mm", id(k));
+            cli(&mut p, &line).unwrap()
+        });
+        let distance = num(field(&made[0].1, "largest_point_distance"));
+        assert!((distance - 0.0003).abs() < 1e-6, "{distance}");
+        let mut w = World::new(p);
+        let line = format!("{} {TOLERANCE} {RULE}", place(put([0.; 3]), put([0., 0., 1.])));
+        let point = w.create(&line).remove(0);
+        w.declare(&point, 1e-5);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[0].0[0])).unwrap();
+        // The value alone would pass.
+        assert!(num(field(row(&report, &point), "value")).abs() < 0.00009);
+        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "shape_changed"));
+        let named = &list(field(&report, "changed_inputs"))[0];
+        assert_eq!(string(field(&list(field(named, "steps"))[0], "command")), "mesh.polygonize_cloud");
+        assert_eq!(num(field(named, "max_displacement")), distance);
+        // The same without a peak loses nothing and is decided.
+        let report = w.run(&format!("{EVALUATE} {point} --actual {}", made[1].0[0])).unwrap();
+        assert_eq!(verdict(&report, &point).0, "CONFORMS");
+    }
+}
+
+/// AC-12: the edge comparison of a smoothed mesh.
+#[test]
+fn an_edge_point_of_a_changed_mesh_decides_nothing() {
+    let mut p = Project::default();
+    p.elements.insert(id(1), Element::Cad { body: Box::new(plate_body()), frame: FRAME });
+    p.elements.insert(id(2), mesh(edge_fixture("edge_plate_trimmed")));
+    let smooth = format!("mesh smooth --mesh {} --max-displacement 1mm --iterations 20", id(2));
+    let smooth = cli(&mut p, &smooth).unwrap();
+    assert!(num(field(&smooth.1, "max_displacement")) > 0.);
+    let line = "compare edge-trim --face top --edges e2 --spacing 10mm --search 3mm --method mesh_free_boundary";
+    let mut points = Vec::new();
+    for actual in [id(2), smooth.0[0]] {
+        points.push(cli(&mut p, &format!("{line} --nominal {} --actual {actual}", id(1))).unwrap().0[0]);
+    }
+    let mut w = World::new(p);
+    let mut verdicts = Vec::new();
+    for comparison in points {
+        // The normal deviation is 0.1 mm.
+        let line = format!("compare edge-create-points --plan plan-1 --edge-comparison {comparison} {RULE}");
+        let point =
+            w.create(&format!("{line} --stations 3 --component normal --upper 0.0003 --lower -0.0003")).remove(0);
+        w.declare(&point, 1e-5);
+        let report = w.run(&format!("{EVALUATE} {point}")).unwrap();
+        verdicts.push(verdict(&report, &point));
+    }
+    assert_eq!(verdicts, [("CONFORMS".into(), None), said("NOT_DECIDABLE", "shape_changed")]);
+}
+
+/// A global registration does not say how well it fixes the pose.
+#[test]
+fn a_pose_that_nobody_measured_decides_nothing() {
+    let mut p = Project::default();
+    p.elements.insert(id(1), mesh(flat(same, |_, _| 0.)));
+    let wave = |x: f64, y: f64| 0.002 * (x / 0.002).sin() * (y / 0.0017).cos();
+    for (k, shift) in [(2, 0.), (3, 0.0001), (4, 0.0002)] {
+        let (mut points, mut normals) = (Vec::new(), Vec::new());
+        for i in 0..81 * 81 {
+            let (x, y) = ((i % 81) as f64 * 0.00025 - 0.01, (i / 81) as f64 * 0.00025 - 0.01);
+            let slope =
+                [(x / 0.002).cos() * (y / 0.0017).cos(), -0.002 / 0.0017 * (x / 0.002).sin() * (y / 0.0017).sin()];
+            points.push([x + shift, y, wave(x, y)]);
+            normals.push(unit([-slope[0], -slope[1], 1.]));
+        }
+        p.elements.insert(id(k), oriented(&points, &normals));
+    }
+    let made = cli(&mut p, &format!("cloud register-global --scans {} {} {}", id(2), id(3), id(4))).unwrap().0;
+    let mut w = World::new(p);
+    let point = w.create(&format!("{} {TOLERANCE} {RULE}", place([0.; 3], [0., 0., 1.]))).remove(0);
+    w.declare(&point, 1e-5);
+    for (actual, known) in [(id(2), true), (made[0], false)] {
+        let line = format!("{EVALUATE} {point} --actual {actual}");
+        let report = w.run(&line).unwrap();
+        if known {
+            assert_ne!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
+            continue;
+        }
+        assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "doubtful_registration"));
+        let words: Vec<&str> = list(field(&report, "registration_warnings")).iter().map(string).collect();
+        assert_eq!(words[0], "pose_not_known");
+        assert!(words[1].starts_with("it is not known"), "{words:?}");
+    }
 }
