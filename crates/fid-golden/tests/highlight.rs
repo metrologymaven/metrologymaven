@@ -83,7 +83,9 @@ fn resolve_and_draw_without_mutation() {
     assert_eq!(overlay.count("main"), 0);
     let mut renderer = match Renderer::new(true) {
         Ok(g) => g,
-        Err(HeadlessError::NoAdapter) if !cfg!(windows) => return,
+        Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+            return fid_render_oracle::gate::unchecked("the highlight on the GPU").unwrap()
+        }
         Err(e) => panic!("{e:?}"),
     };
     let image =

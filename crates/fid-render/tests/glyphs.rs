@@ -20,7 +20,10 @@ use std::collections::BTreeSet;
 fn software() -> Option<Renderer> {
     match Renderer::new(true) {
         Ok(r) => Some(r),
-        Err(HeadlessError::NoAdapter) if !cfg!(windows) => None,
+        Err(HeadlessError::NoAdapter) if !cfg!(windows) => {
+            fid_render_oracle::gate::unchecked("a test of the glyphs").unwrap();
+            None
+        }
         Err(e) => panic!("{e:?}"),
     }
 }

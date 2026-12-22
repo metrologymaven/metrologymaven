@@ -108,11 +108,7 @@ fn ac2_a_project_that_is_not_there_is_an_error_with_its_code() {
 #[test]
 fn ac4_panel_frames_run_no_3d_pass_and_copy_nothing_back() {
     let (_project, mut session) = project_with_map("passes");
-    let mut view = View3d::new(&WgpuSource::new());
-    if view.is_cpu() {
-        println!("skipped: this host has no Vulkan, Direct3D 12 or software adapter");
-        return;
-    }
+    let Some(mut view) = gpu("VIZ.SHELL.DOCK.WINDOW AC-4") else { return };
     let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
     let mut draw = |session: &mut fid_desktop::Session, view: &mut View3d| {
         let frame = session.paint(&mut fonts, [1280, 800], 1.).unwrap();
@@ -145,11 +141,7 @@ fn ac5_without_an_adapter_the_cpu_draws_the_same_scene_and_says_so() {
     keep("cpu", &cpu);
     let ax = session.ax_tree(&cpu.frame).unwrap();
     assert!(ax.get_str("viz.viewport/cpu").unwrap().name.contains("CPU"));
-    let mut gpu = View3d::new(&WgpuSource::new());
-    if gpu.is_cpu() {
-        println!("not compared: this host has no adapter");
-        return;
-    }
+    let Some(mut gpu) = gpu("VIZ.SHELL.DOCK.WINDOW AC-5, the comparison with the GPU") else { return };
     let other = still(&mut session, &mut gpu, [1280, 800]);
     assert!(session.ax_tree(&other.frame).unwrap().get_str("viz.viewport/cpu").is_none());
     let slot = cpu.frame.viewports[0].rect;
@@ -336,9 +328,8 @@ fn every_theme_and_scale_paints() {
 fn a_click_in_the_view_selects_what_is_under_it_on_the_gpu_and_the_cpu() {
     let (project, mut session) = project_with_map("pick");
     let entries = project.entries();
-    let gpu = View3d::new(&WgpuSource::new());
-    let views = if gpu.is_cpu() { vec![View3d::cpu()] } else { vec![gpu, View3d::cpu()] };
-    for mut view in views {
+    let views = [gpu("a click in the 3D view on the GPU"), Some(View3d::cpu())];
+    for mut view in views.into_iter().flatten() {
         session.key(Key::Char('0'), Mods::default());
         session.settle();
         let shown = still(&mut session, &mut view, [1280, 800]);
@@ -389,8 +380,7 @@ fn a_clip_and_an_opacity_change_the_picture_and_undo_restores_it() {
     let seen = shot(&mut session, "clip-faint");
     assert!(differs(&whole, &seen) > 5000);
     // The background shows through, on the CPU as on the GPU.
-    let mut gpu = View3d::new(&WgpuSource::new());
-    if !gpu.is_cpu() {
+    if let Some(mut gpu) = gpu("a transparent body on the GPU") {
         let other = still(&mut session, &mut gpu, [1280, 800]);
         keep("clip-faint-gpu", &other);
         let slot = other.frame.viewports[0].rect;

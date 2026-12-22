@@ -122,6 +122,16 @@ pub fn scaled(session: &mut Session, view: &mut View3d, size: [u32; 2], scale: f
     session.set_renderer(view, 1000);
     compose(session, view, &mut fonts, size, scale).unwrap()
 }
+/// A view on the graphics adapter, or a line in the output of the test run that `what` was not
+/// checked.
+pub fn gpu(what: &str) -> Option<View3d> {
+    let view = View3d::new(&fid_render::frame::graph::WgpuSource::new());
+    if !view.is_cpu() {
+        return Some(view);
+    }
+    fid_render_oracle::gate::unchecked(what).unwrap();
+    None
+}
 /// Keeps an image when `FID_DESKTOP_SHOTS` names a folder.
 pub fn keep(name: &str, still: &Still) {
     if let Some(dir) = std::env::var_os("FID_DESKTOP_SHOTS") {
