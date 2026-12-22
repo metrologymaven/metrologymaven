@@ -9,6 +9,7 @@ use fid_fit::mcc_cyl::{fit_mcc_cylinder, MccCylinder};
 use fid_fit::mic_cirsph::MicParams;
 use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinder};
 use fid_fit::mic_tr::DIRS2;
+use std::f64::consts::TAU;
 
 struct Rng(u64);
 
@@ -401,12 +402,17 @@ fn random_clouds() {
     let mut rng = Rng(4);
     let (mut proven, mut open, mut others) = (0, 0, 0);
     for k in 0..80 {
-        let (rings, per) = (2 + k % 4, 4 + k % 7);
+        let (rings, per) = (2 + k % 4, if k % 5 == 4 { 16 + k % 7 } else { 4 + k % 7 });
         let len = [0.05, 0.02, 0.008][k % 3];
         let form = [1e-3, 1e-4, 1e-5][k / 3 % 3];
-        let xyz = part(rings, per, 0.01, len, |t, _, r| {
+        // Uneven form; even wear, whose places all touch to a hundredth of the form; and three high places
+        // within little more than half a turn.
+        let high = |t: f64| (0..3).any(|i| (t - (1.1 + 0.03 * k as f64) * f64::from(i)).rem_euclid(TAU) < 0.25);
+        let xyz = part(rings, per, 0.01, len, |t, _, r| match k % 5 {
+            3 => 0.01 * form * r.sym(),
+            4 => (if high(t) { 0.0 } else { form }) + 0.1 * form * r.sym(),
             // `part` starts its own numbers anew: the part is told apart here.
-            form * (r.sym() + 0.5 * (t * (1 + k % 4) as f64 + k as f64).sin())
+            _ => form * (r.sym() + 0.5 * (t * (1 + k % 4) as f64 + k as f64).sin()),
         });
         let gap = [None, Some(0.01 * form), Some(0.1 * form)][(rng.unit() * 3.0) as usize];
         let name = format!("cloud {k} {gap:?}");
@@ -593,4 +599,53 @@ fn a_wall_on_the_other_side_is_named() {
         assert!(b.region_limited || !on_wall, "{m:?} {b:?}");
     }
     assert!(touched > 5 && free > 5, "{touched} {free}");
+}
+
+/// The bound for points with errors: the axis for points that are each up to `U` away is in the bound for
+/// `gap + 2 U` (the note on errors in KRN.ENV.MIC.CYL).
+#[test]
+fn errors_of_the_points() {
+    let mut rng = Rng(31);
+    let (mut used, mut seen): (f64, u32) = (0.0, 0);
+    for k in 0..24 {
+        let u = [1e-6, 1e-5][k % 2];
+        let xyz = part(4, 9 + k % 5, 0.01, 0.03, |t, z, _| 3e-5 * (t * 2.0 + k as f64 + 4.0 * z).sin());
+        let moved: Vec<f64> = xyz
+            .chunks_exact(3)
+            .flat_map(|p| {
+                let d = unit([rng.sym(), rng.sym(), rng.sym()]);
+                add([p[0], p[1], p[2]], u, d)
+            })
+            .collect();
+        let pts = PointsView::new(&xyz, None).unwrap();
+        let inner = FitParams::new(Method::MaximumInscribed);
+        let outer = FitParams::new(Method::MinimumCircumscribed);
+        let (bound, a, b) = if k % 4 < 2 {
+            let (mut m, t) = (mic_fit(&xyz, &inner).unwrap(), mic_fit(&moved, &inner).unwrap());
+            m.gap += 2.0 * u;
+            (mic_axis_span(&pts, &inner, &m, None).unwrap(), cylinder(&m.feature), (cylinder(&t.feature), t.gap))
+        } else {
+            let (mut m, t) = (mcc_fit(&xyz, &outer).unwrap(), mcc_fit(&moved, &outer).unwrap());
+            m.gap += 2.0 * u;
+            (mcc_axis_span(&pts, &outer, &m, None).unwrap(), cylinder(&m.feature), (cylinder(&t.feature), t.gap))
+        };
+        let ((p, d, r), ((q, e, s), gap)) = (a, b);
+        let AxisSpan::Proven(bound) = bound else {
+            // The fit itself is flagged.
+            assert_eq!(bound, AxisSpan::NotProven("fit_not_proven"), "{k}");
+            continue;
+        };
+        seen += 1;
+        assert!((r - s).abs() <= u + gap + 1e-9, "{k}: the radius");
+        let mut far: f64 = 0.0;
+        for x in xyz.chunks_exact(3) {
+            let z = dot(add([x[0], x[1], x[2]], -1.0, p), d);
+            let here = add(p, z, d);
+            let there = add(q, dot(add(here, -1.0, q), d) / dot(e, d), e);
+            far = far.max(norm(add(there, -1.0, here)));
+        }
+        assert!(far <= bound.shift_m, "{k}: {far:e} {bound:?}");
+        used = used.max(far / bound.shift_m);
+    }
+    assert!(used > 0.05 && seen > 16, "{used} {seen}");
 }
