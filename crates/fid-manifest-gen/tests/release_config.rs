@@ -63,10 +63,11 @@ fn wanted() -> String {
         writeln!(out, "    \"{name}\",").unwrap();
     }
     out.push_str("]\n");
-    let mut ids: Vec<_> = FITS.iter().map(|f| f.fit().algorithm_id()).collect();
-    ids.sort();
-    for id in ids {
-        write!(out, "\n[[algorithm]]\nid = \"{id}\"\ncrate = \"{CRATE}\"\ncard = \"../../{CRATE}/cards/{id}.toml\"\n")
+    let fits: Vec<_> = FITS.iter().map(|f| f.fit().algorithm_id()).collect();
+    for id in fid_kernel::table().unwrap().ids() {
+        // What is no fit is an operator of an uncertainty model.
+        let krate = if fits.contains(&id) { CRATE } else { "fid-kunc" };
+        write!(out, "\n[[algorithm]]\nid = \"{id}\"\ncrate = \"{krate}\"\ncard = \"../../{krate}/cards/{id}.toml\"\n")
             .unwrap();
     }
     out
