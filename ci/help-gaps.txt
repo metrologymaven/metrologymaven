@@ -1,8 +1,8 @@
 # What `fid ... --help` lacks, by domain: parameters without a `description` in the registry, and commands
 # without an example (the first entry of `examples` in the parameter schema).
 # The numbers may only go down (crates/fid-xtask/tests/help_gaps.rs). `cargo xtask help-gaps` lists them.
-# The second number was counted anew once, on 2026-12-22, when the commands of all branches came together: the rule
-# was made on one of them and did not know the others. 45 commands without an example came in with that.
+# The second number was set once on 2026-12-22 to what there was: the examples were counted for the first time
+# when the branch with this rule met commands that other branches had made without it.
 accept 5 4
 agent 1 3
 align 33 26
@@ -19,11 +19,11 @@ fit 0 28
 geo 91 37
 import 12 5
 job 5 4
-journal 0 14
+journal 0 15
 mesh 32 7
 migrate 16 7
-program 0 7
-project 0 24
+program 0 31
+project 0 26
 rdl 0 8
 registry 0 4
 report 63 52

@@ -77,6 +77,9 @@ The three structural edits that turn a recorded macro into a maintainable progra
 ## Open questions
 
 - None.
+- Partial build (2026-12-22): `fid-program` module `edit::refactor`, commands in `fid-program-rec` module `edit`. AC-1 to AC-5 have passing tests; AC-1's run is wrapped after the later reader of `d` is deleted, because a loop body hides what it binds. Open: AC-6 (needs `journal.replay_exact@1`), and the performance budget is not measured.
+- Refused beyond the requirements, with `invalid_edit`: extracting a `return`, or an assignment to a local variable of the outer block. A subroutine could not do what the run did.
+- A parameter of the program or of a subroutine is not renamed: it is an interface that callers and bindings use.
 
 ## Children
 

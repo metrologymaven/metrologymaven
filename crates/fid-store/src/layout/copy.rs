@@ -32,11 +32,13 @@
 //! the disk; [`Store::copy_to`] opens the copy as well.
 
 use super::{
-    acquire, format_text, new_uuid, sys, FolderId, HexName, Locked, OpenMode, ProjectLocation, StoreError, BLOBS_DIR,
-    DB_FILE, FORMAT_FILE, KERNELS_DIR, LAYOUT_VERSION, LOCK_FILE, TMP_DIR,
+    acquire, acquire_on_local_disk, format_text, new_uuid, sys, FolderId, HexName, Locked, OpenMode, ProjectLocation,
+    ReadOnlyCause, StoreError, StoreWarning, BLOBS_DIR, DB_FILE, FORMAT_FILE, KERNELS_DIR, LAYOUT_VERSION, LOCK_FILE,
+    TMP_DIR,
 };
 use crate::cas::{Address, BlobRef, BlobStore, CasError, PutOpts, Stored};
 use crate::layout::CopyTarget;
+use crate::schema::without_path;
 use crate::txn::{Store, TxnError};
 use fid_types::Digest;
 use rusqlite::{Connection, OpenFlags};
@@ -82,6 +84,8 @@ pub enum CopyStep {
     /// Stale cleanup claimed a dead copier's temporary folder (renamed it to a
     /// `.fid-copy-dead-*` name) and is about to delete it.
     StaleClaimed,
+    /// `publish` failed after the rename, and the folder at the target is about to be taken back.
+    TakingBack,
 }
 
 type Hook = Box<dyn Fn(CopyStep)>;
@@ -153,8 +157,86 @@ fn dead_name() -> String {
     format!("{DEAD_PREFIX}{}", new_uuid().replace('-', ""))
 }
 
+/// A place in a project folder, for [`only_ours`].
+#[derive(Clone, Copy)]
+enum Place {
+    Top,
+    Blobs,
+    /// Below `blobs/sha256/`, so many folders deep.
+    Shards(u32),
+    /// `tmp/` of the project or of its blobs.
+    Tmp,
+    /// `kernels/`, or so many folders deep in it.
+    Kernels(u32),
+}
+
+/// Whether `dir`, the folder at `place` in a project, holds nothing but what the store puts there. Links
+/// are not followed and are not ours.
+fn only_ours(dir: &sys::Dir, place: Place) -> io::Result<bool> {
+    let hex = |name: &str, len: usize| name.len() == len && HexName::new(name).is_ok();
+    let db =
+        |name: &str| name.strip_prefix(DB_FILE).is_some_and(|end| matches!(end, "" | "-wal" | "-shm" | "-journal"));
+    for (name, is_dir) in dir.entries()? {
+        let below = match (place, name.as_str(), is_dir) {
+            (Place::Top, BLOBS_DIR, true) => Some(Place::Blobs),
+            (Place::Top, KERNELS_DIR, true) => Some(Place::Kernels(0)),
+            (Place::Top, TMP_DIR, true) | (Place::Blobs, crate::cas::TMP_DIR, true) => Some(Place::Tmp),
+            (Place::Top, LOCK_FILE | FORMAT_FILE, false) => None,
+            (Place::Top, file, false) if db(file) => None,
+            (Place::Blobs, crate::cas::SHA256_DIR, true) => Some(Place::Shards(0)),
+            (Place::Shards(depth @ 0..2), shard, true) if hex(shard, 2) => Some(Place::Shards(depth + 1)),
+            (Place::Shards(2), blob, false) if hex(blob, 64) => None,
+            (Place::Tmp, file, false) if HexName::new(file).is_ok() => None,
+            (Place::Kernels(depth), name, _) if depth <= MAX_KERNEL_DEPTH && HexName::new(name).is_ok() => {
+                is_dir.then_some(Place::Kernels(depth + 1))
+            }
+            _ => return Ok(false),
+        };
+        if let Some(place) = below {
+            if !only_ours(&dir.sub(&name, false)?, place)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// What a folder with the name of a leftover copy is.
+#[derive(PartialEq, Eq)]
+enum Leftover {
+    /// A copy or a creation left it: no process holds its lock, and everything in it is of the store
+    /// ([`only_ours`]). The name alone is no proof, because anybody can give it to a folder.
+    Ours,
+    /// Something in it is not of the store.
+    Foreign,
+    /// A process holds its lock, or it cannot be read.
+    Unknown,
+}
+
+fn leftover(parent: &sys::Dir, name: &str) -> Leftover {
+    let Ok(dir) = parent.sub(name, false) else { return Leftover::Unknown };
+    if !matches!(dir.lock_held(LOCK_FILE), Ok(false)) {
+        return Leftover::Unknown;
+    }
+    match only_ours(&dir, Place::Top) {
+        Ok(true) => Leftover::Ours,
+        Ok(false) => Leftover::Foreign,
+        Err(_) => Leftover::Unknown,
+    }
+}
+
+/// The error of a no-replace rename that failed for no reason found in the folder.
+fn rename_refusal(e: io::Error) -> StoreError {
+    match e.kind() {
+        // `EINVAL`, and `ENOSYS` or `EOPNOTSUPP`: the file system or the system lacks the flag.
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported => StoreError::RenameUnsupported,
+        _ => StoreError::Io(e),
+    }
+}
+
 /// Removes every temporary copy folder in `parent` whose lock no live process holds, and
-/// every claimed (`.fid-copy-dead-*`) folder.
+/// every claimed (`.fid-copy-dead-*`) folder, if they are what a copy leaves ([`leftover`]). Returns the names
+/// of those that hold something else, which stay as they are.
 ///
 /// A folder whose lock is free is first claimed by a no-replace rename to a fresh
 /// `.fid-copy-dead-*` name, and only the claimed name is deleted. The lock can be free while
@@ -162,17 +244,23 @@ fn dead_name() -> String {
 /// folder in place could race that copier's rename and publish a half-deleted project. With
 /// the claim, either the copier's rename happened first (the name is gone and nothing is
 /// claimed) or the claim did (the copier's rename finds no folder and fails cleanly).
-fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<(), StoreError> {
+fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<Vec<String>, StoreError> {
+    let mut foreign = Vec::new();
     for (name, is_dir) in parent.entries()? {
-        if !is_dir {
+        if !is_dir || !(is_dead_name(&name) || is_temp_name(&name)) {
             continue;
+        }
+        match leftover(parent, &name) {
+            Leftover::Ours => {}
+            Leftover::Foreign => {
+                foreign.push(name);
+                continue;
+            }
+            Leftover::Unknown => continue,
         }
         if is_dead_name(&name) {
             // Claimed by a cleanup or rollback that did not finish; nothing publishes it.
             let _ = fs::remove_dir_all(parent_path.join(&name));
-            continue;
-        }
-        if !is_temp_name(&name) {
             continue;
         }
         let Ok(dir) = parent.sub(&name, false) else { continue };
@@ -194,7 +282,8 @@ fn remove_stale(parent: &sys::Dir, parent_path: &Path) -> Result<(), StoreError>
             Ok(sys::TryLock::Busy) | Err(_) => {}
         }
     }
-    Ok(())
+    foreign.sort();
+    Ok(foreign)
 }
 
 /// Removes the temporary folder on drop unless disarmed.
@@ -287,7 +376,7 @@ fn referenced(db: &Path) -> Result<Vec<Digest>, StoreError> {
         db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
-    .map_err(|e| StoreError::Io(io::Error::other(e)))?;
+    .map_err(|e| StoreError::Io(io::Error::other(without_path(e))))?;
     let mut st = conn
         .prepare("SELECT digest FROM entry_blobs UNION SELECT content_digest FROM snapshots ORDER BY 1")
         .map_err(|e| StoreError::Io(io::Error::other(e)))?;
@@ -305,9 +394,21 @@ fn referenced(db: &Path) -> Result<Vec<Digest>, StoreError> {
 pub struct Published {
     path: PathBuf,
     id: FolderId,
+    uuid: String,
+    warnings: Vec<StoreWarning>,
 }
 
 impl Published {
+    /// The UUID of the new project in its `format` file.
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// What the user has to know about the place of the new project, as for one that is opened there.
+    pub fn warnings(&self) -> &[StoreWarning] {
+        &self.warnings
+    }
+
     /// Opens it for writing, and checks that it is the folder that was renamed.
     pub fn open(&self) -> Result<Store, TxnError> {
         let (loc, lock) = ProjectLocation::open(&self.path, OpenMode::Write)?;
@@ -359,6 +460,8 @@ struct Staged {
     temp: String,
     id: FolderId,
     guard: TempGuard,
+    /// Folders in the parent that look like leftovers and hold something of somebody else.
+    foreign: Vec<String>,
 }
 
 impl Staged {
@@ -379,7 +482,7 @@ impl Staged {
             return Err(StoreError::NetworkFsUnsupported);
         }
         let _turn = turn(&parent_path);
-        remove_stale(&parent, &parent_path)?;
+        let foreign = remove_stale(&parent, &parent_path)?;
         if fs::symlink_metadata(parent_path.join(&name)).is_ok() {
             return Err(StoreError::NotEmpty);
         }
@@ -388,10 +491,10 @@ impl Staged {
         fs::create_dir(&path)?;
         let guard = TempGuard { path, armed: true };
         let dir = parent.sub(&temp, false)?;
-        let lock = acquire(&dir)?;
+        let lock = acquire_on_local_disk(&dir)?;
         let id = dir.identity()?;
         step(CopyStep::TempLocked)?;
-        Ok((Staged { parent, parent_path, name, temp, id, guard }, dir, lock))
+        Ok((Staged { parent, parent_path, name, temp, id, guard, foreign }, dir, lock))
     }
 
     fn path(&self) -> &Path {
@@ -404,7 +507,7 @@ impl Staged {
         project: Store,
         publish: impl FnOnce(&dyn Fn() -> Result<(), StoreError>) -> Result<(), TxnError>,
     ) -> Result<Published, TxnError> {
-        let Staged { parent, parent_path, name, temp, id: temp_id, guard } = &mut self;
+        let Staged { parent, parent_path, name, temp, id: temp_id, guard, foreign } = &mut self;
         let (temp_id, temp_path) = (*temp_id, guard.path.clone());
         // 5. Close everything inside the temporary folder (the connection checkpoints its WAL
         // into project.db), then flush every file and folder. Closing first means no handle of
@@ -412,6 +515,8 @@ impl Staged {
         // Windows (the held `lock` refuses writers), and Windows cannot rename a folder with
         // open handles in it.
         let waiting = turn(parent_path);
+        let (uuid, mut warnings) = (project.location().uuid().to_owned(), project.lock_warnings().to_vec());
+        warnings.extend(foreign.drain(..).map(StoreWarning::ForeignFolder));
         drop(project);
         step(CopyStep::Closed)?;
         // On Unix, take the temporary folder's lock again and hold it through the rename, so
@@ -456,7 +561,7 @@ impl Staged {
                     let _ = e;
                     return Err(StoreError::NotEmpty);
                 }
-                Err(e) => return Err(StoreError::Io(e)),
+                Err(e) => return Err(rename_refusal(e)),
             }
             renamed.set(true);
             step(CopyStep::Renamed)?;
@@ -482,29 +587,29 @@ impl Staged {
                     return Err(e);
                 }
                 let back = dead_name();
-                if let Err(re) = parent.rename_noreplace(name, &back) {
-                    return Err(StoreError::Io(io::Error::other(format!(
-                        "publish failed ({e}) and the published copy could not be renamed back ({re}): \
-                         the copy remains published at the target"
-                    )))
-                    .into());
+                let taken = step(CopyStep::TakingBack)
+                    .and_then(|()| parent.rename_noreplace(name, &back).map_err(StoreError::from));
+                if let Err(re) = taken {
+                    guard.armed = false;
+                    return Err(StoreError::CopyRemains(format!("{e}; {re}")).into());
                 }
                 let _ = fs::remove_dir_all(parent_path.join(&back));
                 return Err(e);
             }
         }
         guard.armed = false;
-        Ok(Published { path, id: temp_id })
+        Ok(Published { path, id: temp_id, uuid, warnings })
     }
 }
 
 impl Store {
     /// Creates a project at `target`, which appears there whole: made in a temporary sibling,
     /// completed by `finish` (the first entries of its journal), flushed, and renamed without
-    /// replacing anything. After an error nothing is at the target and the temporary folder is
-    /// removed, at once or after a crash by the next creation or copy into the same folder.
+    /// replacing anything. After an error other than `copy_remains` nothing is at the target and the
+    /// temporary folder is removed, at once or after a crash by the next creation or copy into the
+    /// same folder.
     ///
-    /// Errors: those of [`Store::copy_to`], and `network_fs_unsupported`.
+    /// Errors: those of [`Store::copy_into`].
     pub fn create_into(
         target: &dyn CopyTarget,
         finish: impl FnOnce(&Store) -> Result<(), TxnError>,
@@ -539,7 +644,8 @@ impl Store {
     ///
     /// Errors: `not_empty` for an existing target (commands map it to
     /// `policy/would_overwrite`), `outside_root` for a swapped parent or target, `blob_corrupt`,
-    /// `network_fs_unsupported`, `io`, and the schema and transaction errors of the copy's checks;
+    /// `network_fs_unsupported`, `rename_unsupported`, `io`, `copy_remains` if the finished copy is at
+    /// the target although `publish` failed, and the schema and transaction errors of the copy's checks;
     /// or `publish`'s error.
     pub fn copy_into(
         &self,
@@ -555,7 +661,7 @@ impl Store {
         // no writer holds its lock: probed before the backup and again after the objects.
         let writer_free = || -> Result<(), StoreError> {
             if self.is_immutable() && self.location().writer_present()? {
-                return Err(StoreError::ReadOnlyUnavailable);
+                return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Writer));
             }
             Ok(())
         };
@@ -571,7 +677,7 @@ impl Store {
                     | OpenFlags::SQLITE_OPEN_NO_MUTEX
                     | OpenFlags::SQLITE_OPEN_NOFOLLOW,
             )
-            .map_err(|e| StoreError::Io(io::Error::other(e)))?;
+            .map_err(|e| StoreError::Io(io::Error::other(without_path(e))))?;
             self.read(|src| {
                 let b = rusqlite::backup::Backup::new(src, &mut dst)?;
                 match b.step(-1)? {
@@ -618,7 +724,9 @@ impl Store {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
+    use super::super::Drive;
     use super::*;
 
     #[test]
@@ -631,5 +739,56 @@ mod tests {
         assert!(!plain_target(&d));
         assert!(!plain_target(&n) && !plain_target("..") && !plain_target("a/b") && !plain_target(""));
         assert!(!plain_target(".FID-COPY-0123") && plain_target("p_copy"));
+    }
+
+    /// The answers of a file system without a no-replace rename name the cause; others stay.
+    #[test]
+    fn a_file_system_without_the_flag_is_named() {
+        for kind in [io::ErrorKind::InvalidInput, io::ErrorKind::Unsupported] {
+            assert_eq!(rename_refusal(kind.into()).code(), "rename_unsupported");
+        }
+        #[cfg(unix)]
+        for errno in [rustix::io::Errno::INVAL, rustix::io::Errno::NOSYS, rustix::io::Errno::OPNOTSUPP] {
+            assert_eq!(rename_refusal(errno.into()).code(), "rename_unsupported", "{errno}");
+        }
+        assert_eq!(rename_refusal(io::ErrorKind::StorageFull.into()).code(), "io");
+    }
+
+    /// A new project, a copy and an open on a drive that the system does not know all say so.
+    #[test]
+    fn a_new_project_on_an_unknown_drive_comes_with_the_warning() {
+        struct Target(PathBuf, String, FolderId);
+        impl CopyTarget for Target {
+            fn parent_path(&self) -> &Path {
+                &self.0
+            }
+            fn target_name(&self) -> &str {
+                &self.1
+            }
+            fn parent_id(&self) -> FolderId {
+                self.2
+            }
+        }
+        let base = std::env::temp_dir().join(format!("fid-store-drive-{}", new_uuid()));
+        fs::create_dir(&base).unwrap();
+        let target = |name: &str| Target(base.clone(), name.to_owned(), FolderId::of_path(&base).unwrap());
+        let quiet = Store::create_into(&target("a"), |_| Ok(())).unwrap();
+        assert_eq!(quiet.warnings(), []);
+
+        let unknown = [StoreWarning::UnknownDrive("gocryptfs".to_owned())];
+        super::super::set_test_drive(Some(Drive::Unknown("gocryptfs".to_owned())));
+        let made = Store::create_into(&target("b"), |_| Ok(())).unwrap();
+        assert_eq!(made.warnings(), unknown);
+        let open = made.open().unwrap();
+        assert_eq!((open.lock_warnings(), open.location().uuid()), (&unknown[..], made.uuid()));
+        let copy = open.copy_into(&target("c"), |_| Ok(()), |rename| rename().map_err(TxnError::from)).unwrap();
+        assert_eq!(copy.warnings(), unknown);
+        assert_ne!(copy.uuid(), made.uuid());
+        super::super::set_test_drive(Some(Drive::OtherComputer));
+        let refused = Store::create_into(&target("d"), |_| Ok(())).unwrap_err();
+        assert!(matches!(refused, TxnError::Store(StoreError::NetworkFsUnsupported)), "{refused}");
+        super::super::set_test_drive(None);
+        drop(open);
+        fs::remove_dir_all(&base).unwrap();
     }
 }

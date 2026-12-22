@@ -22,5 +22,12 @@ sha2 = "0.10"
 # composition tables; MIT OR Apache-2.0.
 unicode-normalization = "0.1.24"
 
+[dev-dependencies]
+# The verifier's own walker and hasher check the exported journal segment (TRUST.PKG.CONTENT.JSEG).
+fid-chain = { path = "../fid-chain" }
+# Reads the golden journal with the journal's own strict reader, without its storage.
+fid-journal = { path = "../fid-journal" }
+fid-trust-canon = { path = "../fid-trust-canon" }
+
 [lints]
 workspace = true

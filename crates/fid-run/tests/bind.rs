@@ -247,3 +247,26 @@ fn records_match_their_schema() {
     assert!(RunRecord::from_canonical_bytes(&spaced).is_err());
     let _ = digest(&ex.s("program_digest"));
 }
+
+/// A project keeps the runs of older builds, whose records had no serial, shared files or word on
+/// recorded files. Anything else missing, or added, is still refused.
+#[test]
+fn a_record_of_an_older_build_reads() {
+    let w = World::at("released");
+    let r = prepare(&w, identified(), b120(), &w.agent, RunFlags::default()).unwrap().record;
+    let fid_canon::CValue::Obj(whole) = r.to_value() else { panic!() };
+    let later = ["serial", "shared_files", "step_files", "use_recorded_inputs"];
+    let mut old = whole.clone();
+    old.retain(|k, _| !later.contains(&k.as_str()));
+    assert_eq!(old.len(), 13);
+    assert_eq!(RunRecord::from_value(&fid_canon::CValue::Obj(old)).unwrap(), r);
+    for key in whole.keys() {
+        let mut less = whole.clone();
+        less.remove(key);
+        let read = RunRecord::from_value(&fid_canon::CValue::Obj(less));
+        assert_eq!(read.is_ok(), later.contains(&key.as_str()), "{key}");
+    }
+    let mut more = whole;
+    more.insert("extra".into(), fid_canon::CValue::Null);
+    assert!(RunRecord::from_value(&fid_canon::CValue::Obj(more)).is_err());
+}

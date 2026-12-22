@@ -124,7 +124,7 @@ fn run_against(server: Server, task_id: &str, extra: &[&str]) -> Run {
         to_agent.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n").unwrap();
         to_agent.write_all(b"not json\n").unwrap();
         let out = match st(m.get("method")) {
-            "initialize" => reply(
+            "server/discover" => reply(
                 id,
                 ("result", parse(br#"{"capabilities":{"tools":{}},"protocolVersion":"2025-06-18","serverInfo":{"name":"fake","version":"0"}}"#).unwrap()),
             ),
