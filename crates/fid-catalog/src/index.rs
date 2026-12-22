@@ -135,14 +135,7 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
                 Change::Again { seq, hash, change } => pending.push((seq, hash, *change)),
                 Change::Output { record, digest } => {
                     if digest != Digest::TOMBSTONE {
-                        tx.execute(
-                            "INSERT OR IGNORE INTO entry_output(project_id,record_id,digest)
-                             SELECT project_id,record_id,?3 FROM entry WHERE project_id=?1 AND record_id=?2
-                             UNION ALL
-                             SELECT project_id,record_id,?3 FROM entry_transcription
-                             WHERE project_id=?1 AND (result_entity=?2 OR source_entity=?2)",
-                            params![&pid, record.raw(), digest.as_str()],
-                        )?;
+                        tx.execute(OUTPUT_SQL, params![&pid, record.raw(), digest.as_str()])?;
                     }
                 }
                 Change::SupersedeDigest(digest) => {
@@ -196,6 +189,15 @@ fn index_one(c: &mut Catalog, p: &ProjectRow, source: Option<&dyn JournalView>) 
     Ok(result)
 }
 
+/// Binds an output to the record it is of, or to those of its source. Each part finds its rows by an index of
+/// its own; with one condition for both columns every output went through all results of the project.
+const OUTPUT_SQL: &str = "INSERT OR IGNORE INTO entry_output(project_id,record_id,digest)
+    SELECT project_id,record_id,?3 FROM entry WHERE project_id=?1 AND record_id=?2
+    UNION ALL
+    SELECT project_id,record_id,?3 FROM entry_transcription WHERE project_id=?1 AND result_entity=?2
+    UNION ALL
+    SELECT project_id,record_id,?3 FROM entry_transcription WHERE project_id=?1 AND source_entity=?2";
+
 fn insert(
     tx: &rusqlite::Transaction<'_>,
     result: &mut Indexed,
@@ -228,4 +230,23 @@ fn status(
     }
     result.updated += 1;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// With an index only on the project the first query over 100 000 results did not end within minutes.
+    #[test]
+    fn an_output_finds_its_rows_by_both_columns() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in [crate::schema::V1_SQL, crate::schema::V2_SQL, crate::schema::V3_SQL] {
+            db.execute_batch(sql).unwrap();
+        }
+        let mut plan = db.prepare(&format!("EXPLAIN QUERY PLAN {OUTPUT_SQL}")).unwrap();
+        let steps = plan.query_map(["p", "r", "d"], |r| r.get::<_, String>(3)).unwrap();
+        let steps: Vec<String> = steps.map(Result::unwrap).filter(|s| s.contains("entry")).collect();
+        assert!(steps.len() == 3 && steps.iter().all(|s| s.matches("=?").count() == 2), "{steps:?}");
+    }
 }
