@@ -54,6 +54,13 @@ fn without_a_screen_a_sentence_says_so() {
 }
 
 #[test]
+fn it_says_its_version_without_a_screen() {
+    let out = program().arg("--version").output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert_eq!(text(&out.stdout), format!("fid-desktop {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
 fn it_can_end_with_its_first_picture_also_without_a_graphics_driver() {
     let screen = screen(1);
     for driver in [None, Some("/nonexistent")] {

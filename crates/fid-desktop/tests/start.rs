@@ -194,7 +194,7 @@ fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
     }
     let ax = press(&mut session, "Broken");
     let said = name(&ax, "problem").unwrap();
-    assert!(said.starts_with("work/Broken is damaged and cannot be opened."), "{said}");
+    assert!(said.starts_with("work/Broken is damaged, or another program has changed it"), "{said}");
     assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none(), "closed again");
 
     // A note about who has it open that cannot be read, as a power failure leaves it, is no damage to

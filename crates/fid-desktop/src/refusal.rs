@@ -6,6 +6,16 @@
 pub(crate) enum Cause {
     /// The project, or the folder to make it in, is not there.
     Missing,
+    /// Nothing of a project is in the folder.
+    NoProject,
+    /// Parts of a project are there and others are not.
+    PartMissing,
+    /// The file that says what the folder is does not read; the data is there.
+    FormatInvalid,
+    /// Another program wrote beside the database, or was interrupted there.
+    Leftover,
+    /// It may be read, and reading needs a small file that may not be made there.
+    NeedsCopy,
     /// What it holds is certainly not what was written. Only this leads to a copy from the backup.
     Damaged,
     /// The record of what was done does not check out; the project can still be read.
@@ -53,7 +63,13 @@ fn known(code: &str, import_only: bool) -> Option<Cause> {
         "path_too_long" => Cause::TooLong,
         "not_found" => Cause::Missing,
         "chain_invalid" => Cause::Broken,
-        "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
+        "not_a_project" => Cause::NoProject,
+        "not_permitted" => Cause::Denied,
+        "part_missing" => Cause::PartMissing,
+        "format_invalid" => Cause::FormatInvalid,
+        "leftover_journal" => Cause::Leftover,
+        "read_only_unavailable" => Cause::NeedsCopy,
+        "schema_invalid" | "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
         _ => return None,
     })
 }
@@ -66,6 +82,19 @@ const FULL: &[i32] = if cfg!(windows) { &[39, 112] } else { &[28] };
 impl Cause {
     /// Reads a refusal. `import_only` says whether the folder is approved for importing.
     pub(crate) fn of(code: &str, detail: &str, import_only: bool) -> Self {
+        let says = |words: &[&str]| words.iter().any(|w| detail.contains(w));
+        // Texts from before these causes had codes of their own: the code alone says too much.
+        if says(&["leftover rollback journal"]) {
+            return Self::Leftover;
+        }
+        if says(&[
+            "not_a_project: missing ",
+            "not_a_project: no format file",
+            "not_a_project: format: ",
+            "malformed database schema",
+        ]) {
+            return Self::Unknown;
+        }
         // One error wraps another, each with its code before a colon; the innermost names the cause.
         let inner = detail.rsplit(": ").find_map(|part| match part.trim() {
             // The project is there; a record of its own was not found.
@@ -75,7 +104,6 @@ impl Cause {
         if let Some(cause) = inner.or_else(|| known(code, import_only)) {
             return cause;
         }
-        let says = |words: &[&str]| words.iter().any(|w| detail.contains(w));
         let number = |all: &[i32]| all.iter().any(|n| detail.contains(&format!("(os error {n})")));
         if number(FULL) || says(&["database or disk is full"]) {
             Self::Full
@@ -83,9 +111,6 @@ impl Cause {
             Self::Denied
         } else if says(&["does not exist", "root is not available"]) {
             Self::Missing
-        } else if says(&["malformed database schema"]) {
-            // SQLite also says this of a schema that it does not know yet.
-            Self::Unknown
         } else if says(&["image is malformed", "is not a database", "database is corrupt: ", "quick_check: "]) {
             Self::Damaged
         } else {
@@ -97,6 +122,11 @@ impl Cause {
     pub(crate) fn words(self) -> &'static str {
         match self {
             Self::Missing => "missing",
+            Self::NoProject => "no_project",
+            Self::PartMissing => "part_missing",
+            Self::FormatInvalid => "format_invalid",
+            Self::Leftover => "leftover",
+            Self::NeedsCopy => "needs_copy",
             Self::Damaged => "damaged",
             Self::Broken => "broken",
             Self::LockUnclear => "lock_unclear",
@@ -154,9 +184,10 @@ pub(crate) fn support(code: &str, detail: &str) -> (String, bool) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {
     use super::*;
+    use fid_canon::CValue;
 
     #[test]
     fn each_refusal_has_its_cause() {
@@ -181,11 +212,23 @@ mod tests {
             ("false", "network_fs_unsupported: write opens need a local disk", Cause::Network),
             ("append_failed", &journal("schema_too_new: database is at version 9"), Cause::Newer),
             ("layout_too_new", "layout_too_new: layout 9, this build supports up to 3", Cause::Newer),
-            ("append_failed", &journal("schema_invalid: x"), Cause::Unknown),
-            ("append_failed", &journal("schema_invalid: leftover rollback journal project.db-journal"), Cause::Unknown),
+            ("append_failed", &journal("schema_invalid: x"), Cause::Damaged),
+            (
+                "append_failed",
+                &journal("schema_invalid: leftover rollback journal project.db-journal"),
+                Cause::Leftover,
+            ),
             ("append_failed", &journal("schema_invalid: quick_check: row 4 missing"), Cause::Damaged),
             ("append_failed", &journal("schema_invalid: database is corrupt: x"), Cause::Damaged),
             ("not_a_project", "not_a_project: missing tmp/", Cause::Unknown),
+            ("not_a_project", "not_a_project: neither format nor project.db is there", Cause::NoProject),
+            ("false", "not_permitted: the file format may not be read", Cause::Denied),
+            ("append_failed", &journal("not_permitted: project.db (os error 13)"), Cause::Denied),
+            ("part_missing", "part_missing: project.db", Cause::PartMissing),
+            ("format_invalid", "format_invalid: the first line is another one", Cause::FormatInvalid),
+            ("append_failed", &journal("leftover_journal: project.db-journal"), Cause::Leftover),
+            ("read_only_unavailable", "read_only_unavailable: a file is needed", Cause::NeedsCopy),
+            ("something_new", "something_new: a later version says this", Cause::Unknown),
             ("integrity", "integrity: sha256:0a", Cause::Damaged),
             ("append_failed", &journal("sqlite: database disk image is malformed"), Cause::Damaged),
             ("storage", "payload sha256:0a: not_found: sha256:0a", Cause::Unknown),
@@ -209,6 +252,37 @@ mod tests {
         let policy = std::fs::read_to_string(policy).unwrap();
         for words in ["the operating system does not permit this", "the approved root is not available"] {
             assert!(policy.contains(words), "{words}");
+        }
+    }
+
+    /// Every cause has a sentence of its own, and only certain damage leads to a copy from the backup.
+    #[test]
+    fn each_cause_has_its_sentence() {
+        let CValue::Obj(all) = fid_canon::parse(include_bytes!("../l10n/catalog-en.json")).unwrap() else { panic!() };
+        let Some(CValue::Obj(messages)) = all.get("messages") else { panic!("{:?}", all.keys()) };
+        let sentence = |cause: Cause| match messages.get(&format!("desktop.start.open_{}", cause.words())) {
+            Some(CValue::Str(said)) => said.clone(),
+            other => panic!("{cause:?}: {other:?}"),
+        };
+        let expected = [
+            (Cause::NoProject, "There is no project in {place}."),
+            (Cause::Denied, "it says nothing about the state of the project"),
+            (Cause::PartMissing, "perhaps an incomplete copy"),
+            (Cause::FormatInvalid, "the data is still there"),
+            (Cause::Leftover, "Keep that file with the project"),
+            (Cause::NeedsCopy, "Copy the whole folder"),
+            (Cause::Damaged, "Rename its folder to keep it"),
+            (Cause::Unknown, "This project may be sound. Leave it as it is"),
+        ];
+        for (cause, words) in expected {
+            let said = sentence(cause);
+            assert!(said.contains(words), "{cause:?}: {said}");
+            assert_eq!(said.contains("backup"), cause == Cause::Damaged, "{said}");
+        }
+        for (id, said) in messages {
+            let CValue::Str(said) = said else { continue };
+            let is_other = id.starts_with("desktop.start.") && id != "desktop.start.open_damaged";
+            assert!(!is_other || !said.contains("backup"), "{id}: {said}");
         }
     }
 

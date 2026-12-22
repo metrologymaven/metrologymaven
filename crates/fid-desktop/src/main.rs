@@ -12,7 +12,7 @@ use std::time::Instant;
 
 const USAGE: &str = "usage: fid-desktop [root:ID/PROJECT] [--write] [--theme light|dark|hc|floor] \
 [--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png] \
-[--exit-after-first-frame]\n\
+[--exit-after-first-frame]\n       fid-desktop --version\n\
 Without a project it shows the start screen: a new project and the recent ones.\n\
 On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
 
@@ -107,6 +107,14 @@ fn run(args: Args) -> Result<(), DesktopError> {
 }
 
 fn main() -> ExitCode {
+    // The tests of an installed package ask every program for this.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        let line = concat!("fid-desktop ", env!("CARGO_PKG_VERSION"), "\n");
+        return match std::io::Write::write_all(&mut std::io::stdout(), line.as_bytes()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     match parse(std::env::args().skip(1)).and_then(run) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e @ DesktopError::Usage(_)) => {
