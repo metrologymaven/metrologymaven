@@ -680,3 +680,101 @@ fn a_scan_comparison_is_in_the_report() {
         }
     }
 }
+
+/// A typed length in millimetres, as a picked point has three of them.
+fn picked(p: [f64; 3]) -> String {
+    let [x, y, z] = p.map(|v| format!(r#"{{"value":"{v:.3}","unit":"mm"}}"#));
+    format!("[{x},{y},{z}]")
+}
+
+/// The report says in words which alignment a comparison was made in, that nobody has adopted it, and first of
+/// all when it has changed since.
+#[test]
+fn a_comparison_in_an_outdated_alignment_is_named_first() {
+    let pc = Computer::new("aligned-report");
+    let points = |name: &str, coordinates: &str| {
+        let made = pc.done(&["geo", "create-point-set", "--name", name, "--unit", "mm", "--coordinates", coordinates]);
+        text(&made, &["element"])
+    };
+    let first = |made: CValue| {
+        let CValue::Obj(o) = made else { panic!("an object") };
+        let CValue::Arr(outputs) = &o["outputs"] else { panic!("an array") };
+        text(&outputs[0], &["element"])
+    };
+    let flat: Vec<String> = (0..36).map(|i| format!("{} {} 0", i % 6, i / 6)).collect();
+    let flat = points("reference", &flat.join("; "));
+    let scan = points("scan", "1.2 1.3 0.015; 2.4 2.1 -0.010; 3.3 3.6 0.004");
+    let normals = first(pc.done(&["cloud", "estimate-normals", "--cloud", &flat, "--k", "8"]));
+    let normals =
+        first(pc.done(&["cloud", "orient-normals", "--cloud", &normals, "--mode", "propagate", "--axis", "z"]));
+
+    // An alignment that moves nothing, below another one that moves nothing.
+    let identity = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
+    let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let known = pc.done(&[&argv[..], &["--direction", "data_to_reference", "--matrix", identity]].concat());
+    let parent = text(&known, &["alignment"]);
+    let pairs = [[0., 0., 0.], [100., 0., 0.], [0., 100., 0.], [0., 0., 100.]].map(picked);
+    let pairs = pairs.map(|p| format!(r#"{{"measured":{p},"reference":{p}}}"#));
+    let mut argv = vec!["align", "run-pick-pairs", "--parent", &parent];
+    for pair in &pairs {
+        argv.extend(["--pairs", pair]);
+    }
+    let on = text(&pc.done(&argv), &["alignment"]);
+    let compare = ["compare", "surface-actual", "--actual", &scan, "--reference", &normals, "--method", "normal"];
+    pc.done(&[&compare[..], &["--max-distance", "0.001", "--alignment", &on]].concat());
+
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:char-table", "--title", "Cover"]);
+    let report = text(&made, &["report_id"]);
+    let shown = |name: &str| {
+        let name = format!("{name}.html");
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", &name]);
+        html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
+    };
+    let told =
+        format!("Alignment by picked point pairs ({on}). Only proposed: an agent or a script made or changed it");
+    let now = shown("now");
+    for fact in [&told, "It was made from numbers only", "Largest deviation 0.0150 mm"] {
+        assert!(now.contains(fact), "{fact}: {now}");
+    }
+    assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
+
+    pc.done(&["align", "set-parent", "--alignment", &on, "--parent", "root"]);
+    let later = shown("later");
+    let outdated = later.find("Scan comparison 1 is outdated: its alignment, or what went into it, has changed");
+    let table = later.find("Scan comparison 1 of 1");
+    assert!(outdated.is_some() && outdated < table, "{later}");
+    assert!(outdated < later.find("Uncertainty was not evaluated"), "{later}");
+    let told = format!("Alignment OUTDATED: it, or what went into it, has changed since this comparison. {told}");
+    assert!(later.contains(&told), "{later}");
+}
+
+/// Imported values are in no alignment of the project, also when it has a best fit.
+#[test]
+fn imported_values_do_not_use_the_best_fit_of_the_project() {
+    let pc = Computer::new("bestfit-report");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let wedge = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp/wedge.3mf");
+    std::fs::copy(wedge, pc.base.join("in/wedge.3mf")).unwrap();
+    pc.done(&["import", "mesh-3mf", "--source", "root:in/wedge.3mf"]);
+    // Points inside of eight triangles of the wedge, in millimetres.
+    let corners = [[0., 0., 0.], [120., 0., 0.], [120., 70., 0.], [0., 70., 0.], [0., 0., 30.], [120., 0., 45.]];
+    let more: [[f64; 3]; 2] = [[110., 65., 60.], [5., 70., 38.]];
+    let corner = |i: usize| -> [f64; 3] { corners.iter().chain(&more).copied().nth(i).unwrap() };
+    let faces = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [1, 2, 6], [2, 3, 7], [3, 0, 4]];
+    let mut on = vec![];
+    for [a, b, c] in faces.map(|f| f.map(corner)) {
+        for (u, v) in [(0.2, 0.2), (0.2, 0.6), (0.6, 0.2), (0.33, 0.33)] {
+            let [x, y, z]: [f64; 3] = std::array::from_fn(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
+            on.push(format!("{x:.9} {y:.9} {z:.9}"));
+        }
+    }
+    pc.done(&["geo", "create-point-set", "--name", "scan", "--unit", "mm", "--coordinates", &on.join("; ")]);
+    let fit = ["align", "run-bestfit", "--measured", "scan", "--reference", "3mf-1-0", "--metric", "point_to_plane"];
+    pc.done(&fit);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "bestfit") {
+        if matches!(format, "PDF" | "HTML") {
+            assert!(shown.contains("The project has 1 alignment, which these values do not use."), "{format}: {shown}");
+        }
+    }
+}

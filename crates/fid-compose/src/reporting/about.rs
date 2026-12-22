@@ -2,7 +2,7 @@
 //! nobody can leave it out of a template.
 
 use super::data::{natural, Data, Imported, Place, SourceFile};
-use super::scans::Facts;
+use super::scans::Comparisons;
 use super::{bad, obj, State, VERSION};
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
@@ -505,7 +505,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    comparisons: &[Facts],
+    comparisons: &Comparisons,
     view: &dyn StateView,
     state: &State,
     project: Uuid,
@@ -529,10 +529,11 @@ pub(super) fn add(
 
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
-    let mut first = first_facts(&data.imported, &data.files);
+    let mut first: Vec<String> = comparisons.first().into_iter().collect();
+    first.extend(first_facts(&data.imported, &data.files));
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
-    first.push(match (known, comparisons.is_empty()) {
+    first.push(match (known, comparisons.all.is_empty()) {
         (false, true) => "This project has no results.".to_owned(),
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
@@ -590,14 +591,14 @@ pub(super) fn add(
         let header = ["File", "Made by", "Imported", "Rows not imported", "Digest of the file"];
         blocks.add_table("files", &header, data.files.iter().enumerate().map(row).collect())?;
     }
-    for (i, facts) in comparisons.iter().enumerate() {
-        let title = format!("Scan comparison {} of {}", i + 1, comparisons.len());
+    for (i, facts) in comparisons.all.iter().enumerate() {
+        let title = format!("Scan comparison {} of {}", i + 1, comparisons.all.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
     }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![
-        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.is_empty())?),
+        ("Alignment".to_owned(), alignment(view, !data.imported.is_empty(), !comparisons.all.is_empty())?),
         ("Signed".to_owned(), signed(view)),
         ("Software".to_owned(), format!("Metrology Maven (fid) {VERSION}")),
         ("Journal head".to_owned(), state.head.as_str().to_owned()),
