@@ -16,7 +16,7 @@ side_effect: W2
 determinism: D0
 cli: [fid stats import-history]
 mcp: [stats_import_history]
-journal: [import.results_csv@1, import.results_aqdef@1]
+journal: [stats.import_history@1, import.results_csv@1, import.results_aqdef@1]
 updated: 2026-12-22
 ---
 
