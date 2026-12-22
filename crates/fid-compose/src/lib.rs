@@ -48,6 +48,7 @@ pub use host::{
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;
+pub use runs::RunDesk;
 pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,

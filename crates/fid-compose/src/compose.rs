@@ -88,6 +88,7 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "BatchResumed",
     "BatchRunRecorded",
     "BatchStarted",
+    "OperatorAnswered",
     "ProjectOperation",
     "report.add_block@1",
     "report.add_page@1",

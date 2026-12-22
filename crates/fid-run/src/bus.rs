@@ -81,10 +81,12 @@ const FINALISE_DEF: &str = r#"{
  "preconditions":[],"effects":["RunFinished"],"algorithms":[],"exposure":["cli"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
-/// `program.run@1` and `project.finalise_run@1`, and the commands of [`crate::batch`].
+/// `program.run@1` and `project.finalise_run@1`, and the commands of [`crate::batch`] and
+/// [`crate::play`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = own_defs()?;
     defs.extend(crate::batch::command_defs()?);
+    defs.extend([crate::play::answer::command_def()?, crate::play::select::command_def()?]);
     Ok(defs)
 }
 
@@ -419,6 +421,9 @@ impl Handler for Finalise {
 /// Registers the handlers of this crate for the branch of `project`.
 pub fn register(set: &mut HandlerSet, project: &Arc<dyn RunProject>) -> Result<(), BusError> {
     crate::batch::register(set, project)?;
+    let def = |d: Result<CommandDef, DefError>| d.map_err(|e| invariant(&e.to_string()));
+    set.register(def(crate::play::answer::command_def())?, Box::new(crate::play::answer::Answer(Arc::clone(project))))?;
+    set.register(def(crate::play::select::command_def())?, Box::new(crate::play::select::List(Arc::clone(project))))?;
     for def in own_defs().map_err(|e| invariant(&e.to_string()))? {
         let handler: Box<dyn Handler> = match def.id.as_str() {
             "program.run" => Box::new(Start(Arc::clone(project))),

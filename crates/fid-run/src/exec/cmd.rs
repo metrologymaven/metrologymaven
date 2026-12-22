@@ -13,8 +13,9 @@
 //! such gate the run stops with `motion_unavailable`. This crate holds none: the approval at the
 //! station is `AUTO.RUN.EXEC.APPR`'s, and an approval is always a separate human act.
 //!
-//! **Operator steps.** [`RunHost::operator`] answers them; a host without an operator stops the
-//! run at the step with `operator_unavailable`.
+//! **Operator steps.** Only a person answers them (D-031): the run of any other principal stops at
+//! the step with `human_required`. [`RunHost::operator`] is asked for the answer; a host without an
+//! operator stops the run with `operator_unavailable`.
 //!
 //! **Outcome** (REQ-007, REQ-008). `succeeded` when `main` ended and every gate's `before_end`
 //! allows it, `cancelled` when the token was set, `failed` otherwise, with the step and the code.
@@ -27,17 +28,19 @@
 
 use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
+use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
 use fid_bus::error::BusError;
 use fid_bus::handler::CancelToken;
+use fid_bus::principal::PrincipalKind;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
 use fid_program::interp::{
-    HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunHandle, RunState, StartError, StepBus, StepHook,
-    StepReply, Stop,
+    HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
+    Stop,
 };
 use fid_program::Uuid7;
 use fid_registry::{CommandRef, Manifest};
@@ -50,6 +53,9 @@ use std::rc::Rc;
 pub const MOTION_UNAVAILABLE: &str = "motion_unavailable";
 /// The stop code of an operator step on a host without an operator.
 pub const OPERATOR_UNAVAILABLE: &str = "operator_unavailable";
+
+/// The stop code of an operator step in a run that is not a person's.
+pub const HUMAN_REQUIRED: &str = "human_required";
 
 /// Where a step is in the program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,9 +79,9 @@ pub trait RunHost {
     fn event(&mut self, event: &RunEvent, progress: Option<Progress>);
     /// Called while a gate holds the run; the host sleeps or serves its other work here.
     fn wait(&mut self, reason: &str);
-    /// Called while an operator step waits: the host submits an answer to `run`, or returns after
+    /// Called while an operator step waits: the host submits an answer to `step`, or returns after
     /// a while without one to be called again. `false`: there is no operator.
-    fn operator(&mut self, _run: &mut RunHandle, _step: &StepKey) -> bool {
+    fn operator(&mut self, _step: &mut OperatorStep<'_>) -> bool {
         false
     }
 }
@@ -264,9 +270,17 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
                 }
             }
             RunState::Waiting { key } => {
-                if !host.operator(&mut run, &key) {
-                    let detail = message("this host has no operator to answer the step");
-                    let stop = stop(OPERATOR_UNAVAILABLE, detail);
+                let person = target.principal().kind() == PrincipalKind::Human;
+                let mut step = OperatorStep { run: &mut run, key: &key, bus, target };
+                let refused = if !person {
+                    Some((HUMAN_REQUIRED, "only a person answers an operator step"))
+                } else if !host.operator(&mut step) {
+                    Some((OPERATOR_UNAVAILABLE, "this host has no operator to answer the step"))
+                } else {
+                    None
+                };
+                if let Some((code, text)) = refused {
+                    let stop = stop(code, message(text));
                     run.stop_waiting(stop, &mut |e| tell(host, &place, &mut last, e));
                 }
             }

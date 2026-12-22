@@ -22,6 +22,8 @@
 //! - [`bus`]: `program.run@1` and `project.finalise_run@1`, the first and last entry of a run's
 //!   branch; the process that runs a program (`fid-compose`) issues them around [`execute_run`].
 //!
+//! - [`play`]: operator answers, pause and cancel, and the operator's list of programs
+//!   (`AUTO.RUN.PLAY`).
 //! - [`batch`]: one program over many bindings (`AUTO.RUN.BATCH`), issued in the same way.
 //!
 //! Nothing here panics, uses floating point in a
@@ -31,6 +33,7 @@ pub mod batch;
 pub mod bus;
 pub mod exec;
 pub mod ledger;
+pub mod play;
 pub mod prepare;
 pub mod record;
 pub mod table;
@@ -40,7 +43,9 @@ pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
     CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
 };
-pub use exec::cmd::{execute_run, Progress, RunCtx, RunHost, RunOutcome, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE};
+pub use exec::cmd::{
+    execute_run, Progress, RunCtx, RunHost, RunOutcome, HUMAN_REQUIRED, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,
+};
 pub use exec::retarget::{
     GateDecision, NotRetargetable, RetargetGuard, StepGate, StepInfo, StepKey, StepResult, NOT_RETARGETABLE,
 };

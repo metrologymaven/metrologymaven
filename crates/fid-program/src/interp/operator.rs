@@ -180,6 +180,14 @@ impl RunHandle {
         Ok(false)
     }
 
+    /// The operator step the run waits at, and what it asks.
+    pub fn waiting(&self) -> Option<(&StepKey, &OperatorDescriptor)> {
+        match &self.phase {
+            Phase::Waiting { key, descriptor } => Some((key, descriptor)),
+            _ => None,
+        }
+    }
+
     fn bind_answer(&mut self, answer: &ValidAnswer) -> Result<(), Stop> {
         for (name, a) in &answer.fields {
             let Some(ty) = self.variable(name).map(|v| v.ty().clone()) else { continue };

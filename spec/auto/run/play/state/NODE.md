@@ -77,7 +77,7 @@ What an operator (and any other client) sees and controls of a running program b
 
 ## Open questions
 
-- None.
+- Partial build (2026-12-22): `fid-run` module `play::control`. A `RunControl` handle pauses, resumes and cancels a run from another thread, through a `StepGate`; AC-5 and the holding part of AC-2 have passing tests. Open: `program.pause_run@1`, `program.resume_run@1` and `program.get_run_state@1`. A run occupies its session's one port, so no command reaches it while it runs, and the journal does not say which step an entry belongs to, which the last committed step needs.
 
 ## Children
 

@@ -19,11 +19,11 @@
 //!
 //! The call returns when the run has ended: a `fid` process has no job that outlives it. The run's
 //! results stay on its branch. No motion gate is registered here, so a program that moves a machine
-//! stops before that step (`motion_unavailable`), and there is no operator to answer a step.
+//! stops before that step (`motion_unavailable`). The session's [`RunDesk`] answers operator steps;
+//! a `fid` process has none.
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
-use fid_bus::handler::CancelToken;
 use fid_bus::policy::projection::RequestId;
 use fid_bus::port::{LocalBus, LocalPort};
 use fid_bus::principal::Principal;
@@ -37,6 +37,7 @@ use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::Manifest;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, PROGRAM_RUN};
+use fid_run::play::control::RunControl;
 use fid_run::{
     execute_run, open_run_target, run_params, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan,
     RunRecord,
@@ -139,13 +140,29 @@ impl RunBus for Session<'_> {
     }
 }
 
-/// The process as the run's host: nobody listens to its events yet, and nobody can answer a step.
-struct Quiet;
+/// Who watches the programs a session runs, answers their operator steps and may pause or cancel
+/// them: a kiosk screen, or nobody. Called on the thread that runs the program.
+///
+/// It gives no authority. An answer is a command of the session's own principal, which the bus
+/// takes from a confirmed person only.
+pub trait RunDesk: RunHost + Send {
+    /// The handle that pauses and cancels the run or batch about to start; asked once per call.
+    fn control(&mut self) -> RunControl;
+}
+
+/// Nobody: no one listens, and no one can answer a step.
+pub(crate) struct Quiet;
 
 impl RunHost for Quiet {
     fn event(&mut self, _: &RunEvent, _: Option<Progress>) {}
     fn wait(&mut self, _: &str) {
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+impl RunDesk for Quiet {
+    fn control(&mut self) -> RunControl {
+        RunControl::new()
     }
 }
 
@@ -170,17 +187,18 @@ pub(crate) fn run(
     open: &Arc<OpenProject>,
     working: &Arc<LocalBus>,
     port: &mut LocalPort,
+    desk: &mut dyn RunDesk,
     call: &BusCall,
 ) -> Result<ApiReply, BusError> {
-    let place = Place { composition, open, working };
+    let place = Place { composition, open, working, control: desk.control() };
     if call.command.as_str() != PROGRAM_RUN {
-        return batch(&place, port, call);
+        return batch(&place, port, desk, call);
     }
     let record = match prepare(port, call)? {
         Ok(record) => record,
         Err(refusal) => return Ok(refusal),
     };
-    let (entry, branch, outcome) = one(&place, port, record)?;
+    let (entry, branch, outcome) = one(&place, port, desk, record)?;
     let result = Some(answer(&branch, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
@@ -190,6 +208,7 @@ struct Place<'a> {
     composition: &'a Composition,
     open: &'a Arc<OpenProject>,
     working: &'a Arc<LocalBus>,
+    control: RunControl,
 }
 
 /// A dry run of `call`: the run it would start, or the answer that refuses it.
@@ -201,11 +220,11 @@ fn prepare(port: &mut LocalPort, call: &BusCall) -> Result<Result<RunRecord, Api
 }
 
 /// Runs a prepared run to its end, with the port back on the working branch after it.
-fn one(place: &Place<'_>, port: &mut LocalPort, record: RunRecord) -> Result<Ran, BusError> {
+fn one(place: &Place<'_>, port: &mut LocalPort, desk: &mut dyn RunDesk, record: RunRecord) -> Result<Ran, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
-    let Place { composition, open, working } = *place;
+    let Place { composition, open, working, control } = place;
     let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None) };
-    let done = steps(&session, record, &principal);
+    let done = steps(&session, record, &principal, control, desk);
     let back = session.attach(WORKING_BRANCH);
     let ran = done?;
     back?;
@@ -215,7 +234,12 @@ fn one(place: &Place<'_>, port: &mut LocalPort, record: RunRecord) -> Result<Ran
 /// Starts or resumes a batch and runs its entries in order. A run that fails is an entry that
 /// failed; an error of the journal or the bus around the runs ends the call, and the batch can be
 /// resumed.
-fn batch(place: &Place<'_>, port: &mut LocalPort, call: &BusCall) -> Result<ApiReply, BusError> {
+fn batch(
+    place: &Place<'_>,
+    port: &mut LocalPort,
+    desk: &mut dyn RunDesk,
+    call: &BusCall,
+) -> Result<ApiReply, BusError> {
     let (entry, started) = match port.call(call) {
         ApiReply::Committed { entry, result: Some(CValue::Obj(o)) } => (entry, o),
         other => return Ok(other),
@@ -254,7 +278,7 @@ fn batch(place: &Place<'_>, port: &mut LocalPort, call: &BusCall) -> Result<ApiR
             _ => return Err(invariant("the batch record took no note")),
         }
         let outcome = match prepared {
-            Ok(record) => one(place, port, record)?.2.outcome,
+            Ok(record) => one(place, port, desk, record)?.2.outcome,
             Err(_) => FinalOutcome::Failed,
         };
         if outcome == FinalOutcome::Cancelled || (outcome == FinalOutcome::Failed && batch.stop_on_failure) {
@@ -267,7 +291,13 @@ fn batch(place: &Place<'_>, port: &mut LocalPort, call: &BusCall) -> Result<ApiR
 
 type Ran = (EntryHash, String, RunOutcome);
 
-fn steps(session: &Session<'_>, record: RunRecord, principal: &Principal) -> Result<Ran, BusError> {
+fn steps(
+    session: &Session<'_>,
+    record: RunRecord,
+    principal: &Principal,
+    control: &RunControl,
+    desk: &mut dyn RunDesk,
+) -> Result<Ran, BusError> {
     let host = session.open.programs(session.composition.free_parts(), WORKING_BRANCH);
     let program = {
         let state = state_at(&host, session.open.view()?.as_ref())?;
@@ -293,9 +323,9 @@ fn steps(session: &Session<'_>, record: RunRecord, principal: &Principal) -> Res
         manifest: &manifest,
         manifest_digest: export.digest,
         catalogue: Arc::new(host.manifest().catalogue().clone()),
-        gates: Vec::new(),
-        cancel: CancelToken::never(),
-        host: &mut Quiet,
+        gates: vec![control.gate()],
+        cancel: control.token(),
+        host: desk,
     };
     let outcome = execute_run(&plan, &target, ctx).map_err(failed)?;
     let entry = session.branch_head(target.branch())?.unwrap_or(target.run_entry());

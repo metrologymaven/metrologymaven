@@ -9,10 +9,15 @@ use common::*;
 use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
-use fid_compose::ProjectRef;
+use fid_compose::{ProjectRef, RunDesk};
+use fid_program::interp::{OperatorInputError, RunEvent};
+use fid_run::play::answer::{field_errors, OperatorStep};
+use fid_run::play::control::RunControl;
+use fid_run::{Progress, RunHost};
 use fid_store::OpenMode;
 use fid_surface::{Envelope, Outcome};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 fn s(text: &str) -> CValue {
     CValue::Str(text.to_string())
@@ -598,4 +603,221 @@ fn a_batch_with_a_bad_row_starts_nothing() {
     assert_eq!(entries(&dir).len(), before);
     let ran = done(send(&mut t, "program.run_batch@1", listed(vec![part("part2.csv"), part("part3.csv")])));
     assert_eq!(states(&ran), ["succeeded", "succeeded"]);
+}
+
+// ------------------------------------------------------------------ AUTO.RUN.PLAY
+
+/// What the desk saw and does, shared with the test.
+#[derive(Default)]
+struct Script {
+    /// Answers for the operator steps, in order; at its end the operator is away.
+    answers: Vec<CValue>,
+    /// What each answer came to.
+    results: Vec<String>,
+    stages: Vec<String>,
+    /// How often the run was held, and at which hold the desk resumes it.
+    holds: usize,
+    /// Pause at the start of this step (from 1), cancel at the start of this one.
+    pause_at: Option<usize>,
+    cancel_at: Option<usize>,
+    /// Cancel instead of answering.
+    cancel_at_operator: bool,
+}
+
+struct Desk(Arc<Mutex<Script>>, RunControl);
+
+impl RunHost for Desk {
+    fn event(&mut self, _: &RunEvent, progress: Option<Progress>) {
+        let mut s = self.0.lock().unwrap();
+        let Some(p) = progress else { return };
+        s.stages.push(p.stage());
+        if s.pause_at == Some(p.index) {
+            assert!(self.1.pause());
+        }
+        if s.cancel_at == Some(p.index) {
+            self.1.cancel();
+        }
+    }
+    fn wait(&mut self, reason: &str) {
+        assert_eq!(reason, "paused");
+        let mut s = self.0.lock().unwrap();
+        s.holds += 1;
+        if s.holds == 3 {
+            assert!(self.1.resume());
+        }
+    }
+    fn operator(&mut self, step: &mut OperatorStep<'_>) -> bool {
+        let mut s = self.0.lock().unwrap();
+        if s.cancel_at_operator {
+            self.1.cancel();
+            return true;
+        }
+        if s.answers.is_empty() {
+            return false;
+        }
+        let answer = s.answers.remove(0);
+        s.results.push(match step.submit(&answer) {
+            Ok(()) => "ok".to_string(),
+            Err(OperatorInputError::AnswerInvalid(e)) => field_errors(&e),
+            Err(e) => e.to_string(),
+        });
+        true
+    }
+}
+
+impl RunDesk for Desk {
+    fn control(&mut self) -> RunControl {
+        self.1 = RunControl::new();
+        self.1.clone()
+    }
+}
+
+/// [`open`], with a desk.
+fn open_desk(base: &Path, human: bool, script: Script) -> (Track, Arc<Mutex<Script>>) {
+    let session = if human { confirming_host() } else { plain_host() };
+    let shared = Arc::new(Mutex::new(script));
+    let desk = Desk(Arc::clone(&shared), RunControl::new());
+    let mut h = host(session, PortKind::Cli, both_roots(base)).with_run_desk(Box::new(desk));
+    if human {
+        h.confirm_human().unwrap();
+    }
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    (tracker(h.into_transport()), shared)
+}
+
+const READING: &str = "0190d000-0000-7000-8000-000000000100";
+
+/// Releases a program: read a gap, make a group named after the remark, acknowledge.
+fn reading(base: &Path, id: &str, title: &str, stations: &str) -> String {
+    let program = format!(
+        r#"{{"format":"fid-program","format_version":1,"program_id":"{id}","meta":{{"title":"{title}","stations":{stations}}},
+        "params":[],"subroutines":[],"variables":[{{"name":"remark","type":"string"}}],"main":[
+          {{"kind":"operator","step_id":"0190d000-0000-7000-8000-000000000101","descriptor":{{"format":"operator-v1",
+            "prompt":"Read the gap.","fields":[
+              {{"name":"gap","label":"Gap","response":"quantity","quantity_kind":"length","unit":"mm","rules":{{"min":"18","max":"22"}}}},
+              {{"name":"remark","label":"Remark","response":"text"}}]}}}},
+          {{"kind":"invoke","step_id":"0190d000-0000-7000-8000-000000000102","command":"project.create_group","major":1,"args":{{"name":{{"expr":"remark"}}}}}},
+          {{"kind":"operator","step_id":"0190d000-0000-7000-8000-000000000103","descriptor":{{"format":"operator-v1","prompt":"Unclamp the part.","fields":[]}}}}]}}"#
+    );
+    std::fs::create_dir_all(base.join("in")).unwrap();
+    std::fs::write(base.join("in/reading.json"), program).unwrap();
+    let mut t = open(base, true);
+    let made = done(send(&mut t, "program.import_draft@1", obj(&[("source", s("root:in/reading.json"))])));
+    let digest = text(&made, "draft_digest");
+    done(life(&mut t, "register", id, &digest));
+    done(life(&mut t, "release", id, &digest));
+    digest
+}
+
+fn gap(value: &str, remark: &str) -> CValue {
+    obj(&[("remark", s(remark)), ("gap", obj(&[("unit", s("mm")), ("value", s(value))]))])
+}
+
+fn run_it(t: &mut Track, id: &str) -> CValue {
+    done(send(t, "program.run@1", obj(&[("program", s(id))])))
+}
+
+/// AUTO.RUN.PLAY.ANSWER AC-1, AC-2, AC-4 and AC-5 on a real project.
+#[test]
+fn an_operator_answers_and_every_answer_is_an_entry() {
+    let base = temp_dir("programs-operator");
+    let dir = new_project(&base);
+    reading(&base, READING, "Reading", "[]");
+    let answers = vec![gap("22.01", "left"), gap("20.0", "left"), obj(&[])];
+    let (mut t, desk) = open_desk(&base, true, Script { answers, ..Script::default() });
+    let ran = run_it(&mut t, READING);
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(desk.lock().unwrap().results, ["\"gap\" above_max", "ok", "ok"]);
+    assert_eq!(desk.lock().unwrap().stages.len(), 3);
+    let (all, branch) = (entries(&dir), text(&ran, "branch"));
+    let answer = "program.answer_step";
+    assert_eq!(on(&all, &branch), ["program.run", answer, "project.create_group", answer, "project.finalise_run"]);
+    let args = |c: &str| all.iter().find(|e| e.0 == branch && e.1 == c).unwrap().2.clone();
+    // The number is the operator's text, not a parsed one.
+    let given = args(answer);
+    assert_eq!(text_at(&given, &["answer", "gap", "value"]).unwrap(), "20.0");
+    assert_eq!(text_at(&given, &["answer", "gap", "unit"]).unwrap(), "mm");
+    assert_eq!(text(&args("project.create_group"), "name"), "left");
+
+    // Outside the run there is nothing to answer, for a person or a script.
+    let count = all.len();
+    assert!(refused(send(&mut t, "program.answer_step@1", given.clone())).1.starts_with("not_waiting"));
+    drop(t);
+    // An operator who is away stops the run at the step.
+    let (mut t, _) = open_desk(&base, true, Script::default());
+    let away = run_it(&mut t, READING);
+    assert_eq!(text_at(&away, &["error", "code"]).unwrap(), "operator_unavailable");
+    drop(t);
+    // A script's run asks nobody, though a desk is there to answer.
+    let (mut t, desk) = open_desk(&base, false, Script { answers: vec![obj(&[])], ..Script::default() });
+    let e = send(&mut t, "program.answer_step@1", given);
+    assert_eq!(detail(&e, "bus_reason").as_deref(), Some("human_only"));
+    let ran = run_it(&mut t, READING);
+    assert_eq!(text_at(&ran, &["error", "code"]).unwrap(), "human_required");
+    assert_eq!(desk.lock().unwrap().answers.len(), 1);
+    // Two runs: a branch entry, a start and an outcome each.
+    assert_eq!(entries(&dir).len(), count + 6);
+}
+
+/// AUTO.RUN.PLAY.STATE AC-2 and AC-5 for the pause, and REQ-AUTO.RUN.BATCH-007 for the cancellation.
+#[test]
+fn a_desk_pauses_and_cancels() {
+    let base = temp_dir("programs-pause");
+    let dir = new_project(&base);
+    let id = three_parts(&base, "part2.csv");
+    let (mut t, desk) = open_desk(&base, false, Script { pause_at: Some(2), ..Script::default() });
+    let ran = done(run(&mut t, &id, "part2.csv"));
+    assert_eq!((text(&ran, "outcome"), desk.lock().unwrap().holds), ("succeeded".into(), 3));
+    drop(t);
+    // Cancelled while step 2 runs: steps 1 and 2 stay, and no third is sent.
+    let (mut t, _) = open_desk(&base, false, Script { cancel_at: Some(2), ..Script::default() });
+    let first = done(run_batch(&mut t, &id, false));
+    assert_eq!(states(&first), ["cancelled", "pending", "pending"]);
+    let branch = format!("run/{}", batch_rows(&first)[0].1.clone().unwrap());
+    let want = ["program.run", "import.results_csv", "geo.create_point_set", "project.finalise_run"];
+    assert_eq!(on(&entries(&dir), &branch), want);
+    drop(t);
+    let mut t = open(&base, false);
+    let resumed = done(send(&mut t, "program.resume_batch@1", obj(&[])));
+    assert_eq!(states(&resumed), ["succeeded"; 3]);
+    assert_eq!(batch_rows(&resumed)[0].2, 1);
+    drop(t);
+    // Cancelled while an operator step waits.
+    reading(&base, READING, "Reading", "[]");
+    let (mut t, _) = open_desk(&base, true, Script { cancel_at_operator: true, ..Script::default() });
+    assert_eq!(text(&run_it(&mut t, READING), "outcome"), "cancelled");
+}
+
+/// AUTO.RUN.PLAY.SELECT.
+#[test]
+fn an_operator_sees_released_programs_only() {
+    let base = temp_dir("programs-list");
+    new_project(&base);
+    let id = |n: u32| format!("0190d000-0000-7000-8000-0000000002{n:02}");
+    // Untitled order is by title, so `plate` comes last although it was made first.
+    reading(&base, &id(1), "plate", r#"["S1"]"#);
+    reading(&base, &id(2), "bracket", "[]");
+    let old = reading(&base, &id(3), "hinge", "[]");
+    let mut t = open(&base, true);
+    done(life(&mut t, "deprecate", &id(3), &old));
+    let (from, to) = record(&mut t);
+    let draft = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (draft, digest) = (text(&draft, "program_id"), text(&draft, "draft_digest"));
+    drop(t);
+    let list = |t: &mut Track, params: CValue| {
+        let CValue::Obj(o) = done(send(t, "program.list_operator_programs@1", params)) else { panic!() };
+        let CValue::Arr(programs) = &o["programs"] else { panic!() };
+        programs.clone()
+    };
+    let titles = |v: &[CValue]| v.iter().map(|p| text_at(p, &["title", "text"]).unwrap()).collect::<Vec<_>>();
+    let mut t = open(&base, false);
+    let all = list(&mut t, obj(&[]));
+    assert_eq!(titles(&all), ["bracket", "plate"]);
+    assert_eq!(list(&mut t, obj(&[])), all);
+    assert_eq!(titles(&list(&mut t, obj(&[("station", s("S1"))]))), ["plate"]);
+    assert!(list(&mut t, obj(&[("station", s("S2"))])).is_empty());
+    drop(t);
+    let mut t = open(&base, true);
+    done(life(&mut t, "register", &draft, &digest));
+    assert_eq!(list(&mut t, obj(&[])), all);
 }

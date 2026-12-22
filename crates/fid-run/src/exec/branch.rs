@@ -306,6 +306,17 @@ impl RunTarget {
         self.send(bus, inv)
     }
 
+    /// Commits an operator's answer ([`crate::play::answer`]) to the run branch. It is no step, and
+    /// no step can send it: [`step_allowed`] refuses the command.
+    pub(crate) fn answer(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<EntryHash, ExecError> {
+        if inv.command.as_str() != crate::play::answer::ANSWER_STEP {
+            return Err(ExecError::CommandNotAllowed { command: inv.command.as_str().to_owned() });
+        }
+        committed(self.send(bus, inv)?).map_err(|e| {
+            ExecError::Bus(BusError::Internal(fid_bus::error::InternalReason::HandlerFailed, Detail::new(e)))
+        })
+    }
+
     fn send(&self, bus: &dyn RunBus, inv: &Invocation) -> Result<CommandResult, ExecError> {
         bus.execute(&self.principal, self.branch.as_str(), inv).map_err(ExecError::Bus)
     }

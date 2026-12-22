@@ -11,9 +11,10 @@ use fid_bus::handler::{CancelSource, CancelToken};
 use fid_bus::principal::Principal;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::{CValue, Digest as EntryHash};
-use fid_program::interp::{RunEvent, RunHandle};
-use fid_program::{Arg, Binding, Program, StepKind, Uuid7, ValidAnswer};
+use fid_program::interp::RunEvent;
+use fid_program::{Arg, Binding, Program, StepKind, Uuid7};
 use fid_registry::{Catalogue, Manifest};
+use fid_run::play::answer::OperatorStep;
 use fid_run::{
     execute_run, open_run_target, BindingSource, FinalOutcome, GateDecision, Outcome, ProgramRef, Progress, RunBus,
     RunCtx, RunFlags, RunHost, RunOutcome, RunRecord, StepGate, StepInfo, StepKey, StepResult, MOTION_UNAVAILABLE,
@@ -92,15 +93,7 @@ struct Host {
     waits: usize,
     /// Released after this many waits.
     open_after: Option<(usize, Rc<Cell<bool>>)>,
-    answers: Option<Principal>,
-}
-
-struct NullJournal;
-
-impl fid_program::interp::RunJournal for NullJournal {
-    fn append_run_input(&mut self, _: &fid_program::interp::RunInput) -> Result<String, String> {
-        Ok("e".into())
-    }
+    attended: bool,
 }
 
 impl RunHost for Host {
@@ -115,9 +108,12 @@ impl RunHost for Host {
             open.set(self.waits >= *n);
         }
     }
-    fn operator(&mut self, run: &mut RunHandle, step: &StepKey) -> bool {
-        let Some(p) = &self.answers else { return false };
-        run.submit_operator_input(step, &ValidAnswer::default(), &p.reference(), &mut NullJournal).unwrap();
+    fn operator(&mut self, step: &mut OperatorStep<'_>) -> bool {
+        if !self.attended {
+            return false;
+        }
+        assert_eq!(step.descriptor().unwrap().prompt.as_str(), "Turn the part.");
+        step.submit(&CValue::Obj(BTreeMap::new())).unwrap();
         true
     }
 }
@@ -314,7 +310,7 @@ fn an_operator_step_needs_an_operator() {
     let bus = Bus::default();
     let out = go(&p, &bus, &mut Host::default(), Vec::new(), CancelToken::never());
     assert_eq!((failure(&out), sent(&bus)), ((OPERATOR_UNAVAILABLE, Some(id(5))), 4));
-    let mut host = Host { answers: Some(World::new().alice), ..Host::default() };
+    let mut host = Host { attended: true, ..Host::default() };
     let bus = Bus::default();
     let out = go(&p, &bus, &mut host, Vec::new(), CancelToken::never());
     assert_eq!((out.outcome, sent(&bus)), (FinalOutcome::Succeeded, 9));
