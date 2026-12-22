@@ -771,6 +771,20 @@ fn derive_stores_the_model_and_replays_identically() {
     }
     assert!(r.store.matches(&again));
 
+    // The same numbers with another table behind them: not the stored derivation, so no success.
+    let mut other = World::new();
+    let imported = other.blobs.put(done.canonical.as_bytes()).unwrap();
+    let event = InstEvent::Import(fid_unc_inst::ImportEvent {
+        model: EXAMPLE.to_owned(),
+        digest: imported.address,
+        blob: imported,
+        author_kind: fid_unc::model_store::AuthorKind::Human,
+        by: "alice".to_owned(),
+        branch: MAIN.to_owned(),
+    });
+    other.store.restore(&event, 1, &other.blobs).unwrap();
+    assert_eq!(other.derive(&a, false, DERIVE).unwrap_err().code(), "derivation_differs");
+
     // An event that names other evidence, a record digest that is not that of the record, and
     // evidence that is gone.
     let forged = |edit: &dyn Fn(&mut fid_unc_inst::DeriveEvent)| {

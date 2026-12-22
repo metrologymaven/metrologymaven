@@ -70,3 +70,31 @@ fn the_tool_writes_the_file_or_nothing() {
     assert_eq!(std::fs::read(&out).unwrap(), std::fs::read(fixtures().join("expected_denylist.json")).unwrap());
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// The release the program carries, beside the three invented records: every case and every reference
+/// value that is not a common number.
+#[test]
+fn the_shipped_release_can_be_listed() {
+    use fid_rdl::selftest::{open_member, open_release, Builtin, BUILTIN_RELEASE};
+    let files = Builtin::open().unwrap();
+    let release = open_release(BUILTIN_RELEASE, &files).unwrap();
+    let records: Vec<_> = release.members().map(|(id, d)| open_member(&release, &files, id, d).unwrap()).collect();
+    let text = String::from_utf8(denylist(&records).unwrap()).unwrap();
+    let CValue::Obj(o) = parse(text.trim_end().as_bytes()).unwrap() else { panic!() };
+    let length = |k: &str| if let CValue::Arr(a) = &o[k] { a.len() } else { panic!() };
+    assert_eq!((records.len(), length("ids")), (12, 12));
+    let mut listed = 0;
+    for r in &records {
+        assert!(text.contains(&format!("\"{}\"", r.id())));
+        for output in &r.reference().outputs {
+            let bits = format!("\"0x{:016x}\"", output.value_hex.bits());
+            listed += usize::from(text.contains(&bits));
+        }
+    }
+    let all: usize = records.iter().map(|r| r.reference().outputs.len()).sum();
+    // The rest are zeros and other common numbers, which are in `excluded`.
+    assert!(
+        listed > 0 && length("values") <= listed && listed + 12 * length("excluded").max(1) >= all,
+        "{listed} of {all}"
+    );
+}

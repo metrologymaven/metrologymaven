@@ -192,6 +192,11 @@ fn run(ctx: &mut DeriveCtx<'_>, p: &DeriveParams) -> Result<DeriveResult, InstEr
             .model(&model.id())
             .ok_or(InstError::Internal { reason: "a stored version vanished from the index" })?;
         read_back(stored, inst.blobs)?;
+        // The same numbers can follow from another table, or have been imported. The answer would then
+        // show a record that is not the stored one.
+        if read_derivation(stored, inst.blobs)?.as_deref() != Some(utf8(&derived.record)?.as_str()) {
+            return Err(MpeError::DerivationDiffers.into());
+        }
         return result(kind, ImportOutcome::AlreadyStored);
     }
     if *dry_run || derived.draft {

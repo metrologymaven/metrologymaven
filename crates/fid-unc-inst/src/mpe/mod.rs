@@ -111,6 +111,9 @@ pub enum MpeError {
     MapNotReviewed,
     /// `map_not_found`.
     MapNotFound,
+    /// `derivation_differs`: the version is stored with another table or datasheet behind it, or with
+    /// none.
+    DerivationDiffers,
     /// `unit_mismatch{symbol}`: a value in a unit of another kind than the formula's.
     UnitMismatch { symbol: String },
     /// `text_not_allowed{field}`: words outside a note, or a character no text may have.
@@ -130,6 +133,7 @@ impl MpeError {
             MpeError::TermMissing { .. } => "term_missing",
             MpeError::MapNotReviewed => "map_not_reviewed",
             MpeError::MapNotFound => "map_not_found",
+            MpeError::DerivationDiffers => "derivation_differs",
             MpeError::UnitMismatch { .. } => "unit_mismatch",
             MpeError::TextNotAllowed { .. } => "text_not_allowed",
             MpeError::TextTooLong { .. } => "text_too_long",
@@ -146,6 +150,9 @@ impl fmt::Display for MpeError {
             MpeError::TermMissing { symbol } | MpeError::UnitMismatch { symbol } => write!(f, "{code}: {symbol}"),
             MpeError::MapNotReviewed => write!(f, "{code}: the mapping table is a draft, which only a dry run may use"),
             MpeError::MapNotFound => write!(f, "{code}: no mapping table has this ID"),
+            MpeError::DerivationDiffers => {
+                write!(f, "{code}: this version is stored with another table or datasheet behind it, or with none")
+            }
             MpeError::TextNotAllowed { field } | MpeError::TextTooLong { field } => write!(f, "{code}: {field:?}"),
             MpeError::SchemaInvalid { document, field } => write!(f, "{code}: {document} at {field:?}"),
             MpeError::Model(e) => write!(f, "{e}"),
