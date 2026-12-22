@@ -1,4 +1,4 @@
-use super::unit::{declared, wkt_text, Declared};
+use super::unit::{declared, wkt_text, Declared, FileUnit};
 use crate::doc::{self, AxisRounding, CloudMeta, Entity, WORLD};
 use crate::spool::Spool;
 use crate::stream::{AttributeId, PointBatch, PointSink, SinkConfig};
@@ -61,6 +61,57 @@ fn code(name: &'static str) -> Result<Code, IoError> {
     Code::new(name).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
 }
 
+/// The unit of the coordinates: what the file says, and what the caller says only where the file says
+/// nothing that is understood.
+fn unit(said: Declared, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<FileUnit, IoError> {
+    let caller = sink.caller_unit();
+    let mut refuse = |code, help: String| Err(sink.reject(code, None, [help]));
+    let found = match (said, caller) {
+        (Declared::Angles, _) => {
+            return refuse("coordinates_not_lengths", "the coordinates are longitude and latitude, not lengths".into());
+        }
+        (Declared::Mixed(text), _) => {
+            let help = "the file has more than one length unit, and an import has one. Convert it to one unit first";
+            return refuse("units_mixed", format!("{help}: {text}"));
+        }
+        (Declared::Unsupported(text), _) => {
+            return refuse("unit_unsupported", format!("convert the file to a common unit first: it is in {text}"));
+        }
+        (Declared::Unit(FileUnit::SurveyFoot, _), Some(given)) => {
+            let help = "leave the unit out: the file is in the US survey foot of 1200/3937 m";
+            return refuse("unit_conflict", format!("{help}, not in {}", given.symbol()));
+        }
+        (Declared::Unit(FileUnit::Known(unit), _), Some(given)) if unit != given => return Err(IoError::UnitConflict),
+        (Declared::Unit(unit, doubt), _) => {
+            if let Some(text) = doubt {
+                report.warn(&code("vertical_unit_assumed")?, None, &UntrustedText::new(&text));
+            }
+            unit
+        }
+        (Declared::Unread(text), None) => {
+            return refuse(
+                "unit_required",
+                format!("give the unit. The file says something that is not understood: {text}"),
+            );
+        }
+        (Declared::Unread(text), Some(given)) => {
+            report.warn(&code("declared_unit_not_understood")?, None, &UntrustedText::new(&text));
+            return Ok(FileUnit::Known(given));
+        }
+        (Declared::Nothing, Some(given)) => return Ok(FileUnit::Known(given)),
+        (Declared::Nothing, None) => return Err(IoError::UnitRequired),
+    };
+    match found {
+        FileUnit::Known(unit) => sink.declare_unit(unit),
+        // The units of the project have no survey foot. The points are stored in metres.
+        FileUnit::SurveyFoot => {
+            sink.declare_unit(LengthUnit::M);
+            sink.declare("length_unit", UntrustedText::new("US survey foot of 1200/3937 m, converted to metres"));
+        }
+    }
+    Ok(found)
+}
+
 /// Bit 7 or 6 of the point format marks compressed records.
 const FORMAT_AT: usize = 104;
 
@@ -99,26 +150,8 @@ impl Reader for LasPoints {
                 sink.declare("coordinate_system", UntrustedText::new(&wkt_text(text.as_bytes())));
             }
         }
-        match declared(&known) {
-            Declared::Unit(unit) => sink.declare_unit(unit),
-            Declared::Angles => {
-                let help = "the coordinates are longitude and latitude, not lengths";
-                return Err(sink.reject("coordinates_not_lengths", None, [help.into()]));
-            }
-            Declared::Unknown => {}
-        }
-        let unit = match (declared(&known), sink.caller_unit()) {
-            (Declared::Unit(unit), _) | (_, Some(unit)) => unit,
-            _ => return Err(IoError::UnitRequired),
-        };
-        let factor = |v: f64| {
-            let (num, den) = unit.ratio();
-            if unit == LengthUnit::M {
-                v
-            } else {
-                v * f64::from(num) / f64::from(den)
-            }
-        };
+        let unit = unit(declared(&known), sink, report)?;
+        let factor = |v: f64| unit.metres(v);
         for (key, text) in [
             ("version", format!("{}.{}", header.version_major, header.version_minor)),
             ("point_format", format.id().to_string()),
@@ -141,15 +174,19 @@ impl Reader for LasPoints {
         let channels = AttributeId::ALL.into_iter().filter(picked).fold(ChannelSet::EMPTY, |s, a| s.with(a.channel()));
         let mut points = PointSink::new(WORLD, SinkConfig::default());
         let scan = points.begin_scan(channels);
-        let (mut brightest, mut classified) = (0u16, false);
+        let (mut brightest, mut classified, mut withheld) = (0u16, false, 0u64);
         while let Some(batch) = file.next_batch().map_err(|e| refused(sink, e))? {
             let made = points_of(&batch, &plan, channels, &factor)
                 .map_err(|reason| sink.reject("malformed", None, [format!("reason: {reason}")]))?;
             brightest = batch.attrs.rgb.iter().flatten().flatten().copied().fold(brightest, u16::max);
             classified |= batch.attrs.classification.iter().any(|c| *c > 1);
+            withheld += batch.attrs.class_flags.iter().filter(|f| **f & WITHHELD != 0).count() as u64;
             points.push(scan, &made, sink.source().budget_mut(), end)?;
         }
         let total = points.points(scan);
+        if withheld > 0 {
+            report.warn(&code("withheld_points_skipped")?, None, &UntrustedText::new(&withheld.to_string()));
+        }
         if total == 0 {
             return Err(sink.reject("malformed", None, ["reason: no_points".into()]));
         }
@@ -186,6 +223,7 @@ impl Reader for LasPoints {
             ..CloudMeta::default()
         };
         doc::stage(points, sink, report, |_| Entity {
+            place: None,
             name: UntrustedText::new("points"),
             labels: None,
             meta: meta.clone(),
@@ -197,6 +235,9 @@ impl Reader for LasPoints {
     }
 }
 
+/// The class flag of a point that is not to be used, in every point format.
+const WITHHELD: u8 = 0b100;
+
 fn points_of(
     raw: &RawPointBatch,
     plan: &QuantPlan,
@@ -206,6 +247,9 @@ fn points_of(
     let has = |id: AttributeId| channels.contains(id.channel());
     let mut out = PointBatch::default();
     for (i, ((x, y), z)) in raw.xi.iter().zip(&raw.yi).zip(&raw.zi).enumerate() {
+        if raw.attrs.class_flags.get(i).is_some_and(|f| f & WITHHELD != 0) {
+            continue;
+        }
         let at = |axis, v: &i32| metres(plan.decode(axis, *v));
         out.points.push([at(Axis::X, x), at(Axis::Y, y), at(Axis::Z, z)]);
         if channels == ChannelSet::EMPTY {

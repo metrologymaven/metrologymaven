@@ -18,7 +18,6 @@ cli: [fid import cloud-ascii, fid export cloud-ascii]
 mcp: [import_cloud_ascii, export_cloud_ascii]
 journal: [import.cloud_ascii@1, export.cloud_ascii@1]
 updated: 2026-12-22
-built_in: [fid-io-cloud]
 ---
 
 # IO.CLOUD.ASCII: ASCII, CSV and XYZ point tables
@@ -81,7 +80,9 @@ Hand-written and seeded synthetic text files under `fixtures/io/cloud/ascii/` (C
 
 ## Open questions
 
-- None.
+- Not marked `built_in`, although `import.cloud_ascii@1` and `export.cloud_ascii@1` work in `fid-io-cloud`:
+  - AC-1, AC-2, AC-4, AC-5 and AC-6 name flags (`--role`, `--map`, `--confirm-mapping`, `--skip-bad-rows`, `--digits`) that the CLI does not have. The generated command takes them in the `options` object. Either the CLI derives flags from the options of a format, or these criteria name the parameters.
+  - AC-7 (10^7 rows) has a test that is ignored by default and is a dry run: it does not measure the storing of the points.
 
 ## Children
 

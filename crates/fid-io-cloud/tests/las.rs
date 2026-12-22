@@ -28,6 +28,12 @@ fn steps() -> Vec<[i32; 3]> {
 
 /// The points of [`steps`] with a scale of 0.001, in LAS 1.2 and point format 0.
 fn small(crs: Option<&str>) -> Vec<u8> {
+    let crs = crs.map(|t| Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", format!("{t}\0").into_bytes()).unwrap());
+    made(crs, vec![0; N])
+}
+
+/// The same points with a record about the coordinate system and the class flags of each point.
+fn made(crs: Option<Vlr>, class_flags: Vec<u8>) -> Vec<u8> {
     let steps = steps();
     let format = PointFormat::new(0).unwrap();
     let mut h = LasHeader::new(2, format, 0);
@@ -37,7 +43,6 @@ fn small(crs: Option<&str>) -> Vec<u8> {
     let end = |k: usize, f: fn(i32, i32) -> i32| f64::from(steps.iter().map(|p| p[k]).reduce(f).unwrap()) * 0.001;
     h.max = std::array::from_fn(|k| end(k, i32::max));
     h.min = std::array::from_fn(|k| end(k, i32::min));
-    let crs = crs.map(|t| Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", format!("{t}\0").into_bytes()).unwrap());
     let zeros = || vec![0u8; N];
     let attrs = AttributeColumns {
         intensity: (0..N).map(|i| i as u16 * 3).collect(),
@@ -46,7 +51,7 @@ fn small(crs: Option<&str>) -> Vec<u8> {
         scan_direction: zeros(),
         edge_of_flight_line: zeros(),
         classification: zeros(),
-        class_flags: zeros(),
+        class_flags,
         scan_angle_rank: Some(vec![0; N]),
         user_data: zeros(),
         point_source_id: vec![4; N],
@@ -195,4 +200,139 @@ fn ac4_what_does_not_fit_is_not_written() {
     let absent = obj([("attributes", CValue::Arr(vec![text("timestamp")]))]);
     assert!(export(&bench, &cloud(1.0), absent).is_err());
     assert_eq!(std::fs::read_dir(bench.dir.join("out")).unwrap().count(), 0);
+}
+
+fn wkt(up: &str, across: &str) -> String {
+    format!(r#"COMPD_CS["c",PROJCS["p",GEOGCS["g",UNIT["degree",0.0174532925199433]],{across}],VERT_CS["v",{up}]]"#)
+}
+fn keys(list: &[[u16; 2]]) -> Vlr {
+    let all = [[1, 1, 0, list.len() as u16]].into_iter().chain(list.iter().map(|[k, v]| [*k, 0, 1, *v]));
+    let bytes: Vec<u8> = all.flatten().flat_map(u16::to_le_bytes).collect();
+    Vlr::new(USER_LASF_PROJECTION, 34735, b"keys", bytes).unwrap()
+}
+fn report(plan: &PreparedImport) -> String {
+    String::from_utf8(fid_canon::to_canonical_bytes(&plan.report().to_cvalue()).unwrap()).unwrap()
+}
+const FOOT: &str = r#"UNIT["foot",0.3048]"#;
+const METRE: &str = r#"UNIT["metre",1]"#;
+const SURVEY: &str = r#"UNIT["US survey foot",0.304800609601219]"#;
+
+/// Heights in another unit than the rest: no single unit of the caller is right.
+#[test]
+fn a_file_with_two_units_is_refused_whatever_the_caller_says() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("mixed", &[&command]);
+    bench.put("wkt.las", &small(Some(&wkt(METRE, FOOT))));
+    bench.put("keys.las", &made(Some(keys(&[[3076, 9002], [4099, 9001]])), vec![0; N]));
+    for file in ["wkt.las", "keys.las"] {
+        for unit in [None, Some(LengthUnit::Ft), Some(LengthUnit::M)] {
+            let mut p = params(file);
+            p.unit = unit;
+            let e = bench.prepare(&command, &p).unwrap_err();
+            assert_eq!(e.code(), "units_mixed", "{file} {unit:?}: {e}");
+        }
+    }
+    assert!(bench.blobs.blobs.is_empty());
+}
+
+#[test]
+fn survey_feet_are_not_feet() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("survey", &[&command]);
+    bench.put("wkt.las", &small(Some(&wkt(SURVEY, SURVEY))));
+    bench.put("keys.las", &made(Some(keys(&[[3076, 9003], [4099, 9003]])), vec![0; N]));
+    for file in ["wkt.las", "keys.las"] {
+        let plan = bench.prepare(&command, &params(file)).unwrap();
+        let wanted = f64::from(steps()[0][0]) * 0.001 * 1200.0 / 3937.0;
+        let [x, _, _] = points(&read(&bench, &plan).1)[0];
+        assert!((x - wanted).abs() <= 4.0 * f64::EPSILON * wanted.abs(), "{x} {wanted}");
+        let journal = String::from_utf8(plan.event().to_json().unwrap()).unwrap();
+        assert!(journal.contains("US survey foot"), "{journal}");
+        for unit in [LengthUnit::Ft, LengthUnit::M] {
+            let mut p = params(file);
+            p.unit = Some(unit);
+            let e = bench.prepare(&command, &p).unwrap_err();
+            assert_eq!(e.code(), "unit_conflict");
+            assert!(e.to_string().contains("US survey foot"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn a_unit_that_is_not_understood_is_named() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("odd", &[&command]);
+    let clarke = r#"UNIT["Clarke's foot",0.3047972654]"#;
+    bench.put("clarke.las", &small(Some(&wkt(clarke, clarke))));
+    bench.put("system.las", &made(Some(keys(&[[3072, 2225]])), vec![0; N]));
+    let mut p = params("clarke.las");
+    for unit in [None, Some(LengthUnit::Ft)] {
+        p.unit = unit;
+        let e = bench.prepare(&command, &p).unwrap_err();
+        assert!(e.code() == "unit_unsupported" && e.to_string().contains("Clarke's foot"), "{e}");
+    }
+    let mut p = params("system.las");
+    let e = bench.prepare(&command, &p).unwrap_err();
+    assert!(e.code() == "unit_required" && e.to_string().contains("EPSG:2225"), "{e}");
+    p.unit = Some(LengthUnit::Ft);
+    let plan = bench.prepare(&command, &p).unwrap();
+    let report = report(&plan);
+    assert!(report.contains("declared_unit_not_understood") && report.contains("EPSG:2225"), "{report}");
+}
+
+/// Bit 2 of the class flags: the point is not to be used.
+#[test]
+fn withheld_points_are_left_out_and_counted() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("withheld", &[&command]);
+    let flags: Vec<u8> = (0..N).map(|i| if i % 400 == 7 { 0b100 } else { 0b011 }).collect();
+    bench.put("withheld.las", &made(None, flags));
+    bench.put("none.las", &made(None, vec![0b100; N]));
+    let mut p = params("withheld.las");
+    p.unit = Some(LengthUnit::M);
+    let plan = bench.prepare(&command, &p).unwrap();
+    let cloud = read(&bench, &plan).1;
+    assert_eq!(cloud.len(), N as u64 - 3);
+    // The attributes stay with their points.
+    assert_eq!(cloud.attributes().intensity.as_ref().unwrap()[7], 24.0);
+    let report = report(&plan);
+    assert!(report.contains("withheld_points_skipped") && report.contains(r#""text":"3""#), "{report}");
+    p.source = params("none.las").source;
+    let e = bench.prepare(&command, &p).unwrap_err();
+    assert!(e.to_string().contains("no_points"), "{e}");
+}
+
+/// LAS holds seconds as a double: a time since 1980 keeps steps of about a quarter microsecond.
+#[test]
+fn times_that_lose_digits_are_reported() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("times", &[&command]);
+    let env = |bench: &Bench, source: &CloudExport, name: &str| {
+        let env = ExportEnv::new(&bench.reg, &bench.roots, Principal::Agent);
+        let id = SourceRef::One("6f1c0f5e-0000-5000-8000-000000000001".into());
+        let p = ExportParams::new(id, None, &format!("root://out/{name}"));
+        let plan = export_command().unwrap().prepare(&env, &p, source).unwrap();
+        let report = fid_canon::to_canonical_bytes(&plan.report().to_cvalue()).unwrap();
+        plan.place().unwrap();
+        String::from_utf8(report).unwrap()
+    };
+    let timed = |from: i64| {
+        let CloudExport { cloud, labels } = cloud(1.0);
+        let time = Some((0..500).map(|i| from + 1_001 * i).collect());
+        let attrs = AttributeSet { timestamp_ns: time, ..AttributeSet::default() };
+        CloudExport { cloud: PointCloud::new(WORLD, cloud.buffer().clone(), attrs).unwrap(), labels }
+    };
+    let late = timed(1_400_000_000_000_000_000);
+    let report = env(&bench, &late, "late.las");
+    assert!(report.contains("timestamps_rounded"), "{report}");
+    bench.put("late.las", &std::fs::read(bench.dir.join("out/late.las")).unwrap());
+    let plan = bench.prepare(&command, &params("late.las")).unwrap();
+    let back = read(&bench, &plan).1;
+    let times = |c: &PointCloud| c.attributes().timestamp_ns.clone().unwrap();
+    let off = times(&back).iter().zip(times(&late.cloud)).map(|(a, b)| (a - b).abs()).max().unwrap();
+    assert!((1..=128).contains(&off), "{off} ns");
+    assert!(report.contains(&format!("{off} ns")), "{off}: {report}");
+    // A time since the start of the scan keeps every nanosecond.
+    let early = timed(5_000_000_000);
+    assert!(!env(&bench, &early, "early.las").contains("timestamps_rounded"));
 }

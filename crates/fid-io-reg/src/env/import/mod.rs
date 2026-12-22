@@ -235,6 +235,7 @@ impl ImportError {
         match self {
             ImportError::Io(e) | ImportError::Reader(e) => io_bus_code(e, matches!(self, ImportError::Reader(_))),
             ImportError::Diagnostic { code: "limit_exceeded", .. } => ("validation", "effect_limit"),
+            ImportError::Diagnostic { code: "unit_required" | "unit_conflict", .. } => ("precondition", "false"),
             ImportError::Diagnostic { .. } => ("validation", "bad_artifact"),
             ImportError::Cancelled => ("cancelled", "requested"),
             ImportError::StageNotFound | ImportError::StageAmbiguous => ("validation", "bad_stage"),
@@ -268,6 +269,10 @@ fn io_bus_code(e: &IoError, from_reader: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What to do about a second import of the same thing into the same stage.
+pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
+                                        To keep both, import it into another stage";
+
 fn tree_bus_code(e: &TreeError) -> (&'static str, &'static str) {
     match e {
         TreeError::UnregisteredType(_) => ("validation", "unregistered_type"),
@@ -299,6 +304,9 @@ impl fmt::Display for ImportError {
                 write!(f, "{}: {r}", self.code())
             }
             ImportError::Provenance(c) => write!(f, "bad_provenance: {c}"),
+            ImportError::Tree(TreeError::IdCollision(id)) => {
+                write!(f, "this is already imported into this stage, as element {id}. {REPEATED_IMPORT_HELP}")
+            }
             ImportError::Tree(e) => write!(f, "{e}"),
             ImportError::Internal(r) => write!(f, "internal: {r}"),
             _ => f.write_str(self.code()),
@@ -413,6 +421,8 @@ pub struct StagedEntity {
     pub name: ElementName,
     /// Content address of the payload.
     pub payload: Digest,
+    /// Its place in the file, which its ID comes from.
+    pub index: u64,
 }
 
 /// A fault injected for the conformance kit and tests (feature `test-hooks`): the real
@@ -535,8 +545,26 @@ impl<'s> StageSink<'s, '_> {
     /// payload are charged to the budget first ([`entity_cost`], one element). A name that
     /// cannot be an element name keeps the entity under `unnamed-<index>`, with a report
     /// warning holding the position, the reason and the original text.
+    ///
+    /// The ID of the entity comes from its position among those staged. A reader that can leave
+    /// something out of the import uses [`Self::add_entity_at`].
     pub fn add_entity(
         &mut self,
+        type_id: &str,
+        name: &UntrustedText,
+        payload: &[u8],
+        at: Position,
+        report: &mut ReportBuilder,
+    ) -> Result<(), IoError> {
+        self.add_entity_at(len64(self.entities.len()), type_id, name, payload, at, report)
+    }
+
+    /// [`Self::add_entity`] for the entity at place `index` of the file. Its ID comes from that place,
+    /// so it is the same whatever else is selected: two selections of one file can both be
+    /// imported into a stage, and the same thing twice cannot. Two entities at one place are refused.
+    pub fn add_entity_at(
+        &mut self,
+        index: u64,
         type_id: &str,
         name: &UntrustedText,
         payload: &[u8],
@@ -579,7 +607,7 @@ impl<'s> StageSink<'s, '_> {
             None => content_address(payload).ok_or(IoError::Malformed { at, reason: "payload address" })?,
         };
         self.entities.try_reserve(1).map_err(|_| IoError::Io { kind: io::ErrorKind::OutOfMemory, at })?;
-        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload });
+        self.entities.push(StagedEntity { type_id: type_id.to_string(), name: element_name, payload, index });
         report.count(&kind, 1);
         if self.hooks.cancel_after(len64(self.entities.len())) {
             self.cancelled = true;
@@ -1229,7 +1257,9 @@ fn is_set(flag: Option<&AtomicBool>) -> bool {
     flag.is_some_and(|f| f.load(Ordering::SeqCst))
 }
 
-/// The ID of the `index`-th entity of an import of `source` into `stage`.
+/// The ID of the entity at place `index` of the file `source`, imported into `stage`. It says what the
+/// element is and never how often or with which options it was imported: a second import of the same
+/// thing into the same stage is a conflict, not a silent copy or a replacement.
 pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> Result<Uuid, ImportError> {
     let mut o = BTreeMap::new();
     o.insert("index".to_string(), CValue::U64(index));
@@ -1450,8 +1480,13 @@ fn prepare_with<R: Reader + ?Sized>(
         Some(b) => b.put(&manifest)?,
         None => sha256_of(&manifest),
     };
-    let ids = (0..entities.len())
-        .map(|i| entity_id(env.namespace, &digest.sha256(), &stage, len64(i)))
+    let places: BTreeSet<u64> = entities.iter().map(|e| e.index).collect();
+    if places.len() != entities.len() {
+        return Err(ImportError::Internal("two entities at one place of the file"));
+    }
+    let ids = entities
+        .iter()
+        .map(|e| entity_id(env.namespace, &digest.sha256(), &stage, e.index))
         .collect::<Result<Vec<_>, _>>()?;
     let event = ImportEvent {
         command: command.clone(),

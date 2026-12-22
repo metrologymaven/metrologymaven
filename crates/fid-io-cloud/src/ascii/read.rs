@@ -1,5 +1,5 @@
 use super::number::{plain, Lengths};
-use super::table::{split, ColumnMap, Delimiter, Field, Lines};
+use super::table::{heading_unit, split, ColumnMap, Delimiter, Field, Lines};
 use crate::doc::{self, CloudMeta, Entity, Role, WORLD};
 use crate::stream::{PointBatch, PointSink, SinkConfig};
 use fid_canon::CValue;
@@ -136,11 +136,17 @@ fn code(name: &'static str) -> Result<Code, IoError> {
     Code::new(name).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
 }
 
+/// The text of a comment.
+fn comment(line: &str) -> Option<&str> {
+    let line = line.trim();
+    line.strip_prefix('#').or_else(|| line.strip_prefix("//"))
+}
 /// Comments and blank lines hold no row.
 fn is_row(line: &str) -> bool {
-    let line = line.trim();
-    !(line.is_empty() || line.starts_with('#') || line.starts_with("//"))
+    !line.trim().is_empty() && comment(line).is_none()
 }
+/// Comments before the table that are kept to be compared with its rows.
+const EARLY_COMMENTS: usize = 100;
 
 impl Reader for AsciiReader {
     fn format(&self) -> &FormatId {
@@ -167,10 +173,14 @@ impl Reader for AsciiReader {
         let mut lines = Lines::new();
         let mut fields = Vec::new();
         let mut held: Option<(String, Position)> = None;
+        let mut early: Vec<(String, Position)> = Vec::new();
         while let Some((line, at)) = lines.next(sink)? {
             if is_row(line) {
                 held = Some((line.to_string(), at));
                 break;
+            }
+            if comment(line).is_some() && early.len() < EARLY_COMMENTS {
+                early.push((line.to_string(), at));
             }
         }
         let Some((first, first_at)) = held else {
@@ -193,6 +203,20 @@ impl Reader for AsciiReader {
         let shown = map.to_string();
         report.metadata(code("mapping")?, &UntrustedText::new(&shown));
         report.metadata(code("delimiter")?, &UntrustedText::new(delimiter.as_str()));
+        // The caller gives the unit. A heading that names another one means that somebody is wrong.
+        for field in [Field::X, Field::Y, Field::Z] {
+            let heading = map.column(field).and_then(|c| headings.as_ref()?.get(c));
+            let Some((heading, named)) = heading.and_then(|h| Some((h, heading_unit(h)?))) else { continue };
+            match named {
+                Ok(u) if u == unit => {}
+                Ok(u) => {
+                    let why =
+                        format!("the heading {heading} says {}, and the unit given is {}", u.symbol(), unit.symbol());
+                    return Err(sink.reject("unit_conflict", Some(first_at), [why]));
+                }
+                Err(_) => report.warn(&code("heading_unit_not_understood")?, None, &UntrustedText::new(heading)),
+            }
+        }
         if given.map.is_none() && !given.confirm {
             report.warn(&code("mapping_not_confirmed")?, None, &UntrustedText::new(&shown));
             sink.report_only();
@@ -202,12 +226,20 @@ impl Reader for AsciiReader {
             sink.declare(key, UntrustedText::new(value));
         }
         sink.declare("header", UntrustedText::new(if headings.is_some() { "true" } else { "false" }));
-        if let Some(headings) = &headings {
-            let unread = headings.iter().enumerate().filter(|(i, _)| !map.0.iter().any(|(_, c)| c == i));
-            let unread: Vec<&str> = unread.map(|(_, h)| h.as_str()).collect();
-            if !unread.is_empty() {
-                report.warn(&code("columns_not_read")?, None, &UntrustedText::new(&unread.join(", ")));
-            }
+        let width = fields.len();
+        let unread = fields.iter().enumerate().filter(|(i, _)| !map.0.iter().any(|(_, c)| c == i));
+        let unread: Vec<String> = match &headings {
+            Some(_) => unread.map(|(_, h)| h.trim().to_string()).collect(),
+            // An empty column, as after a delimiter at the end of each row, has nothing to read.
+            None => unread.filter(|(_, v)| !v.trim().is_empty()).map(|(i, _)| i.to_string()).collect(),
+        };
+        if !unread.is_empty() {
+            let columns = if headings.is_none() { "columns " } else { "" };
+            report.warn(
+                &code("columns_not_read")?,
+                None,
+                &UntrustedText::new(&format!("{columns}{}", unread.join(", "))),
+            );
         }
 
         let row = Row {
@@ -222,10 +254,30 @@ impl Reader for AsciiReader {
         let mut points = PointSink::new(WORLD, SinkConfig::default());
         let scan = points.begin_scan(row.channels);
         let mut batch = PointBatch::default();
-        let mut take = |line: &str, at, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder| {
+        let mut wider = 0u64;
+        let mut first_wider = None;
+        // A comment is left out. One that reads as a row, as when `#` belongs to the name of a point, is named.
+        let commented = |line: &str, at, report: &mut ReportBuilder| -> Result<(), IoError> {
+            let Some(text) = comment(line) else { return Ok(()) };
+            let mut fields = Vec::new();
+            if split(text, delimiter, &mut fields).is_ok() && row.point(&fields).is_ok() {
+                let reason = "comment_like_a_row";
+                let pos = ReportPos::new(at).map_err(|_| IoError::Malformed { at, reason })?;
+                report.drop_item(&bad_row, pos, &code(reason)?, &UntrustedText::new(line));
+            }
+            Ok(())
+        };
+        for (line, at) in &early {
+            commented(line, *at, report)?;
+        }
+        let mut take = |line: &str, at: Position, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder| {
             let mut fields = Vec::new();
             match split(line, delimiter, &mut fields).and_then(|()| row.point(&fields)) {
                 Ok((p, a)) => {
+                    if fields.get(width..).is_some_and(|more| more.iter().any(|f| !f.trim().is_empty())) {
+                        wider += 1;
+                        first_wider.get_or_insert(at.line);
+                    }
                     if let (Some(names), Some(column)) = (&mut names, label) {
                         let Some(name) = fields.get(column) else {
                             return Err(IoError::Malformed { at, reason: "too_few_columns" });
@@ -258,7 +310,13 @@ impl Reader for AsciiReader {
         while let Some((line, at)) = lines.next(sink)? {
             if is_row(line) {
                 take(line, at, sink, report)?;
+            } else {
+                commented(line, at, report)?;
             }
+        }
+        if let Some(Some(line)) = first_wider {
+            let detail = format!("{wider}, the first at line {line}");
+            report.warn(&code("rows_with_more_columns")?, None, &UntrustedText::new(&detail));
         }
         let end = Position::byte(sink.source().bytes_hashed());
         points.push(scan, &batch, sink.source().budget_mut(), end)?;
@@ -268,6 +326,7 @@ impl Reader for AsciiReader {
         }
         let name = UntrustedText::new(if role == Role::Nominal { "nominal points" } else { "measured points" });
         doc::stage(points, sink, report, |_| Entity {
+            place: None,
             name: name.clone(),
             labels: names.take(),
             meta: CloudMeta { role: Some(role), ..CloudMeta::default() },

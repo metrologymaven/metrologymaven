@@ -219,3 +219,62 @@ fn ac7_ten_million_rows_stay_below_the_memory_limit() {
     println!("{peak}, {took:?}");
     assert!(kib < 3 << 19, "{peak}");
 }
+
+fn report(plan: &PreparedImport) -> String {
+    String::from_utf8(fid_canon::to_canonical_bytes(&plan.report().to_cvalue()).unwrap()).unwrap()
+}
+
+/// `#` starts a comment, and it is also a common name of a point. A comment in the middle of a table
+/// that has the columns of a row may be one.
+#[test]
+fn a_comment_that_looks_like_a_row_is_reported() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("comment", &[&command]);
+    bench.put("t.csv", b"# made by hand, 3 rows\nid,x,y,z\n1,1,2,3\n#2,4,5,6\n# a note\n// 3,7,8,9\n4,1,1,1\n");
+    let options = [("role", text("actual")), ("map", text("label=0,x=1,y=2,z=3"))];
+    let plan = bench.prepare(&command, &params("t.csv", LengthUnit::Mm, options)).unwrap();
+    assert_eq!(read(&bench, &plan).1.len(), 2);
+    let report = report(&plan);
+    assert!(report.contains("#2,4,5,6") && report.contains("// 3,7,8,9"), "{report}");
+    assert!(report.contains("comment_like_a_row") && !report.contains("a note"), "{report}");
+    assert!(report.contains(r#""dropped_total":"2""#), "{report}");
+}
+
+#[test]
+fn a_unit_in_a_heading_is_checked_against_the_unit_of_the_caller() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("heading", &[&command]);
+    let table = |x: &str, y: &str, z: &str| format!("{x},{y},{z}\n1,2,3\n").into_bytes();
+    bench.put("mm.csv", &table("x [mm]", "y (mm)", "z mm"));
+    bench.put("two.csv", &table("x [mm]", "y [mm]", "z [in]"));
+    bench.put("odd.csv", &table("x [cubit]", "y", "z"));
+    let options = || [("role", text("actual")), ("map", text("x=0,y=1,z=2"))];
+    assert!(bench.prepare(&command, &params("mm.csv", LengthUnit::Mm, options())).is_ok());
+    for (file, unit) in [("mm.csv", LengthUnit::In), ("two.csv", LengthUnit::Mm), ("two.csv", LengthUnit::In)] {
+        let e = bench.prepare(&command, &params(file, unit, options())).unwrap_err();
+        assert_eq!(e.code(), "unit_conflict", "{file}: {e}");
+    }
+    // The heading names the unit, but only the caller gives it.
+    let mut p = params("mm.csv", LengthUnit::Mm, options());
+    p.unit = None;
+    assert_eq!(bench.prepare(&command, &p).unwrap_err().code(), "unit_required");
+    let plan = bench.prepare(&command, &params("odd.csv", LengthUnit::Mm, options())).unwrap();
+    let report = report(&plan);
+    assert!(report.contains("heading_unit_not_understood") && report.contains("x [cubit]"), "{report}");
+}
+
+#[test]
+fn columns_that_are_not_read_are_named_without_headings_too() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("unread", &[&command]);
+    bench.put("t.xyz", b"1 2 3 40 50\n4 5 6 70 80\n");
+    bench.put("late.xyz", b"1 2 3\n4 5 6 70\n7 8 9\n");
+    let options = || [("role", text("actual")), ("map", text("x=0,y=1,z=2"))];
+    let plan = bench.prepare(&command, &params("t.xyz", LengthUnit::Mm, options())).unwrap();
+    let shown = report(&plan);
+    assert!(shown.contains("columns_not_read") && shown.contains("columns 3, 4"), "{shown}");
+    // A row with more fields than the first one.
+    let plan = bench.prepare(&command, &params("late.xyz", LengthUnit::Mm, options())).unwrap();
+    let shown = report(&plan);
+    assert!(shown.contains("rows_with_more_columns"), "{shown}");
+}

@@ -255,7 +255,8 @@ const KNOWN: [&str; 16] = [
 
 /// What one record is.
 enum Record {
-    Point([f64; 3], PointAttrs),
+    /// With which attributes the file calls invalid, in the order of [`FROM_FILE`].
+    Point([f64; 3], PointAttrs, [bool; 3]),
     Invalid,
 }
 
@@ -314,18 +315,24 @@ impl Fields {
         let p = if self.spherical { cartesian(three(SPHERICAL)?)? } else { three(CARTESIAN)? };
         let mut a = PointAttrs::default();
         let has = |id: AttributeId| self.channels.contains(id.channel());
-        // Every point of a scan has the same attributes, so an invalid one is zero.
-        let unless = |invalid: &str, v: f64| if flag(invalid) { 0.0 } else { v };
+        // Every point of a scan has the same attributes, so an invalid one is zero. The caller counts them.
+        let mut zero = [false; 3];
+        let unless = |invalid: bool, v: f64| if invalid { 0.0 } else { v };
         if has(AttributeId::Intensity) {
-            let v = unless("isIntensityInvalid", get("intensity").ok_or("record_too_short")?) as f32;
+            zero[0] = flag("isIntensityInvalid");
+            let v = unless(zero[0], get("intensity").ok_or("record_too_short")?) as f32;
             a.intensity = Some(v).filter(|v| v.is_finite());
             a.intensity.ok_or("intensity_out_of_range")?;
         }
         if has(AttributeId::Colour) {
             let mut colour = [0u8; 3];
-            if !flag("isColorInvalid") {
+            zero[1] = flag("isColorInvalid");
+            if !zero[1] {
                 for ((c, v), (low, high)) in colour.iter_mut().zip(three(COLOUR)?).zip(self.colour_limits) {
                     let v = if (low, high) == (0.0, 255.0) { v } else { (v - low) / (high - low) * 255.0 };
+                    if v.is_nan() {
+                        return Err("colour_not_a_number");
+                    }
                     // A float outside its limits, or a scan with one colour only.
                     *c = v.round_ties_even().clamp(0.0, 255.0) as u8;
                 }
@@ -333,14 +340,14 @@ impl Fields {
             a.colour = Some(colour);
         }
         if has(AttributeId::Timestamp) {
-            let ns =
-                (unless("isTimeStampInvalid", get("timeStamp").ok_or("record_too_short")?) * 1e9).round_ties_even();
+            zero[2] = flag("isTimeStampInvalid");
+            let ns = (unless(zero[2], get("timeStamp").ok_or("record_too_short")?) * 1e9).round_ties_even();
             if ns.is_nan() || ns.abs() >= 9.2e18 {
                 return Err("timestamp_out_of_range");
             }
             a.timestamp_ns = Some(ns as i64);
         }
-        Ok(Record::Point(p, a))
+        Ok(Record::Point(p, a, zero))
     }
 }
 
@@ -411,6 +418,11 @@ impl Reader for E57Reader {
                 let details = [format!("reason: {reason}"), format!("scan: {index}")];
                 sink.reject("malformed", None, details.into_iter().chain(record.map(|r| format!("record: {r}"))))
             };
+            // Fields with one possible value take no room in the file, so a file could claim any number of
+            // points. A real point has at least one bit.
+            if scan.points.records / 8 > sink.source().bytes_hashed() {
+                return Err(refuse(sink, "more_points_than_data", None));
+            }
             let (fields, unread) = Fields::of(scan, &given).map_err(|reason| refuse(sink, reason, None))?;
             if !unread.is_empty() {
                 report.warn(&code("fields_not_imported")?, None, &about(unread.join(", ")));
@@ -428,13 +440,14 @@ impl Reader for E57Reader {
                 })
             };
             let key = points.begin_scan(fields.channels);
-            let (mut invalid, mut record) = (0u64, 0u64);
+            let (mut invalid, mut record, mut zeros) = (0u64, 0u64, [0u64; 3]);
             while let Some(batch) = reader.next_batch().map_err(|e| records(sink, e, index))? {
                 let mut out = PointBatch::default();
                 for i in 0..batch.len() {
                     match fields.record(&batch, i).map_err(|reason| refuse(sink, reason, Some(record)))? {
                         Record::Invalid => invalid += 1,
-                        Record::Point(p, a) => {
+                        Record::Point(p, a, zero) => {
+                            zeros.iter_mut().zip(zero).for_each(|(n, z)| *n += u64::from(z));
                             out.points.push(p);
                             if fields.channels != ChannelSet::EMPTY {
                                 out.attrs.push(a);
@@ -448,11 +461,15 @@ impl Reader for E57Reader {
             if invalid > 0 {
                 report.warn(&code("invalid_points_skipped")?, None, &about(invalid.to_string()));
             }
+            for (a, n) in FROM_FILE.iter().zip(zeros).filter(|(_, n)| *n > 0) {
+                report.warn(&code("invalid_attributes_zero")?, None, &about(format!("{} of {n} points", a.as_str())));
+            }
             if points.points(key) == 0 {
                 report.warn(&code("scan_without_points")?, None, &about(scan.guid.raw().to_string()));
             }
             let named = scan.name.as_ref().map(|n| n.raw()).filter(|n| !n.is_empty());
             let entity = Entity {
+                place: Some(index as u64),
                 name: UntrustedText::new(named.map_or_else(|| format!("scan {index}"), str::to_string).as_str()),
                 labels: None,
                 meta: CloudMeta {
@@ -482,7 +499,8 @@ impl Reader for E57Reader {
         if total == 0 {
             return Err(sink.reject("malformed", None, ["reason: no_points".into()]));
         }
-        let unnamed = Entity { name: UntrustedText::new("scan"), labels: None, meta: CloudMeta::default() };
+        let unnamed =
+            Entity { place: None, name: UntrustedText::new("scan"), labels: None, meta: CloudMeta::default() };
         doc::stage(points, sink, report, |key| found.remove(&key).unwrap_or_else(|| unnamed.clone()))?;
         if let Ok(kind) = TypeName::new("cloud.point") {
             report.count(&kind, total);

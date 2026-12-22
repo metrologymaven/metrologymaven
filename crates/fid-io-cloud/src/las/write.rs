@@ -178,6 +178,18 @@ impl Writer for LasOut {
         let intensity = a.intensity.as_ref().filter(|_| has(AttributeId::Intensity));
         let scanner = a.scanner_id.as_ref().filter(|_| has(AttributeId::ScannerId));
         let count = u32::try_from(n).map_err(|_| bad("too_many_points"))?;
+        // The nearest double is within half its step: about 120 ns for the seconds since 1980.
+        let seconds = |ns: i64| ns as f64 / 1e9;
+        let off = |ns: i64| (i128::from((seconds(ns) * 1e9).round_ties_even() as i64) - i128::from(ns)).unsigned_abs();
+        let worst = time.iter().flat_map(|t| t.iter()).map(|ns| off(*ns)).max().unwrap_or(0);
+        if worst > 0 {
+            let code = Code::new("timestamps_rounded").map_err(|_| bad("report_code"))?;
+            report.warn(
+                &code,
+                None,
+                &UntrustedText::new(&format!("by up to {worst} ns: LAS holds seconds as a double")),
+            );
+        }
         let zeros = || vec![0u8; n];
         let columns = AttributeColumns {
             intensity: intensity.map_or_else(|| vec![0; n], |v| v.iter().map(|v| *v as u16).collect()),
@@ -190,7 +202,7 @@ impl Writer for LasOut {
             scan_angle_rank: Some(vec![0; n]),
             user_data: zeros(),
             point_source_id: scanner.map_or_else(|| vec![0; n], |v| v.iter().map(|v| *v as u16).collect()),
-            gps_time: time.map(|t| t.iter().map(|ns| *ns as f64 / 1e9).collect()),
+            gps_time: time.map(|t| t.iter().map(|ns| seconds(*ns)).collect()),
             rgb: colour.map(|c| c.iter().map(|c| c.map(|v| u16::from(v) * 257)).collect()),
             ..AttributeColumns::default()
         };

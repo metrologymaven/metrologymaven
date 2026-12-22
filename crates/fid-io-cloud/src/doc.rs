@@ -264,6 +264,9 @@ impl ChunkStore for Parts<'_, '_, '_> {
 /// One scan as an entity: its name, its names of points and what the file says about it.
 #[derive(Debug, Clone)]
 pub struct Entity {
+    /// Its place in the file when the import can leave scans out, so that the ID of a scan does not
+    /// depend on the others that were selected.
+    pub place: Option<u64>,
     pub name: UntrustedText,
     pub labels: Option<Vec<String>>,
     pub meta: CloudMeta,
@@ -306,7 +309,8 @@ pub fn stage(
             }
         };
         let doc = CloudDoc { points: keep(sink, &manifest)?, labels, meta: entity.meta };
-        sink.add_entity(ELEMENT_TYPE, &entity.name, &doc.to_bytes()?, at, report)?;
+        let place = entity.place.unwrap_or(sink.len() as u64);
+        sink.add_entity_at(place, ELEMENT_TYPE, &entity.name, &doc.to_bytes()?, at, report)?;
     }
     Ok(count)
 }

@@ -1,5 +1,6 @@
 //! Rows of a text table: the delimiter, the fields of a line, and which column holds what.
 
+use fid_geo_frame::LengthUnit;
 use fid_io_reg::env::import::StageSink;
 use fid_io_reg::{IoError, Position};
 
@@ -229,7 +230,7 @@ impl Field {
         Field::ALL.into_iter().find(|f| f.as_str() == s)
     }
     /// The field that a heading names, by the names in common use. A unit after the name, as in
-    /// `x [mm]`, is not read: the caller gives the unit.
+    /// `x [mm]`, is not part of it: see [`heading_unit`].
     fn of_heading(s: &str) -> Option<Field> {
         let name = s.trim().split([' ', '[', '(']).next().unwrap_or_default().to_ascii_lowercase();
         Field::from_wire(&name).or(match name.as_str() {
@@ -242,6 +243,26 @@ impl Field {
             "blue" => Some(Field::B),
             _ => None,
         })
+    }
+}
+
+/// The unit that the heading of a length names, as in `x [mm]`, `y (in)`, `z mm` or `x_mm`: the unit, or
+/// the text in the brackets when it is no unit this program knows.
+pub fn heading_unit(s: &str) -> Option<Result<LengthUnit, String>> {
+    let s = s.trim();
+    let bracketed = s.split_once(['[', '(']).map(|(_, rest)| rest.trim_end_matches([']', ')']).trim());
+    let word = bracketed.or_else(|| s.rsplit_once([' ', '_', '/']).map(|(_, last)| last))?;
+    let unit = match word.to_lowercase().as_str() {
+        "inch" | "inches" | "\"" => Some(LengthUnit::In),
+        "foot" | "feet" => Some(LengthUnit::Ft),
+        "metre" | "metres" | "meter" | "meters" => Some(LengthUnit::M),
+        "millimetre" | "millimetres" | "millimeter" | "millimeters" => Some(LengthUnit::Mm),
+        "\u{b5}m" | "\u{3bc}m" | "micron" | "microns" => Some(LengthUnit::Um),
+        symbol => LengthUnit::ALL.into_iter().find(|u| u.symbol() == symbol),
+    };
+    match unit {
+        Some(unit) => Some(Ok(unit)),
+        None => bracketed.map(|b| Err(b.to_string())),
     }
 }
 

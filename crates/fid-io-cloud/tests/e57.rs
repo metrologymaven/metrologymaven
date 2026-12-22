@@ -30,6 +30,11 @@ const fn whole(max: i64) -> FieldKind {
 }
 
 fn file(scans: &[Made]) -> Vec<u8> {
+    file_with(scans, |_| {})
+}
+
+/// The same with what it says about each scan changed, and nothing of the data.
+fn file_with(scans: &[Made], change: impl Fn(&mut ScanDesc)) -> Vec<u8> {
     let mut w = LogicalWriter::new(Cursor::new(Vec::new()), 1024).unwrap();
     let mut described = Vec::new();
     for s in scans {
@@ -52,6 +57,7 @@ fn file(scans: &[Made]) -> Vec<u8> {
             color_limits: None,
         });
     }
+    described.iter_mut().for_each(change);
     let xml = write_tree(&scan_tree(&XmlText::new("{file}"), &[], &described).unwrap()).unwrap();
     let at = w.physical_position().unwrap();
     w.append(&xml).unwrap();
@@ -263,4 +269,125 @@ fn ac4_a_pose_that_is_no_rotation_is_refused() {
     let shown = format!("{e:?}");
     assert!(shown.contains("malformed") && shown.contains("pose_not_unit") && shown.contains("scan: 0"), "{shown}");
     assert!(bench.blobs.blobs.is_empty());
+}
+
+/// The ID of a scan is that of its place in the file, so a selection does not change it.
+#[test]
+fn the_scans_of_one_file_come_in_one_after_the_other() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("scans", &[&command]);
+    bench.fixture("e57/read/two_scans.e57");
+    let all = bench.prepare(&command, &params("two_scans.e57")).unwrap().event().entities.clone();
+    let pick = |scan: &str| {
+        let mut p = params("two_scans.e57");
+        p.options = obj([("scans", CValue::Arr(vec![text(scan)]))]);
+        p
+    };
+    let mut found = Vec::new();
+    for scan in ["1", "0"] {
+        let plan = bench.prepare(&command, &pick(scan)).unwrap();
+        let (before, recorded) = (bench.tree.clone(), plan.events().to_vec());
+        let out = bench.commit(plan);
+        found.push(out.event.entities[0]);
+        let again = command.replay(&bench.env(&before), &out.event, &recorded).unwrap();
+        assert_eq!(again, ReplayOutcome::Identical);
+    }
+    found.reverse();
+    assert_eq!(found, all);
+    let e = bench.prepare(&command, &pick("1")).unwrap_err();
+    assert_eq!(e.code(), "id_collision");
+    assert!(e.to_string().contains(&found[1].to_string()) && e.to_string().contains("already"), "{e}");
+}
+
+/// Every point of a cloud has the same attributes, so one that the file calls invalid is zero, and
+/// the report says how many are.
+#[test]
+fn invalid_attributes_are_counted() {
+    let mut fields = CARTESIAN.to_vec();
+    let mut all = columns(&triples(4, 100, [1.0; 3], [0.0; 3]));
+    let every = |n: i64| FieldColumn::I64((0..100).map(|i| i64::from(i % n == 0)).collect());
+    let full = || FieldColumn::I64(vec![200; 100]);
+    fields.extend([("intensity", whole(255)), ("isIntensityInvalid", whole(1))]);
+    all.extend([full(), every(10)]);
+    fields.extend([("colorRed", whole(255)), ("colorGreen", whole(255)), ("colorBlue", whole(255))]);
+    all.extend([full(), full(), full()]);
+    fields.extend([("isColorInvalid", whole(1)), ("timeStamp", whole(255)), ("isTimeStampInvalid", whole(1))]);
+    all.extend([every(20), full(), every(50)]);
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("attributes", &[&command]);
+    bench.put("a.e57", &file(&[Made { name: "a", pose: None, fields, columns: all }]));
+    let plan = bench.prepare(&command, &params("a.e57")).unwrap();
+    assert_eq!(read(&bench, &plan)[0].1.len(), 100);
+    let report = report(&plan);
+    for detail in ["scan 0: intensity of 10 points", "scan 0: colour of 5 points", "scan 0: timestamp of 2 points"] {
+        assert!(report.contains("invalid_attributes_zero") && report.contains(detail), "{detail}: {report}");
+    }
+}
+
+/// Every import of these is refused, stores nothing and takes neither long nor much memory.
+fn refused(bench: &mut Bench, name: &str, bytes: &[u8]) {
+    let command = import_command().unwrap();
+    bench.put("x.e57", bytes);
+    let started = std::time::Instant::now();
+    let answer = bench.prepare(&command, &params("x.e57"));
+    assert!(answer.is_err(), "{name} was imported");
+    assert!(bench.blobs.blobs.is_empty(), "{name}: {} blobs", bench.blobs.blobs.len());
+    assert!(started.elapsed().as_secs() < 20, "{name}: {:?}", started.elapsed());
+}
+
+#[test]
+fn hostile_files_are_refused() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("hostile", &[&command]);
+    let good = two_scans();
+    // The numbers of the file header, with a checksum of the page that fits them.
+    let page = 1024;
+    for (field, at, len) in
+        [("version", 8, 4), ("length", 16, 8), ("xml offset", 24, 8), ("xml length", 32, 8), ("page size", 40, 8)]
+    {
+        for value in [u64::MAX, 1 << 62, 1 << 40, 1 << 31, 48, 1, 0] {
+            let mut bytes = good.clone();
+            bytes[at..at + len].copy_from_slice(&value.to_le_bytes()[..len]);
+            let sum = fid_io_e57::crc32c(&bytes[..page - 4]).to_be_bytes();
+            bytes[page - 4..page].copy_from_slice(&sum);
+            if bytes != good {
+                refused(&mut bench, &format!("{field} {value}"), &bytes);
+            }
+        }
+    }
+    // Where the points are, and how many.
+    let scan = || [Made { name: "s", pose: None, fields: CARTESIAN.to_vec(), columns: columns(&first()) }];
+    for value in [u64::MAX, (1 << 63) - 1, 1 << 40, 41, 39] {
+        refused(&mut bench, &format!("{value} points"), &file_with(&scan(), |s| s.points.records = value));
+    }
+    for value in [u64::MAX, (1 << 63) - 1, 1 << 40, 0, 1, 47, 1020] {
+        refused(&mut bench, &format!("points at {value}"), &file_with(&scan(), |s| s.points.offset = value));
+    }
+    // A field with one possible value takes no room in the file, so the file can claim any number.
+    let same = FieldKind::Integer { minimum: Some(5), maximum: Some(5) };
+    let fields = vec![("cartesianX", same), ("cartesianY", same), ("cartesianZ", same)];
+    let columns = (0..3).map(|_| FieldColumn::I64(vec![5; 10])).collect();
+    let bomb = file_with(&[Made { name: "b", pose: None, fields, columns }], |s| s.points.records = 1 << 40);
+    refused(&mut bench, "points without data", &bomb);
+    // Cut anywhere.
+    for end in (0..good.len()).step_by(97) {
+        refused(&mut bench, &format!("the first {end} bytes"), &good[..end]);
+    }
+}
+
+#[test]
+fn the_damaged_files_of_the_format_crate_are_refused() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("damaged", &[&command]);
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/io/cloud/e57/cvec");
+    let mut seen = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        if name.starts_with("bad_") {
+            refused(&mut bench, &name, &std::fs::read(&path).unwrap());
+            seen += 1;
+        }
+    }
+    assert!(seen > 25, "{seen}");
 }
