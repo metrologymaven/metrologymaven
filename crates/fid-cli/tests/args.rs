@@ -584,3 +584,36 @@ fn catalog_registration_reads_its_source_without_selecting_a_writable_project() 
     let CValue::Obj(values) = invocation.params else { panic!() };
     assert_eq!(values["project"], CValue::Str("root://projects/p1".into()));
 }
+
+/// `--flag` alone is `true` for every boolean parameter of the program, at the end of the line and before
+/// another flag. A value may still follow, and one that is not a boolean is refused.
+#[test]
+fn a_boolean_flag_alone_is_true() {
+    let tree = workspace_tree();
+    let given = |args: &[&str]| -> Result<CValue, String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+        let mut parser = Args { stdin: &mut std::io::empty(), handles: &mut OneFile("", Vec::new()) };
+        match prepare(&tree, PrincipalKind::Script, &args, &mut parser, &PreSend) {
+            Prepared::Send { invocation, .. } => {
+                let CValue::Obj(params) = invocation.params else { panic!() };
+                Ok(params["scale"].clone())
+            }
+            Prepared::Refused { envelope, .. } => Err(envelope.error.unwrap().message),
+            other => panic!("{other:?}"),
+        }
+    };
+    let pairs = ["--pairs", "{}"];
+    let run = ["align", "run-point-pairs"];
+    for (args, expected) in [
+        ([&run[..], &pairs, &["--scale"]].concat(), Ok(CValue::Bool(true))),
+        ([&run[..], &["--scale"], &pairs].concat(), Ok(CValue::Bool(true))),
+        ([&run[..], &["--scale", "false"], &pairs].concat(), Ok(CValue::Bool(false))),
+        ([&run[..], &["--scale=false"], &pairs].concat(), Ok(CValue::Bool(false))),
+    ] {
+        assert_eq!(given(&args), expected, "{args:?}");
+    }
+    assert!(given(&[&run[..], &["--scale", "yes"], &pairs].concat()).unwrap_err().contains("neither `true` nor"));
+    // The rule is that of the declaration, so it holds for every one of them.
+    let booleans = tree.domains.values().flatten().flat_map(|c| &c.majors).flat_map(|m| &m.params);
+    assert!(booleans.filter(|p| p.accepts.without_null().names() == ["boolean"]).count() > 10);
+}

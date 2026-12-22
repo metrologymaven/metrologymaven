@@ -71,12 +71,15 @@ pub(crate) type RefDiag = (Option<Uuid7>, &'static str, Vec<String>);
 pub const NAMED: &[(&str, &[(&str, &str)])] = &[
     ("frame", FRAMES),
     ("group", GROUPS),
+    ("lock_frame", FRAMES),
     ("layer", &[("geo.create_layer", "name"), ("geo.rename_layer", "name")]),
     ("parent", FRAMES),
     ("parent_frame", FRAMES),
+    ("rps_frame", FRAMES),
     ("run", &[("project.create_run", "label")]),
     ("stage", STAGES),
     ("stages", STAGES),
+    ("working_plane", FRAMES),
     ("geo.apply_transform.to", FRAMES),
 ];
 const FRAMES: &[(&str, &str)] = &[("align.create_frame", "name"), ("geo.create_frame", "name")];
@@ -92,7 +95,9 @@ pub fn asked_names(command: &str, arg: &str, v: &CValue, own: Option<&RecordedSt
     let (Some((_, makers)), CValue::Str(s)) = (NAMED.iter().find(|(p, _)| here(p)), v) else { return Vec::new() };
     let Some((kind, _)) = makers.first() else { return Vec::new() };
     let parts: Vec<&str> = if arg == "stages" { s.splitn(2, "..").collect() } else { vec![s.as_str()] };
-    let world = |t: &str| *makers == FRAMES && t.eq_ignore_ascii_case("world");
+    // `align.set_parent@1` calls it `root`, and knows no frame by its name.
+    let root = |t: &str| command == "align.set_parent" && t == "root";
+    let world = |t: &str| *makers == FRAMES && (t.eq_ignore_ascii_case("world") || root(t));
     let nil = |t: &str| t.len() >= 32 && t.bytes().all(|b| matches!(b, b'0' | b'-'));
     let mine = |t: &str| {
         let staged = *makers == STAGES;

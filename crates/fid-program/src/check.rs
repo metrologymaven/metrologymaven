@@ -191,13 +191,28 @@ pub const FIXED_OUTPUT: &str = "fixed_output";
 pub const RECORDED_DATA: &str = "recorded_data";
 
 /// The parameters that take coordinates as they are, by command.
-const DATA: [(&str, &[&str]); 5] = [
+const DATA: [(&str, &[&str]); 7] = [
+    ("align.run_321", &["points"]),
+    ("align.set_matrix", &["matrix", "rotation", "translation"]),
     ("construct.build_point", &["x", "y", "z"]),
     ("geo.create_point_set", &["coordinates", "points"]),
     ("report.enter_reading", &["value"]),
     ("report.enter_series_reading", &["values"]),
     ("unc.declare_uncertainty", &["U"]),
 ];
+
+/// Whether `v` holds coordinates of something measured, as the pairs of an alignment can:
+/// `"measured": [x, y, z]`.
+fn measured_here(v: &CValue) -> bool {
+    match v {
+        CValue::Obj(o) => o.iter().any(|(k, v)| {
+            k == "measured" && matches!(v, CValue::Arr(p) if matches!(p.first(), Some(CValue::Num(_))))
+                || measured_here(v)
+        }),
+        CValue::Arr(items) => items.iter().any(measured_here),
+        _ => false,
+    }
+}
 
 /// Whether a step of a run may issue the command `name`: never one of the domains `journal`,
 /// `program` and `script` (a run manages no branches, starts no other run and changes no program),
@@ -704,7 +719,10 @@ impl Checker<'_> {
             }
         }
         let data = DATA.iter().find(|(c, _)| *c == key.id).map_or(&[][..], |d| d.1);
-        let typed = args.iter().filter(|(name, a)| data.contains(&name.as_str()) && matches!(a, Arg::Literal(_)));
+        let typed = args.iter().filter(|(name, a)| match a {
+            Arg::Literal(v) => data.contains(&name.as_str()) || measured_here(v),
+            _ => false,
+        });
         let typed: Vec<String> = typed.map(|(name, _)| name.clone()).collect();
         if !typed.is_empty() {
             out.push(diag(Some(step), None, None, Module::Check, RECORDED_DATA, Severity::Warning, typed));

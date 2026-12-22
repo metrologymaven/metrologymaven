@@ -316,6 +316,13 @@
           "items": {
             "type": "string"
           }
+        },
+        "outdated": {
+          "type": "array",
+          "description": "Those of the deleted alignments that were outdated because an input had changed.",
+          "items": {
+            "type": "string"
+          }
         }
       }
     },

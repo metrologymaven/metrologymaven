@@ -39,6 +39,7 @@ mod refdata;
 mod run_stage;
 mod runs;
 pub mod scan;
+mod scan_mesh;
 mod seen;
 mod sources;
 pub mod uncertainty;

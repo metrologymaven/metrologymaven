@@ -23,9 +23,12 @@ pub const STAGE_COMMANDS: [&str; 4] =
     ["project.add_stage", "project.remove_stage", "project.reorder_stages", "project.set_active_stage"];
 
 /// Commands that have no form that keeps to the active stage.
-const NEVER: [&str; 36] = [
+const NEVER: [&str; 39] = [
     "accept.evaluate_gate",
     "accept.show_study",
+    "align.list_alignments",
+    "align.recall_alignment",
+    "align.save_alignment",
     "decide.adopt_rule",
     "decide.bind_rule",
     "decide.change_rule",
@@ -63,8 +66,14 @@ const NEVER: [&str; 36] = [
 ];
 
 /// Commands that keep to the active stage in one form.
-pub const CONDITIONAL: [&str; 10] = [
+pub const CONDITIONAL: [&str; 16] = [
     "align.delete_alignment",
+    "align.run_bestfit",
+    "align.run_pick_pairs",
+    "align.run_point_pairs",
+    "align.run_prealign",
+    "align.run_rps",
+    "compare.surface_cad",
     "export.results_aqdef",
     "export.results_piweb",
     "migrate.check_form_map",
@@ -79,14 +88,24 @@ pub const CONDITIONAL: [&str; 10] = [
 /// Commands that work in the active stage, or only on what their arguments name: somebody has read the
 /// handler of each. A command in none of these lists is refused ([`is_known`]), so whoever wires one
 /// says first where it belongs.
-pub const ALLOWED: [&str; 132] = [
+pub const ALLOWED: [&str; 161] = [
     "accept.check_fixes",
     "accept.import_timing",
+    "align.compare_alignments",
     "align.create_frame",
     "align.create_group",
     "align.edit_group",
+    "align.get_alignment",
+    "align.get_diagnostics",
+    "align.get_residuals",
+    "align.run_321",
     "align.run_321_iterative",
+    "align.run_bestfit_features",
+    "align.run_elements",
     "align.run_rps_vector",
+    "align.set_active",
+    "align.set_matrix",
+    "align.set_parent",
     "cloud.estimate_normals",
     "cloud.orient_normals",
     "cloud.register_global",
@@ -97,7 +116,6 @@ pub const ALLOWED: [&str; 132] = [
     "cloud.subsample_random",
     "compare.surface_actual",
     "compare.surface_bin",
-    "compare.surface_cad",
     "compare.surface_preview",
     "construct.auto_from_cad",
     "construct.bisect_elements",
@@ -127,11 +145,31 @@ pub const ALLOWED: [&str; 132] = [
     "expr.evaluate_formula",
     "fit.ls_circle2",
     "fit.ls_circle3",
+    "fit.ls_cone",
+    "fit.ls_cylinder",
+    "fit.ls_ellipse",
     "fit.ls_line2",
     "fit.ls_line3",
     "fit.ls_plane",
     "fit.ls_point",
+    "fit.ls_rectangle",
+    "fit.ls_slot",
     "fit.ls_sphere",
+    "fit.mc_circle2",
+    "fit.mc_cylinder",
+    "fit.mc_sphere",
+    "fit.mi_circle2",
+    "fit.mi_cylinder",
+    "fit.mi_sphere",
+    "fit.mz_circle2",
+    "fit.mz_cylinder",
+    "fit.mz_line2",
+    "fit.mz_line3",
+    "fit.mz_plane",
+    "fit.mz_sphere",
+    "fit.reject_outliers",
+    "fit.tan_line2",
+    "fit.tan_plane",
     "geo.assign_group",
     "geo.assign_layer",
     "geo.build_lod",
@@ -229,6 +267,23 @@ pub enum Given<'a> {
     Value(&'a CValue),
 }
 
+/// The parameters of `align.run_bestfit` that count the measured points.
+const COUNTED: [&str; 2] = ["measured_selection", "weights"];
+const COUNTS: &str = "it counts the points of one part, and another part has others in these places";
+
+/// Whether something measured is named by its place in an element: `"measured": {"index": ..}`, or `set`.
+fn by_index(v: &CValue) -> bool {
+    match v {
+        CValue::Obj(o) => o.iter().any(|(k, v)| {
+            k == "measured"
+                && matches!(v, CValue::Obj(point) if ["index", "set"].iter().any(|k| point.contains_key(*k)))
+                || by_index(v)
+        }),
+        CValue::Arr(items) => items.iter().any(by_index),
+        _ => false,
+    }
+}
+
 /// Why `command` with these arguments does not keep to the active stage; `None` when it does, or
 /// when an expression decides it. Of a command that nobody has looked at it knows nothing
 /// ([`is_known`]).
@@ -245,6 +300,7 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         Given::Value(v) => matches!(v, CValue::Str(s) if s == want),
     };
     let range = |name: &str| matches!(arg(name), Given::Value(CValue::Str(s)) if s.contains(".."));
+    let counted = |name: &str| matches!(arg(name), Given::Value(v) if by_index(v));
     let missing = |name: &str| matches!(arg(name), Given::Missing | Given::Value(CValue::Null));
     match command {
         "export.results_aqdef" | "export.results_piweb" if range("stages") => Some("stages names one stage, no range"),
@@ -252,6 +308,15 @@ pub fn unbound<'a>(command: &str, arg: &dyn Fn(&str) -> Given<'a>) -> Option<&'s
         "project.list_elements" if !is("state", "current") => Some("state must be current"),
         "report.apply_template" | "report.show_template" if missing("version") => Some("version must be given"),
         "report.save_style" | "report.set_block_style" if missing("report") => Some("report must be given"),
+        "align.run_bestfit" if COUNTED.iter().any(|p| !missing(p)) => Some(COUNTS),
+        "align.run_prealign" if !missing("roi") => Some(COUNTS),
+        "align.run_prealign" if !missing("candidate_index") => {
+            Some("candidate_index is the rank of a pose that was right for the recorded part")
+        }
+        "align.run_pick_pairs" | "align.run_point_pairs" if counted("pairs") => Some(COUNTS),
+        "align.run_rps" if counted("points") => Some(COUNTS),
+        // Without it, the active alignment places the part, and that may be the recorded part's.
+        "compare.surface_cad" if missing("alignment") => Some("alignment must be given"),
         "align.delete_alignment" if !is("mode", "reject") && !missing("mode") => Some("mode must be reject"),
         _ => None,
     }
@@ -335,6 +400,7 @@ mod tests {
             ("migrate.check_form_map", "run", "active", None),
             ("project.list_elements", "state", "current", Some("outdated")),
             ("project.list_elements", "state", "current", None),
+            ("compare.surface_cad", "alignment", "none", None),
             ("report.save_style", "report", "r", None),
             ("report.apply_template", "version", "2", None),
             ("report.show_template", "version", "2", None),
@@ -346,5 +412,37 @@ mod tests {
             assert!(unbound(command, &|_: &str| Given::Later).is_none(), "{command}: the run decides");
         }
         assert!(is("align.delete_alignment", "mode", None) && is("fit.ls_plane", "element", None));
+    }
+
+    /// An alignment that counts the points of the recorded part, or takes the pose that was right for it,
+    /// may be wrong for the next one and look right.
+    #[test]
+    fn an_alignment_does_not_count_the_points_of_one_part() {
+        let bound = |command: &str, name: &str, v: &str| {
+            let v = fid_canon::parse(v.as_bytes()).unwrap();
+            unbound(command, &|n| if n == name { Given::Value(&v) } else { Given::Missing }).is_none()
+        };
+        for (command, name, v) in [
+            ("align.run_bestfit", "measured_selection", "[1,2]"),
+            ("align.run_bestfit", "weights", "[1,2]"),
+            ("align.run_prealign", "roi", "[1]"),
+            ("align.run_prealign", "candidate_index", "1"),
+            ("align.run_pick_pairs", "pairs", r#"[{"measured":{"element":"A","index":0},"reference":[0,0,0]}]"#),
+            ("align.run_point_pairs", "pairs", r#"[{"measured":{"element":"A","set":[0]},"reference":[0,0,0]}]"#),
+            ("align.run_rps", "points", r#"[{"measured":{"element":"A","index":0},"nominal":[0,0,0]}]"#),
+        ] {
+            assert!(!bound(command, name, v), "{command} {name}");
+        }
+        for (command, name, v) in [
+            ("align.run_bestfit", "reference_selection", "[1]"),
+            ("align.run_prealign", "seed", "1"),
+            (
+                "align.run_point_pairs",
+                "pairs",
+                r#"[{"measured":{"element":"A"},"reference":{"element":"N","index":0}}]"#,
+            ),
+        ] {
+            assert!(bound(command, name, v), "{command} {name}");
+        }
     }
 }

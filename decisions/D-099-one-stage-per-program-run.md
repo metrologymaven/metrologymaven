@@ -61,6 +61,10 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `report.save_style`, `report.set_block_style` | Without `report`, take the last one touched | With `report` only |
 | `report.generate_ppap` | Takes the latest reading of every part | No |
 | `align.delete_alignment` | `cascade` and `re_parent` change alignments nobody named | `reject` only |
+| `compare.surface_cad` | Without `alignment`, takes the active alignment, which may be the one of the recorded part | With `alignment` only; `none` is one |
+| `align.run_bestfit`, `run_pick_pairs`, `run_point_pairs`, `run_rps`, `run_prealign` | `measured_selection`, `weights`, `roi`, and a measured `index` or `set` count the points of one part; `candidate_index` takes the pose that was right for it | Without these |
+| `align.save_alignment`, `align.recall_alignment` | A saved way to align goes by its name and may be replaced by anybody; without `parent`, a recall is placed in whatever alignment stands for the saved one | No |
+| `align.list_alignments` | Lists the alignments of every part | No |
 | `accept.show_study`, `accept.evaluate_gate`, `stats.query_results`, `view.list_views`, `view.list_proposals`, `view.show_proposal` | Collect over the project or over projects | No |
 | `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
 | `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
@@ -92,7 +96,7 @@ The table comes from reading the handlers of all wired commands with the same qu
     - A step reads the bytes that the run recorded when it started, or it stops (`shared_file_changed`, `input_changed`): an operator step in between can take hours. On the bus of a run, a recorded file that a step opens is copied to a scratch file without a name while its digest is taken, and the step gets that copy. A file that is gone or cannot be read stops the step with the same codes; a copy that cannot be written has its own (`scratch_copy_failed`). So a change after the comparison does not matter. The copy needs the space of the file for the time of the step.
     - `program.check@1`, `program.release@1` and the run record list the shared files with their digests.
 
-15. **Coordinates and readings in a step** come from no file. `geo.create_point_set` and `construct.build_point` with literal coordinates give the same points in every run: right for nominal points, wrong for points measured on the recorded part. Only a person knows which, so `program.check@1` warns (`recorded_data`) and nothing is refused. It warns of the `U` of `unc.declare_uncertainty`, which may have been found on the recorded part, and of `report.enter_reading` and `report.enter_series_reading` too, once they are wired. Other literals, such as the shift of a frame, are settings and get no warning.
+15. **Coordinates and readings in a step** come from no file. `geo.create_point_set` and `construct.build_point` with literal coordinates give the same points in every run: right for nominal points, wrong for points measured on the recorded part. Only a person knows which, so `program.check@1` warns (`recorded_data`) and nothing is refused. It warns of a measured point given by its coordinates, and of the matrix or the three points of an alignment. It warns of the `U` of `unc.declare_uncertainty`, which may have been found on the recorded part, and of `report.enter_reading` and `report.enter_series_reading` too, once they are wired. Other literals, such as the shift of a frame, are settings and get no warning.
 
 ## Consequences
 

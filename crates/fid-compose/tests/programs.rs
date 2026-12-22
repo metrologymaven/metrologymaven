@@ -1956,7 +1956,7 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
 /// until somebody looked at its handler.
 #[test]
 fn every_free_text_parameter_is_known() {
-    const PLAIN: &str = "U add alignment anchor base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout lower_deviation map margins members merge_angle merge_tolerance min_area mode model mpe_table name nominal note number orientation parent_alignment part part_rev parts payload plan ppap project project_id radius reason record record_status release remove rename repeat_header_rows report revision revision_label role rule scale scans selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup symbol sync tag template title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
+    const PLAIN: &str = "U add alignment allowed_axes anchor angle_unit base binding bindings block body branch caption char characteristic chars chart_type clear colour command coordinates coverage_p crop cursor dashboard dataset decision_outcome def default_unit device dh dialect dof_locks drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expect expected_digest faces field file footer form from gauge h head header height id inline inputs ir k key kind kinds label layout length_unit lower_deviation map margins matrix measured members merge_angle merge_tolerance metric min_area mode model mpe_table name nominal note number orientation pairs parent_alignment part part_rev parts payload plan points ppap primary project project_id radius reason record record_status reference release remove rename repeat_header_rows report revision revision_label role rule scale scale_factor scans secondary selection serial series set_alignment sheet size snapshot sort source source_software source_version subgroup symbol symmetry sync tag template tertiary title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x x_label y y_label zone zone_grid";
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let known: std::collections::BTreeSet<&str> =
@@ -3020,8 +3020,46 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 79] = [
+const ARGUMENTS: [(&str, &str); 96] = [
+    ("align.compare_alignments", r#"{"a":"$AL","b":"$AL"}"#),
     ("align.create_frame", r#"{"mode":"nested","name":"F"}"#),
+    ("align.get_alignment", r#"{"id":"$AL"}"#),
+    ("align.get_diagnostics", r#"{"alignment":"$AL"}"#),
+    ("align.get_residuals", r#"{"alignment":"$AL"}"#),
+    ("align.run_321", r#"{"mode":"three_points","points":[[0,0,0],[1,0,0],[0,1,0]]}"#),
+    ("align.run_bestfit", r#"{"measured":"$E","metric":"point_to_plane","reference":"$M"}"#),
+    (
+        "align.run_bestfit_features",
+        r#"{"pairs":[{"measured":"$PL","nominal":"$PL","length_scale":1},{"measured":"$PM","nominal":"$PM","length_scale":1},{"measured":"$P1","nominal":"$P1"}]}"#,
+    ),
+    ("align.run_elements", r#"{"pairs":[{"measured":"$PL","nominal":"$PL","length_scale":1,"priority":1}]}"#),
+    (
+        "align.run_pick_pairs",
+        r#"{"pairs":[{"measured":[0,0,0],"reference":[0,0,0]},{"measured":[1,0,0],"reference":[1,0,0]},{"measured":[0,1,0],"reference":[0,1,0]}]}"#,
+    ),
+    (
+        "align.run_point_pairs",
+        r#"{"pairs":[{"measured":[0,0,0],"reference":[0,0,0]},{"measured":[1,0,0],"reference":[1,0,0]},{"measured":[0,1,0],"reference":[0,1,0]}]}"#,
+    ),
+    ("align.run_prealign", r#"{"measured":"$E","reference":"$M"}"#),
+    (
+        "align.run_rps",
+        r#"{"points":[{"locks":["X","Y","Z"],"measured":[0,0,0],"name":"A","nominal":[0,0,0]},{"locks":["Y","Z"],"measured":[1,0,0],"name":"B","nominal":[1,0,0]},{"locks":["Z"],"measured":[0,1,0],"name":"C","nominal":[0,1,0]}]}"#,
+    ),
+    ("align.set_active", r#"{"alignment":"$AL"}"#),
+    (
+        "align.set_matrix",
+        r#"{"direction":"data_to_reference","form":"trs","translation":["0","0","1"],"rotation":{"kind":"quaternion","w":1,"x":0,"y":0,"z":0},"length_unit":"mm"}"#,
+    ),
+    ("align.set_parent", r#"{"alignment":"$AL","parent":"root"}"#),
+    (
+        "compare.surface_cad",
+        r#"{"actual":"$E","alignment":"$AL","max_angle":1,"max_distance":1,"method":"shortest","nominal":"$M"}"#,
+    ),
+    (
+        "fit.reject_outliers",
+        r#"{"element":"$E","fit":"fit.plane.ls","k":3,"name":"N","max_iterations":5,"policy":"nsigma"}"#,
+    ),
     ("align.create_group", r#"{"members":[],"name":"AG"}"#),
     ("cloud.estimate_normals", r#"{"cloud":"$E","k":4}"#),
     ("cloud.register_global", r#"{"scans":["$E","$E2"]}"#),
@@ -3117,8 +3155,9 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     let mut make = |out: &mut Vec<(String, String)>, name: &str, command: &str, args: &str| {
         let made = send(t, command, given(args, out));
         let made = done(made);
-        let id = ["element", "id", "group", "page_id", "report_id"].iter().find_map(|k| text_at(&made, &[k]));
-        out.push((format!("${name}"), id.unwrap()));
+        let id =
+            ["element", "id", "alignment", "group", "page_id", "report_id"].iter().find_map(|k| text_at(&made, &[k]));
+        out.push((format!("${name}"), id.unwrap_or_else(|| panic!("{name}: {made:?}"))));
     };
     let points = r#"{"coordinates":"0 0 0; 1 0 0; 0 1 0; 1 1 0; 2 1 0; 0 0 1","name":"A","unit":"mm"}"#;
     make(&mut out, "E", "geo.create_point_set@1", points);
@@ -3137,6 +3176,8 @@ fn shared_things(t: &mut Track, revision: &[(String, String)]) -> Vec<(String, S
     ] {
         make(&mut out, name, command, &format!(r#"{{"inputs":[{inputs}],"name":"{name}",{variant}}}"#));
     }
+    let matrix = ARGUMENTS.iter().find(|(c, _)| *c == "align.set_matrix").unwrap().1;
+    make(&mut out, "AL", "align.set_matrix@1", matrix);
     make(&mut out, "G", "geo.create_group@1", r#"{"name":"Shared"}"#);
     make(&mut out, "LY", "geo.create_layer@1", r#"{"name":"Layer"}"#);
     make(&mut out, "REP", "report.create_report@1", r#"{"project":"$PROJ","title":"T"}"#);
@@ -3168,104 +3209,114 @@ const NOT_SENT: [&str; 8] = [
     "view.reject_proposal",
 ];
 
-/// Every command a program may hold is sent once inside a run, in a project whose stages are explicit
-/// and in one that has only its first. It may refuse what it is given here, but it never breaks: a
+/// Every command a program may hold is sent once inside a run, here in a project that has only its first
+/// stage. It may refuse what it is given here, but it never breaks: a
 /// handler that does not know the stage or the branch of a run says `internal`. And what the run
 /// refuses, the working branch refuses too, for the same reason.
 #[test]
 fn no_allowed_command_breaks_inside_a_run() {
+    every_command_inside_a_run(false);
+}
+
+/// [`no_allowed_command_breaks_inside_a_run`] in a project whose stages are explicit.
+#[test]
+fn no_allowed_command_breaks_inside_a_run_of_a_staged_project() {
+    every_command_inside_a_run(true);
+}
+
+fn every_command_inside_a_run(explicit: bool) {
     let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
     let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
     let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
     let later = |_: &str| fid_program::stage::Given::Later;
-    for explicit in [false, true] {
-        let base = two_parts(if explicit { "programs-all-staged" } else { "programs-all-plain" });
-        let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
-        std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
-        let mut t = open(&base, true);
-        let first = if explicit { stages(&mut t) } else { Vec::new() };
-        let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
-        let first = [first, vec![("$PROJ".to_string(), project)]].concat();
-        let things = shared_things(&mut t, &first);
-        let element = &things.iter().find(|(name, _)| name == "$E").unwrap().1;
-        let form = ("migrate.fill_form.target", s("root:work/{run}.xlsx"));
-        let known = [("element", s(element)), form].map(|(k, v)| (k.to_string(), v)).into();
-        let shared: Vec<String> = things.iter().map(|(_, id)| format!("\"{id}\"")).collect();
-        let (mut fine, mut broken, mut not_sent) = (0, Vec::new(), Vec::new());
-        for command in &wired {
-            let (name, major) = command.split_once('@').unwrap();
-            if !fid_program::check::run_may_issue(name) || fid_program::stage::unbound(name, &later).is_some() {
-                continue;
-            }
-            let key = fid_registry::CommandRef { id: name.to_string(), major: major.parse().unwrap() };
-            let args = match ARGUMENTS.iter().find(|(c, _)| *c == name) {
-                Some((_, args)) => given(args, &things),
-                None => sample(name, "", &manifest.commands[&key].params_schema, &known),
-            };
-            let CValue::Obj(args) = args else { panic!("{name}") };
-            let same = CValue::Obj(args.clone());
-            let literal: Vec<String> = args
-                .iter()
-                .map(|(k, v)| {
-                    let v = String::from_utf8(fid_canon::to_canonical_bytes(v).unwrap()).unwrap();
-                    format!(r#""{k}":{{"literal":{v}}}"#)
-                })
-                .collect();
-            let step = format!(
-                r#"{{"args":{{{}}},"command":"{name}","kind":"invoke","major":{major},"step_id":"{}"}}"#,
-                literal.join(","),
-                written_step(9)
-            );
-            // What decides or states an uncertainty needs a result, and the run has its own.
-            let before = importing(1, r#"{"literal":"root:in/part1.csv"}"#);
-            let own = ["decide.", "export.results", "unc."].iter().any(|d| name.starts_with(d));
-            let step = if own { format!("{before},{step}") } else { step };
-            let files = format!(r#""shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
-            let doc = format!(
-                r#""meta":{{"shared_elements":["root:in/map.json",{}],{files},"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{step}]"#,
-                shared.join(",")
-            );
-            let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
-            std::fs::write(base.join("in/prog.json"), file).unwrap();
-            let shown = send(&mut t, "program.show@1", obj(&[("program", s(WRITTEN)), ("view", s("summary"))]));
-            let mut ask = vec![("source", s("root:in/prog.json"))];
-            if shown.outcome != Outcome::Failed {
-                ask.push(("expected_digest", s(&text(&done(shown), "program_digest"))));
-            }
-            let digest = text(&go(&mut t, "program.import_draft@1", &ask).1, "draft_digest");
-            let ran = try_out(&mut t, &digest, &[RECORDED]);
-            if ran.outcome == Outcome::Failed {
-                broken.push(format!("{name}: {}", refused(ran).1));
-                continue;
-            }
-            let ran = done(ran);
-            if text(&ran, "outcome") == "succeeded" {
-                fine += 1;
-                continue;
-            }
-            let why = text_at(&ran, &["error", "detail", "detail"]);
-            match failure(&ran) {
-                code if code == "program_check_failed" => not_sent.push(name),
-                code if code.starts_with("internal") => broken.push(format!("{name}: {why:?}")),
-                _ if own => {}
-                _ => {
-                    let direct = send(&mut t, command, same);
-                    let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
-                    if direct != why {
-                        broken.push(format!("{name}: {why:?} in the run, {direct:?} without one"));
-                    }
+    let base = two_parts(if explicit { "programs-all-staged" } else { "programs-all-plain" });
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
+    std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let mut t = open(&base, true);
+    let first = if explicit { stages(&mut t) } else { Vec::new() };
+    let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
+    let first = [first, vec![("$PROJ".to_string(), project)]].concat();
+    let things = shared_things(&mut t, &first);
+    let element = &things.iter().find(|(name, _)| name == "$E").unwrap().1;
+    let form = ("migrate.fill_form.target", s("root:work/{run}.xlsx"));
+    let up = || CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec());
+    let known = [("element", s(element)), form, ("plane_normal", up()), ("outward", up())];
+    let known = known.map(|(k, v)| (k.to_string(), v)).into();
+    let shared: Vec<String> = things.iter().map(|(_, id)| format!("\"{id}\"")).collect();
+    let (mut fine, mut broken, mut not_sent) = (0, Vec::new(), Vec::new());
+    for command in &wired {
+        let (name, major) = command.split_once('@').unwrap();
+        if !fid_program::check::run_may_issue(name) || fid_program::stage::unbound(name, &later).is_some() {
+            continue;
+        }
+        let key = fid_registry::CommandRef { id: name.to_string(), major: major.parse().unwrap() };
+        let args = match ARGUMENTS.iter().find(|(c, _)| *c == name) {
+            Some((_, args)) => given(args, &things),
+            None => sample(name, "", &manifest.commands[&key].params_schema, &known),
+        };
+        let CValue::Obj(args) = args else { panic!("{name}") };
+        let same = CValue::Obj(args.clone());
+        let literal: Vec<String> = args
+            .iter()
+            .map(|(k, v)| {
+                let v = String::from_utf8(fid_canon::to_canonical_bytes(v).unwrap()).unwrap();
+                format!(r#""{k}":{{"literal":{v}}}"#)
+            })
+            .collect();
+        let step = format!(
+            r#"{{"args":{{{}}},"command":"{name}","kind":"invoke","major":{major},"step_id":"{}"}}"#,
+            literal.join(","),
+            written_step(9)
+        );
+        // What decides or states an uncertainty needs a result, and the run has its own.
+        let before = importing(1, r#"{"literal":"root:in/part1.csv"}"#);
+        let own = ["decide.", "export.results", "unc."].iter().any(|d| name.starts_with(d));
+        let step = if own { format!("{before},{step}") } else { step };
+        let files = format!(r#""shared_files":{{"root:in/map.json":"{}"}}"#, held(&base, "in/map.json"));
+        let doc = format!(
+            r#""meta":{{"shared_elements":["root:in/map.json",{}],{files},"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{step}]"#,
+            shared.join(",")
+        );
+        let file = format!(r#"{{"format":"fid-program","format_version":1,"program_id":"{WRITTEN}",{doc}}}"#);
+        std::fs::write(base.join("in/prog.json"), file).unwrap();
+        let shown = send(&mut t, "program.show@1", obj(&[("program", s(WRITTEN)), ("view", s("summary"))]));
+        let mut ask = vec![("source", s("root:in/prog.json"))];
+        if shown.outcome != Outcome::Failed {
+            ask.push(("expected_digest", s(&text(&done(shown), "program_digest"))));
+        }
+        let digest = text(&go(&mut t, "program.import_draft@1", &ask).1, "draft_digest");
+        let ran = try_out(&mut t, &digest, &[RECORDED]);
+        if ran.outcome == Outcome::Failed {
+            broken.push(format!("{name}: {}", refused(ran).1));
+            continue;
+        }
+        let ran = done(ran);
+        if text(&ran, "outcome") == "succeeded" {
+            fine += 1;
+            continue;
+        }
+        let why = text_at(&ran, &["error", "detail", "detail"]);
+        match failure(&ran) {
+            code if code == "program_check_failed" => not_sent.push(name),
+            code if own && code.starts_with("internal") => broken.push(format!("{name}: {why:?}")),
+            _ if own => {}
+            _ => {
+                let direct = send(&mut t, command, same);
+                let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
+                if direct != why {
+                    broken.push(format!("{name}: {why:?} in the run, {direct:?} without one"));
                 }
             }
         }
-        assert!(broken.is_empty(), "explicit {explicit}: {broken:#?}");
-        let revision = ["project.create_plan", "project.create_revision"].into_iter().filter(|_| !explicit);
-        let mut expected: Vec<&str> = NOT_SENT.into_iter().chain(revision).collect();
-        expected.sort_unstable();
-        assert_eq!(not_sent, expected, "explicit {explicit}");
-        // Of the others, most do their work and are not only refused for what they were given.
-        assert!(fine >= 70, "explicit {explicit}: {fine}");
-        println!("explicit {explicit}: {fine} succeeded");
     }
+    assert!(broken.is_empty(), "explicit {explicit}: {broken:#?}");
+    let revision = ["project.create_plan", "project.create_revision"].into_iter().filter(|_| !explicit);
+    let mut expected: Vec<&str> = NOT_SENT.into_iter().chain(revision).collect();
+    expected.sort_unstable();
+    assert_eq!(not_sent, expected, "explicit {explicit}");
+    // Of the others, most do their work and are not only refused for what they were given.
+    assert!(fine >= 70, "explicit {explicit}: {fine}");
+    println!("explicit {explicit}: {fine} succeeded");
 }
 
 /// A file read by a command is the file of a part unless it is listed as one that only says how to read

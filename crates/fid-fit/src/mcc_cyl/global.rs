@@ -51,6 +51,10 @@
 //!    - A cap at depth [`MAX_DEPTH`] that is not decided: **inconclusive**, and the search goes
 //!      on with the other caps (a later **better** still wins). [`MAX_CAPS`] cap tests or
 //!      [`MAX_FULL`] full tests exceeded: **inconclusive** (stop).
+//!    - A cap that lies whole in the neighbourhood of the fit's axis which its contacts alone prove
+//!      (`basin::circumscribed`) is decided without a test. Without that rule the caps about the axis
+//!      are split until they are as small as the tolerance, which sparse points do not reach within
+//!      the limits.
 //! 3. Every cap decided: **passed**. The hull and the circle need not be exact: every lower
 //!    bound comes from actual points and every upper bound is checked over every point.
 
@@ -473,17 +477,38 @@ fn set_bound(
 /// the witness bound does not decide it and either `mec(W, C) < R - tol / 2` or the last full
 /// test on its path added a witness (else the cap is split with the witness bound only, which
 /// may end inconclusive: fail closed).
-pub(crate) fn search(q: &[f64], contacts: &[u32], r: f64, tol: f64) -> Result<Search, FitError> {
-    search_within(q, contacts, r, tol, (MAX_CAPS, MAX_FULL))
+///
+/// A cap within the chord `near` of the axis `axis` needs no test: `basin` has the proof that the fit's
+/// contacts are enough there.
+pub(crate) fn search_about(
+    q: &[f64],
+    contacts: &[u32],
+    r: f64,
+    tol: f64,
+    (axis, near): (V3, f64),
+    caps: u32,
+) -> Result<Search, FitError> {
+    search_limited(q, contacts, r, tol, (caps, MAX_FULL), (axis, near))
 }
 
-/// [`search`] with other limits of cap tests and full tests.
+/// The search without a known axis and with other limits of cap tests and full tests.
 pub(crate) fn search_within(
     q: &[f64],
     contacts: &[u32],
     r: f64,
     tol: f64,
+    limits: (u32, u32),
+) -> Result<Search, FitError> {
+    search_limited(q, contacts, r, tol, limits, ([0.0; 3], 0.0))
+}
+
+fn search_limited(
+    q: &[f64],
+    contacts: &[u32],
+    r: f64,
+    tol: f64,
     (max_caps, max_full): (u32, u32),
+    (axis, near): (V3, f64),
 ) -> Result<Search, FitError> {
     let n = q.len() / 3;
     let pt = |k: usize| -> Result<V3, FitError> {
@@ -526,6 +551,10 @@ pub(crate) fn search_within(
             h = f::total_max(h, norm3([v[0] - c[0], v[1] - c[1], v[2] - c[2]])?)?;
         }
         let h = h * (1.0 + 1e-12) + 1e-15;
+        let away = |s: f64| norm3([c[0] - s * axis[0], c[1] - s * axis[1], c[2] - s * axis[2]]);
+        if near > 0.0 && f::total_min(away(1.0)?, away(-1.0)?)? + h <= near {
+            continue;
+        }
         let e = init::basis(c)?;
         let (lb_w, mc_w) = set_bound(q, &w, e, r, h, &mut wp, &mut all, &mut order)?;
         if ge(lb_w - slack, target)? {
