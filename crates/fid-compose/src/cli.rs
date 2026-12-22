@@ -102,9 +102,13 @@ impl Connector for HostConnector {
     }
 }
 
+/// When the holder took the lock, in UTC to the second.
+pub(crate) fn since(h: &fid_store::layout::LockInfo) -> String {
+    fid_journal::stream::format_utc(std::time::Duration::from_secs(h.started)).replace(".000000000Z", "Z")
+}
+
 fn holder_of(h: fid_store::layout::LockInfo) -> Holder {
-    let since = fid_journal::stream::format_utc(std::time::Duration::from_secs(h.started)).replace(".000000000Z", "Z");
-    Holder { pid: h.pid, host: h.host, since }
+    Holder { pid: h.pid, since: since(&h), host: h.host }
 }
 
 fn open_error(e: HostError) -> OpenError {

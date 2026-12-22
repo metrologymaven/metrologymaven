@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_mcp::modes::headless::{self, locked_by, HeadlessHost, Opened};
+use fid_mcp::modes::headless::{self, locked_by, HeadlessHost, Holder, Opened};
 use fid_mcp::modes::{stoppable, Access, EmbeddedSurface, ModeFailure, Options};
 use fid_mcp::session::McpTransport;
 use fid_surface::jobs::{uuid_v7, BusEvent, BusRequest, BusTransport, Purpose, SendError};
@@ -119,6 +119,10 @@ impl HeadlessHost for FakeHost {
     }
 }
 
+fn holder(pid: u32, host: &str) -> Holder {
+    Holder { pid, host: host.to_string(), since: "2026-12-22T15:20:00Z".to_string() }
+}
+
 const HELLO: &str = r#"{"id":1,"jsonrpc":"2.0","method":"initialize","params":{}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 "#;
@@ -180,7 +184,7 @@ fn ac2_the_list_equals_that_of_bridge_mode() {
         std::fs::write(&path, &list).unwrap();
     }
     assert!(list == std::fs::read(&path).unwrap(), "the tool list differs from fixtures/mcp/modes/bridge-list.json");
-    assert!(list == headless_list(locked_by(Some(7), Some("host"))));
+    assert!(list == headless_list(locked_by(Some(&holder(7, "host")))));
 }
 
 /// AC-5, REQ-007: no M1, S1 or A0 command in the list or in any page of the search, and none can be
@@ -225,11 +229,12 @@ fn ac4_read_only_refuses_every_write_class() {
     }
     lines += &call(20, "tools_invoke_readonly", r#"{"command":"align.set_datum@1","args":{}}"#);
     lines += &call(21, "project_list_features", "{}");
-    let (replies, seen) = session(locked_by(Some(4711), Some("bench\u{202e}\n2")), &lines);
+    let (replies, seen) = session(locked_by(Some(&holder(4711, "bench\u{202e}\n2"))), &lines);
     for reply in &replies[1..4] {
         let error = at(reply, &["result", "structuredContent", "error"]);
         assert_eq!(text(error, &["code"]), "conflict");
-        assert!(text(error, &["message"]).contains("process 4711 on bench\\u{202e}\\u{a}2"), "{error:?}");
+        assert!(text(error, &["message"]).contains("process 4711 on bench\\u{202e}\\u{a}2 holds"), "{error:?}");
+        assert!(text(error, &["message"]).contains("since 2026-12-22T15:20:00Z"), "{error:?}");
     }
     assert_eq!(text(&replies[4], &["result", "structuredContent", "outcome"]), "failed");
     assert_eq!(text(&replies[5], &["result", "structuredContent", "outcome"]), "computed");

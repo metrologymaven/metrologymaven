@@ -77,7 +77,8 @@ pub const NOT_FOUND_MESSAGE: &str = "command not found";
 
 /// Fixed error message returned when `tools.enable_tools@1` runs outside an MCP session
 /// (`REQ-AUTO.MCP.DISC-009`, `AC-7`).
-pub const NO_MCP_SESSION_MESSAGE: &str = "tools.enable_tools@1 requires an active MCP session";
+pub const NO_MCP_SESSION_MESSAGE: &str = "tools.enable_tools@1 needs an MCP session that began with `initialize`. \
+     Without one nothing has to be enabled: call the command directly";
 
 const CURSOR_VERSION: &str = "v1";
 const CURSOR_DOMAIN_SEP: &[u8] = b"fid.mcp.disc.cursor.v1\0";

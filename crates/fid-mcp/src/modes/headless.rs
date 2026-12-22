@@ -35,12 +35,22 @@ pub trait HeadlessHost {
     fn open(self, project: Option<&str>, agent: &str) -> Result<Opened<Self::Transport>, ModeFailure>;
 }
 
+/// The process that has a project open for writing, as its lock record names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Holder {
+    pub pid: u32,
+    pub host: String,
+    /// When it took the lock, in UTC.
+    pub since: String,
+}
+
 /// The access of a session whose project another process has open for writing.
-pub fn locked_by(pid: Option<u32>, host: Option<&str>) -> Access {
-    let reason = match (pid, host) {
-        (Some(pid), Some(host)) => format!("process {pid} on {} holds its write lock", shown(host)),
-        (Some(pid), None) => format!("process {pid} holds its write lock"),
-        _ => "another process holds its write lock and has not recorded which it is".to_string(),
+pub fn locked_by(holder: Option<&Holder>) -> Access {
+    let reason = match holder {
+        Some(Holder { pid, host, since }) => {
+            format!("process {pid} on {} holds its write lock since {}", shown(host), shown(since))
+        }
+        None => "another process holds its write lock and has not recorded which it is".to_string(),
     };
     Access::ReadOnly { reason }
 }

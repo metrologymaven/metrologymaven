@@ -10,7 +10,7 @@ use fid_canon::CValue;
 use fid_cli::ctrl::{RUNTIME_DIR_ENV, TOKEN_FILE_ENV};
 use fid_ctrl::client::Target;
 use fid_mcp::modes::bridge::{self, BridgeTransport, CONNECT_TIMEOUT};
-use fid_mcp::modes::headless::{locked_by, HeadlessHost, Opened};
+use fid_mcp::modes::headless::{locked_by, HeadlessHost, Holder, Opened};
 use fid_mcp::modes::select::{
     resolve_mode, AppClosedAction, AppLauncher, Limits, ModeChoice, Probe, APP_CLOSED_ACTION,
 };
@@ -116,7 +116,8 @@ impl HeadlessHost for AgentHost {
             match host.open_project(handle.clone(), OpenMode::Write) {
                 Ok(()) => {}
                 Err(HostError::Store { code, holder, .. }) if code == "locked" => {
-                    access = locked_by(holder.as_ref().map(|h| h.pid), holder.as_ref().map(|h| h.host.as_str()));
+                    let holder = holder.map(|h| Holder { pid: h.pid, since: crate::cli::since(&h), host: h.host });
+                    access = locked_by(holder.as_ref());
                     host.open_project(handle, OpenMode::Read).map_err(|e| failure(&e))?;
                 }
                 Err(e) if e.reason() == "bad_root" => {

@@ -27,11 +27,13 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 }
 ```
 
+The client then offers the commands for projects, programs, the journal, alignments and views. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
+
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 
 ## 3. Check it
 
-Ask the client to list the elements of the project. If the client reports that the server has ended, start the same command in a terminal. It says on one line what is missing and what to do:
+Ask the client to list the elements of the project. An older client shows only six tools at first and enables others when it needs them. If the client reports that the server has ended, start the same command in a terminal. It says on one line what is missing and what to do:
 
 ```sh
 fid mcp --project root:work/housing

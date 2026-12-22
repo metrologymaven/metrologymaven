@@ -1,28 +1,77 @@
 #!/usr/bin/env python3
 """The official Python MCP client against a built `fid mcp` (spec node AUTO.MCP.SESS, AC-10).
 
-Run by hand, because it needs `pip install mcp` (2.4 or later):
+Run by hand, because it needs `pip install mcp` (2.4 or later), an approved folder and a project in it:
 
-    interop.py path/to/fid [arguments after `fid mcp`, by default --headless --server inspect]
+    interop.py client-settings.json
+
+The file is the example of docs/cli/connect-an-agent.md. It writes to the project, on branches of the agent.
 """
 import asyncio
+import json
+import os
 import sys
 
-from mcp import Client, StdioServerParameters
+from mcp import Client, MCPError, StdioServerParameters
+
+ENABLED = ["project.list_elements@1", "project.create_group@1", "geo.create_point_set@1", "migrate.adopt_form_map@1"]
+
+
+async def outcome(client, tool, arguments):
+    result = await client.call_tool(tool, arguments)
+    told = " ".join(getattr(c, "text", "") for c in result.content)
+    return result.structured_content["outcome"], told, result.structured_content
+
+
+async def session(server, mode):
+    async with Client(server, mode=mode) as client:
+        before = {t.name for t in (await client.list_tools()).tools}
+        enabled, told, _ = await outcome(client, "tools_enable_tools", {"commands": ENABLED})
+        assert enabled == ("computed" if mode == "legacy" else "failed"), told
+        assert "project_create_group" in {t.name for t in (await client.list_tools()).tools}
+
+        # The bus runs a write, names what is missing, and files a request for what only a person decides.
+        assert (await outcome(client, "project_create_group", {"name": mode}))[0] == "committed"
+        missing = await outcome(client, "project_create_group", {})
+        assert missing[0] == "failed" and "`name`" in missing[1], missing
+        form = {"template": "t", "expected_digest": "x"}
+        assert (await outcome(client, "migrate_adopt_form_map", form))[0] == "request_filed"
+        # A tool that is hidden and one that does not exist get the same words.
+        refusals = []
+        for tool in ("motion_move_axis", "no_such_tool"):
+            try:
+                await client.call_tool(tool, {})
+                raise AssertionError(tool)
+            except MCPError as e:
+                refusals.append(str(e).replace(tool, "<tool>"))
+        assert refusals[0] == refusals[1] and "tools_search_tools" in refusals[0], refusals
+
+        # One call runs and one waits behind it; both are cancelled. The first commits all the same, and the client
+        # is told of that once. The second never runs.
+        async def count():
+            _, told, content = await outcome(client, "project_list_elements", {})
+            return len(content["result"]["elements"]), told.count("that you cancelled had already begun")
+
+        points = [[float(i % 97), float(i // 97), 0.0] for i in range(1000)]
+        there, _ = await count()
+        calls = [asyncio.create_task(client.call_tool("geo_create_point_set", {"name": n, "points": points})) for n in "ab"]
+        await asyncio.sleep(0.01)
+        for call in calls:
+            call.cancel()
+        ended = await asyncio.gather(*calls, return_exceptions=True)
+        assert all(isinstance(e, asyncio.CancelledError) for e in ended), ended
+        assert await count() == (there + 1, 1)
+        assert await count() == (there + 1, 0)
+        print(f"{mode}: protocol {client.protocol_version}, {len(before)} tools at first, all steps as expected")
 
 
 async def main():
-    server = StdioServerParameters(command=sys.argv[1], args=["mcp", *(sys.argv[2:] or ["--headless", "--server", "inspect"])])
+    with open(sys.argv[1], encoding="utf-8") as f:
+        entry = next(iter(json.load(f)["mcpServers"].values()))
+    args = entry["args"] + ["--server", "inspect"]
+    server = StdioServerParameters(command=entry["command"], args=args, env=dict(os.environ))
     for mode in ("auto", "legacy"):
-        async with Client(server, mode=mode) as client:
-            tools = [t.name for t in (await client.list_tools()).tools]
-            found = await client.call_tool("tools_search_tools", {"keyword": "project"})
-            assert not found.is_error and found.structured_content["outcome"] == "computed"
-            # The first call is answered by the server itself, this one by the bus.
-            of_bus = {"command": "registry.list_commands@1", "args": {}}
-            listed = await client.call_tool("tools_invoke_readonly", of_bus)
-            assert not listed.is_error and listed.structured_content["outcome"] == "computed", listed
-            print(f"{mode}: protocol {client.protocol_version}, {len(tools)} tools, two calls completed")
+        await session(server, mode)
 
 
 asyncio.run(main())
