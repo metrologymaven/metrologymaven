@@ -84,12 +84,11 @@ pub struct Unjudged {
 impl Unjudged {
     /// To be drawn as what is doubtful: a missing area can be the worst one.
     pub fn note(&self, unit: LengthUnit) -> Result<String, Error> {
-        let ((radius, shown), (farthest, _)) = (length(self.radius_m, unit)?, length(self.farthest_m, unit)?);
-        let (points, unit) = (if self.count == 1 { "point" } else { "points" }, shown.symbol());
-        Ok(format!(
-            "{} {points} further than {radius} {unit} from the nominal, up to {farthest} {unit}, not judged",
-            grouped(self.count)
-        ))
+        let (radius, shown) = length(self.radius_m, unit)?;
+        let radius = if radius.contains('.') { radius.trim_end_matches('0').trim_end_matches('.') } else { &radius };
+        let points = if self.count == 1 { "point" } else { "points" };
+        // Short, so that it fits a small picture too: the largest distance is in the manifest.
+        Ok(format!("{} {points} over {radius} {} away, not judged", grouped(self.count), shown.symbol()))
     }
 }
 
@@ -153,7 +152,7 @@ impl Facts {
         // What was not judged is not counted among the good ones.
         let judged = self.total.saturating_sub(self.no_data);
         let judged = |n: u64| match self.unjudged {
-            Some(_) => format!("{} of {} judged points", grouped(n), grouped(judged)),
+            Some(_) => format!("{} of {} judged", grouped(n), grouped(judged)),
             None => of(n),
         };
         let mut out = vec![match self.outside {
@@ -161,14 +160,21 @@ impl Facts {
             Some(n) => format!("Beyond the limits: {}, no decision", judged(n)),
             None => format!("{} beyond the scale", judged(self.beyond)),
         }];
-        if no_data && self.no_data > 0 {
+        // The note says it when that is why none of them has a value.
+        let said = self.unjudged.is_some_and(|u| u.count == self.no_data);
+        if no_data && self.no_data > 0 && !said {
             out.push(format!("{} without a value", of(self.no_data)));
         }
         out.push(match self.largest {
             Some(metres) => {
                 let (text, unit) = length(metres, unit)?;
-                let judged = if self.unjudged.is_some() { "judged " } else { "" };
-                format!("Largest {judged}deviation {text} {}", unit.symbol())
+                // Below the title of a legend, "Deviation", the word is not needed again.
+                let what = match (self.unjudged, no_data) {
+                    (None, _) => "Largest deviation",
+                    (Some(_), true) => "Largest judged deviation",
+                    (Some(_), false) => "Largest judged:",
+                };
+                format!("{what} {text} {}", unit.symbol())
             }
             None => "No point has a value".to_owned(),
         });

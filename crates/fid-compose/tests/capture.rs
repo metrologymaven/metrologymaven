@@ -744,7 +744,9 @@ fn a_field_of_another_stage_is_not_drawn() {
     }
     assert_eq!(journal_headers(&dir).len(), before);
     // A picture of the whole project is still made, and says it.
-    assert!(notes(&base, &[]).contains(&"data changed since the comparison".to_owned()));
+    // Two elements with five doubts take more room than 320 by 240 pixels have.
+    let large = [("width", n(640.)), ("height", n(480.))];
+    assert!(notes(&base, &large).contains(&"data changed since the comparison".to_owned()));
     go(0);
     assert_eq!(fields.each_ref().map(|f| notes(&base, &[("field", text(f))])), said);
     std::fs::remove_dir_all(base).unwrap();
@@ -794,7 +796,7 @@ fn points_that_were_not_judged_are_told_of() {
     corner(&base.join("in/scan.3mf"), 21, |x, _| if x > 0.0301 { 0.0004 } else { 0. }, [0.; 3]);
     let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
     let field = field_in(&base, (&scan, &nominal), "none", 0.0002).0;
-    let far = "105 points further than 0.2000 mm from the nominal, up to 0.4000 mm, not judged".to_owned();
+    let far = "105 points over 0.2 mm away, not judged".to_owned();
     assert!(notes(&base, &[("field", text(&field))]).contains(&far));
     assert!(notes(&base, &[]).contains(&far));
     for (field, legend) in [(Some(field.as_str()), true), (Some(field.as_str()), false), (None, false)] {
@@ -811,7 +813,7 @@ fn points_that_were_not_judged_are_told_of() {
         if !legend {
             let facts = words(find(&m, "facts").unwrap());
             assert!(facts.iter().any(|f| f.starts_with("Largest judged deviation 0.0000")), "{facts:?}");
-            assert!(facts.contains(&"0 of 546 judged points beyond the scale".to_owned()), "{facts:?}");
+            assert!(facts.contains(&"0 of 546 judged beyond the scale".to_owned()), "{facts:?}");
         }
         let far = find(
             find(&m, "maps").and_then(|m| if let V::Arr(a) = m { a.first() } else { None }).unwrap(),
