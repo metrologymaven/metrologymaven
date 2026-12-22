@@ -202,6 +202,9 @@ impl Interactive {
             let snapshot = host.snapshot(state, ctx.cancel())?;
             colours = colour::of(&snapshot, ctx)?;
             colours.nominal = self.nominal.of(&snapshot, &colours.fields);
+            for field in &mut colours.fields {
+                field.unsigned_edge = self.nominal.has_unsigned_edge(&snapshot, field);
+            }
             colours.made = colour::made(&snapshot.project);
             colour::follow(&mut colours.made, &crate::scan::alignment_records(state), || {
                 self.poses.states(state, ctx)

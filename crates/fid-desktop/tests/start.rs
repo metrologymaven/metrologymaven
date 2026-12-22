@@ -129,6 +129,25 @@ fn a_new_project_is_made_opened_and_offered_again() {
     assert!(said.starts_with("There is already something with the name Flange 12 in work."), "{said}");
 }
 
+/// The space bar presses the button that has the keys, and does not write over the name.
+#[test]
+fn space_on_a_button_keeps_the_name() {
+    let base = Project::new("start-space");
+    let mut session = start(&base.0);
+    seen(&mut session, "start-space");
+    typed(&mut session, "Flange 12");
+    for _ in 0..20 {
+        session.key(Key::Tab, Mods::default());
+        if session.focused_widget() == Some("viz.start/create") {
+            break;
+        }
+    }
+    assert_eq!(session.focused_widget(), Some("viz.start/create"));
+    typed(&mut session, " ");
+    drop(session.open_chosen().expect("the new project"));
+    assert!(base.0.join("Flange 12").is_dir());
+}
+
 #[test]
 fn a_file_to_import_leads_to_the_list_of_files() {
     let base = Project::new("start-import");

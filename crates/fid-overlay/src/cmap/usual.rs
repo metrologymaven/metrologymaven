@@ -19,8 +19,8 @@ pub const LARGEST_M: f64 = 1000.;
 /// large as 99 of 100 of them. A few points far off do not take the colours from the rest.
 pub fn limit_for(values: &[f64]) -> f64 {
     let mut off: Vec<f64> = values.iter().filter(|v| v.is_finite()).map(|v| v.abs()).collect();
-    let Some(last) = off.len().checked_sub(1) else { return NONE_M };
-    let at = last * WITHIN / 100;
+    // The number of values that the scale holds: of a few all.
+    let Some(at) = (off.len() * WITHIN).div_ceil(100).checked_sub(1) else { return NONE_M };
     let usual = *off.select_nth_unstable_by(at, f64::total_cmp).1;
     // Written out, so that every system finds the same step.
     [-6, -5, -4, -3, -2, -1, 0, 1, 2]
@@ -74,6 +74,8 @@ mod tests {
         {
             assert_eq!(limit_for(&many(off)), limit, "{off}");
         }
+        // Of a few values all are held.
+        assert_eq!(limit_for(&[1e-5, 1e-5, 1e-5, 3e-4]), 5e-4);
         // One stray point of a thousand changes nothing, and one without a value neither.
         let mut values = many(0.00018);
         values[0] = -0.9;

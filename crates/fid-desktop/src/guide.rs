@@ -4,7 +4,7 @@
 use fid_canon::CValue;
 use fid_shell::{DisplayUnitPrefs, FormChoice, FormFieldSpec, FormHelp, PaletteGuide};
 use fid_types::CommandId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Whole areas for whoever develops or operates the program.
 const AREAS: &[&str] =
@@ -81,6 +81,8 @@ pub(crate) struct Fitted {
     pub id: String,
     pub measured: Option<String>,
     pub reference: Option<String>,
+    /// What was moved, and all that was made from the same scan.
+    pub kin: BTreeSet<String>,
 }
 
 /// Whether a parameter of a command takes an element of this type. The registry has no type for it.
@@ -135,6 +137,9 @@ pub(crate) fn entries(command: &CommandId, units: &DisplayUnitPrefs) -> Vec<(&'s
     [("max_distance", distance), ("max_angle", angle)].into_iter().filter_map(|(n, v)| Some((n, v?))).collect()
 }
 
+/// What the form says below the choice of a fit.
+pub(crate) const FIT_HINT: &str = "Where the scan is put before the distances are taken";
+
 /// Parameters that name one of the elements.
 const ELEMENTS: &[&str] =
     &["mesh", "cloud", "field", "measured", "actual", "reference", "nominal", "alignment", "parent"];
@@ -146,7 +151,7 @@ pub(crate) fn help(
     command: &CommandId,
     fields: &[FormFieldSpec],
     elements: &[Offered],
-    fits: &[Fitted],
+    fits_made: &[Fitted],
     args: &BTreeMap<String, CValue>,
 ) -> (FormHelp, BTreeMap<String, String>) {
     let (mut help, mut filled) = (FormHelp::default(), BTreeMap::new());
@@ -171,18 +176,35 @@ pub(crate) fn help(
         chosen.next().filter(|_| chosen.next().is_none()).map(|e| e.id.as_str())
     };
     if compares && !args.contains_key("alignment") {
-        let fits = || fits.iter().rev().filter(|f| f.measured.is_some() && f.reference.is_some());
+        let fits = || fits_made.iter().rev().filter(|f| f.measured.is_some() && f.reference.is_some());
         let agrees = |f: &&Fitted| {
-            given_as("actual").is_none_or(|id| f.measured.as_deref() == Some(id))
+            given_as("actual").is_none_or(|id| f.kin.contains(id))
                 && given_as(target).is_none_or(|id| f.reference.as_deref() == Some(id))
         };
-        let of_selected =
-            only_selected().and_then(|id| fits().filter(agrees).find(|f| f.measured.as_deref() == Some(id)));
-        if let Some(f) = of_selected.or_else(|| fits().find(agrees)) {
+        // The selected part is the scan that is meant, or its target; another scan is never put in its place.
+        let selected = only_selected();
+        let of_selected = |id: &str| {
+            let moved = fits().filter(agrees).find(|f| f.kin.contains(id));
+            moved.or_else(|| fits().filter(agrees).find(|f| f.reference.as_deref() == Some(id)))
+        };
+        let fit = match selected {
+            Some(id) => of_selected(id),
+            None => fits().find(agrees),
+        };
+        // A fit from points names no parts. As the last one made it is meant, and the form asks for the parts.
+        let nameless = fits_made.last().filter(|f| f.measured.is_none() || f.reference.is_none());
+        let nameless = nameless.filter(|_| given_as("actual").is_none() && given_as(target).is_none());
+        if let Some(f) = nameless {
+            filled.insert("alignment".into(), f.id.clone());
+        } else if let Some(f) = fit {
+            let scan = given_as("actual").or(selected).filter(|id| f.kin.contains(*id)).map(str::to_string);
             filled.extend(
-                [("actual".to_string(), f.measured.clone()), (target.to_string(), f.reference.clone())]
-                    .into_iter()
-                    .filter_map(|(name, id)| Some((name, id?))),
+                [
+                    ("actual".to_string(), scan.or_else(|| f.measured.clone())),
+                    (target.to_string(), f.reference.clone()),
+                ]
+                .into_iter()
+                .filter_map(|(name, id)| Some((name, id?))),
             );
             filled.insert("alignment".into(), f.id.clone());
         } else {
@@ -236,7 +258,7 @@ pub(crate) fn help(
         filled.insert("method".into(), "shortest".into());
         help.given.extend(["method".to_string(), "max_angle".to_string()]);
         help.order = ["actual", target, "alignment", "max_distance"].map(String::from).into();
-        help.hints.insert("alignment".into(), "Where the scan is put before the distances are taken".into());
+        help.hints.insert("alignment".into(), FIT_HINT.into());
         help.hints.insert("max_distance".into(), "A point that is further away from its target is not judged".into());
     }
     if command.name() == "align.run_bestfit" {

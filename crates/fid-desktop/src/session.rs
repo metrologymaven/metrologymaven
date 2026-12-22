@@ -117,6 +117,10 @@ struct Key3d {
     /// Those that were not judged because nothing of the target was found near them, and how far was looked, as
     /// text.
     not_judged: Option<(u64, String)>,
+    /// What it was compared with has an edge, where no value has a sign.
+    unsigned_edge: bool,
+    /// Another part on show has another scale.
+    other_scale: bool,
     /// The field colours a surface, not points.
     surface: bool,
     /// Lines of the nominal shape are drawn on it.
@@ -160,7 +164,7 @@ fn shapes(scene: &Scene) -> Vec<(Uuid, usize)> {
     meshes.chain(scene.points.iter().map(|(id, points)| (*id, points.len()))).collect()
 }
 
-/// The size of the view with its scale, and the fields that have a key.
+/// The size of the view with its scale, and for each key its field and what makes it long.
 type KeyRoom = (Option<([u32; 2], u32)>, Vec<String>);
 
 /// A search for a direction from which a place can be seen.
@@ -276,6 +280,11 @@ struct ViewportText {
     small: MessageId,
     /// What plus and minus mean, against a target and against another scan.
     sign: [MessageId; 2],
+    /// Where the sign says nothing, against a target and against another scan.
+    unsigned: [MessageId; 2],
+    /// The other keys have other scales, and what a key without room leaves out.
+    other_scale: MessageId,
+    more: MessageId,
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
     searching: MessageId,
@@ -1017,6 +1026,8 @@ impl Session {
                     rows,
                     no_data: f.no_data,
                     not_judged: (f.no_match > 0).then(|| (f.no_match, f.text(f.search_m).unwrap_or_default())),
+                    unsigned_edge: f.unsigned_edge,
+                    other_scale: false,
                     surface,
                     against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
@@ -1029,6 +1040,13 @@ impl Session {
                 });
             }
         }
+        // One colour then means two things in one picture.
+        let edges = |k: &Key3d| k.rows.iter().map(|r| (r.from.clone(), r.to.clone())).collect::<Vec<_>>();
+        let differ = keys.windows(2).any(|two| match two {
+            [a, b] => (a.unit, edges(a)) != (b.unit, edges(b)),
+            _ => false,
+        });
+        keys.iter_mut().for_each(|k| k.other_scale = differ);
         // A ring stays only on a place that a key still names.
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
         self.mark = self.mark.filter(named);
@@ -1658,7 +1676,11 @@ impl Session {
         let mut frame = self.paint_once(fonts, size, scale)?;
         // A key that hides much of the part, or does not fit, says less.
         let room = frame.viewports.first().map(|v| (pixels(v.rect), scale.to_bits()));
-        let keys = lock(&self.chrome).keys.iter().map(|k| k.field.clone()).collect::<Vec<_>>();
+        let said = |k: &Key3d| {
+            let notes = [k.not_judged.is_some(), k.unsigned_edge, k.other_scale, k.outdated, k.doubtful];
+            format!("{} {} {} {notes:?}", k.field, k.rows.len(), k.scan)
+        };
+        let keys = lock(&self.chrome).keys.iter().map(said).collect::<Vec<_>>();
         if self.key_room.as_ref() != Some(&(room, keys.clone())) {
             self.key_room = Some((room, keys));
             if std::mem::replace(&mut lock(&self.chrome).key_level, 0) != 0 {
@@ -1842,6 +1864,9 @@ impl Session {
                 };
                 lines.push(("tolerance", limits));
                 let count = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
+                if f.unsigned_edge {
+                    lines.push(("sign", say("desktop.key.unsigned_target", &Args::new())));
+                }
                 let args =
                     Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
                 lines.push(("missing", say("desktop.details.missing_of", &args)));
@@ -2646,7 +2671,8 @@ impl Session {
             (Some(i), true) => (i + order.len() - 1) % order.len(),
         };
         self.focus = order.get(next).map(|w| (*w).clone());
-        self.whole = true;
+        // On a button nothing is marked, also where a field takes what is typed from anywhere.
+        self.whole = self.text_field().is_some() && self.text_field().as_deref() == self.focused_widget();
         self.follow_focus = true;
     }
     /// Does what a press on the focused widget does.
@@ -2915,6 +2941,9 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         nominal: msg("desktop.key.nominal")?,
         small: msg("desktop.key.small")?,
         sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
+        unsigned: [msg("desktop.key.unsigned_target")?, msg("desktop.key.unsigned_scan")?],
+        other_scale: msg("desktop.key.other_scale")?,
+        more: msg("desktop.key.more")?,
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
         doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
@@ -3031,8 +3060,8 @@ fn short(name: &str) -> String {
 }
 
 /// How much of the keys is on show: everything; no notes and counts; of the bands only the ends and the middle;
-/// and nothing but these.
-const KEY_LEVELS: u8 = 4;
+/// short names; nothing but these bands, and a word where the rest is; and without that word.
+const KEY_LEVELS: u8 = 6;
 
 fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
@@ -3041,6 +3070,11 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
     let title = if level < 3 { title } else { small };
     let title =
         ui.message(title, &Args::new().with_text("scan", &scan).with_text("name", &name).with_text("unit", key.unit));
+    // In the title, where it takes no line from the other key.
+    let title = match key.other_scale {
+        true => ui.message(&text.other_scale, &Args::new().with_text("title", title.as_str())),
+        false => title,
+    };
     let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
     ui.ax_list(id, title, "legend", |ui| {
         let line = |ui: &mut PanelUi, name: &str, label| {
@@ -3091,14 +3125,19 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             }
         }
         // Shown at zero too, where there is room: it says that every point has a value.
-        let all_not_judged = key.not_judged.as_ref().is_some_and(|(count, _)| *count == key.no_data);
-        if !all_not_judged && (level == 0 || key.no_data > 0) {
-            let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
+        let not_judged = key.not_judged.as_ref().map_or(0, |(count, _)| *count);
+        let others = key.no_data.saturating_sub(not_judged);
+        if others > 0 || (level == 0 && not_judged == 0) {
+            let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(others)));
             line(ui, &format!("{id}_no_data"), label);
         }
         // Which side is which. On the key itself, because the wrong way round looks as good.
-        if level < 3 {
-            line(ui, &format!("{id}_sign"), ui.message(&text.sign[usize::from(!key.against_target)], &Args::new()));
+        if level < 4 {
+            let of = usize::from(!key.against_target);
+            line(ui, &format!("{id}_sign"), ui.message(&text.sign[of], &Args::new()));
+            if key.unsigned_edge {
+                line(ui, &format!("{id}_unsigned"), ui.message(&text.unsigned[of], &Args::new()));
+            }
         }
         // Without limits no colour says that the part is good.
         let label = match &key.limits {
@@ -3108,7 +3147,7 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
                 ui.message(&text.limits[1], &Args::new().with_text("lower", or(lower)).with_text("upper", or(upper)))
             }
         };
-        if level < 3 || key.limits.is_some() {
+        if level < 4 || key.limits.is_some() {
             line(ui, &format!("{id}_limits"), label);
         }
         if let Some([count, all]) = key.outside {
@@ -3122,11 +3161,14 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level:
             line(ui, &format!("{id}_nominal"), ui.message(&text.nominal, &Args::new()));
         }
         // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
-        let extremes = key.extremes.iter().filter(|_| level < 3);
+        let extremes = key.extremes.iter().filter(|_| level < 4);
         let named = if key.not_judged.is_some() { &text.judged[..] } else { &text.worst[1..] };
         for (((value, _), name), message) in extremes.zip(EXTREMES).zip(named) {
             let label = ui.message(message, &Args::new().with_text("value", value));
             ui.button(&format!("{id}{name}"), label, None, "enabled");
+        }
+        if level == 4 {
+            line(ui, &format!("{id}_more"), ui.message(&text.more, &Args::new()));
         }
     });
 }
@@ -3180,6 +3222,8 @@ mod tests {
             rows: Vec::new(),
             no_data: 0,
             not_judged: None,
+            unsigned_edge: false,
+            other_scale: false,
             surface: true,
             against_target: true,
             nominal: false,

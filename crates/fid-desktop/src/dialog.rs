@@ -25,6 +25,8 @@ pub const PALETTE: &str = fid_shell::PALETTE_PANEL_ID;
 pub const FORM: &str = "viz.palette.form";
 /// Commands that the palette shows at once.
 const PALETTE_ROWS: usize = 12;
+const NAMELESS_FIT: &str = "Check: this fit does not say which parts it was made for.";
+const OTHER_FIT: &str = "Check: this fit was made for other parts than these.";
 const SAME: &str = "Check: the scan and its target are the same element here.";
 
 /// What a dialog asks the session to do.
@@ -383,6 +385,18 @@ impl Dialogs {
             }
             .to_string()
         };
+        let fit = chosen("alignment").and_then(|id| self.fits.iter().find(|f| f.id == id));
+        let is_of = |f: &Fitted| {
+            is_scan.as_ref().is_none_or(|id| f.kin.contains(id)) && (is_target.is_none() || f.reference == is_target)
+        };
+        let said = match fit {
+            Some(f) if f.measured.is_none() || f.reference.is_none() => NAMELESS_FIT,
+            Some(f) if !is_of(f) => OTHER_FIT,
+            _ => crate::guide::FIT_HINT,
+        };
+        if !form.choices("alignment").is_empty() {
+            form.set_hint("alignment", Some(said.into()));
+        }
         form.set_hint(
             scan,
             Some(hint(

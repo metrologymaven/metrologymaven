@@ -507,7 +507,7 @@ fn points_that_are_not_judged_are_said() {
         let whole = if scale < 2. { ": no matching surface within 0.1000 mm" } else { "" };
         assert!(line.ends_with(&format!(" points not judged{whole}")), "{line}");
         assert!(line.split(' ').next().unwrap().parse::<u32>().unwrap() > 5, "{line}");
-        assert!(said("viz.details/not_judged").contains("larger search distance"));
+        assert!(said("viz.details/not_judged").contains("larger distance or angle"));
         if scale < 2. {
             assert!(said("viz.viewport/key_highest").starts_with("Highest judged 0.0"));
         }

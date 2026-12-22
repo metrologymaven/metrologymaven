@@ -591,7 +591,9 @@ fn every_coloured_scan_has_its_own_key() {
     };
     let of = |scan: &str, range: &str| (format!("{scan}: Deviation from Nominal (mm)"), range.to_string());
     let (left, right) = (of("Left", "-0.1000 to 0.1000"), of("Right", "-0.3000 to 0.3000"));
-    assert_eq!(keys(&mut session, "two-keys"), [left.clone(), right.clone()]);
+    // Two scales in one picture: the titles say so.
+    let own = |(title, range): &(String, String)| (format!("{title}, own scale"), range.clone());
+    assert_eq!(keys(&mut session, "two-keys"), [own(&left), own(&right)]);
     // Without its key a colour can be misread, so a small view says that one is missing.
     let small = still(&mut session, &mut View3d::cpu(), [620, 330]);
     let ax = session.ax_tree(&small.frame).unwrap();
@@ -603,7 +605,7 @@ fn every_coloured_scan_has_its_own_key() {
     // Undo takes back showing, hiding and the second map, one after the other. Without its map the second scan has
     // the usual scale, to 2 mm here.
     let usual = of("Right", "-1.5000 to -1.0000");
-    for want in [vec![left.clone()], vec![left.clone(), right.clone()], vec![usual.clone(), left.clone()]] {
+    for want in [vec![left.clone()], vec![own(&left), own(&right)], vec![own(&usual), own(&left)]] {
         session.submit("journal.undo@1", obj(&[])).unwrap();
         assert_eq!(keys(&mut session, "two-keys-undone"), want);
     }
@@ -611,7 +613,7 @@ fn every_coloured_scan_has_its_own_key() {
     let again = compare(&mut session, &first, 0.0015);
     map(&mut session, &again, "0.0002");
     let shown = keys(&mut session, "two-keys-again");
-    assert_eq!((shown.len(), &shown[0]), (2, &usual));
+    assert_eq!((shown.len(), &shown[0]), (2, &own(&usual)));
     assert_eq!(shown[1].1, "-0.2000 to 0.2000");
     assert!(shown[1].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
 }

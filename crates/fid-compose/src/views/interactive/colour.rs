@@ -29,10 +29,14 @@ pub struct MappedField {
     pub bands: Vec<KeyBand>,
     /// Samples without a deviation.
     pub no_data: u64,
-    /// Those of them that were looked for and found nothing of the nominal, within `search_m`. They can be the worst
-    /// of the part.
+    /// Those of them for which no place of the nominal was taken: nothing lies within `search_m`, or what does faces
+    /// another way than the angle of the comparison allows, or has no side there. The field does not say which. They
+    /// can be the worst of the part.
     pub no_match: u64,
     pub search_m: f64,
+    /// The distances have no sign at the edge of what it was compared with, because that is an open surface: every
+    /// value there is positive.
+    pub unsigned_edge: bool,
     /// All samples, with and without a deviation.
     pub samples: u64,
     /// The tolerance limits that the colours show.
@@ -267,6 +271,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
             no_data: shading.no_data,
             no_match: field.statuses().iter().filter(|s| **s == DevStatus::NoMatch).count() as u64,
             search_m: field.provenance().max_distance_m,
+            unsigned_edge: false,
             samples,
             limits: shading.limits,
             outside,

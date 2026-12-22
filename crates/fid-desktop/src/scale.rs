@@ -52,6 +52,7 @@ fn metres(v: &CValue) -> Option<f64> {
         "cm" => 1e-2,
         "mm" => 1e-3,
         "um" | "µm" => 1e-6,
+        "nm" => 1e-9,
         "in" => 0.0254,
         "ft" => 0.3048,
         _ => return None,
@@ -65,7 +66,13 @@ pub(crate) fn parameters(form: &CValue) -> Option<CValue> {
     let (Some(field), Some(limit), Some(CValue::Num(steps))) = (o.get("field"), o.get("limit"), o.get("steps")) else {
         return None;
     };
-    let scale = symmetric(metres(limit)?, *steps as usize, LengthUnit::Mm)?;
+    // The key then has the unit that the limit was written in, where the formatter knows it.
+    let unit = match limit {
+        CValue::Obj(o) if o.get("unit") == Some(&text("in")) => LengthUnit::In,
+        CValue::Obj(o) if [text("um"), text("µm")].iter().any(|u| o.get("unit") == Some(u)) => LengthUnit::Um,
+        _ => LengthUnit::Mm,
+    };
+    let scale = symmetric(metres(limit)?, *steps as usize, unit)?;
     Some(obj([("field", field.clone()), ("spec", scale.to_value())]))
 }
 
@@ -101,6 +108,13 @@ mod tests {
         let CValue::Obj(spec) = &made["spec"] else { panic!() };
         let edges = ["-0.0003", "-0.00015", "0.00015", "0.0003"].map(text).to_vec();
         assert_eq!(spec["edges_m"], CValue::Arr(edges));
+        for (unit, shown) in [("in", "in"), ("cm", "mm"), ("nm", "mm")] {
+            let limit = obj([("value", text("4000")), ("unit", text(unit))]);
+            let form = obj([("field", text("f")), ("limit", limit), ("steps", CValue::Num(5.))]);
+            let Some(CValue::Obj(made)) = parameters(&form) else { panic!("{unit}") };
+            let CValue::Obj(spec) = &made["spec"] else { panic!() };
+            assert_eq!(spec["display_unit"], text(shown));
+        }
         assert!(parameters(&form("0", 5.)).is_none() && parameters(&form("1", 6.)).is_none());
     }
 }

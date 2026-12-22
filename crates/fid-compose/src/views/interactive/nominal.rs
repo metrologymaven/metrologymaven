@@ -5,6 +5,7 @@ use super::*;
 use crate::scan::Snapshot;
 use fid_geo_frame::{Rigid, Transform};
 use fid_render::shade::transition::transitions;
+use fid_scan_cmp::Method;
 use fid_types::Digest;
 use fid_view::draw::{sub, unit, NominalLine, NominalLines, Point};
 
@@ -20,7 +21,11 @@ type Lines = Arc<Vec<NominalLine>>;
 /// The lines of the shapes that were drawn before, by the digest of the shape and in its own frame, the
 /// newest last. Finding them takes longer than drawing.
 #[derive(Default)]
-pub(super) struct Found(Mutex<Vec<(Digest, Lines)>>);
+pub(super) struct Found {
+    lines: Mutex<Vec<(Digest, Lines)>>,
+    /// Whether a shape is an open surface.
+    open: Mutex<Vec<(Digest, bool)>>,
+}
 
 /// The lines of a shape, or the shape to find them in.
 enum Source {
@@ -94,8 +99,44 @@ impl Found {
         })
     }
 
+    /// Whether the distances of a comparison have no sign at the edge of what was compared with: the shortest
+    /// distance to an open surface is the only one without.
+    pub fn has_unsigned_edge(&self, snapshot: &Snapshot, f: &MappedField) -> bool {
+        let project = &snapshot.project;
+        let Some(Element::Field { field, .. }) = project.elements.get(&f.field) else { return false };
+        let made_with = field.provenance();
+        if made_with.method != Method::Shortest {
+            return false;
+        }
+        // Some of the faces of a closed body are open too.
+        if made_with.nominal_selection.is_some() {
+            return true;
+        }
+        let digest = made_with.nominal_digest;
+        let known = || self.open.lock().ok()?.iter().find(|(d, _)| *d == digest).map(|(_, open)| *open);
+        if let Some(open) = known() {
+            return open;
+        }
+        let entry = project.journal.iter().rfind(|e| e.outputs.iter().any(|(out, _)| *out == f.field));
+        let inputs = entry.iter().flat_map(|e| &e.inputs).filter(|(id, d)| *id != f.element && *d == digest);
+        let shape = inputs.filter_map(|(id, _)| project.elements.get(id)).next();
+        let open = match shape {
+            Some(Element::Mesh(mesh)) => is_open(mesh),
+            Some(Element::DerivedMesh(mesh)) => is_open(mesh.mesh()),
+            Some(Element::Cad { body, .. }) => body.shells().iter().any(|s| !s.closed()),
+            _ => return false,
+        };
+        if let Ok(mut all) = self.open.lock() {
+            if all.len() >= KEPT {
+                all.remove(0);
+            }
+            all.push((digest, open));
+        }
+        open
+    }
+
     fn known(&self, digest: &Digest) -> Option<Lines> {
-        self.0.lock().ok()?.iter().find(|(d, _)| d == digest).map(|(_, lines)| Arc::clone(lines))
+        self.lines.lock().ok()?.iter().find(|(d, _)| d == digest).map(|(_, lines)| Arc::clone(lines))
     }
 
     /// The lines of a nominal shape on what was compared with it; none when it has none.
@@ -104,7 +145,7 @@ impl Found {
             Source::Known(lines) => Arc::clone(lines),
             Source::In(mesh) => {
                 let lines = Arc::new(lines_of(mesh, ctx)?);
-                if let Ok(mut all) = self.0.lock() {
+                if let Ok(mut all) = self.lines.lock() {
                     if all.len() >= KEPT {
                         all.remove(0);
                     }
@@ -150,6 +191,21 @@ fn to_nominal(snapshot: &Snapshot, id: &str, digest: &Digest) -> Option<Transfor
     let alignment = snapshot.project.elements.get(&Uuid::parse(id).ok()?)?;
     let Element::Alignment { pose, .. } = alignment else { return None };
     (alignment.digest() == *digest).then_some(Transform::Rigid(*pose))
+}
+
+/// Whether an edge of the mesh belongs to one triangle only. By the numbers of the vertices, as the comparison
+/// has it.
+fn is_open(mesh: &fid_geo_types::Mesh) -> bool {
+    let mut once = std::collections::HashSet::new();
+    for [a, b, c] in mesh.triangles() {
+        for (a, b) in [(a, b), (b, c), (c, a)] {
+            let edge = (a.min(b), a.max(b));
+            if !once.remove(&edge) {
+                once.insert(edge);
+            }
+        }
+    }
+    !once.is_empty()
 }
 
 fn lines_of(mesh: &fid_geo_types::Mesh, ctx: &HandlerCtx) -> Result<Vec<NominalLine>, HandlerError> {
