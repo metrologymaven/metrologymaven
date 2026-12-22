@@ -186,6 +186,12 @@ pub const QIF_UNC_MAP: &[QifMapRow] = &[
         iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
     },
     QifMapRow {
+        statement_field: "kernel_manifest",
+        qif_native_element: None,
+        extension_element: "fx:UncertaintyStatement/fx:KernelManifest",
+        iso_23952_clause: "ISO 23952:2020 cl. 6.3 (Attributes/UserDataXML)",
+    },
+    QifMapRow {
         statement_field: "selection_rule",
         qif_native_element: None,
         extension_element: "fx:UncertaintyStatement/fx:SelectionRule",
@@ -385,9 +391,11 @@ fn bool_str(b: bool) -> &'static str {
 /// The extension element `fx:UncertaintyStatement` (`unc-qif-stmt@1`) always carries every field
 /// of the statement with IEEE-754 hex scalars. For UEC-0 statements, `native` carries no numeric
 /// uncertainty fields; for UEC-1..3, `native` carries `u_std`, `expanded_u`, `k`, `interval`,
-/// `p` and `unit` where present.
+/// `p` and `unit` where present. A statement with a mark that holds back a release has no native fields either:
+/// a program that does not know the extension would read the numbers without the doubt.
 pub fn to_qif(statement: &UncertaintyStatement) -> UncQifFragment {
-    let native = if statement.class() == EvidenceClass::Uec0 {
+    let doubtful = statement.marks().iter().any(|m| m.blocks_release());
+    let native = if doubtful || statement.class() == EvidenceClass::Uec0 {
         NativeUncFields::default()
     } else {
         NativeUncFields {
@@ -504,6 +512,9 @@ pub fn to_qif(statement: &UncertaintyStatement) -> UncQifFragment {
     }
     if let Some(bias) = statement.bias() {
         push_elem(&mut xml, "fx:Bias", &f64_to_hex(bias));
+    }
+    if let Some(kernel) = statement.kernel_manifest() {
+        push_elem(&mut xml, "fx:KernelManifest", kernel.as_str());
     }
     if let Some(rule) = statement.selection_rule() {
         push_elem(&mut xml, "fx:SelectionRule", rule);
@@ -850,6 +861,7 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
     let mut seen_binding = false;
     let mut seen_marks = false;
     let mut seen_bias = false;
+    let mut seen_kernel = false;
     let mut seen_sel = false;
     let mut seen_est = false;
     let mut seen_prov = false;
@@ -1166,6 +1178,13 @@ fn xml_to_canonical_json(root: &XmlElem) -> Result<Vec<u8>, QifMapError> {
                 }
                 seen_bias = true;
                 members.push(("bias".to_owned(), Json::Str(leaf_text(child)?.to_owned())));
+            }
+            "KernelManifest" => {
+                if seen_kernel {
+                    return Err(QifMapError::MalformedXml("duplicate fx:KernelManifest"));
+                }
+                seen_kernel = true;
+                members.push(("kernel_manifest".to_owned(), Json::Str(leaf_text(child)?.to_owned())));
             }
             "SelectionRule" => {
                 if seen_sel {

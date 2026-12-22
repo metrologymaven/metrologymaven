@@ -18,7 +18,7 @@
 //! variance_share}]`, `lpu_validated_by_mc`, `nonlinearity` `{version, outcome, v1, v2,
 //! ratio, probed_inputs, probed_pairs, cross_terms_truncated, reason}`, `samples_digest`
 //! (`MCM` only, omitted when absent), `binding`, `marks` (wire names, omitted when empty),
-//! `bias` (`MCM` only, omitted when absent), `selection_rule`,
+//! `bias` (`MCM` only, omitted when absent), `kernel_manifest` (omitted when absent), `selection_rule`,
 //! `estimate_convention`, `provenance` `{rule_sets, principal, principal_kind, proposal,
 //! adopted_by, supersedes}`.
 
@@ -134,6 +134,7 @@ pub(crate) fn to_canonical(p: &StatementParts) -> Result<Vec<u8>, StmtError> {
         put(&mut m, "marks", Json::Arr(p.marks.iter().map(|k| s(k.wire())).collect()));
     }
     put_opt(&mut m, "bias", p.bias, hex);
+    put_opt(&mut m, "kernel_manifest", p.kernel_manifest, |d| s(d.as_str()));
     put_opt(&mut m, "selection_rule", p.selection_rule.as_deref(), s);
     put_opt(&mut m, "estimate_convention", p.estimate_convention.as_deref(), s);
     let pv = &p.provenance;
@@ -340,6 +341,7 @@ pub(crate) fn from_json(j: Json) -> Result<StatementParts, StmtError> {
             .collect::<Result<_, _>>()?;
     }
     p.bias = opt(o.take("bias"), |x| f64_of(x, "bias"))?;
+    p.kernel_manifest = opt(o.take("kernel_manifest"), |x| digest_of(x, "kernel_manifest"))?;
     p.selection_rule = opt(o.take("selection_rule"), string)?;
     p.estimate_convention = opt(o.take("estimate_convention"), string)?;
     let mut e = Obj::of(o.need("provenance")?)?;

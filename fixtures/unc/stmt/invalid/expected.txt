@@ -8,6 +8,7 @@ declared_as_uec2.json class_mismatch method
 declared_no_principal.json class_mismatch provenance.principal
 declared_with_binding.json class_mismatch binding
 declared_with_contributors.json class_mismatch contributors
+declared_with_kernel_manifest.json class_mismatch kernel_manifest
 declared_with_lpu_flag.json class_mismatch lpu_validated_by_mc
 dup_source.json invalid_field sources.id
 incomplete_class.json statement_incomplete class
@@ -44,6 +45,7 @@ spec_derived_with_nonlinearity.json class_mismatch nonlinearity
 uec0_with_U.json uec0_has_value expanded
 uec0_with_bias.json uec0_has_value bias
 uec0_with_binding.json uec0_has_value binding
+uec0_with_kernel_manifest.json uec0_has_value kernel_manifest
 uec0_with_marks.json uec0_has_value marks
 uec0_with_method.json uec0_has_value method
 uec0_with_samples_digest.json uec0_has_value samples_digest

@@ -7,8 +7,8 @@ Reads valid canonical statements from fixtures/unc/stmt/valid/ and writes:
 - fixtures/unc/qif/docs/uec2.qif
 - fixtures/unc/qif/docs/uec3.qif
 - fixtures/unc/qif/docs/uec1_mcm_samples.qif (carries fx:SamplesDigest)
-- fixtures/unc/qif/docs/uec1_lpu_marks.qif (carries fx:Binding and fx:Marks)
-- fixtures/unc/qif/docs/uec1_mcm_bias.qif (carries fx:Bias)
+- fixtures/unc/qif/docs/uec1_lpu_marks.qif (carries fx:Binding and fx:Marks, and no native numbers, because a mark holds back a release)
+- fixtures/unc/qif/docs/uec1_mcm_bias.qif (carries fx:Bias and fx:KernelManifest)
 - fixtures/unc/qif/native_only.qif (AC-4)
 - fixtures/unc/qif/conflict.qif (AC-5: native U differs from extension U)
 - fixtures/unc/qif/unsupported_version.qif (AC-6: version unc-qif-stmt@9)
@@ -126,6 +126,8 @@ def stmt_to_fx_xml(stmt: dict, version: str = EXT_VERSION) -> str:
         parts.append("<fx:Marks>" + "".join(elem("fx:Mark", m) for m in stmt["marks"]) + "</fx:Marks>")
     if "bias" in stmt:
         parts.append(elem("fx:Bias", stmt["bias"]))
+    if "kernel_manifest" in stmt:
+        parts.append(elem("fx:KernelManifest", stmt["kernel_manifest"]))
     if "selection_rule" in stmt:
         parts.append(elem("fx:SelectionRule", stmt["selection_rule"]))
     if "estimate_convention" in stmt:
@@ -181,7 +183,7 @@ def wrap_qif_doc(comment: str, native_lines: list[str], fx_xml: str | None) -> s
 
 
 def native_lines_from_stmt(stmt: dict, override_u: float | None = None) -> list[str]:
-    if stmt["class"] == "UEC-0":
+    if stmt["class"] == "UEC-0" or set(stmt.get("marks", [])) - {"reaches_below_zero"}:
         return []
     lines: list[str] = []
     if "unit" in stmt:
@@ -255,7 +257,7 @@ def validate_xsd_and_docs(files: dict[Path, bytes]) -> bool:
     expected_order = [
         "Class", "Uec0Reason", "Method", "Unit", "UStd", "Expanded", "Interval",
         "Model", "Sources", "Contributors", "LpuValidatedByMc", "Nonlinearity",
-        "SamplesDigest", "Binding", "Marks", "Bias", "SelectionRule", "EstimateConvention", "Provenance",
+        "SamplesDigest", "Binding", "Marks", "Bias", "KernelManifest", "SelectionRule", "EstimateConvention", "Provenance",
     ]
     xs_ns = "{http://www.w3.org/2001/XMLSchema}"
     seq_elems = xsd_root.findall(

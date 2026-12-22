@@ -130,6 +130,9 @@ fn ac3_qif_docs_per_class_roundtrip_and_match_to_qif() {
         assert_eq!(frag.ext_xml, to_qif(&expected).ext_xml, "extension XML in {qif_rel} must match to_qif");
         let imported = from_qif(&frag).unwrap_or_else(|e| panic!("from_qif {qif_rel}: {e}"));
         assert_eq!(imported.digest(), expected.digest());
+        // A program that does not know the extension gets no number without the doubt about it.
+        let doubtful = expected.marks().iter().any(|m| m.blocks_release());
+        assert_eq!(frag.native.has_numeric(), !doubtful && expected.uec0_reason().is_none(), "{qif_rel}");
     }
 }
 
@@ -217,5 +220,5 @@ fn ac6_unsupported_version_and_bounds() {
     assert_eq!(ALGORITHM_ID, "unc.uec.qif_map@1.0.0");
     assert_eq!(EXTENSION_VERSION, "unc-qif-stmt@1");
     assert_eq!(MAP_ID, "qif-unc-map@1");
-    assert_eq!(QIF_UNC_MAP.len(), 23);
+    assert_eq!(QIF_UNC_MAP.len(), 24);
 }
