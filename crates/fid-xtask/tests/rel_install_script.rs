@@ -262,6 +262,39 @@ fn stop_everywhere(installed: bool, mode: &str) {
     assert!(undone > 20, "{undone} of {n} steps");
 }
 
+/// The new version of a file may differ in its rights alone; undoing brings the old ones back.
+#[test]
+fn undoing_brings_the_old_rights_back() {
+    let t = Case::new("rights");
+    let shipped = t.dir.join("archive/payload/docs/VERIFY.md");
+    let placed = t.app().join("report/docs/VERIFY.md");
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&shipped, fs::Permissions::from_mode(0o600)).unwrap();
+    ok(&t.install());
+    assert_eq!(mode(&placed), 0o600);
+    let (list, away) = (t.dir.join("archive/FILES"), t.dir.join("FILES"));
+    let mut changed = 0;
+    for n in 1.. {
+        fs::set_permissions(&shipped, fs::Permissions::from_mode(0o644)).unwrap();
+        let (hit, _) = t.stop(&t.script, "after", n);
+        if !hit {
+            break;
+        }
+        changed += usize::from(mode(&placed) == 0o644);
+        let complete = t.app().join(".new-report/done").exists() || !t.app().join(".new-report/items").exists();
+        fs::rename(&list, &away).unwrap();
+        assert_eq!(t.install().status.code(), Some(1));
+        fs::rename(&away, &list).unwrap();
+        if !complete {
+            assert_eq!(mode(&placed), 0o600, "{n}");
+        }
+        fs::set_permissions(&shipped, fs::Permissions::from_mode(0o600)).unwrap();
+        ok(&t.install());
+    }
+    assert_eq!(mode(&placed), 0o644);
+    assert!(changed > 5, "{changed}");
+}
+
 /// An upgrade that was killed at any step, and then a removal: the files of the user stay.
 #[test]
 fn a_removal_after_a_killed_upgrade_keeps_the_files_of_the_user() {

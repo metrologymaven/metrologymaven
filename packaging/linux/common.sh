@@ -60,13 +60,14 @@ leave() {
     }
 }
 
-# What is at a path: "link <target>", "file <digest>", "other" or "nothing".
+# What is at a path: "link <target>", "file <rights> <digest>", "other" or "nothing".
 what() {
     if [ -L "$1" ]; then
         printf 'link %s\n' "$(readlink -- "$1")"
     elif [ -f "$1" ]; then
+        rights=$(stat -c %a -- "$1") || return 1
         digest=$(sha256sum <"$1") || return 1
-        printf 'file %s\n' "$digest"
+        printf 'file %s %s\n' "$rights" "$digest"
     elif [ -e "$1" ]; then
         echo other
     else
