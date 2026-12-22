@@ -4,7 +4,7 @@ pub mod adapter;
 use crate::{
     element::{id_value, obj, parse_id, transform_value},
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
-    AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
+    Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgeIndex, EdgesSet, ElementState, ElementStates};
@@ -12,6 +12,8 @@ use fid_geo_frame::{AuthoredQuantity, Frame, FrameId, FrameKind, FrameTree, Rigi
 use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::collections::{BTreeMap, BTreeSet};
+/// Registry command ID and journal name of the deletion.
+const DELETE: &str = "align.delete_alignment@1";
 pub(crate) type Fields = BTreeMap<String, V>;
 pub(crate) type R<T> = Result<T, EditError>;
 #[derive(Debug, Clone, PartialEq)]
@@ -106,6 +108,25 @@ pub(crate) fn vector(v: &V) -> R<[f64; 3]> {
 pub struct NamedFrame {
     pub frame: Frame,
     pub source: Option<ElementRef>,
+    /// What was doubtful about the alignments behind it when the last of them was deleted.
+    pub doubt: Doubt,
+}
+/// Why the place of a frame must not be used, or only as a rough one.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Doubt {
+    /// The status of an alignment behind it that is not `ok`.
+    pub status: Option<AlignmentStatus>,
+    pub coarse: bool,
+    pub poor_fit: bool,
+}
+impl Doubt {
+    fn and(self, other: Doubt) -> Doubt {
+        Doubt {
+            status: self.status.or(other.status),
+            coarse: self.coarse || other.coarse,
+            poor_fit: self.poor_fit || other.poor_fit,
+        }
+    }
 }
 #[derive(Clone, Debug)]
 pub struct AlignmentGroup {
@@ -135,6 +156,13 @@ pub struct Workspace {
     pub(crate) journal: Vec<Vec<u8>>,
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
+    pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
+    /// The definition an alignment was recalled from, `{name, digest}`.
+    pub(crate) recalled: BTreeMap<Uuid, V>,
+    /// Alignments that a rough one placed which is deleted since: `coarse` and `poor_fit` only.
+    pub(crate) rough: BTreeMap<Uuid, Doubt>,
+    /// The parent a deletion moved an alignment to. Its place stayed, so that parent has no part in it.
+    pub(crate) lifted: BTreeMap<Uuid, Option<Uuid>>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -145,6 +173,49 @@ impl Workspace {
     }
     pub fn group(&self, key: Uuid) -> Option<&AlignmentGroup> {
         self.groups.get(&key)
+    }
+    /// A frame with all frames and alignments above it and the alignments they were taken from.
+    fn behind(&self, key: Uuid) -> BTreeSet<Uuid> {
+        let (mut next, mut seen) = (vec![key], BTreeSet::new());
+        while let Some(k) = next.pop() {
+            if !seen.insert(k) || self.model.get(&k).is_some() {
+                continue;
+            }
+            next.extend(self.edges.inputs_of(&k).into_iter().flatten().copied());
+            next.extend(self.frame(k).and_then(|f| f.source.as_ref()).map(|s| s.id));
+        }
+        seen
+    }
+    /// What is doubtful about the place of a frame: of every alignment it stands on now, and of those that
+    /// are deleted since.
+    pub fn frame_doubt(&self, key: Uuid) -> Doubt {
+        self.behind(key).into_iter().fold(Doubt::default(), |out, above| out.and(self.own_doubt(above)))
+    }
+    /// What an alignment, or a frame that lost one, adds to the doubt about what stands on it.
+    fn own_doubt(&self, key: Uuid) -> Doubt {
+        let Some(a) = self.model.get(&key) else { return self.frame(key).map_or_else(Doubt::default, |f| f.doubt) };
+        let status = Some(a.status()).filter(|s| *s != AlignmentStatus::Ok);
+        Doubt { status, coarse: self.is_coarse(key), poor_fit: self.is_poor_fit(key) }
+    }
+    /// The elements that the place of `key`, an alignment or a frame, was found from. A parent counts where
+    /// it has a part in the place.
+    pub fn data_behind(&self, key: Uuid) -> Vec<ElementRef> {
+        let mut out: Vec<ElementRef> = Vec::new();
+        for k in self.behind(key).into_iter().flat_map(|k| self.what_places(k)) {
+            let Some(a) = self.model.get(&k) else { continue };
+            out.extend(a.inputs().iter().filter(|r| self.model.get(&r.id).is_none()));
+        }
+        out.sort_by_key(|r| r.id);
+        out.dedup_by_key(|r| r.id);
+        out
+    }
+    /// Registers a result of another domain that was evaluated in `on`, an alignment or a frame: it is a
+    /// dependent then, which a deletion lists and a change marks.
+    pub fn add_result(&mut self, result: Uuid, on: Uuid) -> R<()> {
+        if self.model.get(&on).is_none() && !self.frames.contains_key(&on) {
+            return Ok(());
+        }
+        self.set_edges(result, [on])
     }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
         let f = self.frame(key).ok_or_else(missing)?;
@@ -184,6 +255,18 @@ impl Workspace {
     }
     /// An error, including a failed replay digest comparison, publishes no state.
     pub fn execute(&mut self, command: &str, entity: Option<Uuid>, params: &V) -> R<V> {
+        self.execute_with(command, entity, params, &BTreeSet::new())
+    }
+    /// The alignments that are outdated now.
+    pub fn outdated(&self) -> BTreeSet<Uuid> {
+        self.model.iter().filter(|a| a.status() == AlignmentStatus::Outdated).map(Alignment::id).collect()
+    }
+    /// `align.delete_alignment@1` where the alignments in `outdated` do not stand any more because an input
+    /// changed. No event says that, so this one names those it deletes: what was made from them has to know.
+    pub fn delete_alignment(&mut self, params: &V, outdated: &BTreeSet<Uuid>) -> R<V> {
+        self.execute_with(DELETE, None, params, outdated)
+    }
+    fn execute_with(&mut self, command: &str, entity: Option<Uuid>, params: &V, outdated: &BTreeSet<Uuid>) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let mut stage = self.clone();
         let creating = matches!(command, "align.create_frame@1" | "align.create_group@1");
@@ -198,7 +281,7 @@ impl Workspace {
         let result = match command {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
-            "align.delete_alignment@1" => stage.delete(p)?,
+            DELETE => stage.delete(p, outdated)?,
             crate::SET_PARENT => stage.set_parent(params)?,
             crate::active::SET_ACTIVE => stage.set_active(p)?,
             _ => return Err(invalid()),
@@ -215,8 +298,16 @@ impl Workspace {
     }
     pub fn replay(&mut self, event: &[u8]) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
+        if matches!(string(field(&o, "command")?)?, crate::library::SAVE_ALIGNMENT | crate::library::RECALL_ALIGNMENT) {
+            return self.replay_library(event, &o);
+        }
+        let outdated = match field(&o, "result")? {
+            V::Obj(r) => r.get("outdated").map(ids).transpose()?.unwrap_or_default(),
+            _ => BTreeSet::new(),
+        };
         let mut stage = self.clone();
-        let result = stage.execute(string(field(&o, "command")?)?, optional(o.get("entity"))?, field(&o, "params")?)?;
+        let command = string(field(&o, "command")?)?;
+        let result = stage.execute_with(command, optional(o.get("entity"))?, field(&o, "params")?, &outdated)?;
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
             return Err(EditError::new("replay_mismatch"));
         }
@@ -302,7 +393,7 @@ impl Workspace {
         };
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source });
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
         Ok(obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
@@ -420,13 +511,25 @@ impl Workspace {
         let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
         Ok(commit.map_err(failed)?.result.to_value())
     }
-    fn delete(&mut self, p: &Fields) -> R<V> {
+    fn delete(&mut self, p: &Fields, outdated: &BTreeSet<Uuid>) -> R<V> {
         let key = id(field(p, "alignment")?)?;
         let a = self.model.get(&key).cloned().ok_or_else(missing)?;
         let mode = p.get("mode").map(string).transpose()?.unwrap_or("reject");
         if !matches!(mode, "reject" | "cascade" | "re_parent") {
             return Err(invalid());
         }
+        // What stays has to know afterwards what it was made from.
+        let frames: Vec<_> = self.frames.keys().map(|f| (*f, self.behind(*f))).collect();
+        let doubts: BTreeMap<_, _> = frames
+            .iter()
+            .flat_map(|(_, behind)| behind)
+            .map(|k| {
+                let late = outdated.contains(k).then_some(AlignmentStatus::Outdated);
+                (*k, self.own_doubt(*k).and(Doubt { status: late, ..Doubt::default() }))
+            })
+            .collect();
+        let marks = |ws: &Self, k: Uuid| Doubt { status: None, coarse: ws.is_coarse(k), poor_fit: ws.is_poor_fit(k) };
+        let rough: Vec<_> = self.model.iter().map(|a| (a.id(), marks(self, a.id()))).collect();
         let direct = self.edges.dependents(&key).map_err(graph)?;
         if mode == "reject" && !direct.is_empty() {
             return Err(EditError::with(
@@ -476,6 +579,9 @@ impl Workspace {
                         .map_err(graph)?
                         .with_transform(transform)
                         .map_err(graph)?;
+                    if !self.was_moved(d) {
+                        self.lifted.insert(d, parent.map(|p| p.id));
+                    }
                     self.model.replace_alignment(child).map_err(graph)?;
                     moved.insert(d);
                 } else if let Some(f) = self.frames.get_mut(&d) {
@@ -486,6 +592,11 @@ impl Workspace {
                     self.states.insert(d, ElementState::Outdated);
                 }
                 self.replace_dependency(d, Some(key), parent.filter(|_| moved.contains(&d)).map(|x| x.id))?;
+            }
+            // A moved alignment is outdated, and so is all that was evaluated or placed in it.
+            for d in moved.iter().copied().filter(|d| self.model.get(d).is_some()).collect::<Vec<_>>() {
+                self.states.insert(d, ElementState::Outdated);
+                self.invalidate(d)?;
             }
         }
         for g in &cleared {
@@ -512,6 +623,7 @@ impl Workspace {
                 self.model.remove(&d);
                 self.runs.remove(&d);
                 self.recipes.remove(&d);
+                self.recalled.remove(&d);
                 if self.active == Some(d) {
                     self.active = None;
                 }
@@ -520,8 +632,28 @@ impl Workspace {
                 }
             }
         }
+        // A frame keeps the doubt of what is gone. Of what is still there it asks again each time.
+        for (f, behind) in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                let gone = behind.intersection(&deleted).filter_map(|k| doubts.get(k));
+                frame.doubt = gone.fold(frame.doubt, |all, d| all.and(*d));
+            }
+        }
+        self.rough.retain(|k, _| !deleted.contains(k));
+        self.lifted.retain(|k, _| !deleted.contains(k));
+        for (k, before) in rough {
+            if self.model.get(&k).is_some() && marks(self, k) != before {
+                let kept = self.rough.entry(k).or_default();
+                *kept = kept.and(before);
+            }
+        }
         self.tree()?;
-        Ok(obj([("deleted", list(deleted)), ("cleared", list(cleared)), ("moved", list(moved))]))
+        let late = list(outdated.intersection(&deleted).copied());
+        let mut result = obj([("deleted", list(deleted)), ("cleared", list(cleared)), ("moved", list(moved))]);
+        if let (V::Obj(o), false) = (&mut result, late == V::Arr(Vec::new())) {
+            o.insert("outdated".into(), late);
+        }
+        Ok(result)
     }
 }
 pub fn command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry::DefError> {

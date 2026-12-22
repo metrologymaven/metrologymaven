@@ -148,6 +148,12 @@ fn exact_replay_restore_and_reports_on_demand() {
         restored.restore_run(event).unwrap();
     }
     assert_eq!(replayed.journal(), live.journal());
+    // The same bytes on another platform: written on x86-64, checked on aarch64 too.
+    let written = live.journal().concat();
+    assert_eq!(
+        fid_canon::digest_bytes(&written).to_string(),
+        "sha256:e5f8b2690616588998f1521bf628f1209cb4f1e6e21e4b6d71b8cf913360d0e4"
+    );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
     for a in live.model.iter() {
@@ -227,7 +233,11 @@ fn a_changed_scan_recomputes_its_alignment_in_place() {
 fn the_definitions_are_sorted_and_state_the_stopping_criteria() {
     let defs = runs::command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    assert_eq!(ids.iter().filter(|id| runs::is_run(id)).collect::<Vec<_>>(), runs::COMMANDS.iter().collect::<Vec<_>>());
+    // Every definition is that of a solver command or of one of the four that have no solver of their own.
+    use fid_align::library::{RECALL_ALIGNMENT, SAVE_ALIGNMENT};
+    let others = [fid_align::COMPARE_ALIGNMENTS, fid_align::SET_ACTIVE, RECALL_ALIGNMENT, SAVE_ALIGNMENT];
+    let solvers: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !others.contains(id)).collect();
+    assert_eq!(solvers, runs::COMMANDS);
     let fit = defs.iter().find(|d| d.id == "align.run_bestfit").unwrap();
     let properties = at(&fit.params_schema, "properties");
     for c in fid_align_solve::STOP_CRITERIA_DECL {
@@ -342,5 +352,34 @@ fn a_local_scope_records_the_digests_of_the_scope_resolution() {
         ("reference_set_digest", expected.reference_digest().unwrap()),
     ] {
         assert_eq!(at(record, k), &V::Str(digest.to_string()), "{k}");
+    }
+}
+
+/// Noise on faces along the axes does not turn the part round: the fit gives either sign of a normal whose
+/// first component is noise, and the alignment is the same but for that noise.
+#[test]
+fn the_sign_of_a_fitted_direction_does_not_flip_a_321() {
+    let run = |e: f64, sign: f64| {
+        let mut s = sources([0.0; 3]);
+        let digest = s.points[&key(5)].digest;
+        let plane = |n: P3, p: P3| FittedFeature::Plane { p, n: n.map(|x| x * sign) };
+        for (n, feature) in [
+            (3, plane([e, 0., 1.], [0., 0., 0.25])),
+            (4, plane([e, 1., 0.], [0.1, 0., 0.1])),
+            (6, plane([1., e, 0.], [0., 0.1, 0.1])),
+        ] {
+            s.features.insert(key(n), Feature { digest, feature, extent: None });
+        }
+        let p = format!(r#"{{"primary":"{}","secondary":"{}","tertiary":"{}"}}"#, key(3), key(4), key(5));
+        let mut w = Workspace::default();
+        w.run_solver(RUN_321, Some(key(7)), &json(&p), &s, ACTOR).unwrap();
+        *w.model.get(&key(7)).unwrap().transform()
+    };
+    let exact = run(0.0, 1.0);
+    for t in [run(1e-9, 1.0), run(-1e-9, 1.0), run(1e-9, -1.0), run(-1e-9, -1.0)] {
+        for p in BOX {
+            let (a, b) = (exact.apply_point(&p).unwrap(), t.apply_point(&p).unwrap());
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1e-8), "{a:?} {b:?}");
+        }
     }
 }

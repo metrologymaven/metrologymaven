@@ -6,8 +6,9 @@
 //! made of them, never change under one ID, so their digest is only checked.
 
 use super::{text, V};
-use crate::{interop::imports::mesh_blob, sources::ProjectParts, TreeSnapshot};
+use crate::{sources::ProjectParts, TreeSnapshot};
 use fid_align::{
+    library::{Selector, ELEMENT_PARAMS},
     rps_run::{CadSource, Cloud, Feature, Sources, Surface},
     workspace::{MeasuredCloud, Workspace},
     ElementLookup,
@@ -32,9 +33,6 @@ use fid_scan_cmd::Element;
 use fid_types::Digest;
 use std::sync::Arc;
 
-/// The parameters that name an element of the project.
-const NAMES: [&str; 10] =
-    ["at_element", "element", "measured", "mesh", "nominal", "point", "primary", "reference", "secondary", "tertiary"];
 /// The parameters with a list of element names.
 const LISTS: [&str; 3] = ["add", "members", "remove"];
 
@@ -57,26 +55,6 @@ fn broken(why: &str) -> BusError {
 }
 fn unknown(key: &str) -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("element_not_found: {key}")))
-}
-
-/// A mesh occurrence of a 3MF file in world coordinates: the build transform and those of its
-/// components, outermost first, applied to its vertices.
-fn occurrence(bytes: &[u8]) -> Result<Mesh, BusError> {
-    let bad = |_| broken("the project holds a mesh that does not decode");
-    let mut budget =
-        fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).map_err(|_| broken("budget"))?;
-    let item = fid_io_mesh::tmf::decode_item(bytes, &mut budget).map_err(|_| broken("mesh payload"))?;
-    let world = FrameRef::from_bytes(FrameId::WORLD.to_bytes());
-    let mesh = &item.geometry.mesh;
-    let placed = |mut p: [f64; 3]| {
-        for m in item.frames.iter().rev() {
-            p = std::array::from_fn(|k| (p[0] * m[k] + p[1] * m[3 + k]) + (p[2] * m[6 + k] + m[9 + k]));
-        }
-        p
-    };
-    let points: Vec<_> = (0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i)).map(placed).collect();
-    let triangles: Vec<_> = mesh.triangles().collect();
-    Mesh::from_points(world, &points, &triangles).map_err(bad)
 }
 
 /// How far the points of a fit reach from the place of the feature.
@@ -119,7 +97,7 @@ fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusErr
             Some(Loaded::Feature(feature, extent))
         }
         "ImportedValue" if matches!(entity.body, V::Str(_)) => {
-            Some(Loaded::Mesh(occurrence(&mesh_blob(entity.body)?)?))
+            Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?))
         }
         _ => None,
     })
@@ -285,7 +263,7 @@ impl Elements {
                 let mut out = std::collections::BTreeMap::new();
                 for (key, v) in o {
                     let v = match v {
-                        V::Str(name) if NAMES.contains(&key.as_str()) => {
+                        V::Str(name) if ELEMENT_PARAMS.contains(&key.as_str()) => {
                             let id = self.named(view, name)?;
                             self.load(view, ctx, id, None, sources)?;
                             V::Str(id.to_string())
@@ -323,6 +301,38 @@ impl Elements {
             _ => {
                 let why = "ambiguous_name: more than one element has this name; give the ID";
                 Err(BusError::Validation(ValidationReason::BadReference, Detail::new(why)))
+            }
+        }
+    }
+
+    /// The element whose points a feature was fitted to; `None` for anything that is no fit.
+    pub(super) fn fitted_to(&self, view: &dyn StateView, r: &fid_align::ElementRef) -> Option<Uuid> {
+        let entity = view.entity(&EntityId::new(r.digest.as_str()).ok()?)?;
+        let V::Obj(o) = entity.body else { return None };
+        if entity.kind != FEATURE_VALUE_KIND {
+            return None;
+        }
+        o.get("input").and_then(|i| text(i, "element")).and_then(|s| Uuid::parse(s).ok())
+    }
+
+    /// How a definition finds `id` again: by name and type, or by its ID when it is not in the tree.
+    pub(super) fn describe(&self, view: &dyn StateView, id: &Uuid) -> Option<Selector> {
+        let tree = self.tree(view).ok()?;
+        Some(match tree.tree().element(id) {
+            Some(e) => Selector::Named { name: e.name().as_untrusted_str().into(), kind: e.type_id().into() },
+            None => Selector::Id(*id),
+        })
+    }
+
+    /// The elements that fit `selector` and have a value in the active stage.
+    pub(super) fn fitting(&self, view: &dyn StateView, selector: &Selector, host: &Sources) -> Vec<Uuid> {
+        match selector {
+            Selector::Id(id) => self.digest(view, id, host).map(|_| *id).into_iter().collect(),
+            Selector::Named { name, kind } => {
+                let Ok(tree) = self.tree(view) else { return Vec::new() };
+                let fits = |e: &&fid_project::Element| e.name().as_untrusted_str() == name && e.type_id() == kind;
+                let elements = tree.tree().elements().filter(fits).map(|e| e.id());
+                elements.filter(|id| current(tree.tree(), id).is_some()).collect()
             }
         }
     }

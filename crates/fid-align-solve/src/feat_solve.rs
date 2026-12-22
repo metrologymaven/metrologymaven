@@ -44,6 +44,7 @@ use crate::constr::{
     linearise, reduced_jacobian, validate, CertifiedPose, ConstrError, ConstraintSet, Dof, DofLocks, FrameContext,
     Jacobian, Linearisation, LockFrameRef, WeightSpec,
 };
+use crate::elements::{NOISE_RMS, PROBE, PROBE_STEPS};
 use crate::feat_dev::{deviation, DevError, DevLabel, DevOptions, Deviation, FeaturePair, FittedFeature, WorkingPlane};
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::icp::loop_steps::{increments, solve_step, TwistMap};
@@ -127,6 +128,12 @@ pub enum FeatError {
     },
     /// A lock frame together with a working plane.
     LockFrameInPlane,
+    /// The run stopped where another turn of the part fits better: at a saddle or a maximum.
+    NotAMinimum,
+    /// The cone of this pair opens the other way: it is another feature.
+    Reversed {
+        pair: usize,
+    },
     Underdetermined {
         directions: Vec<FreeDirection>,
     },
@@ -146,6 +153,8 @@ impl FeatError {
         match self {
             FeatError::TooManyPairs { .. } => "too_many_pairs",
             FeatError::LockFrameInPlane => "lock_frame_in_2d",
+            FeatError::Reversed { .. } => "reversed_feature",
+            FeatError::NotAMinimum => "not_a_minimum",
             FeatError::Underdetermined { .. } => "underdetermined_feature_set",
             FeatError::Deviation(e) => e.code(),
             FeatError::Constraint(e) => e.code(),
@@ -164,6 +173,10 @@ impl fmt::Display for FeatError {
         match self {
             FeatError::TooManyPairs { count } => write!(f, "too_many_pairs: {count}, at most {MAX_PAIRS}"),
             FeatError::LockFrameInPlane => f.write_str("lock_frame_in_2d: in a working plane the locks are its own"),
+            FeatError::NotAMinimum => {
+                f.write_str("not_a_minimum: the features fit better after a turn; start nearer to the pose")
+            }
+            FeatError::Reversed { pair } => write!(f, "reversed_feature: the cone of pair {pair} opens the other way"),
             FeatError::Underdetermined { directions } => {
                 f.write_str("underdetermined_feature_set: nothing determines ")?;
                 for (i, d) in directions.iter().enumerate() {
@@ -259,6 +272,34 @@ impl Run<'_> {
         Ok(State { lin, deviations, r, jp, objective })
     }
 
+    /// Whether the run got stuck where the slope is 0 but the objective is not least: from a pose turned a
+    /// little about every free axis Gauss-Newton leaves such a place.
+    fn fits_better_elsewhere(&self, free: &[f64], objective: f64) -> Result<bool, FeatError> {
+        let used = self.pairs.iter().filter(|p| p.weight > 0.0).count() as f64;
+        if objective <= NOISE_RMS * NOISE_RMS * used {
+            return Ok(false);
+        }
+        let mut turned = free.to_vec();
+        for (k, (x, d)) in turned.iter_mut().zip(self.cs.locks().free()).enumerate() {
+            if matches!(d, Dof::Rx | Dof::Ry | Dof::Rz) {
+                *x += PROBE * (1.0 + 0.1 * k as f64);
+            }
+        }
+        for k in 1..=PROBE_STEPS as u64 {
+            // A probe that leaves the range of the parameters has shown nothing.
+            let Ok(lin) = linearise(&self.cs, &turned) else { return Ok(false) };
+            let state = self.evaluate(lin)?;
+            if state.objective < objective * (1.0 - 1e-6) {
+                return Ok(true);
+            }
+            let Ok(step) = solve_step(&state.jp, &state.r, k) else { return Ok(false) };
+            for (x, d) in turned.iter_mut().zip(&step) {
+                *x += d;
+            }
+        }
+        Ok(false)
+    }
+
     /// The directions that `st` leaves open.
     fn open_directions(&self, st: &State) -> Result<Vec<FreeDirection>, FeatError> {
         let n = st.jp.cols();
@@ -305,7 +346,6 @@ impl Run<'_> {
     }
 
     fn report(&self, st: &State) -> Result<(ResidualReport, Vec<DevLabel>), FeatError> {
-        let weighted = self.pairs.iter().all(|p| p.weight > 0.0);
         let (mut b, mut labels) = (ReportBuilder::new(), Vec::new());
         for (i, (p, d)) in self.pairs.iter().zip(&st.deviations).enumerate() {
             for (c, value) in d.values.iter().enumerate() {
@@ -319,7 +359,8 @@ impl Run<'_> {
                     kind: EntryKind::Feature,
                     residual_m: *value,
                     vector_m: None,
-                    weight: weighted.then_some(p.weight),
+                    // The report takes only positive weights; `zero_weight` says what this one had.
+                    weight: Some(if p.weight > 0.0 { p.weight } else { 1.0 }),
                 };
                 b.push(entry, disposition).map_err(FeatError::Report)?;
             }
@@ -329,8 +370,9 @@ impl Run<'_> {
     }
 }
 
-/// The upper triangle of the QR factorisation of the row-major `data`, `n` columns, in blocks.
-fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
+/// The row-major `data`, `n` columns, reduced to at most one block of rows by QR factorisations: the same
+/// `A^T A`, and not triangular when `data` was small already.
+pub(crate) fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
     let numeric = |_| FeatError::Numeric("factorisation");
     let block = (fid_num::la::MAX_DIM / n) * n * n;
     while data.len() > block {
@@ -343,7 +385,13 @@ fn triangle(mut data: Vec<f64>, n: usize) -> Result<Mat, FeatError> {
     Mat::new(data.len() / n, n, data).map_err(numeric)
 }
 
-fn position(f: &FittedFeature) -> V3 {
+/// The first cone that opens the other way. The deviation flips its axis, as it may do for a plane or a
+/// line, so its numbers look good (ALN.BFIT.FEAT.DEV, flip of a cone).
+pub(crate) fn reversed<'a>(pairs: impl Iterator<Item = &'a FeaturePair>, deviations: &[Deviation]) -> Option<usize> {
+    pairs.zip(deviations).position(|(p, d)| d.flipped && matches!(p.measured, FittedFeature::Cone { .. }))
+}
+
+pub(crate) fn position(f: &FittedFeature) -> V3 {
     match *f {
         FittedFeature::Point { position } | FittedFeature::VectorPoint { position } => position,
         FittedFeature::Plane { centroid, .. } => centroid,
@@ -437,6 +485,12 @@ pub fn bestfit_features(
     let outcome = monitor.outcome().ok_or(FeatError::Numeric("no verdict"))?;
     if outcome.pose_iteration() != current {
         cur = kept.1.filter(|_| kept.0 == outcome.pose_iteration()).ok_or(FeatError::Numeric("best pose"))?;
+    }
+    if outcome.status() == FitStatus::Ok && run.fits_better_elsewhere(&free, cur.objective)? {
+        return Err(FeatError::NotAMinimum);
+    }
+    if let Some(pair) = reversed(pairs.iter().map(|p| &p.pair), &cur.deviations) {
+        return Err(FeatError::Reversed { pair });
     }
     let stopped = outcome.stopped_by().map_err(FeatError::History)?;
     let history = recorder.finish(stopped, &run.cs, cur.lin.certified()).map_err(FeatError::History)?;

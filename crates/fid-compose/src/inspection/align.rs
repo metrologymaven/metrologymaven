@@ -8,13 +8,14 @@
 //! always hold the ID, and the event the digest of what the element was at that time, so the history of
 //! a project means the same in every stage.
 
-use super::{elements::Elements, event, history, invalid, text, wire, Event, Inputs, V};
+use super::{elements::Elements, event, invalid, text, wire, Event, Inputs, V};
 use crate::sources::ProjectParts;
 use fid_align::{
+    library::{RECALL_ALIGNMENT, SAVE_ALIGNMENT},
     rps_run::{Actor, Sources, ITERATIVE, VECTOR},
     runs,
     workspace::{EditError, Workspace},
-    PrincipalKind, GET_DIAGNOSTICS, GET_RESIDUALS,
+    AlignmentStatus, PrincipalKind, GET_DIAGNOSTICS, GET_RESIDUALS,
 };
 use fid_bus::{
     error::{BusError, Detail, NotFoundReason, PreconditionReason, ValidationReason},
@@ -92,11 +93,18 @@ impl Command {
     /// The alignments at the head of `view`.
     fn fold(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Workspace, HandlerError> {
         let mut ws = self.inputs.alignments.clone();
-        for entry in history(view, KIND) {
+        for (_, e) in view.project_events() {
             if ctx.cancel().is_cancelled() {
                 return Err(HandlerError::Cancelled);
             }
-            let data = entry?;
+            // A result that was evaluated in an alignment depends on it (ALN.MODEL.HIER.DEL).
+            for (result, on) in crate::scan::evaluated_in(e.body()) {
+                ws.add_result(result, on).map_err(|e| refusal(&e))?;
+            }
+            if text(e.body(), "inspection") != Some(KIND) {
+                continue;
+            }
+            let data = super::field(e.body(), "data")?;
             let bytes = to_canonical_bytes(data).map_err(invalid)?;
             let command = text(data, "command").unwrap_or_default();
             if runs::is_run(command) {
@@ -130,8 +138,10 @@ impl Command {
             return Ok((Vec::new(), ws.read(command, params).map_err(refused)?));
         }
         let mut sources = self.inputs.measurements.clone();
+        sources.cancel = ctx.cancel().flag();
         let params = self.elements.resolve(view, ctx, params, &mut sources)?;
         if command == fid_align::COMPARE_ALIGNMENTS {
+            self.outdated(view, &mut ws)?;
             return Ok((Vec::new(), ws.compare(&params, &sources).map_err(refused)?));
         }
         let draw = || -> Result<Uuid, BusError> {
@@ -146,6 +156,18 @@ impl Command {
         } else if matches!(command, ITERATIVE | VECTOR) {
             self.outdated(view, &mut ws)?;
             ws.run_rps(command, Some(draw()?), &params, &sources, actor).map_err(refused)?
+        } else if command == SAVE_ALIGNMENT {
+            ws.save_alignment(&params, &|id| self.elements.describe(view, id)).map_err(refused)?
+        } else if command == RECALL_ALIGNMENT {
+            self.outdated(view, &mut ws)?;
+            let host = &self.inputs.measurements;
+            let plan = ws.plan_recall(&params, &|s| self.elements.fitting(view, s, host)).map_err(refused)?;
+            self.elements.resolve(view, ctx, &plan.params, &mut sources)?;
+            ws.recall(&plan, Some(draw()?), &sources, actor).map_err(refused)?
+        } else if command == "align.delete_alignment@1" {
+            let mut now = ws.clone();
+            self.outdated(view, &mut now)?;
+            ws.delete_alignment(&params, &now.outdated()).map_err(refused)?
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;
@@ -181,34 +203,105 @@ impl Command {
     }
 }
 
-/// Committed alignments, read for the commands of other domains.
+/// The alignments and frames of the project, read for the commands that evaluate points.
 pub(crate) struct Poses(Command);
+
+/// Where an alignment or a frame puts the points it is given, in the root frame.
+pub(crate) struct Placed {
+    pub id: Uuid,
+    pub pose: Rigid,
+    /// The stamp of the alignment (ALN.MODEL.ACTIVE); a frame has none.
+    stamp: Option<fid_align::AlignmentStamp>,
+    warnings: Vec<&'static str>,
+}
+
+/// The points are not among the data that the alignment was made from.
+const NOT_AN_INPUT: &str = "actual_not_an_input";
+/// The alignment was made from numbers only, so nothing says which part it belongs to.
+const NO_INPUTS: &str = "alignment_without_inputs";
+
+impl Placed {
+    /// What a result says about it; `chosen` tells how it came to apply.
+    pub(crate) fn record(&self, chosen: &str) -> V {
+        let mut out = match self.stamp.map(|s| s.to_value()) {
+            Some(V::Obj(o)) => o,
+            _ => BTreeMap::from([("frame".to_string(), V::Str(self.id.to_string()))]),
+        };
+        let warnings = self.warnings.iter().map(|w| V::Str((*w).into())).collect();
+        out.insert("warnings".into(), V::Arr(warnings));
+        out.insert("chosen".into(), V::Str(chosen.into()));
+        V::Obj(out)
+    }
+}
+
 impl Poses {
     pub(crate) fn of(parts: &ProjectParts) -> Self {
         Self(Command { id: String::new(), inputs: Arc::clone(&parts.free.inspection), elements: Elements::of(parts) })
     }
 
-    /// The pose of an alignment, or of a frame made by `align.create_frame@1`, from the measured
-    /// frame to the root. `None` when there is neither; an error when it does not hold any more.
-    pub(crate) fn pose(&self, view: &dyn StateView, ctx: &HandlerCtx, id: Uuid) -> Result<Option<Rigid>, HandlerError> {
+    /// The alignment or the frame `id` at the head of `view`, or without one the active alignment. `None`
+    /// when there is no such thing. An alignment that is outdated, ambiguous or did not converge is
+    /// refused, also behind a frame: the distances in it would look like good ones. `actual` is what will be
+    /// placed; when the alignment was not made from it, the record says so.
+    pub(crate) fn placed(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        id: Option<Uuid>,
+        actual: Option<Uuid>,
+    ) -> Result<Option<Placed>, HandlerError> {
         let mut ws = self.0.fold(view, ctx)?;
+        let Some(id) = id.or(ws.active()) else { return Ok(None) };
         self.0.outdated(view, &mut ws)?;
         let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
-        let placed = if let Some(alignment) = ws.model.get(&id) {
-            if alignment.status() != fid_align::AlignmentStatus::Ok {
-                return Err(no("the alignment is outdated or did not converge").into());
-            }
-            fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?
+        let usable = |status: AlignmentStatus, of: Option<Uuid>| {
+            let again = match (status, of.and_then(|id| ws.typed_command(id))) {
+                (AlignmentStatus::Ok, _) => return Ok(()),
+                (AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
+                (_, Some(command)) => format!("; run `{command}` again"),
+                _ => String::new(),
+            };
+            let what = if of.is_some() { "it" } else { "an alignment behind it" };
+            Err(no(&format!("alignment_not_usable: {id}: {what} is {}{again}", status.as_str())))
+        };
+        let (placed, stamp, mut warnings) = if let Some(alignment) = ws.model.get(&id) {
+            usable(alignment.status(), Some(id))?;
+            let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
+            let pose = fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?;
+            (pose, Some(stamp), stamp.warnings())
         } else if let Some(named) = ws.frame(id) {
+            let doubt = ws.frame_doubt(id);
+            usable(doubt.status.unwrap_or(AlignmentStatus::Ok), None)?;
             let tree = ws.tree().map_err(|e| refusal(&e))?;
-            tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?
+            let pose = tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?;
+            let rough = doubt.coarse.then_some(runs::COARSE_WARNING);
+            (pose, None, rough.into_iter().chain(doubt.poor_fit.then_some(runs::POOR_FIT)).collect())
         } else {
             return Ok(None);
         };
-        match placed {
-            Transform::Rigid(pose) => Ok(Some(pose)),
-            _ => Err(no("the alignment is not rigid").into()),
+        let data = ws.data_behind(id);
+        let from = |r: &fid_align::ElementRef| Some(r.id) == actual || self.0.elements.fitted_to(view, r) == actual;
+        if data.is_empty() {
+            warnings.push(NO_INPUTS);
+        } else if actual.is_some() && !data.iter().any(from) {
+            warnings.push(NOT_AN_INPUT);
         }
+        match placed {
+            Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, warnings })),
+            Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
+        }
+    }
+
+    /// What has become of the alignment behind `result` since it was evaluated: `current` or `outdated`.
+    pub(crate) fn state_of(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        result: Uuid,
+    ) -> Result<Option<&'static str>, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        Ok(ws.states.get(&result).map(|s| s.as_str()))
     }
 }
 
@@ -225,7 +318,11 @@ impl Handler for Command {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, result) = self.execute(view, params.value(), ctx)?;
+        let done = self.execute(view, params.value(), ctx);
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let (events, result) = done?;
         Ok((events, Some(wire(&result)?)))
     }
 }

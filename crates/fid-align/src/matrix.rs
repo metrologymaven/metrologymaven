@@ -13,7 +13,7 @@ use fid_align_solve::matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection,
     MATRIX_ALGORITHM_ID,
 };
-use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport};
+use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ResidualReport};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_geo_frame::{AngleUnit, AuthoredQuantity, EulerKind, EulerSeq, LengthUnit, Transform, Unit, UnitsError};
@@ -539,7 +539,10 @@ pub(crate) fn stated_report() -> Result<ResidualReport, SetMatrixError> {
             vector_m: Some([0.0, 0.0, 0.0]),
             weight: None,
         },
-        Disposition::Used,
+        Disposition::Rejected(
+            RejectReason::new("stated")
+                .map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report reason")))?,
+        ),
     )
     .map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report entry failed")))?;
     rb.finish().map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report build failed")))

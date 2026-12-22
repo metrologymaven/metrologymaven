@@ -39,7 +39,7 @@ fn bad_point(pair: usize) -> EditError {
 }
 
 /// One side of pair `n`, and the element it comes from.
-fn side(sources: &Sources, v: &V, n: usize) -> R<(P3, Option<ElementRef>)> {
+pub(super) fn side(sources: &Sources, v: &V, n: usize) -> R<(P3, Option<ElementRef>)> {
     let V::Obj(o) = v else {
         let point = lengths(v, "m", &mut Vec::new()).map_err(|_| bad_point(n))?;
         return Ok((point, None));
@@ -198,6 +198,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let solution = point_pairs_rigid(&measured, &reference, None, None)
         .map_err(|e| EditError::with(e.code(), text(&e.to_string())))?;
     let mut out = solved(fid_align_solve::PAIRS_ALGORITHM_ID, inputs, solution);
+    out.local = super::relative(call.place.parent.as_ref(), out.local)?;
     out.result.insert("coarse".into(), V::Bool(coarse));
     out.result.insert("warnings".into(), V::Arr(if coarse { vec![text(COARSE_WARNING)] } else { Vec::new() }));
     Ok(out)

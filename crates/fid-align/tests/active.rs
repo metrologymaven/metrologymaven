@@ -60,11 +60,7 @@ fn an_evaluation_is_stamped_with_what_was_active() {
         ]
         .into(),
     );
-    let sum = fid_align::compose_to_root(&w.model, key(2)).unwrap().translation()[0];
-    assert!((sum - 0.007).abs() < 1e-17);
-    if sum == 0.001 + (0.002 + 0.004) {
-        assert_eq!(result.root_transform_digest.to_bytes(), digest(&root).unwrap().0);
-    }
+    assert_eq!(result.root_transform_digest.to_bytes(), digest(&root).unwrap().0);
 
     // AC-5: another active alignment changes neither the result nor any alignment.
     let before: Vec<_> = w.model.iter().cloned().collect();

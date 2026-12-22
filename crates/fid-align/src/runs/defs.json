@@ -1,5 +1,9 @@
 {
  "common": {
+  "coarse": {
+   "type": "boolean",
+   "description": "The place is a rough start only."
+  },
   "id": {
    "type": "string"
   },
@@ -30,7 +34,8 @@
    ]
   },
   "transform": {
-   "type": "object"
+   "type": "object",
+   "description": "Relative to the parent alignment, or to the root without one. To enter it again with set-matrix, name the same parent."
   },
   "rms_m": {
    "type": [
@@ -53,13 +58,17 @@
   },
   "n_rejected": {
    "type": "integer"
+  },
+  "root_transform": {
+   "type": "object",
+   "description": "Where the data go in the root frame: the transforms of all parents and this one."
   }
  },
  "commands": [
   {
    "id": "align.run_321",
    "title": "Compute classic 3-2-1 or three-point alignment",
-   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin.",
+   "description": "Aligns to a primary, a secondary and a tertiary feature in closed form, or to three points. In mode elements the primary gives the direction of one axis, the secondary turns the frame about it and the tertiary fixes the rest of the origin. The direction of a fitted feature is taken in the sense in which its largest component is positive; the axis assignment turns it round.",
    "algorithms": [
     "align.rps.classic@1.0.0"
    ],
@@ -460,6 +469,128 @@
    }
   },
   {
+   "id": "align.run_elements",
+   "title": "Align elements by priority",
+   "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so what they reached stays, but for turned residual errors of a part that does not fit exactly (D-085). Reports what each pair fixes and what stays free.",
+   "algorithms": [
+    "align.elements.priority_lsq@1.0.0"
+   ],
+   "params": {
+    "pairs": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "measured",
+       "nominal",
+       "priority"
+      ],
+      "properties": {
+       "measured": {
+        "type": "string"
+       },
+       "nominal": {
+        "type": "string"
+       },
+       "weight": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       },
+       "length_scale": {
+        "type": "number",
+        "x-quantity": "length",
+        "x-unit": "m"
+       },
+       "priority": {
+        "type": "integer",
+        "minimum": 0,
+        "description": "1 is the highest."
+       }
+      }
+     },
+     "description": "The pairs: the measured and the nominal feature by ID or by unique name, the priority, and optionally a weight and a length scale."
+    },
+    "unconstrained": {
+     "type": "string",
+     "enum": [
+      "keep_parent",
+      "reject"
+     ],
+     "description": "What to do with directions that no pair fixes: leave them as the parent has them (default), or refuse."
+    },
+    "max_iterations": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "translation_tol": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m"
+    },
+    "rotation_tol": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad"
+    },
+    "objective_rel_tol": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "divergence_window": {
+     "type": "integer",
+     "minimum": 1
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment to start from and to be placed in, by ID."
+    }
+   },
+   "required": [
+    "pairs"
+   ],
+   "result": {
+    "per_pair_dof": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "free_dof": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "not_converged_level": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "components": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  {
    "id": "align.run_pick_pairs",
    "title": "Align roughly by picked point pairs",
    "description": "Rough start for a best-fit from three or more corresponding points, each given by coordinates or as one point of an element. The preset quick takes 3 to 6 pairs and marks the alignment as coarse.",
@@ -606,10 +737,11 @@
   },
   {
    "id": "align.run_point_pairs",
-   "title": "Solve rigid point-pair alignment",
-   "description": "The rigid transform that maps measured points onto reference points in weighted least squares, with optional locks of single degrees of freedom.",
+   "title": "Align by corresponding points",
+   "description": "The rigid transform that maps measured points onto reference points in weighted least squares, with optional locks of single degrees of freedom, or with a uniform scale.",
    "algorithms": [
-    "align.xfm.pairs@1.0.0"
+    "align.xfm.pairs@1.0.0",
+    "align.xfm.similarity@1.0.0"
    ],
    "params": {
     "pairs": {
@@ -733,6 +865,10 @@
     "parent": {
      "type": "string",
      "description": "The alignment this one is placed in, by ID."
+    },
+    "scale": {
+     "type": "boolean",
+     "description": "Solve a uniform scale too, for instance for shrinkage or for a scanner that is out of calibration (default false; not with dof_locks)."
     }
    },
    "required": [
@@ -757,6 +893,350 @@
     },
     "iterations": {
      "type": "integer"
+    },
+    "scale": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1"
+    },
+    "scale_ppm": {
+     "type": "number",
+     "x-quantity": "dimensionless",
+     "x-unit": "1",
+     "description": "The scale relative to 1, in parts per million."
+    }
+   }
+  },
+  {
+   "id": "align.run_prealign",
+   "title": "Bring a scan near its reference automatically",
+   "determinism": "D2",
+   "description": "Finds the pose of a scan on its reference mesh without a start and without picked points, as the start of a best-fit. When several poses fit alike, as on a symmetric part, the best one is stored with status ambiguous and all are listed; candidate_index or a hint settles it.",
+   "algorithms": [
+    "align.prealign.consensus@1.0.0",
+    "align.prealign.global@1.0.0",
+    "align.prealign.principal_axes@1.0.0"
+   ],
+   "params": {
+    "measured": {
+     "type": "string",
+     "description": "The scan, by ID or by its unique name: at least 100 points spread over the part."
+    },
+    "reference": {
+     "type": "string",
+     "description": "The reference mesh, by ID or by its unique name."
+    },
+    "seed": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Seed of the random draws (default 0). The same seed gives the same pose."
+    },
+    "k_candidates": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 64,
+     "description": "Candidates to keep (default 8)."
+    },
+    "candidate_index": {
+     "type": "integer",
+     "minimum": 0,
+     "description": "Take the candidate of this rank in the list of an earlier run."
+    },
+    "voxel_size": {
+     "type": "number",
+     "x-quantity": "length",
+     "x-unit": "m",
+     "description": "Sampling distance (default: 1 percent of the diagonal of the reference)."
+    },
+    "up": {
+     "type": "array",
+     "items": {
+      "type": "number",
+      "x-quantity": "dimensionless",
+      "x-unit": "1"
+     },
+     "minItems": 3,
+     "maxItems": 3,
+     "description": "Hint: this direction of the reference is up in the scan too. Needs up_tolerance."
+    },
+    "up_tolerance": {
+     "type": "number",
+     "x-quantity": "angle",
+     "x-unit": "rad",
+     "description": "Hint: largest angle between up and its image."
+    },
+    "allowed_axes": {
+     "type": "array",
+     "items": {
+      "type": "string",
+      "enum": [
+       "x",
+       "y",
+       "z"
+      ]
+     },
+     "x-ui": {
+      "cli_array": "csv"
+     },
+     "description": "Hint: the scan may only be turned about these axes of the reference."
+    },
+    "symmetry": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "axis",
+      "kind",
+      "point"
+     ],
+     "properties": {
+      "kind": {
+       "type": "string",
+       "enum": [
+        "mirror",
+        "rotational"
+       ]
+      },
+      "order": {
+       "type": "integer",
+       "minimum": 2
+      },
+      "axis": {
+       "type": "array",
+       "items": {
+        "type": "number",
+        "x-quantity": "dimensionless",
+        "x-unit": "1"
+       },
+       "minItems": 3,
+       "maxItems": 3
+      },
+      "point": {
+       "type": "array",
+       "items": {
+        "type": "number",
+        "x-quantity": "length",
+        "x-unit": "m"
+       },
+       "minItems": 3,
+       "maxItems": 3
+      }
+     },
+     "description": "Hint: the symmetry of the part, so that its equal poses count as one. axis is the normal of a mirror."
+    },
+    "roi": {
+     "type": "array",
+     "items": {
+      "type": "integer",
+      "minimum": 0
+     },
+     "description": "Hint: use only these points of the scan."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "measured",
+    "reference"
+   ],
+   "result": {
+    "outcome": {
+     "type": "string",
+     "enum": [
+      "ambiguous",
+      "chosen_by_user",
+      "unique"
+     ]
+    },
+    "candidates": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    },
+    "selected": {
+     "type": "array",
+     "items": {
+      "type": "integer"
+     }
+    },
+    "record": {
+     "type": "object"
+    },
+    "record_digest": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "provisional": {
+     "type": "boolean"
+    },
+    "coarse": {
+     "type": "boolean"
+    }
+   }
+  },
+  {
+   "id": "align.run_rps",
+   "title": "Align by reference points with locked axes",
+   "description": "Reference point system alignment: every point locks some of the axes X, Y and Z. In mode exact six independent locks are met; in mode least_squares more than six are balanced. A set that does not lock six degrees of freedom is refused with its count and rank.",
+   "algorithms": [
+    "align.rps.locks@1.0.0"
+   ],
+   "params": {
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "locks",
+       "measured",
+       "name",
+       "nominal"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "measured": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "nominal": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "locks": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "X",
+          "Y",
+          "Z",
+          "x",
+          "y",
+          "z"
+         ]
+        },
+        "maxItems": 3
+       }
+      }
+     },
+     "description": "The reference points: name, measured and nominal position, and the locked axes."
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "exact",
+      "least_squares"
+     ],
+     "description": "Default exact."
+    },
+    "rps_frame": {
+     "type": "string",
+     "description": "Name of the frame whose axes are locked (default: that of the parent)."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "points"
+   ],
+   "result": {
+    "mode": {
+     "type": "string"
+    },
+    "iterations": {
+     "type": "integer"
+    },
+    "locks": {
+     "type": "integer"
+    },
+    "rank": {
+     "type": "integer"
+    },
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
     }
    }
   },
@@ -829,11 +1309,8 @@
      "description": "Unit of the angles."
     },
     "scale": {
-     "type": [
-      "boolean",
-      "string"
-     ],
-     "description": "matrix4: true declares a uniform scale. trs: the scale."
+     "type": "boolean",
+     "description": "matrix4: true declares that the matrix has a uniform scale."
     },
     "source": {
      "type": "string",
@@ -842,7 +1319,11 @@
     },
     "parent": {
      "type": "string",
-     "description": "The alignment this one is placed in, by ID."
+     "description": "The alignment whose frame the matrix maps into, by ID (default: the root)."
+    },
+    "scale_factor": {
+     "type": "string",
+     "description": "trs: the uniform scale as a decimal text."
     }
    },
    "required": [
@@ -913,6 +1394,14 @@
     "at_element": {
      "type": "string",
      "description": "Evaluate at the centroid of this element, by ID or by its unique name."
+    },
+    "at_element_in": {
+     "type": "string",
+     "enum": [
+      "data",
+      "root"
+     ],
+     "description": "Where at_element lies: data is what the first alignment places, root is the frame of the references. Needed only when neither alignment was made with the element."
     }
    },
    "required": [
@@ -963,6 +1452,18 @@
      },
      "minItems": 3,
      "maxItems": 3
+    },
+    "status_a": {
+     "type": "string"
+    },
+    "status_b": {
+     "type": "string"
+    },
+    "warnings": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
     }
    },
    "gives": [
@@ -970,8 +1471,129 @@
     "rotation_angle",
     "rotation_axis",
     "scale_ratio",
+    "status_a",
+    "status_b",
     "translation",
-    "translation_length"
+    "translation_length",
+    "warnings"
+   ]
+  },
+  {
+   "id": "align.recall_alignment",
+   "title": "Align again by a saved method",
+   "description": "Runs a saved method on the elements that have the saved names and types now, and makes a new alignment that names the definition. An element that is missing or not unique is refused, unless a binding says which one to take.",
+   "algorithms": [],
+   "params": {
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "The name of the saved definition."
+    },
+    "bindings": {
+     "type": "array",
+     "description": "Elements to take in place of the saved names, by the role they have, such as primary or pairs[0].measured.",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "element",
+       "role"
+      ],
+      "properties": {
+       "role": {
+        "type": "string"
+       },
+       "element": {
+        "type": "string",
+        "description": "The element, by ID or by its unique name."
+       }
+      }
+     }
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID (default: the one that stands for the saved parent)."
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "result": {
+    "alignment": {
+     "type": "string"
+    },
+    "recalled_from": {
+     "type": "object",
+     "additionalProperties": false,
+     "required": [
+      "digest",
+      "name"
+     ],
+     "properties": {
+      "name": {
+       "type": "string"
+      },
+      "digest": {
+       "type": "string"
+      }
+     }
+    },
+    "status": {
+     "type": "string"
+    },
+    "run": {
+     "type": "object",
+     "description": "What the command of the method gives."
+    }
+   },
+   "gives": [
+    "alignment",
+    "recalled_from",
+    "run",
+    "status"
+   ]
+  },
+  {
+   "id": "align.save_alignment",
+   "title": "Save how an alignment was made",
+   "description": "Keeps the method of an alignment under a name in the project: its command and algorithm version, its parameters and the names of its elements, but no measured data. Recall it to align the next part in the same way.",
+   "algorithms": [],
+   "params": {
+    "alignment": {
+     "type": "string",
+     "x-ref": "alignment",
+     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+     "description": "The alignment whose method to save."
+    },
+    "name": {
+     "type": "string",
+     "minLength": 1,
+     "description": "1 to 128 letters, digits, _, . and -."
+    },
+    "replace": {
+     "type": "boolean",
+     "description": "Overwrite a definition that has this name (default false)."
+    }
+   },
+   "required": [
+    "alignment",
+    "name"
+   ],
+   "result": {
+    "name": {
+     "type": "string"
+    },
+    "digest": {
+     "type": "string"
+    },
+    "inputs": {
+     "type": "integer"
+    }
+   },
+   "gives": [
+    "digest",
+    "inputs",
+    "name"
    ]
   },
   {

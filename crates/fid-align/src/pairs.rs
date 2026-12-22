@@ -12,7 +12,9 @@ use crate::store::{ensure_room, store_new, usable_parent};
 use fid_align_solve::constr::{
     validate as validate_constraints, ConstrError, Dof, DofLocks, FrameContext, LockFrameRef, WeightSpec,
 };
-use fid_align_solve::pairs::{point_pairs_rigid, PairSolution, PairsError, PAIRS_ALGORITHM_ID};
+use fid_align_solve::pairs::{
+    point_pairs_rigid, point_pairs_similarity, PairSolution, PairsError, SimilaritySolution, PAIRS_ALGORITHM_ID,
+};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_geo_frame::{FrameTree, Rigid, Transform};
@@ -376,26 +378,29 @@ fn prepare(
     Ok(Prepared { provenance, parent_ref, locks_digest, solution })
 }
 
+/// The measured and the reference points, and the weights if a pair has one.
+#[allow(clippy::type_complexity)]
+fn columns(params: &RunPointPairsParams) -> (Vec<[f64; 3]>, Vec<[f64; 3]>, Option<Vec<f64>>) {
+    let measured = params.pairs.iter().map(|p| p.measured).collect();
+    let reference = params.pairs.iter().map(|p| p.reference).collect();
+    let weighted = params.pairs.iter().any(|p| p.weight.is_some());
+    let weights = weighted.then(|| params.pairs.iter().map(|p| p.weight.unwrap_or(1.0)).collect());
+    (measured, reference, weights)
+}
+
+/// The solve with a uniform scale (ALN.XFM.SCALE).
+pub(crate) fn solve_similarity(params: &RunPointPairsParams) -> Result<SimilaritySolution, RunPointPairsError> {
+    let (measured, reference, weights) = columns(params);
+    Ok(point_pairs_similarity(&measured, &reference, weights.as_deref())?)
+}
+
 /// The solution alone, without a project, and the digest of the locks and their frame.
 pub(crate) fn solve(
     tree: &FrameTree,
     params: &RunPointPairsParams,
 ) -> Result<(PairSolution, Option<Digest>), RunPointPairsError> {
-    let mut measured = Vec::with_capacity(params.pairs.len());
-    let mut reference = Vec::with_capacity(params.pairs.len());
-    let mut weights = Vec::with_capacity(params.pairs.len());
-    let mut any_weight = false;
-    for p in &params.pairs {
-        measured.push(p.measured);
-        reference.push(p.reference);
-        if let Some(w) = p.weight {
-            any_weight = true;
-            weights.push(w);
-        } else {
-            weights.push(1.0);
-        }
-    }
-    let weight_slice = if any_weight { Some(weights.as_slice()) } else { None };
+    let (measured, reference, weights) = columns(params);
+    let weight_slice = weights.as_deref();
 
     if params.dof_locks.is_empty() {
         Ok((point_pairs_rigid(&measured, &reference, weight_slice, None)?, None))

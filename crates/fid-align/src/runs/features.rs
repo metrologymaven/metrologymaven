@@ -78,7 +78,7 @@ fn nominal(f: &Feature) -> Option<Nominal> {
 }
 
 /// A feature of the project, or a one-point set as a point.
-fn feature(call: &Call<'_>, key: Uuid) -> R<Feature> {
+pub(super) fn feature(call: &Call<'_>, key: Uuid) -> R<Feature> {
     if let Some(f) = call.sources.features.get(&key) {
         return Ok(f.clone());
     }
@@ -87,6 +87,16 @@ fn feature(call: &Call<'_>, key: Uuid) -> R<Feature> {
         Some(_) => Err(EditError::with("element_unsupported", id_value(&key))),
         None => Err(EditError::with("element_not_found", id_value(&key))),
     }
+}
+
+/// The pair as the solvers take it, each side with the ID a refusal names.
+pub(super) fn pair(index: usize, measured: (Uuid, &Feature), nominal: (Uuid, &Feature)) -> R<FeaturePair> {
+    let unsupported = |k: Uuid| EditError::with("element_unsupported", id_value(&k));
+    Ok(FeaturePair {
+        index,
+        measured: self::measured(measured.1).ok_or_else(|| unsupported(measured.0))?,
+        nominal: self::nominal(nominal.1).ok_or_else(|| unsupported(nominal.0))?,
+    })
 }
 
 fn pairs(call: &Call<'_>) -> R<(Vec<WeightedPair>, Vec<ElementRef>)> {
@@ -107,18 +117,13 @@ fn pairs(call: &Call<'_>) -> R<(Vec<WeightedPair>, Vec<ElementRef>)> {
             Ok((key, f))
         };
         let ((from, m), (to, n)) = (side("measured")?, side("nominal")?);
-        let unsupported = |k: Uuid| EditError::with("element_unsupported", id_value(&k));
         let use_size = match row.get("use_size") {
             None => false,
             Some(V::Bool(b)) => *b,
             _ => return Err(refused("invalid_params", "use_size")),
         };
         out.push(WeightedPair {
-            pair: FeaturePair {
-                index,
-                measured: measured(&m).ok_or_else(|| unsupported(from))?,
-                nominal: nominal(&n).ok_or_else(|| unsupported(to))?,
-            },
+            pair: self::pair(index, (from, &m), (to, &n))?,
             weight: number(row, "weight")?.unwrap_or(1.0),
             use_size,
             length_scale: number(row, "length_scale")?,

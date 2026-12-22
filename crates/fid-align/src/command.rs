@@ -265,6 +265,10 @@ fn status_schema(description: &str) -> CValue {
     obj([("type", text("string")), ("enum", strs(&names)), ("description", text(description))])
 }
 
+fn metres() -> CValue {
+    obj([("type", strs(&["number", "null"])), ("x-quantity", text("length")), ("x-unit", text("m"))])
+}
+
 fn summary_schema() -> CValue {
     obj([
         ("type", text("object")),
@@ -278,6 +282,13 @@ fn summary_schema() -> CValue {
                 ("id", obj([("type", text("string")), ("pattern", text(ID_PATTERN))])),
                 ("parent", obj([("type", strs(&["string", "null"]))])),
                 ("status", status_schema("Alignment status.")),
+                ("active", obj([("type", text("boolean"))])),
+                ("coarse", obj([("type", text("boolean"))])),
+                ("command", obj([("type", text("string"))])),
+                ("recalled_from", obj([("type", strs(&["object", "null"]))])),
+                ("rms_m", metres()),
+                ("max_abs_m", metres()),
+                ("n_used", obj([("type", strs(&["integer", "null"]))])),
             ]),
         ),
     ])
@@ -416,7 +427,9 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         def(
             "align.list_alignments",
             "List alignments",
-            "Lists alignment summaries sorted by alignment ID, optionally filtered by parent and status.",
+            "Lists the alignments sorted by ID, optionally filtered by parent and status: what made each, its status, \
+             the RMS and the largest deviation in metres (null when nothing was measured), whether it is the active \
+             one and whether it is only a rough start.",
             list_params,
             list_result,
         )?,

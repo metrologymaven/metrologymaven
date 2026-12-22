@@ -44,19 +44,22 @@ pub(crate) fn decode(body: &V) -> Result<Mesh, BusError> {
     }
     let mut points =
         (0..mesh.vertex_count()).map(|i| mesh.vertex(i)).collect::<Option<Vec<_>>>().ok_or_else(|| bad("mesh"))?;
+    // A mirrored placement turns the surface inside out, so its triangles go round the other way.
+    let mut inside_out = false;
     // Outward to inward, row vectors: the innermost frame applies first.
     for f in item.frames.iter().rev() {
         let det = f[0] * (f[4] * f[8] - f[5] * f[7]) - f[1] * (f[3] * f[8] - f[5] * f[6])
             + f[2] * (f[3] * f[7] - f[4] * f[6]);
-        if det.is_nan() || det <= 0. {
-            return Err(missing("a mirrored or flat 3MF placement has no outside"));
+        if det.is_nan() || det == 0. {
+            return Err(missing("a flat 3MF placement has no outside"));
         }
+        inside_out ^= det < 0.;
         for p in &mut points {
             let [x, y, z] = *p;
             *p = std::array::from_fn(|k| x * f[k] + y * f[3 + k] + z * f[6 + k] + f[9 + k]);
         }
     }
-    let triangles: Vec<_> = mesh.triangles().collect();
+    let triangles: Vec<_> = mesh.triangles().map(|[a, b, c]| if inside_out { [a, c, b] } else { [a, b, c] }).collect();
     Mesh::from_points(mesh.frame(), &points, &triangles).map_err(|_| bad("mesh"))
 }
 

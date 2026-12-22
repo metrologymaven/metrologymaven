@@ -37,6 +37,10 @@ use std::{sync::Mutex, time::Duration};
 const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
 const PREVIEW: &str = "compare.surface_preview@1";
+const SURFACE_CAD: &str = "compare.surface_cad@1";
+const SURFACE_ACTUAL: &str = "compare.surface_actual@1";
+/// The points stay where they were measured.
+const NONE: &str = "none";
 const COLORMAP: &str = "view.set_colormap@1";
 
 /// The host can inspect and cancel a job through the native scheduler.
@@ -392,7 +396,7 @@ impl Projection<'_> {
 
     /// A bound pose maps the frame of the actual to that of the nominal, the two this call names.
     fn placed(&mut self, params: &V) -> Result<(), HandlerError> {
-        let Some(V::Str(s)) = member(params, "alignment") else { return Ok(()) };
+        let Some(V::Str(s)) = member(params, "alignment").filter(|v| **v != text(NONE)) else { return Ok(()) };
         let handle = Uuid::parse(s).map_err(|_| invalid())?;
         let Some(&pose) = self.poses.get(&handle) else { return Ok(()) };
         let frame = |key: &str| -> Result<FrameRef, HandlerError> {
@@ -435,6 +439,13 @@ impl Projection<'_> {
             }
             if member(body, "result_digest") != Some(&digest(&result)?) {
                 return Err(mismatch());
+            }
+        }
+        // At the end, because an event before the deletion may use what it deleted.
+        for (_, event) in view.project_events() {
+            for gone in deleted_with(event.body()) {
+                self.project.elements.remove(&gone);
+                self.maps.remove(&gone);
             }
         }
         Ok(())
@@ -726,7 +737,90 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The results of a scan event and the alignment or frame of the project they were evaluated in.
+pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
+    if string(body, "domain").ok() != Some(DOMAIN) {
+        return Vec::new();
+    }
+    let Some(record) = member(body, "alignment") else { return Vec::new() };
+    let on = id(record, "alignment").or_else(|_| id(record, "frame"));
+    let (Ok(on), Some(V::Arr(outputs))) = (on, member(body, "project_outputs")) else { return Vec::new() };
+    outputs.iter().filter_map(|o| id(o, "element").ok()).map(|result| (result, on)).collect()
+}
+
+/// The elements that a deletion of an alignment took along (ALN.MODEL.HIER.DEL-004).
+fn deleted_with(body: &V) -> Vec<Uuid> {
+    let data = member(body, "data").filter(|_| string(body, "inspection").ok() == Some("alignment"));
+    match data.and_then(|d| member(d, "result")).and_then(|r| member(r, "deleted")) {
+        Some(V::Arr(list)) => {
+            list.iter().filter_map(|v| if let V::Str(s) = v { Uuid::parse(s).ok() } else { None }).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// What a call that places points is evaluated in.
+struct Evaluated {
+    /// The parameters with the alignment that applies, or `none`.
+    params: V,
+    bound: Option<(Uuid, Rigid)>,
+    record: V,
+}
+
 impl Command {
+    /// Which alignment applies (ALN.MODEL.ACTIVE REQ-003): the one that is given, else the active one of the
+    /// project. `none` leaves the points where they were measured. `None` for a command that places nothing.
+    fn evaluated(
+        &self,
+        host: &Host,
+        view: &dyn StateView,
+        params: &V,
+        ctx: &HandlerCtx,
+    ) -> Result<Option<Evaluated>, HandlerError> {
+        let asked = match member(params, "alignment") {
+            Some(V::Str(s)) => Some(s.as_str()),
+            Some(_) => return Err(invalid()),
+            None if self.id == SURFACE_CAD => None,
+            // Two scans of one setup share their frame. The active alignment would move only one of them.
+            None if self.id == SURFACE_ACTUAL => Some(NONE),
+            None => return Ok(None),
+        };
+        let with = |alignment: &str| {
+            let mut p = params.clone();
+            if let V::Obj(o) = &mut p {
+                o.insert("alignment".into(), text(alignment));
+            }
+            p
+        };
+        let handle = asked.filter(|s| *s != NONE).map(Uuid::parse).transpose().map_err(|_| invalid())?;
+        // An alignment that the host supplied never changes. One of the project is resolved at this head,
+        // also when an earlier comparison has bound it already.
+        if let Some(id) = handle.filter(|id| host.inputs.project.elements.contains_key(id)) {
+            let record = obj([("alignment", text(&id.to_string())), ("chosen", text("given"))]);
+            return Ok(Some(Evaluated { params: params.clone(), bound: None, record }));
+        }
+        let placed =
+            if asked == Some(NONE) { None } else { self.poses.placed(view, ctx, handle, id(params, "actual").ok())? };
+        Ok(Some(match placed {
+            Some(p) => Evaluated {
+                params: with(&p.id.to_string()),
+                bound: Some((p.id, p.pose)),
+                record: p.record(if handle.is_some() { "given" } else { "active" }),
+            },
+            None if handle.is_some() => return Err(refused("not_found: no such alignment or frame")),
+            None if asked.is_none() => {
+                return Err(refused(
+                    "no_active_alignment: set one with align set-active, or give --alignment <id> or none",
+                ))
+            }
+            None => Evaluated {
+                params: with(NONE),
+                bound: None,
+                record: obj([("alignment", V::Null), ("chosen", text(NONE))]),
+            },
+        }))
+    }
+
     fn dispatch(
         &self,
         view: &dyn StateView,
@@ -760,18 +854,15 @@ impl Command {
             return Ok((vec![], Some(report)));
         }
         let mut bindings = state.bindings(view, params)?;
+        let evaluated = self.evaluated(host, view, params, ctx)?;
+        let params = evaluated.as_ref().map_or(params, |e| &e.params);
         // An alignment is bound by its pose: a later change to it must not change what this
         // comparison was computed with.
-        if let (Some(V::Str(s)), V::Obj(bound)) = (member(params, "alignment"), &mut bindings) {
-            let handle = Uuid::parse(s).map_err(|_| invalid())?;
-            if !state.project.elements.contains_key(&handle) {
-                if let Some(pose) = self.poses.pose(view, ctx, handle)? {
-                    bound.insert(s.clone(), scan_mesh::pose_value(&pose));
-                }
-            }
+        if let (Some(Evaluated { bound: Some((id, pose)), .. }), V::Obj(bound)) = (&evaluated, &mut bindings) {
+            bound.insert(id.to_string(), scan_mesh::pose_value(pose));
         }
         state.bind(view, &bindings)?;
-        let result = state.apply(&self.id, params, !dry_run, None)?;
+        let mut result = state.apply(&self.id, params, !dry_run, None)?;
         let mut events = Vec::new();
         if self.write {
             let mut blobs = Vec::new();
@@ -820,9 +911,28 @@ impl Command {
                 ("command", text(&self.id)),
                 ("params", params.clone()),
                 ("bindings", bindings),
+                ("alignment", evaluated.as_ref().map_or(V::Null, |e| e.record.clone())),
                 ("result_digest", digest(&result)?),
             ]);
             events.push(Event::new(EventType::new(OPERATION)?, body));
+        }
+        // The report says what the points were placed with, after the digest that replay checks.
+        if let (Some(e), V::Obj(o)) = (&evaluated, &mut result) {
+            match o.get_mut("report") {
+                Some(V::Obj(report)) => report.insert("alignment".into(), e.record.clone()),
+                _ => o.insert("alignment".into(), e.record.clone()),
+            };
+        }
+        // Bins of a field say what the field was placed with, and whether that still holds.
+        if self.id == fid_scan_cmd::SURFACE_BIN {
+            let field = id(params, "field")?;
+            let of = |e: &Event| evaluated_in(e.body()).iter().any(|(result, _)| *result == field);
+            let made = view.project_events().iter().rev().find(|(_, e)| of(e));
+            if let (Some((_, e)), V::Obj(o)) = (made, &mut result) {
+                o.insert("alignment".into(), member(e.body(), "alignment").cloned().unwrap_or(V::Null));
+                let state = self.poses.state_of(view, ctx, field)?;
+                o.insert("alignment_state".into(), state.map_or(V::Null, text));
+            }
         }
         Ok((events, Some(result)))
     }

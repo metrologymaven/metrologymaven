@@ -26,7 +26,6 @@ use fid_geo_frame::FrameId;
 use fid_geo_sel::{Domain, Selection};
 use fid_geo_types::{FrameRef, GeometryElement};
 use fid_uuid::Uuid;
-use std::sync::atomic::AtomicBool;
 
 /// Registry command ID of the surface best-fit.
 pub const BESTFIT_CMD: &str = "align.run_bestfit@1";
@@ -83,7 +82,11 @@ impl ScopeView for View<'_> {
 }
 
 fn indices(p: &Fields, key: &str) -> R<Vec<u64>> {
-    let Some(v) = p.get(key) else { return Ok(Vec::new()) };
+    p.get(key).map_or(Ok(Vec::new()), |v| indices_of(v, key))
+}
+
+/// A list of indexes.
+pub(super) fn indices_of(v: &V, key: &str) -> R<Vec<u64>> {
     arr(v)?
         .iter()
         .map(|v| match v {
@@ -274,7 +277,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
             threads: workers,
             cond_threshold: Threshold::default(),
         };
-        bestfit(&cloud.points, target, &params, &AtomicBool::new(false)).map_err(|e| refused(e.code(), &e.to_string()))
+        bestfit(&cloud.points, target, &params, call.sources.stop_flag()).map_err(|e| refused(e.code(), &e.to_string()))
     })?;
     let pose = out.final_pose().or_else(|| out.not_converged_pose()).ok_or_else(invalid)?.pose();
     let digests = [text(constraints.locks_digest().as_str()), text(constraints.weights_digest().as_str())];
