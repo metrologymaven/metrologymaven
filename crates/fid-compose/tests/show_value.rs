@@ -156,12 +156,20 @@ fn a_shown_value_has_the_units_of_the_command_that_made_it() {
     let CValue::Obj(show) = &show["properties"] else { panic!() };
     let mut known = Default::default();
     units(&show["value"], "", &mut known);
-    let made = results.iter().filter(|(id, _)| id.starts_with("fit.ls_") || id.starts_with("construct."));
+    let made = results.iter().filter(|(id, _)| id.starts_with("fit.") || id.starts_with("construct."));
     let mut wanted = std::collections::BTreeSet::new();
     made.for_each(|(_, schema)| units(schema, "", &mut wanted));
     assert!(wanted.len() > 20, "{wanted:?}");
     // What a call was given has other names in the value.
-    for given in ["constraints.plane.point[] length", "constraints.radius length", "thresholds.min_coverage angle"] {
+    for given in [
+        "axis_bound.projected_zone[][] length",
+        "constraints.plane.point[] length",
+        "constraints.radius length",
+        "outline.corner_radius length",
+        "outline.width length",
+        "thresholds.min_coverage angle",
+        "trust_region.boundary_tol length",
+    ] {
         wanted.insert(format!(".params.{given}"));
     }
     for (name, quantity) in given_numbers() {

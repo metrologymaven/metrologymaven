@@ -218,13 +218,18 @@ fn value_schema() -> CValue {
         [some(&["distance", "length", "radius", "width", "x", "y", "z"], &length), some(&["half_angle"], &angle)];
     let plane = || with(some(&["point"], &|| list(length())));
     let constraints = [some(&["radius"], &length), some(&["plane"], &plane)];
+    let zone = || with(some(&["projected_zone"], &|| list(list(length()))));
+    let corner = || with(some(&["corner_radius", "width"], &length));
     let thresholds = || {
         with(
             [
                 some(&["angular_threshold"], &angle),
+                some(&["axis_bound"], &zone),
                 some(&["distance_threshold"], &length),
                 some(&["constraints"], &|| with(constraints.concat())),
+                some(&["outline"], &corner),
                 some(&["thresholds"], &|| with(some(&["min_coverage"], &angle))),
+                some(&["trust_region"], &|| with(some(&["boundary_tol"], &length))),
                 some(&["values"], &|| with(given.concat())),
             ]
             .concat(),
@@ -232,14 +237,27 @@ fn value_schema() -> CValue {
     };
     let points =
         vec![("kind".to_string(), obj([("const", text("point_set"))])), ("points".to_string(), list(list(length())))];
+    let stats = || with(some(&["max", "mean", "min", "rms", "std_dev"], &length));
+    let of_segments = || list(with(some(&["max", "min", "rms"], &length)));
+    let outline = [some(&["corner_radius", "overall_length"], &length), some(&["segments"], &of_segments)];
+    let axis_bound = [some(&["projected_shift", "shift"], &length), some(&["tilt"], &angle)];
+    let before = || with([some(&["feature"], &|| with(feature.concat())), some(&["stats"], &stats)].concat());
+    let impact = || with([some(&["before"], &before), some(&["stats_delta"], &stats)].concat());
+    let policy = || with(some(&["threshold_m"], &length));
     let made = vec![
+        ("axis_bound".to_string(), with(axis_bound.concat())),
+        ("certificate".to_string(), with(some(&["gap"], &length))),
+        ("outline".to_string(), with(outline.concat())),
+        ("rejection".to_string(), with([some(&["impact"], &impact), some(&["policy"], &policy)].concat())),
+        ("tangent".to_string(), with(some(&["max_violation", "objective"], &length))),
+        ("zone_width".to_string(), length()),
         ("diagnostics".to_string(), measured()),
         ("frame".to_string(), with(some(&["origin"], &|| list(length())))),
         ("off_plane".to_string(), with(some(&["max", "min"], &length))),
         ("params".to_string(), thresholds()),
         ("feature".to_string(), with(feature.concat())),
         ("residuals".to_string(), list(length())),
-        ("stats".to_string(), with(some(&["max", "mean", "min", "rms", "std_dev"], &length))),
+        ("stats".to_string(), stats()),
     ];
     let related = vec![
         ("angle".to_string(), angle()),

@@ -96,9 +96,7 @@ fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusErr
             };
             Some(Loaded::Feature(feature, extent))
         }
-        "ImportedValue" if matches!(entity.body, V::Str(_)) => {
-            Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?))
-        }
+        crate::scan_mesh::VALUE_KIND => Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?)),
         _ => None,
     })
 }
