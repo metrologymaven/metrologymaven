@@ -40,6 +40,8 @@ The key of a map names the highest and the lowest deviation, and the points outs
 
 6. **Start.** Without a project the application shows a start screen: a name for a new project, with or without going on to an import, and the recent projects. The folder is one of those that were approved for this machine, by its approved name; with more than one the person chooses. Where none is approved, it says who sets that up (D-087). A project that is locked or cannot be opened is explained there, with an offer to open a locked one only to look at it.
 
+7. **Import.** The first step of the workflow lists the files of a folder that was approved for imports, from `import.list_files@1`, by name, size and date. A file that this version cannot import stays in the list, with the reason and without a button. The window sees handles only. While the command is missing, the step leads to the search for the import commands.
+
 Not covered: an empty group, which no command lists, so the tree cannot show it; and a units preference. No command gives one yet, so the brief bar has no units and the colour key names its own.
 
 ## Decision
