@@ -69,7 +69,9 @@ fn qif_export_after_reopen_does_not_reread_the_source() {
     source(&base, "io/qif/json/cmd/ok.json", "data.json");
     let import = send(&mut project(&base), "import.qif_json@1", obj(&[("source", s("root:src/data.json"))]));
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    let expected = text_at(&import.result.unwrap(), &["metadata", "qif_digest", "text"]).unwrap();
+    let made = import.result.unwrap();
+    assert!(!created(&made, "qif.").is_empty());
+    let expected = text_at(&made, &["metadata", "qif_digest", "text"]).unwrap();
     let id = import_record(&base, "import.qif_json@1");
     fs::remove_file(base.join("in/data.json")).unwrap();
     let params = obj(&[("source", s(&id)), ("target", s("root:work/copy.json"))]);
@@ -110,7 +112,9 @@ fn import_transcriptions_check_and_fill_stored_template() {
         ]),
     );
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
-    assert_eq!(text_at(&import.result.unwrap(), &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
+    let made = import.result.unwrap();
+    assert!(created(&made, "results.").len() > 1);
+    assert_eq!(text_at(&made, &["metadata", "normalized_decimals", "text"]).unwrap(), "40");
     import_record(&base, "import.results_csv@1");
     fs::remove_file(base.join("in/measurements.csv")).unwrap();
     let save = send(

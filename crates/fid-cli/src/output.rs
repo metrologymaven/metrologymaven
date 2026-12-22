@@ -155,6 +155,9 @@ fn report_lines(result: &CValue, out: &mut String) {
         Some(CValue::U64(n)) => n.to_string(),
         _ => String::new(),
     };
+    if let Some(CValue::Arr(made)) = report.get("created") {
+        created_lines(made, out);
+    }
     if let Some(CValue::Obj(counts)) = report.get("entity_counts") {
         for (kind, n) in counts {
             out.push_str(&format!("{}: {}\n", sanitize(kind), text(Some(n))));
@@ -193,6 +196,56 @@ fn report_lines(result: &CValue, out: &mut String) {
         if more > 0 {
             out.push_str(&format!("{line}: {more} more\n"));
         }
+    }
+}
+
+/// How many new elements have a line of their own.
+const NAMED: usize = 20;
+
+/// The new elements of an import with the IDs that the next command needs, and that command.
+fn created_lines(made: &[CValue], out: &mut String) {
+    let field = |item: &CValue, key: &str| match item {
+        CValue::Obj(o) => match o.get(key) {
+            Some(CValue::Str(s)) => sanitize(s),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    };
+    for item in made.iter().take(NAMED) {
+        let kind = field(item, "type");
+        let kind = match kind.as_str() {
+            "geo.mesh" => "mesh",
+            "geo.point_set" => "point cloud",
+            "geo.cad_body" => "CAD body",
+            "qif.document" => "QIF document",
+            "qif.entity" => "QIF entity",
+            "results.transcription_record" => "results record",
+            "results.transcribed_result" => "result",
+            other => other,
+        };
+        out.push_str(&format!("created {kind} \"{}\" (ID {})\n", field(item, "name"), field(item, "id")));
+    }
+    if made.len() > NAMED {
+        out.push_str(&format!("created: {} more, with their IDs under --json\n", made.len() - NAMED));
+    }
+    // Words in capitals stand for what the person has to fill in.
+    let compare = |actual: &str, nominal: &str| {
+        format!(
+            "fid compare surface-cad --actual {actual} --nominal {nominal} --alignment ALIGNMENT \
+             --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
+        )
+    };
+    let next = made.iter().find_map(|item| {
+        let id = field(item, "id");
+        match field(item, "type").as_str() {
+            "geo.mesh" | "geo.point_set" => Some(compare(&id, "CAD_BODY")),
+            "geo.cad_body" => Some(compare("SCAN", &id)),
+            "qif.document" => Some(format!("fid export qif-json --source {id} --target root:FOLDER/FILE.json")),
+            _ => None,
+        }
+    });
+    if let Some(next) = next {
+        out.push_str(&format!("next: {next}\n"));
     }
 }
 

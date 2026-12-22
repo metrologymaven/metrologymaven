@@ -160,12 +160,21 @@ pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Re
     Ok(HandlerOutcome::with_result(vec![event], Some(result)))
 }
 
-/// The import report, with the IDs of the new elements for the commands that use them.
+/// The import report, with the IDs, kinds and names of the new elements for the commands that use them.
 fn result(plan: &PreparedImport) -> Result<CValue, BusError> {
     let mut report = plan.report().to_cvalue();
     if let (false, Obj(fields)) = (plan.events().is_empty(), &mut report) {
         let ids = plan.event().entities.iter().take(fid_io_reg::report::MAX_LISTED);
         fields.insert("elements".into(), Arr(ids.map(|id| Str(id.to_string())).collect()));
+        let made = plan.events().iter().filter(|e| e.event_type == ELEMENT_CREATED);
+        let made = made.take(fid_io_reg::report::MAX_LISTED).map(|e| {
+            let body = self::fields(&e.body)?;
+            Ok(Obj(["id", "name", "type"]
+                .iter()
+                .map(|k| Ok(((*k).to_string(), get(body, k)?.clone())))
+                .collect::<Result<_, BusError>>()?))
+        });
+        fields.insert("created".into(), Arr(made.collect::<Result<_, BusError>>()?));
     }
     wire(&report)
 }

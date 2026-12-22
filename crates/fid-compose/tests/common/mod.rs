@@ -26,6 +26,16 @@ use std::time::Duration;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh, empty temporary folder (canonical, without a Windows verbatim prefix).
+/// What an import says it made: the names, after checking that each has the ID and the kind that the
+/// project has for it. The next command is written with these alone.
+pub fn created(result: &CValue, kind: &str) -> Vec<String> {
+    let CValue::Obj(fields) = result else { panic!("{result:?}") };
+    let (CValue::Arr(made), CValue::Arr(ids)) = (&fields["created"], &fields["elements"]) else { panic!("{result:?}") };
+    let of = |key: &str| made.iter().map(|m| text_at(m, &[key]).unwrap()).collect::<Vec<_>>();
+    assert_eq!(of("id").into_iter().map(CValue::Str).collect::<Vec<_>>(), *ids);
+    assert!(!made.is_empty() && of("type").iter().all(|t| t.starts_with(kind)), "{result:?}");
+    of("name")
+}
 pub fn temp_dir(name: &str) -> PathBuf {
     let raw = std::env::temp_dir().join(format!(
         "fid-compose-{name}-{}-{}",

@@ -325,10 +325,12 @@ fn a_report_has_a_line_for_each_thing() {
     let s = |t: &str| CValue::Str(t.into());
     let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
     let detail = |t: &str| obj(vec![("text", s(t)), ("truncated", CValue::Bool(false))]);
+    let new = |kind: &str, name: &str| obj(vec![("id", s("the-id")), ("name", s(name)), ("type", s(kind))]);
     let pos = obj(vec![("byte", s("90")), ("col", CValue::Null), ("line", CValue::Num(7.0))]);
     let mut env = Envelope::bare("import.cloud_las@1", Outcome::Computed);
     env.result = Some(obj(vec![
         ("entity_counts", obj(vec![("cloud.point", s("997"))])),
+        ("created", CValue::Arr(vec![new("geo.point_set", "scan\n1"), new("other.kind", "b")])),
         (
             "dropped",
             CValue::Arr(vec![obj(vec![
@@ -352,16 +354,20 @@ fn a_report_has_a_line_for_each_thing() {
     let text = render_human(&env);
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(
-        lines[..5],
+        lines[..8],
         [
             "import.cloud_las@1: computed",
+            "created point cloud \"scan\u{fffd}1\" (ID the-id)",
+            "created other.kind \"b\" (ID the-id)",
+            "next: fid compare surface-cad --actual the-id --nominal CAD_BODY --alignment ALIGNMENT --method shortest \
+             --max-distance \"1 mm\" --max-angle \"45 deg\"",
             "cloud.point: 997",
             "left out[degenerate]: mesh.face, line 7",
             "left out: 4 more",
             "warning[withheld_points_skipped]: 3\u{fffd}error[x]: no",
         ]
     );
-    assert!(lines.len() == 6 && lines[5].starts_with("result: {"), "{text}");
+    assert!(lines.len() == 9 && lines[8].starts_with("result: {"), "{text}");
 }
 
 #[test]

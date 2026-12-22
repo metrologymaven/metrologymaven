@@ -180,6 +180,19 @@ pub fn result_schema() -> CValue {
             ]),
         ),
     ]);
+    let created = obj([
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(["id", "name", "type"])),
+        (
+            "properties",
+            obj([
+                ("id", obj([("type", text("string")), ("format", text("uuid"))])),
+                ("name", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                ("type", obj([("type", text("string")), ("pattern", text(TYPE_NAME_PATTERN))])),
+            ]),
+        ),
+    ]);
     obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
@@ -203,6 +216,15 @@ pub fn result_schema() -> CValue {
                 ("metadata", metadata),
                 ("dropped_total", u64s("Dropped items, including those not listed.")),
                 ("dry_run", obj([("type", text("boolean"))])),
+                (
+                    "created",
+                    obj([
+                        ("type", text("array")),
+                        ("items", created),
+                        ("maxItems", num(MAX_LISTED)),
+                        ("description", text("The new elements with their names, in the order of `elements`.")),
+                    ]),
+                ),
                 (
                     "elements",
                     obj([

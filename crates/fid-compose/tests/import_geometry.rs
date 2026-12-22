@@ -749,7 +749,9 @@ fn imported_elements_have_readable_names() {
             let row = list(&listed, "elements").iter().find(|e| text_at(e, &["id"]).as_ref() == Some(id)).unwrap();
             text_at(row, &["name"]).or_else(|| text_at(row, &["name", "text"])).unwrap()
         };
-        list(&made, "elements").iter().map(name).collect()
+        let names: Vec<String> = list(&made, "elements").iter().map(name).collect();
+        assert_eq!(created(&made, "geo."), names);
+        names
     };
     assert_eq!(names("import.mesh_stl@1", "housing.stl", true), ["housing.stl"]);
     assert_eq!(names("import.mesh_stl@1", "rib.stl", true), ["Left rib"]);

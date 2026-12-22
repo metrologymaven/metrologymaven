@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{new_project, temp_dir, text_at};
+use common::{created, new_project, temp_dir, text_at};
 use fid_canon::CValue as V;
 use fid_surface::{Envelope, Outcome};
 use std::fs;
@@ -90,6 +90,12 @@ impl Machine {
 
     /// Runs `fid <args> --json` on the project, with a parameter document on its standard input.
     fn run(&self, args: &[&str], params: Option<&str>) -> (i32, Envelope) {
+        let (code, text, error) = self.say(&[args, &["--json"]].concat(), params);
+        let envelope = Envelope::decode(text.trim_end().as_bytes());
+        (code, envelope.unwrap_or_else(|e| panic!("{args:?} {e:?}: {text} {error}")))
+    }
+    /// The same as a person sees it: the exit code and what the program writes.
+    fn say(&self, args: &[&str], params: Option<&str>) -> (i32, String, String) {
         let (mut child, become_user) = own_etc(owner(&self.base));
         let mut child = child
             .args(["sh", "-c", r#"mount --bind "$1" /etc && shift && exec "$@""#, "sh"])
@@ -98,7 +104,6 @@ impl Machine {
             .arg(env!("CARGO_BIN_EXE_fid"))
             .args(args)
             .args(params.map_or(&[][..], |_| &["--params", "-"]))
-            .arg("--json")
             .env("XDG_CONFIG_HOME", self.base.join("config"))
             .env("FID_PROJECT", "root:work/p")
             .stdin(Stdio::piped())
@@ -108,10 +113,8 @@ impl Machine {
             .unwrap();
         let _ = child.stdin.take().unwrap().write_all(params.unwrap_or_default().as_bytes());
         let out = child.wait_with_output().unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
-        let envelope = Envelope::decode(text.trim_end().as_bytes());
-        let envelope = envelope.unwrap_or_else(|e| panic!("{args:?} {e:?}: {text} {:?}", out.stderr));
-        (out.status.code().unwrap(), envelope)
+        let text = |b| String::from_utf8(b).unwrap();
+        (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
     }
     fn commit(&self, args: &[&str], params: Option<&str>) -> V {
         let (code, envelope) = self.run(args, params);
@@ -153,6 +156,7 @@ fn the_program_imports_every_format() {
     let m = Machine::new("import-cli-formats");
     fs::write(m.base.join("in/part.stl"), block_stl([0.0; 3], 0.0)).unwrap();
     fs::write(m.base.join("in/again.stl"), block_stl([0.0; 3], 0.0) + "\n").unwrap();
+    fs::write(m.base.join("in/any.stl"), block_stl([3.0; 3], 0.0)).unwrap();
     fs::write(m.base.join("in/tri.obj"), "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n").unwrap();
     let ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty double x\nproperty double y\nproperty double z\n\
                element face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n9 0 0\n0 9 0\n3 0 1 2\n";
@@ -175,12 +179,14 @@ fn the_program_imports_every_format() {
         ("cloud-las", &las, &[], 1),
         ("cloud-ascii", &table, &mm, 1),
         ("cad-step", &step, &[], 3),
+        ("file", "root:src/any.stl", &mm, 1),
     ] {
         // What a column holds is not a flag of the program.
         let options = r#"{"options":{"role":"nominal","map":"label=id,x=x,y=y,z=z"}}"#;
         let params = (command == "cloud-ascii").then_some(options);
         let result = m.commit(&[&["import", command, "--source", source], more].concat(), params);
         assert_eq!(elements(&result).len(), made, "{command}: {result:?}");
+        assert!(created(&result, "geo.").iter().all(|name| !name.is_empty()), "{command}: {result:?}");
     }
     // Out again, with the ID as the program gave it.
     let mesh = elements(&m.commit(&["import", "mesh-stl", "--source", "root:src/again.stl", "--unit", "mm"], None));
@@ -188,6 +194,13 @@ fn the_program_imports_every_format() {
     m.commit(&to, Some(r#"{"options":{"unit":"mm"}}"#));
     let out = fs::read_to_string(m.base.join("out.obj")).unwrap();
     assert_eq!(out.lines().filter(|l| l.starts_with("v ")).count(), 8, "{out}");
+    // A person reads the ID and what comes next.
+    fs::write(m.base.join("in/lid.stl"), block_stl([2.0; 3], 0.0)).unwrap();
+    let (code, text, _) = m.say(&["import", "mesh-stl", "--source", "root:src/lid.stl", "--unit", "mm"], None);
+    assert_eq!(code, 0, "{text}");
+    let line = text.lines().find(|l| l.starts_with("created mesh \"block\" (ID ")).unwrap_or_else(|| panic!("{text}"));
+    let id = line.split_once("(ID ").unwrap().1.trim_end_matches(')');
+    assert!(text.contains(&format!("\nnext: fid compare surface-cad --actual {id} --nominal CAD_BODY")), "{text}");
     // A file without a unit is not guessed at.
     fs::write(m.base.join("in/other.stl"), block_stl([1.0; 3], 0.0)).unwrap();
     let (code, refused) = m.run(&["import", "mesh-stl", "--source", "root:src/other.stl"], None);
