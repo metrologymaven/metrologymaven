@@ -101,8 +101,11 @@ class Videos(unittest.TestCase):
         shown["payload"]["args"]["video_fps"] = videos.Number(FPS)
         shown["payload"]["events"][0]["body"].update(recording_id="a", segments=[pair])
         attached["header"]["command"]["id"] = "capture.attach_segment"
-        attached["payload"]["args"] = {**pair, "recording_id": "a"}
-        attached["payload"]["events"][0]["body"] = {**pair, "recording_id": "a"}
+        # With the keys of a journal that the product wrote when it had an encoder (66e560c50).
+        given = {**pair, "recording_id": "a", "seq": videos.Number(0), "source": "animation"}
+        attached["payload"]["args"] = given
+        attached["payload"]["events"][0]["body"] = {
+            **given, "blob_refs": [*pair.values()], "command": "capture.attach_segment@1", "domain": "capture@1"}
         self.journaled([*entries, attached])
 
     def checker(self, status: int = 0, does=lambda: None, out: bytes | None = None, **report) -> None:
@@ -155,6 +158,14 @@ class Videos(unittest.TestCase):
             f.write("\n")
         self.assertEqual(videos.load(), [], "changed after the review")
         self.assertIn("changed after", self.gaps()[0])
+
+    def both_forms(self):
+        """The segment, then the package as it is committed, with a stand-in for the comparison."""
+        yield "segment"
+        shutil.rmtree(self.root)
+        shutil.copytree(self.committed, self.root)
+        self.checker()
+        yield "encoded"
 
     def test_a_release_must_exist_and_have_replayed_this_journal(self) -> None:
         self.review(release="v9.9.9")
@@ -480,17 +491,24 @@ class Videos(unittest.TestCase):
         self.assertEqual(videos.inconsistent(self.committed, fields), [])
 
     def test_no_file_can_change_after_the_review(self) -> None:
-        """Every file in turn, and with the review renewed for those that others describe."""
+        """Every file in turn, in both forms."""
+        for form in self.both_forms():
+            with self.subTest(form):
+                self.review()
+                for f in videos.members(self.root):
+                    name = f.relative_to(self.root).as_posix()
+                    if name in ("caption-review.toml", "replay.toml"):
+                        continue
+                    kept = f.read_bytes()
+                    for damage in [lambda: f.write_bytes(kept + b"\n"), f.unlink]:
+                        damage()
+                        self.assertEqual(videos.load(), [], name)
+                        f.write_bytes(kept)
+                self.assertEqual(len(videos.load()), 1)
+
+    def test_a_review_does_not_make_wrong_files_right(self) -> None:
+        """With the review renewed for the files that others describe."""
         self.review()
-        for f in videos.members(self.root):
-            name = f.relative_to(self.root).as_posix()
-            if name in ("caption-review.toml", "replay.toml"):
-                continue
-            kept = f.read_bytes()
-            for damage in [lambda: f.write_bytes(kept + b"\n"), f.unlink]:
-                damage()
-                self.assertEqual(videos.load(), [], name)
-                f.write_bytes(kept)
         extra = self.root / "source/extra.txt"
         extra.write_text("x", encoding="utf-8")
         self.assertEqual(videos.load(), [], "a file that nobody reviewed")
@@ -535,6 +553,11 @@ class Videos(unittest.TestCase):
         self.assertIn("Draft, not published", videos.slot(shown, fcf))
 
     def test_player_is_local_captioned_and_quiet(self) -> None:
+        for form in self.both_forms():
+            with self.subTest(form):
+                self.player_is_local_captioned_and_quiet()
+
+    def player_is_local_captioned_and_quiet(self) -> None:
         self.review()
         fcf = lambda *a: ""  # noqa: E731
         shown = videos.load()
@@ -549,6 +572,11 @@ class Videos(unittest.TestCase):
             self.assertIn(part, page)
 
     def test_staged_files_are_the_package_and_the_zip_repeats(self) -> None:
+        for form in self.both_forms():
+            with self.subTest(form):
+                self.staged_files_are_the_package_and_the_zip_repeats()
+
+    def staged_files_are_the_package_and_the_zip_repeats(self) -> None:
         self.review()
         shown = videos.load()
         sizes = videos.stage(shown, self.tmp / "a")

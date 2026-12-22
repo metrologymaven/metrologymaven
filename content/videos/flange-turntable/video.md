@@ -19,7 +19,7 @@ The flange is bent like a saddle, by 0.12 mm at its rim. The hub has a bump 0.18
 
 A script ran the commands of the `fid` program, one after the other. They read the two 3MF files, fitted the scan to the nominal surface, measured the distance from every scan point to that surface, sorted the distances into the nine bands of the legend, and drew the 180 frames. The script, the commands and their answers are in the ZIP.
 
-The fit used all points, with the planted errors still in them. A best fit gives way a little to real errors: here it ends up to 0.007 mm from the true position, mostly because of the bump.
+The fit used all points, with the planted errors still in them. A best fit gives way a little to real errors: here it ends up to 0.007 mm from the true position, because of the bump and the bent flange, about equally.
 
 ## How to read the picture
 
@@ -31,6 +31,6 @@ Nothing was drawn on the frames afterwards.
 
 ## How the result was checked
 
-A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's. Where the software put the scan, every one of the 60,274 distances is within 0.001 mm of the exact one. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
+A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's. Where the software put the scan, every one of the 60,274 distances is within 0.001 mm of the exact one. The counts differ by about 15 of the 60,274 points, mostly because the two fits differ by up to 0.0007 mm and some points lie that close to a band edge.
 
 This shows that the comparison finds errors we know in a clean, made-up scan. It says nothing about real scanners or real parts. The software is not ready for measurement work.

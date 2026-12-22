@@ -15,8 +15,7 @@
 | `source/` | The part, the scan, their generator with the known errors, the commands that were run with their answers, and an independent check of every distance and of the counts |
 
 `source/record.py` made the film and all the records in one run; its head says how to run it again. The texts were
-written afterwards. In a new project the numbers and
-the frames come out the same on the same graphics adapter and driver. The software draws new IDs, so the journal
+written afterwards. In a new project the numbers and the frames come out the same on the same graphics adapter and driver. The software draws new IDs, so the journal
 and the digests that depend on them differ. The bytes of the film may differ on another computer.
 
 `source/make_step.py` writes the part as a STEP file. This video does not use it.

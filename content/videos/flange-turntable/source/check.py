@@ -4,11 +4,12 @@
     python3 check.py ANIMATION_MANIFEST.json commands.jsonl points.json
 
 1. A least-squares fit of the scan to the exact shape is solved here from the planted errors. A fit
-   gives way a little to real errors, so the fitted pose is not the true one: the planted bump alone
-   pushes it by some micrometres. The pose the software found must be the same as the one found here.
+   gives way a little to real errors, so the fitted pose is not the true one. How far each planted
+   error pushes it alone, without noise, is computed as well. The pose the software found must be the same as the one found here.
 2. The distance of every scan point, in that pose, to the exact shape (planes, cylinders and the
    fillet) is computed here, and the points in each band are counted. The counts must agree with the
-   legend, except for points close to a band edge: the software measures to a fine tessellation.
+   legend, except for points close to a band edge, because the two fits differ a little. Counted in the
+   pose of the software, only the fine triangles that it measures to are left as a reason.
 3. The distance that the software recorded for every single point (points.json, from points.py) is
    compared with the distance of that point to the exact shape, in the pose that the software used.
 
@@ -23,6 +24,7 @@ import make_part as part
 
 # The triangles of the nominal lie at most this far from the exact shape, in the fillet.
 TOLERANCE_UM = 1.0
+ERRORS = ["flange_warp_mm", "bump_mm", "bore_oversize_mm"]
 
 
 def signed_distance(p):
@@ -80,6 +82,15 @@ def corners(p):
     return on
 
 
+def pull_of(exact, n, keep, name):
+    """How far the fit moves away from the true pose when this is the only error."""
+    kept = {k: part.TRUTH[k] for k in ERRORS}
+    part.TRUTH.update({k: v if k == name else 0.0 for k, v in kept.items()})
+    p = part.errors(exact, n)[keep]
+    part.TRUTH.update(kept)
+    return 1000 * np.linalg.norm(fitted(exact[keep], n[keep], p) - p, axis=1).max()
+
+
 def main(path, log, points):
     rng = np.random.default_rng(part.SEED)
     part.build(2.0, 900, 180, 0.0, rng)
@@ -102,15 +113,21 @@ def main(path, log, points):
     pull = np.linalg.norm(mine - p, axis=1).max()
     apart = np.linalg.norm(theirs - mine, axis=1).max()
     print(f"the planted errors pull the best fit {pull * 1000:.2f} micrometres from the true pose at most;")
+    alone = ", ".join(f"{k.removesuffix('_mm')} {pull_of(exact, n, keep, k):.2f}" for k in ERRORS)
+    print(f"each one alone, without noise: {alone};")
     print(f"the software's fit is at most {apart * 1000:.2f} micrometres from the one computed here")
 
     d = signed_distance(mine)
     rows = json.load(open(path, encoding="utf-8"))["legend"]["rows"]
     edges = [float(r["lower"]) for r in rows if r["lower"]][::-1]
-    want = np.bincount(np.searchsorted(edges, d, side="right"), minlength=len(rows))[::-1]
-    print(f"{'band (mm)':>18} {'software':>9} {'here':>9}")
-    for r, w in zip(rows, want):
-        print(f"{r['lower'] or 'below':>9}{r['upper'] or 'above':>9} {int(r['count']):>9} {w:>9}")
+
+    def count(distances):
+        return np.bincount(np.searchsorted(edges, distances, side="right"), minlength=len(rows))[::-1]
+
+    want, there = count(d), count(signed_distance(theirs))
+    print(f"{'band (mm)':>18} {'software':>9} {'here':>9} {'here, in the pose of the software':>34}")
+    for r, w, t in zip(rows, want, there):
+        print(f"{r['lower'] or 'below':>9}{r['upper'] or 'above':>9} {int(r['count']):>9} {w:>9} {t:>34}")
     moved = sum(abs(int(r["count"]) - w) for r, w in zip(rows, want)) / 2
     print(f"{len(d)} points; about {moved:.0f} in another band ({100 * moved / len(d):.2f} %)")
 

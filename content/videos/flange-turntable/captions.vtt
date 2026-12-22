@@ -3,13 +3,13 @@ WEBVTT
 NOTE Written by an agent. Not yet reviewed by a person.
 
 00:00:00.000 --> 00:00:03.000
-A made-up flanged hub, compared with a simulated scan of it.
+A made-up flanged hub, compared with a simulated scan.
 
 00:00:03.000 --> 00:00:06.000
-The dark orange spot on the hub is a planted bump, 0.18 mm high.
+The dark orange spot is a planted bump, 0.18 mm high.
 
 00:00:06.000 --> 00:00:09.000
-Orange is above nominal, blue is below. White is within 0.02 mm.
+Orange is above nominal, blue below, white within 0.02 mm.
 
-00:00:09.000 --> 00:00:11.900
-A script ran every step. Colours and counts are the software's result.
+00:00:09.000 --> 00:00:12.000
+A script ran the software. The colours are its result.
