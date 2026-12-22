@@ -17,67 +17,72 @@ determinism: D0
 cli: [fid import results-dmis]
 mcp: [import_results_dmis]
 journal: [import.results_dmis@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # IO.RES.TRANS.DMIS: DMIS results import command
 
 ## Purpose
 
-`import.results_dmis@1`, the single command that imports a DMIS output file (`.dmo`) from any CMM software as transcribed results. `IO.DMIS.OUT` reads the file into typed rows; this leaf takes the source software from the file's header statements (or requires it from the caller), maps each tolerance result through `transcribe`, links rows to characteristics by label, and commits through the import envelope. This is the P1a path for reporting on incumbent CMM results.
+`import.results_dmis@1` imports the results of a DMIS output file (`.dmo`) of any CMM software as transcribed results. `IO.DMIS.OUT` reads the file into rows; this leaf links the tolerance results to characteristics by their label, asks what the numbers of sizes and distances are, and commits through the import envelope. This is the P1a path for reporting on incumbent CMM results.
 
 ## Scope
 
 **In:**
 - `import.results_dmis@1` (W2) on the import skeleton
-- Source software from header statements when present, else the required `source_software` parameter
-- Row mapping: label, nominal, actual, deviation, limits and out-of-tolerance flag → `SourceRow`; out-of-tolerance flag → status (absent flag → no status)
-- Characteristic linking by DMIS label to existing characteristics, or creation of transcribed-only characteristics when `create_missing` is set
-- Evaluation basis `FEATURES` for rows whose actual feature appears in the same file, otherwise `RESULTS_ONLY`
+- Row mapping: label, number, unit, limits of the tolerance in the same file and `INTOL`/`OUTOL` to `SourceRow`
+- The question whether sizes are measured sizes or deviations, and refusing an answer that the file contradicts
+- Linking by DMIS label to existing characteristics, or creating transcribed-only ones when `create_missing` is set
 
 **Out:**
-- DMIS lexing, parsing and output-statement reading (`IO.DMIS.OUT`, `IO.DMIS.PARSE`)
-- Program import (`IO.DMIS.PROG`)
+- DMIS lexing, parsing and output-statement reading (`IO.DMIS.OUT`, `IO.DMIS.PARSE`); program import (`IO.DMIS.PROG`)
+- Results of a folder (`RPT.CATALOG.IMPORT.BATCH`)
 
 ## Requirements
 
-- **REQ-IO.RES.TRANS.DMIS-001** When a DMIS output file is imported, the source software shall be taken from the file's header statements when present, and otherwise the command shall require `source_software` and fail with `source_software_required` if it is missing.
-- **REQ-IO.RES.TRANS.DMIS-002** Each tolerance result row shall become one transcribed result through `IO.RES.TRANS.MODEL`, with outcome `NONCONFORMS` when the file flags it out of tolerance, `CONFORMS` when it reports a within-tolerance result explicitly, and `NOT_DECIDABLE` when no status is written.
-- **REQ-IO.RES.TRANS.DMIS-003** Each row shall link to the characteristic whose label equals the DMIS label; if none matches and `create_missing` is false, then the row shall be dropped with reason `characteristic_not_found`.
-- **REQ-IO.RES.TRANS.DMIS-004** A row whose actual feature is reported in the same file shall carry evaluation basis `FEATURES`.
+- **REQ-IO.RES.TRANS.DMIS-001** The command shall take the source software from the caller and fail with `source_software_required` without it, because no header statement is known to name the producing software [unverified]; what the header statements say shall stand in the answer.
+- **REQ-IO.RES.TRANS.DMIS-002** Each tolerance result with one number shall become one transcribed result through `IO.RES.TRANS.MODEL`, with outcome `NONCONFORMS` for `OUTOL`, `CONFORMS` for `INTOL` and `NOT_DECIDABLE` when neither is written.
+- **REQ-IO.RES.TRANS.DMIS-003** Each result shall link to the characteristic whose ID or name is the DMIS label; if none matches and `create_missing` is false, then the import shall fail with `characteristic_not_found` as the other results imports do.
+- **REQ-IO.RES.TRANS.DMIS-004** Each result shall carry the evaluation basis `RESULTS_ONLY`: the file does not say which feature a result is about.
 - **REQ-IO.RES.TRANS.DMIS-005** The import shall follow the import envelope: one journal event on success, nothing on failure, `dry_run` supported.
-- **REQ-IO.RES.TRANS.DMIS-006** Units and angle units declared in the file shall be carried as the unit text of each value without conversion.
+- **REQ-IO.RES.TRANS.DMIS-006** The number of each result shall stay as written, with the unit in force at its statement; the unit words of DMIS shall be written as the unit symbols of the program, and any other word unchanged.
+- **REQ-IO.RES.TRANS.DMIS-007** If the file has a result for a size, a distance, an angle between directions or a coordinate and the caller does not say whether these numbers are measured values or deviations (`sizes_are`), then the import shall fail with `sizes_unclear` and show one such line with its limits and both readings in words.
+- **REQ-IO.RES.TRANS.DMIS-008** Where these numbers are deviations, the limits of the tolerance shall be the limits of the result and its nominal shall be 0; where they are measured values, the result shall have no limits, and the answer shall say how many results lack them.
+- **REQ-IO.RES.TRANS.DMIS-009** If the numbers are said to be deviations and one lies outside its limits with `INTOL` or inside them with `OUTOL`, or if they are said to be measured values and the number of a size or distance is not positive, or is flagged `INTOL` and no larger than limits that lie on both sides of zero, then the import shall fail with `sizes_contradicted` and show the line.
+- **REQ-IO.RES.TRANS.DMIS-010** The upper limit of a result for the width of a zone shall be the one number of its tolerance in the same file and unit, unless a material condition enlarges the zone.
+- **REQ-IO.RES.TRANS.DMIS-011** The answer shall name which reading of the sizes was used, each result that was left out with its line, and the statements that were not read by their kind, number and first line.
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/io/res/trans/dmis/vendor_a.dmo` (header naming the software, 12 tolerance results, 2 out of tolerance) and a project with matching characteristic labels, when `fid import results-dmis --source root://in/vendor_a.dmo --json` runs, then 12 transcribed results are committed, 2 `NONCONFORMS`, source software from the header, one journal event.
-- **AC-2** (error path) Given `no_header.dmo` and no `--source-software`, then the command fails `source_software_required` and journals nothing.
-- **AC-3** Given `no_header.dmo` and `--source-software "VendorB 7"`, then the record's software is `VendorB 7`.
-- **AC-4** Given a label with no matching characteristic and no `--create-missing`, then that row is dropped with `characteristic_not_found` and the rest are committed.
-- **AC-5** Given `inch.dmo` declaring inch units, then value units read `inch` and value texts are unchanged.
-- **AC-6** (replay) Given AC-1's journal, when replayed exactly, then `IDENTICAL`.
+- **AC-1** Given `fixtures/io/dmis/out/twelve_results.dmo` (12 tolerance results, 2 `OUTOL`), when `fid import results-dmis --source root:in/twelve_results.dmo --source-software CMM --sizes-are deviations --create-missing --json` runs, then 12 results are committed, 2 of them `NONCONFORMS`, in one journal entry.
+- **AC-2** (error path) Given the same command without `--source-software`, then it fails with `source_software_required` and journals nothing.
+- **AC-3** (error path) Given it without `--sizes-are`, then it fails with `sizes_unclear`, shows `TA(D1)` with -0.05 to 0.05 and both readings; given `actuals`, then it fails with `sizes_contradicted` and names the line of `D1`.
+- **AC-4** Given a file with form and position results only, then the import needs no `sizes_are`; a result with more than one number is left out and named.
+- **AC-5** Given `units_switch.dmo`, then the units read `mm` and `in`, the numbers are unchanged, and the result before `UNITS` has none.
+- **AC-6** (replay) Given the journal of AC-1, when the project is read again, then the state is the same.
+- **AC-7** Given an unknown statement and an unknown form of a tolerance result, then the answer names both with their lines.
 
 ## Design
 
-- **Registry command:** `import.results_dmis@1` W2; params `source: RootHandle`, `source_software?: String`, `source_version?: String`, `create_missing: bool = false`, `run?: RunId`, `stage?: StageId`, `dry_run: bool = false`; result `ImportReport` plus `{ record: EntityId, results: u64, dropped: u64 }`.
-- **Data structures:** none new beyond `IO.RES.TRANS.MODEL` types.
-- **Algorithm:** `IO.DMIS.OUT` → header lookup [unverified: which DMIS statements carry the producing software's name and version] → rows → `transcribe` → link by label → stage → commit.
-- **Errors:** `source_software_required`, envelope errors; drops with `characteristic_not_found`, `row_incomplete`.
+- **Registry command:** `import.results_dmis@1` W2; params `source`, `source_software?`, `source_version?`, `create_missing=false`, `sizes_are?: actuals | deviations`, `unit?`, `stage?`, `dry_run=false`; result `ImportReport`.
+- **Algorithm:** read → parse leniently with the built-in grammar → `read_dmis_output` → rows → check `sizes_are` → `transcribe` → link → stage → commit. A label that stands several times counts its occurrences.
+- **Errors:** `source_software_required`, `sizes_unclear`, `sizes_contradicted`, `characteristic_not_found`, envelope errors.
 - **Determinism:** D0.
 - **Performance budget:** 10^4 results imported in < 1 s [unverified until measured].
-- **Crate:** `fid-io-res` (module `trans::dmis`).
+- **Crate:** `fid-io-res` (module `dmis`).
 
 ## Test fixtures
 
-Synthetic `.dmo` files under `fixtures/io/res/trans/dmis/` written by hand from the DMIS 5.3 grammar (CC-BY-4.0); real anonymised exports from partners when available [unverified].
+`fixtures/io/dmis/out/` of `IO.DMIS.OUT` and small texts in the tests. A file that a CMM has written is still missing.
 
 ## Build prompt
 
-> In crate `fid-io-res`, add module `trans::dmis` registering `import.results_dmis@1` (W2; CLI `fid import results-dmis`, MCP `import_results_dmis`) on the `fid-io-reg` import skeleton. Read the file with `IO.DMIS.OUT`'s `read_dmis_output`; take source software from header statements or require `source_software` (`source_software_required`); map tolerance rows (out-of-tolerance → NONCONFORMS, explicit in-tolerance → CONFORMS, none → NOT_DECIDABLE) through `trans::model::transcribe`; basis FEATURES when the actual feature is in the same file; link by label, dropping unmatched rows with `characteristic_not_found` unless `create_missing`; keep unit text unconverted. One journal event; nothing on failure; `dry_run`. CONSTITUTION §8: no panics, no unwrap. Tests AC-1..AC-6.
+> In crate `fid-io-res`, add module `dmis` with `import.results_dmis@1` (W2; CLI `fid import results-dmis`, MCP `import_results_dmis`) on the `fid-io-reg` import skeleton. Parse leniently, read rows with `read_dmis_output`, map them as REQ-002 to REQ-010 say, refuse unclear and contradicted sizes with the line, and name what was left out. One journal event; nothing on failure; `dry_run`. CONSTITUTION §8: no panics, no unwrap. Tests AC-1 to AC-7.
 
 ## Open questions
 
-- Whether DMIS 5.3 output files carry the producing software's name and version in a standard statement is [unverified]; if not, AC-1's header case applies only to files that use a comment or `DMISMD`-style statement, and the caller parameter is the normal path.
+- The grammar and the meaning of the numbers rest on public sources only. No file of a real CMM has been read. `[unverified]`
+- The part that was measured is named by statements that the grammar does not know; the results have no part number.
 
 ## Children
 
