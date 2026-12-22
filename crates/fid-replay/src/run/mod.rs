@@ -795,6 +795,8 @@ where
                 state_digest: scratch.digest(),
                 committed: false,
                 dispatched: false,
+                events_compared: false,
+                events_differ: false,
                 error: Some(StepError::PayloadCommitmentMismatch(msg)),
                 observation_fault: None,
             });
@@ -814,6 +816,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: false,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::PayloadMissing(entry_hash)),
             observation_fault: None,
         });
@@ -835,6 +839,8 @@ where
                 state_digest: scratch.digest(),
                 committed: false,
                 dispatched: false,
+                events_compared: false,
+                events_differ: false,
                 error: Some(StepError::PayloadCommitmentMismatch(msg)),
                 observation_fault: None,
             });
@@ -857,6 +863,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: false,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::NonFiniteValue(msg)),
             observation_fault: None,
         });
@@ -888,6 +896,8 @@ where
                                 state_digest: scratch.digest(),
                                 committed: false,
                                 dispatched: false,
+                                events_compared: false,
+                                events_differ: false,
                                 error: Some(StepError::MigrationFailed { migrator: m.id.clone(), message: msg }),
                                 observation_fault: None,
                             });
@@ -909,6 +919,8 @@ where
                     state_digest: scratch.digest(),
                     committed: false,
                     dispatched: false,
+                    events_compared: false,
+                    events_differ: false,
                     error: Some(StepError::CommandMissing(recorded_command)),
                     observation_fault: None,
                 });
@@ -939,6 +951,8 @@ where
                 state_digest: scratch.digest(),
                 committed: false,
                 dispatched: false,
+                events_compared: false,
+                events_differ: false,
                 error: Some(StepError::MissingItem(missing_str.clone())),
                 observation_fault: Some(truncate_utf8(&missing_str, limits.max_error_msg_bytes)),
             });
@@ -956,6 +970,8 @@ where
                 state_digest: scratch.digest(),
                 committed: false,
                 dispatched: false,
+                events_compared: false,
+                events_differ: false,
                 error: Some(StepError::ObservationMismatch(msg.clone())),
                 observation_fault: Some(msg),
             });
@@ -1089,12 +1105,34 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: true,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::MissingItem(missing_str.clone())),
             observation_fault: Some(truncate_utf8(&missing_str, limits.max_error_msg_bytes)),
         });
     }
 
     if let Err(bus_err) = bus_result {
+        // The bus says that it cannot replay the step, which is no divergence.
+        if bus_err.code == BusStepError::NOT_REPLAYABLE && finish_result.is_ok() {
+            let missing = truncate_utf8(&bus_err.message, limits.max_error_msg_bytes);
+            return Ok(StepRecord {
+                seq,
+                entry_hash,
+                recorded_command,
+                dispatched_command,
+                hidden_major,
+                migrators: migrators_used,
+                comparison: missing_comparison(class, same_kernel, same_platform, missing.clone()),
+                state_digest: scratch.digest(),
+                committed: false,
+                dispatched: false,
+                events_compared: false,
+                events_differ: false,
+                error: Some(StepError::MissingItem(missing)),
+                observation_fault: None,
+            });
+        }
         // Check exact untruncated code and genuine `finish_result` mismatch BEFORE truncating strings.
         let is_obs_mismatch = bus_err.code == "observation_mismatch"
             || matches!(finish_result, Err(SubstError::ObservationMismatch { .. }));
@@ -1118,6 +1156,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: true,
+            events_compared: false,
+            events_differ: false,
             error: Some(step_err),
             observation_fault: obs_fault,
         });
@@ -1136,6 +1176,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: true,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::ObservationMismatch(msg.clone())),
             observation_fault: Some(msg),
         });
@@ -1155,6 +1197,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: true,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::NonFiniteValue(msg)),
             observation_fault: obs_fault,
         });
@@ -1173,6 +1217,8 @@ where
             state_digest: scratch.digest(),
             committed: false,
             dispatched: true,
+            events_compared: false,
+            events_differ: false,
             error: Some(StepError::ObservationMismatch(msg.clone())),
             observation_fault: Some(msg),
         });
@@ -1259,6 +1305,7 @@ where
         && entry.recorded_decisions.is_empty()
         && out.decisions.is_empty();
 
+    let not_migrated = migrators_used.is_empty();
     let mut comparison = assemble_comparison(ComparisonInputs {
         class,
         same_kernel,
@@ -1285,6 +1332,8 @@ where
         state_digest,
         committed: true,
         dispatched: true,
+        events_compared: not_migrated,
+        events_differ: not_migrated && events_differ,
         error: None,
         observation_fault: None,
     })

@@ -18,7 +18,7 @@ determinism: D0
 cli: [fid journal replay-exact, fid journal replay-verify]
 mcp: [journal_replay_exact, journal_replay_verify]
 journal: [journal.replay_exact@1, journal.replay_verify@1]
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
 # CORE.RPL.EXEC.REPORT: Replay Report schema and replay commands
@@ -73,6 +73,11 @@ Synthetic projects under `fixtures/core/rpl/exec/report/` from the seeded fixtur
 
 ## Open questions
 
+- **Partial build (2026-12-22; not marked `built_in`).** `journal.replay_exact@1` works on a project: `fid journal replay-exact [--branch B] [--from-seq N] [--to-seq N]`. The definition is in `fid-journal` (`replay`), the handler in `fid-journal-cmd`, and the replay itself in `fid-compose` (`compose/replay.rs`), because only the composition root has the handlers of every command. Each entry runs again as a dry run of its own handler on the project as it was at the entry's logical parent; events and outputs are compared bit by bit.
+- **Not built:** `journal.replay_verify@1` and its worker; the published JSON Schema file; per-characteristic outcomes; causes from `CORE.RPL.BISECT` (the report has only the sequence of the first divergence); migrators; the fixture projects of the criteria. AC-3 has no counterpart yet, since no handler records an observation.
+- **New IDs.** The journal does not record the clock and random draws of a new ID, although REQ-CORE.RPL-004 wants every class-N input from the recording. The replay takes the new IDs from the recorded event and reports how many (`ids_from_events`). If more than one was taken and the events differ, the entry is `NOT_REPLAYABLE`, because the order may be the cause. Recording the draws in `CORE.JRN.ENTRY` would remove this.
+- **Scope.** Only the domains `construct`, `fit`, `geo` and `project` are replayed. Every other change is `NOT_REPLAYABLE` with the reason, so a project with a branch command or an undo in the span does not reach an aggregate of `IDENTICAL`.
+- **Kernel.** No kernel manifest is released, so `kernel.attested` is false for every build of today. `IDENTICAL` then means: this program gives the same bits as the recording, not: under a named kernel.
 - Whether `TRUST.REPLAY` adopts this schema for its own package-level report, or maps it, is for TRUST to say; the schema is published so it can.
 
 ## Children

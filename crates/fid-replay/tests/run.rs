@@ -3026,6 +3026,8 @@ fn w2_sec_8_hardening_cluster_8a_through_8f() {
         state_digest: Digest::from_bytes([0x02; 32]),
         committed: false,
         dispatched: false,
+        events_compared: true,
+        events_differ: false,
         error: Some(StepError::PayloadCommitmentMismatch("tampered".into())),
         observation_fault: None,
     };

@@ -76,6 +76,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+mod replay;
+
 /// The Record Journal stream every bus commits to.
 pub const RECORD_STREAM: &str = "record";
 /// The working branch of every session composed here.
@@ -224,6 +226,7 @@ type ScanLoader = dyn Fn(Uuid, &mut crate::scan::Inputs) -> Result<(), BusError>
 type GeometryLoader = dyn Fn(Uuid, &mut GeometryState) -> Result<(), BusError> + Send + Sync;
 
 /// The command table and handler sources every bus of a process is built from.
+#[derive(Clone)]
 pub struct Composition {
     scan_loader: Option<Arc<ScanLoader>>,
     geometry_loader: Option<Arc<GeometryLoader>>,
@@ -329,6 +332,7 @@ impl Composition {
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
             undo: Arc::new(NoProjectJournal),
+            replay: None,
             free: self.free.clone(),
         };
         let mut set = HandlerSet::new();
@@ -527,15 +531,16 @@ impl Composition {
                     (record, None, ProjectHold::ReadOnly(store))
                 }
             };
+        let past = Past { store: scan, namespace, identified, base };
         let state = Arc::new(ProjectState {
             cell: Mutex::new(Cell { held, pending: 0, at, agents: BTreeMap::new() }),
             sessions: Some(Sessions { router: Arc::clone(&router), table: table.clone() }),
             journal: Arc::clone(&record),
             branch: WORKING_BRANCH.to_string(),
-            past: Some(Past { store: scan, namespace, identified, base }),
+            past: Some(past.clone()),
             reads_only,
         });
-        let parts = ProjectParts {
+        let mut parts = ProjectParts {
             namespace,
             revisions: Some(state.clone()),
             scan: Some(Arc::new(scan_host)),
@@ -560,8 +565,11 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
+            replay: None,
             free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
         };
+        let replayer = replay::Replayer { composition: self.clone(), past, parts: parts.clone() };
+        parts.replay = Some(Arc::new(replayer));
         let handlers = self.project_handlers(&parts)?;
         let mut bus = self.bus(handlers, record, table, router, root.join("tmp").join("activity"))?;
         bus.register_hook(Arc::new(StateHook {
@@ -1228,6 +1236,7 @@ struct ProjectState {
 }
 
 /// The entries of an open project and what never changes while it is open.
+#[derive(Clone)]
 struct Past {
     base: Arc<GeometryState>,
     store: Arc<Store>,

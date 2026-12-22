@@ -1,0 +1,184 @@
+//! The registry definition of `journal.replay_exact@1` (spec node `CORE.RPL.EXEC.REPORT`). The
+//! handler is in `fid-journal-cmd`; what replays a journal is the composition root, the only place
+//! that has the handlers of every command.
+
+use fid_canon::CValue;
+use fid_registry::{CommandDef, DefError};
+use std::collections::BTreeMap;
+
+/// `journal.replay_exact@1`.
+pub const REPLAY_EXACT: &str = "journal.replay_exact";
+/// The value of `schema` in the result.
+pub const REPORT_SCHEMA: &str = "replay-report@1";
+
+fn text(s: &str) -> CValue {
+    CValue::Str(s.to_string())
+}
+
+fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
+    CValue::Obj(BTreeMap::from(pairs.map(|(k, v)| (k.to_string(), v))))
+}
+
+fn strs(items: &[&str]) -> CValue {
+    CValue::Arr(items.iter().map(|s| text(s)).collect())
+}
+
+fn string(description: &str) -> CValue {
+    obj([("type", text("string")), ("description", text(description))])
+}
+
+fn number(description: &str) -> CValue {
+    obj([("type", text("string")), ("pattern", text("^(0|[1-9][0-9]{0,19})$")), ("description", text(description))])
+}
+
+fn flag(description: &str) -> CValue {
+    obj([("type", text("boolean")), ("description", text(description))])
+}
+
+fn object(required: &[&str], properties: CValue) -> CValue {
+    obj([
+        ("type", text("object")),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(required)),
+        ("properties", properties),
+    ])
+}
+
+fn list(description: &str, items: CValue) -> CValue {
+    obj([("type", text("array")), ("items", items), ("description", text(description))])
+}
+
+fn outcome(description: &str) -> CValue {
+    obj([
+        ("type", text("string")),
+        ("enum", strs(&["IDENTICAL", "EQUIVALENT", "NOT_REPLAYABLE", "DIVERGENT"])),
+        ("description", text(description)),
+    ])
+}
+
+fn params() -> CValue {
+    let seq =
+        |d: &str| obj([("type", text("string")), ("pattern", text("^[1-9][0-9]{0,19}$")), ("description", text(d))]);
+    object(
+        &[],
+        obj([
+            ("branch", string("The branch to replay; main when omitted.")),
+            ("from_seq", seq("First sequence to replay (decimal); the first entry of the branch when omitted.")),
+            ("to_seq", seq("Last sequence to replay (decimal); the head of the branch when omitted.")),
+        ]),
+    )
+}
+
+fn result() -> CValue {
+    let entry = object(
+        &["seq", "entry", "command", "outcome", "events_compared", "ids_from_events"],
+        obj([
+            ("seq", number("Sequence of the entry.")),
+            ("entry", string("Hash of the entry.")),
+            ("command", string("The command that was recorded.")),
+            ("outcome", outcome("What the replay of this entry gave.")),
+            ("reason", string("Why the outcome is not IDENTICAL.")),
+            ("events_compared", flag("The events were compared with the recorded ones, bit by bit.")),
+            ("events_differ", flag("The compared events differ.")),
+            (
+                "ids_from_events",
+                number(
+                    "How many new IDs were taken from the recorded events, because a replay cannot draw them again.",
+                ),
+            ),
+        ]),
+    );
+    let skipped = object(
+        &["seq", "kind"],
+        obj([("seq", number("Sequence of the entry.")), ("kind", string("Kind of the entry, or its command."))]),
+    );
+    let digests = |what: &str| {
+        object(
+            &["recorded", "used"],
+            obj([
+                (
+                    "recorded",
+                    list(&format!("Every {what} manifest digest in the replayed entries."), string("Digest.")),
+                ),
+                ("used", string(&format!("The {what} manifest digest of this program."))),
+            ]),
+        )
+    };
+    let mut kernel = digests("kernel");
+    if let CValue::Obj(k) = &mut kernel {
+        if let Some(CValue::Obj(p)) = k.get_mut("properties") {
+            p.insert(
+                "attested".to_string(),
+                flag("Recording and replay ran under one released kernel. False for every unreleased build."),
+            );
+        }
+        k.insert("required".to_string(), strs(&["attested", "recorded", "used"]));
+    }
+    object(
+        &[
+            "schema",
+            "mode",
+            "branch",
+            "head",
+            "from_seq",
+            "to_seq",
+            "registry",
+            "kernel",
+            "aggregate",
+            "cancelled",
+            "entries",
+            "skipped",
+        ],
+        obj([
+            ("schema", obj([("type", text("string")), ("enum", strs(&[REPORT_SCHEMA]))])),
+            ("mode", obj([("type", text("string")), ("enum", strs(&["exact"]))])),
+            ("branch", string("The branch.")),
+            ("head", string("Hash of the last entry that was replayed.")),
+            ("from_seq", number("First sequence of the span.")),
+            ("to_seq", number("Last sequence of the span.")),
+            ("registry", digests("registry")),
+            ("kernel", kernel),
+            ("aggregate", outcome("The worst outcome of the entries; NOT_REPLAYABLE if nothing was replayed.")),
+            ("cancelled", flag("The replay was cancelled, so later entries are missing.")),
+            ("first_divergence", number("Sequence of the first DIVERGENT entry.")),
+            ("entries", list("One item for each entry that changes the project.", entry)),
+            ("skipped", list("Entries of the span that change nothing in the project and were not replayed.", skipped)),
+        ]),
+    )
+}
+
+/// The definition.
+pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
+    let def = obj([
+        ("id", text(REPLAY_EXACT)),
+        ("major", CValue::Num(1.0)),
+        ("title", text("Replay journal exactly")),
+        (
+            "description",
+            text(
+                "Runs every recorded change of a branch again from the state it started from and compares events and \
+                 outputs bit by bit with the recording. Writes nothing. An entry that cannot be replayed is reported \
+                 as NOT_REPLAYABLE, never as a match.",
+            ),
+        ),
+        ("params_schema", params()),
+        ("result_schema", result()),
+        ("side_effect", text("R1")),
+        ("mcp_projection", text("exposed")),
+        ("determinism", text("D0")),
+        ("idempotency", text("natural")),
+        ("fs_effect", text("none")),
+        ("undo", text("not_undoable")),
+        ("preconditions", CValue::Arr(Vec::new())),
+        ("effects", CValue::Arr(Vec::new())),
+        ("algorithms", CValue::Arr(Vec::new())),
+        ("exposure", strs(&["cli", "mcp"])),
+        ("lifecycle", obj([("state", text("active")), ("since", text("2026-12-22"))])),
+        ("human_only", CValue::Bool(false)),
+        ("network", text("none")),
+        ("web", text("unavailable")),
+        ("web_note", text("Needs the project's own storage: desktop and server only.")),
+        ("cli_bare", CValue::Bool(false)),
+    ]);
+    Ok(vec![CommandDef::from_value(def)?])
+}

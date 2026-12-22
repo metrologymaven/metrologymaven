@@ -74,7 +74,8 @@ Synthetic journals under `fixtures/core/rpl/exec/loop/` produced by a fixture ge
 - The requirements do not yet state four fail-closed rules the code applies: a span the source does not fully hold is refused; changed events of a non-migrated step are `DIVERGENT` unless a tolerated output difference explains them; a migrated step without outputs or decisions is `NOT_REPLAYABLE`; a cancelled run or one without steps is at best `NOT_REPLAYABLE`. Add them as requirements with acceptance criteria here or in `CORE.RPL.CLASS`.
 - A migrated step with equal outputs is `IDENTICAL` although its events are not compared, because the new major may emit other events.
 - The store source leaves recorded decisions empty. A stored step that produces decisions is therefore wrongly `DIVERGENT`, and a decision that disappears on replay is not noticed. `TRUST.REPLAY.RUN` must supply the recorded decisions or mark them unavailable, and an unavailable decision must not end as `IDENTICAL`.
-- A tolerated output difference also hides an unrelated change of events: the step is `EQUIVALENT` and the mismatch is dropped. `StepRecord` should state whether events were compared and whether they differ, before any command reports outcomes. The same flag covers migrated steps.
+- A tolerated output difference also hides an unrelated change of events: the step is `EQUIVALENT` and the mismatch is dropped. `StepRecord` now has `events_compared` and `events_differ`, and `journal.replay_exact@1` shows both; a migrated step is not compared.
+- A bus error with the code `not_replayable` makes the step `NOT_REPLAYABLE` with the message as the missing item. Every other bus error stays `DIVERGENT`.
 
 ## Children
 

@@ -1010,6 +1010,12 @@ pub struct StepRecord {
     pub state_digest: Digest,
     pub committed: bool,
     pub dispatched: bool,
+    /// The events were compared with the recorded ones. Not for a step that did not run to its end,
+    /// nor for a migrated one, whose major may emit other events.
+    pub events_compared: bool,
+    /// The compared events differ. An `EQUIVALENT` step can have this: its outputs explain the
+    /// outcome, and a report has to show that the events changed as well.
+    pub events_differ: bool,
     pub error: Option<StepError>,
     pub observation_fault: Option<String>,
 }
