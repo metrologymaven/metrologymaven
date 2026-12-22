@@ -1445,7 +1445,6 @@ dependencies = [
  "fid-ors",
  "fid-overlay",
  "fid-pick",
- "fid-policy",
  "fid-profile-cmd",
  "fid-project",
  "fid-project-cmd",
@@ -2493,15 +2492,6 @@ version = "0.0.1"
 dependencies = [
  "fid-gpu-policy",
  "toml",
-]
-
-[[package]]
-name = "fid-policy"
-version = "0.0.1"
-dependencies = [
- "fid-canon",
- "fid-types",
- "toml_edit 0.22.27",
 ]
 
 [[package]]

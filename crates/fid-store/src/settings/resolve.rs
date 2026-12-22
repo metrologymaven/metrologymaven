@@ -4,8 +4,8 @@
 //! stored value that passes the key's schema is the effective value, reported with its scope.
 //! A stored value that fails (bad JSON shape, too large, wrong schema) is never used: a
 //! [`SettingWarning`] naming the key and scope is recorded and the next scope is read, then the
-//! default. Before all of them comes a value of the administrator's policy file
-//! (`PLAT.DEPLOY.MCONF`, [`FileStore::with_managed`]). A value stored in a scope the key does not allow is ignored with a warning too.
+//! default. Before all of them comes a value that the administrator
+//! locked (`PLAT.DEPLOY.MCONF`, D-112). A value stored in a scope the key does not allow is ignored with a warning too.
 
 use super::check::validate_value;
 use super::decl::{SettingDecl, SettingsRegistry};

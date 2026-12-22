@@ -12,11 +12,14 @@
 //! as a whole is never overwritten by a command (`scope_not_writable`), so a person can repair
 //! it by hand without losing the other values.
 
+use super::machine::content::{self, Content};
+use super::SettingsRegistry;
 use super::{
     is_valid_key, MachineSettingsRefused, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS,
     MAX_VALUE_BYTES,
 };
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -93,17 +96,17 @@ pub struct FileStore {
 }
 
 /// Where the values of a [`FileStore`] come from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Origin {
     /// The file at the path, opened at each read.
     Path,
-    /// These bytes, read already; `None` if there was no file. The path only names it.
-    Bytes(Option<Vec<u8>>),
+    /// The machine file, read already; empty if there was none. The path only names it.
+    Read(Arc<Content>),
     /// Nothing, because the file is not used, with the reason. It counts as unreadable.
     Refused(String),
 }
 
-/// The values that an administrator's policy file gives (`PLAT.DEPLOY.MCONF`), by key.
+/// The values that an administrator locked (`PLAT.DEPLOY.MCONF`, D-112), by key.
 type Managed = BTreeMap<String, CValue>;
 
 impl FileStore {
@@ -116,47 +119,76 @@ impl FileStore {
         Ok(FileStore { scope, path, origin: Origin::Path, managed: Arc::default() })
     }
 
-    /// The same store on a computer whose policy file sets `managed`. In the machine store these
+    /// The same store on a computer whose administrator locked `managed`. In the machine store these
     /// values stand before those of every scope, whatever a key allows, and none of these keys can
     /// be changed ([`Source::Managed`](super::Source)). In the user store only the telemetry consent
-    /// counts. The program that reads the policy file has checked them against the schemas.
+    /// counts. Whoever gives them has checked them against the schemas ([`FileStore::check_rules`]).
     pub fn with_managed(mut self, managed: Managed) -> FileStore {
         self.managed = Arc::new(managed);
         self
     }
 
-    /// The value the policy file gives `key`.
+    /// All locked values.
+    pub fn all_managed(&self) -> &BTreeMap<String, CValue> {
+        &self.managed
+    }
+
+    /// The value that is locked for `key`.
     pub fn managed(&self, key: &str) -> Option<&CValue> {
         self.managed.get(key)
     }
 
     /// The machine settings of this computer, as they are now, if only an administrator can change them
     /// ([`super::machine`]). The store keeps what was read: it does not open the file again, and no
-    /// command can write through it.
+    /// command can write through it. What the file locks holds from here on; whether it is a rule that
+    /// can be followed, [`FileStore::check_rules`] says.
     pub fn machine() -> Result<FileStore, MachineSettingsRefused> {
         let (path, bytes) = super::machine::read()?;
-        let store = FileStore::read_already(path, bytes);
-        if store.load().unreadable {
-            let other = match &store.origin {
-                Origin::Bytes(Some(bytes)) => other_format(bytes),
-                _ => None,
-            };
-            return Err(match other {
-                Some(what) => MachineSettingsRefused::OtherFormat(store.path, what),
-                None => MachineSettingsRefused::NotSettings(store.path),
-            });
+        FileStore::read_already(path, bytes)
+    }
+
+    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> Result<FileStore, MachineSettingsRefused> {
+        let content = match bytes.map(|b| content::read(&b)).transpose() {
+            Ok(content) => content.unwrap_or_default(),
+            Err(fault) => return Err(MachineSettingsRefused::of(path, fault)),
+        };
+        let managed = Arc::new(content.locked.clone());
+        Ok(FileStore { scope: Scope::Machine, path, origin: Origin::Read(Arc::new(content)), managed })
+    }
+
+    /// Checks the rules of [`FileStore::machine`] against the settings there are (D-112 rule 4). `further`
+    /// is what the schema of a setting does not say about its value.
+    pub fn check_rules(
+        &self,
+        registry: &SettingsRegistry,
+        further: &dyn Fn(&str, &CValue) -> Result<(), String>,
+    ) -> Result<(), MachineSettingsRefused> {
+        match &self.origin {
+            Origin::Read(content) => {
+                content.check(registry, further).map_err(|what| MachineSettingsRefused::Rule(self.path.clone(), what))
+            }
+            Origin::Path | Origin::Refused(_) => Ok(()),
         }
-        Ok(store)
     }
 
-    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> FileStore {
-        FileStore { scope: Scope::Machine, path, origin: Origin::Bytes(bytes), managed: Arc::default() }
+    /// Whether [`FileStore::machine`] found a file with a rule to check, so that a program without one
+    /// need not collect its settings.
+    pub fn has_content(&self) -> bool {
+        matches!(&self.origin, Origin::Read(c) if c.digest.is_some())
     }
 
-    /// The machine settings where [`FileStore::machine`] refuses the file, for what an administrator
-    /// says elsewhere ([`FileStore::with_managed`]) and for readers that go on. None of its values
-    /// count, and a read says that the file is unreadable. Whoever needs a machine setting asks
-    /// [`FileStore::refusal`] first, so that no default passes for what the administrator wants (D-101).
+    /// The SHA-256 of the file that [`FileStore::machine`] read.
+    pub fn file_digest(&self) -> Option<Digest> {
+        match &self.origin {
+            Origin::Read(content) => content.digest,
+            Origin::Path | Origin::Refused(_) => None,
+        }
+    }
+
+    /// The machine settings where [`FileStore::machine`] refuses the file, for readers that go on. None
+    /// of its values count, and a read says that the file is unreadable. Whoever needs a machine setting
+    /// asks [`FileStore::refusal`] first, so that no default passes for what the administrator wants
+    /// (D-101).
     pub fn refused(why: &MachineSettingsRefused) -> FileStore {
         let path = super::machine_config_dir().unwrap_or_default();
         let origin = Origin::Refused(why.to_string());
@@ -167,7 +199,7 @@ impl FileStore {
     pub fn refusal(&self) -> Option<&str> {
         match &self.origin {
             Origin::Refused(why) => Some(why),
-            Origin::Path | Origin::Bytes(_) => None,
+            Origin::Path | Origin::Read(_) => None,
         }
     }
 
@@ -190,7 +222,10 @@ impl FileStore {
     pub(crate) fn load(&self) -> Loaded {
         let bytes = match &self.origin {
             Origin::Path => read_bounded(&self.path),
-            Origin::Bytes(bytes) => Ok(bytes.clone()),
+            Origin::Read(content) => {
+                let Content { values, malformed_keys, .. } = content.as_ref();
+                return Loaded { values: values.clone(), malformed_keys: *malformed_keys, unreadable: false };
+            }
             Origin::Refused(_) => Err(()),
         };
         let bytes = match bytes {
@@ -231,7 +266,7 @@ impl FileStore {
             return Err(not_writable(why));
         }
         if self.origin != Origin::Path {
-            return Err(not_writable("only an administrator changes it, and by hand"));
+            return Err(not_writable(&self.by_hand(change.0, change.1)));
         }
         let mut loaded = self.load();
         if loaded.unreadable {
@@ -269,6 +304,21 @@ impl FileStore {
         Ok(created)
     }
 
+    /// How a machine setting is changed: no command does it (D-101, D-112 rule 9).
+    pub(crate) fn by_hand(&self, key: &str, value: Option<&CValue>) -> String {
+        let value = value.and_then(|v| to_canonical_bytes(v).ok()).and_then(|b| String::from_utf8(b).ok());
+        let line = match value.as_deref() {
+            Some(v) if v.len() <= 200 => format!("the line \"{key}\": {v} is written to"),
+            Some(_) => format!("the line \"{key}\": with this value is written to"),
+            None => format!("the line \"{key}\" is taken out of"),
+        };
+        format!(
+            "no command changes the machine settings. An administrator does it by hand, with administrator rights: \
+             {line} \"values\" in {}, or to \"locked\" if nobody may change it. See docs/cli/first-project.md.",
+            self.path.display()
+        )
+    }
+
     /// Brings the file up to a committed change of its scope. An entry comes only from the
     /// settings commands ([`super::plan_change`]) or from the journal they committed it to.
     pub fn apply(&self, entry: &super::ChangeEntry) -> Result<(), SettingsError> {
@@ -283,7 +333,7 @@ impl FileStore {
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
         if self.origin != Origin::Path {
-            return Err(fault("only an administrator changes it, and by hand".into()));
+            return Err(fault(self.by_hand(key, value)));
         }
         let mut loaded = self.load();
         if loaded.unreadable {
@@ -342,22 +392,6 @@ fn decode(bytes: &[u8]) -> Option<Loaded> {
         }
     }
     Some(out)
-}
-
-/// What makes these bytes a settings file of another format than [`FILE_FORMAT`], in words; `None` if
-/// they are none at all.
-fn other_format(bytes: &[u8]) -> Option<String> {
-    // On one line and short: the file is not to be trusted with the terminal.
-    let shown = |s: &str| s.chars().flat_map(char::escape_debug).take(80).collect::<String>();
-    let usize_max = usize::try_from(MAX_FILE_BYTES).unwrap_or(usize::MAX);
-    let CValue::Obj(o) = parse_with_limits(bytes, usize_max, MAX_FILE_DEPTH).ok()? else { return None };
-    match o.get("format") {
-        Some(CValue::Str(f)) if f != FILE_FORMAT => return Some(format!("the format \"{}\"", shown(f))),
-        Some(CValue::Str(_)) => {}
-        _ => return None,
-    }
-    let extra = o.keys().find(|k| !["format", "values"].contains(&k.as_str()))?;
-    Some(format!("the member \"{}\"", shown(extra)))
 }
 
 /// Reads at most [`MAX_FILE_BYTES`]; `Ok(None)` when the file does not exist.

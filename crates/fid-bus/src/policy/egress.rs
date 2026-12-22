@@ -577,8 +577,7 @@ impl Destinations {
     /// closed when somebody who is no administrator can change the machine settings (D-101) or the value
     /// is not valid; the caller then uses [`Destinations::refused`].
     ///
-    /// **Does not know the policy file** (`PLAT.DEPLOY.MCONF`). No program sends yet; one that does has to
-    /// give the values of the policy first (`FileStore::with_managed`), or a lock would be lost.
+    /// What the administrator locked counts here too: it is in the same file (D-112).
     pub fn from_machine_settings() -> Result<(Destinations, Vec<SettingWarning>), DestinationsError> {
         let os = std::env::consts::OS;
         let env = |k: &str| std::env::var_os(k);

@@ -1,4 +1,5 @@
-//! The machine settings, and other files of an administrator beside them: where they are, and whether what they say comes from an administrator (D-101).
+//! The machine settings: where they are, whether what they say comes from an administrator (D-101), and
+//! what they say ([`content`], D-112).
 //!
 //! They hold what only an administrator may decide: the approved folders and the destinations that data
 //! may be sent to. So the file counts only if nobody else can change it, and what is read is what was
@@ -33,7 +34,7 @@ const MACHINE_DIR: &str = APP_DIR;
 #[cfg(not(unix))]
 const MACHINE_DIR: &str = "Fiducial";
 
-/// Why the machine settings, or another file beside them, are not used. The text is for a person, and names the file or folder.
+/// Why the machine settings are not used. The text is for a person, and names the file or folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MachineSettingsRefused {
     /// The system does not say where the folder is.
@@ -47,9 +48,10 @@ pub enum MachineSettingsRefused {
     /// The file can be read, but it is not a settings file.
     NotSettings(PathBuf),
     /// A settings file of a format that this version does not know, or with a member that its format
-    /// does not have. It can hold rules that this version does not see, so no program may go on as if
-    /// there were none (D-112 rule 3).
+    /// does not have (D-112 rule 3).
     OtherFormat(PathBuf, String),
+    /// The file says something that is no rule (D-112 rules 2 and 4).
+    Rule(PathBuf, String),
     /// This file or folder is there, but cannot be read or checked.
     Unreadable(PathBuf, io::ErrorKind),
 }
@@ -86,6 +88,9 @@ impl fmt::Display for MachineSettingsRefused {
                  that the file is for, or correct the file. {SEE}",
                 p.display()
             ),
+            MachineSettingsRefused::Rule(p, what) => {
+                write!(f, "{} is not used: {what}. An administrator has to correct the file. {SEE}", p.display())
+            }
             MachineSettingsRefused::Unreadable(p, why) => {
                 write!(f, "{} is not used: it cannot be read ({why}). {SEE}", p.display())
             }
@@ -94,6 +99,22 @@ impl fmt::Display for MachineSettingsRefused {
 }
 
 impl std::error::Error for MachineSettingsRefused {}
+
+impl MachineSettingsRefused {
+    /// Whether nobody can tell what the administrator locked, so that the program must not go on (D-112
+    /// rules 3 to 6). Not on a system where no file is read yet (rule 7).
+    pub fn stops(&self) -> bool {
+        !matches!(self, MachineSettingsRefused::UnknownFolder | MachineSettingsRefused::NotChecked(_))
+    }
+
+    pub(super) fn of(path: PathBuf, fault: content::Fault) -> MachineSettingsRefused {
+        match fault {
+            content::Fault::NotSettings => MachineSettingsRefused::NotSettings(path),
+            content::Fault::Unknown(what) => MachineSettingsRefused::OtherFormat(path, what),
+            content::Fault::Rule(what) => MachineSettingsRefused::Rule(path, what),
+        }
+    }
+}
 
 /// The machine settings file of this computer: `Fiducial/settings.json` in the `Program Files`
 /// folder on Windows, `fiducial/settings.json` in `/Library/Application Support` on macOS and in `/etc`
@@ -122,17 +143,11 @@ fn machine_base() -> Option<PathBuf> {
 
 /// The path of the machine settings, and the bytes of the file; `None` if there is no file.
 pub(super) fn read() -> Result<(PathBuf, Option<Vec<u8>>), MachineSettingsRefused> {
-    read_machine_file(SETTINGS_FILE)
-}
-
-/// The path and the bytes of the file `name` beside the machine settings, after the same check; `None`
-/// if there is no file. `name` is a plain file name of the program, never one that a caller gives.
-pub fn read_machine_file(name: &'static str) -> Result<(PathBuf, Option<Vec<u8>>), MachineSettingsRefused> {
-    let path = machine_config_dir().ok_or(MachineSettingsRefused::UnknownFolder)?.with_file_name(name);
+    let path = machine_config_dir().ok_or(MachineSettingsRefused::UnknownFolder)?;
     #[cfg(unix)]
     {
         let base = machine_base().ok_or(MachineSettingsRefused::UnknownFolder)?;
-        Ok((path, read_in(&base, name, ROOT)?))
+        Ok((path, read_in(&base, ROOT)?))
     }
     #[cfg(not(unix))]
     Err(MachineSettingsRefused::NotChecked(path))
@@ -142,14 +157,14 @@ pub fn read_machine_file(name: &'static str) -> Result<(PathBuf, Option<Vec<u8>>
 #[cfg(unix)]
 const ROOT: u32 = 0;
 
-/// The bytes of the file `name` of the program's folder in the system folder `base`, where the user
-/// `admin` is the administrator.
+/// The bytes of the settings file in the system folder `base`, where the user `admin` is the
+/// administrator.
 #[cfg(unix)]
-pub(super) fn read_in(base: &Path, name: &str, admin: u32) -> Result<Option<Vec<u8>>, MachineSettingsRefused> {
+pub(super) fn read_in(base: &Path, admin: u32) -> Result<Option<Vec<u8>>, MachineSettingsRefused> {
     let Some(system) = checked(None, base, true, admin)? else { return Ok(None) };
     let dir = base.join(MACHINE_DIR);
     let Some(folder) = checked(Some(&system), &dir, true, admin)? else { return Ok(None) };
-    let path = dir.join(name);
+    let path = dir.join(SETTINGS_FILE);
     let Some(file) = checked(Some(&folder), &path, false, admin)? else { return Ok(None) };
     let unreadable = |e: io::Error| MachineSettingsRefused::Unreadable(path.clone(), e.kind());
     read_at_most(file).map(Some).map_err(unreadable)
@@ -202,6 +217,8 @@ fn checked(
     }
     Ok(Some(handle))
 }
+
+pub(super) mod content;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

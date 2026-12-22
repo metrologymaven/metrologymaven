@@ -183,6 +183,15 @@ pub struct IgnoredValue {
     pub detail: Option<String>,
 }
 
+/// The file of the administrator that locks a value.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct LockedBy {
+    #[fid(max_length = 1024)]
+    pub file: String,
+    #[fid(pattern = "^sha256:[0-9a-f]{64}$")]
+    pub sha256: String,
+}
+
 /// One row of `settings.list_values@1`.
 #[derive(FidSchema, Debug, Clone, PartialEq)]
 pub struct ListedValue {
@@ -198,6 +207,8 @@ pub struct ListedValue {
     /// Stored values of this key that are not used because they are not valid; absent if none.
     #[fid(min_items = 1, max_items = 3)]
     pub ignored: Option<Vec<IgnoredValue>>,
+    /// The file that locks the value, for a value of the source `managed`; not for an agent.
+    pub locked_by: Option<LockedBy>,
     /// `differs` when the settings file does not hold what the last journaled change says: somebody
     /// changed the file, or a change was cut off. `unreadable` when nobody can tell. The file is
     /// what counts. Absent otherwise.
@@ -270,6 +281,9 @@ impl ListedValue {
                     .collect())
             };
             pairs.push(("ignored", CValue::Arr(rows.iter().map(row).collect())));
+        }
+        if let Some(by) = &self.locked_by {
+            pairs.push(("locked_by", obj(vec![("file", text(&by.file)), ("sha256", text(&by.sha256))])));
         }
         if let Some(journal) = &self.journal {
             pairs.push(("journal", text(journal)));
@@ -631,7 +645,8 @@ fn plan(
     let admin_command = command == SET_ADMIN_VALUE;
     if decl.admin() && !admin_command {
         return Err(SettingsError::AdminSetting(format!(
-            "{key} is an admin setting; it changes only through {SET_ADMIN_VALUE}"
+            "{key} is an admin setting: {}",
+            ctx.machine.by_hand(key, value)
         )));
     }
     if admin_command && !decl.admin() {
@@ -712,9 +727,9 @@ fn plan(
     Ok((entry, target, created))
 }
 
-/// The refusal to change what the policy file of an administrator sets.
+/// The refusal to change what an administrator locked.
 pub(crate) fn locked(key: &str) -> SettingsError {
-    SettingsError::ScopeNotWritable(format!("{key} is locked by the policy file of an administrator"))
+    SettingsError::ScopeNotWritable(format!("{key} is locked by the administrator of this computer"))
 }
 
 /// The entry of a change and the result of its command, for a host that commits the entry itself
@@ -799,7 +814,12 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
                 ignored.push(IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail });
             }
         }
+        let locked_by = ctx.machine.file_digest().filter(|_| r.source == Source::Managed).map(|digest| LockedBy {
+            file: ctx.machine.path().display().to_string(),
+            sha256: digest.as_str().to_string(),
+        });
         rows.push(ListedValue {
+            locked_by,
             key: r.key,
             value: SettingValue(r.value),
             source_scope: r.source,
@@ -864,7 +884,8 @@ pub fn reset_value(ctx: &SettingsCtx<'_>, params: ResetValueParams) -> Result<Re
     id = "settings.set_admin_value",
     major = 1,
     title = "Set an admin setting value",
-    description = "Sets an admin setting (machine limits, approved roots, security). Human principals only.",
+    description = "Does not change the setting: an administrator writes it by hand. The answer names the file \
+                   and the line.",
     side_effect = A0,
     mcp_projection = Never,
     determinism = D0,

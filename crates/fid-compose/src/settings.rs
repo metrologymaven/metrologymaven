@@ -77,7 +77,7 @@ impl SettingsFiles {
     ) -> Result<SettingsFiles, BusError> {
         // An empty path is read as a missing file, and nothing can be written there.
         let user = FileStore::new(Scope::User, user.unwrap_or_default()).map_err(refusal)?;
-        let user = user.with_managed(computer.policy.locked().clone());
+        let user = user.with_managed(computer.machine.all_managed().clone());
         Ok(SettingsFiles { user, machine: computer.machine.clone(), journal: None })
     }
 
@@ -236,6 +236,7 @@ fn sees_no_paths(who: &Principal) -> bool {
 /// a link leads.
 fn without_paths(row: &mut ListedValue) {
     let text = |s: &str| CValue::Str(s.to_string());
+    row.locked_by = None;
     for detail in row.ignored.iter_mut().flatten().filter_map(|i| i.detail.as_mut()) {
         "the machine settings file is not used; an administrator can see why".clone_into(detail);
     }
@@ -551,6 +552,7 @@ mod tests {
             allowed_scopes: vec![Scope::Machine],
             admin: true,
             ignored: Some(vec![ignored]),
+            locked_by: None,
             journal: None,
         };
         without_paths(&mut row);

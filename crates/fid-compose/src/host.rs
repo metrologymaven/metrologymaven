@@ -36,7 +36,7 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
-use crate::managed::Administrator;
+use crate::managed::{Administrator, Stop};
 use crate::settings::SettingsFiles;
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
@@ -47,7 +47,6 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_policy::ManagedPolicy;
 use fid_store::settings::user_config_dir;
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -243,8 +242,7 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`), or of the
-/// policy file. A setting that is not valid, or a file that somebody else than an administrator can
+/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that is not valid, or a file that somebody else than an administrator can
 /// change ([`fid_store::settings::FileStore::machine`]), gives no roots: every handle is refused, with
 /// that reason (D-101).
 pub fn roots_from_settings() -> Roots {
@@ -320,7 +318,9 @@ pub struct InProcessHost {
     composition: Composition,
     roots: Roots,
     catalog_settings: Option<PathBuf>,
-    policy: ManagedPolicy,
+    /// Why only a few commands run.
+    stop: Option<Stop>,
+    machine_not_read: bool,
 }
 
 impl fmt::Debug for InProcessHost {
@@ -339,8 +339,9 @@ impl InProcessHost {
     /// [`Composition`], the approved roots of the settings, and one port of `kind` on the
     /// no-project bus, labelled `fid/<process id>`.
     ///
-    /// A policy file of an administrator that cannot be used is an error with the code
-    /// [`crate::POLICY_FILE_ERROR`]; the program must end with its message (`PLAT.DEPLOY.MCONF`).
+    /// If the machine file is there and is not used, every command is refused with the reason but those
+    /// that a person needs to see and mend that (`PLAT.DEPLOY.MCONF`), and no project opens
+    /// ([`crate::POLICY_FILE_ERROR`]).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
         let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
@@ -361,7 +362,8 @@ impl InProcessHost {
         let files = SettingsFiles::of_computer(user, &computer).map_err(|e| HostError::bus(&e))?;
         session.composition.set_catalog_path(files.catalog_path());
         session = session.with_settings_files(files)?;
-        session.policy = computer.policy;
+        session.stop = computer.stop;
+        session.machine_not_read = computer.not_read;
         Ok(session)
     }
 
@@ -394,13 +396,15 @@ impl InProcessHost {
             composition,
             roots,
             catalog_settings: None,
-            policy: ManagedPolicy::default(),
+            stop: None,
+            machine_not_read: false,
         })
     }
 
-    /// The settings that the policy file of this computer locks.
-    pub fn policy(&self) -> &ManagedPolicy {
-        &self.policy
+    /// Whether there is a machine file on a system where none is read yet (Windows, D-101): whoever
+    /// wrote it has to be told that it locks nothing.
+    pub fn machine_file_not_read(&self) -> bool {
+        self.machine_not_read
     }
 
     /// The principal kind the bus derives for the port now; for a closed port, the kind before
@@ -510,6 +514,9 @@ impl InProcessHost {
                 Detail::new("a project is already open"),
             )));
         }
+        if let Some(stop) = &self.stop {
+            return Err(stop.error());
+        }
         let Some(port) = self.port.as_ref() else { return Err(HostError::Bus(self.closed.clone())) };
         let raw = matches!(project, ProjectRef::RawPath(_));
         if raw && port.principal_kind() != PrincipalKind::Human && !port.has_pending_upgrade() {
@@ -590,6 +597,9 @@ impl InProcessHost {
     }
 
     pub(crate) fn into_settings_transport(self) -> Result<HostTransport, HostError> {
+        if let Some(stop) = &self.stop {
+            return Err(stop.error());
+        }
         let (port, closed, project) = self.split();
         let mut port = port.ok_or(HostError::Bus(closed.error))?;
         let bus = port.settings_bus()?;
@@ -600,8 +610,9 @@ impl InProcessHost {
     }
 
     fn split(self) -> (Option<ScopedPort>, ClosedPort, Option<ProjectGuard>) {
-        let InProcessHost { port, kind, closed, os_user, project, composition, no_project, catalog_settings, .. } =
-            self;
+        let InProcessHost {
+            port, kind, closed, os_user, project, composition, no_project, catalog_settings, stop, ..
+        } = self;
         let ordinary = project.as_ref().and_then(ProjectGuard::current_bus).unwrap_or(no_project);
         let unavailable = ClosedPort { kind, identity: os_user.as_str().to_string(), error: closed.clone() };
         let scoped = port.map(|port| ScopedPort {
@@ -612,6 +623,7 @@ impl InProcessHost {
             settings: None,
             on_settings: false,
             stays: false,
+            stop,
             unavailable: closed,
         });
         (scoped, unavailable, project)
@@ -633,6 +645,7 @@ struct ScopedPort {
     on_settings: bool,
     /// The whole session is one on the user's journal, for a person who confirmed there.
     stays: bool,
+    stop: Option<Stop>,
     unavailable: ApiError,
 }
 
@@ -727,6 +740,11 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
+        if let Some(refused) = self.stop.as_ref().and_then(|s| s.refuses(call.command.as_str())) {
+            return ApiReply::Failed(
+                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
+            );
+        }
         let changes = crate::settings::goes_to_the_user(call, self.port.principal_kind());
         let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str()) || changes;
         // What is refused, and a dry run, are answered where nothing is opened or made for them.

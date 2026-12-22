@@ -143,11 +143,9 @@ impl Computer {
         text
     }
 
-    /// What a command without a project says beside its result.
-    pub fn warned(&self, args: &[&str]) -> String {
-        let out = self.process(None, args);
-        assert!(out.status.success(), "{args:?}");
-        String::from_utf8(out.stderr).unwrap()
+    /// What the program prints without a session, whatever it thinks of it.
+    pub fn shown(&self, args: &[&str]) -> String {
+        String::from_utf8(self.process(None, args).stdout).unwrap()
     }
 
     /// The refusal of a command on that project.

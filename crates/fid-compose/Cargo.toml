@@ -95,7 +95,6 @@ fid-esig = { path = "../fid-esig" }
 fid-hal-runtime = { path = "../fid-hal-runtime" }
 fid-profile-cmd = { path = "../fid-profile-cmd" }
 # The policy file of an administrator (PLAT.DEPLOY.MCONF, module `managed`).
-fid-policy = { path = "../fid-policy" }
 fid-qual = { path = "../fid-qual" }
 fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }

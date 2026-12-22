@@ -65,6 +65,13 @@ LISTED = obj(
             "maxItems": 3,
         },
         "journal": {"type": "string", "maxLength": 16},
+        "locked_by": obj(
+            {
+                "file": {"type": "string", "maxLength": 1024},
+                "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            },
+            ["file", "sha256"],
+        ),
     },
     ["key", "value", "source_scope", "default", "allowed_scopes", "admin"],
 )

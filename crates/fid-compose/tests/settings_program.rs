@@ -13,6 +13,7 @@ use fid_surface::ErrorCode;
 use std::path::PathBuf;
 
 const KEEP: &str = "journal.activity_log_keep";
+const CREATE: [&str; 6] = ["project", "create-project", "--target", "root:work/p", "--label", "P"];
 
 fn journal(pc: &Computer) -> PathBuf {
     pc.base.join("home/.config/fiducial/catalog-settings")
@@ -56,7 +57,10 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     assert!(no(&["set-value", "--key", "no.such", "--scope", "user", "--value", "3"]).1.contains("unknown_key"));
     // AC-4: the administrator's settings, as a script and as this program lets anyone.
     let (code, message) = no(&["set-value", "--key", "bus.fs_roots", "--scope", "machine", "--value", "[]"]);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("admin_setting"), "{message}");
+    assert!(
+        code == ErrorCode::PolicyRefused && message.contains("admin_setting") && message.contains("by hand"),
+        "{message}"
+    );
     let admin = ["set-admin-value", "--key", "bus.fs_roots", "--scope", "machine", "--value", "[]"];
     assert!(matches!(no(&admin).0, ErrorCode::PolicyRefused | ErrorCode::UsageError | ErrorCode::NotFound));
     assert!(!journal(&pc).exists());
@@ -87,7 +91,12 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     assert_eq!(journal_headers(&journal(&pc)).len(), 2);
     // The machine's file belongs to the administrator, who changes it by hand (D-101).
     let (code, message) = no(&["set-value", "--key", KEEP, "--scope", "machine", "--value", "4"]);
-    assert!(code == ErrorCode::PreconditionFailed && message.contains("only an administrator"), "{message}");
+    assert!(
+        code == ErrorCode::PreconditionFailed
+            && message.contains("An administrator does it by hand")
+            && message.contains(&format!("\"{KEEP}\": 4 is written to \"values\" in /etc/fiducial/settings.json")),
+        "{message}"
+    );
     assert_eq!(journal_headers(&journal(&pc)).len(), 2);
     let settings = pc.base.join("etc/fiducial/settings.json");
     let text = std::fs::read_to_string(&settings).unwrap();
@@ -145,32 +154,39 @@ fn a_new_process_has_no_jobs() {
     }
 }
 
-/// PLAT.DEPLOY.MCONF: what an administrator's policy file sets counts for everybody, also before the
-/// first project, and cannot be changed.
+/// A machine file with these members of `values` and of `locked`.
+fn rules(values: &str, locked: &str) -> String {
+    format!(r#"{{"format":"fid-settings/2","values":{{{values}}},"locked":{{{locked}}}}}"#)
+}
+
+/// The approved folder `id`, as a member of one of the tables.
+fn folder(pc: &Computer, id: &str, folder: &str) -> String {
+    format!(r#""bus.fs_roots":[{{"id":"{id}","kind":"export","path":"{}"}}]"#, pc.base.join(folder).display())
+}
+
+/// PLAT.DEPLOY.MCONF, D-112: what an administrator locks counts for everybody, also before the first
+/// project, and cannot be changed.
 #[test]
-fn a_policy_file_locks_settings() {
-    let pc = Computer::new("policy");
-    let policy = pc.base.join("etc/fiducial/policy.toml");
-    let roots = format!(
-        "[bus]\nfs_roots = [{{ id = 'work', kind = 'export', path = '{}' }}]\n",
-        pc.base.join("work").display()
-    );
+fn an_administrator_locks_settings() {
+    let pc = Computer::new("locked");
     pc.done(None, &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "50"]);
-    pc.administer(
-        "policy.toml",
-        &format!("{roots}[report]\ngrid_pitch = 25\n[privacy]\ntelemetry_consent = {{ consent = false }}\n"),
-    );
+    let locked = r#""report.grid_pitch":25,"privacy.telemetry_consent":{"consent":false}"#;
+    let text = rules("", &format!("{},{locked}", folder(&pc, "work", "work")));
+    pc.administer("settings.json", &text);
     let row = |key: &str| {
         let CValue::Arr(rows) = pc.done(None, &["settings", "list-values"]).1 else { panic!() };
         let row = rows.into_iter().find(|r| text_at(r, &["key"]).as_deref() == Some(key)).unwrap();
-        let CValue::Obj(o) = row else { panic!() };
-        (o["value"].clone(), o["source_scope"].clone())
+        let CValue::Obj(o) = &row else { panic!() };
+        (o["value"].clone(), o["source_scope"].clone(), text_at(&row, &["locked_by", "sha256"]))
     };
     let managed = CValue::Str("managed".into());
-    assert_eq!(row("report.grid_pitch"), (CValue::Num(25.0), managed.clone()));
+    // Rule 8: the answer names the file and its digest.
+    let digest = Some(fid_types::Digest::from_bytes(fid_canon::digest_bytes(text.as_bytes()).0).to_string());
+    assert_eq!(row("report.grid_pitch"), (CValue::Num(25.0), managed.clone(), digest));
     assert_eq!(row("bus.fs_roots").1, managed);
-    // The approved folder is that of the policy.
-    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    assert_eq!(row(KEEP).2, None);
+    // The approved folder is the locked one.
+    pc.done(None, &CREATE);
 
     for change in [
         &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "75"][..],
@@ -178,38 +194,67 @@ fn a_policy_file_locks_settings() {
     ] {
         let (code, message) = pc.refused(None, change);
         assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
-        assert!(message.contains("locked by the policy file"), "{message}");
+        assert!(message.contains("locked by the administrator"), "{message}");
     }
     let privacy = pc.done(None, &["settings", "show-privacy"]).1;
     assert_eq!(text_at(&privacy, &["reason"]).as_deref(), Some("managed"));
 
-    // Without the policy the value of the user is back.
-    std::fs::remove_file(&policy).unwrap();
-    assert_eq!(row("report.grid_pitch"), (CValue::Num(50.0), CValue::Str("user".into())));
+    // As a default of the computer the user's value stands before it; without a file it is alone.
+    pc.administer("settings.json", &rules(r#""report.grid_pitch":25"#, ""));
+    assert_eq!(row("report.grid_pitch").0, CValue::Num(50.0));
+    std::fs::remove_file(pc.base.join("etc/fiducial/settings.json")).unwrap();
+    assert_eq!(row("report.grid_pitch"), (CValue::Num(50.0), CValue::Str("user".into()), None));
 }
 
-/// REQ-PLAT.DEPLOY.MCONF-004: with a policy file that cannot be used nothing runs.
-#[test]
-fn a_policy_file_that_cannot_be_used_stops_the_program() {
-    let pc = Computer::with_project("policy-bad");
-    let policy = pc.base.join("etc/fiducial/policy.toml");
-    let entries = pc.entries();
-    for (text, said) in [
-        ("[report]\n\ngrid_pich = 25", "/etc/fiducial/policy.toml, line 3: there is no setting report.grid_pich"),
-        ("[report]\ngrid_pitch = 'wide'", "line 2: report.grid_pitch: "),
-        ("[privacy]\ntelemetry_consent = { consent = true }", "a policy can switch telemetry off and not on"),
-        ("[report", "line 1: "),
-        ("[bus]\nfs_roots = [{ id = 'work', kind = 'export', path = 'work' }]", "line 2: bus.fs_roots: "),
-        ("[stats]\ncatalog_path = 'here.sqlite'", "line 2: stats.catalog_path: "),
-    ] {
-        pc.administer("policy.toml", text);
-        for command in [&["project", "create-group", "--name", "g"][..], &["settings", "list-values"]] {
-            let (code, message) = pc.no(command);
-            assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
-            assert!(message.contains(said) && message.contains("nothing was run"), "{message}");
-        }
+/// Without a file that can be used only the commands that show what is wrong run, and `said` is why.
+fn stopped(pc: &Computer, said: &str) {
+    for command in
+        [&CREATE[..], &["registry", "list-commands"], &["settings", "reset-value", "--key", KEEP, "--scope", "user"]]
+    {
+        let (code, message) = pc.refused(None, command);
+        assert_eq!(code, ErrorCode::PreconditionFailed, "{said}: {message}");
+        assert!(message.contains(said) && message.contains("nothing was run"), "{said}: {message}");
+        assert!(!message.contains('\u{1b}'), "{message:?}");
     }
-    std::fs::remove_file(&policy).unwrap();
+    let (code, message) = pc.no(&["project", "create-group", "--name", "g"]);
+    assert!(code == ErrorCode::PreconditionFailed && message.contains(said), "{said}: {message}");
+    let shown = values(pc, &["--prefix", "bus.fs_roots"]).remove(0);
+    assert_eq!((shown.1, shown.2.as_str()), (CValue::Arr(Vec::new()), "default"));
+    assert!(format!("{:?}", shown.3).contains("unreadable"), "{said}: {:?}", shown.3);
+    pc.done(None, &["settings", "show-privacy"]);
+    assert!(pc.shown(&["--help"]).contains("settings") && !pc.shown(&["--version"]).is_empty());
+}
+
+/// REQ-PLAT.DEPLOY.MCONF-004, D-112 rules 2 to 5: a mistake in the rules is said and not passed over.
+#[test]
+fn a_mistake_in_the_rules_stops_the_program() {
+    let pc = Computer::with_project("rules-bad");
+    let settings = pc.base.join("etc/fiducial/settings.json");
+    let good = std::fs::read_to_string(&settings).unwrap();
+    let entries = pc.entries();
+    let relative = r#""bus.fs_roots":[{"id":"work","kind":"export","path":"work"}]"#;
+    for (text, said) in [
+        (rules("", r#""report.grid_pich":25"#), "there is no setting report.grid_pich, which is in"),
+        (rules("", r#""report.grid_pitch":"wide""#), "the value of report.grid_pitch in"),
+        (rules("", r#""privacy.telemetry_consent":{"consent":true}"#), "telemetry off and not on"),
+        (rules("", relative), "the value of bus.fs_roots in"),
+        (rules(relative, ""), "the value of bus.fs_roots in"),
+        (rules("", r#""stats.catalog_path":"here.sqlite""#), "the value of stats.catalog_path in"),
+        (rules(r#""report.grid_pitch":25"#, r#""report.grid_pitch":25"#), "it can be in one of them only"),
+        ("{".to_string(), "it is not a settings file"),
+        // Rule 3: of another version.
+        (r#"{"format":"fid-settings/3","values":{}}"#.to_string(), "fid-settings/3"),
+        (r#"{"format":"fid-\u001b[2Jsettings/9","values":{}}"#.to_string(), "does not know"),
+        (r#"{"format":"fid-settings/1","values":{},"locked":{}}"#.to_string(), "locked"),
+        (r#"{"format":"fid-settings/2","loked":{}}"#.to_string(), "loked"),
+    ] {
+        pc.administer("settings.json", &text);
+        stopped(&pc, said);
+    }
+    // Another value that is wrong is ignored, and shown as such.
+    let approved = good.trim_end_matches('}').trim_start_matches(r#"{"format":"fid-settings/1","values":{"#);
+    pc.administer("settings.json", &rules(&format!(r#"{approved},"{KEEP}":"many""#), ""));
+    assert!(format!("{:?}", values(&pc, &["--prefix", KEEP])[0].3).contains("invalid_value"));
     assert_eq!(pc.entries(), entries);
 }
 
@@ -239,174 +284,70 @@ fn the_catalog_is_where_the_setting_says() {
         pc.done(None, &["settings", "list-values"]);
     }
     std::fs::write(&file, kept).unwrap();
-    let policy = format!("[stats]\ncatalog_path = '{}'\n", shared.display());
-    pc.administer("policy.toml", &policy);
+    pc.administer("settings.json", &rules("", &format!(r#""stats.catalog_path":"{}""#, shared.display())));
     pc.done(None, &["stats", "query-results"]);
     assert!(shared.is_file());
 }
 
-const LIST: [&str; 2] = ["settings", "list-values"];
-const CREATE: [&str; 6] = ["project", "create-project", "--target", "root:work/p", "--label", "P"];
-
-fn policy_with_the_folder(pc: &Computer, folder: &str) -> String {
-    let path = pc.base.join(folder);
-    format!("[bus]\nfs_roots = [{{ id = 'work', kind = 'export', path = '{}' }}]\n", path.display())
-}
-
-/// D-112 rule 6: the policy file goes through the owner check of the machine settings, and one that
-/// fails it stops the program, because nobody can tell what was to be locked.
+/// D-112 rule 6: a machine file that others can change is not used, and nobody can tell what was locked.
 #[test]
-fn a_policy_file_that_others_can_change_stops_the_program() {
-    let pc = Computer::new("policy-others");
-    let policy = pc.base.join("etc/fiducial/policy.toml");
-    let text = policy_with_the_folder(&pc, "work");
-    let stopped = |said: &str| {
-        for command in [&CREATE[..], &LIST, &["registry", "list-commands"]] {
-            let (code, message) = pc.refused(None, command);
-            assert_eq!(code, ErrorCode::PreconditionFailed, "{said}: {message}");
-            assert!(message.contains(said) && message.contains("nothing was run"), "{said}: {message}");
-        }
-    };
-    pc.administer("policy.toml", &text);
+fn a_machine_file_that_others_can_change_stops_the_program() {
+    let pc = Computer::new("machine-others");
+    let settings = pc.base.join("etc/fiducial/settings.json");
+    let text = rules("", &folder(&pc, "work", "work"));
+    pc.administer("settings.json", &text);
+    let others = "is not used: users who are not administrators can change it.";
     for (path, bad, good) in
-        [("etc/fiducial/policy.toml", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755), ("etc", 0o775, 0o755)]
+        [("etc/fiducial/settings.json", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755), ("etc", 0o775, 0o755)]
     {
         mode(&pc.base.join(path), bad);
-        let path = path.trim_start_matches("etc");
-        stopped(&format!("/etc{path} is not used: users who are not administrators can change it."));
-        mode(&pc.base.join(format!("etc{path}")), good);
+        stopped(&pc, &format!("/{path} {others}"));
+        mode(&pc.base.join(path), good);
     }
+    mode(&settings, 0o664);
+    assert!(!pc.shown(&["doctor", "--json"]).is_empty());
+    mode(&settings, 0o644);
     // A link, to a file that is in order and to none; a folder; too large.
-    std::fs::rename(&policy, pc.base.join("etc/real.toml")).unwrap();
-    for target in ["../real.toml", "../none.toml"] {
-        std::os::unix::fs::symlink(target, &policy).unwrap();
-        stopped(&format!("/etc/fiducial/policy.toml is not used: it is a link to {target}."));
-        std::fs::remove_file(&policy).unwrap();
+    std::fs::rename(&settings, pc.base.join("etc/real.json")).unwrap();
+    for target in ["../real.json", "../none.json"] {
+        std::os::unix::fs::symlink(target, &settings).unwrap();
+        stopped(&pc, &format!("/etc/fiducial/settings.json is not used: it is a link to {target}."));
+        std::fs::remove_file(&settings).unwrap();
     }
-    std::fs::create_dir(&policy).unwrap();
-    mode(&policy, 0o755);
-    stopped("/etc/fiducial/policy.toml is not used: it cannot be read");
-    std::fs::remove_dir(&policy).unwrap();
-    pc.administer("policy.toml", &"#".repeat(300 * 1024));
-    stopped("/etc/fiducial/policy.toml is larger than 262144 bytes");
-    pc.administer("policy.toml", &"#".repeat(1024 * 1024 + 1));
-    stopped("/etc/fiducial/policy.toml is not used: it cannot be read");
-    std::fs::remove_file(&policy).unwrap();
+    std::fs::create_dir(&settings).unwrap();
+    mode(&settings, 0o755);
+    stopped(&pc, "/etc/fiducial/settings.json is not used: it cannot be read");
+    std::fs::remove_dir(&settings).unwrap();
+    pc.administer("settings.json", &" ".repeat(1024 * 1024 + 1));
+    stopped(&pc, "/etc/fiducial/settings.json is not used: it cannot be read");
+    std::fs::remove_file(&settings).unwrap();
 
-    // A folder that is a link leading nowhere, such as a share that is not there: nobody knows what it holds.
+    // Others can change the folder, and there is no file in it: somebody could have removed one.
     let folder = pc.base.join("etc/fiducial");
+    pc.done(None, &["registry", "list-commands"]);
+    mode(&folder, 0o757);
+    stopped(&pc, &format!("/etc/fiducial {others}"));
+    mode(&folder, 0o755);
+    // A folder that is a link leading nowhere, such as a share that is not there: nobody knows what it holds.
     std::fs::rename(&folder, pc.base.join("etc/kept")).unwrap();
     std::os::unix::fs::symlink("/no/such/share", &folder).unwrap();
-    stopped("/etc/fiducial is not used: it is a link to /no/such/share.");
+    stopped(&pc, "/etc/fiducial is not used: it is a link to /no/such/share.");
     std::fs::remove_file(&folder).unwrap();
+    // No folder at all is the normal case.
+    pc.done(None, &["registry", "list-commands"]);
     std::fs::rename(pc.base.join("etc/kept"), &folder).unwrap();
 
-    // Others can change the folder, and there is no policy in it: what needs no setting of the
-    // administrator goes on (D-101), and says that nobody can tell.
-    assert_eq!(pc.warned(&LIST), "");
-    mode(&folder, 0o757);
-    let said = pc.warned(&LIST);
-    let why = "/etc/fiducial is not used: users who are not administrators can change it.";
-    assert!(said.contains("no policy file, but somebody could have removed one") && said.contains(why), "{said}");
-    let (code, message) = pc.refused(None, &CREATE);
-    assert!(code == ErrorCode::PolicyRefused && message.contains(why), "{message}");
-    mode(&folder, 0o755);
-
-    pc.administer("policy.toml", &text);
+    pc.administer("settings.json", &text);
     pc.done(None, &CREATE);
 }
 
-/// The policy counts whatever is wrong with the machine settings, and nothing of refused machine
-/// settings counts because there is a policy.
+/// Without a folder of the user the administrator still says where the catalog is.
 #[test]
-fn a_policy_and_refused_machine_settings_do_not_mix() {
-    let pc = Computer::new("policy-and-settings");
-    let settings = pc.base.join("etc/fiducial/settings.json");
-    // What the refused file says: another approved folder, and a value for everybody.
-    let evil = pc.base.join("in");
-    let refused_file = format!(
-        r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{{"id":"evil","kind":"export","path":"{}"}},{{"id":"work","kind":"export","path":"{}"}}],"{KEEP}":3}}}}"#,
-        evil.display(),
-        evil.display()
-    );
-    let why = "/etc/fiducial/settings.json is not used: users who are not administrators can change it.";
-    let row = |key: &str| values(&pc, &["--prefix", key]).remove(0);
-    let other = ["project", "create-project", "--target", "root:evil/p", "--label", "P"];
-    pc.administer("settings.json", &refused_file);
-    assert_eq!(row(KEEP).1, CValue::Num(3.0), "the file is used while only the administrator can change it");
-    mode(&settings, 0o666);
-
-    // A policy that says nothing about the folders: none is approved, with the reason.
-    pc.administer("policy.toml", "[report]\ngrid_pitch = 25\n");
-    for create in [&CREATE, &other] {
-        let (code, message) = pc.refused(None, create);
-        assert!(code == ErrorCode::PolicyRefused && message.contains(why), "{message}");
-    }
-    let (_, value, source, ignored) = row("report.grid_pitch");
-    assert_eq!((value, source.as_str(), ignored), (CValue::Num(25.0), "managed", None));
-    // A setting that the file may be about is the default, and the answer says why.
-    for key in [KEEP, "bus.fs_roots"] {
-        let (_, value, source, ignored) = row(key);
-        assert_eq!(source, "default", "{key}: {value:?}");
-        let ignored = format!("{ignored:?}");
-        assert!(ignored.contains("unreadable") && ignored.contains(why), "{key}: {ignored}");
-    }
-    let (_, message) =
-        pc.refused(None, &["settings", "set-value", "--key", KEEP, "--scope", "machine", "--value", "4"]);
-    assert!(message.contains(why), "{message}");
-    // The user's own settings go on.
-    pc.done(None, &["settings", "set-value", "--key", KEEP, "--scope", "user", "--value", "5"]);
-    assert_eq!((row(KEEP).1, row(KEEP).2.as_str()), (CValue::Num(5.0), "user"));
-
-    // A policy that approves the folders: its folders count, and only those.
-    pc.administer("policy.toml", &policy_with_the_folder(&pc, "work"));
-    pc.done(None, &CREATE);
-    assert!(pc.base.join("work/p").is_dir());
-    let (code, message) = pc.refused(None, &other);
-    assert!(code == ErrorCode::PolicyRefused && message.contains("not configured"), "{message}");
-    assert_eq!(std::fs::read_dir(&evil).unwrap().count(), 0);
-    assert_eq!((row("bus.fs_roots").2.as_str(), row("bus.fs_roots").3), ("managed", None));
-
-    // The same with a file that is none: not one lock is lost.
-    pc.administer("settings.json", "{");
-    assert_eq!(row("bus.fs_roots").2, "managed");
-    let (_, _, _, ignored) = row("journal.activity_log_keep");
-    assert!(format!("{ignored:?}").contains("it is not a settings file"), "{ignored:?}");
-    pc.done(Some("root:work/p"), &["project", "list-elements"]);
-}
-
-/// Without a folder of the user the policy still says where the catalog is.
-#[test]
-fn a_policy_counts_without_a_home() {
-    let pc = Computer::new("policy-no-home");
+fn locks_count_without_a_home() {
+    let pc = Computer::new("locked-no-home");
     let shared = pc.base.join("home/shared.sqlite");
-    pc.administer("policy.toml", &format!("[stats]\ncatalog_path = '{}'\n", shared.display()));
-    let CValue::Arr(rows) = pc.homeless(&LIST) else { panic!() };
+    pc.administer("settings.json", &rules("", &format!(r#""stats.catalog_path":"{}""#, shared.display())));
+    let CValue::Arr(rows) = pc.homeless(&["settings", "list-values"]) else { panic!() };
     let row = rows.iter().find(|r| text_at(r, &["key"]).as_deref() == Some("stats.catalog_path")).unwrap();
     assert_eq!(text_at(row, &["value"]), shared.to_str().map(str::to_owned));
-}
-
-/// D-112 rule 3: a machine file of a newer version can hold locks that this version does not know. So
-/// no command runs, instead of all of them without the locks.
-#[test]
-fn a_machine_file_of_another_format_stops_the_program() {
-    let pc = Computer::new("machine-format");
-    let values = r#""values":{"bus.fs_roots":[]}"#;
-    for (text, said) in [
-        (format!(r#"{{"format":"fid-settings/2",{values},"locked":{{}}}}"#), "\"fid-settings/2\""),
-        (format!(r#"{{"format":"fid-\u001b[2Jsettings/9",{values}}}"#), "does not know"),
-        (format!(r#"{{"format":"fid-settings/1",{values},"locked":{{"report.grid_pitch":25}}}}"#), "\"locked\""),
-        (format!(r#"{{"format":"fid-settings/1",{values},"loked":{{}}}}"#), "\"loked\""),
-    ] {
-        pc.administer("settings.json", &text);
-        for command in [&CREATE[..], &LIST, &["registry", "list-commands"]] {
-            let (code, message) = pc.refused(None, command);
-            assert_eq!(code, ErrorCode::PreconditionFailed, "{text}: {message}");
-            assert!(message.contains("/etc/fiducial/settings.json") && message.contains(said), "{text}: {message}");
-            assert!(message.contains("administrator has to") && message.contains("nothing was run"), "{message}");
-            assert!(!message.contains('\u{1b}'), "{message:?}");
-        }
-    }
-    pc.administer("settings.json", &format!(r#"{{"format":"fid-settings/1",{values}}}"#));
-    pc.done(None, &LIST);
 }

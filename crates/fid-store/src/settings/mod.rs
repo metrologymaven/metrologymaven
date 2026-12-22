@@ -56,12 +56,13 @@ pub(crate) use commands::locked;
 pub use commands::{
     declarations, invoke, is_agent_branch, list_to_value, list_values, plan_change, replay_outcome, reset_value,
     set_admin_value, set_value, Caller, ChangeEntry, IgnoredValue, Invocation, JournalTarget, ListValuesParams,
-    ListedValue, PrincipalKind, ProjectScope, ReplayOutcome, ResetValueParams, ResetValueResult, SetValueParams,
-    SetValueResult, SettingValue, SettingsCtx, SettingsJournal, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
+    ListedValue, LockedBy, PrincipalKind, ProjectScope, ReplayOutcome, ResetValueParams, ResetValueResult,
+    SetValueParams, SetValueResult, SettingValue, SettingsCtx, SettingsJournal, LIST_VALUES, RESET_VALUE,
+    SET_ADMIN_VALUE, SET_VALUE,
 };
 pub use decl::{DeclError, SettingDecl, SettingSource, SettingsRegistry, MANIFEST_FORMAT};
 pub use files::{user_config_dir, FileStore, FILE_FORMAT, MAX_FILE_BYTES, SETTINGS_FILE};
-pub use machine::{machine_config_dir, read_machine_file, MachineSettingsRefused};
+pub use machine::{content::MACHINE_FORMAT, machine_config_dir, MachineSettingsRefused};
 pub use resolve::{resolve, Resolved, Sources};
 pub use table::{decode_record, encode_record, stage_project_value, ProjectTable, ProjectValues, Staged};
 

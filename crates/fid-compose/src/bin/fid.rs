@@ -21,7 +21,6 @@ use fid_cli::target::{self, PROJECT_VARIABLE};
 use fid_cli::tree::CliTree;
 use fid_cli::{ExitCode as Fx, Output, ResolveOutcome, CLI_COMMAND_ID};
 use fid_compose::{port_kind_for, workspace_tree, HostConnector, InProcessHost};
-use fid_policy::PolicyWarning;
 use fid_surface::jobs::{InstantClock, SystemKeySource};
 use fid_surface::roots::PrincipalKind;
 use fid_surface::{Envelope, ErrorCode};
@@ -176,15 +175,9 @@ impl HandleReader for CliInputs {
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(|host| {
-        for warning in host.policy().warnings() {
+        if host.machine_file_not_read() {
             eprintln!(
-                "warning: {}",
-                match warning {
-                    PolicyWarning::MayBeMissing(why) =>
-                        format!("there is no policy file, but somebody could have removed one. {why}"),
-                    PolicyWarning::NotReadHere =>
-                        "there is a policy file, but this version reads none on Windows; it locks NOTHING".to_owned(),
-                }
+                "warning: there is a machine settings file, but this version reads none on Windows; it locks NOTHING"
             );
         }
         HostConnector::new(host)
@@ -194,9 +187,7 @@ fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
         Err(e) => {
             let msg = format!("the session could not be opened ({e}); nothing was run");
             let json = args.iter().any(|a| a == "--json");
-            let policy = e.code() == fid_compose::POLICY_FILE_ERROR;
-            let code = if policy { ErrorCode::PreconditionFailed } else { ErrorCode::InternalError };
-            return emit(json, &Envelope::failed(CLI_COMMAND_ID, code, &msg, None));
+            return emit(json, &Envelope::failed(CLI_COMMAND_ID, ErrorCode::InternalError, &msg, None));
         }
     };
     let project = std::env::var(PROJECT_VARIABLE).ok();

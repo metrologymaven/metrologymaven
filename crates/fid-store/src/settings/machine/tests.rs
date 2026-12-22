@@ -61,7 +61,7 @@ fn a_refusal_says_what_is_wrong_and_where_to_read_on() {
 fn the_path_is_not_opened_again() {
     let t = Temp::new("again");
     for (read, expected) in [(None, vec![]), (Some(SETTINGS.to_vec()), vec!["bus.fs_roots".to_string()])] {
-        let store = FileStore::read_already(t.file(), read);
+        let store = FileStore::read_already(t.file(), read).unwrap();
         assert_eq!(store.scope(), Scope::Machine);
         std::fs::create_dir_all(t.dir()).unwrap();
         std::fs::write(t.file(), OTHER).unwrap();
@@ -105,7 +105,7 @@ mod unix {
     }
 
     fn read(t: &Temp) -> Result<Option<Vec<u8>>, MachineSettingsRefused> {
-        read_in(&t.0, SETTINGS_FILE, me(t))
+        read_in(&t.0, me(t))
     }
 
     fn complete(name: &str) -> Temp {
@@ -128,32 +128,10 @@ mod unix {
         assert_eq!(read(&t), Ok(None));
 
         // Somebody makes the folder after that answer: it stays the answer.
-        let store = FileStore::read_already(t.file(), read(&t).unwrap());
+        let store = FileStore::read_already(t.file(), read(&t).unwrap()).unwrap();
         std::fs::create_dir(t.dir()).unwrap();
         std::fs::write(t.file(), SETTINGS).unwrap();
         assert_eq!(keys(&store), Vec::<String>::new());
-    }
-
-    /// Another file of the administrator goes through the same check, and each has bytes of its own.
-    #[test]
-    fn a_file_beside_the_settings_is_checked_alike() {
-        let t = complete("beside");
-        let read = |t: &Temp| read_in(&t.0, "policy.toml", me(t));
-        let policy = t.dir().join("policy.toml");
-        assert_eq!(read(&t), Ok(None));
-        std::fs::write(&policy, b"p").unwrap();
-        mode(&policy, 0o644);
-        mode(&t.file(), 0o666);
-        assert_eq!(read(&t), Ok(Some(b"p".to_vec())), "the settings beside it do not matter");
-        mode(&t.file(), 0o644);
-        for path in [t.0.clone(), t.dir(), policy.clone()] {
-            mode(&path, 0o777);
-            assert_eq!(read(&t), Err(MachineSettingsRefused::NotOnlyAdministrators(path.clone())));
-            mode(&path, 0o755);
-        }
-        std::fs::remove_file(&policy).unwrap();
-        symlink(t.file(), &policy).unwrap();
-        assert_eq!(read(&t), Err(MachineSettingsRefused::Link(policy, Some(t.file()))));
     }
 
     #[test]
@@ -168,10 +146,7 @@ mod unix {
         }
         assert!(read(&t).is_ok());
         // Another owner than the administrator, whatever the permissions.
-        assert_eq!(
-            read_in(&t.0, SETTINGS_FILE, me(&t) + 1),
-            Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone()))
-        );
+        assert_eq!(read_in(&t.0, me(&t) + 1), Err(MachineSettingsRefused::NotOnlyAdministrators(t.0.clone())));
     }
 
     #[test]
@@ -231,5 +206,70 @@ fn a_refused_store_has_the_reason_and_the_policy_and_nothing_else() {
     let e = store.check_writable(("a.b", None)).unwrap_err().to_string();
     assert!(e.contains(&why.to_string()), "{e}");
     assert!(store.write_value("a.b", Some(&CValue::Bool(true))).is_err());
-    assert_eq!(FileStore::read_already("/x".into(), None).refusal(), None);
+    assert_eq!(FileStore::read_already("/x".into(), None).unwrap().refusal(), None);
+}
+
+fn read_text(text: &str) -> Result<FileStore, MachineSettingsRefused> {
+    FileStore::read_already("/etc/fiducial/settings.json".into(), Some(text.as_bytes().to_vec()))
+}
+
+/// D-112 rules 1 to 4: what is locked, what is a default, and nothing in the file is passed over.
+#[test]
+fn a_file_says_what_is_locked_and_nothing_is_passed_over() {
+    let store = read_text(
+        r#"{"format":"fid-settings/2","description":"Fleet 7","values":{"a.b":1,"No Key":2},"locked":{"a.c":2}}"#,
+    )
+    .unwrap();
+    assert_eq!((store.managed("a.c"), store.managed("a.b")), (Some(&CValue::Num(2.0)), None));
+    assert_eq!((store.stored("a.b"), store.stored("a.c")), (Some(CValue::Num(1.0)), None));
+    assert_eq!(store.load().malformed_keys, 1);
+    assert!(store.file_digest().is_some() && store.has_content());
+    // Format 1 is one without locks; either table can be left out in format 2.
+    assert!(read_text(r#"{"format":"fid-settings/1","values":{"a.b":1}}"#).unwrap().all_managed().is_empty());
+    assert!(read_text(r#"{"format":"fid-settings/2"}"#).unwrap().all_managed().is_empty());
+
+    let said = |text: &str| read_text(text).unwrap_err().to_string();
+    for (text, what) in [
+        (r#"{"format":"fid-settings/3","locked":{"a.b":1}}"#, r#"the format "fid-settings/3", which"#),
+        (r#"{"format":"fid-settings/2","loked":{"a.b":1}}"#, r#"the member "loked", which"#),
+        (
+            r#"{"format":"fid-settings/1","values":{},"locked":{}}"#,
+            r#"the member "locked" in the format fid-settings/1"#,
+        ),
+        (r#"{"format":"fid-settings/2","values":{"a.b":1},"locked":{"a.b":1}}"#, "a.b is in \"values\" and in"),
+        (r#"{"format":"fid-settings/2","locked":[]}"#, "\"locked\" is not a list of settings"),
+        (r#"{"format":"fid-settings/2","values":5}"#, "\"values\" is not a list of settings"),
+        (r#"{"format":"fid-settings/2","locked":{"A b":1}}"#, "\"A b\" in \"locked\" is not the name"),
+        (r#"{"format":"fid-settings/2","description":5}"#, "\"description\" is not a text"),
+        (r#"{"format":"fid-settings/2","locked":{"a.b":1,"a.b":2}}"#, "it is not a settings file"),
+        (r#"{"values":{"a.b":1}}"#, "it is not a settings file"),
+        ("", "it is not a settings file"),
+        ("[]", "it is not a settings file"),
+    ] {
+        let e = said(text);
+        assert!(e.contains(what) && e.starts_with("/etc/fiducial/settings.json "), "{text}: {e}");
+    }
+    let deep = format!(r#"{{"format":"fid-settings/2","locked":{{"a.b":{}1{}}}}}"#, "[".repeat(9999), "]".repeat(9999));
+    assert!(said(&deep).contains("it is not a settings file"));
+    let many: Vec<String> = (0..=crate::settings::MAX_SETTINGS).map(|i| format!("\"a.k{i}\":1")).collect();
+    assert!(
+        said(&format!(r#"{{"format":"fid-settings/2","locked":{{{}}}}}"#, many.join(","))).contains("has more than")
+    );
+}
+
+/// Every refusal stops the program, but not on a system where no file is read yet (rule 7).
+#[test]
+fn a_file_that_is_not_used_stops_the_program() {
+    use MachineSettingsRefused as R;
+    let p = PathBuf::from("/base/fiducial");
+    let stops = [
+        R::NotOnlyAdministrators(p.clone()),
+        R::Link(p.clone(), None),
+        R::NotSettings(p.clone()),
+        R::OtherFormat(p.clone(), "x".into()),
+        R::Rule(p.clone(), "x".into()),
+        R::Unreadable(p.clone(), io::ErrorKind::Other),
+    ];
+    assert!(stops.iter().all(R::stops));
+    assert!(!R::UnknownFolder.stops() && !R::NotChecked(p).stops());
 }
