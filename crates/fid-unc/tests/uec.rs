@@ -132,6 +132,7 @@ impl Results for Project {
         Ok(ResultFacts {
             id: id.to_owned(),
             digest: fid_types::Digest::from_bytes([0; 32]),
+            known_as: vec![],
             part: String::new(),
             measurement: String::new(),
             uncertainty_reported: false,

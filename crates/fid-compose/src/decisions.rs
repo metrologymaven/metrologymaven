@@ -321,6 +321,32 @@ impl<'a> Transcribed<'a> {
         format!("{file}/{label}")
     }
 
+    /// The digest of what was measured, without who imported it, when and with which map. The ID of a result holds
+    /// the digest of the file, the characteristic and the part. The limits are not in it: with others there is another
+    /// decision, but no other measurement.
+    fn measured(row: &Row<'_>) -> Result<Digest, ResultsError> {
+        let value = member(row.body, &["value"]).cloned().unwrap_or(CValue::Null);
+        let of = CValue::Obj(BTreeMap::from([
+            ("result".to_owned(), CValue::Str(row.id.to_owned())),
+            ("value".to_owned(), value),
+        ]));
+        let bytes = to_canonical_bytes(&of).map_err(|e| ResultsError::Host(e.to_string()))?;
+        Ok(fid_project::value_digest(&bytes))
+    }
+
+    /// [`Results::digests`] of the rows with the ID and the measurement of `row`. Changes of a rule before that
+    /// digest was recorded named what was stored, so that is in it as well.
+    fn known_as(&self, row: &Row<'_>) -> Result<Vec<Digest>, ResultsError> {
+        let measured = Self::measured(row)?;
+        let mut out = vec![measured];
+        for other in self.rows_at(&self.by_id, (row.plan, row.id)) {
+            if Self::measured(other)? == measured {
+                out.push(other.digest);
+            }
+        }
+        Ok(out)
+    }
+
     fn facts(&self, row: &Row<'_>) -> Result<ResultFacts, ResultsError> {
         let statement = self.statement_of(row)?;
         let limits = self
@@ -329,6 +355,7 @@ impl<'a> Transcribed<'a> {
         Ok(ResultFacts {
             id: wide(&row.plan, row.id),
             digest: row.digest,
+            known_as: self.known_as(row)?,
             part: self.part(row),
             measurement: row.stage.to_string(),
             characteristic: self.characteristic(&wide(&row.plan, row.characteristic))?,
@@ -508,7 +535,11 @@ impl Results for Transcribed<'_> {
     fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
         let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
         let rows = self.rows_at(&self.by_id, place.ok_or(ResultsError::ResultNotFound)?);
-        Ok(rows.iter().map(|r| r.digest).collect())
+        let mut out = Vec::new();
+        for row in rows {
+            out.extend([row.digest, Self::measured(row)?]);
+        }
+        Ok(out)
     }
 }
 

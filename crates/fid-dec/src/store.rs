@@ -64,7 +64,7 @@ pub struct ChangeMark {
     pub reason: String,
     /// Who changed it.
     pub by: String,
-    /// What was stored of the result then. Empty in events from before this was recorded.
+    /// What the measurements under the ID were known as then. Empty in events from before this was recorded.
     pub digests: BTreeSet<Digest>,
 }
 
@@ -77,7 +77,7 @@ pub struct Marked {
     pub result: String,
     /// The rule before.
     pub old_rule: Option<RuleRef>,
-    /// What is stored under the ID. The same ID can come back with another value, which was not there at the change.
+    /// What the measurements under the ID are known as. The same ID can come back with another value, which was not there at the change.
     pub digests: BTreeSet<Digest>,
 }
 
@@ -337,10 +337,10 @@ impl Rules {
         self.tenant.as_ref()
     }
 
-    /// The marks of a result with this ID and digest, oldest first.
-    pub fn marks<'a>(&'a self, result: &str, digest: &'a Digest) -> impl Iterator<Item = &'a ChangeMark> + 'a {
+    /// The marks of a result with this ID that is known by one of `digests`, oldest first.
+    pub fn marks<'a>(&'a self, result: &str, digests: &'a [Digest]) -> impl Iterator<Item = &'a ChangeMark> + 'a {
         let all = self.marks.get(result).into_iter().flatten();
-        all.filter(move |m| m.digests.is_empty() || m.digests.contains(digest))
+        all.filter(move |m| m.digests.is_empty() || digests.iter().any(|d| m.digests.contains(d)))
     }
 
     /// The binding in force with this ID.

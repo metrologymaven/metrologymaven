@@ -65,6 +65,7 @@ impl Results for Project {
         Ok(ResultFacts {
             id: format!("result of {id}"),
             digest: fid_types::Digest::from_bytes([value.to_bits() as u8; 32]),
+            known_as: vec![],
             measurement: String::new(),
             uncertainty_reported: id == "C-7",
             part: if id == "C-5" { "file-2/" } else { "file-1/" }.into(),
