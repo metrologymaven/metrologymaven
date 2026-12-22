@@ -300,11 +300,16 @@ fn edges(c: &Centred, variant: TanVariant, out: V2) -> Result<Vec<Edge>, FitErro
         if far <= k {
             far = k + 1;
         }
-        for _ in 0..m {
-            if high(far + 1) >= high(far) {
+        // The heights fall to the opposite corner and rise after it, but for rounding: clusters of points
+        // have corners of equal height, where the next one is as high and the one after it lower.
+        let (mut best, tie) = (high(far), 16.0 * f64::EPSILON * size);
+        for j in far + 1..far + m {
+            let h = high(j);
+            if h < best {
+                (best, far) = (h, j);
+            } else if h > best + tie {
                 break;
             }
-            far += 1;
         }
         let product = n[0] * out[0] + n[1] * out[1];
         let width = high(k) - high(far);

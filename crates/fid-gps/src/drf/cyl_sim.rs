@@ -53,7 +53,7 @@ use super::plane_sim::{
     MeasuredDrf, Orientation, SimError, V3,
 };
 use crate::dmt::{AlgId, DmtKey};
-use fid_fit::contract::{Centred, Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
+use fid_fit::contract::{Constraint, FitError, FitParams, FitResult, FittedFeature, Method, PointsView};
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, to_fit_result, CrossOutcome, MccCylinder, Optimality as MccOptimality};
 use fid_fit::tan_rock::TanVariant;
 use fid_types::Digest;
@@ -168,6 +168,12 @@ impl Simulators {
     }
 }
 
+/// The largest gap of an envelope that is called proven: this part of the form of the measured surface about
+/// it, or [`PROVEN_ABS`] metres. The words of the fit commands follow the same limits.
+pub const PROVEN_REL: f64 = 1e-4;
+/// The absolute limit, metres.
+pub const PROVEN_ABS: f64 = 1e-10;
+
 /// The orientation the predecessors impose on a datum.
 #[derive(Debug, Clone, Copy)]
 enum Hold {
@@ -183,18 +189,12 @@ fn fit_error(label: &str, e: FitError) -> SimError {
     }
 }
 
-/// The `Fit` trait's gate on an envelope record ([`to_fit_result`], with `scale` the points'
-/// centring scale), then the re-check of the module documentation for a free (`fixed` false)
+/// The `Fit` trait's gate on an envelope record ([`to_fit_result`]), then the re-check of the module documentation for a free (`fixed` false)
 /// or fixed direction. Returns the accepted contract result and the evidence; any flag, an
 /// unchecked or failed cross-check, or an optimality that does not match the orientation is
 /// `flagged_fit{label}`.
-pub fn accept_cylinder(
-    label: &str,
-    m: &MccCylinder,
-    scale: f64,
-    fixed: bool,
-) -> Result<(FitResult, DatumEvidence), SimError> {
-    let accepted = to_fit_result(m.clone(), scale).map_err(|e| fit_error(label, e))?;
+pub fn accept_cylinder(label: &str, m: &MccCylinder, fixed: bool) -> Result<(FitResult, DatumEvidence), SimError> {
+    let accepted = to_fit_result(m.clone()).map_err(|e| fit_error(label, e))?;
     let flagged = || SimError::FlaggedFit { label: label.to_owned() };
     if m.local_optimum_only || m.suspect_axis || m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only) {
         return Err(flagged());
@@ -239,6 +239,8 @@ pub fn accept_cylinder(
         cross_check: check.map(|c| c.outcome.as_str()),
         cross_check_work,
         seed: Some(MCC_SEED),
+        gap: m.gap,
+        proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
     };
     Ok((accepted, ev))
 }
@@ -303,8 +305,7 @@ pub fn cylinder_params(fixed: Option<V3>) -> FitParams {
 pub fn simulate_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
     let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
     let m = fit_mcc_cylinder(&pts, &cylinder_params(fixed), Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
-    let scale = Centred::new(&pts).map_err(|e| fit_error(label, e))?.map().scale();
-    accept_cylinder(label, &m, scale, fixed.is_some())
+    accept_cylinder(label, &m, fixed.is_some())
 }
 
 fn fit_cylinder(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(V3, V3, DatumEvidence), SimError> {

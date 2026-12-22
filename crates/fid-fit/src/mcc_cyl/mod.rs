@@ -686,21 +686,20 @@ impl Fit for MccCylinderFit {
     /// Rule 10: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mcc_cylinder(pts, params, seed)?;
-        to_fit_result(m, Centred::new(pts)?.map().scale())
+        to_fit_result(m)
     }
 }
 
 /// Rule 10: the contract summary of a fit, refusing a flagged one ([`FitError::FlaggedFit`]).
-/// `scale` is the centring scale of the fitted points (`Normalisation::scale`), for the
-/// certificate's value bound in metres. Diagnostics: rank the parameter count, `cond` the
+/// Diagnostics: rank the parameter count, `cond` the
 /// certificate's condition estimate, `grad_norm` 0 and `iterations` 0 (iterates are not values
-/// of record), stop `exchange`; the contract certificate has the contacts as support and the
-/// value bound as gap.
+/// of record), stop `exchange`; the contract certificate has the contacts as support and as gap the
+/// tolerance of the cross-check that passed (rule 13), or the bound of a fixed direction.
 ///
 /// # Errors
 ///
 /// [`FitError::FlaggedFit`] for a flagged fit, and the contract's assembly errors.
-pub fn to_fit_result(m: MccCylinder, scale: f64) -> Result<FitResult, FitError> {
+pub fn to_fit_result(m: MccCylinder) -> Result<FitResult, FitError> {
     // A strict local minimum is accepted only with a passed cross-check (rule 11); a fit
     // without one is reported as `local_optimum_only`.
     let unchecked = m.optimality == Optimality::StrictLocal && !m.cross_check_passed;
@@ -720,7 +719,6 @@ pub fn to_fit_result(m: MccCylinder, scale: f64) -> Result<FitResult, FitError> 
     };
     let mut support = alloc(m.contacts.len())?;
     support.extend(m.contacts.iter().map(|&i| i as usize));
-    let gap = m.certificate.as_ref().map_or(m.gap, |c| c.value_bound() * scale);
-    let cert = contract::Certificate { support, gap };
+    let cert = contract::Certificate { support, gap: m.gap };
     FitResult::assemble(&m.feature, m.residuals, diagnostics, Some(cert), m.algorithm)
 }

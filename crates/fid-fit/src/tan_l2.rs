@@ -294,7 +294,16 @@ pub(crate) fn solve(columns: &Columns<'_>) -> Result<Option<Solved>, FitError> {
     let most = largest(&b.mult);
     let mut contacts: Vec<u32> =
         b.ids.iter().zip(&b.mult).filter(|(_, l)| **l > WEIGHT_TOL * most).map(|(i, _)| *i).collect();
+    if contacts.is_empty() {
+        // Without a multiplier the free tangent holds every point: they are all on it. The ones farthest
+        // apart along each slope stand for them.
+        for x in p.x.iter().take(p.m) {
+            let by = |i: &usize, j: &usize| x[*i].total_cmp(&x[*j]).then(j.cmp(i));
+            contacts.extend((0..x.len()).min_by(by).into_iter().chain((0..x.len()).max_by(by)).map(|i| i as u32));
+        }
+    }
     contacts.sort_unstable();
+    contacts.dedup();
     Ok(Some(Solved { slopes: s, contacts, lower: p.lower(&inv, &b, value)? }))
 }
 

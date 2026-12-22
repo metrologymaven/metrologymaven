@@ -156,6 +156,15 @@ fn a_cylinder_with_spikes_as_typed() {
     let mut t = open(&base, OpenMode::Write);
     let value = stored(&mut t, &text_at(&result, &["element"]).unwrap());
     assert_eq!(numbers(&find(&value, "excluded").unwrap()), whole(&rounds[rounds.len() - 1]));
+    // The result names the points too, and has nothing to warn of for a least-squares fit.
+    assert_eq!(numbers(&member(&rejection, &["excluded"])), whole(&rounds[rounds.len() - 1]));
+    assert_eq!(member(&rejection, &["warning"]), CValue::Null);
+    // A form fit without the points that stand out can hide a defect.
+    let form = [("element", s(&id)), ("name", s("form")), ("fit", s("fit.cylinder.mc")), ("policy", s("robust_scale"))];
+    let form = [&form[..], &[("k", CValue::Num(8.0)), ("max_iterations", CValue::Num(20.0))]].concat();
+    let form = fitted(send(&mut t, "fit.reject_outliers@1", obj(&form)));
+    let warning = text_at(&form, &["rejection", "warning"]).unwrap();
+    assert!(warning.contains("defect"), "{form:?}");
     drop(t);
 
     let (_, one) = call("robust_scale", "3", "1", &[]);

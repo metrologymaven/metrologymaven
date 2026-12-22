@@ -376,21 +376,19 @@ fn trait_fails_closed() {
 fn flagged_fits_fail_closed() {
     let (c, r) = outcomes().iter().find(|(c, _)| c.name == "env-360-0").unwrap();
     let m = r.as_ref().unwrap();
-    let v = c.get("points").unwrap();
-    let scale = fid_fit::contract::Centred::new(&PointsView::new(&v, None).unwrap()).unwrap().map().scale();
-    assert!(to_fit_result(m.clone(), scale).is_ok());
+    assert!(to_fit_result(m.clone()).is_ok());
     for (lo, sus) in [(true, false), (false, true), (true, true)] {
         let mut f = m.clone();
         f.local_optimum_only = lo;
         f.suspect_axis = sus;
-        let e = to_fit_result(f, scale).unwrap_err();
+        let e = to_fit_result(f).unwrap_err();
         assert_eq!(e, FitError::FlaggedFit { local_optimum_only: lo, suspect_axis: sus, rms_ratio: m.zone_ratio });
     }
     // Rule 10: a strict local minimum without a passed cross-check is refused even when the
     // flag itself is clear.
     let mut f = m.clone();
     f.cross_check_passed = false;
-    let e = to_fit_result(f, scale).unwrap_err();
+    let e = to_fit_result(f).unwrap_err();
     assert_eq!(e, FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: m.zone_ratio });
 }
 

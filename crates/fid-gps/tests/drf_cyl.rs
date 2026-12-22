@@ -331,14 +331,13 @@ fn an_oval_boss_is_a_datum() {
     }
 }
 
-fn envelope(xyz: &[f64], fixed: Option<[f64; 3]>) -> (MccCylinder, f64) {
+fn envelope(xyz: &[f64], fixed: Option<[f64; 3]>) -> MccCylinder {
     let pts = PointsView::new(xyz, None).unwrap();
     let mut fp = FitParams::new(Method::MinimumCircumscribed);
     if let Some(d) = fixed {
         fp.constraints.push(Constraint::FixedAxisDirection(d));
     }
-    let m = fit_mcc_cylinder(&pts, &fp, Some(MCC_SEED)).unwrap();
-    (m, Centred::new(&pts).unwrap().map().scale())
+    fit_mcc_cylinder(&pts, &fp, Some(MCC_SEED)).unwrap()
 }
 
 /// The gate: an envelope is a datum only through the `Fit` trait's refusal and the re-check.
@@ -349,11 +348,16 @@ fn a_flagged_or_unchecked_envelope_is_never_a_datum() {
     let b = case("b_axis").datums[0].clone();
     let z = run(&case("ab")).unwrap().drf().axes()[2];
     for fixed in [None, Some(z)] {
-        let (m, scale) = envelope(&b.xyz, fixed);
+        let m = envelope(&b.xyz, fixed);
         let is_fixed = fixed.is_some();
-        let (_, ev) = accept_cylinder("B", &m, scale, is_fixed).unwrap();
+        let (_, ev) = accept_cylinder("B", &m, is_fixed).unwrap();
+        // What the check left open goes with the datum.
+        assert_eq!(ev.gap, m.gap);
+        let mut open = m.clone();
+        open.gap = 1e-6;
+        assert!(!accept_cylinder("B", &open, is_fixed).unwrap().1.proven);
         assert_eq!(ev.optimality, if is_fixed { "global" } else { "strict_local_cross_checked" });
-        let refused = |m: &MccCylinder, f: bool| accept_cylinder("B", m, scale, f).unwrap_err().to_string();
+        let refused = |m: &MccCylinder, f: bool| accept_cylinder("B", m, f).unwrap_err().to_string();
         let mut f = m.clone();
         f.local_optimum_only = true;
         assert_eq!(refused(&f, is_fixed), "flagged_fit{B}");

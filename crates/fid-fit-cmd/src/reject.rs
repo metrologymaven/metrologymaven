@@ -388,6 +388,28 @@ pub(crate) fn check(c: &FitCommand, v: &CValue, feature: FittedFeature, stats: R
     Ok(())
 }
 
+// ------------------------------------------------------------------ the result of the command
+
+/// Most excluded points that the result of the command names.
+pub const SHOWN: usize = 100;
+/// What the result says when the fit is one of the form: there a point that stands out can be the answer.
+pub const FORM_WARNING: &str = "Points were left out of a fit that is decided by its extreme points. A real defect of the part can be among them, and the zone or the envelope no longer shows it: look at the excluded points before you use this value.";
+
+/// The member `rejection` of the result: that of the value with the first [`SHOWN`] of the excluded points
+/// (all of them stand in the project), and `warning`, null where there is none.
+pub(crate) fn shown(value: &Members, rejection: &Members) -> CValue {
+    let mut o = rejection.clone();
+    let mut any = false;
+    if let Some(CValue::Arr(list)) = o.get_mut("excluded") {
+        any = !list.is_empty();
+        list.truncate(SHOWN);
+    }
+    let least_squares = matches!(value.get("algorithm"), Some(CValue::Str(a)) if a.contains(".ls@"));
+    let warning = if any && !least_squares { crate::text(FORM_WARNING) } else { CValue::Null };
+    o.insert("warning".to_string(), warning);
+    CValue::Obj(o)
+}
+
 // ------------------------------------------------------------------ definition
 
 fn one_of(names: &[&str], d: &str) -> CValue {
@@ -506,9 +528,10 @@ fn rejection_schema() -> CValue {
         ],
     );
     object(
-        &KEYS.into_iter().filter(|k| *k != "excluded").collect::<Vec<_>>(),
+        &KEYS.into_iter().chain(["warning"]).collect::<Vec<_>>(),
         vec![
-            ("excluded_count", described("integer", "How many points were left out. The stored value names them.")),
+            ("excluded", saying(list(described("integer", "Number of a point, from 0.")), "The points that were left out, in ascending order, at most the first 100. The stored value names all of them.")),
+            ("excluded_count", described("integer", "How many points were left out.")),
             ("excluded_digest", digest("The digest of the set of these points.")),
             ("impact", saying(nullable(impact), "What the exclusion changed; null when no point was left out.")),
             ("iterations", described("integer", "Rounds that were run.")),
@@ -518,6 +541,7 @@ fn rejection_schema() -> CValue {
             ("record_digest", digest("The digest of the exclusion record.")),
             ("status", described("string", "`decided`, or `zero_scale` when the residuals have no spread to judge by, so that no point was left out.")),
             ("stop", one_of(&StopCondition::ALL.map(StopCondition::code), "`fixed_point`: another round leaves out the same points. `cycle`: the policy goes round between several sets of points, and the result is one of several; another `k` or policy may settle. `iteration_limit`: neither was reached, and the result can still change.")),
+            ("warning", obj([("type", strs(&["string", "null"])), ("description", crate::text("What to look at before the value is used: given when points were left out of a zone or an envelope, which a real defect decides."))])),
         ],
     )
 }

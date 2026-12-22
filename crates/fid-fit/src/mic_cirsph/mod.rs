@@ -710,9 +710,9 @@ fn run(
                 continue;
             }
         }
-        break (out, contacts, boundary_distance_m, res, worst, feature, cross_check);
+        break (out, contacts, boundary_distance_m, res, worst, feature, (cross_check, tol));
     };
-    let s = cross_check;
+    let (s, tol) = cross_check;
 
     // Rule 12.
     let passed = s.outcome == CrossOutcome::Passed;
@@ -729,12 +729,12 @@ fn run(
         residuals: res,
         contacts,
         max_violation: worst.1,
-        gap: map.inverse_length(certificate.value_bound())?,
+        gap: map.inverse_length(if passed { tol } else { certificate.value_bound() })?,
         certificate: Some(certificate),
         optimality: if passed { Optimality::Global } else { Optimality::StrictLocal },
         agreement: out.agreement,
         local_optimum_only,
-        cross_check,
+        cross_check: s,
         rescue_starts: rescues,
         trust_region: tr,
         boundary_distance_m,
@@ -833,12 +833,12 @@ fn uncertified(
 /// (`Normalisation::scale`), for the certificate's value bound in metres. Diagnostics: rank
 /// the parameter count, `cond` the certificate's condition estimate, `grad_norm` 0 and
 /// `iterations` 0 (iterates are not values of record), stop `exchange`; the contract
-/// certificate has the contacts as support and the value bound as gap.
+/// certificate has the contacts as support and as gap the tolerance of the cross-check that passed.
 ///
 /// # Errors
 ///
 /// [`FitError::FlaggedFit`] for a flagged fit, and the contract's assembly errors.
-pub fn to_fit_result(m: MicFit, scale: f64) -> Result<FitResult, FitError> {
+pub fn to_fit_result(m: MicFit) -> Result<FitResult, FitError> {
     if m.local_optimum_only || m.optimality != Optimality::Global {
         return Err(FitError::FlaggedFit { local_optimum_only: true, suspect_axis: false, rms_ratio: 0.0 });
     }
@@ -851,25 +851,8 @@ pub fn to_fit_result(m: MicFit, scale: f64) -> Result<FitResult, FitError> {
     };
     let mut support = alloc(m.contacts.len())?;
     support.extend(m.contacts.iter().map(|&i| i as usize));
-    let gap = m.certificate.as_ref().map_or(m.gap, |c| c.value_bound() * scale);
-    let cert = contract::Certificate { support, gap };
+    let cert = contract::Certificate { support, gap: m.gap };
     FitResult::assemble(&m.feature, m.residuals, diagnostics, Some(cert), m.algorithm)
-}
-
-/// The centring scale of the points a fit of `p` runs on.
-fn fit_scale(p: Primitive, pts: &PointsView<'_>, params: &FitParams) -> Result<f64, FitError> {
-    if p == Primitive::Sphere {
-        return Ok(Centred::new(pts)?.map().scale());
-    }
-    let (p0, e1, e2) = projection_frame(params)?;
-    let mut buf = alloc(pts.xyz().len())?;
-    for x in pts.xyz().chunks_exact(3) {
-        let dx = [x[0] - p0[0], x[1] - p0[1], x[2] - p0[2]];
-        buf.push(flush(red::dot(&dx, &e1)?));
-        buf.push(flush(red::dot(&dx, &e2)?));
-        buf.push(0.0);
-    }
-    Ok(Centred::new(&PointsView::new(&buf, None)?)?.map().scale())
 }
 
 impl Fit for MicCircle2Fit {
@@ -880,7 +863,7 @@ impl Fit for MicCircle2Fit {
     /// Rule 13: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mic_circle2d(pts, params, &self.mic, seed)?;
-        to_fit_result(m, fit_scale(Primitive::Circle2, pts, params)?)
+        to_fit_result(m)
     }
 }
 
@@ -892,7 +875,7 @@ impl Fit for MicSphereFit {
     /// Rule 13: fails closed on a flagged fit ([`to_fit_result`]).
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         let m = fit_mic_sphere(pts, params, &self.mic, seed)?;
-        to_fit_result(m, fit_scale(Primitive::Sphere, pts, params)?)
+        to_fit_result(m)
     }
 }
 

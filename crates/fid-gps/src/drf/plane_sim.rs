@@ -158,6 +158,12 @@ pub struct DatumEvidence {
     pub cross_check_work: Option<[u32; 3]>,
     /// The multi-start seed of a cylinder fit; `None` for planes.
     pub seed: Option<u64>,
+    /// How much smaller (m) another envelope could still be: what the cross-check left open, which can be a
+    /// hundredth of the form. 0 for planes, whose `optimality` says what is known.
+    pub gap: f64,
+    /// Whether that gap is too small to matter (`cyl_sim::PROVEN_REL`); for planes, whether the optimum is
+    /// more than a strict local one.
+    pub proven: bool,
 }
 
 /// The evidence of a simulated plane (the name before cylinders were added).
@@ -462,6 +468,8 @@ impl Ctx<'_> {
             cross_check: None,
             cross_check_work: None,
             seed: None,
+            gap: 0.0,
+            proven: optimality != "strict_local",
         };
         Ok((ev, encoded))
     }

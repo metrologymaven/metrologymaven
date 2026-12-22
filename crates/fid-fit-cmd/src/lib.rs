@@ -514,9 +514,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
         }
     }
     if let Some(CValue::Obj(r)) = value.get("rejection") {
-        // The list of the points can be long, and stands in the project.
-        let short = r.iter().filter(|(k, _)| *k != "excluded").map(|(k, v)| (k.clone(), v.clone())).collect();
-        out.insert("rejection".to_string(), CValue::Obj(short));
+        out.insert("rejection".to_string(), reject::shown(value, r));
     }
     out.insert("optimum".to_string(), proof::words(value));
     out.insert("digest".to_string(), text(digest.as_str()));

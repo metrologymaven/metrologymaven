@@ -31,9 +31,11 @@
 //!    residuals `rho_i - r_mid`, and every point must lie inside `[r_inner, r_outer]` within
 //!    [`SIDE_TOL`] (`SideViolation` otherwise).
 //! 6. **Without a vertex.** When no start is certified (form below about a millionth of the radius,
-//!    more than four equally critical points), when the starts disagree, or when a point falls outside
-//!    the certified zone, the result is the exact global optimum of `KRN.MZ.VOR` (`exact`), found on a
+//!    more than four equally critical points), when the starts disagree, when a point falls outside the
+//!    certified zone, or when it is narrower than that by more than rounding, the result is the exact global optimum of `KRN.MZ.VOR` (`exact`), found on a
 //!    part of the points that grows until it speaks for all. It has no certificate and is not
+//!    `local_optimum_only`. It is computed for every cloud, since agreeing starts are no proof; a
+//!    certified vertex for which it cannot be had (points too degenerate for the diagram) is
 //!    `local_optimum_only`.
 //!
 //! # Determinism
@@ -368,9 +370,16 @@ fn fit_mz_circle2_inner(
     let converged_but_failed =
         out.per_start.iter().any(|s| matches!(s, StartSummary::Failed(StartError::Solver(e)) if e.converged));
     let failed_starts = out.per_start.iter().filter(|s| matches!(s, StartSummary::Failed(_))).count() as u32;
-    let local_optimum_only = out.local_optimum_only || converged_but_failed;
-    if local_optimum_only {
-        if let Ok(r) = exact(&prob, &map, (seed, extra.starts, failed_starts), "disagree") {
+    let disagree = out.local_optimum_only || converged_but_failed;
+    // Agreeing starts can agree on a wrong minimum: the diagram has every one of them.
+    let global = exact(&prob, &map, (seed, extra.starts, failed_starts), "disagree");
+    let local_optimum_only = global.is_err();
+    if let Ok(r) = global {
+        let found = certified_list.get(out.best_index as usize).and_then(|c| c.as_ref()).map(Certified::value);
+        let found = map.inverse_length(found.unwrap_or(f64::INFINITY))?;
+        // The certified vertex stays the result where the diagram has nothing better.
+        let better = r.width < found - 64.0 * f64::EPSILON * r.r_outer;
+        if disagree || better {
             return Ok((r, map));
         }
     }
