@@ -54,6 +54,7 @@ impl Workspace {
             (doubt.status.is_some(), NOT_USABLE),
             (doubt.coarse, COARSE_WARNING),
             (doubt.poor_fit, POOR_FIT),
+            (self.fits_another_way(key), crate::FITS_ANOTHER_WAY),
             (self.frame_unadopted(key), NOT_ADOPTED),
         ];
         let mut out = self.marks(key);

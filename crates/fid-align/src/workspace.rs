@@ -207,6 +207,8 @@ pub struct Workspace {
     pub(crate) runs: BTreeMap<Uuid, (String, Fields, V)>,
     pub(crate) recipes: BTreeMap<Uuid, crate::runs::Recipe>,
     pub(crate) names: BTreeMap<Uuid, String>,
+    /// Every run there was, also of alignments that are deleted.
+    pub(crate) past: BTreeMap<Uuid, crate::statement::Past>,
     pub(crate) definitions: BTreeMap<String, crate::library::AlignmentDefinition>,
     /// The definition an alignment was recalled from, `{name, digest}`.
     pub(crate) recalled: BTreeMap<Uuid, V>,

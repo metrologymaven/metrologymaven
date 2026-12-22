@@ -201,6 +201,27 @@ pub fn words(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The sentence for a warning of an alignment.
+pub fn warning(code: &str) -> Option<&'static str> {
+    Some(match code {
+        crate::FITS_ANOTHER_WAY => {
+            "The part fits in another way about as well, so good distances do not show that this one is right. Compare \
+             with the other positions, or name something that tells them apart"
+        }
+        "coarse_alignment" => "This is a rough position. Run a best-fit that starts from it before you measure",
+        "poor_fit" => "The scan is far from its reference in this position. Check that both are the same part",
+        "no_descriptor_matches" => {
+            "The surface has too little shape for the search by features, so it went by the main directions only"
+        }
+        "redundant_pair" => "One of the elements holds nothing that the others do not hold already",
+        "converged_above_best" => "The fit passed a position with slightly smaller distances before it settled",
+        "final_state_unobservable" => {
+            "In the final position the points leave a direction open, so the part could lie elsewhere along it"
+        }
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic)]
 mod tests {

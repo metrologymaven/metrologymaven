@@ -54,6 +54,7 @@ pub mod rps_run;
 pub mod runs;
 pub mod scope;
 pub mod solver;
+pub mod statement;
 mod store;
 pub mod words;
 pub mod workspace;
@@ -111,6 +112,7 @@ pub use scope::{
     MAX_INLINE_RANGES_TOTAL, MAX_QUERY_NODES, MAX_SELECTORS, MIN_POINTS, SCOPE_SCHEMA,
 };
 pub use solver::{AlignmentSolver, SolveStatus, SolverError, SolverOutput, SolverRegistry, MAX_SOLVERS};
+pub use statement::FITS_ANOTHER_WAY;
 
 /// The conditioning diagnostics (kernel crate `fid-align-solve`, ALN.QA.COND).
 pub use fid_align_solve::{diagnose, AlignmentDiagnostics, CondError, CondWarning, Threshold, ThresholdBasis};

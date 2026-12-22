@@ -540,6 +540,7 @@ impl Workspace {
         let root = self.composed(Some(key))?;
         o.insert("root_transform".into(), root.map_or(V::Null, |t| shown(&t)));
         o.insert("custody".into(), self.shown_custody(key));
+        o.insert("statement".into(), self.statement(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
         o.insert("name".into(), self.name_value(key));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
@@ -559,6 +560,7 @@ impl Workspace {
             ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
             ("poor_fit".into(), V::Bool(self.is_poor_fit(key))),
+            ("fits_another_way".into(), V::Bool(self.fits_another_way(key))),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
             ("max_abs_m".into(), figure(&["max_abs_m"])),

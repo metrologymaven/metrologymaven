@@ -287,6 +287,16 @@ fn summary_schema() -> CValue {
                 ("coarse", obj([("type", text("boolean"))])),
                 ("poor_fit", obj([("type", text("boolean"))])),
                 (
+                    "fits_another_way",
+                    obj([
+                        ("type", text("boolean")),
+                        (
+                            "description",
+                            text("A search found another position that fits about as well; get-alignment shows it."),
+                        ),
+                    ]),
+                ),
+                (
                     "custody",
                     obj([
                         ("type", text("object")),
@@ -412,7 +422,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         def(
             "align.get_alignment",
             "Get alignment",
-            "Returns one alignment element with every stored field and its content digest.",
+            "Returns one alignment element with every stored field and its content digest, how it was made, where it puts \
+             the data, and in `statement` what to know before relying on it: its state, whether the part fits in \
+             other ways about as well (other_poses, with the residual of each and who chose this one, or that nobody \
+             searched), its uncertainty, and the warnings of all runs behind it in words.",
             get_params,
             get_result,
         )?,

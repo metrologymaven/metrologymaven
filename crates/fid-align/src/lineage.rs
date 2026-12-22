@@ -194,6 +194,7 @@ impl Workspace {
     /// The content that `key` has from its solver, also when that ran again. What went into it are its inputs,
     /// `lock`, the frame that its locks are named in, and the parent, unless the transform was stated.
     pub(crate) fn made(&mut self, key: Uuid, lock: Option<Uuid>) {
+        self.remember(key);
         let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
         let stated = self.runs.get(&key).is_some_and(|r| r.0 == crate::SET_MATRIX);
         if a.provenance().kind() == PrincipalKind::Human {
