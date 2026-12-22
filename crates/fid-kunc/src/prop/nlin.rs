@@ -86,6 +86,7 @@ use std::collections::BTreeMap;
 use fid_kci::kci::json::to_canonical;
 use fid_num::{red, NumError};
 
+use super::estimates::{expectations, moved};
 use super::lpu::comb::{hex, object, text, CombError, LpuResult};
 use super::mcm::block::BlockModel;
 use super::propagate::{Engine, LpuError};
@@ -273,10 +274,12 @@ struct Sampler<'m> {
     groups: Vec<(Vec<usize>, MvNormal)>,
     /// The inputs that are in no group.
     alone: Vec<usize>,
+    /// How far each estimate is from the expectation. The distributions in `groups` are at the estimates.
+    shifts: Vec<f64>,
 }
 
 impl<'m> Sampler<'m> {
-    fn new(model: &'m UncertaintyModel, x: &[f64], u: &[f64]) -> Result<Sampler<'m>, CombError> {
+    fn new(model: &'m UncertaintyModel, x: &[f64], means: &[f64], u: &[f64]) -> Result<Sampler<'m>, CombError> {
         let inputs = model.inputs();
         let mut alone: Vec<usize> = (0..inputs.len()).collect();
         let mut groups = Vec::new();
@@ -291,7 +294,8 @@ impl<'m> Sampler<'m> {
             alone.retain(|i| !members.contains(i));
             groups.push((members, normal));
         }
-        Ok(Sampler { model, groups, alone })
+        let shifts = x.iter().zip(means).map(|(x, mean)| x - mean).collect();
+        Ok(Sampler { model, groups, alone, shifts })
     }
 
     /// Draw `t` of every input, and the opposite one, by ordinal.
@@ -309,17 +313,17 @@ impl<'m> Sampler<'m> {
             }
         }
         for &i in &self.alone {
-            let [value, opposite] = draw_one(&self.model.inputs()[i].distribution, i as u64, x[i], t)?;
+            let [value, opposite] = draw_one(&self.model.inputs()[i].distribution, self.shifts[i], i as u64, x[i], t)?;
             set(i, value, opposite);
         }
         Ok(values)
     }
 }
 
-/// Draw `t` from a distribution with expectation `x`, and the opposite one: the mirror image, or
+/// Draw `t` from a distribution that `shift` moves to the expectation `x`, and the opposite one: the mirror image, or
 /// for the one kind of distribution that can lean a draw of its own.
-fn draw_one(from: &Distribution, stream: u64, x: f64, t: u64) -> Result<[f64; 2], Failed> {
-    let at = |t: u64| from.sample_at(DRAW_SEED, stream, t).map_err(|_| Failed);
+fn draw_one(from: &Distribution, shift: f64, stream: u64, x: f64, t: u64) -> Result<[f64; 2], Failed> {
+    let at = |t: u64| from.sample_at(DRAW_SEED, stream, t).map(|x| moved(x, shift)).map_err(|_| Failed);
     let value = at(t)?;
     let leans = matches!(from.params(), Params::Tri { a, b, c } if c - a != b - c);
     Ok([value, if leans { at(t + DRAWS)? } else { x - (value - x) }])
@@ -536,14 +540,17 @@ pub fn assess_nonlinearity(
     let n = m.inputs().len();
     let fits = lpu.model_digest == m.digest()
         && lpu.outputs.len() == m.outputs().len()
-        && lpu.outputs.iter().zip(m.outputs()).all(|(r, o)| r.id == o.id && r.sensitivities.len() == n);
+        && lpu.outputs.iter().zip(m.outputs()).all(|(r, o)| r.id == o.id && r.sensitivities.len() == n)
+        && lpu.estimates.as_ref().is_none_or(|x| x.len() == n && x.iter().all(|x| x.is_finite()));
     if !fits {
         return Err(CombError::Values.into());
     }
     let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
-    let (mut x, mut u) = (Vec::with_capacity(n), Vec::with_capacity(n));
+    // At the point where `lpu` was evaluated.
+    let means = expectations(m).map_err(CombError::from)?;
+    let x = lpu.estimates.clone().unwrap_or_else(|| means.clone());
+    let mut u = Vec::with_capacity(n);
     for input in m.inputs() {
-        x.push(input.distribution.expectation().map_err(CombError::from)?);
         u.push(input.distribution.std_uncertainty().map_err(CombError::from)?);
     }
     let v = vec![0.0; bound.slots()];
@@ -555,7 +562,7 @@ pub fn assess_nonlinearity(
         }
         Err(Failed) => Err(NlinReason::ProbeFailed { input: None }),
     };
-    let whole = Whole { correlations: Correlations::new(m), sampler: Sampler::new(m, &p.x, &p.u)? };
+    let whole = Whole { correlations: Correlations::new(m), sampler: Sampler::new(m, &p.x, &means, &p.u)? };
     let mut outcomes = Vec::with_capacity(lpu.outputs.len());
     for (o, first) in lpu.outputs.iter().enumerate() {
         let w: Vec<f64> = first.sensitivities.iter().zip(&p.u).map(|(c, u)| c * u).collect();
@@ -695,7 +702,7 @@ mod tests {
             let Ok(d) = d else { panic!("a distribution") };
             let Ok(x) = d.expectation() else { panic!("an expectation") };
             for t in 0..DRAWS {
-                let (here, there) = (draw_one(&d, 7, x, t), draw_one(&d, 7, x, t + DRAWS));
+                let (here, there) = (draw_one(&d, 0.0, 7, x, t), draw_one(&d, 0.0, 7, x, t + DRAWS));
                 let (Ok([a, b]), Ok([c, _])) = (here, there) else { panic!("draws") };
                 assert!((0.0..=3.0).contains(&b) && a != b);
                 assert_eq!(b == c, leans);

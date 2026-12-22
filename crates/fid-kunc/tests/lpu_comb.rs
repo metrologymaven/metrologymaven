@@ -24,11 +24,13 @@ use fid_kunc::model::{
     validate, CorrelationGroup, Edge, Endpoint, InPort, InputNode, InputSourceKind, ModelParts, OperatorNode, OutPort,
     OutputNode, SourceRef, UncertaintyModel, ValidModel,
 };
+use fid_kunc::prop::lpu::comb::CombError;
 use fid_kunc::prop::lpu::tan::{
     Kink, OperatorTangent, ProviderError, SamplePoint, ScalarView, TangentOut, TangentTable,
 };
 use fid_kunc::prop::lpu::{combine, Dof, KMode, LpuProfile, LpuResult, ALGORITHM_ID};
-use fid_kunc::prop::{propagate_lpu, Engine, LpuError};
+use fid_kunc::prop::{assess_nonlinearity, propagate_lpu, propagate_lpu_at, Engine, Estimates, LpuError};
+use fid_kunc::NlinVerdict;
 use fid_num::la::Mat;
 use fid_types::Digest;
 
@@ -983,4 +985,94 @@ fn many_inputs() {
 fn the_card() {
     let card = parse_card(include_str!("../cards/unc.prop.lpu@1.0.0.toml")).unwrap();
     assert_eq!(card.id.to_string(), ALGORITHM_ID);
+}
+
+// ------------------------------------------------------------------ given estimates
+
+fn run_at(k: &Kernel, m: &ValidModel, estimates: &Estimates) -> Result<LpuResult, LpuError> {
+    let engine = Engine { manifest: &k.manifest, kernel: &k.table, tangents: &k.tangents };
+    propagate_lpu_at(m, &engine, estimates, &[], &LpuProfile::DEFAULT)
+}
+
+/// Estimates that are the expectations change no bit of a result, and it does not name them.
+#[test]
+fn estimates_equal_to_the_means_change_nothing() {
+    for m in [
+        fixture("gauge_block.json"),
+        fixture("network.json"),
+        one(vec![normal("a", 3.0, 0.1), normal("b", 2.0, 0.2)], PRODUCT, nothing(), &[]),
+        sum(vec![normal("a", 0.0, 1.0), student("b", 1.0, 5.0)], &[1.0, 2.0], &[]),
+    ] {
+        let k = Kernel::new("");
+        let before = k.run(&m, &[], &LpuProfile::DEFAULT).unwrap();
+        let means = Estimates::of_means(&m).unwrap();
+        // A negative zero is equal to zero.
+        let again: Vec<f64> = means.values().iter().map(|x| if *x == 0.0 { -0.0 } else { *x }).collect();
+        for e in [means, Estimates::new(&m, &again).unwrap()] {
+            assert!(!e.is_moved());
+            let at = run_at(&k, &m, &e).unwrap();
+            assert_eq!(at.estimates, None);
+            assert_eq!(at.canonical_json().unwrap(), before.canonical_json().unwrap());
+            assert_eq!(at.outputs[0].y.to_bits(), before.outputs[0].y.to_bits());
+        }
+    }
+}
+
+/// At other estimates a model gives what the model with these means gives, and it stays the stored one.
+#[test]
+fn other_estimates_are_like_other_means() {
+    let k = Kernel::new("");
+    let product = |a: f64, b: f64| {
+        one(vec![normal("a", a, 0.1), normal("b", b, 0.2)], PRODUCT, nothing(), &[&[1.0, 0.5], &[0.5, 1.0]])
+    };
+    let (stored, moved) = (product(0.0, 0.0), product(0.1, 7.3));
+    let at = run_at(&k, &stored, &Estimates::new(&stored, &[0.1, 7.3]).unwrap()).unwrap();
+    let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
+    assert_eq!(at.outputs, want.outputs);
+    assert_eq!(at.outputs[0].sensitivities, [7.3, 0.1]);
+    assert_eq!(
+        (at.model_digest, at.covariance_digest),
+        (stored.model().digest(), { k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap().covariance_digest })
+    );
+    assert_eq!(at.estimates.as_deref(), Some(&[0.1, 7.3][..]));
+    let doc = String::from_utf8(at.canonical_json().unwrap()).unwrap();
+    assert!(doc.contains(r#""estimates":["3fb999999999999a","401d333333333333"]"#), "{doc}");
+    // Only one of them is another one: all are named.
+    let one_moved = run_at(&k, &moved, &Estimates::new(&moved, &[0.1, 7.0]).unwrap()).unwrap();
+    assert_eq!(one_moved.estimates.as_deref(), Some(&[0.1, 7.0][..]));
+
+    // The nonlinearity is assessed at the same point: a product at zero is no straight line, and far from
+    // zero it is one.
+    let engine = Engine { manifest: &k.manifest, kernel: &k.table, tangents: &k.tangents };
+    let assess = |m: &ValidModel, r: &LpuResult| assess_nonlinearity(m, &engine, r).unwrap().remove(0);
+    assert_eq!(assess(&stored, &at), assess(&moved, &want));
+    let far = run_at(&k, &stored, &Estimates::new(&stored, &[100.0, 200.0]).unwrap()).unwrap();
+    let near_zero = k.run(&stored, &[], &LpuProfile::DEFAULT).unwrap();
+    assert_eq!(assess(&stored, &far).verdict, NlinVerdict::LinearAdequate);
+    assert_eq!(assess(&stored, &near_zero).verdict, NlinVerdict::UseMcm);
+
+    // A distribution that is no normal one moves as a whole, also one that leans.
+    let shape = |by: f64| {
+        let tri = Distribution::tri(q(by), q(3.0 + by), q(1.0 + by)).unwrap();
+        one(vec![input("a", InputSourceKind::Declared, tri), normal("b", 2.0, 0.5)], PRODUCT, nothing(), &[])
+    };
+    let (stored, moved) = (shape(0.0), shape(8.0));
+    let x = Estimates::of_means(&moved).unwrap().values().to_vec();
+    let at = run_at(&k, &stored, &Estimates::new(&stored, &x).unwrap()).unwrap();
+    let want = k.run(&moved, &[], &LpuProfile::DEFAULT).unwrap();
+    near(at.outputs[0].u_c, want.outputs[0].u_c, 1e-15);
+    let (a, b) = (assess(&stored, &at), assess(&moved, &want));
+    assert_eq!(a.verdict, b.verdict);
+    near(a.sampled, b.sampled, 1e-12);
+}
+
+#[test]
+fn estimates_that_are_refused() {
+    let m = sum(vec![normal("a", 0.0, 1.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+    let code = |x: &[f64]| Estimates::new(&m, x).unwrap_err().code();
+    assert_eq!((code(&[1.0]), code(&[1.0, 2.0, 3.0])), ("estimate_count", "estimate_count"));
+    assert_eq!((code(&[1.0, f64::NAN]), code(&[f64::INFINITY, 0.0])), ("estimate_not_finite", "estimate_not_finite"));
+    let other = sum(vec![normal("a", 0.0, 2.0), normal("b", 0.0, 1.0)], &[1.0, 1.0], &[]);
+    let e = run_at(&Kernel::new(""), &m, &Estimates::of_means(&other).unwrap()).unwrap_err();
+    assert_eq!(e, LpuError::Comb(CombError::Values));
 }

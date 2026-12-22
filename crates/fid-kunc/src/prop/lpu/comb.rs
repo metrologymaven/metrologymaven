@@ -9,7 +9,8 @@
 //!
 //! # Values and units
 //!
-//! The estimate of an input is the expectation of its distribution. Everything is in the
+//! The estimate of an input is the expectation of its distribution, unless `values` has another one for it
+//! ([`crate::prop::estimates`]). The result then has all estimates. Everything is in the
 //! coherent SI units of the model. *Value slots* are the inputs in ID order and then the
 //! output ports of every operator, operators in ID order and ports in declared order.
 //!
@@ -276,6 +277,9 @@ pub struct KinkHit {
 pub struct LpuResult {
     pub model_digest: Digest,
     pub covariance_digest: Digest,
+    /// The estimates of the inputs, in ID order, if one of them is not the expectation of its
+    /// distribution.
+    pub estimates: Option<Vec<f64>>,
     pub profile: LpuProfile,
     /// In ID order.
     pub outputs: Vec<LpuOutput>,
@@ -348,14 +352,18 @@ impl LpuResult {
             KMode::Fixed { k } => profile.extend([("k", hex(k)), ("k_mode", text("fixed"))]),
             KMode::WelchSatterthwaite { p } => profile.extend([("k_mode", text("welch_satterthwaite")), ("p", hex(p))]),
         }
-        canonical(&object(vec![
+        let mut doc = vec![
             ("algorithm", text(ALGORITHM_ID)),
             ("covariance", text(self.covariance_digest.as_str())),
             ("flags", Json::Arr(flags)),
             ("model", text(self.model_digest.as_str())),
             ("outputs", Json::Arr(outputs)),
             ("profile", object(profile)),
-        ]))
+        ];
+        if let Some(x) = &self.estimates {
+            doc.push(("estimates", Json::Arr(x.iter().map(|&x| hex(x)).collect())));
+        }
+        canonical(&object(doc))
     }
 }
 
@@ -770,5 +778,11 @@ pub fn combine(
             kink_in_reach: kinked[s],
         });
     }
-    Ok(LpuResult { model_digest: m.digest(), covariance_digest: x.digest(m)?, profile: *profile, outputs, kinks })
+    let mut moved = false;
+    for (input, value) in m.inputs().iter().zip(values) {
+        moved |= input.distribution.expectation()? != *value;
+    }
+    let estimates = moved.then(|| values.iter().take(m.inputs().len()).copied().collect());
+    let covariance_digest = x.digest(m)?;
+    Ok(LpuResult { model_digest: m.digest(), covariance_digest, estimates, profile: *profile, outputs, kinks })
 }

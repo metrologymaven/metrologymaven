@@ -2,7 +2,7 @@
 //! of uncertainty. Spec node `UNC.PROP.LPU.COMB`.
 //!
 //! [`propagate_lpu`] is the engine of `UNC.PROP.LPU`. It sets every input to the expectation of its
-//! distribution and evaluates each operator of the model exactly once through the kernel call
+//! distribution, or [`propagate_lpu_at`] to the estimate given for it ([`super::estimates`]), and evaluates each operator of the model exactly once through the kernel call
 //! interface, with the code that evaluates a Monte Carlo trial (`UNC.PROP.MCM.BLOCK`): the same
 //! checks of where model, manifest and kernel come from, and the same packing of the values.
 //! The values then go to [`combine`], which cannot evaluate anything
@@ -12,6 +12,7 @@ use std::fmt;
 
 use fid_kci::{AlgorithmTable, KernelManifest};
 
+use super::estimates::{expectations, Estimates};
 use super::lpu::comb::{combine, CombError, LpuProfile, LpuResult};
 use super::lpu::tan::TangentTable;
 use super::mcm::block::{BlockModel, TrialError};
@@ -81,12 +82,37 @@ pub fn propagate_lpu(
     dof: &[(String, f64)],
     profile: &LpuProfile,
 ) -> Result<LpuResult, LpuError> {
+    at(model, engine, None, dof, profile)
+}
+
+/// [`propagate_lpu`] with every input at its estimate. The uncertainties are those of the stored
+/// distributions, and the result names the stored model and, if one is not the expectation, the
+/// estimates. Estimates for another model are refused with the code `values`.
+pub fn propagate_lpu_at(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    estimates: &Estimates,
+    dof: &[(String, f64)],
+    profile: &LpuProfile,
+) -> Result<LpuResult, LpuError> {
+    at(model, engine, Some(estimates), dof, profile)
+}
+
+fn at(
+    model: &ValidModel,
+    engine: &Engine<'_>,
+    estimates: Option<&Estimates>,
+    dof: &[(String, f64)],
+    profile: &LpuProfile,
+) -> Result<LpuResult, LpuError> {
     profile.check()?;
     let bound = BlockModel::prepare(model, engine.manifest, engine.kernel).map_err(LpuError::Kernel)?;
     let mut values = Vec::new();
     values.try_reserve_exact(bound.slots()).map_err(|_| CombError::Allocation)?;
-    for x in model.model().inputs() {
-        values.push(x.distribution.expectation().map_err(CombError::from)?);
+    match estimates {
+        None => values.extend(expectations(model.model()).map_err(CombError::from)?),
+        Some(e) if e.model_digest() == model.model().digest() => values.extend_from_slice(e.values()),
+        Some(_) => return Err(CombError::Values.into()),
     }
     values.resize(bound.slots(), 0.0);
     bound.operate(&mut values, 0).map_err(|e| match e {
