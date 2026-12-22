@@ -17,7 +17,7 @@ Capital and small letters do not matter. The headings may stand in one of the fi
 | Characteristic | Characteristic, Feature, Dimension, Merkmal, Caractéristique |
 | Its number | Characteristic no, Char no, Balloon, Merkmal-Nr. |
 | Measured value | Actual, Measured, Value, Istwert, Messwert, Mesure |
-| Part | Part, Serial number, Sample, Teil, Seriennummer |
+| Part | Serial number, Sample, Seriennummer; Part or Part no if there is no serial number |
 | Unit | Unit, Einheit; or in the heading of the numbers: `Actual [mm]`, `Istwert (mm)` |
 | Nominal | Nominal, Target, Sollwert, Nennmaß |
 | Limits | Lower limit, LSL, Untere Grenze; Upper limit, USL, Obere Grenze |
@@ -28,7 +28,11 @@ A table needs the characteristic and the measured value. Several parts need a co
 
 - The separator (semicolon, tab or comma) and the decimal mark are recognised too.
 - Tolerances such as `+0.05` and `-0.05` are allowed deviations from nominal. They are named in the answer and not taken as limits. For results with limits the table needs the limits themselves.
-- `Min` and `Max` count as limits only if every nominal lies between them.
+- `Min` and `Max` are not read, because they can be limits or measured values. Call limits `Lower limit` and `Upper limit`.
+- A unit can also stand above the table, as in `Units: inch`. If two places name different units, the table is refused.
+- Rows such as `Mean` or `Total` below the table are left out. The answer says so.
+- Every row needs its part, if the table has a column for it.
+- A date in a workbook is read only if it is written as a text.
 - The words of a status are kept as they are. `OK`, `Pass`, `NOK`, `Fail` and similar words count as what the source says. It is not a decision of `fid`.
 - A column that is not recognised is named in the answer and not read.
 
@@ -58,7 +62,7 @@ If the headings are not recognised, a file says which column holds what. Put it 
 ```
 
 - `delimiter` is `semicolon`, `comma` or `tab`; `decimal_mark` is `,` or `.`.
-- `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are not used yet.
+- `field` is one of `characteristic_id`, `characteristic_name`, `actual`, `unit`, `part_id`, `nominal`, `lower_limit`, `upper_limit`, `status`, `timestamp_text`, `source_software`, `deviation` and `comment`. The last two are read and not kept.
 - `header` is the heading as it stands in the table. For a table without headings write `"header": false` in `dialect` and `"index"` in each column, counted from 0.
 - `required` refuses a row with an empty cell. `--skip-bad-rows` leaves such rows out and names them.
 

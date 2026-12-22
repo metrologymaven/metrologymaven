@@ -33,8 +33,17 @@ pub fn next_step(e: &Error) -> Option<&'static str> {
     let field = crate::csv::map::Field::parse(&e.column);
     Some(match e.code {
         "malformed" if e.column == "duplicate_row_key" => {
-            "another row has the same characteristic and the same part. Parts are told apart by a column such as Part or \
-             Serial number"
+            "another row has the same characteristic and the same part. If they are different parts, number them in a column \
+             Part; if they are different measurements of one feature, such as X and Y, give each its own characteristic"
+        }
+        "malformed" if e.column == "utf8" => {
+            "the file is not in UTF-8. In a spreadsheet save it as `CSV UTF-8`, or import the workbook itself"
+        }
+        "malformed" if e.column == "record" => {
+            "a quotation mark stands inside a cell. Write it twice and the whole cell in quotation marks"
+        }
+        "malformed" if e.column == "source_software" => {
+            "the table names two programs. Make one table for each, or say with --map which column to read"
         }
         "malformed" if field.is_some() => {
             "the cell is empty or not what this column holds. Correct it, or leave such rows out with --skip-bad-rows"
@@ -222,14 +231,16 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
     let get = |k| fields.get(&k).cloned();
     let status_text = get(Status);
     // The words that tables use. Any other is kept as it is and decides nothing.
-    let word = status_text.as_deref().map(|s| s.trim().to_lowercase());
+    let word: Option<String> = status_text
+        .as_deref()
+        .map(|s| s.to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == '_').collect::<String>());
     let status = match word.as_deref() {
         Some(
-            "conforms" | "pass" | "passed" | "ok" | "io" | "i.o." | "good" | "accept" | "accepted" | "in tol" | "intol",
+            "conforms" | "pass" | "passed" | "ok" | "io" | "good" | "accept" | "accepted" | "intol" | "intolerance",
         ) => SourceStatus::Pass,
         Some(
-            "nonconforms" | "fail" | "failed" | "nok" | "nio" | "n.i.o." | "not ok" | "ng" | "bad" | "reject"
-            | "rejected" | "out tol" | "outol" | "out of tolerance",
+            "nonconforms" | "fail" | "failed" | "nok" | "nio" | "nichtio" | "notok" | "ng" | "bad" | "reject"
+            | "rejected" | "outtol" | "outol" | "outoftol" | "outoftolerance",
         ) => SourceStatus::Fail,
         Some("indeterminate" | "not_decidable") => SourceStatus::Undecided,
         None => SourceStatus::Absent,
@@ -366,7 +377,7 @@ impl import::Reader for Reader<'_> {
             let lines = e.column.lines().map(str::to_owned);
             let next = next_step(&e).map(str::to_owned);
             // A line stands in the position already; a cell of a workbook does not.
-            let place = Some(e.at).filter(|_| at.is_none());
+            let place = at.is_none().then_some(e.at);
             let details = place.into_iter().chain(lines).chain(next).filter(|s| !s.is_empty());
             sink.reject(e.code, at, details)
         })?;

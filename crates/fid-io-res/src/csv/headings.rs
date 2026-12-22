@@ -23,8 +23,11 @@ enum Name {
     Is(Field),
     /// The measured value, or how it was judged.
     Result,
-    /// The smallest or the largest allowed value, or the smallest or largest one that was measured.
-    Extreme(Field),
+    /// The smallest or the largest allowed value, or the smallest or largest one that was measured. No table says
+    /// which, so none is read.
+    Extreme,
+    /// The part, or the number of its drawing if another column numbers the parts.
+    PartNumber,
     /// An allowed deviation from nominal. The program compares with limits as the source states them.
     Tolerance,
 }
@@ -42,7 +45,14 @@ fn words(heading: &str) -> (String, Option<String>) {
     }
     let plain = |text: &str| {
         let sign = |c: char| if c.is_alphanumeric() || matches!(c, '+' | '-' | '#') { c } else { ' ' };
-        let text: String = text.to_lowercase().chars().map(sign).collect();
+        let text: Vec<char> = text.to_lowercase().chars().map(sign).collect();
+        // A sign before or behind a word says something, one between two words does not.
+        let between = |i: usize| {
+            let word = |i: Option<usize>| i.and_then(|i| text.get(i)).is_some_and(|c| c.is_alphanumeric());
+            word(i.checked_sub(1)) && word(Some(i + 1))
+        };
+        let text: String =
+            text.iter().enumerate().map(|(i, c)| if *c == '-' && between(i) { ' ' } else { *c }).collect();
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let mut plain = plain(text);
@@ -160,28 +170,25 @@ fn name(words: &str) -> Option<Name> {
         | "limite sup\u{e9}rieure"
         | "l\u{ed}mite superior"
         | "limite superiore" => Name::Is(UpperLimit),
-        "min" | "minimum" | "lower" | "low" => Name::Extreme(LowerLimit),
-        "max" | "maximum" | "upper" | "high" => Name::Extreme(UpperLimit),
+        "min" | "minimum" | "lower" | "low" | "max" | "maximum" | "upper" | "high" => Name::Extreme,
         "tolerance" | "tol" | "+tol" | "-tol" | "+ tol" | "- tol" | "tol +" | "tol -" | "tol+" | "tol-"
         | "upper tol" | "lower tol" | "upper tolerance" | "lower tolerance" | "plus tol" | "minus tol" | "utol"
         | "ltol" | "toleranz" | "obere toleranz" | "untere toleranz" | "oberes abma\u{df}" | "unteres abma\u{df}"
         | "tol\u{e9}rance" | "tolerancia" | "tolleranza" => Name::Tolerance,
-        "deviation" | "dev" | "delta" | "error" | "abweichung" | "abw" | "\u{e9}cart" | "desviaci\u{f3}n"
-        | "deviazione" => Name::Is(Deviation),
         "unit" | "units" | "uom" | "einheit" | "einheiten" | "unit\u{e9}" | "unidad" | "unit\u{e0}" => Name::Is(Unit),
-        "result" | "ergebnis" | "r\u{e9}sultat" | "resultado" | "risultato" => Name::Result,
+        "result" | "results" | "ergebnis" | "r\u{e9}sultat" | "resultado" | "risultato" | "esito" => Name::Result,
         "status" | "pass fail" | "ok nok" | "judgement" | "judgment" | "decision" | "bewertung" | "entscheidung" => {
             Name::Is(Status)
         }
-        "part" | "part id" | "part no" | "part nr" | "serial" | "serial no" | "serial number" | "serial nr" | "sn"
-        | "s n" | "piece" | "piece no" | "sample" | "sample no" | "teil" | "teil nr" | "teilnr" | "teile nr"
-        | "seriennummer" | "serien nr" | "pi\u{e8}ce" | "pieza" | "pezzo" => Name::Is(PartId),
+        "serial" | "serial no" | "serial number" | "serial nr" | "sn" | "s n" | "piece" | "piece no" | "sample"
+        | "sample no" | "seriennummer" | "serien nr" | "teil id" | "part id" | "pi\u{e8}ce" | "pieza" | "pezzo" => {
+            Name::Is(PartId)
+        }
+        "part" | "part no" | "part nr" | "part number" | "teil" | "teil nr" | "teilnr" | "teile nr" | "teilenr"
+        | "teilenummer" => Name::PartNumber,
         "date" | "time" | "timestamp" | "date time" | "datetime" | "measured at" | "datum" | "zeit" | "messzeit"
         | "zeitpunkt" | "fecha" | "data" => Name::Is(TimestampText),
-        "software" | "source software" | "program" => Name::Is(SourceSoftware),
-        "comment" | "remark" | "note" | "bemerkung" | "kommentar" | "commentaire" => Name::Is(Comment),
-        // The headings that this program writes itself.
-        "characteristic_id" | "characteristic_name" | "lower_limit" | "upper_limit" => return None,
+        "software" | "source software" | "messsoftware" => Name::Is(SourceSoftware),
         _ => return None,
     })
 }
@@ -289,6 +296,57 @@ fn field_text(field: Field) -> &'static str {
     }
 }
 
+/// A unit that stands above the headings beside a word for it, as in `Units; inch` or `Units: inch`.
+fn unit_above(rows: &[Row]) -> Option<String> {
+    let is_word = |text: &str| name(&words(text).0) == Some(Name::Is(Field::Unit));
+    rows.iter().find_map(|row| {
+        let cells: Vec<&str> = row.cells.values().map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+        let beside = cells.windows(2).find_map(|w| match w {
+            [word, unit] if is_word(word) && is_unit(unit) => Some((*unit).to_owned()),
+            _ => None,
+        });
+        let within = || {
+            let mut parts = cells.iter().filter_map(|c| c.split_once(':'));
+            parts.find(|(word, unit)| is_word(word) && is_unit(unit)).map(|(_, unit)| unit.trim().to_owned())
+        };
+        beside.or_else(within)
+    })
+}
+
+/// Rows below a table that sum it up, by their first word.
+pub(super) fn is_summary(characteristic: &str) -> bool {
+    const WORDS: [&str; 18] = [
+        "mean",
+        "average",
+        "avg",
+        "total",
+        "sum",
+        "count",
+        "min",
+        "max",
+        "range",
+        "std dev",
+        "stdev",
+        "cp",
+        "cpk",
+        "mittelwert",
+        "summe",
+        "anzahl",
+        "moyenne",
+        "promedio",
+    ];
+    WORDS.contains(&words(characteristic).0.as_str())
+}
+
+/// Whether the row has the headings once more, and whether they are the same.
+pub(super) fn again(row: &Row, first: &Row) -> Option<bool> {
+    let text = |r: &Row| -> Vec<(usize, String)> {
+        let filled = r.cells.iter().filter(|(_, c)| !c.trim().is_empty());
+        filled.map(|(i, c)| (*i, c.trim().to_lowercase())).collect()
+    };
+    is_heading_row(&headings(row)).then(|| text(row) == text(first))
+}
+
 /// The map of a table whose rows were split at `delimiter`.
 ///
 /// `native`: cells of a workbook, whose numbers have a point whatever a text beside them has.
@@ -301,44 +359,79 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
         data.iter().filter_map(move |r| r.cells.get(&column)).map(|c| c.trim()).filter(|c| !c.is_empty())
     };
     let refused = |text: String| Error { code: "headings_unclear", at: row.line.to_string(), column: text };
+    let both = |one: &Heading, other: &Heading, what: &str| {
+        refused(format!(
+            "\"{}\" and \"{}\" both look like the {what}.\nRename one, or say with --map which one to read",
+            one.text, other.text
+        ))
+    };
+
+    // A cell further to the right than the headings: its row was split at another sign than was meant.
+    let width = headings.iter().map(|h| h.column).max().unwrap_or(0);
+    let outside = |r: &&Row| r.cells.iter().any(|(i, c)| *i > width && !c.trim().is_empty());
+    if let Some(wide) = data.iter().find(outside) {
+        let why = if delimiter == map::Delimiter::Comma {
+            "If its numbers have a decimal comma, export the table with semicolons between the columns"
+        } else {
+            "Give every column a heading"
+        };
+        return Err(refused(format!("line {} has more cells than there are headings.\n{why}", wide.line)));
+    }
 
     let mut columns: BTreeMap<Field, &Heading> = BTreeMap::new();
-    let mut twice: BTreeSet<Field> = BTreeSet::new();
-    let mut extremes = Vec::new();
-    let (mut tolerances, mut unknown) = (Vec::new(), Vec::new());
+    let (mut twice, mut not_read) = (BTreeSet::new(), BTreeSet::new());
+    let (mut extremes, mut tolerances) = (Vec::new(), Vec::new());
+    let (mut part_number, mut result): (Option<&Heading>, Option<&Heading>) = (None, None);
     for heading in &headings {
         let field = match name(&heading.words) {
             Some(Name::Is(field)) => field,
-            Some(Name::Result) if cells(heading.column).all(|c| number(c).is_some()) => Field::Actual,
-            Some(Name::Result) => Field::Status,
-            Some(Name::Extreme(field)) => {
-                extremes.push((field, heading));
+            Some(Name::Result) => {
+                if let Some(other) = result.replace(heading) {
+                    return Err(both(other, heading, "result"));
+                }
+                continue;
+            }
+            Some(Name::PartNumber) => {
+                if let Some(other) = part_number.replace(heading) {
+                    return Err(both(other, heading, "part"));
+                }
+                continue;
+            }
+            Some(Name::Extreme) => {
+                extremes.push(heading.text.clone());
                 continue;
             }
             Some(Name::Tolerance) => {
                 tolerances.push(heading.text.clone());
                 continue;
             }
-            None => {
-                unknown.push(heading.text.clone());
-                continue;
-            }
+            None => continue,
         };
         if let Some(other) = columns.insert(field, heading) {
             if matches!(field, Field::Actual | Field::CharacteristicId | Field::CharacteristicName | Field::PartId) {
-                return Err(refused(format!(
-                    "\"{}\" and \"{}\" both look like the {}.\nRename one, or say with --map which one to read",
-                    other.text,
-                    heading.text,
-                    field_text(field)
-                )));
+                return Err(both(other, heading, field_text(field)));
             }
             twice.insert(field);
-            unknown.extend([other.text.clone(), heading.text.clone()]);
+            not_read.extend([other.text.clone(), heading.text.clone()]);
         }
     }
     for field in &twice {
         columns.remove(field);
+    }
+    // Beside serial numbers, `Part no` is the number of the drawing.
+    if let Some(heading) = part_number {
+        columns.entry(Field::PartId).or_insert(heading);
+    }
+    if let Some(heading) = result {
+        let all = || cells(heading.column);
+        let field = if all().all(|c| number(c).is_none()) { Field::Status } else { Field::Actual };
+        let code = field == Field::Actual && all().all(|c| c == "0" || c == "1");
+        // 1 and 0 are a judgement of its own kind, and a column without cells says nothing.
+        if all().next().is_some() && !code {
+            if let Some(other) = columns.insert(field, heading) {
+                return Err(both(other, heading, field_text(field)));
+            }
+        }
     }
     if !columns.contains_key(&Field::Actual) {
         return Err(refused(
@@ -347,116 +440,151 @@ pub(super) fn recognise(rows: &[Row], delimiter: map::Delimiter, native: bool) -
     }
 
     // The mark of the decimals, from every column that has numbers.
-    let numeric = [Field::Actual, Field::Nominal, Field::LowerLimit, Field::UpperLimit, Field::Deviation];
-    let of_numbers = columns.iter().filter(|(f, _)| numeric.contains(f)).map(|(_, h)| h.column);
-    let of_numbers: Vec<usize> = of_numbers.chain(extremes.iter().map(|(_, h)| h.column)).collect();
-    let marks: BTreeSet<char> = of_numbers.iter().flat_map(|c| cells(*c)).filter_map(|c| number(c)?).collect();
-    if marks.len() > 1 && !native {
+    let numeric = [Field::Actual, Field::Nominal, Field::LowerLimit, Field::UpperLimit];
+    let of_numbers: Vec<usize> = columns.iter().filter(|(f, _)| numeric.contains(f)).map(|(_, h)| h.column).collect();
+    let mut marked: BTreeMap<char, String> = BTreeMap::new();
+    for cell in of_numbers.iter().flat_map(|c| cells(*c)) {
+        if let Some(Some(mark)) = number(cell) {
+            marked.entry(mark).or_insert_with(|| cell.chars().take(30).collect());
+        }
+    }
+    if marked.len() > 1 && !native {
         return Err(refused(
             "some numbers have a decimal point and some a comma.\nSay with --map which of them the table uses".into(),
         ));
     }
-    let comma = marks.contains(&',');
+    let comma = marked.contains_key(&',');
     if comma && delimiter == map::Delimiter::Comma {
         return Err(refused(
             "the table has a comma between the columns and in the numbers.\nExport it with semicolons between the columns"
                 .into(),
         ));
     }
-    let value = |row: &Row, heading: Option<&&Heading>| -> Option<f64> {
-        row.cells.get(&heading?.column)?.trim().replace(',', ".").parse().ok()
+
+    // Numbers that are allowed deviations are no limits, whatever the heading says.
+    let limits: Vec<&Heading> =
+        [Field::LowerLimit, Field::UpperLimit].iter().filter_map(|f| columns.get(f).copied()).collect();
+    let value = |row: &Row, heading: &Heading| -> Option<f64> {
+        row.cells.get(&heading.column)?.trim().replace(',', ".").parse().ok()
     };
-
-    // `Min` and `Max` are limits if every nominal is between them, and may be measured ones otherwise.
-    if let [(Field::LowerLimit, low), (Field::UpperLimit, high)]
-    | [(Field::UpperLimit, high), (Field::LowerLimit, low)] = extremes.as_slice()
-    {
-        let nominal = columns.get(&Field::Nominal);
-        let between = |r: &Row| match (value(r, Some(low)), value(r, nominal), value(r, Some(high))) {
-            (Some(l), Some(n), Some(h)) => l <= n && n <= h,
-            (l, _, h) => l.is_none() && h.is_none(),
-        };
-        let taken = columns.contains_key(&Field::LowerLimit) || columns.contains_key(&Field::UpperLimit);
-        if nominal.is_some() && !taken && data.iter().all(between) {
-            columns.extend([(Field::LowerLimit, *low), (Field::UpperLimit, *high)]);
-            extremes.clear();
-        }
-    }
-    // Limits around 0 that are far from the nominal are allowed deviations, whatever the heading says.
-    let limits = [Field::LowerLimit, Field::UpperLimit].map(|f| columns.get(&f).copied());
-    if let [Some(low), Some(high)] = limits {
-        let deviations = |r: &Row| {
-            let both = value(r, Some(&low)).zip(value(r, Some(&high)));
-            let nominal = value(r, columns.get(&Field::Nominal));
-            both.zip(nominal).is_some_and(|((l, h), n)| l <= 0.0 && h >= 0.0 && (n < l || n > h))
-        };
-        if data.iter().any(deviations) {
-            tolerances.extend([low.text.clone(), high.text.clone()]);
-            columns.remove(&Field::LowerLimit);
-            columns.remove(&Field::UpperLimit);
-        }
-    }
-
-    // The unit that stands in the headings.
-    let mut unit = None;
-    if !columns.contains_key(&Field::Unit) {
-        for (_, heading) in columns.iter().filter(|(f, h)| numeric.contains(f) && h.unit.is_some()) {
-            if unit.as_ref().is_some_and(|u| Some(u) != heading.unit.as_ref()) {
-                return Err(refused(
-                    "the headings of the numbers name different units.\nSay with --map what to read".into(),
-                ));
+    let nominal = columns.get(&Field::Nominal).copied();
+    let actual = columns.get(&Field::Actual).copied();
+    let deviations = |r: &Row| {
+        let given: Vec<f64> = limits.iter().filter_map(|h| value(r, h)).collect();
+        let (low, high) =
+            (given.iter().copied().fold(f64::MAX, f64::min), given.iter().copied().fold(f64::MIN, f64::max));
+        match nominal.and_then(|h| value(r, h)) {
+            _ if given.is_empty() => false,
+            // Limits are nearer to the nominal than half of it, or on both sides of it.
+            Some(n) if n != 0.0 => {
+                !(given.len() == 2 && low <= n && n <= high) && given.iter().all(|l| (l - n).abs() > n.abs() / 2.0)
             }
-            unit.clone_from(&heading.unit);
+            Some(_) => false,
+            None => {
+                let outside = actual.and_then(|h| value(r, h)).is_some_and(|a| a < low || a > high);
+                given.len() == 2 && low < 0.0 && high > 0.0 && outside
+            }
         }
-        if unit.is_some() && columns.get(&Field::Actual).is_none_or(|h| h.unit.is_none()) {
-            return Err(refused(
-                "a heading names a unit, and that of the measured value names none.\nWrite it there too, for example \
-                 Actual [mm]"
-                    .into(),
-            ));
+    };
+    if data.iter().any(deviations) {
+        tolerances.extend(limits.iter().map(|h| h.text.clone()));
+        columns.remove(&Field::LowerLimit);
+        columns.remove(&Field::UpperLimit);
+    }
+
+    // The unit in the headings, above them, or in both and in a column: all have to say the same.
+    let mut unit: Option<(String, String)> = None;
+    let of_headings = columns.iter().filter(|(f, _)| numeric.contains(f));
+    let of_headings = of_headings.filter_map(|(_, h)| Some((h.unit.clone()?, format!("\"{}\"", h.text))));
+    let above = unit_above(rows.get(..before).unwrap_or_default()).map(|u| (u, "the lines above the table".to_owned()));
+    let same = |a: &str, b: &str| a.trim().trim_end_matches('.').eq_ignore_ascii_case(b.trim().trim_end_matches('.'));
+    for (found, place) in of_headings.chain(above) {
+        if let Some((known, first)) = &unit {
+            if !same(known, &found) {
+                return Err(refused(format!(
+                    "{first} and {place} name different units, {known} and {found}.\nSay with --map what to read"
+                )));
+            }
+            continue;
+        }
+        unit = Some((found, place));
+    }
+    let column = columns.get(&Field::Unit).copied();
+    if let (Some((known, place)), Some(column)) = (&unit, column) {
+        if let Some(other) = cells(column.column).find(|c| !same(c, known)) {
+            let other: String = other.chars().take(30).collect();
+            return Err(refused(format!(
+                "{place} names the unit {known}, and the column \"{}\" has {other}.\nCorrect the one that is wrong",
+                column.text
+            )));
+        }
+    }
+    if let (Some((known, place)), Some(actual)) = (&unit, actual) {
+        if actual.unit.is_none() && column.is_none() && place.starts_with('"') {
+            return Err(refused(format!(
+                "{place} names the unit {known}, and the heading of the measured value names none.\nWrite it there too, for \
+                 example {} [{known}]",
+                actual.text
+            )));
         }
     }
 
-    let read = columns.iter().map(|(field, h)| format!("\"{}\" as {}", h.text, field_text(*field)));
-    let mut text = format!("line {}: {}", row.line, read.collect::<Vec<_>>().join(", "));
-    if let Some(unit) = &unit {
-        text.push_str(&format!("; all numbers in {unit}"));
+    // In pieces, because one detail of an answer holds 256 characters.
+    let mut said = Vec::new();
+    let mut line = format!("headings in line {}", row.line);
+    let mut pieces: Vec<String> =
+        columns.iter().map(|(field, h)| format!("\"{}\" as {}", h.text, field_text(*field))).collect();
+    pieces.extend(unit.as_ref().map(|(unit, place)| format!("the unit {unit} from {place}")));
+    pieces.extend(marked.iter().filter(|(mark, _)| **mark == ',' || !comma).map(|(mark, example)| {
+        let named = if *mark == ',' { "comma" } else { "point" };
+        format!("decimal {named}, so {example} is {}", example.replace(',', "."))
+    }));
+    for piece in pieces {
+        if line.chars().count() + piece.chars().count() > 230 {
+            said.push(("columns_recognised", std::mem::take(&mut line)));
+        }
+        if !line.is_empty() {
+            line.push_str("; ");
+        }
+        line.push_str(&piece);
     }
-    if comma {
-        text.push_str("; decimal comma");
+    said.push(("columns_recognised", line));
+    let mut say = |code, names: Vec<String>, why: &str| {
+        for some in names.chunks(4) {
+            said.push((code, format!("{}: {why}", quoted(some.iter().map(|n| n.chars().take(25).collect())))));
+        }
+    };
+    say(
+        "tolerances_not_read",
+        tolerances,
+        "allowed deviations, not limits. For results with limits write Lower limit and Upper limit with the limits \
+         themselves",
+    );
+    say(
+        "columns_unclear",
+        extremes,
+        "limits or measured values, so not read. Limits are read under Lower limit and Upper limit",
+    );
+    say("columns_unclear", not_read.into_iter().collect(), "several columns for the same, so none of them is read");
+    let above = rows.iter().take(before).filter(|r| r.cells.values().any(|c| !c.trim().is_empty())).count();
+    if above > 0 {
+        said.push(("lines_not_read", format!("{above} above the headings in line {}", row.line)));
     }
-    let mut said = vec![("columns_recognised", text)];
-    if !tolerances.is_empty() {
-        let text = format!(
-            "{}: these are read as allowed deviations from nominal and not as limits, so no limit is taken from them. For \
-             results with limits the table needs columns such as Lower limit and Upper limit",
-            quoted(tolerances.into_iter())
-        );
-        said.push(("tolerances_not_read", text));
-    }
-    if !extremes.is_empty() {
-        let text = format!(
-            "{}: these can be limits or measured values, and the nominals do not show which",
-            quoted(extremes.iter().map(|(_, h)| h.text.clone()))
-        );
-        said.push(("columns_unclear", text));
-    }
-    if !twice.is_empty() {
-        let fields: Vec<_> = twice.iter().map(|f| field_text(*f)).collect();
-        said.push((
-            "columns_unclear",
-            format!("several columns look like the {}; none is read", fields.join(" and the ")),
-        ));
-    }
-    let map = column_map(&columns, delimiter, comma)?;
-    Ok(Found { map, before, unit, said })
+    let parts = columns.get(&Field::PartId).is_some_and(|h| cells(h.column).next().is_some());
+    let map = column_map(&columns, delimiter, comma, parts)?;
+    Ok(Found { map, before, unit: unit.map(|(unit, _)| unit), said })
 }
 
 fn object<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
     Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-fn column_map(columns: &BTreeMap<Field, &Heading>, delimiter: map::Delimiter, comma: bool) -> Result<ColumnMap> {
+fn column_map(
+    columns: &BTreeMap<Field, &Heading>,
+    delimiter: map::Delimiter,
+    comma: bool,
+    parts: bool,
+) -> Result<ColumnMap> {
     let text = |s: &str| Str(s.to_owned());
     let mark = if comma { map::DecimalMark::Comma } else { map::DecimalMark::Point };
     let dialect = object([
@@ -470,7 +598,8 @@ fn column_map(columns: &BTreeMap<Field, &Heading>, delimiter: map::Delimiter, co
         object([
             ("field", text(field.as_str())),
             ("index", Num(heading.column as f64)),
-            ("required", Bool(*field == Field::Actual)),
+            // A part that stands only in the first row of its block would be lost for the others.
+            ("required", Bool(*field == Field::Actual || *field == Field::PartId && parts)),
         ])
     };
     let whole = object([

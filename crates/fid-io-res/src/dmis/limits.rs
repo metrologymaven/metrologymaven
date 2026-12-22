@@ -18,6 +18,9 @@ const SHOWN: usize = 3;
 /// So much larger than its allowed deviations is a nominal at least, as long as nobody says otherwise.
 const NOMINAL: f64 = 10.0;
 
+/// Allowed deviations are at most so much larger than their distance, as long as nobody says otherwise.
+const MEASURED: f64 = 20.0;
+
 /// What the two numbers of the tolerances of sizes, distances, angles and coordinates are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Limits {
@@ -75,6 +78,8 @@ struct Fit<'r, 'a> {
     unlikely: Why,
     /// The limits lie on both sides of 0, or on it.
     around_zero: bool,
+    /// The number and its limits look like those of a measured size, and are said to be deviations.
+    looks_measured: bool,
 }
 
 fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
@@ -94,6 +99,8 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
         }
         _ => None,
     };
+    let looks_measured =
+        sizes == Sizes::Deviations && lower.abs().min(upper.abs()) > MEASURED * (upper - lower) && flagged.is_none();
     let (mut same, mut other, mut unlikely) = (flagged, None, None);
     match sizes {
         Sizes::Actuals if around_zero && of_size => {
@@ -103,6 +110,7 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
         }
         // A coordinate or a distance can have limits around 0 in both readings.
         Sizes::Actuals if around_zero => {}
+        Sizes::Actuals if of_size && upper < 0.0 => same = Some("a size has no limit below 0"),
         Sizes::Actuals => {
             let large = lower.abs().max(upper.abs());
             let nothing_left = good && of_size && number <= upper;
@@ -122,7 +130,7 @@ fn fit<'r, 'a>(row: &'r Row<'a>, sizes: Sizes) -> Option<Fit<'r, 'a>> {
             }
         }
     }
-    Some(Fit { row, same, other, unlikely, around_zero })
+    Some(Fit { row, same, other, unlikely, around_zero, looks_measured })
 }
 
 fn cannot(fit: &Fit<'_, '_>, why: &str) -> String {
@@ -254,6 +262,16 @@ pub(super) fn readings<'a>(rows: &[Row<'a>], sizes: Sizes, given: Option<Limits>
                 continue;
             }
             followed |= matches!(shown, Shown::Yes(answer) if answer == wanted);
+        }
+        let measured = fits.iter().find(|f| f.looks_measured && f.row.0.flag == Some(TolFlag::InTol));
+        if let (Shown::Yes(true) | Shown::Both, None, Some(fit)) = (&shown, wanted, measured) {
+            let (row, value) = fit.row;
+            let text = format!(
+                "{}:\nit looks like a measured size with its limits, and sizes_are says deviations. Say sizes_are: actuals, \
+                 or, if it is a deviation all the same, limits_are: deviations too",
+                super::shown(row, value)
+            );
+            return Err(refused("sizes_unclear", row.line, text));
         }
         match shown {
             Shown::Yes(answer) => {

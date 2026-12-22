@@ -29,7 +29,7 @@ fn a_result_is_imported_named_and_shown() {
     assert_eq!(lab.entries(), before);
     let said = format!("{:?}", at(&dry, &["answer", "warnings"]));
     for part in
-        ["\\\"Istwert [mm]\\\" as measured value", "all numbers in mm", "decimal comma", "columns_not_read", "Prüfer"]
+        ["\\\"Istwert [mm]\\\" as measured value", "the unit mm from", "decimal comma", "columns_not_read", "Prüfer"]
     {
         assert!(said.contains(part), "{part}: {said}");
     }

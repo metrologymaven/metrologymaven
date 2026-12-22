@@ -433,6 +433,15 @@ fn kinds_of_tolerance_decide_for_themselves() {
         (format!("{x}0.15,INTOL\n"), "deviations", None, Err("not between them")),
         (format!("{x}0.05,OUTOL\n"), "deviations", None, Err("is between them")),
         ("T(A)=TOL/DIAM,0.284,0.313\nTA(A)=TOL/DIAM,0.300,OUTOL\n".into(), "deviations", None, Err("is between them")),
+        // Measured sizes that are said to be deviations.
+        ("T(A)=TOL/DIAM,9.9,10.1\nTA(A)=TOL/DIAM,10.0,INTOL\n".into(), "deviations", None, Err("sizes_are: actuals")),
+        (
+            "T(A)=TOL/DIAM,9.9,10.1\nTA(A)=TOL/DIAM,10.0,INTOL\n".into(),
+            "deviations",
+            Some("deviations"),
+            Ok(&["9.9 10.1"]),
+        ),
+        ("T(A)=TOL/DIAM,-0.03,-0.01\nTA(A)=TOL/DIAM,0.2,OUTOL\n".into(), "actuals", None, Ok(&["- -"])),
         // A maximum alone has 0 as its lower limit.
         (
             "T(A)=TOL/RAD,0,0.5\nTA(A)=TOL/RAD,0.3,INTOL\nT(B)=TOL/RAD,2.8,3.2\nTA(B)=TOL/RAD,3.0,INTOL\n".into(),

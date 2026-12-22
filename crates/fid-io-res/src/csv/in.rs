@@ -1,5 +1,5 @@
 //! CSV, TSV and XLSX imports via a versioned column map.
-use crate::trans::model::SourceRow;
+use crate::trans::model::{SourceRow, SourceStatus};
 use crate::{
     csv::{
         headings,
@@ -15,8 +15,9 @@ pub(super) struct Row {
     pub line: usize,
     pub cells: BTreeMap<usize, String>,
 }
-/// `strict`: the map of a user says which line end the file has.
-fn delimited(bytes: &[u8], d: &map::Dialect, strict: bool) -> Result<Vec<Row>> {
+/// `strict`: a map was given. If it is of a user, it says which line end the file has.
+fn delimited(bytes: &[u8], d: &map::Dialect, map: Option<Origin>) -> Result<Vec<Row>> {
+    let (strict, user) = (map.is_some(), map == Some(Origin::User));
     let text = map::decode_utf8(bytes).map_err(|_| Error::malformed(1, "utf8"))?;
     if let Some(i) = text.split('\n').position(|s| s.len() > LINE) {
         return Err(Error::malformed(i + 1, "line_limit"));
@@ -34,7 +35,7 @@ fn delimited(bytes: &[u8], d: &map::Dialect, strict: bool) -> Result<Vec<Row>> {
         };
         let has_end = i + 1 < last || ended;
         // The built-in maps have a line end for writing. Only a map of the user insists on it.
-        if has_end && found != wanted && !d.any_line_ending() && strict {
+        if has_end && found != wanted && !d.any_line_ending() && user {
             return Err(Error::malformed(
                 line,
                 format!(
@@ -56,8 +57,14 @@ fn delimited(bytes: &[u8], d: &map::Dialect, strict: bool) -> Result<Vec<Row>> {
             if s.len() > LINE {
                 return Err(Error::malformed(line, "line_limit"));
             }
-            let cells =
-                d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?.into_iter().enumerate().collect();
+            // Without a map an empty line is no row.
+            let cells = if s.trim().is_empty() && !strict {
+                Vec::new()
+            } else {
+                d.decode_record(s).map_err(|_| Error::malformed(line, "record"))?
+            };
+            // Only in the first row an empty cell says something: that its column has no heading.
+            let cells = cells.into_iter().enumerate().filter(|(_, c)| line == 1 || !c.trim().is_empty()).collect();
             let row = Row { line, cells };
             line += 1 + s.bytes().filter(|b| *b == b'\n').count();
             Ok(row)
@@ -111,21 +118,27 @@ fn workbook(
 }
 /// The rows of a text table, split at the sign under which most headings are known.
 fn guessed(bytes: &[u8]) -> Result<(Vec<Row>, map::Delimiter)> {
-    let of = |delimiter| -> Option<(Vec<Row>, map::Delimiter)> {
-        let dialect = map::Dialect::new(delimiter, map::DecimalMark::Point, true, LineEnding::Lf).ok()?;
-        delimited(bytes, &dialect, false).ok().map(|rows| (rows, delimiter))
+    let dialect = |delimiter| {
+        map::Dialect::new(delimiter, map::DecimalMark::Point, true, LineEnding::Lf)
+            .map_err(|_| Error::from("malformed"))
     };
-    let all = [map::Delimiter::Semicolon, map::Delimiter::Tab, map::Delimiter::Comma].into_iter().filter_map(of);
-    let best = all.map(|found| (headings::known(&found.0), found)).reduce(|a, b| if b.0 > a.0 { b } else { a });
-    match best {
-        Some((_, found)) => Ok(found),
-        // No sign fits: the fault of the plainest reading is the one to show.
-        None => {
-            let dialect = map::Dialect::new(map::Delimiter::Comma, map::DecimalMark::Point, true, LineEnding::Lf);
-            let rows = delimited(bytes, &dialect.map_err(|_| "malformed")?, false)?;
-            Ok((rows, map::Delimiter::Comma))
+    let text = map::decode_utf8(bytes).map_err(|_| Error::malformed(1, "utf8"))?;
+    let first: usize = text.split_inclusive('\n').take(60).map(str::len).sum();
+    let mut best = (map::Delimiter::Comma, (0, 0));
+    for delimiter in [map::Delimiter::Semicolon, map::Delimiter::Tab, map::Delimiter::Comma] {
+        let of = dialect(delimiter)?;
+        let records = out::split_records(text.get(..first).unwrap_or(text), LineEnding::Lf.terminator());
+        // A line that cannot be read here is refused with its number afterwards.
+        let row = |s: &str| -> Option<Row> {
+            let cells = of.decode_record(s.strip_suffix('\r').unwrap_or(s)).ok()?;
+            Some(Row { line: 0, cells: cells.into_iter().enumerate().collect() })
+        };
+        let known = headings::known(&records.into_iter().filter_map(row).collect::<Vec<_>>());
+        if known > best.1 {
+            best = (delimiter, known);
         }
     }
+    Ok((delimited(bytes, &dialect(best.0)?, None)?, best.0))
 }
 /// Resolve an explicitly supplied map through the same root authority as the data.
 pub fn load_map(roots: &fid_io_reg::RootSet, principal: Principal, source: Option<&str>) -> Result<ColumnMap> {
@@ -216,7 +229,7 @@ pub fn import(
         let (rows, name) = workbook(bytes, sheet, &mut warnings)?;
         (rows, Some(name), map::Delimiter::Semicolon)
     } else if let Some(map) = map {
-        (delimited(bytes, map.dialect(), map.origin() == Origin::User)?, None, map.dialect().delimiter())
+        (delimited(bytes, map.dialect(), Some(map.origin()))?, None, map.dialect().delimiter())
     } else {
         let (rows, delimiter) = guessed(bytes)?;
         (rows, None, delimiter)
@@ -231,8 +244,10 @@ pub fn import(
     let mut rows = rows.into_iter().skip(before).filter(|row| !guessed || !empty(row));
     let unit_of_headings = found.as_ref().and_then(|f| f.unit.clone());
     let mut headers = vec![];
+    let mut heading_row = Row { line: 0, cells: BTreeMap::new() };
     if map.dialect().header() {
         let row = rows.next().ok_or("malformed")?;
+        heading_row = Row { line: row.line, cells: row.cells.clone() };
         for (i, v) in row.cells {
             headers.resize(i + 1, String::new());
             if let Some(h) = headers.get_mut(i) {
@@ -258,7 +273,34 @@ pub fn import(
     let read = |i: usize| slots.iter().any(|(_, pos)| *pos == i);
     let header = |i: usize| hdr.get(i).copied().filter(|h| !h.trim().is_empty());
     let shown = |i: usize| header(i).map_or_else(|| format!("column {}", i + 1), |h| h.chars().take(100).collect());
-    let rows: Vec<Row> = rows.collect();
+    let mut rows: Vec<Row> = rows.collect();
+    if guessed {
+        let column = |f: Field| slots.iter().find(|(c, _)| c.field == f).map(|(_, i)| *i);
+        let names = [column(Field::CharacteristicId), column(Field::CharacteristicName)];
+        let actual = column(Field::Actual).unwrap_or(0);
+        let (mut summaries, mut other_order) = (Vec::new(), None);
+        rows.retain(|row| {
+            let cell = |i: usize| row.cells.get(&i).map_or("", |c| c.trim());
+            let is_number = cell(actual).contains(|c: char| c.is_ascii_digit());
+            if let Some(same) = (!is_number).then(|| headings::again(row, &heading_row)).flatten() {
+                other_order = other_order.or((!same).then_some(row.line));
+                return false;
+            }
+            let summary = names.iter().flatten().map(|i| cell(*i)).any(headings::is_summary);
+            if summary {
+                summaries.push(row.line);
+            }
+            !summary
+        });
+        if let Some(line) = other_order {
+            let column = "the headings stand here once more, in another order.\nMake two tables of it".to_owned();
+            return Err(Error { code: "headings_unclear", at: line.to_string(), column });
+        }
+        if let Some(first) = summaries.first() {
+            let text = format!("{} that sum up the others, such as a mean, the first in line {first}", summaries.len());
+            warnings.push(("lines_not_read", text));
+        }
+    }
     let unit_slot = slots.iter().find(|(c, _)| c.field == Field::Unit).map(|(_, pos)| *pos);
     let filled = |row: &Row, i: usize| row.cells.get(&i).is_some_and(|c| !c.trim().is_empty());
     // The columns that the map does not read, with their cells in the rows that a given unit would be for:
@@ -302,6 +344,8 @@ pub fn import(
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
+    let mut dates = 0_usize;
+    let mut unknown_status: BTreeMap<String, usize> = BTreeMap::new();
     for row in rows {
         let mut changed = 0;
         let mut fields = BTreeMap::new();
@@ -323,6 +367,11 @@ pub fn import(
                     }
                     continue;
                 };
+                let raw = &if guessed { raw.trim().to_owned() } else { raw.clone() };
+                if guessed && workbook_input && c.field == Field::TimestampText && raw.parse::<f64>().is_ok() {
+                    dates += 1;
+                    continue;
+                }
                 let v = if c.field.field_type() == FieldType::Decimal {
                     let s = if workbook_input && raw.contains('.') {
                         // Native numeric cells are point-decimal regardless of the CSV dialect.
@@ -339,7 +388,7 @@ pub fn import(
                 fields.insert(c.field, v);
             }
             if let Some(unit) = &unit_of_headings {
-                fields.insert(Field::Unit, unit.clone());
+                fields.entry(Field::Unit).or_insert_with(|| unit.clone());
             }
             let named =
                 [Field::CharacteristicId, Field::CharacteristicName].map(|f| fields.get(&f).map(String::as_str));
@@ -354,12 +403,26 @@ pub fn import(
         };
         match parse() {
             Ok(r) => {
+                if let (SourceStatus::Unrecognized, Some(word)) = (r.status, &r.status_text) {
+                    *unknown_status.entry(word.chars().take(30).collect()).or_default() += 1;
+                }
                 normalized += changed;
                 values.push(r)
             }
             Err(e) if skip => dropped.push(e),
             Err(e) => return Err(e),
         }
+    }
+    if dates > 0 {
+        let text = format!("{dates}: a workbook keeps a date as a number, which is not read; write it as a text");
+        warnings.push(("times_not_read", text));
+    }
+    if !unknown_status.is_empty() {
+        let words: Vec<_> = unknown_status.iter().take(5).map(|(word, n)| format!("{word:?} ({n})")).collect();
+        let more = if unknown_status.len() > 5 { ", ..." } else { "" };
+        let text =
+            format!("{}{more}: not known as passed or failed, so these results decide nothing", words.join(", "));
+        warnings.push(("status_not_known", text));
     }
     let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], &unit_place)?;
     if let Some(found) = found {

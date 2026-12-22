@@ -515,7 +515,9 @@ fn a_table_is_read_by_its_headings() {
     let of = |text: &str| by_headings(text).unwrap();
     let (rows, said) = of("Characteristic;Part;Actual;Unit;Nominal;LSL;USL;Status\nD1;1;10,01;mm;10;9,95;10,05;OK\n");
     assert_eq!(rows, ["D1 1 10.01 mm 10 9.95 10.05 CONFORMS"]);
-    for part in ["\"LSL\" as lower limit", "\"Actual\" as measured value", "decimal comma", "line 1"] {
+    for part in
+        ["\"LSL\" as lower limit", "\"Actual\" as measured value", "decimal comma", "line 1", "so 10,01 is 10.01"]
+    {
         assert!(said.contains(part), "{part}: {said}");
     }
     // German, tabs, the unit in the headings, lines before the table and empty ones behind it.
@@ -523,13 +525,11 @@ fn a_table_is_read_by_its_headings() {
         "Prüfbericht 17\t\t\n\t\t\nMerkmal\tIstwert [mm]\tNennmaß [mm]\nBohrung\t10.01\t10\n\t\t\nNut\t5.00\t5\n\t\t\n";
     let (rows, said) = of(german);
     assert_eq!(rows, ["Bohrung - 10.01 mm 10 - - NOT_DECIDABLE", "Nut - 5.00 mm 5 - - NOT_DECIDABLE"]);
-    assert!(said.contains("line 3") && said.contains("all numbers in mm") && !said.contains("cells_without"), "{said}");
-    // Min and max are limits if the nominals say so.
-    let table = |nominal: &str| format!("Feature,Nominal,Min,Max,Measured,Operator\nD,{nominal},9.9,10.1,10,Ada\n");
-    assert_eq!(of(&table("10")).0, ["D - 10 - 10 9.9 10.1 NOT_DECIDABLE"]);
-    assert!(of(&table("10")).1.contains("columns_not_read: Operator"));
-    let (rows, said) = of(&table("20"));
-    assert!(rows[0].contains("20 - -") && said.contains("columns_unclear: \"Min\", \"Max\""), "{said}");
+    assert!(said.contains("line 3") && said.contains("the unit mm from") && !said.contains("cells_without"), "{said}");
+    // Min and max can be the extremes that were measured.
+    let (rows, said) = of("Feature,Nominal,Min,Max,Measured,Operator\nD,10,9.9,10.1,10,Ada\n");
+    assert_eq!(rows, ["D - 10 - 10 - - NOT_DECIDABLE"]);
+    assert!(said.contains("columns_not_read") && said.contains("columns_unclear: \"Min\", \"Max\""), "{said}");
     // Deviations are no limits, whatever they are called.
     for heads in ["Lower limit,Upper limit", "-Tol,+Tol"] {
         let (rows, said) = of(&format!("Feature,Nominal,{heads},Actual\nD,10,-0.05,0.05,10.01\n"));
@@ -559,7 +559,7 @@ fn a_table_that_is_not_understood_says_what_to_do() {
     assert!(why("Feature;Actual;Nominal\nD;1,5;1.5\n").contains("decimal point and some a comma"));
     assert!(why("Feature,Actual\nD,\"1,5\"\n").contains("comma between the columns"));
     assert!(why("Feature,Actual [mm],Nominal [in]\nD,1,2\n").contains("different units"));
-    assert!(why("Feature,Actual,Nominal [in]\nD,1,2\n").contains("that of the measured value names none"));
+    assert!(why("Feature,Actual,Nominal [in]\nD,1,2\n").contains("the measured value names none"));
     assert!(why("Feature,Actual\nD,1\nD,2\n").contains("duplicate_row_key"));
     assert!(why("Feature,Actual\nD,\n").contains("malformed 2 actual"));
     for text in ["", "\n", "\"", ",,,\n", "Feature,Actual\n", "Feature;Actual\nD;1;2;3\n\0;\u{202e};"] {
@@ -595,4 +595,71 @@ fn the_maps_that_are_shown_can_be_used() {
     };
     let (from, to) = (text.find('{').unwrap(), text.rfind('}').unwrap());
     assert_eq!(load_user_map_bytes(&text.as_bytes()[from..=to]).unwrap().columns().len(), 2);
+}
+
+/// What a reviewer found: numbers that went in as something else than the table says, without a word.
+#[test]
+fn a_table_never_says_more_than_it_does() {
+    let of = |text: &str| by_headings(text).unwrap();
+    let why = |text: &str| by_headings(text).unwrap_err();
+    let first = |text: &str| of(text).0.remove(0);
+    // Numbers with a comma in a table with commas.
+    assert!(why("Feature,Actual,LSL,USL\nD,10,01,9,95,10,05\n").contains("line 2 has more cells"));
+    // Units that contradict each other, that fill a gap, and that stand above.
+    assert!(why("Feature;Actual [mm];Unit\nD;1;inch\n").contains("mm, and the column \"Unit\" has inch"));
+    assert_eq!(first("Feature;Actual [mm];Unit\nD;1;\n"), "D - 1 mm - - - NOT_DECIDABLE");
+    let (rows, said) = of("Report 7\nUnits;inch\n\nFeature;Actual\nD;1\n");
+    assert_eq!(rows, ["D - 1 inch - - - NOT_DECIDABLE"]);
+    assert!(said.contains("the unit inch from the lines above") && said.contains("lines_not_read: 2 above"), "{said}");
+    assert!(why("Units: inch\nFeature;Actual [mm]\nD;1\n").contains("different units"));
+    assert_eq!(first("Feature;Istwert [mm];Abweichung [\u{b5}m]\nD;1;5\n"), "D - 1 mm - - - NOT_DECIDABLE");
+    // The program of a measurement is not the program that wrote the table.
+    assert!(of("Feature;Actual;Program\nD;1;OP20.PRG\n").1.contains("columns_not_read: Program"));
+    // Deviations on one side of the nominal, alone, or without a nominal.
+    for table in [
+        "Nominal;LSL;USL;Actual\nD;20;-0.020;-0.007;19.99",
+        "Nominal;USL;Actual\nD;20;0.05;20.01",
+        "LSL;USL;Actual\nD;-0.05;0.05;20.01",
+    ] {
+        let (rows, said) = of(&format!("Feature;{table}\n"));
+        assert!(rows[0].ends_with("- - NOT_DECIDABLE") && said.contains("tolerances_not_read"), "{rows:?} {said}");
+    }
+    assert_eq!(first("Feature;Nominal;USL;Actual\nF;0;0.1;0.05\n"), "F - 0.05 - 0 - 0.1 NOT_DECIDABLE");
+    assert_eq!(first("Feature;Nominal;LSL;USL;Actual\nD;0.5;0.1;0.9;0.4\n"), "D - 0.4 - 0.5 0.1 0.9 NOT_DECIDABLE");
+    // A part that stands only in the first row of its block.
+    assert!(why("Part;Feature;Actual\nS1;A;10\n;B;20\n").contains("malformed 3 part_id"));
+    // Sums below the table, and the headings once more.
+    let (rows, said) = of("Feature;Actual\nD;1\nMean;1\nFeature;Actual\nE;2\nTotal;2\n");
+    assert!(rows.len() == 2 && said.contains("2 that sum up the others"), "{rows:?} {said}");
+    assert!(why("Feature;Nominal;Actual\nD;1;2\nFeature;Actual;Nominal\nE;2;1\n").contains("in another order"));
+    // A judgement of 1 and 0 is no measured value.
+    assert!(why("Feature;Measured diameter;Result\nD;1.5;1\n").contains("no column has measured values"));
+    assert_eq!(first("Feature;Istwert;Result\nD;1.5;\n"), "D - 1.5 - - - - NOT_DECIDABLE");
+    // Serial numbers and the number of the drawing, words of a status, numbers with a blank.
+    assert!(first("Part No;Serial No;Feature;Actual\nX-1;7;D; 1.5\n").starts_with("D 7 1.5 "));
+    assert!(first("Merkmal-Nr.;Actual\n5;1.5\n").starts_with("5 - 1.5"));
+    for (word, outcome) in [("nicht i.O.", "NONCONFORMS"), ("i. O.", "CONFORMS"), ("In tolerance", "CONFORMS")] {
+        assert!(first(&format!("Feature;Actual;Status\nD;1;{word}\n")).ends_with(outcome), "{word}");
+    }
+    assert!(of("Feature;Actual;Status\nD;1;Nacharbeit\n").1.contains("status_not_known: \"Nacharbeit\" (1)"));
+    assert!(why("Feature;Actual\nD 1/2\" UNC;1\n").contains("malformed 2 record"));
+    // Every detail of an answer holds 256 characters.
+    let long = ["Merkmal;Merkmal-Nr.;Teil;Istwert [mm];Nennma\u{df} [mm];Untere Grenze [mm];Obere Grenze [mm];Bewertung;Datum;Software", "A;1;2;1,5;1;0,5;2;iO;1.1.;S"].join("\n");
+    let said = of(&long).1;
+    assert!(
+        said.lines().all(|l| l.chars().count() < 280) && said.contains("so 1,5 is 1.5") && said.contains("as part"),
+        "{said}"
+    );
+}
+
+/// Many headings of one kind, and many short rows.
+#[test]
+fn a_hostile_table_ends_soon() {
+    let start = std::time::Instant::now();
+    for word in ["Min", "Result", "Tol", "Unit", "x"] {
+        let table = format!("Feature;Actual{}\n{}", format!(";{word}").repeat(12_000), "D;1\n".repeat(50_000));
+        let _ = by_headings(&table);
+    }
+    let _ = by_headings(&",\n".repeat(500_000));
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
 }

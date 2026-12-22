@@ -74,11 +74,12 @@ pub fn show_value(view: &dyn StateView, call: &CValue, namespace: Uuid) -> Resul
         return Err(unmet(&format!("the element has no value in stage {stage}")));
     };
     let is_value = |kind: &str| kind.starts_with(VALUE_KIND_PREFIX) || kind == IMPORTED_VALUE;
-    // A mesh is a text of its bytes, which nobody can read.
-    let shown = |v: &CValue| matches!(v, CValue::Obj(_));
-    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| is_value(e.kind) && shown(e.body)) else {
+    let Some(value) = view.entity(&EntityId::new(&digest)?).filter(|e| is_value(e.kind)) else {
         return Err(unmet(&format!("the value {digest} is not held in the project state")));
     };
+    if !matches!(value.body, CValue::Obj(_)) {
+        return Err(unmet("the value of this element is a file such as a mesh, whose bytes are not shown"));
+    }
     Ok(obj([
         ("digest", text(&digest)),
         ("id", id),
