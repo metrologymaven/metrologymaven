@@ -7,7 +7,7 @@ use crate::view3d::View3d;
 use crate::DesktopError;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
-use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef};
+use fid_compose::{DisplayFrame, Displays, HostError, InProcessHost, KeyRow, ProjectRef, NO_DATA_COLOUR};
 use fid_geo_frame::{FrameId, FrameTree};
 use fid_render::scene::idtab::Slot;
 use fid_shell::{
@@ -590,10 +590,11 @@ impl Session {
             let mut samples = BTreeMap::new();
             if let Some(key) = lock(&self.chrome).key.as_ref().filter(|_| meta.id.as_str() == VIEWPORT_PANEL_ID) {
                 let sample = |(i, r): (usize, &KeyRow)| {
-                    let [r, g, b] = r.colour;
-                    Some((format!("{KEY_BIN}{i}"), Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()?))
+                    let ([r, g, b], r_hatched) = (r.colour, r.hatched);
+                    Some((format!("{KEY_BIN}{i}"), (hex([r, g, b])?, r_hatched)))
                 };
                 samples = key.rows.iter().enumerate().filter_map(sample).collect();
+                samples.extend(hex(NO_DATA_COLOUR).map(|c| ("viz.viewport/no_data".to_string(), (c, false))));
             }
             panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
         }
@@ -1165,6 +1166,10 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
     }
 }
 
+fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
+    Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
+}
+
 fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
     let [title, above, at, below, between, counted, no_data] = &text.key;
     let title = ui.message(title, &Args::new().with_text("unit", key.unit));
@@ -1196,7 +1201,8 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
             }
             line(ui, &format!("bin_{i}"), label);
         }
-        if key.no_data > 0 {
+        // Shown at zero too: it says that every point has a value.
+        {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
             line(ui, "no_data", label);
         }

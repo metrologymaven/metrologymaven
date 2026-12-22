@@ -87,7 +87,7 @@ impl Painter<'_> {
     }
 
     /// A list in a box at the lower left of a viewport, with a colour sample before each text.
-    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, Rgb8>) {
+    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, (Rgb8, bool)>) {
         let d = self.dims;
         let side = (d.font * 1.1).round();
         let mut lines = vec![list];
@@ -109,9 +109,12 @@ impl Painter<'_> {
             let mut text = row;
             if i > 0 {
                 self.place(node, row, slot);
-                if let Some(colour) = samples.get(&node.widget_id) {
+                if let Some((colour, hatched)) = samples.get(&node.widget_id) {
                     let sample = Rect::new(row.x, (row.y + (row.h - side) / 2.).round(), side, side);
                     self.canvas.fill(sample, *colour, slot);
+                    if *hatched {
+                        self.hatch(sample, slot);
+                    }
                     self.canvas.frame(sample, d.unit.max(1.), edge, slot);
                 }
                 text.x += side + d.pad;
@@ -119,6 +122,16 @@ impl Painter<'_> {
             }
             let face = if i == 0 { Face::Bold } else { Face::Regular };
             self.label(&node.label, face, d.font, text, ink, slot);
+        }
+    }
+
+    /// Diagonal lines, as the 3D view draws them.
+    fn hatch(&mut self, rect: Rect, clip: Rect) {
+        let ink = self.colour(UiStyleToken::TextPrimary);
+        for y in 0..rect.h as u32 {
+            for x in (0..rect.w as u32).filter(|x| (x + y) % 8 < 2) {
+                self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+            }
         }
     }
 

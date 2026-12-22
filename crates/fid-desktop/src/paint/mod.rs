@@ -87,8 +87,9 @@ pub struct PanelContent {
     pub nodes: Vec<UiNode>,
     /// Scroll offset in physical pixels.
     pub scroll: [f32; 2],
-    /// Colour samples before texts, by widget ID. They come from the data, not from the theme.
-    pub samples: BTreeMap<String, Rgb8>,
+    /// Colour samples before texts, by widget ID, and whether they are hatched. They come from
+    /// the data, not from the theme.
+    pub samples: BTreeMap<String, (Rgb8, bool)>,
 }
 
 /// How a window is drawn.
