@@ -80,16 +80,16 @@ Written by the tests. The example of the fifty parts (`fixtures/rpt/stats/fifty_
 - A file whose content is in another stage is a duplicate, also with `stage`. It goes into a second stage by an import of its own.
 - The import folder itself cannot be the folder, because a folder handle names something below its root. The refusal says so.
 - QIF Statistics files are ignored until their reader is built.
-- **Speed, measured 2026-12-22** (release build of 1e237890, 4 cores of a shared cloud machine, each command a process of its own, one run each, so good to about 20 %):
+- **Speed, measured 2026-12-22** (release build of 0881df45, 4 cores of a shared cloud machine, each command a process of its own, one to three runs each, so good to about 20 %):
 
-  | Results in the project | `save-dataset` | `list-dataset` | `import-history`, 4,000 more | import of 2 results |
-  |---|---|---|---|---|
-  | none | not measured | not measured | 2.1 s | not measured |
-  | 4,000 | 1.2 s | 1.1 s | 2.7 s | not measured |
-  | 20,000 | 3.6 s | 2.6 s | 6.6 s | 4.3 s |
-  | 100,000 | 18.3 s | 12.0 s | 29.3 s (into 96,000) | 20.4 s |
+  | Results in the project | `list-dataset` | `save-dataset` | `import-history`, 4,000 more |
+  |---|---|---|---|
+  | none | not measured | not measured | 2.4 s |
+  | 4,000 | 0.7 s | not measured | 3.2 s |
+  | about 24,000 | 2.1 s | 3.2 s | 6.6 s |
+  | 100,000 | 8.2 s | 19.8 s | 30.6 s |
 
-  Any command without a project takes 0.46 s. The file of the project has 13.5 MB with 100,000 results. The time goes into opening the project: 44 % of that is a second reading of the whole journal for the identity of the project. More than 20,000 results are slow until that is changed.
+  Any command without a project takes 0.3 s. Before a project was opened in one pass, `list-dataset` with 100,000 results took 16.3 s on the same day and machine. Commands that write did not get faster: they open the project, and read every payload once more for the table of branches, which is a quarter of `save-dataset` with 4,000 results. All of it grows with the size of the journal, about 1.9 kB for a result. More than 20,000 results stay slow until results are stored more densely.
 
 ## Children
 
