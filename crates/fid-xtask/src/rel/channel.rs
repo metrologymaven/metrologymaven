@@ -21,7 +21,7 @@
 use crate::qual::input;
 use crate::rel::sbom::is_valid_time;
 use crate::rel::sums::{hash_file, is_valid_name};
-use crate::rel::version::{parse_any, parse_tag, parse_version, Channel, Version};
+use crate::rel::version::{parse_any, parse_tag, parse_version, Channel, Pre, Version};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -152,6 +152,10 @@ pub fn promote_check(tag: &str, history: &CValue, issues: &CValue) -> Result<(),
             }
         } else if channel == Channel::Beta.name() {
             let beta = parse_tag(&name).map_err(|e| bad(format!("{at}: {e}")))?;
+            // The channel is what the history says; the tag has to agree.
+            if !matches!(beta.pre, Some(Pre::Beta(_))) {
+                return Err(bad(format!("{at}: {name} is in channel beta and is no beta tag")));
+            }
             if (beta.major, beta.minor, beta.patch) == (version.major, version.minor, version.patch) {
                 betas.push((commit, at_time));
             }
@@ -496,8 +500,10 @@ fn plus_days(t: &str, days: i64) -> Result<String, Fail> {
     Ok(format!("{year:04}-{month:02}-{day:02}{}", t.get(10..).unwrap_or("T00:00:00Z")))
 }
 
-/// REQ-003 to REQ-006: the feed payload that announces a release.
-pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
+/// REQ-003 to REQ-006: the feed payload that announces a release, and the supported lts lines it has no
+/// entry for. Those are named and not refused: the tool cannot tell a line without a release yet from a
+/// forgotten one, and a line must be able to start.
+pub fn feed(i: &FeedInputs<'_>) -> Result<(Vec<u8>, Vec<String>), Fail> {
     let channel = i.channel.name();
     let manifest = json(i.manifest)?;
     let m = as_obj(&manifest, "manifest")?;
@@ -558,6 +564,7 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
         ("sequence", CValue::Num(f64::from(sequence))),
         ("signing_key", text(own_key)),
     ];
+    let mut without = Vec::new();
     if i.channel == Channel::Lts {
         let path = i.lts_lines.ok_or_else(|| bad("the lts feed needs --lts-lines"))?;
         let supported = supported_lines(path, &published)?;
@@ -580,6 +587,7 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
             }
         }
         lines.insert(own, release);
+        without = supported.iter().filter(|l| !lines.contains_key(l)).map(|(a, b)| format!("{a}.{b}")).collect();
         let row = |((a, b), latest): ((u64, u64), CValue)| {
             object(vec![("latest", latest), ("line", text(&format!("{a}.{b}")))])
         };
@@ -590,7 +598,7 @@ pub fn feed(i: &FeedInputs<'_>) -> Result<Vec<u8>, Fail> {
         }
         out.push(("latest", release));
     }
-    bytes(&object(out))
+    Ok((bytes(&object(out))?, without))
 }
 
 // ------------------------------------------------------------------ command line
@@ -676,7 +684,9 @@ fn run(args: &[String]) -> Result<(), Fail> {
                 published_at: need("--published-at")?,
                 sequence: sequence.transpose()?,
             };
-            write(need("--out")?, &format!("{channel}.json"), feed(&inputs)?)
+            let (payload, without) = feed(&inputs)?;
+            without.iter().for_each(|l| eprintln!("warning: FEED-LINE-ABSENT {l}: supported, but in no entry"));
+            write(need("--out")?, &format!("{channel}.json"), payload)
         }
         other => Err(bad(format!("unknown subcommand {other:?}\n{USAGE}"))),
     }

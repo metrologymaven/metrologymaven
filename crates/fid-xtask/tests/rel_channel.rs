@@ -59,6 +59,16 @@ fn a_beta_becomes_stable_after_its_soak() {
     ] {
         assert_eq!(promote(case), (1, line), "{case}");
     }
+    // Only a beta tag proves a beta, whatever channel the history states.
+    let t = Temp::new("nightly-as-beta");
+    let history = std::fs::read_to_string(fixture("promote-ok/history.json")).unwrap();
+    let changed = history.replace("v1.4.0-beta.1", "v1.4.0-nightly.20261101");
+    assert_ne!(changed, history);
+    let (path, issues) = (format!("{}/history.json", t.path()), fixture("promote-ok/issues.json"));
+    std::fs::write(&path, changed).unwrap();
+    let r = rel(&["promote-check", "--tag", "v1.4.0", "--history", &path, "--issues", &issues]);
+    assert!(r.0 == 2 && r.1.contains("is no beta tag"), "{r:?}");
+
     let history = fixture("promote-ok/history.json");
     let bad = rel(&["promote-check", "--tag", "v1.4.0-beta.2", "--history", &history, "--issues", &history]);
     assert!(bad.0 == 2 && bad.1.starts_with("INPUT-PARSE"), "{bad:?}");
@@ -204,6 +214,12 @@ fn the_lts_feed_lists_supported_lines() {
     let extra = ["--lts-lines", lines.as_str()];
     assert_eq!(feed("lts", "manifest-lts.json", Some("previous-lts.json"), &t, &extra), (0, String::new()));
     assert!(written(&t, "lts") == read("expected-lts.json"));
+    // A supported line without an entry is named.
+    let two = format!("{}/lines.toml", t.path());
+    let more = std::fs::read_to_string(&lines).unwrap().replace("end = \"2026-11-30\"", "end = \"2030-11-30\"");
+    std::fs::write(&two, more).unwrap();
+    let r = feed("lts", "manifest-lts.json", None, &t, &["--first", "--lts-lines", &two]);
+    assert_eq!(r, (0, "warning: FEED-LINE-ABSENT 1.1: supported, but in no entry\n".into()));
     let ended = feed("lts", "manifest-lts-ended.json", Some("previous-lts.json"), &t, &extra);
     assert_eq!(ended, (1, "FEED-LTS-LINE 1.1\n".into()));
 }
