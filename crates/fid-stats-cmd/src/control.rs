@@ -34,6 +34,8 @@ pub enum ControlError {
     ValuesUnreadable,
     /// The values are asked for in the order of their times, and some have none.
     TimesMissing,
+    /// Some times state their zone and some do not.
+    TimesNotComparable,
     /// The values state different nominals.
     NominalsDiffer,
 }
@@ -49,6 +51,7 @@ impl ControlError {
             Self::UnitsDiffer => "stats.units_differ",
             Self::ValuesUnreadable => "stats.values_unreadable",
             Self::TimesMissing => "stats.times_missing",
+            Self::TimesNotComparable => "stats.times_not_comparable",
             Self::NominalsDiffer => "stats.nominals_differ",
         }
     }
@@ -84,6 +87,8 @@ impl From<ChartSeriesError> for ControlError {
 pub struct ControlChart {
     /// What the order of the points rests on, if that is less than a time or a sequence number.
     pub order: Option<&'static str>,
+    /// How many excluded readings have no known place in this order.
+    pub without_place: u32,
     pub location: ChartSeries,
     pub dispersion: ChartSeries,
     pub violations: Vec<(SeriesKind, RuleViolation)>,
@@ -95,6 +100,7 @@ pub(crate) fn complete(column: &Column) -> Result<(), ControlError> {
         LimitState::Units => Err(ControlError::UnitsDiffer),
         LimitState::Values => Err(ControlError::ValuesUnreadable),
         LimitState::Times => Err(ControlError::TimesMissing),
+        LimitState::TimesMixed => Err(ControlError::TimesNotComparable),
         LimitState::Nominals => Err(ControlError::NominalsDiffer),
         LimitState::Model | LimitState::Rows(_) | LimitState::Differ | LimitState::Invalid => Ok(()),
     }
@@ -345,7 +351,13 @@ pub fn build_control_chart(
         &dispersion_rules,
         &mut violations,
     )?;
-    Ok(ControlChart { order: column.order_note(), location, dispersion, violations })
+    Ok(ControlChart {
+        order: column.order_note(),
+        without_place: column.without_place,
+        location,
+        dispersion,
+        violations,
+    })
 }
 
 pub fn control_json(
@@ -378,6 +390,7 @@ pub(crate) fn control_value(chart: &ControlChart) -> Result<CValue, ControlError
         .collect();
     Ok(obj([
         ("order", chart.order.map_or(CValue::Null, text)),
+        ("without_place", CValue::Num(f64::from(chart.without_place))),
         ("location", series_json(&chart.location)?),
         ("dispersion", series_json(&chart.dispersion)?),
         ("violations", CValue::Arr(violations)),

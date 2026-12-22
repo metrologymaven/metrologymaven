@@ -53,6 +53,7 @@ impl ChartError {
             Self::Limits("UNITS_DIFFER") => "stats.units_differ",
             Self::Limits("VALUES_UNREADABLE") => "stats.values_unreadable",
             Self::Limits("TIMES_MISSING") => "stats.times_missing",
+            Self::Limits("TIMES_NOT_COMPARABLE") => "stats.times_not_comparable",
             Self::Limits("NOMINALS_DIFFER") => "stats.nominals_differ",
             Self::Limits(_) => "stats.limits_invalid",
         }
@@ -87,6 +88,12 @@ impl fmt::Display for ChartError {
                 f,
                 "{}: some values have no time that can be read; exclude them, with a reason, or use the order \
                  part-sequence",
+                self.code()
+            ),
+            Self::Limits("TIMES_NOT_COMPARABLE") => write!(
+                f,
+                "{}: some values state the zone of their time and others do not, so nothing says which came first; \
+                 use the order part-sequence, or exclude the ones or the others",
                 self.code()
             ),
             Self::Limits("NOMINALS_DIFFER") => {

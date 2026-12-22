@@ -346,10 +346,30 @@ fn a_dfq_keeps_times_and_nominals() {
     // What the source does not state is not there, so older results keep their bytes.
     let json = String::from_utf8(batch.transcription.results()[1].to_canonical_json().unwrap()).unwrap();
     assert!(!json.contains("measured_at") && !json.contains("nominal"), "{json}");
-    for bad in ["K0004/3/1 x", "K0004/1 x", "K0004/1/1 x\nK0004/1/1 y", "K0004/1/1  "] {
-        assert_eq!(
-            dfq::import(format!("{head}{bad}\nK0001/1/1 1\n").as_bytes(), &input()).unwrap_err().code,
-            "malformed"
-        );
-    }
+}
+
+/// What cannot be placed is named and stops nothing: the meaning of the field is not verified.
+#[test]
+fn a_dfq_time_without_its_reading_is_named() {
+    let read = |lines: &str| {
+        let text = format!("K0004/1/2 first\nK0100 1\nK1001 P\nK1900 source_software=V\nK2001/1 A\n{lines}");
+        let batch = dfq::import(text.as_bytes(), &input()).unwrap();
+        let of = |r: &fid_io_res::trans::model::TranscribedResult| {
+            r.as_reported().measured_at.as_ref().map_or(String::new(), |t| t.escaped())
+        };
+        let times: Vec<_> = batch.transcription.results().iter().map(of).collect();
+        let warned: Vec<_> = batch.warnings.into_iter().map(|(code, at)| format!("{code} {at}")).collect();
+        (times.join(","), warned.join(","))
+    };
+    let all = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(read("K0001/1/1 1\nK0001/1/2 1\n"), all(",first", ""));
+    // Neither numbered: each time follows its reading.
+    let follows = "K0001/1 1\nK0004/1 t1\nK0001/1 1\nK0001/1 1\nK0004/1 t3\n";
+    assert_eq!(read(follows), all("t1,first,t3", ""));
+    // In front of the readings nothing says which one is meant.
+    let before = "K0004/1 t1\nK0001/1 1\nK0004/1 t2\nK0001/1 1\n";
+    assert_eq!(read(before), all(",first", "time_unplaced K0004/1,time_unplaced K0004/1"));
+    let lines = "K0001/1/1 1\nK0001/1/2 1\nK0004/1/7 late\nK0004/0 all\nK0004/1/1  \nK0004/1/2 twice\n";
+    let named = "time_unplaced K0004/0,time_unplaced K0004/1/1,time_unplaced K0004/1/2,time_unplaced K0004/1/7";
+    assert_eq!(read(lines), all(",first", named));
 }

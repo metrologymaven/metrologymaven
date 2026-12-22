@@ -446,14 +446,37 @@ fn the_times_of_a_file_give_the_order() {
     let nominal = |l: &CValue| at(l, &["kind"]) == &s("NOMINAL");
     assert!(list(&trend, &["ref_lines"]).iter().any(nominal), "{trend:?}");
 
-    let why = lab.refused("stats.compute_capability@1", &[("dataset", s(&set("Mixed", "run-time")))]);
+    let mixed = set("Mixed", "run-time");
+    let row = capability(&lab, &mixed, "Mixed");
+    assert_eq!(
+        (at(&row, &["ppk"]), at(&row, &["stability", "status"])),
+        (&s("TIMES_NOT_COMPARABLE"), &s("NOT_CHECKED"))
+    );
+    let why = lab.refused("stats.build_control_chart@1", &chart(&mixed, "Mixed"));
     assert!(why.contains("stats.times_not_comparable"), "{why}");
+    // A tile in the order of time is no way around it.
+    let tile = obj(&[("title", s("t")), ("kind", s("TREND")), ("params", obj(&[("order", s("run-time"))]))]);
+    let board = [("name", s("t")), ("dataset", s(&set("Mixed", "part-sequence"))), ("tiles", Arr(vec![tile]))];
+    let board = text_at(&lab.ok("stats.save_dashboard@1", &[("dashboard", obj(&board))]), &["id"]).unwrap();
+    let shown = lab.ok("stats.open_dashboard@1", &[("dashboard", s(&board))]);
+    assert_eq!(at(&shown, &["tiles", "0", "body", "status"]), &s("stats.times_not_comparable"), "{shown:?}");
+    // Times that cannot be read are not the same as none.
+    lab.import("unread.csv", &file("Unread", &|i| format!("3/1/2026 08:{i:02}"), &|_| "25".into()));
+    let unread = "in the order of the rows; the file states times that this program cannot read";
+    assert_eq!(order("Unread", "part-sequence"), (unread.into(), "P30".into()));
     assert_eq!(at(&capability(&lab, &set("Mixed", "part-sequence"), "Mixed"), &["status"]), &s("OK"));
     let some = set("Some", "run-time");
     let row = capability(&lab, &some, "Some");
     assert_eq!((at(&row, &["ppk"]), number(&row, &["n"])), (&s("TIMES_MISSING"), 29.0));
     let why = lab.refused("stats.build_control_chart@1", &chart(&some, "Some"));
     assert!(why.contains("stats.times_missing"), "{why}");
+    // Without a time, nobody knows where the excluded one belongs, and the answer says so.
+    let record = text_at(&list(&row, &["excluded"])[0], &["record"]).unwrap();
+    let out = [("dataset", s(&some)), ("record", s(&record)), ("reason", s("time typed wrong"))];
+    lab.ok("stats.exclude_dataset@1", &out);
+    let shown = lab.ok("stats.build_control_chart@1", &chart(&some, "Some"));
+    assert_eq!((number(&shown, &["without_place"]), list(&shown, &["dispersion", "points"]).len()), (1.0, 28));
+    assert_eq!(number(&capability(&lab, &some, "Some"), &["source", "without_place"]), 1.0);
     let two = set("Two", "part-sequence");
     assert_eq!(at(&capability(&lab, &two, "Two"), &["ppk"]), &s("NOMINALS_DIFFER"));
     let why = lab.refused("stats.build_control_chart@1", &chart(&two, "Two"));

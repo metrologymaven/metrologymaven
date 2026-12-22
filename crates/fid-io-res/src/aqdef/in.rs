@@ -6,7 +6,8 @@ use crate::{
     trans::model::SourceText,
 };
 /// The time of a reading. It is no field of `aqdef-kset@1`, so its lines also stay raw evidence like those of
-/// every other field that the table does not have.
+/// every other field that the table does not have. What it means is not verified against a file of a vendor, so
+/// it never stops an import: a time that belongs to no reading for certain is named in a warning.
 const TIME: &str = "K0004";
 /// Longest time text.
 const MAX_TIME: usize = 64;
@@ -27,6 +28,10 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     // By characteristic, 0 for all of them, and occurrence.
     let mut times = BTreeMap::<(u32, u32), String>::new();
     let mut places = vec![];
+    // Characteristics whose times without a number do not follow their readings, so that none can be placed.
+    let mut unclear = BTreeSet::new();
+    let mut unnumbered = BTreeSet::new();
+    let mut unplaced = vec![];
     let mut repetitions = BTreeMap::<u32, u32>::new();
     let data = crate::csv::map::decode_utf8(bytes).map_err(|_| "malformed")?;
     for (line, s) in data.lines().enumerate() {
@@ -48,9 +53,26 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         let Some(row) = table.fields.get(k) else {
             raw.push(SourceText::new(s));
             if k == TIME {
-                let (i, n) = i.zip(stage).filter(|(i, _)| count.is_some_and(|n| *i <= n)).ok_or_else(malformed)?;
-                if value.len() > MAX_TIME || value.trim().is_empty() || times.insert((i, n), value.into()).is_some() {
-                    return Err(malformed());
+                let at = match (i, stage) {
+                    (Some(i), Some(n)) => Some((i, n)),
+                    // It follows its reading, in a file that numbers neither.
+                    (Some(i), None) => match repetitions.get(&i) {
+                        Some(n) if !times.contains_key(&(i, *n)) => {
+                            unnumbered.insert((i, *n));
+                            Some((i, *n))
+                        }
+                        _ => {
+                            unclear.insert(i);
+                            None
+                        }
+                    },
+                    _ => None,
+                };
+                match at {
+                    Some(at) if value.len() <= MAX_TIME && !value.trim().is_empty() && !times.contains_key(&at) => {
+                        times.insert(at, value.into());
+                    }
+                    _ => unplaced.push(key.to_owned()),
                 }
                 continue;
             }
@@ -108,9 +130,23 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
     }
+    let mut used = BTreeSet::new();
+    times.retain(|at, _| {
+        let clear = !(unnumbered.contains(at) && unclear.contains(&at.0));
+        if !clear {
+            unplaced.push(format!("{TIME}/{}", at.0));
+        }
+        clear
+    });
     for (row, (i, n)) in rows.iter_mut().zip(places) {
-        row.measured_at = times.get(&(i, n)).or_else(|| times.get(&(0, n))).cloned();
+        let found = [(i, n), (0, n)].into_iter().find_map(|at| Some((at, times.get(&at)?)));
+        if let Some((at, time)) = found {
+            row.measured_at = Some(time.clone());
+            used.insert(at);
+        }
     }
+    unplaced.extend(times.keys().filter(|at| !used.contains(at)).map(|(i, n)| format!("{TIME}/{i}/{n}")));
+    warnings.extend(unplaced.into_iter().map(|key| ("time_unplaced", key)));
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
     batch.normalized = normalized;
     batch.warnings = warnings;

@@ -1,5 +1,6 @@
 //! Combined DFQ writer. The supplied rows are in run stage order.
 use super::*;
+use crate::trans::model::Decimal;
 use crate::{
     csv::{
         map::Field,
@@ -12,6 +13,7 @@ use crate::{
     },
 };
 use fid_canon::CValue;
+use fid_io_reg::TypeName;
 use fid_io_reg::{
     env::export::{ByteSink, ExportCommand, Writer},
     Code, FormatId, IoError, Position, ReportBuilder, UntrustedText, VersionToken,
@@ -106,7 +108,14 @@ pub fn render(rows: &[ResultRow], profile: &str) -> Result<Output> {
         let previous = *by_char.entry(get(r, Field::CharacteristicId)).or_insert(r);
         for field in table.fields.values().filter(|f| f.level == "char") {
             let mapped = Field::parse(&field.maps_to).ok_or("invalid_field")?;
-            if get(previous, mapped) != get(r, mapped) {
+            let (a, b) = (get(previous, mapped), get(r, mapped));
+            // `10` and `10.0` are one limit.
+            let same = a == b
+                || (field.kind == "decimal"
+                    && Decimal::parse(a)
+                        .zip(Decimal::parse(b))
+                        .is_some_and(|(a, b)| a.cmp_value(&b) == std::cmp::Ordering::Equal));
+            if !same {
                 return Err(Error {
                     code: "characteristic_metadata_conflict",
                     at: r.result_id().into(),
@@ -242,6 +251,10 @@ impl Writer for DfqWriter {
             .chain(rendered.notices.into_iter().map(|n| ("compatibility_notice", n.to_owned())))
         {
             report.warn(&Code::new(code).map_err(|_| malformed("code"))?, None, &UntrustedText::new(&msg));
+        }
+        // The table has no field for it.
+        if src.iter().any(|r| r.get(Field::TimestampText).is_some()) {
+            report.lossy(&TypeName::new(Field::TimestampText.as_str()).map_err(|_| malformed("type"))?);
         }
         sink.write_bytes(&rendered.bytes)
     }

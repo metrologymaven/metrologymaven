@@ -23,6 +23,7 @@ const CELL_STATUS: &[&str] = &[
     "UNITS_DIFFER",
     "VALUES_UNREADABLE",
     "TIMES_MISSING",
+    "TIMES_NOT_COMPARABLE",
     "NOMINALS_DIFFER",
     "OUT_OF_RANGE",
     "NOT_APPLICABLE",
@@ -263,6 +264,7 @@ pub(super) fn definitions() -> Result<Vec<CommandDef>, DefError> {
     let defs = chart_defs()?;
     let control = record([
         ("order", nullable(choice(&ORDER_NOTES))),
+        ("without_place", super::schema::count()),
         ("location", series(&["CONTROL_XBAR", "CONTROL_I"])),
         ("dispersion", series(&["CONTROL_R", "CONTROL_S", "CONTROL_MR"])),
         ("violations", violations(false)),

@@ -71,7 +71,7 @@ fn value_bits() -> CValue {
     pattern("^0x[0-9a-f]{16}$")
 }
 
-fn count() -> CValue {
+pub(super) fn count() -> CValue {
     obj([("type", text("integer")), ("minimum", CValue::Num(0.0))])
 }
 
@@ -324,6 +324,7 @@ pub(super) fn indices() -> CValue {
                 "UNITS_DIFFER",
                 "VALUES_UNREADABLE",
                 "TIMES_MISSING",
+                "TIMES_NOT_COMPARABLE",
                 "NOMINALS_DIFFER",
                 "OUT_OF_RANGE",
                 "NOT_REQUESTED",
@@ -336,7 +337,19 @@ pub(super) fn indices() -> CValue {
     let constants = record([("id", kind("string")), ("version", kind("string")), ("status", kind("string"))]);
     let stability = record([
         ("status", choice(&["NOT_CHECKED", "NO_SIGNAL", "SIGNALS"])),
-        ("reason", nullable(choice(&["TOO_FEW_SUBGROUPS", "ZERO_SPREAD", "OUT_OF_RANGE"]))),
+        (
+            "reason",
+            nullable(choice(&[
+                "TOO_FEW_SUBGROUPS",
+                "ZERO_SPREAD",
+                "OUT_OF_RANGE",
+                "UNITS_DIFFER",
+                "VALUES_UNREADABLE",
+                "TIMES_MISSING",
+                "TIMES_NOT_COMPARABLE",
+                "NOMINALS_DIFFER",
+            ])),
+        ),
         ("chart", nullable(kind("string"))),
         ("rule_set", kind("string")),
         ("points", count()),
@@ -346,6 +359,7 @@ pub(super) fn indices() -> CValue {
         ("values", choice(&[crate::dataset::AS_STATED])),
         ("order", nullable(choice(&crate::dataset::ORDER_NOTES))),
         ("without_status", count()),
+        ("without_place", count()),
         ("contradicted", contradicted()),
     ]);
     let row = analysis_row([
@@ -378,6 +392,7 @@ pub(super) fn indices() -> CValue {
                 "UNITS_DIFFER",
                 "VALUES_UNREADABLE",
                 "TIMES_MISSING",
+                "TIMES_NOT_COMPARABLE",
                 "NOMINALS_DIFFER",
                 "OUT_OF_RANGE",
             ]),

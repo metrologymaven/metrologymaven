@@ -121,6 +121,7 @@ struct Row {
     limits: StatedLimits,
     nominal: Option<Limit>,
     time: Option<MeasuredAt>,
+    unread_time: bool,
 }
 
 fn limits(body: &CValue) -> StatedLimits {
@@ -139,6 +140,8 @@ fn finite(source: Option<&str>) -> (Option<f64>, bool) {
 }
 
 fn row(body: &CValue) -> Option<Row> {
+    let at = text(body, &["as_reported", "measured_at", "text"]);
+    let time = at.and_then(MeasuredAt::parse);
     let (value, unreadable) = finite(text(body, &["value", "text"]));
     let (kind, unit) = unit(text(body, &["value", "unit"]));
     Some(Row {
@@ -150,7 +153,8 @@ fn row(body: &CValue) -> Option<Row> {
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
         limits: limits(body),
         nominal: text(body, &["as_reported", "nominal"]).and_then(Limit::parse),
-        time: text(body, &["as_reported", "measured_at", "text"]).and_then(MeasuredAt::parse),
+        unread_time: at.is_some() && time.is_none(),
+        time,
     })
 }
 
@@ -166,6 +170,7 @@ impl Row {
         c.limits = self.limits;
         c.nominal = self.nominal;
         c.run_time = self.time.map(|t| t.ms);
+        c.unread_time = self.unread_time;
         c.local_time = self.time.is_some_and(|t| t.offset.is_none());
         c.order_key = None;
         c
@@ -350,6 +355,7 @@ impl Project {
                         limits: StatedLimits::default(),
                         nominal: None,
                         time: None,
+                        unread_time: false,
                     }
                 }
             };

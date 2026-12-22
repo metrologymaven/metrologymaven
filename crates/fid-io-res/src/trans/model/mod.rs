@@ -69,7 +69,7 @@ use fid_project::{IdService, Uuid};
 use fid_types::Digest;
 
 pub use decimal::decimal_places;
-use decimal::Decimal;
+pub(crate) use decimal::Decimal;
 
 pub use rows::{load_rows, MAX_ROWS_FILE_BYTES, ROWS_SCHEMA};
 pub use time::{MeasuredAt, TIME_NOT_READ, ZONE_NOT_STATED};

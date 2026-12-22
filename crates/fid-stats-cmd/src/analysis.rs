@@ -221,7 +221,10 @@ impl<'a> CapabilityIndex<'a> {
 
     fn compute(&mut self, values: &[f64], request: Option<&(SubgroupMode, EstimatorId)>) -> Result<(), StatsError> {
         let stats = summary(values)?;
-        self.stability = stability(self.column, values, request)?;
+        self.stability = match self.limits.fault() {
+            Some(fault) => Stability::NotChecked(fault),
+            None => stability(self.column, values, request)?,
+        };
         if self.refusal().is_some() {
             self.within = Within::NoTolerance;
             return Ok(());
@@ -401,6 +404,7 @@ fn source(column: &Column) -> CValue {
         ("values", text(AS_STATED)),
         ("order", column.order_note().map_or(CValue::Null, text)),
         ("without_status", CValue::Num(without as f64)),
+        ("without_place", CValue::Num(f64::from(column.without_place))),
         ("contradicted", column.contradicted()),
     ])
 }
