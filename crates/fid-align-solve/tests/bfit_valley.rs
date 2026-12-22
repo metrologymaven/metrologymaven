@@ -295,3 +295,74 @@ fn many_points_are_held_by_all_of_them() {
         }
     }
 }
+
+/// Points on the rim of a body, where the cylinder and its end face meet, with noise to all sides. At the end the
+/// vectors to the feet hold each other, by a distance that is calculated here.
+#[test]
+fn points_on_the_rim_of_a_shaft_converge() {
+    let frame = FrameRef::from_bytes([1; 16]);
+    let body = shaft();
+    let target = BodyTarget::new(&body, frame).unwrap();
+    let cad = CadReference::new(target.set()).unwrap();
+    let foot = |[x, y, z]: P3| {
+        let r = y.hypot(z);
+        let (side, end) = ([x.min(HALF), y * RADIUS / r, z * RADIUS / r], [HALF, y, z]);
+        let far = |q: P3| (0..3).map(|k| (q[k] - [x, y, z][k]).powi(2)).sum::<f64>();
+        if r <= RADIUS && far(end) < far(side) {
+            end
+        } else {
+            side
+        }
+    };
+    let locks = DofLocks::from_bits(1 << Dof::Rx as u8).unwrap();
+    let tree = FrameTree::new();
+    let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    for noise in [1e-6, 1e-4] {
+        for seed in 0..10u32 {
+            let mut state = u64::from(seed) + 3;
+            let mut side = || {
+                state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+                (state >> 33) as f64 / f64::from(1u32 << 30) - 1.0
+            };
+            let mut points: Vec<P3> = Vec::new();
+            for k in 0..24 {
+                let (s, c) = (TAU * f64::from(k) / 24.0).sin_cos();
+                for x in [HALF, HALF, 0.0, -0.02] {
+                    points.push([x, RADIUS * s, RADIUS * c].map(|v| v + noise * side()));
+                }
+            }
+            let (s, c) = 2e-3f64.sin_cos();
+            let start = Rigid::new([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], [3e-4, -2e-4, 1e-4]).unwrap();
+            let cs = validate(locks, LockFrameRef::Parent, &ctx, &start, &WeightSpec::default(), points.len()).unwrap();
+            for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+                let params = BestfitParams {
+                    frame,
+                    scope: Scope::GLOBAL,
+                    metric,
+                    constraints: &cs,
+                    outlier: None,
+                    stop: StopCriteria::default(),
+                    max_corr_distance: None,
+                    threads: 1,
+                    cond_threshold: Threshold::DEFAULT,
+                };
+                let set = PointSet::from_points(frame, &points).unwrap();
+                let out = bestfit(&set, Reference::Cad(&cad), &params, &AtomicBool::new(false)).unwrap();
+                let what = format!("{metric:?} {noise:e} {seed}");
+                let pose = out.final_pose().unwrap_or_else(|| panic!("{what}: {}", out.verdict())).pose();
+                let mut pull = [0.0f64; 5];
+                for p in &points {
+                    let y: P3 =
+                        std::array::from_fn(|i| (0..3).map(|k| pose.r()[i][k] * p[k]).sum::<f64>() + pose.t()[i]);
+                    let q = foot(y);
+                    let v: P3 = std::array::from_fn(|k| y[k] - q[k]);
+                    let turns = [y[2] * v[0] - y[0] * v[2], y[0] * v[1] - y[1] * v[0]];
+                    for (sum, x) in pull.iter_mut().zip(v.into_iter().chain(turns)) {
+                        *sum += x;
+                    }
+                }
+                assert!(pull.iter().all(|x| x.abs() <= 1e-9), "{what}: {pull:?}");
+            }
+        }
+    }
+}

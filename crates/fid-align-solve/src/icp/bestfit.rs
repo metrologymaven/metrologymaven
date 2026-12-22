@@ -33,7 +33,10 @@
 //! 6. the moved points, feet and normals are taken into the lock frame
 //!    (`L⁻¹`, `apply_point` and `apply_dir`) and [`build_rows`] gives the weighted rows and
 //!    their twist Jacobian with all six columns (built against an internal unlocked
-//!    constraint set over the in-scope points, so that no column is dropped yet);
+//!    constraint set over the in-scope points, so that no column is dropped yet). With
+//!    `point_to_plane` a point whose foot is on an edge or a corner takes the direction to its foot
+//!    in place of the normal (REQ-012): the distance along a normal jumps when the foot comes there
+//!    from a face, and the run then goes back and forth;
 //! 7. the objective `f_k = red::sum_sq(r)` (KRN.NUM.RED, fixed order), the weighted sum of
 //!    squared rows;
 //! 8. the twist columns are mapped onto the `ALN.BFIT.CONSTR` parameters (below) and the
@@ -236,7 +239,7 @@ use fid_num::la::{qr, solve_upper, Mat, MAX_DIM};
 use fid_num::{f, red, NumError};
 use fid_types::{Determinism, SideEffect};
 
-use super::corr::{correspond, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Reference};
+use super::corr::{correspond, CorrError, CorrNote, CorrOptions, CorrOutput, CorrSummary, Hold, Reference};
 use super::curve;
 use super::metric::{build_rows, Metric, MetricError};
 use super::{Correspondences, MAX_DISTANCE_FLOOR_M};
@@ -1055,6 +1058,21 @@ fn evaluate(
     for nv in &c.normal {
         normal_l.push(li.apply_dir(nv).map_err(non_finite(iteration, "lock_frame"))?);
     }
+    // At an edge or a corner the distance is that to the edge or the corner, and not one along a normal: that would
+    // jump when the foot comes there from a face.
+    if p.metric == Metric::PointToPlane {
+        let blur = blur_of(ctx, &moved, iteration)?;
+        for (s, ((n, (y, q)), hold)) in
+            normal_l.iter_mut().zip(moved_l.iter().zip(&foot_l)).zip(corr.holds()).enumerate()
+        {
+            let v = sub(y, q);
+            let d = red::norm2(&v).map_err(|error| BestfitError::Numeric { iteration, error })?;
+            if *hold == Hold::Free || d <= blur || c.valid.get(s) != Some(&true) {
+                continue;
+            }
+            *n = v.map(|x| x / d);
+        }
+    }
     let corr_l = Correspondences {
         foot: foot_l,
         normal: normal_l,
@@ -1107,6 +1125,15 @@ fn evaluate(
         n_used,
         n_rows,
     })
+}
+
+/// How far rounding moves a point: a vector to a foot that is shorter points anywhere.
+fn blur_of(ctx: &Ctx<'_, '_, '_, '_>, moved: &[V3], iteration: u64) -> Result<f64, BestfitError> {
+    let numeric = |error| BestfitError::Numeric { iteration, error };
+    let (reach, _, _) = extent(moved, &[0.0; 3]);
+    let (far, _, _) = extent(&ctx.xs, &[0.0; 3]);
+    let far = f::total_max(1.0, reach).and_then(|x| f::total_max(x, far)).map_err(numeric)?;
+    Ok(STEP_ROUNDING * far)
 }
 
 /// The twist rows mapped onto the six `ALN.BFIT.CONSTR` parameters (module docs).

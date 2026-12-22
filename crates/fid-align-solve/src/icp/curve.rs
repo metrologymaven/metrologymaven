@@ -2,7 +2,8 @@
 //! D-092).
 //!
 //! The gradient of a fit is `sum w B^T g`, with `B` the motion of a point by the parameters and `g` its pull: `y - q`
-//! for `point_to_point` and `n (n . (y - q))` for `point_to_plane`, with the foot `q` and the normal `n` there. Its
+//! for `point_to_point` and `n (n . (y - q))` for `point_to_plane`, with the foot `q` and the normal `n` there, and
+//! `y - q` for both at an edge or a corner. Its
 //! derivative has two parts:
 //!
 //! - `sum w B^T (dg/dy) B`. How the pull changes with the place of the point is measured: the point is moved by a small
@@ -13,6 +14,9 @@
 //!
 //! All sums run over all points. A sample would not do: where only the curvature holds a direction, the two parts cancel
 //! to a small rest, and a sample gets that wrong.
+//!
+//! At an edge or a corner the pull has a kink. Points next to one are moved to the other side as well, and the mean of
+//! both changes counts.
 //!
 //! A pull that jumps, because the point went over to another face within the small step, says nothing about the
 //! curvature. Such a point counts as on a plane. That the whole is right is checked by the steps it leads to.
@@ -26,7 +30,7 @@ use fid_geo_types::PointSet;
 use fid_num::red;
 
 use super::bestfit::{cross, dot3, sub, Ctx, State, TwistMap};
-use super::corr::{correspond, CorrOptions};
+use super::corr::{correspond, CorrError, CorrOptions, CorrOutput, Hold};
 use super::metric::Metric;
 
 type V3 = [f64; 3];
@@ -38,12 +42,17 @@ const JUMP: f64 = 16.0;
 /// Points per block of the sums.
 const BLOCK: usize = 4096;
 
-fn pull(metric: Metric, y: &V3, q: &V3, n: &V3) -> V3 {
-    let v = sub(y, q);
-    match metric {
-        Metric::PointToPoint => v,
-        Metric::PointToPlane => n.map(|x| x * dot3(n, &v)),
-    }
+/// The pull of the foot of point `i` on the point at `y`.
+fn pull(metric: Metric, y: &V3, i: usize, at: &CorrOutput) -> Option<V3> {
+    let c = at.correspondences();
+    let v = sub(y, c.foot.get(i)?);
+    Some(match (metric, at.holds().get(i)?) {
+        (Metric::PointToPlane, Hold::Free) => {
+            let n = c.normal.get(i)?;
+            n.map(|x| x * dot3(n, &v))
+        }
+        _ => v,
+    })
 }
 
 fn unit(v: V3) -> Option<V3> {
@@ -78,36 +87,69 @@ pub(super) fn curvature(
     // The place, the pull and its three directions for each point.
     let mut at: Vec<(V3, V3, [V3; 3], f64)> = Vec::new();
     at.try_reserve_exact(used.len()).ok()?;
+    // How the pull changes along the three.
+    let mut change: Vec<[V3; 3]> = Vec::new();
+    change.try_reserve_exact(used.len()).ok()?;
     for s in used {
         let (y, q, normal, w) = (st.moved.get(*s)?, c.foot.get(*s)?, c.normal.get(*s)?, ctx.weights.get(*s)?);
         let v = sub(y, q);
         // A vector as short as the rounding points anywhere.
-        let u = if red::norm2(&v).ok()? <= short { unit(*normal)? } else { unit(v)? };
+        let near = red::norm2(&v).ok()? <= short;
+        let u = if near { unit(*normal)? } else { unit(v)? };
         let [a, b] = across(&u)?;
-        at.push((*y, pull(p.metric, y, q, normal), [u, a, b], *w));
-    }
-    // How the pull changes along the three.
-    let mut change: Vec<[V3; 3]> = Vec::new();
-    change.try_reserve_exact(used.len()).ok()?;
-    for ((_, _, [u, ..], _), s) in at.iter().zip(used) {
+        at.push((*y, pull(p.metric, y, *s, &st.corr)?, [u, a, b], *w));
         // The foot stays when the point moves along the vector to it.
-        change.push([pull(p.metric, u, &[0.0; 3], c.normal.get(*s)?), [0.0; 3], [0.0; 3]]);
+        let free = p.metric == Metric::PointToPlane && !near && st.corr.holds().get(*s) == Some(&Hold::Free);
+        change.push([if free { normal.map(|x| x * dot3(normal, &u)) } else { u }, [0.0; 3], [0.0; 3]]);
     }
-    for k in 1..3 {
-        let moved: Vec<V3> = at
-            .iter()
-            .map(|(y, _, d, _)| core::array::from_fn(|i| y[i] + nudge * d.get(k).map_or(0.0, |d| d[i])))
-            .collect();
-        let points = PointSet::from_points(p.frame, &moved).ok()?;
+    // `None` is a stop from outside. A point whose foot is not found spoils the search: it says nothing then.
+    let search = |moved: &[V3]| {
+        let points = PointSet::from_points(p.frame, moved).ok()?;
         let options = CorrOptions { max_distance: None, patches: p.scope.patches, threads: p.threads };
-        let there = correspond(&points, ctx.reference, &options, cancel).ok()?;
-        let there = there.correspondences();
-        for (i, (y, (_, g, ..))) in moved.iter().zip(&at).enumerate() {
-            let to = pull(p.metric, y, there.foot.get(i)?, there.normal.get(i)?);
-            let by = sub(&to, g).map(|x| x / nudge);
-            if there.valid.get(i) == Some(&true) && by.iter().all(|x| x.abs() <= JUMP) {
-                *change.get_mut(i)?.get_mut(k)? = by;
+        match correspond(&points, ctx.reference, &options, cancel) {
+            Err(CorrError::Cancelled) => None,
+            found => Some(found.ok()),
+        }
+    };
+    for k in 1..3 {
+        let place = |i: usize, by: f64| {
+            let (y, _, d, _) = at.get(i)?;
+            let d = d.get(k)?;
+            Some([y[0] + by * d[0], y[1] + by * d[1], y[2] + by * d[2]])
+        };
+        // The change of the pull of point `i` from the place `to`, the `j`-th of a search.
+        let by = |i: usize, to: &V3, j: usize, there: &CorrOutput, step: f64| {
+            let by = sub(&pull(p.metric, to, j, there)?, &at.get(i)?.1).map(|x| x / step);
+            let fine = there.correspondences().valid.get(j) == Some(&true) && by.iter().all(|x| x.abs() <= JUMP);
+            Some(fine.then_some(by))
+        };
+        let moved = (0..at.len()).map(|i| place(i, nudge)).collect::<Option<Vec<V3>>>()?;
+        let Some(there) = search(&moved)? else { continue };
+        // Where an edge or a corner has a part in it, the other side is different, and the mean counts.
+        let mut both = Vec::new();
+        for (i, (y, s)) in moved.iter().zip(used).enumerate() {
+            let one = by(i, y, i, &there, nudge)?;
+            let same = there.correspondences().entity.get(i) == c.entity.get(*s);
+            let edge = there.holds().get(i) != Some(&Hold::Free) || st.corr.holds().get(*s) != Some(&Hold::Free);
+            if edge || !same || one.is_none() {
+                both.push((i, one));
+            } else if let Some(one) = one {
+                *change.get_mut(i)?.get_mut(k)? = one;
             }
+        }
+        if both.is_empty() {
+            continue;
+        }
+        let moved = both.iter().map(|(i, _)| place(*i, -nudge)).collect::<Option<Vec<V3>>>()?;
+        let Some(there) = search(&moved)? else { continue };
+        for (j, ((i, one), y)) in both.iter().zip(&moved).enumerate() {
+            let mean = match (one, by(*i, y, j, &there, -nudge)?) {
+                (Some(a), Some(b)) => core::array::from_fn(|x| 0.5 * (a[x] + b[x])),
+                (Some(x), None) => *x,
+                (None, Some(x)) => x,
+                (None, None) => [0.0; 3],
+            };
+            *change.get_mut(*i)?.get_mut(k)? = mean;
         }
     }
 

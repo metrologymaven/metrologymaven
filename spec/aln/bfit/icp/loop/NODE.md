@@ -42,6 +42,7 @@ The pure function `bestfit(measured, reference, params) -> BestfitOutput` that S
 - **REQ-ALN.BFIT.ICP.LOOP-007** On the `ALN.BFIT.BENCH` timing case (1,000,000 points, 1,000,000 triangles, prealigned start), the function shall finish in under 5 s on reference hardware [unverified].
 - **REQ-ALN.BFIT.ICP.LOOP-009** When an ordinary step of `point_to_point` leaves more than a quarter of the objective, the function shall from then on try steps with the same gradient of the sum of squared distances and less or no pull along the surface, and shall take the ordinary step instead of any that raises the objective by more than rounding, leaves a free direction open or fails.
 - **REQ-ALN.BFIT.ICP.LOOP-011** When the monitor has asked for the step of Newton (REQ-ALN.BFIT.STOP-010) and the run does not end with it, the function shall take that step as the next one, unless it raises the objective by more than rounding or fails; after a failure it shall take ordinary steps and not calculate it again for 2, 4, 8 and so on iterations, except at the end.
+- **REQ-ALN.BFIT.ICP.LOOP-012** With `point_to_plane`, where the foot of a point is on an edge or a corner at which searched faces meet at an angle, the row of the point shall have the distance to the foot as its value and the direction to it in place of the normal.
 - **REQ-ALN.BFIT.ICP.LOOP-010** The output shall give the parameters in the lock frame as the solver held them, a locked one exactly 0.
 - **REQ-ALN.BFIT.ICP.LOOP-008** If fewer than 6 rows remain after correspondence and outlier masking in any iteration, then the function shall fail with `insufficient_correspondences` stating the count.
 
@@ -51,6 +52,8 @@ The pure function `bestfit(measured, reference, params) -> BestfitOutput` that S
 - **AC-2** Given the same cases with `point_to_point`, then every case meets the same bounds.
 - **AC-3** Given fixture `fixtures/aln/bfit/icp/plate_outliers.json` (2 % outliers at 5 mm) and policy `NominalGate{max_distance_m: 1e-3}`, then the excluded set equals the planted outliers and its digest is recorded.
 - **AC-4** Given `max_iterations: 2` from a 5-degree start, then status is `not_converged` with reason `max_iterations` and the returned pose has the lowest objective seen.
+- **AC-6** Given a box scanned as a grid on every side, so that rows of points lie on its edges and points on its corners, without noise and with 1 µm and 100 µm, or points on the rim of a CAD shaft, and either metric, then every run ends `ok` where the vectors to the feet and their moments add up to 0.
+- **AC-7** Given a fit to the top and one side of a box and points of the top 5 mm beyond another border of it, then these do not move the part sideways.
 - **AC-5** Given the bench timing case with 1 and 8 threads, then outputs are bit-identical; the 8-thread run is timed against REQ-007.
 
 ## Design

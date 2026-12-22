@@ -142,7 +142,7 @@ impl Shape {
         (x, last)
     }
     fn fit(&self, points: &[P3], metric: Metric, stop: StopCriteria) -> Result<BestfitOutput, BestfitError> {
-        self.fit_from(points, metric, stop, DofLocks::NONE, &Rigid::IDENTITY)
+        self.fit_from(points, metric, stop, DofLocks::NONE, &Rigid::IDENTITY, None)
     }
     fn fit_from(
         &self,
@@ -151,6 +151,7 @@ impl Shape {
         stop: StopCriteria,
         locks: DofLocks,
         start: &Rigid,
+        patches: Option<&[u64]>,
     ) -> Result<BestfitOutput, BestfitError> {
         let frame = FrameRef::from_bytes([7; 16]);
         let mesh = Mesh::from_points(frame, &self.points, &self.faces).unwrap();
@@ -162,7 +163,7 @@ impl Shape {
         let cs = validate(locks, LockFrameRef::Parent, &ctx, start, &equal, points.len()).unwrap();
         let params = BestfitParams {
             frame,
-            scope: Scope::GLOBAL,
+            scope: Scope { measured: None, patches },
             metric,
             constraints: &cs,
             outlier: None,
@@ -365,10 +366,107 @@ fn an_edge_nearby_does_not_hold_the_part() {
             let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, from, 0.0]).unwrap();
             let locks = DofLocks::from_bits(0b11_1101).unwrap();
             for metric in [Metric::PointToPlane, Metric::PointToPoint] {
-                let out = shape.fit_from(&points, metric, StopCriteria::default(), locks, &start).unwrap();
+                let out = shape.fit_from(&points, metric, StopCriteria::default(), locks, &start, None).unwrap();
                 let pose = out.final_pose().unwrap_or_else(|| panic!("{near} {metric:?}: {}", out.verdict())).pose();
                 assert!(pose.t()[1].abs() <= 1e-15, "{near} {metric:?}: {:e}", pose.t()[1]);
             }
         }
     }
+}
+
+/// A box scanned as a grid on every side, so that rows of points lie on its edges and points on its corners. With
+/// noise half of these are outside. `point_to_plane` used to go back and forth between two poses.
+#[test]
+fn points_on_sharp_edges_converge() {
+    let shape = roof(0.0);
+    for n in [1usize, 4] {
+        for noise in [0.0, 1e-6, 1e-4] {
+            for seed in 0..8 {
+                let mut dice = Dice(31 * seed + 5);
+                let start = inverse(&dice.pose(0.01, 1e-3));
+                let at = |i: usize| 2.0 * i as f64 / n as f64 - 1.0;
+                let mut points: Vec<P3> = Vec::new();
+                for cell in 0..6 * (n + 1) * (n + 1) {
+                    let (side, i, j) = (cell % 6, cell / 6 % (n + 1), cell / 6 / (n + 1));
+                    let (k, sign) = (side / 2, if side % 2 == 0 { -1.0 } else { 1.0 });
+                    let mut p = [0.0; 3];
+                    p[k] = sign * HALF[k];
+                    p[(k + 1) % 3] = at(i) * HALF[(k + 1) % 3];
+                    p[(k + 2) % 3] = at(j) * HALF[(k + 2) % 3];
+                    points.push(put(&start, p.map(|x| x + noise * dice.side())));
+                }
+                for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+                    let what = format!("{metric:?} {n} {noise:e} {seed}");
+                    let out = shape.fit(&points, metric, StopCriteria::default()).unwrap();
+                    let end = out.final_pose().unwrap_or_else(|| panic!("{what}: {}", out.verdict())).pose();
+                    let end = (end.r(), end.t());
+                    // Inside a corner a point can go to any of three sides, so there are many minima, and they lie
+                    // on kinks. At each the sum of the vectors to the feet, and of their moments, is 0.
+                    let pull = shape.gradient(&points, &end).iter().fold(0.0, |m: f64, x| m.max(x.abs()));
+                    assert!(pull <= 1e-10 * points.len() as f64, "{what}: {pull:e}");
+                }
+            }
+        }
+    }
+}
+
+/// The points are the corners of a mesh, so the pull on them has a kink in every direction.
+#[test]
+fn points_on_the_corners_of_a_mesh_converge() {
+    for cells in [4usize, 6, 12] {
+        let at = |i: usize| 0.06 * (i as f64 / cells as f64 - 0.5);
+        let id = |i: usize, j: usize| (i * (cells + 1) + j) as u64;
+        let all = (0..(cells + 1) * (cells + 1)).map(|k| (at(k / (cells + 1)), at(k % (cells + 1))));
+        // A saddle and a slope, so that no motion leaves it as it is.
+        let points: Vec<P3> = all.map(|(x, y)| [x, y, 2.0 * x * x - 3.0 * x * y + 40.0 * y * y * x]).collect();
+        let square = |k: usize| {
+            let (i, j) = (k / cells, k % cells);
+            [[id(i, j), id(i + 1, j), id(i, j + 1)], [id(i, j + 1), id(i + 1, j), id(i + 1, j + 1)]]
+        };
+        let shape = Shape { points: points.clone(), faces: (0..cells * cells).flat_map(square).collect() };
+        let inner: Vec<P3> = points.into_iter().filter(|p| p[0].abs() < 0.027 && p[1].abs() < 0.027).collect();
+        for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+            let mut open = 0;
+            for seed in 0..60 {
+                let start = inverse(&Dice(7919 * seed + 5).pose(1e-3, 1e-4));
+                let moved: Vec<P3> = inner.iter().map(|p| put(&start, *p)).collect();
+                let out = shape.fit(&moved, metric, StopCriteria::default()).unwrap();
+                let Some(end) = out.final_pose() else {
+                    open += 1;
+                    continue;
+                };
+                let end = (end.pose().r(), end.pose().t());
+                let off = moved.iter().zip(&inner).map(|(p, q)| len(sub(put(&end, *p), *q))).fold(0.0, f64::max);
+                assert!(off <= 1e-9, "{metric:?} {cells} {seed}: {off:e}");
+            }
+            assert!(open <= 1, "{metric:?} {cells}: {open} of 60");
+        }
+    }
+}
+
+/// Aligned to the top and one side only, points beyond the other borders of the top say how high they are and nothing
+/// else. They must not pull the part in, as they would at an edge.
+#[test]
+fn points_beyond_the_patches_do_not_pull() {
+    let shape = roof(0.0);
+    let of = |k: usize| {
+        let on = |f: &[u64; 3]| f.iter().all(|v| (shape.points[*v as usize][k] - HALF[k]).abs() < 1e-9);
+        (0..shape.faces.len()).filter(|i| on(&shape.faces[*i])).map(|i| i as u64).collect::<Vec<_>>()
+    };
+    let mut patches = [of(0), of(2)].concat();
+    patches.sort_unstable();
+    assert!(patches.len() >= 4);
+    let grid = (0..36).map(|k| (f64::from(k % 6) / 5.0, f64::from(k / 6) / 5.0));
+    // The top is scanned 5 mm too far towards -X.
+    let points: Vec<P3> = grid
+        .flat_map(|(a, b)| {
+            [[-0.055 + 0.1 * a, -0.035 + 0.07 * b, HALF[2]], [HALF[0], -0.035 + 0.07 * a, -0.025 + 0.05 * b]]
+        })
+        .collect();
+    let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [2e-4, 0.0, -1e-4]).unwrap();
+    let locks = DofLocks::from_bits(0b00_0010).unwrap();
+    let out = shape.fit_from(&points, Metric::PointToPlane, StopCriteria::default(), locks, &start, Some(&patches));
+    let out = out.unwrap();
+    let pose = out.final_pose().unwrap_or_else(|| panic!("{} {:?}", out.verdict(), out.advice())).pose();
+    assert!(pose.t().iter().all(|x| x.abs() < 1e-12), "{:?}", pose.t());
 }
