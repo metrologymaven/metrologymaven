@@ -820,3 +820,35 @@ fn derive_refusals_and_dry_runs_commit_nothing() {
     let agent = principal(&mut table, PrincipalKind::Agent, "claude-client");
     assert_eq!(w.derive(&agent, false, DERIVE).unwrap_err().code(), "policy_refused");
 }
+
+/// A model from a draft table is scratch: an event that says otherwise is neither replayed nor
+/// taken into the store.
+#[test]
+fn an_event_from_a_draft_table_is_refused() {
+    use fid_unc_inst::{mpe, DeriveEvent, MpeMap};
+    let mut table = SessionTable::new();
+    let a = alice(&mut table);
+    let w = World::new();
+    let draft = MpeMap::parse(&read("mpe/map_draft.json")).unwrap();
+    let d = mpe::derive(&draft, &read("mpe/datasheet_example.json")).unwrap();
+    assert!(d.draft);
+    let event = InstEvent::Derive(DeriveEvent {
+        model: d.model.id(),
+        digest: d.model.digest(),
+        blob: w.blobs.put(d.model.canonical_json()).unwrap(),
+        derivation_digest: d.record_digest,
+        evidence: w.blobs.put(&d.evidence).unwrap(),
+        author_kind: fid_unc::model_store::AuthorKind::Human,
+        by: a.id().as_str().to_owned(),
+        branch: MAIN.to_owned(),
+    });
+    let mut store = InstrumentStore::new();
+    assert_eq!(store.restore(&event, 1, &w.blobs).unwrap_err().code(), "map_not_reviewed");
+    let entry = RecordedEntry {
+        journal_entry: 1,
+        principal_kind: PrincipalKind::Human,
+        event: event.to_canonical_bytes().unwrap(),
+    };
+    assert_eq!(replay(&InstrumentStore::new(), &w.blobs, &[entry]).outcome, ReplayOutcome::Divergent);
+    assert_eq!(w.store, store);
+}

@@ -127,7 +127,12 @@ pub(crate) fn rederive(evidence: &[u8]) -> Result<Derived, InstError> {
     let value = parse_with_limits(evidence, MAX_EVIDENCE_BYTES, crate::model::MAX_DEPTH + 1);
     let Ok(CValue::Obj(o)) = value else { return Err(broken) };
     let (Some(map), Some(values)) = (o.get("map"), o.get("values")) else { return Err(broken) };
-    Ok(derive(&MpeMap::parse(&canonical(map)?)?, &canonical(values)?)?)
+    let map = MpeMap::parse(&canonical(map)?)?;
+    if !map.reviewed {
+        // A draft only makes scratch results, which are never recorded.
+        return Err(MpeError::MapNotReviewed.into());
+    }
+    Ok(derive(&map, &canonical(values)?)?)
 }
 
 /// The derivation record of a stored model, if it was derived. The derivation is repeated from the

@@ -15,7 +15,8 @@
 //! The kernel's `beam_c2` has the unit 1/m, which `instrument-model/v1` does not have, so it is 0.
 //!
 //! **Order of the checks.** The kind and class of the model (`kind_mismatch`), its parameters
-//! (`param_missing`, `param_unit`), the range axes, the kernel function, the axis `incidence` that
+//! (`param_missing`, `param_unit`, and `param_unread` for one that is not in the table or has a
+//! distribution, because what it adds must not count as zero), the range axes, the kernel function, the axis `incidence` that
 //! only the kernel function computes, then the covariance. Outside the range nothing is evaluated
 //! and there is no covariance. Axes the caller adds, for example `temperature`, are checked with
 //! the others. An axis of the model that nobody observed does not stop the evaluation: the result
@@ -115,6 +116,9 @@ pub enum ObsError {
     KindMismatch { detail: &'static str },
     /// The model lacks a parameter.
     ParamMissing { name: &'static str },
+    /// The model says something the evaluation does not read: a parameter with another name, or the
+    /// distribution of one. To leave it out would count what it adds as zero.
+    ParamUnread { name: String },
     /// A parameter has another unit.
     ParamUnit { name: &'static str, unit: SiUnit },
     /// A value of the observation is not finite or given twice.
@@ -131,6 +135,7 @@ impl ObsError {
         match self {
             ObsError::KindMismatch { .. } => "kind_mismatch",
             ObsError::ParamMissing { .. } => "param_missing",
+            ObsError::ParamUnread { .. } => "param_unread",
             ObsError::ParamUnit { .. } => "param_unit",
             ObsError::BadContext { .. } => "bad_context",
             ObsError::InvalidCovariance { .. } => "invalid_covariance",
@@ -146,6 +151,7 @@ impl fmt::Display for ObsError {
             | ObsError::ParamMissing { name: x }
             | ObsError::BadContext { axis: x }
             | ObsError::InvalidCovariance { detail: x } => write!(f, "{}: {x}", self.code()),
+            ObsError::ParamUnread { name } => write!(f, "{}: {name}", self.code()),
             ObsError::ParamUnit { name, unit } => write!(f, "{}: {name} is in {}", self.code(), unit.as_str()),
             ObsError::Kernel(e) => write!(f, "{e}"),
         }
@@ -179,6 +185,23 @@ fn required(m: &InstrumentModel, name: &'static str, unit: SiUnit) -> Result<f64
     optional(m, name, unit)?.ok_or(ObsError::ParamMissing { name })
 }
 
+/// Refuses what the evaluation of this device class would pass over.
+fn all_read(m: &InstrumentModel, names: &[&str]) -> Result<(), ObsError> {
+    for p in m.params() {
+        if !names.contains(&p.name.as_str()) {
+            return Err(ObsError::ParamUnread { name: p.name.clone() });
+        }
+        if p.dist.is_some() {
+            return Err(ObsError::ParamUnread { name: format!("{}.dist", p.name) });
+        }
+    }
+    Ok(())
+}
+
+const SPHERICAL: [&str; 7] = ["sigma_r0", "sigma_r1", "sigma_az", "sigma_el", "rho_r_az", "rho_r_el", "rho_az_el"];
+const ARM: [&str; 3] = ["sigma_p", "sigma_d1", "axial_factor"];
+const OPTICAL: [&str; 6] = ["beam_c0", "beam_c1", "inc_power", "inc_max", "lat_c0", "lat_c1"];
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Params {
     Spherical(SphParams),
@@ -192,32 +215,43 @@ impl Params {
         if m.kind() != ModelKind::Observation {
             return Err(ObsError::KindMismatch { detail: "the model is no observation model" });
         }
-        Ok(match m.device_class() {
-            "tracker" | "total_station" => Params::Spherical(SphParams {
-                sigma_r0: required(m, "sigma_r0", Metre)?,
-                sigma_r1: required(m, "sigma_r1", One)?,
-                sigma_az: required(m, "sigma_az", Radian)?,
-                sigma_el: required(m, "sigma_el", Radian)?,
-                rho_r_az: optional(m, "rho_r_az", One)?.unwrap_or(0.0),
-                rho_r_el: optional(m, "rho_r_el", One)?.unwrap_or(0.0),
-                rho_az_el: optional(m, "rho_az_el", One)?.unwrap_or(0.0),
-            }),
-            "arm" => Params::Arm(ArmParams {
-                sigma_p: required(m, "sigma_p", Metre)?,
-                sigma_d1: required(m, "sigma_d1", One)?,
-                axial_factor: optional(m, "axial_factor", One)?,
-            }),
-            "scanner" => Params::Optical(OptParams {
-                beam_c0: required(m, "beam_c0", Metre)?,
-                beam_c1: required(m, "beam_c1", One)?,
-                beam_c2: 0.0,
-                inc_power: required(m, "inc_power", One)?,
-                inc_max: required(m, "inc_max", Radian)?,
-                lat_c0: required(m, "lat_c0", Metre)?,
-                lat_c1: required(m, "lat_c1", One)?,
-            }),
+        let (params, names): (Params, &[&str]) = match m.device_class() {
+            "tracker" | "total_station" => (
+                Params::Spherical(SphParams {
+                    sigma_r0: required(m, "sigma_r0", Metre)?,
+                    sigma_r1: required(m, "sigma_r1", One)?,
+                    sigma_az: required(m, "sigma_az", Radian)?,
+                    sigma_el: required(m, "sigma_el", Radian)?,
+                    rho_r_az: optional(m, "rho_r_az", One)?.unwrap_or(0.0),
+                    rho_r_el: optional(m, "rho_r_el", One)?.unwrap_or(0.0),
+                    rho_az_el: optional(m, "rho_az_el", One)?.unwrap_or(0.0),
+                }),
+                &SPHERICAL,
+            ),
+            "arm" => (
+                Params::Arm(ArmParams {
+                    sigma_p: required(m, "sigma_p", Metre)?,
+                    sigma_d1: required(m, "sigma_d1", One)?,
+                    axial_factor: optional(m, "axial_factor", One)?,
+                }),
+                &ARM,
+            ),
+            "scanner" => (
+                Params::Optical(OptParams {
+                    beam_c0: required(m, "beam_c0", Metre)?,
+                    beam_c1: required(m, "beam_c1", One)?,
+                    beam_c2: 0.0,
+                    inc_power: required(m, "inc_power", One)?,
+                    inc_max: required(m, "inc_max", Radian)?,
+                    lat_c0: required(m, "lat_c0", Metre)?,
+                    lat_c1: required(m, "lat_c1", One)?,
+                }),
+                &OPTICAL,
+            ),
             _ => return Err(ObsError::KindMismatch { detail: "no observation model for this device class" }),
-        })
+        };
+        all_read(m, names)?;
+        Ok(params)
     }
 }
 

@@ -3,7 +3,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::{parse_with_limits, CValue};
-use fid_kunc::inst::opt::{opt_cov, OptParams};
 use fid_unc_inst::observation::{
     observation_covariance, verify, ObsError, ObsResult, Observation, ObservationModel, EIG_TOL,
 };
@@ -119,30 +118,22 @@ fn every_kernel_reference_comes_through_the_model() {
         assert_eq!(r.covariance().unwrap().cov().to_bits().to_vec(), cov_bits(c));
         seen[1] += 1;
     }
-    // Every optical reference has a part with the range squared, which a model cannot say. So the
-    // kernel function itself is the reference here, called with the same case without that part.
-    for c in arr(&json("opt_cases.json"), "cases") {
-        let params = at(c, "params");
-        let of = |k: &str| num(at(params, k));
-        let kernel = OptParams {
-            beam_c0: of("beam_c0"),
-            beam_c1: of("beam_c1"),
-            beam_c2: 0.0,
-            inc_power: of("inc_power"),
-            inc_max: of("inc_max"),
-            lat_c0: of("lat_c0"),
-            lat_c1: of("lat_c1"),
-        };
-        let (p, b, n) = (three(c, "p"), three(c, "b"), three(c, "n"));
-        let m = model("scanner", params, &OPT, r#"{"axis":"standoff","min":"0","max":"1000","unit":"m"}"#);
-        let r = eval(&m, Observation::OpticalPoint { p, beam_dir: b, normal: n });
-        match opt_cov(&kernel, p, [0.0; 3], b, n) {
-            Ok(want) => assert_eq!(r.unwrap().covariance().unwrap().cov().to_bits(), want.cov().to_bits()),
-            Err(want) => assert_eq!(r.unwrap_err().code(), want.code()),
+    // The seeded optical cases without the part with the range squared, which a model cannot say,
+    // with covariances the Python reference computed for them.
+    let mut refused = 0;
+    for c in arr(&json("opt_ref.json"), "cases") {
+        let m = model("scanner", at(c, "params"), &OPT, r#"{"axis":"standoff","min":"0","max":"1000","unit":"m"}"#);
+        let obs = Observation::OpticalPoint { p: three(c, "p"), beam_dir: three(c, "b"), normal: three(c, "n") };
+        let r = eval(&m, obs).unwrap();
+        if at(c, "cov_bits") == &CValue::Null {
+            assert!(r.covariance().is_none());
+            refused += 1;
+        } else {
+            assert_eq!(r.covariance().unwrap().cov().to_bits().to_vec(), cov_bits(c));
         }
         seen[2] += 1;
     }
-    assert!(seen[0] == 200 && seen[1] == 100 && seen[2] == 150, "{seen:?}");
+    assert!(seen[0] == 200 && seen[1] == 100 && seen[2] > 100 && seen[2] - refused > 80, "{seen:?} {refused}");
 }
 
 #[test]
@@ -211,6 +202,14 @@ fn ac3_a_missing_parameter_a_wrong_kind_and_impossible_correlations() {
         eval(&InstrumentModel::parse(doc.replace(from, to).as_bytes()).unwrap(), NEAR).unwrap_err()
     };
     assert_eq!(with("sigma_az", "sigma_zz"), ObsError::ParamMissing { name: "sigma_az" });
+    // A name that is not in the table, also beside all that are needed, and a distribution nobody
+    // reads: what they stand for must not count as zero.
+    let more = |row: &str| with("\"params\": [", &format!("\"params\": [{row},"));
+    let unread = |n: &str| ObsError::ParamUnread { name: n.into() };
+    assert_eq!(more(r#"{"name":"sigma_ez","unit":"rad","value":"0.1"}"#), unread("sigma_ez"));
+    assert_eq!(more(r#"{"name":"rho_az_r","unit":"1","value":"0.5"}"#), unread("rho_az_r"));
+    let spread = r#"{"name":"rho_r_az","unit":"1","value":"0","dist":{"kind":"rect","params":{"a":"-1","b":"1"}}}"#;
+    assert_eq!(more(spread), unread("rho_r_az.dist"));
     assert_eq!(with("\"urad\"", "\"um\"").code(), "param_unit");
     assert_eq!(with("\"observation\"", "\"spec_derived\"").code(), "kind_mismatch");
     assert_eq!(with("\"tracker\"", "\"level\"").code(), "kind_mismatch");
