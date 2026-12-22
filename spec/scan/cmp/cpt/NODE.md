@@ -53,7 +53,7 @@ Comparison points (also called surface points or inspection points with toleranc
 - **REQ-SCAN.CMP.CPT-008** The result of an evaluation shall name every earlier step that changed the shape of the data it reads, with the largest displacement and the numbers of removed and added points and triangles of each, and the input digests of its ResultRecords shall cover that list.
 - **REQ-SCAN.CMP.CPT-009** If the sum of the displacements of such steps exceeds one tenth of the tolerance width, or the decision differs when the value is changed by that sum, then the decision of the point shall be `NOT_DECIDABLE` with reason `shape_changed`.
 - **REQ-SCAN.CMP.CPT-010** When `compare.point_create@1` gets a position, the system shall project it onto the nominal and report the offset, and shall refuse with `scan.cmp.off_nominal` a position further from the nominal than `max_offset` and a direction further than 5 degrees from the nominal normal.
-- **REQ-SCAN.CMP.CPT-011** If the data comes from a registration with a warning, or with a pose uncertainty above one tenth of the tolerance width, then the decision of the point shall be `NOT_DECIDABLE` with reason `doubtful_registration`.
+- **REQ-SCAN.CMP.CPT-011** If the data comes from a registration with a warning, with a pose uncertainty above one tenth of the tolerance width, or with one that is not known, as after a global registration, then the decision of the point shall be `NOT_DECIDABLE` with reason `doubtful_registration`.
 - **REQ-SCAN.CMP.CPT-012** If the nominal that a point was made on is no longer in the project with the same content, then its evaluation shall fail with `scan.cmp.stale_source`.
 
 ## Acceptance criteria
@@ -68,6 +68,8 @@ Comparison points (also called surface points or inspection points with toleranc
 - **AC-8** Given a surface 0.20 mm outside the nominal and a position typed 0.15 mm outside it, creation is refused with the default `max_offset` of 0.1 mm, and with 0.2 mm the result reports the offset of 0.15 mm ± 1 nm and the value is 0.200 mm ± 1 µm.
 - **AC-9** Given a registered pair of scans of a part that is flat within 20 µm, so that the pose is hardly fixed, a point on the merged cloud is `NOT_DECIDABLE` with reason `doubtful_registration`.
 - **AC-10** Given a face 0.20 mm outside the nominal and a tolerance of ±0.10 mm, none of these gives `CONFORMS`: a point without data, a point 1.9 mm beside the data, a scan with flipped normals, a thinned scan, a scan in the frame of another part, a nominal that was replaced, and a surface tilted against the nominal, whose value is the distance along the nominal direction.
+- **AC-11** Given a cloud with a 0.3 mm peak on a plane that is meshed with cells of 2 mm, so that the peak is lost, a point beside the peak's place on the mesh is `NOT_DECIDABLE` with reason `shape_changed`, and the result names the meshing with the distance of the peak from the mesh.
+- **AC-12** Given an edge comparison of a smoothed mesh, a point at one of its stations is `NOT_DECIDABLE` with reason `shape_changed`.
 
 ## Design
 
@@ -90,8 +92,9 @@ Comparison points (also called surface points or inspection points with toleranc
 
 ## Open questions
 
-- Added 2026-12-22 (REQ-008 to REQ-012): a review found points that said `CONFORMS` for a bad part after smoothing and with a mistyped position. The limits (one tenth of the tolerance width, 0.1 mm, 5 degrees) are provisional choices [unverified] and need a reviewed rule of UNC. A record cannot hold a reason of SCAN, so it says `unc_no_decision` and the result of the command says why.
-- As built: AC-7 to AC-10 pass in the same test file, and the naming of every step in `crates/fid-scan-cmd/tests/changed.rs`. `compare.*` reports carry `changed_inputs` and `registration_warnings` as well. Not covered: how far a surface that was polygonized from points lies from them (its report says `largest_deviation`, a comparison does not repeat it), a change made before the import, and a global registration, which gives no measure of its pose.
+- Added 2026-12-22 (REQ-008 to REQ-012): a review found points that said `CONFORMS` for a bad part after smoothing and with a mistyped position. The limits (one tenth of the tolerance width, 0.1 mm, 5 degrees) are provisional choices [unverified] and need a reviewed rule of UNC.
+- As built: AC-7 to AC-10 pass in the same test file, and the naming of every step in `crates/fid-scan-cmd/tests/changed.rs`. `compare.*` reports carry `changed_inputs` and `registration_warnings` as well. Not covered: a change made before the import.
+- Meshing a cloud is a step that changes the shape. Its displacement is the larger of `largest_deviation`, from the vertices to the points, and `largest_point_distance`, from every point to the mesh: a peak between the vertices shows only in the second. One stray point therefore takes the decision from the whole mesh; removing outliers first gives it back. Whether the distance near the point should count instead of the largest one is open.
 - A thickness counts the displacement twice, because both sides of the wall can have moved.
 - The boundary agreed at review is that SCAN owns comparison points and reports through GDT.CHAR; GDT.CHAR must accept a SCAN-owned definition payload through the QIF `Attributes` hook. Confirm when GDT.CHAR is expanded.
 - Corrected 2026-12-22: AC-1 and AC-2 asked for a conformance decision with UEC-0, which the maintainer note of 2026-11-21 in [UNC.DEC.EVAL](../../../unc/dec/eval/NODE.md) rules out; REQ-006 and AC-4 asked for a record without a value, which GDT.CHAR.RECORD refuses. The operator chain is that of the characteristic `deviation` (GDT.DIM.PTDEV).
