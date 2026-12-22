@@ -5,8 +5,8 @@
 use super::{
     parse_digest, parse_principal_kind, AiAssistance, CommandDraft, CommandHeader, ConfirmMethod, DraftBody,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryTime, EventSource, HeadMove, HeaderBody, Manifests,
-    OutputDigest, PrincipalCommit, PrincipalDraft, SessionInfo, TaggedDigest, UpgradeDraft, UpgradeHeader,
-    R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, TOMBSTONE,
+    OutputDigest, PrincipalCommit, PrincipalDraft, ReplayRecord, SessionInfo, TaggedDigest, UpgradeDraft,
+    UpgradeHeader, R1_RESULT_TAG, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, TOMBSTONE,
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue, Digest};
 use fid_kci::AlgorithmId;
@@ -222,21 +222,21 @@ fn event_sources(c: &Obj, at: &str) -> Result<Vec<EventSource>, EntryError> {
     Ok(out)
 }
 
-/// The schema version of a header: 1 or 2.
+/// The schema version of a header: 1, 2 or 3.
 fn version(o: &Obj, at: &str) -> Result<u32, EntryError> {
     match get(o, "schema_version", at)? {
         CValue::Num(f) if *f == f64::from(SCHEMA_V1) => Ok(SCHEMA_V1),
         CValue::Num(f) if *f == f64::from(SCHEMA_V2) => Ok(SCHEMA_V2),
-        _ => Err(err(at, "schema_version must be 1 or 2")),
+        CValue::Num(f) if *f == f64::from(SCHEMA_V3) => Ok(SCHEMA_V3),
+        _ => Err(err(at, "schema_version must be 1, 2 or 3")),
     }
 }
 
-/// A field that exists only from schema version 2 on: absent in version 1, required in
-/// version 2.
+/// A field that exists only from schema version 2 on: absent in version 1, required after it.
 fn v2_field<'a>(o: &'a Obj, k: &str, version: u32, at: &str) -> Result<Option<&'a CValue>, EntryError> {
     match (o.get(k), version) {
         (None, SCHEMA_V1) => Ok(None),
-        (None, _) => Err(err(at, &format!("missing field {k} (schema version 2)"))),
+        (None, _) => Err(err(at, &format!("missing field {k} (schema version {version})"))),
         (Some(_), SCHEMA_V1) => Err(err(&format!("{at}.{k}"), "not a field of schema version 1")),
         (Some(v), _) => Ok(Some(v)),
     }
@@ -401,6 +401,10 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
             if v2_field(c, "event_sources", version, &here)?.is_some() {
                 bus_added = event_sources(c, &here)?.iter().any(|e| *e != EventSource::Handler);
             }
+            let recorded = opt_digest(c, "replay_commit", &here)?.is_some();
+            if recorded != (version == SCHEMA_V3) {
+                return Err(err(&here, "replay_commit is a field of schema version 3, and required there"));
+            }
         }
         EntryKind::SessionHeader => {
             session(o, at)?;
@@ -416,6 +420,9 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
         EntryKind::HeadMove => {
             head_move(o, at)?;
         }
+    }
+    if version == SCHEMA_V3 && kind != EntryKind::Command {
+        return Err(err(at, "only a command header has schema version 3"));
     }
     // One encoding per content: a version 2 header records something version 1 cannot.
     if version == SCHEMA_V2 && !coedited && !bus_added {
@@ -483,6 +490,7 @@ pub(super) fn header_from_value(v: &CValue) -> Result<EntryHeader, EntryError> {
                 outputs,
                 algorithms: algorithms(c, &here)?,
                 event_sources: sources,
+                replay_commit: opt_digest(c, "replay_commit", &here)?,
             })
         }
         EntryKind::SessionHeader => HeaderBody::SessionHeader(session(o, at)?),
@@ -552,7 +560,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
                 c,
                 &here,
                 &["id", "major", "class", "determinism", "seed", "args", "events", "inputs", "outputs", "algorithms"],
-                &["consumed_r1", "event_sources"],
+                &["consumed_r1", "event_sources", "replay"],
             )?;
             let inputs = tagged_inputs(c, &here)?;
             if inputs.iter().any(|t| t.tag == R1_RESULT_TAG) {
@@ -597,6 +605,7 @@ pub(super) fn draft_from_value(v: &CValue) -> Result<EntryDraft, EntryError> {
                 outputs,
                 algorithms: algorithms(c, &here)?,
                 event_sources: if c.contains_key("event_sources") { event_sources(c, &here)? } else { Vec::new() },
+                replay: c.get("replay").map(ReplayRecord::from_value).transpose()?,
             })
         }
         EntryKind::SessionHeader => DraftBody::SessionHeader(session(o, at)?),

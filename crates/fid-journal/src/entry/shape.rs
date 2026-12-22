@@ -36,7 +36,7 @@ pub const HEADER_SHAPE: ObjectShape = ObjectShape {
     ],
     optional: &["reason_commit", "human_assertion", "agent_coedited", "command", "session", "upgrade", "head_move"],
     props: &[
-        ("schema_version", r##"{"enum":[1,2]}"##),
+        ("schema_version", r##"{"enum":[1,2,3]}"##),
         ("kind", r##"{"enum":["command","session_header","principal_upgrade","head_move"]}"##),
         ("stream", r##"{"$ref":"#/$defs/ident"}"##),
         ("seq", r##"{"$ref":"#/$defs/seq"}"##),
@@ -112,7 +112,7 @@ pub const COMMAND_SHAPE: ObjectShape = ObjectShape {
         "outputs",
         "algorithms",
     ],
-    optional: &["event_sources"],
+    optional: &["event_sources", "replay_commit"],
     props: &[
         ("id", r##"{"$ref":"#/$defs/command_id"}"##),
         ("major", r##"{"maximum":4294967295,"minimum":0,"type":"integer"}"##),
@@ -128,6 +128,7 @@ pub const COMMAND_SHAPE: ObjectShape = ObjectShape {
             "event_sources",
             r##"{"items":{"enum":["handler","bus_route","bus_release","bus_approval"]},"type":"array"}"##,
         ),
+        ("replay_commit", r##"{"$ref":"#/$defs/digest"}"##),
     ],
     extra: r##"{}"##,
 };

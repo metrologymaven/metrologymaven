@@ -719,6 +719,7 @@ fn draft(seq: u64, command: &str) -> EntryDraft {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     }
 }

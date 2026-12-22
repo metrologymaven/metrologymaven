@@ -542,6 +542,7 @@ pub mod bus {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut req = AppendRequest::new(draft);

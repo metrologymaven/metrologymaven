@@ -127,6 +127,7 @@ fn make_real_entry(
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salt_map = BTreeMap::new();

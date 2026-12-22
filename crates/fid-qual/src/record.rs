@@ -727,6 +727,7 @@ pub fn build_journal_entry(
             }],
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     build_entry(&draft, seq, prev, salts).map_err(|e| invalid_journal("entry", e.to_string()))

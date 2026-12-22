@@ -226,6 +226,7 @@ fn ac1_store_sqlite_zero_source_writes_and_identical_50_step_replay() {
                     outputs,
                     algorithms: Vec::new(),
                     event_sources: Vec::new(),
+                    replay: None,
                 }),
             };
 
@@ -381,6 +382,7 @@ fn store_detached_payload_blob_is_not_replayable_without_writing_source() {
                 outputs: Vec::new(),
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         entry_hash = Digest::from_bytes(journal.append(AppendRequest::new(draft)).unwrap().0);
@@ -485,6 +487,7 @@ fn w2_sec_3_sqlite_multi_branch_valid_replay_succeeds() {
                         outputs: Vec::new(),
                         algorithms: Vec::new(),
                         event_sources: Vec::new(),
+                        replay: None,
                     }),
                 }
             };
@@ -608,6 +611,7 @@ fn build_journal_entry_raw(
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salts = BTreeMap::new();
@@ -791,6 +795,7 @@ fn w3_w2_1_sqlite_multisession_principal_upgrade_and_forked_branch_replay() {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         })
     };
 

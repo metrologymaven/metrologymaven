@@ -325,6 +325,7 @@ fn invoke_w2(table: &SessionTable, ch: &dyn Channel, journal: &mut MemJournal) -
             outputs: vec![],
             algorithms: vec![],
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     journal.append(&draft)

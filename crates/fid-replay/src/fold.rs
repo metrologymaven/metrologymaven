@@ -161,6 +161,7 @@ impl FoldInvariantMismatch {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         }
     }

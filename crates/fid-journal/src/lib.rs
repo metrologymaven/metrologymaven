@@ -78,11 +78,11 @@ pub use entry::{
     build, commitment, parse_digest, same_attested_kernel, session_start, validate_header_value, verify_commitment,
     verify_header_value, AiAssistance, CommandDraft, CommandHeader, CommitError, ConfirmMethod, DraftBody, Entry,
     EntryDraft, EntryError, EntryHeader, EntryKind, EntryPayload, EntryTime, EventSource, Field, HeadMove, HeaderBody,
-    KernelAttestation, Manifests, ObjectShape, OsSalts, OutputDigest, PrincipalCommit, PrincipalDraft, PrincipalKind,
-    RecordedSalts, Salt, SaltSource, SessionInfo, TaggedDigest, UpgradeDraft, UpgradeHeader, ALGORITHM_PATTERN,
-    BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE,
-    IDENT_PATTERN, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1, SCHEMA_V2, SCHEMA_VERSION, SEQ_PATTERN,
-    SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
+    KernelAttestation, Manifests, ObjectShape, ObservedInput, OsSalts, OutputDigest, OutputValue, PrincipalCommit,
+    PrincipalDraft, PrincipalKind, RecordedSalts, ReplayRecord, Salt, SaltSource, SessionInfo, TaggedDigest,
+    UpgradeDraft, UpgradeHeader, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN,
+    FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN, NO_KERNEL_MANIFEST, R1_RESULT_TAG, SALT_BYTES, SCHEMA_V1,
+    SCHEMA_V2, SCHEMA_V3, SCHEMA_VERSION, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
 };
 
 pub use ledger::{

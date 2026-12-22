@@ -1466,6 +1466,15 @@ impl Core<'_> {
                 return Err(JournalError::Schema(format!("blob {d} is listed twice")));
             }
         }
+        // A replay finds an observed file only if the entry keeps its blob (D-076).
+        if let PendingBody::Record { req, .. } = body {
+            if let DraftBody::Command(crate::CommandDraft { replay: Some(record), .. }) = &req.draft.body {
+                if let Some(d) = record.blobs().into_iter().find(|d| !seen.contains(d)) {
+                    let d = Digest(d);
+                    return Err(JournalError::Schema(format!("observed blob {d} is not referenced by the entry")));
+                }
+            }
+        }
         Ok(())
     }
 

@@ -326,6 +326,7 @@ fn build_synthetic_command_entry(
             outputs: header_outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
     let mut salt_map = BTreeMap::new();
@@ -2425,6 +2426,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![],
+            replay: None,
         }),
     };
     let s_obo = deterministic_salt(4, 1, 3);
@@ -2490,6 +2492,7 @@ fn w2_sec_2_payload_commitment_1to1_symmetry_and_on_behalf_of_format() {
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![EventSource::BusRoute],
+            replay: None,
         }),
     };
     let mut salts_v2 = BTreeMap::new();
@@ -3198,6 +3201,7 @@ fn w3_w2_1_multisession_principal_upgrade_forked_branch_and_negative_splices() {
             outputs: Vec::new(),
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         })
     };
 
@@ -3465,6 +3469,7 @@ fn w3_sec_2_mem_span_source_rejects_forged_splices_deleted_head_move_and_broken_
                 outputs: Vec::new(),
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         )
     };

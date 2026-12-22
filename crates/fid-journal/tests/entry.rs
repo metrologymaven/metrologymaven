@@ -4,10 +4,11 @@
 use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
     build, commitment, parse_digest, session_start, validate_header_value, verify_commitment, verify_header_value,
-    AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryKind, EntryTime, Field, HeaderBody,
-    Manifests, OsSalts, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, Salt, SessionInfo, TaggedDigest,
-    ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN, FIRST_SEQ, GENESIS_PREV,
-    HEADER_SHAPE, IDENT_PATTERN, R1_RESULT_TAG, SEQ_PATTERN, SHAPES, TOMBSTONE, U64_PATTERN, UTC_PATTERN,
+    AiAssistance, CommitError, ConfirmMethod, DraftBody, Entry, EntryDraft, EntryHeader, EntryKind, EntryTime, Field,
+    HeaderBody, Manifests, OsSalts, OutputDigest, PrincipalDraft, PrincipalKind, RecordedSalts, ReplayRecord, Salt,
+    SessionInfo, TaggedDigest, ALGORITHM_PATTERN, BODY_KEYS, BRANCH_PATTERN, COMMAND_ID_PATTERN, DIGEST_PATTERN,
+    FIRST_SEQ, GENESIS_PREV, HEADER_SHAPE, IDENT_PATTERN, R1_RESULT_TAG, SCHEMA_V3, SEQ_PATTERN, SHAPES, TOMBSTONE,
+    U64_PATTERN, UTC_PATTERN,
 };
 use fid_types::{Determinism, SideEffect};
 use std::collections::BTreeMap;
@@ -435,4 +436,85 @@ fn commitment_layout() {
     assert_eq!(Salt::from_hex(&salt.to_hex()).unwrap(), salt);
     assert!(Salt::from_hex("11").is_err());
     assert!(Salt::from_hex(&"A".repeat(32)).is_err());
+}
+
+// ------------------------------------------------------------------ replay record (D-076)
+
+fn replay_fixture() -> Obj {
+    let CValue::Obj(o) = parse(&std::fs::read(fixture("replay_record.json")).unwrap()).unwrap() else { panic!() };
+    o
+}
+
+fn list(o: &Obj, k: &str) -> Vec<Obj> {
+    let Some(CValue::Arr(items)) = o.get(k) else { panic!("{k}") };
+    items.iter().map(|v| if let CValue::Obj(o) = v { o.clone() } else { panic!("{k}") }).collect()
+}
+
+/// AC-12: version 3 entries match the independent reference, read back, and open.
+#[test]
+fn ac12_replay_record_vectors_match_reference() {
+    let vectors = list(&replay_fixture(), "vectors");
+    assert_eq!(vectors.len(), 7);
+    for vec in &vectors {
+        let name = st(vec, "name");
+        let entry = rebuild(vec);
+        assert_eq!(canon(&entry.header.to_value()), canon(&vec["header"]), "{name}: header");
+        assert_eq!(canon(&entry.payload.to_value()), canon(&vec["payload"]), "{name}: payload");
+        assert_eq!(entry.header.schema_version(), SCHEMA_V3, "{name}");
+        assert_eq!(EntryHeader::from_value(&vec["header"]).unwrap(), entry.header, "{name}: reads back");
+        let commit = entry.header.commitment(Field::Replay).unwrap();
+        assert_eq!(commit.to_string(), st(ob(vec, "commitments"), "replay"), "{name}");
+        let (salt, value) = (entry.payload.salts.get(&Field::Replay), entry.payload.values.get(&Field::Replay));
+        assert_eq!(verify_commitment(&entry.header, Field::Replay, salt, value), Ok(()), "{name}");
+        assert_eq!(
+            verify_commitment(&entry.header, Field::Replay, None, None),
+            Err(CommitError::PayloadMissing),
+            "{name}: detached"
+        );
+        let record = ReplayRecord::from_value(value.unwrap()).unwrap();
+        assert_eq!(canon(&record.to_value().unwrap()), canon(value.unwrap()), "{name}: one form");
+
+        // The same draft without its record is the version 1 or 2 entry of before.
+        let mut draft = EntryDraft::from_value(&vec["draft"]).unwrap();
+        let DraftBody::Command(c) = &mut draft.body else { panic!() };
+        c.replay = None;
+        let seq = st(vec, "seq").parse().unwrap();
+        let plain = build(&draft, seq, digest(st(vec, "prev")), &mut recorded_salts(vec)).unwrap();
+        assert_eq!(canon(&plain.header.to_value()), canon(&vec["without"]), "{name}: without");
+        assert_ne!(plain.header.schema_version(), SCHEMA_V3, "{name}");
+        assert_eq!(plain.header.commitment(Field::Replay), None, "{name}");
+    }
+}
+
+/// AC-13: `replay_commit` belongs to version 3 command headers only, and a record has one form.
+#[test]
+fn ac13_malformed_replay_records_and_headers_are_refused() {
+    let fixture = replay_fixture();
+    let headers = list(&fixture, "invalid_headers");
+    assert_eq!(headers.len(), 8);
+    for case in &headers {
+        let name = st(case, "name");
+        assert_eq!(validate_header_value(&case["header"]).unwrap_err().code(), "schema", "{name}");
+        assert!(EntryHeader::from_value(&case["header"]).is_err(), "{name}");
+    }
+    ReplayRecord::from_value(&fixture["valid_record"]).unwrap();
+    let base = list(&fixture, "vectors")[1].clone();
+    let records = list(&fixture, "invalid_records");
+    assert_eq!(records.len(), 22);
+    for case in &records {
+        let name = st(case, "name");
+        let mut record = ob(case, "record").clone();
+        if let Some(CValue::Obj(repeat)) = case.get("repeat") {
+            let Some(CValue::Num(n)) = repeat.get("times") else { panic!() };
+            record.insert("observations".into(), CValue::Arr(vec![repeat["observation"].clone(); *n as usize]));
+        }
+        let mut draft = ob(&base, "draft").clone();
+        let Some(CValue::Obj(command)) = draft.get_mut("command") else { panic!() };
+        command.insert("replay".into(), CValue::Obj(record));
+        let built = EntryDraft::from_value(&CValue::Obj(draft))
+            .and_then(|d| build(&d, 1, GENESIS_PREV, &mut recorded_salts(&base)));
+        let code = built.map(|_| ()).unwrap_err().code();
+        let want = if matches!(name, "value_infinite" | "value_nan") { "non_finite_number" } else { "schema" };
+        assert_eq!(code, want, "{name}");
+    }
 }

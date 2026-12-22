@@ -105,8 +105,8 @@ pub use store::{command_defs, list_store, verify_store, LIST_ENTRIES, VERIFY_CHA
 
 use crate::checkpoint::{Checkpoint, CheckpointError};
 use crate::entry::{
-    commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, Salt, FIRST_SEQ, GENESIS_PREV,
-    SCHEMA_V1, SCHEMA_V2,
+    commitment, parse_digest, validate_header_value, KernelAttestation, PrincipalKind, ReplayRecord, Salt, FIRST_SEQ,
+    GENESIS_PREV, SCHEMA_V1, SCHEMA_V2, SCHEMA_V3,
 };
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use std::collections::{BTreeMap, BTreeSet};
@@ -722,8 +722,8 @@ fn check_header(bytes: &[u8], len: u64) -> Result<(Obj, Digest), Found> {
         return Ok((o, recorded));
     }
     match o.get("schema_version") {
-        Some(CValue::Num(v)) if *v == f64::from(SCHEMA_V1) || *v == f64::from(SCHEMA_V2) => {}
-        _ => return Err(found(FailureKind::Hash, "unknown_version", "schema_version is not 1 or 2")),
+        Some(CValue::Num(v)) if [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3].iter().any(|k| *v == f64::from(*k)) => {}
+        _ => return Err(found(FailureKind::Hash, "unknown_version", "schema_version is not 1, 2 or 3")),
     }
     o.insert("hash".to_string(), CValue::Str(recorded.to_string()));
     let full = CValue::Obj(o);
@@ -819,13 +819,14 @@ fn echo(s: &str) -> String {
 
 /// The committed fields of a header: payload key and commitment.
 fn commitments(o: &Obj) -> BTreeMap<&'static str, Digest> {
-    const RECORD_PATHS: [(&str, &str, Option<&str>); 6] = [
+    const RECORD_PATHS: [(&str, &str, Option<&str>); 7] = [
         ("identity", "principal", Some("commit")),
         ("on_behalf_of", "principal", Some("on_behalf_of_commit")),
         ("reason", "reason_commit", None),
         ("args", "command", Some("args_commit")),
         ("events", "command", Some("events_commit")),
         ("upgrade_identity", "upgrade", Some("identity_commit")),
+        ("replay", "command", Some("replay_commit")),
     ];
     const LEDGER_PATHS: [(&str, &str, Option<&str>); 5] = [
         ("identity", "principal", Some("commit")),
@@ -877,6 +878,9 @@ fn payload_matches(o: &Obj, bytes: &[u8]) -> Result<(), String> {
             Ok(got) if got == *c => {}
             _ => return Err(format!("payload.{field} does not reproduce its commitment")),
         }
+    }
+    if let Some(record) = p.get("replay") {
+        ReplayRecord::from_value(record).map_err(|e| format!("payload.replay: {e}"))?;
     }
     if header_text(o, "kind") == crate::ledger::ACCESS_LEDGER_KIND {
         if p.get("identity") != o.get("principal_pseudonym") {

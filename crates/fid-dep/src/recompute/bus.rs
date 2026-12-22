@@ -241,6 +241,7 @@ pub fn commit_recompute_entry(
             outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
 
@@ -290,6 +291,7 @@ pub fn commit_recompute_entry_owned(
             outputs,
             algorithms: Vec::new(),
             event_sources: Vec::new(),
+            replay: None,
         }),
     };
 

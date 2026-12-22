@@ -116,6 +116,7 @@ impl Record {
                 outputs: std::mem::take(&mut self.next_outputs),
                 algorithms: vec![],
                 event_sources: vec![],
+                replay: None,
             }),
         };
         let entry = fid_journal::build(&draft, seq, prev, &mut Salts(0)).unwrap();

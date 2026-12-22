@@ -671,6 +671,7 @@ impl Filing {
                 }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         journal.append(&draft)?;

@@ -930,6 +930,7 @@ impl ProjectSession {
                 outputs: vec![OutputDigest { entity: Some(c.id().to_string()), digest: out_digest }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut req = AppendRequest::new(draft);
@@ -1083,6 +1084,7 @@ pub fn create_project(
                 outputs: vec![OutputDigest { entity: Some(project_id.to_string()), digest: record_digest }],
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         let mut g_req = AppendRequest::new(g_draft);
@@ -1368,6 +1370,7 @@ pub fn save_project_as_with_hook(
                     outputs: vec![OutputDigest { entity: Some(copy_id.to_string()), digest: copy_rec_digest }],
                     algorithms: Vec::new(),
                     event_sources: Vec::new(),
+                    replay: None,
                 }),
             };
             let mut g_req = AppendRequest::new(g_draft);
@@ -1438,6 +1441,7 @@ pub fn save_project_as_with_hook(
                         outputs: vec![OutputDigest { entity: Some(source_project.to_string()), digest: sa_digest }],
                         algorithms: Vec::new(),
                         event_sources: Vec::new(),
+                        replay: None,
                     }),
                 };
                 let mut sa_req = AppendRequest::new(sa_draft);

@@ -273,6 +273,7 @@ mod tests {
                 outputs: vec![],
                 algorithms: vec![],
                 event_sources: vec![],
+                replay: None,
             }),
         };
         let entry = build(&draft, 2, parent, &mut OsSalts).unwrap();

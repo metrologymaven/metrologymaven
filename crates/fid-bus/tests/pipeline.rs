@@ -1160,6 +1160,7 @@ impl StageProbe for Intruder {
                     outputs: Vec::new(),
                     algorithms: Vec::new(),
                     event_sources: Vec::new(),
+                    replay: None,
                 }),
             };
             self.journal.append(AppendRequest::new(draft)).unwrap();

@@ -142,6 +142,7 @@ fn proposal(project: &Path, parent: &str) -> Uuid {
             outputs: vec![],
             algorithms: vec![],
             event_sources: vec![EventSource::BusRoute, EventSource::Handler],
+            replay: None,
         }),
     };
     journal.append(AppendRequest::new(draft)).unwrap();

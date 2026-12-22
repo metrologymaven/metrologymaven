@@ -299,6 +299,7 @@ mod tests {
                 outputs: Vec::new(),
                 algorithms: Vec::new(),
                 event_sources: Vec::new(),
+                replay: None,
             }),
         };
         build(&draft, seq, prev, &mut OsSalts).unwrap()

@@ -836,6 +836,7 @@ pub fn build_register_golden_entry(
                 digest: CanonDigest(result_digest.to_bytes()),
             }],
             algorithms: Vec::new(),
+            replay: None,
         }),
     };
     build_entry(&draft, seq, prev_hash, salts).map_err(|e| internal(format!("failed to build journal entry: {e}")))

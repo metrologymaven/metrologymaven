@@ -1312,6 +1312,7 @@ impl BusHandle {
                 outputs: Vec::new(),
                 algorithms: validated.algorithms(),
                 event_sources: sources.to_vec(),
+                replay: None,
             }),
         })
     }

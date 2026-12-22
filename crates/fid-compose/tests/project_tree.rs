@@ -207,6 +207,7 @@ fn with_events(events: Vec<CValue>) -> DraftBody {
         outputs: Vec::new(),
         algorithms: Vec::new(),
         event_sources: Vec::new(),
+        replay: None,
     })
 }
 
