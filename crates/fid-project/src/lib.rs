@@ -27,7 +27,7 @@ pub use id::{
 };
 pub use query::{
     describe_element, describe_element_tree, list_elements, list_elements_tree, ListParams, PageToken,
-    DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES,
+    DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES, SOURCE_FILE_META_KEY,
 };
 pub use stage::{
     add_stage, list_stages, remove_stage, reorder_stages, stage_list_id, Stage, StageListing, ADD_STAGE,

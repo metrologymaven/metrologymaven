@@ -42,6 +42,22 @@
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
             "description": "Parent group ID."
           },
+          "source_file": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["text", "untrusted"],
+            "description": "The file that the element was imported from, without its folder (untrusted text). Absent for other elements.",
+            "properties": {
+              "text": {
+                "type": "string",
+                "x-untrusted": true
+              },
+              "untrusted": {
+                "type": "boolean",
+                "const": true
+              }
+            }
+          },
           "stage": {
             "type": "string",
             "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",

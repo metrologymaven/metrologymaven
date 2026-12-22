@@ -93,6 +93,23 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
         ]),
     );
     props.insert(
+        "name".into(),
+        obj([
+            ("type", text("string")),
+            ("x-untrusted", CValue::Bool(true)),
+            ("minLength", num(1)),
+            ("maxLength", num(super::MAX_LABEL_CHARS)),
+            (
+                "description",
+                text(
+                    "What to call the new element (default: its name in the file, or else that of the file without \
+                     its ending). Of several elements only those without a name in the file are called so, with \
+                     numbers.",
+                ),
+            ),
+        ]),
+    );
+    props.insert(
         "stage".into(),
         obj([
             ("type", text("string")),

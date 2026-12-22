@@ -702,7 +702,7 @@ fn a_second_import_of_a_file_says_how_to_go_on() {
     let with = |unit: &str| [("source", s("root:src/part.stl")), ("unit", s(unit))];
     let wrong = imported(&commit(&base, "import.mesh_stl@1", &with("in")));
     let refused = refusal(call(&base, "import.mesh_stl@1", &with("mm")));
-    for part in ["id_collision", "already", &wrong, "undo", "stage"] {
+    for part in ["id_collision", "already", &wrong, "\"part\"", "undo", "stage"] {
         assert!(refused.contains(part), "{part}: {refused}");
     }
     let mut undone = session(&base);
@@ -875,6 +875,12 @@ fn imported_elements_have_readable_names() {
     ] {
         fs::copy(fixtures.join(from), base.join("in").join(to)).unwrap();
     }
+    // A CAD file whose product and solid have no name, and one where they have.
+    let cube = fs::read_to_string(fixtures.join("cad/step/brep/hand/cube_ap242.stp")).unwrap();
+    let nameless = cube.replace("'cube 20'", "''").replace("'cube'", "''");
+    assert_ne!(nameless, cube);
+    fs::write(base.join("in/lid.STEP"), nameless).unwrap();
+    fs::write(base.join("in/cube.stp"), cube).unwrap();
     let mm = ("unit", s("mm"));
     let names = |command: &str, file: &str, unit: bool| -> Vec<String> {
         let mut params = vec![("source", s(&format!("root:src/{file}")))];
@@ -890,22 +896,60 @@ fn imported_elements_have_readable_names() {
         assert_eq!(created(&made, "geo."), names);
         names
     };
-    assert_eq!(names("import.mesh_stl@1", "housing.stl", true), ["housing.stl"]);
+    assert_eq!(names("import.mesh_stl@1", "housing.stl", true), ["housing"]);
     assert_eq!(names("import.mesh_stl@1", "rib.stl", true), ["Left rib"]);
-    assert_eq!(names("import.mesh_ply@1", "housing.ply", true), ["housing.ply"]);
-    assert_eq!(names("import.mesh_obj@1", "plain.obj", true), ["plain.obj"]);
+    assert_eq!(names("import.mesh_ply@1", "housing.ply", true), ["housing 2"]);
+    assert_eq!(names("import.mesh_obj@1", "plain.obj", true), ["plain"]);
     assert_eq!(names("import.mesh_obj@1", "named.obj", true), ["Cover"]);
-    assert_eq!(names("import.mesh_3mf@1", "parts.3mf", false), ["parts.3mf", "Bolt M8 1", "Bolt M8 2", "Bracket"]);
+    assert_eq!(names("import.mesh_3mf@1", "parts.3mf", false), ["parts", "Bolt M8 1", "Bolt M8 2", "Bracket"]);
     // A number is not given when another object is called that already.
     assert_eq!(names("import.mesh_3mf@1", "taken.3mf", false), ["Bolt 2", "Bolt 3", "Bolt 1"]);
-    assert_eq!(names("import.mesh_3mf@1", "pair.3mf", false), ["pair.3mf 1", "pair.3mf 2"]);
-    assert_eq!(names("import.cloud_las@1", "hall.las", false), ["hall.las"]);
+    assert_eq!(names("import.mesh_3mf@1", "pair.3mf", false), ["pair 1", "pair 2"]);
+    assert_eq!(names("import.cloud_las@1", "hall.las", false), ["hall"]);
     let scans = names("import.cloud_e57@1", "two.e57", false);
     assert!(scans.len() == 2 && scans[0] != scans[1] && scans.iter().all(|n| !n.is_empty()), "{scans:?}");
+    assert_eq!(names("import.cad_step@1", "lid.STEP", false), ["lid"]);
+    assert_eq!(names("import.cad_step@1", "cube.stp", false), ["cube 20"]);
     // Another scan under a name that is taken gets a number.
     let (points, triangles) = block([100.0, 60.0, 41.0], 1);
     fs::create_dir(base.join("in/again")).unwrap();
     fs::write(base.join("in/again/housing.stl"), stl(&points, &triangles)).unwrap();
-    assert_eq!(names("import.mesh_stl@1", "again/housing.stl", true), ["housing.stl 2"]);
+    assert_eq!(names("import.mesh_stl@1", "again/housing.stl", true), ["housing 3"]);
+    // Every element says which file it came from, in the list and alone, and never from which folder.
+    let listed = call(&base, "project.list_elements@1", &[]).result.unwrap();
+    let from = |name: &str| {
+        let row = list(&listed, "elements").iter().find(|e| text_at(e, &["name", "text"]).as_deref() == Some(name));
+        let file = text_at(row.unwrap(), &["source_file", "text"]).unwrap();
+        let id = text_at(row.unwrap(), &["id"]).unwrap();
+        let alone = call(&base, "project.describe_element@1", &[("id", s(&id))]).result.unwrap();
+        assert_eq!(text_at(&alone, &["source_file", "text"]).as_ref(), Some(&file));
+        file
+    };
+    for (name, file) in
+        [("housing", "housing.stl"), ("housing 3", "housing.stl"), ("Cover", "named.obj"), ("lid", "lid.STEP")]
+    {
+        assert_eq!(from(name), file, "{name}");
+    }
+    // The caller can say how the element is called, for each kind of import.
+    fs::copy(fixtures.join("mesh/tmf/cube_mm.3mf"), base.join("in/cube.3mf")).unwrap();
+    let new = |command: &str, field: &str, params: &[(&str, V)]| -> String {
+        text_at(&commit(&base, command, params), &[field]).unwrap()
+    };
+    let part = new("project.create_part@1", "part", &[("label", s("Bracket"))]);
+    let revision = new("project.create_revision@1", "revision", &[("part", s(&part)), ("label", s("A"))]);
+    let plan = new("project.create_plan@1", "plan", &[("revision", s(&revision))]);
+    let run = new("project.create_run@1", "run", &[("plan", s(&plan)), ("revision", s(&revision))]);
+    for (command, file, more) in [
+        ("import.mesh_ply@1", "housing.ply", true),
+        ("import.cad_step@1", "cube.stp", false),
+        ("import.mesh_3mf@1", "cube.3mf", false),
+        ("import.file@1", "hall.las", false),
+    ] {
+        let stage = new("project.add_stage@1", "stage", &[("run", s(&run)), ("label", s(file))]);
+        let mut params = vec![("source", s(&format!("root:src/{file}"))), ("name", s("Neu")), ("stage", s(&stage))];
+        params.extend(more.then(|| mm.clone()));
+        let made = created(&commit(&base, command, &params), "geo.");
+        assert!(made.len() == 1 && made[0].starts_with("Neu"), "{command}: {made:?}");
+    }
     fs::remove_dir_all(base).unwrap();
 }

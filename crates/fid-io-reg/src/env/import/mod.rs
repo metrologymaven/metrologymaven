@@ -71,7 +71,7 @@ pub mod command;
 pub mod conformance;
 
 use crate::budget::Budget;
-use crate::detect::{read_prefix, DetectError, Registry, DETECT_PREFIX_LEN};
+use crate::detect::{read_prefix, DetectError, OriginFilter, Registry, DETECT_PREFIX_LEN};
 use crate::error::{IoError, Position};
 use crate::limits::{LimitKind, LimitRequest, Principal};
 use crate::prov::{
@@ -91,6 +91,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
+use unicode_normalization::UnicodeNormalization;
 
 /// Command ID of the generic import command.
 pub const IMPORT_FILE: &str = "import.file@1";
@@ -183,6 +184,13 @@ pub enum ImportError {
     Provenance(String),
     /// The tree refused the commit (an unregistered element type, an ID already taken).
     Tree(TreeError),
+    /// The stage has this import already.
+    AlreadyImported {
+        /// The first element of it.
+        id: Uuid,
+        /// What that element is called now.
+        name: String,
+    },
     /// A per-format command ID is reserved or already registered.
     CommandIdTaken,
     /// A broken invariant (a bug, never a caller mistake).
@@ -221,6 +229,7 @@ impl ImportError {
             ImportError::BadEvent(_) => "bad_event",
             ImportError::Provenance(_) => "bad_provenance",
             ImportError::Tree(e) => e.code(),
+            ImportError::AlreadyImported { .. } => "id_collision",
             ImportError::CommandIdTaken => "command_id_taken",
             ImportError::Internal(_) => "internal",
         }
@@ -244,6 +253,7 @@ impl ImportError {
             }
             ImportError::Provenance(_) => ("validation", "bad_artifact"),
             ImportError::Tree(e) => tree_bus_code(e),
+            ImportError::AlreadyImported { .. } => ("conflict", "id_collision"),
             ImportError::CommandIdTaken | ImportError::Internal(_) => ("internal", "invariant_violated"),
         }
     }
@@ -275,6 +285,9 @@ const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `u
 /// What to do about a second import of the same thing into the same stage.
 pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
                                         To keep both, import it into another stage";
+
+/// The most of an element's name that a sentence quotes.
+const MAX_NAME_IN_TEXT: usize = 80;
 
 fn tree_bus_code(e: &TreeError) -> (&'static str, &'static str) {
     match e {
@@ -310,8 +323,12 @@ impl fmt::Display for ImportError {
                 write!(f, "{}: {r}", self.code())
             }
             ImportError::Provenance(c) => write!(f, "bad_provenance: {c}"),
-            ImportError::Tree(TreeError::IdCollision(id)) => {
-                write!(f, "this is already imported into this stage, as element {id}. {REPEATED_IMPORT_HELP}")
+            ImportError::AlreadyImported { id, name } => {
+                let name: String = name.chars().take(MAX_NAME_IN_TEXT).collect();
+                write!(
+                    f,
+                    "this file is already imported into this stage, as \"{name}\" (element {id}). {REPEATED_IMPORT_HELP}"
+                )
             }
             ImportError::Tree(e) => write!(f, "{e}"),
             ImportError::Internal(r) => write!(f, "internal: {r}"),
@@ -433,16 +450,21 @@ pub struct StagedEntity {
     unnamed: bool,
 }
 
-/// The name of the file at `source`, as the name of an element. Characters that a name cannot hold are
-/// left out. Empty when nothing is left.
-fn file_label(source: &str) -> String {
-    let name = std::path::Path::new(source).file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-    let kept: String = name.chars().filter(|c| !fid_types::text::is_forbidden_char(*c)).take(MAX_LABEL_CHARS).collect();
-    // A name that is not in NFC loses the characters outside ASCII.
-    match ElementName::new(&kept) {
-        Ok(_) => kept,
-        Err(_) => kept.chars().filter(char::is_ascii).collect(),
-    }
+/// `text` in NFC, as macOS does not write the names of files, and without the characters that a name
+/// cannot hold.
+fn clean(text: &str) -> String {
+    text.nfc().filter(|c| !fid_types::text::is_forbidden_char(*c)).collect::<String>().nfc().collect()
+}
+
+/// The name of an element after the file called `name`: without its ending when that is the ending of a
+/// format that is read here, so that `part.v2.stl` is called `part.v2`. Empty when nothing is left.
+fn file_label(name: &str, known: impl Fn(&str) -> bool) -> String {
+    let ending = crate::detect::extension_of(name).filter(|e| known(e.as_str()));
+    let stem = match (ending, name.rfind('.')) {
+        (Some(_), Some(dot)) if dot > 0 => name.get(..dot).unwrap_or(name),
+        _ => name,
+    };
+    clean(stem).trim().chars().take(MAX_LABEL_CHARS).collect::<String>().trim_end().to_string()
 }
 
 /// Room for a space and a number after the name of a file.
@@ -485,6 +507,27 @@ fn unique_names<'a>(entities: &mut [StagedEntity], project: impl Iterator<Item =
     }
     Ok(())
 }
+
+/// Gives the name of the caller to the one element of the import. In an import of several it is only for
+/// those to which the file gives no name, and the report says that the others keep theirs.
+fn call_it(name: &str, entities: &mut [StagedEntity], report: &mut ReportBuilder) -> Result<(), ImportError> {
+    if let [only] = entities {
+        only.name = ElementName::new(name).map_err(|_| ImportError::BadParams(BAD_NAME))?;
+        only.unnamed = true;
+        return Ok(());
+    }
+    let kept = entities.iter().filter(|e| !e.unnamed).count();
+    if kept > 0 {
+        let code = Code::new(NAME_NOT_FOR_ALL).map_err(|_| ImportError::Internal("warning code"))?;
+        let all = entities.len();
+        let said = format!("{kept} of the {all} new elements keep the names that the file gives them");
+        report.warn(&code, None, &UntrustedText::new(&said));
+    }
+    Ok(())
+}
+
+/// The warning of an import of several elements, some of which keep their names.
+const NAME_NOT_FOR_ALL: &str = "name_not_for_all";
 
 /// What the size of an element counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -627,6 +670,8 @@ pub struct StageSink<'s, 'b> {
     hooks: Hooks,
     cancelled: bool,
     file_label: String,
+    /// Bytes of the file's name, which every element keeps.
+    file_name_bytes: u64,
 }
 
 impl fmt::Debug for StageSink<'_, '_> {
@@ -636,7 +681,8 @@ impl fmt::Debug for StageSink<'_, '_> {
 }
 
 impl<'s> StageSink<'s, '_> {
-    /// The name of the file without its folder, for what the file itself gives no name.
+    /// The name for what the file itself gives no name: that of the caller, or else that of the file
+    /// without its folder and its ending.
     pub fn file_label(&self) -> &str {
         &self.file_label
     }
@@ -725,6 +771,7 @@ impl<'s> StageSink<'s, '_> {
         let placeholder = format!("{PLACEHOLDER_PREFIX}{n}");
         let text =
             len64(name.raw().len().saturating_add(24).max(placeholder.len())).saturating_add(len64(type_id.len()));
+        let text = text.saturating_add(self.file_name_bytes);
         let budget = self.src.budget_mut();
         budget.charge_elements(1, at)?;
         budget.charge_alloc(entity_cost(text, size), at)?;
@@ -862,6 +909,8 @@ pub struct ImportParams {
     pub format: Option<FormatId>,
     /// The caller's length unit.
     pub unit: Option<LengthUnit>,
+    /// What to call the new element, in place of the name in the file or of the file.
+    pub name: Option<String>,
     /// The target stage: a stage ID or label; the active stage when absent.
     pub stage: Option<String>,
     /// Reader options; `{}` when not given.
@@ -874,6 +923,14 @@ fn unit_of(symbol: &str) -> Option<LengthUnit> {
     LengthUnit::ALL.into_iter().find(|u| u.symbol() == symbol)
 }
 
+const BAD_NAME: &str = "name: 1 to 232 characters that can be seen, in Unicode NFC, with no space at the ends";
+
+/// A name that the caller gives, when an element can have it with a number after it.
+fn element_name(s: &str) -> Option<String> {
+    let fits = !s.is_empty() && s.trim() == s && s.chars().count() <= MAX_LABEL_CHARS;
+    (fits && clean(s) == s && ElementName::new(s).is_ok()).then(|| s.to_string())
+}
+
 impl ImportParams {
     /// Parameters with the given source and every optional field at its default.
     pub fn new(source: &str) -> ImportParams {
@@ -881,6 +938,7 @@ impl ImportParams {
             source: source.to_string(),
             format: None,
             unit: None,
+            name: None,
             stage: None,
             options: CValue::Obj(BTreeMap::new()),
             dry_run: false,
@@ -891,7 +949,7 @@ impl ImportParams {
     /// `with_format` is true for `import.file@1`; per-format commands refuse `format`.
     pub fn from_value(v: &CValue, with_format: bool) -> Result<ImportParams, ImportError> {
         let CValue::Obj(o) = v else { return Err(ImportError::BadParams("params must be an object")) };
-        const KEYS: [&str; 6] = ["dry_run", "format", "options", "source", "stage", "unit"];
+        const KEYS: [&str; 7] = ["dry_run", "format", "name", "options", "source", "stage", "unit"];
         if o.keys().any(|k| !KEYS.contains(&k.as_str()) || (k == "format" && !with_format)) {
             return Err(ImportError::BadParams("unknown field"));
         }
@@ -911,6 +969,11 @@ impl ImportParams {
             Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: not a length unit"))?),
             Some(_) => return Err(ImportError::BadParams("unit must be a string")),
         };
+        let name = match o.get("name") {
+            None => None,
+            Some(CValue::Str(s)) => Some(element_name(s).ok_or(ImportError::BadParams(BAD_NAME))?),
+            Some(_) => return Err(ImportError::BadParams("name must be a string")),
+        };
         let stage = match o.get("stage") {
             None => None,
             Some(CValue::Str(s)) if !s.is_empty() && s.len() <= MAX_STAGE_TEXT_BYTES => Some(s.clone()),
@@ -926,7 +989,7 @@ impl ImportParams {
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(ImportError::BadParams("dry_run must be a boolean")),
         };
-        Ok(ImportParams { source, format, unit, stage, options, dry_run })
+        Ok(ImportParams { source, format, unit, name, stage, options, dry_run })
     }
 
     /// Parses params JSON (bounded, duplicate keys refused), then [`ImportParams::from_value`].
@@ -961,6 +1024,8 @@ pub struct ImportEvent {
     pub format_named: bool,
     /// The caller's unit, if given.
     pub unit: Option<LengthUnit>,
+    /// The name that the caller gave, if any (`name` is absent from the record otherwise).
+    pub name: Option<String>,
     /// The stage the entities went to.
     pub stage: Uuid,
     /// The effective options.
@@ -996,6 +1061,9 @@ const EVENT_KEYS: [&str; 14] = [
     "stage",
     "unit",
 ];
+
+/// In a record only when the caller gave a name.
+const NAME_KEY: &str = "name";
 
 fn bad_event(r: &'static str) -> ImportError {
     ImportError::BadEvent(r)
@@ -1042,6 +1110,9 @@ impl ImportEvent {
         o.insert("entities".to_string(), CValue::Arr(self.entities.iter().map(|u| s(&u.to_string())).collect()));
         o.insert("format".to_string(), s(self.format.as_str()));
         o.insert("format_named".to_string(), CValue::Bool(self.format_named));
+        if let Some(name) = &self.name {
+            o.insert(NAME_KEY.to_string(), s(name));
+        }
         o.insert("options".to_string(), self.options.clone());
         o.insert("principal".to_string(), s(self.principal.as_str()));
         o.insert("provenance".to_string(), self.provenance.clone());
@@ -1078,7 +1149,8 @@ impl ImportEvent {
     /// Reads a record value strictly (see [`ImportEvent::from_json`]).
     pub fn from_value(v: &CValue) -> Result<ImportEvent, ImportError> {
         let CValue::Obj(o) = v else { return Err(bad_event("must be an object")) };
-        if o.len() != EVENT_KEYS.len() || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str())) {
+        let named = usize::from(o.contains_key(NAME_KEY));
+        if o.len() != EVENT_KEYS.len() + named || o.keys().any(|k| !EVENT_KEYS.contains(&k.as_str()) && k != NAME_KEY) {
             return Err(bad_event("unknown or missing field"));
         }
         let command = CommandId::parse(str_field(o, "command")?).map_err(|_| bad_event("invalid command ID"))?;
@@ -1093,6 +1165,11 @@ impl ImportEvent {
             Some(CValue::Null) => None,
             Some(CValue::Str(s)) => Some(unit_of(s).ok_or(bad_event("invalid unit"))?),
             _ => return Err(bad_event("unit must be a string or null")),
+        };
+        let name = match o.get(NAME_KEY) {
+            None => None,
+            Some(CValue::Str(s)) => Some(element_name(s).ok_or(bad_event("invalid name"))?),
+            Some(_) => return Err(bad_event("name must be a string")),
         };
         let stage = canonical_uuid(str_field(o, "stage")?).ok_or(bad_event("stage"))?;
         let options = match o.get("options") {
@@ -1135,6 +1212,7 @@ impl ImportEvent {
             format,
             format_named,
             unit,
+            name,
             stage,
             options,
             provenance,
@@ -1434,12 +1512,16 @@ pub fn entity_id(namespace: Uuid, source: &Digest, stage: &Uuid, index: u64) -> 
     Ok(fid_project::uuid_v5(&namespace, &bytes))
 }
 
-/// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]).
-pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest) -> CValue {
+/// The provenance marker of an imported element's `meta` (see [`PROVENANCE_META_KEY`]). `file` is the
+/// name of the file, never with its folder, which can name a person or a customer.
+pub fn provenance_meta(evidence: &str, provenance_sha256: &Digest, file: Option<&str>) -> CValue {
     let mut marker = BTreeMap::new();
     marker.insert("claimed".to_string(), CValue::Bool(true));
     marker.insert("evidence".to_string(), CValue::Str(evidence.to_string()));
     marker.insert("provenance_sha256".to_string(), CValue::Str(provenance_sha256.as_str().to_string()));
+    if let Some(file) = file {
+        marker.insert(fid_project::SOURCE_FILE_META_KEY.to_string(), CValue::Str(clean(file)));
+    }
     let mut meta = BTreeMap::new();
     meta.insert(PROVENANCE_META_KEY.to_string(), CValue::Obj(marker));
     CValue::Obj(meta)
@@ -1590,6 +1672,8 @@ fn prepare_with<R: Reader + ?Sized>(
     // 5. Read, under the one budget.
     let inner = CancelRead { inner: &mut file.file, cancel: env.cancel };
     let src = HashingSource::new(BoundedSource::new(inner, budget))?;
+    let known =
+        |ending: &str| env.registry.list(Direction::Import, OriginFilter::Any).iter().any(|d| d.accepts(ending));
     let mut sink = StageSink {
         src,
         blobs: if params.dry_run { None } else { blobs },
@@ -1605,7 +1689,8 @@ fn prepare_with<R: Reader + ?Sized>(
         cancel: env.cancel,
         hooks: env.hooks,
         cancelled: false,
-        file_label: file_label(&params.source),
+        file_label: params.name.clone().unwrap_or_else(|| file_label(name.as_deref().unwrap_or_default(), known)),
+        file_name_bytes: len64(name.as_ref().map_or(0, String::len)),
     };
     // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
     // not the program that has the project open.
@@ -1625,6 +1710,9 @@ fn prepare_with<R: Reader + ?Sized>(
     let StageSink {
         src, blobs, mut entities, sizes, parts, report_only, declared_unit, format_version, declared, ..
     } = sink;
+    if let Some(name) = &params.name {
+        call_it(name, &mut entities, &mut report)?;
+    }
     unique_names(&mut entities, env.tree.elements().map(|e| e.name().as_untrusted_str()))?;
     let dry_run = params.dry_run || report_only;
     let blobs = blobs.filter(|_| !dry_run);
@@ -1678,6 +1766,7 @@ fn prepare_with<R: Reader + ?Sized>(
         format,
         format_named: params.format.is_some(),
         unit: params.unit,
+        name: params.name.clone(),
         stage,
         options,
         provenance: provenance_value,
@@ -1687,6 +1776,9 @@ fn prepare_with<R: Reader + ?Sized>(
         blob_manifest,
         blob_count: len64(payloads.len()),
     };
+    if let Some(e) = event.entities.iter().find_map(|id| env.tree.element(id)) {
+        return Err(ImportError::AlreadyImported { id: e.id(), name: e.name().as_untrusted_str().to_string() });
+    }
     // Every committed record must read back: check it now, on the bytes the journal keeps.
     let json = event.to_json()?;
     finished(env, budget.charge_alloc(len64(json.len()).saturating_mul(4), Position::byte(digest.bytes())))?;
@@ -1695,7 +1787,7 @@ fn prepare_with<R: Reader + ?Sized>(
         _ => return Err(ImportError::Internal("the record does not read back")),
     }
     drop(json);
-    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256);
+    let meta = provenance_meta(provenance.evidence().as_str(), &provenance_sha256, name.as_deref());
     let mut events = entity_events(&env.tree.root(), &stage, &event.entities, &entities, &meta)?;
     drop(entities);
     events.push(event.tree_event());
@@ -1752,6 +1844,7 @@ pub fn replay_import<R: Reader + ?Sized>(
     let mut params = ImportParams::new(&handle.to_string());
     params.format = if event.format_named { Some(event.format.clone()) } else { None };
     params.unit = event.unit;
+    params.name = event.name.clone();
     params.stage = Some(event.stage.to_string());
     params.options = event.options.clone();
     let auth = Authority { record_as: event.principal, commit: env.principal_commit };
@@ -1957,11 +2050,18 @@ mod tests {
 
     #[test]
     fn the_name_of_a_file_is_an_element_name() {
-        assert_eq!(file_label("root://in/a/part 1.stl"), "part 1.stl");
-        assert_eq!(file_label("/home/me/Gehäuse.ply"), "Gehäuse.ply");
+        let file_label = |name: &str| file_label(name, |ending| ["stl", "ply"].contains(&ending));
+        assert_eq!(file_label("part 1.stl"), "part 1");
+        assert_eq!(file_label("Gehäuse.PLY"), "Gehäuse");
+        // Only the ending of a format goes, and only one.
+        assert_eq!(file_label("part.v2.stl"), "part.v2");
+        assert_eq!(file_label("part.v2"), "part.v2");
+        assert_eq!(file_label(".stl"), ".stl");
+        assert_eq!(file_label(" .stl"), "");
         // A control character, a direction override, and an accent that is not composed.
-        assert_eq!(file_label("root://in/a\u{7}b\u{202e}c.stl"), "abc.stl");
-        assert_eq!(file_label("root://in/e\u{301}.stl"), "e.stl");
+        assert_eq!(file_label("a\u{7}b\u{202e}c.stl"), "abc");
+        assert_eq!(file_label("Geha\u{308}use.stl"), "Gehäuse");
+        assert_eq!(file_label("a\u{200d}\u{308}.stl"), "ä");
         let long = file_label(&"x".repeat(5000));
         assert_eq!(long.len(), MAX_LABEL_CHARS);
         assert!(ElementName::new(&format!("{long} {MAX_IMPORT_ENTITIES}")).is_ok());

@@ -891,6 +891,7 @@ fn every_record_is_readable_at_its_bounds() {
         format: FormatId::new("fid-test-points").unwrap(),
         format_named: true,
         unit: Some(LengthUnit::Mm),
+        name: Some("\u{1f529}".repeat(232)),
         stage: id,
         options,
         provenance: p,
@@ -1027,8 +1028,51 @@ fn double_import_is_refused() {
     let err = cmd
         .prepare(&env(&reg, &roots, &t, Principal::Agent), &ImportParams::new("root://in/ok.ftp"), None)
         .unwrap_err();
-    assert_eq!(err.bus_code(), ("conflict", "id_collision"));
+    assert_eq!((err.code(), err.bus_code()), ("id_collision", ("conflict", "id_collision")));
+    // It names the element that is there, also after somebody has called it otherwise.
+    let there = p.event().entities[0];
+    let name = t.element(&there).unwrap().name().as_untrusted_str().to_string();
+    let said = err.to_string();
+    for part in [format!("\"{name}\""), there.to_string(), "undo that import".into(), "another stage".into()] {
+        assert!(said.contains(&part), "{part}: {said}");
+    }
     assert_eq!(digest(&t), before);
+}
+
+/// The name that the caller gives is that of the one new element. In an import of several it is for those
+/// without a name of their own, and the report says so. The record keeps it, so that a replay gives it again.
+#[test]
+fn the_caller_can_name_the_element() {
+    let tmp = Tmp::new("named");
+    let (reg, roots, tree) = (registry(), tmp.roots(), project());
+    let cmd = generic(test_points(), test_mesh());
+    let environment = env(&reg, &roots, &tree, Principal::Agent);
+    let mut params = ImportParams::new("root://in/ok.ftp");
+    let plain = cmd.prepare(&environment, &params, None).unwrap();
+    assert!(!obj(&plain.event().to_value()).contains_key("name"));
+    params.name = Some("Gehäuse links".into());
+    let named = cmd.prepare(&environment, &params, None).unwrap();
+    assert_eq!(named.event().entities, plain.event().entities);
+    let created = |p: &fid_io_reg::env::import::PreparedImport| {
+        let mut t = tree.clone();
+        p.commit(&mut t).unwrap();
+        p.event().entities.iter().map(|id| t.element(id).unwrap().clone()).collect::<Vec<_>>()
+    };
+    let one = created(&named);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].name().as_untrusted_str(), "Gehäuse links");
+    assert_eq!(st(obj(get(obj(one[0].meta()), PROVENANCE_META_KEY)), "source_file"), "ok.ftp");
+    let json = named.event().to_json().unwrap();
+    let back = ImportEvent::from_json(&json).unwrap();
+    assert_eq!((back.name.as_deref(), &back), (Some("Gehäuse links"), named.event()));
+    assert_eq!(cmd.replay(&environment, &back, named.events()).unwrap(), ReplayOutcome::Identical);
+    assert_eq!(cmd.replay(&environment, plain.event(), plain.events()).unwrap(), ReplayOutcome::Identical);
+    params.source = "root://in/names.ftp".into();
+    let several = cmd.prepare(&environment, &params, None).unwrap();
+    let kept = created(&several).iter().filter(|e| !e.name().as_untrusted_str().starts_with("Gehäuse links")).count();
+    let said: Vec<_> = several.report().warnings().iter().filter(|w| w.code.as_str() == "name_not_for_all").collect();
+    assert_eq!(said.len(), 1);
+    assert!(said[0].detail.text().as_display().to_string().starts_with(&format!("{kept} of the 8 ")), "{said:?}");
 }
 
 /// Params and records are read strictly.
@@ -1040,6 +1084,11 @@ fn params_and_records_are_strict() {
         r#"{"source":"root://in/a.ftp","x":1}"#,
         r#"{"source":"root://in/a.ftp","unit":"furlong"}"#,
         r#"{"source":"root://in/a.ftp","stage":""}"#,
+        r#"{"source":"root://in/a.ftp","name":""}"#,
+        r#"{"source":"root://in/a.ftp","name":7}"#,
+        r#"{"source":"root://in/a.ftp","name":" a"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0007"}"#,
+        r#"{"source":"root://in/a.ftp","name":"a\u0308"}"#,
     ] {
         assert_eq!(ImportParams::from_json(bad.as_bytes(), true).unwrap_err().code(), "bad_params", "{bad}");
     }

@@ -502,7 +502,12 @@ impl Reader for E57Reader {
             let named = scan.name.as_ref().map(|n| n.raw()).filter(|n| !n.is_empty());
             let entity = Entity {
                 place: Some(index as u64),
-                name: UntrustedText::new(&named.map_or_else(|| unnamed(sink.file_label(), index), str::to_string)),
+                name: UntrustedText::new(&match named {
+                    Some(name) => name.to_string(),
+                    // The only scan is called what the file is called.
+                    None if xml.scans().len() == 1 => String::new(),
+                    None => unnamed(sink.file_label(), index),
+                }),
                 labels: None,
                 meta: CloudMeta {
                     pose,

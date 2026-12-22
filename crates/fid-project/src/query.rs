@@ -180,6 +180,7 @@ pub fn list_elements_tree(tree: &Tree, head: Digest, params: &CValue) -> Result<
             state_str,
             &stage_str,
             elem.visible(),
+            source_file(elem.meta()),
         ));
     }
 
@@ -352,7 +353,8 @@ pub fn list_elements(
             _ => "",
         };
         let visible = matches!(body.get("visible"), Some(CValue::Bool(true)));
-        elements.push(element_summary_value(id_str, kind, parent_str, name_str, state_str, &stage_str, visible));
+        let file = body.get("meta").and_then(source_file);
+        elements.push(element_summary_value(id_str, kind, parent_str, name_str, state_str, &stage_str, visible, file));
     }
 
     let next = match next_offset {
@@ -486,10 +488,35 @@ fn extract_tags(meta: &CValue) -> Vec<CValue> {
     out
 }
 
+/// The member of an imported element's `provenance` in its `meta` that names its file, without the folder.
+pub const SOURCE_FILE_META_KEY: &str = "source_file";
+
+/// The name of the file that an element was imported from, when its import kept it.
+fn source_file(meta: &CValue) -> Option<&str> {
+    let CValue::Obj(meta) = meta else { return None };
+    let Some(CValue::Obj(marker)) = meta.get("provenance") else { return None };
+    match marker.get(SOURCE_FILE_META_KEY) {
+        Some(CValue::Str(file)) if !file.is_empty() => Some(file),
+        _ => None,
+    }
+}
+
+/// `value` with the file that the element was imported from, when that is known.
+fn with_source_file(value: CValue, file: Option<&str>) -> CValue {
+    match (value, file) {
+        (CValue::Obj(mut o), Some(file)) => {
+            o.insert(SOURCE_FILE_META_KEY.to_owned(), untrusted_text(file));
+            CValue::Obj(o)
+        }
+        (value, _) => value,
+    }
+}
+
 fn untrusted_text(s: &str) -> CValue {
     obj([("text", CValue::Str(s.to_owned())), ("untrusted", CValue::Bool(true))])
 }
 
+#[allow(clippy::too_many_arguments)]
 fn element_summary_value(
     id: &str,
     type_id: &str,
@@ -498,8 +525,9 @@ fn element_summary_value(
     state: &str,
     stage: &str,
     visible: bool,
+    file: Option<&str>,
 ) -> CValue {
-    obj([
+    let value = obj([
         ("id", CValue::Str(id.to_owned())),
         ("name", untrusted_text(name)),
         ("parent", CValue::Str(parent.to_owned())),
@@ -507,7 +535,8 @@ fn element_summary_value(
         ("state", CValue::Str(state.to_owned())),
         ("type", CValue::Str(type_id.to_owned())),
         ("visible", CValue::Bool(visible)),
-    ])
+    ]);
+    with_source_file(value, file)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -522,7 +551,8 @@ fn element_detail_value(
     tags: Vec<CValue>,
     metadata: CValue,
 ) -> CValue {
-    obj([
+    let file = source_file(&metadata).map(str::to_owned);
+    let value = obj([
         ("group_path", CValue::Arr(group_path)),
         ("id", CValue::Str(id.to_owned())),
         ("metadata", obj([("untrusted", CValue::Bool(true)), ("value", metadata)])),
@@ -532,7 +562,8 @@ fn element_detail_value(
         ("tags", CValue::Arr(tags)),
         ("type", CValue::Str(type_id.to_owned())),
         ("visible", CValue::Bool(visible)),
-    ])
+    ]);
+    with_source_file(value, file.as_deref())
 }
 
 fn parse_describe_id(params: &CValue) -> Result<Uuid, TreeError> {
