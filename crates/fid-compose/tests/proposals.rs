@@ -269,6 +269,8 @@ fn the_inbox_shows_ordinary_elements_also_on_an_empty_main() {
         assert_eq!(added.len(), 1, "{shown:?}");
         let CValue::Arr(commands) = &o["commands"] else { panic!() };
         assert_eq!(commands.len(), 1, "{shown:?}");
+        let zero = text_at(&shown, &["visual", "target_head"]).unwrap() == fid_types::Digest::TOMBSTONE.as_str();
+        assert_eq!(zero, !with_main, "{shown:?}");
     }
 }
 
