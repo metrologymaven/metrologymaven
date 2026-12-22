@@ -94,7 +94,8 @@ impl Inputs {
     /// is the kernel of this program with what its build says of it, which counts as not released (D-108).
     /// Reference data and self-tests do not use this one.
     pub(crate) fn model_kernel(&self) -> (&(dyn RunningKernel + Sync), &dyn ReleaseManifestSource) {
-        if self.kernel.is_none() && self.release_manifest.is_none() {
+        let given = self.kernel.is_some() || self.release_manifest.is_some();
+        if !given && crate::unreleased::is_unreleased(&OwnKernel) {
             (&crate::unreleased::Own, &crate::unreleased::Own)
         } else {
             (self.running_kernel(), self.manifest_source())

@@ -10,6 +10,12 @@
 //! any kernel source changes the digest of every algorithm. That is stricter, and the manifest says so in its
 //! name.
 //!
+//! **It is not the core digest of a release (D-090),** and the two never exist in one program: a build outside a
+//! release has no core digest, and a release does not use this ([`is_unreleased`]).
+//!
+//! **What it does not notice:** a source that changes between the run of `build.rs` and that of the compiler,
+//! and the settings of the compiler beyond version, target and optimisation level.
+//!
 //! This manifest is in no release and is not written anywhere. What a release records and this does not know
 //! (reference data, self-tests, the replay runtime) is the digest of a text that says so.
 
@@ -19,11 +25,19 @@ use fid_kci::{
     parse_card, AlgorithmId, AlgorithmTable, CardRegistry, KernelCall, KernelError, KernelManifest, KernelResult,
 };
 use fid_types::Digest;
-use fid_unc::model_store::{ReleaseManifestSource, RunningKernel};
+use fid_unc::model_store::{running_core_digest, ReleaseManifestSource, RunningKernel, StoreError};
 use std::sync::OnceLock;
 
 /// Name of the manifest: not a release, and one digest of all kernel sources for each algorithm.
 pub const NAME: &str = "fid-kernel-unreleased-one-source-digest";
+
+/// Whether `kernel`, the one built into this program, has no core digest of a release. That digest is the constant
+/// of D-090, which only a release has, and the kernel answers with it itself. So there is one source for the
+/// question, and a program built for a release never gets the manifest below: without the manifest of its
+/// release it refuses. An answer that cannot be read is no reason to calculate either.
+pub(crate) fn is_unreleased(kernel: &dyn RunningKernel) -> bool {
+    matches!(running_core_digest(kernel), Err(StoreError::KernelManifestUnset))
+}
 
 /// The kernel of this program with the manifest of its build.
 pub(crate) struct Own;
@@ -96,5 +110,27 @@ impl ReleaseManifestSource for Own {
 
     fn unreleased(&self) -> bool {
         true
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_unc::model_store::bind_release_manifest;
+
+    #[test]
+    fn a_build_for_a_release_is_never_taken_for_an_unreleased_one() {
+        let table = || fid_kernel::table().unwrap();
+        // As long as the constant of D-090 is empty, this program is not released.
+        assert!(is_unreleased(&table()));
+        assert!(!is_unreleased(&table().with_manifest_core_digest(Digest::from_bytes([7; 32]))));
+        let made = bind_release_manifest(&Own, &Own).unwrap();
+        assert!(made.is_unreleased());
+        assert_eq!(made.manifest().core().name, NAME);
+        assert_eq!(made.manifest().core().algorithms.len(), table().ids().len());
+        // The digests of the build are not those of something else.
+        let core = made.manifest().core();
+        assert!(core.source_tree_digest != core.lockfile_digest && core.source_tree_digest != core.toolchain_digest);
     }
 }
