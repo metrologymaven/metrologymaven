@@ -134,21 +134,44 @@ pub(super) fn strays(points: &[Point]) -> bool {
     points.len() >= 1000 && all > 3. * most
 }
 
-/// Whether a triangle and a rectangle (left, top, width, height) in the picture have a place in common: no
+/// What is left of a flat convex shape on the side of every plane that its normal points to. A plane is its
+/// normal and its offset along it.
+pub(super) fn cut(shape: &[Point], planes: &[(Point, f64)]) -> Vec<Point> {
+    let mut left = shape.to_vec();
+    for (normal, offset) in planes {
+        let height: Vec<f64> = left.iter().map(|p| dot(*p, *normal) - offset).collect();
+        let mut out = Vec::with_capacity(left.len() + 1);
+        for (i, (a, ha)) in left.iter().zip(&height).enumerate() {
+            let next = (i + 1) % left.len();
+            let (Some(b), Some(hb)) = (left.get(next), height.get(next)) else { continue };
+            if *ha >= 0. {
+                out.push(*a);
+            }
+            if (*ha >= 0.) != (*hb >= 0.) {
+                let t = ha / (ha - hb);
+                out.push(std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t));
+            }
+        }
+        left = out;
+    }
+    left
+}
+
+/// Whether a convex shape and a rectangle (left, top, width, height) in the picture have a place in common: no
 /// side of either has them on different sides.
-pub(super) fn meets([x, y, w, h]: [f64; 4], t: [[f64; 2]; 3]) -> bool {
+pub(super) fn meets([x, y, w, h]: [f64; 4], shape: &[[f64; 2]]) -> bool {
     let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
     let apart = |[u, v]: [f64; 2]| {
         let range = |all: &[[f64; 2]]| {
             let along = all.iter().map(|p| p[0] * u + p[1] * v);
             along.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), s| (a.min(s), b.max(s)))
         };
-        let ((a, b), (c, d)) = (range(&corners), range(&t));
+        let ((a, b), (c, d)) = (range(&corners), range(shape));
         b <= c || d <= a
     };
-    let across = |i: usize| [t[i][1] - t[(i + 1) % 3][1], t[(i + 1) % 3][0] - t[i][0]];
+    let across = shape.iter().zip(shape.iter().cycle().skip(1)).map(|(a, b)| [a[1] - b[1], b[0] - a[0]]);
     // A side without a length separates nothing.
-    let sides = (0..3).map(across).filter(|a| *a != [0.; 2]);
+    let sides = across.filter(|a| *a != [0.; 2]);
     ![[1., 0.], [0., 1.]].into_iter().chain(sides).any(apart)
 }
 
@@ -437,11 +460,11 @@ mod tests {
             [[25., 25.], [80., 80.], [80., 90.]],
             [[0., 15.], [50., 15.], [50., 16.]],
         ] {
-            assert!(meets(panel, t), "{t:?}");
+            assert!(meets(panel, &t), "{t:?}");
         }
         // Beside it, and past a corner although the boxes around both overlap.
         for t in [[[40., 0.], [50., 0.], [50., 90.]], [[28., 50.], [50., 28.], [50., 50.]]] {
-            assert!(!meets(panel, t), "{t:?}");
+            assert!(!meets(panel, &t), "{t:?}");
         }
     }
 

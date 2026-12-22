@@ -73,6 +73,26 @@ pub struct Legend {
     pub remarks: Vec<String>,
 }
 
+/// Points that a comparison did not judge, because the nominal is further away than it looked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Unjudged {
+    pub count: u64,
+    /// How far the furthest is from the nominal, and how far was looked, in metres.
+    pub farthest_m: f64,
+    pub radius_m: f64,
+}
+impl Unjudged {
+    /// To be drawn as what is doubtful: a missing area can be the worst one.
+    pub fn note(&self, unit: LengthUnit) -> Result<String, Error> {
+        let ((radius, shown), (farthest, _)) = (length(self.radius_m, unit)?, length(self.farthest_m, unit)?);
+        let (points, unit) = (if self.count == 1 { "point" } else { "points" }, shown.symbol());
+        Ok(format!(
+            "{} {points} further than {radius} {unit} from the nominal, up to {farthest} {unit}, not judged",
+            grouped(self.count)
+        ))
+    }
+}
+
 /// How many samples a reader has to look for, and how far the furthest is from nominal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Facts {
@@ -88,6 +108,8 @@ pub struct Facts {
     pub largest: Option<f64>,
     /// Whether triangles stand for samples.
     pub surface: bool,
+    /// Of those without a value the ones that the comparison did not judge.
+    pub unjudged: Option<Unjudged>,
 }
 impl Facts {
     pub fn of(samples: &[Shade], limits: Limits, surface: bool) -> Self {
@@ -101,6 +123,7 @@ impl Facts {
             no_data: count(Class::NoData),
             largest: values.max_by(f64::total_cmp),
             surface,
+            unjudged: None,
         }
     }
     /// For a manifest.
@@ -112,15 +135,31 @@ impl Facts {
             ("no_data".into(), V::Str(self.no_data.to_string())),
             ("largest_m".into(), self.largest.map_or(V::Null, |n| V::Num(n + 0.))),
             ("triangles_show_worst_corner".into(), V::Bool(self.surface)),
+            (
+                "not_judged".into(),
+                self.unjudged.map_or(V::Null, |u| {
+                    V::Obj(BTreeMap::from([
+                        ("count".into(), V::Str(u.count.to_string())),
+                        ("largest_distance_m".into(), V::Num(u.farthest_m)),
+                        ("search_radius_m".into(), V::Num(u.radius_m)),
+                    ]))
+                }),
+            ),
         ]))
     }
     /// The counts and the largest distance, a text of the kernel's formatter in the display unit.
     fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
+        // What was not judged is not counted among the good ones.
+        let judged = self.total.saturating_sub(self.no_data);
+        let judged = |n: u64| match self.unjudged {
+            Some(_) => format!("{} of {} judged points", grouped(n), grouped(judged)),
+            None => of(n),
+        };
         let mut out = vec![match self.outside {
             // The colours decide nothing about the part, and the count does not either.
-            Some(n) => format!("Beyond the limits: {}, no decision", of(n)),
-            None => format!("{} beyond the scale", of(self.beyond)),
+            Some(n) => format!("Beyond the limits: {}, no decision", judged(n)),
+            None => format!("{} beyond the scale", judged(self.beyond)),
         }];
         if no_data && self.no_data > 0 {
             out.push(format!("{} without a value", of(self.no_data)));
@@ -128,7 +167,8 @@ impl Facts {
         out.push(match self.largest {
             Some(metres) => {
                 let (text, unit) = length(metres, unit)?;
-                format!("Largest deviation {text} {}", unit.symbol())
+                let judged = if self.unjudged.is_some() { "judged " } else { "" };
+                format!("Largest {judged}deviation {text} {}", unit.symbol())
             }
             None => "No point has a value".to_owned(),
         });

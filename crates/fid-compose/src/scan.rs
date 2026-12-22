@@ -26,6 +26,7 @@ use fid_io_reg::env::{
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
+use fid_overlay::legend::Unjudged;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
@@ -94,6 +95,8 @@ pub struct Snapshot {
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
     /// The mapped fields in the order in which their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
+    /// The points that a comparison did not judge because they are too far away, by its field.
+    pub unjudged: BTreeMap<Uuid, Unjudged>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
 }
@@ -167,6 +170,7 @@ impl Host {
             project: state.project,
             color_maps: state.maps,
             map_order: state.map_order,
+            unjudged: state.unjudged,
             chunks: state.chunks.versions,
         })
     }
@@ -184,6 +188,7 @@ impl Host {
             chunks: Clouds::default(),
             maps: BTreeMap::new(),
             map_order: Vec::new(),
+            unjudged: BTreeMap::new(),
             poses: BTreeMap::new(),
         };
         state.restore(view)?;
@@ -312,6 +317,7 @@ struct Projection<'a> {
     chunks: Clouds,
     maps: BTreeMap<Uuid, ColorMapSpec>,
     map_order: Vec<Uuid>,
+    unjudged: BTreeMap<Uuid, Unjudged>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
 }
@@ -501,6 +507,19 @@ impl Projection<'_> {
         Ok(())
     }
 
+    /// The report of a comparison says how many points it left out as too far away; the field does not.
+    fn keep_unjudged(&mut self, body: &V, result: &V) {
+        let number = |v: Option<&V>| if let Some(V::Num(n)) = v { Some(*n) } else { None };
+        let Some(far) = member(result, "report").and_then(|r| member(r, "not_judged")) else { return };
+        let radius = number(member(body, "params").and_then(|p| member(p, "max_distance")));
+        let (count, farthest) = (number(member(far, "count")), number(member(far, "largest_distance")));
+        let (Some(count), Some(farthest_m), Some(radius_m)) = (count, farthest, radius) else { return };
+        let Some(V::Arr(rows)) = member(result, "outputs") else { return };
+        for field in rows.iter().filter_map(|r| id(r, "element").ok()) {
+            self.unjudged.insert(field, Unjudged { count: count as u64, farthest_m, radius_m });
+        }
+    }
+
     fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
         for (_, event) in view.project_events() {
             let body = event.body();
@@ -522,6 +541,7 @@ impl Projection<'_> {
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
             same_result(body, &result)?;
+            self.keep_unjudged(body, &result);
         }
         // At the end, because an event before the deletion may use what it deleted.
         for (_, event) in view.project_events() {
@@ -926,6 +946,7 @@ impl Command {
                 chunks: Clouds::default(),
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
+                unjudged: BTreeMap::new(),
                 poses: BTreeMap::new(),
             }
         } else {

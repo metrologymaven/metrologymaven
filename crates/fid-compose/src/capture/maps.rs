@@ -10,6 +10,7 @@ use fid_overlay::{
     legend::Facts,
 };
 use fid_project::Uuid;
+use fid_scan_cmd::{trace, Project};
 use fid_types::Digest;
 
 /// `field` is what `map` colours on `element`; `shading` is what the picture was painted from.
@@ -19,6 +20,7 @@ pub(super) fn record(
     map: &ColorMapSpec,
     shading: &Shading,
     facts: &Facts,
+    project: &Project,
 ) -> Option<V> {
     let hex = |[r, g, b]: [u8; 3]| text(&format!("#{r:02x}{g:02x}{b:02x}"));
     let number = |n: Option<f64>| n.map_or(V::Null, |n| V::Num(n + 0.));
@@ -42,5 +44,14 @@ pub(super) fn record(
         ("bands", V::Arr(shading.key.iter().map(band).collect())),
         ("no_data_colours", V::Arr(NO_DATA_COLOURS.map(hex).to_vec())),
         ("facts", facts.to_value()),
+        ("data", data(field, project)),
     ]))
+}
+
+/// Where the scan and the nominal come from: `origins`, and `history_not_known` where nobody knows it.
+fn data(field: &Uuid, project: &Project) -> V {
+    let made = project.journal.iter().rev().find(|e| e.outputs.iter().any(|(id, _)| id == field));
+    let inputs = made.into_iter().flat_map(|e| &e.inputs);
+    let traces: Vec<_> = inputs.map(|(id, _)| (*id, project.trace(*id))).collect();
+    V::Obj(trace::origins(&traces).into_iter().collect())
 }

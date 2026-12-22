@@ -61,7 +61,7 @@ use fid_scan_cmd::Element;
 use fid_store::settings::FileStore;
 use fid_types::{CommandId, Digest};
 use fid_view::{
-    draw::{Point, Scene},
+    draw::{dot, sub, unit, Point, Scene},
     named::Store,
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, ViewState},
@@ -249,21 +249,34 @@ impl Subject {
         let one = self.scene.meshes.iter().map(|m| m.triangles.len()).sum::<usize>()
             + self.scene.points.iter().map(|(_, all)| all.len()).sum::<usize>();
         let every = (views.len().saturating_mul(one) / MOST).max(1);
+        if every > 1 {
+            let (looked, all) = (views.len().div_ceil(every), views.len());
+            let said = format!("checked {looked} of {all} frames");
+            self.about.insert("covered_by_text".into(), text(&said));
+        }
         for view in views.iter().step_by(every) {
             let panel = match (&self.legend, &self.notes) {
                 (Some((legend, pen)), _) => legend::Layout::new(legend, pen, view)?.rect(view),
                 (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.rect(view),
                 _ => return Ok(()),
             };
-            let at = |p: Point| project(view, p);
-            let covers = |t: [Point; 3]| match t.map(at) {
-                [Some(a), Some(b), Some(c)] => framing::meets(panel, [a, b, c]),
-                _ => false,
+            // What is behind the near plane or cut away is not drawn, however large the triangle is.
+            let c = &view.camera;
+            let ahead = unit(sub(c.target_m, c.eye_m));
+            let near = (ahead, dot(c.eye_m, ahead) + c.near_m);
+            let planes: Vec<_> = view.clips.iter().map(|c| (c.normal, c.offset_m)).chain([near]).collect();
+            let covers = |shape: &[Point]| {
+                let kept = framing::cut(shape, &planes);
+                let at: Vec<_> = kept.iter().filter_map(|p| project(view, *p)).collect();
+                !at.is_empty() && framing::meets(panel, &at)
             };
             let mut triangles = self.scene.meshes.iter().flat_map(|m| m.triangles.iter().filter_map(|t| m.triangle(t)));
             let mut points = self.scene.points.iter().flat_map(|(_, all)| all);
-            if triangles.any(|t| covers(t.map(|v| v.position))) || points.any(|p| covers([p.position; 3])) {
-                self.hint("the legend covers a part of what is shown; a view that begins with fit: leaves room for it");
+            if triangles.any(|t| covers(&t.map(|v| v.position))) || points.any(|p| covers(&[p.position])) {
+                let panel = if self.legend.is_some() { "the legend covers" } else { "the notes cover" };
+                self.hint(&format!(
+                    "{panel} a part of what is shown; a view that begins with fit: leaves room for the text"
+                ));
                 return Ok(());
             }
         }
@@ -405,7 +418,12 @@ fn field_subject(
     let samples = samples.map(|((&at, &value), &status)| Ok::<_, Refusal>((at, value, status)));
     let samples = legend::samples(samples, shape.triangles.iter().flatten().copied())?;
     let mut legend = Legend::new(map, &binned, &shading, field.digest(), samples, surface)?;
-    let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts);
+    legend.facts.unjudged = state.unjudged.get(&id).copied();
+    let shown = maps::record([actual, &id], field.digest(), map, &shading, &legend.facts, &state.project);
+    let mut said = placed.notes;
+    if let Some(far) = legend.facts.unjudged {
+        said.push(far.note(input.display_unit)?);
+    }
     let target = Target::new(shape.element()?, false).map_err(|_| refuse("InvalidGeometry"))?;
     let targets = BTreeMap::from([(*actual, target)]);
     let colours = BTreeMap::from([(*actual, shading.samples)]);
@@ -427,13 +445,13 @@ fn field_subject(
     let labels = labels.transpose()?;
     let mut notes = None;
     let legend = if with_legend {
-        legend.notes = placed.notes;
+        legend.notes = said;
         about.insert("legend".into(), legend.to_value());
         about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         Some((legend, Pen::new()?))
     } else {
         notes = Some(Notes {
-            said: placed.notes,
+            said,
             facts: legend::fact_lines(&[(String::new(), legend.facts, input.display_unit)])?,
             pen: Pen::new()?,
         });
@@ -597,7 +615,7 @@ impl Shared {
         let mut notes = None;
         if let (Some(host), true) = (&self.scan, mapped) {
             let snapshot = host.snapshot(state, ctx.cancel())?;
-            let (said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
+            let (mut said, records) = placed::of_all(&snapshot, &coloured, &self.poses, state, ctx)?;
             about.insert("alignments".to_owned(), records);
             let (mut facts, mut maps) = (Vec::new(), Vec::new());
             for (id, shades) in colours.iter().filter(shown) {
@@ -606,8 +624,9 @@ impl Shared {
                 // Of several fields of one element the one whose map was set last is shown.
                 let field = snapshot.map_order.iter().rfind(of).ok_or_else(|| missing("unknown_color_map"))?;
                 let (map, digest, shading) = shaded(&snapshot, field, &|| ctx.cancel().is_cancelled())?;
-                let counted = Facts::of(shades, shading.limits, surface);
-                let shown = maps::record([id, field], digest, map, &shading, &counted);
+                let mut counted = Facts::of(shades, shading.limits, surface);
+                counted.unjudged = snapshot.unjudged.get(field).copied();
+                let shown = maps::record([id, field], digest, map, &shading, &counted, &snapshot.project);
                 maps.push(shown.ok_or_else(|| missing("unknown_color_map"))?);
                 facts.push((id, name_of(id, state), counted, map.input().display_unit));
             }
@@ -615,7 +634,13 @@ impl Shared {
             let pen = Pen::new().map_err(Refusal::from)?;
             let names = told_apart(facts.iter().map(|(id, name, ..)| (**id, written(name, &pen, **id))).collect());
             let named = names.into_iter().zip(facts).map(|(name, (_, _, facts, unit))| (name, facts, unit));
-            let facts = legend::fact_lines(&named.collect::<Vec<_>>()).map_err(Refusal::from)?;
+            let named: Vec<_> = named.collect();
+            for (name, facts, unit) in &named {
+                let Some(far) = facts.unjudged else { continue };
+                let note = far.note(*unit).map_err(Refusal::from)?;
+                said.push(if named.len() > 1 { format!("{name}: {note}") } else { note });
+            }
+            let facts = legend::fact_lines(&named).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen });
         }
         Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped, hints: Vec::new(), labels: None })
@@ -1134,7 +1159,13 @@ mod tests {
         maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
         let map = maps.get(&field.to_string()).unwrap().clone();
         (
-            Snapshot { project, color_maps: [(field, map)].into(), map_order: vec![field], chunks: BTreeMap::new() },
+            Snapshot {
+                project,
+                color_maps: [(field, map)].into(),
+                map_order: vec![field],
+                unjudged: BTreeMap::new(),
+                chunks: BTreeMap::new(),
+            },
             field,
         )
     }
@@ -1170,6 +1201,29 @@ mod tests {
         assert_eq!(names[5], "Scan 1 [00000006]", "two spaces look like one");
         let same_end = told_apart(vec![(id(1), "A".into()), (id((1 << 40) + 1), "A".into())]);
         assert_ne!(same_end[0], same_end[1]);
+    }
+
+    /// Large triangles that begin behind the camera are seen all the same, and what is cut away is not.
+    #[test]
+    fn a_covered_part_is_noticed_however_large_its_triangles_are() {
+        let at = |i: usize, j: usize| [-1.5 + i as f64, -8. + 4. * j as f64, 0.];
+        let points: Vec<Point> = (0..12).map(|k| at(k % 4, k / 4)).collect();
+        let cells = [0, 1, 2, 4, 5, 6];
+        let faces: Vec<[u64; 3]> = cells.iter().flat_map(|a| [[*a, a + 1, a + 5], [*a, a + 5, a + 4]]).collect();
+        let (state, field) = compared_with(3, &points, &faces);
+        let view = default_view_state(1600, 900);
+        let hints = |view: &ViewState| {
+            let placed = Placed { pose: Rigid::IDENTITY, notes: vec![], record: V::Null };
+            let mut subject = field_subject(field, true, false, &state, placed, &|| false).unwrap();
+            subject.look_behind_panel(std::slice::from_ref(view)).unwrap();
+            subject.hints.len()
+        };
+        let behind = |p: &Point| dot(sub(*p, view.camera.eye_m), sub(view.camera.target_m, view.camera.eye_m)) <= 0.;
+        assert!(points.iter().any(behind) && !points.iter().all(behind));
+        assert_eq!(hints(&view), 1);
+        let mut empty = view.clone();
+        empty.clips = vec![fid_view::state::ClipPlane { id: 1, normal: [0., 0., 1.], offset_m: 0.001 }];
+        assert_eq!(hints(&empty), 0);
     }
 
     /// A plate of 1000 by 600 by 1 mm whose upper face is 0.4 mm too high from x = 600 mm on, against the
@@ -1214,7 +1268,16 @@ mod tests {
         let map = include_str!("../../../fixtures/viz/devfield-10k/cmap-5bin.json");
         maps.set_colormap_json(&field.to_string(), map.as_bytes()).unwrap();
         let color_maps = [(field, maps.get(&field.to_string()).unwrap().clone())].into();
-        (Snapshot { project, color_maps, map_order: vec![field], chunks: BTreeMap::new() }, field)
+        (
+            Snapshot {
+                project,
+                color_maps,
+                map_order: vec![field],
+                unjudged: BTreeMap::new(),
+                chunks: BTreeMap::new(),
+            },
+            field,
+        )
     }
 
     /// The lower label is behind a wall of 1 mm on a part of 1 m, in both projections. The points of a cloud

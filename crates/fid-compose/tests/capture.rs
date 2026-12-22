@@ -782,6 +782,50 @@ fn what_is_doubtful_about_an_alignment_is_said() {
     assert_eq!(said(&in_frame), ["alignment no longer usable"]);
     std::fs::remove_dir_all(base).unwrap();
 }
+/// A step of 0.4 mm on a sheet, looked for within 0.2 mm: the worst points have no value, and the picture, the
+/// film, the answer and the manifest say so, with a legend and without.
+#[test]
+#[ignore = "draws: needs a Vulkan adapter, run with --ignored"]
+fn points_that_were_not_judged_are_told_of() {
+    let base = temp_dir("capture-unjudged");
+    let dir = new_project(&base);
+    std::fs::create_dir(base.join("in")).unwrap();
+    corner(&base.join("in/nominal.3mf"), 5, |_, _| 0., [0.; 3]);
+    corner(&base.join("in/scan.3mf"), 21, |x, _| if x > 0.0301 { 0.0004 } else { 0. }, [0.; 3]);
+    let (nominal, scan) = (import(&base, "nominal.3mf"), import(&base, "scan.3mf"));
+    let field = field_in(&base, (&scan, &nominal), "none", 0.0002).0;
+    let far = "105 points further than 0.2000 mm from the nominal, up to 0.4000 mm, not judged".to_owned();
+    assert!(notes(&base, &[("field", text(&field))]).contains(&far));
+    assert!(notes(&base, &[]).contains(&far));
+    for (field, legend) in [(Some(field.as_str()), true), (Some(field.as_str()), false), (None, false)] {
+        let e = send(&mut files(&base), SHOT, picture(field, legend));
+        assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
+        let result = e.result.unwrap();
+        assert!(words(find(&result, "notes").unwrap()).contains(&far));
+        let of = |key: &str| object(&dir, &text_at(&result, &[key]).unwrap());
+        let m = fid_canon::parse(&of("manifest_digest")).unwrap();
+        // What is drawn is in the legend or beside it.
+        let V::Obj(o) = &m else { panic!() };
+        let drawn = if legend { &o["legend"] } else { &m };
+        assert!(words(find(drawn, "notes").unwrap()).contains(&far), "{m:?}");
+        if !legend {
+            let facts = words(find(&m, "facts").unwrap());
+            assert!(facts.iter().any(|f| f.starts_with("Largest judged deviation 0.0000")), "{facts:?}");
+            assert!(facts.contains(&"0 of 546 judged points beyond the scale".to_owned()), "{facts:?}");
+        }
+        let far = find(
+            find(&m, "maps").and_then(|m| if let V::Arr(a) = m { a.first() } else { None }).unwrap(),
+            "not_judged",
+        );
+        assert_eq!(text_at(far.unwrap(), &["count"]).as_deref(), Some("105"));
+        assert!(format!("{m:?}").contains("earlier processing unknown"));
+        if let (Ok(to), true) = (std::env::var("FAR_PNG"), legend) {
+            std::fs::write(to, of("image_digest")).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(base).unwrap();
+}
+
 /// One point far above a sheet: said in the answer when the picture is framed to show everything, and not
 /// when a saved view decides what is seen.
 #[test]
