@@ -136,10 +136,13 @@ pub const USAGE_NAMES: &[&str] = &[
 pub const ASSOCIATION_NAMES: &[&str] =
     &["DRAUGHTING_MODEL_ITEM_ASSOCIATION", "DRAUGHTING_MODEL_ITEM_ASSOCIATION_WITH_PLACEHOLDER"];
 
-/// How many attributes the types of datums declare themselves, and how many an instance of the type
-/// alone has with those of its supertypes.
+/// How many attributes the types of dimensions, datums and tolerances declare themselves, and how many an instance of the type
+/// alone has with those of its supertypes. The types of [`TOLERANCE_TYPES`] have none of their own and
+/// four or, with a datum system, five.
 pub const ATTRIBUTES: &[(&str, usize, usize)] = &[
     ("ALL_AROUND_SHAPE_ASPECT", 0, 4),
+    ("ANGULAR_LOCATION", 1, 5),
+    ("ANGULAR_SIZE", 1, 3),
     ("COMPOSITE_GROUP_SHAPE_ASPECT", 0, 4),
     ("COMPOSITE_SHAPE_ASPECT", 0, 4),
     ("DATUM", 1, 5),
@@ -149,15 +152,37 @@ pub const ATTRIBUTES: &[(&str, usize, usize)] = &[
     (MODIFIER_WITH_VALUE, 2, 2),
     ("DATUM_SYSTEM", 1, 5),
     ("DATUM_TARGET", 1, 5),
+    ("DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", 2, 2),
+    ("DIMENSIONAL_LOCATION", 0, 4),
     ("DIMENSIONAL_SIZE", 2, 2),
     (SIZE_AND_DATUM, 0, 6),
+    ("DIRECTED_DIMENSIONAL_LOCATION", 0, 4),
     ("GENERAL_DATUM_REFERENCE", 2, 6),
+    ("GEOMETRIC_TOLERANCE", 4, 4),
+    ("GEOMETRIC_TOLERANCE_RELATIONSHIP", 4, 4),
+    ("GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE", 1, 5),
+    ("GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT", 2, 7),
+    ("GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT", 1, 5),
+    ("GEOMETRIC_TOLERANCE_WITH_MAXIMUM_TOLERANCE", 1, 6),
+    ("GEOMETRIC_TOLERANCE_WITH_MODIFIERS", 1, 5),
+    ("LIMITS_AND_FITS", 4, 4),
     ("PLACED_DATUM_TARGET_FEATURE", 0, 5),
+    ("PLUS_MINUS_TOLERANCE", 2, 2),
+    ("PROJECTED_ZONE_DEFINITION", 2, 4),
+    ("RUNOUT_ZONE_DEFINITION", 1, 3),
+    ("RUNOUT_ZONE_ORIENTATION", 1, 1),
     ("SHAPE_ASPECT", 4, 4),
+    ("TOLERANCE_VALUE", 2, 2),
+    ("TOLERANCE_ZONE", 2, 6),
+    ("TOLERANCE_ZONE_DEFINITION", 2, 2),
+    ("TOLERANCE_ZONE_FORM", 1, 1),
+    ("UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE", 1, 5),
 ];
 
 /// The representation of a dimension.
 pub const DIMENSION_SHAPE: &str = "SHAPE_DIMENSION_REPRESENTATION";
+/// The name of a property that has a text of the drawing.
+pub const TEXT_PROPERTY: &str = "semantic text";
 /// The names of the values of a dimension.
 pub const VALUE_NAMES: &[&str] = &["lower limit", "nominal value", "upper limit"];
 

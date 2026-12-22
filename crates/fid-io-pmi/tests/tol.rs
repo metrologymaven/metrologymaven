@@ -218,7 +218,7 @@ fn ac4_ac5_what_has_no_row_is_named() {
     let runout = [("#103=", "#104=NON_UNIFORM_ZONE_DEFINITION(#102,());\n#103=")];
     assert_eq!(why(&runout), n("companion_not_supported", 104, "NON_UNIFORM_ZONE_DEFINITION"));
     assert_eq!(why(&[("(#90))GEO", "(#90,#90))GEO")]), n("several_datum_systems", 100, ""));
-    assert_eq!(why(&[("(#90))GEO", "(#50))GEO")]), n("datum_system_unknown", 50, ""));
+    assert_eq!(why(&[("(#90))GEO", "(#50))GEO")]), n("datum_system_unknown", 50, "DATUM"));
     assert_eq!(why(&[("(#90))GEO", "(#999))GEO")]), n("reference_undefined", 999, ""));
     assert_eq!(why(&[(".F.,#51,$)", ".F.,#51,(.FREE_STATE.))")]), n("datum_system_unsupported", 90, ""));
     assert_eq!(why(&[("#101,#43)", "#101,#21)")]), n("target_is_no_feature", 21, ""));
@@ -502,6 +502,14 @@ fn ac12_changed_files_neither_panic_nor_lose_an_item() {
         let all: Vec<u64> = graph.items.values().filter(|i| i.kind == PmiKind::Tolerance).map(|i| i.entity).collect();
         assert_eq!(found, all, "{changed}");
         assert!(o.tolerances.iter().all(|t| t.characteristic(&datums, &answers()).is_ok()));
+        // Zones and relationships name a tolerance or are listed.
+        let is_tolerance = |r: &u64| graph.items.get(r).is_some_and(|i| i.kind == PmiKind::Tolerance);
+        for i in graph.items.values() {
+            let zone = i.types.iter().any(|t| t.as_str() == "TOLERANCE_ZONE");
+            if (zone || i.kind == PmiKind::ToleranceRelation) && !i.refs.iter().any(is_tolerance) {
+                assert!(o.unused.iter().any(|u| u.entity == i.entity), "#{} of\n{changed}", i.entity);
+            }
+        }
         mapped += 1;
     }
     assert!(mapped > 1000, "{mapped}");
@@ -558,4 +566,129 @@ fn ac11_the_files_of_nist() {
     }
     let expected = file("nist/expected-tolerances.txt");
     assert!(got == expected, "other tolerances than expected; FID_NIST_PMI_OUT=<file> writes them");
+}
+
+#[test]
+fn ac14_aspects_that_the_reader_does_not_model() {
+    let text = file("tol/profile_unequal.stp");
+    for other in [
+        "BETWEEN_SHAPE_ASPECT",
+        "CONTINUOUS_SHAPE_ASPECT",
+        "CENTRE_OF_SYMMETRY",
+        "DERIVED_SHAPE_ASPECT",
+        "DIMENSIONAL_SIZE_X",
+    ] {
+        let direct = with(&text, &[("#44=SHAPE_ASPECT(", &format!("#44={other}("))]);
+        assert_eq!(refused(&direct), [(100, "type_not_supported", 44, other.to_string())]);
+        let member = format!("#45={other}('','',#21,.T.);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#44,#45);\n#44=COMPOSITE_GROUP_SHAPE_ASPECT(");
+        let group = with(&text, &[("#44=SHAPE_ASPECT(", &member)]);
+        assert_eq!(refused(&group), [(100, "type_not_supported", 45, other.to_string())]);
+    }
+    let both = "#44=(BETWEEN_SHAPE_ASPECT()CONTINUOUS_SHAPE_ASPECT()SHAPE_ASPECT('','',#21,.T.));";
+    let both = with(&text, &[("#44=SHAPE_ASPECT('','',#21,.T.);", both)]);
+    assert_eq!(refused(&both)[0].3, "BETWEEN_SHAPE_ASPECT+CONTINUOUS_SHAPE_ASPECT+SHAPE_ASPECT");
+    let more = "=POSITION_TOLERANCE('','',#101,#43,(#90),(.FREE_STATE.));\n#102=";
+    let position = file("tol/position_mmc_abc.stp");
+    let all = position.find("#100=").unwrap() + 4..position.find("#102=").unwrap() + 5;
+    assert_eq!(refused(&position.replace(&position[all], more))[0].1, "attribute_count");
+}
+
+#[test]
+fn ac14_everything_said_is_a_remark() {
+    let position = file("tol/position_mmc_abc.stp");
+    let r = |s: &[(&str, &str)]| remarks(&only(&with(&position, s)).remarks);
+    let thread = [("#43=SHAPE_ASPECT('',''", "#43=SHAPE_ASPECT('THREAD PITCH DIA','applies to minor dia'")];
+    let want = [(43, "feature_name", "THREAD PITCH DIA"), (43, "feature_description", "applies to minor dia")];
+    assert_eq!(r(&thread), want.map(|(n, w, t)| (n, w, t.to_string())));
+    let zone = [("TOLERANCE_ZONE('',''", "TOLERANCE_ZONE('MOVABLE','zone text'")];
+    let want = [(102, "name", "MOVABLE"), (102, "description", "zone text")];
+    assert_eq!(r(&zone), want.map(|(n, w, t)| (n, w, t.to_string())));
+    let projected = "#104=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(15.),#10);\n#105=PROJECTED_ZONE_DEFINITION(#102,(#44,#40),#44,#104);\n#103=";
+    assert_eq!(r(&[("#103=", projected)])[0], (105, "zone_boundary", "#44 #40".to_string()));
+    let zero = projected.replace("15.", "0.");
+    assert_eq!(doubts(&only(&with(&position, &[("#103=", &zero)]))), ["zero_tolerance"]);
+    let around = "#45=ALL_AROUND_SHAPE_ASPECT('','',#21,.T.);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#44,#45);\n\
+                  #47=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#45,#20,#34);\n#44=COMPOSITE_GROUP_SHAPE_ASPECT(";
+    let t = only(&with(&file("tol/profile_unequal.stp"), &[("#44=SHAPE_ASPECT(", around)]));
+    assert_eq!(remarks(&t.remarks), [(45, "all_around", "ALL_AROUND_SHAPE_ASPECT".to_string())]);
+    assert!(t.segments[0].segment.extent.is_none());
+    // The same relationship twice is one, and its description is told.
+    let tie = "#121=GEOMETRIC_TOLERANCE_RELATIONSHIP('composite','only for lower half',#100,#110);\n#120=";
+    let t = only(&with(&file("tol/composite.stp"), &[("#120=", tie)]));
+    let said = (121, "relationship", "#100 to #110 composite: only for lower half".to_string());
+    assert_eq!((t.segments.len(), remarks(&t.remarks)), (2, vec![said.clone(), said]));
+}
+
+#[test]
+fn ac15_texts_and_frames_that_nothing_ties() {
+    let position = file("tol/position_mmc_abc.stp");
+    let text = |on: u64| {
+        format!("#140=PROPERTY_DEFINITION('semantic text','',#{on});\n#141=PROPERTY_DEFINITION_REPRESENTATION(#140,#142);\n\
+                 #142=REPRESENTATION('',(#143),#12);\n#143=DESCRIPTIVE_REPRESENTATION_ITEM('','L1<#h>L2');\n#103=")
+    };
+    for on in [43, 100] {
+        let t = only(&with(&position, &[("#103=", &text(on))]));
+        assert_eq!(
+            (remarks(&t.remarks), doubts(&t)),
+            (vec![(140, "text", "L1<#h>L2".to_string())], vec!["text_at_feature"])
+        );
+    }
+    assert_eq!(doubts(&only(&with(&position, &[("#103=", &text(40))]))).len(), 0);
+    let second = |datums: &str| {
+        let more = "#110=POSITION_TOLERANCE('','',#101,#43);\n#103=";
+        let complex = format!("(GEOMETRIC_TOLERANCE('','',#101,#43)GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE(({datums}))POSITION_TOLERANCE())");
+        let more = more.replace("POSITION_TOLERANCE('','',#101,#43)", &complex);
+        let single = "#91=DATUM_SYSTEM('','',#21,.F.,(#80));\n#103=";
+        let (_, o) = both(&with(&position, &[("#103=", &more), ("#103=", single)]));
+        o.tolerances.iter().map(doubts).collect::<Vec<_>>()
+    };
+    assert_eq!(second("#90"), [vec!["second_frame_alike"], vec!["no_diameter_sign", "second_frame_alike"]]);
+    assert_eq!(second("#91"), [vec![], vec!["no_diameter_sign"]]);
+    let flat = "#110=FLATNESS_TOLERANCE('','',#101,#44);\n#100=";
+    let (_, o) = both(&with(&file("tol/flatness_per_area.stp"), &[("#100=", flat)]));
+    assert_eq!(o.tolerances.iter().map(|t| doubts(t).len()).collect::<Vec<_>>(), [0, 0]);
+}
+
+#[test]
+fn causes_say_what_is_wrong() {
+    let position = file("tol/position_mmc_abc.stp");
+    let old = "REFERENCE((#201,#202))";
+    let older = "#201=DATUM_REFERENCE(1,#50);\n#202=DATUM_REFERENCE(2,#51);\n#103=";
+    let r = refused(&with(&position, &[("REFERENCE((#90))", old), ("#103=", older)]));
+    assert_eq!(r, [(100, "datum_system_unknown", 201, "DATUM_REFERENCE".to_string())]);
+    let ring = [("cylindrical or circular", "between two concentric circles")];
+    assert_eq!(refused(&with(&position, &ring))[0].1, "zone_not_for_this_tolerance");
+    let whole = position.find("#100=").unwrap()..position.find("#102=").unwrap();
+    let round = position.replace(&position[whole], "#100=ROUNDNESS_TOLERANCE('','',#101,#43);\n");
+    let t = only(&with(&round, &ring));
+    assert_eq!((t.kind, remarks(&t.remarks).len()), (QifKind::Circularity, 1));
+    let straight =
+        round.replace("ROUNDNESS", "STRAIGHTNESS").replace("#102=TOLERANCE_ZONE('','',#21,.F.,(#100),#103);\n", "");
+    assert_eq!(doubts(&only(&straight)), ["no_diameter_sign"]);
+    // Datums of another file are refused, even if the numbers fit.
+    let g = graph(&position);
+    let other = map_datums(&g, &Digest::from_bytes([1; 32])).unwrap();
+    assert_eq!(only(&position).characteristic(&other, &answers()), Err(ToleranceError::OtherFile));
+}
+
+#[test]
+fn ac16_one_zone_with_many_projections() {
+    let n = 1500;
+    let mut more = String::new();
+    let mut names = Vec::new();
+    for i in 0..n {
+        more += &format!("#{}=POSITION_TOLERANCE('','',#101,#44);\n", 1000 + i);
+        more += &format!("#{}=PROJECTED_ZONE_DEFINITION(#102,(),#44,#101);\n", 100_000 + i);
+        names.push(format!("#{}", 1000 + i));
+    }
+    let text = with(
+        &file("tol/position_mmc_abc.stp"),
+        &[("(#100),#103", &format!("({}),#103", names.join(","))), ("#103=", &(more + "#103="))],
+    );
+    let g = graph(&text);
+    let datums = map_datums(&g, &DIGEST).unwrap();
+    // Each pair of a tolerance and a projection counts, so the bound on the work ends it.
+    let few = PmiOptions { max_work: 1_000_000, ..PmiOptions::default() };
+    let e = map_tolerances_with(&g, &datums, &DIGEST, &few).unwrap_err();
+    assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Work, value: 1_000_000 });
 }

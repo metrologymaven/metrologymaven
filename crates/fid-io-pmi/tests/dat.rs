@@ -344,7 +344,7 @@ fn ac1_a_face_of_the_datum_itself() {
     let o = map(&with(&abc, &[(usage, &both)]));
     let a = &o.datums[0];
     assert_eq!((features(a), a.faces.as_slice()), ("A 40:[30]".into(), &[32][..]));
-    assert_eq!(doubts(&a.doubts), ["faces_beside_feature"]);
+    assert_eq!(doubts(&a.doubts), ["faces_beside_feature", "face_of_two_datums"]);
 }
 
 /// Each case: a change, and what is unsupported after it.
@@ -688,4 +688,39 @@ fn ac8_an_attribute_too_many_or_too_few_is_no_datum_system() {
     let complex = with(&abc, &[(whole, "(DATUM_SYSTEM((#80,#81,#82))SHAPE_ASPECT('','',#21,.F.))")]);
     assert_eq!(systems(&map(&complex)), systems(&map(&abc)));
     has(&why("#51=DATUM('','',#21,.F.,'B')", "#51=DATUM('','',#21,.F.,'B','C')"), 51, 51);
+}
+
+#[test]
+fn ac13_shared_faces_products_and_projected_lengths() {
+    let abc = file("dat/abc_drf.stp");
+    let of = |changes: &[(&str, &str)]| {
+        let o = map(&with(&abc, changes));
+        (o.datums.iter().map(|d| doubts(&d.doubts)).collect::<Vec<_>>(), doubts(&o.systems[0].doubts))
+    };
+    assert_eq!(of(&[]), (vec![vec![]; 3], vec![]));
+    let shared = vec!["face_of_two_datums"];
+    assert_eq!(of(&[("#41,#20,#31)", "#41,#20,(#30,#31))")]), (vec![shared.clone(), shared, vec![]], vec![]));
+    let other = "#22=PRODUCT_DEFINITION_SHAPE('','',$);\n#40=DATUM_FEATURE(";
+    let feature = [("#40=DATUM_FEATURE(", other), ("#41=DATUM_FEATURE('','',#21", "#41=DATUM_FEATURE('','',#22")];
+    assert_eq!(of(&feature), (vec![vec![], vec!["other_product"], vec![]], vec![]));
+    let system = [("#40=DATUM_FEATURE(", other), ("#90=DATUM_SYSTEM('','',#21", "#90=DATUM_SYSTEM('','',#22")];
+    assert_eq!(of(&system), (vec![vec![]; 3], vec!["other_product"]));
+    let length = |v: &str| {
+        let projected = format!("#95=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.PROJECTED.,#96);\n#96=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({v}),#10);\n#90=");
+        of(&[(".F.,#51,$)", ".F.,#51,(#95))"), ("#90=", &projected)]).1
+    };
+    assert_eq!(
+        (length("12.5"), length("-12.5"), length("0.")),
+        (vec![], vec!["size_not_positive"], vec!["size_not_positive"])
+    );
+    let shop = "#10=(CONVERSION_BASED_UNIT('SHOP UNIT',#14)LENGTH_UNIT()NAMED_UNIT(#15));\n\
+                #13=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#14=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#13);\n\
+                #15=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);";
+    let more = "#95=DATUM_REFERENCE_MODIFIER_WITH_VALUE(.PROJECTED.,#96);\n#96=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(5.),#10);\n#90=";
+    let unit = [
+        ("#10=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));", shop),
+        (".F.,#51,$)", ".F.,#51,(#95))"),
+        ("#90=", more),
+    ];
+    assert_eq!(of(&unit).1, ["unit_by_factor"]);
 }

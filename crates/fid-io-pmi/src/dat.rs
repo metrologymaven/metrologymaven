@@ -5,11 +5,11 @@
 //! means is not decided here. The tables are provisional ([`INTERPRETATION`]).
 
 use crate::dim::{
-    authored, charge_texts, entity_id, is_qualifier, joined, model, number, param, ref_of, refuse, text_of,
-    tie_remarks, types, unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST,
-    INTERPRETATION, STATE,
+    authored, charge_texts, counted, entity_id, is_qualifier, joined, model, number, param, product, ref_of, refuse,
+    text_of, texts_of, tie_remarks, types, unit_of, unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST,
+    FACE_COST, INTERPRETATION, STATE,
 };
-use crate::names::{ATTRIBUTES, MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
+use crate::names::{MODIFIER_WITH_VALUE, SIZE_AND_DATUM};
 use crate::read::Meter;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, INDEX_COST};
 use fid_gdt::chars::model::enums::{
@@ -24,7 +24,7 @@ use fid_gdt::drf::datum::{DatumLabel, DatumTargetRef, TargetKind};
 use fid_io_reg::UntrustedText;
 use fid_io_step::{Param, StepText};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::mem::discriminant;
 
 /// Bytes charged for a datum in a box of a system, with its modifiers.
@@ -132,6 +132,10 @@ pub enum DatumDoubt {
     SizeNotPositive,
     /// A system names one datum twice.
     DatumTwice,
+    /// A face belongs to another datum too.
+    FaceOfTwoDatums,
+    /// A feature or a datum belongs to another product than what names it.
+    OtherProduct,
 }
 
 impl DatumDoubt {
@@ -153,6 +157,8 @@ impl DatumDoubt {
             DatumDoubt::PositionInOtherContext => "position_in_other_context",
             DatumDoubt::SizeNotPositive => "size_not_positive",
             DatumDoubt::DatumTwice => "datum_twice",
+            DatumDoubt::FaceOfTwoDatums => "face_of_two_datums",
+            DatumDoubt::OtherProduct => "other_product",
         }
     }
 }
@@ -401,21 +407,23 @@ pub(crate) fn usable(item: &PmiItem) -> Result<(), Refused> {
     }
 }
 
-/// Refuses an instance with an attribute that nobody would read, or without one of its type.
-fn counted(item: &PmiItem) -> Result<(), Refused> {
-    let simple = item.raw.len() == 1;
-    let wrong = item.raw.iter().any(|(name, params)| {
-        let row = ATTRIBUTES.iter().find(|(n, ..)| *n == name.as_str());
-        row.is_some_and(|(_, own, all)| params.len() != if simple { *all } else { *own })
-    });
-    if wrong {
-        return refuse(item.entity, "attribute_count");
+/// The texts that the file ties to an item, except `known`, such as the label of a datum.
+/// They were charged with the item.
+fn drawing_texts(graph: &PmiGraph, item: &PmiItem, known: &str, out: &mut Vec<Remark>) {
+    let mut all = Vec::new();
+    let mut meter = Meter::new(&PmiOptions::default());
+    if texts_of(graph, item.entity, &mut meter, &mut all).is_ok() {
+        out.extend(all.into_iter().filter(|r| r.text != UntrustedText::new(known)));
     }
-    Ok(())
+}
+
+/// Whether an item belongs to another product than `product`.
+fn is_elsewhere(item: &PmiItem, owner: Option<u64>) -> bool {
+    owner.is_some() && product(item).is_some_and(|p| Some(p) != owner)
 }
 
 /// Name and description of a shape aspect, except empty ones and `known`.
-fn say(item: &PmiItem, known: &str, out: &mut Vec<Remark>) {
+pub(crate) fn say(item: &PmiItem, known: &str, out: &mut Vec<Remark>) {
     for (i, what) in ["name", "description"].into_iter().enumerate() {
         if let Some(t) = text_of(own(item, "SHAPE_ASPECT", i, 0)).filter(|t| !t.is_empty() && word(t) != known) {
             out.push(Remark { entity: item.entity, what, text: t.to_untrusted() });
@@ -485,6 +493,7 @@ fn target(
     let mut remarks = Vec::new();
     let mut doubts = Vec::new();
     say(item, form, &mut remarks);
+    drawing_texts(graph, item, "", &mut remarks);
     relationships(item, &mut remarks);
     let mut found: BTreeMap<usize, AuthoredValue> = BTreeMap::new();
     for v in &item.values {
@@ -612,6 +621,10 @@ fn datum(
         doubts: Vec::new(),
     };
     say(item, out.label.as_str(), &mut out.remarks);
+    drawing_texts(graph, item, out.label.as_str(), &mut out.remarks);
+    if parts().any(|p| is_elsewhere(p, product(item))) {
+        out.doubts.push(DatumDoubt::OtherProduct);
+    }
     relationships(item, &mut out.remarks);
     // The links of a datum are its own and those of its parts.
     out.faces = faces(item, &mut Vec::new());
@@ -625,6 +638,7 @@ fn datum(
         } else if part.kind == PmiKind::DatumFeature || is_size_feature(part) {
             usable(part)?;
             say(part, out.label.as_str(), &mut out.remarks);
+            drawing_texts(graph, part, out.label.as_str(), &mut out.remarks);
             relationships(part, &mut out.remarks);
             if owners.get(&by).is_some_and(|o| o.len() > 1) {
                 out.doubts.push(DatumDoubt::FeatureOfTwoDatums);
@@ -777,6 +791,7 @@ fn system(graph: &PmiGraph, labels: &Labels, item: &PmiItem) -> Result<MappedSys
         doubts: Vec::new(),
     };
     say(item, "", &mut out.remarks);
+    drawing_texts(graph, item, "", &mut out.remarks);
     for (p, rank) in list.iter().zip(RANKS) {
         let b = part(graph, n, p, "DATUM_REFERENCE_COMPARTMENT")?;
         say(b, "", &mut out.remarks);
@@ -809,6 +824,26 @@ fn system(graph: &PmiGraph, labels: &Labels, item: &PmiItem) -> Result<MappedSys
     if datums.windows(2).any(|w| w.first() == w.last()) {
         out.doubts.push(DatumDoubt::DatumTwice);
     }
+    let boxes = out.boxes.iter().map(|b| b.entity);
+    let members = out.boxes.iter().flat_map(|b| &b.members).flat_map(|m| [m.entity, m.datum]);
+    let named: Vec<&PmiItem> = boxes.chain(members).filter_map(|n| graph.items.get(&n)).collect();
+    if named.iter().any(|i| is_elsewhere(i, product(item))) {
+        out.doubts.push(DatumDoubt::OtherProduct);
+    }
+    // The lengths of projected modifiers, which are entities of their own.
+    for i in named.into_iter().filter(|i| i.kind == PmiKind::DatumReference) {
+        let Some(Param::List(list)) = own(i, "GENERAL_DATUM_REFERENCE", 1, ASPECT) else { continue };
+        for v in list.iter().filter_map(|p| graph.items.get(&ref_of(Some(p))?)).flat_map(|m| &m.values) {
+            if v.unit_entity.is_some_and(|u| graph.guessed_units.contains(&u)) {
+                out.doubts.push(DatumDoubt::UnitByFactor);
+            }
+            if authored(v, Family::Linear).is_ok_and(|v| v.quantity.si() <= 0.0) {
+                out.doubts.push(DatumDoubt::SizeNotPositive);
+            }
+        }
+    }
+    out.doubts.sort_unstable();
+    out.doubts.dedup();
     Ok(out)
 }
 
@@ -874,7 +909,9 @@ impl Parts {
 }
 
 /// Charges what an item can add to a result.
-fn charge(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
+fn charge(graph: &PmiGraph, item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
+    // The texts of the item are copied into its remarks.
+    texts_of(graph, item.entity, meter, &mut Vec::new())?;
     let links = u64::try_from(item.links.len()).unwrap_or(u64::MAX);
     meter.step(links)?;
     meter.charge(DIMENSION_COST.saturating_add(FACE_COST.saturating_mul(links)))?;
@@ -883,7 +920,7 @@ fn charge(item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
 
 /// Charges the boxes and elements of a system.
 fn charge_system(graph: &PmiGraph, item: &PmiItem, meter: &mut Meter) -> Result<(), PmiError> {
-    charge(item, meter)?;
+    charge(graph, item, meter)?;
     let lists = |i: &PmiItem| -> u64 {
         let size = |p: &Param| match common(Some(p)) {
             Some(l) => u64::try_from(l.len()).unwrap_or(u64::MAX),
@@ -893,13 +930,13 @@ fn charge_system(graph: &PmiGraph, item: &PmiItem, meter: &mut Meter) -> Result<
     };
     // An entity that stands as a modifier.
     let with_modifiers = |i: &PmiItem, meter: &mut Meter| -> Result<(), PmiError> {
-        charge(i, meter)?;
+        charge(graph, i, meter)?;
         meter.charge(MEMBER_COST.saturating_mul(lists(i)))?;
         let Some(Param::List(list)) = own(i, "GENERAL_DATUM_REFERENCE", 1, ASPECT) else { return Ok(()) };
         for m in list {
             meter.step(1)?;
             if let Some(m) = ref_of(Some(m)).and_then(|m| graph.items.get(&m)) {
-                charge(m, meter)?;
+                charge(graph, m, meter)?;
             }
         }
         Ok(())
@@ -937,12 +974,12 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
 
     let mut owners: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
     for item in items(PmiKind::Datum) {
-        charge(item, &mut meter)?;
+        charge(graph, item, &mut meter)?;
         for by in &item.defined_by {
             meter.charge(INDEX_COST)?;
             owners.entry(*by).or_default().push(item.entity);
             if let Some(part) = graph.items.get(by) {
-                charge(part, &mut meter)?;
+                charge(graph, part, &mut meter)?;
             }
         }
     }
@@ -951,6 +988,23 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
         match datum(graph, file, item, &owners, &mut refused) {
             Ok(d) => datums.push(d),
             Err(r) => report(&mut refused, item, r),
+        }
+    }
+    let mut on_face: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (i, d) in datums.iter().enumerate() {
+        for f in d.features.iter().flat_map(|f| &f.faces).chain(&d.faces) {
+            meter.charge(INDEX_COST)?;
+            let on = on_face.entry(*f).or_default();
+            if on.last() != Some(&i) {
+                on.push(i);
+            }
+        }
+    }
+    let shared: BTreeSet<usize> = on_face.into_values().filter(|on| on.len() > 1).flatten().collect();
+    for i in shared {
+        if let Some(d) = datums.get_mut(i).filter(|d| !d.doubts.contains(&DatumDoubt::FeatureOfTwoDatums)) {
+            d.doubts.push(DatumDoubt::FaceOfTwoDatums);
+            d.doubts.sort_unstable();
         }
     }
     // The labels of all datums, also of those that were refused.
@@ -990,7 +1044,7 @@ pub fn map_datums_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -> Re
         if parts.listed.contains_key(&item.entity) {
             continue;
         }
-        charge(item, &mut meter)?;
+        charge(graph, item, &mut meter)?;
         let cause = match item.kind {
             PmiKind::DatumFeature | PmiKind::Dimension => "feature_without_datum",
             PmiKind::DatumTarget => "target_without_datum",

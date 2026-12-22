@@ -117,8 +117,10 @@ fn probe(path: &str, all: bool) -> Result<(), String> {
         }
         for s in &o.systems {
             let one = |m: &fid_io_pmi::dat::BoxMember| format!("{}{:?}", m.label.as_str(), m.modifiers);
-            let boxes: Vec<_> =
-                s.boxes.iter().map(|b| b.members.iter().map(one).collect::<Vec<_>>().join("-")).collect();
+            let reduced = |b: &fid_io_pmi::dat::DatumBox| b.reduced.map_or(String::new(), |r| format!(" {r:?}"));
+            let one_box =
+                |b: &fid_io_pmi::dat::DatumBox| b.members.iter().map(one).collect::<Vec<_>>().join("-") + &reduced(b);
+            let boxes: Vec<_> = s.boxes.iter().map(one_box).collect();
             println!("    #{} {} {:?}", s.entity, boxes.join(" | "), s.doubts);
             show(&s.remarks);
         }

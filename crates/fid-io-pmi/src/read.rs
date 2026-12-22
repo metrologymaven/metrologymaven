@@ -3,8 +3,8 @@
 use crate::names::{self, Class};
 use crate::{
     LooseKind, PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiLoose, PmiNote, PmiOptions, PmiPlacement,
-    PmiPlane, PmiRadius, PmiRelation, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST,
-    VALUE_COST,
+    PmiPlane, PmiRadius, PmiRelation, PmiText, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST,
+    PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +44,12 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
                         ctx.push(&mut item.defined_by, by)?;
                     }
                 }
+                for &m in idx.members(inst).into_iter().flatten() {
+                    ctx.meter.step(1)?;
+                    if !idx.is_datum_or_target(m) {
+                        ctx.push(&mut item.members, m)?;
+                    }
+                }
                 ctx.relations(inst, &mut item)?;
                 if kind.has_geometry() {
                     ctx.closure(n, &mut item)?;
@@ -63,6 +69,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
             &mut item.refs,
             &mut item.presented_by,
             &mut item.defined_by,
+            &mut item.members,
         ] {
             list.sort_unstable();
             list.dedup();
@@ -72,6 +79,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
         }
     }
     let loose = ctx.loose(&items)?;
+    let texts = ctx.texts()?;
     let proposed_context = crate::context::propose(file, header, ctx.meter)?;
     let unit = |c: Option<u64>| {
         let c = c.and_then(|c| header.contexts.get(&c));
@@ -87,6 +95,7 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
     let contexts: Vec<u64> = idx.pairs.iter().filter(|(_, u)| guessed_units.contains(u)).map(|(c, _)| *c).collect();
     guessed_units.extend(contexts);
     Ok(PmiGraph {
+        texts,
         loose,
         items,
         radii,
@@ -166,13 +175,22 @@ fn is_same_feature(p: Option<&Param>) -> bool {
     matches!(p, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE)
 }
 
+/// Attribute `own` that the part `root` declares, which an instance of one part has at `all`.
+fn declared<'a>(inst: &'a Instance, root: &str, own: usize, all: usize) -> Option<&'a Param> {
+    attr(inst, root, if inst.parts.len() == 1 { all } else { own })
+}
+
 /// The surface of a face.
 fn surface(file: &P21File, face: u64) -> Option<&Instance> {
-    let face = file.data.get(&face)?;
+    let mut face = file.data.get(&face)?;
+    if has(face, "ORIENTED_FACE") {
+        let Some(Param::Ref(element)) = declared(face, "ORIENTED_FACE", 0, 2) else { return None };
+        face = file.data.get(element)?;
+    }
     if !has_any(face, &["ADVANCED_FACE", "FACE_SURFACE"]) {
         return None;
     }
-    let Some(Param::Ref(surface)) = attr(face, "FACE_SURFACE", 2) else { return None };
+    let Some(Param::Ref(surface)) = declared(face, "FACE_SURFACE", 0, 2) else { return None };
     file.data.get(surface)
 }
 
@@ -190,8 +208,8 @@ fn plane(file: &P21File, face: u64) -> Option<([f64; 3], [f64; 3])> {
         },
         _ => None,
     };
-    let surface = surface(file, face).filter(|s| only(s, "PLANE"))?;
-    let place = to(attr(surface, "", 1)).filter(|p| only(p, "AXIS2_PLACEMENT_3D"))?;
+    let surface = surface(file, face).filter(|s| has(s, "PLANE"))?;
+    let place = to(declared(surface, "ELEMENTARY_SURFACE", 0, 1)).filter(|p| only(p, "AXIS2_PLACEMENT_3D"))?;
     let point = to(attr(place, "", 1)).filter(|p| only(p, "CARTESIAN_POINT")).and_then(numbers)?;
     let normal = match attr(place, "", 2) {
         Some(Param::Unset) => [0.0, 0.0, 1.0],
@@ -204,12 +222,9 @@ fn plane(file: &P21File, face: u64) -> Option<([f64; 3], [f64; 3])> {
 /// The radius of the cylinder or sphere of a face, as spelled.
 fn radius(file: &P21File, face: u64) -> Option<&str> {
     let surface = surface(file, face)?;
-    match (surface.parts.as_slice(), attr(surface, "", 2)) {
-        ([(n, _)], Some(Param::Real(_, Some(l))))
-            if matches!(n.as_str(), "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE") =>
-        {
-            Some(l.as_str())
-        }
+    let kind = ["CYLINDRICAL_SURFACE", "SPHERICAL_SURFACE"].into_iter().find(|n| has(surface, n))?;
+    match declared(surface, kind, 0, 2) {
+        Some(Param::Real(_, Some(l))) => Some(l.as_str()),
         _ => None,
     }
 }
@@ -345,6 +360,10 @@ struct Index {
     planes: BTreeMap<u64, PlaneIn>,
     /// Datum feature to the aspects that it is.
     same: BTreeMap<u64, Vec<u64>>,
+    /// The properties that have a text, and what they are of.
+    text_of: BTreeMap<u64, u64>,
+    /// Such a property and its representation.
+    text_in: Vec<(u64, u64)>,
     /// Datum target to its shape representations.
     shapes: BTreeMap<u64, Vec<u64>>,
     /// Unit entity to the lowest context assigning it, and every (context, unit) pair.
@@ -370,6 +389,8 @@ impl Index {
             radii: BTreeMap::new(),
             planes: BTreeMap::new(),
             same: BTreeMap::new(),
+            text_of: BTreeMap::new(),
+            text_in: Vec::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
             qualified: BTreeMap::new(),
@@ -409,12 +430,24 @@ impl Index {
                         meter.charge(INDEX_COST)?;
                         properties.insert(n, *of);
                     }
+                    let name = attr(inst, "PROPERTY_DEFINITION", 0);
+                    if matches!(name, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::TEXT_PROPERTY)
+                    {
+                        meter.charge(INDEX_COST)?;
+                        idx.text_of.insert(n, *of);
+                    }
                 }
             } else if has(inst, "SHAPE_DEFINITION_REPRESENTATION") {
                 let of = |i| attr(inst, "PROPERTY_DEFINITION_REPRESENTATION", i);
                 if let (Some(Param::Ref(property)), Some(Param::Ref(rep))) = (of(0), of(1)) {
                     meter.charge(LINK_COST)?;
                     shapes.push((*property, *rep));
+                }
+            } else if has(inst, "PROPERTY_DEFINITION_REPRESENTATION") {
+                let of = |i| attr(inst, "PROPERTY_DEFINITION_REPRESENTATION", i);
+                if let (Some(Param::Ref(property)), Some(Param::Ref(rep))) = (of(0), of(1)) {
+                    meter.charge(LINK_COST)?;
+                    idx.text_in.push((*property, *rep));
                 }
             }
             if has_any(inst, names::USAGE_NAMES) {
@@ -553,6 +586,12 @@ impl Index {
         }
     }
 
+    /// The aspects that a group has as members, or that a datum feature is.
+    fn members(&self, inst: &Instance) -> Option<&Vec<u64>> {
+        let index = if has_any(inst, names::COMPOSITE_ASPECTS) { &self.fwd } else { &self.same };
+        index.get(&inst.number)
+    }
+
     fn is_presentation(&self, n: u64) -> bool {
         matches!(self.classes.get(&n), Some(Class::Presentation))
     }
@@ -625,6 +664,7 @@ impl Ctx<'_> {
             refs: Vec::new(),
             presented_by: Vec::new(),
             defined_by: Vec::new(),
+            members: Vec::new(),
             relations: Vec::new(),
             placements: Vec::new(),
             values: Vec::new(),
@@ -1033,7 +1073,7 @@ impl Ctx<'_> {
                 }
                 continue;
             };
-            let members = if has_any(ai, names::COMPOSITE_ASPECTS) { idx.fwd.get(&a) } else { idx.same.get(&a) };
+            let members = idx.members(ai);
             self.meter.step(members.map_or(0, |m| len64(m.len())))?;
             // A group that is a datum feature is tied to its datum in the same way as to its members.
             let is_member = |m: &&u64| !idx.is_datum_or_target(**m);
@@ -1070,6 +1110,38 @@ impl Ctx<'_> {
             todo.extend(features.into_iter().flatten().copied());
         }
         Ok(())
+    }
+
+    /// The texts that properties tie to entities (REQ-IO.CAD.PMI.READ-018).
+    fn texts(&mut self) -> Result<BTreeMap<u64, Vec<PmiText>>, PmiError> {
+        let (idx, file) = (self.idx, self.file);
+        let mut found: BTreeMap<u64, Vec<StepText>> = BTreeMap::new();
+        for (property, rep) in &idx.text_in {
+            self.meter.step(1)?;
+            if !idx.text_of.contains_key(property) {
+                continue;
+            }
+            let texts = found.entry(*property).or_default();
+            let Some(Param::List(list)) = file.data.get(rep).and_then(|r| attr(r, "REPRESENTATION", 1)) else {
+                continue;
+            };
+            for p in list {
+                self.meter.step(1)?;
+                let Param::Ref(r) = p else { continue };
+                let item = file.data.get(r).filter(|i| has(i, "DESCRIPTIVE_REPRESENTATION_ITEM"));
+                let text = item.and_then(|i| declared(i, "DESCRIPTIVE_REPRESENTATION_ITEM", 0, 1));
+                if let Some(Param::Str(t)) = text {
+                    self.meter.charge(ITEM_COST.saturating_add(len64(t.len())))?;
+                    texts.push(t.clone());
+                }
+            }
+        }
+        let mut out: BTreeMap<u64, Vec<PmiText>> = BTreeMap::new();
+        for (&entity, &of) in &idx.text_of {
+            self.meter.charge(ITEM_COST)?;
+            out.entry(of).or_default().push(PmiText { entity, texts: found.remove(&entity).unwrap_or_default() });
+        }
+        Ok(out)
     }
 
     /// The parts of dimensions that no item uses (REQ-IO.CAD.PMI.READ-017).

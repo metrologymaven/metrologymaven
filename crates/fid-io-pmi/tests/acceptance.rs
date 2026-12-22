@@ -487,3 +487,19 @@ fn ac12_what_no_item_uses_is_listed_once() {
     let loose: Vec<_> = graph(&text).loose.iter().map(|l| (l.entity, l.what.as_str(), l.of)).collect();
     assert_eq!(loose, [(81, "qualification", Some(62)), (82, "qualifier", None)]);
 }
+
+#[test]
+fn ac13_texts_members_and_other_forms_of_a_face() {
+    let text = std::fs::read_to_string(dir().join("../dim/dia_pm.stp")).unwrap();
+    let more = "#45=COMPOSITE_GROUP_SHAPE_ASPECT('','',#21,.T.);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#45,#41);\n\
+                #47=SHAPE_ASPECT_RELATIONSHIP('','',#45,#40);\n#90=PROPERTY_DEFINITION('semantic text','',#45);\n\
+                #91=PROPERTY_DEFINITION_REPRESENTATION(#90,#92);\n#92=REPRESENTATION('',(#93,#94),#12);\n\
+                #93=DESCRIPTIVE_REPRESENTATION_ITEM('','one');\n#94=DESCRIPTIVE_REPRESENTATION_ITEM('','two');\n\
+                #95=PROPERTY_DEFINITION('volume','',#45);\n#60=";
+    let g = read_text(&text.replace("#60=", more)).unwrap();
+    assert_eq!(g.items[&45].members, [40, 41]);
+    let texts: Vec<_> = g.texts[&45].iter().map(|t| (t.entity, t.texts.len())).collect();
+    assert_eq!((texts, g.texts.len()), (vec![(90, 2)], 1));
+    let turned = text.replace("#42,#20,#32)", "#42,#20,#33)").replace("#40=", "#33=ORIENTED_FACE('',*,#32,.F.);\n#40=");
+    assert_eq!(&*read_text(&turned).unwrap().radii[&33].lexeme, "10.");
+}

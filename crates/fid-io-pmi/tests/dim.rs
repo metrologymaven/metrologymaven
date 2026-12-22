@@ -279,8 +279,9 @@ fn plain(words: &[&str]) -> String {
     text.replace("(#61),#12", &(items + "),#12"))
 }
 
+/// Except the names of the features, which every file here has.
 fn remarks(r: &[Remark]) -> Vec<(u64, &'static str, String)> {
-    r.iter().map(|r| (r.entity, r.what, r.text.as_display().to_string())).collect()
+    r.iter().filter(|r| r.what != "feature_name").map(|r| (r.entity, r.what, r.text.as_display().to_string())).collect()
 }
 
 const DIAMETER: &str = "#60=DIMENSIONAL_SIZE(#42,'diameter');";
@@ -307,7 +308,7 @@ fn ac9_both_features_need_a_face() {
     let without = text.replace("#51=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#41,#20,#31);\n", "");
     assert_eq!((refused(&without).0, refused(&without).1), ("no_geometry", 41));
     let derived = without.replace("#41=SHAPE_ASPECT(", "#41=CENTRE_OF_SYMMETRY(");
-    assert_eq!((refused(&derived).0, refused(&derived).1), ("no_geometry", 41));
+    assert_eq!((refused(&derived).0, refused(&derived).1), ("type_not_supported", 41));
     assert_eq!(refused(&text.replace("'',#40,#41)", "'',#40,#40)")).0, "one_feature");
     assert_eq!(refused(&dia("#20,#32);", "#20,#1);")).0, "no_geometry");
     // One member of a group without a face.
@@ -560,7 +561,7 @@ fn a_side_without_a_face_is_never_silent() {
     // The reader does not model these features, so it cannot say which face is theirs.
     for other in ["CENTRE_OF_SYMMETRY", "PLACED_FEATURE"] {
         let r = refused(&text.replace("#41=SHAPE_ASPECT(", &format!("#41={other}(")));
-        assert_eq!((r.0, r.1), ("no_geometry", 41), "{other}");
+        assert_eq!((r.0, r.1), ("type_not_supported", 41), "{other}");
     }
     let shared = only(&text.replace("#41,#20,#31", "#41,#20,(#30,#31)"));
     assert_eq!(shared.doubts, [Doubt::FeaturesShareAFace]);
@@ -666,7 +667,7 @@ fn ac12_number_formats_and_curves_beside_a_face() {
         .replace("#40=", "#33=TRIMMED_CURVE('');\n#40=");
     assert_eq!((refused(&side).0, refused(&side).1), ("no_geometry", 41));
     let note = plain(&["theoretical"]).replace("('','theo", "('dimensional note','theo");
-    assert!(map(&note).basics[0].remarks.is_empty());
+    assert!(remarks(&map(&note).basics[0].remarks).is_empty());
 }
 
 #[test]
@@ -814,7 +815,7 @@ fn ac17_units_of_the_limits() {
             .replace("#2,10.)", &format!("#2,{}.)", if nominal == "20." { 10 } else { 50 }));
         t.replace("(-5.E-02),#10)", &format!("(-{limit}),#13)")).replace("(0.1),#10)", &format!("({limit}),#13)"))
     };
-    assert_eq!(said(&with("100.", "0.05")), ["large_tolerance", "units_differ"]);
+    assert_eq!(said(&with("100.", "0.06")), ["large_tolerance", "units_differ"]);
     assert_eq!(said(&with("20.", "0.02")), ["large_tolerance", "units_differ"]);
     assert_eq!(said(&with("20.", "0.0001")), ["units_differ"]);
     // The unit of the whole file has a name that says nothing.
@@ -894,4 +895,103 @@ fn ac18_a_limit_that_no_representation_lists() {
     assert_ne!(shorter, list);
     let got = lost(&all.replace(list, &shorter));
     assert_eq!(got.iter().map(|u| (u.0, u.1, u.2)).collect::<Vec<_>>(), [(n, "value", "not_named")]);
+}
+
+#[test]
+fn ac12_what_the_file_says_about_the_features() {
+    let text = "#90=PROPERTY_DEFINITION('semantic text','',#42);\n#91=PROPERTY_DEFINITION_REPRESENTATION(#90,#92);\n\
+                #92=REPRESENTATION('',(#93,#94),#12);\n#93=DESCRIPTIVE_REPRESENTATION_ITEM('','2X');\n\
+                #94=DESCRIPTIVE_REPRESENTATION_ITEM('','DEEP');\n#60=";
+    let m = only(&dia("#60=", text).replace("#42=SHAPE_ASPECT('hole',''", "#42=SHAPE_ASPECT('hole','threaded'"));
+    let all: Vec<_> = m.remarks.iter().map(|r| (r.entity, r.what, r.text.as_display().to_string())).collect();
+    let want = [(90, "text", "2X DEEP"), (42, "feature_name", "hole"), (42, "feature_description", "threaded")];
+    assert_eq!(all, want.map(|(n, w, t)| (n, w, t.to_string())));
+    // A member of the group is of a type that the reader does not model.
+    let group = "#45=TANGENT('','',#21,.T.);\n#46=SHAPE_ASPECT_RELATIONSHIP('','',#42,#45);\n#60=";
+    let r = refused(&dia("#60=", group).replace("#42=SHAPE_ASPECT(", "#42=COMPOSITE_SHAPE_ASPECT("));
+    assert_eq!((r.0, r.1, r.2.as_str()), ("type_not_supported", 45, "TANGENT"));
+    let more = dia("#73=PLUS_MINUS_TOLERANCE(#72,#60)", "#73=PLUS_MINUS_TOLERANCE(#72,#60,$)");
+    assert_eq!((refused(&more).0, refused(&more).1), ("attribute_count", 73));
+}
+
+#[test]
+fn ac19_right_values_have_no_doubt() {
+    let none: [&str; 0] = [];
+    // The second feature has both walls of a slot, 45 and 55 mm from the first.
+    let slot = file("dim/distance_between.stp")
+        .replace("(0.,0.,50.)", "(0.,0.,45.)")
+        .replace("#31=ADV", "#8=CARTESIAN_POINT('',(0.,0.,55.));\n#9=AXIS2_PLACEMENT_3D('',#8,$,$);\n#13=PLANE('',#9);\n#33=ADVANCED_FACE('',(),#13,.T.);\n#31=ADV")
+        .replace("#41,#20,#31)", "#41,#20,(#31,#33))");
+    assert_eq!(said(&slot), none);
+    assert_eq!(said(&slot.replace("55.", "57.")), ["differs_from_model"]);
+    // Rounded numbers on diameters of 5/32, 1/16, 1/32, 7/16 and 3/16.
+    let round = |value: &str, diameter: f64| {
+        let limits = dia("(20.)", &format!("({value})")).replace("(-5.E-02)", "(-0.0001)").replace("(0.1)", "(0.0001)");
+        said(&limits.replace("#2,10.)", &format!("#2,{:?})", diameter / 2.0)))
+    };
+    for (value, diameter) in [(".156", 0.15625), (".062", 0.0625), (".031", 0.03125), (".438", 0.4375), (".19", 0.1875)]
+    {
+        assert_eq!(round(&format!("0{value}"), diameter), none, "{value}");
+    }
+    assert_eq!(round("0.157", 0.15625), ["differs_from_model"]);
+    assert_eq!(round("0.2", 0.1875), ["differs_from_model"]);
+    let small = dia("(20.)", "(0.2)").replace("#2,10.)", "#2,0.1)");
+    assert_eq!(said(&small), none);
+    assert_eq!(said(&small.replace("(0.1)", "(0.11)")), ["large_tolerance"]);
+    // A hole of the right size, and one of another size, with a flat bottom.
+    let flat = dia("#42,#20,#32)", "#42,#20,(#30,#32))");
+    assert_eq!(said(&flat), none);
+    assert_eq!(said(&flat.replace("(20.)", "(24.)")), ["differs_from_model", "plane_in_round_size"]);
+}
+
+#[test]
+fn ac19_angles_and_what_was_not_compared() {
+    let none: [&str; 0] = [];
+    let degrees = |v: &str| angle("LARGE").replace("(30.)", v).replace("MEASURE(0.1),#11", "MEASURE(0.1),#14");
+    assert_eq!(said(&degrees("(270.)")), none);
+    assert_eq!(said(&degrees("(361.)")), ["angle_over_half_turn"]);
+    let radians = |v: &str, l: &str| {
+        let t = degrees(v).replace("#14)", "#11)").replace("(0.1)", l).replace("(-5.E-02)", &l.replace('(', "(-"));
+        said(&t)
+    };
+    assert_eq!(radians("(2.)", "(0.0087266)"), ["short_number_in_radians"]);
+    assert_eq!(radians("(1.5707963)", "(0.5)"), ["short_number_in_radians"]);
+    assert_eq!(radians("(1.5707963)", "(0.0087266)"), none);
+    // A face that is used the other way round, and a cylinder as a complex instance.
+    let small = dia("(20.)", "(3.)");
+    let oriented = small.replace("#20,#32);", "#20,#33);").replace("#40=", "#33=ORIENTED_FACE('',*,#32,.F.);\n#40=");
+    assert_eq!(said(&oriented), ["differs_from_model"]);
+    let complex = "(CYLINDRICAL_SURFACE(10.)ELEMENTARY_SURFACE(#2)GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')SURFACE())";
+    assert_eq!(said(&small.replace("CYLINDRICAL_SURFACE('',#2,10.)", complex)), ["differs_from_model"]);
+    let two = file("dim/distance_between.stp")
+        .replace(
+            "#41=SHAPE_ASPECT('right','',#21",
+            "#22=PRODUCT_DEFINITION_SHAPE('','',$);\n#41=SHAPE_ASPECT('right','',#22",
+        )
+        .replace("(0.,0.,50.)", "(0.,0.,7.)");
+    assert_eq!(said(&two), ["features_of_two_products"]);
+}
+
+/// 100 planes on each side, 1 mm apart, and `n` distances between them.
+#[test]
+fn ac20_many_distances_between_many_planes() {
+    let mut more = String::new();
+    let mut sides = [String::new(), String::new()];
+    for i in 0..200u32 {
+        let n = 1000 + 10 * i;
+        more += &format!("#{n}=CARTESIAN_POINT('',(0.,0.,{i}.));\n#{}=AXIS2_PLACEMENT_3D('',#{n},$,$);\n", n + 1);
+        more += &format!("#{}=PLANE('',#{});\n#{}=ADVANCED_FACE('',(),#{},.T.);\n", n + 2, n + 1, n + 3, n + 2);
+        sides[usize::from(i >= 100)] += &format!(",#{}", n + 3);
+    }
+    for i in 0..1000 {
+        more += &format!("#{}=DIMENSIONAL_LOCATION('linear distance','',#40,#41);\n", 10_000 + i);
+    }
+    let text = file("dim/distance_between.stp")
+        .replace("#20,#30);", &format!("#20,(#30{}));", sides[0]))
+        .replace("#20,#31);", &format!("#20,(#31{}));", sides[1]))
+        .replace("#40=", &(more + "#40="));
+    // One plane more on each side than can be compared.
+    let o = map(&text);
+    assert_eq!(counts(&o), [1, 0, 1000, 0]);
+    assert!(o.characteristics[0].doubts.contains(&Doubt::ModelNotCompared));
 }

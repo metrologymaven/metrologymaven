@@ -44,8 +44,8 @@ By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the fe
 | stc_10 | 18 | 0 | 3 | 5 | 0 | 3 |
 | Sum | 193 | 8 | 21 | 26 | 0 | 7 |
 
-- **Wrong:** `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, with the doubt `differs_from_model`, because the face it belongs to has a diameter of 8 mm. The other seven are in `stc_09` (#7689, #7742, #8125, #8178, #8243, #8350, #8604): straight widths, lengths and chamfers, which the file calls curve lengths. Three of them lie on planes and have the doubt `curve_length_on_planes`; the others lie on edges and cylinders and have none.
-- **Wrong faces:** `ftc_06` #149, #150 and `stc_06` #8654, #9022 are tied to planes that are one and the same or not as far apart as the value (`differs_from_model`); `stc_10` #299, #303 and #307, counterbores of 10 mm, have a plane among their faces (`plane_in_round_size`), and the first and the last also a wall of a smaller hole (`face_of_other_size`).
+- **Wrong:** `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, with the doubt `differs_from_model`, because the face it belongs to has a diameter of 8 mm. The other seven are in `stc_09` (#7689, #7742, #8125, #8178, #8243, #8350, #8604): straight widths, lengths and chamfers, which the file calls curve lengths. Three of them lie on planes and have the doubt `curve_length_on_planes`; the others lie on edges and cylinders, #8604 on cones, and have none.
+- **Wrong faces:** `ftc_06` #149, #150 and `stc_06` #8654, #9022 are tied to planes that are one and the same or not as far apart as the value (`differs_from_model`); `stc_10` #299, #303 and #307, counterbores of 10 mm, have their plane bottom among their faces, which is no doubt since a flat bottom belongs to many holes, and the first and the last also a wall of a smaller hole (`face_of_other_size`).
 - No other dimension of the 17 files has one of these doubts.
 - **Unsupported:** features without a face or edge, mostly lines and thread curves (13, among them the basic dimensions of `ctc_05` and the reference dimensions of `ftc_06`), the fit G6 written as `'G6','hole',''` or `'G','','6'` (6), sizes with the qualifier `average` (2).
 - **Not data:** `stc_07` ties the texts of four depths to the radius of a groove; `stc_10` has the diameter and depth of the M3 threads, but their class only as text; `ftc_08` tg has no data of PMI at all, as NIST says; `ftc_10` and `stc_10` have the radii 0.2 and 0.15 MAX only as text.
@@ -79,13 +79,14 @@ By the same agent; a second one compared labels, targets, order, common datums, 
 
 - No drawn system is missing, and none is in a file that is not drawn (`ftc_08` tg has no data of PMI at all).
 - **Unsupported:** the targets G1 and H1 of `ftc_06`, circular lines, for which `GDT.DRF.DATUM` has no kind.
+- **Exchanged in the file:** the targets J1 and J2 of `ftc_06`. The drawing (view C) has J1 on the outer side, at x = 96.6, the file at 68.5. The systems are not concerned; nothing doubts it.
 - **Not data:** that L1 and L2 of `ftc_10` are movable; the file says it only in the text of a note.
 - **Faces of the datum:** four files leave nine datum features without a face and tie the face to the datum itself. The first version of the mapper reported these nine as without a face, and this page said that the file has none; the review found it.
 - Three files (`ftc_08`, `ftc_11`, `stc_10`) tie a datum feature to its face through a second aspect (`IO.CAD.PMI.READ`, REQ-012).
 
 ## Geometric tolerances compared with what NIST drew (2026-12-22)
 
-By the first agent. `ftc_*`: kind, value and datums with modifiers were compared by a script with the text of NIST's feature indexes; zone, projection and the modifiers of the value were not, because the text has them as symbols that the script does not read. `ctc_*` and `stc_*`: every frame by eye with the drawings. Nobody has repeated it. That the faces are the drawn ones was not checked. A composite frame counts once; the 17 files have 362 tolerances in 320 frames.
+By the first agent. `ftc_*`: kind, value and datums with modifiers were compared by a script with the text of NIST's feature indexes; zone, projection and the modifiers of the value were not, because the text has them as symbols that the script does not read. `ctc_*` and `stc_*`: every frame by eye with the drawings. The drawings of `stc_*` are the PDF files of NIST's archive STC-PMI-v4, those of `ctc_*` and `ftc_*` of its test case definitions. A second agent then compared 303 frames with the text of the files through a parser of its own, and 114 frames of seven files (`ctc_02`, `ctc_03`, `ftc_07` to `ftc_11`) with the drawings by eye; what it found is worked in here. That the faces are the drawn ones was not checked. A composite frame counts once; the 17 files have 362 tolerances in 320 frames.
 
 | File | Frames in the file | As drawn | Wrong in the file | Unsupported | On the drawing, not data |
 |---|---|---|---|---|---|
@@ -95,7 +96,7 @@ By the first agent. `ftc_*`: kind, value and datums with modifiers were compared
 | ctc_04 | 5 | 4 | 0 | 1 | 0 |
 | ctc_05 | 10 | 9 | 0 | 1 | 0 |
 | ftc_06 | 24 | 23 | 0 | 1 | 0 |
-| ftc_07 | 21 | 20 | 0 | 1 | 0 |
+| ftc_07 | 21 | 16 | 4 | 1 | 0 |
 | ftc_08 | 27 | 27 | 0 | 0 | 1 |
 | ftc_08 tg | 0 | 0 | 0 | 0 | 0 |
 | ftc_09 | 29 | 0 | 29 | 0 | 0 |
@@ -106,10 +107,12 @@ By the first agent. `ftc_*`: kind, value and datums with modifiers were compared
 | stc_08 | 26 | 25 | 0 | 1 | 0 |
 | stc_09 | 25 | 25 | 0 | 0 | 0 |
 | stc_10 | 34 | 34 | 0 | 0 | 1 |
-| Sum | 320 | 273 | 30 | 17 | 4 |
+| Sum | 320 | 269 | 34 | 17 | 4 |
 
-- **Wrong in the file:** all of `ftc_09`: its dimensions are in inches, its tolerances have the inch numbers with the unit millimetre (.010 inch is 0.010 mm), 25 times too small. Each has the doubt `unit_not_of_dimensions`, and no tolerance of another file has it. `ctc_02` #82 says 0.254 mm, the drawing 0.25; nothing doubts it.
-- **Unsupported:** 13 frames whose feature the file gives as curves only (`stc_07` 8, `ftc_10` 3, `ctc_04`, `ctc_05`), and the general notes on the whole part of `ftc_06`, `ftc_07`, `ftc_10` and `stc_08`.
+- **Wrong in the file:** all of `ftc_09`: its dimensions are in inches, its tolerances have the inch numbers with the unit millimetre (.010 inch is 0.010 mm), 25 times too small. Each has the doubt `unit_not_of_dimensions`, and no tolerance of another file has it. `ctc_02` #82 says 0.254 mm, the drawing 0.25; nothing doubts it. `ftc_07` has two frames of .040 at maximum material with .045 MAX to A, B, C; the file makes two tolerances of each, #14544 and #14579, #14781 and #14816, and the word MAX is lost. The first version of this table counted them as drawn, because the script did not read the word.
+- **Unsupported:** 13 frames whose feature the file gives as curves or as a centre of symmetry (`stc_07` 8, all of the latter, `ftc_10` 3, `ctc_04`, `ctc_05`), and the general notes on the whole part of `ftc_06`, `ftc_07`, `ftc_10` and `stc_08`.
 - **Not data:** the profile of a general note in `ftc_08`, `stc_06`, `stc_07` and `stc_10`.
 - `ftc_10` #19248: the index says .08, the file 0.8, and so does the drawing of `stc_10` for the same hole.
-- `no_diameter_sign` occurs on 15 tolerances of holes and slots. The six of `ctc_03`, `stc_09` and `stc_10` are drawn without the sign too, so the doubt is one to look at and no fault of the file; the others are in `ftc_09` and `ftc_10`, whose drawings were not looked at for it.
+- `no_diameter_sign` occurs on 17 tolerances: 15 of holes and slots, all drawn without the sign too, and the straightness per length of `ftc_10` and `stc_10`, which is that of lines. So here it is a doubt to look at and no fault of the files.
+- **Beside the frame:** 32 tolerances have the doubt `text_at_feature`. Some texts only repeat a number (`4X`), others limit the tolerance: `L1<#h>L2` at the flatness #104 of `ftc_08`, which the drawing gives for the hatched area only, `EACH LINE ELEMENT`, `AT SURFACE F65`, `4 COPLANAR SURFACES`. They are counted as drawn, because the text is told with them.
+- **`second_frame_alike`** occurs on 14 tolerances, seven pairs, and each time the drawing says something that the file has not as data: the word MAX (`ftc_07`, two pairs), at the surface or at the bottom of the counterbores (`ftc_10`, two pairs), in the direction X or Y (`ftc_09` and `stc_09`, one pair each), or across the hole in the horizontal direction (`ctc_03` #45). `stc_09` was taken from `ftc_09`, which is the same part.

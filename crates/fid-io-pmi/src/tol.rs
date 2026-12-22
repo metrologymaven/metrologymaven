@@ -5,10 +5,10 @@
 //! made by [`MappedTolerance::characteristic`], which takes the answers to what the file does not
 //! say. The tables are provisional ([`INTERPRETATION`]).
 
-use crate::dat::{own, usable, DatMapOut, MappedSystem, ASPECT};
+use crate::dat::{own, say, usable, BoxMember, DatMapOut, DatumBox, MappedSystem, ASPECT};
 use crate::dim::{
     authored, charge_texts, entity_id, is_qualifier, joined, model, param, ref_of, refuse, text_of, tie_remarks, types,
-    unknown, word, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION, STATE,
+    unknown, word, About, Ask, AuthoredValue, Refused, Remark, DIMENSION_COST, FACE_COST, INTERPRETATION, STATE,
 };
 use crate::read::Meter;
 use crate::{PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiOptions, PmiValue, ValueUnit, INDEX_COST};
@@ -93,10 +93,14 @@ pub enum ZoneForm {
     Spherical,
     /// Without a sign.
     Between,
+    /// Between two circles or cylinders with one axis, which the kind of the tolerance says already.
+    Ring,
 }
 
 /// The zone forms by their name in the file.
 pub const ZONES: &[(&str, ZoneForm)] = &[
+    ("between two coaxial cylinders", ZoneForm::Ring),
+    ("between two concentric circles", ZoneForm::Ring),
     ("between two equidistant curves", ZoneForm::Between),
     ("between two equidistant surfaces", ZoneForm::Between),
     ("between two parallel planes", ZoneForm::Between),
@@ -128,6 +132,10 @@ pub enum ToleranceDoubt {
     DatumMissing,
     /// The datum system has doubts of its own.
     DatumSystemDoubted,
+    /// The file has a text at the tolerance or its feature, which can limit it.
+    TextAtFeature,
+    /// Another tolerance has the same kind, faces and datums, and nothing ties the two.
+    SecondFrameAlike,
 }
 
 impl ToleranceDoubt {
@@ -143,6 +151,8 @@ impl ToleranceDoubt {
             ToleranceDoubt::LowerSegmentLarger => "lower_segment_larger",
             ToleranceDoubt::DatumMissing => "datum_missing",
             ToleranceDoubt::DatumSystemDoubted => "datum_system_doubted",
+            ToleranceDoubt::TextAtFeature => "text_at_feature",
+            ToleranceDoubt::SecondFrameAlike => "second_frame_alike",
         }
     }
 }
@@ -172,6 +182,8 @@ pub enum ToleranceError {
     Unanswered(Ask),
     /// The datum system of the segment is not in the datums given.
     SystemMissing(u64),
+    /// The datums given are those of another file.
+    OtherFile,
     /// The model refuses it.
     Model(ModelError),
 }
@@ -194,6 +206,8 @@ pub struct MappedSegment {
 /// A geometric tolerance, with several segments if the file ties them as composite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MappedTolerance {
+    /// SHA-256 of the file it was read from.
+    pub file: Digest,
     /// The entity number of the first segment.
     pub entity: u64,
     /// The ID of its characteristic.
@@ -219,6 +233,9 @@ pub struct MappedTolerance {
 impl MappedTolerance {
     /// The characteristic, with the datums of `datums` and the answers put in.
     pub fn characteristic(&self, datums: &DatMapOut, answers: &Answers) -> Result<Characteristic, ToleranceError> {
+        if datums.file != self.file {
+            return Err(ToleranceError::OtherFile);
+        }
         let mut segments = Vec::new();
         for s in &self.segments {
             let mut segment = s.segment.clone();
@@ -308,8 +325,8 @@ struct Companions<'g> {
     /// Tolerance or zone to an item about it that the reader does not model.
     unsupported: BTreeMap<u64, &'g PmiItem>,
     /// Composite relationships, from the upper to the lower tolerance and back.
-    lower: BTreeMap<u64, Vec<u64>>,
-    upper: BTreeMap<u64, Vec<u64>>,
+    lower: BTreeMap<u64, BTreeSet<u64>>,
+    upper: BTreeMap<u64, BTreeSet<u64>>,
     /// Tolerance to its relationships of another name.
     relations: BTreeMap<u64, Vec<&'g PmiItem>>,
     /// The length units of the values of dimensions and of their limits.
@@ -356,20 +373,24 @@ impl<'g> Companions<'g> {
                 let (Some(upper), Some(lower)) = (end(2), end(3)) else { continue };
                 out.used.insert(item.entity);
                 if text_of(param(item, RELATION, 0)).map(word).as_deref() == Some("composite") {
-                    out.lower.entry(upper).or_default().push(lower);
-                    out.upper.entry(lower).or_default().push(upper);
-                } else {
-                    out.relations.entry(upper).or_default().push(item);
-                    out.relations.entry(lower).or_default().push(item);
+                    out.lower.entry(upper).or_default().insert(lower);
+                    out.upper.entry(lower).or_default().insert(upper);
+                    if text_of(param(item, RELATION, 1)).is_none_or(StepText::is_empty) {
+                        continue;
+                    }
                 }
+                out.relations.entry(upper).or_default().push(item);
+                out.relations.entry(lower).or_default().push(item);
             } else if let Some(z) = zone_of(item) {
                 // A projection counts as used only if its zone is that of a tolerance.
                 out.projections.entry(z).or_default().push(item);
             }
         }
-        for zone in out.zones.values().flatten() {
-            let projections = out.projections.get(&zone.entity).into_iter().flatten();
-            for p in projections {
+        let zones: BTreeSet<u64> = out.zones.values().flatten().map(|z| z.entity).collect();
+        for zone in zones {
+            for p in out.projections.get(&zone).into_iter().flatten() {
+                meter.step(1)?;
+                meter.charge(INDEX_COST.saturating_mul(2))?;
                 out.used.insert(p.entity);
                 out.used.extend(ref_of(own(p, RUNOUT, 0, 2)).filter(|_| has(p, RUNOUT)));
             }
@@ -509,6 +530,16 @@ fn per_unit(item: &PmiItem, kind: QifKind, tolerance: Length) -> Result<PerUnit,
     Ok(PerUnit::Area(AreaUnitZone { tolerance, patch }))
 }
 
+/// The aspects that bound a zone.
+fn boundaries(item: &PmiItem, remarks: &mut Vec<Remark>) {
+    let Some(Param::List(list)) = own(item, "TOLERANCE_ZONE_DEFINITION", 1, 0) else { return };
+    let all: Vec<String> = list.iter().filter_map(|p| ref_of(Some(p))).map(|r| format!("#{r}")).collect();
+    if !all.is_empty() {
+        let text = UntrustedText::from_string(all.join(" "));
+        remarks.push(Remark { entity: item.entity, what: "zone_boundary", text });
+    }
+}
+
 /// The form of the only zone, its projection and what it says else.
 fn zone<'g>(
     item: &PmiItem,
@@ -526,6 +557,7 @@ fn zone<'g>(
     let mut form = None;
     if let Some(zone) = zone {
         usable(zone)?;
+        say(zone, "", remarks);
         if let Some(other) = with.unsupported.get(&zone.entity) {
             return unknown(other.entity, "companion_not_supported", types(other));
         }
@@ -545,6 +577,7 @@ fn zone<'g>(
         let (runouts, projections): (Vec<_>, Vec<_>) = about.copied().partition(|p: &&PmiItem| has(p, RUNOUT));
         for r in runouts {
             usable(r)?;
+            boundaries(r, remarks);
             let Some(direction) = ref_of(own(r, RUNOUT, 0, 2)) else {
                 // One exporter writes it so on every round zone.
                 remarks.push(Remark {
@@ -568,6 +601,7 @@ fn zone<'g>(
             [] => {}
             [p] => {
                 usable(p)?;
+                boundaries(p, remarks);
                 if !has(p, "PROJECTED_ZONE_DEFINITION") {
                     return unknown(p.entity, "companion_not_supported", types(p));
                 }
@@ -596,7 +630,7 @@ fn zone<'g>(
 }
 
 /// The datum system that a tolerance names.
-fn datum_system(item: &PmiItem, datums: &DatMapOut) -> Result<Option<u64>, Refused> {
+fn datum_system(graph: &PmiGraph, item: &PmiItem, datums: &DatMapOut) -> Result<Option<u64>, Refused> {
     let n = item.entity;
     let list = match param(item, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE", 0) {
         Some(p) => Some(p),
@@ -610,6 +644,10 @@ fn datum_system(item: &PmiItem, datums: &DatMapOut) -> Result<Option<u64>, Refus
         None if has(item, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") => return refuse(n, "datum_system_unknown"),
         None => return Ok(None),
         Some(Param::List(list)) => match list.as_slice() {
+            [Param::Ref(r), ..] if graph.items.get(r).is_some_and(|i| i.kind != PmiKind::DatumSystem) => {
+                // Older files name the datum references one by one.
+                return unknown(*r, "datum_system_unknown", graph.items.get(r).map_or_else(|| types(item), types));
+            }
             [Param::Ref(r)] => *r,
             [_, _, ..] => return refuse(n, "several_datum_systems"),
             _ => return refuse(n, "datum_system_unknown"),
@@ -629,6 +667,7 @@ fn draft<'g>(
     datums: &DatMapOut,
     item: &PmiItem,
     lower: bool,
+    about: About,
 ) -> Result<Draft, Refused> {
     usable(item)?;
     let n = item.entity;
@@ -645,10 +684,11 @@ fn draft<'g>(
     let target = ref_of(own(item, base, 3, 0));
     let aspect = target.and_then(|t| graph.items.get(&t));
     let Some(aspect) = aspect else { return refuse(target.unwrap_or(n), "target_is_no_feature") };
+    about.modelled(graph)?;
     if let Some(&gap) = item.link_gaps.iter().find(|g| item.links.binary_search(g).is_err()) {
         return refuse(gap, "no_geometry");
     }
-    let mut remarks = Vec::new();
+    let mut remarks = about.remarks;
     let mut faces = Vec::new();
     for &l in &item.links {
         if item.link_gaps.binary_search(&l).is_ok() {
@@ -679,13 +719,16 @@ fn draft<'g>(
     for r in with.relations.get(&n).into_iter().flatten() {
         let end = |i| ref_of(param(r, RELATION, i)).unwrap_or(0);
         let name = text_of(param(r, RELATION, 0)).map(word).unwrap_or_default();
-        let text = UntrustedText::from_string(format!("#{} to #{} {name}", end(2), end(3)));
+        let description = text_of(param(r, RELATION, 1)).filter(|t| !t.is_empty());
+        let description = description.map_or_else(String::new, |t| format!(": {}", word(t)));
+        let text = UntrustedText::from_string(format!("#{} to #{} {name}{description}", end(2), end(3)));
         remarks.push(Remark { entity: r.entity, what: "relationship", text });
     }
 
     let mut segment = CompositeSegment::default();
     let mut definition = Definition::default();
     let magnitude = value(item, own(item, base, 2, 0))?;
+    let magnitude_measure = ref_of(own(item, base, 2, 0)).unwrap_or(n);
     let tolerance = Length::new(magnitude.quantity.clone()).map_err(model(n))?;
     if has(item, "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT") || has(item, "GEOMETRIC_TOLERANCE_WITH_DEFINED_AREA_UNIT") {
         segment.per_unit = Some(per_unit(item, kind, tolerance)?);
@@ -703,22 +746,26 @@ fn draft<'g>(
     }
     let unequal = "UNEQUALLY_DISPOSED_GEOMETRIC_TOLERANCE";
     let displacement = match has(item, unequal) {
-        true if !allows(&rule, "outer_disposition") => {
+        true if !allows(&rule, "outer_disposition") || !allows(&rule, "unequal_zone") => {
             return unknown(n, "modifier_not_for_this_tolerance", UntrustedText::new(unequal));
         }
         true => Some(value(item, param(item, unequal, 0))?),
         false => None,
     };
-    if has(aspect, "ALL_AROUND_SHAPE_ASPECT") {
-        if allows(&rule, "extent") {
+    for &entity in &about.around {
+        // A member of a group does not make the whole group all around.
+        if entity == aspect.entity && allows(&rule, "extent") {
             segment.extent = Some(Extent::Known(ExtentValue::AllAround));
         } else {
-            remarks.push(Remark { entity: aspect.entity, what: "all_around", text: types(aspect) });
+            remarks.push(Remark { entity, what: "all_around", text: UntrustedText::new("ALL_AROUND_SHAPE_ASPECT") });
         }
     }
-    let system_entity = datum_system(item, datums)?;
+    let system_entity = datum_system(graph, item, datums)?;
 
     let mut doubts = Vec::new();
+    if about.has_text {
+        doubts.push(ToleranceDoubt::TextAtFeature);
+    }
     let projected = with.zones.get(&n).into_iter().flatten().filter_map(|z| with.projections.get(&z.entity)).flatten();
     for v in item.values.iter().chain(projected.flat_map(|p| &p.values)) {
         if let ValueUnit::Length(u) = v.unit {
@@ -738,6 +785,10 @@ fn draft<'g>(
         if sign && displacement.is_none() {
             doubts.push(ToleranceDoubt::NegativeTolerance);
         }
+        let zero = v.lexeme.as_ref().is_some_and(|l| l.parse() == Ok(0.0f64));
+        if zero && displacement.is_none() && v.measure != magnitude_measure {
+            doubts.push(ToleranceDoubt::ZeroTolerance);
+        }
     }
     if magnitude.quantity.si() < 0.0 {
         doubts.push(ToleranceDoubt::NegativeTolerance);
@@ -754,6 +805,7 @@ fn draft<'g>(
             | QifKind::Angularity
             | QifKind::Parallelism
             | QifKind::Perpendicularity
+            | QifKind::Straightness
     );
     if sign && form.is_none() && faces.iter().any(|f| graph.radii.contains_key(f)) {
         doubts.push(ToleranceDoubt::NoDiameterSign);
@@ -788,6 +840,7 @@ fn frame(drafts: Vec<Draft>, datums: &DatMapOut, file: &Digest) -> Result<Mapped
         return refuse(n, "identity");
     };
     let mut out = MappedTolerance {
+        file: *file,
         entity: n,
         id,
         kind: first.kind,
@@ -830,6 +883,7 @@ fn frame(drafts: Vec<Draft>, datums: &DatMapOut, file: &Digest) -> Result<Mapped
             Err(ToleranceError::Model(e)) => return Err(model(n)(e)),
             Err(ToleranceError::SystemMissing(s)) => return refuse(s, "datum_system_unknown"),
             Err(ToleranceError::Unanswered(_)) => return refuse(n, "unanswered"),
+            Err(ToleranceError::OtherFile) => return refuse(n, "datums_of_another_file"),
         }
     }
     Ok(out)
@@ -861,6 +915,27 @@ fn charge(item: &PmiItem, with: &Companions<'_>, datums: &DatMapOut, meter: &mut
     Ok(())
 }
 
+/// Doubts tolerances of one kind on the same faces to the same datums. A drawing has one frame, or
+/// one that the file ties as composite.
+fn alike(all: &mut [MappedTolerance], datums: &DatMapOut, meter: &mut Meter) -> Result<(), PmiError> {
+    let mut by_place: BTreeMap<(&str, &[u64], String), Vec<usize>> = BTreeMap::new();
+    for (i, t) in all.iter().enumerate() {
+        let Some(first) = t.segments.first().filter(|s| s.segment.per_unit.is_none()) else { continue };
+        let boxes = first.system.and_then(|s| system(datums, s)).map(|s| s.boxes.as_slice()).unwrap_or_default();
+        let one = |m: &BoxMember| format!("#{}{:?}", m.datum, m.modifiers);
+        let place = |b: &DatumBox| format!("{:?} {}", b.reduced, b.members.iter().map(one).collect::<String>());
+        let place = format!("{:?} {}", t.definition, boxes.iter().map(place).collect::<Vec<_>>().join("|"));
+        meter.step(u64::try_from(t.faces.len()).unwrap_or(u64::MAX))?;
+        meter.charge(INDEX_COST.saturating_add(u64::try_from(place.len()).unwrap_or(u64::MAX)))?;
+        by_place.entry((t.kind.as_str(), &t.faces, place)).or_default().push(i);
+    }
+    let twice: BTreeSet<usize> = by_place.into_values().filter(|l| l.len() > 1).flatten().collect();
+    for (_, t) in all.iter_mut().enumerate().filter(|(i, _)| twice.contains(i)) {
+        t.doubts.push(ToleranceDoubt::SecondFrameAlike);
+    }
+    Ok(())
+}
+
 /// The tolerances tied to `start` as composite, from top to bottom, and whether that is a chain.
 fn chain(start: u64, with: &Companions<'_>, meter: &mut Meter) -> Result<(Vec<u64>, bool), PmiError> {
     let mut seen = BTreeSet::new();
@@ -875,9 +950,9 @@ fn chain(start: u64, with: &Companions<'_>, meter: &mut Meter) -> Result<(Vec<u6
         }
         meter.charge(INDEX_COST)?;
         out.push(n);
-        let below = with.lower.get(&n).map(Vec::as_slice).unwrap_or_default();
-        clear &= below.len() <= 1 && with.upper.get(&n).is_none_or(|u| u.len() <= 1);
-        todo.extend(below);
+        let below = with.lower.get(&n);
+        clear &= below.is_none_or(|l| l.len() <= 1) && with.upper.get(&n).is_none_or(|u| u.len() <= 1);
+        todo.extend(below.into_iter().flatten());
     }
     Ok((out, clear))
 }
@@ -925,7 +1000,9 @@ pub fn map_tolerances_with(
         let mut failed = None;
         for (i, p) in parts.iter().filter_map(|p| graph.items.get(p)).enumerate() {
             charge(p, &with, datums, &mut meter)?;
-            match draft(graph, &with, datums, p, i > 0) {
+            let target = ref_of(own(p, "GEOMETRIC_TOLERANCE", 3, 0));
+            let about = About::of(graph, p.entity, target.as_slice(), &mut meter)?;
+            match draft(graph, &with, datums, p, i > 0, about) {
                 Ok(d) => drafts.push(d),
                 Err(r) => {
                     failed = Some((p.entity, r));
@@ -950,6 +1027,7 @@ pub fn map_tolerances_with(
         }
     }
     tolerances.sort_by_key(|t| t.entity);
+    alike(&mut tolerances, datums, &mut meter)?;
 
     let mut unused = Vec::new();
     let zone_like = |i: &PmiItem| {

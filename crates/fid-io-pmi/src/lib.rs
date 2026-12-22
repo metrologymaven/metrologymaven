@@ -323,6 +323,9 @@ pub struct PmiItem {
     /// For a datum, the features and targets that establish it; for a datum target, the shape
     /// aspects it lies on; sorted.
     pub defined_by: Vec<u64>,
+    /// For a shape aspect, those whose geometry it has: the members of a group, or the aspect that a
+    /// datum feature is; sorted.
+    pub members: Vec<u64>,
     /// Relationships of a datum, a datum feature or a datum target that say something else.
     pub relations: Vec<PmiRelation>,
     /// The positions in the shape representation of a datum target.
@@ -380,6 +383,15 @@ pub struct PmiLoose {
     pub values: Vec<PmiValue>,
 }
 
+/// A property that ties texts to an entity (REQ-IO.CAD.PMI.READ-018). Untrusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiText {
+    /// The entity number of the property.
+    pub entity: u64,
+    /// The texts in the order of the file.
+    pub texts: Vec<StepText>,
+}
+
 /// The PMI graph of one file.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PmiGraph {
@@ -395,6 +407,8 @@ pub struct PmiGraph {
     pub planes: BTreeMap<u64, PmiPlane>,
     /// Unit entities that were read by their factor alone, and the contexts that assign one.
     pub guessed_units: BTreeSet<u64>,
+    /// The texts that the file ties to an entity, which need not be an item, by its number.
+    pub texts: BTreeMap<u64, Vec<PmiText>>,
     /// Parts of dimensions that no item uses, by entity number.
     pub loose: Vec<PmiLoose>,
     /// Every PMI-related instance, by entity number.

@@ -8,7 +8,8 @@
 //! The tables hold the words that an independent exporter writes [unverified: against the CAx-IF
 //! recommended practices], so the mapping is provisional ([`INTERPRETATION`]).
 
-use crate::names::SIZE_AND_DATUM;
+use crate::dat::own;
+use crate::names::{ATTRIBUTES, SIZE_AND_DATUM, TOLERANCE_TYPES};
 use crate::read::Meter;
 use crate::{
     PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlane, PmiValue, ValueUnit, INDEX_COST,
@@ -153,9 +154,9 @@ impl Ask {
 /// What looks wrong in the file and was kept (REQ-IO.CAD.PMI.DIM-010).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Doubt {
-    /// An angle above a half turn, as degrees with the unit radian give.
+    /// An angle above a half turn in radians, as degrees with that unit give, or above a full turn.
     AngleOverHalfTurn,
-    /// A limit is at least half as far from the nominal value as that value is large.
+    /// A limit is more than half as far from the nominal value as that value is large.
     LargeTolerance,
     /// The limits have another unit than the nominal value.
     UnitsDiffer,
@@ -181,6 +182,12 @@ pub enum Doubt {
     CurveLengthOnPlanes,
     /// The file has no value and no limit for the dimension.
     WithoutValue,
+    /// An angle in radians with few digits, as degrees with the wrong unit give.
+    ShortNumberInRadians,
+    /// The two features belong to different products, so nothing was compared with the model.
+    FeaturesOfTwoProducts,
+    /// Too many planes to compare the value with the model.
+    ModelNotCompared,
 }
 
 impl Doubt {
@@ -201,6 +208,9 @@ impl Doubt {
             Doubt::PlaneInRoundSize => "plane_in_round_size",
             Doubt::CurveLengthOnPlanes => "curve_length_on_planes",
             Doubt::WithoutValue => "without_value",
+            Doubt::ShortNumberInRadians => "short_number_in_radians",
+            Doubt::FeaturesOfTwoProducts => "features_of_two_products",
+            Doubt::ModelNotCompared => "model_not_compared",
         }
     }
 }
@@ -723,12 +733,18 @@ impl Limits {
         let (lower, upper) = (si(&self.lower), si(&self.upper));
         let ends = || [lower, upper].into_iter().flatten();
         let value = nominal.map(|v| v.quantity.si());
-        if family == Family::Angular && ends().chain(value).any(|v| v.abs() > core::f64::consts::PI) {
-            out.push(Doubt::AngleOverHalfTurn);
+        if family == Family::Angular {
+            let all = || [nominal, self.lower.as_ref(), self.upper.as_ref()].into_iter().flatten();
+            let most = |v: &AuthoredValue| core::f64::consts::PI * if in_radians(v) { 1.0 } else { 2.0 };
+            if all().any(|v| v.quantity.si().abs() > most(v) * (1.0 + 1e-9)) {
+                out.push(Doubt::AngleOverHalfTurn);
+            } else if all().any(|v| in_radians(v) && (1..=3).contains(&digits(v))) {
+                out.push(Doubt::ShortNumberInRadians);
+            }
         }
         if let Some(value) = value.filter(|v| *v != 0.0) {
             let from = if self.as_limits { value } else { 0.0 };
-            if ends().any(|l| (l - from).abs() >= LARGE * value.abs()) {
+            if ends().any(|l| (l - from).abs() > LARGE * value.abs() * (1.0 + 1e-9)) {
                 out.push(Doubt::LargeTolerance);
             }
         }
@@ -749,6 +765,26 @@ impl Limits {
         if value.is_some_and(|v| v < 0.0) || (self.as_limits && ends().any(|v| v < 0.0)) {
             out.push(Doubt::NegativeSize);
         }
+    }
+}
+
+fn in_radians(v: &AuthoredValue) -> bool {
+    matches!(v.quantity.unit(), Unit::Angle(FrameAngle::Rad))
+}
+
+/// The digits of a number without the zeros at both ends.
+fn digits(v: &AuthoredValue) -> usize {
+    let digits: String = v.quantity.text().chars().filter(char::is_ascii_digit).collect();
+    digits.trim_matches('0').len()
+}
+
+/// Half of the last digit of a value that is written with two or more decimals, in SI units.
+fn half_digit(v: &AuthoredValue) -> f64 {
+    let text = v.quantity.text();
+    let decimals = text.split_once('.').map_or(0, |(_, d)| d.len());
+    match (i32::try_from(decimals), text.parse::<f64>()) {
+        (Ok(d), Ok(number)) if d >= 2 && number != 0.0 => 0.5 * 10f64.powi(-d) * (v.quantity.si() / number).abs(),
+        _ => 0.0,
     }
 }
 
@@ -776,10 +812,12 @@ fn against_model(
     kind: QifKind,
     faces: &[u64],
     sides: Option<&[Vec<u64>; 2]>,
-    value: Option<f64>,
+    nominal: Option<&AuthoredValue>,
     limits: [Option<f64>; 2],
+    pairs: &mut usize,
 ) -> Vec<Doubt> {
-    let value = match (value, limits) {
+    let rounding = nominal.map_or(0.0, half_digit) * (1.0 + 1e-6);
+    let value = match (nominal.map(|v| v.quantity.si()), limits) {
         (Some(v), _) => v,
         (None, [Some(a), Some(b)]) => f64::midpoint(a, b),
         _ => return Vec::new(),
@@ -787,7 +825,7 @@ fn against_model(
     let other = |m: f64| {
         let allowed = limits[0].is_none_or(|l| m >= l) && limits[1].is_none_or(|l| m <= l);
         let limited = limits.iter().any(Option::is_some);
-        (m - value).abs() > MODEL_ROUNDING * value.abs() && !(limited && allowed)
+        (m - value).abs() > rounding.max(MODEL_ROUNDING * value.abs()) && !(limited && allowed)
     };
     // The planes of a feature, if it has nothing else.
     let planes = |faces: &[u64]| -> Option<Vec<PmiPlane>> {
@@ -806,7 +844,18 @@ fn against_model(
                 Some([a, b]) => planes(a).zip(planes(b)),
                 None => planes(faces).map(|p| (p.clone(), p)),
             };
-            if let Some((a, b)) = ends {
+            if let Some((mut a, mut b)) = ends {
+                if sides.is_some() {
+                    a.extend(middle(&a));
+                    b.extend(middle(&b));
+                }
+                let count = a.len().saturating_mul(b.len());
+                let left = pairs.checked_sub(count).filter(|_| count <= MAX_PAIRS);
+                let Some(left) = left else {
+                    out.push(Doubt::ModelNotCompared);
+                    return out;
+                };
+                *pairs = left;
                 out.extend(apart(&a, &b, sides.is_none(), other).then_some(Doubt::DiffersFromModel));
             }
             return out;
@@ -821,7 +870,7 @@ fn against_model(
     if sizes().any(other) {
         out.push(if sizes().all(other) { Doubt::DiffersFromModel } else { Doubt::FaceOfOtherSize });
     }
-    if faces.iter().any(|f| graph.planes.contains_key(f)) {
+    if faces.iter().any(|f| graph.planes.contains_key(f)) && sizes().all(other) {
         out.push(Doubt::PlaneInRoundSize);
     }
     out
@@ -829,19 +878,41 @@ fn against_model(
 
 /// Most pairs of planes that are compared for one dimension.
 const MAX_PAIRS: usize = 10_000;
+/// Most pairs of planes that are compared for one file.
+const MAX_FILE_PAIRS: usize = 1_000_000;
+
+/// The plane in the middle between the outermost ones that are parallel to the first.
+fn middle(planes: &[PmiPlane]) -> Option<PmiPlane> {
+    let first = planes.first()?;
+    let unit = metres(first.unit)?;
+    let (mut low, mut high) = (0.0f64, 0.0f64);
+    for p in planes.iter().filter(|p| dot(p.normal, first.normal).abs() >= PARALLEL) {
+        let at = dot(p.point, first.normal) * metres(p.unit)? / unit - dot(first.point, first.normal);
+        (low, high) = (low.min(at), high.max(at));
+    }
+    let half = f64::midpoint(low, high);
+    let mut point = first.point;
+    for (x, n) in point.iter_mut().zip(first.normal) {
+        *x += half * n;
+    }
+    (low < high).then_some(PmiPlane { point, ..*first })
+}
+
+/// The cosine from which on two directions count as parallel.
+const PARALLEL: f64 = 1.0 - 1e-9;
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
 
 /// Whether some of these planes are parallel and every parallel pair is as far apart as `other`
 /// refuses. `same` if both lists are those of one feature.
 fn apart(a: &[PmiPlane], b: &[PmiPlane], same: bool, other: impl Fn(f64) -> bool) -> bool {
-    if a.len().saturating_mul(b.len()) > MAX_PAIRS {
-        return false;
-    }
     let mut parallel = false;
     for (i, p) in a.iter().enumerate() {
         for q in b.iter().skip(if same { i.saturating_add(1) } else { 0 }) {
             let (Some(p_unit), Some(q_unit)) = (metres(p.unit), metres(q.unit)) else { return false };
-            let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-            if dot(p.normal, q.normal).abs() < 1.0 - 1e-9 {
+            if dot(p.normal, q.normal).abs() < PARALLEL {
                 continue;
             }
             let between = (dot(q.point, p.normal) * q_unit - dot(p.point, p.normal) * p_unit).abs();
@@ -917,7 +988,14 @@ enum Mapped {
     Untoleranced(PlainDimension),
 }
 
-fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -> Result<Mapped, Refused> {
+fn map(
+    graph: &PmiGraph,
+    with: &Companions<'_>,
+    file: &Digest,
+    item: &PmiItem,
+    about: About,
+    pairs: &mut usize,
+) -> Result<Mapped, Refused> {
     let n = item.entity;
     if item.class == PmiClass::Unsupported {
         return unknown(n, "type_not_supported", types(item));
@@ -930,6 +1008,8 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         return Err(Refused { because: other, cause: "companion_not_supported", name });
     }
     let mut kind = kind(item)?;
+    counted(item)?;
+    about.modelled(graph)?;
     // A gap is a feature without geometry, or geometry that is neither a face nor an edge.
     let is_other = |e: &u64| item.link_gaps.binary_search(e).is_ok();
     if let Some(&gap) = item.link_gaps.iter().find(|g| item.links.binary_search(g).is_err()) {
@@ -958,6 +1038,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
     let (values, said) = match with.representations.get(&n).map(Vec::as_slice) {
         None | Some([]) => (Values::default(), Said::default()),
         Some([rep]) => {
+            counted(rep)?;
             if let Some(&missing) = rep.link_unresolved.first() {
                 return refuse(missing, "reference_undefined");
             }
@@ -975,6 +1056,12 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         return refuse(e, "modifier_conflict");
     }
     let mut remarks = own_remarks(item);
+    remarks.extend(about.remarks);
+    remarks.extend(about.around.iter().map(|&entity| Remark {
+        entity,
+        what: "all_around",
+        text: UntrustedText::from_string(format!("#{entity}")),
+    }));
     remarks.extend(said.names);
     remarks.extend(item.link_gaps.iter().map(|&entity| Remark {
         entity,
@@ -997,6 +1084,16 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
             doubts.push(Doubt::FeaturesShareAFace);
         }
     }
+    let product = |f: Option<u64>| f.and_then(|f| graph.items.get(&f)).and_then(product);
+    let products = between(item).map(|([a, b], _)| [product(a), product(b)]);
+    let one_product = !matches!(products, Some([Some(a), Some(b)]) if a != b);
+    if !one_product {
+        doubts.push(Doubt::FeaturesOfTwoProducts);
+    }
+    let mut compare = |value: Option<&AuthoredValue>, limits| match one_product {
+        true => against_model(graph, kind, &faces, sides.as_ref(), value, limits, pairs),
+        false => Vec::new(),
+    };
     let tolerance = match with.tolerances.get(&n).map(Vec::as_slice) {
         None | Some([]) => None,
         Some([t]) => Some(*t),
@@ -1005,10 +1102,12 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
     let limits = match tolerance {
         Some(t) if has_sizes => return refuse(t.entity, "tolerance_conflict"),
         Some(t) => {
+            counted(t)?;
             if ref_of(param(t, "PLUS_MINUS_TOLERANCE", 1)) != Some(n) {
                 return refuse(t.entity, "tolerance_incomplete");
             }
             let range = ref_of(param(t, "PLUS_MINUS_TOLERANCE", 0)).and_then(|r| graph.items.get(&r));
+            range.map_or(Ok(()), counted)?;
             let undefined = |i: &PmiItem| i.link_unresolved.first().copied();
             if let Some(missing) = undefined(t).or_else(|| range.and_then(undefined)) {
                 return refuse(missing, "reference_undefined");
@@ -1068,8 +1167,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
             if value.is_none() {
                 doubts.push(Doubt::WithoutValue);
             }
-            let nominal_si = value.as_ref().map(|v| v.quantity.si());
-            doubts.extend(against_model(graph, kind, &faces, sides.as_ref(), nominal_si, [None; 2]));
+            doubts.extend(compare(value.as_ref(), [None; 2]));
             remarks.extend(said.words);
             let reference = said.reference;
             let plain = PlainDimension { entity: n, kind, value, faces, sides, remarks, reference, doubts };
@@ -1082,7 +1180,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
 
     let nominal_si = value.as_ref().map(|v| v.quantity.si());
     let ends = allowed(&limits, nominal_si.unwrap_or(0.0));
-    doubts.extend(against_model(graph, kind, &faces, sides.as_ref(), nominal_si, ends));
+    doubts.extend(compare(value.as_ref(), ends));
 
     // The nominal record of a kind between two features demands what no file says.
     let mut asks = Vec::new();
@@ -1136,6 +1234,143 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
         asks,
         doubts,
     })))
+}
+
+/// Refuses an instance with an attribute that nobody would read, or without one of its type.
+pub(crate) fn counted(item: &PmiItem) -> Result<(), Refused> {
+    let simple = item.raw.len() == 1;
+    let wrong = item.raw.iter().any(|(name, params)| {
+        let row = ATTRIBUTES.iter().find(|(n, ..)| *n == name.as_str());
+        match row {
+            // One exporter leaves the direction of a runout zone out.
+            Some((n, own, all))
+                if *n == "RUNOUT_ZONE_DEFINITION" && params.len() < if simple { *all } else { *own } =>
+            {
+                false
+            }
+            Some((_, own, all)) => params.len() != if simple { *all } else { *own },
+            None if TOLERANCE_TYPES.contains(&name.as_str()) => {
+                if simple {
+                    !(4..=5).contains(&params.len())
+                } else {
+                    !params.is_empty()
+                }
+            }
+            None => false,
+        }
+    });
+    if wrong {
+        return refuse(item.entity, "attribute_count");
+    }
+    Ok(())
+}
+
+/// The product definition shape that an aspect or a datum item belongs to.
+pub(crate) fn product(aspect: &PmiItem) -> Option<u64> {
+    match aspect.raw.as_slice() {
+        [(n, p)] if !matches!(n.as_str(), "DIMENSIONAL_SIZE") => ref_of(p.get(2)),
+        _ => ref_of(param(aspect, "SHAPE_ASPECT", 2)),
+    }
+}
+
+/// How exporters describe the usual aspects. It says nothing about the feature.
+const USUAL: &[&str] = &[
+    "",
+    "GDT",
+    "datum feature",
+    "multiple elements",
+    "pattern of features",
+    "single feature",
+    "unified geometric item",
+];
+
+/// What the file says about the features of a dimension or a tolerance and all their members.
+#[derive(Default)]
+pub(crate) struct About {
+    pub(crate) remarks: Vec<Remark>,
+    /// Whether one of them, or the item itself, has a text of the drawing.
+    pub(crate) has_text: bool,
+    /// Those that are all around.
+    pub(crate) around: Vec<u64>,
+    /// The first of a type that the reader does not model.
+    unsupported: Option<u64>,
+}
+
+impl About {
+    pub(crate) fn of(graph: &PmiGraph, item: u64, features: &[u64], meter: &mut Meter) -> Result<About, PmiError> {
+        let mut out = About::default();
+        out.has_text = texts_of(graph, item, meter, &mut out.remarks)?;
+        let mut seen = BTreeSet::from([item]);
+        let mut todo: Vec<u64> = features.iter().rev().copied().collect();
+        while let Some(n) = todo.pop() {
+            meter.step(1)?;
+            if !seen.insert(n) {
+                continue;
+            }
+            let Some(aspect) = graph.items.get(&n) else {
+                out.unsupported.get_or_insert(n);
+                continue;
+            };
+            meter.charge(INDEX_COST)?;
+            if aspect.class == PmiClass::Unsupported {
+                out.unsupported.get_or_insert(n);
+            }
+            if aspect.types.iter().any(|t| t.as_str() == "ALL_AROUND_SHAPE_ASPECT") {
+                out.around.push(n);
+            }
+            out.has_text |= texts_of(graph, n, meter, &mut out.remarks)?;
+            // A dimension has its name and description elsewhere.
+            if aspect.kind != PmiKind::Dimension {
+                for (i, what) in ["feature_name", "feature_description"].into_iter().enumerate() {
+                    let text = text_of(own(aspect, "SHAPE_ASPECT", i, 0));
+                    if let Some(t) = text.filter(|t| !USUAL.contains(&word(t).as_str())) {
+                        charge_text(t, meter)?;
+                        out.remarks.push(Remark { entity: n, what, text: t.to_untrusted() });
+                    }
+                }
+            }
+            meter.step(u64::try_from(aspect.members.len()).unwrap_or(u64::MAX))?;
+            todo.extend(aspect.members.iter().rev());
+        }
+        Ok(out)
+    }
+
+    /// Refuses features of a type that the reader does not model.
+    pub(crate) fn modelled(&self, graph: &PmiGraph) -> Result<(), Refused> {
+        match self.unsupported.map(|n| (n, graph.items.get(&n))) {
+            Some((n, Some(aspect))) => unknown(n, "type_not_supported", types(aspect)),
+            // A type that is not even known as one of PMI.
+            Some((n, None)) => refuse(n, "type_not_supported"),
+            None => Ok(()),
+        }
+    }
+}
+
+fn charge_text(t: &StepText, meter: &mut Meter) -> Result<(), PmiError> {
+    let bytes = u64::try_from(t.len()).unwrap_or(u64::MAX);
+    meter.charge(TEXT_COST.saturating_mul(bytes).saturating_add(REMARK_COST))
+}
+
+/// The texts that the file ties to an entity, one remark for each property. Says whether there is one.
+pub(crate) fn texts_of(
+    graph: &PmiGraph,
+    entity: u64,
+    meter: &mut Meter,
+    out: &mut Vec<Remark>,
+) -> Result<bool, PmiError> {
+    let before = out.len();
+    for property in graph.texts.get(&entity).into_iter().flatten() {
+        meter.step(1)?;
+        for t in &property.texts {
+            charge_text(t, meter)?;
+        }
+        let texts: Vec<String> = property.texts.iter().map(word).collect();
+        let text = texts.join(" ");
+        if !text.trim().is_empty() {
+            out.push(Remark { entity: property.entity, what: "text", text: UntrustedText::from_string(text) });
+        }
+    }
+    Ok(out.len() > before)
 }
 
 /// Charges the entries and texts of an item that a result can hold.
@@ -1251,6 +1486,7 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         unsupported: Vec::new(),
         unused: unused(graph, &mut meter)?,
     };
+    let mut pairs = MAX_FILE_PAIRS;
     for item in graph.items.values().filter(|i| is_dimension(i)) {
         let faces = u64::try_from(item.links.len()).unwrap_or(u64::MAX);
         meter.step(faces)?;
@@ -1267,7 +1503,17 @@ pub fn map_dimensions_with(graph: &PmiGraph, file: &Digest, opts: &PmiOptions) -
         if let Some(other) = with.unsupported.get(&item.entity).and_then(|o| graph.items.get(o)) {
             charge_texts(other, &mut meter)?;
         }
-        match map(graph, &with, file, item) {
+        let features: Vec<u64> = match between(item) {
+            Some((ends, _)) => ends.into_iter().flatten().collect(),
+            None => {
+                let simple = item.raw.len() == 1 && item.types.iter().any(|t| t.as_str() == SIZE_AND_DATUM);
+                let part = |n: &str, i| ref_of(param(item, n, i));
+                let size = part("DIMENSIONAL_SIZE", 0).or_else(|| part("ANGULAR_SIZE", 0));
+                (if simple { part(SIZE_AND_DATUM, 4) } else { size }).into_iter().collect()
+            }
+        };
+        let about = About::of(graph, item.entity, &features, &mut meter)?;
+        match map(graph, &with, file, item, about, &mut pairs) {
             Ok(Mapped::Characteristic(m)) => out.characteristics.push(*m),
             Ok(Mapped::Basic(b)) => out.basics.push(b),
             Ok(Mapped::Untoleranced(b)) => out.untoleranced.push(b),
