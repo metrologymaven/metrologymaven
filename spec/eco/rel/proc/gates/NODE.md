@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-16
+updated: 2026-12-17
 ---
 
 # ECO.REL.PROC.GATES: Aggregated release gate
@@ -70,7 +70,7 @@ One pure function from a set of gate files to one release verdict. Every domain 
 - **Internal packages.** When the package plan says `internal: true` (a placeholder name, REQ-ECO.REL.PKG.PLAN-005), every venue is closed; the gate itself passes, because PKG.PLAN already blocks stable and lts.
 - **Kernel gates.** `krn-xart` is for every release, because the systems have to agree for every one (REQ-KRN.MAN.XART-001). For a patch the report also has to say that it compared the bits with the release before and found them equal. `krn-val` blocks for a failed reference case, and when no algorithm passed. Both reports have to be about the same WebAssembly module: `krn-xart` blocks when its `wasm_artifact_sha256` is missing or differs from the validation report's `artifact_sha256`. At most one gate may use each of the adapters `xart`, `validation` and `eu-counsel`.
 - **Stale files.** Where a gate file names its release, another release blocks with `candidate_mismatch`: the completeness file, the red-team verdict, the vulnerability gate and the LTS gate.
-- **EU venues** are open only when `qual-cra` ran and found both records reviewed. They are closed when its file is missing or unreadable, which also blocks, and before the tag. The gate is for nightly builds too.
+- **EU venues** are open only when `qual-cra` ran and found both records reviewed. They are closed when its file is missing or unreadable, or has another `schema` than `qual-cra-status/1` of `QUAL.CRA.CLASS`, each of which also blocks, and before the tag. The gate is for nightly builds too.
 - **Limits.** At most 100 reasons and 100 notes for a gate, of at most 1000 bytes each with the `...` of a cut line; when there are more, the 100th line says how many were left out. A gate file is read with a budget on its size, depth and number of values.
 - **Algorithm:** load config; for each gate decide applicability from the parsed version and channel; read and adapt its file; fold to verdict (any block → block); apply the CRA venue rule; write canonical JSON.
 - **Errors:** `GATE-INPUT-PARSE` counts as block for that gate; `GATE-CONFIG` (call or list) exits 2 and writes nothing.
@@ -89,6 +89,7 @@ One pure function from a set of gate files to one release verdict. Every domain 
 ## Open questions
 
 - Maintainer waiver 2026-12-16 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page, the runbook's gates and steps, and `release/venues.toml` (whose form `ECO.REL.PROC.CHANNEL` owns) were changed in the PR with the code. In substance: REQ-005 blocks for every outcome but `pass` (the red-team verdict also knows `incomplete`); REQ-006 asks the kernel gate of every release and adds the gate on failed reference cases; REQ-007 names `venues.toml` and the digests of both lists; gates have stages, and each stage its own file. `QUAL.EVID.ASSEMBLE`, `ECO.REL.PROC.FLOW`, `ECO.REL.SIGN.CUSTODY`, `ECO.REL.PROC.NOTES` and `QUAL.CRA.CLASS` were brought in line in the same PR.
+- Maintainer waiver 2026-12-17 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: the Design bullet on EU venues was changed in the PR with the code: the gate refuses a CRA status file of another schema, as the independent review of the PR of `QUAL.CRA.CLASS` suggested.
 - `krn-val` and `krn-xart` are tied to one module. That module is not yet compared with the one in the evidence bundle (`QUAL.EVID.ASSEMBLE` compares member digests with the manifest, not with these reports).
 - A release is gated for the channel it is asked for. `--channel stable` on an LTS tag would skip the `lts` gate; `ECO.REL.PROC.FLOW` takes the channel from the tag (`ECO.REL.PROC.VERSION`), not from a person.
 - A minor whose first tag is a patch (`.1`) never meets `qual-threat`, which is for patch 0 only. `ECO.REL.PROC.VERSION` does not forbid such a tag.

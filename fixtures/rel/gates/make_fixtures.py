@@ -296,8 +296,21 @@ def cases():
     yield case("cra-missing", {"cra/status.json": None}, closed=eu)
     yield case(
         "cra-without-a-status",
-        {"cra/status.json": {"support_status": "counsel_reviewed"}},
+        {"cra/status.json": {"schema": "qual-cra-status/1", "support_status": "counsel_reviewed"}},
         {"qual-cra": (["GATE-INPUT-PARSE: classification_status is not there or no text"], [])},
+        closed=eu,
+    )
+    # Both reviewed, in a file of another schema: no status file at all.
+    yield case(
+        "cra-other-schema",
+        {"cra/status.json": {**cra(), "schema": "qual-cra-status/2"}},
+        {"qual-cra": (['GATE-INPUT-PARSE: schema is not "qual-cra-status/1"'], [])},
+        closed=eu,
+    )
+    yield case(
+        "cra-without-a-schema",
+        {"cra/status.json": {k: v for k, v in cra().items() if k != "schema"}},
+        {"qual-cra": (["GATE-INPUT-PARSE: schema is not there or no text"], [])},
         closed=eu,
     )
     yield case(

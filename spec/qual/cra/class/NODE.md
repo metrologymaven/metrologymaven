@@ -20,7 +20,7 @@ determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-12-17
+updated: 2026-12-20
 ---
 
 # QUAL.CRA.CLASS: CRA classification record and distribution-gate status
@@ -83,7 +83,7 @@ Records the project's position under the EU Cyber Resilience Act (product class 
 
 - Counsel review is needed for the product class and the project's role before EU distribution; when counsel input exists, maintainers should record it here and, if a choice remains, open a decision.
 - AC-5 is not tested with this pull request: the gate that reads the file (`rel gates`, `ECO.REL.PROC.GATES`) is in a pull request of its own that has not been merged. Its case `cra-draft` of `fixtures/rel/gates/cases.json` is a hand-written file with the same two status fields. The joint test, to be added with whichever of the two lands second: give `fixtures/qual/cra/class/draft/expected-status.json` to the gate as `cra/status.json` and expect every `eu_distribution` venue closed and no block.
-- The gate reads only the two statuses: not the schema, the reasons or the digests. A file left in the gate's inputs from an earlier run would be trusted, so the workflow writes it right before the gate runs.
+- The gate reads the schema and the two statuses: not the reasons or the digests. A status file with any other schema is refused (PR #923). A file left in the gate's inputs from an earlier run would be trusted, so the workflow writes it right before the gate runs.
 - Neither `compliance/cra/classification.toml` nor `compliance/cra/support.toml` exists yet, and no workflow runs `qual cra status`; until one does, gate `qual-cra` finds no file, which blocks the release (`missing_blocks = true` in the gate list of `ECO.REL.PROC.GATES`) and closes the EU venues.
 - REQ-001 asks for "a reviewer reference and date" for `counsel_reviewed`; the reader takes a field without them and `check-class` names it, so that the status file can still be written (draft) for such a record.
 - Maintainer waiver 2026-12-17 (AGENTS rule 1), by the maintainer's agent under the standing delegation of such decisions: this page was changed in the PR with the code. In substance: the Design names the fields of the record, the form of the status file and its reasons, and the removal of an old file.

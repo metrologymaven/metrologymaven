@@ -13,7 +13,7 @@
 //! | `validation` | a reference case failed, or an algorithm has no result at all (`KRN.MAN.VAL.RPT`) |
 //! | `threat-review` | the review record is for another version, is a draft, or its reviewer wrote its pull request |
 //! | `redteam` | the outcome is not `pass`, or it is for another release |
-//! | `eu-counsel` | the file cannot be read; until counsel has reviewed, the venues that distribute in the EU are closed |
+//! | `eu-counsel` | the file cannot be read, or its `schema` is not `qual-cra-status/1`; until counsel has reviewed, the venues that distribute in the EU are closed |
 //!
 //! Every adapter fails closed: a file that cannot be read as what it should be blocks its gate.
 //!
@@ -584,9 +584,15 @@ fn redteam(doc: &BTreeMap<String, CValue>, version: &Version) -> Result<Found, S
     Ok(Found { reasons, ..Found::default() })
 }
 
+/// The schema of the status file of `QUAL.CRA.CLASS`.
+const CRA_STATUS_SCHEMA: &str = "qual-cra-status/1";
+
 /// Never blocks for what the file says: its notes close the EU venues instead
-/// (REQ-ECO.REL.PROC.GATES-004).
+/// (REQ-ECO.REL.PROC.GATES-004). A file of another schema is no status file, and blocks.
 fn eu_counsel(doc: &BTreeMap<String, CValue>) -> Result<Found, String> {
+    if field(doc, "schema")? != CRA_STATUS_SCHEMA {
+        return Err(format!("schema is not {CRA_STATUS_SCHEMA:?}"));
+    }
     let mut notes = Vec::new();
     for name in ["support_status", "classification_status"] {
         let status = field(doc, name)?;
