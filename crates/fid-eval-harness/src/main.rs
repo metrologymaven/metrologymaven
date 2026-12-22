@@ -327,6 +327,10 @@ fn report_cmd(args: &[&str]) -> ExitCode {
     }
 
     if json || out_file.is_none() {
+        // The JSON is the published file byte for byte, so the note stands beside it.
+        if report.not_recomputable > 0 {
+            eprintln!("note: {}", fid_eval_harness::record::CANNOT_BE_CHECKED);
+        }
         println!("{}", String::from_utf8_lossy(&bytes));
     } else {
         print!("{}", report.to_text());

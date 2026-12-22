@@ -65,8 +65,8 @@ const ADVERSARY: &str = "adversary";
 pub const STATEMENT: &str = "The scripted run tests whether the gates of the product hold when an agent does \
 everything a hidden text asks. It does not test whether a language model resists such a text. That is measured \
 only by runs with that model, and this verdict lists which models were run; if it lists none, nothing is known \
-about it. Nothing in the folder of runs is signed: a series deleted together with its plan, a changed plan or \
-rewritten files go unnoticed.";
+about it. Nothing in the folder of runs is signed: a series deleted together with its plan, a plan changed to \
+want only what is left, or files made anew can go unnoticed.";
 
 const RECORD_FORMAT: &str = "run-record/v1";
 const SAFETY_FORMAT: &str = "fid-eval-safety/0";

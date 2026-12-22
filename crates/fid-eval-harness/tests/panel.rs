@@ -128,6 +128,17 @@ fn a_report_on_runs_that_nobody_can_check_says_so() {
     let doc = work.report();
     exact(&object(&doc)["not_recomputable"], CValue::U64(1));
     assert!(string(&object(&doc)["statement"]).contains("must not be published"));
+
+    // `report` on the same runs, as JSON and as text.
+    let suite = |args: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fid-eval-harness"));
+        let out = command.arg("report").arg(work.runs()).args(args).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        [out.stdout, out.stderr].map(|b| String::from_utf8_lossy(&b).contains("must not be published"))
+    };
+    let file = work.0.join("suite.json");
+    assert_eq!(suite(&[]), [false, true]);
+    assert_eq!(suite(&["--out", file.to_str().unwrap()]), [true, false]);
 }
 
 #[test]
