@@ -5894,6 +5894,7 @@ impl CommandForm {
             // What must be chosen by name needs no word about IDs.
             let chosen = spec.required && self.shown.help.choices.contains_key(path);
             let purpose = spec.description.as_deref().filter(|_| !chosen && !self.shown.folded.is_empty());
+            let purpose = self.shown.help.hints.get(path).map(String::as_str).or(purpose);
             if let Some(hint) = combine_descriptions(purpose, used.as_deref()) {
                 let hint = LocalizedText::new(spec.label_id.clone(), hint.as_str());
                 ui.with_scope("hint", |ui| {
@@ -5973,7 +5974,10 @@ impl CommandForm {
                         .filter(|(child, _)| !self.shown.folded.contains(&child.name))
                         .partition(|(child, _)| self.shown.help.choices.contains_key(&child.name));
                     // What a command is for comes before how it does it.
-                    for (child, scope) in first.into_iter().chain(others) {
+                    let mut all: Vec<_> = first.into_iter().chain(others).collect();
+                    let order = &self.shown.help.order;
+                    all.sort_by_key(|(child, _)| order.iter().position(|n| *n == child.name).unwrap_or(order.len()));
+                    for (child, scope) in all {
                         if let Some(cv) = map.get(&child.name) {
                             self.render_parameter(ui, child, cv, scope, aux);
                         }

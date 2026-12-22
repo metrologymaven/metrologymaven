@@ -46,6 +46,19 @@ impl Session {
         if ended && key == Key::Escape {
             return true;
         }
+        // Control and A marks the whole text of a field, and what is typed then takes its place.
+        if mods.command && matches!(key, Key::Char('a' | 'A')) && self.text_field().is_some() {
+            self.whole = true;
+            return true;
+        }
+        let whole = std::mem::take(&mut self.whole);
+        let types = !mods.command && matches!(key, Key::Char(c) if !c.is_control());
+        if let Some(field) = self.text_field().filter(|_| whole && (types || key == Key::Backspace)) {
+            self.accessible_action(&field, accesskit::Action::SetValue, Some(""));
+            if key == Key::Backspace {
+                return true;
+            }
+        }
         self.act_on_key(key, mods) || ended
     }
     fn act_on_key(&mut self, key: Key, mods: Mods) -> bool {
@@ -113,6 +126,11 @@ impl Session {
     fn shortcut(&mut self, key: Key, mods: Mods) -> bool {
         if let Key::Char('k' | 'K' | 'p' | 'P') = key {
             self.open_palette();
+            return true;
+        }
+        if let Key::Char('s' | 'S') = key {
+            // Every step is in the project as soon as it is done.
+            self.say_saved();
             return true;
         }
         let command = match key {

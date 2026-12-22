@@ -4,6 +4,7 @@ use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::files::FILES_PANEL_ID;
 use crate::findings::FINDINGS_PANEL_ID;
+use crate::fits::{self, Moves};
 use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::notice::NOTICE_PANEL_ID;
@@ -92,6 +93,8 @@ struct ViewportChrome {
     keys: Vec<Key3d>,
     /// The viewport is too small for a key.
     key_missing: bool,
+    /// How little of the keys is on show, see [`KEY_LEVELS`].
+    key_level: u8,
     /// What runs, for how many seconds, and whether it can be cancelled.
     running: Option<(String, u64, bool)>,
     /// Something was asked for that must wait for that command.
@@ -122,6 +125,8 @@ struct Key3d {
     /// The alignment of the comparison has changed since, and whether there were doubts about it.
     outdated: bool,
     doubtful: bool,
+    /// It was compared with a target, and not with another scan.
+    against_target: bool,
     /// The highest and the lowest deviation as text, and their places.
     extremes: Vec<(String, Extreme)>,
 }
@@ -151,6 +156,9 @@ fn shapes(scene: &Scene) -> Vec<(Uuid, usize)> {
     let meshes = scene.meshes.iter().map(|m| (m.entity, m.triangles.len()));
     meshes.chain(scene.points.iter().map(|(id, points)| (*id, points.len()))).collect()
 }
+
+/// The size of the view with its scale, and the fields that have a key.
+type KeyRoom = (Option<([u32; 2], u32)>, Vec<String>);
 
 /// A search for a direction from which a place can be seen.
 struct Search {
@@ -261,6 +269,10 @@ struct ViewportText {
     /// No tolerance, a tolerance, and how a triangle is coloured.
     limits: [MessageId; 3],
     nominal: MessageId,
+    /// The title of a key without room.
+    small: MessageId,
+    /// What plus and minus mean, against a target and against another scan.
+    sign: [MessageId; 2],
     /// A place that nothing shows, and the search for a direction that does.
     hidden: MessageId,
     searching: MessageId,
@@ -297,6 +309,10 @@ pub struct Session {
     status: Arc<Mutex<StatusBar>>,
     chrome: Arc<Mutex<ViewportChrome>>,
     frame: Option<Arc<DisplayFrame>>,
+    /// An alignment that was just made, until its result is told.
+    fitted: Option<Uuid>,
+    /// Where the picture moves each scan.
+    moves: Option<Moves>,
     /// Shared with a search that runs beside the window.
     scene: Arc<Scene>,
     revision: u64,
@@ -315,6 +331,8 @@ pub struct Session {
     /// The scale of the last painting.
     scale: f32,
     focus: Option<WidgetId>,
+    /// The whole text of the field with the focus is marked: what is typed takes its place.
+    pub(crate) whole: bool,
     /// When other lines last took the place of those that were pressed.
     pub(crate) replaced: Option<Replaced>,
     /// The keys moved the focus, and the next frame scrolls to it.
@@ -353,6 +371,8 @@ pub struct Session {
     behind: BTreeSet<String>,
     /// The elements of `behind` that are shown.
     uncovered: BTreeSet<String>,
+    /// The size of the view, the scale and the fields for which the keys were last made to fit.
+    key_room: Option<KeyRoom>,
     /// The part of the width of the viewport that the colour key covers.
     key_share: f64,
     details: Arc<Mutex<details::Shown>>,
@@ -556,6 +576,8 @@ impl Session {
             status,
             chrome,
             frame: None,
+            moves: None,
+            fitted: None,
             scene: Arc::default(),
             revision: 0,
             content: 0,
@@ -567,6 +589,7 @@ impl Session {
             scroll: BTreeMap::new(),
             scale: 1.,
             focus: None,
+            whole: false,
             follow_focus: false,
             replaced: None,
             focusable: Vec::new(),
@@ -593,6 +616,7 @@ impl Session {
             unfitted: true,
             behind: BTreeSet::new(),
             uncovered: BTreeSet::new(),
+            key_room: None,
             key_share: 0.,
             details,
             naming: None,
@@ -762,7 +786,7 @@ impl Session {
     /// commands made, which the element list does not have.
     fn with_view(&self, rows: Vec<TreeRowModel>) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
         let Some(frame) = &self.frame else { return (rows, BTreeMap::new()) };
-        let (mut rows, labels) = names::with_made(rows, &frame.made, self.text.as_ref());
+        let (mut rows, labels) = names::with_made(rows, &frame.made, &frame.fits, &frame.files, self.text.as_ref());
         let hidden: BTreeSet<String> = frame.hidden.keys().map(ToString::to_string).collect();
         for row in &mut rows {
             let id = &row.entity_id;
@@ -871,6 +895,37 @@ impl Session {
             Err(e) => self.out_of_date(&e.code().to_string(), &e.to_string()),
         }
         self.place_rows();
+        self.tell_fit();
+    }
+
+    /// Takes the colours of a map away until the view is read again: after an undo they may be of a comparison
+    /// that is gone.
+    fn fade(&mut self) {
+        if lock(&self.chrome).keys.is_empty() {
+            return;
+        }
+        let grey = [0.35; 3];
+        let scene = Arc::make_mut(&mut self.scene);
+        for t in scene.meshes.iter_mut().flat_map(|m| &mut m.triangles) {
+            (t.colour, t.paint) = (grey, fid_view::draw::Paint::Lit);
+        }
+        scene.points.iter_mut().flat_map(|(_, points)| points).for_each(|p| p.colour = grey);
+        scene.lines.clear();
+        lock(&self.chrome).keys.clear();
+        self.unmark();
+        self.revision += 1;
+        self.content += 1;
+        // The next scene is a new one, whatever it shows.
+        self.print = 0;
+    }
+
+    /// Says what the alignment that was just made came to: the row in the tree alone is easy to miss.
+    fn tell_fit(&mut self) {
+        let Some(frame) = &self.frame else { return };
+        let Some(fit) = self.fitted.and_then(|id| frame.fits.iter().find(|f| f.id == id)) else { return };
+        let said = fits::told(fit, &lock(&self.tree), self.text.as_ref());
+        self.fitted = None;
+        self.say(&said);
     }
 
     /// Takes the scene of the frame, without what would cover a coloured surface.
@@ -892,8 +947,13 @@ impl Session {
         scene.meshes.retain(|m| keep(&m.entity));
         scene.points.retain(|(id, _)| keep(id));
         lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
-        // Another set of bodies can hide a place that was seen, or show one that was hidden.
-        let changed = shapes(&scene) != shapes(&self.scene);
+        let moves = Moves::of(frame);
+        moves.apply(&mut scene);
+        // Another set of bodies can hide a place that was seen, or show one that was hidden; and one that
+        // has moved is somewhere else.
+        let has_moved = self.moves.as_ref().is_some_and(|before| *before != moves);
+        let changed = shapes(&scene) != shapes(&self.scene) || has_moved;
+        self.moves = Some(moves);
         let print = fingerprint(&scene);
         self.content += u64::from(print != self.print);
         self.print = print;
@@ -930,6 +990,10 @@ impl Session {
         // Every field whose colours are in the view has a key of its own.
         let mut keys = Vec::new();
         for f in self.frame.iter().flat_map(|f| f.fields.iter()) {
+            let mut f = f.clone();
+            if let Some(moves) = &self.moves {
+                moves.apply_to(&mut f);
+            }
             let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
                 || self.scene.points.iter().any(|(e, _)| *e == f.element);
             if let Some((rows, limits)) = f.key().ok().zip(f.limits().ok()).filter(|_| shown) {
@@ -947,6 +1011,7 @@ impl Session {
                     rows,
                     no_data: f.no_data,
                     surface,
+                    against_target: made.is_none_or(|m| !m.command.starts_with("compare.surface_actual")),
                     nominal: self.scene.lines.iter().any(|l| l.entity == f.element),
                     limits,
                     outdated: applied.is_some_and(|a| a.current == Some(false)),
@@ -1012,8 +1077,15 @@ impl Session {
         lock(&self.start).remarks = self.remarks.len();
     }
     /// Shows it at the control.
-    pub(crate) fn show_remarks(&self) {
-        self.say(&self.remarks.join(" "));
+    pub(crate) fn show_remarks(&mut self) {
+        let all = std::mem::take(&mut self.remarks);
+        self.say(&all.join(" "));
+        // What was read needs no control any more; it stays with the other messages.
+        for (i, text) in all.iter().enumerate() {
+            self.remark(&format!("opening_{i}"), text);
+        }
+        lock(&self.chrome).remarks = 0;
+        lock(&self.start).remarks = 0;
     }
 
     /// Says something at the place where the person just acted.
@@ -1021,6 +1093,11 @@ impl Session {
         let mut notice = lock(&self.notice);
         notice.said = Some(text.into());
         notice.count += 1;
+    }
+    /// Who asks for it to be saved learns that it is.
+    pub(crate) fn say_saved(&self) {
+        let id = if self.read_only { "desktop.read_only.reason" } else { "desktop.saved" };
+        self.say(&names::say(self.text.as_ref(), id, &Args::new()));
     }
     /// Ends it. Returns whether there was something.
     pub(crate) fn end_notice(&mut self) -> bool {
@@ -1048,6 +1125,16 @@ impl Session {
         }
         match reply.outcome {
             Outcome::Committed => {
+                if ["journal.undo@1", "journal.redo@1"].contains(&reply.command_id.as_str()) {
+                    self.fade();
+                }
+                self.fitted = match &reply.result {
+                    Some(CValue::Obj(o)) if reply.command_id.starts_with("align.run_") => match o.get("alignment") {
+                        Some(CValue::Str(id)) => Uuid::parse(id).ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 // What was listed before may not hold, also when the new head cannot be read.
                 lock(&self.findings).project_changed();
                 self.refresh();
@@ -1562,6 +1649,19 @@ impl Session {
         self.fill_details();
         self.float_notice()?;
         let mut frame = self.paint_once(fonts, size, scale)?;
+        // A key that hides much of the part, or does not fit, says less.
+        let room = frame.viewports.first().map(|v| (pixels(v.rect), scale.to_bits()));
+        let keys = lock(&self.chrome).keys.iter().map(|k| k.field.clone()).collect::<Vec<_>>();
+        if self.key_room.as_ref() != Some(&(room, keys.clone())) {
+            self.key_room = Some((room, keys));
+            if std::mem::replace(&mut lock(&self.chrome).key_level, 0) != 0 {
+                frame = self.paint_once(fonts, size, scale)?;
+            }
+            while !self.keys_leave_room(&frame) && lock(&self.chrome).key_level + 1 < KEY_LEVELS {
+                lock(&self.chrome).key_level += 1;
+                frame = self.paint_once(fonts, size, scale)?;
+            }
+        }
         // A coloured surface without its key can be misread, so the window says that it is missing.
         let missing = {
             let mut chrome = lock(&self.chrome);
@@ -1598,6 +1698,17 @@ impl Session {
             }
         }
         Ok(frame)
+    }
+
+    /// Whether all keys are there and leave most of the view to the part.
+    fn keys_leave_room(&self, frame: &Frame) -> bool {
+        let Some(slot) = frame.viewports.first() else { return true };
+        let (mut count, mut area) = (0, 0.);
+        for key in key_bounds(frame) {
+            count += 1;
+            area += key.w * key.h;
+        }
+        count == lock(&self.chrome).keys.len() && area <= 0.3 * slot.rect.w * slot.rect.h
     }
 
     /// The window shows what was painted last: from now on a person can mean what is new there.
@@ -1683,7 +1794,11 @@ impl Session {
             let caveats = self.caveats(&tree, row, made.as_ref());
             let extent = self.measured.as_ref().filter(|(id, _, _)| *id == row.entity_id);
             let extent = extent.and_then(|(_, _, e)| e.clone());
-            Selected { row: row.clone(), label, state, made, from, caveats, extent }
+            let id = Uuid::parse(&row.entity_id).ok();
+            let file = id.and_then(|id| self.frame.as_ref()?.files.get(&id).cloned());
+            let fit = id.and_then(|id| self.frame.as_ref()?.fits.iter().find(|f| f.id == id));
+            let fit = fit.map(|fit| fits::told(fit, &tree, self.text.as_ref()));
+            Selected { row: row.clone(), label, file, fit, state, made, from, caveats, extent }
         });
         *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
     }
@@ -1721,6 +1836,15 @@ impl Session {
                 let args =
                     Args::new().with_ui_number("missing", count(f.no_data)).with_ui_number("all", count(f.samples));
                 lines.push(("missing", say("desktop.details.missing_of", &args)));
+                // Also where the key is too small to say it.
+                let drawn = |l: &fid_view::draw::NominalLines| l.entity == f.element;
+                let surface = self.scene.meshes.iter().any(|m| m.entity == f.element);
+                let notes =
+                    [("desktop.key.worst", surface), ("desktop.key.nominal", self.scene.lines.iter().any(drawn))];
+                let notes: Vec<_> = notes.iter().filter(|(_, on)| *on).map(|(id, _)| say(id, &Args::new())).collect();
+                if !notes.is_empty() {
+                    lines.push(("picture", notes.join(". ")));
+                }
             }
             None => {
                 lines.push(("unit", say("desktop.details.no_map", &Args::new())));
@@ -1856,7 +1980,7 @@ impl Session {
         let status: Vec<UiNode> = lock(&self.status).render_chrome_nodes(context, text)?;
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
         let focus = self.focus.as_ref().map(WidgetId::as_str);
-        let look = Look { tokens, scale, focus, hover: self.hover.as_deref() };
+        let look = Look { tokens, scale, focus, hover: self.hover.as_deref(), whole: self.whole };
         let top = panels.remove(&panel(RAIL_PANEL_ID)?).map(|p| p.nodes).unwrap_or_default();
         let dialog = self.dialog.as_ref().and_then(|id| panels.get_key_value(id));
         let near = lock(&self.notice).near.clone();
@@ -1864,7 +1988,7 @@ impl Session {
         let dock = self.dock.primary_tree();
         let layers = Layers { dock, panels: &panels, top: &top, status: Some(&status), dialog, notice };
         let mut frame = paint_window(fonts, look, size, layers)?;
-        // The title of the bar takes its whole width.
+        // The title of the bar takes its whole width. It is a word and no step.
         if let Some(bar) = frame.bounds.get("viz.rail/title").copied() {
             frame.bounds.insert(RAIL_PANEL_ID.into(), bar);
         }
@@ -2280,7 +2404,14 @@ impl Session {
         });
         match shown {
             Ok(id) => {
-                self.focus = WidgetId::parse(&format!("{id}/query")).ok().filter(|_| id.as_str() == dialog::PALETTE);
+                // The keys go where something is to be entered.
+                let first = match id.as_str() {
+                    dialog::PALETTE => Some(format!("{id}/query")),
+                    dialog::FORM => self.dialogs.first_open(),
+                    _ => None,
+                };
+                self.focus = first.and_then(|w| WidgetId::parse(&w).ok());
+                self.whole = id.as_str() == dialog::FORM;
                 self.dialog = Some(id);
             }
             Err(e) => self.fail(e.code(), &e.to_string()),
@@ -2318,8 +2449,29 @@ impl Session {
             tree.rows().map(offered).collect()
         };
         let units = self.units();
-        match self.dialogs.open_form(command, args, &elements, &units) {
+        let mut args = args.clone();
+        if command.name() == crate::scale::COMMAND {
+            // The scale that is on show: of the field that is given or selected, or else of the only one.
+            let fields = || self.frame.iter().flat_map(|f| f.fields.iter());
+            let given = args.get("field").cloned();
+            let is_given = |f: &&fid_compose::MappedField| {
+                let id = f.field.to_string();
+                given.as_ref().is_some_and(|g| *g == CValue::Str(id.clone()))
+                    || (given.is_none() && lock(&self.tree).selection().contains(&id))
+            };
+            let only = || if given.is_none() && fields().count() == 1 { fields().next() } else { None };
+            if let Some(field) = fields().find(is_given).or_else(only) {
+                for (name, value) in crate::scale::entries(field) {
+                    args.entry(name).or_insert(value);
+                }
+            }
+        }
+        let fits = fits::offered(self.frame.as_deref());
+        match self.dialogs.open_form(command, &args, &elements, &fits, &units) {
             Ok(()) => {
+                if command.name().starts_with("import.") {
+                    self.dialogs.hint("source", lock(&self.files).hint());
+                }
                 self.dialogs.check(self.text.as_ref());
                 self.show_dialog(dialog::FORM);
             }
@@ -2373,6 +2525,12 @@ impl Session {
             return;
         }
         let in_palette = self.dialog() == Some(dialog::PALETTE);
+        // Nothing that is typed is lost: without a focus it goes where something is to be entered.
+        if !in_palette && self.focus.is_none() && matches!(key, Key::Char(_)) {
+            if let Some(first) = self.dialogs.first_open() {
+                self.focus_on(&first);
+            }
+        }
         let done = self.later(|s| {
             if in_palette {
                 return s.dialogs.palette_key(key, &mut s.bus);
@@ -2387,7 +2545,12 @@ impl Session {
         match done {
             // An edit answers what was wrong before, so the form is judged again.
             Ok(Step::Stay) if self.dialog() == Some(dialog::FORM) => self.dialogs.check(self.text.as_ref()),
-            Ok(Step::Stay | Step::Refused) => {}
+            Ok(Step::Refused) => {
+                if let Some(first) = self.dialogs.first_open() {
+                    self.focus_on(&first);
+                }
+            }
+            Ok(Step::Stay) => {}
             Ok(Step::Close) => self.close_dialog(),
             Ok(Step::Form(command)) => self.open_form(&command, &BTreeMap::new()),
             Ok(Step::Focus(widget)) => {
@@ -2432,6 +2595,21 @@ impl Session {
     pub(crate) fn focus_on(&mut self, widget: &str) {
         self.focus = WidgetId::parse(widget).ok();
     }
+    /// The field that takes what is typed now.
+    pub(crate) fn text_field(&self) -> Option<String> {
+        if self.is_start() {
+            return Some("viz.start/name".into());
+        }
+        if self.dialog() == Some(dialog::PALETTE) {
+            return Some(format!("{}/query", dialog::PALETTE));
+        }
+        if self.dialog.is_none() {
+            if let Some((id, _)) = self.tree().renaming() {
+                return Some(format!("viz.tree/{id}/rename"));
+            }
+        }
+        self.focus.as_ref().filter(|f| self.fields.contains(f)).map(|f| f.as_str().to_string())
+    }
     pub(crate) fn clear_focus(&mut self) {
         self.focus = None;
     }
@@ -2451,6 +2629,7 @@ impl Session {
             (Some(i), true) => (i + order.len() - 1) % order.len(),
         };
         self.focus = order.get(next).map(|w| (*w).clone());
+        self.whole = true;
         self.follow_focus = true;
     }
     /// Does what a press on the focused widget does.
@@ -2529,9 +2708,12 @@ impl Session {
             return self.remark("rename", &said);
         }
         if let Some(id) = focused {
-            if let Err(e) = tree.begin_rename(&id) {
-                drop(tree);
-                self.fail(e.code(), &e.to_string());
+            match tree.begin_rename(&id) {
+                Ok(()) => self.whole = true,
+                Err(e) => {
+                    drop(tree);
+                    self.fail(e.code(), &e.to_string());
+                }
             }
         }
     }
@@ -2714,6 +2896,8 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         ],
         limits: [msg("desktop.key.no_limits")?, msg("desktop.key.limits")?, msg("desktop.key.worst")?],
         nominal: msg("desktop.key.nominal")?,
+        small: msg("desktop.key.small")?,
+        sign: [msg("desktop.key.sign_target")?, msg("desktop.key.sign_scan")?],
         hidden: msg("desktop.key.hidden")?,
         searching: msg("desktop.view.searching")?,
         doubt: [msg("desktop.key.outdated")?, msg("desktop.key.doubtful")?],
@@ -2774,7 +2958,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         }
         if chrome.remarks > 0 {
             let label = names::remarks(ui.ui_text(), chrome.remarks);
-            ui.button("remarks", fid_shell::UntrustedText::from_content(&label), None, "enabled");
+            let label = fid_shell::UntrustedText::from_content(&label);
+            ui.ax_button_described("remarks", label, None, None, None, UiStyleToken::StatusStale, raised, "enabled");
         }
         if chrome.stale {
             ui.text("stale", text.stale.clone(), UiStyleToken::StatusStale, raised);
@@ -2802,7 +2987,7 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
     });
     ui.viewport_slot("canvas", text.canvas.clone(), "active");
     for (k, key) in chrome.keys.iter().enumerate() {
-        draw_key(ui, text, key, &key_id(k));
+        draw_key(ui, text, key, &key_id(k), chrome.key_level);
     }
 }
 
@@ -2810,12 +2995,29 @@ fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
     Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
 }
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
+/// A name that leaves room for the part: a long one without its middle. The tree and the details have it whole.
+fn short(name: &str) -> String {
+    const MOST: usize = 44;
+    let letters: Vec<char> = name.chars().collect();
+    if letters.len() <= MOST {
+        return name.to_string();
+    }
+    let half = (MOST - 3) / 2;
+    let end = letters.len() - half;
+    letters[..half].iter().chain(&['.'; 3]).chain(&letters[end..]).collect()
+}
+
+/// How much of the keys is on show: everything; no notes and counts; of the bands only the ends and the middle;
+/// and nothing but these.
+const KEY_LEVELS: u8 = 4;
+
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str, level: u8) {
     let [title, above, at, below, up_to, between, counted, no_data] = &text.key;
-    let title = ui.message(
-        title,
-        &Args::new().with_text("scan", &key.scan).with_text("name", &key.name).with_text("unit", key.unit),
-    );
+    let small = &text.small;
+    let (scan, name) = (short(&key.scan), short(&key.name));
+    let title = if level < 3 { title } else { small };
+    let title =
+        ui.message(title, &Args::new().with_text("scan", &scan).with_text("name", &name).with_text("unit", key.unit));
     let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
     ui.ax_list(id, title, "legend", |ui| {
         let line = |ui: &mut PanelUi, name: &str, label| {
@@ -2828,7 +3030,8 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
             }
         }
         // The highest bin first, as on a scale that stands upright.
-        for (i, row) in key.rows.iter().enumerate().rev() {
+        let few = [0, key.rows.len() / 2, key.rows.len().saturating_sub(1)];
+        for (i, row) in key.rows.iter().enumerate().rev().filter(|(i, _)| level < 2 || few.contains(i)) {
             let args = |mut args: Args| {
                 for (name, value) in [("from", &row.from), ("to", &row.to)] {
                     if let Some(value) = value {
@@ -2846,16 +3049,20 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
                 _ => between,
             };
             let mut label = ui.message(range, &args(Args::new()));
-            if let Some(count) = row.count {
+            if let Some(count) = row.count.filter(|_| level == 0) {
                 let args = Args::new().with_text("range", label.as_str()).with_ui_number("count", whole(count));
                 label = ui.message(counted, &args);
             }
             line(ui, &format!("{id}_bin_{i}"), label);
         }
-        // Shown at zero too: it says that every point has a value.
-        {
+        // Shown at zero too, where there is room: it says that every point has a value.
+        if level == 0 || key.no_data > 0 {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
             line(ui, &format!("{id}_no_data"), label);
+        }
+        // Which side is which. On the key itself, because the wrong way round looks as good.
+        if level < 3 {
+            line(ui, &format!("{id}_sign"), ui.message(&text.sign[usize::from(!key.against_target)], &Args::new()));
         }
         // Without limits no colour says that the part is good.
         let label = match &key.limits {
@@ -2865,19 +3072,22 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
                 ui.message(&text.limits[1], &Args::new().with_text("lower", or(lower)).with_text("upper", or(upper)))
             }
         };
-        line(ui, &format!("{id}_limits"), label);
+        if level < 3 || key.limits.is_some() {
+            line(ui, &format!("{id}_limits"), label);
+        }
         if let Some([count, all]) = key.outside {
             let args = Args::new().with_ui_number("count", whole(count)).with_ui_number("all", whole(all));
             line(ui, &format!("{id}_outside"), ui.message(&text.worst[0], &args));
         }
-        if key.surface {
+        if key.surface && level == 0 {
             line(ui, &format!("{id}_worst"), ui.message(&text.limits[2], &Args::new()));
         }
-        if key.nominal {
+        if key.nominal && level == 0 {
             line(ui, &format!("{id}_nominal"), ui.message(&text.nominal, &Args::new()));
         }
         // In a cloud a nearer point can hide a worse one, and a small spot is easy to miss.
-        for (((value, _), name), message) in key.extremes.iter().zip(EXTREMES).zip(&text.worst[1..]) {
+        let extremes = key.extremes.iter().filter(|_| level < 3);
+        for (((value, _), name), message) in extremes.zip(EXTREMES).zip(&text.worst[1..]) {
             let label = ui.message(message, &Args::new().with_text("value", value));
             ui.button(&format!("{id}{name}"), label, None, "enabled");
         }
@@ -2915,7 +3125,7 @@ mod tests {
         };
         let rows = vec![row(1, ElementState::Current), row(2, ElementState::Failed), row(3, ElementState::Current)];
         let made = [made(4, &[1, 3]), made(5, &[1, 2]), made(6, &[5])];
-        let (rows, _) = names::with_made(rows, &made, session.text.as_ref());
+        let (rows, _) = names::with_made(rows, &made, &[], &BTreeMap::new(), session.text.as_ref());
         let states: Vec<_> = rows.iter().skip(3).map(|r| r.state).collect();
         assert_eq!(states, [ElementState::Current, ElementState::Outdated, ElementState::Outdated]);
     }
@@ -2933,6 +3143,7 @@ mod tests {
             rows: Vec::new(),
             no_data: 0,
             surface: true,
+            against_target: true,
             nominal: false,
             limits: Some([Some("-0.1".into()), None]),
             outside: Some([3, 40]),

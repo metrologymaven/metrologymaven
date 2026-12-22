@@ -310,6 +310,24 @@ impl Poses {
         }
     }
 
+    /// The alignments of the project at the head of `view`, in the order in which they were made.
+    pub(crate) fn fits(&self, view: &dyn StateView, ctx: &HandlerCtx) -> Result<Vec<crate::Fit>, HandlerError> {
+        let is_one = |e: &Event| text(e.body(), "inspection") == Some(KIND);
+        if !view.project_events().iter().any(|(_, e)| is_one(e)) {
+            return Ok(Vec::new());
+        }
+        let mut ws = self.0.fold(view, ctx)?;
+        self.0.outdated(view, &mut ws)?;
+        let ids: Vec<Uuid> = ws.model.iter().map(|a| a.id()).collect();
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let params = V::Obj(BTreeMap::from([("id".to_string(), V::Str(id.to_string()))]));
+            let whole = ws.read(fid_align::GET_ALIGNMENT, &params).map_err(|e| refusal(&e))?;
+            out.extend(crate::Fit::read(&whole, fid_align::compose_to_root(&ws.model, id).ok()));
+        }
+        Ok(out)
+    }
+
     /// What has become of the alignment behind `result` since it was evaluated: `current` or `outdated`.
     pub(crate) fn state_of(
         &self,

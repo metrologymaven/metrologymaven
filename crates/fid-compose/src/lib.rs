@@ -62,4 +62,4 @@ pub use sources::{
     coverage, not_wired_detail, unwired_list, FreeParts, FreeRegister, HandlerSource, ProjectParts, ProjectRegister,
     Revision, RevisionSource, HANDLER_SOURCES, NO_PROJECT_OPEN, UNWIRED,
 };
-pub use views::interactive::{Applied, DisplayFrame, Displays, Extreme, KeyRow, Made, MappedField};
+pub use views::interactive::{Applied, DisplayFrame, Displays, Extreme, Fit, KeyRow, Made, MappedField};

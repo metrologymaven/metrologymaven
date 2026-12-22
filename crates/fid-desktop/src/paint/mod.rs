@@ -131,6 +131,8 @@ pub struct Look<'a> {
     pub scale: f32,
     /// The widget with the keyboard focus.
     pub focus: Option<&'a str>,
+    /// Whether all of its text is marked.
+    pub whole: bool,
     /// The widget under the pointer.
     pub hover: Option<&'a str>,
 }

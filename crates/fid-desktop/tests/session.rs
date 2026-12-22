@@ -413,7 +413,8 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
     assert_eq!(name("key"), "Scan: Deviation from Nominal (mm)");
-    assert_eq!(name("key_limits"), "No tolerance given");
+    assert_eq!(name("key_limits"), "No tolerance given: no decision");
+    assert_eq!(name("key_sign"), "Plus: outside the other scan. Minus: inside");
     assert_eq!(name("key_worst"), "A triangle shows its worst corner");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
     let texts: Vec<String> = (0..5).map(|i| name(&format!("key_bin_{i}"))).collect();
@@ -468,7 +469,8 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     ];
     assert_eq!(tree, want);
     let steps: Vec<_> = session.rail().statuses().iter().map(|s| s.state).collect();
-    assert_eq!(steps, [fid_shell::StepState::Done; 3]);
+    let (done, todo) = (fid_shell::StepState::Done, fid_shell::StepState::Todo);
+    assert_eq!(steps, [done, done, todo, done], "nothing was fitted");
 
     // Only the coloured surface is drawn, until the reference is asked for: all of it, or one.
     let drawn = |s: &fid_desktop::Session| (s.scene().0.meshes.len(), s.scene().0.points.len());
@@ -590,7 +592,7 @@ fn every_coloured_scan_has_its_own_key() {
     let (left, right) = (of("Left", "-0.1000 to 0.1000"), of("Right", "-0.3000 to 0.3000"));
     assert_eq!(keys(&mut session, "two-keys"), [left.clone(), right.clone()]);
     // Without its key a colour can be misread, so a small view says that one is missing.
-    let small = still(&mut session, &mut View3d::cpu(), [760, 420]);
+    let small = still(&mut session, &mut View3d::cpu(), [620, 330]);
     let ax = session.ax_tree(&small.frame).unwrap();
     assert!(ax.get_str("viz.viewport/key_missing").is_some());
 
@@ -698,6 +700,14 @@ fn a_project_with_groups_can_be_read() {
     session.activate(&format!("viz.tree/{inner}"));
     session.key(Key::F2, Mods::default());
     assert_eq!(session.tree().renaming().map(|(_, t)| t.to_string()), Some("Bores".into()));
+    // All of it is marked, so what is typed takes its place; after another key it stays.
+    session.key(Key::Char('H'), Mods::default());
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(shown(&session), ["Datums / H", "Scan"]);
+    session.submit("journal.undo@1", obj(&[])).unwrap();
+    session.activate(&format!("viz.tree/{inner}"));
+    session.key(Key::F2, Mods::default());
+    session.key(Key::Right, Mods::default());
     session.key(Key::Char('2'), Mods::default());
     session.key(Key::Enter, Mods::default());
     assert_eq!(shown(&session), ["Datums / Bores2", "Scan"]);
@@ -751,6 +761,7 @@ fn no_two_rows_look_alike_and_a_stored_name_stays_what_it_is() {
         session.activate(&format!("viz.tree/{}", ids[0]));
         session.finish();
         session.key(Key::F2, Mods::default());
+        session.key(Key::Right, Mods::default());
         session.key(Key::Char('s'), Mods::default());
         session.key(Key::Enter, Mods::default());
         session.finish();
@@ -1018,14 +1029,14 @@ fn a_deviation_in_an_outdated_alignment_says_so() {
     let (state, key, alignment, doubts, _) = said(&mut session);
     assert_eq!(state, ElementState::Current);
     assert_eq!(key, ["", "Doubtful alignment, see Details"]);
-    assert_eq!(alignment, "Alignment: applied, and it still holds");
+    assert_eq!(alignment, "Alignment: Alignment 1, and it still holds");
     assert!(doubts.contains("it was typed in"), "{doubts}");
 
     commit(&mut session, "align.set_parent@1", &[("alignment", s(&first)), ("parent", s(&second))]);
     let (state, key, alignment, _, step) = said(&mut session);
     assert_eq!(state, ElementState::Outdated);
     assert_eq!(key[0], "Out of date: compare again");
-    assert_eq!(alignment, "Alignment: applied, but it has changed since. Compare again");
+    assert_eq!(alignment, "Alignment: Alignment 1, but it has changed since. Compare again");
     assert!(step >= 2, "the row, the key and the step of the workflow: {step}");
     // Undone, it holds again.
     commit(&mut session, "journal.undo@1", &[]);
@@ -1056,30 +1067,31 @@ fn the_roundings_of_the_nominal_shape_are_drawn_where_the_comparison_put_them() 
     let of = [&of[..], &[("max_distance", V::Num(0.1)), ("max_angle", V::Num(3.))]].concat();
     let field = commit(&mut session, "compare.surface_cad@1", &of);
     let shown = |session: &mut fid_desktop::Session| {
-        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        let shown = still(session, &mut View3d::cpu(), [1600, 1000]);
         keep("nominal", &shown);
         let ax = session.ax_tree(&shown.frame).unwrap();
         let said = ax.get_str("viz.viewport/key_nominal").map(|n| n.name.clone());
         let lines = &session.scene().0.lines;
         (lines.iter().map(|l| (l.entity.to_string(), l.segments.clone())).collect::<Vec<_>>(), said)
     };
-    assert!(shown(&mut session) == (vec![], None), "no colours, no lines");
+    // The comparison has colours without another command, and so it has lines.
+    assert_eq!(shown(&mut session).0.len(), 1);
     let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
     commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
     let (lines, said) = shown(&mut session);
     assert_eq!(said.as_deref(), Some("Pale lines: roundings of the nominal shape, as far as found"));
     let [(on, segments)] = &lines[..] else { panic!("{}", lines.len()) };
     assert_eq!((on, segments.len()), (&scan, 96));
-    // The scan was moved by 0.05 mm to its nominal, so the nominal stands 0.05 mm back on the scan.
+    // The scan stands where the alignment puts it, and the lines where the nominal shape has them.
     for [x, y, z] in segments.iter().flat_map(|s| s.ends).map(|p| p.map(|v| v * 1e3)) {
-        let r = (x + 0.05).hypot(y);
+        let r = x.hypot(y);
         let near = |a: f64, b: f64| (r - a).abs() < 1e-4 && (z - b).abs() < 1e-4;
         assert!(near(32., 12.) || near(28., 16.), "{r} {z}");
     }
     assert!(segments.iter().filter(|l| l.ends[0][2] < 0.013).all(|l| l.normal[2] > 0.9), "they face up");
     // Those of the wall face away from its axis, which a wrong turn of them would not keep.
     for l in segments.iter().filter(|l| l.ends[0][2] > 0.013) {
-        let [x, y] = [l.ends[0][0] + 0.000_05, l.ends[0][1]];
+        let [x, y] = [l.ends[0][0], l.ends[0][1]];
         assert!((x * l.normal[0] + y * l.normal[1]) / x.hypot(y) > 0.9, "{l:?}");
     }
     // On a body that is seen through they are not drawn, and the key does not speak of them.

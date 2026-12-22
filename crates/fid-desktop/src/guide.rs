@@ -2,7 +2,7 @@
 //! some hundred commands a person who opens it wants the next step of an inspection. And what a form
 //! offers for a parameter that takes an element (REQ-VIZ.SHELL.PALETTE.FORMS-007).
 use fid_canon::CValue;
-use fid_shell::{FormChoice, FormFieldSpec, FormHelp, PaletteGuide};
+use fid_shell::{DisplayUnitPrefs, FormChoice, FormFieldSpec, FormHelp, PaletteGuide};
 use fid_types::CommandId;
 use std::collections::BTreeMap;
 
@@ -37,8 +37,8 @@ const NAMES: &[&str] = &[
 ];
 
 const IMPORT: &[&str] = &["import.mesh_3mf", "import.mesh_stl", "import.cad_step", "import.results_csv"];
-const ALIGN: &[&str] = &["align.run_prealign", "align.run_bestfit", "align.run_pick_pairs"];
-const COMPARE: &[&str] = &["compare.surface_actual", "compare.surface_cad"];
+const ALIGN: &[&str] = &["align.run_bestfit", "align.run_prealign", "align.run_pick_pairs"];
+const COMPARE: &[&str] = &["compare.surface_cad", "compare.surface_actual"];
 const COLOURS: &[&str] = &["view.set_colormap", "view.save_view"];
 const REPORT: &[&str] = &["report.create_report", "report.export_pdf", "report.export_csv"];
 
@@ -48,7 +48,7 @@ fn steps(kinds: &[&str]) -> &'static [&'static [&'static str]] {
     let shape = |k: &&&str| matches!(**k, "scan.mesh" | "geo.mesh" | "scan.cloud" | "element.point_set" | "scan.cad");
     let surfaces = kinds.iter().filter(shape).count();
     if has("scan.field") {
-        &[COLOURS, REPORT, COMPARE, ALIGN, IMPORT]
+        &[REPORT, COLOURS, COMPARE, ALIGN, IMPORT]
     } else if surfaces < 2 {
         &[IMPORT]
     } else if has("scan.alignment") {
@@ -75,6 +75,14 @@ pub(crate) struct Offered {
     pub selected: bool,
 }
 
+/// An alignment that a comparison can use: what was moved, and onto what.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Fitted {
+    pub id: String,
+    pub measured: Option<String>,
+    pub reference: Option<String>,
+}
+
 /// Whether a parameter of a command takes an element of this type. The registry has no type for it.
 fn takes(command: &str, parameter: &str, kind: &str) -> bool {
     let area = command.split('.').next().unwrap_or_default();
@@ -95,6 +103,38 @@ fn takes(command: &str, parameter: &str, kind: &str) -> bool {
     }
 }
 
+/// A length in metres as text in a unit of the form.
+pub(crate) fn length(m: f64, unit: Option<&str>) -> Option<String> {
+    let factor = match unit {
+        Some("mm") => 1000.,
+        Some("in") => 1. / 0.0254,
+        Some("um" | "µm") => 1e6,
+        Some("m") | None => 1.,
+        Some(_) => return None,
+    };
+    let text = format!("{:.9}", m * factor);
+    Some(text.trim_end_matches('0').trim_end_matches('.').to_string())
+}
+
+/// The numbers that a comparison begins with, in the units of the form. They are seen and can be changed.
+pub(crate) fn entries(command: &CommandId, units: &DisplayUnitPrefs) -> Vec<(&'static str, &'static str)> {
+    if !matches!(command.name(), "compare.surface_cad" | "compare.surface_actual") {
+        return Vec::new();
+    }
+    let distance = match units.get("length") {
+        Some("mm") => Some("2"),
+        Some("in") => Some("0.08"),
+        Some("m") | None => Some("0.002"),
+        Some(_) => None,
+    };
+    let angle = match units.get("angle") {
+        Some("deg") => Some("45"),
+        Some("rad") | None => Some("0.785"),
+        Some(_) => None,
+    };
+    [("max_distance", distance), ("max_angle", angle)].into_iter().filter_map(|(n, v)| Some((n, v?))).collect()
+}
+
 /// Parameters that name one of the elements.
 const ELEMENTS: &[&str] =
     &["mesh", "cloud", "field", "measured", "actual", "reference", "nominal", "alignment", "parent"];
@@ -106,6 +146,7 @@ pub(crate) fn help(
     command: &CommandId,
     fields: &[FormFieldSpec],
     elements: &[Offered],
+    fits: &[Fitted],
     args: &BTreeMap<String, CValue>,
 ) -> (FormHelp, BTreeMap<String, String>) {
     let (mut help, mut filled) = (FormHelp::default(), BTreeMap::new());
@@ -113,6 +154,39 @@ pub(crate) fn help(
     for field in fields {
         if let Some(value) = fid_compose::default_number(command.name(), &field.name) {
             help.defaults.insert(field.name.clone(), value.to_string());
+        }
+    }
+    // Who has fitted a scan to its target has said which of the two is which.
+    let (target, compares) = match command.name() {
+        "compare.surface_cad" => ("nominal", true),
+        "compare.surface_actual" => ("reference", true),
+        _ => ("", false),
+    };
+    let given_as = |name: &str| match args.get(name) {
+        Some(CValue::Str(id)) => Some(id.as_str()),
+        _ => None,
+    };
+    let only_selected = || {
+        let mut chosen = elements.iter().filter(|e| e.selected && takes(command.name(), "actual", &e.kind));
+        chosen.next().filter(|_| chosen.next().is_none()).map(|e| e.id.as_str())
+    };
+    if compares && !args.contains_key("alignment") {
+        let fits = || fits.iter().rev().filter(|f| f.measured.is_some() && f.reference.is_some());
+        let agrees = |f: &&Fitted| {
+            given_as("actual").is_none_or(|id| f.measured.as_deref() == Some(id))
+                && given_as(target).is_none_or(|id| f.reference.as_deref() == Some(id))
+        };
+        let of_selected =
+            only_selected().and_then(|id| fits().filter(agrees).find(|f| f.measured.as_deref() == Some(id)));
+        if let Some(f) = of_selected.or_else(|| fits().find(agrees)) {
+            filled.extend(
+                [("actual".to_string(), f.measured.clone()), (target.to_string(), f.reference.clone())]
+                    .into_iter()
+                    .filter_map(|(name, id)| Some((name, id?))),
+            );
+            filled.insert("alignment".into(), f.id.clone());
+        } else {
+            filled.insert("alignment".into(), "none".into());
         }
     }
     let mut open: Vec<(&str, Vec<&Offered>)> = Vec::new();
@@ -124,10 +198,10 @@ pub(crate) fn help(
         let mut choices: Vec<FormChoice> =
             fits.iter().map(|e| FormChoice { value: e.id.clone(), label: e.label.clone() }).collect();
         if *name == "alignment" {
-            choices.insert(0, FormChoice { value: "none".into(), label: "None: as it was measured".into() });
+            choices.insert(0, FormChoice { value: "none".into(), label: "None: the parts stay where they are".into() });
         }
         help.choices.insert(field.name.clone(), choices);
-        if field.required && !args.contains_key(*name) {
+        if field.required && !args.contains_key(*name) && !filled.contains_key(*name) {
             open.push((name, fits));
         }
     }
@@ -154,11 +228,24 @@ pub(crate) fn help(
         let Some((name, [id])) = only else { break };
         filled.insert(name.to_string(), id);
     }
+    if compares {
+        // In the order of the command, whose choice is a place in this list.
+        let ways = [("normal", "Straight out from the surface"), ("shortest", "To the nearest place of the target")];
+        let ways = ways.map(|(value, label)| FormChoice { value: value.into(), label: label.into() });
+        help.choices.insert("method".into(), ways.into());
+        filled.insert("method".into(), "shortest".into());
+        help.given.extend(["method".to_string(), "max_angle".to_string()]);
+        help.order = ["actual", target, "alignment", "max_distance"].map(String::from).into();
+        help.hints.insert("alignment".into(), "Where the scan is put before the distances are taken".into());
+        help.hints.insert("max_distance".into(), "A point that is farther away from its target gets no colour".into());
+    }
     if command.name() == "align.run_bestfit" {
         let ways = [("point_to_plane", "Distance to the surface"), ("point_to_point", "Distance to the nearest point")];
         let ways = ways.map(|(value, label)| FormChoice { value: value.into(), label: label.into() });
         help.choices.insert("metric".into(), ways.into());
         filled.insert("metric".into(), "point_to_plane".into());
+        help.given.insert("metric".into());
+        help.order = ["measured", "reference"].map(String::from).into();
     }
     (help, filled)
 }
@@ -180,9 +267,9 @@ mod tests {
             (&[][..], "import.mesh_3mf"),
             (&["scan.mesh"], "import.mesh_3mf"),
             (&["scan.mesh", "group"], "import.mesh_3mf"),
-            (&["scan.mesh", "scan.mesh"], "align.run_prealign"),
-            (&["scan.mesh", "scan.mesh", "scan.alignment"], "compare.surface_actual"),
-            (&["scan.mesh", "scan.mesh", "scan.alignment", "scan.field"], "view.set_colormap"),
+            (&["scan.mesh", "scan.mesh"], "align.run_bestfit"),
+            (&["scan.mesh", "scan.mesh", "scan.alignment"], "compare.surface_cad"),
+            (&["scan.mesh", "scan.mesh", "scan.alignment", "scan.field"], "report.create_report"),
         ] {
             assert_eq!(next(kinds).as_deref(), Some(name), "{kinds:?}");
         }
@@ -234,8 +321,10 @@ mod tests {
             let spec = fid_shell::FormSpec::from_schema(command.clone(), &schema, &units).unwrap();
             let elements: Vec<Offered> = elements.iter().map(|e| (*e).clone()).collect();
             let args = args.iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
-            let (help, mut filled) = help(&command, spec.top_level_fields(), &elements, &args);
-            filled.remove("metric");
+            let (help, mut filled) = help(&command, spec.top_level_fields(), &elements, &[], &args);
+            for how in ["metric", "method", "alignment"] {
+                filled.remove(how);
+            }
             let expected: BTreeMap<_, _> = expected.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
             assert_eq!(filled, expected, "{name} {elements:?}");
             assert_eq!(help.choices.contains_key("metric"), name == "align.run_bestfit");

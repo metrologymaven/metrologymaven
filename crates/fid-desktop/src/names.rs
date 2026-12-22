@@ -2,7 +2,7 @@
 //! constructed elements; what scan commands make comes with the display frame, with the command
 //! and its inputs. The tree puts each of them under the element it was made from, and says what it
 //! is in words.
-use fid_compose::Made;
+use fid_compose::{Fit, Made};
 use fid_shell::{Args, ElementState, ElementTree, MessageId, ResultOutcome, TreeRowModel, UiNumber, UiText};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,17 +64,21 @@ fn made_up(row: &TreeRowModel) -> bool {
 }
 
 /// The rows of the project: those that are listed, and one for each element of `made`, which has
-/// no stored name. With them come the labels: the words for a name that is missing or made up, and
-/// numbers where rows in the same place would look alike.
+/// no stored name. With them come the labels: the file that an element was read from, or the words for its
+/// type, where its name is missing or made up, and numbers where rows in the same place would look alike.
 pub(crate) fn with_made(
     mut rows: Vec<TreeRowModel>,
     made: &[Made],
+    fits: &[Fit],
+    files: &BTreeMap<fid_uuid::Uuid, String>,
     text: &dyn UiText,
 ) -> (Vec<TreeRowModel>, BTreeMap<String, String>) {
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
     for row in &rows {
         let words = row.kind != "group" && made_up(row);
-        let own = if words { say(text, kind(&row.kind), &Args::new()) } else { row.name.clone() };
+        let file = || fid_uuid::Uuid::parse(&row.entity_id).ok().and_then(|id| files.get(&id).cloned());
+        let own =
+            if words { file().unwrap_or_else(|| say(text, kind(&row.kind), &Args::new())) } else { row.name.clone() };
         // Groups above that have no row of their own.
         let label = row.within.iter().cloned().chain([own]).collect::<Vec<_>>().join(" / ");
         labels.insert(row.entity_id.clone(), label);
@@ -112,6 +116,34 @@ pub(crate) fn with_made(
             name: String::new(),
             status: ResultOutcome::NotEvaluated,
             state,
+            within: Vec::new(),
+            visible: true,
+        });
+    }
+    // An alignment stands under what it moves.
+    for fit in fits {
+        let id = fit.id.to_string();
+        if labels.contains_key(&id) {
+            continue;
+        }
+        let moved = fit.measured.map(|m| m.to_string());
+        let onto = fit.reference.and_then(|r| labels.get(&r.to_string()));
+        let label = match onto {
+            Some(onto) => say(text, "desktop.made.aligned", &Args::new().with_text("name", onto)),
+            None => say(text, kind("scan.alignment"), &Args::new()),
+        };
+        labels.insert(id.clone(), label);
+        extra.push(TreeRowModel {
+            entity_id: id,
+            parent: moved.and_then(|m| start.get(&m).cloned()),
+            kind: "scan.alignment".into(),
+            name: String::new(),
+            status: ResultOutcome::NotEvaluated,
+            state: match fit.status.as_str() {
+                "ok" => ElementState::Current,
+                "outdated" => ElementState::Outdated,
+                _ => ElementState::Failed,
+            },
             within: Vec::new(),
             visible: true,
         });

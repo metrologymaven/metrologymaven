@@ -470,6 +470,10 @@ impl Painter<'_> {
             let fill = self.colour(under);
             self.canvas.fill(rect, fill, clip);
         }
+        if node.interactive && node.state_summary == "choice" {
+            // Room for the frame of the focus.
+            inner = Rect::new(rect.x + d.pad, rect.y, (rect.w - 2. * d.pad).max(0.), rect.h);
+        }
         if let Some(state) = node.ax.checked {
             let side = (d.font * 0.9).round();
             let at = Rect::new(inner.x, (rect.y + (rect.h - side) / 2.).round(), side, side);
@@ -502,6 +506,16 @@ impl Painter<'_> {
                 line.y += d.line;
             }
             return;
+        }
+        if field
+            && self.look.whole
+            && self.look.focus == Some(node.widget_id.as_str())
+            && node.ax.value.as_deref().is_some_and(|v| !v.is_empty())
+        {
+            // All of it is marked: what is typed takes its place.
+            let w = self.fonts.width(face, d.font, text(node)).ceil().min(inner.w);
+            let mark = self.colour(UiStyleToken::BrandSubtle);
+            self.canvas.fill(Rect::new(inner.x, rect.y + (rect.h - d.line) / 2., w, d.line), mark, clip);
         }
         if lines.is_empty() {
             return self.label(text(node), face, d.font, inner, ink, clip);
@@ -556,13 +570,20 @@ impl Painter<'_> {
         // the room, a chip shows its sign only; its text stays in the accessibility tree.
         let tight = self.short_chips;
         let mut right = rect.right();
+        let mut named_anew = false;
         for child in node.children.iter().rev() {
             let sign = child.label.split(' ').next().filter(|_| tight && is_chip(child));
             let short = sign.map(|sign| UiNode { label: sign.to_string(), ..child.clone() });
             let shown = short.as_ref().unwrap_or(child);
-            let w = self.natural(shown).min((right - at).max(0.));
+            let room = (right - at).max(0.);
+            // A new name takes the place of the old one, with all the room that there is.
+            named_anew = shown.ax.role_override == Some(AxRole::TextField);
+            let w = if named_anew { room } else { self.natural(shown).min(room) };
             right -= w + d.gap;
-            self.leaf_node(shown, Rect::new(right, rect.y, w, rect.h), clip);
+            self.leaf_node(shown, Rect::new(right.max(at), rect.y, w, rect.h), clip);
+        }
+        if named_anew {
+            return;
         }
         let inner = Rect::new(at, rect.y, (right - at).max(0.), rect.h);
         self.label(text(node), Face::Regular, d.font, inner, ink, clip);
@@ -594,7 +615,8 @@ impl Painter<'_> {
         let mut leaves = Vec::new();
         for node in nodes {
             table::leaves(node, &mut leaves);
-            self.place(node, rect, rect);
+            // What holds the buttons is no button: a press beside them does nothing.
+            self.bounds.insert(node.widget_id.clone(), rect);
         }
         let mut x = rect.x + d.pad;
         for node in leaves {

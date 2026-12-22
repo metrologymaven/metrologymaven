@@ -27,6 +27,7 @@ fid-uuid = { path = "../fid-uuid" }
 fid-shell = { path = "../fid-shell" }
 # The 3D view: camera, GPU renderer, and the CPU rasterizer where no adapter can draw.
 fid-geo-frame = { path = "../fid-geo-frame" }
+fid-overlay = { path = "../fid-overlay" }
 fid-render = { path = "../fid-render" }
 fid-render-oracle = { path = "../fid-render-oracle" }
 fid-view = { path = "../fid-view" }
@@ -58,6 +59,10 @@ xkbcommon-dl = { version = "0.4.2", features = ["x11"] }
 # Approved-root snapshots without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
 fid-journal = { path = "../fid-journal", features = ["store"] }
+
+# The mouse and the keyboard of the test that works like a person.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13", features = ["xtest"] }
 
 [lints]
 workspace = true

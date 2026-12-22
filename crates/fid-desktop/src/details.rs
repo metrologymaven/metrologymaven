@@ -20,6 +20,10 @@ pub(crate) struct Selected {
     pub row: TreeRowModel,
     /// What the tree calls it.
     pub label: String,
+    /// The file that it was read from.
+    pub file: Option<String>,
+    /// What an alignment came to, in words.
+    pub fit: Option<String>,
     /// Whether it has a result; none for what a scan command made, which the project does not
     /// follow.
     pub state: Option<ElementState>,
@@ -161,9 +165,11 @@ fn element(ui: &mut PanelUi, selected: &Selected) {
     if !selected.row.name.is_empty() {
         lines.push(("name", selected.row.name.clone()));
     }
-    if selected.label != selected.row.name {
+    if selected.label != selected.row.name && selected.file.as_ref() != Some(&selected.label) {
         lines.push(("shown_as", selected.label.clone()));
     }
+    lines.extend(selected.file.iter().map(|file| ("file", file.clone())));
+    lines.extend(selected.fit.iter().map(|fit| ("fit", fit.clone())));
     // First what must be read before the colours are trusted.
     lines.extend(selected.caveats.iter().cloned());
     lines.push(("type", type_name));

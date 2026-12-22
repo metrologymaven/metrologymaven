@@ -93,6 +93,12 @@ impl Files {
     pub fn of(folders: Vec<String>) -> Self {
         Self { folders, ..Self::default() }
     }
+    /// How a file is named in a form, with the folders that were approved for imports.
+    pub fn hint(&self) -> Option<String> {
+        let first = self.folders.first()?;
+        let all = self.folders.join(", ");
+        Some(format!("A file in an approved folder, for example root:{first}/scan.3mf. Approved folders: {all}"))
+    }
     /// The folder on show, in words: the approved name and the folders that were opened in it.
     fn place(&self) -> Option<String> {
         let approved = self.folders.get(self.folder?)?;

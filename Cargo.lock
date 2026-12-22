@@ -1817,6 +1817,7 @@ dependencies = [
  "fid-compose",
  "fid-geo-frame",
  "fid-journal",
+ "fid-overlay",
  "fid-registry",
  "fid-registry-build",
  "fid-render",

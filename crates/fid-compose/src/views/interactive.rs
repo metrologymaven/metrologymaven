@@ -34,10 +34,12 @@ mod display;
 mod document;
 mod extreme;
 mod nominal;
+mod origin;
 mod points;
 pub use colour::{Applied, KeyRow, Made, MappedField};
 pub use display::{DisplayFrame, Displays};
 pub use extreme::Extreme;
+pub use origin::Fit;
 
 struct Interactive {
     tool: String,
@@ -214,6 +216,8 @@ impl Interactive {
                 elements.insert(id, element);
             }
         }
+        colours.fits = self.poses.fits(state, ctx)?;
+        colours.files = origin::files(state, self.namespace)?;
         points::read(state, self.namespace, ctx, &mut elements)?;
         points::read_imported(state, self.namespace, ctx, &mut elements, &self.imported)?;
         let document = document::Document::read(state, self.namespace, ctx, &elements, views)?;
@@ -270,7 +274,8 @@ impl Interactive {
         let lines: Vec<Option<NominalLines>> = lines.collect::<Result<_, _>>()?;
         working.lines = lines.into_iter().flatten().collect();
         let made = mapped.made.clone().into();
-        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made }))
+        let (fits, files) = (mapped.fits.into(), mapped.files.into());
+        Ok((working, display::Extras { table, fields: fields.into(), hidden: hidden.into(), made, fits, files }))
     }
 }
 impl Interactive {

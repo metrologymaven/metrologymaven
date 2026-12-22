@@ -44,8 +44,11 @@ fn the_palette_shows_the_next_step_first_and_finds_few() {
     assert!(all < 300, "{all}");
     compared(&mut session);
     let (after, _) = listed(&mut session, "");
-    assert_eq!(after[..2], ["view.set_colormap@1", "view.save_view@1"], "{after:?}");
-    assert!(after.contains(&"report.export_pdf@1".to_string()), "{after:?}");
+    // The comparison has its colours already, so the report is next.
+    assert_eq!(
+        after[..4],
+        ["report.create_report@1", "report.export_pdf@1", "report.export_csv@1", "view.set_colormap@1"]
+    );
 
     let (smooth, count) = listed(&mut session, "smooth");
     assert_eq!((smooth.as_slice(), count), (&["mesh.smooth@1".to_string()][..], 1));
@@ -265,4 +268,201 @@ fn a_lock_that_was_taken_over_is_told_when_asked() {
     let ax = see(&mut session, "first-remark-open");
     let said = ax.iter().find(|n| n.id.as_str().starts_with("viz.notice/said")).unwrap().name.clone();
     assert!(said.starts_with("Process ") && said.contains("its lock was taken over"), "{said}");
+}
+
+/// From two files to colours, with the entries that the forms begin with: the fit is used, the colours come by
+/// themselves, and the scale is changed with two entries (REQ-VIZ.SHELL.DOCK.WINDOW-025 to -027).
+#[test]
+fn a_fit_is_used_and_a_comparison_has_colours_that_can_be_changed() {
+    let project = Project::new("first-colours");
+    let files = project.0.join("files");
+    std::fs::create_dir(&files).unwrap();
+    block(&files.join("block.3mf"), None);
+    block(&files.join("scan.3mf"), Some(0.2));
+    let mut session = project.with_part(&files.to_string_lossy());
+    for file in ["block", "scan"] {
+        commit(&mut session, "import.mesh_3mf@1", &[("source", s(&format!("root:part/{file}.3mf")))]);
+    }
+    let labels = |session: &Session| -> Vec<String> {
+        let tree = session.tree();
+        tree.rows().map(|r| tree.label(&r.entity_id).unwrap()).collect()
+    };
+    assert_eq!(labels(&session), ["block.3mf", "scan.3mf"]);
+    let id = |session: &Session, label: &str| {
+        let tree = session.tree();
+        let id = tree.rows().find(|r| tree.label(&r.entity_id).as_deref() == Some(label)).unwrap().entity_id.clone();
+        id
+    };
+    let (block, scan) = (id(&session, "block.3mf"), id(&session, "scan.3mf"));
+    let field = |command: &str, name: &str| format!("viz.palette.form/{command}/{name}");
+    let value = |ax: &AxTree, command: &str, name: &str| ax.get_str(&field(command, name)).unwrap().value.clone();
+
+    // The fit: nothing says which of the two is the scan, so it asks, and says what stands on what then.
+    let fit = "align.run_bestfit@1";
+    session.open_form(&CommandId::parse(fit).unwrap(), &BTreeMap::new());
+    let ax = see(&mut session, "colours-fit");
+    let name = |ax: &AxTree, field: &str| ax.get_str(field).unwrap().name.clone();
+    assert_eq!(name(&ax, &field(fit, "measured")), "Scan (measured)");
+    assert_eq!(name(&ax, &field(fit, "reference")), "Target (CAD or master)");
+    assert_eq!(session.focused_widget(), Some(field(fit, "measured").as_str()));
+    for (key, times) in [(Key::Char(' '), 1), (Key::Down, 1), (Key::Enter, 1), (Key::Tab, 1), (Key::Char(' '), 1)] {
+        (0..times).for_each(|_| drop(session.key(key, Mods::default())));
+        see(&mut session, "colours-fit-steps");
+    }
+    session.key(Key::Enter, Mods::default());
+    // The lowest place of each body: the scan lies 0.3 mm above the block.
+    let lowest = |session: &Session| -> Vec<f64> {
+        let of = |m: &fid_view::draw::Mesh| m.vertices.iter().map(|v| v.position[2]).fold(f64::MAX, f64::min) * 1e3;
+        session.scene().0.meshes.iter().map(of).collect()
+    };
+    let mut before = lowest(&session);
+    before.sort_by(f64::total_cmp);
+    assert!(before[0].abs() < 1e-6 && (before[1] - 0.3).abs() < 1e-6, "{before:?}");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(session.dialog(), None);
+    let ax = see(&mut session, "colours-fitted");
+    let said: Vec<_> = ax.iter().filter(|n| n.name.contains("was moved onto")).map(|n| n.name.clone()).collect();
+    assert!(said.iter().any(|t| t.starts_with("scan.3mf was moved onto block.3mf")), "{said:?}");
+    assert_eq!(labels(&session)[2..], ["Fitted to block.3mf"]);
+    // In the picture the scan stands on its target now.
+    let after = lowest(&session);
+    assert!(after.iter().all(|z| z.abs() < 0.05), "{after:?}");
+
+    // The comparison: who has fitted has said which is which, so everything is there.
+    let compare = "compare.surface_cad@1";
+    session.open_form(&CommandId::parse(compare).unwrap(), &BTreeMap::new());
+    let ax = see(&mut session, "colours-compare");
+    assert_eq!(value(&ax, compare, "actual").as_deref(), Some("scan.3mf"));
+    assert_eq!(value(&ax, compare, "nominal").as_deref(), Some("block.3mf"));
+    assert_eq!(value(&ax, compare, "alignment").as_deref(), Some("scan.3mf / Fitted to block.3mf"));
+    assert_eq!(value(&ax, compare, "max_distance").as_deref(), Some("2"));
+    let entries = project.entries();
+    session.key(Key::Enter, Mods::default());
+    assert_eq!((session.dialog(), project.entries()), (None, entries + 1));
+    let ax = see(&mut session, "colours-compared");
+    assert_eq!(name(&ax, "viz.viewport/key"), "scan.3mf: Deviation from block.3mf (mm)");
+    assert_eq!(name(&ax, "viz.viewport/key_sign"), "Plus: more material than the target. Minus: less");
+    assert!(ax.get_str("viz.viewport/key_bin_8").is_some() && ax.get_str("viz.viewport/key_bin_9").is_none());
+
+    // The scale: two entries, and the first is the one that has the keys.
+    let scale = "view.set_colormap@1";
+    session.open_form(&CommandId::parse(scale).unwrap(), &BTreeMap::new());
+    let ax = see(&mut session, "colours-scale");
+    assert!(ax.get_str(&field(scale, "spec")).is_none());
+    assert_eq!(session.focused_widget(), Some(field(scale, "limit").as_str()));
+    assert_eq!(ax.get_str("viz.palette.form/unit/view.set_colormap@1/limit").unwrap().value.as_deref(), Some("mm"));
+    write(&mut session, "0.3");
+    let ax = see(&mut session, "colours-scale-typed");
+    assert_eq!(value(&ax, scale, "limit").as_deref(), Some("0.3"), "what is typed takes the place of what was there");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!((session.dialog(), project.entries()), (None, entries + 2));
+    let ax = see(&mut session, "colours-scaled");
+    assert!(name(&ax, "viz.viewport/key_bin_8").starts_with("Above 0.3000"), "{}", name(&ax, "viz.viewport/key_bin_8"));
+
+    // The wrong way round is said before anything runs.
+    let args = BTreeMap::from([("actual".to_string(), s(&block)), ("nominal".to_string(), s(&scan))]);
+    session.open_form(&CommandId::parse(compare).unwrap(), &args);
+    let ax = see(&mut session, "colours-swapped");
+    let hints: Vec<_> = ax.iter().filter(|n| n.name.starts_with("Check: is this the ")).collect();
+    assert_eq!(hints.len(), 2);
+    session.key(Key::Escape, Mods::default());
+
+    // An undo takes the comparison away, and its colours at once.
+    for _ in 0..2 {
+        session.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
+    }
+    let ax = see(&mut session, "colours-undone");
+    assert!(ax.get_str("viz.viewport/key").is_none());
+    assert_eq!(labels(&session)[2..], ["Fitted to block.3mf"]);
+}
+
+/// A file that is not taken in is said in words, at its field, which has the keys again.
+#[test]
+fn a_file_that_is_refused_is_said_in_words() {
+    let project = Project::new("first-refused");
+    let files = project.0.join("files");
+    std::fs::create_dir(&files).unwrap();
+    block(&files.join("block.3mf"), None);
+    std::fs::write(files.join("broken.3mf"), "nonsense").unwrap();
+    std::fs::write(files.join("notes.txt"), "nonsense").unwrap();
+    let mut session = project.with_part(&files.to_string_lossy());
+    let import = CommandId::parse("import.mesh_3mf@1").unwrap();
+    let whole = files.join("block.3mf").to_string_lossy().into_owned();
+    for (file, words) in [
+        ("root:part/block.3mf", ""),
+        ("root:part/block.3mf", "This file is in the project already"),
+        ("root:part/none.3mf", "There is no such file"),
+        ("root:other/block.3mf", "No folder with this name is approved"),
+        ("root:part/broken.3mf", "This file cannot be read"),
+        ("root:part/notes.txt", "Write it as in the example above"),
+        (&whole, "Write it as in the example above"),
+    ] {
+        session.open_form(&import, &BTreeMap::new());
+        see(&mut session, "refused-empty");
+        write(&mut session, file);
+        session.key(Key::Enter, Mods::default());
+        if words.is_empty() {
+            assert_eq!(session.dialog(), None);
+            continue;
+        }
+        let ax = see(&mut session, &format!("refused-{}", words.replace(' ', "-")));
+        let said: Vec<_> = ax.iter().filter(|n| n.name.contains(words)).map(|n| n.name.clone()).collect();
+        let there: Vec<_> = ax.iter().filter(|n| n.id.panel_id() == "viz.palette.form").map(|n| &n.name).collect();
+        assert!(!said.is_empty(), "{file}: {words}: {there:?}");
+        let all: Vec<_> = ax.iter().filter(|n| n.name.contains("rejected") || n.name.contains("collision")).collect();
+        assert!(all.is_empty(), "{file}: {:?}", all.iter().map(|n| &n.name).collect::<Vec<_>>());
+        assert_eq!(session.focused_widget(), Some("viz.palette.form/import.mesh_3mf@1/source"));
+    }
+}
+
+/// The bar of the workflow takes a press on its buttons only, and a small or enlarged window keeps the ends of
+/// the scale in view.
+#[test]
+fn the_bar_is_no_button_and_a_small_window_has_a_key() {
+    let project = Project::new("first-small");
+    let mut session = project.open(OpenMode::Write);
+    compared(&mut session);
+    let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+    let bar = shown.frame.bounds["viz.rail/title"];
+    let on_word = shown.frame.hit(bar.x + 2., bar.y + bar.h / 2.);
+    assert!(on_word.is_none_or(|h| !format!("{:?}", h.target).contains("viz.rail/")), "{on_word:?}");
+    for (size, scale, whole) in [([1416, 790], 1., true), ([1024, 768], 1., false), ([1440, 900], 2., false)] {
+        let shown = scaled(&mut session, &mut View3d::cpu(), size, scale);
+        keep(&format!("first-small-{}-{scale}", size[0]), &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let there = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).is_some();
+        assert!(there("key") && there("key_bin_0") && there("key_bin_4") && there("key_bin_8"), "{size:?} {scale}");
+        assert!(!there("key_missing"));
+        assert!(!whole || (there("key_bin_1") && there("key_highest") && there("key_sign")));
+        let (slot, key) = (shown.frame.viewports[0].rect, shown.frame.bounds["viz.viewport/key"]);
+        assert!(key.w * key.h <= 0.45 * slot.w * slot.h, "{size:?} {scale}: {key:?} of {slot:?}");
+    }
+    // With room again it says everything.
+    let shown = still(&mut session, &mut View3d::cpu(), [1600, 1100]);
+    let ax = session.ax_tree(&shown.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/key_worst").is_some());
+}
+
+/// After an undo the colours of what is gone do not stay until the view is read again.
+#[test]
+fn an_undo_takes_the_colours_at_once() {
+    let project = Project::new("first-undo");
+    let mut session = project.open(OpenMode::Write);
+    compared(&mut session);
+    let keys = |session: &mut Session| see(session, "undo-at-once").get_str("viz.viewport/key").is_some();
+    assert!(keys(&mut session));
+    session.run_in_background(|| {});
+    session.finish();
+    session.key(Key::Char('z'), Mods { command: true, ..Mods::default() });
+    // Until the undo itself is answered; the view is read after that.
+    while session.is_waiting() && keys(&mut session) {
+        session.poll();
+    }
+    assert!(session.is_waiting(), "the view was read before the colours went");
+    assert!(session.scene().0.meshes.iter().flat_map(|m| &m.triangles).all(|t| t.colour == [0.35; 3]));
+    session.finish();
+    assert!(
+        !keys(&mut session)
+            && session.scene().0.meshes.iter().flat_map(|m| &m.triangles).any(|t| t.colour != [0.35; 3])
+    );
 }

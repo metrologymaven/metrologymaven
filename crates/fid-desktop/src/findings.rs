@@ -59,6 +59,8 @@ enum Doubt {
     Unreleased,
     /// It is said to be good, with a mark that this version does not know and that can forbid it.
     UnknownMark,
+    /// It is said to be good, and at the same time that nobody has decided it.
+    Undecided,
 }
 
 /// The mark, and the reason, of what a version calculated that has not been released.
@@ -292,6 +294,9 @@ fn read_one(row: &CValue) -> Finding {
         (Some(_), _) if value == Field::Missing => (ResultOutcome::NotEvaluated, Some(Doubt::NoValue)),
         (Some(_), _) if lower == Field::Missing && upper == Field::Missing => {
             (ResultOutcome::NotEvaluated, Some(Doubt::NoLimits))
+        }
+        (Some(_), _) if REASONS.iter().any(|(code, _)| reason == Field::Text(code.to_string())) => {
+            (ResultOutcome::NotDecidable, Some(Doubt::Undecided))
         }
         (Some(_), _) if unknown_mark => (ResultOutcome::NotDecidable, Some(Doubt::UnknownMark)),
         (Some(outcome), _) => (outcome, None),
@@ -534,7 +539,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         Some(Doubt::AgainstLimits) => line("doubt_against_limits", Args::new(), ink),
         Some(Doubt::Unreleased) => line("doubt_unreleased", Args::new(), ink),
         // Said below, for a result that is out of date too.
-        Some(Doubt::UnknownMark) => {}
+        Some(Doubt::UnknownMark | Doubt::Undecided) => {}
         Some(Doubt::NoDecision) => line("doubt_no_decision", Args::new(), ink),
         Some(Doubt::UnknownDecision(d)) => line("doubt_unknown", Args::new().with_text("decision", d), ink),
         None => {}
@@ -548,7 +553,7 @@ fn one(ui: &mut PanelUi, i: usize, f: &Finding, same_name: bool) {
         line(id, Args::new(), ink);
     }
     // What the project says about a decision that is not shown does not explain what is shown.
-    let refused = matches!(f.doubt, Some(Doubt::Unreleased | Doubt::UnknownMark))
+    let refused = matches!(f.doubt, Some(Doubt::Unreleased | Doubt::UnknownMark | Doubt::Undecided))
         || !matches!(f.doubt, None | Some(Doubt::NoDecision))
             && matches!(f.outcome, ResultOutcome::Stale | ResultOutcome::NotEvaluated);
     match reason {
@@ -736,6 +741,21 @@ mod tests {
         assert!(!empty.is_declared() && empty.unreleased);
         let old = row(r#""decision":"CONFORMS","outdated":true,"marks":["new"]"#);
         assert!(old.outcome == ResultOutcome::Stale && old.unknown_mark);
+    }
+
+    #[test]
+    fn what_nobody_has_decided_is_not_shown_as_good() {
+        let row = |decision: &str, reason: &str| {
+            let row = format!(
+                r#"{{"id":"a","value":"1","unit":"mm","upper":"2","uncertainty":"0.1","uncertainty_kind":"declared","decision":"{decision}","reason":"{reason}"}}"#
+            );
+            read_one(&fid_canon::parse(row.as_bytes()).unwrap()).outcome
+        };
+        for (reason, _) in REASONS {
+            assert_eq!(row("CONFORMS", reason), ResultOutcome::NotDecidable, "{reason}");
+            assert_eq!(row("NONCONFORMS", reason), ResultOutcome::Nonconforms, "{reason}");
+        }
+        assert_eq!(row("CONFORMS", "with a guard band"), ResultOutcome::Conforms);
     }
 
     /// Whatever else is said with it, what this version does not know never stands beside a good decision,

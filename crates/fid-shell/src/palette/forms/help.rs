@@ -2,6 +2,7 @@
 //! one can take, by name, and what is used without an entry (REQ-VIZ.SHELL.PALETTE.FORMS-007, -008).
 use super::{
     lookup_value, unwrap_nullable_and_union, unwrap_nullable_spec, CommandForm, FieldKind, FieldValue, FormError,
+    FormFieldSpec,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +22,10 @@ pub struct FormHelp {
     pub choices: BTreeMap<String, Vec<FormChoice>>,
     /// What is used without an entry, as text.
     pub defaults: BTreeMap<String, String>,
+    /// What is said below a parameter in place of its description, by its path.
+    pub hints: BTreeMap<String, String>,
+    /// The parameters that come first, in this order.
+    pub order: Vec<String>,
     /// What the application has filled in and a person need not see.
     pub given: BTreeSet<String>,
 }
@@ -48,6 +53,14 @@ impl CommandForm {
         });
         self.shown.folded = folded.map(|f| f.name.clone()).collect();
         self.shown.help = help;
+    }
+
+    /// Says something else below a parameter, or its description again.
+    pub fn set_hint(&mut self, path: &str, hint: Option<String>) {
+        match hint {
+            Some(hint) => self.shown.help.hints.insert(path.into(), hint),
+            None => self.shown.help.hints.remove(path),
+        };
     }
 
     /// Shows or hides the parameters that are not needed. One that has an entry by now, or that is wrong,
@@ -89,6 +102,35 @@ impl CommandForm {
             Some(FieldValue::Array(all)) => all.is_empty(),
             Some(_) => false,
         }
+    }
+
+    /// The first parameter on show that is wrong, or that needs an entry and has none.
+    pub fn first_open(&self) -> Option<&str> {
+        let fields = self.spec.top_level_fields();
+        let shown = || fields.iter().filter(|f| !self.shown.folded.contains(&f.name) && !f.read_only);
+        let wrong = |f: &&FormFieldSpec| self.field_errors.keys().any(|p| p.split('/').next() == Some(f.name.as_str()));
+        let open = |f: &&FormFieldSpec| f.required && self.is_blank(&f.name);
+        shown().find(wrong).or_else(|| shown().find(open)).map(|f| f.name.as_str())
+    }
+    /// Whether something was entered for a parameter, by a person or beforehand.
+    pub fn is_entered(&self, path: &str) -> bool {
+        self.explicitly_set.contains(path) && !self.is_blank(path)
+    }
+
+    /// Says a refusal of the bus in words of the application, at the field that has to change. Returns whether
+    /// there was one.
+    pub fn explain_refusal(&mut self, path: &str, words: &str) -> bool {
+        let is_one = |e: &super::FormValidationError| matches!(e.kind, super::FormValidationKind::BusRejected { .. });
+        let Some(at) = self.form_errors.iter().rposition(is_one) else { return false };
+        let mut error = self.form_errors.remove(at);
+        words.clone_into(&mut error.message);
+        if self.spec.field_at(path).is_some() {
+            path.clone_into(&mut error.path);
+            self.field_errors.insert(path.into(), error);
+        } else {
+            self.form_errors.push(error);
+        }
+        true
     }
 
     /// Leaves of the errors on show those that a later check of the same form has too.

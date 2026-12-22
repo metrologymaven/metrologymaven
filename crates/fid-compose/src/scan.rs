@@ -15,12 +15,13 @@ use fid_geo_cmd::{
     scan_def::{obj, text},
     valued, TreeEntry,
 };
-use fid_geo_frame::Rigid;
+use fid_geo_frame::{units::LengthUnit, Rigid};
 use fid_geo_ooc::{ChunkCache, ChunkStore, OocError, DEFAULT_CACHE_BUDGET};
 use fid_geo_types::{FrameRef, GeometryElement, Mesh, PointCloud};
 use fid_jobs::{JobId, JobOpts, JobState, Jobs, JobsConfig, NullLifecycleSink, PrincipalKind, Progress};
 use fid_overlay::cmap::rebin::{self, Binned};
 use fid_overlay::cmap::spec::{self, Catalogue, ColorMapSpec, Maps, Resolution};
+use fid_overlay::cmap::usual;
 use fid_project::{StageListing, Uuid};
 use fid_project_cmd::BusView;
 use fid_registry::{CommandDef, DefError};
@@ -85,9 +86,9 @@ pub struct Host {
 pub struct Snapshot {
     /// Input and derived scan elements.
     pub project: Project,
-    /// Latest committed colour map per deviation field.
+    /// The colour map of each deviation field: the one that was set last, or its usual scale.
     pub color_maps: BTreeMap<Uuid, ColorMapSpec>,
-    /// The mapped fields in the order in which their maps were set, the last one last.
+    /// The mapped fields in the order in which they were made or their maps were set, the last one last.
     pub map_order: Vec<Uuid>,
     /// Committed storage representations keyed by scan element.
     pub chunks: BTreeMap<Uuid, Version>,
@@ -159,7 +160,8 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
-        let state = self.project(view, cancel)?;
+        let mut state = self.project(view, cancel)?;
+        state.usual_maps();
         Ok(Snapshot {
             project: state.project,
             color_maps: state.maps,
@@ -443,6 +445,7 @@ impl Projection<'_> {
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
+            self.note_fields(&result);
             if member(body, "project_outputs").is_some_and(|saved| saved != &output_rows(&result)) {
                 return Err(mismatch());
             }
@@ -458,6 +461,38 @@ impl Projection<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A comparison is what is looked at next, as if its colour map had just been set.
+    fn note_fields(&mut self, result: &V) {
+        let V::Arr(outputs) = output_rows(result) else { return };
+        for made in outputs.iter().filter_map(|o| id(o, "element").ok()) {
+            if matches!(self.project.elements.get(&made), Some(Element::Field { .. })) {
+                self.map_order.retain(|f| *f != made);
+                self.map_order.push(made);
+            }
+        }
+    }
+
+    /// A field without a colour map gets the usual scale of its values: a comparison is seen at once. It is
+    /// a way to show the field and no part of the project.
+    fn usual_maps(&mut self) {
+        let Ok(catalogue) = Catalogue::shipped(Resolution::Native) else { return };
+        let fields = self.map_order.iter().map(ToString::to_string).collect();
+        let mut maps = Maps::new(self.project.namespace, fields, catalogue);
+        for id in &self.map_order {
+            if self.maps.contains_key(id) {
+                continue;
+            }
+            let Some(Element::Field { field, .. }) = self.project.elements.get(id) else { continue };
+            let scale = usual::symmetric(usual::limit_for(field.values()), 9, LengthUnit::Mm);
+            let name = id.to_string();
+            if scale.is_some_and(|scale| maps.set_colormap(&name, scale).is_ok()) {
+                if let Some(spec) = maps.get(&name) {
+                    self.maps.insert(*id, spec.clone());
+                }
+            }
+        }
     }
 
     fn preview(&self, raw: &[u8], publish: bool) -> Result<V, HandlerError> {

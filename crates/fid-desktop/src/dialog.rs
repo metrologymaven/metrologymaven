@@ -1,8 +1,8 @@
 //! The command palette and the argument forms, shown over the window (`VIZ.SHELL.PALETTE`).
 //! Every command of the registry can be run from here; the bus decides what it allows.
-use crate::guide::Offered;
+use crate::guide::{Fitted, Offered};
 use crate::input::{Key, Mods};
-use crate::DesktopError;
+use crate::{scale, DesktopError};
 use fid_canon::CValue;
 use fid_registry::{pred::Value, Catalogue};
 use fid_shell::{
@@ -25,6 +25,7 @@ pub const PALETTE: &str = fid_shell::PALETTE_PANEL_ID;
 pub const FORM: &str = "viz.palette.form";
 /// Commands that the palette shows at once.
 const PALETTE_ROWS: usize = 12;
+const SAME: &str = "Check: the scan and its target are the same element here.";
 
 /// What a dialog asks the session to do.
 #[derive(Debug)]
@@ -40,6 +41,25 @@ pub(crate) enum Step {
     Focus(String),
     /// The bus answered; the dialog is done.
     Done(Box<Envelope>),
+}
+
+/// Says why a file was not taken in, in words and at its field. Every other refusal keeps the words that it has.
+fn explain(form: &mut CommandForm, reply: &Envelope, text: &dyn UiText) {
+    use fid_surface::ErrorCode;
+    let Some(error) = reply.error.as_ref().filter(|_| form.command().name().starts_with("import.")) else { return };
+    let said = |words: &str| error.message.contains(words);
+    let id = match error.code {
+        _ if said("id_collision") => "already_there",
+        _ if said("does not exist") => "no_file",
+        _ if said("root is not configured") => "no_folder",
+        _ if said("extension is not allowed") => "ending",
+        _ if error.message == "malformed" => "malformed",
+        ErrorCode::RawPathRefused | ErrorCode::RootEscape => "path",
+        _ if said("handle names no file") => "path",
+        _ => return,
+    };
+    let words = crate::names::say(text, &format!("desktop.import.{id}"), &fid_shell::Args::new());
+    form.explain_refusal("source", &words);
 }
 
 /// The bus records every such call, and refuses it in a project that is open only for reading.
@@ -85,6 +105,8 @@ pub(crate) struct Dialogs {
     known: std::collections::BTreeSet<CommandId>,
     /// Those of them that do more than read.
     writing: std::collections::BTreeSet<CommandId>,
+    /// The alignments of the project when the form was opened.
+    fits: Vec<Fitted>,
 }
 
 use crate::session::lock;
@@ -115,6 +137,7 @@ impl Dialogs {
             read_only: false,
             known,
             writing,
+            fits: Vec::new(),
         })
     }
 
@@ -176,6 +199,7 @@ impl Dialogs {
         command: &CommandId,
         args: &BTreeMap<String, CValue>,
         elements: &[Offered],
+        fits: &[Fitted],
         units: &DisplayUnitPrefs,
     ) -> Result<(), DesktopError> {
         let palette = lock(&self.palette);
@@ -183,8 +207,17 @@ impl Dialogs {
             .index()
             .get(command)
             .ok_or_else(|| DesktopError::Shell(format!("{command} is not a command of this version")))?;
-        let spec = FormSpec::from_command_def(def, &self.quantities).map_err(|e| DesktopError::Shell(e.to_string()))?;
-        let (help, filled) = crate::guide::help(command, spec.top_level_fields(), elements, args);
+        let mut spec =
+            FormSpec::from_command_def(def, &self.quantities).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        if command.name() == scale::COMMAND {
+            // Two entries in place of a whole specification.
+            let simple = FormSpec::from_schema(command.clone(), &scale::schema(), &self.quantities);
+            spec = FormSpec {
+                command_fallback_title: spec.command_fallback_title,
+                ..simple.map_err(|e| DesktopError::Shell(e.to_string()))?
+            };
+        }
+        let (help, filled) = crate::guide::help(command, spec.top_level_fields(), elements, fits, args);
         let mut form =
             CommandForm::with_options(spec, self.quantities.clone(), units.clone(), FormPrincipalPolicy::Human);
         // What the window knows: its viewport, and the selected elements for a list of entities.
@@ -198,8 +231,26 @@ impl Dialogs {
         for (name, id) in filled {
             known.entry(name).or_insert(CValue::Str(id));
         }
+        // A length is written in the unit of the form.
+        let limit = match known.get("limit").filter(|_| command.name() == scale::COMMAND) {
+            Some(CValue::Num(m)) => crate::guide::length(*m, units.get("length")),
+            _ => None,
+        };
+        if limit.is_some() {
+            known.remove("limit");
+        }
         prefill_command_form(&mut form, &known);
+        if let Some(limit) = limit {
+            let _ = form.set_text("limit", limit);
+        }
+        for (name, text) in crate::guide::entries(command, units) {
+            if !form.is_entered(name) {
+                let _ = form.set_text(name, text);
+            }
+        }
         form.set_help(help);
+        self.fits = fits.to_vec();
+        self.warn(&mut form);
         drop(palette);
         *lock(&self.form) = Some(form);
         Ok(())
@@ -221,6 +272,7 @@ impl Dialogs {
     pub fn refused(&self, reply: &Envelope, text: &dyn UiText) {
         if let Some(form) = lock(&self.form).as_mut() {
             form.apply_bus_envelope(reply, text);
+            explain(form, reply, text);
         }
     }
 
@@ -275,12 +327,96 @@ impl Dialogs {
         let mut form = lock(&self.form);
         let Some(form) = form.as_mut() else { return Ok(Step::Close) };
         let mut palette = lock(&self.palette);
+        if form.command().name() == scale::COMMAND {
+            let Ok(entries) = form.validate(text, Some(&self.selection), Some(&evaluator)) else {
+                return Ok(Step::Refused);
+            };
+            let Some(params) = scale::parameters(&entries) else {
+                form.set_hint("limit", Some("A scale needs a length above zero, for example 0.1 mm".into()));
+                return Ok(Step::Refused);
+            };
+            let sent = palette.execute_with_params(&form.command().clone(), params, bus);
+            return Ok(match sent.map_err(|e| DesktopError::Shell(e.to_string()))? {
+                PaletteExecution::Submitted(reply) if form.apply_bus_envelope(&reply, text).is_none() => {
+                    Step::Done(Box::new(reply))
+                }
+                _ => Step::Refused,
+            });
+        }
         let sent = form.submit_via_palette(&mut palette, bus, text, Some(&self.selection), Some(&evaluator));
         Ok(match sent.map_err(|e| DesktopError::Shell(e.to_string()))? {
             FormSubmitOutcome::Submitted(reply) => Step::Done(Box::new(reply)),
+            FormSubmitOutcome::BusFailed { envelope, .. } => {
+                explain(form, &envelope, text);
+                Step::Refused
+            }
             // The form shows what is wrong with it and stays open.
             _ => Step::Refused,
         })
+    }
+
+    /// Says it where the scan and its target seem to have changed places: one of the two was the other in an
+    /// alignment of the project.
+    fn warn(&self, form: &mut CommandForm) {
+        let Some(target) = ["nominal", "reference"].into_iter().find(|t| !form.choices(t).is_empty()) else { return };
+        let Some(scan) = ["actual", "measured"].into_iter().find(|t| !form.choices(t).is_empty()) else { return };
+        let chosen = |name: &str| {
+            let at = form.chosen(name)?;
+            form.choices(name).get(at).map(|c| c.value.clone())
+        };
+        let (is_scan, is_target) = (chosen(scan), chosen(target));
+        let was = |id: &Option<String>, of: fn(&Fitted) -> &Option<String>| {
+            id.is_some() && self.fits.iter().any(|f| of(f) == id)
+        };
+        let once =
+            |id, of: fn(&Fitted) -> &Option<String>, not: fn(&Fitted) -> &Option<String>| was(id, of) && !was(id, not);
+        let swapped = once(&is_scan, |f| &f.reference, |f| &f.measured);
+        let swapped_target = once(&is_target, |f| &f.measured, |f| &f.reference);
+        let same = is_scan.is_some() && is_scan == is_target;
+        let hint = |bad: bool, said: &str, usual: &str| {
+            if same {
+                SAME
+            } else if bad {
+                said
+            } else {
+                usual
+            }
+            .to_string()
+        };
+        form.set_hint(
+            scan,
+            Some(hint(
+                swapped,
+                "Check: is this the scan? It was the target when the parts were fitted.",
+                "The part as it was measured",
+            )),
+        );
+        form.set_hint(
+            target,
+            Some(hint(
+                swapped_target,
+                "Check: is this the target? It was the scan when the parts were fitted.",
+                "The shape that it should have",
+            )),
+        );
+    }
+
+    /// Says something else below a field of the form.
+    pub fn hint(&self, path: &str, hint: Option<String>) {
+        if let Some(form) = lock(&self.form).as_mut() {
+            form.set_hint(path, hint);
+        }
+    }
+
+    /// The field that the keys begin in: the first one that is wrong or empty, or the button when nothing is.
+    pub fn first_open(&self) -> Option<String> {
+        let form = lock(&self.form);
+        let form = form.as_ref()?;
+        let command = form.command();
+        // The scale is what one comes to change.
+        let limit = || (command.name() == scale::COMMAND).then_some("limit");
+        let path = form.first_open().or_else(limit).map(|path| format!("{FORM}/{command}/{path}"));
+        Some(path.unwrap_or_else(|| format!("{FORM}/action/submit")))
     }
 
     /// Checks an edited form without showing what is still missing, so that its Run button can be
@@ -289,6 +425,7 @@ impl Dialogs {
         let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         let mut form = lock(&self.form);
         let Some(now) = form.as_mut() else { return };
+        self.warn(now);
         let mut tried = now.clone();
         match tried.validate(text, Some(&self.selection), Some(&evaluator)) {
             Ok(_) => *now = tried,

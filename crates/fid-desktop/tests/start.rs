@@ -441,7 +441,7 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert!(look.tree().renaming().is_none());
     let steps: Vec<_> =
         ax.iter().filter(|n| n.id.panel_id() == "viz.rail" && n.id.as_str().ends_with("/start")).collect();
-    assert!(steps.len() == 3 && steps.iter().all(|n| !n.state.enabled));
+    assert!(steps.len() == 4 && steps.iter().all(|n| !n.state.enabled));
     look.activate(steps[0].id.as_str());
     assert_eq!(look.dialog(), None);
     look.key(Key::Char('z'), Mods { command: true, ..Mods::default() });

@@ -135,12 +135,21 @@ impl Found {
 /// From the frame of the nominal back to what was measured; none when the alignment of the comparison is
 /// not in the project as it was then.
 fn to_measured(snapshot: &Snapshot, id: &str, digest: &Digest) -> Option<Transform> {
+    to_nominal(snapshot, id, digest)?.inverse().ok()
+}
+
+/// Where a comparison put what was measured.
+pub(super) fn placed(snapshot: &Snapshot, made_with: &fid_scan_cmp::FieldProvenance) -> Option<Transform> {
+    to_nominal(snapshot, &made_with.alignment_id, &made_with.alignment_digest)
+}
+
+fn to_nominal(snapshot: &Snapshot, id: &str, digest: &Digest) -> Option<Transform> {
     if id == IDENTITY {
         return Some(Transform::Rigid(Rigid::IDENTITY));
     }
     let alignment = snapshot.project.elements.get(&Uuid::parse(id).ok()?)?;
     let Element::Alignment { pose, .. } = alignment else { return None };
-    (alignment.digest() == *digest).then(|| Transform::Rigid(*pose).inverse().ok()).flatten()
+    (alignment.digest() == *digest).then_some(Transform::Rigid(*pose))
 }
 
 fn lines_of(mesh: &fid_geo_types::Mesh, ctx: &HandlerCtx) -> Result<Vec<NominalLine>, HandlerError> {

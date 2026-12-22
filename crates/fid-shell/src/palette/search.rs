@@ -2177,8 +2177,9 @@ impl CommandPalette {
                 let r_opt = if rank == usize::MAX { None } else { Some(rank) };
                 let at = cmds.get(idx).and_then(|c| first.get(&c.command));
                 let runs = self.resolved_verdicts.get(idx).is_some_and(Result::is_ok);
-                let ahead = at.filter(|_| runs).map_or(0, |&at| 1_000_000 - i64::try_from(at).unwrap_or(0));
-                scored.push((recency_bonus(r_opt) + ahead, rank, idx));
+                // The next step stays the next step, whatever was run last.
+                let ahead = at.filter(|_| runs).map(|&at| 1_000_000 - i64::try_from(at).unwrap_or(0));
+                scored.push((ahead.unwrap_or_else(|| recency_bonus(r_opt)), rank, idx));
             }
         } else {
             // Words and names first. Only when nothing is called so, a part of a word or a word of a

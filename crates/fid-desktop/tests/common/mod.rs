@@ -32,6 +32,12 @@ impl Project {
         drop(Store::create(&base.join("p")).unwrap());
         Self(base)
     }
+    /// A temporary folder with nothing in it, removed at the end.
+    pub fn empty(name: &str) -> Self {
+        let project = Self::new(name);
+        std::fs::remove_dir_all(project.0.join("p")).unwrap();
+        project
+    }
     /// A project `p` that stays in `dir`, made when it is not there.
     pub fn at(dir: &Path) -> Self {
         if !dir.join("p").exists() {
@@ -176,4 +182,107 @@ pub fn compared(session: &mut Session) -> (String, String) {
         ],
     );
     (surface, field)
+}
+
+/// Writes a block of 60 by 40 by 20 mm as a 3MF file, its surfaces divided into triangles of 2 mm. A scan of it
+/// is turned by half a degree and lies 0.6 mm aside, and has a bump of `bump_mm` on its top.
+pub fn block(file: &Path, bump_mm: Option<f64>) {
+    let size = [60, 40, 20];
+    let (mut points, mut index, mut faces) = (Vec::new(), std::collections::BTreeMap::new(), Vec::new());
+    let mut at = |p: [i32; 3]| {
+        *index.entry(p).or_insert_with(|| {
+            points.push(p);
+            points.len() - 1
+        })
+    };
+    for k in 0..3 {
+        let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+        for (side, i, j) in [0, size[k]]
+            .into_iter()
+            .flat_map(|s| (0..size[u] / 2).flat_map(move |i| (0..size[v] / 2).map(move |j| (s, 2 * i, 2 * j))))
+        {
+            let mut corner = |a: i32, b: i32| {
+                let mut p = [0; 3];
+                (p[k], p[u], p[v]) = (side, i + a, j + b);
+                at(p)
+            };
+            let [a, b, c, d] = [corner(0, 0), corner(2, 0), corner(2, 2), corner(0, 2)];
+            // Counterclockwise from outside.
+            let two = if side > 0 { [[a, b, c], [a, c, d]] } else { [[a, c, b], [a, d, c]] };
+            faces.extend(two);
+        }
+    }
+    let (sin, cos) = 0.5_f64.to_radians().sin_cos();
+    let place = |p: [i32; 3]| {
+        let [x, y, mut z] = p.map(f64::from);
+        let Some(bump) = bump_mm else { return [x, y, z] };
+        if p[2] == size[2] {
+            z += bump * (-((x - 42.).powi(2) + (y - 26.).powi(2)) / 30.).exp();
+        }
+        [cos * x - sin * y + 0.6, sin * x + cos * y - 0.4, z + 0.3]
+    };
+    let mut model = String::from(
+        r#"<?xml version="1.0"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>"#,
+    );
+    for [x, y, z] in points.iter().copied().map(place) {
+        model += &format!(r#"<vertex x="{x:.6}" y="{y:.6}" z="{z:.6}"/>"#);
+    }
+    model += "</vertices><triangles>";
+    for [a, b, c] in faces {
+        model += &format!(r#"<triangle v1="{a}" v2="{b}" v3="{c}"/>"#);
+    }
+    model += r#"</triangles></mesh></object></resources><build><item objectid="1"/></build></model>"#;
+    let opc = "http://schemas.openxmlformats.org/package/2006";
+    let types = format!(
+        r#"<?xml version="1.0"?><Types xmlns="{opc}/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#
+    );
+    let rels = format!(
+        r#"<?xml version="1.0"?><Relationships xmlns="{opc}/relationships"><Relationship Target="/3D/3dmodel.model" Id="r0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#
+    );
+    std::fs::write(
+        file,
+        stored(&[("[Content_Types].xml", &types), ("_rels/.rels", &rels), ("3D/3dmodel.model", &model)]),
+    )
+    .unwrap();
+}
+
+/// A ZIP archive without compression.
+fn stored(parts: &[(&str, &str)]) -> Vec<u8> {
+    let crc = |bytes: &[u8]| {
+        !bytes.iter().fold(!0_u32, |crc, b| {
+            (0..8).fold(crc ^ u32::from(*b), |c, _| if c & 1 == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 })
+        })
+    };
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for (name, text) in parts {
+        let (at, size) = (out.len() as u32, text.len() as u32);
+        let mut common = Vec::new();
+        for short in [20_u16, 0, 0, 0, 33] {
+            common.extend(short.to_le_bytes());
+        }
+        for long in [crc(text.as_bytes()), size, size] {
+            common.extend(long.to_le_bytes());
+        }
+        for short in [name.len() as u16, 0] {
+            common.extend(short.to_le_bytes());
+        }
+        out.extend(0x0403_4b50_u32.to_le_bytes());
+        out.extend(&common);
+        out.extend(name.as_bytes());
+        out.extend(text.as_bytes());
+        central.extend(0x0201_4b50_u32.to_le_bytes());
+        central.extend(20_u16.to_le_bytes());
+        central.extend(&common);
+        central.extend([0; 10]);
+        central.extend(at.to_le_bytes());
+        central.extend(name.as_bytes());
+    }
+    let (at, size, count) = (out.len() as u32, central.len() as u32, parts.len() as u16);
+    out.extend(&central);
+    out.extend(0x0605_4b50_u32.to_le_bytes());
+    out.extend([0; 4]);
+    out.extend([count.to_le_bytes(), count.to_le_bytes()].concat());
+    out.extend([size.to_le_bytes(), at.to_le_bytes()].concat());
+    out.extend([0; 2]);
+    out
 }

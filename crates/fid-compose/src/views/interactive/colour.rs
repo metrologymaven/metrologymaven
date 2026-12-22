@@ -2,7 +2,7 @@
 //! [`fid_overlay::cmap::shade`], which captures use too; nothing here classifies a value.
 use super::*;
 use crate::scan::Snapshot;
-use fid_geo_frame::units::LengthUnit;
+use fid_geo_frame::{units::LengthUnit, Transform};
 use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_overlay::cmap::{
     rebin::Command as _,
@@ -20,6 +20,9 @@ pub struct MappedField {
     /// The element whose samples are coloured.
     pub element: Uuid,
     pub field: Uuid,
+    /// Where the comparison put the element, in the frame of what it was compared with; none when that alignment
+    /// is not in the project as it was then.
+    pub placed: Option<Transform>,
     pub spec: ColorMapSpec,
     /// The bands of the key, from the lowest to the highest.
     pub bands: Vec<KeyBand>,
@@ -186,6 +189,8 @@ pub(super) struct Mapped {
     pub colours: Colours,
     pub fields: Vec<MappedField>,
     pub made: Vec<Made>,
+    pub fits: Vec<Fit>,
+    pub files: BTreeMap<Uuid, String>,
     /// What the coloured elements were compared with, for its lines.
     pub nominal: Vec<nominal::Nominal>,
 }
@@ -251,6 +256,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
         out.fields.push(MappedField {
             element: *actual,
             field: *id,
+            placed: nominal::placed(snapshot, field.provenance()),
             spec: spec.clone(),
             bands: shading.key,
             no_data: shading.no_data,

@@ -887,6 +887,9 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
         for (id, value) in crate::interop::values(kind, body)? {
             values.entry(id).or_insert_with(|| ("ImportedValue", Arc::new(value.clone())));
         }
+        for (id, file) in crate::interop::source_files(body)? {
+            values.insert(id, ("SourceFile", Arc::new(file)));
+        }
         return Ok(());
     }
     let brought = match kind {
