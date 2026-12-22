@@ -91,6 +91,7 @@ pub fn close(
     // The loop each new triangle belongs to.
     let mut patch_of: Vec<u64> = Vec::new();
     for ring in loops(&open)? {
+        input.poll()?;
         let id = ring[0];
         let at = |v: u64| mesh.points.get(v as usize).copied().ok_or(BAD);
         let mut perimeter = 0.;
@@ -119,6 +120,7 @@ pub fn close(
     let triangles: Vec<Tri> = mesh.triangles.iter().map(|t| t.0).collect();
     let options = DefectOptions { max_locations: usize::MAX, ..Default::default() };
     // The higher triangle of a pair is the new one if any is.
+    input.poll()?;
     let crossing = detect_defects(&mesh.mesh(frame)?, &options)?.self_intersections.locations;
     if let Some(l) = crossing.iter().find(|l| l.ids[1] as usize >= measured) {
         return Err(blocked(Obstacle::SelfIntersectingFill, l.ids[1] as usize, l.point));

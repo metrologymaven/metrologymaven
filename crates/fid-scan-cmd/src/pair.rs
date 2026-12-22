@@ -88,7 +88,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         Some((cloud, valid)) => ScanInput { cloud, valid },
         None => ScanInput { cloud: &fixed.data, valid: &masks[1] },
     };
-    let out = pair::register_pair(&m, &f, Some([&moving.data, &fixed.data]), &opts)
+    let out = pair::register_pair(&m, &f, Some([&moving.data, &fixed.data]), &opts, &|| p.cancel.is_cancelled())
         .map_err(|e| Error::with(e.code(), e.to_string()))?;
     let registration = fid_canon::parse_with_limits(out.report.canonical_json(), 64 << 20, 16).map_err(|_| bad())?;
     let report = obj([

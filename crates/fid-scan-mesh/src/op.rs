@@ -290,6 +290,15 @@ fn view_digest(mesh: &Mesh, flags: Option<&Synthesized>) -> Result<Digest, MeshO
     }
 }
 
+/// Whether the caller wants the operation to stop.
+#[derive(Clone, Copy, Default)]
+struct Asked<'a>(Option<&'a (dyn Fn() -> bool + 'a)>);
+impl fmt::Debug for Asked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Asked({})", self.0.is_some())
+    }
+}
+
 /// A read-only input of an operation: a mesh, its optional `synthesized` attribute and its
 /// version digest (computed from the content, never taken on trust).
 #[derive(Debug, Clone, Copy)]
@@ -297,20 +306,21 @@ pub struct MeshView<'a> {
     mesh: &'a Mesh,
     flags: Option<&'a Synthesized>,
     digest: Digest,
+    asked: Asked<'a>,
 }
 
 impl<'a> MeshView<'a> {
     /// A mesh without the attribute: every triangle counts as measured (REQ-004). Its
     /// digest is the GEO.TYPES element digest.
     pub fn unflagged(mesh: &'a Mesh) -> MeshView<'a> {
-        MeshView { mesh, flags: None, digest: digest_mesh(mesh).to_digest() }
+        MeshView { mesh, flags: None, digest: digest_mesh(mesh).to_digest(), asked: Asked::default() }
     }
 
     /// A mesh with its attribute; `flags` must have one value per triangle. Crate-private:
     /// callers get flagged views only from outputs ([`MeshView::of_output`]).
     pub(crate) fn flagged(mesh: &'a Mesh, flags: &'a Synthesized) -> Result<MeshView<'a>, MeshOpError> {
         let digest = derived_digest(mesh, flags)?;
-        Ok(MeshView { mesh, flags: Some(flags), digest })
+        Ok(MeshView { mesh, flags: Some(flags), digest, asked: Asked::default() })
     }
 
     /// The output of an earlier operation, flags included (its digest is recomputed and
@@ -328,6 +338,20 @@ impl<'a> MeshView<'a> {
             Ok(VerifiedMeshView(self))
         } else {
             Err(MeshOpError::DigestMismatch)
+        }
+    }
+
+    /// This view with a question that long operations on it ask now and then; once it answers true they
+    /// fail with `scan.mesh.cancelled` and make nothing.
+    pub fn asking(self, cancelled: &'a (dyn Fn() -> bool + 'a)) -> MeshView<'a> {
+        MeshView { asked: Asked(Some(cancelled)), ..self }
+    }
+
+    /// Fails when the operation is to stop.
+    pub fn poll(&self) -> Result<(), MeshOpError> {
+        match self.asked.0 {
+            Some(cancelled) if cancelled() => Err(MeshOpError::Op { code: "scan.mesh.cancelled" }),
+            _ => Ok(()),
         }
     }
 
@@ -373,6 +397,11 @@ impl<'a> VerifiedMeshView<'a> {
     /// The mesh.
     pub fn mesh(&self) -> &'a Mesh {
         self.0.mesh
+    }
+
+    /// As [`MeshView::poll`].
+    pub fn poll(&self) -> Result<(), MeshOpError> {
+        self.0.poll()
     }
 
     /// The version digest (equal to the expected digest it was verified against).
@@ -566,6 +595,9 @@ impl<'b, 'a> MeshOpBuilder<'b, 'a> {
             if v >= self.vertex_count() {
                 return Err(MeshOpError::InvalidIndex { input: u64::MAX, index: v });
             }
+        }
+        if self.triangle_count().is_multiple_of(4096) {
+            self.inputs.iter().try_for_each(VerifiedMeshView::poll)?;
         }
         if self.triangle_count() >= self.limits.max_triangles {
             return Err(MeshOpError::LimitExceeded);

@@ -232,6 +232,8 @@ pub enum PolyError {
     },
     /// A worker thread ended without a result.
     WorkerFailed,
+    /// The caller asked to stop.
+    Cancelled,
     /// An internal invariant does not hold (unreachable for a validated cloud).
     Inconsistent,
     /// No reduction rule was given (SCAN.POLY.MULTI.REDUCE).
@@ -266,6 +268,7 @@ impl PolyError {
             PolyError::Numeric(_) => "scan.poly.numeric",
             PolyError::Allocation => "scan.poly.allocation",
             PolyError::BudgetExceeded { .. } => "scan.poly.budget_exceeded",
+            PolyError::Cancelled => "scan.poly.cancelled",
             PolyError::WorkerFailed => "scan.poly.worker_failed",
             PolyError::Inconsistent => "scan.poly.inconsistent",
             PolyError::RuleRequired => "scan.poly.rule_required",

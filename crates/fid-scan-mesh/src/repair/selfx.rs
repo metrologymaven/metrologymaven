@@ -34,16 +34,18 @@ pub struct SelfStats {
     pub remaining: Found,
 }
 
-/// Removes the self-intersections of `mesh` (module documentation).
+/// Removes the self-intersections of `mesh` (module documentation); `poll` fails when it is to stop.
 pub fn fix_self_intersections(
     mut mesh: Repaired,
     frame: FrameRef,
     rings: u64,
     degenerate_area: f64,
+    poll: &dyn Fn() -> Result<()>,
 ) -> Result<(Repaired, SelfStats)> {
     let options = DefectOptions { max_locations: usize::MAX, degenerate_area, ..Default::default() };
     let mut stats = SelfStats::default();
     for round in 0..=MAX_ROUNDS {
+        poll()?;
         let found = detect_defects(&mesh.mesh(frame)?, &options)?.self_intersections;
         if found.count == 0 || round == MAX_ROUNDS {
             stats.remaining = found;

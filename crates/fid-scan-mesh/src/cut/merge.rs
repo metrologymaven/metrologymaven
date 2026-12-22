@@ -183,6 +183,7 @@ pub fn merge(inputs: &[VerifiedMeshView<'_>], weld: f64) -> Result<(MeshOpOutput
     if meshes.iter().any(|m| m.frame() != meshes[0].frame()) {
         return Err(MeshOpError::Op { code: "geo.frame.mismatch" });
     }
+    inputs.iter().try_for_each(VerifiedMeshView::poll)?;
     let (plan, report) = Plan::new(&meshes, weld)?;
     Ok((Registered::new(Merge(&plan))?.run(inputs, &Params { weld })?, report))
 }

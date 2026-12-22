@@ -494,7 +494,12 @@ pub fn thin(
         work.enter(e[0] as usize, e[1] as usize);
     }
     let goal = target.unwrap_or(0) as usize;
+    let mut steps = 0u64;
     while work.left > goal {
+        if steps.is_multiple_of(1024) {
+            input.poll()?;
+        }
+        steps += 1;
         let Some(Reverse((_, a, b, sa, sb))) = work.heap.pop() else { break };
         let (a, b) = (a as usize, b as usize);
         if work.state[a] == sa && work.state[b] == sb {
@@ -535,6 +540,9 @@ pub fn thin(
     let output = MeshTarget::new(&output, &bvh).map_err(|e| failed(e.code()))?;
     let mut input_to_output = 0.;
     for v in 0..mesh.vertex_count() {
+        if v.is_multiple_of(4096) {
+            input.poll()?;
+        }
         // A vertex without a triangle belongs to no surface.
         if !used[v as usize] {
             continue;
@@ -580,6 +588,7 @@ pub fn refine(
     let mut triangles: Vec<(Tri, u64)> = mesh.triangles().zip(0..).collect();
     let limit = max_edge * max_edge;
     loop {
+        input.poll()?;
         // Every side longer than the limit of a selected triangle: (edge, triangle).
         let square = |e: [u64; 2]| {
             let d = sub(points[e[0] as usize], points[e[1] as usize]);
@@ -605,7 +614,10 @@ pub fn refine(
                 .max_by(|a, b| square(*a).total_cmp(&square(*b)).then(b.cmp(a)))
         };
         let mut blocked = vec![false; wanted.len()];
-        for (t, _) in &triangles {
+        for (n, (t, _)) in triangles.iter().enumerate() {
+            if n.is_multiple_of(65536) {
+                input.poll()?;
+            }
             let top = longest(*t);
             for e in sides_of(*t) {
                 if let (true, Ok(i)) = (Some(e) != top, wanted.binary_search(&e)) {
@@ -620,7 +632,10 @@ pub fn refine(
             rows.push(rows[e[0] as usize]);
         }
         let mut next = Vec::with_capacity(triangles.len() * 2);
-        for &(t, source) in &triangles {
+        for (n, &(t, source)) in triangles.iter().enumerate() {
+            if n.is_multiple_of(65536) {
+                input.poll()?;
+            }
             let cut = (0..3).find_map(|k| {
                 let i = wanted.binary_search(&edge(t[k], t[(k + 1) % 3])).ok()?;
                 (middle[i] != u64::MAX).then_some((k, middle[i]))

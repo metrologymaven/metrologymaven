@@ -313,3 +313,53 @@ fn a_void_is_not_turned_inside_out() {
         }
     }
 }
+
+/// Every command that can take long stops when asked, at once and after a while, and makes nothing.
+#[test]
+fn long_mesh_commands_stop_when_asked() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ball = icosphere(0.01, 5);
+    // A sheet with bumps, which fix its place.
+    let (mut points, mut normals) = (Vec::new(), Vec::new());
+    for k in 0..60 * 60 {
+        let (x, y) = (f64::from(k % 60) * 5e-4, f64::from(k / 60) * 5e-4);
+        let (u, v) = (x / 0.004, y / 0.003);
+        points.push([x, y, 0.001 * u.sin() * v.cos()]);
+        let n = [-0.25 * u.cos() * v.cos(), u.sin() * v.sin() / 3., 1.];
+        let l = (n[0] * n[0] + n[1] * n[1] + 1.).sqrt();
+        normals.push(n.map(|x| x / l));
+    }
+    let mut p = Project::default();
+    for k in [1, 2] {
+        p.elements.insert(id(k), mesh(ball.clone()));
+        // The second scan is a tenth of a millimetre off.
+        let lifted: Vec<[f64; 3]> = points.iter().map(|q| [q[0], q[1], q[2] + 1e-4 * (k - 1) as f64]).collect();
+        p.elements.insert(id(k + 2), oriented(&lifted, &normals));
+    }
+    let (m, n, a, b) = (id(1), id(2), id(3), id(4));
+    let registered =
+        cli(&mut p, &format!("cloud register-pair --moving {a} --fixed {b} --accept-not-converged")).unwrap().0;
+    let [r, f] = [registered[0], registered[1]];
+    let lines = [
+        format!("mesh thin --mesh {m} --target 100"),
+        format!("mesh refine --mesh {m} --max-edge 0.2mm"),
+        format!("mesh repair --mesh {m}"),
+        format!("mesh close --mesh {m}"),
+        format!("mesh smooth --mesh {m} --max-displacement 1mm"),
+        format!("mesh cut-plane --mesh {m} --point 0,0,0 --normal 0,0,1 --side both"),
+        format!("mesh merge-meshes --meshes {m} {n}"),
+        format!("cloud register-pair --moving {a} --fixed {b}"),
+        format!("mesh polygonize-scans --scans {r} {f} --resolution 1mm --max-gap 2mm --overlap-distance 1mm --rule local_noise"),
+    ];
+    for line in lines {
+        for after in [0, 2] {
+            let mut q = p.clone();
+            let asked = std::sync::Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            q.cancel = fid_scan_cmd::Cancel::when(move || count.fetch_add(1, Ordering::Relaxed) >= after);
+            let e = cli(&mut q, &line).unwrap_err();
+            assert!(e.code.ends_with(".cancelled"), "{line}: {e:?}");
+            assert!(q.elements.len() == p.elements.len() && q.journal.len() == p.journal.len());
+        }
+    }
+}

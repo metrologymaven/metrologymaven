@@ -62,6 +62,35 @@ impl OrientedReference for OrientedCloudTarget {
     }
 }
 
+/// The question whether to stop, asked now and then.
+pub type Cancelled<'a> = &'a (dyn Fn() -> bool + Sync + 'a);
+
+/// A target that refuses to answer once the caller wants to stop.
+struct Asking<'a> {
+    target: &'a OrientedCloudTarget,
+    cancelled: Cancelled<'a>,
+}
+impl std::fmt::Debug for Asking<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.target.fmt(f)
+    }
+}
+const CANCELLED: &str = "scan.cloud.cancelled";
+impl OrientedReference for Asking<'_> {
+    fn frame(&self) -> FrameRef {
+        OrientedReference::frame(self.target)
+    }
+    fn entity_count(&self) -> u64 {
+        self.target.entity_count()
+    }
+    fn closest(&self, p: [f64; 3], max_distance: Option<f64>) -> Result<Option<OrientedFoot>, &'static str> {
+        if (self.cancelled)() {
+            return Err(CANCELLED);
+        }
+        OrientedReference::closest(self.target, p, max_distance)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Params {
     /// Maps the moving scan's coordinates near the fixed scan; `None` starts from the identity and
@@ -98,12 +127,14 @@ pub enum PairError {
     Registration(RegError),
     /// The best-fit loop refused.
     Solver(BestfitError),
+    Cancelled,
 }
 impl PairError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Registration(e) => e.code(),
             Self::Solver(e) => e.code(),
+            Self::Cancelled => CANCELLED,
         }
     }
 }
@@ -112,6 +143,7 @@ impl std::fmt::Display for PairError {
         match self {
             Self::Registration(e) => write!(f, "{e}"),
             Self::Solver(e) => write!(f, "{e}"),
+            Self::Cancelled => f.write_str(CANCELLED),
         }
     }
 }
@@ -186,6 +218,7 @@ pub fn register_pair(
     fixed: &ScanInput<'_>,
     measured: Option<[&PointCloud; 2]>,
     params: &Params,
+    cancelled: Cancelled<'_>,
 ) -> Result<PairRegistered, PairError> {
     let frame = fixed.cloud.frame();
     let [moving_version, fixed_version] = measured.unwrap_or([moving.cloud, fixed.cloud]);
@@ -232,7 +265,12 @@ pub fn register_pair(
             threads: 1,
             cond_threshold: Threshold::DEFAULT,
         };
-        let out = bestfit(&points, Reference::Oriented(&target), &fit, &AtomicBool::new(false))?;
+        let asking = Asking { target: &target, cancelled };
+        let out = bestfit(&points, Reference::Oriented(&asking), &fit, &AtomicBool::new(false));
+        if cancelled() {
+            return Err(PairError::Cancelled);
+        }
+        let out = out?;
         let pose = out.final_pose().or(out.not_converged_pose()).ok_or(RegError::Inconsistent)?.pose();
         Ok((out, pose))
     };

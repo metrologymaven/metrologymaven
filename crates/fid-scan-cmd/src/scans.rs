@@ -24,7 +24,7 @@ pub const SPEC: Spec = Spec {
 };
 
 /// The overlap view of a cloud with dense or partial normals.
-struct View<'a>(&'a Cloud, PointIndex<'a>);
+struct View<'a>(&'a Cloud, PointIndex<'a>, &'a Cancel);
 impl ScanView for View<'_> {
     fn frame(&self) -> fid_geo_types::FrameRef {
         self.0.data.frame()
@@ -33,6 +33,9 @@ impl ScanView for View<'_> {
         self.0.data.len()
     }
     fn point(&self, i: u64) -> std::result::Result<ScanPoint, PolyError> {
+        if i.is_multiple_of(1024) && self.2.is_cancelled() {
+            return Err(PolyError::Cancelled);
+        }
         let position = self.0.data.point(i).ok_or(PolyError::Inconsistent)?;
         let normal = match &self.0.sparse {
             Some(n) => *n.vectors.get(i as usize).ok_or(PolyError::Inconsistent)?,
@@ -92,7 +95,7 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     }
     let views = scans
         .iter()
-        .map(|c| Ok(View(c, PointIndex::build(c.data.buffer(), 1).map_err(|e| Error::new(e.code()))?)))
+        .map(|c| Ok(View(c, PointIndex::build(c.data.buffer(), 1).map_err(|e| Error::new(e.code()))?, &p.cancel)))
         .collect::<Result<Vec<_>>>()?;
     let sensed: Vec<SensedScan> =
         views.iter().zip(&scans).map(|(view, c)| SensedScan { view, origin: origin(&c.data) }).collect();
@@ -113,6 +116,9 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
     let normals = Normals::from_vectors(&data, normals)?;
     let mut kept = Cloud::new(data);
     kept.sparse = Some(normals.into());
+    if p.cancel.is_cancelled() {
+        return Err(PolyError::Cancelled.into());
+    }
     let (mesh, report) = poly::reconstruct(&kept, a, None)?;
     let CValue::Obj(mut report) = report else { return Err(bad()) };
     // That digest is of the reduced cloud, which is no element; the journal names the inputs.

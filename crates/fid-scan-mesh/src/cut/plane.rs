@@ -366,6 +366,7 @@ pub fn clip_halfspace(input: VerifiedMeshView<'_>, plane: &CutPlane) -> Result<M
 pub fn clip_box(input: VerifiedMeshView<'_>, bounds: &CutBox) -> Result<MeshOpOutput> {
     let mut work = Work::new(input.mesh())?;
     for face in bounds.faces()? {
+        input.poll()?;
         let [_, down] = work.split(&face)?;
         work = down;
     }

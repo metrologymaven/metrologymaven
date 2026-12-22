@@ -63,13 +63,14 @@ pub fn repair(input: VerifiedMeshView<'_>, options: &RepairOptions) -> Result<(M
     let area = options.detect.degenerate_area;
     let frame = input.mesh().frame();
     let before = detect_defects(input.mesh(), &options.detect)?;
+    input.poll()?;
     let mut mesh = Repaired::new(&input)?;
     if options.fix_topology {
         mesh = mesh.fix_topology(area)?;
     }
     let mut stats = SelfStats::default();
     if options.fix_self_intersections {
-        (mesh, stats) = fix_self_intersections(mesh, frame, options.rings, area)?;
+        (mesh, stats) = fix_self_intersections(mesh, frame, options.rings, area, &|| input.poll())?;
         if stats.remaining.count > 0 && !options.allow_partial {
             return Err(MeshOpError::Op { code: "scan.mesh.unresolved_intersections" });
         }
@@ -81,6 +82,7 @@ pub fn repair(input: VerifiedMeshView<'_>, options: &RepairOptions) -> Result<(M
         return Err(MeshOpError::Op { code: "scan.mesh.empty_result" });
     }
     let out = Registered::new(Repair(&mesh))?.run(&[input], options)?;
+    input.poll()?;
     let after = detect_defects(out.mesh(), &options.detect)?;
     Ok((out, RepairReport { before, after, topology: mesh.stats, self_intersections: stats }))
 }

@@ -68,11 +68,15 @@ impl From<MeshOpError> for Error {
 }
 impl Project {
     pub fn mesh(&self, id: Uuid) -> Result<MeshView<'_>> {
-        match self.elements.get(&id) {
-            Some(Element::Mesh(m)) => Ok(MeshView::unflagged(m)),
-            Some(Element::DerivedMesh(m)) => Ok(MeshView::of_output(m)?),
-            _ => Err(Error::new("scan.mesh.not_found")),
-        }
+        let view = match self.elements.get(&id) {
+            Some(Element::Mesh(m)) => MeshView::unflagged(m),
+            Some(Element::DerivedMesh(m)) => MeshView::of_output(m)?,
+            _ => return Err(Error::new("scan.mesh.not_found")),
+        };
+        Ok(match self.cancel.0.as_deref() {
+            Some(cancelled) => view.asking(cancelled),
+            None => view,
+        })
     }
 }
 pub(super) fn hole_row(h: &fid_scan_mesh::holes::flat::Hole) -> CValue {
