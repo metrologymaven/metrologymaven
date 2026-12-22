@@ -41,7 +41,7 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-006** When only the panels change, the application shall run no 3D render pass.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-007** When run with the headless option, the application shall write one frame as a PNG without opening a window.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-008** When the pointer is dragged or the wheel is turned over the viewport, the application shall move the camera through `VIZ.VIEW.CAMERA.NAV` and shall journal nothing.
-- **REQ-VIZ.SHELL.DOCK.WINDOW-009** Where the project holds a deviation field with a colour map, the viewport shall colour the measured surface by the map's bins.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-009** Where the project holds a deviation field, the viewport shall colour the measured surface by the bins of its colour map, and by the usual scale of its values while nobody has set a map.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-010** On Windows and macOS, the application shall give the shell's accessibility tree to the platform through AccessKit.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-011** When started without a project, the application shall show a start screen, and nothing else, that creates a project in an approved folder by `project.create_project@1` and opens a recent one of `project.list_projects@1`.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-012** If a project does not open in a window, then the start screen shall say why in a plain sentence with what the person can do, shall keep the code and detail behind a control that is closed at first and names no path, and shall offer to open it for reading where that can help.
@@ -55,6 +55,12 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-022** When the project holds a shape that is not hidden and that the view cannot draw, the window shall say so in the view, by name.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-023** When the host has something to tell that no answer says, the window shall show a control with the number of such messages, and their whole text when it is pressed, without stopping the person.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-024** Where a listed result has a mark or a decision that this version does not know, the window shall show its numbers and say so, and shall show no good decision beside them.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-025** Where an element was read from a file and has no name of its own, the window shall call it by the name of that file in the tree, the forms, the key and the messages, and the details shall name the file of every such element.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-026** When an alignment is made, the window shall list it under the element that it moves, say what was moved onto what and how far off it is, offer it first to the next comparison, and show the moved element in its new place without changing the project; an alignment that a comparison would refuse shall move nothing and be said to have failed.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-027** When the colour scale is to be changed, the form shall ask for its limit and its number of colours, filled in with those on show, and for nothing else.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-028** The key of a comparison shall say what plus and minus mean; where it would cover more than three tenths of the view, it shall leave out counts and notes first and then the bands between the ends and the middle.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-029** When an undo or a redo is done, the window shall take the colours of the view away until it has read the project again.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-030** If a file is refused by an import, then the form shall say why in words at the field of the file, and keep what was typed.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-014** While a project is open only for reading, the window shall show a lasting sign of it, also in its title and in the accessibility tree, and shall offer every command that writes as disabled with that reason.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
@@ -80,7 +86,10 @@ The application a person starts. It opens a project through the composition root
 - **AC-18** Given a selected imported mesh, then the details name its size and its number of triangles, and no line says that something is unavailable.
 - **AC-19** Given a picture that takes long, when a row of the tree is pressed, then the next frame shows the row as selected over the old picture, and the one after it the new picture; when the elements have changed, then no old picture is shown.
 - **AC-20** Given a project whose last program ended without closing it, when it is opened, then the view has the control, and pressing it tells that the lock was taken over.
-- **AC-21** Given a result that is said to be in tolerance and has a mark that is not known, then its value and uncertainty are shown with a note and as not decided; one that is out of tolerance stays that; one with an unknown decision shows none.
+- **AC-21** Given a result that is said to be in tolerance and has a mark that is not known, then its value and uncertainty are shown with a note and as not decided; one that is out of tolerance stays that; one with an unknown decision shows none, and one that is in tolerance and not decided yet, or only proposed by an agent, is shown as not decided.
+- **AC-22** Given a virtual screen and a folder with a target and a scan, when a mouse and a keyboard alone make a project, import both files, fit, compare, go to the highest place, ask to save, close the window and open the project again, then the screen shows the colours and their key without any further command, the highest place in the middle with its ring, and at the end the same view as before.
+- **AC-23** Given a fitted scan, when the comparison is opened, then its scan, target and fit are filled in; when the two are given the other way round, then both fields say so.
+- **AC-24** Given a window of 1024 by 768, one of 1416 by 790, and an enlargement of 200 percent, then the key shows the ends and the middle of the scale and covers less than half of the view.
 
 ## Design
 
@@ -104,10 +113,12 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 
 - D-068 (accepted) picks `winit` and `wgpu` for this first host. `PanelUi` keeps the panels independent of it.
 - **Principal.** The session is a `script` one. `CORE.BUS.PORT` offers no `gui` port, and D-035 wants an origin token for each input before a GUI call counts as `human`. Until both exist, the application opens projects by `root:` handle only, as the CLI does, and cannot approve or sign.
-- **Not listed.** Clouds, meshes, fields and alignments made by scan commands are not in `project.list_elements@1`. The display frame names them, with the command and its inputs, and the tree gives each a row (D-069). CAD bodies are not drawn yet (`GEO.CAD.TESS.BODY`, `VIZ.RENDER.SHADE.CAD`).
+- **Not listed.** Clouds, meshes, fields and alignments made by scan commands are not in `project.list_elements@1`. The display frame names them, with the command and its inputs, and the tree gives each a row (D-069). The alignments of the project come with it as well, as `align.get_alignment@1` gives them, and the names of the imported files. CAD bodies are not drawn yet (`GEO.CAD.TESS.BODY`, `VIZ.RENDER.SHADE.CAD`).
 - **macOS.** The 3D view is drawn on the CPU there, because `fid-render` compiles no Metal backend (D-068). `fid-desktop --help` says so.
 - **Not checked.** AC-3, AC-4 and AC-5 ran on Linux with a software Vulkan adapter (llvmpipe) and the CPU path. REQ-010 is checked only as a tree conversion (AC-8): no screen reader has read it, and the Windows and macOS builds have not been run.
-- **Tests in CI (proposal).** AC-3 runs the example `demo`, which `cargo test` does not build: the steps are `cargo build -p fid-desktop --example demo` and then `cargo test -p fid-desktop`, on a system with `Xvfb`, `libxkbcommon-x11-0` and a software Vulkan driver.
+- **The usual scale** is no part of the project: it is 1, 2 or 5 times a power of ten, at least as large as 99 of 100 deviations, in nine colours. Whoever needs the same scale for several parts sets one.
+- **Choosing a file.** No version has `import.list_files@1` yet (REQ-013), so the walk of AC-22 writes the file into the form of the import.
+- **Tests in CI (proposal).** AC-3 and AC-22 run the example `demo`, which `cargo test` does not build: the steps are `cargo build -p fid-desktop --example demo` and then `cargo test -p fid-desktop`, on a system with `Xvfb`, `libxkbcommon-x11-0` and a software Vulkan driver.
 - **Package names.** The names of the packages in the sentence of REQ-017 were tried on Ubuntu 22.04 to 26.04, Debian 12 and Fedora 43, in empty containers. Those for Arch are not checked [unverified].
 - **Palette scope.** No command names `gui` in its `exposure` yet. The session's port is a command-line one, so the command palette (Ctrl+K) lists the commands declared for `cli`; the bus applies its own policy to each call.
 - Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and is empty otherwise.

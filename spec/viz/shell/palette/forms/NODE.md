@@ -43,6 +43,7 @@ Generate an argument form for any registry command from its parameter schema: nu
 - **REQ-VIZ.SHELL.PALETTE.FORMS-006** When an entry is missing or wrong, the form shall say so in words with the name of the field directly below that field, and shall mark the field.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-007** Where the application gives the elements that a parameter can take, the form shall offer them by the names that the application shows, filled in where only one can be meant, and shall submit the ID.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-008** The form shall show the optional parameters behind one control that is closed at first, each with the value that is used without an entry where the application knows it; one with an entry shall stay in view when the control is closed.
+- **REQ-VIZ.SHELL.PALETTE.FORMS-010** When a form opens, or refuses what was entered, the keyboard focus shall be in the first field that is wrong or needs an entry, and at the button that runs the command when there is none.
 - **REQ-VIZ.SHELL.PALETTE.FORMS-009** An empty quantity shall start with the unit that the user has chosen for its kind.
 
 ## Acceptance criteria
