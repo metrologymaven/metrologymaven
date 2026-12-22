@@ -5,7 +5,7 @@
 
 use crate::coverage::{guard_uncertainty, GuardU, U_FROM_INTERVAL};
 use crate::resolve::{resolve, Level, RuleBook};
-use crate::store::{ChangeMark, Rules};
+use crate::store::{Change, ChangeMark, Rules};
 use crate::DecError;
 use fid_canon::CValue;
 use fid_kdec::eval::{PSource, DEFAULT_WARN_RATIO};
@@ -45,6 +45,40 @@ pub struct RuleChange {
     pub new_rule: String,
     #[fid(description = "Why it was changed.", untrusted = true)]
     pub reason: String,
+}
+
+/// One change of the rule of a characteristic that had results.
+#[derive(FidSchema, Debug, Clone, PartialEq, Eq)]
+pub struct CharacteristicChange {
+    #[fid(description = "The rule before.")]
+    pub old_rule: Option<String>,
+    #[fid(description = "The rule since.")]
+    pub new_rule: String,
+    #[fid(description = "Why it was changed.", untrusted = true)]
+    pub reason: String,
+    #[fid(description = "How many results there were then.")]
+    pub results: u32,
+}
+
+impl CharacteristicChange {
+    pub(crate) fn of(change: &Change) -> CharacteristicChange {
+        CharacteristicChange {
+            old_rule: change.old_rule.as_ref().map(RuleRef::to_string),
+            new_rule: change.new_rule.to_string(),
+            reason: change.reason.clone(),
+            results: u32::try_from(change.results).unwrap_or(u32::MAX),
+        }
+    }
+
+    pub(crate) fn to_value(&self) -> CValue {
+        let mut o = BTreeMap::from([
+            ("new_rule".to_owned(), text(&self.new_rule)),
+            ("reason".to_owned(), text(&self.reason)),
+            ("results".to_owned(), CValue::Num(f64::from(self.results))),
+        ]);
+        put(&mut o, &[("old_rule", &self.old_rule)]);
+        CValue::Obj(o)
+    }
 }
 
 /// A decision on a result.
@@ -118,6 +152,10 @@ pub struct DecisionView {
     pub proposed: Option<InForceRow>,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
+    #[fid(
+        description = "rule_changed_after_results: every change of the rule of this characteristic when it had results already. This result can be one of them that was imported again, or a later measurement."
+    )]
+    pub characteristic_changes: Vec<CharacteristicChange>,
 }
 
 /// One suggested fix.
@@ -169,6 +207,10 @@ impl DecisionView {
         });
         let mut o = BTreeMap::from([
             ("characteristic".to_owned(), text(&self.characteristic)),
+            (
+                "characteristic_changes".to_owned(),
+                CValue::Arr(self.characteristic_changes.iter().map(CharacteristicChange::to_value).collect()),
+            ),
             ("flags".to_owned(), texts(&self.flags)),
             ("interpretation".to_owned(), text(&self.interpretation)),
             ("outcome".to_owned(), text(&self.outcome)),
@@ -270,6 +312,9 @@ pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
 /// The flag of a decision about a characteristic that several files have, when nobody has said for which
 /// part they are. Its uncertainty and its rule may be those of another part, so it cannot be released.
 pub const PART_UNCLEAR: &str = "part_unclear";
+/// The flag of a decision about a characteristic whose rule was changed when it had results
+/// ([`DecisionView::characteristic_changes`]). It does not hold back a release.
+pub const RULE_CHANGED: &str = "rule_changed_after_results";
 /// The flag of a decision about a characteristic for which files of one plan give different limits. One
 /// of the files is for something else, so the decision cannot be released.
 pub const LIMITS_DIFFER: &str = "limits_differ";
@@ -420,6 +465,10 @@ pub fn evaluate(
     if not_above {
         flags.push(NOT_ABOVE_CALCULATED.to_owned());
     }
+    let changes = inputs.rules.changes(&result.characteristic.id);
+    if !changes.is_empty() {
+        flags.push(RULE_CHANGED.to_owned());
+    }
     let part_unclear = result.characteristic.part_unclear;
     if part_unclear {
         flags.push(PART_UNCLEAR.to_owned());
@@ -475,6 +524,7 @@ pub fn evaluate(
             Basis::Transcribed { status } => status.clone(),
             Basis::Evaluated => None,
         },
+        characteristic_changes: changes.iter().map(CharacteristicChange::of).collect(),
         rule_changes: inputs.rules.marks(&result.id, &result.known_as).map(change).collect(),
     };
     Ok((view, rule))

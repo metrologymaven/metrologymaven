@@ -463,6 +463,32 @@ fn a_file_imported_again_keeps_the_mark_of_a_changed_rule() {
     assert!(decided().0 != id && decided().2 == 0);
     let before = fid_kci::kci::sha256_digest(csv.as_bytes());
     assert_eq!(same_value(), CValue::Arr(vec![s(before.as_str())]));
+    // Whatever its ID is, the change stands at the characteristic: twice after one result.
+    let of_characteristic = || {
+        let CValue::Obj(d) = p.done(false, "decide.explain_decision@1", &[("result", s("C02"))]) else { panic!() };
+        let CValue::Obj(d) = &d["decision"] else { panic!() };
+        let CValue::Arr(all) = &d["characteristic_changes"] else { panic!() };
+        let CValue::Arr(flags) = &d["flags"] else { panic!() };
+        assert_eq!(flags.contains(&s("rule_changed_after_results")), !all.is_empty());
+        all.iter()
+            .map(|c| {
+                let CValue::Obj(row) = c else { panic!() };
+                (text(c, "new_rule"), row["results"].clone())
+            })
+            .collect::<Vec<_>>()
+    };
+    let both = [GUARD, SIMPLE].map(|r| (r.to_owned(), CValue::Num(1.0))).to_vec();
+    assert_eq!(of_characteristic(), both);
+    // The unchanged file with a map that takes a column for the part has another ID again.
+    let part = map.replace(r#""columns":["#, r#""columns":[{"field":"part_id","header":"status","required":true},"#);
+    let part = part.replace(",\n{\"field\":\"status\",\"header\":\"status\",\"required\":false}", "");
+    assert!(part.contains("part_id") && !part.contains(r#""field":"status""#));
+    activate("E");
+    std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+    std::fs::write(p.0.join("in/map.json"), part.replace("example.results", "example.part")).unwrap();
+    p.import();
+    assert!(decided().0 != id && decided().2 == 0);
+    assert_eq!(of_characteristic(), both);
 }
 
 /// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says

@@ -308,12 +308,26 @@ impl DecEvent {
     }
 }
 
+/// A change of the rule of a characteristic that had results.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    /// The rule before.
+    pub old_rule: Option<RuleRef>,
+    /// The rule since.
+    pub new_rule: RuleRef,
+    /// Why. Untrusted text.
+    pub reason: String,
+    /// How many results it had that the old rule decided.
+    pub results: usize,
+}
+
 /// The rules chosen on one branch, rebuilt from its committed events.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rules {
     bindings: BTreeMap<Target, Binding>,
     tenant: Option<RuleRef>,
     marks: BTreeMap<String, Vec<ChangeMark>>,
+    changes: BTreeMap<String, Vec<Change>>,
 }
 
 impl Rules {
@@ -343,6 +357,12 @@ impl Rules {
         all.filter(move |m| m.digests.is_empty() || digests.iter().any(|d| m.digests.contains(d)))
     }
 
+    /// The changes of the rule of a characteristic that had results then, oldest first. They stand whatever is stored
+    /// or imported later.
+    pub fn changes(&self, characteristic: &str) -> &[Change] {
+        self.changes.get(characteristic).map_or(&[], Vec::as_slice)
+    }
+
     /// The binding in force with this ID.
     pub fn binding(&self, id: &str) -> Option<&Binding> {
         self.bindings.values().find(|b| b.id == id)
@@ -369,6 +389,20 @@ impl Rules {
 
     fn mark(&mut self, change: &Option<(String, Vec<Marked>)>, rule: &RuleRef, by: &str) {
         let Some((reason, marks)) = change else { return };
+        let mut counted: BTreeMap<(&String, Option<String>), Change> = BTreeMap::new();
+        for m in marks {
+            let key = (&m.characteristic, m.old_rule.as_ref().map(RuleRef::to_string));
+            let row = counted.entry(key).or_insert_with(|| Change {
+                old_rule: m.old_rule.clone(),
+                new_rule: rule.clone(),
+                reason: reason.clone(),
+                results: 0,
+            });
+            row.results += 1;
+        }
+        for ((characteristic, _), row) in counted {
+            self.changes.entry(characteristic.clone()).or_default().push(row);
+        }
         for Marked { characteristic, result, old_rule, digests } in marks {
             self.marks.entry(result.clone()).or_default().push(ChangeMark {
                 characteristic: characteristic.clone(),
