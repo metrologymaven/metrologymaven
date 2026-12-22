@@ -9,6 +9,12 @@ pub fn segment_names(segment: Digest, manifest: Digest) -> Vec<(String, Digest)>
     vec![(format!("{hex}.webm"), segment), (format!("{hex}.segment.json"), manifest)]
 }
 
+/// A screenshot and its manifest.
+pub fn screenshot_names(image: Digest, manifest: Digest) -> Vec<(String, Digest)> {
+    let hex = image.hex();
+    vec![(format!("{hex}.png"), image), (format!("{hex}.screenshot.json"), manifest)]
+}
+
 /// The manifest of an animation and its frames in order. `None` when it is not such a manifest.
 pub fn animation_names(manifest: Digest, bytes: &[u8]) -> Option<Vec<(String, Digest)>> {
     let V::Obj(m) = fid_canon::parse_with_limits(bytes, bytes.len(), 8).ok()? else { return None };

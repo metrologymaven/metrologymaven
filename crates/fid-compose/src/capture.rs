@@ -6,6 +6,7 @@
 //! own band result for the two; nothing is coloured by hand. Images are illustrations bound to
 //! those digests by the manifest, never values of record (C2).
 mod export;
+mod still;
 use crate::{
     scan::{Host, Snapshot},
     sources::ProjectParts,
@@ -51,7 +52,7 @@ use fid_view::{
     nav::{fit_camera, BoundingSphere, StdView},
     state::{default_view_state, LegendLayoutRef, Projection, ViewState},
 };
-use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION};
+use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT};
 use std::{collections::BTreeMap, sync::Arc};
 
 const DOMAIN: &str = "capture@1";
@@ -177,6 +178,17 @@ fn bounds(scene: &Scene) -> Option<BoundingSphere> {
     BoundingSphere::from_points(&points)
 }
 
+impl Subject {
+    /// Adds the legend as this view shows it, on top of everything drawn so far.
+    fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
+        if let Some((legend, pen)) = &self.legend {
+            let mesh = legend::draw(legend, pen, view, LEGEND_ID, &mut self.ids)?;
+            self.scene.meshes.push(mesh);
+        }
+        Ok(())
+    }
+}
+
 /// The actual geometry of a deviation field, placed by the alignment of the comparison and
 /// coloured by its committed colour map. Every spot of a mesh has the band of the nearest of the
 /// three measured points of its triangle, so no colour is shown that no point has.
@@ -293,18 +305,37 @@ fn field_subject(id: &str, with_legend: bool, state: &Snapshot, ctx: &HandlerCtx
     Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, about })
 }
 
-struct Animation {
+/// What every command that draws needs.
+struct Shared {
     viewer: Interactive,
     initial: Arc<Store>,
     scan: Option<Arc<Host>>,
     ids: SharedSource,
     policy: RecordingPolicy,
 }
+impl Shared {
+    fn new(parts: &ProjectParts, id: String) -> Self {
+        Self {
+            viewer: Interactive::new(parts, id),
+            initial: Arc::clone(&parts.free.viewport),
+            scan: parts.scan.clone(),
+            ids: Arc::clone(&parts.ids),
+            policy: parts.free.capture_policy,
+        }
+    }
 
-impl Animation {
-    fn subject(&self, args: &Args<'_>, state: &dyn StateView, ctx: &HandlerCtx) -> Result<Subject, HandlerError> {
-        let with_legend = args.flag("legend")?;
-        if let Some(field) = args.text("field")? {
+    fn views(&self, state: &dyn StateView) -> Result<Store, BusError> {
+        views::snapshot(state, &self.initial)
+    }
+
+    fn subject(
+        &self,
+        field: Option<&str>,
+        with_legend: bool,
+        state: &dyn StateView,
+        ctx: &HandlerCtx,
+    ) -> Result<Subject, HandlerError> {
+        if let Some(field) = field {
             let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
             let snapshot = host.snapshot(state, ctx.cancel())?;
             return Ok(field_subject(field, with_legend, &snapshot, ctx)?);
@@ -359,7 +390,10 @@ impl Animation {
         }
         Ok(view)
     }
+}
 
+struct Animation(Shared);
+impl Animation {
     fn run(
         &self,
         state: &dyn StateView,
@@ -368,10 +402,10 @@ impl Animation {
         dry_run: bool,
     ) -> Result<(Vec<Event>, Option<V>), HandlerError> {
         let args = Args::of(params)?;
-        allowed(&self.policy, MediaKind::Screenshot)?;
+        allowed(&self.0.policy, MediaKind::Screenshot)?;
         let fps = args.count("video_fps")?;
         if fps.is_some() {
-            allowed(&self.policy, MediaKind::ViewportVideo)?;
+            allowed(&self.0.policy, MediaKind::ViewportVideo)?;
         }
         let size = [args.size("width")?, args.size("height")?];
         let format = Format {
@@ -408,16 +442,16 @@ impl Animation {
         let axis = Axis::parse(args.text("axis")?.unwrap_or("0,0,0:0,0,1")).map_err(Refusal::from)?;
         let angle = anim::parse_angle(args.text("angle")?.unwrap_or("360")).map_err(Refusal::from)?;
 
-        let mut subject = self.subject(&args, state, ctx)?;
-        let store = views::snapshot(state, &self.initial)?;
+        let mut subject = self.0.subject(args.text("field")?, args.flag("legend")?, state, ctx)?;
+        let store = self.0.views(state)?;
         let cameras = match &path {
             None => {
-                let start = self.view(args.text("start_view")?.unwrap_or("main"), &store, &subject, size)?;
+                let start = self.0.view(args.text("start_view")?.unwrap_or("main"), &store, &subject, size)?;
                 anim::turntable(&start, &axis, angle, count).map_err(Refusal::from)?
             }
             Some(names) => {
                 let views =
-                    names.iter().map(|n| self.view(n, &store, &subject, size)).collect::<Result<Vec<_>, _>>()?;
+                    names.iter().map(|n| self.0.view(n, &store, &subject, size)).collect::<Result<Vec<_>, _>>()?;
                 anim::path(&views, each.unwrap_or(2)).map_err(Refusal::from)?
             }
         };
@@ -425,7 +459,7 @@ impl Animation {
             // Nothing is rendered or stored, so there is no digest to report.
             return Ok((vec![], Some(obj([("frame_count", V::Num(f64::from(count)))]))));
         }
-        let host = self.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
+        let host = self.0.scan.as_ref().ok_or_else(|| missing("scan project not open"))?;
         let blobs = host.store().blobs();
         let mut refs = Vec::new();
         let mut put = |bytes: &[u8]| -> Result<Digest, BusError> {
@@ -435,6 +469,7 @@ impl Animation {
         };
         let recording = {
             let (ms, bits) = self
+                .0
                 .ids
                 .lock()
                 .map_err(|_| storage("id source"))?
@@ -457,10 +492,7 @@ impl Animation {
                 return Err(HandlerError::Cancelled);
             }
             let fixed = subject.scene.meshes.len();
-            if let Some((legend, pen)) = &subject.legend {
-                let mesh = legend::draw(legend, pen, &view, LEGEND_ID, &mut subject.ids).map_err(Refusal::from)?;
-                subject.scene.meshes.push(mesh);
-            }
+            subject.draw_legend(&view)?;
             let still = shot::still(&mut renderer, &subject.scene, &view, format).map_err(Refusal::from)?;
             subject.scene.meshes.truncate(fixed);
             let image = put(&shot::png(&still).map_err(Refusal::from)?)?;
@@ -492,7 +524,7 @@ impl Animation {
             ("supersample".to_owned(), V::Num(format.supersample.into())),
             // Of the geometry: the legend is placed anew in every frame.
             ("scene_digest".to_owned(), text(subject.scene.digest().as_str())),
-            ("kernel_manifest".to_owned(), text(&format!("sha256:{}", hex(&crate::NO_KERNEL_MANIFEST.0)))),
+            ("kernel_manifest".to_owned(), text(&digest_name(&crate::NO_KERNEL_MANIFEST))),
             ("adapter".to_owned(), text(&first.adapter)),
             ("tier".to_owned(), text(&format!("{:?}", first.tier))),
         ]);
@@ -516,8 +548,8 @@ impl Animation {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+fn digest_name(d: &fid_canon::Digest) -> String {
+    Digest::from_bytes(d.0).as_str().to_owned()
 }
 
 /// The entry names every stored object, in groups when there are too many for one entry.
@@ -617,16 +649,12 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
         let id = format!("{}@{}", def.id, def.major);
         let handler: Box<dyn Handler> = if id == ATTACH_SEGMENT {
             Box::new(Attach(parts.scan.clone()))
+        } else if id == TAKE_SCREENSHOT {
+            Box::new(still::Screenshot(Shared::new(parts, id)))
         } else if id == EXPORT_MEDIA {
             Box::new(export::Export::new(parts))
         } else {
-            Box::new(Animation {
-                viewer: Interactive::new(parts, id),
-                initial: Arc::clone(&parts.free.viewport),
-                scan: parts.scan.clone(),
-                ids: Arc::clone(&parts.ids),
-                policy: parts.free.capture_policy.clone(),
-            })
+            Box::new(Animation(Shared::new(parts, id)))
         };
         set.register(def, handler)?;
     }

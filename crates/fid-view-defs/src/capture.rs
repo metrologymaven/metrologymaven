@@ -4,6 +4,7 @@ use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 
 pub const RENDER_ANIMATION: &str = "capture.render_animation@1";
+pub const TAKE_SCREENSHOT: &str = "capture.take_screenshot@1";
 pub const EXPORT_MEDIA: &str = "capture.export_media@1";
 pub const ATTACH_SEGMENT: &str = "capture.attach_segment@1";
 
@@ -136,6 +137,52 @@ fn animation() -> Spec {
         ),
     }
 }
+fn screenshot() -> Spec {
+    let overlays = obj([
+        ("type", s("object")),
+        ("additionalProperties", V::Bool(false)),
+        ("description", s("What is drawn over the geometry. The legend needs field.")),
+        (
+            "properties",
+            obj([
+                ("legend", field("boolean", "Draw the legend of the colour map.")),
+                ("labels", field("boolean", "Draw the active labels.")),
+            ]),
+        ),
+    ]);
+    Spec {
+        id: "capture.take_screenshot",
+        title: "Take a screenshot",
+        about: "Renders a viewport or a saved view headlessly and stores the PNG and a manifest that binds it to the \
+                scene, view, colour map and legend it shows.",
+        determinism: "D1",
+        surfaces: &["cli", "mcp"],
+        exports: false,
+        params: record(
+            &["width", "height"],
+            [
+                ("view", field("string", "Viewport, named view or fit:<standard view>. Default main.")),
+                ("width", count(1., 65536., "Image width in pixels, 16 to 8192.")),
+                ("height", count(1., 65536., "Image height in pixels, 16 to 8192.")),
+                ("background", field("string", "theme, transparent or solid:#rrggbb. Default theme.")),
+                ("supersample", count(1., 4., "Render this many times larger and average down. Default 1.")),
+                (
+                    "field",
+                    field("string", "Show the actual geometry of this deviation field in its committed colour map."),
+                ),
+                ("overlays", overlays),
+            ],
+        ),
+        result: record(
+            &["image_digest", "manifest_digest", "mono_ns"],
+            [
+                ("image_digest", field("string", "SHA-256 of the stored PNG.")),
+                ("manifest_digest", field("string", "SHA-256 of the image manifest.")),
+                ("mono_ns", field("string", "Monotonic time of the journal's clock, in nanoseconds.")),
+            ],
+        ),
+    }
+}
 fn attach() -> Spec {
     Spec {
         id: "capture.attach_segment",
@@ -212,5 +259,5 @@ fn export() -> Spec {
     }
 }
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    [animation(), attach(), export()].into_iter().map(def).collect()
+    [animation(), attach(), export(), screenshot()].into_iter().map(def).collect()
 }

@@ -12,10 +12,10 @@ use fid_bus::{
     policy::fs::{RootKind, Roots},
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
-use fid_capture::export::{animation_names, segment_names};
+use fid_capture::export::{animation_names, screenshot_names, segment_names};
 use fid_geo_cmd::scan_def::{obj, text};
 use fid_types::Digest;
-use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION};
+use fid_view_defs::capture::{ATTACH_SEGMENT, EXPORT_MEDIA, RENDER_ANIMATION, TAKE_SCREENSHOT};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// Largest file one call copies: a segment may not be larger either.
@@ -53,6 +53,10 @@ impl Export {
                 ATTACH_SEGMENT => {
                     let (segment, manifest) = (digest("segment")?, digest("manifest")?);
                     out.insert(segment, segment_names(segment, manifest));
+                }
+                TAKE_SCREENSHOT => {
+                    let (image, manifest) = (digest("image_digest")?, digest("manifest_digest")?);
+                    out.insert(image, screenshot_names(image, manifest));
                 }
                 _ => {}
             }
