@@ -10,7 +10,8 @@ pub const FILE_LABEL: &str = "file:";
 /// Both `/` and `\\` divide a path, whatever this computer uses, since a project can be read on another one.
 /// The result of this function comes out of it unchanged.
 pub fn kept_path(path: &str) -> String {
-    if path.starts_with("root:") || path.starts_with(FILE_LABEL) {
+    let is_name = |name: &str| !name.contains(['/', '\\']);
+    if path.starts_with("root:") || path.strip_prefix(FILE_LABEL).is_some_and(is_name) {
         return path.to_string();
     }
     let name = path.split(['/', '\\']).rfind(|part| !matches!(*part, "" | "." | "..")).unwrap_or_default();
@@ -33,6 +34,8 @@ mod tests {
             ("../x/../part.csv", "file:part.csv"),
             ("/home/jane/project/", "file:project"),
             ("/home/jane/project/.", "file:project"),
+            ("file:part.csv", "file:part.csv"),
+            ("file:///home/jane/part.csv", "file:part.csv"),
             ("/", "file:"),
             ("C:\\", "file:"),
             ("", "file:"),

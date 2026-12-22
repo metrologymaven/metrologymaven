@@ -3510,6 +3510,14 @@ impl Handler for Tells {
     fn run(&self, _: &dyn StateView, _: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         let (says, file) = self.0.lock().unwrap().clone();
         ctx.record().content(file.into())?;
+        if let Some(read) = says.strip_prefix("read ") {
+            ctx.record().observe([("setting", CValue::Str(read.to_string()))])?;
+            return Ok(vec![event("Imported", CValue::Obj(Default::default()))]);
+        }
+        if let Some(decided) = says.strip_prefix("decide ") {
+            ctx.record().decide(decided)?;
+            return Ok(vec![event("Imported", CValue::Obj(Default::default()))]);
+        }
         let body = [("deep".to_string(), CValue::Arr(vec![CValue::Str(says)]))];
         Ok(vec![event("Imported", CValue::Obj(body.into()))])
     }
@@ -3612,6 +3620,22 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     let record = fid_journal::ReplayRecord::from_value(&last.payload().values[&fid_journal::Field::Replay]).unwrap();
     assert!(record.gaps.contains("arguments.kept"), "{record:?}");
 
+    for (left_out, told) in [
+        ("/home/jane/acme", "/home/jane/acme"),
+        ("~/jane/acme/s.csv", "~/jane/acme/s.csv"),
+        ("../jane/acme/s.csv", "../jane/acme/s.csv"),
+        ("file:///home/jane/acme/s.csv", "/home/jane/acme/s.csv"),
+        ("/home/jane/acme:/srv/x/y", "/home/jane/acme"),
+        (" /home/jane/acme/s.csv", "in /home/jane/acme"),
+        ("C:\\Users\\jane\\acme", "C:\\Users\\jane\\acme"),
+        ("/home/jane/acme", "read /home/jane/acme"),
+        ("/home/jane/acme", "decide /home/jane/acme"),
+    ] {
+        *note.lock().unwrap() = Some(left_out.to_string());
+        *handler.0.lock().unwrap() = (told.to_string(), Vec::new());
+        assert_err(run("root:src/b.csv", None), "internal", "invariant_violated");
+    }
+
     let mut kept = Vec::new();
     journal
         .for_each_verified_entry::<()>(|e| {
@@ -3621,4 +3645,36 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         .unwrap()
         .unwrap();
     assert_eq!(kept, ["file:a.csv", "file:a.csv", "root:src/a.csv", "root:src/b.csv"]);
+
+    // The entry of a job has the gap as well.
+    struct Now;
+    impl fid_bus::JobScheduler for Now {
+        fn submit(&self, job: fid_bus::SubmittedJob) -> Result<Uuid, BusError> {
+            let out = (job.work)(&fid_bus::CancelToken::never())?;
+            (job.commit)(out)?;
+            Ok(Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001))
+        }
+    }
+    bus.set_job_scheduler(Arc::new(Now));
+    bus.mark_long_running(cid("test.import@1")).unwrap();
+    *handler.0.lock().unwrap() = ("a.csv".to_string(), Vec::new());
+    let params = json(r#"{"source":"root:src/j.csv","note":"/home/jane/acme"}"#);
+    let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap();
+    let extras = fid_bus::ExecuteExtras { owned_view: Some(Arc::new(View { head })), ..Default::default() };
+    let call = Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots };
+    let done = bus.execute_with(&call, &Invocation::new(cid("test.import@1"), params), extras).unwrap();
+    assert!(matches!(done, CommandResult::Job { .. }));
+    let mut last = None;
+    journal
+        .for_each_verified_entry::<()>(|e| {
+            last = Some(e);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    let values = last.unwrap().payload().values.clone();
+    assert_eq!(st(obj(&values[&fid_journal::Field::Args]), "source"), "root:src/j.csv");
+    assert!(!format!("{values:?}").contains("jane"), "{values:?}");
+    let record = fid_journal::ReplayRecord::from_value(&values[&fid_journal::Field::Replay]).unwrap();
+    assert!(record.gaps.contains("arguments.kept"), "{record:?}");
 }

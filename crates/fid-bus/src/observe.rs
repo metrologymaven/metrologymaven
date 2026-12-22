@@ -110,6 +110,17 @@ impl CallRecord {
         Ok(inner.contents.0.iter().any(|file| file.windows(text.len().max(1)).any(|part| part == text)))
     }
 
+    /// Whether `holds` is true of a value that the call has read or of a decision, as far as the entry gets
+    /// them.
+    pub(crate) fn tells(&self, holds: &dyn Fn(&CValue) -> bool) -> Result<bool, BusError> {
+        let inner = self.lock()?;
+        let read = inner.record.observations.iter().any(|o| match o {
+            ObservedInput::Inline { value, .. } => holds(value),
+            ObservedInput::Blob { .. } => false,
+        });
+        Ok(read || inner.record.decisions.iter().any(|d| holds(&CValue::Str(d.clone()))))
+    }
+
     /// Records that the call read the input `name`, which the journal does not hold. The entry
     /// is then not replayable.
     pub fn gap(&self, name: &str) -> Result<(), BusError> {

@@ -874,7 +874,7 @@ pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
     params
 }
 
-/// Refuses `events` in which a string contains a path of this computer from `params`, the same path after
+/// Refuses `events` and a `record` in which a string contains a path of this computer from `params`, the same path after
 /// links are resolved, or the folder of either (D-110). What stands in a file that the call has read is
 /// from there, and what the caller has typed into another parameter is text of theirs: the arguments hold it
 /// already. A folder of one component, such as `/tmp`, says nothing and is in many paths.
@@ -886,30 +886,22 @@ pub(crate) fn no_full_paths(
     record: &CallRecord,
 ) -> Result<(), BusError> {
     let mut wanted = BTreeSet::new();
-    let mut left_out = Vec::new();
-    folders_in(params, &mut |path| {
-        if !holds(kept, path) {
-            left_out.push((String::new(), path.to_string()));
-        }
-    });
-    for (_, path) in raw_paths(def, params).into_iter().chain(left_out) {
+    for (_, path) in raw_paths(def, params) {
         // What a replay passes names no file.
-        if path.starts_with(FILE_LABEL) {
-            continue;
-        }
-        let path = PathBuf::from(path);
-        // The file of an export is not there yet.
-        let folder = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
-        let real = std::fs::canonicalize(&path).ok().or_else(|| Some(folder?.join(path.file_name()?)));
-        for path in [Some(path), real].into_iter().flatten() {
-            let named = |p: &Path| p.components().filter(|c| matches!(c, Component::Normal(_))).count();
-            for part in [Some(path.as_path()), path.parent()].into_iter().flatten() {
-                if named(part) > 1 {
-                    wanted.extend(part.to_str().map(str::to_string));
-                }
-            }
+        if !path.starts_with(FILE_LABEL) {
+            paths_of(&path, &mut wanted);
         }
     }
+    // What the handler has left out may not come back, in whatever form it was written.
+    texts_of(params, &mut |text| {
+        if !is_handle(text) && !holds(kept, text) {
+            let one = text.trim();
+            let parts = one.split([':', ';']).map(str::trim);
+            for part in [one, one.strip_prefix("file://").unwrap_or(one)].into_iter().chain(parts) {
+                paths_of(part, &mut wanted);
+            }
+        }
+    });
     if wanted.is_empty() {
         return Ok(());
     }
@@ -922,19 +914,41 @@ pub(crate) fn no_full_paths(
         if typed(&text) {
             continue;
         }
-        if events.iter().any(|e| holds(e.body(), &text)) && !record.in_content(&text)? {
-            return Err(invariant("an event holds a path of this computer; use a handle below an approved root"));
+        let told = events.iter().any(|e| holds(e.body(), &text)) || record.tells(&|v| holds(v, &text))?;
+        if told && !record.in_content(&text)? {
+            let why = "an event or a recorded input holds a path of this computer; use a handle below an approved root";
+            return Err(invariant(why));
         }
     }
     Ok(())
 }
 
-/// Gives every string in `value` that is a whole path to `found`.
-fn folders_in(value: &CValue, found: &mut dyn FnMut(&str)) {
+/// Adds `path`, the same after links are resolved and the folder of either to `wanted`, if they name more
+/// than one folder or file.
+fn paths_of(path: &str, wanted: &mut BTreeSet<String>) {
+    let mut add = |path: &str| {
+        let names = |p: &str| p.split(['/', '\\']).filter(|n| !matches!(*n, "" | "." | ".." | "~")).count();
+        let folder = path.trim_end_matches(['/', '\\']).rsplit_once(['/', '\\']).map(|(folder, _)| folder);
+        wanted.extend([Some(path), folder].into_iter().flatten().filter(|p| names(p) > 1).map(str::to_string));
+    };
+    add(path);
+    let path = Path::new(path);
+    if path.is_absolute() {
+        // The file of an export is not there yet.
+        let folder = path.parent().and_then(|p| std::fs::canonicalize(p).ok());
+        let real = std::fs::canonicalize(path).ok().or_else(|| Some(folder?.join(path.file_name()?)));
+        if let Some(real) = real.as_deref().and_then(Path::to_str) {
+            add(real);
+        }
+    }
+}
+
+/// Gives every string in `value` to `found`.
+fn texts_of(value: &CValue, found: &mut dyn FnMut(&str)) {
     match value {
-        CValue::Str(s) if s.contains(['/', '\\']) && !is_handle(s) && Path::new(s).is_absolute() => found(s),
-        CValue::Arr(items) => items.iter().for_each(|v| folders_in(v, found)),
-        CValue::Obj(o) => o.values().for_each(|v| folders_in(v, found)),
+        CValue::Str(s) => found(s),
+        CValue::Arr(items) => items.iter().for_each(|v| texts_of(v, found)),
+        CValue::Obj(o) => o.values().for_each(|v| texts_of(v, found)),
         _ => {}
     }
 }

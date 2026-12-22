@@ -1687,6 +1687,12 @@ fn limit_record(draft: &mut EntryDraft) {
     }
 }
 
+/// Whoever approves such a request could not see what it does, nor could it be run.
+fn not_whole() -> BusError {
+    let why = "a request cannot hold arguments that the journal does not keep whole";
+    BusError::Validation(ValidationReason::Schema, Detail::new(why))
+}
+
 /// Whether the entry of a call is in the journal.
 #[derive(Clone, Copy, Default)]
 enum Landed {
@@ -1976,6 +1982,7 @@ impl Bus {
                 self.handle.env.as_ref(),
             )?;
             match decision {
+                EgressDecision::File(_) if shortened => return Err(not_whole()),
                 EgressDecision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
                 EgressDecision::Send(cleared) => {
                     let idem_kind = match cleared.request_approval() {
@@ -2006,11 +2013,7 @@ impl Bus {
                 authorise(call.sessions, call.channel, def, validated.params(), inv.approval_of.as_ref(), call.view)?;
             let (principal, decision) = authorised.into_parts();
             let (approval, idem_kind) = match decision {
-                Decision::File(_) if shortened => {
-                    // Whoever approves it could not see what it does, nor could it be run.
-                    let why = "a request cannot hold arguments that the journal does not keep whole";
-                    return Err(BusError::Validation(ValidationReason::Schema, Detail::new(why)));
-                }
+                Decision::File(_) if shortened => return Err(not_whole()),
                 Decision::File(filing) => return self.file(call, inv, &principal, &filing, &validated, at),
                 Decision::RunApproved(a) => {
                     let req_id = inv.approval_of.ok_or_else(|| invariant("RunApproved without approval_of"))?;
@@ -2140,6 +2143,9 @@ impl Bus {
                     (DeferredMode::Read(DeferredReadState { branch, locality: locality(call.channel.kind()) }), None)
                 }
             };
+            if shortened {
+                base_ctx.record().gap(KEPT_ARGUMENTS)?;
+            }
             let submitted = build_submitted_job(
                 self.handle.clone(),
                 inv.clone(),

@@ -1003,7 +1003,8 @@ pub trait Handler: Send + Sync {
     /// journal may, where only their values tell it: a setting whose value is a path of the computer
     /// (D-110). `None` keeps them as they are, but for the paths that the registry marks. The bus then takes
     /// no idempotency key and files no request, looks for the paths that are left out in the events, and
-    /// notes in the entry that its arguments are not whole, so no replay runs it.
+    /// notes in the entry that its arguments are not whole, so no replay runs it. It cannot know an earlier
+    /// value, such as the one that is replaced: the handler keeps that out of its events and its record.
     fn kept_params(&self, _params: &ValidParams) -> Option<CValue> {
         None
     }
