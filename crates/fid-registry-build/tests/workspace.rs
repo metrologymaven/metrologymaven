@@ -89,6 +89,7 @@ fn geo_frame_alone_still_refuses_the_job_kinds() {
         unknown("cloud.subsample_random", "/params_schema/properties/fraction/x-quantity"),
         unknown("mesh.clip_box", "/params_schema/properties/transform/items/x-quantity"),
         unknown("mesh.clip_halfspace", "/params_schema/properties/normal/items/x-quantity"),
+        unknown("mesh.cut_curve", "/params_schema/properties/direction/items/x-quantity"),
         unknown("mesh.cut_plane", "/params_schema/properties/normal/items/x-quantity"),
         unknown("mesh.select_visible", "/params_schema/properties/direction/items/x-quantity"),
         unknown("mesh.polygonize_cloud", "/params_schema/properties/max_invalid_normal_fraction/x-quantity"),

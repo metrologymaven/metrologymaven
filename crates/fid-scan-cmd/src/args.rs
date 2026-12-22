@@ -125,6 +125,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
         key,
         "resolution"
             | "cell"
+            | "polyline"
             | "search"
             | "slab_half_width"
             | "translation_tol"
@@ -166,7 +167,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
 }
 
 pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
-    if flags.len() > 2048 || flags.iter().any(|s| s.len() > 8192) {
+    if flags.len() > 2048 || flags.iter().any(|s| s.len() > 65536) {
         return Err(bad());
     }
     let mut map = BTreeMap::new();
@@ -178,7 +179,7 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
             "edge" => Some("boundary_edge"),
             "sensor_origin" => Some("origin"),
             "no_sharp_edges" => Some("sharp_edges"),
-            "propagate" => Some("mode"),
+            "propagate" | "keep" | "remove" => Some("mode"),
             "def" => Some("definition"),
             "weld" => Some("weld_tolerance"),
             // Only where the command has no parameter of the short name itself.
@@ -206,7 +207,7 @@ pub fn cli(spec: &Spec, flags: &[&str]) -> Result<CValue> {
                 }
                 CValue::Arr(ids)
             }
-            _ if flag == "--propagate" => text("propagate"),
+            _ if matches!(flag, "--propagate" | "--keep" | "--remove") => text(&flag[2..]),
             _ => {
                 let s = iter.next().ok_or_else(bad)?;
                 match kind {

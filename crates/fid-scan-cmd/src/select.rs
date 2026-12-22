@@ -70,7 +70,7 @@ pub struct Region {
 }
 
 impl Region {
-    fn new(target: Uuid, digest: Digest, mesh: &Mesh, triangles: Vec<bool>) -> Region {
+    pub(crate) fn new(target: Uuid, digest: Digest, mesh: &Mesh, triangles: Vec<bool>) -> Region {
         let mut vertices = vec![false; mesh.vertex_count() as usize];
         for chosen in [true, false] {
             for (t, _) in mesh.triangles().zip(&triangles).filter(|(_, c)| **c == chosen) {
@@ -145,7 +145,8 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
         (_, Some(chosen)) => {
             let digest = Region::new(handle, view.digest(), mesh, chosen.to_vec()).identity();
             let input = view.verified(&view.digest())?;
-            let out = select::cut_out(input, chosen, id == "mesh.delete_selection", digest)?;
+            let op = if id == "mesh.delete_selection" { select::CutOut::Delete } else { select::CutOut::Isolate };
+            let out = select::cut_out(input, chosen, op, digest)?;
             let report = obj([("triangles", CValue::Num(out.mesh().triangle_count() as f64))]);
             return Ok(Pending { inputs, outputs: vec![Element::DerivedMesh(Box::new(out))], report });
         }

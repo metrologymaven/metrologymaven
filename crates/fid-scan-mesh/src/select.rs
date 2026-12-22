@@ -207,17 +207,26 @@ pub fn visible(mesh: &Mesh, chosen: &[bool], camera: &Camera) -> Result<Vec<bool
 
 struct Params {
     selection: Digest,
+    /// Keep or remove, for the operation that does either.
+    mode: Option<&'static str>,
 }
 impl OpParams for Params {
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
+        if let Some(mode) = self.mode {
+            w.str("mode", mode)?;
+        }
         w.str("selection", self.selection.as_str())
     }
 }
 
 /// The triangles kept.
-struct Keep<'a, const DELETE: bool>(&'a [bool]);
-impl<const DELETE: bool> MeshOp for Keep<'_, DELETE> {
-    const ID: &'static str = if DELETE { "mesh.delete_selection@1" } else { "mesh.isolate_selection@1" };
+struct Keep<'a, const OP: u8>(&'a [bool]);
+impl<const OP: u8> MeshOp for Keep<'_, OP> {
+    const ID: &'static str = match OP {
+        0 => "mesh.isolate_selection@1",
+        1 => "mesh.delete_selection@1",
+        _ => "mesh.cut_selection@1",
+    };
     const DETERMINISM: Determinism = Determinism::D0;
     type Params = Params;
     fn run(&self, inputs: &[VerifiedMeshView<'_>], _: &Params, out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
@@ -247,20 +256,32 @@ impl<const DELETE: bool> MeshOp for Keep<'_, DELETE> {
     }
 }
 
-/// `mesh.delete_selection@1` (`delete`) or `mesh.isolate_selection@1`. `selection` is the digest the
-/// record names the selection by.
-pub fn cut_out(input: VerifiedMeshView<'_>, chosen: &[bool], delete: bool, selection: Digest) -> Result<MeshOpOutput> {
+/// The command that leaves out triangles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutOut {
+    /// `mesh.isolate_selection@1`.
+    Isolate,
+    /// `mesh.delete_selection@1`.
+    Delete,
+    /// `mesh.cut_selection@1`, keeping the selection or what is not selected.
+    Cut { keep: bool },
+}
+
+/// Runs `op`. `selection` is the digest the record names the selection by.
+pub fn cut_out(input: VerifiedMeshView<'_>, chosen: &[bool], op: CutOut, selection: Digest) -> Result<MeshOpOutput> {
     if chosen.len() as u64 != input.mesh().triangle_count() {
         return Err(MeshOpError::Op { code: "geo.selection.stale" });
     }
-    let kept: Vec<bool> = chosen.iter().map(|&c| c != delete).collect();
+    let keep = matches!(op, CutOut::Isolate | CutOut::Cut { keep: true });
+    let kept: Vec<bool> = chosen.iter().map(|&c| c == keep).collect();
     if !kept.contains(&true) {
         return Err(MeshOpError::Op { code: "scan.mesh.empty_result" });
     }
-    let params = Params { selection };
-    if delete {
-        Registered::new(Keep::<true>(&kept))?.run(&[input], &params)
-    } else {
-        Registered::new(Keep::<false>(&kept))?.run(&[input], &params)
+    let mode = matches!(op, CutOut::Cut { .. }).then_some(if keep { "keep" } else { "remove" });
+    let params = Params { selection, mode };
+    match op {
+        CutOut::Isolate => Registered::new(Keep::<0>(&kept))?.run(&[input], &params),
+        CutOut::Delete => Registered::new(Keep::<1>(&kept))?.run(&[input], &params),
+        CutOut::Cut { .. } => Registered::new(Keep::<2>(&kept))?.run(&[input], &params),
     }
 }

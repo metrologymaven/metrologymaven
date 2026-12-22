@@ -1,13 +1,16 @@
-//! Plane cuts, clips and merges of meshes (spec nodes `SCAN.MESHOP.CUT.PLANE` and `MERGE`).
+//! Plane and curve cuts, clips and merges of meshes (spec nodes `SCAN.MESHOP.CUT.PLANE`, `CURVE` and
+//! `MERGE`).
 //!
 //! An oriented box is `--transform` with twelve numbers, the three rows of the rotation and then the
 //! translation in metres, and `--half-extents`; its centre is the origin of that transform.
 use super::*;
 use fid_scan_mesh::{
     cut::{
+        curve::{cut_curve, new_rims, Curve, Side as Of},
         merge::merge,
         plane::{clip_box, clip_halfspace, cut_plane, CutBox, CutPlane, Side},
     },
+    select::{cut_out, CutOut},
     MeshOpOutput, VerifiedMeshView,
 };
 
@@ -37,6 +40,16 @@ pub const SPECS: &[Spec] = &[
         id: "mesh.merge_meshes",
         title: "Merge meshes and weld their boundaries",
         fields: &[("meshes", "ids"), ("weld_tolerance?", "number")],
+    },
+    Spec {
+        id: "mesh.cut_curve",
+        title: "Cut a mesh along a closed curve projected onto it",
+        fields: &[("mesh", "id"), ("polyline", "numbers"), ("direction", "numbers"), ("side", "inside|outside|both")],
+    },
+    Spec {
+        id: "mesh.cut_selection",
+        title: "Cut a selection out of a mesh and report the new edge",
+        fields: &[("mesh", "id"), ("selection", "id"), ("mode", "keep|remove")],
     },
 ];
 
@@ -93,6 +106,48 @@ pub(super) fn run(p: &Project, id: &str, a: &Args) -> Result<Pending> {
             ("degenerate_triangles", CValue::Num(r.degenerate as f64)),
         ]);
         return Ok(Pending { report, ..made(ids, vec![out]) });
+    }
+    if id == "mesh.cut_curve" {
+        let handle = a.id("mesh")?;
+        let flat = a.numbers("polyline")?;
+        let (points, rest) = flat.as_chunks::<3>();
+        if !rest.is_empty() {
+            return Err(invalid());
+        }
+        let curve = Curve::new(points, three(a, "direction")?)?;
+        let side = match a.string("side")? {
+            "inside" => Of::Inside,
+            "outside" => Of::Outside,
+            _ => Of::Both,
+        };
+        let (parts, layers) = cut_curve(verified(p, handle)?, &curve, side)?;
+        let mut out = made(vec![handle], parts);
+        if let CValue::Obj(report) = &mut out.report {
+            report.insert("layers".to_string(), CValue::Num(layers as f64));
+        }
+        return Ok(out);
+    }
+    if id == "mesh.cut_selection" {
+        let (handle, picked) = (a.id("mesh")?, a.id("selection")?);
+        let input = verified(p, handle)?;
+        let stale = "scan.mesh.stale_selection";
+        let chosen = p.selection(a, "selection", handle, stale, Rows::Faces)?.ok_or_else(invalid)?;
+        if chosen.len() as u64 != input.mesh().triangle_count() {
+            return Err(Error::new(stale));
+        }
+        let keep = a.string("mode")? == "keep";
+        let digest = Region::new(handle, input.digest(), input.mesh(), chosen.to_vec()).identity();
+        let out = cut_out(input, chosen, CutOut::Cut { keep }, digest)?;
+        let kept: Vec<bool> = chosen.iter().map(|c| *c == keep).collect();
+        let rims = new_rims(input.mesh(), &kept)?;
+        let rims = rims.iter().map(|r| {
+            obj([("perimeter", CValue::Num(r.perimeter)), ("vertices", CValue::Num(r.vertices.len() as f64))])
+        });
+        let report = obj([
+            ("loops", CValue::Arr(rims.collect())),
+            ("mesh", counts(out.mesh().vertex_count(), out.mesh().triangle_count())),
+        ]);
+        return Ok(Pending { report, ..made(vec![handle, picked], vec![out]) });
     }
     let handle = a.id("mesh")?;
     let input = verified(p, handle)?;

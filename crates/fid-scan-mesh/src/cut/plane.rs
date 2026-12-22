@@ -29,7 +29,7 @@ use fid_geo_types::{AttributeSet, Mesh, TriangleAttrs};
 use fid_types::Determinism;
 use std::cmp::Ordering;
 
-const EMPTY: MeshOpError = MeshOpError::Op { code: "scan.mesh.empty_result" };
+pub(super) const EMPTY: MeshOpError = MeshOpError::Op { code: "scan.mesh.empty_result" };
 
 /// A plane through `point`; the normal need not have unit length.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,7 +75,7 @@ impl CutPlane {
 
 /// A mesh between two clips.
 #[derive(Clone)]
-struct Work {
+pub(super) struct Work {
     points: Vec<V>,
     /// The input vertex whose channels a vertex has.
     rows: Vec<usize>,
@@ -171,7 +171,7 @@ impl Work {
     }
 }
 
-fn compact(points: &[V], rows: &[usize], mut triangles: Vec<(Tri, u64)>) -> Result<Work> {
+pub(super) fn compact(points: &[V], rows: &[usize], mut triangles: Vec<(Tri, u64)>) -> Result<Work> {
     let mut ids = vec![u64::MAX; points.len()];
     for v in triangles.iter().flat_map(|(t, _)| t) {
         *ids.get_mut(*v as usize).ok_or(BAD)? = 0;
@@ -288,7 +288,7 @@ pub(crate) fn pick_rows(source: &AttributeSet, kept: &[usize]) -> Result<Attribu
     })
 }
 
-fn write(work: &Work, inputs: &[VerifiedMeshView<'_>], out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
+pub(super) fn write(work: &Work, inputs: &[VerifiedMeshView<'_>], out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
     let mesh = inputs.first().ok_or(MeshOpError::NoInput)?.mesh();
     for &p in &work.points {
         out.add_vertex(p)?;
