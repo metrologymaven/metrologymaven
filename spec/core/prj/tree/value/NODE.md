@@ -40,6 +40,7 @@ updated: 2026-12-15
 - **REQ-CORE.PRJ.TREE.VALUE-003** The result shall have the state of the slot, so that an outdated value is not taken for a current one.
 - **REQ-CORE.PRJ.TREE.VALUE-004** If the ID is not that of an element or the stage is not a live stage of the project, then the command shall return `not_found`.
 - **REQ-CORE.PRJ.TREE.VALUE-005** If the element has no value in the stage, then the command shall be refused with a message that says so.
+- **REQ-CORE.PRJ.TREE.VALUE-006** The value of an element that an import added, such as a result of a table, shall be shown like any other. The bytes of a mesh are not shown.
 
 ## Acceptance criteria
 
@@ -49,6 +50,7 @@ updated: 2026-12-15
 - **AC-4** Given the largest set that `geo.create_point_set@1` takes, with coordinates as long as canonical JSON writes them (25 characters), then its value is shown whole in a reply under 1 MiB.
 - **AC-5** Given a project that is open for reading only, then the command works, and the journal has no new entry.
 - **AC-6** Given an outdated slot, then the result says `outdated`; and given a digest whose value the state does not hold, or holds as something else than a value, then the command is refused with the digest.
+- **AC-7** Given a table with a value of 10.01 mm in line 2, when it is imported and the element of the result is shown, then the answer has the number as written, its unit, limits, status and line; after the import is undone, the element is not found.
 
 ## Design
 

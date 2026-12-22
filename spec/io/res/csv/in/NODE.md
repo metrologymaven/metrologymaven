@@ -26,7 +26,7 @@ updated: 2026-11-17
 
 ## Purpose
 
-`import.results_csv@1` imports a table of characteristic results (from a CMM export, an arm, a spreadsheet of hand-gauge readings) as transcribed results. A column map is mandatory and journaled by ID, version and digest. The source is a CSV or TSV file, or one sheet of a workbook read by the bounded workbook reader, so result tables kept in spreadsheets use the same map rules.
+`import.results_csv@1` imports a table of characteristic results (from a CMM export, an arm, a spreadsheet of hand-gauge readings) as transcribed results. The headings of the table say what its columns are; a column map is needed only where they do not, and is journaled by ID, version and digest. The source is a CSV or TSV file, or one sheet of a workbook read by the bounded workbook reader, so result tables kept in spreadsheets use the same map rules.
 
 ## Scope
 
@@ -42,16 +42,21 @@ updated: 2026-11-17
 
 ## Requirements
 
-- **REQ-IO.RES.CSV.IN-001** The command shall require a column map and fail with `colmap_required` when none is given, and on success the journal event shall hold the map's ID, version and SHA-256.
+- **REQ-IO.RES.CSV.IN-001** When a column map is given, the command shall read the table by it, and on success the journal event shall hold the map's ID, version and SHA-256.
 - **REQ-IO.RES.CSV.IN-002** If a row lacks a value in a column the map marks required, then the import shall fail with `malformed` naming the line (or sheet and cell) and column, unless `skip_bad_rows` is set, in which case the row is dropped and listed in the report.
 - **REQ-IO.RES.CSV.IN-003** Every mapped value shall become a transcribed result through `IO.RES.TRANS.MODEL`, with its decimal text kept exactly as read (after decimal-comma normalisation recorded in the report).
 - **REQ-IO.RES.CSV.IN-004** The command shall require `source_software` when the map has no source-software column, and fail with `source_software_required` otherwise.
 - **REQ-IO.RES.CSV.IN-005** When the source is a workbook, the command shall read only the named sheet, use cached cell values, never evaluate formulas, and report `formula_cached_value_used` for every formula cell it read.
+- **REQ-IO.RES.CSV.IN-006** When no column map is given, the command shall recognise the columns by their headings, with the separator, the decimal mark and a unit in the headings, and the answer, that of a dry run too, shall name each heading with what it was read as (`columns_recognised`) and each that was not read (`columns_not_read`, `columns_unclear`); the journal event shall hold the name and version of the rules.
+- **REQ-IO.RES.CSV.IN-007** If no heading is known for the characteristic or for the measured value, or two headings look like the same of them, or numbers have a point and a comma, or headings name different units, then the import shall fail and say in a sentence what was found and what to do, with the map as the way out.
+- **REQ-IO.RES.CSV.IN-008** Columns with allowed deviations from nominal, by their heading or because their numbers lie around 0 away from the nominal, shall not become limits, and the answer shall say so (`tolerances_not_read`). `Min` and `Max` shall be limits only if every nominal lies between them.
+- **REQ-IO.RES.CSV.IN-009** Each refusal shall say what the person can do next, with the parameter or the change of the table.
+- **REQ-IO.RES.CSV.IN-010** The words of a status column shall count as the claim of the source if they are among the known ones for passed and failed; any other word shall be kept and decide nothing.
 
 ## Acceptance criteria
 
 - **AC-1** Given `fixtures/io/res/csv/in/cmm_export.csv` (semicolon, decimal comma, 40 rows) and map `user_map.json`, when `fid import results-csv --source root://in/cmm_export.csv --map root://in/user_map.json --source-software "VendorC 2" --json` runs, then 40 transcribed results are committed and the journal event holds the map ID, version and digest.
-- **AC-2** (error path) Given no `--map`, then `colmap_required`.
+- **AC-2** Given no `--map`, then `cmm_export.csv` gives the same values as with its map, and the answer names its three columns; (error path) given a table with the headings `Pos;Länge`, then `headings_not_recognised` names them and shows the way with a map.
 - **AC-3** (error path) Given `missing_actual.csv` with an empty required `actual` on line 7, then `malformed` naming line 7 and column `actual`; with `--skip-bad-rows`, 39 results and one dropped row in the report.
 - **AC-4** Given `readings.xlsx` sheet `Data` with the same table and two formula cells, when imported with `--sheet Data`, then results equal AC-1's and the report has two `formula_cached_value_used` warnings.
 - **AC-5** Given value text `0,0100` in a decimal-comma dialect, then the stored text is `0.0100`.
@@ -59,10 +64,10 @@ updated: 2026-11-17
 
 ## Design
 
-- **Registry command:** `import.results_csv@1` W2; params `source: RootHandle`, `map: ColMapRef`, `sheet?: String`, `source_software?: String`, `source_version?: String`, `skip_bad_rows: bool = false`, `create_missing: bool = false`, `run?: RunId`, `stage?: StageId`, `dry_run: bool = false`; result `ImportReport` plus `{ record, results, dropped }`.
+- **Registry command:** `import.results_csv@1` W2; params `source: RootHandle`, `map?: ColMapRef`, `sheet?: String`, `source_software?: String`, `source_version?: String`, `skip_bad_rows: bool = false`, `create_missing: bool = false`, `run?: RunId`, `stage?: StageId`, `dry_run: bool = false`; result `ImportReport` plus `{ record, results, dropped }`.
 - **Data structures:** `RowSource` trait implemented for delimited text and workbook sheets.
-- **Algorithm:** load map → choose row source (by detected format) → per row: required check, decimal normalisation (`,` → `.` only in decimal fields), `SourceRow` → `transcribe` → link → stage.
-- **Errors:** `colmap_required`, `colmap_invalid`, `malformed`, `source_software_required`, `limit_exceeded`, envelope errors.
+- **Algorithm:** load map, or recognise the headings in one of the first 30 rows (module `csv::headings`, a list of whole headings in five languages; the separator is the one under which most are known) → choose row source (by detected format) → per row: required check, decimal normalisation (`,` → `.` only in decimal fields), `SourceRow` → `transcribe` → link → stage.
+- **Errors:** `headings_not_recognised`, `headings_unclear`, `colmap_invalid`, `malformed`, `source_software_required`, `limit_exceeded`, envelope errors.
 - **Determinism:** D0.
 - **Performance budget:** 10^5 rows in < 2 s [unverified until measured].
 - **Crate:** `fid-io-res` (module `csv::in`).
@@ -73,7 +78,7 @@ updated: 2026-11-17
 
 ## Build prompt
 
-> In crate `fid-io-res`, add module `csv::in` registering `import.results_csv@1` (W2; CLI `fid import results-csv`, MCP `import_results_csv`) on the import skeleton. Require a column map (`colmap_required`; journal ID, version, digest); read CSV/TSV with the map's dialect (64 KiB line cap) or one workbook sheet via `csv::xlsx` (cached values only, warn `formula_cached_value_used`); enforce required columns (`malformed` with line or sheet!cell and column, or drop with `skip_bad_rows`); require `source_software` when unmapped; normalise decimal comma to point in decimal fields only and record it; map rows through `trans::model::transcribe`; link by characteristic ID then name. CONSTITUTION §8: no panics, no unwrap. Tests AC-1..AC-6.
+> In crate `fid-io-res`, add module `csv::in` registering `import.results_csv@1` (W2; CLI `fid import results-csv`, MCP `import_results_csv`) on the import skeleton. Read by a column map (journal ID, version, digest) or by the headings; read CSV/TSV with the map's dialect (64 KiB line cap) or one workbook sheet via `csv::xlsx` (cached values only, warn `formula_cached_value_used`); enforce required columns (`malformed` with line or sheet!cell and column, or drop with `skip_bad_rows`); require `source_software` when unmapped; normalise decimal comma to point in decimal fields only and record it; map rows through `trans::model::transcribe`; link by characteristic ID then name. CONSTITUTION §8: no panics, no unwrap. Tests AC-1..AC-6.
 
 ## Open questions
 
