@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
-use fid_fit::contract::{Centred, Constraint, FitParams, Method, PointsView};
+use fid_fit::contract::{Constraint, FitParams, Method, PointsView};
 use fid_fit::contract::{Fit, FittedFeature};
 use fid_fit::mcc_cyl::MccCylinderFit;
 use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, MccCylinder};
