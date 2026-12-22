@@ -11,6 +11,7 @@
     <Property Id="FULLVERSION" Value="@VERSION@"/>
     <Property Id="ARPURLINFOABOUT" Value="@HOMEPAGE@"/>
     <Property Id="ARPNOMODIFY" Value="1"/>
+@GUARD@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of @TITLE@ is already installed."/>
     <Media Id="1" Cabinet="files.cab" EmbedCab="yes"/>
     <Directory Id="TARGETDIR" Name="SourceDir">

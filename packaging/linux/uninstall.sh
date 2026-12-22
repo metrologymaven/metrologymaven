@@ -57,6 +57,6 @@ while IFS= read -r f; do
     esac
 done <"$receipt/files"
 
-rm -f -- "$receipt/files" "$receipt/uninstall.sh"
+rm -f -- "$receipt/files" "$receipt/version" "$receipt/uninstall.sh"
 prune "$receipt"
 echo "Removed @TITLE@. Projects and settings were not touched."

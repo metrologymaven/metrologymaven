@@ -30,8 +30,12 @@ fn run(root: &Path, env: &str, args: &[&str]) -> (u8, DoctorReport, String) {
     let install = Install { root: root.to_path_buf(), version: "1.4.0".into() };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = cli_with(&args, &install, env, identity, &mut &b""[..], &mut out, &mut err);
-    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
-    (code, DoctorReport::parse(&out).unwrap(), String::from_utf8(out).unwrap())
+    let report = DoctorReport::parse(&out).unwrap();
+    // A check that could not be made says so, whatever the exit code.
+    let unchecked = matches!(report.install, Some(InstallSection::Unknown { .. }));
+    let warned = String::from_utf8_lossy(&err).starts_with("warning: the install was not checked (");
+    assert_eq!((warned, err.is_empty()), (unchecked, !unchecked));
+    (code, report, String::from_utf8(out).unwrap())
 }
 
 fn known(extra: &[&str], missing: &[&str], modified: &[&str]) -> Option<InstallSection> {

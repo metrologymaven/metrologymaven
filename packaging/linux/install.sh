@@ -1,8 +1,9 @@
 #!/bin/sh
 # Installs @TITLE@ @VERSION@ for the current user. Needs no root rights and no network.
 #
-#   ./install.sh            install, or replace the installed version
-#   ./uninstall.sh          remove it again (a copy is kept with the install receipt)
+#   ./install.sh                install, or upgrade the installed version
+#   ./install.sh --downgrade    replace a newer installed version
+#   ./uninstall.sh              remove it again (a copy is kept with the install receipt)
 #
 # Files go to $XDG_DATA_HOME (default ~/.local/share) and ~/.local/bin.
 set -eu
@@ -19,7 +20,12 @@ fail() {
     exit 1
 }
 
-[ $# -eq 0 ] || fail "this script takes no options"
+downgrade=no
+case "$#:${1:-}" in
+0:) ;;
+1:--downgrade) downgrade=yes ;;
+*) fail "the only option is --downgrade" ;;
+esac
 [ -n "${HOME:-}" ] || fail "HOME is not set"
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -58,6 +64,15 @@ if [ -e "$root" ] && [ ! -f "$receipt/files" ]; then
     fail "$root exists but was not made by this installer; move it away first"
 fi
 
+# A beta comes before its release: `~` sorts before the end of the text, `-` after it.
+installed=''
+[ ! -f "$receipt/version" ] || installed=$(cat "$receipt/version")
+if [ -n "$installed" ] && [ "$installed" != "$version" ] && [ "$downgrade" = no ]; then
+    newest=$(printf '%s\n' "$installed" "$version" | tr - '~' | sort -V | tail -n 1 | tr '~' -)
+    [ "$newest" = "$version" ] ||
+        fail "version $installed is installed, which is newer than $version; use --downgrade to replace it"
+fi
+
 # Copy everything next to its final place first, so a full disk leaves the old version working.
 mkdir -p "$app/receipts" "$bin"
 new="$app/.new-$package-$$"
@@ -67,6 +82,7 @@ mkdir "$new"
 cp -R "$here/payload" "$new/root"
 mkdir "$new/receipt"
 cp "$here/uninstall.sh" "$new/receipt/uninstall.sh"
+printf '%s\n' "$version" >"$new/receipt/version"
 {
     while IFS= read -r f; do
         [ -f "$new/root/$f" ] || fail "the archive is incomplete: payload/$f is missing"
@@ -82,7 +98,7 @@ if [ -f "$receipt/files" ]; then
     sh "$receipt/uninstall.sh" >/dev/null || fail "the installed version could not be removed"
 fi
 mkdir -p "$receipt"
-mv "$new/receipt/files" "$new/receipt/uninstall.sh" "$receipt/"
+mv "$new/receipt/files" "$new/receipt/version" "$new/receipt/uninstall.sh" "$receipt/"
 if [ -e "$root" ]; then
     # Files the user added to the program folder outlive an upgrade.
     cp -R "$new/root/." "$root/"

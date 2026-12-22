@@ -177,6 +177,39 @@ fn install_run_upgrade_and_uninstall_as_a_user() {
     }
 }
 
+/// An older version replaces a newer one only on request, and a beta counts as older than its
+/// release.
+#[test]
+fn a_downgrade_has_to_be_asked_for() {
+    let t = Temp::new("downgrade");
+    let plan = fs::read_to_string(fixture("plan.json")).unwrap();
+    let (home, mut scripts) = (t.0.join("home"), Vec::new());
+    fs::create_dir(&home).unwrap();
+    for version in ["1.4.0-beta.1", "1.4.0-beta.10", "1.4.0", "1.10.0"] {
+        let dir = t.0.join(version);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("plan.json"), plan.replace("1.4.0-beta.1", version)).unwrap();
+        let o = build_with(&dir, &dir.join("plan.json"), &fixture("bin"), &["--package", "report"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let stem = format!("metrologymaven-report-{version}-ubuntu-x86_64");
+        unpack(&dir.join(format!("{stem}.tar.gz")), &dir);
+        scripts.push(dir.join(stem).join("install.sh"));
+    }
+    for script in &scripts {
+        ok(&run(&home, None, script, &[]));
+    }
+    let installed = files(&home);
+    for script in &scripts[..3] {
+        let o = run(&home, None, script, &[]);
+        assert_eq!(o.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&o.stderr).contains("--downgrade"));
+        assert!(files(&home) == installed);
+    }
+    ok(&run(&home, None, &scripts[2], &["--downgrade"]));
+    assert_eq!(run(&home, None, &scripts[1], &[]).status.code(), Some(1), "a beta over its release");
+    assert_eq!(run(&home, None, &scripts[2], &["--force"]).status.code(), Some(1));
+}
+
 /// `install.sh` replaces nothing it did not write, and changes nothing when it refuses.
 #[test]
 fn a_foreign_file_stops_the_install() {

@@ -7,14 +7,16 @@
 //! functions, so an agent and a person get the same report. The definitions are in
 //! `fid-registry-build` (`doctor.json`), below this crate.
 //!
-//! Decision D-080: `fid doctor` prints the report itself, not a result envelope, and exits with
+//! Decision D-084: `fid doctor` prints the report itself, not a result envelope, and exits with
 //! the outcome of the check ([`DoctorReport::exit_code`]); 64 is a usage error or a report that
 //! cannot be read, 70 an internal error. Both commands write no file and make no network request.
 
 use crate::install_check;
 use crate::lookup::{assess_installed, Assessment};
 use crate::probe::{probe_all, Env, EnvSnapshot, RealEnv};
-use crate::report::{DoctorReport, Identity, IdentityPlatform, Redactor, ReportError, MAX_REPORT_BYTES};
+use crate::report::{
+    DoctorReport, Identity, IdentityPlatform, InstallSection, Redactor, ReportError, MAX_REPORT_BYTES,
+};
 use fid_platform_core::hw_profile::{self, HwProfiles};
 use fid_platform_core::matrix::{self, Matrix, Phase};
 use std::ffi::OsString;
@@ -225,6 +227,13 @@ pub fn cli_with<E: Env>(
     let text = |r: &DoctorReport| if json { r.to_json() } else { r.to_text().map(String::into_bytes) };
     match report.and_then(|r| text(&r).map(|t| (r, t)).map_err(internal)) {
         Ok((r, text)) => {
+            // The exit code stays that of the computer (HOSTCHK.INSTALL AC-3), so say it here: a
+            // check that could not be made must not look like one that passed.
+            if let Some(InstallSection::Unknown { reason, detail }) = &r.install {
+                if checked {
+                    let _ = writeln!(stderr, "warning: the install was not checked ({}): {detail}", reason.as_str());
+                }
+            }
             let outcome = u8::try_from(r.exit_code()).unwrap_or(EXIT_INTERNAL);
             print(stdout, &text, if checked { outcome } else { 0 })
         }

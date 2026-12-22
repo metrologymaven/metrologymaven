@@ -122,7 +122,8 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     });
     let product = format!("{key}/{}", b.plan.version);
     let folder = pkg::install_dir(ws, "windows", "{local_app_data}/Programs/")?;
-    let slots: [(&str, String); 13] = [
+    let slots: [(&str, String); 14] = [
+        ("GUARD", guard(b, e, win_key)?),
         ("PRODUCT_CODE", id(&format!("product/{product}"))),
         ("PACKAGE_CODE", id(&format!("package/{product}/{hex}"))),
         ("UPGRADE_CODE", upgrade.to_string().to_uppercase()),
@@ -139,6 +140,38 @@ fn source(b: &Build, e: &Entry, m: &Meta, payload: &Tree, win_key: Option<&str>)
     ];
     let slots: Vec<(&str, &str)> = slots.iter().map(|(k, v)| (*k, v.as_str())).collect();
     fill(&read_text(&ws.join("packaging/windows/product.wxs.in"))?, &slots)
+}
+
+/// Windows Installer compares `MAJOR.MINOR.PATCH` only, so to it a beta and its release are the same
+/// version. A pre-release package therefore looks for the release and refuses to replace it.
+fn guard(b: &Build, e: &Entry, win_key: Option<&str>) -> Result<String, String> {
+    let release = msi_version(&b.plan.version)?;
+    if release == b.plan.version {
+        return Ok("    <!-- A release may replace its own betas. -->".into());
+    }
+    let mut out = String::new();
+    for (id, root) in [("USERVERSION", "HKCU"), ("MACHINEVERSION", "HKLM")] {
+        let _ = writeln!(
+            out,
+            "    <Property Id=\"{id}\"><RegistrySearch Id=\"find_{}\" Root=\"{root}\" Key=\"{}\" Name=\"version\" \
+             Type=\"raw\" Win64=\"yes\"/></Property>",
+            root.to_lowercase(),
+            registry_key(e, win_key),
+        );
+    }
+    let _ = write!(
+        out,
+        "    <Condition Message=\"{} {release} is installed, which is newer than this {}.\">Installed OR \
+         (USERVERSION &lt;&gt; &quot;{release}&quot; AND MACHINEVERSION &lt;&gt; &quot;{release}&quot;)</Condition>",
+        xml(&e.title()),
+        b.plan.version,
+    );
+    Ok(out)
+}
+
+/// Where the package states its version.
+fn registry_key(e: &Entry, win_key: Option<&str>) -> String {
+    win_key.map_or_else(|| format!("Software\\Metrology Maven\\Packages\\{}", e.package), str::to_string)
 }
 
 struct Writer<'a> {
@@ -188,8 +221,7 @@ impl Writer<'_> {
                 xml(value)
             );
         };
-        let packages = format!("Software\\Metrology Maven\\Packages\\{}", e.package);
-        let key = win_key.unwrap_or(&packages);
+        let key = &registry_key(e, win_key);
         value(key, Some("version"), version, true);
         value(key, Some("exe"), &exe, false);
         value(key, Some("scope"), scope, false);
@@ -367,6 +399,9 @@ mod tests {
             assert!(text.contains(want), "{want}\n{text}");
         }
         assert!(!text.contains("CustomAction"));
+        // A beta refuses to replace its release; a release has nothing to refuse.
+        assert_eq!(text.matches("<RegistrySearch ").count(), 2);
+        assert!(text.contains("USERVERSION &lt;&gt; &quot;1.4.0&quot;"), "{text}");
         assert_eq!(text.matches("<File ").count(), tree.len());
         assert_eq!(text.matches("<Component ").count(), text.matches("<ComponentRef ").count());
         Ok(())
@@ -381,6 +416,7 @@ mod tests {
         let old = source(&b, &e, &m, &tree, None)?;
         b.plan.version = "1.4.1".into();
         let new = source(&b, &e, &m, &tree, None)?;
+        assert!(!new.contains("<RegistrySearch "));
         let all = |s: &str, key: &str| -> Vec<String> {
             s.split(&format!(" {key}=\"")).skip(1).filter_map(|r| r.split('"').next()).map(str::to_string).collect()
         };

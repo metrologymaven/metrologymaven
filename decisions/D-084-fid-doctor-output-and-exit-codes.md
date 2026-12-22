@@ -1,5 +1,5 @@
 ---
-id: D-080
+id: D-084
 title: fid doctor prints its report and exits with the outcome of the check
 status: accepted
 raised_by: Implementation of PLAT.DOCTOR.CMD
@@ -8,7 +8,7 @@ decide_by: 2026-12-22
 updated: 2026-12-22
 ---
 
-# D-080: `fid doctor` prints its report and exits with the outcome of the check
+# D-084: `fid doctor` prints its report and exits with the outcome of the check
 
 **Status: ACCEPTED 2026-12-22, by the implementing agent under D-052, subject to the independent review of the pull request.**
 
@@ -37,4 +37,3 @@ Option B, for the command line only. The `fid` program answers `fid doctor`, `fi
 
 - `--include-identifying` exists on the command line only. It is not a parameter of `doctor.run_check@1`, so no agent can ask for it.
 - A command added to the `doctor` domain later (`run-benchmark`) follows the common table unless its node says otherwise.
-- The number D-080 leaves a gap on purpose: several sessions were adding decisions at the time.

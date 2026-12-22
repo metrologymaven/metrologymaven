@@ -136,7 +136,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// `fid doctor` (PLAT.DOCTOR.CMD, D-080): answered here, before the command tree and the session,
+/// `fid doctor` (PLAT.DOCTOR.CMD, D-084): answered here, before the command tree and the session,
 /// so that it works when they do not.
 fn doctor(args: &[String]) -> ExitCode {
     let mut stderr = std::io::stderr().lock();

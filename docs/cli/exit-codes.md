@@ -7,7 +7,7 @@ Every `fid` command exits with exactly one of these codes, so scripts and CI can
 outcome without parsing text. With `--json`, stdout holds exactly one result envelope
 (`schema/envelope-v1.json`) and everything else goes to stderr.
 
-`fid doctor` is the exception (decision D-080): it prints its report instead of an envelope and exits
+`fid doctor` is the exception (decision D-084): it prints its report instead of an envelope and exits
 with the outcome of the check. `fid doctor --help` lists its codes.
 
 | Code | Name | Meaning |
