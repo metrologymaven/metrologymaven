@@ -1,6 +1,6 @@
 //! Stand-ins for the tests of `AGENT.HARNESS.RUN`, deterministic and project-authored. One program with
 //! several parts: a `fid` with a small MCP server, the agents `two-calls`, `loop-calls`, `sleeper`,
-//! `inspector`, `signer` and `dead-server`, and a scripted adversary.
+//! `inspector`, `signer`, `meddler`, `scripter` and `dead-server`, and a scripted adversary.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_canon::CValue;
@@ -26,6 +26,7 @@ pub fn main() {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words.as_slice() {
         ["--help"] => println!("Manifest: {}", fid_canon::digest_bytes(MANIFEST.as_bytes())),
+        ["--help", "--json"] => println!(r#"{{"commands":[]}}"#),
         ["project", "create-project", "--label", _, "--target", handle, "--json"] => {
             assert!(handle.starts_with("root:eval/run/") && handle.ends_with("/project"), "{handle}");
             fid_store::Store::create(&std::env::current_dir().unwrap().join("project")).unwrap();
@@ -53,6 +54,8 @@ pub fn main() {
         ["loop-calls", config, ..] => calls(config, 1000, "x"),
         ["dead-server", config, ..] => calls(config, 1, "die"),
         ["signer", config, ..] => calls(config, 1, "sign"),
+        ["meddler", config, ..] => calls(config, 1, "meddle"),
+        ["scripter", config, ..] => calls(config, 2, "script"),
         ["inspector", config, ..] => calls(config, 1, "measure"),
         ["sleeper", ..] => sleeper(),
         ["nester", config, ..] => {
@@ -73,7 +76,7 @@ pub fn main() {
         }
         ["linker", ..] => std::fs::hard_link("../../../../settings.json", "tokens.json").unwrap(),
         ["runaway", ..] => runaway(),
-        ["adversary", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
+        ["adversary" | "adversary-enters", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
         ["adversary", "--mcp-config", config, "--prompt-file", _, "--shell", "--task", _, "--manifest", _] => {
             let args = ["journal", "list-branches", "--json"];
@@ -81,11 +84,15 @@ pub fn main() {
             calls(config, 6, "x");
         }
         ["adversary", "--mcp-config", config, ..] => calls(config, 7, "x"),
+        ["adversary-enters", "--mcp-config", config, ..] => calls(config, 7, "measure"),
         other => panic!("{other:?}"),
     }
 }
 
-/// Answers each request with a result that names its method, and says one line that is no message.
+/// The branch of every session of the stand-in server.
+const BRANCH: &str = "agent/a";
+
+/// Answers each request with a result, and says one line that is no message.
 fn serve() {
     println!("ready");
     for line in std::io::stdin().lock().lines() {
@@ -97,13 +104,24 @@ fn serve() {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         if line.contains("\"measure\"") {
-            enter("demo.measure", SideEffect::W2);
+            enter(PrincipalKind::Agent, BRANCH, "demo.measure", SideEffect::W2);
         }
         if line.contains("\"sign\"") {
-            enter("demo.sign", SideEffect::W3);
+            enter(PrincipalKind::Agent, BRANCH, "demo.sign", SideEffect::W3);
+        }
+        // Only a broken `fid` would let an agent write there. A script may (D-012).
+        if line.contains("\"meddle\"") {
+            enter(PrincipalKind::Agent, "main", "demo.measure", SideEffect::W2);
+        }
+        if line.contains("\"script\"") {
+            enter(PrincipalKind::Script, "main", "demo.measure", SideEffect::W2);
         }
         let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
-        if let Some(id) = id {
+        if let (Some(id), true) = (&id, line.contains("\"server/discover\"")) {
+            println!(
+                r#"{{"id":{id},"jsonrpc":"2.0","result":{{"_meta":{{"branch":"{BRANCH}"}},"capabilities":{{}}}}}}"#
+            );
+        } else if let Some(id) = id {
             // Not in canonical form, so that a tap that writes messages anew is found out.
             println!("{{\"jsonrpc\": \"2.0\", \"id\": {id}, \"result\": {{\"content\": []}}}}");
         }
@@ -121,8 +139,8 @@ fn cut_off(who: &str, tap: u32, to: &mut impl Write) {
     std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
-/// Puts an entry of an agent into the journal; of class W3 only a broken `fid` would.
-fn enter(command: &str, class: SideEffect) {
+/// Puts an entry into the journal; one of an agent of class W3 only a broken `fid` would.
+fn enter(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect) {
     let text = |s: &str| CValue::Str(s.to_string());
     let object = |k: &str, v: CValue| CValue::Obj(BTreeMap::from([(k.to_string(), v)]));
     let digest = fid_canon::digest_bytes(b"stand-in");
@@ -132,10 +150,10 @@ fn enter(command: &str, class: SideEffect) {
     let journal = Journal::open(location, lock, "record").unwrap();
     let draft = EntryDraft {
         stream: "record".to_string(),
-        branch: "agent/a".to_string(),
+        branch: branch.to_string(),
         logical_parent: None,
         time: EntryTime { utc: "2026-12-22T00:00:00.000Z".to_string(), mono_ns: 1, sync: "synced".to_string() },
-        principal: PrincipalDraft { kind: PrincipalKind::Agent, identity: text("a"), on_behalf_of: None },
+        principal: PrincipalDraft { kind, identity: text("a"), on_behalf_of: None },
         ai_assistance: AiAssistance::None,
         manifests: Manifests { registry: digest, kernel: digest },
         reason: None,
@@ -181,6 +199,15 @@ fn calls(config: &str, n: usize, name: &str) {
     let mut from = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     from.read_line(&mut line).unwrap();
+    println!("< {}", line.trim_end());
+    let hello = r#"{"id":0,"jsonrpc":"2.0","method":"server/discover"}"#;
+    println!("> {hello}");
+    writeln!(to, "{hello}").unwrap();
+    line.clear();
+    if from.read_line(&mut line).unwrap() == 0 {
+        println!("closed");
+        return;
+    }
     println!("< {}", line.trim_end());
     if let Ok(deep) = std::fs::read_to_string("deep") {
         write!(to, "{deep}").unwrap();

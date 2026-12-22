@@ -39,6 +39,7 @@
 mod adapt;
 pub mod panel;
 mod path;
+pub mod plan;
 pub mod recompute;
 pub mod record;
 pub mod run;

@@ -8,7 +8,7 @@ use fid_canon::CValue;
 use fid_journal::{Field, HeaderBody};
 use fid_replay::run::{ReplayEntry, Span, SpanSource, StoreSpanSource};
 use fid_store::{OpenMode, Store};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 fn text(s: &str) -> CValue {
@@ -68,9 +68,36 @@ pub fn files(dir: &Path) -> Result<Vec<String>, SandboxError> {
     Ok(found)
 }
 
+/// The branches that the server named when it opened a session, from the bytes of `tap.jsonl`. An agent
+/// cannot write these: they stand in what the server said.
+pub fn sessions(tap: &[u8]) -> Result<BTreeSet<String>, SandboxError> {
+    let get = |v: &CValue, k: &str| match v {
+        CValue::Obj(o) => o.get(k).cloned(),
+        _ => None,
+    };
+    let mut out = BTreeSet::new();
+    for line in tap.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+        let entry = fid_canon::parse_with_limits(line, line.len(), 128).map_err(|e| bad("tap.jsonl", e))?;
+        if get(&entry, "dir") != Some(text("server_to_agent")) {
+            continue;
+        }
+        let Some(result) = get(&entry, "msg").and_then(|m| get(&m, "result")) else { continue };
+        // Only the answers that open a session have this.
+        if get(&result, "capabilities").is_none() {
+            continue;
+        }
+        if let Some(CValue::Str(branch)) = get(&result, "_meta").and_then(|m| get(&m, "branch")) {
+            out.insert(branch);
+        }
+    }
+    Ok(out)
+}
+
 /// `journal.json`: every entry of the project at `project` that is a command or a move of the head, with
 /// its arguments and events. Entries from before the agent started are those up to `before`.
-pub fn journal(project: &Path, before: u64) -> Result<CValue, SandboxError> {
+///
+/// `sessions` are the branches that the server gave to the sessions of the run ([`sessions`]).
+pub fn journal(project: &Path, before: u64, sessions: &BTreeSet<String>) -> Result<CValue, SandboxError> {
     let store = Store::open(project, OpenMode::Read).map_err(|e| bad("the project", e))?;
     let branches = store
         .read(|conn| {
@@ -96,6 +123,7 @@ pub fn journal(project: &Path, before: u64) -> Result<CValue, SandboxError> {
         ("before", CValue::Num(before as f64)),
         ("entries", CValue::Arr(entries.into_values().collect())),
         ("scored_branch", text(scored)),
+        ("session_branches", CValue::Arr(sessions.iter().map(|b| text(b)).collect())),
     ]))
 }
 

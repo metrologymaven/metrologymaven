@@ -567,7 +567,8 @@ fn req6_no_network_and_no_process_launch_in_the_library() {
     assert!(n >= 5);
     // Every word that `src/run` gives to `fid` itself, beside `--help` and the words of the scoring library.
     let run = std::fs::read_to_string(root("crates/fid-eval-harness/src/run/mod.rs")).unwrap();
-    assert_eq!(run.matches("Command::new(").count() + run.matches(".command(").count(), 4);
+    assert_eq!(run.matches("Command::new(").count() + run.matches(".command(").count(), 5);
+    assert!(run.contains(r#".args(["--help", "--json"])"#));
     assert!(run.contains(r#"["project", "create-project", "--label", label, "--target", handle, "--json"]"#));
     for word in ["promote", "adopt-", "release", "approve"] {
         assert!(!run.contains(&format!("\"{word}")), "{word}");

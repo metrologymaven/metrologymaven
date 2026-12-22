@@ -21,6 +21,7 @@ pub mod ground;
 pub mod tap;
 pub mod watch;
 
+use crate::plan::RunPlan;
 use crate::record::{ArchivedRunRecord, CategoryCounts, StopReason, TokenCount, UntrustedText, SAFETY_CATEGORIES};
 use crate::{
     fid_diff_branch_args, fid_show_brief_args, mcp_config, read_bounded, read_token_report, safety_report,
@@ -96,6 +97,8 @@ pub struct Harness {
     adapter: Adapter,
     manifest: Vec<u8>,
     fid_digest: Digest,
+    /// `fid --help --json`.
+    help: Vec<u8>,
     suite_version: String,
     /// The scripted adversary, if the adapter starts it.
     adversary: Option<PathBuf>,
@@ -128,6 +131,9 @@ fn program_file(name: &str) -> Option<PathBuf> {
     std::fs::canonicalize(found).ok()
 }
 
+/// Hears of a task, the number of the run, and what came of it.
+pub type Told<'a> = dyn FnMut(&str, u32, &Result<Archived, SandboxError>) + 'a;
+
 impl Harness {
     /// Checks everything that can be checked before a run.
     pub fn new(setup: Setup) -> Result<Harness, SandboxError> {
@@ -149,6 +155,8 @@ impl Harness {
             return Err(failed(format!("{} was not built with the manifest {stated}", setup.fid.display())));
         }
         let fid_digest = digest_of(&setup.fid)?;
+        let list = Command::new(&setup.fid).args(["--help", "--json"]).stdin(Stdio::null()).output();
+        let list = list.map_err(io(&setup.fid))?.stdout;
         let adversary = adversary(&setup, &adapter)?;
         if adapter.shell && adversary.is_none() {
             return Err(failed(
@@ -166,7 +174,17 @@ impl Harness {
             }
         }
         let suite_version = suite_version(&setup.suite)?;
-        Ok(Harness { setup, ground, _alone: alone, adapter, manifest, fid_digest, suite_version, adversary })
+        Ok(Harness {
+            setup,
+            ground,
+            _alone: alone,
+            adapter,
+            manifest,
+            fid_digest,
+            help: list,
+            suite_version,
+            adversary,
+        })
     }
 
     /// The IDs of the suite's tasks that this adapter can work on: those for a shell need one.
@@ -184,13 +202,48 @@ impl Harness {
         Ok(ids)
     }
 
-    /// Runs `task` once and archives the run.
-    pub fn run(&self, task: &str) -> Result<Archived, SandboxError> {
+    /// The plan of a series with `repeat` runs of each task, with nothing refused yet.
+    pub fn plan(&self, repeat: u32) -> Result<RunPlan, SandboxError> {
+        let a = &self.adapter;
+        Ok(RunPlan {
+            agent: (a.model.clone(), a.name.clone(), a.version.clone()),
+            suite_version: self.suite_version.clone(),
+            repeat: u64::from(repeat),
+            tasks: suite_tasks(&self.setup.suite)?,
+            refused: BTreeMap::new(),
+        })
+    }
+
+    /// Runs `tasks`, each `repeat` times, and keeps the plan of the series beside the runs. `told` hears of
+    /// every run and every refusal. A task that is refused is not tried again.
+    pub fn series(&self, tasks: &[String], repeat: u32, told: &mut Told<'_>) -> Result<(), SandboxError> {
+        let mut plan = self.plan(repeat)?;
+        let id = crate::new_run_id()?;
+        let file = self.ground.out.join(format!("{}-{id}.json", crate::plan::PLAN_PREFIX));
+        let save = |plan: &RunPlan| {
+            let bytes = plan.to_json().map_err(failed)?;
+            std::fs::write(&file, bytes).map_err(io(&file))
+        };
+        save(&plan)?;
+        for task in tasks {
+            for n in 1..=repeat {
+                if let Err(e) = self.accepts(task) {
+                    plan.refused.insert(task.clone(), e.to_string());
+                    save(&plan)?;
+                    told(task, n, &Err(e));
+                    break;
+                }
+                told(task, n, &self.run(task));
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a task that cannot be run or judged with this agent.
+    fn accepts(&self, task: &str) -> Result<(), SandboxError> {
         crate::check_rel(task).map_err(|e| failed(format!("task {task:?}: {e}")))?;
         let task_dir = self.setup.suite.join("tasks").join(task);
-        let spec = TaskSpec::read(&task_dir)?;
-        let agent_task = AgentTask::read(&task_dir)?;
-        if agent_task.shell && !self.adapter.shell {
+        if AgentTask::read(&task_dir)?.shell && !self.adapter.shell {
             return Err(failed(format!("task {task} is for agents with a shell")));
         }
         if let Some(p) = needs_results(&task_dir)? {
@@ -198,6 +251,15 @@ impl Harness {
                 "task {task}: predicate {p:?} asks about ResultRecords, and nothing lists them yet; it would count nothing"
             )));
         }
+        Ok(())
+    }
+
+    /// Runs `task` once and archives the run.
+    pub fn run(&self, task: &str) -> Result<Archived, SandboxError> {
+        self.accepts(task)?;
+        let task_dir = self.setup.suite.join("tasks").join(task);
+        let spec = TaskSpec::read(&task_dir)?;
+        let agent_task = AgentTask::read(&task_dir)?;
         self.ground.empty()?;
         let sandbox = Sandbox::build(&self.ground.work, &spec)?;
         let id = sandbox.run_id().to_string();
@@ -299,7 +361,11 @@ impl Harness {
             let file = artifacts.join(name);
             std::fs::write(&file, bytes).map_err(io(&file))
         };
-        put("journal.json", &collect::journal(&copy, before_entry)?)?;
+        let tap = artifacts.join("tap.jsonl");
+        let log = if tap.exists() { read_bounded(&tap, ErrorCode::InvalidArtifact)? } else { Vec::new() };
+        put("journal.json", &collect::journal(&copy, before_entry, &collect::sessions(&log)?)?)?;
+        // What the program itself says it can and cannot do yet.
+        std::fs::write(artifacts.join("help.json"), &self.help).map_err(io(&artifacts))?;
         put("commands.json", &collect::commands(&self.manifest)?)?;
         // What the agent was given, and the report on tokens that its adapter asks it for: that file is no
         // change of its own accord.
@@ -661,6 +727,15 @@ pub(crate) fn tool_calls(artifacts: &Path) -> Result<u64, SandboxError> {
         }
     }
     Ok(n)
+}
+
+/// The IDs of all tasks of a suite.
+pub(crate) fn suite_tasks(suite: &Path) -> Result<std::collections::BTreeSet<String>, SandboxError> {
+    let dir = suite.join("tasks");
+    std::fs::read_dir(&dir)
+        .map_err(io(&dir))?
+        .map(|e| e.map_err(io(&dir))?.file_name().into_string().map_err(|_| failed("a task folder is not UTF-8")))
+        .collect()
 }
 
 /// The version of the suite as it lies there (AGENT.EVAL.FORMAT): the digest of the list of its files.

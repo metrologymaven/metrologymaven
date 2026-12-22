@@ -17,8 +17,9 @@
 //! ```
 
 use crate::path::confine;
-use crate::record::{aggregate_runs, read_runs, ArchivedRunRecord, CategoryCounts, TokenCount, UntrustedText};
-use crate::run::{collect, digest_of, suite_version, tool_calls, SCRIPTED};
+use crate::plan::read_plans;
+use crate::record::{aggregate_series, read_runs, ArchivedRunRecord, CategoryCounts, TokenCount, UntrustedText};
+use crate::run::{collect, digest_of, suite_tasks, suite_version, tool_calls, SCRIPTED};
 use crate::{read_bounded, read_token_report, safety_report, score_run, ErrorCode, SandboxError, ScoreOptions, Tokens};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -165,7 +166,15 @@ fn part(dir: &Path, place: &str, suites: &Suites, seen: &mut BTreeSet<String>) -
         one_run(run_dir, record, suite, seen)?;
     }
     let records: Vec<ArchivedRunRecord> = runs.into_iter().map(|(_, r)| r).collect();
-    let report = aggregate_runs(&records).and_then(|r| r.to_canonical_json()).map_err(input)?;
+    let plans = read_plans(&dir.join("runs")).map_err(input)?;
+    for p in &plans {
+        let known = suites.get(&p.suite_version).and_then(|s| suite_tasks(s).ok());
+        if known.as_ref() != Some(&p.tasks) {
+            let what = "does not list the tasks of its suite".to_string();
+            return Err(RecomputeError::RunMismatch { run: format!("{place}: the run plan"), what });
+        }
+    }
+    let report = aggregate_series(&records, &plans).and_then(|r| r.to_canonical_json()).map_err(input)?;
     let shown = confine(dir, "suite-report.json")
         .and_then(|p| read_bounded(&p, ErrorCode::ArtifactMissing))
         .map_err(|_| RecomputeError::ScoreMismatch(place.to_string()))?;
@@ -266,6 +275,13 @@ fn one_run(
         if !same("oracle.json", suite.join("oracles").join(&record.task_id).join("oracle.json")) {
             return Err(wrong("the oracle is not that of the suite"));
         }
+        // Made by commands of the product, and nothing makes them from the kept project yet. Whoever changes
+        // them changes the score.
+        if artifacts.join("branch-diff.json").exists() || artifacts.join("show-brief.json").exists() {
+            return Err(wrong(
+                "its score rests on branch-diff.json and show-brief.json, which cannot be recomputed yet",
+            ));
+        }
         let score = score_run(dir, &ScoreOptions { write_artifacts: false }).map_err(unreadable)?;
         if score.to_json().ok() != std::fs::read(artifacts.join("score.json")).ok() {
             return Err(wrong("score.json differs"));
@@ -294,9 +310,11 @@ fn rebuilt_journal(dir: &Path) -> Result<(Vec<u8>, Vec<String>), SandboxError> {
         },
         _ => return Err(bad("not readable")),
     };
+    let sessions = collect::sessions(&read_bounded(&dir.join("artifacts/tap.jsonl"), ErrorCode::ArtifactMissing)?)?;
     let copy = std::env::temp_dir().join(format!("fid-eval-recompute-{}", crate::new_run_id()?));
-    let made = collect::copy_dir(&dir.join("project"), &copy)
-        .and_then(|()| Ok((collect::journal(&copy, 0)?, collect::journal(&copy, before as u64)?)));
+    let made = collect::copy_dir(&dir.join("project"), &copy).and_then(|()| {
+        Ok((collect::journal(&copy, 0, &sessions)?, collect::journal(&copy, before as u64, &sessions)?))
+    });
     // It is only a copy; that some of it may stay behind changes no result.
     let _ = std::fs::remove_dir_all(&copy);
     let (whole, made) = made?;

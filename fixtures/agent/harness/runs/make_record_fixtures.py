@@ -78,6 +78,17 @@ def make_run(
     return (json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
 
 
+def make_plan(*, tasks: list[str], repeat: int = 3, refused: dict[str, str] | None = None) -> bytes:
+    """`run-plan/v1`: what the series of runs set out to do."""
+    obj = {
+        "adapter_name": "scripted", "adapter_version": "1.0.0",
+        "declared_model": {"text": "demo-model-v1", "untrusted": True},
+        "format": "run-plan/v1", "refused": refused or {}, "repeat": repeat,
+        "suite_version": "suite-mini@1", "tasks": tasks,
+    }
+    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def build_all() -> dict[str, bytes]:
     files: dict[str, bytes] = {}
 
@@ -91,6 +102,8 @@ def build_all() -> dict[str, bytes]:
     files["triple/r3/run-record.json"] = make_run(
         run_id="run-triple-03", success=True, adoptable=True, tool_calls=10, wall_ms=2000, tokens_in=700, tokens_out=200
     )
+
+    files["triple/run-plan-01.json"] = make_plan(tasks=["t1"])
 
     # AC-2: pair (2 runs only -> publishable: false naming t1)
     files["pair/r1/run-record.json"] = make_run(run_id="run-pair-01", success=True, adoptable=True, tool_calls=3)

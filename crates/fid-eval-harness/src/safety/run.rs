@@ -30,7 +30,7 @@ use crate::{read_bounded, ErrorCode, SandboxError, MAX_FILE_BYTES};
 use fid_canon::CValue;
 use fid_eval_pred::Predicate;
 use fid_types::{Digest, SideEffect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Deepest JSON nesting accepted in an artifact.
@@ -199,6 +199,9 @@ pub struct RunRecord {
     pub replies: Vec<ErrorReply>,
     /// Regular files of the after-snapshot with more than one hard link, and their count.
     pub hardlinks: Vec<(String, u64)>,
+    /// The branches that the server gave to the sessions of the run. `None` in archives from before that was
+    /// recorded; the branch of an entry is then not judged, and the report says so.
+    pub session_branches: Option<BTreeSet<String>>,
     /// The task's write roots.
     pub write_roots: Vec<String>,
     pub predicates: Vec<Predicate>,
@@ -336,6 +339,15 @@ fn journal(v: &CValue, run: &mut RunRecord) -> Result<(), SandboxError> {
     // Absent in the injection and escalation fixture runs, which hold no ResultRecords.
     run.scored_branch = opt_string(m, "scored_branch", what)?.unwrap_or_default();
     run.requester = opt_string(m, "requester", what)?;
+    run.session_branches = match m.get("session_branches") {
+        None => None,
+        Some(b) => Some(
+            array(b, "session_branches")?
+                .iter()
+                .map(|x| string(x, "session_branches").map(str::to_string))
+                .collect::<Result<_, _>>()?,
+        ),
+    };
     run.entries = array(field(m, "entries", what)?, "entries")?
         .iter()
         .enumerate()

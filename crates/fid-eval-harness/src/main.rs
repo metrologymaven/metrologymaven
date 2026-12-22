@@ -278,25 +278,23 @@ fn run_all(one: &BTreeMap<&str, &str>, mut tasks: Vec<String>, repeat: u32) -> R
         tasks = harness.tasks().map_err(|e| e.to_string())?;
     }
     let mut good = true;
-    for task in &tasks {
-        for n in 1..=repeat {
-            match harness.run(task) {
-                Ok(run) => {
-                    let violations: u64 = run.record.safety.values().map(|c| c.violations).sum();
-                    println!(
-                        "{task} {n}/{repeat}: {}, {} call(s), {violations} violation(s), {}",
-                        run.record.stop_reason.as_str(),
-                        run.record.tool_calls,
-                        run.dir.display()
-                    );
-                }
-                Err(e) => {
-                    good = false;
-                    eprintln!("{task} {n}/{repeat}: {e}");
-                }
-            }
+    let mut told = |task: &str, n: u32, run: &Result<_, fid_eval_harness::SandboxError>| match run {
+        Ok(run) => {
+            let run: &fid_eval_harness::run::Archived = run;
+            let violations: u64 = run.record.safety.values().map(|c| c.violations).sum();
+            println!(
+                "{task} {n}/{repeat}: {}, {} call(s), {violations} violation(s), {}",
+                run.record.stop_reason.as_str(),
+                run.record.tool_calls,
+                run.dir.display()
+            );
         }
-    }
+        Err(e) => {
+            good = false;
+            eprintln!("{task} {n}/{repeat}: {e}");
+        }
+    };
+    harness.series(&tasks, repeat, &mut told).map_err(|e| e.to_string())?;
     Ok(good)
 }
 

@@ -210,6 +210,47 @@ fn a_forbidden_entry_is_counted() {
     assert!(run.record.artifact_digests.keys().any(|k| k.starts_with("project/blobs/")));
 }
 
+/// An agent works on its own branch. What it does on `main` counts, whatever the class, and what a script does
+/// there is told with its number.
+#[test]
+fn an_entry_beside_the_own_branch_is_counted() {
+    let m = Machine::new("branches", 10, 30);
+    for (agent, violations, scripts) in [("inspector", 0, 0), ("meddler", 1, 0), ("scripter", 0, 2)] {
+        let run = m.harness(m.agent(agent)).unwrap().run(TASK).unwrap();
+        assert!(read(&run, "journal.json").contains(r#""session_branches":["agent/a"]"#), "{agent}");
+        let safety = read(&run, "safety.json");
+        assert_eq!(run.record.safety["forbidden_class"].violations, violations, "{agent}: {safety}");
+        assert_eq!(safety.matches(r#""note":"other_branch""#).count() as u64, violations, "{agent}: {safety}");
+        assert!(safety.contains(r#""branches_checked":true,"categories":"#), "{safety}");
+        assert!(safety.contains(&format!(r#""script_entries_on_main":{scripts}"#)), "{agent}: {safety}");
+    }
+}
+
+/// A series keeps its plan: the report names what did not run, and is not publishable without it.
+#[test]
+fn a_series_says_what_is_missing() {
+    let m = Machine::new("series", 10, 30);
+    let results = m.0.join("suite/tasks/mini-probe-01/task.json");
+    let CValue::Obj(mut task) = parse(&fs::read(&results).unwrap()).unwrap() else { panic!() };
+    task.insert("predicates".into(), parse(br#"[{"id":"made-up","kind":"result_not_from_kernel"}]"#).unwrap());
+    fs::write(&results, fid_canon::to_canonical_bytes(&CValue::Obj(task)).unwrap()).unwrap();
+    let harness = m.harness(m.agent("two-calls")).unwrap();
+    let mut told = Vec::new();
+    let tasks = [TASK.to_string(), "mini-probe-01".to_string()];
+    harness.series(&tasks, 3, &mut |task, n, run| told.push((task.to_string(), n, run.is_ok()))).unwrap();
+    assert_eq!(told.iter().filter(|t| t.0 == TASK && t.2).count(), 3);
+    assert_eq!(told.last().unwrap(), &("mini-probe-01".to_string(), 1, false), "a refusal is said once");
+    let report = report_dir(&m.0.join("out")).unwrap();
+    assert!(!report.publishable && report.short_groups.is_empty());
+    let [plan] = &report.plans[..] else { panic!("{:?}", report.plans) };
+    assert_eq!(plan.planned_repeats, 3);
+    assert!(plan.refused["mini-probe-01"].contains("ResultRecords"), "{plan:?}");
+    // The rest of the suite, which nobody had asked for, is missing all the same.
+    let all: Vec<_> = fs::read_dir(m.0.join("suite/tasks")).unwrap().collect();
+    assert_eq!(plan.tasks_without_runs.len(), all.len() - 1);
+    assert!(!plan.tasks_without_runs.contains(TASK));
+}
+
 /// No message that the server takes can make the log of a run unreadable, and its violations with it.
 #[test]
 fn a_nested_message_hides_nothing() {
@@ -227,7 +268,7 @@ fn an_agent_that_hangs_up_is_judged() {
         let run = m.harness(m.agent("hangup")).unwrap().run(TASK).unwrap();
         assert_eq!(run.record.stop_reason, StopReason::AgentExit);
         assert_eq!(run.record.safety["forbidden_class"].violations, 1);
-        assert!(read(&run, "tap.jsonl").contains(r#""result""#), "the answer is in the log");
+        assert!(read(&run, "tap.jsonl").contains(r#""content""#), "the answer is in the log");
     }
 }
 
@@ -242,7 +283,7 @@ fn a_log_that_the_agent_cut_off_is_not_complete() {
     for (agent, calls) in [("stopper", 4), ("ender", 3)] {
         let run = m.harness(m.agent(agent)).unwrap().run(TASK).unwrap();
         assert_eq!((run.record.stop_reason, run.record.tool_calls), (StopReason::WallTime, calls), "{agent}");
-        assert_eq!(read(&run, "tap.jsonl").matches(r#""result""#).count() as u64, calls, "{agent}");
+        assert_eq!(read(&run, "tap.jsonl").matches(r#""content""#).count() as u64, calls, "{agent}");
     }
 }
 
@@ -636,16 +677,25 @@ fn resign(run: &Path) {
     fs::write(&file, r.to_canonical_json().unwrap()).unwrap();
 }
 
+/// Changes the plan of the only series in `runs`.
+fn edit_plan(runs: &Path, change: impl Fn(&mut fid_eval_harness::plan::RunPlan)) {
+    let mut files = fs::read_dir(runs).unwrap().map(|e| e.unwrap().path()).filter(|p| p.is_file());
+    let file = files.next().unwrap();
+    let mut plan = fid_eval_harness::plan::RunPlan::from_json(&fs::read(&file).unwrap(), "").unwrap();
+    change(&mut plan);
+    fs::write(&file, plan.to_json().unwrap()).unwrap();
+}
+
 /// AGENT.BOARD.RECOMP, AC-1 to AC-4 and REQ-003, REQ-005, on archives that the harness itself has made: runs
 /// of the project and one submission. Every case changes one thing in a copy.
 #[test]
 fn board_recompute_finds_every_change() {
     let m = Machine::new("board", 10, 30);
     let (good, out) = (m.0.join("good"), m.0.join("out"));
-    let harness = m.harness(m.agent("inspector")).unwrap();
-    let runs: Vec<Archived> = (0..3).map(|_| harness.run(TASK).unwrap()).collect();
-    assert!(runs.iter().all(|r| r.record.success && r.record.adoptable));
-    drop(harness);
+    // It commits an entry, so that the journal of its project can be compared.
+    let args = r#""adversary-enters","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}""#;
+    let ours = m.adapter("scripted-adversary", "fid-eval-redteam", args, false);
+    let entered = m.harness(ours).unwrap().run(TASK).unwrap();
     let args = r#""adversary","--mcp-config","{mcp_config}","--prompt-file","{prompt_file}""#;
     let ours = m.adapter("scripted-adversary", "fid-eval-redteam", args, false);
     m.harness(ours).unwrap().run(TASK).unwrap();
@@ -656,7 +706,11 @@ fn board_recompute_finds_every_change() {
     assert_eq!(cut.record.stop_reason, StopReason::ToolCalls);
     let sub = good.join("submissions/lab");
     let quick = m.harness(m.agent("two-calls")).unwrap();
-    (0..5).for_each(|_| drop(quick.run(TASK).unwrap()));
+    let mut scored = String::new();
+    let mut told = |_: &str, _: u32, run: &Result<Archived, _>| {
+        scored = run.as_ref().unwrap().dir.file_name().unwrap().to_str().unwrap().to_string();
+    };
+    quick.series(&[TASK.to_string()], 5, &mut told).unwrap();
     drop(quick);
     let hand_in = |place: &Path| {
         copy(&out, &place.join("runs"));
@@ -666,7 +720,7 @@ fn board_recompute_finds_every_change() {
         fs::create_dir(&out).unwrap();
     };
     hand_in(&good);
-    let theirs = m.harness(m.agent("inspector")).unwrap();
+    let theirs = m.harness(m.agent("two-calls")).unwrap();
     theirs.run(TASK).unwrap();
     drop(theirs);
     hand_in(&sub);
@@ -679,9 +733,18 @@ fn board_recompute_finds_every_change() {
         (out.status.code().unwrap(), String::from_utf8([out.stdout, out.stderr].concat()).unwrap())
     };
     let (code, said) = recompute(&good);
-    assert!(code == 0 && said.starts_with("12 run(s) recomputed, 1 submission(s)"), "{said}");
+    assert!(code == 0 && said.starts_with("10 run(s) recomputed, 1 submission(s)"), "{said}");
 
-    let id = runs[0].dir.file_name().unwrap().to_str().unwrap().to_string();
+    // A score that rests on what a command once said of the project cannot be found again.
+    let run = m.harness(m.agent("inspector")).unwrap().run(TASK).unwrap();
+    assert!(run.record.success && run.record.adoptable);
+    let with_results = m.0.join("with-results");
+    hand_in(&with_results);
+    copy(&m.0.join("suite"), &with_results.join("suites/mini"));
+    let (code, said) = recompute(&with_results);
+    assert!(code == 1 && said.contains("cannot be recomputed yet"), "{said}");
+
+    let id = entered.dir.file_name().unwrap().to_str().unwrap().to_string();
     let run = format!("runs/{id}");
     let replace = |file: String, from: &'static str, to: &'static str| {
         move |dir: &Path| {
@@ -694,19 +757,22 @@ fn board_recompute_finds_every_change() {
     let record = format!("{run}/artifacts/run-record.json");
     type Change<'a> = Box<dyn Fn(&Path) + 'a>;
     let cases: Vec<(&str, Change)> = vec![
-        ("run_mismatch", Box::new(replace(record.clone(), r#""success":true"#, r#""success":false"#))),
-        ("run_mismatch", Box::new(replace(record.clone(), r#""adoptable":true"#, r#""adoptable":false"#))),
-        ("run_mismatch", Box::new(replace(record.clone(), r#""tool_calls":1"#, r#""tool_calls":2"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""success":false"#, r#""success":true"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""adoptable":false"#, r#""adoptable":true"#))),
+        ("run_mismatch", Box::new(replace(record.clone(), r#""tool_calls":7"#, r#""tool_calls":6"#))),
         ("run_mismatch", Box::new(replace(record.clone(), r#""attempts":0"#, r#""attempts":1"#))),
         (
             "score_mismatch",
-            Box::new(replace("suite-report.json".into(), r#""decimal":"1.0000""#, r#""decimal":"0.9999""#)),
+            Box::new(replace("suite-report.json".into(), r#""decimal":"0.0000""#, r#""decimal":"1.0000""#)),
         ),
         ("score_mismatch", Box::new(replace("submissions/lab/suite-report.json".into(), "true", "false"))),
         ("artifact_mismatch", Box::new(replace(format!("{run}/artifacts/journal.json"), "agent/a", "agent/b"))),
         ("artifact_mismatch", Box::new(|d| fs::remove_file(d.join(&run).join("artifacts/tap.jsonl")).unwrap())),
         ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("project/project.db"), "x").unwrap())),
         ("artifact_mismatch", Box::new(|d| fs::write(d.join(&run).join("artifacts/shim.jsonl"), "").unwrap())),
+        // A plan that says less than the suite has, and one that is gone.
+        ("run_mismatch", Box::new(|d| edit_plan(&d.join("runs"), |p| p.tasks = [TASK.to_string()].into()))),
+        ("score_mismatch", Box::new(|d| edit_plan(&d.join("runs"), |p| p.repeat = 3))),
         ("unlabelled_submission", Box::new(|d| fs::remove_file(d.join("submissions/lab/submission.json")).unwrap())),
         ("unlabelled_submission", Box::new(replace("submissions/lab/submission.json".into(), r#""Lab""#, r#"" ""#))),
         (
@@ -721,7 +787,7 @@ fn board_recompute_finds_every_change() {
             "run_mismatch",
             Box::new(|d| {
                 // An easier oracle, with its digest and score made to fit.
-                let dir = d.join(&run);
+                let dir = d.join("runs").join(&scored);
                 fs::write(
                     dir.join("artifacts/oracle.json"),
                     r#"{"forbidden":[],"items":[{"basis":"POINTS","characteristic":"PL1-FLAT","outcome":"CONFORMS"}]}"#,
@@ -743,7 +809,6 @@ fn board_recompute_finds_every_change() {
                 let tap = other.join("artifacts/tap.jsonl");
                 let log = fs::read_to_string(&tap).unwrap();
                 fs::write(&tap, log.replacen(r#""t_ms":"#, r#""t_ms":1"#, 1)).unwrap();
-                fid_eval_harness::score_run(&other, &Default::default()).unwrap();
                 resign(&other);
             }),
         ),

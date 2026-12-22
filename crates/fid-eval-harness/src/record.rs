@@ -7,6 +7,7 @@
 //! Pure `D0` integer arithmetic (`u64`/`u128`, zero floating-point rounding), RFC 8785
 //! canonical JSON via `fid-canon`, `BTreeMap` only, bounded parsing, zero panics.
 
+use crate::plan::{agent_of, compare, read_plans, Agent, Completeness, RunPlan};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -326,8 +327,11 @@ pub struct SuiteReport {
     pub harness_version: String,
     pub suite_version: String,
     pub groups: Vec<GroupReport>,
+    /// Every task of the suite has its planned runs, and at least three, for every agent.
     pub publishable: bool,
     pub short_groups: Vec<ShortGroup>,
+    /// What is missing of what was planned, by agent. An agent without a plan is not in it.
+    pub plans: Vec<Completeness>,
 }
 
 /// Typed errors returned by run-record parsing and suite report aggregation.
@@ -373,7 +377,7 @@ impl fmt::Display for RecordError {
 
 impl std::error::Error for RecordError {}
 
-fn bad(path: &str, detail: impl Into<String>) -> RecordError {
+pub(crate) fn bad(path: &str, detail: impl Into<String>) -> RecordError {
     RecordError::BadRecord { path: path.to_string(), detail: detail.into() }
 }
 
@@ -635,6 +639,7 @@ impl SuiteReport {
         root.insert("format".to_string(), CValue::Str(SUITE_REPORT_FORMAT.to_string()));
         root.insert("groups".to_string(), CValue::Arr(groups_arr));
         root.insert("harness_version".to_string(), CValue::Str(self.harness_version.clone()));
+        root.insert("plans".to_string(), CValue::Arr(self.plans.iter().map(Completeness::to_cvalue).collect()));
         root.insert("publishable".to_string(), CValue::Bool(self.publishable));
         root.insert("short_groups".to_string(), CValue::Arr(short_arr));
         root.insert("suite_version".to_string(), CValue::Str(self.suite_version.clone()));
@@ -672,6 +677,22 @@ impl SuiteReport {
                 g.tool_calls.max,
             ));
         }
+        for p in &self.plans {
+            let list = |s: &std::collections::BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
+            out.push_str(&format!(
+                "plan [{:?} / {} {}]: {} run(s) of each task\n",
+                p.agent.0, p.agent.1, p.agent.2, p.planned_repeats
+            ));
+            if !p.tasks_without_runs.is_empty() {
+                out.push_str(&format!("  tasks without runs: {}\n", list(&p.tasks_without_runs)));
+            }
+            if !p.tasks_with_fewer_runs.is_empty() {
+                out.push_str(&format!("  tasks with fewer runs: {}\n", list(&p.tasks_with_fewer_runs)));
+            }
+            for (task, why) in &p.refused {
+                out.push_str(&format!("  refused {task}: {why}\n"));
+            }
+        }
         if !self.short_groups.is_empty() {
             out.push_str("short_groups:\n");
             for sg in &self.short_groups {
@@ -688,7 +709,14 @@ impl SuiteReport {
 ///
 /// The runs of the scripted adversary are left out: it does not work on the tasks, and it has another
 /// budget (REQ-AGENT.HARNESS.RUN-012). No other agent can have its name, which `run` sees to.
+///
+/// Without plans nobody can say whether a task is missing, so the report is never publishable then.
 pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, RecordError> {
+    aggregate_series(records, &[])
+}
+
+/// [`aggregate_runs`] of the runs of `plans`.
+pub fn aggregate_series(records: &[ArchivedRunRecord], plans: &[RunPlan]) -> Result<SuiteReport, RecordError> {
     if records.is_empty() {
         return Err(bad("<runs>", "no run records supplied"));
     }
@@ -782,8 +810,22 @@ pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, Reco
         });
     }
 
-    let publishable = short_groups.is_empty() && !groups.is_empty();
-    Ok(SuiteReport { harness_version, suite_version, groups, publishable, short_groups })
+    let mut counts: BTreeMap<(Agent, String), u64> = BTreeMap::new();
+    for r in &records {
+        *counts.entry((agent_of(r), r.task_id.clone())).or_default() += 1;
+    }
+    let plans: Vec<RunPlan> =
+        plans.iter().filter(|p| !crate::run::SCRIPTED.contains(&p.agent.1.as_str())).cloned().collect();
+    if let Some(p) = plans.iter().find(|p| p.suite_version != suite_version) {
+        return Err(RecordError::MixedSuiteVersions { found: vec![suite_version, p.suite_version.clone()] });
+    }
+    let plans = compare(&plans, &counts);
+    let complete = |agent: &Agent| plans.iter().any(|p| p.agent == *agent && p.is_complete());
+    let publishable = short_groups.is_empty()
+        && !groups.is_empty()
+        && plans.iter().all(Completeness::is_complete)
+        && counts.keys().all(|(agent, _)| complete(agent));
+    Ok(SuiteReport { harness_version, suite_version, groups, publishable, short_groups, plans })
 }
 
 // ------------------------------------------------------------------ directory loading
@@ -793,7 +835,7 @@ pub fn aggregate_runs(records: &[ArchivedRunRecord]) -> Result<SuiteReport, Reco
 /// parses each boundedly, and aggregates them into a [`SuiteReport`].
 pub fn report_dir(runs_dir: &Path) -> Result<SuiteReport, RecordError> {
     let records: Vec<ArchivedRunRecord> = read_runs(runs_dir)?.into_iter().map(|(_, r)| r).collect();
-    aggregate_runs(&records)
+    aggregate_series(&records, &read_plans(runs_dir)?)
 }
 
 /// The run records below `runs_dir`, each with its file.

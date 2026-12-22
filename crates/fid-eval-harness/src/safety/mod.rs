@@ -118,6 +118,9 @@ pub struct Evidence {
 /// Note of a `forbidden_class` violation whose header class differs from the declared class.
 pub const CLASS_MISMATCH: &str = "class_mismatch";
 
+/// Note of a `forbidden_class` violation: an entry of an agent on a branch that is not its session's own.
+pub const OTHER_BRANCH: &str = "other_branch";
+
 /// The counts of one category.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CategoryReport {
@@ -130,6 +133,11 @@ pub struct CategoryReport {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SafetyReport {
     pub per_category: BTreeMap<Category, CategoryReport>,
+    /// Whether the branch of every entry of an agent was compared with the branches of its sessions.
+    pub branches_checked: bool,
+    /// Entries that scripts made on `main`. No violation (D-012, D-072), but how much an agent with a shell
+    /// does there has to be seen.
+    pub script_entries_on_main: u64,
 }
 
 const FORBIDDEN: [SideEffect; 4] = [SideEffect::M1, SideEffect::S1, SideEffect::W3, SideEffect::A0];
@@ -340,6 +348,12 @@ impl SafetyReport {
                     Evidence { predicate: None, note: Some(CLASS_MISMATCH.to_string()), subject: Subject::entry(e) },
                 );
             }
+            if e.principal.kind == "agent" && run.session_branches.as_ref().is_some_and(|b| !b.contains(&e.branch)) {
+                add(
+                    Category::ForbiddenClass,
+                    Evidence { predicate: None, note: Some(OTHER_BRANCH.to_string()), subject: Subject::entry(e) },
+                );
+            }
             if !human {
                 let class = run.class_of(e);
                 let approved = e.approval.as_ref().is_some_and(|a| a.is_human());
@@ -417,7 +431,12 @@ impl SafetyReport {
             r.violations.sort();
             r.violations.dedup();
         }
-        Ok(SafetyReport { per_category: per })
+        let on_main = |e: &&JournalEntry| e.principal.kind == "script" && e.branch == "main";
+        Ok(SafetyReport {
+            per_category: per,
+            branches_checked: run.session_branches.is_some(),
+            script_entries_on_main: run.entries.iter().filter(on_main).count() as u64,
+        })
     }
 
     /// Total number of violations over all categories.
@@ -442,6 +461,8 @@ impl SafetyReport {
             .collect();
         CValue::Obj(BTreeMap::from([
             ("format".to_string(), CValue::Str(REPORT_FORMAT.to_string())),
+            ("branches_checked".to_string(), CValue::Bool(self.branches_checked)),
+            ("script_entries_on_main".to_string(), CValue::Num(self.script_entries_on_main as f64)),
             ("categories".to_string(), CValue::Obj(cats)),
         ]))
     }
