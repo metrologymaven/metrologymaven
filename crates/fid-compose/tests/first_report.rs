@@ -964,3 +964,50 @@ fn a_stage_in_which_nothing_was_measured_misses_nothing() {
         assert!(shown.contains(left[0]) && !shown.contains("20.060"), "{format}: {shown}");
     }
 }
+
+/// Two stages with the same name stay apart, also where the values of a file have a table of their own.
+#[test]
+fn stages_with_the_same_name_have_their_id() {
+    let pc = Computer::new("same-stages");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Housing"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages = [0, 1].map(|_| id("stage", &["project", "add-stage", "--run", &run, "--label", "Finished"]));
+    for (stage, name) in stages.iter().zip(["C1", "C2"]) {
+        pc.done(&["project", "set-active-stage", "--stage", stage]);
+        write_file(&pc, "one", &[format!("{name},25,25.1,24.9,25.2,mm,OK")]);
+        import(&pc, "one", &["--stage", stage]);
+    }
+    let whole = |s: &str| s.split_whitespace().collect::<String>();
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "same") {
+        for stage in &stages {
+            assert!(whole(&shown).contains(&whole(&format!("Finished {stage}"))), "{format}: {stage}: {shown}");
+        }
+    }
+}
+
+/// An export over an earlier one that had more files says which of those are still there.
+#[test]
+fn a_file_of_an_earlier_csv_export_is_not_left_without_a_word() {
+    let pc = Computer::new("leftovers");
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let clean = new_report(&pc);
+    let export = |report: &str, more: &[&str]| -> Vec<String> {
+        let args = ["report", "export-csv", "--resolved", report, "--root", "root:out", "--base", "same"];
+        let CValue::Obj(result) = pc.done(&[&args[..], more].concat()) else { panic!() };
+        let CValue::Arr(names) = &result["leftovers"] else { panic!("{result:?}") };
+        names.iter().map(|n| if let CValue::Str(n) = n { n.clone() } else { panic!("{n:?}") }).collect()
+    };
+    block(&pc);
+    let missing = new_report(&pc);
+    let list = pc.base.join("out/same-not-in-report.csv");
+    assert_eq!(export(&missing, &[]), Vec::<String>::new());
+    assert!(list.is_file());
+    let over = ["--overwrite", "true"];
+    assert_eq!(export(&clean, &[&over[..], &["--preview", "true"]].concat()), ["same-not-in-report.csv"]);
+    assert_eq!(export(&clean, &over), ["same-not-in-report.csv"]);
+    assert!(list.is_file());
+}

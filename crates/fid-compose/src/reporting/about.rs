@@ -559,7 +559,11 @@ pub(super) fn add(
     let ResolvedReport { provenance, mut pages, warnings, .. } = report;
     let labels: BTreeMap<Uuid, String> = data.stages.iter().cloned().collect();
     // A project with one stage has nothing to tell apart.
-    let stages = (labels.len() > 1).then_some(&labels);
+    // Two stages can have the same label. Then the ID tells them apart, as in the tables by stage.
+    let same = |label: &String| data.stages.iter().filter(|(_, other)| other == label).count() > 1;
+    let apart = data.stages.iter().map(|(id, l)| (*id, if same(l) { format!("{l}\n{id}") } else { l.clone() }));
+    let apart: BTreeMap<Uuid, String> = apart.collect();
+    let stages = (apart.len() > 1).then_some(&apart);
     let mut blocks = Blocks { project, head: state.head, made: vec![] };
     for block in pages.iter_mut().flat_map(|page| &mut page.blocks) {
         by_name(&mut block.payload);

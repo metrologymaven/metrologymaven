@@ -331,3 +331,24 @@ fn a_table_without_notes_of_its_rows_stays_as_it_was() {
     let digest = fid_types::Digest::from_bytes(fid_canon::digest_bytes(&workbook(&report, false).unwrap()).0);
     assert_eq!(digest.as_str(), "sha256:a71b78fc7ae001cbabd1f3579717cc1ba71e13c4200279caa75ef62674e108ed");
 }
+
+/// What the report does not show is on a sheet with that name, not on one more numbered sheet.
+#[test]
+fn what_is_missing_is_on_a_sheet_that_says_so() {
+    let mut report = bracket();
+    let mut block = report.pages[0].blocks[0].clone();
+    block.kind = fid_report::doc::BlockKindId::new("text").unwrap();
+    let text = |t: &str| CValue::Str(t.to_owned());
+    let payload = [
+        ("schema", text("resolved_text@1")),
+        ("key", text(ResolvedReport::LEFT_OUT_KEY)),
+        ("text", text("1 mesh is not in this report: Scan.")),
+    ];
+    block.payload = CValue::Obj(payload.map(|(k, v)| (k.to_owned(), v)).into());
+    report.pages[0].blocks.push(block);
+    let book = workbook(&report, false).unwrap();
+    let names = part(&book, "xl/workbook.xml");
+    let sheets: Vec<&str> = names.split("<sheet name=\"").skip(1).map(|s| s.split_once('"').unwrap().0).collect();
+    assert_eq!(sheets, ["T01", "T02", "Not in this report", "meta"]);
+    assert!(part(&book, "xl/worksheets/sheet3.xml").contains("1 mesh is not in this report: Scan."));
+}

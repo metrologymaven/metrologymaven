@@ -96,9 +96,12 @@ struct Request<'a> {
 
 /// The files of an export, and unless it is a dry run its journal event and the step that gives them their
 /// names.
+#[derive(Default)]
 struct Written {
     files: Vec<ExportReceipt>,
     warnings: Vec<LayoutWarning>,
+    /// Only for an export of several files.
+    leftovers: Option<Vec<String>>,
     prepared: Option<(CValue, Box<dyn PreparedFile>)>,
 }
 
@@ -327,7 +330,7 @@ impl Host {
     fn write(&self, to: &Request<'_>, sink: &ExportSink<'_>, who: Principal, dry: bool) -> Result<Written, BusError> {
         let Request { report, root, name, overwrite, si } = *to;
         let setup = Setup::default();
-        let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, prepared: None };
+        let plan = |(receipt, warnings)| Written { files: vec![receipt], warnings, ..Default::default() };
         let id = self.def.id.as_str();
         if id == trimmed(pdf::EXPORT_PDF) {
             let request = pdf::PdfRequest { report, setup: &setup, root, name, overwrite };
@@ -337,7 +340,8 @@ impl Host {
             let file = pdf::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
-            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+            let prepared = Some((event, placed(file, |f| f.place().map(drop))));
+            return Ok(Written { files, warnings, prepared, leftovers: None });
         }
         if id == trimmed(html::EXPORT_HTML) {
             let request = html::HtmlRequest { report, root, name, overwrite };
@@ -347,33 +351,35 @@ impl Host {
             let file = html::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let (files, warnings) = (vec![file.receipt().clone()], file.warnings().to_vec());
             let event = file.event();
-            return Ok(Written { files, warnings, prepared: Some((event, placed(file, |f| f.place().map(drop)))) });
+            let prepared = Some((event, placed(file, |f| f.place().map(drop))));
+            return Ok(Written { files, warnings, prepared, leftovers: None });
         }
         if id == trimmed(csv::EXPORT_CSV) {
             let request = csv::CsvRequest { report, root, base: name, overwrite, si };
             let files = csv::check(&request, sink, who).map_err(|e| refused(report, e))?;
+            let leftovers = Some(csv::leftovers(&request, sink, &files).map_err(|e| refused(report, e))?);
             if dry {
-                return Ok(Written { files, warnings: vec![], prepared: None });
+                return Ok(Written { files, leftovers, ..Default::default() });
             }
             let staged = csv::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
             let event = staged.event();
             let prepared = Some((event, placed(staged, |f| f.place().map(drop))));
-            return Ok(Written { files, warnings: vec![], prepared });
+            return Ok(Written { files, leftovers, prepared, ..Default::default() });
         }
         let request = xlsx::XlsxRequest { report, root, name, overwrite, si };
         let files = vec![xlsx::check(&request, sink, who).map_err(|e| refused(report, e))?];
         if dry {
-            return Ok(Written { files, warnings: vec![], prepared: None });
+            return Ok(Written { files, ..Default::default() });
         }
         let staged = xlsx::prepare(&request, sink, who).map_err(|e| refused(report, e))?;
         let event = staged.event();
-        Ok(Written { files, warnings: vec![], prepared: Some((event, placed(staged, |f| f.place().map(drop)))) })
+        Ok(Written { files, prepared: Some((event, placed(staged, |f| f.place().map(drop)))), ..Default::default() })
     }
 
     fn result(&self, report: &ResolvedReport, written: &Written, dry_run: bool) -> Result<CValue, BusError> {
+        let (files, leftovers) = (written.files.clone(), written.leftovers.clone());
         let sheets =
-            ExportResult { report: report.digest, dry_run, files: written.files.clone(), left_out: report.left_out() }
-                .to_value();
+            ExportResult { report: report.digest, dry_run, files, left_out: report.left_out(), leftovers }.to_value();
         if matches!(self.def.id.as_str(), id if id == trimmed(csv::EXPORT_CSV) || id == trimmed(xlsx::EXPORT_SPREADSHEET))
         {
             return Ok(sheets);

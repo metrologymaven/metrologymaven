@@ -507,9 +507,12 @@ fn derived(namespace: &Uuid, value: &CValue) -> Result<Uuid, BusError> {
     Ok(uuid_v5(namespace, &bytes(value)?))
 }
 
-/// What the project calls a stage, also a removed one.
-fn label(tree: &Tree, stage: &Uuid) -> Option<String> {
-    tree.stage(stage).map(|stage| stage.label().as_untrusted_str().to_owned())
+/// What the project calls a stage, also a removed one. Two stages can have the same label: then with the ID.
+fn label(tree: &Tree, id: &Uuid) -> Option<String> {
+    let of = |id: &Uuid| tree.stage(id).map(|stage| stage.label().as_untrusted_str());
+    let label = of(id)?;
+    let same = tree.stages().iter().filter(|other| of(other) == Some(label)).count();
+    Some(if same > 1 { format!("{label}, {id}") } else { label.to_owned() })
 }
 
 fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
@@ -570,15 +573,14 @@ impl Data {
     }
 
     fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
-        let live: BTreeMap<Uuid, String> = self.stages.iter().cloned().collect();
+        let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
         let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
         // A file whose rows were all left out has a record and no result.
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcription_record") else {
                 continue;
             };
-            for digest in
-                element.slots().iter().filter(|(stage, _)| live.contains_key(stage)).filter_map(|(_, s)| s.digest)
+            for digest in element.slots().iter().filter(|(stage, _)| live.contains(stage)).filter_map(|(_, s)| s.digest)
             {
                 if let std::collections::btree_map::Entry::Vacant(new) = files.entry(digest) {
                     new.insert(self.files.len());
@@ -594,7 +596,7 @@ impl Data {
             for (stage, slot) in element.slots() {
                 let Some(digest) = slot.digest else { continue };
                 let result = fields(payload(view, &digest)?)?;
-                if !live.contains_key(stage) {
+                if !live.contains(stage) {
                     self.left_out.push(LeftOut::Removed(name(result)?, label(tree, stage)));
                     continue;
                 }
@@ -659,7 +661,7 @@ impl Data {
         &mut self,
         view: &dyn StateView,
         tree: &Tree,
-        live: &BTreeMap<Uuid, String>,
+        live: &BTreeSet<Uuid>,
     ) -> Result<Vec<(Found, usize)>, BusError> {
         let mut found = Vec::new();
         for id in tree.tree_order() {
@@ -668,19 +670,19 @@ impl Data {
             // Every element has a slot for every stage, also for those in which nobody measured it.
             let mut measured_somewhere = false;
             for (stage, slot) in element.slots() {
-                let Some(of_stage) = live.get(stage) else {
+                if !live.contains(stage) {
                     if slot.digest.is_some() {
                         measured_somewhere = true;
                         self.left_out.push(LeftOut::Removed(shown.clone(), label(tree, stage)));
                     }
                     continue;
-                };
+                }
                 if slot.state == ElementState::NotComputed {
                     continue;
                 }
                 measured_somewhere = true;
                 // A project with one stage has nothing to tell apart.
-                let at = (live.len() > 1).then(|| of_stage.clone());
+                let at = if live.len() > 1 { label(tree, stage) } else { None };
                 let digest = match (slot.state, slot.digest) {
                     (ElementState::Current, Some(digest)) => digest,
                     (ElementState::Outdated, _) => {

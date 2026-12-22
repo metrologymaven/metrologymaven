@@ -84,7 +84,7 @@ fn params(workbook: bool) -> CValue {
             obj([("type", text("string")), ("enum", strings(&["authored", "si"])), ("default", text("authored"))]),
         );
     } else {
-        fields.insert("base", name(NAME, MAX_EXPORT_NAME_BYTES - "-meta.json".len()));
+        fields.insert("base", name(NAME, MAX_EXPORT_NAME_BYTES - csv::LEFT_OUT_FILE.len()));
     }
     closed(fields, &["overwrite", "preview", "units"])
 }
@@ -96,15 +96,24 @@ fn result(workbook: bool) -> CValue {
         ("minItems", number(if workbook { 1 } else { 2 })),
         ("maxItems", number(max)),
     ]);
-    closed(
-        BTreeMap::from([
-            ("report", pattern(Digest::PATTERN)),
-            ("dry_run", obj([("type", text("boolean"))])),
-            ("files", files),
-            ("left_out", left_out()),
-        ]),
-        &[],
-    )
+    let mut fields = BTreeMap::from([
+        ("report", pattern(Digest::PATTERN)),
+        ("dry_run", obj([("type", text("boolean"))])),
+        ("files", files),
+        ("left_out", left_out()),
+    ]);
+    if !workbook {
+        let said = "Files of an earlier export with the same base, which this one does not replace. They are old: \
+                    remove them, or export with another base.";
+        let names = obj([
+            ("type", text("array")),
+            ("items", obj([("type", text("string"))])),
+            ("maxItems", number(csv::MAX_TABLES + 1)),
+            ("description", text(said)),
+        ]);
+        fields.insert("leftovers", names);
+    }
+    closed(fields, &[])
 }
 
 /// What the project has and the report does not show, in every result of an export.

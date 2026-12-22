@@ -58,7 +58,7 @@ impl LeftOut {
 
     /// Whether a value is missing, not only what it was made from.
     fn value(&self) -> bool {
-        matches!(self, Self::Outdated(..) | Self::NoValue(..) | Self::Unreadable(..))
+        matches!(self, Self::Outdated(..) | Self::NoValue(..) | Self::Unreadable(..) | Self::Removed(..))
     }
 
     /// The sentence about all things of this kind.
@@ -128,8 +128,7 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
     kinds
         .filter_map(|of| {
             let first = of.first()?;
-            let several =
-                if first.value() || matches!(first, LeftOut::Removed(..)) { "values" } else { "of this name" };
+            let several = if first.value() { "values" } else { "of this name" };
             let names = names(of.iter().map(|l| (Some(l.name()), l.stage())), of.len(), several);
             Some(first.said(&names, of.len()))
         })
@@ -172,14 +171,14 @@ mod tests {
             "2 measured values are not in this report because what they were measured from has changed since. \
              Measure them again: Height, Width (Op 20).",
             "1 distance or angle is not in this report because it has no value: Angle.",
+            "1 value is not in this report because its stage was removed: Bore (Op 30).",
         ];
         assert_eq!(lines(&all, true), values);
         let said = lines(&all, false);
-        assert_eq!(said[..2], values);
+        assert_eq!(said[..3], values);
         assert_eq!(
-            said[2..],
+            said[3..],
             [
-                "1 value is not in this report because its stage was removed: Bore (Op 30).",
                 "The positions, directions and sizes of 3 features are not in this report: Top, Hole (2 of this name).",
                 "1 point set is not in this report: Top points."
             ]

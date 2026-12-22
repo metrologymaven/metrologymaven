@@ -1,5 +1,6 @@
 //! The tables of a resolved report as CSV files (spec node `RPT.OUTPUT.SHEET.CSV`): `<base>-01.csv` and
-//! so on in the order of the report, and `<base>-meta.json` with the metadata record.
+//! so on in the order of the report, `<base>-not-in-report.csv` if there is something that the report does not show, and
+//! `<base>-meta.json` with the metadata record.
 //!
 //! UTF-8 without a byte order mark, commas, a header, and CRLF after every line. Numbers are the digits
 //! of the formatter; texts are quoted where RFC 4180 asks for it.
@@ -8,7 +9,9 @@
 //! temporary names, and [`PreparedCsv::place`] moves them to their own.
 
 use crate::meta::{ExportMeta, RendererVersion};
-use crate::sheet::cell::{is_invisible, starts_formula, tables, valid_number, Cell, SheetError, SheetTable};
+use crate::sheet::cell::{
+    is_invisible, starts_formula, tables, valid_number, Cell, SheetError, SheetTable, LEFT_OUT_TABLE,
+};
 use crate::sheet::{event, SheetExportError};
 use crate::sink::{ExportError, ExportName, ExportReceipt, ExportSink, PreparedFile};
 use fid_canon::CValue;
@@ -22,6 +25,14 @@ use std::time::Instant;
 pub const EXPORT_CSV: &str = "report.export_csv@1";
 /// Most tables of one export. Each keeps a handle of the folder open until its file is in place.
 pub const MAX_TABLES: usize = 200;
+/// What comes after the base in the name of the file that says what the report does not show. No other ending is longer.
+/// It has no number, so that the next export with the same base replaces it.
+pub const LEFT_OUT_FILE: &str = "-not-in-report.csv";
+/// What comes after the base in the name of the file of the table `n`.
+fn table_file(n: usize) -> String {
+    format!("-{n:02}.csv")
+}
+
 /// The renderer in the metadata record. The version changes whenever the same report gives other bytes.
 const RENDERER: (&str, &str) = ("csv", "1.2.0");
 
@@ -49,7 +60,10 @@ pub fn files(report: &ResolvedReport, base: &str, si: bool) -> Result<Vec<(Strin
     let mut files: Vec<(String, Vec<u8>)> = tables
         .iter()
         .enumerate()
-        .map(|(i, table)| (format!("{base}-{:02}.csv", i + 1), render(table).into_bytes()))
+        .map(|(i, table)| {
+            let ending = if table.name == LEFT_OUT_TABLE { LEFT_OUT_FILE.to_owned() } else { table_file(i + 1) };
+            (format!("{base}{ending}"), render(table).into_bytes())
+        })
         .collect();
     let meta = ExportMeta::new(report, RendererVersion::new(RENDERER.0, RENDERER.1)?);
     files.push((format!("{base}-meta.json"), meta.to_canonical_bytes()?));
@@ -139,6 +153,24 @@ pub fn check(
         .iter()
         .map(|(name, bytes)| Ok(sink.check(principal, request.root, name, bytes, request.overwrite)?))
         .collect()
+}
+
+/// The files of an earlier export with the same base that this one, whose files are `written`, does not replace. Who
+/// reads them together with the new ones reads something old.
+pub fn leftovers(
+    request: &CsvRequest<'_>,
+    sink: &ExportSink<'_>,
+    written: &[ExportReceipt],
+) -> Result<Vec<String>, SheetExportError> {
+    let of_base = |name: &str| {
+        let Some(ending) = name.strip_prefix(request.base) else { return false };
+        // No export has a file 0, and 3 is written 03 and in no other way.
+        let number = |n: &usize| table_file(*n) == ending;
+        let written = || ending.strip_prefix('-')?.strip_suffix(".csv")?.parse().ok();
+        ending == LEFT_OUT_FILE || written().filter(number).is_some_and(|n| (1..=MAX_TABLES).contains(&n))
+    };
+    let new = |name: &str| written.iter().any(|receipt| receipt.name.as_str() == name);
+    Ok(sink.existing(request.root, |name| of_base(name) && !new(name))?)
 }
 
 /// Writes all files under temporary names. Dropping the result removes them.

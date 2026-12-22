@@ -61,7 +61,12 @@ fn table_exports_are_bounded_root_writes_with_closed_receipts() {
         let accepts = |s: &str| result.evaluate_result(&parse(s.as_bytes()).unwrap(), &NoHooks).is_ok();
         assert_eq!(accepts(&single), field == "name");
         let meta = format!(r#",{{"root":"root://out","name":"bracket-meta.json","bytes":"42","sha256":"{digest}"}}]"#);
-        let response = if field == "name" { single } else { single.replacen(']', &meta, 1) };
+        let old = r#""leftovers":["bracket-03.csv"]}"#;
+        let several = single.replacen(']', &meta, 1).replace("]}", &format!("],{old}"));
+        // Only an export of several files can leave one of an earlier export.
+        assert!(!accepts(&single.replace("Scan.\"]}", &format!("Scan.\"],{old}"))));
+        assert!(!accepts(&several.replace(&format!(",{old}"), "}")));
+        let response = if field == "name" { single } else { several };
         assert!(accepts(&response));
         assert!(!accepts(&response.replace(r#""12""#, "12")));
         assert!(!accepts(&response.replace("root://out", "/tmp")));

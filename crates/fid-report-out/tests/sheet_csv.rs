@@ -4,7 +4,7 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_io_reg::{Principal, RootAccess, RootId, RootSet};
 use fid_report::bind::{ResolvedPage, ResolvedReport};
-use fid_report_out::sheet::csv::{check, files, prepare, CsvRequest, MAX_TABLES};
+use fid_report_out::sheet::csv::{check, files, leftovers, prepare, CsvRequest, MAX_TABLES};
 use fid_report_out::sheet::SheetExportError;
 use fid_report_out::{ExportError, ExportReceipt, ExportSink};
 use std::collections::BTreeSet;
@@ -443,7 +443,37 @@ fn what_is_missing_is_in_the_last_file() {
     assert_eq!(after[..tables], before[..tables]);
     assert_eq!(after.len(), before.len() + 1);
     let (name, bytes) = &after[tables];
-    assert_eq!(*name, format!("b-{:02}.csv", tables + 1));
+    assert_eq!(name, "b-not-in-report.csv");
     let expected = "Not in this report\r\n\"1 mesh is not in this report: Scan, first.\"\r\n'=1 other\r\n";
     assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+}
+
+/// Files of an earlier export that this one does not replace are named, also before anything is written. Files of
+/// other exports are not.
+#[test]
+fn files_of_an_earlier_export_are_named() {
+    let root = Root::new("leftovers");
+    let report = bracket();
+    let request = request(&report, true);
+    let old = ["bracket-03.csv", "bracket-12.csv", "bracket-not-in-report.csv"];
+    let others = [
+        "bracket-1.csv",
+        "bracket-003.csv",
+        "bracket-+3.csv",
+        "bracket-00.csv",
+        "bracket-201.csv",
+        "bracket-03.csv.txt",
+        "bracket-b-03.csv",
+        "a-03.csv",
+    ];
+    for name in ["bracket-01.csv"].iter().chain(&old).chain(&others) {
+        fs::write(root.dir.join(name), b"old").unwrap();
+    }
+    let planned = check(&request, &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(leftovers(&request, &root.sink(), &planned).unwrap(), old);
+    let staged = prepare(&request, &root.sink(), Principal::Agent).unwrap();
+    assert_eq!(leftovers(&request, &root.sink(), &staged.receipts()).unwrap(), old);
+    let placed = staged.place().unwrap();
+    assert_eq!(leftovers(&request, &root.sink(), &placed).unwrap(), old);
+    assert_eq!(fs::read(root.dir.join("bracket-not-in-report.csv")).unwrap(), b"old");
 }

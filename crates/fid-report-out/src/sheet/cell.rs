@@ -115,6 +115,9 @@ pub struct HeaderCell {
     pub unit: Option<&'static str>,
 }
 
+/// The name of the table that says what the project has and the report does not show.
+pub const LEFT_OUT_TABLE: &str = "not_in_this_report";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SheetTable {
     /// `table_01` and so on, in the order of the report.
@@ -157,7 +160,7 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         let keyed = |b: &&GeneratedBlock| matches!(&b.payload, CValue::Obj(o) if o.get("key") == Some(&CValue::Str(ResolvedReport::LEFT_OUT_KEY.to_owned())));
         let block = report.pages.iter().flat_map(|p| &p.blocks).find(keyed);
         tables.push(SheetTable {
-            name: "not_in_this_report".to_owned(),
+            name: LEFT_OUT_TABLE.to_owned(),
             block: block.map(|b| b.id.to_string()).unwrap_or_default(),
             header: vec![HeaderCell { text: SafeText::new("Not in this report"), unit: None }],
             rows: left_out.iter().map(|line| vec![Cell::Text(SafeText::new(line))]).collect(),

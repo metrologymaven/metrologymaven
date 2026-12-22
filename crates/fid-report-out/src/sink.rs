@@ -198,6 +198,20 @@ impl<'a> ExportSink<'a> {
         Ok(ExportReceipt { root, name, bytes: size, sha256: Digest::from_bytes(digest_bytes(bytes).0) })
     }
 
+    /// The files of the root whose names `wanted` picks, sorted.
+    pub(crate) fn existing(&self, root: &str, wanted: impl Fn(&str) -> bool) -> Result<Vec<String>, ExportError> {
+        let io = |e: std::io::Error| ExportError::Io { kind: kind_name(e.kind()) };
+        let folder = self.roots.export_folder(ExportRoot::parse(root)?.id()).ok_or(ExportError::RootNotFound)?;
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).map_err(io)? {
+            if let Some(name) = entry.map_err(io)?.file_name().to_str().filter(|name| wanted(name)) {
+                found.push(name.to_owned());
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
     fn target(
         &self,
         principal: Principal,
