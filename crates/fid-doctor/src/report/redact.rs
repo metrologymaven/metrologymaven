@@ -80,18 +80,54 @@ pub enum IdentityPlatform {
     Unix,
 }
 
+/// What the account record of the process says, where the session says nothing.
+#[derive(Debug, Clone, Copy)]
+pub struct Account {
+    pub user: fn() -> Option<OsString>,
+    pub home: fn() -> Option<OsString>,
+}
+
 fn unavailable(item: &'static str) -> ReportError {
     ReportError::IdentityUnavailable { item }
 }
 
 impl Identity {
-    /// Gathers the identity from the OS at call time ([`Identity::from_lookup`] over the
-    /// process environment and the OS host-name sources). Fails with
+    /// Gathers the identity from the OS at call time ([`Identity::from_session`] over the process
+    /// environment, the account record and the OS host-name sources). Fails with
     /// [`ReportError::IdentityUnavailable`] when one cannot be determined, since redaction
     /// could not then be guaranteed.
     pub fn from_os() -> Result<Identity, ReportError> {
         let platform = if cfg!(windows) { IdentityPlatform::Windows } else { IdentityPlatform::Unix };
-        Self::from_lookup(platform, |name| std::env::var_os(name), os_host_names)
+        let account = Account { user: account_user, home: account_home };
+        Self::from_session(platform, |name| std::env::var_os(name), &account, os_host_names)
+    }
+
+    /// [`Identity::from_lookup`] for a session that may state no user or home, such as a service or a
+    /// container: then those of the account record. An account without a name (a bare number, as containers
+    /// have) leaves no name to redact but the last folder of the home directory, which stands in for it.
+    pub fn from_session(
+        platform: IdentityPlatform,
+        env: impl Fn(&str) -> Option<OsString>,
+        account: &Account,
+        sys_hosts: impl FnOnce() -> Vec<String>,
+    ) -> Result<Identity, ReportError> {
+        let get = |name: &str| env(name).filter(|v| v.to_str().is_none_or(|v| !v.trim().is_empty()));
+        let (user, home) = match platform {
+            IdentityPlatform::Windows => ("USERNAME", "USERPROFILE"),
+            IdentityPlatform::Unix => ("LOGNAME", "HOME"),
+        };
+        let own_home = || get(home).or_else(|| if get("HOMEPATH").is_some() { None } else { (account.home)() });
+        let with_account = |name: &str| {
+            get(name).or_else(|| match name {
+                // Asked for only when `USER` is not there.
+                n if n == user => {
+                    (account.user)().or_else(|| Some(std::path::Path::new(&own_home()?).file_name()?.to_os_string()))
+                }
+                n if n == home => own_home(),
+                _ => None,
+            })
+        };
+        Self::from_lookup(platform, with_account, sys_hosts)
     }
 
     /// Builds the identity from an environment lookup and the host names the OS reports
@@ -210,6 +246,24 @@ fn command_host(program: &str) -> Option<String> {
         return None;
     }
     String::from_utf8(out.stdout).ok().and_then(|s| host_ok(&s))
+}
+
+/// The name of the account of this process, by its number. Windows always states it in the session.
+fn account_user() -> Option<OsString> {
+    if cfg!(windows) {
+        return None;
+    }
+    // By absolute path, not through `PATH`. It fails for a number without a name.
+    ["/usr/bin/id", "/bin/id"].into_iter().find_map(|id| {
+        let out = std::process::Command::new(id).arg("-un").output().ok().filter(|o| o.status.success())?;
+        let name = String::from_utf8(out.stdout).ok()?;
+        Some(OsString::from(name.trim())).filter(|n| !n.is_empty())
+    })
+}
+
+/// The home directory of the account; the standard library reads its record when `HOME` is not there.
+fn account_home() -> Option<OsString> {
+    std::env::home_dir().map(std::path::PathBuf::into_os_string).filter(|h| !h.is_empty())
 }
 
 /// The host names the OS reports besides the environment.

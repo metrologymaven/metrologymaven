@@ -24,7 +24,7 @@ const CARD: &str = include_str!("../cards/fit.cylinder.mz@1.0.0.toml");
 /// bit-identical; only `planted-many` (`n = 2_000`) shifts by 1 ULP in radius (`3.5e-18 m`),
 /// `<= 4.5e-15 rad` in axis, and `3.5e-18 m` closer to the planted `1e-5 m` width, with identical
 /// contacts, lower bound, and certificate.
-const OUTPUT_PIN: &str = "9bcf4ebcf31c3d0aa0b3a19d94f582da608d524fbc9913d91e96dc95e650794b";
+const OUTPUT_PIN: &str = "a50eaa924b97e6d3a7c96d7316d896b95f5e929392fdcabb1e672775ab7cacf5";
 
 struct Case {
     name: String,

@@ -439,7 +439,7 @@ impl Replayer {
         };
         let handlers = self.composition.project_handlers(&parts)?;
         let record: Arc<dyn RecordJournal> = Arc::clone(journal) as Arc<dyn RecordJournal>;
-        let activity = std::env::temp_dir().join("fid-replay-activity");
+        let activity = ActivityLog::nowhere(self.composition.manifests);
         let bus = self.composition.bus(handlers, record, None, router_for(None)?, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::clone(state) as Arc<dyn CallParts>, None)))
     }

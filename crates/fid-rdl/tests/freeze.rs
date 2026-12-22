@@ -4,8 +4,8 @@
 
 use fid_canon::CValue;
 use fid_rdl::freeze::{
-    freeze_release, is_candidate_name, replay, show_release, FreezeCtx, FreezeError, FreezeEvent, FreezeInputs,
-    FreezeJournal, FreezeParams, FrozenReleases, ShowReleaseCtx, ShowReleaseParams, Standing,
+    freeze_release, is_candidate_name, make_release, replay, show_release, FreezeCtx, FreezeError, FreezeEvent,
+    FreezeInputs, FreezeJournal, FreezeParams, FrozenReleases, ShowReleaseCtx, ShowReleaseParams, Standing,
 };
 use fid_rdl::selftest::ReleaseFiles;
 use fid_rdl::{input_path, record_path, RdlRelease, RELEASE_FILE};
@@ -79,11 +79,13 @@ fn world() -> World {
     }
 }
 
-fn params(name: &str, source_digest: &str) -> FreezeParams {
+/// `result` is what the caller expects.
+fn params(name: &str, source_digest: &str, result: &str) -> FreezeParams {
     FreezeParams {
         name: name.into(),
         from: "root:in/r".into(),
         source_digest: source_digest.into(),
+        result_digest: result.into(),
         select: "root:in/s.txt".into(),
     }
 }
@@ -104,9 +106,16 @@ impl World {
     }
 
     fn freeze(&mut self, name: &str, selection: &[u8]) -> Result<(String, u32), FreezeError> {
+        // What would come out, or the fixture's for a call that is refused before.
+        let made = Digest::parse(&self.source).ok().and_then(|d| make_release(&self.inputs(selection), name, &d).ok());
+        let result = made.map_or_else(suite_digest, |e| e.release.suite_digest().as_str().to_owned());
+        self.freeze_as(name, selection, &result)
+    }
+
+    fn freeze_as(&mut self, name: &str, selection: &[u8], result: &str) -> Result<(String, u32), FreezeError> {
         let mut journal = std::mem::take(&mut self.journal);
         let mut ctx = FreezeCtx { human: self.human, inputs: self.inputs(selection), journal: &mut journal };
-        let params = params(name, &self.source);
+        let params = params(name, &self.source, result);
         let done = freeze_release(&mut ctx, params);
         self.journal = journal;
         done.map(|r| (r.suite_digest, r.count))
@@ -237,12 +246,26 @@ fn the_directory_is_the_reviewed_one() {
     assert_eq!(e.code(), "source_differs");
     assert!(e.to_string().contains(&suite_digest()), "{e}");
     w.source = "0".repeat(71);
-    assert_eq!(w.refused("rdl-release-1.0.0", &selection()).code(), "source_digest_invalid");
+    assert_eq!(w.refused("rdl-release-1.0.0", &selection()).code(), "digest_invalid");
     let mut w = world();
     let text = String::from_utf8(read("freeze/release/release.json")).unwrap().replace(NAME, "reviewed-data");
     w.files.0.insert(RELEASE_FILE.into(), Some(text.into_bytes()));
     let e = w.refused("rdl-release-1.0.0", &selection());
     assert_eq!((e.code(), e.to_string().contains("release.json")), ("source_invalid", true), "{e}");
+}
+
+/// The selection is part of what was reviewed: with a line less another release comes out.
+#[test]
+fn the_release_is_the_reviewed_one() {
+    let mut w = world();
+    let less = selection().split(|b| *b == b'\n').skip(1).collect::<Vec<_>>().join(&b'\n');
+    for (name, ids) in [(NAME, less), ("rdl-release-1.0.0", selection())] {
+        let e = w.freeze_as(name, &ids, &suite_digest()).unwrap_err();
+        assert_eq!(e.code(), "result_differs", "{e}");
+    }
+    assert_eq!(w.freeze_as(NAME, &selection(), "sha256:").unwrap_err().code(), "digest_invalid");
+    assert!(w.journal.events.is_empty());
+    w.freeze_as(NAME, &selection(), &suite_digest()).unwrap();
 }
 
 /// More than one entry of the journal can hold is refused before any record is read.
@@ -288,7 +311,7 @@ fn a_stopped_command_and_a_journal_that_is_down_store_nothing() {
     let w = world();
     let mut journal = Journal::default();
     let inputs = FreezeInputs { cancelled: &stop, ..w.inputs(&selection()) };
-    let params = params(NAME, &suite_digest());
+    let params = params(NAME, &suite_digest(), &suite_digest());
     let mut ctx = FreezeCtx { human: true, inputs, journal: &mut journal };
     assert_eq!(freeze_release(&mut ctx, params), Err(FreezeError::Cancelled));
     assert!(journal.events.is_empty());

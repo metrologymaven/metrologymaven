@@ -213,9 +213,8 @@ fn run_all(one: &BTreeMap<&str, &str>, mut tasks: Vec<String>, repeat: u32) -> R
         let given = one.get(key).ok_or(format!("{key} is required"))?;
         std::fs::canonicalize(given).map_err(|e| format!("{key} {given}: {e}"))
     };
-    let env = |k: &str| std::env::var_os(k);
-    let settings = fid_store::settings::machine_config_dir(std::env::consts::OS, env)
-        .ok_or("this system has no folder for machine settings")?;
+    // Read as `fid` reads them: what others than an administrator can change approves nothing (D-101).
+    let settings = fid_store::settings::FileStore::machine().map_err(|e| e.to_string())?.path().to_path_buf();
     let harness = Harness::new(Setup {
         suite: path("--suite")?,
         adapter: path("--adapter")?,

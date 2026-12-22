@@ -45,6 +45,9 @@ The user-facing command that applies an outlier policy to a fit: fit, apply the 
 - **AC-2** Given the same command with `--policy ransac --seed 7`, when run twice and on x86-64, ARM64 and wasm32, then the excluded-set digest and output digest are identical.
 - **AC-3** Given `--max-iterations 1` on a case that needs more, then the stop condition is `iteration_limit` and the iteration count is 1.
 - **AC-4** (error path) Given a policy that would exclude 40 % with `max_excluded_fraction` 0.25, then the command fails with `ExcessiveExclusion` and journals nothing.
+- **AC-6** Given points for which the policy goes round between several excluded sets, then the stop condition is `cycle`, whatever `max_iterations` is, and the result is the same for every limit that lets the cycle close.
+- **AC-7** Given balls and half balls of which 20 to 40 % of the points lie elsewhere, when `--policy ransac` runs, then the fit is that of the ball, and the record names the error with which the fit of all points was refused.
+- **AC-8** Given a face with a dent that the policy leaves out, then the result and the stored value warn in words.
 - **AC-5** (replay) Given the journal entry from AC-2, when replayed in exact mode, then the outcome is `IDENTICAL`.
 
 ## Design
@@ -67,7 +70,7 @@ The user-facing command that applies an outlier policy to a fit: fit, apply the 
 
 ## Open questions
 
-- **Contaminated input (2026-12-22, after review).** The first version had to fit all points before any policy ran. On a ball with a fifth of its points elsewhere, or with one large spike, that fit is refused (`coplanar`, `insufficient_coverage`), so the command failed on the data that it is for. Now `ransac` and the gates judge the points first. For `nsigma` and `robust_scale` a refused first fit is repeated with `planarity_ratio_min` 1 and `min_coverage` 0, only to have residuals; the final fit has the thresholds of the call. The record then has no fit before the exclusion and names the error (`KRN.OUT.DISC`).
+- **Contaminated input (2026-12-22, after review).** The first version had to fit all points before any policy ran. On a ball with a fifth of its points elsewhere, or with one large spike, that fit is refused (`coplanar`, `insufficient_coverage`), so the command failed on the data that it is for. Now `ransac` and the gates judge the points first. For `nsigma` and `robust_scale` a refused first fit is repeated with `planarity_ratio_min` 1 and `min_coverage` 0, only to have residuals; the final fit has the thresholds of the call. That helps against a few points that stand out by less than the size of the part. One point 0.1 m from a ball of 10 mm is still refused, and the error points to `ransac`. The record then has no fit before the exclusion and names the error (`KRN.OUT.DISC`).
 - **Rounding.** Residuals within 64 epsilon of the largest coordinate are never excluded: between exact points the scale is one of rounding errors. The limit is [unverified].
 - **Gate policies** run in `fid-filter`. The command does not offer them until a point set can have distances to nominal.
 - The fit-algorithm lookup by ID is done by the command layer, which passes a `&dyn Fit`; confirm with `KRN.MAN` when the call interface is built.

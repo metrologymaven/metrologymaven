@@ -1007,3 +1007,22 @@ fn array_documents_are_checked_at_the_import_root() {
     }
     assert!(open_json_input(&roots, tree.p("imports/sub/good.json").to_str().unwrap()).is_err());
 }
+
+/// If the machine settings are not used, every handle is refused with the reason, not as if only this
+/// folder were missing (D-101).
+#[test]
+fn refused_machine_settings_are_the_reason_of_each_refusal() {
+    use fid_bus::policy::fs::open_json_input;
+    let why = "/etc/fiducial/settings.json is not used: users who are not administrators can change it.";
+    let roots = Roots::refused(why);
+    assert!(roots.is_empty() && roots.refusal() == Some(why));
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let resolved = resolve(&agent, &read_def(), "source", "root:imports/part.stl", &roots).map(|_| ());
+    let opened = open_json_input(&roots, "root:imports/a.json").map(|_| ());
+    for refused in [resolved, opened] {
+        let e = refused.unwrap_err();
+        assert_eq!((e.code(), e.reason()), (Code::Policy, "bad_root"));
+        assert!(e.detail().as_untrusted_str().contains(why), "{e:?}");
+    }
+}

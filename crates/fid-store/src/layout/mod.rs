@@ -573,7 +573,7 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
             handle.release();
             return Err(StoreError::LockFileInvalid);
         };
-        if prev.host != me.host {
+        if !same_host(&prev.host, &me.host) {
             handle.release();
             return Err(StoreError::Locked(Some(prev)));
         }
@@ -583,14 +583,25 @@ fn acquire(dir: &sys::Dir) -> Result<Locked, StoreError> {
     Ok(Locked { handle: Some(handle), dir: dir.try_clone()?, info: me, warnings })
 }
 
-/// This machine's host name as recorded in lock files.
+/// Recorded when the system gives no name.
+const UNKNOWN_HOST: &str = "unknown-host";
+
+/// This machine's host name as recorded in lock files. It comes from the system, never from a variable
+/// of the process.
 pub fn host_name() -> String {
     let h: String = sys::host_name().chars().filter(|c| !c.is_control()).take(255).collect();
     if h.is_empty() {
-        "unknown-host".to_string()
+        UNKNOWN_HOST.to_string()
     } else {
         h
     }
+}
+
+/// Whether a lock record names this computer. Two computers without a name are not the same one, so
+/// their locks are never taken over; `(none)` is what Linux says when no name was set.
+fn same_host(recorded: &str, here: &str) -> bool {
+    let known = |h: &str| !h.trim().is_empty() && h != UNKNOWN_HOST && h != "(none)";
+    known(here) && recorded == here
 }
 
 fn unix_now() -> u64 {
@@ -838,4 +849,20 @@ pub fn parse_storage_writers(text: &str) -> Result<Vec<String>, String> {
         allowed = Some(names);
     }
     allowed.ok_or_else(|| "missing [storage_writers] allowed".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computers_without_a_name_are_never_the_same_one() {
+        assert!(same_host("bench-3", "bench-3"));
+        assert!(!same_host("bench-4", "bench-3"));
+        for none in ["", " ", UNKNOWN_HOST, "(none)"] {
+            assert!(!same_host(none, none), "{none:?}");
+            assert!(!same_host(none, "bench-3"), "{none:?}");
+            assert!(!same_host("bench-3", none), "{none:?}");
+        }
+    }
 }

@@ -186,6 +186,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let args = params.value();
+        self.roots.check_usable_for(args)?;
         let mut events = Vec::new();
         let root = || self.project.as_deref().ok_or_else(|| bad("no project"));
         let result = match self.command.as_str() {

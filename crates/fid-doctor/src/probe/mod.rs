@@ -47,9 +47,13 @@ pub enum UnknownReason {
     Unsupported,
     NoDisplay,
     NotBuilt,
+    /// The install holds no usable support matrix. Only a tier is ever unknown for this reason,
+    /// never a probed item (PLAT.DOCTOR.CMD REQ-008).
+    NoMatrix,
 }
 
 impl UnknownReason {
+    /// The reasons of a probed item.
     pub const ALL: [UnknownReason; 5] = [
         UnknownReason::Error,
         UnknownReason::Timeout,
@@ -65,9 +69,11 @@ impl UnknownReason {
             UnknownReason::Unsupported => "unsupported",
             UnknownReason::NoDisplay => "no_display",
             UnknownReason::NotBuilt => "not_built",
+            UnknownReason::NoMatrix => "no_matrix",
         }
     }
 
+    /// Reads the reason of a probed item.
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|r| r.as_str() == s)
     }

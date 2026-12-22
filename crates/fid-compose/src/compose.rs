@@ -466,11 +466,11 @@ impl Composition {
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
         router: Arc<SessionRouter>,
-        activity: PathBuf,
+        activity: ActivityLog,
     ) -> Result<Bus, BusError> {
         // Recording is never switched on by this composition, so the Activity Log writes
         // nothing and its folder is never created.
-        let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
+        let activity = Arc::new(activity);
         let mut bus = Bus::new(BusParts {
             table: Arc::clone(&self.table),
             handlers,
@@ -491,7 +491,8 @@ impl Composition {
     /// The bus of a process with no project open (REQ-005, REQ-006): free handlers and
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
-        let activity = std::env::temp_dir().join("fid-no-project-activity");
+        // Never a folder of its own: one in the shared temporary folder can be made first by another user.
+        let activity = ActivityLog::nowhere(self.manifests);
         let router = router_for(None)?;
         let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, router, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
@@ -605,7 +606,9 @@ impl Composition {
         let replayer = replay::Replayer { composition: self.clone(), past, parts: parts.clone() };
         parts.replay = Some(Arc::new(replayer));
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, router, root.join("tmp").join("activity"))?;
+        let activity =
+            ActivityLog::new(root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
+        let mut bus = self.bus(handlers, record, table, router, activity)?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
             displays: self.free.displays.clone(),

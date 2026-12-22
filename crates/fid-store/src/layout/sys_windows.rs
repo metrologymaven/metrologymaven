@@ -259,6 +259,9 @@ pub(super) fn file_id(f: &File) -> io::Result<super::FolderId> {
     Ok(super::FolderId::from_parts(i.volume_serial_number(), i.file_index()))
 }
 
+/// The computer's own name, from the system. Empty if the system does not give it.
 pub(super) fn host_name() -> String {
-    std::env::var("COMPUTERNAME").unwrap_or_default()
+    use winapi_util::sysinfo::{get_computer_name, ComputerNameKind};
+    get_computer_name(ComputerNameKind::PhysicalDnsHostname)
+        .map_or_else(|_| String::new(), |n| n.to_string_lossy().into_owned())
 }

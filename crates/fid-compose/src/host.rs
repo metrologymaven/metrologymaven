@@ -39,7 +39,7 @@ use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeCloc
 use fid_bus::error::{
     BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason, ValidationReason,
 };
-use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
+use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES, ROOTS_KEY};
 use fid_bus::port::{channel_kind, to_api_error, LocalBus, LocalPort, SessionHost};
 use fid_bus::principal::{
     Channel, ChannelKind, ClientId, HumanPresence, Identity, OsUser, Principal, PrincipalId, SessionId, SessionKey,
@@ -48,7 +48,7 @@ use fid_bus::principal::{
 use fid_bus::route::{next_agent_branch_number, reduce_client_name};
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
-use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
+use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
@@ -241,19 +241,34 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
     }
 }
 
-/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). An
-/// unreadable setting gives no roots, so every handle is refused (fail closed).
+/// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`). A setting that
+/// is not valid, or a file that somebody else than an administrator can change
+/// ([`FileStore::machine`]), gives no roots: every handle is refused, with that reason (D-101).
 pub fn roots_from_settings() -> Roots {
+    read_roots().unwrap_or_else(|why| Roots::refused(&why))
+}
+
+/// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
+/// who can approve a folder, or why the machine settings are not used, if there is none.
+pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle)
+        .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
+}
+
+fn read_roots() -> Result<Roots, String> {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
-        return Roots::default();
-    };
-    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
-        return Roots::default();
-    };
-    Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
-        .map_or_else(|_| Roots::default(), |(r, _)| r)
+    let machine = FileStore::machine().map_err(|e| e.to_string())?;
+    // The user settings cannot approve a folder; without a folder of their own they count as empty.
+    let user = FileStore::new(Scope::User, user_config_dir(os, env).unwrap_or_default()).map_err(|e| e.to_string())?;
+    let file = machine.path().display();
+    let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
+        .map_err(|e| format!("{file} is not used: {e}"))?;
+    match warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(ROOTS_KEY)) {
+        Some(w) => Err(format!("{file} is not used: {w}")),
+        None => Ok(roots),
+    }
 }
 
 // ------------------------------------------------------------------ handles

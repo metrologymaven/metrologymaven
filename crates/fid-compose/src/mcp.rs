@@ -18,9 +18,7 @@ use fid_mcp::modes::{headless, stoppable, Access, EmbeddedSurface, ModeFailure, 
 use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
 use fid_mcp::watch::ClientWatch;
-use fid_store::settings::{
-    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingsRegistry, Sources,
-};
+use fid_store::settings::{resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingsRegistry, Sources};
 use fid_store::OpenMode;
 use std::io::Write;
 use std::path::PathBuf;
@@ -201,10 +199,11 @@ pub fn app_closed_action(sources: &Sources<'_>) -> AppClosedAction {
 fn configured_action() -> AppClosedAction {
     let env = |k: &str| std::env::var_os(k);
     let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
+    let Some(user) = user_config_dir(os, env) else {
         return AppClosedAction::Refuse;
     };
-    match (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) {
+    // Machine settings that others than an administrator can change say nothing (D-101), so they refuse.
+    match (FileStore::new(Scope::User, user), FileStore::machine()) {
         (Ok(user), Ok(machine)) => app_closed_action(&Sources { project: None, user: &user, machine: &machine }),
         _ => AppClosedAction::Refuse,
     }

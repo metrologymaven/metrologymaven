@@ -1,0 +1,1 @@
+{"command":"sim.give_answer@1","params":{"answer":{"r_z":0.5,"t_x":0.25}},"read":{"values":{"r_z":{"path":["answer","r_z"],"unit":"rad"},"t_x":{"path":["answer","t_x"],"unit":"m"}}},"schema":"ors-call/v1"}

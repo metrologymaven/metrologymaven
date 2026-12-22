@@ -298,5 +298,9 @@ fixtures/pkg/content/redacted/** -text
 fixtures/agent/redteam/verdict/** -text
 # AUTO.MCP.SESS transcripts of revision 2026-07-28: compared byte for byte by make_modern.py --check.
 fixtures/mcp/modern*.jsonl -text
+
+# ECO.REL.PKG notice fixtures: line ends are part of the case.
+fixtures/rel/notices/crates/** -text
+
 # Candidates of reference data (UNC.RDL.FREEZE): every file is digested byte for byte.
 data/rdl/** -text

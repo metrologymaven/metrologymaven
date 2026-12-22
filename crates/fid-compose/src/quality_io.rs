@@ -54,6 +54,7 @@ impl Handler for Read {
         p: &ValidParams,
         ctx: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
+        self.roots.check_usable_for(p.value())?;
         let roots = root_set(&self.roots)?;
         let result = fid_io_score::score::run_checked(&Formats, &roots, who(ctx), p.value(), |k, path| {
             file(&self.roots, ctx, &self.def, k, path).map(|_| ()).map_err(|_| "access_denied")

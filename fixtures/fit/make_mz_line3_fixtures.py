@@ -48,7 +48,7 @@ def scale3(s, v):
 
 def canon_dir3(d):
     dx, dy, dz = float(d[0]), float(d[1]), float(d[2])
-    if dx < 0.0 or (dx == 0.0 and dy < 0.0) or (dx == 0.0 and dy == 0.0 and dz < 0.0):
+    if next(x for x in (dz, dy, dx) if abs(x) >= 0.4375) < 0.0:
         return (-dx, -dy, -dz)
     return (dx, dy, dz)
 

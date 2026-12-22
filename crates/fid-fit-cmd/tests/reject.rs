@@ -306,11 +306,51 @@ fn a_changed_value_is_refused() {
         (&["policy", "more"], n(1.0)),
         (&["status"], s("zero_scale")),
         (&["stop"], s("iteration_limit")),
+        (&["warning"], CValue::Null),
+        (&["warning"], s("all is well")),
         (&["more"], n(1.0)),
     ] {
         let path = [&["rejection"], path].concat();
         assert!(forged(&path, x).is_err(), "{path:?}");
     }
+}
+
+/// `optimum` cannot say more than the other members, and a value from before it was there stays readable.
+#[test]
+fn the_words_follow_the_value() {
+    let state = state(&tube());
+    let body = run(&state, &[&call("fit.cylinder.ls", "robust_scale")[..], &[("k", n(5.0))]].concat()).unwrap();
+    assert_eq!(at(&body, &["value", "optimum"]), s("not proven to be the best one"));
+    let with = |value: CValue| set(&set(&body, &["digest"], s(&digest(&value))), &["value"], value);
+    let better = set(&at(&body, &["value"]), &["optimum"], s("proven to be the best one"));
+    assert!(value_of(&with(better)).is_err());
+    let CValue::Obj(mut old) = at(&body, &["value"]) else { panic!() };
+    old.remove("optimum");
+    let Some(CValue::Obj(r)) = old.get_mut("rejection") else { panic!() };
+    r.remove("warning");
+    value_of(&with(CValue::Obj(old))).unwrap();
+}
+
+/// One point far away: a policy on residuals has no fit to judge by, and its refusal names the one that
+/// needs none.
+#[test]
+fn a_far_point_is_a_case_for_ransac() {
+    let mut points: Vec<[f64; 3]> = (0..200)
+        .map(|i| {
+            let k = f64::from(i);
+            let (z, a) = (2.0 * (k * 0.414_213_56).fract() - 1.0, k * 2.399_963);
+            let w = (1.0 - z * z).sqrt();
+            [0.01 * w * a.cos(), 0.01 * w * a.sin(), 0.01 * z]
+        })
+        .collect();
+    points[17] = [0.1, 0.0, 0.0];
+    let state = state(&points);
+    let e = run(&state, &[&call("fit.sphere.ls", "robust_scale")[..], &[("k", n(5.0))]].concat()).unwrap_err();
+    let detail = e.detail().as_untrusted_str();
+    assert!(e.reason() == "false" && detail.contains("the policy ransac needs none"), "{detail}");
+    let ransac = [("iterations", n(50.0)), ("min_inliers", n(150.0)), ("threshold_m", n(1e-6)), ("seed", n(1.0))];
+    let body = run(&state, &[&call("fit.sphere.ls", "ransac")[..], &ransac].concat()).unwrap();
+    assert_eq!(at(&body, &["value", "rejection", "excluded"]), CValue::Arr(vec![n(17.0)]));
 }
 
 #[test]

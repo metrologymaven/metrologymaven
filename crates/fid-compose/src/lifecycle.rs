@@ -37,6 +37,7 @@ use fid_project::SystemSource;
 use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
 use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
+use fid_store::settings::machine_config_dir;
 use fid_store::Store;
 use std::fmt;
 use std::fs::TryLockError;
@@ -171,12 +172,12 @@ fn event(name: &str, body: CValue) -> Result<Event, BusError> {
 }
 
 /// A refusal because no folder is approved yet says who can approve one, and where: without that a
-/// first project cannot be made. Every other error stays as it is.
+/// first project cannot be made. Every other error stays as it is; if the machine settings are not used,
+/// it already says why ([`Roots::refused`]).
 pub(crate) fn with_first_root_hint(e: BusError, roots: &Roots) -> BusError {
     match e {
-        BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() => {
-            let os = std::env::consts::OS;
-            let file = fid_store::settings::machine_config_dir(os, |k| std::env::var_os(k));
+        BusError::Policy(PolicyReason::BadRoot, _) if roots.is_empty() && roots.refusal().is_none() => {
+            let file = machine_config_dir();
             let file = file.map_or_else(|| "the machine settings file".to_owned(), |p| p.display().to_string());
             BusError::Policy(
                 PolicyReason::BadRoot,
