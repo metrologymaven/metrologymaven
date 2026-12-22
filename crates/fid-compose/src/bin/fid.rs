@@ -143,9 +143,7 @@ struct CliInputs;
 
 impl HandleReader for CliInputs {
     fn open_array(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
-        let file = fid_bus::policy::fs::open_json_input(&fid_compose::roots_from_settings(), handle)
-            .map_err(|_| "the approved JSON input could not be opened".to_owned())?;
-        Ok(Box::new(file))
+        Ok(Box::new(fid_compose::open_json_input(handle)?))
     }
     fn open(&mut self, handle: &str) -> Result<Box<dyn Read + '_>, String> {
         if handle == "root:builtins/cmap-5bin.json" {

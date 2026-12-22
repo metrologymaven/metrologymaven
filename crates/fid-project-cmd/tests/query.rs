@@ -305,6 +305,7 @@ fn ac2_bench_list_100k() {
     assert_eq!(total, 100_000);
     assert_eq!(pages, 20);
     let limit_ms: u128 = if cfg!(debug_assertions) { 5_000 } else { 500 };
+    println!("bench_list_100k took {} ms (budget < {limit_ms} ms)", elapsed.as_millis());
     assert!(elapsed.as_millis() < limit_ms, "bench_list_100k took {} ms (budget < {limit_ms} ms)", elapsed.as_millis());
 }
 
