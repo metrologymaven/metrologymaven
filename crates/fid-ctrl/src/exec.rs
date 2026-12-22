@@ -245,7 +245,18 @@ impl Worker {
         Worker { tracker, projection, calls: BTreeMap::new(), kept: VecDeque::new(), ids: SystemKeySource::new() }
     }
 
+    /// Serves until the connection ends, and then cancels what still runs. Nobody is left to do it, and a
+    /// cancellation that the client sent as its last word may not have been read.
     fn run(mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool) {
+        self.serve(requests, closed);
+        // A call that the bus has only just accepted can be cancelled by its job.
+        self.tracker.pump(&mut ());
+        for id in self.calls.values().filter_map(|c| c.id) {
+            let _ = self.tracker.request_cancel(id);
+        }
+    }
+
+    fn serve(&mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool) {
         loop {
             let running = self.calls.values().any(|c| c.id.is_some());
             let next = if running {

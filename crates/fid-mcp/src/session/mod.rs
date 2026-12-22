@@ -1221,7 +1221,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
 
     /// Runs the interactive stdio session loop using a dedicated bounded reader thread so
     /// asynchronous `notifications/progress` messages are emitted every `poll_interval` while
-    /// stdin is idle, with zero idle CPU burn when no long-running jobs are active. Always cancels
+    /// stdin is idle, and without polling when nothing runs and no [`ClientWatch`] is set. Always cancels
     /// any remaining active jobs before returning (on EOF, transport disconnect, reader error, or
     /// stdout `BrokenPipe`).
     pub fn serve_stdio_live<R: Read + Send + 'static, W: Write>(

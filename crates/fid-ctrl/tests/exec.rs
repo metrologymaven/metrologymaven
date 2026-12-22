@@ -295,6 +295,29 @@ fn ac5_a_long_command_is_accepted_first_and_can_be_cancelled() {
     assert_eq!(end(&mut t, id).outcome, Outcome::Cancelled);
 }
 
+/// REQ-AUTO.CTRL.EXEC-009: a client that is gone cannot cancel, so the app does, and only once if the client had
+/// asked for it with its last word.
+#[test]
+fn a_job_does_not_outlive_its_connection() {
+    for asked in [false, true] {
+        let app = app(if asked { "left-asked" } else { "left" });
+        let mut t = app.track();
+        let id = t.submit(cmd("sim.run_program@1"), obj(&[]), T).unwrap();
+        until(&mut t, id, |s| matches!(s, State::Accepted { .. }));
+        if asked {
+            t.request_cancel(id).unwrap();
+        }
+        drop(t);
+        let start = Instant::now();
+        while app.sent().len() < 2 {
+            assert!(start.elapsed() < T, "{:?}", app.sent());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        app.server.stop().unwrap();
+        assert_eq!(app.sent.lock().unwrap().iter().filter(|s| s.0 == Purpose::Cancel).count(), 1);
+    }
+}
+
 #[test]
 fn ac6_the_job_of_another_session_is_out_of_reach() {
     let app = app("ac6");

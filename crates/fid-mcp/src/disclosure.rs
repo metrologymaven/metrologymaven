@@ -489,20 +489,20 @@ pub fn search_tools_counted(
     let slice = matched.get(offset..end).unwrap_or(&[]);
     let items: Vec<ToolSummary> = slice
         .iter()
-        .map(|(_, entry)| ToolSummary {
-            tool: entry.tool.name.clone(),
-            command: entry.tool.command.clone(),
-            title: entry.projection.help.title.clone(),
-            side_effect: entry.projection.side_effect,
-            enabled: enabled_tools.is_some_and(|set| set.contains(&entry.tool.name)),
+        .map(|(_, entry)| {
+            let texts = [entry.tool.name.as_str(), entry.tool.command.as_str(), entry.projection.help.title.as_str()];
+            work.copied_bytes = texts.iter().fold(work.copied_bytes, |n, t| n.saturating_add(t.len()));
+            ToolSummary {
+                tool: entry.tool.name.clone(),
+                command: entry.tool.command.clone(),
+                title: entry.projection.help.title.clone(),
+                side_effect: entry.projection.side_effect,
+                enabled: enabled_tools.is_some_and(|set| set.contains(&entry.tool.name)),
+            }
         })
         .collect();
 
     work.listed = items.len();
-    work.copied_bytes = items
-        .iter()
-        .map(|i| i.tool.len().saturating_add(i.command.as_str().len()).saturating_add(i.title.len()))
-        .fold(0, usize::saturating_add);
 
     let next = if end < matched.len() {
         work.folded = work.folded.saturating_add(matched.len());
