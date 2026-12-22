@@ -33,7 +33,8 @@ fn small(crs: Option<&str>) -> Vec<u8> {
 }
 
 /// The same points with a record about the coordinate system and the class flags of each point.
-fn made(crs: Option<Vlr>, class_flags: Vec<u8>) -> Vec<u8> {
+fn made(crs: impl IntoIterator<Item = Vlr>, class_flags: Vec<u8>) -> Vec<u8> {
+    let crs: Vec<Vlr> = crs.into_iter().collect();
     let steps = steps();
     let format = PointFormat::new(0).unwrap();
     let mut h = LasHeader::new(2, format, 0);
@@ -58,7 +59,7 @@ fn made(crs: Option<Vlr>, class_flags: Vec<u8>) -> Vec<u8> {
         ..AttributeColumns::default()
     };
     let axis = |k: usize| steps.iter().map(|p| p[k]).collect::<Vec<_>>();
-    let mut w = LasWriter::new(Vec::new(), &h, crs.as_slice(), &[], &[]).unwrap();
+    let mut w = LasWriter::new(Vec::new(), &h, &crs, &[], &[]).unwrap();
     w.write_batch(&RawPointBatch { format, xi: axis(0), yi: axis(1), zi: axis(2), attrs }).unwrap();
     w.finish().unwrap()
 }
@@ -233,6 +234,40 @@ fn a_file_with_two_units_is_refused_whatever_the_caller_says() {
         }
     }
     assert!(bench.blobs.blobs.is_empty());
+}
+
+/// Two records about the coordinates that contradict each other: only the user knows which is right.
+#[test]
+fn a_file_that_contradicts_itself_needs_the_unit() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("two-records", &[&command]);
+    let text = |t: String| Vlr::new(USER_LASF_PROJECTION, WKT_CRS, b"wkt", t.into_bytes()).unwrap();
+    let records = [text(wkt(METRE, METRE)), keys(&[[3076, 9001], [4099, 9002]])];
+    bench.put("two.las", &made(records, vec![0; N]));
+    let mut p = params("two.las");
+    let e = bench.prepare(&command, &p).unwrap_err();
+    assert!(e.code() == "unit_required" && e.to_string().contains("m across and ft up"), "{e}");
+    p.unit = Some(LengthUnit::Mm);
+    assert_eq!(bench.prepare(&command, &p).unwrap_err().code(), "unit_conflict");
+    assert!(bench.blobs.blobs.is_empty());
+    p.unit = Some(LengthUnit::Ft);
+    let plan = bench.prepare(&command, &p).unwrap();
+    assert!(report(&plan).contains("units_contradict"), "{}", report(&plan));
+    let wanted = f64::from(steps()[0][2]) * 0.001 * 0.3048;
+    assert!((points(&read(&bench, &plan).1)[0][2] - wanted).abs() < 1e-12);
+}
+
+/// The other half of the units: a system for the heights, and nothing about their unit.
+#[test]
+fn heights_without_a_unit_are_reported() {
+    let command = import_command().unwrap();
+    let mut bench = Bench::new("heights", &[&command]);
+    bench.put("bare.las", &small(Some(&wkt(r#"VERT_DATUM["d",2005]"#, METRE))));
+    let plan = bench.prepare(&command, &params("bare.las")).unwrap();
+    assert!(report(&plan).contains("vertical_unit_assumed"), "{}", report(&plan));
+    bench.put("full.las", &small(Some(&wkt(METRE, METRE))));
+    let plan = bench.prepare(&command, &params("full.las")).unwrap();
+    assert!(!report(&plan).contains("vertical_unit_assumed"), "{}", report(&plan));
 }
 
 #[test]

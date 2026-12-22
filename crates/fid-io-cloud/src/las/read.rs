@@ -74,6 +74,17 @@ fn unit(said: Declared, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder
             let help = "the file has more than one length unit, and an import has one. Convert it to one unit first";
             return refuse("units_mixed", format!("{help}: {text}"));
         }
+        (Declared::Contradictory(text, _), None) => {
+            return refuse("unit_required", format!("give the unit. The file contradicts itself: {text}"));
+        }
+        (Declared::Contradictory(text, units), Some(given)) => {
+            // One of the two is right, not a third.
+            if !units.iter().any(|u| u.is_none_or(|u| u == FileUnit::Known(given))) {
+                return Err(IoError::UnitConflict);
+            }
+            report.warn(&code("units_contradict")?, None, &UntrustedText::new(&text));
+            return Ok(FileUnit::Known(given));
+        }
         (Declared::Unsupported(text), _) => {
             return refuse("unit_unsupported", format!("convert the file to a common unit first: it is in {text}"));
         }

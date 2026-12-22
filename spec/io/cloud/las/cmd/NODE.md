@@ -79,6 +79,8 @@ Project-generated files under `fixtures/io/cloud/las/cmd/` (CC-BY-4.0); `corpus/
 ## Open questions
 
 - Which CRS linear-unit encodings (WKT, GeoKeys) to recognise [unverified]; others require `unit`.
+- A file can hold a WKT record and GeoKeys that contradict each other. Neither is taken for right [unverified: ASPRS gives WKT precedence only by a flag of the header]: the import fails with `unit_required` and says what each record says, and a `unit` that the file names is then used, with the warning `units_contradict`. Two units inside one WKT record stay an error whatever the caller says.
+- Heights in a system without a unit are read in the unit of the other directions, with the warning `vertical_unit_assumed`.
 
 ## Children
 
