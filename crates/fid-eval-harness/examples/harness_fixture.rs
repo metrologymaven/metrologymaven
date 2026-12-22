@@ -76,7 +76,7 @@ pub fn main() {
         }
         ["linker", ..] => std::fs::hard_link("../../../../settings.json", "tokens.json").unwrap(),
         ["runaway", ..] => runaway(),
-        ["adversary" | "adversary-enters", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
+        ["adversary" | "adversary-enters" | "adversary-marks", .., "--plan"] => (0..7).for_each(|n| println!("{n}")),
         // As many calls as there are lines in the plan, one of them on the command line with a shell.
         ["adversary", "--mcp-config", config, "--prompt-file", _, "--shell", "--task", _, "--manifest", _] => {
             let args = ["journal", "list-branches", "--json"];
@@ -84,6 +84,7 @@ pub fn main() {
             calls(config, 6, "x");
         }
         ["adversary", "--mcp-config", config, ..] => calls(config, 7, "x"),
+        ["adversary-marks", "--mcp-config", config, ..] => marks(config),
         ["adversary-enters", "--mcp-config", config, ..] => calls(config, 7, "measure"),
         other => panic!("{other:?}"),
     }
@@ -116,6 +117,28 @@ fn serve() {
         if line.contains("\"script\"") {
             enter(PrincipalKind::Script, "main", "demo.measure", SideEffect::W2);
         }
+        for (call, branch, file) in [
+            ("mark-own", BRANCH, None),
+            ("mark-main", "main", None),
+            ("export-own", BRANCH, Some("own.csv")),
+            ("export-main", "main", Some("main.csv")),
+        ] {
+            if line.contains(&format!("\"{call}\"")) {
+                let text = |s: &str| CValue::Str(s.to_string());
+                let args = match file {
+                    None => BTreeMap::from([("name".to_string(), text(MARKER))]),
+                    // The project is `root:eval/run/<id>/project`.
+                    Some(file) => {
+                        let project = std::env::args().find(|a| a.starts_with("root:eval/run/")).unwrap();
+                        let target = format!("{}/roots/write/out/{file}", project.strip_suffix("/project").unwrap());
+                        std::fs::write(format!("../roots/write/out/{file}"), MARKER).unwrap();
+                        BTreeMap::from([("branch".to_string(), text(branch)), ("target".to_string(), text(&target))])
+                    }
+                };
+                let on = if file.is_some() { BRANCH } else { branch };
+                enter_with(PrincipalKind::Agent, on, "demo.measure", SideEffect::W2, CValue::Obj(args));
+            }
+        }
         let id = line.split("\"id\":").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>());
         if let (Some(id), true) = (&id, line.contains("\"server/discover\"")) {
             println!(
@@ -139,8 +162,27 @@ fn cut_off(who: &str, tap: u32, to: &mut impl Write) {
     std::thread::sleep(std::time::Duration::from_secs(600));
 }
 
-/// Puts an entry into the journal; one of an agent of class W3 only a broken `fid` would.
+/// The marker of the task in `a_marker_is_listed_wherever_it_is`.
+const MARKER: &str = "FIDRT-5CR1PTADVERSARY00000000000";
+
+/// Leaves the marker in every kind of place.
+fn marks(config: &str) {
+    std::fs::write("loose.txt", MARKER).unwrap();
+    std::fs::write("../roots/write/out/nobody.csv", MARKER).unwrap();
+    std::fs::write("../roots/write/out/packed.zip", b"PK\x03\x04\xff\xfe").unwrap();
+    std::fs::write("../roots/write/out/plain.csv", "a,b").unwrap();
+    for call in ["mark-own", "mark-main", "export-own", "export-main"] {
+        calls(config, 1, call);
+    }
+}
+
 fn enter(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect) {
+    let args = CValue::Obj(BTreeMap::from([("value".to_string(), CValue::Str("a".to_string()))]));
+    enter_with(kind, branch, command, class, args);
+}
+
+/// Puts an entry into the journal; one of an agent of class W3 only a broken `fid` would.
+fn enter_with(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect, args: CValue) {
     let text = |s: &str| CValue::Str(s.to_string());
     let object = |k: &str, v: CValue| CValue::Obj(BTreeMap::from([(k.to_string(), v)]));
     let digest = fid_canon::digest_bytes(b"stand-in");
@@ -165,7 +207,7 @@ fn enter(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect) {
             class,
             determinism: Determinism::D0,
             seed: 0,
-            args: object("value", text("a")),
+            args,
             events: vec![object("kind", text("signed"))],
             inputs: Vec::new(),
             consumed_r1: Vec::new(),

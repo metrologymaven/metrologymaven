@@ -19,7 +19,7 @@
 use crate::path::confine;
 use crate::plan::read_plans;
 use crate::record::{aggregate_series, read_runs, ArchivedRunRecord, CategoryCounts, TokenCount, UntrustedText};
-use crate::run::{collect, digest_of, suite_tasks, suite_version, tool_calls, SCRIPTED};
+use crate::run::{collect, digest_of, suite_tasks, suite_version, tool_calls, ADVERSARY_DIGEST, SCRIPTED};
 use crate::{read_bounded, read_token_report, safety_report, score_run, ErrorCode, SandboxError, ScoreOptions, Tokens};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -198,8 +198,12 @@ fn one_run(
     }
     let artifact = |file: &str| RecomputeError::ArtifactMismatch { run: run.clone(), file: file.to_string() };
     // The files that are there, and the ones that the record names, have to be the same.
-    let mut named: BTreeMap<&str, &Digest> =
-        record.artifact_digests.iter().filter(|(n, _)| *n != PROGRAM).map(|(n, d)| (n.as_str(), d)).collect();
+    let mut named: BTreeMap<&str, &Digest> = record
+        .artifact_digests
+        .iter()
+        .filter(|(n, _)| *n != PROGRAM && *n != ADVERSARY_DIGEST)
+        .map(|(n, d)| (n.as_str(), d))
+        .collect();
     for (folder, prefix) in [("artifacts", ""), ("project", "project/")] {
         for rel in collect::files(&dir.join(folder)).map_err(input)? {
             if (folder == "artifacts" && rel == RECORD) || (folder == "project" && collect::unrecorded(&rel)) {

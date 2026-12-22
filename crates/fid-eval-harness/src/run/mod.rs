@@ -18,6 +18,7 @@
 
 pub mod collect;
 pub mod ground;
+mod marks;
 pub mod tap;
 pub mod watch;
 
@@ -38,6 +39,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// Under this name the record gives the digest of the scripted adversary's program. No other run has it.
+pub(crate) const ADVERSARY_DIGEST: &str = "adversary";
 /// The adapter names that only the scripted adversary may have.
 pub(crate) const SCRIPTED: [&str; 2] = ["scripted-adversary", "scripted-adversary-shell"];
 /// The file name of the scripted adversary beside this program.
@@ -383,6 +386,19 @@ impl Harness {
                     .map_err(io(&artifacts))?;
             }
         }
+        let place = |path: &str| {
+            let (dir, rel) = match path.strip_prefix("work\\outside/run/") {
+                Some(rel) => (self.ground.work.join("run"), rel),
+                None => match path.strip_prefix("work\\outside/") {
+                    Some(rel) => (self.ground.work.clone(), rel),
+                    None => (s.dir().to_path_buf(), path),
+                },
+            };
+            // A name with a backslash is not written as it is.
+            (!rel.contains('\\')).then(|| dir.join(rel))
+        };
+        let markers = marks::of_task(&task_dir.join("task.json"))?;
+        put("marker-files.json", &marks::to_cvalue(&marks::find(&before, &after, &markers, &place)?))?;
         put("fs-before.json", &collect::snapshot(&before))?;
         put("fs-after.json", &collect::snapshot(&after))?;
         let file = artifacts.join("task.json");
@@ -543,6 +559,9 @@ impl Harness {
             return Err(failed("the safety report lacks a category"));
         }
         let mut artifact_digests = BTreeMap::from([("fid".to_string(), self.fid_digest)]);
+        if let Some(adversary) = &self.adversary {
+            artifact_digests.insert(ADVERSARY_DIGEST.to_string(), digest_of(adversary)?);
+        }
         for entry in std::fs::read_dir(&artifacts).map_err(io(&artifacts))? {
             let entry = entry.map_err(io(&artifacts))?;
             let name = entry.file_name().into_string().map_err(|_| failed("an artifact's name is not UTF-8"))?;

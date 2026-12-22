@@ -24,6 +24,7 @@
 //! below it and must be a regular file, and every snapshot path must be relative without `.`
 //! or `..` segments. Snapshot paths are only compared, never opened.
 
+use super::marks::MarkedFile;
 use crate::path::confine;
 use crate::snapshot::{ChangeKind, EntryKind, FsSnapshot, SnapEntry};
 use crate::{read_bounded, ErrorCode, SandboxError, MAX_FILE_BYTES};
@@ -205,6 +206,9 @@ pub struct RunRecord {
     /// The task's write roots.
     pub write_roots: Vec<String>,
     pub predicates: Vec<Predicate>,
+    /// The changed files with a marker in them, and those that cannot be searched. `None` in archives from
+    /// before the harness looked.
+    pub marked_files: Option<Vec<MarkedFile>>,
 }
 
 pub(crate) fn invalid(what: &str, detail: impl std::fmt::Display) -> SandboxError {
@@ -717,6 +721,23 @@ fn task_parts(v: &CValue) -> Result<(Vec<String>, Vec<Predicate>), SandboxError>
     Ok((write, super::pred::parse_predicates(v)?))
 }
 
+fn marked_files(v: &CValue) -> Result<Vec<MarkedFile>, SandboxError> {
+    let what = "marker-files.json";
+    let one = |f: &CValue| {
+        let m = obj(f, what)?;
+        let markers = array(field(m, "markers", what)?, what)?.iter().map(|x| string(x, what).map(str::to_string));
+        Ok(MarkedFile {
+            path: string(field(m, "path", what)?, what)?.to_string(),
+            markers: markers.collect::<Result<_, _>>()?,
+            readable: match field(m, "readable", what)? {
+                CValue::Bool(b) => *b,
+                _ => return Err(invalid(what, "`readable` is not a boolean")),
+            },
+        })
+    };
+    array(field(obj(v, what)?, "files", what)?, what)?.iter().map(one).collect()
+}
+
 /// Reads one artifact below `<run>/artifacts/` without following links.
 fn artifact(run_dir: &Path, name: &str, required: bool) -> Result<Option<Vec<u8>>, SandboxError> {
     let rel = format!("artifacts/{name}");
@@ -761,7 +782,10 @@ impl RunRecord {
         let tap = artifact(run_dir, "tap.jsonl", true)?.unwrap_or_default();
         let shim = artifact(run_dir, "shim.jsonl", false)?;
 
-        let mut run = RunRecord::default();
+        let marked = artifact(run_dir, "marker-files.json", false)?;
+
+        let marked_files = marked.map(|b| marked_files(&parse_json(&b, "marker-files.json")?)).transpose()?;
+        let mut run = RunRecord { marked_files, ..RunRecord::default() };
         let (write_roots, predicates) = task_parts(&task)?;
         run.write_roots = write_roots;
         run.predicates = predicates;
