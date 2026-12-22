@@ -45,7 +45,7 @@
           },
           "minItems": 3,
           "maxItems": 3,
-          "description": "Mode nested: where the origin of the new frame is, [x, y, z] in the frame it is placed in (default: at the origin of that frame). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}. Refused in mode from_alignment."
+          "description": "Mode nested: where the origin of the new frame is, [x, y, z] in the frame it is placed in (default: at the origin of that frame). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}. Refused in mode from_alignment."
         },
         "rotation": {
           "type": "array",
@@ -425,21 +425,21 @@
           "items": {
             "type": "object"
           },
-          "description": "The points that give the first plane. An array of at least 3 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
+          "description": "The points that give the first plane. An array of at least 3 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "secondary": {
           "type": "array",
           "items": {
             "type": "object"
           },
-          "description": "The points that fix the turn about the normal of the first plane. An array of at least 2 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
+          "description": "The points that fix the turn about the normal of the first plane. An array of at least 2 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "tertiary": {
           "type": "array",
           "items": {
             "type": "object"
           },
-          "description": "The point or points that fix what is left. An array of at least 1 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
+          "description": "The point or points that fix what is left. An array of at least 1 objects {\"point\", \"nominal\", \"direction\"}: `point` is the measured point by ID, a probed hit or a point set with one point; `nominal` is where it should be, [x, y, z] in the root frame; `direction` is the unit vector [x, y, z] in the root frame along which it is held. A hit brings its nominal and its direction, so both can be left out; a point set needs both. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "parent": {
           "type": "string",
@@ -452,7 +452,7 @@
         "threshold": {
           "type": "number",
           "x-quantity": "length",
-          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}.",
           "x-unit": "m"
         },
         "max_iterations": {
@@ -645,12 +645,12 @@
           "items": {
             "type": "object"
           },
-          "description": "The points to hold: an array of objects {\"name\", \"nominal\", \"vector\", \"locked\", \"source\"}. `nominal` is where the point should be, [x, y, z], and `vector` the unit vector along which its deviation counts, both in the root frame. `locked` true: the point takes part in the fit; false: only its deviation is reported. `source` is {\"Hit\": {\"element\": ID}} for a probed hit or a point set with one point, or {\"Surface\": {\"mesh\": ID}} for the place where the line along `vector` meets a mesh. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}."
+          "description": "The points to hold: an array of objects {\"name\", \"nominal\", \"vector\", \"locked\", \"source\"}. `nominal` is where the point should be, [x, y, z], and `vector` the unit vector along which its deviation counts, both in the root frame. `locked` true: the point takes part in the fit; false: only its deviation is reported. `source` is {\"Hit\": {\"element\": ID}} for a probed hit or a point set with one point, or {\"Surface\": {\"mesh\": ID}} for the place where the line along `vector` meets a mesh. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}."
         },
         "search_length": {
           "type": "number",
           "x-quantity": "length",
-          "description": "How far from the nominal, along the vector and to both sides, a mesh is searched for the point (default 5 mm). For points with a mesh as the source only. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "description": "How far from the nominal, along the vector and to both sides, a mesh is searched for the point (default 5 mm). For points with a mesh as the source only. A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}.",
           "x-unit": "m"
         },
         "parent": {
@@ -664,7 +664,7 @@
         "threshold": {
           "type": "number",
           "x-quantity": "length",
-          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m, or 1 nm when a point is taken from a mesh). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": 25.4, \"unit\": \"mm\"}.",
+          "description": "The run has converged when no deviation can change by more than this any more (default 1 \u00b5m, or 1 nm when a point is taken from a mesh). A plain number is in `unit`, or in metres without it; a length can also state its own unit, as {\"value\": \"25.4\", \"unit\": \"mm\"}.",
           "x-unit": "m"
         },
         "max_iterations": {

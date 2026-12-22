@@ -133,8 +133,6 @@ impl Command {
     }
 
     fn execute(&self, view: &dyn StateView, params: &V, ctx: &HandlerCtx) -> Result<(Vec<Event>, V), HandlerError> {
-        // The parameters as the journal will have them. It writes -0 as 0, and a pose made from -0 has other bits.
-        let params = &parse(&to_canonical_bytes(params).map_err(invalid)?).map_err(invalid)?;
         let command = self.id.as_str();
         if matches!(params, V::Obj(o) if o.get("dry_run") == Some(&V::Bool(true))) {
             // As a parameter it would keep nothing and still be reported as committed.
