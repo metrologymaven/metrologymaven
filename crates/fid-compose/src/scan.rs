@@ -887,6 +887,10 @@ impl Command {
         if let Ok(actual) = id(params, "actual") {
             roles.measured(&actual)?;
         }
+        if let Ok(nominal) = id(params, "nominal") {
+            roles.designed(&nominal)?;
+        }
+        let doubts = roles.doubts(params)?;
         let mut bindings = state.bindings(view, params)?;
         let evaluated = self.evaluated(host, view, params, ctx)?;
         let params = evaluated.as_ref().map_or(params, |e| &e.params);
@@ -960,6 +964,14 @@ impl Command {
                 Some(V::Obj(report)) => report.insert("alignment".into(), e.record.clone()),
                 _ => o.insert("alignment".into(), e.record.clone()),
             };
+        }
+        if let (false, V::Obj(o)) = (doubts.is_empty(), &mut result) {
+            let of = match o.get_mut("report") {
+                Some(V::Obj(report)) => report,
+                _ => o,
+            };
+            of.insert("warnings_total".into(), text(&doubts.len().to_string()));
+            of.insert("warnings".into(), V::Arr(doubts));
         }
         // Bins of a field say what the field was placed with, and whether that still holds.
         if self.id == fid_scan_cmd::SURFACE_BIN {

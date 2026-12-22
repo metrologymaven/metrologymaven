@@ -359,7 +359,7 @@ fn a_report_has_a_line_for_each_thing() {
             "import.cloud_las@1: computed",
             "created point cloud \"scan\\u{a}1\" (ID the-id)",
             "created other.kind \"b\" (ID the-id)",
-            "next: fid compare surface-cad --actual the-id --nominal CAD_BODY --alignment ALIGNMENT --method shortest \
+            "next: fid compare surface-cad --actual the-id --nominal NOMINAL --alignment ALIGNMENT --method shortest \
              --max-distance \"1 mm\" --max-angle \"45 deg\"",
             "cloud.point: 997",
             "left out[degenerate]: mesh.face, line 7",
@@ -455,6 +455,41 @@ fn reference_points_are_not_offered_as_a_measurement() {
     let text = render_human(&report(both.into(), "x"));
     assert!(text.contains("\nnext: fid compare surface-cad --actual the-id "), "{text}");
     assert!(render_human(&report(vec![cloud("scan", None)], "x")).contains("\nnext: "));
+}
+
+/// Of a mesh nobody knows whether it is the scan or the design, unless it is said: both ways are shown then.
+#[test]
+fn a_mesh_without_a_role_is_offered_both_ways() {
+    let mesh = |role: &str| {
+        let mut item = cloud("part", Some(role));
+        if let CValue::Obj(o) = &mut item {
+            o.insert("type".into(), CValue::Str("geo.mesh".into()));
+        }
+        render_human(&report(vec![item], "x"))
+    };
+    let (scan, design) = ("--actual the-id --nominal NOMINAL ", "--actual SCAN --nominal the-id ");
+    let text = mesh("not_stated");
+    assert!(text.contains("--role actual for a scan, --role nominal for the design"), "{text}");
+    let next: Vec<&str> = text.lines().filter(|l| l.starts_with("next: ")).collect();
+    assert!(next.len() == 2 && next[0].contains(scan) && next[1].contains(design), "{text}");
+    assert!(next[0].ends_with(" (a scan)") && next[1].ends_with(" (the design)"), "{text}");
+    for (role, right, wrong) in [("actual", scan, design), ("nominal", design, scan)] {
+        let text = mesh(role);
+        assert!(text.contains(right) && !text.contains(wrong) && !text.contains("--role"), "{text}");
+    }
+}
+
+/// The warnings of a comparison are in its own report.
+#[test]
+fn a_comparison_shows_its_warnings() {
+    let s = |t: &str| CValue::Str(t.into());
+    let obj = |f: Vec<(&str, CValue)>| CValue::Obj(f.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let warning = obj(vec![("code", s("role_not_stated")), ("detail", obj(vec![("text", s("which is which"))]))]);
+    let inner = obj(vec![("valid", CValue::Num(8.0)), ("warnings", CValue::Arr(vec![warning]))]);
+    let mut env = Envelope::bare("compare.surface_cad@1", Outcome::Committed);
+    env.result = Some(obj(vec![("outputs", CValue::Arr(vec![])), ("report", inner)]));
+    let text = render_human(&env);
+    assert!(text.contains("\nwarning[role_not_stated]: which is which\n"), "{text}");
 }
 
 /// Text of a file cannot turn the line around, hide in it, or stand for the ID after the name.

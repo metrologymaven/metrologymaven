@@ -92,6 +92,22 @@ pub fn params_schema(reg: &Registry, format: Option<&FormatId>) -> Result<CValue
             ("description", text("The length unit, when the file declares none (IO.REG.PROV).")),
         ]),
     );
+    if format.is_none_or(super::takes_role) {
+        props.insert(
+            "role".into(),
+            obj([
+                ("type", text("string")),
+                ("enum", strs(super::ROLES)),
+                (
+                    "description",
+                    text(
+                        "What the points or the mesh are: `nominal` is the design, `actual` a measurement of a part. \
+                         A comparison refuses the two the wrong way round, and cannot know it without this.",
+                    ),
+                ),
+            ]),
+        );
+    }
     props.insert(
         "name".into(),
         obj([

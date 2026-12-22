@@ -360,3 +360,71 @@ fn a_laz_file_is_read_or_gets_advice() {
     assert_eq!(text_at(small, &["kind"]).as_deref(), Some("not_readable"));
     assert!(text_at(small, &["reason"]).unwrap().contains("convert it to LAS first"), "{small:?}");
 }
+
+/// Every import of points or meshes takes the role, and a comparison refuses the two the wrong way round.
+#[test]
+fn a_scan_and_a_design_are_not_swapped_without_a_word() {
+    let mut bench = Bench::new("role-stated");
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io");
+    let corners = [[0, 0, 0], [40, 0, 0], [0, 30, 0], [40, 30, 0]];
+    let vertices: String = corners.iter().map(|[x, y, z]| format!("v {x} {y} {z}\n")).collect();
+    fs::write(bench.base.join("in/design.obj"), format!("{vertices}f 1 2 3\nf 2 4 3\n")).unwrap();
+    fs::write(bench.base.join("in/scan.obj"), format!("{vertices}f 1 2 4\nf 1 4 3\n")).unwrap();
+    fs::write(bench.base.join("in/open.obj"), format!("{vertices}f 1 2 3\n")).unwrap();
+    let mm = ("unit", s("mm"));
+    let source = |file: &str| ("source", s(&format!("root:src/{file}")));
+    let role = |role: &str| ("role", s(role));
+    let of = |made: &V| text_at(&list(made, "created")[0], &["role"]).unwrap();
+    let design = bench.commit("import.mesh_obj@1", &[source("design.obj"), mm.clone(), role("nominal")]);
+    let scan = bench.commit("import.file@1", &[source("scan.obj"), mm.clone(), role("actual")]);
+    let open = bench.commit("import.mesh_obj@1", &[source("open.obj"), mm.clone()]);
+    assert_eq!([of(&design), of(&scan), of(&open)], ["nominal", "actual", "not_stated"]);
+    let [design, scan, open] = [design, scan, open].map(|made| element(&made));
+    let compare = |actual: &str, nominal: &str| {
+        let far = ("max_distance", V::Num(0.001));
+        [("actual", s(actual)), ("nominal", s(nominal)), ("method", s("shortest")), far, ("max_angle", V::Num(1.0))]
+    };
+    let warned = |made: &V| {
+        let V::Obj(report) = made else { panic!("{made:?}") };
+        let V::Obj(report) = &report["report"] else { panic!("{report:?}") };
+        report.get("warnings").map(|w| format!("{w:?}")).unwrap_or_default()
+    };
+    assert_eq!(warned(&bench.commit("compare.surface_cad@1", &compare(&scan, &design))), "");
+    assert!(bench.refusal("compare.surface_cad@1", &compare(&design, &scan)).contains("nominal_as_actual"));
+    let said = bench.refusal("compare.surface_cad@1", &compare(&open, &scan));
+    assert!(said.contains("actual_as_nominal") && said.contains("compare.surface_actual"), "{said}");
+    let said = warned(&bench.commit("compare.surface_cad@1", &compare(&scan, &open)));
+    assert!(said.contains("role_not_stated") && said.contains("`nominal` is the design"), "{said}");
+    let said = warned(&bench.commit("compare.surface_cad@1", &compare(&open, &design)));
+    assert!(said.contains("`actual` is the measurement"), "{said}");
+    fs::write(bench.base.join("in/other.obj"), format!("{vertices}f 2 4 3\n")).unwrap();
+    let other = element(&bench.commit("import.mesh_obj@1", &[source("other.obj"), mm.clone()]));
+    let said = warned(&bench.commit("compare.surface_cad@1", &compare(&open, &other)));
+    assert!(said.contains("which of the two is the measurement"), "{said}");
+    // What is made from the scan is a measurement as well.
+    let made = bench.commit("mesh.remove_noise@1", &[("mesh", s(&scan)), ("min_triangles", V::Num(2.0))]);
+    let said = bench.refusal("compare.surface_cad@1", &compare(&scan, &element(&made)));
+    assert!(said.contains("actual_as_nominal"), "{said}");
+    // The other formats, and the ways to say it wrong.
+    for (command, from, to, unit) in [
+        ("import.mesh_stl@1", "mesh/stl/cube_bin.stl", "a.stl", true),
+        ("import.mesh_3mf@1", "mesh/tmf/cube_mm.3mf", "a.3mf", false),
+        ("import.cloud_las@1", "cloud/las/cmd/small_mm.las", "a.las", false),
+        ("import.cloud_e57@1", "cloud/e57/read/two_scans.e57", "a.e57", false),
+    ] {
+        fs::copy(fixtures.join(from), bench.base.join("in").join(to)).unwrap();
+        let mut params = vec![source(to), role("actual")];
+        params.extend(unit.then(|| mm.clone()));
+        let made = bench.commit(command, &params);
+        assert!(list(&made, "created").iter().all(|e| text_at(e, &["role"]).as_deref() == Some("actual")), "{made:?}");
+    }
+    fs::copy(fixtures.join("cad/step/brep/cube_ap242.stp"), bench.base.join("in/cube.stp")).unwrap();
+    let said = bench.refusal("import.file@1", &[source("cube.stp"), role("actual")]);
+    assert!(said.contains("a CAD body is the design"), "{said}");
+    bench.refusal("import.cad_step@1", &[source("cube.stp"), role("actual")]);
+    bench.refusal("import.mesh_obj@1", &[source("other.obj"), mm, role("both")]);
+    fs::write(bench.base.join("in/measured.csv"), "x,y,z\n0,0,0\n1,0,0\n").unwrap();
+    let map = obj(&[("role", s("nominal")), ("map", s("x=x,y=y,z=z"))]);
+    let twice = [source("measured.csv"), ("unit", s("mm")), role("actual"), ("options", map)];
+    assert!(bench.refusal("import.cloud_ascii@1", &twice).contains("role"));
+}

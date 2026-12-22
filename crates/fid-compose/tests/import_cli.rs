@@ -203,7 +203,7 @@ fn the_program_imports_every_format() {
     // Three meshes of this name are there already.
     assert!(line.ends_with("), 12 triangles, 100 x 60 x 40 mm, role not stated"), "{line}");
     let id = line.split_once("(ID ").unwrap().1.split_once(')').unwrap().0;
-    assert!(text.contains(&format!("\nnext: fid compare surface-cad --actual {id} --nominal CAD_BODY")), "{text}");
+    assert!(text.contains(&format!("\nnext: fid compare surface-cad --actual {id} --nominal NOMINAL")), "{text}");
     let origins = imports_with_their_origin(&m.base.join("p"));
     let of = |command: &str| origins.get(&format!("import.{command}@1")).copied().unwrap_or(0);
     let all = ["mesh_ply", "mesh_obj", "mesh_3mf", "cloud_las", "cloud_ascii", "file"].map(of);

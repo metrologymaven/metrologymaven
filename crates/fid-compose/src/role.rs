@@ -170,6 +170,48 @@ impl<'a> Roles<'a> {
         Err(BusError::Precondition(PreconditionReason::False, Detail::new(text)))
     }
 
+    /// Refuses a measurement where a comparison takes the design: every deviation would have the wrong sign
+    /// and would be that of the design from the part.
+    pub fn designed(&self, element: &Uuid) -> Result<(), BusError> {
+        if self.of(element)? != Some(Some(Role::Actual)) {
+            return Ok(());
+        }
+        let text = "actual_as_nominal: this is a measurement and not the design. It was imported as actual, or it was \
+                    made from points that were. Give the design as `nominal` and the scan as `actual`. To compare two \
+                    measurements, use compare.surface_actual.";
+        Err(BusError::Precondition(PreconditionReason::False, Detail::new(text)))
+    }
+
+    /// What a comparison says about sides whose role nobody stated, as warnings like those of an import.
+    pub fn doubts(&self, params: &V) -> Result<Vec<V>, BusError> {
+        let mut unknown = Vec::new();
+        for (key, meant) in [("actual", "measurement"), ("nominal", "design")] {
+            let Some(V::Str(id)) = member(params, key) else { continue };
+            let Ok(id) = Uuid::parse(id) else { continue };
+            if self.of(&id)? == Some(None) {
+                unknown.push((key, meant));
+            }
+        }
+        let said = match unknown.as_slice() {
+            [] => return Ok(Vec::new()),
+            [(key, meant)] => format!("The program does not know whether `{key}` is the {meant}: nobody said it. "),
+            _ => "The program does not know which of the two is the measurement: nobody said it. ".to_string(),
+        };
+        let said = said
+            + "If they are the wrong way round, every deviation has the wrong sign. State it with the parameter `role` \
+               of the import: `actual` for a measurement, `nominal` for the design.";
+        Ok(vec![V::Obj(BTreeMap::from([
+            ("code".to_string(), V::Str("role_not_stated".into())),
+            (
+                "detail".to_string(),
+                V::Obj(BTreeMap::from([
+                    ("text".to_string(), V::Str(said)),
+                    ("truncated".to_string(), V::Bool(false)),
+                ])),
+            ),
+        ]))])
+    }
+
     /// The role of what an import brings. Who says that the design was measured is refused.
     pub fn of_import(&self, provenance: &V) -> Result<Option<Role>, BusError> {
         let role = self.of_file(provenance);

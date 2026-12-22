@@ -909,6 +909,9 @@ pub struct ImportParams {
     pub format: Option<FormatId>,
     /// The caller's length unit.
     pub unit: Option<LengthUnit>,
+    /// Whether points or a mesh are the design or a measurement: one of [`ROLES`]. It is kept among the
+    /// effective options, as the option `role` of a reader that has one.
+    pub role: Option<String>,
     /// What to call the new element, in place of the name in the file or of the file.
     pub name: Option<String>,
     /// The target stage: a stage ID or label; the active stage when absent.
@@ -921,6 +924,57 @@ pub struct ImportParams {
 
 fn unit_of(symbol: &str) -> Option<LengthUnit> {
     LengthUnit::ALL.into_iter().find(|u| u.symbol() == symbol)
+}
+
+/// The parameter, and the option, that says what points and meshes are.
+const ROLE: &str = "role";
+/// What points and meshes are: the design, or a measurement.
+pub const ROLES: [&str; 2] = ["nominal", "actual"];
+const BAD_ROLE: &str = "role: nominal or actual";
+
+fn role_of(v: &CValue) -> Option<String> {
+    match v {
+        CValue::Str(s) if ROLES.contains(&s.as_str()) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// Whether what is read from `format` is either the design or a measurement. A CAD body is always the
+/// design, and results say themselves what they are.
+pub fn takes_role(format: &FormatId) -> bool {
+    ["mesh-", "cloud-"].iter().any(|kind| format.as_str().starts_with(kind))
+}
+
+/// The options for the reader, and the role when the reader has no option for it. A recorded import has the
+/// role among its options, so a replay finds it there.
+fn split_role(params: &ImportParams, format: &FormatId, reg: &Registry) -> Result<(CValue, Option<String>), ImportError> {
+    let mut options = params.options.clone();
+    if !takes_role(format) {
+        return match params.role {
+            None => Ok((options, None)),
+            Some(_) => Err(ImportError::BadParams("role: only points and meshes take one; a CAD body is the design")),
+        };
+    }
+    let schema = reg.get(format, Direction::Import).map(|d| d.options_schema());
+    let own = matches!(schema, Some(CValue::Obj(s)) if matches!(s.get("properties"), Some(CValue::Obj(p)) if p.contains_key(ROLE)));
+    let CValue::Obj(o) = &mut options else { return Err(ImportError::BadParams("options must be an object")) };
+    let given = match o.remove(ROLE) {
+        None => params.role.clone(),
+        Some(v) => {
+            let role = role_of(&v).ok_or(ImportError::BadOptions(BAD_ROLE))?;
+            if params.role.as_ref().is_some_and(|other| *other != role) {
+                return Err(ImportError::BadParams("role: the option of that name says something else"));
+            }
+            Some(role)
+        }
+    };
+    match given {
+        Some(role) if own => {
+            o.insert(ROLE.to_string(), CValue::Str(role));
+            Ok((options, None))
+        }
+        role => Ok((options, role)),
+    }
 }
 
 const BAD_NAME: &str = "name: 1 to 232 characters that can be seen, in Unicode NFC, with no space at the ends";
@@ -938,6 +992,7 @@ impl ImportParams {
             source: source.to_string(),
             format: None,
             unit: None,
+            role: None,
             name: None,
             stage: None,
             options: CValue::Obj(BTreeMap::new()),
@@ -949,7 +1004,7 @@ impl ImportParams {
     /// `with_format` is true for `import.file@1`; per-format commands refuse `format`.
     pub fn from_value(v: &CValue, with_format: bool) -> Result<ImportParams, ImportError> {
         let CValue::Obj(o) = v else { return Err(ImportError::BadParams("params must be an object")) };
-        const KEYS: [&str; 7] = ["dry_run", "format", "name", "options", "source", "stage", "unit"];
+        const KEYS: [&str; 8] = ["dry_run", "format", "name", "options", "role", "source", "stage", "unit"];
         if o.keys().any(|k| !KEYS.contains(&k.as_str()) || (k == "format" && !with_format)) {
             return Err(ImportError::BadParams("unknown field"));
         }
@@ -968,6 +1023,10 @@ impl ImportParams {
             None => None,
             Some(CValue::Str(s)) => Some(unit_of(s).ok_or(ImportError::BadParams("unit: not a length unit"))?),
             Some(_) => return Err(ImportError::BadParams("unit must be a string")),
+        };
+        let role = match o.get(ROLE) {
+            None => None,
+            Some(v) => Some(role_of(v).ok_or(ImportError::BadParams(BAD_ROLE))?),
         };
         let name = match o.get("name") {
             None => None,
@@ -989,7 +1048,7 @@ impl ImportParams {
             Some(CValue::Bool(b)) => *b,
             Some(_) => return Err(ImportError::BadParams("dry_run must be a boolean")),
         };
-        Ok(ImportParams { source, format, unit, name, stage, options, dry_run })
+        Ok(ImportParams { source, format, unit, role, name, stage, options, dry_run })
     }
 
     /// Parses params JSON (bounded, duplicate keys refused), then [`ImportParams::from_value`].
@@ -1627,7 +1686,13 @@ fn prepare_with<R: Reader + ?Sized>(
     if env.registry.get(&format, Direction::Import).is_none() {
         return Err(IoError::FormatUnknown.into());
     }
-    let options = normalise(&reader.options(&params.options).map_err(ImportError::BadOptions)?)?;
+    let (asked, role) = split_role(params, &format, env.registry)?;
+    let for_reader = normalise(&reader.options(&asked).map_err(ImportError::BadOptions)?)?;
+    // What the record keeps: the options of the reader, with the role.
+    let mut options = for_reader.clone();
+    if let (Some(role), CValue::Obj(o)) = (role, &mut options) {
+        o.insert(ROLE.to_string(), CValue::Str(role));
+    }
     if is_set(env.cancel) {
         return Err(ImportError::Cancelled);
     }
@@ -1694,7 +1759,7 @@ fn prepare_with<R: Reader + ?Sized>(
     };
     // A panic is a defect of a reader. It fails this import, which has staged nothing yet, and
     // not the program that has the project open.
-    let work = std::panic::AssertUnwindSafe(|| reader.read(&options, &mut sink, &mut report));
+    let work = std::panic::AssertUnwindSafe(|| reader.read(&for_reader, &mut sink, &mut report));
     let r = std::panic::catch_unwind(work).unwrap_or(Err(IoError::ReaderCrashed));
     if sink.cancelled || is_set(env.cancel) {
         return Err(ImportError::Cancelled);
@@ -1721,7 +1786,7 @@ fn prepare_with<R: Reader + ?Sized>(
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
 
     // 6./7. Provenance, report, manifest, events, record.
-    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&options))?;
+    let unit = crate::prov::resolve_unit(declared_unit, params.unit, reader.override_unit(&for_reader))?;
     let length = unit.unit();
     let effective = EffectiveOptions::new(options.clone())?;
     let mut b = SourceProvenance::builder(digest, detection, reader.info().clone(), auth.commit, effective, unit);

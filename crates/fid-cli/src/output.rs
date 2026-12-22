@@ -156,6 +156,10 @@ fn report_lines(result: &CValue, out: &mut String) {
         Some(CValue::U64(n)) => n.to_string(),
         _ => String::new(),
     };
+    // A comparison has its warnings in its own report.
+    if let (Some(inner @ CValue::Obj(_)), None) = (report.get("report"), report.get("created")) {
+        report_lines(inner, out);
+    }
     if let Some(CValue::Arr(made)) = report.get("created") {
         created_lines(made, out);
     }
@@ -338,17 +342,28 @@ fn created_lines(made: &[CValue], out: &mut String) {
              --method shortest --max-distance \"1 mm\" --max-angle \"45 deg\""
         )
     };
-    // Points of the design are neither a scan nor a CAD body.
-    let usable = |item: &&CValue| !designed(item) || raw(item, "type") == "geo.cad_body";
-    let next = made.iter().filter(usable).find_map(|item| {
+    let next = made.iter().find_map(|item| {
         let id = field(item, "id");
-        match field(item, "type").as_str() {
-            "geo.mesh" | "geo.point_set" => Some(compare(&id, "CAD_BODY")),
-            "geo.cad_body" => Some(compare("SCAN", &id)),
-            "qif.document" => Some(format!("fid export qif-json --source {id} --target root:FOLDER/FILE.json")),
+        match (field(item, "type").as_str(), raw(item, "role").as_str()) {
+            ("geo.cad_body", _) | ("geo.mesh", "nominal") => Some(compare("SCAN", &id)),
+            // Points have no surface to compare with.
+            ("geo.point_set", "nominal") => None,
+            ("geo.mesh" | "geo.point_set", "actual") => Some(compare(&id, "NOMINAL")),
+            // Which of the two is right depends on what nobody has said.
+            ("geo.mesh", _) => {
+                Some(format!("{} (a scan)\nnext: {} (the design)", compare(&id, "NOMINAL"), compare("SCAN", &id)))
+            }
+            ("geo.point_set", _) => Some(compare(&id, "NOMINAL")),
+            ("qif.document", _) => Some(format!("fid export qif-json --source {id} --target root:FOLDER/FILE.json")),
             _ => None,
         }
     });
+    if made.iter().any(|item| raw(item, "role") == "not_stated") {
+        out.push_str(
+            "say what it is when you import it: --role actual for a scan, --role nominal for the design. Without that \
+             nothing stops a comparison the wrong way round\n",
+        );
+    }
     if let Some(next) = next {
         out.push_str(&format!("next: {next}\n"));
     }
