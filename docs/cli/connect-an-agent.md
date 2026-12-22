@@ -27,7 +27,7 @@ Most clients have a settings file with a list of MCP servers. The name of the fi
 }
 ```
 
-The client then offers the commands for projects, programs, the journal, alignments and views. For a whole inspection, from import to report, with geometry, fits and results, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
+The client then offers the commands for projects, the journal, alignments and views. For a whole inspection, from import to report, with geometry, fits and results, and so that the agent can attach a summary to what it proposes, add `"--server", "inspect"` to `args`. More tools take more of what the model can keep in mind, so begin without it.
 
 If the client does not find `fid`, write the full path of the program in `command`. Restart the client after the change.
 
