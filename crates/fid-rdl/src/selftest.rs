@@ -14,7 +14,8 @@
 //! **Stated refusals** `rdl-refusals@1` ([`STATED_REFUSALS`]) are cases that a version of a fit is
 //! specified to refuse, each with the exact reason. If it refuses such a case with that reason, the
 //! case is `refused_as_stated`: neither passed nor failed, and counted on its own. Every other refusal
-//! fails. An answer is compared like any other. A run with stated refusals has the outcome
+//! fails. An answer to such a case is the error [`ANSWERED`], however good it is, because then the fit
+//! has lost the check that makes it refuse. A run with stated refusals has the outcome
 //! `passed_except_stated_refusals` and not `passed`.
 //!
 //! **The deviations** ([`deviations`]) are those of the geometry and not of its description:
@@ -83,11 +84,19 @@ pub const STATED_REFUSALS: [StatedRefusal; 4] = [
     uncovered("rdl:G/fit.sphere.ls/seed20261222-cov5/0001"),
 ];
 
+/// The error of a case that a version of a fit answers although it is stated to refuse it.
+pub const ANSWERED: &str = "answered_although_a_refusal_is_stated";
+
 /// Whether it is stated that version `version` of the fit refuses the case `id` with the code `code` of
 /// the kernel, whose last part is the reason.
 pub fn refusal_is_stated(id: &str, version: &str, code: &str) -> bool {
     let reason = code.rsplit(": ").next();
     STATED_REFUSALS.iter().any(|s| s.id == id && s.version == version && Some(s.reason) == reason)
+}
+
+/// Whether it is stated that version `version` of the fit refuses the case `id`, for whatever reason.
+fn must_refuse(id: &str, version: &str) -> bool {
+    STATED_REFUSALS.iter().any(|s| s.id == id && s.version == version)
 }
 
 /// Most cases of one run.
@@ -585,6 +594,7 @@ fn run_case(
         }
         Ok(Answer::Refused(code)) => return without(Verdict::Error(code)),
         Err(e) => return without(Verdict::Error(e)),
+        Ok(Answer::Output(_)) if must_refuse(&id, &kernel.version(record.aim())) => return without(error(ANSWERED)),
         Ok(Answer::Output(output)) => output,
     };
     let Some(reference) = reference_of(&record.reference().outputs) else { return without(error("reference")) };

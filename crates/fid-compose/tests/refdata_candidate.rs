@@ -9,9 +9,13 @@ use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::CValue;
 use fid_compose::{inspection, uncertainty, Composition, InProcessHost};
+use fid_fit::contract::{FitParams, PointsView};
+use fid_kci::{AlgorithmId, KernelAlgorithm as _};
+use fid_kernel::fits::{call, FITS};
 use fid_rdl::freeze::{is_candidate_name, make_release, FreezeInputs, FrozenReleases};
-use fid_rdl::selftest::{open_release, ReleaseFiles};
+use fid_rdl::selftest::{open_release, run, Answer, ReleaseFiles, SelfTestKernel, Verdict, ANSWERED, STATED_REFUSALS};
 use fid_surface::Outcome;
+use fid_types::Digest;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -111,4 +115,53 @@ fn the_kernel_of_this_program_against_it() {
         }
     }
     assert!(most[0] < 5e-13 && most[1] < 5e-12, "{most:?}");
+}
+
+/// The fits of this program with their check of the coverage switched off.
+struct Unchecked(&'static str);
+
+impl SelfTestKernel for Unchecked {
+    fn manifest_digest(&self) -> Option<Digest> {
+        None
+    }
+
+    fn artifact_digest(&self) -> Option<Digest> {
+        None
+    }
+
+    fn version(&self, _: &str) -> String {
+        self.0.into()
+    }
+
+    fn evaluate(&self, aim: &str, points: &[[f64; 3]]) -> Result<Answer, String> {
+        let algorithm = AlgorithmId::parse(&format!("{aim}@1.0.0")).unwrap();
+        let Some(fit) = FITS.iter().find(|f| f.id() == algorithm) else { return Ok(Answer::NotProvided) };
+        let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+        let mut params = FitParams::new(fit.method());
+        params.thresholds.min_coverage = 0.0;
+        let view = PointsView::new(&xyz, None).unwrap();
+        let call = call(&algorithm, &view, &params, fit.seeded().then_some(1)).unwrap();
+        match fid_kci::evaluate(&fid_kernel::table().unwrap(), &call) {
+            Ok(result) => Ok(Answer::Output(fid_canon::parse(result.output()).unwrap())),
+            Err(e) => Ok(Answer::Refused(e.code().into())),
+        }
+    }
+}
+
+/// `UNC.RDL.AST` AC-7: a fit that has lost its check answers the four cases, and well. The self-test does not
+/// take that for a success.
+#[test]
+fn a_fit_without_its_coverage_check_fails() {
+    let files = Files(candidate().join("release"));
+    let stated: Vec<&str> = STATED_REFUSALS.iter().map(|s| s.id).collect();
+    let verdicts = |version| {
+        let record = run(&Unchecked(version), NAME, &files, None).unwrap();
+        let four: Vec<Verdict> =
+            record.cases.iter().filter(|c| stated.contains(&c.id.as_str())).map(|c| c.verdict.clone()).collect();
+        (record.outcome(), four)
+    };
+    assert_eq!(verdicts("1.0.0"), ("failed", vec![Verdict::Error(ANSWERED.into()); 4]));
+    // Nothing is stated for another version. There the answers are compared, and they are within the limits,
+    // so a comparison would not have noticed.
+    assert_eq!(verdicts("9.9.9").1, vec![Verdict::Passed; 4]);
 }

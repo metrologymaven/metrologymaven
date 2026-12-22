@@ -214,7 +214,7 @@ fn ac4_an_aim_the_kernel_lacks_is_counted_on_its_own() {
 }
 
 /// REQ-007: a case that a version of a fit is specified to refuse is neither passed nor failed if it is
-/// refused for that reason. No other refusal is excused, and an answer is compared like any other.
+/// refused for that reason. No other refusal is excused, and an answer is an error, right or wrong.
 #[test]
 fn a_stated_refusal_is_counted_on_its_own() {
     const STATED: &str = "rdl:G/fit.sphere.ls/seed20261222-cov10/0001";
@@ -258,16 +258,17 @@ fn a_stated_refusal_is_counted_on_its_own() {
     // The reason that is right for one case excuses no other.
     let r = ran(reason, "1.0.0", true);
     assert_eq!((counts(&r), r.outcome()), ((0, 11, 1), "failed"));
-    // An answer is compared: the right one passes, and a wrong one fails.
+    // The right answer is an error as well: the fit has lost the check that makes it refuse.
     let r = run(&right(), BUILTIN_RELEASE, &files, None).unwrap();
-    assert_eq!((counts(&r), r.outcome()), ((12, 0, 0), "passed"));
+    assert_eq!((counts(&r), r.outcome()), ((11, 1, 0), "failed"));
+    assert_eq!(case(&r, STATED).verdict, Verdict::Error(ANSWERED.into()));
     let wrong = ByReference(records(&mini()), |id, v| {
         if id.ends_with("fit.sphere.ls/seed7/0002") {
             v.insert("radius".into(), Value::Scalar(1.0));
         }
     });
     let r = run(&wrong, BUILTIN_RELEASE, &files, None).unwrap();
-    assert_eq!((counts(&r), case(&r, STATED).verdict.clone()), ((11, 1, 0), Verdict::Failed));
+    assert_eq!((counts(&r), case(&r, STATED).verdict.clone()), ((11, 1, 0), Verdict::Error(ANSWERED.into())));
 
     assert!(refusal_is_stated(STATED, "1.0.0", reason));
     for other in ["rdl:G/fit.sphere.ls/seed1-cov10/0001", "rdl:G/fit.cylinder.ls/seed20261222-cov10/0001", ""] {
