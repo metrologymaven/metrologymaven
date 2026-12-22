@@ -159,8 +159,12 @@ fn notices(result: &CValue, s: &mut String) {
         Some(CValue::Str(t)) => Some(sanitize(t)),
         _ => None,
     };
-    if let (Some(CValue::Obj(e)), Some(outcome)) = (o.get("error"), text(o.get("outcome"))) {
+    let outcome = text(o.get("outcome"));
+    let error = o.get("error").filter(|e| matches!(e, CValue::Obj(_)));
+    if let Some(outcome) = outcome.filter(|o| error.is_some() || o == "cancelled") {
         s.push_str(&format!("outcome: {outcome}\n"));
+    }
+    if let Some(CValue::Obj(e)) = error {
         for (label, key) in [("reason", "text"), ("advice", "advice")] {
             if let Some(t) = text(e.get(key)) {
                 s.push_str(&format!("{label}: {t}\n"));

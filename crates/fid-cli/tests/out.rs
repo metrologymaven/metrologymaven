@@ -397,6 +397,8 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     let failed = r#"{"error":{"advice":null,"code":"x","text":"The run\nstopped."},"outcome":"failed"}"#;
     env.result = Some(parse(failed.as_bytes()).unwrap());
     assert!(render_human(&env).ends_with("outcome: failed\nreason: The run\u{fffd}stopped.\n"));
+    env.result = Some(parse(br#"{"error":null,"outcome":"cancelled"}"#).unwrap());
+    assert!(render_human(&env).ends_with("\noutcome: cancelled\n"));
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert_eq!(render_human(&env).lines().count(), 2);
 }

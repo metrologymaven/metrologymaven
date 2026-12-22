@@ -1336,7 +1336,7 @@ fn a_screen_shows_why_a_row_failed_and_what_is_left_out() {
     let (mut t, desk) = open_desk(&base, false, Script::default());
     done(send(&mut t, "program.resume_batch@1", obj(&[])));
     let shown = batches_shown(&desk);
-    assert_eq!((shown[0].as_str(), shown.len()), ("- succeeded failed not_run", 3));
+    assert_eq!((shown[0].as_str(), shown.len()), ("- succeeded failed pending", 3));
     assert_eq!(shown[2], "- succeeded failed succeeded");
     // The reason is the one the journal kept from the first call.
     assert_eq!((why(&desk, true).text, why(&desk, true).code), (said.text, said.code));

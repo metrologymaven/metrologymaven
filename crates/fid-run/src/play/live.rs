@@ -95,6 +95,11 @@ impl BatchNow {
         BatchNow { batch_id: batch.id, current: None, broken: None, rows: entries.iter().map(row).collect() }
     }
 
+    /// The rows that an earlier call left out are to be run now.
+    pub fn resumed(&mut self) {
+        self.rows.iter_mut().filter(|r| r.state == State::NotRun).for_each(|r| r.state = State::Pending);
+    }
+
     /// Notes what became of row `row`, from 1.
     pub fn set(&mut self, row: usize, state: State, run_id: Option<Uuid7>, why: Option<Said>) {
         self.current = (state == State::Running).then_some(row);
@@ -360,7 +365,8 @@ impl Sum {
         self.next.extend(rest.next.iter().take(room).map(maybe).collect::<Vec<_>>());
         if !self.surely {
             let room = MOST_ASKING.saturating_add(1).saturating_sub(self.asking.len());
-            self.asking.extend(rest.asking.iter().take(room));
+            let new: Vec<usize> = rest.asking.iter().filter(|i| !self.asking.contains(i)).take(room).copied().collect();
+            self.asking.extend(new);
             self.surely = rest.surely && !self.leaves;
         }
         self.leaves |= rest.leaves;
@@ -682,6 +688,9 @@ mod tests {
         assert_eq!(ahead(&p)[0], row("5? 4", sure(&[5, 4])));
         let p = program(&[act(1), iff(2, &call(3), &ask(4))].join(","), &ask(5));
         assert_eq!(ahead(&p)[0], row("5? 4?", perhaps(&[5, 4])));
+        // One step behind two conditions is one step.
+        let p = program(&[act(1), iff(2, &call(3), ""), iff(4, &call(6), "")].join(","), &ask(5));
+        assert_eq!(ahead(&p)[0].1, perhaps(&[6]));
         // A return in a branch makes everything after the `if` uncertain.
         let back = other(3, r#""kind":"return""#);
         let p = program(&[act(1), iff(2, &back, ""), act(4), ask(5)].join(","), "");

@@ -154,7 +154,7 @@ impl RunBus for Session<'_> {
             _ => None,
         };
         if let (Some(def), CValue::Obj(params), Some(result)) = (def, &inv.params, done) {
-            // Every command that writes one file reports what it wrote as `sha256`.
+            // A command that a program may send and that writes one file reports what it wrote as `sha256`.
             let report = match result {
                 Some(CValue::Obj(o)) => o.get("sha256"),
                 _ => None,
@@ -332,8 +332,13 @@ fn batch(
     let (batch, runs) = read()?;
     let entries = batch.entries(&runs);
     let mut now = BatchNow::new(&batch, &entries, &runs);
+    now.resumed();
     desk.show(Live::Batch(now.clone()));
     if let Err(e) = rows(place, port, desk, (&batch, entries), &mut now) {
+        // What the journal says of the row that ran, if it can still be read: its run may have ended.
+        if let Ok((batch, runs)) = read() {
+            now = BatchNow::new(&batch, &batch.entries(&runs), &runs);
+        }
         now.broke(refusal(&e));
         desk.show(Live::Batch(now));
         return Err(e);

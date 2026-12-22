@@ -90,6 +90,19 @@ fn a_program_that_left_the_list_is_not_started() {
     // Another version was released meanwhile.
     let newer = choices(&listed("sha256:bb")).unwrap();
     assert_eq!(select(&shown[0], &newer).unwrap_err().code(), "ProgramNotReleased");
+    // One that cannot run is not chosen; one that may stop is, and says why it may.
+    let with = |key: &str| {
+        let said = CValue::Obj([("text".to_owned(), CValue::Str("It moves.".into()))].into());
+        let CValue::Obj(mut list) = listed("sha256:aa") else { panic!() };
+        let Some(CValue::Arr(programs)) = list.get_mut("programs") else { panic!() };
+        let CValue::Obj(p) = &mut programs[0] else { panic!() };
+        p.insert(key.to_owned(), said);
+        choices(&CValue::Obj(list)).unwrap()
+    };
+    let blocked = with("blocked");
+    assert_eq!(select(&blocked[0], &blocked), Err(PickError::Blocked("It moves.".into())));
+    let warned = with("may_stop");
+    assert_eq!(select(&warned[0], &warned).unwrap().may_stop.as_deref(), Some("It moves."));
     for bad in ["{}", r#"{"programs":[{}]}"#, "[]"] {
         assert_eq!(choices(&json(bad)), Err(PickError::BadList));
     }

@@ -38,6 +38,8 @@ pub struct Choice {
     pub needs_serial: bool,
     /// Why no run of it can succeed now, in words. It stays on the screen and cannot be chosen.
     pub blocked: Option<String>,
+    /// Why a run of it may stop, depending on the way it takes. To be shown before the part is clamped.
+    pub may_stop: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,10 @@ pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
             values,
             needs_serial: *needs_serial,
             blocked: match o.get("blocked") {
+                Some(b @ CValue::Obj(_)) => Some(text(Some(b))?.to_owned()),
+                _ => None,
+            },
+            may_stop: match o.get("may_stop") {
                 Some(b @ CValue::Obj(_)) => Some(text(Some(b))?.to_owned()),
                 _ => None,
             },

@@ -48,12 +48,12 @@ fn known(code: &str) -> Option<(&'static str, Option<&'static str>)> {
             ("A file of this part is not the one it was before.", Some("Check the file, then start again."))
         }
         "input_unreadable" => ("A file that the run needs cannot be read.", Some("Check the name and the folder.")),
-        "element_unresolved" => ("The step needs something that no step before it has made.", None),
+        "element_unresolved" => ("Something that a step of this run was to make is missing.", None),
         "eval_error" => ("A formula of the step cannot be computed.", None),
         "expression_value_of_record" => {
             ("The step would hand in a computed value where only a measured one may stand.", None)
         }
-        "internal" => ("The project could not be read or written.", Some("Check the disk, then start again.")),
+        "internal/storage" => ("The project could not be read or written.", Some("Check the disk, then start again.")),
         "iteration_limit" => ("A loop was run as often as the program allows, and was not finished.", None),
         "interrupted" => (
             "The program that ran it ended before the run did. What its steps recorded until then is kept.",
@@ -221,6 +221,8 @@ mod tests {
         assert!(text.starts_with("A loop was run") && text.ends_with("(max iterations: 20)"), "{text}");
         let job = said("no_reply", &detail(&[("job_id", "j-7")]));
         assert!(job.text.contains("may still be running") && job.text.contains("j-7"), "{job:?}");
+        let disk = said("internal/storage", &detail(&[("detail", "no space left")]));
+        assert!(disk.text.ends_with("(no space left)") && disk.advice.is_some(), "{disk:?}");
         assert!(said("eval_error", &detail(&[("kind", "div_zero")])).text.contains("div_zero"));
         let long = said("x", &detail(&[("message", &"é".repeat(900))]));
         assert_eq!(long.text.chars().count(), MAX_TEXT);
