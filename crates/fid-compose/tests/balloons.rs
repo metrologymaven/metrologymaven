@@ -220,7 +220,7 @@ fn a_drawing_that_is_too_large_is_refused_at_once() {
     let params = p.drawing("carry_two_revs/rev_b.pdf", "B");
     fs::write(p.lab.0.join("in/drawing.pdf"), vec![b' '; 6_000_001]).unwrap();
     let why = p.lab.refused("report.add_drawing_balloon@1", &params);
-    assert!(why.contains("more than 6 MB"), "{why}");
+    assert!(why.contains("this drawing has 6.0 MB") && why.contains("lower resolution"), "{why}");
 }
 
 /// The proposals for a drawing can be taken as they are, and the drawing leaves with its balloons.
@@ -317,5 +317,7 @@ fn the_program_balloons_a_drawing() {
     let all = pc.fid(&["report", "list-balloon", "--drawing-rev", &drawing]);
     assert_eq!(list(&all, &["balloons"]).len(), 1);
     pc.fid(&["report", "export-balloon-pack", "--drawing-rev", &drawing, "--out-dir", "root://work"]);
-    assert!(pc.base.join("work/ballooned.pdf").is_file() && pc.base.join("work/form3-starter.csv").is_file());
+    assert!(pc.base.join("work/ballooned.pdf").is_file());
+    let table = fs::read_to_string(pc.base.join("work/form3-starter.csv")).unwrap();
+    assert!(table.contains("ASME (edition not stated)"), "{table}");
 }

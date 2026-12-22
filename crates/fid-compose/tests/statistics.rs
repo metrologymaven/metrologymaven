@@ -335,12 +335,6 @@ fn a_saved_query_brings_the_results_of_two_projects() {
     assert!(!frozen(&part("B1")) && !frozen(&set));
     ask("stats.unfreeze_limits@1", &[("char", s("Bore")), ("chart", s("imr"))]);
     assert!(!frozen(&low));
-    // A query that picks its values by their verdict would hide the bad ones.
-    let good = [("name", s("good")), ("decision_outcome", s("CONFORMS"))];
-    let good = text_at(&ask("stats.save_query_catalog@1", &good), &["id"]).unwrap();
-    let def = obj(&[("name", s("good")), ("source", obj(&[("query", s(&good))])), ("order", s("part-sequence"))]);
-    let why = reply("stats.save_dataset@1", &[("def", def)]).error.expect("a data set of good parts").message;
-    assert!(why.contains("stats.query_selects_by_result"), "{why}");
     fs::rename(base.join("b"), base.join("elsewhere")).unwrap();
     let summary = ask("stats.compute_summary@1", &[("dataset", s(&set))]);
     let row = at(&summary, &["summaries", "0"]);
@@ -356,19 +350,58 @@ fn capability(lab: &Lab, set: &str, name: &str) -> CValue {
     list(&all, &["indices"]).iter().find(of).unwrap().clone()
 }
 
-/// A part that is missing from one characteristic keeps its place in the others.
+/// A part that has no value for one characteristic keeps its place in the others. When it went to the end,
+/// a process that jumps by 0.02 from part to part looked calm, with a Cpk of 26.9 instead of 1.12.
 #[test]
-fn each_characteristic_keeps_the_order_of_its_rows() {
+fn a_part_missing_from_one_characteristic_does_not_reorder_the_others() {
     let lab = Lab::new("stats-order");
     let bore = (1..=60).step_by(2).map(|i| format!("P{i};Bore;10.0;mm;;;"));
-    let flat = (1..=60).map(|i| format!("P{i};Flat;1.0{i:02};mm;;;"));
+    let flat = (1..=60).map(|i| format!("P{i};Flat;{};mm;0.95;1.07;", if i % 2 == 1 { "1.000" } else { "1.020" }));
     lab.import("r.csv", &table(bore.chain(flat)));
-    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&lab.everything()))]);
+    let set = lab.everything();
+    let data = lab.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
     let of = |c: &&CValue| text_at(c, &["char"]).unwrap().ends_with("/Flat");
     let flat = list(&data, &["chars"]).iter().find(of).unwrap();
     let parts = list(flat, &["entries"]).iter().map(|e| text_at(e, &["piece"]).unwrap());
     let parts: Vec<_> = parts.map(|p| p.rsplit(':').next().unwrap().to_owned()).collect();
     assert_eq!(parts, (1..=60).map(|i| format!("P{i}")).collect::<Vec<_>>());
+    let within = [("dataset", s(&set)), ("subgroup", s("individuals")), ("estimator", s("mrbar_d2@1"))];
+    let all = lab.ok("stats.compute_capability@1", &within);
+    let row = list(&all, &["indices"]).iter().find(of).unwrap();
+    // Every moving range is 0.02 and the mean is 1.01, so Cpk = 0.06 / (3 * 0.02 / 1.128) = 1.128.
+    assert!((number(row, &["cpk"]) - 1.128).abs() < 1e-12, "{row:?}");
+}
+
+/// Ten bad parts among forty. A saved query on the passed ones would give a Ppk of 2 and say nothing.
+#[test]
+fn a_query_on_passed_parts_cannot_hide_the_bad_ones() {
+    let made = Lab::new("stats-hidden");
+    let good = (1..=30).map(|i| format!("P{i};Bore;25.00{};mm;24.98;25.02;CONFORMS", i % 5));
+    let bad = (31..=40).map(|i| format!("P{i};Bore;25.05;mm;24.98;25.02;NONCONFORMS"));
+    made.import("r.csv", &table(good.chain(bad)));
+    let ask = |command: &str, params: &[(&str, CValue)]| {
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &made.0))
+            .with_catalog_settings(made.0.join("settings"));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+        send(&mut tracker(h.into_transport()), command, obj(params))
+    };
+    ask("stats.register_catalog@1", &[("project", s("root://work/p"))]);
+    let save = |filter: &[(&str, CValue)]| {
+        let query = ask("stats.save_query_catalog@1", &[&[("name", s("q"))], filter].concat()).result.unwrap();
+        let source = obj(&[("query", s(&text_at(&query, &["id"]).unwrap()))]);
+        let def = obj(&[("name", s("q")), ("source", source), ("order", s("part-sequence"))]);
+        ask("stats.save_dataset@1", &[("def", def)])
+    };
+    for filter in [("decision_outcome", "CONFORMS"), ("record_status", "active"), ("entry_status", "ok")] {
+        let reply = save(&[(filter.0, s(filter.1))]);
+        let why = reply.error.unwrap_or_else(|| panic!("{filter:?} was not refused")).message;
+        assert!(why.contains("stats.query_selects_by_result"), "{filter:?}: {why}");
+    }
+    let set = text_at(&save(&[]).result.unwrap(), &["id"]).unwrap();
+    let all = ask("stats.compute_capability@1", &[("dataset", s(&set))]).result.unwrap();
+    let row = at(&all, &["indices", "0"]);
+    assert_eq!(number(row, &["n"]), 40.0);
+    assert!(number(row, &["ppk"]) < 0.2, "{row:?}");
 }
 
 /// Times and nominals come from the file. A chart in the order of time says so, and one that is not, too.

@@ -71,7 +71,19 @@ pub(crate) const EVENTS: [&str; 9] = [
 /// 8 MiB of a journal entry too.
 const MAX_DRAWING: u64 = 6_000_000;
 
-const TOO_LARGE: &str = "report.limit_exceeded: a drawing of more than 6 MB cannot be kept in a project";
+/// The refusal of a drawing of `size` bytes.
+fn too_large(size: u64) -> BusError {
+    invalid(format!(
+        "report.limit_exceeded: this drawing has {}.{} MB, and one of more than 6 MB cannot be kept in a project; export \
+         it with a lower resolution, or each sheet as a file of its own",
+        size / 1_000_000,
+        size % 1_000_000 / 100_000
+    ))
+}
+
+const OLD_DRAWING: &str = "a drawing in this project was stored by an earlier version of this program that was never \
+                           released, and this version cannot read it; undo its import, or start a new project and \
+                           import the drawing there";
 
 /// The refusal of a command, by its stable code.
 fn refused(code: &str, e: impl Display) -> BusError {
@@ -125,11 +137,11 @@ impl IdIndex for InProject<'_> {
 }
 
 /// The drawings and balloons at the head of a call.
-struct State {
-    drawings: DrawingStore,
-    blobs: MemoryDrawingBlobs,
-    register: BalloonRegister,
-    gdt: GdtState,
+pub(crate) struct State {
+    pub(crate) drawings: DrawingStore,
+    pub(crate) blobs: MemoryDrawingBlobs,
+    pub(crate) register: BalloonRegister,
+    pub(crate) gdt: GdtState,
 }
 
 fn stored(e: impl Display) -> BusError {
@@ -137,7 +149,7 @@ fn stored(e: impl Display) -> BusError {
 }
 
 impl State {
-    fn read(view: &dyn StateView, ctx: &HandlerCtx) -> Result<State, HandlerError> {
+    pub(crate) fn read(view: &dyn StateView, ctx: &HandlerCtx) -> Result<State, HandlerError> {
         let mut blobs = MemoryDrawingBlobs::default();
         let mut drawings = DrawingStore::new();
         let mut register = BalloonRegister::new();
@@ -161,7 +173,7 @@ impl State {
                         let (Some(CValue::Str(source)), Some(CValue::Arr(sheets))) =
                             (body.get("source"), body.get("sheets"))
                         else {
-                            return Err(stored("no drawing").into());
+                            return Err(failed(OLD_DRAWING).into());
                         };
                         let source = BASE64_STANDARD.decode(source).map_err(stored)?;
                         if blobs.put_blob(&source).map_err(stored)?.digest != add.source_digest {
@@ -247,8 +259,9 @@ impl Adapter {
                 }
                 let roots = root_set(&self.roots)?;
                 let opened = roots.resolve_import(who, text(&given, "file").unwrap_or_default()).map_err(invalid)?;
-                if opened.file.metadata().map_err(failed)?.len() > MAX_DRAWING {
-                    return Err(invalid(TOO_LARGE));
+                let size = opened.file.metadata().map_err(failed)?.len();
+                if size > MAX_DRAWING {
+                    return Err(too_large(size));
                 }
                 let sink = RegisterSink { register: &mut state.register, chars: &CharsOn(&state.gdt, SEEN) };
                 let mut env = ImportEnv { roots: &roots, principal: who, blobs: &mut state.blobs, ids: &mut NewIds };
@@ -297,7 +310,7 @@ impl Adapter {
                     let source = state.blobs.get_blob(&add.source_blob_digest).map_err(failed)?;
                     let source = source.ok_or_else(|| failed("the drawing is not at hand"))?;
                     if source.len() as u64 > MAX_DRAWING {
-                        return Err(invalid(TOO_LARGE));
+                        return Err(too_large(source.len() as u64));
                     }
                     let sheets = add.sheet_ids.iter().filter_map(|id| state.drawings.sheet(*id));
                     let sheets = sheets.map(|s| wire(&s.to_value())).collect::<Result<_, _>>()?;

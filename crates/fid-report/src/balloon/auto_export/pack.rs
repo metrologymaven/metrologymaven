@@ -4,7 +4,7 @@ use super::draw::ballooned_pdf;
 use super::require::Requirement;
 use crate::balloon::auto_text::AutoTextError;
 use crate::balloon::block::{resolve, DrawingPayload, Sources};
-use crate::balloon::register::BalloonRegister;
+use crate::balloon::register::{BalloonEvent, BalloonRegister};
 use crate::balloon::sheet::{DrawingBlobBackend, DrawingRevId, DrawingSheet, DrawingStore, SheetError};
 use crate::doc::ReportError;
 use crate::fmt::{Catalog, OutcomeText, ValueText};
@@ -80,7 +80,8 @@ pub struct Form3Row {
     /// Untrusted text.
     pub zone: Option<String>,
     pub requirement: Requirement,
-    /// The standards that govern it, e.g. `ASME Y14.5-2018`.
+    /// The standards that govern it, e.g. `ASME Y14.5-2018`. Without one, the dialect that was stated with the
+    /// callout.
     pub standards: Vec<String>,
     /// `None` if it has no result.
     pub result: Option<Form3Result>,
@@ -145,6 +146,16 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
         return Err(PackError::NotPdf);
     }
 
+    // What was stated with a callout, for a characteristic that no standard governs yet.
+    let stated: BTreeMap<_, _> = from
+        .register
+        .journal()
+        .iter()
+        .filter_map(|e| match e {
+            BalloonEvent::AddChar(e) => Some((&e.balloon.characteristic, e.dialect)),
+            _ => None,
+        })
+        .collect();
     let mut rows = Vec::new();
     for b in &balloons {
         let id = &b.characteristic;
@@ -160,7 +171,10 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
             sheet: sheet(b.sheet)?.index.saturating_add(1),
             zone: b.zone.as_ref().map(|z| z.untrusted_value().as_str().to_string()),
             requirement: Requirement::of(stored.characteristic()),
-            standards: standards.map(standard).collect(),
+            standards: match (standards.len(), stated.get(id)) {
+                (0, Some(dialect)) => vec![format!("{} (edition not stated)", dialect.as_str().to_uppercase())],
+                _ => standards.map(standard).collect(),
+            },
             result,
         });
     }
