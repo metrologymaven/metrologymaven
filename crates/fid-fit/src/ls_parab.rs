@@ -964,6 +964,16 @@ impl Fit for ParaboloidLs {
     fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
         to_fit_result(fit_paraboloid(pts, params, &ParabOptions::default(), seed)?)
     }
+
+    /// The same with its mark `local_optimum_only` instead of a refusal.
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
+        with_flag(fit_paraboloid(pts, params, &ParabOptions::default(), seed)?)
+    }
 }
 
 /// The contract's result of a fit without marks.

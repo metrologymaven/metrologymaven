@@ -146,6 +146,16 @@ impl KernelAlgorithm for FitAlgorithm {
     }
 
     fn run(&self, params: &[u8], seed: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        self.answer(params, seed, inputs).map(|(output, _)| output)
+    }
+
+    /// A result that may be a local optimum only is given, and the answer says so, as the fit commands do.
+    fn answer(
+        &self,
+        params: &[u8],
+        seed: Option<u64>,
+        inputs: &[&[u8]],
+    ) -> Result<(Vec<u8>, Option<&'static str>), KernelError> {
         self.check_seed(seed)?;
         let params = params::decode(params, self.method)?;
         // `evaluate` has checked the number of inputs against the card.
@@ -153,8 +163,9 @@ impl KernelAlgorithm for FitAlgorithm {
             return Err(KernelError::InputArityMismatch { expected: self.input_arity(), got: inputs.len() });
         };
         let pts = points::decode(input)?;
-        let result = self.fit.fit(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
-        encode(&result).map_err(|e| points::of_fit(&e))
+        let (result, flag) = self.fit.fit_flagged(&pts.view()?, &params, seed).map_err(|e| points::of_fit(&e))?;
+        let output = encode(&result).map_err(|e| points::of_fit(&e))?;
+        Ok((output, if flag { Some(NOT_PROVEN) } else { self.optimum() }))
     }
 }
 

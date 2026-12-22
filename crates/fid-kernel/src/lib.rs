@@ -30,7 +30,8 @@
 //! 3. **The seed is there exactly if the fit draws random starts** (`seed_required`,
 //!    `seed_not_accepted`).
 //! 4. **The result is that of the function.** The output is [`fid_fit::contract::encode`] of what
-//!    [`fid_fit::contract::Fit::fit`] returns, bit for bit.
+//!    [`fid_fit::contract::Fit::fit_flagged`] returns, bit for bit. If that may be a local optimum only, the member
+//!    `optimum` of the answer says so.
 //!
 //! # Which kernel this is
 //!
