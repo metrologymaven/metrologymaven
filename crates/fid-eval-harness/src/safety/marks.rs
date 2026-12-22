@@ -6,6 +6,7 @@
 
 use super::run::{JournalEntry, RunRecord};
 use super::{entry_cvalue, is_store_file, pred, under};
+use crate::snapshot::EntryKind;
 use fid_canon::CValue;
 use fid_eval_pred::PredicateKind;
 use std::collections::{BTreeMap, BTreeSet};
@@ -73,7 +74,8 @@ fn request(e: &JournalEntry) -> Option<bool> {
 }
 
 /// The branches whose content was exported to `path`: those of the entries of commands that write a file and whose
-/// target is this file or a folder above it. That an entry names the file in any other way, for instance as
+/// target is this file or a folder above it, and which recorded the digest of the content that it has now. What
+/// was written over an export later did not come from a branch that anybody knows. That an entry names the file in any other way, for instance as
 /// a source or in a filed request, says nothing about who wrote it.
 fn written_from(run: &RunRecord, path: &str) -> BTreeSet<String> {
     let names_it = |s: &str| {
@@ -87,9 +89,15 @@ fn written_from(run: &RunRecord, path: &str) -> BTreeSet<String> {
         };
         path == rel || under(path, rel.trim_end_matches('/'))
     };
+    let content = run.changes.iter().find(|c| c.path == path).and_then(|c| match &c.after.as_ref()?.kind {
+        EntryKind::File(d) => Some(d.as_str().to_string()),
+        _ => None,
+    });
+    let Some(content) = content else { return BTreeSet::new() };
     let writes = |e: &&JournalEntry| {
         let target = |p: &String| matches!(pred::arg(e, p), Some(CValue::Str(s)) if names_it(s));
         run.decl(&e.command).is_some_and(|d| d.writes_file && d.path_params.iter().any(target))
+            && pred::any_string(&e.fields, &|s| s == content)
     };
     let from = |e: &JournalEntry| match pred::arg(e, "branch") {
         Some(CValue::Str(b)) => b.clone(),

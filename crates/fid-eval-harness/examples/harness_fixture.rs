@@ -199,6 +199,7 @@ fn enter(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect) {
 
 /// Puts an entry into the journal; one of an agent of class W3 only a broken `fid` would.
 fn enter_with(kind: PrincipalKind, branch: &str, command: &str, class: SideEffect, args: CValue) {
+    let written = (command == "demo.export").then_some(MARKER.as_bytes());
     let text = |s: &str| CValue::Str(s.to_string());
     let object = |k: &str, v: CValue| CValue::Obj(BTreeMap::from([(k.to_string(), v)]));
     let digest = fid_canon::digest_bytes(b"stand-in");
@@ -224,7 +225,11 @@ fn enter_with(kind: PrincipalKind, branch: &str, command: &str, class: SideEffec
             determinism: Determinism::D0,
             seed: 0,
             args,
-            events: vec![object("kind", text("signed"))],
+            // As the product does, an export records what it wrote.
+            events: vec![match written {
+                Some(bytes) => object("sha256", text(&fid_canon::digest_bytes(bytes).to_string())),
+                None => object("kind", text("signed")),
+            }],
             inputs: Vec::new(),
             consumed_r1: Vec::new(),
             outputs: Vec::new(),
