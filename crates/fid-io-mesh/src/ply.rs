@@ -1924,12 +1924,16 @@ impl Writer for PlyWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
+        let mut all = BTreeMap::from([
             ("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string())),
             ("precision".to_string(), CValue::Str(parsed.precision.as_str().to_string())),
             ("properties".to_string(), CValue::Arr(parsed.properties.into_iter().map(CValue::Str).collect())),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        ]);
+        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
+        if let Some(unit) = crate::given_unit(given) {
+            all.insert("unit".to_string(), unit);
+        }
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -1941,6 +1945,7 @@ impl Writer for PlyWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        crate::unit_assumed(opts, report);
         let summary = write_ply(src, &parsed, sink)?;
         for (name, ty) in &summary.omitted_columns {
             if let Ok(tn) = TypeName::new("ply.custom_column") {

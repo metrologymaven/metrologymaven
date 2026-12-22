@@ -721,10 +721,12 @@ impl Writer for ObjWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
-            ("normals".to_string(), CValue::Bool(parsed.normals)),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        let mut all = BTreeMap::from([("normals".to_string(), CValue::Bool(parsed.normals))]);
+        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
+        if let Some(unit) = crate::given_unit(given) {
+            all.insert("unit".to_string(), unit);
+        }
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -732,10 +734,11 @@ impl Writer for ObjWriter {
         src: &Mesh,
         opts: &CValue,
         sink: &mut dyn ByteSink,
-        _report: &mut ReportBuilder,
+        report: &mut ReportBuilder,
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        crate::unit_assumed(opts, report);
         let _ = write_obj(src, &parsed, sink)?;
         Ok(())
     }

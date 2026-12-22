@@ -1055,10 +1055,12 @@ impl Writer for StlWriter {
 
     fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
         let parsed = parse_export_opts(given)?;
-        Ok(CValue::Obj(BTreeMap::from([
-            ("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string())),
-            ("unit".to_string(), CValue::Str(parsed.unit.symbol().to_string())),
-        ])))
+        let mut all = BTreeMap::from([("encoding".to_string(), CValue::Str(parsed.encoding.as_str().to_string()))]);
+        // Without a unit the numbers are metres, and the report says so: see `unit_assumed`.
+        if let Some(unit) = crate::given_unit(given) {
+            all.insert("unit".to_string(), unit);
+        }
+        Ok(CValue::Obj(all))
     }
 
     fn write(
@@ -1070,6 +1072,7 @@ impl Writer for StlWriter {
     ) -> Result<(), IoError> {
         let parsed = parse_export_opts(opts)
             .map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "invalid_export_options" })?;
+        crate::unit_assumed(opts, report);
         let summary = write_stl(src, &parsed, sink)?;
         if summary.precision.max_abs_m > 0.0 {
             if let Ok(tn) = TypeName::new("f64_precision") {
