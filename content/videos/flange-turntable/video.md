@@ -6,9 +6,9 @@ alt: A flanged hub with six bolt holes, coloured in blue, white and orange bands
 author: claude-code
 example_project: flange-turntable
 journal: journal/entries.jsonl
-journal_sha256: @@JOURNAL@@
+journal_sha256: 92c62baa06b812d88aa71aed60c9c332ccf3a04030bf06c3dfaef821902116b1
 ---
-The part is a flanged hub with six bolt holes. We made it up for this video. The scan is simulated as well: the same shape, sampled at 60,274 other points, moved out of place, with 0.003 mm of random noise and three errors we planted.
+The part is a flanged hub with six bolt holes. We made it up for this video. The scan is simulated as well: the same shape, sampled at 60,274 other points, moved out of place, with random noise (0.003 mm standard deviation) and three errors we planted.
 
 ## What was planted
 
@@ -16,9 +16,9 @@ The flange is bent like a saddle, by 0.12 mm at its rim. The hub has a bump 0.18
 
 ## What the software did
 
-Eight commands of the `fid` program read the two 3MF files, placed the scan, measured the distance from every scan point to the nominal surface, sorted the distances into the nine bands of the legend, and drew the 300 frames. The commands and their answers are in the ZIP.
+Commands of the `fid` program read the two 3MF files, fitted the scan to the nominal surface, measured the distance from every scan point to that surface, sorted the distances into the nine bands of the legend, and drew the 300 frames. The commands and their answers are in the ZIP.
 
-The scan was put in place by its known pose, given as numbers to `fid align create-frame`. It was not fitted by the software in this video.
+The fit used all points, with the planted errors still in them. A best fit gives way a little to real errors: here it ends up to 0.007 mm from the true position, mostly because of the bump.
 
 ## How to read the picture
 
@@ -26,6 +26,6 @@ Each spot has the colour of the nearest measured point. The part is lit, so a co
 
 ## How the result was checked
 
-A separate script works out the expected number of points in each band from the planted errors alone, without using the software. The two agree on all but about 4 of the 60,274 points. The software measures to a fine triangle model of the part, so a few points close to a band edge can differ.
+A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
 
 This shows that the comparison finds errors we know in a clean, made-up scan. It says nothing about real scanners or real parts. The software is not ready for measurement work.

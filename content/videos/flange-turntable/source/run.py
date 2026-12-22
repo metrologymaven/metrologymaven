@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the inspection of video 1 with the real `fid` program, one process per command.
 
-    python3 run.py --fid FID --project root:work/flange --part root:part --truth truth.json --log commands.jsonl
+    python3 run.py --fid FID --project root:work/flange --part root:part --log commands.jsonl
                    [--frames 300 --width 1920 --height 1080 --supersample 2 --fps 30]
 
 The roots `work` (export) and `part` (import, holding nominal.3mf and scan.3mf) must be in the
@@ -10,27 +10,14 @@ Every command, its parameters and its whole answer go to the log. Nothing here c
 """
 import argparse
 import json
-import math
 import subprocess
 import sys
 import time
 
 
-def inverse(pose):
-    """The inverse of x -> Rz Ry Rx x + t, angles in degrees."""
-    x, y, z = (math.radians(v) for v in pose["rotation_deg_xyz"])
-    (cx, sx), (cy, sy), (cz, sz) = ((math.cos(v), math.sin(v)) for v in (x, y, z))
-    r = [[cz * cy, cz * sy * sx - sz * cx, cz * sy * cx + sz * sx],
-         [sz * cy, sz * sy * sx + cz * cx, sz * sy * cx - cz * sx],
-         [-sy, cy * sx, cy * cx]]
-    back = [[r[j][i] for j in range(3)] for i in range(3)]
-    t = pose["translation_mm"]
-    return {"rotation": back, "translate": [-sum(back[i][k] * t[k] for k in range(3)) for i in range(3)]}
-
-
 def main():
     p = argparse.ArgumentParser()
-    for name in ["fid", "project", "part", "truth", "log"]:
+    for name in ["fid", "project", "part", "log"]:
         p.add_argument("--" + name, required=True)
     for name, value in [("frames", 300), ("width", 1920), ("height", 1080), ("supersample", 2), ("fps", 30)]:
         p.add_argument("--" + name, type=int, default=value)
@@ -62,14 +49,12 @@ def main():
 
     nominal, scan = mesh("nominal"), mesh("scan")
 
-    # The scan's pose is known, because the scan is synthetic: its inverse is given as a frame.
-    # `align run-rps-vector` would compute it from target points, but refuses a command-line caller
-    # today (only a person or an agent may create an alignment).
-    truth = json.load(open(a.truth, encoding="utf-8"))["pose_scan_from_part"]
-    aligned = fid("align", "create-frame", {"mode": "nested", "name": "Scan pose, known by construction",
-                                            "unit": "mm", **inverse(truth)})
+    # All points, starting from where the scan is. The planted errors stay in and pull a little.
+    aligned = fid("align", "run-bestfit", {"measured": scan, "reference": nominal, "metric": "point_to_plane"})
+    if aligned["status"] != "ok":
+        sys.exit(f"alignment: {aligned['status']}")
     compared = fid("compare", "surface-cad", {
-        "actual": scan, "nominal": nominal, "alignment": aligned["id"], "method": "shortest",
+        "actual": scan, "nominal": nominal, "alignment": aligned["alignment"], "method": "shortest",
         "max_distance": 0.001, "max_angle": 0.7853981633974483})
     field = compared["outputs"][0]["element"]
     fid("view", "set-colormap", {"field": field, "spec": {
