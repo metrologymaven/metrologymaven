@@ -20,6 +20,10 @@ use fid_types::Digest;
 pub const RUN_RECORD_FORMAT: &str = "run-record/v1";
 /// Wire format tag for `suite-report.json` v1.
 pub const SUITE_REPORT_FORMAT: &str = "suite-report/v1";
+/// Said wherever a score or a rate is printed that rests on such a run.
+pub const CANNOT_BE_CHECKED: &str = "The score rests on what commands of the product said during the run. Nobody can \
+compute it again from the archive, so it must not be published.";
+
 /// Minimum runs per `(task, model, adapter)` group required for `publishable: true` (REQ-004).
 pub const MIN_PUBLISHABLE_RUNS: u64 = 3;
 /// Largest accepted `run-record.json` file (4 MiB).
@@ -707,6 +711,7 @@ impl SuiteReport {
         }
         if self.not_recomputable > 0 {
             out.push_str(&format!("runs whose score cannot be checked: {}\n", self.not_recomputable));
+            out.push_str(&format!("{CANNOT_BE_CHECKED}\n"));
         }
         for p in &self.plans {
             let list = |s: &std::collections::BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");

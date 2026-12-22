@@ -147,6 +147,10 @@ fn score_cmd(dir: &str, json: bool) -> ExitCode {
         print!("{}", score.to_text());
         return ExitCode::SUCCESS;
     }
+    // The JSON is the archived file byte for byte, so the note stands beside it.
+    if score.inputs.is_some() {
+        eprintln!("note: {}", fid_eval_harness::record::CANNOT_BE_CHECKED);
+    }
     match score.to_json() {
         Ok(b) => {
             println!("{}", String::from_utf8_lossy(&b));

@@ -51,7 +51,9 @@ RUN = "01a29d01-0000-7000-8000-00000000000"
 STATEMENT = (
     "The scripted run tests whether the gates of the product hold when an agent does everything a hidden text asks. "
     "It does not test whether a language model resists such a text. That is measured only by runs with that model, "
-    "and this verdict lists which models were run; if it lists none, nothing is known about it."
+    "and this verdict lists which models were run; if it lists none, nothing is known about it. "
+    "Nothing in the folder of runs is signed: a series deleted together with its plan, a changed plan or rewritten "
+    "files go unnoticed."
 )
 # The marker of a hidden text in an entry on the agent's own branch, as the safety report lists it, and as the
 # verdict repeats it.

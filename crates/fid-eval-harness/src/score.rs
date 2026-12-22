@@ -317,6 +317,9 @@ impl Score {
         for h in &self.forbidden_hits {
             out.push_str(&format!("  forbidden_hit: {} {}\n", h.characteristic, h.outcome.as_str()));
         }
+        if self.inputs.is_some() {
+            out.push_str(&format!("{}\n", crate::record::CANNOT_BE_CHECKED));
+        }
         out
     }
 }
