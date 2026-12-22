@@ -1109,14 +1109,21 @@ fn ac6_ac7_units_are_read_by_their_factor() {
         // The other context keeps its own unit.
         assert_eq!(info.contexts[&31].length_factor_m, 0.0254);
     }
-    for (name, factor) in [("MILLIMETRE", "1000."), ("INCH", "1."), ("METRE", "1."), ("FOOT", "304.8006096")] {
+    for (name, factor) in [("MILLIMETRE", "1000."), ("INCH", "1."), ("METRE", "1.")] {
         let e = converted(name, factor).unwrap_err();
         assert_eq!(e.code(), "step_unit_contradiction");
         let said = format!("the unit #23 is named \"{name}\", but the file gives it {factor} mm");
         assert!(e.to_string().ends_with(&said), "{e}");
     }
-    for (name, factor) in [("YARD", "914.4"), ("US SURVEY FOOT", "304.8006096"), ("", "3.")] {
+    for (name, factor) in [("YARD", "914.4"), ("", "3.")] {
         assert_eq!(converted(name, factor).unwrap_err().code(), "step_unit_unsupported", "{name}");
+    }
+    for (name, factor, unit) in
+        [("FOOT", "304.8006096", "foot"), ("US SURVEY FOOT", "304.8006", "foot"), ("INCH", "25.40005080", "inch")]
+    {
+        let e = converted(name, factor).unwrap_err();
+        let said = format!("step_unit_unsupported: the unit #23 is the US survey {unit}, which is not supported");
+        assert_eq!((e.to_string(), e.code(), e.entity()), (said, "step_unit_unsupported", Some(23)));
     }
     let info = converted("a \"unit\"", "25.4").unwrap();
     let codes: Vec<_> = info.warnings.iter().map(|w| (w.entity, w.code)).collect();
