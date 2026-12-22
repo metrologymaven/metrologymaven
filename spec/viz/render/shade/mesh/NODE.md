@@ -41,6 +41,9 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **REQ-VIZ.RENDER.SHADE.MESH-004** The renderer shall publish displayed and total triangle counts for every presented frame.
 - **REQ-VIZ.RENDER.SHADE.MESH-005** While displaying a mesh of 10^7 triangles on the reference mid-range profile, the renderer shall sustain at least 30 fps through GPU-driven meshlet cluster LOD culling and indirect drawing on T0/T1 [unverified].
 - **REQ-VIZ.RENDER.SHADE.MESH-006** When display-only deviation exaggeration (`1×` to `500×`) is enabled for a deviation-mapped mesh, the shader shall displace vertices along kernel-supplied normals for visual inspection only, emit an active-exaggeration HUD flag, and never alter CPU f64 pick resolution.
+- **REQ-VIZ.RENDER.SHADE.MESH-007** Where an opaque mesh without a section cap is drawn in colours of a legend in the shaded or shaded-with-edges mode, the renderer shall draw a contour on its visible pixels wherever its surface ends before the background, or before a surface that lies at least 12 pixels deeper than the surfaces on both sides fall there anyway.
+- **REQ-VIZ.RENDER.SHADE.MESH-008** The contour shall be 2 to 3 pixels wide at a picture height of 1080 and wider than the feature edges.
+- **REQ-VIZ.RENDER.SHADE.MESH-009** Where a strip of surface is narrow, the contour shall take about a sixth of its breadth at most on each side, so that the colours of the strip stay visible.
 
 ## Acceptance criteria
 
@@ -49,6 +52,8 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 - **AC-3** Given the cube, then 12 feature edges are extracted at 30°.
 - **AC-4** Given a 10^7-triangle synthetic mesh on reference hardware, then meshlet culling stats and frame time are reported against REQ-005 [unverified until measured].
 - **AC-5** Given deviation exaggeration set to `100×`, then the HUD state reports `exaggerated = 100` and picking resolves to the undisplaced f64 surface.
+- **AC-6** Given two bodies of one legend colour, one before the other, strips one and five pixels wide, and plates 9 and 15 pixels before another one, when rendered on the software adapter, then a contour separates the bodies and surrounds the plate at 15 pixels only, the strips keep their colour, and the images match their goldens, with perspective and without.
+- **AC-7** Given a plane at a steep slope, a crease and a rough surface seen at a grazing angle, then the reference has a contour at their ends and none inside.
 
 ## Design
 
@@ -66,7 +71,7 @@ Draw triangle meshes (scans, STL nominals, tessellations) with lit shading, feat
 
 ## Build prompt
 
-> In crate `fid-render`, add module `shade::mesh`: an opaque surface pass feeding the Unified Visibility Buffer with shaded, shaded-with-edges, wireframe, hidden-line, MatCap, zebra/isophote and curvature display modes, plus display-only normal-displacement deviation exaggeration (`1×`–`500×`, flagging the HUD and never affecting CPU picking); every triangle writes render ID and primitive index to the `Rg32Uint` ID / Visibility target; partition large meshes into 64–128 tri meshlets with GPU frustum + backface-cone + Hi-Z culling and indirect draws on T0/T1 (chunked indexed fallback on T2); extract feature edges on CPU at a 30° dihedral threshold cached by mesh digest and render them with analytical SDF anti-aliasing; publish displayed/total triangle and culled meshlet counts per frame. Positions are f32 offsets from f64 chunk origins. Tests AC-1..AC-5 with `fixtures/viz/golden-cube` and generated `mesh-bunny-like` (seed 41). Rules: CONSTITUTION §8; C2; D-051.
+> In crate `fid-render`, add module `shade::mesh`: an opaque surface pass feeding the Unified Visibility Buffer with shaded, shaded-with-edges, wireframe, hidden-line, MatCap, zebra/isophote and curvature display modes, plus display-only normal-displacement deviation exaggeration (`1×`–`500×`, flagging the HUD and never affecting CPU picking); every triangle writes render ID and primitive index to the `Rg32Uint` ID / Visibility target; partition large meshes into 64–128 tri meshlets with GPU frustum + backface-cone + Hi-Z culling and indirect draws on T0/T1 (chunked indexed fallback on T2); extract feature edges on CPU at a 30° dihedral threshold cached by mesh digest and render them with analytical SDF anti-aliasing; publish displayed/total triangle and culled meshlet counts per frame. Positions are f32 offsets from f64 chunk origins. Tests AC-1..AC-7 with `fixtures/viz/golden-cube` and generated `mesh-bunny-like` (seed 41). Rules: CONSTITUTION §8; C2; D-051.
 
 ## Open questions
 
