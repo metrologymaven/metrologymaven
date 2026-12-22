@@ -40,7 +40,7 @@
 //! failed command, a call whose fate is unknown).
 
 use super::call::{self, obj, perform, prepare, ArgValue, Invocation, RunScope, StepBus, StepOutcome, Stop};
-use super::links::{links, relink, Link};
+use super::links::Elements;
 use super::value::{read, BadValue};
 use crate::check::{check_program, CheckResult};
 use crate::expr::eval::{eval_expr, Env, Value, V};
@@ -64,6 +64,8 @@ pub type SharedCatalogue = Arc<dyn QuantityCatalogue + Send + Sync>;
 
 /// The stop code of a read of an unassigned name.
 pub const UNBOUND_VARIABLE: &str = "unbound_variable";
+/// The stop code of a step that names an element whose link gives nothing ([`super::links`]).
+pub const ELEMENT_UNRESOLVED: &str = "element_unresolved";
 /// The stop code of a counted loop with step 0.
 pub const BAD_LOOP_STEP: &str = "bad_loop_step";
 /// The stop code of a broken engine invariant (never expected for a checked program).
@@ -301,8 +303,8 @@ struct Plan {
     names: BTreeMap<String, usize>,
     /// The declared program variables.
     variables: BTreeMap<String, Type>,
-    /// Recorded element IDs by the step that made them ([`super::links`]).
-    links: BTreeMap<Uuid7, Link>,
+    /// Which elements the program works on ([`super::links`]).
+    elements: Elements,
     kinds: Kinds,
     cat: SharedCatalogue,
     digest: Digest,
@@ -444,7 +446,7 @@ impl Plan {
             nodes.insert(step.step_id, Node { kind: step.kind.clone(), path, edges, def, result, exprs });
         }
         let digest = program.digest().map_err(|_| "the program has no digest")?;
-        Ok(Plan { nodes, units, names, variables, links: links(&program.meta)?, kinds, cat, digest })
+        Ok(Plan { nodes, units, names, variables, elements: Elements::read(&program.meta)?, kinds, cat, digest })
     }
 }
 
@@ -1045,6 +1047,13 @@ impl RunHandle {
         Ok(true)
     }
 
+    /// A literal with this run's own elements in place of the recorded ones.
+    fn own(&self, v: &CValue) -> Result<CValue, Halt> {
+        self.plan.elements.relink(v, &self.linked).map_err(|id| {
+            fail(Stop::new(ELEMENT_UNRESOLVED, &format!("the step that makes what was {id} has not run")))
+        })
+    }
+
     fn invoke(
         &mut self,
         key: &StepKey,
@@ -1057,29 +1066,27 @@ impl RunHandle {
         let mut values = BTreeMap::new();
         for (name, a) in args {
             let v = match a {
-                Arg::Literal(v) => ArgValue::Literal(relink(v, &self.linked)),
+                Arg::Literal(v) => ArgValue::Literal(self.own(v)?),
                 Arg::Expr(_) => ArgValue::Computed(self.eval(node, &format!("args.{name}"))?),
             };
             values.insert(name.clone(), v);
         }
         let inv: Invocation = prepare(&self.scope, def, key, values, self.plan.cat.as_ref()).map_err(Halt::Stop)?;
-        let result = match perform(ports.bus, &inv) {
-            StepOutcome::Done { result, .. } => result,
+        let (result, events) = match perform(ports.bus, &inv) {
+            StepOutcome::Done { result, events, .. } => (result, events),
             StepOutcome::Stop(s) if s.code == call::REQUEST_FILED => return Err(Halt::Stop(s)),
             StepOutcome::Stop(s) => return Err(Halt::Fail(s)),
         };
         for h in &mut self.hooks {
             h.after_step(key, &result);
         }
-        if let Some(link) = self.plan.links.get(&key.step_id) {
-            match &result {
-                CValue::Obj(m) if matches!(m.get(&link.field), Some(CValue::Str(_))) => {
-                    if let Some(CValue::Str(id)) = m.get(&link.field) {
-                        self.linked.insert(link.id.clone(), id.clone());
-                    }
-                }
-                _ => return Err(fail(Stop::new(call::BAD_VALUE, &format!("the result has no {}", link.field)))),
-            }
+        let plan = Arc::clone(&self.plan);
+        for (id, link) in plan.elements.linked.iter().filter(|(_, l)| l.step == key.step_id) {
+            let made = link.read(&events).ok_or_else(|| {
+                let what = format!("the step's entry does not hold what was {id} at {} as recorded", link.path);
+                fail(Stop::new(ELEMENT_UNRESOLVED, &what))
+            })?;
+            self.linked.insert(id.clone(), made.to_owned());
         }
         if let Some(name) = bind {
             let shape = node.result.as_ref().ok_or_else(|| broken("a bound result has no type"))?;
@@ -1167,7 +1174,7 @@ impl RunHandle {
         for (name, ty) in &info.params {
             let v = match args.get(name).ok_or_else(|| broken("a call argument is missing"))? {
                 Arg::Expr(_) => coerce(self.eval(node, &format!("args.{name}"))?, ty),
-                Arg::Literal(v) => read(v, ty, None, &plan.kinds, plan.cat.as_ref(), 0)
+                Arg::Literal(v) => read(&self.own(v)?, ty, None, &plan.kinds, plan.cat.as_ref(), 0)
                     .map_err(|BadValue(e)| fail(Stop::new(call::BAD_VALUE, &format!("argument {name}: {e}"))))?,
             };
             scope.entry(name.clone()).or_insert_with(|| Variable::new(ty.clone(), Some(v)));

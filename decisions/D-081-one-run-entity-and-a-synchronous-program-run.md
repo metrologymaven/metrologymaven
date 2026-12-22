@@ -39,4 +39,5 @@ updated: 2026-12-22
 - A run that loses its process stays `pending` with the steps it committed. Nothing resumes it.
 - Moving to a job later changes when the result arrives, not what is journaled.
 - Agents have no run branch of their own yet, so an agent's run is refused at setup.
-- `fid program run` exits 0 when the run was carried out and recorded, also when its outcome is `failed`; a script must read `outcome`. An exit code for a failed run is a question for the job form.
+- `fid program run` exits 0 only when the run's outcome is `succeeded`, 5 when it was cancelled and 4 otherwise, although the call itself committed. `run-batch` and `resume-batch` exit 0 only when every entry succeeded.
+- A trial without `program_digest` runs the open draft if there is one; any other run takes the newest released version. The result names the version and digest that ran.

@@ -68,6 +68,7 @@ pub struct OperatorStep<'a> {
     pub(crate) key: &'a StepKey,
     pub(crate) bus: &'a dyn RunBus,
     pub(crate) target: &'a RunTarget,
+    pub(crate) elements: &'a mut crate::exec::cmd::Own,
 }
 
 /// Commits a run input as `program.answer_step@1`.
@@ -110,7 +111,9 @@ impl OperatorStep<'_> {
         let valid = validate(descriptor, answer).map_err(OperatorInputError::AnswerInvalid)?;
         let mut entries = Entries { bus: self.bus, target: self.target };
         let who = self.target.principal().reference();
-        self.run.submit_operator_input(self.key, &valid, &who, &mut entries).map(|_| ())
+        self.run.submit_operator_input(self.key, &valid, &who, &mut entries)?;
+        self.elements.give(answer);
+        Ok(())
     }
 }
 

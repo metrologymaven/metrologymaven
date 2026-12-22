@@ -55,11 +55,13 @@ const RUN_DEF: &str = r#"{
   "inputs":{"type":"object","additionalProperties":{"type":"string","minLength":1,"maxLength":4096},"description":"The files of the run by parameter name, as read-root handles; the same as giving them in binding."},
   "override_deprecated":{"type":"boolean","description":"A person runs a deprecated version."},
   "program":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
-  "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the newest released version, or for a trial run the open draft."},
+  "program_digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The version to run; default: the open draft for a trial run, else the newest released version."},
   "trial":{"type":"boolean","description":"Mark the run as a trial."},
   "variant":{"type":["string","null"],"minLength":1,"maxLength":64,"description":"A named variant of the program's part family."}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["branch","run_id"],"properties":{
+ "result_schema":{"type":"object","additionalProperties":false,"required":["branch","program_digest","program_version","run_id"],"properties":{
   "branch":{"type":"string"},
+  "program_digest":{"type":"string","description":"The version that ran."},
+  "program_version":{"type":["integer","null"],"description":"Its number; null for a draft."},
   "error":{"type":["object","null"],"additionalProperties":false,"required":["code","detail"],"properties":{"code":{"type":"string"},"detail":{"x-untrusted":true}}},
   "failed_step":{"type":["object","null"],"additionalProperties":false,"required":["iteration_path","step_id"],"properties":{"iteration_path":{"type":"array","items":{"type":"integer"}},"step_id":{"type":"string"}}},
   "outcome":{"enum":["succeeded","failed","cancelled"]},
@@ -191,13 +193,20 @@ impl RunIds for Given {
 }
 
 impl Request {
-    /// The version asked for, else the newest released one, else for a trial run the open draft.
+    /// The version asked for; else for a trial run the open draft, since that is what its author
+    /// tries out; else the newest released version.
     pub fn version(&self, state: &ProgramState) -> Option<Digest> {
         let versions = || state.life().versions(&ArtifactId::Program(self.program));
         let released = || versions().iter().rfind(|v| v.state == LifeState::Released).map(|v| v.digest);
         let open = || state.draft(&self.program).filter(|_| self.flags.trial).and_then(|p| p.digest().ok());
-        self.digest.or_else(released).or_else(open)
+        self.digest.or_else(open).or_else(released)
     }
+}
+
+/// The digest and the number of the version a run is of, as a result shows them.
+pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
+    let version = record.program_version().map_or(CValue::Null, |v| CValue::Num(v as f64));
+    (CValue::Str(record.program_digest().as_str().to_owned()), version)
 }
 
 /// Prepares `request` as run `run_id` against the program state `state` ([`prepare_run`]).
@@ -356,8 +365,11 @@ impl Start {
                 RunEntry::for_call(ctx.principal(), params_commitment(params)?, branch, Digest::from_bytes([0; 32]))?;
             RunLedger::new().precommit(&entry, std::slice::from_ref(&event), state.life())?;
         }
+        let (digest, version) = version_of(&record);
         let result = BTreeMap::from([
             ("branch".to_owned(), CValue::Str(run_branch(run_id))),
+            ("program_digest".to_owned(), digest),
+            ("program_version".to_owned(), version),
             ("run_id".to_owned(), CValue::Str(run_id.to_string())),
         ]);
         Ok(HandlerOutcome::with_result(vec![event], Some(CValue::Obj(result))))

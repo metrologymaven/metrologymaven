@@ -100,6 +100,8 @@ MACRO = program(M, [
     cylinder(8, ELEMENTS[0]),
     cylinder(9, ELEMENTS[1]),
 ], "A recorded macro")
+# Both elements were there before the recording, so the program must say that every run shares them.
+MACRO["meta"]["shared_elements"] = ELEMENTS
 
 # ------------------------------------------------------------ the command view
 

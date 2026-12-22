@@ -711,6 +711,20 @@ impl OpenProject {
     }
 
     /// What the program commands of `branch` read of the project.
+    pub(crate) fn entry_events(&self, branch: &str, entry: &fid_canon::Digest) -> Result<Vec<Event>, BusError> {
+        let gone = |what: &str| invariant(&format!("the events of entry {entry}: {what}"));
+        let (_, journal) = self.journal.as_ref().ok_or_else(|| gone("the project is read-only"))?;
+        let found = journal.read_entry_events_on_branch(branch, entry).map_err(|e| gone(&e.to_string()))?;
+        let event = |v: CValue| match v {
+            CValue::Obj(mut o) => match (o.remove("type"), o.remove("body")) {
+                (Some(CValue::Str(t)), Some(body)) => Ok(Event::new(fid_bus::handler::EventType::new(&t)?, body)),
+                _ => Err(gone("one has no type or body")),
+            },
+            _ => Err(gone("one is no object")),
+        };
+        found.ok_or_else(|| gone("not in the journal"))?.into_iter().map(event).collect()
+    }
+
     pub(crate) fn programs(&self, free: &FreeParts, branch: &str) -> crate::programs::Host {
         let history = || Arc::clone(&self.history);
         crate::programs::Host::over(history(), history(), history(), free, Arc::clone(&self.ids), branch)

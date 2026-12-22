@@ -71,7 +71,7 @@ use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::Uuid7;
 use fid_types::CommandId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The command that creates the run branch.
@@ -99,8 +99,15 @@ pub trait RunBus {
     fn branch_head(&self, branch: &str) -> Result<Option<EntryHash>, BusError>;
     /// The Run entity of run `run_id` as committed on `branch`, if any.
     fn run_record(&self, branch: &str, run_id: Uuid7) -> Result<Option<RunRecord>, BusError>;
-    /// Runs `inv` through the bus under `principal`, committed on exactly `branch` (trait docs).
+    /// Runs `inv` through the bus under `principal`, committed on exactly `branch` (trait docs). A
+    /// committed result carries the events of its entry.
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError>;
+
+    /// Every identity ([`fid_program::interp::links`]) in the commands that lead to the head the
+    /// run's branch starts from: read once when a run starts, so that [`crate::execute_run`] can
+    /// tell what the run made from what was there. What only another branch holds is not there, and
+    /// counts as new: an importer gives the same file the same ID on every branch.
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError>;
 
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
     /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
@@ -325,12 +332,10 @@ impl RunTarget {
 /// Whether a run step may issue `command` through [`RunTarget::commit`]: never a `journal.*`
 /// command (branch creation, protection, co-editing, promotion and its requests), nor a
 /// `program.*` or `script.*` command (a run neither starts another run nor changes programs), nor
-/// one of the two Run entity writes of this module, at any major version.
+/// a write of a Run entity or a batch record, at any major version. `program.check@1` refuses the
+/// same commands.
 pub fn step_allowed(command: &CommandId) -> bool {
-    let name = command.name();
-    let entity_write = [CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND].iter().any(|c| c.split('@').next() == Some(name));
-    let managed = ["journal.", "program.", "script."].iter().any(|domain| name.starts_with(domain));
-    !(managed || entity_write)
+    fid_program::check::run_may_issue(command.name())
 }
 
 fn command(id: &str) -> Result<CommandId, &'static str> {

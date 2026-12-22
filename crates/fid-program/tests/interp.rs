@@ -130,7 +130,7 @@ impl StepBus for FakeBus {
 }
 
 fn done(result: CValue) -> StepReply {
-    StepReply::Committed { entry: Some("sha256:e".into()), result }
+    StepReply::Committed { entry: Some("sha256:e".into()), result, events: Vec::new() }
 }
 
 fn drive(run: &mut RunHandle, bus: &mut dyn StepBus, events: &mut Vec<RunEvent>) -> RunState {
@@ -574,49 +574,193 @@ fn call_through_the_surface_tracker() {
     assert!(matches!(&d["job_id"], CValue::Str(_)));
 }
 
-/// D-080: a recorded element ID in a literal, however deep, is the element of this run once its
-/// step has run; before that, and in expressions and keys, it stays.
-#[test]
-fn recorded_elements_are_relinked_in_literals_only() {
-    let mut s = setup("program/interp/ten.json");
-    let key = |id: &str| CommandRef { id: id.into(), major: 1 };
-    let def = s.manifest.commands.get_mut(&key("demo.measure")).unwrap();
-    def.result_schema = parse(br#"{"type":"object","properties":{"element":{"type":"string"}}}"#).unwrap();
-    s.manifest.commands.get_mut(&key("demo.calibrate")).unwrap().params_schema =
+const OLD: &str = "0190aaaa-0000-7000-8000-000000000001";
+const NEW: &str = "0190bbbb-0000-7000-8000-000000000001";
+const NOMINAL: &str = "0190cccc-0000-7000-8000-000000000001";
+
+/// `demo.measure` on `feature`, a JSON argument.
+fn measure(n: u32, feature: &str) -> String {
+    format!(
+        r#"{{"kind":"invoke","step_id":"{}","command":"demo.measure","major":1,"args":{{"feature":{feature},"samples":{{"literal":1}}}}}}"#,
+        sid(9, n)
+    )
+}
+
+fn literal(id: &str) -> String {
+    format!(r#"{{"literal":"{id}"}}"#)
+}
+
+/// A program whose step 1 makes what was `OLD`: the second of the two elements of its first event.
+/// `NOMINAL` is shared.
+fn linked(main: &[String], subroutines: &str) -> Setup {
+    let link = format!(
+        r#""meta":{{"recorded_elements":{{"{OLD}":{{"counts":[1,2],"event":"import.mesh@1","path":"/0/body/made/1","step":"{}"}}}},"shared_elements":["{NOMINAL}"],"#,
+        sid(9, 1)
+    );
+    let mut s = inline(&format!("[{}]", main.join(",")), "[]");
+    let text = String::from_utf8(s.program).unwrap().replace(r#""meta":{"#, &link);
+    let text = text.replace(r#""subroutines":[]"#, &format!(r#""subroutines":{subroutines}"#));
+    s.program = to_canonical_bytes(&parse(text.as_bytes()).unwrap()).unwrap();
+    s.manifest.commands.get_mut(&CommandRef { id: "demo.calibrate".into(), major: 1 }).unwrap().params_schema =
         parse(br#"{"type":"object","additionalProperties":false,"properties":{"probe":{"type":"object"}}}"#).unwrap();
-    let measure = |n: u32, feature: &str| {
-        format!(
-            r#"{{"kind":"invoke","step_id":"{}","command":"demo.measure","major":1,"args":{{"feature":{feature},"samples":{{"literal":1}}}}}}"#,
-            sid(9, n)
-        )
-    };
-    let nested = r#"{"kind":"invoke","step_id":"STEP","command":"demo.calibrate","major":1,"args":{"probe":{"literal":{"old":["old","older"]}}}}"#
-        .replace("STEP", &sid(9, 4).to_string());
-    let main = [
-        measure(1, r#"{"literal":"old"}"#),
-        measure(2, r#"{"literal":"old"}"#),
-        measure(3, r#"{"expr":"\"old\""}"#),
-        nested,
-    ];
-    let link = format!(r#""meta":{{"recorded_elements":{{"{}":{{"field":"element","id":"old"}}}},"#, sid(9, 1));
-    s.program = inline(&format!("[{}]", main.join(",")), "[]").program;
-    s.program = String::from_utf8(s.program).unwrap().replace(r#""meta":{"#, &link).into_bytes();
-    s.program = to_canonical_bytes(&parse(&s.program).unwrap()).unwrap();
-    let element = || done(parse(br#"{"element":"new"}"#).unwrap());
-    let mut run = s.start().unwrap();
-    let mut bus = FakeBus::scripted([element(), done(parse(br#"{"element":"x"}"#).unwrap()), element(), element()]);
+    s
+}
+
+fn imported(event: &str, made: &[&str]) -> StepReply {
+    let made = made.iter().map(|m| CValue::Str((*m).into())).collect();
+    let body = CValue::Obj(BTreeMap::from([("made".into(), CValue::Arr(made))]));
+    let event = CValue::Obj(BTreeMap::from([("body".into(), body), ("type".into(), CValue::Str(event.into()))]));
+    StepReply::Committed { entry: None, result: CValue::Obj(BTreeMap::new()), events: vec![event] }
+}
+
+/// D-080: a recorded element ID in a literal, however deep, is the element of this run at the same
+/// place of the same step's events; a shared one stays.
+#[test]
+fn recorded_elements_are_relinked() {
+    let nested = format!(
+        r#"{{"kind":"invoke","step_id":"{}","command":"demo.calibrate","major":1,"args":{{"probe":{{"literal":{{"a":["{OLD}","{NOMINAL}"]}}}}}}}}"#,
+        sid(9, 4)
+    );
+    let main = [measure(1, r#"{"literal":"f"}"#), measure(2, &literal(OLD)), measure(3, &literal(NOMINAL)), nested];
+    let mut run = linked(&main, "[]").start().unwrap();
+    let mut bus = FakeBus::scripted([imported("import.mesh@1", &["x", NEW])]);
     assert_eq!(drive(&mut run, &mut bus, &mut Vec::new()), RunState::Ended(RunEnd::Completed));
     let args: Vec<_> =
         bus.log.iter().map(|i| String::from_utf8(to_canonical_bytes(&i.args).unwrap()).unwrap()).collect();
     assert_eq!(
         args,
         [
-            r#"{"feature":"old","samples":1}"#,
-            r#"{"feature":"new","samples":1}"#,
-            r#"{"feature":"old","samples":1}"#,
-            r#"{"probe":{"old":["new","older"]}}"#
+            r#"{"feature":"f","samples":1}"#.to_owned(),
+            format!(r#"{{"feature":"{NEW}","samples":1}}"#),
+            format!(r#"{{"feature":"{NOMINAL}","samples":1}}"#),
+            format!(r#"{{"probe":{{"a":["{NEW}","{NOMINAL}"]}}}}"#),
         ]
     );
+}
+
+/// A step that gives another number of elements, another event or no identity stops the run there.
+#[test]
+fn an_entry_of_another_shape_stops_the_run() {
+    let other = "0190bbbb-0000-7000-8000-000000000002";
+    for reply in [
+        imported("import.mesh@1", &["x", NEW, other]),
+        imported("import.mesh@1", &[NEW]),
+        imported("import.cloud@1", &["x", NEW]),
+        imported("import.mesh@1", &["x", "no identity"]),
+        done(CValue::Obj(BTreeMap::new())),
+    ] {
+        let mut run = linked(&[measure(1, r#"{"literal":"f"}"#), measure(2, &literal(OLD))], "[]").start().unwrap();
+        let mut bus = FakeBus::scripted([reply]);
+        let end = drive(&mut run, &mut bus, &mut Vec::new());
+        let RunState::Ended(RunEnd::Failed(code, key)) = &end else { panic!("{end:?}") };
+        assert_eq!((code.as_str(), key.step_id, bus.log.len()), ("element_unresolved", sid(9, 1), 1));
+    }
+}
+
+/// The steps and codes of the errors of a program that must not start.
+fn refused(s: Setup) -> Vec<(Option<Uuid7>, &'static str)> {
+    let Err(StartError::CheckFailed(r)) = s.start() else { panic!("the program passed the check") };
+    r.diagnostics.iter().filter(|d| d.severity == fid_program::Severity::Error).map(|d| (d.step_id, d.code)).collect()
+}
+
+/// Deleting the step that makes an element, moving it after a use, or putting it where it may not
+/// run is a check error at the use.
+#[test]
+fn an_element_must_be_made_on_every_path_to_its_use() {
+    let make = measure(1, r#"{"literal":"f"}"#);
+    let user = |n| measure(n, &literal(OLD));
+    let branch = |n: u32, then: &str, other: &str| {
+        format!(
+            r#"{{"kind":"if","step_id":"{}","branches":[{{"cond":"true","body":[{then}]}}],"else_body":[{other}]}}"#,
+            sid(9, n)
+        )
+    };
+    let looped = |n: u32, body: &str| {
+        format!(
+            r#"{{"kind":"loop","step_id":"{}","mode":"counted","var":"i","from":"1","to":"2","step":"1","max_iterations":9,"body":[{body}]}}"#,
+            sid(9, n)
+        )
+    };
+    let call = |n: u32, name: &str| {
+        format!(r#"{{"kind":"call","step_id":"{}","subroutine":"{name}","args":{{}}}}"#, sid(9, n))
+    };
+    let sub = |name: &str, body: &str| format!(r#"[{{"name":"{name}","params":[],"body":[{body}]}}]"#);
+    let late = |n| vec![(Some(sid(9, n)), "element_not_ready")];
+
+    for (what, main, subs, at) in [
+        ("deleted", vec![user(2)], "[]".to_owned(), 2),
+        ("moved after its use", vec![user(2), make.clone()], "[]".into(), 2),
+        ("in one branch", vec![branch(3, &make, ""), user(2)], "[]".into(), 2),
+        ("in a loop", vec![looped(3, &make), user(2)], "[]".into(), 2),
+        ("later in the loop", vec![looped(3, &format!("{},{make}", user(2)))], "[]".into(), 2),
+        ("used by a call before it", vec![call(3, "s"), make.clone(), call(4, "s")], sub("s", &user(2)), 2),
+        ("made by a later call", vec![user(2), call(3, "s")], sub("s", &make), 2),
+    ] {
+        assert_eq!(refused(linked(&main, &subs)), late(at), "{what}");
+    }
+    for (what, main, subs) in [
+        ("before a branch", vec![make.clone(), branch(3, &user(2), &user(4))], "[]".to_owned()),
+        ("before it in the loop", vec![looped(3, &format!("{make},{}", user(2)))], "[]".into()),
+        ("made by a call", vec![call(3, "s"), user(2)], sub("s", &make)),
+        ("used by calls after it", vec![make.clone(), call(3, "s"), call(4, "s")], sub("s", &user(2))),
+    ] {
+        assert!(linked(&main, &subs).start().is_ok(), "{what}");
+    }
+}
+
+/// An identity nobody declared is an error wherever it is, and so is a linked one in a place no
+/// link can replace. Malformed declarations are refused too.
+#[test]
+fn an_undeclared_element_is_a_check_error() {
+    let make = measure(1, r#"{"literal":"f"}"#);
+    let stranger = "0190dddd-0000-7000-8000-000000000001";
+    let foreign = (Some(sid(9, 2)), "foreign_element");
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    for feature in [
+        literal(stranger),
+        literal(&stranger.replace('-', "")),
+        literal(&stranger.to_uppercase()),
+        literal(&digest),
+        literal(&format!("scan-{stranger}")),
+        literal(&format!("scan {OLD}")),
+        format!(r#"{{"expr":"\"{OLD}\""}}"#),
+        format!(r#"{{"expr":"\"{stranger}\""}}"#),
+    ] {
+        assert!(refused(linked(&[make.clone(), measure(2, &feature)], "[]")).contains(&foreign), "{feature}");
+    }
+    // The world frame of every project is no element.
+    let world = "0".repeat(32);
+    assert!(linked(&[make.clone(), measure(2, &literal(&world))], "[]").start().is_ok());
+
+    let with_meta = |from: &str, to: &str| {
+        let mut s = linked(&[make.clone(), measure(2, &literal(OLD))], "[]");
+        let text = String::from_utf8(s.program).unwrap();
+        assert!(text.contains(from));
+        s.program = to_canonical_bytes(&parse(text.replace(from, to).as_bytes()).unwrap()).unwrap();
+        s
+    };
+    for (from, to) in [
+        (r#""counts":[1,2],"#, ""),
+        (r#""counts":[1,2]"#, r#""counts":[1,-2]"#),
+        (r#""path":"/0"#, r#""path":"0"#),
+        (NOMINAL, OLD),
+        (NOMINAL, "nominal"),
+        (r#""shared_elements":["#, r#""shared_elements":[1,"#),
+    ] {
+        assert_eq!(refused(with_meta(from, to)), [(None, "bad_links")], "{from} -> {to}");
+    }
+}
+
+/// No run may manage programs, branches or the records of runs, so the check says so.
+#[test]
+fn a_command_no_run_may_issue_is_a_check_error() {
+    for id in ["program.run", "script.run", "journal.undo", "project.finalise_run", "project.record_batch_run"] {
+        let mut s = inline(&format!("[{}]", measure(1, r#"{"literal":"f"}"#).replace("demo.measure", id)), "[]");
+        let mut def = s.manifest.commands[&CommandRef { id: "demo.measure".into(), major: 1 }].clone();
+        def.id = id.into();
+        s.manifest.commands.insert(CommandRef { id: id.into(), major: 1 }, def);
+        assert_eq!(refused(s), [(Some(sid(9, 1)), "command_not_allowed")], "{id}");
+    }
 }
 
 // ------------------------------------------------------------------ OPIN

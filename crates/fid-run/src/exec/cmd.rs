@@ -13,6 +13,12 @@
 //! such gate the run stops with `motion_unavailable`. This crate holds none: the approval at the
 //! station is `AUTO.RUN.EXEC.APPR`'s, and an approval is always a separate human act.
 //!
+//! **Elements** (decision D-080). A program is checked to name only elements it makes itself or
+//! declares as shared, but an expression can still compute one. So every step's final arguments are
+//! checked again: an identity must be shared, bound by the caller, given by the operator, at
+//! the place a link of the program names, or new in what this run's own entries and reads returned. Any other stops the run with `foreign_element`:
+//! it may be the part the program was recorded on.
+//!
 //! **Operator steps.** Only a person answers them (D-031): the run of any other principal stops at
 //! the step with `human_required`. [`RunHost::operator`] is asked for the answer; a host without an
 //! operator stops the run with `operator_unavailable`.
@@ -30,23 +36,26 @@ use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
+use crate::record::RunRecord;
 use fid_bus::error::BusError;
-use fid_bus::handler::CancelToken;
+use fid_bus::handler::{CancelToken, Event};
 use fid_bus::principal::PrincipalKind;
 use fid_bus::{CommandResult, Invocation};
 use fid_canon::CValue;
 use fid_journal::stream::ProgramStepRef;
 use fid_program::interp::call::{Invocation as StepInvocation, RunScope};
 use fid_program::interp::engine::{RunEventKind, SharedCatalogue};
+use fid_program::interp::links::{identities, Elements, Link};
 use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::Uuid7;
+use fid_program::refs::{without_files, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::{Program, Uuid7};
 use fid_registry::{CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// The stop code of an M1 step no gate handles (REQ-005).
@@ -171,6 +180,68 @@ struct TargetBus<'a> {
     target: &'a RunTarget,
     manifest: &'a Manifest,
     program: String,
+    elements: Own,
+}
+
+/// The elements a run may name (module docs), each as its digits alone: a frame and an element
+/// write the same ID with and without dashes.
+#[derive(Default)]
+pub(crate) struct Own {
+    allowed: BTreeSet<String>,
+    before: BTreeSet<String>,
+    links: Vec<Link>,
+}
+
+fn digits(id: &str) -> String {
+    id.chars().filter(|c| *c != '-').collect()
+}
+
+fn named(v: &CValue) -> impl Iterator<Item = String> {
+    let mut found = BTreeSet::new();
+    identities(v, &mut found);
+    found.into_iter()
+}
+
+impl Own {
+    fn new(program: &Program, record: &RunRecord, before: &BTreeSet<String>) -> Result<Own, &'static str> {
+        let Elements { linked, shared } = Elements::read(&program.meta)?;
+        let mut own = Own {
+            allowed: shared.iter().map(|i| digits(i)).collect(),
+            before: before.iter().map(|i| digits(i)).collect(),
+            links: linked.into_values().collect(),
+        };
+        if let CValue::Obj(r) = record.to_value() {
+            r.get("binding").into_iter().for_each(|b| own.give(b));
+        }
+        Ok(own)
+    }
+
+    /// A person or the caller named these.
+    pub(crate) fn give(&mut self, v: &CValue) {
+        self.allowed.extend(named(v).map(|i| digits(&i)));
+    }
+
+    /// An entry of this run holds `v`, or a read returned it. An element that was there before is
+    /// not made by naming it; the same content has the same digest, so an entry vouches for one.
+    fn made(&mut self, v: &CValue, entry: bool) {
+        for id in named(v) {
+            if (entry && id.starts_with("sha256:")) || !self.before.contains(&digits(&id)) {
+                self.allowed.insert(digits(&id));
+            }
+        }
+    }
+
+    /// The entry of `step` has these events. What a link finds there the step made, even if it is
+    /// the same element again: some commands name an element by what it is computed from.
+    fn entry(&mut self, step: Uuid7, events: &[CValue]) {
+        let made = self.links.iter().filter(|l| l.step == step).filter_map(|l| l.read(events));
+        self.allowed.extend(made.map(digits));
+        events.iter().for_each(|e| self.made(e, true));
+    }
+
+    fn foreign(&self, v: &CValue) -> Option<String> {
+        named(v).find(|i| !self.allowed.contains(&digits(i)))
+    }
 }
 
 impl TargetBus<'_> {
@@ -188,14 +259,30 @@ fn hex(bytes: &[u8]) -> String {
 
 impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
+        let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
+        let foreign = match (self.manifest.commands.get(&key), &step.args) {
+            (Some(def), CValue::Obj(args)) => self.elements.foreign(&without_files(def, args)),
+            (_, args) => self.elements.foreign(args),
+        };
+        if let Some(id) = foreign {
+            let what = format!("{id} is neither made by this run nor shared, bound or answered");
+            return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
+        }
         let mut inv = Invocation::new(step.command.clone(), step.args.clone());
         inv.idempotency_key = (!self.reads(&step.command)).then(|| hex(&step.idem_key));
         inv.program_step = Some(ProgramStepRef { program: self.program.clone(), step: step.step.step_id.to_string() });
         match self.target.commit(self.bus, &step.branch, &inv) {
-            Ok(CommandResult::Done { result, entry, .. }) => {
+            Ok(CommandResult::Done { result, entry, events, .. }) => {
                 let result = result.unwrap_or(CValue::Null);
+                self.elements.made(&result, entry.is_some());
+                let event = |e: &Event| {
+                    let kind = CValue::Str(e.type_id().as_str().to_owned());
+                    CValue::Obj(BTreeMap::from([("body".to_owned(), e.body().clone()), ("type".to_owned(), kind)]))
+                };
+                let events: Vec<CValue> = events.iter().map(event).collect();
+                self.elements.entry(step.step.step_id, &events);
                 match entry {
-                    Some(hash) => StepReply::Committed { entry: Some(hash.to_string()), result },
+                    Some(hash) => StepReply::Committed { entry: Some(hash.to_string()), result, events },
                     None => StepReply::Computed { result },
                 }
             }
@@ -229,6 +316,21 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         principal: target.principal().reference(),
         branch: target.branch().to_owned(),
     };
+    let elements = match bus.known_identities() {
+        Ok(before) => Program::parse(program)
+            .map_err(|e| (e.code().to_owned(), CValue::Null))
+            .and_then(|p| Own::new(&p, &plan.record, &before).map_err(|e| (BAD_LINKS.to_owned(), message(e)))),
+        Err(e) => Err((bus_code(&e), e.to_value())),
+    };
+    let not_started = |error| {
+        finalise(bus, target, FinalOutcome::Failed)?;
+        let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
+        Ok(RunOutcome { run_id, outcome, failed_step: None, error: Some(error), steps_run: 0 })
+    };
+    let elements = match elements {
+        Ok(own) => own,
+        Err(error) => return not_started(error),
+    };
     let started = Interpreter::start(RunArgs {
         program,
         manifest,
@@ -242,16 +344,11 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     });
     let mut run = match started {
         Ok(run) => run,
-        Err(e) => {
-            finalise(bus, target, FinalOutcome::Failed)?;
-            let error = Some((e.code().to_owned(), start_detail(&e)));
-            let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
-            return Ok(RunOutcome { run_id, outcome, failed_step: None, error, steps_run: 0 });
-        }
+        Err(e) => return not_started((e.code().to_owned(), start_detail(&e))),
     };
     let place: BTreeMap<Uuid7, usize> =
         plan.steps_retargetable.iter().enumerate().map(|(i, (id, _))| (*id, i.saturating_add(1))).collect();
-    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string() };
+    let mut port = TargetBus { bus, target, manifest, program: plan.record.program_id().to_string(), elements };
     let mut last = None;
     let end = loop {
         match run.run(&mut Ports { bus: &mut port, events: &mut |e| tell(host, &place, &mut last, e) }) {
@@ -271,7 +368,7 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
             }
             RunState::Waiting { key } => {
                 let person = target.principal().kind() == PrincipalKind::Human;
-                let mut step = OperatorStep { run: &mut run, key: &key, bus, target };
+                let mut step = OperatorStep { run: &mut run, key: &key, bus, target, elements: &mut port.elements };
                 let refused = if !person {
                     Some((HUMAN_REQUIRED, "only a person answers an operator step"))
                 } else if !host.operator(&mut step) {

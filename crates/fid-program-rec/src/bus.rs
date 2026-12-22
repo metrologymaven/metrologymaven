@@ -28,7 +28,7 @@ use fid_bus::error::{PreconditionReason, ValidationReason};
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_bus::principal::{Principal, PrincipalKind};
 use fid_canon::{parse, to_canonical_bytes, CValue};
-use fid_program::{check_in_force, CheckResult, Program, Uuid7};
+use fid_program::{check_in_force, CheckDiag, CheckResult, Module, Program, Uuid7};
 use fid_registry::query::Audience;
 use fid_registry::{CommandDef, DefError, Manifest, ManifestInForce};
 use fid_types::Digest;
@@ -46,6 +46,8 @@ pub trait ProgramHost: Send + Sync {
     fn history(&self, branch: &str) -> Result<Vec<RecordedCommand>, BusError>;
     /// The branch the state view belongs to.
     fn branch(&self) -> &str;
+    /// Whether this build has a handler for the command `name@major`.
+    fn wired(&self, command: &str) -> bool;
     /// The manifest in force.
     fn manifest(&self) -> &ManifestInForce;
     /// A new UUIDv7 from the project's ID source.
@@ -84,6 +86,9 @@ pub(crate) struct Draft {
     pub(crate) writes: bool,
 }
 
+/// The parameter that lists what every run shares.
+pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":32,"maxLength":71},"description":"Elements that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
+
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
 
 fn drafts() -> [Draft; 4] {
@@ -92,7 +97,7 @@ fn drafts() -> [Draft; 4] {
             id: "program.from_journal",
             title: "Make program from journal",
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
-            params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST"#,
+            params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST,SHARED"#,
             required: r#""from","to""#,
             result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command"]}}}}"#,
             fs_effect: "none",
@@ -143,7 +148,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 }
 
 fn definition(d: &Draft) -> Result<CommandDef, DefError> {
-    let fill = |t: &str| t.replace("COUNTS", COUNTS).replace("DIGEST", DIGEST).replace("ID", ID);
+    let fill =
+        |t: &str| t.replace("COUNTS", COUNTS).replace("SHARED", SHARED).replace("DIGEST", DIGEST).replace("ID", ID);
     let web = if d.web_note.is_empty() {
         r#""web":"available""#.to_owned()
     } else {
@@ -232,7 +238,10 @@ pub(crate) fn convert_error(e: &ConvError) -> BusError {
     match e {
         ConvError::BadRange(_) => BusError::Validation(ValidationReason::BadRange, d),
         ConvError::CommandMissing { .. } => BusError::NotFound(NotFoundReason::UnknownCommand, d),
-        ConvError::RangeEmpty | ConvError::BadEntry(_) => BusError::Precondition(PreconditionReason::False, d),
+        ConvError::BadShared(_) => BusError::Validation(ValidationReason::Schema, d),
+        ConvError::RangeEmpty | ConvError::BadEntry(_) | ConvError::Foreign(_) => {
+            BusError::Precondition(PreconditionReason::False, d)
+        }
         ConvError::TooLarge => BusError::Validation(ValidationReason::EffectLimit, d),
     }
 }
@@ -249,17 +258,41 @@ pub fn state_at(host: &dyn ProgramHost, view: &dyn StateView) -> Result<ProgramS
     ProgramState::fold(events.iter().map(|(h, e)| (Digest::from_bytes(h.0), e.as_ref())), &metas)
 }
 
+/// See `fid_program::check::UNKNOWN_COMMAND`: the manifest has the command and this build runs it not.
+pub const COMMAND_UNAVAILABLE: &str = "command_unavailable";
+
+/// `program.check@1`, and an error for every command this build has no handler for.
+fn check(host: &dyn ProgramHost, bytes: &[u8], audience: Audience) -> Result<CheckResult, String> {
+    let mut r = check_in_force(bytes, host.manifest(), audience).map_err(|e| e.to_string())?;
+    let missing = r.steps.iter().filter(|s| s.class.is_some() && !host.wired(&s.command));
+    let missing: Vec<CheckDiag> = missing
+        .map(|s| CheckDiag {
+            step_id: Some(s.step_id),
+            slot: None,
+            span: None,
+            module: Module::Check,
+            code: COMMAND_UNAVAILABLE,
+            severity: fid_program::Severity::Error,
+            names: vec![s.command.clone()],
+            message: format!("{COMMAND_UNAVAILABLE}: {}", s.command),
+        })
+        .collect();
+    r.passed &= missing.is_empty();
+    r.diagnostics.extend(missing);
+    Ok(r)
+}
+
 /// `program.check@1` against the manifest in force, for the release gate.
-struct InForce<'a>(&'a ManifestInForce);
+struct InForce<'a>(&'a dyn ProgramHost);
 
 impl ProgramChecker for InForce<'_> {
     fn check(&self, program: &Program) -> CheckVerdict {
         let failed = |d: Vec<String>| CheckVerdict::Failed { diagnostics: d };
         let Ok(bytes) = program.to_canonical() else { return failed(vec!["no canonical form".into()]) };
-        match check_in_force(&bytes, self.0, Audience::Person) {
+        match check(self.0, &bytes, Audience::Person) {
             Ok(r) if r.passed => CheckVerdict::Passed,
             Ok(r) => failed(r.diagnostics.into_iter().map(|d| d.message).collect()),
-            Err(e) => failed(vec![e.to_string()]),
+            Err(e) => failed(vec![e]),
         }
     }
 }
@@ -342,6 +375,11 @@ impl Call<'_> {
         Ok((draft, digest))
     }
 
+    /// Whether the caller is a person.
+    pub(crate) fn is_person(&self) -> bool {
+        adopt::is_person(self.principal.kind())
+    }
+
     /// The registry as this caller sees it.
     pub(crate) fn audience(&self) -> Audience {
         match self.principal.kind() {
@@ -359,8 +397,22 @@ impl Call<'_> {
         Ok(Event::new(EventType::new(&format!("{}@{}", self.def.id, self.def.major))?, body))
     }
 
-    /// The answer of a command that made a draft from recorded entries.
-    pub(crate) fn converted(&self, made: Converted) -> Reply {
+    /// The identities in `shared`.
+    pub(crate) fn shared(&self) -> Result<Vec<String>, BusError> {
+        let CValue::Obj(o) = self.params else { return Ok(Vec::new()) };
+        let Some(CValue::Arr(items)) = o.get("shared") else { return Ok(Vec::new()) };
+        items.iter().map(|v| text_of(v).map(str::to_owned).ok_or_else(|| schema(&"shared lists texts"))).collect()
+    }
+
+    /// The check of a program against the manifest in force and this build's handlers.
+    pub(crate) fn check(&self, bytes: &[u8]) -> Result<CheckResult, BusError> {
+        check(self.host, bytes, self.audience()).map_err(|e| invariant(&e))
+    }
+
+    /// The answer of a command that made a draft from recorded entries. The program as a whole is
+    /// the caller's: which entries it takes and what it shares.
+    pub(crate) fn converted(&self, mut made: Converted) -> Reply {
+        made.steps.insert(0, WrittenStep { step: made.program.program_id, source: None });
         let (event, mut result) = self.written(made.program, None, made.steps)?;
         result.insert("skipped".into(), CValue::Arr(made.skipped.iter().map(|s| s.to_value()).collect()));
         Ok((vec![event], Some(CValue::Obj(result))))
@@ -391,7 +443,7 @@ fn run_life(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let command = format!("{}@{}", c.def.id, c.def.major);
     let call = call_of(&command, c.params).map_err(|e| from_life(&e))?;
-    let checker = InForce(c.host.manifest());
+    let checker = InForce(c.host);
     let view = View { store: state.life(), drafts: &state, provenance: state.provenance(), checker: &checker };
     let (event, result) = plan(&view, c.principal, c.host.branch(), &call).map_err(|e| from_life(&e))?;
     Ok((vec![c.event(event.to_value())?], Some(result.to_value())))
@@ -411,7 +463,8 @@ fn run_from_journal(c: &Call<'_>) -> Reply {
     let (Some(from), Some(to)) = (from, to) else { return Err(schema(&"from and to are required")) };
     let path = c.host.history(branch)?;
     let id = c.host.new_id()?;
-    let made = convert(&path, &from, &to, c.text("title"), id, &c.manifest()?).map_err(|e| convert_error(&e))?;
+    let made = convert(&path, &from, &to, c.text("title"), &c.shared()?, id, &c.manifest()?);
+    let made = made.map_err(|e| convert_error(&e))?;
     c.converted(made)
 }
 
@@ -432,7 +485,7 @@ fn run_lift_value(c: &Call<'_>) -> Reply {
             _ => BusError::Precondition(PreconditionReason::False, d),
         }
     })?;
-    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance())?;
+    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance(), c.is_person())?;
     let (event, mut result) = c.written(program, Some(before), steps)?;
     result.remove("step_count");
     let ids = rewritten.iter().map(|s| CValue::Str(s.to_string())).collect();
@@ -458,7 +511,7 @@ fn run_import(c: &Call<'_>) -> Reply {
             detail(&format!("stale_program: the draft is {now}")),
         ));
     }
-    let steps = crate::edit::written(old, &program, &[], state.provenance())?;
+    let steps = crate::edit::written(old, &program, &[], state.provenance(), c.is_person())?;
     let (event, result) = c.written(program, before, steps)?;
     Ok((vec![event], Some(CValue::Obj(result))))
 }
@@ -466,8 +519,8 @@ fn run_import(c: &Call<'_>) -> Reply {
 fn run_lift(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let (draft, before) = c.open_draft(&state)?;
-    let (program, steps, report) = lift(draft, &c.manifest()?, &SameArguments);
-    let steps = steps.into_iter().map(|step| WrittenStep { step, source: None }).collect();
+    let (program, _, report) = lift(draft, &c.manifest()?, &SameArguments);
+    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance(), c.is_person())?;
     let (event, mut result) = c.written(program, Some(before), steps)?;
     result.remove("step_count");
     result.insert("report".into(), report.to_value());
@@ -483,8 +536,7 @@ fn run_check(c: &Call<'_>) -> Reply {
         }
         _ => return Err(schema(&"give program or program_id, one of them")),
     };
-    let result: CheckResult =
-        check_in_force(&bytes, c.host.manifest(), c.audience()).map_err(|e| invariant(&e.to_string()))?;
+    let result = c.check(&bytes)?;
     if c.digest("manifest")?.is_some_and(|d| d != result.manifest_digest) {
         return Err(BusError::NotFound(
             NotFoundReason::UnknownEntity,

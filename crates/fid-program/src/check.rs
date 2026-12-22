@@ -177,6 +177,18 @@ pub const BAD_ARGUMENTS: &str = "bad_arguments";
 /// See [`UNKNOWN_COMMAND`].
 pub const DEPRECATED_COMMAND: &str = "deprecated_command";
 
+/// See [`UNKNOWN_COMMAND`]. A command no run may issue ([`run_may_issue`]).
+pub const COMMAND_NOT_ALLOWED: &str = "command_not_allowed";
+
+/// Whether a step of a run may issue the command `name`: never one of the domains `journal`,
+/// `program` and `script` (a run manages no branches, starts no other run and changes no program),
+/// nor one that writes a run's or a batch's own record.
+pub fn run_may_issue(name: &str) -> bool {
+    let domain = name.split('.').next().unwrap_or_default();
+    let record = ["project.create_run", "project.finalise_run", "project.record_batch_run"].contains(&name);
+    !(["journal", "program", "script"].contains(&domain) || record)
+}
+
 /// Why an argument of an `invoke` is offending (REQ-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ArgProblem {
@@ -382,6 +394,9 @@ pub fn check_program(
         }
         c.push(at(d.step), flow_diag(d.clone()));
     }
+    for (step, code, names) in crate::refs::check_refs(&parsed, manifest, &flow) {
+        c.push(at(step), diag(step, None, None, Module::Check, code, Severity::Error, names));
+    }
     if let Err(errors) = Family::from_program(&parsed, catalogue) {
         for e in errors {
             c.push(0, family_diag(&e));
@@ -529,7 +544,7 @@ fn oper_diag(step: Uuid7, e: &FieldError) -> CheckDiag {
 }
 
 /// Every step in document order (`main`, then subroutines; depth first).
-fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
+pub(crate) fn each_step(program: &Program, f: &mut dyn FnMut(&Step)) {
     fn walk(steps: &[Step], f: &mut dyn FnMut(&Step)) {
         for s in steps {
             f(s);
@@ -641,6 +656,10 @@ impl Checker<'_> {
             }
         };
         let mut out = Vec::new();
+        if !run_may_issue(command) {
+            let names = vec![label.clone()];
+            out.push(diag(Some(step), None, None, Module::Check, COMMAND_NOT_ALLOWED, Severity::Error, names));
+        }
         if state == Some(State::Deprecated) {
             let mut names = vec![label];
             if let Some(CValue::Str(r)) = def.lifecycle.get("replaced_by") {

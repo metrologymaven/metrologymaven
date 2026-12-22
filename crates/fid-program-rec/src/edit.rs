@@ -8,6 +8,10 @@
 //! ([`written`]). A step that holds others changes with them; when that is all that changed and
 //! nobody had adopted the step, it gets no new author and stays unadopted, so a person's edit
 //! inside an agent's loop does not vouch for the loop.
+//!
+//! The program itself is authored like a step: its header and the order of its steps
+//! ([`step_contents`]). So a changed default, variant, variable or link, a moved step and a deleted
+//! one all need a person before a release, and `program.show@1` names their author.
 
 use crate::adopt::{is_person, step_contents, ProvenanceStore, Target};
 use crate::bus::{detail, invariant, schema, stored, Call, Draft, Reply};
@@ -16,7 +20,7 @@ use fid_bus::error::{BusError, InternalReason, NotFoundReason, PreconditionReaso
 use fid_canon::CValue;
 use fid_program::edit::views::{command_view, page, summary_view, Block, Facts, Row, Tag};
 use fid_program::edit::{self, EditError, Edited, Position, Wrapper};
-use fid_program::{check_in_force, Program, Step, StepKind, Uuid7};
+use fid_program::{Program, Step, StepKind, Uuid7};
 use std::collections::BTreeMap;
 
 const EDITED: &str = r#""changed":{"type":"array","items":ID},"diagnostics":{"type":"array","items":{"type":"object"}},"digest":DIGEST,"new_ids":{"type":"array","items":ID}"#;
@@ -90,7 +94,7 @@ pub(crate) fn rows() -> [Draft; 8] {
             description: "Shows the open draft of a program, else its newest version, as one row per step or as a summary of blocks of steps, with diagnostics and with who wrote what nobody has adopted. At most 500 items a page.",
             params: r#""cursor":{"type":"string","minLength":1,"maxLength":128},"program":ID,"view":{"enum":["command","summary"],"default":"command"}"#,
             required: r#""program""#,
-            result: r#""items":{"type":"array","maxItems":500,"items":{"type":"object"}},"next":{"type":["string","null"]},"program_digest":DIGEST,"program_id":ID,"state":{"enum":["draft","registered","released","deprecated"]},"view":{"enum":["command","summary"]}"#,
+            result: r#""items":{"type":"array","maxItems":500,"items":{"type":"object"}},"next":{"type":["string","null"]},"program_digest":DIGEST,"program_id":ID,"provenance":{"type":["object","null"],"description":"Who wrote the program's header and step order, while nobody has adopted them."},"state":{"enum":["draft","registered","released","deprecated"]},"view":{"enum":["command","summary"]}"#,
             fs_effect: "none",
             web_note: "",
             writes: false,
@@ -165,6 +169,7 @@ pub(crate) fn written(
     after: &Program,
     moved: &[Uuid7],
     provenance: &ProvenanceStore,
+    person: bool,
 ) -> Result<Vec<WrittenStep>, BusError> {
     let contents = |p: &Program| step_contents(p).ok_or_else(|| invariant("the steps have no digests"));
     let was = before.map(contents).transpose()?.unwrap_or_default();
@@ -180,10 +185,15 @@ pub(crate) fn written(
         if now.get(s) == Some(old) {
             return false;
         }
-        let only_inside = own_now.get(s).is_some_and(|k| own_was.get(s) == Some(k));
+        // Neither does a person's edit vouch for the rest of a header a script wrote.
+        let only_inside = own_now.get(s).is_some_and(|k| own_was.get(s) == Some(k)) || (*s == program && person);
         !(only_inside && provenance.is_unadopted(&Target::Step { program, step: *s }, old))
     };
-    Ok(after.step_ids().into_iter().filter(wrote).map(|step| WrittenStep { step, source: None }).collect())
+    Ok(std::iter::once(program)
+        .chain(after.step_ids())
+        .filter(wrote)
+        .map(|step| WrittenStep { step, source: None })
+        .collect())
 }
 
 /// Who wrote each unadopted step of `p`.
@@ -263,8 +273,8 @@ fn run_edit(c: &Call<'_>) -> Reply {
     };
     let Edited { program, changed, new_ids } = edited.map_err(|e| from_edit(&e))?;
     let bytes = program.to_canonical().map_err(|e| schema(&e))?;
-    let check = check_in_force(&bytes, c.host.manifest(), c.audience()).map_err(|e| invariant(&e.to_string()))?;
-    let wrote = written(Some(draft), &program, &moved, state.provenance())?;
+    let check = c.check(&bytes)?;
+    let wrote = written(Some(draft), &program, &moved, state.provenance(), c.is_person())?;
     let (event, _) = c.written(program, Some(before), wrote)?;
     let list = |ids: &[Uuid7]| CValue::Arr(ids.iter().map(|i| CValue::Str(i.to_string())).collect());
     let result = crate::draft::obj([
@@ -280,7 +290,7 @@ fn run_show(c: &Call<'_>) -> Reply {
     let (id, state) = (c.program()?, c.state()?);
     let (bytes, life) = stored(&state, id)?;
     let program = Program::parse(&bytes).map_err(|e| invariant(&e.to_string()))?;
-    let check = check_in_force(&bytes, c.host.manifest(), c.audience()).map_err(|e| invariant(&e.to_string()))?;
+    let check = c.check(&bytes)?;
     let (manifest, unadopted) = (c.manifest()?, tags(&program, state.provenance()));
     let facts = Facts { manifest: &manifest, check: &check, unadopted: &unadopted };
     let view = c.text("view").unwrap_or("command");
@@ -301,6 +311,7 @@ fn run_show(c: &Call<'_>) -> Reply {
         ("next", next.map_or(CValue::Null, CValue::Str)),
         ("program_digest", CValue::Str(digest.to_owned())),
         ("program_id", CValue::Str(id.to_string())),
+        ("provenance", unadopted.get(&id).map_or(CValue::Null, Tag::to_value)),
         ("state", CValue::Str(life.as_str().to_owned())),
         ("view", CValue::Str(view.to_owned())),
     ]);

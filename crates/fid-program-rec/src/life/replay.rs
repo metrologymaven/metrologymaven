@@ -116,7 +116,9 @@ fn step(
         return ReplayOutcome::Divergent;
     };
     let derived = {
-        let view = View { store: &*store, drafts: &drafts, provenance, checker };
+        // Who wrote what by then: a later edit does not unmake a release.
+        let provenance = provenance.before(recorded.journal_entry);
+        let view = View { store: &*store, drafts: &drafts, provenance: &provenance, checker };
         prepare(&view, e.verb, &e.artifact, &e.digest, &Actor { by: &e.by, branch: &e.branch }, e.note.clone())
     };
     match derived {

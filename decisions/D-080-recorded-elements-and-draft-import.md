@@ -31,11 +31,18 @@ updated: 2026-12-22
 
 ## Decision
 
-1. A program's `meta.recorded_elements` maps a step ID to `{"field", "id"}`: the result field that names what the step made, and the ID it had when recorded. After that step runs, the interpreter sends every string equal to `id` in a literal argument of a later step as the field's present value. Keys, parts of strings and expression arguments are never changed. `program.from_journal@1` writes the links that later steps need.
-2. `program.import_draft@1` (W1) reads a program file through a read-root handle and makes it the open draft of its program ID. Replacing an open draft needs that draft's digest. The caller is the author of every step that is new or changed, so a script's or an agent's file still needs a person's adoption before release.
+1. An **identity** is a UUID, 32 hexadecimal digits (a frame) or a `sha256:` digest; all zeros is the world frame and none. Every identity in a program is one of two things:
+   - **linked**: `meta.recorded_elements` maps it to `{"counts", "event", "path", "step"}`: the step that makes it, a JSON Pointer into that step's journal events, the event's type, and the length of every list on the way. After that step ran, a literal argument that is this identity is sent as the one now at that place. Another event type or another length stops the run (`element_unresolved`): the second of two meshes means nothing in a file with three.
+   - **shared**: `meta.shared_elements` lists it. Every run uses this very element, for example the nominal. The caller of `program.from_journal@1` or `program.record_stop@1` names these with `shared`.
+   Anything else could be the recorded part, and a run on it would succeed. So it is refused three times: by the conversion (`foreign_element`), by `program.check@1` and with it by the release (`foreign_element`, and `element_not_ready` where the step that makes it has not run on every path), and at run time, where the final arguments of every step may name only what this run made, what is shared, and what the caller or the operator gave.
+   Keys, parts of strings and expressions are never replaced, so an identity there must be shared. File handles name no element.
+2. `program.import_draft@1` (W1) reads a program file through a read-root handle and makes it the open draft of its program ID. Replacing an open draft needs that draft's digest. The caller is the author of every step that is new or changed, and of the **header** if anything outside the steps changed: parameters and defaults, variants, variables, metadata with its links, subroutine signatures, and which steps there are in which order. The header has the program's own ID in every list of authored, unadopted or adopted steps. So a script's or an agent's change of a default, or of the order, needs a person's adoption before release like any step. A person's edit does not vouch for a header that a script changed before it.
 3. A `path_like` parameter has the static type `element<data_handle>`, so a `data_handle` program parameter can be passed to it.
 
 ## Consequences
 
+- Rejected on review: linking a result field to the recorded ID. Imports return no IDs, other commands return them in lists, and a missing link was silent.
+- Commands that find their input by themselves (the active alignment, for example) name no identity, so nothing here sees which one they take.
+- A program that writes a file names the file it was recorded with, and an export never replaces a file. Until a parameter can name an output file, a second run needs the first run's file moved.
 - A recorded step whose caller chose the element's ID explicitly gets no link, and a second run of it is refused as an ID collision.
 - `program.show@1` and the editor views should show the links next to the steps they concern.

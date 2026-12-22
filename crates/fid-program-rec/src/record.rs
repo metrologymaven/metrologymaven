@@ -9,7 +9,7 @@
 //! of [`ProgramState`]; [`Recording::step`] is the one rule, for the command and for the fold.
 
 use crate::bus::{convert_error, detail, Call, Draft, Reply};
-use crate::conv::{convert, ConvError, RecordedCommand};
+use crate::conv::{convert_if, RecordedCommand};
 use fid_bus::error::{BusError, InternalReason, PreconditionReason};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -78,19 +78,23 @@ impl Recording {
     }
 }
 
-/// The commands of the recording that started with the entry `start`, without the paused spans.
-pub fn recorded(path: Vec<RecordedCommand>, start: &Digest) -> Vec<RecordedCommand> {
-    let mut paused = false;
-    let after = path.into_iter().skip_while(|c| c.entry != *start).skip(1);
-    let mut keep = |c: &RecordedCommand| {
+/// For every command of `path`, whether it belongs to the recording that started with the entry
+/// `start`: it comes after the mark and not in a paused span.
+pub fn recorded(path: &[RecordedCommand], start: &Digest) -> Vec<bool> {
+    let (mut on, mut paused) = (false, false);
+    let one = |c: &RecordedCommand| {
+        if c.entry == *start {
+            on = true;
+            return false;
+        }
         match format!("{}@{}", c.command, c.major).as_str() {
             RECORD_PAUSE => paused = true,
             RECORD_RESUME => paused = false,
-            _ => return !paused,
+            _ => return on && !paused,
         }
         false
     };
-    after.filter(|c| keep(c)).collect()
+    path.iter().map(one).collect()
 }
 
 const STATE: &str = r#""recording":{"enum":["active","paused"]}"#;
@@ -128,7 +132,7 @@ pub(crate) fn rows() -> [Draft; 4] {
                 "program.record_stop",
                 "Stop recording",
                 "Stops the recording and makes a draft program of it: one step per recorded command that changed the project, with the arguments as entered.",
-                "",
+                crate::bus::SHARED,
             )
         },
     ]
@@ -161,13 +165,11 @@ fn run_mark(c: &Call<'_>) -> Reply {
 fn run_stop(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let recording = state.recording().ok_or_else(|| refuse(MarkError::NotRecording))?;
-    let path = recorded(c.host.history(c.host.branch())?, &recording.start);
-    let (first, last) = match (path.first(), path.last()) {
-        (Some(a), Some(b)) => (a.entry, b.entry),
-        _ => return Err(convert_error(&ConvError::RangeEmpty)),
-    };
+    let path = c.host.history(c.host.branch())?;
+    let within = recorded(&path, &recording.start);
+    let picked = |i: usize, _: &RecordedCommand| within.get(i) == Some(&true);
     let id = c.host.new_id()?;
-    let made = convert(&path, &first, &last, recording.title.as_deref(), id, &c.manifest()?);
+    let made = convert_if(&path, &picked, recording.title.as_deref(), &c.shared()?, id, &c.manifest()?);
     c.converted(made.map_err(|e| convert_error(&e))?)
 }
 

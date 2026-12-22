@@ -62,6 +62,15 @@ fn entry(n: u8, class: SideEffect, command: &str, args: &str) -> RecordedCommand
 
 const P: fn() -> Uuid7 = || Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();
 
+/// What entry `n` makes.
+fn id(n: u8) -> String {
+    format!("0190aaaa-0000-7000-8000-0000000000{n:02x}")
+}
+
+fn doc(kind: &str, body: &str) -> CValue {
+    json(&format!(r#"{{"body":{body},"type":"{kind}"}}"#))
+}
+
 fn path() -> Vec<RecordedCommand> {
     use SideEffect::{R1, W1, W2};
     let mut v = vec![
@@ -69,17 +78,17 @@ fn path() -> Vec<RecordedCommand> {
         entry(2, R1, "demo.measure", "{}"),
         entry(3, W2, "program.register", "{}"),
         entry(4, W2, "journal.create_branch", "{}"),
-        entry(5, W1, "demo.make", r#"{"deep":[{"of":"made-1"}],"v":1.5}"#),
+        entry(5, W1, "demo.make", &format!(r#"{{"deep":[{{"of":"{}"}}],"v":1.5}}"#, id(1))),
         entry(6, W2, "demo.make", r#"{"name":"c"}"#),
     ];
-    v[0].events = vec![json(r#"{"id":"made-1"}"#), json("{}")];
-    v[4].events = vec![json(r#"{"id":"made-5"}"#)];
+    v[0].events = vec![doc("Noted", "{}"), doc("Made", &format!(r#"{{"tree":["x","{}"]}}"#, id(1)))];
+    v[4].events = vec![doc("Made", &format!(r#"{{"id":"{}"}}"#, id(5)))];
     v[4].principal = by(PrincipalKind::Agent);
     v
 }
 
 fn made(from: u8, to: u8) -> Result<Converted, ConvError> {
-    convert(&path(), &hash(from), &hash(to), Some("T"), P(), &manifest())
+    convert(&path(), &hash(from), &hash(to), Some("T"), &[], P(), &manifest())
 }
 
 #[test]
@@ -109,7 +118,8 @@ fn conv_keeps_state_changing_commands_with_their_literals() {
     assert_eq!(kinds, [PrincipalKind::Human, PrincipalKind::Agent, PrincipalKind::Human]);
     // Only the element a later step names is linked.
     let first = step_id(P(), &hash(1));
-    let meta = format!(r#"{{"recorded_elements":{{"{first}":{{"field":"element","id":"made-1"}}}},"title":"T"}}"#);
+    let link = format!(r#"{{"counts":[2,2],"event":"Made","path":"/1/body/tree/1","step":"{first}"}}"#);
+    let meta = format!(r#"{{"recorded_elements":{{"{}":{link}}},"title":"T"}}"#, id(1));
     assert_eq!(CValue::Obj(c.program.meta.clone()), json(&meta));
     // The same range gives the same draft; it parses back.
     assert_eq!(made(1, 6).unwrap(), c);
@@ -123,8 +133,46 @@ fn conv_refuses_bad_ranges_and_missing_commands() {
     assert_eq!(made(2, 4).unwrap_err().code(), "range_empty");
     let mut p = path();
     p[5].major = 7;
-    let e = convert(&p, &hash(1), &hash(6), None, P(), &manifest()).unwrap_err();
+    let e = convert(&p, &hash(1), &hash(6), None, &[], P(), &manifest()).unwrap_err();
     assert_eq!(e, ConvError::CommandMissing { entry: hash(6), command: "demo.make@7".into() });
+}
+
+/// D-080: an element the kept steps do not make refuses the conversion unless it is listed.
+#[test]
+fn conv_refuses_an_element_from_elsewhere() {
+    use SideEffect::{R1, W2};
+    let uses = |n: u8, what: &str| entry(n, W2, "demo.make", &format!(r#"{{"of":"{what}"}}"#));
+    let makes = |n: u8, class, command: &str| {
+        let mut e = entry(n, class, command, "{}");
+        e.events = vec![doc("Made", &format!(r#"{{"id":"{}"}}"#, id(n)))];
+        e
+    };
+    let shared = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let run = |path: &[RecordedCommand], from: u8, list: &[&str]| {
+        let to = path.last().unwrap().entry;
+        convert(path, &hash(from), &to, None, &shared(list), P(), &manifest())
+    };
+    let foreign = |id: String| Err(ConvError::Foreign([id].into()));
+    let before = [makes(1, W2, "demo.make"), makes(2, W2, "demo.make"), uses(3, &id(1))];
+    // Made before the range, by a skipped command, or by nobody.
+    assert_eq!(run(&before, 2, &[]), foreign(id(1)));
+    assert_eq!(run(&[makes(1, W2, "journal.redo"), uses(2, &id(1))], 1, &[]), foreign(id(1)));
+    assert_eq!(run(&[makes(1, R1, "demo.measure"), uses(2, &id(1))], 1, &[]), foreign(id(1)));
+    assert_eq!(run(&[makes(1, W2, "demo.make"), uses(2, &id(9))], 1, &[]), foreign(id(9)));
+    // The first command to show it had been given it.
+    let mut given = uses(2, &id(9));
+    given.events = vec![doc("Made", &format!(r#"{{"from":"{}"}}"#, id(9)))];
+    assert_eq!(run(&[makes(1, W2, "demo.make"), given, uses(3, &id(9))], 1, &[]), foreign(id(9)));
+    // Not a whole string, so no link can replace it.
+    assert_eq!(run(&[makes(1, W2, "demo.make"), uses(2, &format!("of {}", id(1)))], 1, &[]), foreign(id(1)));
+
+    let c = run(&before, 2, &[&id(1)]).unwrap();
+    let meta = format!(r#"{{"shared_elements":["{}"],"title":"Recorded program (2 steps)"}}"#, id(1));
+    assert_eq!(CValue::Obj(c.program.meta), json(&meta));
+    assert_eq!(run(&before, 1, &["nominal"]), Err(ConvError::BadShared("nominal".into())));
+    // A file's name may look like anything.
+    let read = entry(1, W2, "demo.read_file", &format!(r#"{{"source":"root:in/{}.stl"}}"#, id(7)));
+    assert!(run(&[read], 1, &[]).is_ok());
 }
 
 fn reader() -> Program {
@@ -135,7 +183,7 @@ fn reader() -> Program {
         entry(3, W2, "demo.read_file", r#"{"source":"root:in/a.stl"}"#),
         entry(4, W2, "demo.write_file", r#"{"target":"root:out/r.csv"}"#),
     ];
-    convert(&v, &hash(1), &hash(4), None, P(), &manifest()).unwrap().program
+    convert(&v, &hash(1), &hash(4), None, &[], P(), &manifest()).unwrap().program
 }
 
 #[test]
@@ -218,8 +266,9 @@ fn the_fold_keeps_authors_and_refuses_forged_entries() {
     let good = event(FROM_JOURNAL, draft.to_value().unwrap());
     let state = fold(&metas, &[(20, good.clone())]).unwrap();
     let program = state.draft(&P()).unwrap();
-    // REQ-AUTO.REC.CONV-003: exactly the agent's step waits for adoption.
-    assert_eq!(state.provenance().unadopted_steps(program), [step_id(P(), &hash(5))]);
+    // REQ-AUTO.REC.CONV-003: the agent's step waits for adoption, and so does the header, which this
+    // event does not say the caller wrote.
+    assert_eq!(state.provenance().unadopted_steps(program), [P(), step_id(P(), &hash(5))]);
 
     // An entry by another command, or one that is not in the journal.
     let mut other = metas.clone();
@@ -292,7 +341,7 @@ fn typed() -> Program {
         entry(4, W2, "feature.fit_cylinder", &fit),
         entry(5, W2, "report.set_nominal", r#"{"characteristic":"c","nominal":{"unit":"mm","value":"12.700"}}"#),
     ];
-    convert(&v, &hash(1), &hash(5), None, P(), &manifest()).unwrap().program
+    convert(&v, &hash(1), &hash(5), None, &[element.to_owned()], P(), &manifest()).unwrap().program
 }
 
 fn choice(n: u8, arg: &str, name: &str, all_equal: bool) -> Choice {
@@ -336,6 +385,14 @@ fn a_literal_that_cannot_be_a_parameter_stays() {
     assert_eq!(code(&once, choice(2, "offset", "d", false)), "name_conflict");
     assert_eq!(code(&p, choice(1, "nothing", "e", false)), "not_a_literal");
     assert_eq!(code(&p, choice(99, "offset", "e", false)), "unknown_step");
+    // The program's own element: nobody can name it before the run.
+    use SideEffect::W2;
+    let mut make = entry(1, W2, "demo.make", "{}");
+    make.events = vec![doc("Made", &format!(r#"{{"id":"{}"}}"#, id(1)))];
+    let fit = format!(r#"{{"max_iter":5,"points":"{}","tol":0.01}}"#, id(1));
+    let own = [make, entry(2, W2, "feature.fit_cylinder", &fit)];
+    let own = convert(&own, &hash(1), &hash(2), None, &[], P(), &manifest()).unwrap().program;
+    assert_eq!(code(&own, choice(2, "points", "e", false)), "not_liftable");
     // A value of record (C1), a choice, and a quantity written as a bare number.
     for (n, arg) in [(5, "nominal"), (1, "axis"), (4, "tol")] {
         assert_eq!(code(&p, choice(n, arg, "e", false)), "not_liftable", "{arg}");
@@ -376,7 +433,7 @@ fn paused_spans_are_left_out() {
         mark(8, RECORD_PAUSE),
         work(9),
     ];
-    let kept: Vec<_> = recorded(path.clone(), &hash(2)).iter().map(|c| c.entry).collect();
+    let kept: Vec<_> = path.iter().zip(recorded(&path, &hash(2))).filter(|(_, on)| *on).map(|(c, _)| c.entry).collect();
     assert_eq!(kept, [hash(3), hash(7)]);
-    assert!(recorded(path, &hash(50)).is_empty());
+    assert!(!recorded(&path, &hash(50)).contains(&true));
 }

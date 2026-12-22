@@ -292,7 +292,7 @@ impl Names<'_> {
 }
 
 /// The expression sources of a step itself, not of the steps inside it.
-fn sources(kind: &StepKind) -> Vec<&str> {
+pub(crate) fn sources(kind: &StepKind) -> Vec<&str> {
     match kind {
         StepKind::Invoke { args, .. } | StepKind::Call { args, .. } => args
             .values()

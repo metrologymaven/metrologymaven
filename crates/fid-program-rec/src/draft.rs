@@ -10,7 +10,8 @@
 //! ```
 //!
 //! `content` is the whole draft after the command, so the journal alone rebuilds it; `before` is
-//! the digest the command was decided against. `steps` names every step the command wrote.
+//! the digest the command was decided against. `steps` names every step the command wrote, and the
+//! program ID when it wrote the header or the order of the steps.
 //! `source_entry` and `principal` are present when a step was converted from a journal entry:
 //! that entry's principal is then the step's author, else the command's own principal is.
 
@@ -132,7 +133,8 @@ impl DraftEvent {
             _ => return Err("mistyped key"),
         };
         let Some(CValue::Arr(items)) = o.get("steps") else { return Err("mistyped key") };
-        let known: std::collections::BTreeSet<Uuid7> = program.step_ids().into_iter().collect();
+        let ids = std::iter::once(program.program_id).chain(program.step_ids());
+        let known: std::collections::BTreeSet<Uuid7> = ids.collect();
         let steps = items.iter().map(read_step).collect::<Result<Vec<_>, _>>()?;
         if steps.iter().any(|w| !known.contains(&w.step)) {
             return Err("a written step is not in the program");

@@ -36,7 +36,7 @@ use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_registry::Manifest;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
-use fid_run::bus::{bytes_of, runs_at, PROGRAM_RUN};
+use fid_run::bus::{bytes_of, runs_at, version_of, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::{
     execute_run, open_run_target, run_params, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome, RunPlan,
@@ -44,7 +44,7 @@ use fid_run::{
 };
 use fid_types::CommandId;
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -117,8 +117,9 @@ impl RunBus for Session<'_> {
         let call = BusCall { command: inv.command.clone(), params: inv.params.clone(), dry_run: false };
         match port.call(&call) {
             ApiReply::Committed { entry, result } => {
-                let entry = Some(EntryHash(entry.to_bytes()));
-                Ok(CommandResult::Done { result, events: Vec::new(), entry, activity: None })
+                let hash = EntryHash(entry.to_bytes());
+                let events = self.open.entry_events(branch, &hash)?;
+                Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })
             }
             ApiReply::Computed { result } => {
                 Ok(CommandResult::Done { result, events: Vec::new(), entry: None, activity: None })
@@ -130,6 +131,10 @@ impl RunBus for Session<'_> {
             ApiReply::DryRun { .. } => Err(invariant("a step was only tried out")),
             ApiReply::Failed(e) => Err(wire(&e)),
         }
+    }
+
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+        self.open.programs(self.composition.free_parts(), WORKING_BRANCH).identities()
     }
 
     fn start_run(&self, principal: &Principal, branch: &str, record: &RunRecord) -> Result<CommandResult, BusError> {
@@ -198,8 +203,9 @@ pub(crate) fn run(
         Ok(record) => record,
         Err(refusal) => return Ok(refusal),
     };
+    let version = version_of(&record);
     let (entry, branch, outcome) = one(&place, port, desk, record)?;
-    let result = Some(answer(&branch, &outcome));
+    let result = Some(answer(&branch, version, &outcome));
     Ok(ApiReply::Committed { entry: fid_types::Digest::from_bytes(entry.0), result })
 }
 
@@ -333,7 +339,7 @@ fn steps(
 }
 
 /// The result document of a finished run.
-fn answer(branch: &str, o: &RunOutcome) -> CValue {
+fn answer(branch: &str, (digest, version): (CValue, CValue), o: &RunOutcome) -> CValue {
     let text = |s: &str| CValue::Str(s.to_owned());
     let obj = |pairs: Vec<(&str, CValue)>| {
         CValue::Obj(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect::<BTreeMap<_, _>>())
@@ -344,6 +350,8 @@ fn answer(branch: &str, o: &RunOutcome) -> CValue {
         ("error", error.unwrap_or(CValue::Null)),
         ("failed_step", o.failed_step.as_ref().map_or(CValue::Null, |s| s.to_value())),
         ("outcome", text(o.outcome.outcome().as_str())),
+        ("program_digest", digest),
+        ("program_version", version),
         ("run_id", text(&o.run_id.to_string())),
         ("steps_run", CValue::Num(o.steps_run as f64)),
     ])

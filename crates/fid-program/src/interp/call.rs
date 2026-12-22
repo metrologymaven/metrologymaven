@@ -108,8 +108,8 @@ impl Invocation {
 /// What the bus answered.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepReply {
-    /// The command committed an entry.
-    Committed { entry: Option<String>, result: CValue },
+    /// The command committed an entry with these events, each `{"body", "type"}`.
+    Committed { entry: Option<String>, result: CValue, events: Vec<CValue> },
     /// A read ran.
     Computed { result: CValue },
     /// The bus filed a request for a person instead of running the command.
@@ -131,8 +131,9 @@ pub trait StepBus {
 /// What a step's invocation means for the run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepOutcome {
-    /// The step ran: its result document, and its journal entry if it committed one.
-    Done { result: CValue, entry: Option<String> },
+    /// The step ran: its result document, its journal entry if it committed one, and the events of
+    /// that entry.
+    Done { result: CValue, entry: Option<String>, events: Vec<CValue> },
     /// The run stops at the step.
     Stop(Stop),
 }
@@ -211,8 +212,8 @@ pub fn perform(bus: &mut dyn StepBus, inv: &Invocation) -> StepOutcome {
     }
     let stop = |code: &str, detail| StepOutcome::Stop(Stop { code: code.to_string(), detail });
     match reply {
-        StepReply::Committed { entry, result } => StepOutcome::Done { result, entry },
-        StepReply::Computed { result } => StepOutcome::Done { result, entry: None },
+        StepReply::Committed { entry, result, events } => StepOutcome::Done { result, entry, events },
+        StepReply::Computed { result } => StepOutcome::Done { result, entry: None, events: Vec::new() },
         StepReply::RequestFiled { request_id } => stop(REQUEST_FILED, obj([("request_id", CValue::Str(request_id))])),
         StepReply::Failed { code, detail } => stop(&code, detail),
         StepReply::NotRun { reason } => stop(NOT_RUN, obj([("reason", CValue::Str(reason))])),
@@ -304,7 +305,8 @@ impl<T: BusTransport, C: MonotonicClock> StepBus for TrackedBus<T, C> {
         let e = report.envelope;
         let result = e.result.unwrap_or(CValue::Null);
         match e.outcome {
-            Outcome::Committed => StepReply::Committed { entry: e.journal_entry_hash, result },
+            // An envelope carries no events, so a link to this step stops the run.
+            Outcome::Committed => StepReply::Committed { entry: e.journal_entry_hash, result, events: Vec::new() },
             Outcome::Computed => StepReply::Computed { result },
             Outcome::RequestFiled => StepReply::RequestFiled { request_id: e.request_id.unwrap_or_default() },
             Outcome::NotRun => StepReply::NotRun {

@@ -1,0 +1,255 @@
+//! Whether every element a program names is its own or declared as shared: the part of
+//! `program.check@1` that keeps a run off the recorded part (decision D-080, [`crate::interp::links`]).
+//!
+//! - [`BAD_LINKS`]: `meta` is malformed, or a link names a step that is no `invoke` of the program.
+//! - [`FOREIGN_ELEMENT`]: an identity that is neither linked nor shared, in a literal, an
+//!   expression, a parameter's default or a variant; or one in a place no link can replace.
+//! - [`ELEMENT_NOT_READY`]: a linked identity is used where the step that makes it has not run on
+//!   **every** path. Deleting that step, moving it later or putting it into a branch or a loop
+//!   breaks the link, and this says so.
+//!
+//! A file handle (`path_like`) is no element and may hold any text.
+//!
+//! **Every path.** The steps that have certainly run before a step are the intersection over the
+//! control-flow edges into it, the greatest solution over the whole program: a call adds what its
+//! subroutine certainly runs, and a subroutine starts with what every one of its calls has.
+
+use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
+use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
+use crate::interp::links::{fixed_identities, identities, identities_in_source, Elements};
+use fid_canon::CValue;
+use fid_registry::{CommandDef, CommandRef, Manifest};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// See the module docs.
+pub const BAD_LINKS: &str = "bad_links";
+/// See the module docs.
+pub const FOREIGN_ELEMENT: &str = "foreign_element";
+/// See the module docs.
+pub const ELEMENT_NOT_READY: &str = "element_not_ready";
+/// More links and steps than the path analysis covers.
+pub const TOO_MANY_LINKS: &str = "too_many_links";
+
+/// Largest path analysis, in 64-bit words (128 MiB).
+const MAX_WORDS: usize = 16 * 1024 * 1024;
+
+/// One finding: the step, the code and what it names.
+pub(crate) type RefDiag = (Option<Uuid7>, &'static str, Vec<String>);
+
+/// Whether argument `name` of `def` holds a file handle.
+fn is_file(def: &CommandDef, name: &str) -> bool {
+    let CValue::Obj(schema) = &def.params_schema else { return false };
+    let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
+    matches!(props.get(name), Some(CValue::Obj(p)) if p.get("path_like") == Some(&CValue::Bool(true)))
+}
+
+/// The arguments of `def` that may name an element: all but its file handles.
+pub fn without_files(def: &CommandDef, args: &BTreeMap<String, CValue>) -> CValue {
+    CValue::Obj(args.iter().filter(|(k, _)| !is_file(def, k)).map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
+/// What a step names: the identities a link may replace, and those it may not.
+fn uses(step: &Step, manifest: &Manifest) -> (BTreeSet<String>, BTreeSet<String>) {
+    let (mut all, mut fixed) = (BTreeSet::new(), BTreeSet::new());
+    match &step.kind {
+        StepKind::Invoke { command, major, args, .. } => {
+            let def = manifest.commands.get(&CommandRef { id: command.clone(), major: *major });
+            for (name, a) in args {
+                if let Arg::Literal(v) = a {
+                    if !def.is_some_and(|d| is_file(d, name)) {
+                        identities(v, &mut all);
+                        fixed_identities(v, &mut fixed);
+                    }
+                }
+            }
+        }
+        StepKind::Call { args, .. } => args.values().for_each(|a| {
+            if let Arg::Literal(v) = a {
+                identities(v, &mut all);
+                fixed_identities(v, &mut fixed);
+            }
+        }),
+        _ => {}
+    }
+    for src in crate::edit::refactor::sources(&step.kind) {
+        fixed.extend(identities_in_source(src));
+    }
+    all.extend(fixed.iter().cloned());
+    (all, fixed)
+}
+
+/// Every finding of `program` (module docs), in document order.
+pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowReport) -> Vec<RefDiag> {
+    let elements = match Elements::read(&program.meta) {
+        Ok(e) => e,
+        Err(why) => return vec![(None, BAD_LINKS, vec![why.to_owned()])],
+    };
+    let mut out = Vec::new();
+    let mut steps = Vec::new();
+    crate::check::each_step(program, &mut |s| steps.push(s.clone()));
+    let invokes: BTreeSet<Uuid7> =
+        steps.iter().filter(|s| matches!(s.kind, StepKind::Invoke { .. })).map(|s| s.step_id).collect();
+    // A default or a variant is sent when nobody binds another value.
+    let files: BTreeSet<&str> = program
+        .params
+        .iter()
+        .filter(|p| p.get("type") == Some(&CValue::Str("data_handle".to_owned())))
+        .filter_map(|p| match p.get("name") {
+            Some(CValue::Str(n)) => Some(n.as_str()),
+            _ => None,
+        })
+        .collect();
+    let named = |v: Option<&CValue>| matches!(v, Some(CValue::Str(n)) if files.contains(n.as_str()));
+    for (list, what) in [(&program.params, "parameter"), (program.variants.as_ref().unwrap_or(&Vec::new()), "variant")]
+    {
+        for p in list.iter().filter(|p| what == "variant" || !named(p.get("name"))) {
+            let mut shown = p.clone();
+            if let Some(CValue::Obj(binding)) = shown.get_mut("binding") {
+                binding.retain(|k, _| !files.contains(k.as_str()));
+            }
+            let mut found = BTreeSet::new();
+            identities(&CValue::Obj(shown), &mut found);
+            for id in found.difference(&elements.shared) {
+                out.push((None, FOREIGN_ELEMENT, vec![id.clone(), what.to_owned()]));
+            }
+        }
+    }
+    let mut wanted: Vec<(Uuid7, String, Uuid7)> = Vec::new();
+    for s in &steps {
+        let (all, fixed) = uses(s, manifest);
+        for id in all.difference(&elements.shared) {
+            match elements.linked.get(id) {
+                Some(l) if !fixed.contains(id) && invokes.contains(&l.step) => {
+                    wanted.push((s.step_id, id.clone(), l.step));
+                }
+                Some(l) if !fixed.contains(id) => {
+                    out.push((Some(s.step_id), ELEMENT_NOT_READY, vec![id.clone(), l.step.to_string()]));
+                }
+                _ => out.push((Some(s.step_id), FOREIGN_ELEMENT, vec![id.clone()])),
+            }
+        }
+    }
+    let makers: BTreeSet<Uuid7> = wanted.iter().map(|w| w.2).collect();
+    let Some(ready) = Ready::new(flow, &steps, program, &makers) else {
+        out.push((None, TOO_MANY_LINKS, Vec::new()));
+        return out;
+    };
+    for (step, id, maker) in wanted {
+        if !ready.before(step, maker) {
+            out.push((Some(step), ELEMENT_NOT_READY, vec![id, maker.to_string()]));
+        }
+    }
+    out
+}
+
+/// A set of makers.
+type Bits = Vec<u64>;
+
+/// Which makers have certainly run before each step.
+struct Ready {
+    bit: BTreeMap<Uuid7, usize>,
+    before: BTreeMap<Uuid7, Bits>,
+}
+
+fn meet(a: &mut Bits, b: &Bits) -> bool {
+    let mut changed = false;
+    for (x, y) in a.iter_mut().zip(b) {
+        changed |= *x & *y != *x;
+        *x &= *y;
+    }
+    changed
+}
+
+impl Ready {
+    fn new(flow: &FlowReport, steps: &[Step], program: &Program, makers: &BTreeSet<Uuid7>) -> Option<Ready> {
+        let bit: BTreeMap<Uuid7, usize> = makers.iter().enumerate().map(|(i, m)| (*m, i)).collect();
+        let words = makers.len().div_ceil(64);
+        if words.saturating_mul(steps.len()) > MAX_WORDS {
+            return None;
+        }
+        let subs: BTreeMap<&str, usize> =
+            program.subroutines.iter().enumerate().rev().map(|(i, s)| (s.name.as_str(), i)).collect();
+        let callee: BTreeMap<Uuid7, SubId> = steps
+            .iter()
+            .filter_map(|s| match &s.kind {
+                StepKind::Call { subroutine, .. } => Some((s.step_id, SubId::Sub(*subs.get(subroutine.as_str())?))),
+                _ => None,
+            })
+            .collect();
+        let (all, none) = (vec![u64::MAX; words], vec![0u64; words]);
+        // First what each unit certainly runs by itself, then what has run before each step.
+        let mut runs: BTreeMap<SubId, Bits> = flow.cfgs.keys().map(|u| (*u, all.clone())).collect();
+        let mut starts: BTreeMap<SubId, Bits> = flow.cfgs.keys().map(|u| (*u, none.clone())).collect();
+        let mut before = BTreeMap::new();
+        for whole in [false, true] {
+            if whole {
+                // Main starts with nothing; a subroutine with what all its calls have.
+                starts.iter_mut().filter(|(u, _)| **u != SubId::Main).for_each(|(_, b)| b.clone_from(&all));
+            }
+            loop {
+                let mut changed = false;
+                for (unit, cfg) in &flow.cfgs {
+                    let start = starts.get(unit).unwrap_or(&none).clone();
+                    let (at, end) = unit_before(cfg, &start, &all, &bit, &callee, &runs);
+                    if whole {
+                        for (step, sub) in cfg.nodes.iter().filter_map(|n| Some((n, callee.get(n)?))) {
+                            if let (Some(s), Some(b)) = (starts.get_mut(sub), at.get(step)) {
+                                changed |= meet(s, b);
+                            }
+                        }
+                        before.extend(at);
+                    } else if let Some(r) = runs.get_mut(unit) {
+                        changed |= meet(r, &end);
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        Some(Ready { bit, before })
+    }
+
+    fn before(&self, step: Uuid7, maker: Uuid7) -> bool {
+        let Some(i) = self.bit.get(&maker) else { return false };
+        let word = self.before.get(&step).and_then(|b| b.get(i.checked_div(64)?));
+        word.is_some_and(|w| w >> (i % 64) & 1 == 1)
+    }
+}
+
+/// The makers before every step of a unit that starts with `start`, and at its end.
+fn unit_before(
+    cfg: &Cfg,
+    start: &Bits,
+    all: &Bits,
+    bit: &BTreeMap<Uuid7, usize>,
+    callee: &BTreeMap<Uuid7, SubId>,
+    runs: &BTreeMap<SubId, Bits>,
+) -> (BTreeMap<Uuid7, Bits>, Bits) {
+    let mut at: BTreeMap<Uuid7, Bits> = cfg.nodes.iter().map(|n| (*n, all.clone())).collect();
+    let mut end = all.clone();
+    let arrive = |to: Target, bits: &Bits, at: &mut BTreeMap<Uuid7, Bits>, end: &mut Bits| match to {
+        Target::Step(s) => at.get_mut(&s).is_some_and(|b| meet(b, bits)),
+        Target::Exit => meet(end, bits),
+        Target::Entry(_) => false,
+    };
+    arrive(cfg.entry, start, &mut at, &mut end);
+    loop {
+        let mut changed = false;
+        for e in cfg.edges.iter().filter(|e| e.kind != EdgeKind::Call) {
+            let Some(mut after) = at.get(&e.from).cloned() else { continue };
+            if let Some(i) = bit.get(&e.from) {
+                if let Some(w) = after.get_mut(i / 64) {
+                    *w |= 1 << (i % 64);
+                }
+            }
+            if let Some(r) = callee.get(&e.from).and_then(|u| runs.get(u)) {
+                after.iter_mut().zip(r).for_each(|(a, r)| *a |= r);
+            }
+            changed |= arrive(e.to, &after, &mut at, &mut end);
+        }
+        if !changed {
+            return (at, end);
+        }
+    }
+}

@@ -352,3 +352,33 @@ fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
         assert_eq!(st(&obj(&body)["catalogue_digest"]), "catalogue");
     }
 }
+
+/// Decision D-081: a program run commits whatever its outcome is, so the exit code reads the
+/// outcome; one it cannot read is no success.
+#[test]
+fn a_run_that_did_not_succeed_has_a_failure_code() {
+    let code = |command: &str, result: &str| {
+        let text =
+            format!(r#"{{"command_id":"{command}","envelope_version":1,"outcome":"committed","result":{result}}}"#);
+        ExitCode::from_envelope(&Envelope::decode(text.as_bytes()).unwrap())
+    };
+    for (outcome, want) in
+        [("succeeded", ExitCode::Success), ("failed", ExitCode::Failed), ("cancelled", ExitCode::Cancelled)]
+    {
+        assert_eq!(code("program.run@1", &format!(r#"{{"outcome":"{outcome}"}}"#)), want);
+    }
+    assert_eq!(code("program.run@1", "{}"), ExitCode::Failed);
+    assert_eq!(code("demo.other@1", r#"{"outcome":"failed"}"#), ExitCode::Success);
+    for command in ["program.run_batch@1", "program.resume_batch@1"] {
+        for (states, want) in [
+            (vec!["succeeded", "succeeded"], ExitCode::Success),
+            (vec!["succeeded", "failed", "cancelled"], ExitCode::Failed),
+            (vec!["succeeded", "not_run"], ExitCode::Failed),
+            (vec!["succeeded", "cancelled", "not_run"], ExitCode::Cancelled),
+        ] {
+            let runs: Vec<_> = states.iter().map(|s| format!(r#"{{"state":"{s}"}}"#)).collect();
+            assert_eq!(code(command, &format!(r#"{{"runs":[{}]}}"#, runs.join(","))), want, "{states:?}");
+        }
+        assert_eq!(code(command, "{}"), ExitCode::Failed);
+    }
+}

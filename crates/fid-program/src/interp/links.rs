@@ -1,73 +1,286 @@
-//! Links from recorded element IDs to the steps that made them (decision D-080).
+//! Which elements a program works on (decision D-080).
 //!
-//! A recorded step stores its arguments exactly as they were journaled, so a later step names an
-//! element by the ID an earlier step gave it in the recording. A new run makes new elements with
-//! new IDs. The program's `meta` may therefore hold
+//! A recorded step stores its arguments exactly as they were journaled, so a later step names what
+//! an earlier one made by the ID it got in the recording. A new run makes new elements. Sent as it
+//! is, the recorded ID would name the recorded part: the run would succeed, on the wrong part. So
+//! every identity in a program is one of two things, and `program.check@1` refuses any other:
+//!
+//! - **linked**: `meta.recorded_elements` says which step makes it and where in the events of that
+//!   step's entry it is. Once the step has run, the identity is replaced by the one at that place.
+//! - **shared**: `meta.shared_elements` lists it. A person said that every run uses this very
+//!   element, for example the nominal.
 //!
 //! ```text
-//! "recorded_elements": {"<step_id>": {"field": "<result field>", "id": "<recorded ID>"}}
+//! "recorded_elements": {"<recorded identity>": {"counts": [1, 2], "event": "import.mesh_3mf@1",
+//!                       "path": "/0/body/record/entities/1", "step": "<step_id>"}}
+//! "shared_elements": ["<identity>", ..]
 //! ```
 //!
-//! which says that the result field `field` of that step was `id` when the step was recorded.
-//! After the step runs, every string equal to `id` in a **literal** argument of a later step is
-//! sent as the value the field has now, at any nesting. Nothing else is replaced: not object
-//! keys, not parts of strings, not expression arguments. In an exact replay the field has the
-//! recorded value again, so the arguments are the recorded ones byte for byte. If a step ran more
-//! than once, the latest value counts. A link whose step has not run leaves the recorded ID,
-//! which names the recorded element itself.
+//! `path` is a JSON Pointer into the list of the entry's events, `event` the type of that event,
+//! and `counts` the length of every list on the way. A run whose step gives another type or another
+//! length stops there: the second of two meshes means nothing in a file with three.
+//!
+//! An **identity** is a UUID, 32 hexadecimal digits (a frame) or a `sha256:` digest ([`identities`]);
+//! all zeros is the world frame of every project and no identity.
+//! Only a whole string is replaced, at any nesting of a literal; object keys, parts of strings and
+//! expression sources are not, so an identity there must be shared.
 
 use crate::fmt::{Opaque, Uuid7};
 use fid_canon::CValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The `meta` key of the links.
 pub const RECORDED_ELEMENTS: &str = "recorded_elements";
-/// Most links of one program.
-pub const MAX_LINKS: usize = crate::fmt::MAX_STEPS;
+/// The `meta` key of the shared identities.
+pub const SHARED_ELEMENTS: &str = "shared_elements";
+/// Most links, and most shared identities, of one program.
+pub const MAX_LINKS: usize = 10_000;
+/// Longest shared identity, in bytes.
+pub const MAX_IDENTITY_BYTES: usize = 256;
 
-/// The result field a step's element comes back in, and the ID it had when recorded.
+/// Where a run finds the identity that takes a recorded one's place (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
-    pub field: String,
-    pub id: String,
+    pub step: Uuid7,
+    pub event: String,
+    pub path: String,
+    pub counts: Vec<usize>,
 }
 
-/// The links of a program's `meta`; none when the key is absent. `Err` when it is malformed.
-pub fn links(meta: &Opaque) -> Result<BTreeMap<Uuid7, Link>, &'static str> {
-    const BAD: &str = "meta.recorded_elements is malformed";
-    let Some(v) = meta.get(RECORDED_ELEMENTS) else { return Ok(BTreeMap::new()) };
-    let CValue::Obj(m) = v else { return Err(BAD) };
-    if m.len() > MAX_LINKS {
-        return Err(BAD);
+/// What a program's `meta` says about the elements it names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Elements {
+    /// By recorded identity.
+    pub linked: BTreeMap<String, Link>,
+    pub shared: BTreeSet<String>,
+}
+
+// ------------------------------------------------------------------ identities
+
+fn hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36 && s.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && s.split('-').all(|p| hex(p, p.len()))
+}
+
+/// The identities in one text, in lower case: a digest with its `sha256:`.
+fn in_text(s: &str, out: &mut BTreeSet<String>) {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    // The nil identity is the world frame of every project, so it is no element.
+    let nil = |t: &str| t.bytes().all(|b| matches!(b, b'0' | b'-'));
+    for token in s.split(|c| !word(c)).filter(|t| t.len() >= 32 && !nil(t)) {
+        if is_uuid(token) || hex(token, 32) {
+            out.insert(token.to_ascii_lowercase());
+        } else if hex(token, 64) {
+            out.insert(format!("sha256:{}", token.to_ascii_lowercase()));
+        } else {
+            // A UUID joined to a word by a dash, as in `scan-<uuid>`.
+            let ends = [token.get(..36), token.get(token.len().saturating_sub(36)..)];
+            out.extend(ends.into_iter().flatten().filter(|t| is_uuid(t) && !nil(t)).map(str::to_ascii_lowercase));
+        }
     }
-    m.iter()
-        .map(|(step, link)| {
-            let step = Uuid7::parse(step).ok_or(BAD)?;
-            match link {
-                CValue::Obj(l) if l.len() == 2 => match (l.get("field"), l.get("id")) {
-                    (Some(CValue::Str(field)), Some(CValue::Str(id))) if !id.is_empty() => {
-                        Ok((step, Link { field: field.clone(), id: id.clone() }))
-                    }
-                    _ => Err(BAD),
-                },
-                _ => Err(BAD),
-            }
-        })
-        .collect()
 }
 
-/// The `meta` value of `links`.
-pub fn links_value(links: &BTreeMap<Uuid7, Link>) -> CValue {
-    let one = |l: &Link| super::call::obj([("field", CValue::Str(l.field.clone())), ("id", CValue::Str(l.id.clone()))]);
-    CValue::Obj(links.iter().map(|(s, l)| (s.to_string(), one(l))).collect())
+/// Whether the whole text is one identity, written as the project writes it.
+pub fn is_identity(s: &str) -> bool {
+    let mut found = BTreeSet::new();
+    in_text(s, &mut found);
+    found.len() == 1 && found.contains(s)
 }
 
-/// `v` with every string that is a key of `now` replaced by its value (module docs).
-pub fn relink(v: &CValue, now: &BTreeMap<String, String>) -> CValue {
+/// Every identity anywhere in `v`: whole strings, parts of strings and object keys.
+pub fn identities(v: &CValue, out: &mut BTreeSet<String>) {
     match v {
-        CValue::Str(s) => CValue::Str(now.get(s).unwrap_or(s).clone()),
-        CValue::Arr(xs) => CValue::Arr(xs.iter().map(|x| relink(x, now)).collect()),
-        CValue::Obj(m) => CValue::Obj(m.iter().map(|(k, x)| (k.clone(), relink(x, now))).collect()),
-        other => other.clone(),
+        CValue::Str(s) => in_text(s, out),
+        CValue::Arr(xs) => xs.iter().for_each(|x| identities(x, out)),
+        CValue::Obj(m) => m.iter().for_each(|(k, x)| {
+            in_text(k, out);
+            identities(x, out);
+        }),
+        _ => {}
     }
+}
+
+/// The identities of an expression's source, which are in its string literals.
+pub fn identities_in_source(src: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    in_text(src, &mut out);
+    out
+}
+
+/// The identities of `v` that no link can replace: object keys and parts of strings.
+pub fn fixed_identities(v: &CValue, out: &mut BTreeSet<String>) {
+    match v {
+        CValue::Str(s) if is_identity(s) => {}
+        CValue::Str(s) => in_text(s, out),
+        CValue::Arr(xs) => xs.iter().for_each(|x| fixed_identities(x, out)),
+        CValue::Obj(m) => m.iter().for_each(|(k, x)| {
+            in_text(k, out);
+            fixed_identities(x, out);
+        }),
+        _ => {}
+    }
+}
+
+// ------------------------------------------------------------------ places in events
+
+/// The first place of `id` in `events`, a list of `{"body", "type"}` in canonical order.
+pub fn place(events: &[CValue], id: &str, step: Uuid7) -> Option<Link> {
+    fn walk(v: &CValue, id: &str, path: &mut String, counts: &mut Vec<usize>) -> bool {
+        let (length, depth) = (path.len(), counts.len());
+        let found = match v {
+            CValue::Str(s) => return s == id,
+            CValue::Arr(xs) => {
+                counts.push(xs.len());
+                xs.iter().enumerate().any(|(i, x)| {
+                    path.push_str(&format!("/{i}"));
+                    walk(x, id, path, counts) || {
+                        path.truncate(length);
+                        false
+                    }
+                })
+            }
+            CValue::Obj(m) => m.iter().any(|(k, x)| {
+                path.push('/');
+                path.push_str(&k.replace('~', "~0").replace('/', "~1"));
+                walk(x, id, path, counts) || {
+                    path.truncate(length);
+                    false
+                }
+            }),
+            _ => false,
+        };
+        if !found {
+            path.truncate(length);
+            counts.truncate(depth);
+        }
+        found
+    }
+    events.iter().enumerate().find_map(|(i, e)| {
+        let (mut path, mut counts) = (format!("/{i}"), vec![events.len()]);
+        let CValue::Obj(o) = e else { return None };
+        let Some(CValue::Str(event)) = o.get("type") else { return None };
+        let (event, body) = (event.clone(), o.get("body")?);
+        path.push_str("/body");
+        walk(body, id, &mut path, &mut counts).then_some(Link { step, event, path, counts })
+    })
+}
+
+impl Link {
+    /// The identity at this place of another entry's events; `None` when they have another shape.
+    pub fn read<'a>(&self, events: &'a [CValue]) -> Option<&'a str> {
+        let mut counts = self.counts.iter();
+        if counts.next() != Some(&events.len()) {
+            return None;
+        }
+        let mut keys = self.path.strip_prefix('/')?.split('/');
+        let CValue::Obj(event) = events.get(keys.next()?.parse::<usize>().ok()?)? else { return None };
+        if !matches!(event.get("type"), Some(CValue::Str(t)) if *t == self.event) || keys.next() != Some("body") {
+            return None;
+        }
+        let mut at = event.get("body")?;
+        for k in keys {
+            at = match at {
+                CValue::Obj(o) => o.get(&k.replace("~1", "/").replace("~0", "~"))?,
+                CValue::Arr(xs) if counts.next() == Some(&xs.len()) => xs.get(k.parse::<usize>().ok()?)?,
+                _ => return None,
+            };
+        }
+        match at {
+            CValue::Str(s) if counts.next().is_none() && is_identity(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the document
+
+impl Elements {
+    /// Reads a program's `meta` strictly; `Err` says which key is malformed.
+    pub fn read(meta: &Opaque) -> Result<Elements, &'static str> {
+        const LINKS: &str = "meta.recorded_elements is malformed";
+        const SHARED: &str = "meta.shared_elements is malformed";
+        let mut out = Elements::default();
+        match meta.get(RECORDED_ELEMENTS) {
+            None => {}
+            Some(CValue::Obj(m)) if m.len() <= MAX_LINKS => {
+                for (id, v) in m {
+                    let link = read_link(v).filter(|_| is_identity(id)).ok_or(LINKS)?;
+                    out.linked.insert(id.clone(), link);
+                }
+            }
+            Some(_) => return Err(LINKS),
+        }
+        match meta.get(SHARED_ELEMENTS) {
+            None => {}
+            Some(CValue::Arr(xs)) if xs.len() <= MAX_LINKS => {
+                for x in xs {
+                    let CValue::Str(s) = x else { return Err(SHARED) };
+                    if !is_identity(s) || !out.shared.insert(s.clone()) {
+                        return Err(SHARED);
+                    }
+                }
+            }
+            Some(_) => return Err(SHARED),
+        }
+        if out.linked.keys().any(|id| out.shared.contains(id)) {
+            return Err(SHARED);
+        }
+        Ok(out)
+    }
+
+    /// Writes both keys into `meta`; an empty one is left out.
+    pub fn write(&self, meta: &mut Opaque) {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        let link = |l: &Link| {
+            super::call::obj([
+                ("counts", CValue::Arr(l.counts.iter().map(|n| CValue::Num(*n as f64)).collect())),
+                ("event", text(&l.event)),
+                ("path", text(&l.path)),
+                ("step", text(&l.step.to_string())),
+            ])
+        };
+        let linked = CValue::Obj(self.linked.iter().map(|(id, l)| (id.clone(), link(l))).collect());
+        let shared = CValue::Arr(self.shared.iter().map(|s| text(s)).collect());
+        for (key, value, empty) in
+            [(RECORDED_ELEMENTS, linked, self.linked.is_empty()), (SHARED_ELEMENTS, shared, self.shared.is_empty())]
+        {
+            if empty {
+                meta.remove(key);
+            } else {
+                meta.insert(key.to_owned(), value);
+            }
+        }
+    }
+
+    /// `v` with every linked identity replaced by the one in `now`. `Err` names a linked identity
+    /// whose step has not run: the recorded one is never sent.
+    pub fn relink(&self, v: &CValue, now: &BTreeMap<String, String>) -> Result<CValue, String> {
+        Ok(match v {
+            CValue::Str(s) if self.linked.contains_key(s) => CValue::Str(now.get(s).ok_or_else(|| s.clone())?.clone()),
+            CValue::Arr(xs) => CValue::Arr(xs.iter().map(|x| self.relink(x, now)).collect::<Result<_, _>>()?),
+            CValue::Obj(m) => CValue::Obj(
+                m.iter().map(|(k, x)| Ok((k.clone(), self.relink(x, now)?))).collect::<Result<_, String>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+}
+
+fn read_link(v: &CValue) -> Option<Link> {
+    let CValue::Obj(l) = v else { return None };
+    let (4, Some(CValue::Arr(counts)), Some(CValue::Str(event)), Some(CValue::Str(path)), Some(CValue::Str(step))) =
+        (l.len(), l.get("counts"), l.get("event"), l.get("path"), l.get("step"))
+    else {
+        return None;
+    };
+    let count = |c: &CValue| match c {
+        CValue::Num(n) if n.fract() == 0.0 && (1.0..=9e15).contains(n) => Some(*n as usize),
+        _ => None,
+    };
+    let counts = counts.iter().map(count).collect::<Option<_>>()?;
+    let link = Link { step: Uuid7::parse(step)?, event: event.clone(), path: path.clone(), counts };
+    path.starts_with('/').then_some(link)
 }

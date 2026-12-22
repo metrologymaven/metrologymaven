@@ -280,7 +280,7 @@ impl StepBus for Scripted {
         let id = Uuid7::parse(id).unwrap();
         let CValue::Str(command) = o["command"].clone() else { panic!() };
         self.sent.push((id, command, o.remove("args").unwrap()));
-        StepReply::Committed { entry: None, result: self.replies.next().unwrap() }
+        StepReply::Committed { entry: None, result: self.replies.next().unwrap(), events: Vec::new() }
     }
 }
 

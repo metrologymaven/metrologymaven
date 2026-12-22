@@ -41,7 +41,7 @@ pub struct Tag {
 }
 
 impl Tag {
-    fn to_value(&self) -> CValue {
+    pub fn to_value(&self) -> CValue {
         obj([("id", self.id.as_deref().map_or(CValue::Null, s)), ("kind", s(&self.kind))])
     }
 }

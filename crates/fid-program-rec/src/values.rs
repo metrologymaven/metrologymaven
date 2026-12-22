@@ -7,12 +7,15 @@
 //!   a literal;
 //! - a quantity must have been written as `{unit, value}`. A bare number in the schema's unit would
 //!   go out in another form than it was recorded in;
+//! - an element the program makes itself is a new one in every run, so nobody can name it before;
+//!   only a shared one can be a parameter;
 //! - a list, an object or a choice has no parameter type.
 
 use crate::lift::{each_step, names, LiftReplay, SameArguments};
 use fid_canon::{to_canonical_bytes, CValue};
 use fid_program::expr::types::value_of_record;
 use fid_program::family::ParamType;
+use fid_program::interp::links::{identities, Elements};
 use fid_program::{Arg, Opaque, Program, StepKind, Uuid7};
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use std::collections::BTreeMap;
@@ -150,6 +153,12 @@ pub fn lift_value(
     let ty = arg_type(def, &choice.arg).map_err(ValueError::NotLiftable)?;
     if !fits(&ty, value) {
         return Err(ValueError::NotLiftable("the literal is not written as a value of the argument's type"));
+    }
+    let mut own = std::collections::BTreeSet::new();
+    identities(value, &mut own);
+    let shared = Elements::read(&program.meta).map_err(ValueError::NotLiftable)?.shared;
+    if ty.0 != ParamType::DataHandle.name() && !own.is_subset(&shared) {
+        return Err(ValueError::NotLiftable("the program makes this element itself, so no caller can give it"));
     }
     let bytes = |v: &CValue| to_canonical_bytes(v).ok();
     let equal = |(_, n, v, d): &(Uuid7, &String, &CValue, Option<&CommandDef>)| {

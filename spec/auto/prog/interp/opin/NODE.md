@@ -9,7 +9,6 @@ phase: P1b
 size: S
 owners: []
 claimed_by:
-built_in: [fid-program]
 satisfies: [REQ-AUTO.PROG.INTERP-004]
 covers: []
 depends_on: [AUTO.PROG.INTERP.ENGINE, AUTO.PROG.OPER, CORE.JRN]
@@ -79,6 +78,7 @@ What the interpreter does at an `operator` step: pause in `waiting_operator`, pu
 
 - Answer commands are human-only by `AUTO.RUN.PLAY.ANSWER` (D-031, manual readings), so unattended agent-driven runs cannot pass operator steps; a later descriptor flag could allow scripts to acknowledge pure notices.
 - Build notes (`fid-program::interp::operator`): a field binds to the variable of the same name in scope; a field without one is only journaled, and a variable that cannot hold the response stops the run with `operator_variable_type` before anyone is asked. AC-1's `°C` is tested over a catalogue with a temperature kind, which the real one lacks (see `AUTO.PROG.OPER`).
+- **Not reachable by a person yet (2026-12-22).** The shipped `fid` has no presence provider, so no caller is a confirmed person there. It also has no operator, so an operator step stops there with `human_required` or `operator_unavailable`. AC-1 needs a temperature kind, which the real catalogue lacks. The tests use a fake provider. How a person is confirmed is an owner decision (D-072), so `built_in` is not set.
 
 ## Children
 

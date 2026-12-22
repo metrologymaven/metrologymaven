@@ -13,7 +13,7 @@ use fid_bus::{CommandResult, Invocation};
 use fid_canon::{CValue, Digest as EntryHash};
 use fid_program::interp::RunEvent;
 use fid_program::{Arg, Binding, Program, StepKind, Uuid7};
-use fid_registry::{Catalogue, Manifest};
+use fid_registry::{Catalogue, CommandRef, Manifest};
 use fid_run::play::answer::OperatorStep;
 use fid_run::{
     execute_run, open_run_target, BindingSource, FinalOutcome, GateDecision, Outcome, ProgramRef, Progress, RunBus,
@@ -22,7 +22,7 @@ use fid_run::{
 };
 use fid_types::{Digest, SideEffect};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,6 +34,9 @@ struct Bus {
     record: RefCell<Option<RunRecord>>,
     refuse: Option<usize>,
     during: Option<(usize, Rc<CancelSource>)>,
+    known: BTreeSet<String>,
+    /// What every step's result calls `made`.
+    made: Option<String>,
 }
 
 fn hash(n: u8) -> EntryHash {
@@ -50,6 +53,9 @@ impl RunBus for Bus {
     }
     fn run_record(&self, _: &str, _: Uuid7) -> Result<Option<RunRecord>, BusError> {
         Ok(self.record.borrow().clone())
+    }
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+        Ok(self.known.clone())
     }
     fn execute(&self, _: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
         let member = |k: &str| match &inv.params {
@@ -81,7 +87,8 @@ impl RunBus for Bus {
         let mut heads = self.heads.borrow_mut();
         let next = heads.values().max().unwrap_or(&0) + 1;
         heads.insert(branch.into(), next);
-        let result = Some(CValue::Obj(BTreeMap::new()));
+        let made = self.made.iter().map(|m| ("made".to_owned(), CValue::Str(m.clone())));
+        let result = Some(CValue::Obj(made.collect()));
         Ok(CommandResult::Done { result, events: Vec::new(), entry: Some(hash(next)), activity: None })
     }
 }
@@ -133,7 +140,13 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
     let none = BindingSource::Binding(Binding::new());
     let plan = prepare(&w, ProgramRef::Draft(program), none, &w.alice, flags).unwrap();
     let target = open_run_target(bus, &plan, &w.alice).unwrap();
-    let manifest = Manifest::from_json(&read("fixtures/manifest/prog-demo.json")).unwrap();
+    let mut manifest = Manifest::from_json(&read("fixtures/manifest/prog-demo.json")).unwrap();
+    let offset = manifest.commands.get_mut(&CommandRef { id: "demo.set_offset".into(), major: 2 }).unwrap();
+    let text = |t: &str| fid_canon::parse(t.as_bytes()).unwrap();
+    offset.result_schema = text(r#"{"type":"object","properties":{"made":{"type":"string"}}}"#);
+    let CValue::Obj(params) = &mut offset.params_schema else { panic!() };
+    let Some(CValue::Obj(params)) = params.get_mut("properties") else { panic!() };
+    params.insert("note".into(), text(r#"{"type":"string"}"#));
     let ctx = RunCtx {
         bus,
         program: &program.to_canonical().unwrap(),
@@ -314,4 +327,35 @@ fn an_operator_step_needs_an_operator() {
     let bus = Bus::default();
     let out = go(&p, &bus, &mut host, Vec::new(), CancelToken::never());
     assert_eq!((out.outcome, sent(&bus)), (FinalOutcome::Succeeded, 9));
+}
+
+/// D-080: the check cannot see what an expression names, so the run looks at what it sends. An
+/// element that was there before the run stops it, unless the program shares it or an entry holds
+/// the same content.
+#[test]
+fn a_step_never_gets_an_element_the_run_did_not_make() {
+    let old = "0190aaaa-0000-7000-8000-000000000001".to_owned();
+    let new = "0190bbbb-0000-7000-8000-000000000001".to_owned();
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let mut p = ten();
+    let StepKind::Invoke { bind, .. } = &mut p.main[0].kind else { panic!() };
+    *bind = Some("a".into());
+    let StepKind::Invoke { args, .. } = &mut p.main[1].kind else { panic!() };
+    args.insert("note".into(), Arg::Expr("a.made".into()));
+    let run = |p: &Program, made: &str| {
+        let known = [old.clone(), digest.clone()].into();
+        let bus = Bus { known, made: Some(made.into()), ..Bus::default() };
+        let out = go(p, &bus, &mut Host::default(), Vec::new(), CancelToken::never());
+        (sent(&bus), out)
+    };
+    for made in [&new, &digest, "free text"] {
+        let (sent, out) = run(&p, made);
+        assert_eq!((out.outcome, sent), (FinalOutcome::Succeeded, 10), "{made}");
+    }
+    for made in [old.clone(), old.replace('-', ""), format!("scan-{old}")] {
+        let (sent, out) = run(&p, &made);
+        assert_eq!((failure(&out), sent), (("foreign_element", Some(id(2))), 1), "{made}");
+    }
+    p.meta.insert("shared_elements".into(), CValue::Arr(vec![CValue::Str(old.clone())]));
+    assert_eq!(run(&p, &old).1.outcome, FinalOutcome::Succeeded);
 }

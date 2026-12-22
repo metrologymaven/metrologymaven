@@ -29,7 +29,7 @@ use fid_run::{
 };
 use fid_types::CommandId;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ------------------------------------------------------------------ test bus
 
@@ -170,6 +170,9 @@ impl TestBus {
 }
 
 impl RunBus for TestBus {
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+        Ok(BTreeSet::new())
+    }
     fn working_branch(&self, principal: &Principal) -> Result<String, BusError> {
         let s = self.state.borrow();
         Ok(s.working.get(principal.id().as_str()).cloned().unwrap_or_else(|| "main".into()))
@@ -345,6 +348,9 @@ fn working_branch_moved_since_read_is_refused_by_the_head_guard() {
     // A bus whose reported head is stale: the guard on journal.create_branch@1 refuses.
     struct Stale(TestBus);
     impl RunBus for Stale {
+        fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+            Ok(BTreeSet::new())
+        }
         fn working_branch(&self, p: &Principal) -> Result<String, BusError> {
             self.0.working_branch(p)
         }
@@ -522,6 +528,9 @@ fn run_entity_write_on_a_branch_that_already_has_an_entry_is_refused() {
     // A bus that reports an entry on the new branch: the module refuses before writing.
     struct Busy(TestBus);
     impl RunBus for Busy {
+        fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+            Ok(BTreeSet::new())
+        }
         fn working_branch(&self, p: &Principal) -> Result<String, BusError> {
             self.0.working_branch(p)
         }
@@ -556,6 +565,9 @@ struct Racer<'a> {
 }
 
 impl RunBus for Racer<'_> {
+    fn known_identities(&self) -> Result<BTreeSet<String>, BusError> {
+        Ok(BTreeSet::new())
+    }
     fn working_branch(&self, p: &Principal) -> Result<String, BusError> {
         self.inner.working_branch(p)
     }

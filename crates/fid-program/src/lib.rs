@@ -8,6 +8,7 @@ pub mod flow;
 pub mod fmt;
 pub mod interp;
 pub mod oper;
+pub mod refs;
 
 pub use fmt::{
     parse_cost, program_schema, step_fields, Arg, Bound, Branch, LoopMode, Opaque, Program, ProgramError, Step,

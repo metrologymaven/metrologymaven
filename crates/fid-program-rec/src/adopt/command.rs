@@ -239,7 +239,8 @@ pub(crate) fn prepare_steps(
         return Err(AdoptError::StaleReview { current: current.as_str().to_owned() });
     }
     let contents = step_contents(doc).ok_or(AdoptError::Internal { reason: "program cannot be serialised" })?;
-    let order: BTreeMap<Uuid7, usize> = doc.step_ids().into_iter().enumerate().map(|(i, s)| (s, i)).collect();
+    let order: BTreeMap<Uuid7, usize> =
+        std::iter::once(id).chain(doc.step_ids()).enumerate().map(|(i, s)| (s, i)).collect();
     let target = |step: Uuid7| Target::Step { program: id, step };
     let steps = match selection {
         Selection::AllUnadopted => {

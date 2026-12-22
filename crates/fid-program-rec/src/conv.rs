@@ -17,20 +17,21 @@
 //! first 10 bytes of SHA-256 over the program ID's bytes and the source entry's hash bytes: as
 //! reproducible, and as unlikely to collide.
 //!
-//! **Element links.** When a later kept step names an element that an earlier one made, the
-//! program's `meta.recorded_elements` links the recorded ID to that step's result field, so that
-//! a new run uses its own element (`fid_program::interp::links`). The field is `element`, else
-//! `id`, else the only one of `part`, `revision`, `plan`, `run`, `stage`, `group` the command's
-//! result has; the recorded ID is the `id` of the entry's only event with one.
+//! **Elements.** Every identity in a kept command's parameters is linked to the place in the events
+//! of the kept command that first showed it (`fid_program::interp::links`), so that a new run uses
+//! what it makes itself. An identity with no such place was there before the recording, was made
+//! while it was paused, or was chosen by the caller. The program would then work on the recorded
+//! part, so the conversion is refused (`foreign_element`) unless the caller lists it as shared.
 
-use crate::draft::{obj, text_of, StepSource, WrittenStep};
+use crate::draft::{obj, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
-use fid_program::interp::links::{links_value, Link, RECORDED_ELEMENTS};
+use fid_program::interp::links::{fixed_identities, identities, is_identity, place, Elements, Link, MAX_LINKS};
+use fid_program::refs::without_files;
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
-use fid_registry::{CommandDef, CommandRef, Manifest};
+use fid_registry::{CommandRef, Manifest};
 use fid_types::{Digest, SideEffect};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// One command entry, read from the verified journal.
@@ -43,7 +44,7 @@ pub struct RecordedCommand {
     pub class: SideEffect,
     /// The parameters as entered.
     pub args: CValue,
-    /// The bodies of the entry's events, in order.
+    /// The entry's events in order, each `{"body", "type"}`.
     pub events: Vec<CValue>,
 }
 
@@ -76,6 +77,10 @@ pub enum ConvError {
     TooLarge,
     /// `bad_entry`: an entry's parameters are no JSON object.
     BadEntry(Digest),
+    /// `foreign_element`: these identities are not made by the program and not listed as shared.
+    Foreign(BTreeSet<String>),
+    /// `bad_shared`: what is listed as shared is no identity.
+    BadShared(String),
 }
 
 impl ConvError {
@@ -87,6 +92,8 @@ impl ConvError {
             ConvError::RangeEmpty => "range_empty",
             ConvError::TooLarge => "range_too_large",
             ConvError::BadEntry(_) => "bad_entry",
+            ConvError::Foreign(_) => "foreign_element",
+            ConvError::BadShared(_) => "bad_shared",
         }
     }
 }
@@ -97,6 +104,12 @@ impl fmt::Display for ConvError {
         match self {
             ConvError::BadRange(why) => write!(f, "{code}: {why}"),
             ConvError::CommandMissing { entry, command } => write!(f, "{code}: {command} of entry {}", entry.as_str()),
+            ConvError::Foreign(ids) => {
+                let shown: Vec<&str> = ids.iter().take(4).map(String::as_str).collect();
+                let more = if ids.len() > shown.len() { ", .." } else { "" };
+                write!(f, "{code}: the recording does not make {}{more}; list what every run shares", shown.join(", "))
+            }
+            ConvError::BadShared(id) => write!(f, "{code}: {id}"),
             ConvError::BadEntry(e) => write!(f, "{code}: {}", e.as_str()),
             ConvError::RangeEmpty | ConvError::TooLarge => f.write_str(code),
         }
@@ -110,6 +123,10 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
     match (c.class, domain) {
         (SideEffect::W1 | SideEffect::W2, "program" | "script") => Some("program_command"),
         (SideEffect::W1 | SideEffect::W2, "journal") => Some("branch_command"),
+        // What a run itself writes, such as a batch's note.
+        (SideEffect::W1 | SideEffect::W2, _) if !fid_program::check::run_may_issue(&c.command) => {
+            Some("program_command")
+        }
         (SideEffect::W1 | SideEffect::W2, _) => None,
         _ => Some("class"),
     }
@@ -125,40 +142,6 @@ pub fn step_id(program: Uuid7, entry: &Digest) -> Uuid7 {
     Uuid7::from_parts(program.unix_ms(), rand)
 }
 
-/// The result field that names what a command made (module docs).
-fn made_field(def: &CommandDef) -> Option<&'static str> {
-    let CValue::Obj(schema) = &def.result_schema else { return None };
-    let Some(CValue::Obj(props)) = schema.get("properties") else { return None };
-    let has =
-        |f: &str| matches!(props.get(f), Some(CValue::Obj(p)) if p.get("type").and_then(text_of) == Some("string"));
-    if let Some(f) = ["element", "id"].into_iter().find(|f| has(f)) {
-        return Some(f);
-    }
-    let mut named = ["part", "revision", "plan", "run", "stage", "group"].into_iter().filter(|f| has(f));
-    named.next().filter(|_| named.next().is_none())
-}
-
-/// The ID an entry gave what it made: the `id` of its only event that has one, unless the caller
-/// chose it.
-fn made_id(c: &RecordedCommand) -> Option<&str> {
-    let mut ids = c.events.iter().filter_map(|e| match e {
-        CValue::Obj(o) => o.get("id").and_then(text_of),
-        _ => None,
-    });
-    let id = ids.next().filter(|_| ids.next().is_none())?;
-    (!mentions(&c.args, id)).then_some(id)
-}
-
-/// Whether a string equal to `id` is anywhere in `v`.
-fn mentions(v: &CValue, id: &str) -> bool {
-    match v {
-        CValue::Str(s) => s == id,
-        CValue::Arr(xs) => xs.iter().any(|x| mentions(x, id)),
-        CValue::Obj(m) => m.values().any(|x| mentions(x, id)),
-        _ => false,
-    }
-}
-
 /// Converts the entries from `from` to `to` of `path`, the commands that lead to the branch's
 /// head in order, into the draft `program_id` (module docs).
 pub fn convert(
@@ -166,36 +149,85 @@ pub fn convert(
     from: &Digest,
     to: &Digest,
     title: Option<&str>,
+    shared: &[String],
     program_id: Uuid7,
     manifest: &Manifest,
 ) -> Result<Converted, ConvError> {
     let at = |d: &Digest| path.iter().position(|c| c.entry == *d);
     const OFF: ConvError = ConvError::BadRange("an entry is not on the branch, or was undone");
     let (first, last) = (at(from).ok_or(OFF)?, at(to).ok_or(OFF)?);
-    let range = path.get(first..=last).ok_or(ConvError::BadRange("the range ends before it starts"))?;
+    if last < first {
+        return Err(ConvError::BadRange("the range ends before it starts"));
+    }
+    convert_if(path, &|i, _| (first..=last).contains(&i), title, shared, program_id, manifest)
+}
+
+/// [`convert`] for the commands of `path` that `within` picks by place.
+pub(crate) fn convert_if(
+    path: &[RecordedCommand],
+    within: &dyn Fn(usize, &RecordedCommand) -> bool,
+    title: Option<&str>,
+    shared: &[String],
+    program_id: Uuid7,
+    manifest: &Manifest,
+) -> Result<Converted, ConvError> {
+    if let Some(bad) = shared.iter().find(|s| !is_identity(s)) {
+        return Err(ConvError::BadShared(bad.clone()));
+    }
+    let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
+    let mut foreign = BTreeSet::new();
+    // Where each identity was first seen: a place in a kept command, or anywhere else.
+    let mut seen: BTreeMap<String, Option<Link>> = BTreeMap::new();
     let (mut main, mut steps, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
-    let mut made: Vec<(Uuid7, Link)> = Vec::new();
-    let mut linked = BTreeMap::new();
-    for c in range {
-        if let Some(reason) = skip_reason(c) {
-            skipped.push(Skipped { entry: c.entry, reason });
-            continue;
+    for (i, c) in path.iter().enumerate() {
+        let inside = within(i, c);
+        let reason = skip_reason(c);
+        let id = step_id(program_id, &c.entry);
+        // What a command was given existed before it, or is the caller's own choice.
+        let mut given = BTreeSet::new();
+        identities(&c.args, &mut given);
+        let mut shown = BTreeSet::new();
+        c.events.iter().for_each(|e| identities(e, &mut shown));
+        let step = match (inside, reason) {
+            (true, None) => {
+                let key = CommandRef { id: c.command.clone(), major: c.major };
+                let def = manifest.commands.get(&key).ok_or_else(|| ConvError::CommandMissing {
+                    entry: c.entry,
+                    command: format!("{}@{}", c.command, c.major),
+                })?;
+                let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
+                let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
+                let elements_of = without_files(def, args);
+                identities(&elements_of, &mut named);
+                fixed_identities(&elements_of, &mut fixed);
+                for n in named.difference(&elements.shared) {
+                    match seen.get(n) {
+                        Some(Some(link)) if !fixed.contains(n) => {
+                            elements.linked.insert(n.clone(), link.clone());
+                        }
+                        _ => {
+                            foreign.insert(n.clone());
+                        }
+                    }
+                }
+                Some(args)
+            }
+            (true, Some(reason)) => {
+                skipped.push(Skipped { entry: c.entry, reason });
+                None
+            }
+            (false, _) => None,
+        };
+        for g in given {
+            seen.entry(g).or_insert(None);
         }
-        let key = CommandRef { id: c.command.clone(), major: c.major };
-        let def = manifest.commands.get(&key).ok_or_else(|| ConvError::CommandMissing {
-            entry: c.entry,
-            command: format!("{}@{}", c.command, c.major),
-        })?;
-        let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
-        for (step, link) in &made {
-            if mentions(&c.args, &link.id) {
-                linked.insert(*step, link.clone());
+        for m in shown {
+            if let std::collections::btree_map::Entry::Vacant(new) = seen.entry(m) {
+                let link = step.and_then(|_| place(&c.events, new.key(), id));
+                new.insert(link);
             }
         }
-        let id = step_id(program_id, &c.entry);
-        if let (Some(field), Some(made_id)) = (made_field(def), made_id(c)) {
-            made.push((id, Link { field: field.to_owned(), id: made_id.to_owned() }));
-        }
+        let Some(args) = step else { continue };
         let args = args.iter().map(|(k, v)| (k.clone(), Arg::Literal(v.clone()))).collect();
         let kind = StepKind::Invoke { command: c.command.clone(), major: c.major, args, bind: None };
         main.push(Step { step_id: id, kind });
@@ -205,14 +237,15 @@ pub fn convert(
     if main.is_empty() {
         return Err(ConvError::RangeEmpty);
     }
-    if main.len() > MAX_STEPS {
+    if main.len() > MAX_STEPS || elements.linked.len() > MAX_LINKS || elements.shared.len() > MAX_LINKS {
         return Err(ConvError::TooLarge);
+    }
+    if !foreign.is_empty() {
+        return Err(ConvError::Foreign(foreign));
     }
     let title = title.map_or_else(|| format!("Recorded program ({} steps)", main.len()), str::to_owned);
     let mut meta = BTreeMap::from([("title".to_owned(), CValue::Str(title))]);
-    if !linked.is_empty() {
-        meta.insert(RECORDED_ELEMENTS.to_owned(), links_value(&linked));
-    }
+    elements.write(&mut meta);
     let program = Program {
         format_version: FORMAT_VERSION,
         program_id,

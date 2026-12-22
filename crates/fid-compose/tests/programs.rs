@@ -139,15 +139,197 @@ fn steps_a_script_recorded_need_a_person_before_release() {
     done(life(&mut t, "register", &id, &digest));
     assert!(refused(life(&mut t, "release", &id, &digest)).1.starts_with("unadopted_steps"));
     done(life(&mut t, "unregister", &id, &digest));
+    assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]).as_deref(), Some("script"));
     let all = |digest: &str| {
         let review = [("all_unadopted", CValue::Bool(true)), ("program", s(&id)), ("reviewed_digest", s(digest))];
         obj(&review)
     };
     assert!(refused(send(&mut t, "program.adopt_steps@1", all(&from))).1.starts_with("stale_review"));
     let CValue::Obj(adopted) = done(send(&mut t, "program.adopt_steps@1", all(&digest))) else { panic!() };
-    assert!(matches!(&adopted["adopted"], CValue::Arr(a) if a.len() == 2));
+    assert!(matches!(&adopted["adopted"], CValue::Arr(a) if a.len() == 3 && a[0] == s(&id)));
+    let CValue::Obj(shown) = show(&mut t, &id, "command") else { panic!() };
+    assert_eq!(shown["provenance"], CValue::Null);
     done(life(&mut t, "register", &id, &digest));
     done(life(&mut t, "release", &id, &digest));
+}
+
+// ------------------------------------------------------------------ D-080: which part a run works on
+
+/// Imports `source` and exports every mesh of it to `out.3mf`: the entry hashes.
+fn record_meshes(t: &mut Track, source: &str) -> (String, String) {
+    let import = send(t, "import.mesh_3mf@1", obj(&[("source", s(&format!("root:in/{source}")))]));
+    let first = import.journal_entry_hash.clone().unwrap();
+    done(import);
+    let found = meshes(t);
+    assert!(!found.is_empty());
+    let mut last = String::new();
+    for (i, mesh) in found.iter().enumerate() {
+        let target = s(&format!("root:work/out{i}.3mf"));
+        let export = [("meshes", s(mesh)), ("target", target)];
+        let export = send(t, "export.mesh_3mf@1", obj(&export));
+        last = export.journal_entry_hash.clone().unwrap();
+        done(export);
+    }
+    (first, last)
+}
+
+fn uuids(v: &CValue, out: &mut Vec<String>) {
+    match v {
+        CValue::Str(t) if t.len() == 36 && t.matches('-').count() == 4 => out.push(t.clone()),
+        CValue::Arr(xs) => xs.iter().for_each(|x| uuids(x, out)),
+        CValue::Obj(o) => o.values().for_each(|x| uuids(x, out)),
+        _ => {}
+    }
+}
+
+/// The IDs of the mesh elements of the project, in order.
+fn meshes(t: &mut Track) -> Vec<String> {
+    let CValue::Obj(tree) = done(send(t, "project.list_elements@1", obj(&[]))) else { panic!() };
+    let CValue::Arr(all) = &tree["elements"] else { panic!() };
+    all.iter().filter(|e| text(e, "type") == "geo.mesh").map(|e| text(e, "id")).collect()
+}
+
+/// The review's case: the recording imports a mesh, works on it and exports it. A run on a second
+/// part must export the second part, and one on a file with two meshes must say it cannot tell
+/// which one is meant.
+#[test]
+fn a_run_exports_the_part_it_was_given_and_not_the_recorded_one() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf");
+    let files = |base: &Path| {
+        std::fs::create_dir_all(base.join("in")).unwrap();
+        for (from, to) in [("cube_mm", "part1"), ("cube_inch", "part2"), ("two_items_transformed", "two")] {
+            std::fs::copy(fixtures.join(format!("{from}.3mf")), base.join(format!("in/{to}.3mf"))).unwrap();
+        }
+    };
+    // What the second part gives when a person does the same by hand.
+    let other = temp_dir("programs-mesh-hand");
+    new_project(&other);
+    files(&other);
+    record_meshes(&mut open(&other, true), "part2.3mf");
+    let by_hand = std::fs::read(other.join("out0.3mf")).unwrap();
+
+    let base = temp_dir("programs-mesh");
+    let dir = new_project(&base);
+    files(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record_meshes(&mut t, "part1.3mf");
+    let recorded = std::fs::read(base.join("out0.3mf")).unwrap();
+    assert_ne!(recorded, by_hand);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let id = text(&made, "program_id");
+    let lift = obj(&[("expected_digest", s(&text(&made, "draft_digest"))), ("program", s(&id))]);
+    let digest = text(&done(send(&mut t, "program.lift_parameters@1", lift)), "draft_digest");
+    done(life(&mut t, "register", &id, &digest));
+    done(life(&mut t, "release", &id, &digest));
+    drop(t);
+
+    let mut t = open(&base, false);
+    let ask = |file: &str| {
+        let inputs = obj(&[("input_1", s(&format!("root:in/{file}")))]);
+        obj(&[("inputs", inputs), ("program", s(&id))])
+    };
+    // An export never replaces a file, and the program names the one it was recorded with.
+    let clear = || std::fs::remove_file(base.join("out0.3mf")).unwrap();
+    clear();
+    let ran = done(send(&mut t, "program.run@1", ask("part2.3mf")));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    assert_eq!(text(&ran, "program_digest"), digest);
+    assert!(std::fs::read(base.join("out0.3mf")).unwrap() == by_hand, "the second part is exported");
+    // No step of the run names anything of the recording.
+    let all = entries(&dir);
+    let args = |branch: &str| {
+        let mut found = Vec::new();
+        all.iter().filter(|e| e.0 == branch && !e.1.starts_with("program.")).for_each(|e| uuids(&e.2, &mut found));
+        found
+    };
+    let (main, run) = (args("main"), args(&text(&ran, "branch")));
+    assert!(!main.is_empty() && !run.is_empty() && !run.iter().any(|id| main.contains(id)), "{main:?} {run:?}");
+
+    // The same file again, on a branch of its own: an import gives it the same IDs there.
+    clear();
+    let again = done(send(&mut t, "program.run@1", ask("part2.3mf")));
+    assert_eq!(text(&again, "outcome"), "succeeded", "{again:?}");
+    assert!(std::fs::read(base.join("out0.3mf")).unwrap() == by_hand);
+
+    clear();
+    let two = done(send(&mut t, "program.run@1", ask("two.3mf")));
+    assert_eq!(text(&two, "outcome"), "failed", "{two:?}");
+    assert_eq!(text_at(&two, &["error", "code"]).unwrap(), "element_unresolved");
+    assert_eq!(on(&entries(&dir), &text(&two, "branch")), ["program.run", "import.mesh_3mf", "project.finalise_run"]);
+    assert!(!base.join("out0.3mf").exists(), "nothing was exported");
+}
+
+/// Commands that answer with `outputs`: a sample of a cloud, and a sample of the sample. A recorded
+/// cloud is followed into each run, and one that every run shares gives every run the same samples.
+#[test]
+fn the_outputs_of_a_step_are_followed_into_the_run() {
+    let base = temp_dir("programs-outputs");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let sample = |t: &mut Track, cloud: &str, n: f64| {
+        let e = send(t, "cloud.subsample_count@1", obj(&[("cloud", s(cloud)), ("target", CValue::Num(n))]));
+        let entry = e.journal_entry_hash.clone().unwrap();
+        let CValue::Obj(o) = done(e) else { panic!() };
+        let CValue::Arr(outputs) = &o["outputs"] else { panic!() };
+        (entry, text(&outputs[0], "element"))
+    };
+    let grid: Vec<String> = (0..64).map(|n| format!("{} {} 0", n % 8, n / 8)).collect();
+    let set = obj(&[("coordinates", s(&grid.join(";"))), ("name", s("grid")), ("unit", s("mm"))]);
+    let set = send(&mut t, "geo.create_point_set@1", set);
+    let made = set.journal_entry_hash.clone().unwrap();
+    let cloud = text(&done(set), "element");
+    let (first, half) = sample(&mut t, &cloud, 32.0);
+    let (last, _) = sample(&mut t, &half, 16.0);
+    let mut clouds = |from: &str, shared: &[&str]| {
+        let shared = CValue::Arr(shared.iter().map(|i| s(i)).collect());
+        let range = obj(&[("from", s(from)), ("shared", shared), ("to", s(&last))]);
+        let made = done(send(&mut t, "program.from_journal@1", range));
+        let (id, digest) = (s(&text(&made, "program_id")), s(&text(&made, "draft_digest")));
+        let ask = obj(&[("program", id), ("program_digest", digest), ("trial", CValue::Bool(true))]);
+        let ran = done(send(&mut t, "program.run@1", ask));
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let all = entries(&dir);
+        let own = all.iter().filter(|e| e.0 == text(&ran, "branch") && e.1 == "cloud.subsample_count");
+        own.map(|e| text(&e.2, "cloud")).collect::<Vec<_>>()
+    };
+    let own = clouds(&made, &[]);
+    assert!(own.len() == 2 && own[0] != cloud && own[1] != half, "{own:?}");
+    assert_eq!(clouds(&first, &[&cloud]), [cloud.clone(), half.clone()]);
+}
+
+/// Making the meshes outside the range, or deleting the step that makes them, cannot end in a run on
+/// the recorded part: the conversion, the check and the release each refuse it.
+#[test]
+fn an_element_without_its_step_is_refused_on_every_way() {
+    let base = temp_dir("programs-foreign");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let fit = obj(&[("from", s(&to)), ("to", s(&to))]);
+    let (_, why) = refused(send(&mut t, "program.from_journal@1", fit));
+    assert!(why.starts_with("foreign_element"), "{why}");
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    let gone = [("steps", CValue::Arr(vec![s(&steps[0])]))];
+    let edited = done(edit(&mut t, "delete_steps", &id, &digest, &gone));
+    assert_eq!(text_in(&edited, "diagnostics", "code"), ["element_not_ready"]);
+    let digest = text(&edited, "digest");
+    done(life(&mut t, "register", &id, &digest));
+    assert!(refused(life(&mut t, "release", &id, &digest)).1.starts_with("check_failed"));
+    let ask = obj(&[("program", s(&id)), ("program_digest", s(&digest)), ("trial", CValue::Bool(true))]);
+    let ran = done(send(&mut t, "program.run@1", ask));
+    assert_eq!(
+        (text(&ran, "outcome"), text_at(&ran, &["error", "code"]).unwrap()),
+        ("failed".into(), "program_check_failed".into())
+    );
+}
+
+/// The texts at `key` of every item of `list`.
+fn text_in(v: &CValue, list: &str, key: &str) -> Vec<String> {
+    let CValue::Obj(o) = v else { panic!() };
+    let CValue::Arr(items) = &o[list] else { panic!() };
+    items.iter().map(|i| text(i, key)).collect()
 }
 
 #[test]
@@ -1003,4 +1185,125 @@ fn a_recording_survives_a_restart_and_its_values_can_be_bound() {
     };
     assert_eq!(ran(&mut t, obj(&[])), ["one", "one", "two"]);
     assert_eq!(ran(&mut t, obj(&[("label", s("part 2"))])), ["part 2", "part 2", "two"]);
+}
+
+/// D-080 for every command there is: whatever a command returns and wherever its events say it, a
+/// later use of it is linked, and a use of anything else is refused by the conversion and, if the
+/// links are cut afterwards, by the check. A command added to the registry is covered as it comes.
+#[test]
+fn no_registered_command_can_name_a_recorded_element_unnoticed() {
+    use fid_bus::principal::{PrincipalId, PrincipalKind, PrincipalRef};
+    use fid_program_rec::conv::{convert, RecordedCommand};
+    use fid_types::{Digest, SideEffect};
+    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
+    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
+    let writes = |d: &&fid_registry::CommandDef| matches!(d.side_effect, SideEffect::W1 | SideEffect::W2);
+    let steps: Vec<_> =
+        manifest.commands.values().filter(writes).filter(|d| fid_program::check::run_may_issue(&d.id)).collect();
+    assert!(steps.len() > 100, "{}", steps.len());
+    let made = "0190aaaa-0000-7000-8000-000000000001";
+    let entry = |n: u8, d: &fid_registry::CommandDef, args: CValue, events: &str| {
+        let CValue::Arr(events) = parse(events.as_bytes()).unwrap() else { panic!() };
+        RecordedCommand {
+            entry: Digest::from_bytes([n; 32]),
+            principal: PrincipalRef { kind: PrincipalKind::Human, id: PrincipalId::new("p").unwrap() },
+            command: d.id.clone(),
+            major: d.major,
+            class: d.side_effect,
+            args,
+            events,
+        }
+    };
+    let program = fid_program::Uuid7::parse("0190d000-0000-7000-8000-000000000001").unwrap();
+    let hash = |n: u8| Digest::from_bytes([n; 32]);
+    // The check copies the manifest it is given, so each pair gets one with its two commands.
+    let mut none = manifest.clone();
+    none.commands.clear();
+    let mut uses = 0;
+    for (i, d) in steps.iter().enumerate() {
+        // The events of one command, an argument of another; each command has both parts once.
+        let maker = steps[(i + 1) % steps.len()];
+        let mut pair = none.clone();
+        for d in [*d, maker] {
+            pair.commands.insert(fid_registry::CommandRef { id: d.id.clone(), major: d.major }, d.clone());
+        }
+        let events = format!(r#"[{{"body":{{"deep":[{{"x":1}},{{"outputs":["{made}"]}}]}},"type":"Made"}}]"#);
+        let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
+        for (name, schema) in &params {
+            if field(schema, "path_like") == Some(CValue::Bool(true)) {
+                continue;
+            }
+            uses += 1;
+            for value in [s(made), CValue::Arr(vec![obj(&[("of", s(made))])])] {
+                let what = format!("{} makes, {}.{name} uses", maker.id, d.id);
+                let used = entry(2, d, obj(&[(name.as_str(), value)]), "[]");
+                let path = [entry(1, maker, obj(&[]), &events), used.clone()];
+                let run =
+                    |path: &[RecordedCommand], from| convert(path, &hash(from), &hash(2), None, &[], program, &pair);
+                assert_eq!(run(&path, 2).unwrap_err().code(), "foreign_element", "{what}");
+                assert_eq!(run(&[used], 2).unwrap_err().code(), "foreign_element", "{what}");
+                let mut p = run(&path, 1).unwrap().program;
+                let codes = |p: &fid_program::Program| -> Vec<&str> {
+                    let bytes = p.to_canonical().unwrap();
+                    let r = fid_program::check::check_program(&bytes, &pair, hash(0), force.catalogue());
+                    let own = ["bad_links", "foreign_element", "element_not_ready"];
+                    r.diagnostics.iter().map(|d| d.code).filter(|c| own.contains(c)).collect()
+                };
+                assert_eq!(codes(&p), Vec::<&str>::new(), "{what}");
+                let links = p.meta.remove("recorded_elements").unwrap();
+                assert!(field(&links, made).is_some(), "{what}");
+                assert_eq!(codes(&p), ["foreign_element"], "{what}");
+            }
+        }
+    }
+    assert!(uses > 200, "{uses}");
+}
+
+fn field(v: &CValue, key: &str) -> Option<CValue> {
+    if let CValue::Obj(o) = v {
+        o.get(key).cloned()
+    } else {
+        None
+    }
+}
+
+/// A command that this build only declares cannot run, so the check says so; and nor can one that
+/// manages programs.
+#[test]
+fn a_step_this_build_cannot_run_is_a_check_error() {
+    let base = temp_dir("programs-unwired");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, digest) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    for (command, code) in [("geo.convert_units", "command_unavailable"), ("program.run", "command_not_allowed")] {
+        let step = [("args", obj(&[])), ("command", s(command)), ("kind", s("invoke")), ("major", CValue::Num(1.0))];
+        let more = [("at", s("main:0")), ("steps", CValue::Arr(vec![obj(&step)]))];
+        let edited = done(edit(&mut t, "insert_steps", &id, &digest, &more));
+        assert!(text_in(&edited, "diagnostics", "code").contains(&code.to_owned()), "{edited:?}");
+        done(send(&mut t, "journal.undo@1", obj(&[])));
+    }
+}
+
+/// With a released version and a changed open draft, a trial runs the draft, another run the
+/// released version, and each answer says which.
+#[test]
+fn a_trial_runs_the_open_draft_and_says_so() {
+    let base = temp_dir("programs-which");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    done(life(&mut t, "register", &id, &first));
+    done(life(&mut t, "release", &id, &first));
+    done(life(&mut t, "open_draft", &id, &first));
+    let changed = [("at", s("main:0")), ("steps", note("new"))];
+    let draft = text(&done(edit(&mut t, "insert_steps", &id, &first, &changed)), "digest");
+    for (trial, digest, version) in [(true, &draft, CValue::Null), (false, &first, CValue::Num(1.0))] {
+        let ran = done(send(&mut t, "program.run@1", obj(&[("program", s(&id)), ("trial", CValue::Bool(trial))])));
+        assert_eq!((text(&ran, "outcome"), &text(&ran, "program_digest")), ("succeeded".into(), digest));
+        assert_eq!(field(&ran, "program_version"), Some(version));
+    }
 }

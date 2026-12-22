@@ -15,6 +15,7 @@ use fid_canon::CValue;
 use fid_inbox::EntrySource;
 use fid_journal::{CommandHeader, EntryHeader, Field, HeaderBody, VerifiedEntry};
 use fid_journal_cmd::{BranchSource, UndoSource};
+use fid_program::interp::links::identities;
 use fid_program::Uuid7;
 use fid_program_rec::bus::ProgramHost;
 use fid_program_rec::conv::RecordedCommand;
@@ -25,7 +26,7 @@ use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, P
 use fid_run::bus::{fold_run, RunProject, PROGRAM_RUN};
 use fid_run::{RunRecord, FINALISE_RUN_COMMAND};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::sync::Arc;
 
@@ -61,6 +62,16 @@ impl Host {
     ) -> Host {
         let (commands, roots) = (Arc::clone(&free.commands), Arc::clone(&free.roots));
         Host { entries, undo, branches, commands, roots, ids, branch: branch.to_owned() }
+    }
+
+    /// Every identity in the arguments and events of the commands that lead to the branch's head.
+    pub(crate) fn identities(&self) -> Result<BTreeSet<String>, BusError> {
+        let mut out = BTreeSet::new();
+        for c in self.history(&self.branch)? {
+            identities(&c.args, &mut out);
+            c.events.iter().for_each(|e| identities(e, &mut out));
+        }
+        Ok(out)
     }
 
     /// The commands that lead to the head of `branch`, or to its fork point while it has none.
@@ -99,13 +110,6 @@ fn recorded(e: VerifiedEntry) -> Result<Option<RecordedCommand>, BusError> {
     let Some(CValue::Str(id)) = values.remove(&Field::Identity) else { return Err(bad()) };
     let principal = PrincipalRef { kind: e.header.principal.kind, id: PrincipalId::new(&id).map_err(|_| bad())? };
     let Some(CValue::Arr(events)) = values.remove(&Field::Events) else { return Err(bad()) };
-    let events = events
-        .into_iter()
-        .map(|v| match v {
-            CValue::Obj(mut o) => o.remove("body").ok_or_else(bad),
-            _ => Err(bad()),
-        })
-        .collect::<Result<_, _>>()?;
     Ok(Some(RecordedCommand {
         entry: Digest::from_bytes(e.header.hash.0),
         principal,
@@ -146,6 +150,10 @@ impl ProgramHost for Host {
 
     fn branch(&self) -> &str {
         &self.branch
+    }
+
+    fn wired(&self, command: &str) -> bool {
+        !crate::sources::UNWIRED.iter().any(|(id, _)| *id == command)
     }
 
     fn manifest(&self) -> &ManifestInForce {
