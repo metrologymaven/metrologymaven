@@ -45,16 +45,21 @@ The imports of results put one table for each file into the project (`IO.RES.TRA
 - **REQ-IO.RES.TRANS.USE-006** If one byte of a stored table is changed, the table is missing, or another table stands in its place, then the project shall not open, as today.
 - **REQ-IO.RES.TRANS.USE-007** If a project has results that are stored one by one, then opening it shall fail with a message that says that a development version made it and that its files have to be imported again.
 - **REQ-IO.RES.TRANS.USE-008** The answers of every command shall be the same as before for the same files, but for the number of elements and the digests of the elements and journal entries.
+- **REQ-IO.RES.TRANS.USE-010** If a caller asks to delete a single result (D-114), then the command shall refuse with `result_not_deletable` and say that a result is what its file states, that it can be excluded from a data set with a reason, and that the import of the whole file can be undone.
+- **REQ-IO.RES.TRANS.USE-011** While a call of `import-history` runs longer than two seconds, it shall show how many of the files it has read, and when it is cancelled it shall stop before the next file and leave the journal as it was.
 - **REQ-IO.RES.TRANS.USE-009** With 100 000 results in a project (202 files of about 500), the release program shall on the machine of the measurement of 2026-12-22 need at most the time and space of the table in the Design.
 
 ## Acceptance criteria
 
 - **AC-1** Given the answers of the statistics, decisions, exports and the catalog for the example of the fifty parts and for the fixtures of the imports, recorded with the version before, when the same commands run on tables, then the answers are the same but for what REQ-008 names.
-- **AC-2** Given a data set with excluded results, when its file is imported in a new project, then the exclusions hold for the same IDs.
+- **AC-2** Given a data set with excluded results, when the import of their file is undone and the file imported again, then the exclusions hold for the same IDs.
 - **AC-3** Given two imported files, when the second is undone, then no reader has its results; after the redo all have them, with the same IDs.
 - **AC-4** (error path) Given a project with a table, when one byte of its payload is changed, its payload is removed, or another well-stored payload is put in its place, then the project does not open; each of the three tests fails if the check behind it is taken out.
 - **AC-5** (error path) Given a project of the version before with results, then opening it fails with the message of REQ-007 and changes nothing.
 - **AC-6** Given 100 000 results, then `tools/` has a script that measures REQ-009, and its numbers with date and machine stand in this node.
+- **AC-8** Given the source code of the workspace, then a test fails if any file but the refusal of REQ-007 names the element type of a single result; it is shown to fail with such a line added.
+- **AC-9** (error path) Given a table of results, when one of its results is to be deleted, then the command fails with the message of REQ-010 and the journal is unchanged.
+- **AC-10** Given a folder whose import takes longer than two seconds, then progress is reported; when it is cancelled between two files, then the journal has no new entry and the same command can run again.
 - **AC-7** (replay) Given the journal of AC-1, when it is read again, then the state is the same.
 
 ## Design
@@ -73,6 +78,7 @@ The imports of results put one table for each file into the project (`IO.RES.TRA
   | `import-history`, 4,000 more | 30.6 s | 3 s |
   | `import-history`, all 100,000 in an empty project | about 25 calls | 2 calls, 15 s together |
   | Disk | 196 MB | 10 MB |
+  | First `query-results` after the import (no goal) | 29.9 s, and 6.2 s for the next one | to be measured |
 
 - **Errors:** `results_stored_one_by_one` (REQ-007), those of the table.
 - **Determinism:** D0.
@@ -88,10 +94,10 @@ The fixtures of the imports and the fifty parts (`fixtures/rpt/stats/fifty_parts
 
 ## Open questions
 
-- **For the coordinator:** REQ-007 refuses old projects instead of reading both forms, because nothing is released. Reading both would keep the old code of every reader alive.
-- **For the coordinator:** answers that list every value of a data set (`compute-dataset`) stay as large as they are. They are not part of these goals.
-- The results catalog keeps one row and one document for each result in its own database. It is filled when a query runs; the first query after an import of 100 000 results has not been measured.
-- The number of results that one call of `import-history` takes would rise from about 4 400 to about 100 000. The time that such a call may take without a sign of progress is to be looked at when it is measured.
+- Agreed on 2026-12-22: old projects are refused (REQ-007), a result is no element of the tree any more, and this leaf is built when the branches with further readers of single results (first article forms, `gdt.list_results@1`, the results list of the window, programs that name results) are on the base.
+- Answers that list every value of a data set (`compute-dataset`) stay as large as they are. They are not part of these goals.
+- The results catalog keeps one row and one document for each result in its own database. It is filled when a query runs, so the first query after an import takes the time in the table above.
+- The number of results that one call of `import-history` takes would rise from about 4 400 to about 100 000. REQ-011 is for that.
 
 ## Children
 
