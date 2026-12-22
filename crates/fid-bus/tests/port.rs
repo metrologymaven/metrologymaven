@@ -100,6 +100,8 @@ struct Store {
     entries: Mutex<Vec<Entry>>,
     /// Set when the commit of a call has begun, under the commit lock.
     committing: Mutex<Option<Arc<AtomicBool>>>,
+    /// Every append of the bus fails, as on a full disk.
+    full: AtomicBool,
 }
 
 impl Store {
@@ -138,6 +140,12 @@ impl RecordJournal for MemRecord {
     }
 
     fn append(&self, req: AppendRequest) -> Result<EntryHash, AppendFailure> {
+        if self.0.full.load(Ordering::SeqCst) {
+            return Err(AppendFailure {
+                error: BusError::Internal(InternalReason::Storage, Detail::new("the disk is full")),
+                outcome: AppendOutcome::NotAppended,
+            });
+        }
         let mut entries = self.0.entries.lock().unwrap();
         let (seq, prev) = Store::next(&entries);
         if req.expected_prev.is_some_and(|p| p != prev) {
@@ -1087,4 +1095,19 @@ fn ac12_a_running_call_keeps_no_other_port_waiting() {
     assert_eq!(confirming.join().unwrap(), (Ok(()), PrincipalKind::Human));
     let kinds: Vec<EntryKind> = store.kinds().into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(kinds, [EntryKind::Command, EntryKind::PrincipalUpgrade]);
+}
+
+/// STAGE REQ-017: whoever has something done that then cannot be recorded is told so.
+#[test]
+fn ac15_a_deed_without_an_entry_is_told() {
+    let (store, bus) = project();
+    let mut port = open(&host(None), PortKind::Cli, "a", &bus);
+    store.full.store(true, Ordering::SeqCst);
+    for (target, told) in [("asks", true), ("a", false)] {
+        let ApiReply::Failed(e) = port.call(&write_call(target)) else { panic!("{target}") };
+        assert_eq!((e.code(), e.reason()), ("internal", "storage"), "{target}: {e:?}");
+        assert!(e.detail().ends_with("the disk is full"), "{e:?}");
+        assert_eq!(e.detail().starts_with("the command has already acted, and the journal does not hold it"), told);
+        assert_eq!(store.len(), 0);
+    }
 }

@@ -1888,6 +1888,28 @@ impl Bus {
         allow_async: bool,
         at: &Cell<Option<Stage>>,
     ) -> Result<CommandResult, BusError> {
+        let running = Cell::new(None);
+        self.run_stages(call, inv, extras, allow_async, at, &running).map_err(|e| {
+            let acted = running.take().is_some_and(|ctx: HandlerCtx| ctx.has_acted_outside());
+            if acted {
+                // The caller has to know that something was done which no entry tells.
+                e.after("the command has already acted, and the journal does not hold it")
+            } else {
+                e
+            }
+        })
+    }
+
+    /// The stages of a call. `running` holds its context until its entry is written.
+    fn run_stages(
+        &self,
+        call: &Call<'_>,
+        inv: &Invocation,
+        extras: ExecuteExtras,
+        allow_async: bool,
+        at: &Cell<Option<Stage>>,
+        running: &Cell<Option<HandlerCtx>>,
+    ) -> Result<CommandResult, BusError> {
         // 1. resolve
         self.enter(at, Stage::Resolve)?;
         let derived = call.sessions.derive_principal(call.channel).inspect_err(|_| at.set(None))?;
@@ -1976,6 +1998,7 @@ impl Bus {
         resolved.check_preconditions(validated.params(), call.roots)?;
         let seed = self.handle.env.seed();
         let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?;
+        running.set(Some(ctx.clone()));
         // 5. route
         let target = if read {
             None
@@ -2109,6 +2132,9 @@ impl Bus {
         let (mut events, mut sources, result, mut prepared) = match exec_mode {
             Stage3Exec::Egress(cleared) => {
                 let sent = execute_egress_send(def, cleared, inv.dry_run, self.handle.egress.as_deref(), &ctx)?;
+                if !inv.dry_run {
+                    ctx.acted_outside();
+                }
                 ctx.record().gap(EGRESS_RESPONSE)?;
                 self.enter(at, Stage::Effects)?;
                 effects_check(def, &sent.events)?;
@@ -2163,6 +2189,10 @@ impl Bus {
                     self.handle.poison();
                 }
                 let ran = ran?;
+                if !inv.dry_run && ctx.stops_commit(def.side_effect).is_none() {
+                    // A machine has moved, or the like.
+                    ctx.acted_outside();
+                }
                 self.enter(at, Stage::Effects)?;
                 let committed = ran.committed();
                 if committed.is_some() != own.is_some() {
@@ -2263,6 +2293,7 @@ impl Bus {
             &mut events,
             result.as_ref(),
         )?;
+        running.set(None);
         // REQ-011 / AC-11: place prepared files STRICTLY AFTER commit returns Ok(hash).
         prepared.place_all()?;
         Ok(CommandResult::Done { result, events, entry: Some(hash), activity: None })

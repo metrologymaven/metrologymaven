@@ -320,6 +320,15 @@ macro_rules! bus_errors {
                 }
             }
 
+            /// The same error, with `what` before its detail.
+            pub(crate) fn after(self, what: &str) -> BusError {
+                match self {
+                    $(BusError::$variant(r, d) => {
+                        BusError::$variant(r, Detail::new(&format!("{what}: {}", d.as_untrusted_str())))
+                    })+
+                }
+            }
+
             /// Rebuilds an error from its wire parts. Returns `None` if the code or the reason
             /// is unknown to this build (for example added by a later version of
             /// `bus-errors.json`) or the reason does not belong to the code.
