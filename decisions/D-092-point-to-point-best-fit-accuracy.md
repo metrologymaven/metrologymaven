@@ -1,7 +1,7 @@
 ---
 id: D-092
 title: Point-to-point best-fit and the accuracy criterion
-status: accepted
+status: proposed
 raised_by: ALN.BFIT.ICP.LOOP AC-2 on the benchmark corpus
 blocks: [ALN.BFIT.ICP.LOOP]
 decide_by: 2027-01-31
@@ -56,7 +56,7 @@ So a run that stops at a tolerance of 1e-9 is off by `q / (1 - q)` times that. O
 
 ## Decision
 
-Accepted on 2026-12-22 by the coordinating session: the second option, under the condition that its reviewer has read this text and the code together.
+_Open._ The second option was accepted on 2026-12-22 under conditions, and that was withdrawn the same day after a counterexample: with two modes (q 0.5 and 0.999) an estimate from successive ratios gave `ok` with 3e-8 left. The code has what follows; it is to be replaced by a rule that confirms the end pose.
 
 1. **ALN.BFIT.STOP** ends `ok` only when the last step and the *estimated rest* are within the tolerances (REQ-002, REQ-007). The estimate is `2 d q / (1 - q)`, q the largest of the last three ratios of successive steps. The factor 2 covers a q that still rises half way to 1. Steps that do not shrink, or shrink more slowly each time, give no estimate and so no `ok`. The output states the estimate for shift and rotation and says that it is no proven bound.
 2. **A run without `ok`** gives the best pose so far, `not_converged`, and what would help.
