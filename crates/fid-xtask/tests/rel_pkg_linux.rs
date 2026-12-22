@@ -41,7 +41,8 @@ impl Drop for Temp {
 fn build_with(out: &Path, plan: &Path, bin: &Path, extra: &[&str]) -> Output {
     let mut c = Command::new(env!("CARGO_BIN_EXE_fid-xtask"));
     c.args(["rel", "pkg-linux", "--plan"]).arg(plan).arg("--bin").arg(bin).arg("--out").arg(out);
-    c.arg("--workspace").arg(repo()).arg("--registration").arg(fixture("registration.toml")).args(extra);
+    c.arg("--workspace").arg(repo()).arg("--registration").arg(fixture("registration.toml"));
+    c.arg("--metadata").arg(repo().join("fixtures/rel/notices/metadata.json")).args(extra);
     c.output().unwrap()
 }
 

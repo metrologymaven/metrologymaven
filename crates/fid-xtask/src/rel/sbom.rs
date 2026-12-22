@@ -731,6 +731,11 @@ pub fn parse_metadata(json: &[u8]) -> Result<Resolved, SbomError> {
 /// Runs `cargo metadata --format-version 1 --locked --offline --filter-platform <target>` in
 /// `workspace` (so the workspace's `.cargo/config.toml` applies), with the features if any.
 pub fn run_metadata(workspace: &Path, target: &str, features: &[String]) -> Result<Resolved, SbomError> {
+    parse_metadata(&metadata_output(workspace, target, features)?)
+}
+
+/// What the command of [`run_metadata`] prints.
+pub fn metadata_output(workspace: &Path, target: &str, features: &[String]) -> Result<Vec<u8>, SbomError> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let mut cmd = Command::new(cargo);
     cmd.current_dir(workspace).args([
@@ -757,7 +762,7 @@ pub fn run_metadata(workspace: &Path, target: &str, features: &[String]) -> Resu
     if out.stdout.len() > MAX_METADATA_BYTES {
         return Err(md(&format!("cargo metadata output is larger than {MAX_METADATA_BYTES} bytes")));
     }
-    parse_metadata(&out.stdout)
+    Ok(out.stdout)
 }
 
 /// The packages of an artefact: everything reachable from the members whose binary targets are

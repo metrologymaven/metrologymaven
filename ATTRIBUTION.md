@@ -107,6 +107,12 @@ that adds the asset.
 
   Changed here: the widths of seven of the files were put into one table, for these characters only.
 
+## Licence texts
+
+`packaging/licences/CC0-1.0.txt` is the text of CC0 1.0 Universal by Creative Commons, copied byte for
+byte from `LICENSE-CC0` in the crate `imgref` 1.12.3. The package build puts it beside a crate that is
+under CC0-1.0 and brings no text itself.
+
 ## Test material
 
 - **Random123 Philox4x32-10 known-answer vectors** (D. E. Shaw Research): the first three

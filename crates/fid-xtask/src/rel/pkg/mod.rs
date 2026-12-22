@@ -17,6 +17,7 @@
 
 pub mod archive;
 mod imports;
+mod notices;
 
 use crate::rel::sbom::is_valid_time;
 use crate::rel::sums::is_valid_name;
@@ -280,6 +281,9 @@ pub struct Build {
     pub time: u32,
     /// `--toolset`.
     pub toolset: Option<String>,
+    /// `--metadata`: the output of `cargo metadata` to use instead of asking Cargo, for packages of
+    /// programs that are not in the workspace, such as the stubs of the tests.
+    pub metadata: Option<PathBuf>,
     /// One target only, so a flat `--bin` folder is unambiguous.
     single_target: bool,
 }
@@ -345,7 +349,9 @@ impl Build {
 
     #[cfg(test)]
     pub(crate) fn for_tests(plan: Plan, workspace: PathBuf, bin: PathBuf) -> Build {
-        Build { plan, workspace, bin, out: PathBuf::new(), time: 951_827_696, toolset: None, single_target: true }
+        let metadata = Some(workspace.join("fixtures/rel/notices/metadata.json"));
+        let out = PathBuf::new();
+        Build { plan, workspace, bin, out, time: 951_827_696, toolset: None, metadata, single_target: true }
     }
 
     /// The files of `entry` below its install root: `bin/`, `licences/`, `docs/`, for `fid` also
@@ -360,6 +366,7 @@ impl Build {
         let mut tree = extra;
         tree.insert(format!("bin/{}", entry.program()), Node::file(0o755, self.program(entry)?));
         tree.extend(self.assets(entry)?);
+        tree.extend(notices::tree(self, entry)?);
         if entry.kind != Kind::Verify {
             let files = tree.iter().filter_map(|(p, n)| match n {
                 Node::File { data, .. } => Some(FileEntry {
@@ -522,7 +529,7 @@ pub struct Command<'a> {
 /// Runs a builder: `--plan <json> --bin <dir> --out <dir>`, optionally `--workspace <dir>`,
 /// `--registration <toml>`, `--results <dir>` (default `<out>/results`), `--commit-time <time>`,
 /// `--arch <arch>`, `--package <id>` and `--toolset <name>` (Windows: `wix3` or
-/// `wixl`). Writes one result record per package. Exit 0: all built;
+/// `wixl`) and `--metadata <json>` (see [`Build::metadata`]). Writes one result record per package. Exit 0: all built;
 /// 1: a package failed; 2: bad usage or input.
 pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     match try_run(cmd, args) {
@@ -535,7 +542,7 @@ pub fn run(cmd: &Command<'_>, args: &[String]) -> ExitCode {
     }
 }
 
-const FLAGS: [&str; 10] = [
+const FLAGS: [&str; 11] = [
     "--plan",
     "--bin",
     "--out",
@@ -546,6 +553,7 @@ const FLAGS: [&str; 10] = [
     "--arch",
     "--package",
     "--toolset",
+    "--metadata",
 ];
 
 fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
@@ -583,7 +591,9 @@ fn try_run(cmd: &Command<'_>, args: &[String]) -> Result<bool, String> {
         opts.get("--registration").map_or_else(|| workspace.join("packaging/registration.toml"), PathBuf::from);
     let toolset = opts.get("--toolset").map(|s| (*s).to_string());
     let single_target = targets.len() == 1;
-    let build = Build { plan, workspace, bin: PathBuf::from(need("--bin")?), out, time, toolset, single_target };
+    let metadata = opts.get("--metadata").map(PathBuf::from);
+    let bin = PathBuf::from(need("--bin")?);
+    let build = Build { plan, workspace, bin, out, time, toolset, metadata, single_target };
     let mut all = true;
     for e in &entries {
         let done = (cmd.build)(&build, e, &registration);
