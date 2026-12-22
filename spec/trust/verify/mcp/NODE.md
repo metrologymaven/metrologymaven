@@ -50,6 +50,9 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 - **REQ-TRUST.VERIFY.MCP-005** For the same inputs, each tool's structured result shall equal the corresponding CLI `--json` output.
 - **REQ-TRUST.VERIFY.MCP-006** The server shall make no network connection, and a CI test shall run it with networking disabled.
 - **REQ-TRUST.VERIFY.MCP-007** The trust root, the revocations and the keyring shall come only from the command line of the server, read once at the start; if a client names one, then the server shall refuse the call with `params.invalid`, and without a trust root it shall trust no signature.
+- **REQ-TRUST.VERIFY.MCP-008** Each result shall name in fixed words, beside it and in the first lines of the text, every check that the tool did not make and every trust file or time that was not given.
+- **REQ-TRUST.VERIFY.MCP-009** If a trust file is not given by its whole path, or lies in a folder given with `--root`, then the server shall not start.
+- **REQ-TRUST.VERIFY.MCP-010** If a package unpacks to more than 256 MiB, or its report is longer than 1 MiB, then the server shall refuse it with `verify.package_too_large` or `verify.answer_too_large`.
 
 ## Acceptance criteria
 
@@ -84,6 +87,7 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 - **Built 2026-12-22.** `verify_replay` was added with `TRUST.REPLAY.RUN`, so AC-1 is met. Its parameter `rep1_table` is not offered: a file in a folder could loosen the bounds.
 - **What the equality of REQ-005 leaves out:** the marks of REQ-004. A text is unmarked only if the result schema has it as a fixed word, or as an ID and it is a digest or a UUID. The schemas give no pattern for many fields that hold only numbers or digests, so these are marked too.
 - **Audit of AC-3:** outside the folder lies a pipe without a writer. A server that opened it would never answer, and the test fails after 60 s. That ordinary files outside are not opened either was seen in a review with `strace`, by hand.
+- **What an answer says first (REQ-008, after a review):** `verify_check_signature` alone said that both signatures are valid and trusted, although a file of the package was changed. That is true, and easily taken for a pass. The first line has the finding under a name of its own; only the full check has a `verdict`. An answer that was too large still has it.
 - **Protocol:** the revisions 2025-11-25 and 2025-06-18, which begin with `initialize`. The official Python client (2.4.0) also tries 2026-07-28 first and then falls back; that and the MCP Inspector (2.20.0) were tried by hand. Requests are answered one after the other, so a cancellation has no effect.
 - **Who is trusted (REQ-007, after a review):** the first version let the client choose the `trust_root` file from the folders. A supplier could deliver a package with a file that trusts its own key, and a model that passed that file got `PASS`. So the parameters `trust_root`, `revoked` and `keys` of the commands are not offered here.
 - **The verifier's own sentences are marked too:** the texts under `limitations` have no fixed words in the schema. Their `code` is unmarked, and the instructions tell the model to report every code.
