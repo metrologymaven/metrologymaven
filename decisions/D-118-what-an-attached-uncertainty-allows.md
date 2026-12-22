@@ -19,10 +19,10 @@ interpretation: provisional
 
 ## Decision
 
-1. **A proposal gives way to a person.** What a script or an agent attaches never goes before what a person declared or attached, whichever came last. The answer shows both. The person takes a proposal over by attaching the same.
+1. **A proposal gives way to a person.** What a script or an agent attaches or declares never goes before what a person declared or attached, whichever came last. A declared proposal also does not go before a calculated uncertainty, whoever calculated it. The answer shows both (`calculated_not_used`, `proposed`). A person takes a proposal over by attaching or declaring the same.
 2. **A guard band after a Monte Carlo run** uses the distance from the value to the farther end of the 95 % interval as U, with the flag `u_from_interval`.
 3. **A probability from a normal distribution that nobody compared with trials releases nothing.** It is shown with the flag `normal_assumed`. `unc.compare_methods@1` is the comparison.
-4. **The choice of the method looks at the shapes of the inputs** (`not_normal`): if they can move an end of the 95 % interval by more than half the tolerance of the comparison, the Monte Carlo method is used at once.
+4. **The choice of the method looks at the shapes of the inputs** (`not_normal`): if they, or the curvature of the model, can move an end of the 95 % interval by more than half the tolerance of the comparison, the Monte Carlo method is used at once. One rule covers a dominant input that is not normal, several of them together, an output that leans, and a curved model.
 
 ## Why
 
@@ -31,9 +31,13 @@ interpretation: provisional
 3. A straight line says nothing about the shape. With one rectangular input and the value half a width inside the limit, the normal distribution gave p = 0.81 where 0.75 is true. For a limit on p of 0.95 a rectangle errs on the safe side; for a lower one it does not.
 4. The comparison fails for one large rectangle, whose interval is 1.645 u wide on each side and not 1.96 u. "One input has most of the variance" is not enough: two equal rectangles fail too (1.90 u), and so do a rectangle and a t distribution whose excess cancels. So the skewness and the excess of all inputs are added up without letting them cancel.
 
+   **U = 2 u can also be too small.** On the longer side of an output that leans it is: a right triangle ends 2.157 u from its mean, and a curved model at the limit of `linear_adequate` 2.231 u from the value. That limit is about the variance and says nothing about the ends.
+
+   **Long tails count more.** At 95 % a t distribution with 5 degrees of freedom differs from the normal one by 0.03 u, and the comparison can pass. A "0.999" of the normal one is 0.9948 there. So a longer tail is judged at the 99.9 % quantile.
+
 ## Consequences
 
 - An uncertainty of a program that is not released follows D-108 first.
-- The comparison uses k of the normal distribution also if an input has degrees of freedom, because rule 3 takes it as leave to use a normal distribution.
+- The comparison uses k of the normal distribution also if an input has degrees of freedom, because rule 3 takes it as leave to use a normal distribution. That leave is only given with a statement of linear propagation, so never to a model that rule 4 sends to Monte Carlo.
 - **Gap:** the Monte Carlo engine cannot draw correlated inputs that are not normal. For such a model there is only linear propagation, the comparison ends with an error, and by rule 3 a probability releases nothing.
 - Rule 4 is a first-order estimate and only chooses. It gives 0.08 u for one rectangle, where 0.31 u is true [unverified for other shapes].
