@@ -21,6 +21,8 @@ Without a project it shows the start screen: a new project and the recent ones.\
 On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
 
 struct Args {
+    /// Without a size on the command line the window fits itself to the screen.
+    fit_screen: bool,
     project: String,
     write: bool,
     theme: ThemeId,
@@ -41,6 +43,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
         theme: ThemeId::Light,
         scale: 100,
         size: [1440, 900],
+        fit_screen: true,
         cpu: false,
         headless: None,
         until_first: None,
@@ -62,6 +65,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
                 let text = value()?;
                 let side = |s: &str| s.parse::<u32>().ok().filter(|n| (320..=8192).contains(n));
                 let size = text.split_once('x').and_then(|(w, h)| Some([side(w)?, side(h)?]));
+                out.fit_screen = false;
                 out.size = size.ok_or_else(|| wrong("a size is WIDTHxHEIGHT, each 320 to 8192"))?;
             }
             "--help" => return Err(DesktopError::Usage(USAGE.into())),
@@ -96,7 +100,13 @@ fn run(args: Args) -> Result<(), DesktopError> {
     let Some(path) = args.headless else {
         return window::run(
             session,
-            window::Options { size: args.size, scale, cpu: args.cpu, until_first: args.until_first },
+            window::Options {
+                size: args.size,
+                scale,
+                cpu: args.cpu,
+                until_first: args.until_first,
+                fit_screen: args.fit_screen,
+            },
         );
     };
     let mut view = if args.cpu { View3d::cpu() } else { View3d::new(&WgpuSource::new()) };

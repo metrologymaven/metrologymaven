@@ -30,6 +30,9 @@ pub struct Options {
     /// End when the first picture was given to the window system, and say how long that took since
     /// this moment.
     pub until_first: Option<Instant>,
+    /// Whether the window may open smaller than `size` on a small screen. A size that was asked for is
+    /// kept.
+    pub fit_screen: bool,
 }
 
 /// What other parts tell the event loop.
@@ -171,7 +174,7 @@ impl App {
                 (m.size().to_logical::<f64>(m.scale_factor()), m.position().to_logical::<f64>(m.scale_factor()));
             ([size.width, size.height], [at.x, at.y])
         });
-        let (size, corner) = first_place(self.options.size, screen);
+        let (size, corner) = first_place(self.options.size, screen.filter(|_| self.options.fit_screen));
         let [w, h] = size;
         let look = Window::default_attributes()
             .with_title(self.session.title())

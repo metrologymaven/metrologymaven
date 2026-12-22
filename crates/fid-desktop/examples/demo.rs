@@ -38,7 +38,7 @@ fn main() {
         let scale = value("--scale").map_or(1., |p| p.parse::<f32>().expect("a scale") / 100.);
         std::fs::create_dir_all(&dir).unwrap();
         let session = start(dir.into());
-        return run(session, Options { size, scale, cpu, until_first: None }).unwrap();
+        return run(session, Options { size, scale, cpu, until_first: None, fit_screen: false }).unwrap();
     }
     let kept = value("--keep").map(PathBuf::from);
     let made = kept.as_ref().is_some_and(|dir| dir.join("p").exists());
@@ -80,7 +80,7 @@ fn main() {
         }
         return fid_desktop::still::write_png(path.as_ref(), &frame).unwrap();
     }
-    run(session, Options { size, scale, cpu, until_first: None }).unwrap();
+    run(session, Options { size, scale, cpu, until_first: None, fit_screen: false }).unwrap();
 }
 
 /// Starts a command that a person can watch and cancel: nothing is committed when it is.
