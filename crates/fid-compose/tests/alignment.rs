@@ -572,3 +572,42 @@ fn features_are_fitted_to_their_nominals() {
     close();
     std::fs::remove_dir_all(base).unwrap();
 }
+
+/// ALN.RPS.LOCK AC-1 to AC-3 as typed, on the panel whose pose `make_body_rps6.py` planted.
+#[test]
+fn reference_points_with_locks_from_the_command_line() {
+    let base = temp_dir("align-locks");
+    new_project(&base);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/rps/body-rps6/body.json");
+    let doc = fid_canon::parse(&std::fs::read(file).unwrap()).unwrap();
+    let points = arr(at(&doc, &["exact"])).to_vec();
+    let argv = |points: &[V], mode: &str| -> Vec<String> {
+        let mut argv = vec!["align".to_string(), "run-rps".into(), "--mode".into(), mode.into()];
+        for p in points {
+            argv.extend(["--points".into(), String::from_utf8(fid_canon::to_canonical_bytes(p).unwrap()).unwrap()]);
+        }
+        argv
+    };
+    let line = argv(&points, "exact");
+    let made = ran(&base, &line.iter().map(String::as_str).collect::<Vec<_>>());
+    let pose = Pose::of(&made);
+    for (m, n) in arr(at(&doc, &["corners_measured"])).iter().zip(arr(at(&doc, &["corners"]))) {
+        for (p, n) in pose.apply(std::array::from_fn(|k| num(&arr(m)[k]))).iter().zip(arr(n)) {
+            assert!((p - num(n)).abs() <= 1e-12, "{p} {n:?}");
+        }
+    }
+    // A seventh lock is refused in one mode and balanced in the other.
+    let mut seven = points;
+    if let V::Obj(o) = &mut seven[1] {
+        o.insert("locks".into(), V::Arr(vec![s("Y"), s("Z")]));
+    }
+    let before = journal_headers(&base.join("p")).len();
+    let line = argv(&seven, "exact");
+    let (exit, env) = typed(&base, &line.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(exit != ExitCode::Success && format!("{env:?}").contains("rps_dof_mismatch"), "{env:?}");
+    assert_eq!(journal_headers(&base.join("p")).len(), before);
+    let line = argv(&seven, "least_squares");
+    ran(&base, &line.iter().map(String::as_str).collect::<Vec<_>>());
+    close();
+    std::fs::remove_dir_all(base).unwrap();
+}

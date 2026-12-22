@@ -16,11 +16,13 @@
 mod bestfit;
 mod closed;
 mod features;
+mod locks;
 mod pick;
 mod prealign;
 
 pub use bestfit::{BESTFIT_CMD, POLICY_FRACTION};
 pub use features::FEATURES_CMD;
+pub use locks::LOCKS_CMD;
 pub use pick::{COARSE_WARNING, PICK_PAIRS};
 pub use prealign::{prealign, CandidateSet, PrealignParams, PREALIGN_ALGORITHM_ID, PREALIGN_CMD};
 
@@ -49,13 +51,14 @@ use std::{
 };
 
 /// The commands that go through [`Workspace::run_solver`], sorted.
-pub const COMMANDS: [&str; 7] = [
+pub const COMMANDS: [&str; 8] = [
     crate::RUN_321,
     BESTFIT_CMD,
     FEATURES_CMD,
     PICK_PAIRS,
     crate::RUN_POINT_PAIRS,
     PREALIGN_CMD,
+    LOCKS_CMD,
     crate::SET_MATRIX,
 ];
 
@@ -146,6 +149,7 @@ fn solve(command: &str, call: &Call<'_>) -> R<Solved> {
         crate::RUN_POINT_PAIRS => closed::point_pairs(call),
         PICK_PAIRS => pick::run(call),
         PREALIGN_CMD => prealign::run(call),
+        LOCKS_CMD => locks::run(call),
         BESTFIT_CMD => bestfit::run(call),
         FEATURES_CMD => features::run(call),
         _ => Err(invalid()),

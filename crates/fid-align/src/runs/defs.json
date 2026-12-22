@@ -932,6 +932,165 @@
    }
   },
   {
+   "id": "align.run_rps",
+   "title": "Align by reference points with locked axes",
+   "description": "Reference point system alignment: every point locks some of the axes X, Y and Z. In mode exact six independent locks are met; in mode least_squares more than six are balanced. A set that does not lock six degrees of freedom is refused with its count and rank.",
+   "algorithms": [
+    "align.rps.locks@1.0.0"
+   ],
+   "params": {
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+       "locks",
+       "measured",
+       "name",
+       "nominal"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "measured": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "nominal": {
+        "description": "Coordinates [x, y, z], or {\"element\", \"index\"} for one point of an element, or {\"element\"} for its nominal point or centre.",
+        "anyOf": [
+         {
+          "type": "array",
+          "items": {
+           "type": "number",
+           "x-quantity": "length",
+           "x-unit": "m"
+          },
+          "minItems": 3,
+          "maxItems": 3
+         },
+         {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+           "element"
+          ],
+          "properties": {
+           "element": {
+            "type": "string"
+           },
+           "index": {
+            "type": "integer",
+            "minimum": 0
+           },
+           "set": {
+            "type": "array",
+            "items": {
+             "type": "integer",
+             "minimum": 0
+            }
+           }
+          }
+         }
+        ]
+       },
+       "locks": {
+        "type": "array",
+        "items": {
+         "type": "string",
+         "enum": [
+          "X",
+          "Y",
+          "Z",
+          "x",
+          "y",
+          "z"
+         ]
+        },
+        "maxItems": 3
+       }
+      }
+     },
+     "description": "The reference points: name, measured and nominal position, and the locked axes."
+    },
+    "mode": {
+     "type": "string",
+     "enum": [
+      "exact",
+      "least_squares"
+     ],
+     "description": "Default exact."
+    },
+    "rps_frame": {
+     "type": "string",
+     "description": "Name of the frame whose axes are locked (default: that of the parent)."
+    },
+    "parent": {
+     "type": "string",
+     "description": "The alignment this one is placed in, by ID."
+    }
+   },
+   "required": [
+    "points"
+   ],
+   "result": {
+    "mode": {
+     "type": "string"
+    },
+    "iterations": {
+     "type": "integer"
+    },
+    "locks": {
+     "type": "integer"
+    },
+    "rank": {
+     "type": "integer"
+    },
+    "points": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    }
+   }
+  },
+  {
    "id": "align.set_matrix",
    "title": "Create alignment from known matrix or TRS",
    "description": "An alignment from a known 4x4 matrix, or from a translation and a rotation, in a stated convention. The rotation must be rigid; a uniform scale has to be declared.",

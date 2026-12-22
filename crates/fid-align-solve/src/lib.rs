@@ -68,6 +68,8 @@
 //!   tessellations), principal-component normals oriented only when the sign is certified, and
 //!   a 33-bin rigid-motion-invariant descriptor per sample (provisional, D-045), with
 //!   `insufficient_data` below 100 measured samples.
+//! - `ALN.RPS.LOCK`: [`rps_lock`], reference points with locked axes: the count and rank of the locks and the
+//!   pose that meets six of them or balances more.
 //! - `ALN.PRE.GLOBAL.HYPO`: [`pre_hypo`], pose hypotheses without a start: a seeded consensus over mutually
 //!   nearest descriptors and the 24 matches of the principal axes.
 //! - `ALN.PRE.GLOBAL.SCORE`: [`pre_score`], their refinement on the reference surface, the inlier score, the
@@ -97,6 +99,7 @@ pub mod pre_sample;
 pub mod pre_score;
 pub mod report;
 pub mod rps321;
+pub mod rps_lock;
 pub mod rps_surface;
 pub mod rps_vector;
 pub mod stop;
