@@ -359,10 +359,7 @@ impl InProcessHost {
         }
         // Without a folder of the user nothing of theirs is stored, but what the administrator says counts.
         let files = SettingsFiles::of_computer(user, &computer).map_err(|e| HostError::bus(&e))?;
-        // With a setting that names no file the commands of the catalog refuse; it is not kept
-        // somewhere else.
-        let place = fid_catalog::configured_catalog_path(&files.sources());
-        session.composition.set_catalog_path(place.map(|(path, _)| path).map_err(|e| e.to_string()));
+        session.composition.set_catalog_path(files.catalog_path());
         session = session.with_settings_files(files)?;
         session.policy = computer.policy;
         Ok(session)

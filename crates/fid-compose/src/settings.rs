@@ -38,7 +38,8 @@ use fid_store::privacy::{
 use fid_store::settings::{
     self, encode_record, list_to_value, list_values, plan_change, ActivityLog, Caller, ChangeEntry, FileStore,
     JournalTarget, ListValuesParams, ListedValue, ProjectScope, ProjectValues, Scope, SettingWarning, SettingsCtx,
-    SettingsError, SettingsJournal, SettingsRegistry, Source, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE, SET_VALUE,
+    SettingsError, SettingsJournal, SettingsRegistry, Source, WarningReason, LIST_VALUES, RESET_VALUE, SET_ADMIN_VALUE,
+    SET_VALUE,
 };
 use fid_store::{OpenMode, Store};
 
@@ -116,6 +117,26 @@ impl SettingsFiles {
     /// What a reader of a setting outside a project reads from.
     pub fn sources(&self) -> settings::Sources<'_> {
         settings::Sources { project: None, user: &self.user, machine: &self.machine }
+    }
+
+    /// Where the results catalog is. With a setting that names no file, or that cannot be read, nobody
+    /// knows, and the commands of the catalog refuse: it is not kept somewhere else.
+    pub(crate) fn catalog_path(&self) -> Result<std::path::PathBuf, String> {
+        let key = fid_catalog::CATALOG_PATH_KEY;
+        let (path, warnings) = fid_catalog::configured_catalog_path(&self.sources()).map_err(|e| e.to_string())?;
+        // Only the user's file may name the place, and after a policy it does not matter.
+        let lost = warnings.iter().find(|w| match w.key.as_deref() {
+            Some(k) => k == key && w.scope == Scope::User,
+            None => w.scope == Scope::User && w.reason == WarningReason::Unreadable,
+        });
+        match lost {
+            Some(w) if self.machine.managed(key).is_none() => Err(format!(
+                "the setting {key} in the settings file of the user cannot be used ({}); repair the file or reset \
+                 the setting",
+                w.reason.code()
+            )),
+            _ => Ok(path),
+        }
     }
 
     fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {

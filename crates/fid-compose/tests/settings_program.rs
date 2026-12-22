@@ -229,6 +229,15 @@ fn the_catalog_is_where_the_setting_says() {
     std::fs::write(&file, kept.replace(own.to_str().unwrap(), "cat.sqlite")).unwrap();
     let (_, why) = pc.refused(None, &["stats", "query-results"]);
     assert!(why.contains("stats.catalog_path must be an absolute path"), "{why}");
+    // Neither is a value of another type, or a file that cannot be read: nobody knows where the catalog is.
+    let text = format!("\"{}\"", own.display());
+    for (broken, said) in [(kept.replace(&text, "5"), "invalid_value"), ("{".to_string(), "unreadable")] {
+        std::fs::write(&file, broken).unwrap();
+        let (_, why) = pc.refused(None, &["stats", "query-results"]);
+        assert!(why.contains("stats.catalog_path") && why.contains(said), "{why}");
+        assert!(!pc.base.join("home/.local/share/fiducial").exists());
+        pc.done(None, &["settings", "list-values"]);
+    }
     std::fs::write(&file, kept).unwrap();
     let policy = format!("[stats]\ncatalog_path = '{}'\n", shared.display());
     pc.administer("policy.toml", &policy);
