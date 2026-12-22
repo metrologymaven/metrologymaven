@@ -59,6 +59,9 @@ pub(super) struct Imported {
     pub part: Option<String>,
     pub stage: Uuid,
     pub value: String,
+    pub nominal: Option<String>,
+    /// The value minus the nominal, if there is one that can be read.
+    pub deviation: Option<String>,
     pub limits: String,
     pub place: Place,
     pub status: Option<String>,
@@ -256,6 +259,23 @@ fn whole_digits(number: &Decimal) -> Option<u32> {
     u32::try_from((digits + number.exp10()).max(0)).ok()
 }
 
+/// `a` minus `b` with the decimals of the one that has more, if so many digits can be calculated.
+fn difference(a: &str, b: &str) -> Option<String> {
+    let places = decimal_places(a)?.max(decimal_places(b)?);
+    let whole = |number: &str| {
+        let number = decimal(number)?;
+        let zeros = i32::try_from(places).ok()?.checked_add(number.exp10())?;
+        let coeff = i128::try_from(number.coeff()).ok()?;
+        let whole = coeff.checked_mul(10_i128.checked_pow(u32::try_from(zeros).ok()?)?)?;
+        Some(if number.is_negative() { -whole } else { whole })
+    };
+    let difference = whole(a)?.checked_sub(whole(b)?)?;
+    let digits = format!("{:0>width$}", difference.unsigned_abs(), width = places + 1);
+    let (before, after) = digits.split_at_checked(digits.len() - places)?;
+    let sign = if difference < 0 { "-" } else { "" };
+    Some(if places == 0 { format!("{sign}{before}") } else { format!("{sign}{before}.{after}") })
+}
+
 /// Whether the lower limit is above the upper one.
 fn contradict(reported: &Fields) -> bool {
     let limit = |key| optional(reported, key).and_then(decimal);
@@ -305,6 +325,8 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
     let value = fields(get(result, "value")?)?;
     let reported = fields(get(result, "as_reported")?)?;
     let unit = optional(value, "unit");
+    // "0.5 1" could be read as 0.51, so the unit of a plain number is not shown.
+    let unit = unit.filter(|unit| *unit != "1");
     let with_unit = |number: &str| unit.map_or_else(|| number.to_owned(), |u| format!("{number} {u}"));
     let limit = |key, word| optional(reported, key).map(|n| format!("{word} {}", with_unit(n)));
     let limits: Vec<String> =
@@ -322,6 +344,10 @@ fn imported(result: &Fields, file: usize, name: &str, stage: Uuid) -> Result<Imp
         part: optional(result, "part").map(str::to_owned),
         stage,
         value: with_unit(text(value, "text")?),
+        nominal: optional(reported, "nominal").map(with_unit),
+        deviation: optional(reported, "nominal")
+            .and_then(|nominal| difference(text(value, "text").ok()?, nominal))
+            .map(|n| with_unit(&n)),
         limits: limits.join(", "),
         place,
         status: optional(reported, "status").map(str::to_owned),
@@ -596,6 +622,25 @@ impl JournalReads for Data {
         match self.statements.get(digest) {
             Some(bytes) if *project == self.project => self.at(EntityKind::Statement, bytes),
             _ => AtHead::Absent,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_deviation_is_the_exact_difference() {
+        for (value, nominal, deviation) in [
+            ("8.031", "8.000", Some("0.031")),
+            ("7.9", "8.000", Some("-0.100")),
+            ("+25.0", "25", Some("0.0")),
+            ("0.3", "0.1", Some("0.2")),
+            ("-1.5", "2", Some("-3.5")),
+            ("10", "12", Some("-2")),
+            ("1000000000000000.001", "0.001", Some("1000000000000000.000")),
+            ("oval", "8", None),
+        ] {
+            assert_eq!(super::difference(value, nominal).as_deref(), deviation, "{value} {nominal}");
         }
     }
 }

@@ -18,24 +18,28 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAX_WHOLE: usize = 40;
 /// Most rows of a table above the results, so that both of them have room on the first page.
 const MAX_FIRST: usize = 20;
-/// The words with which programs say that a value is not in order.
-const NOT_OK: [&str; 16] = [
-    "NOK",
-    "NOT OK",
-    "N.OK",
-    "NG",
-    "N.G.",
-    "NIO",
-    "N.I.O.",
-    "KO",
-    "FAIL",
-    "FAILED",
-    "BAD",
-    "REJECT",
-    "REJECTED",
-    "NONCONFORMS",
-    "OUT",
-    "OUT OF TOLERANCE",
+/// Most words of the source files that a sentence repeats, and the longest that it repeats whole.
+const MAX_CLAIMS: usize = 5;
+const MAX_CLAIM: usize = 40;
+/// The words with which programs say that a value is in order, without dots and blanks. A person sees the
+/// values with any other word first: a word that is not known here can mean that a part is bad.
+const OK: [&str; 16] = [
+    "OK",
+    "IO",
+    "PASS",
+    "PASSED",
+    "GOOD",
+    "GO",
+    "GUT",
+    "IN",
+    "INTOL",
+    "INTOLERANCE",
+    "WITHINTOLERANCE",
+    "INORDNUNG",
+    "ACCEPT",
+    "ACCEPTED",
+    "CONFORMS",
+    "CONFORMING",
 ];
 
 fn string(text: &str) -> CValue {
@@ -171,10 +175,22 @@ fn said(text: &Option<String>) -> &str {
     text.as_deref().unwrap_or("none")
 }
 
+/// Whether the file says something else than that the value is in order.
+fn not_ok(i: &Imported) -> bool {
+    i.status.as_ref().is_some_and(|status| {
+        let word: String = status.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_uppercase).collect();
+        !OK.contains(&word.as_str())
+    })
+}
+
+/// Whether the value is not between its limits, or has none that can be right.
+fn misplaced(i: &Imported) -> bool {
+    matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
+}
+
 /// Whether a person should look at the value first.
 fn stands_out(i: &Imported) -> bool {
-    let not_ok = i.status.as_ref().is_some_and(|s| NOT_OK.contains(&s.trim().to_uppercase().as_str()));
-    not_ok || matches!(i.place, Place::Above | Place::Below | Place::Contradiction)
+    not_ok(i) || misplaced(i)
 }
 
 /// The rows of `of` as their files state them. Columns that say the same in every row are left out: the
@@ -188,9 +204,12 @@ fn source_table<'a>(
     let files = data.files.len() > 1;
     let uncertainty = whole && data.imported.iter().any(|i| i.uncertainty.is_some());
     let measured = whole && data.imported.iter().any(|i| i.measured.is_some());
+    let nominal = data.imported.iter().any(|i| i.nominal.is_some());
     let mut header = vec!["Characteristic"];
     header.extend(stages.map(|_| "Stage"));
-    header.extend(["Value", "Limits", "Compared with the limits", "Status in the file"]);
+    header.push("Value");
+    header.extend(nominal.then_some(["Nominal", "Deviation"]).into_iter().flatten());
+    header.extend(["Limits", "Compared with the limits", "Status in the file"]);
     header.extend(uncertainty.then_some("Uncertainty in the file"));
     header.extend(measured.then_some("Measured"));
     header.extend(files.then_some("File"));
@@ -198,7 +217,13 @@ fn source_table<'a>(
         let bold = |cell| if stands_out(i) { strong(cell) } else { cell };
         let mut row = vec![bold(cell(&i.name))];
         row.extend(stages.map(|labels| cell(labels.get(&i.stage).map_or("", String::as_str))));
-        row.extend([bold(number(&i.value)), cell(&i.limits), bold(cell(i.place.words())), bold(cell(said(&i.status)))]);
+        row.push(bold(number(&i.value)));
+        if nominal {
+            let unknown = if i.nominal.is_some() { "cannot be calculated" } else { "no nominal" };
+            let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
+            row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
+        }
+        row.extend([cell(&i.limits), bold(cell(i.place.words())), bold(cell(said(&i.status)))]);
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
         row.extend(files.then(|| number(&(i.file + 1).to_string())));
@@ -215,7 +240,7 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
     let rows = files.iter().enumerate().flat_map(|(n, file)| {
         file.skipped.iter().map(move |row| {
             let mut cells = vec![
-                strong(cell(said(&row.characteristic))),
+                strong(cell(row.characteristic.as_deref().unwrap_or("no name in the file"))),
                 strong(cell(said(&row.value))),
                 strong(cell(said(&row.status))),
                 cell(&row.why),
@@ -228,41 +253,102 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
     (header, rows.take(MAX_FIRST).collect())
 }
 
-/// What the files say about their values as a whole. Nothing of it is a decision.
-fn summary(data: &Data) -> String {
-    let all = &data.imported;
-    let at = |places: &[Place]| all.iter().filter(|i| places.contains(&i.place)).collect::<Vec<_>>();
-    let mut said_first = Vec::new();
-    let outside = at(&[Place::Above, Place::Below]);
-    if outside.is_empty() {
-        said_first.push(format!("None of {} is outside its limits.", count(all.len(), "value")));
-    } else {
-        let claims: BTreeSet<Option<&str>> = outside.iter().map(|i| i.status.as_deref()).collect();
-        let files: BTreeSet<usize> = outside.iter().map(|i| i.file).collect();
-        let file = if files.len() == 1 { "the source file says" } else { "the source files say" };
-        let claim = match claims.first() {
-            Some(Some(claim)) if claims.len() == 1 => format!(" ({file} {claim})"),
-            Some(None) if claims.len() == 1 => format!(" ({file} nothing about it)"),
-            _ => String::new(),
-        };
-        let its = if outside.len() == 1 { "its" } else { "their" };
-        let of = count(all.len(), "value");
-        said_first.push(format!("{} of {of} {} outside {its} limits{claim}.", outside.len(), is(outside.len())));
+/// A word of a source file as a sentence can repeat it.
+fn claim(status: &str) -> String {
+    let words = status.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut short: String = words.chars().take(MAX_CLAIM).collect();
+    if short.len() < words.len() {
+        short.push('\u{2026}');
     }
-    let contradiction = at(&[Place::Contradiction]).len();
+    short
+}
+
+/// How many values are where. A value without limits to compare with is not said to be inside of them.
+fn places(all: &[Imported], said: Option<&str>) -> String {
+    let at = |places: &[Place]| all.iter().filter(|i| places.contains(&i.place)).count();
+    let (n, outside) = (all.len(), at(&[Place::Above, Place::Below]));
+    let compared = outside + at(&[Place::Inside]);
+    let of = count(n, "value");
+    let said = said.map(|said| format!(" ({said})")).unwrap_or_default();
+    match (compared, outside) {
+        (0, _) if n == 1 => "The only value could not be compared with limits.".to_owned(),
+        (0, _) => format!("None of {of} could be compared with limits."),
+        (_, 0) if n == 1 => "The only value is inside its limits.".to_owned(),
+        (_, 0) if compared == n => format!("None of {of} is outside its limits."),
+        (1, 0) => format!("1 of {of} could be compared with limits; it is inside its limits."),
+        (_, 0) => format!("{compared} of {of} could be compared with limits; they are inside their limits."),
+        _ => {
+            let its = if outside == 1 { "its" } else { "their" };
+            let are = format!("{} outside {its} limits{said}", is(outside));
+            if compared == n {
+                format!("{outside} of {of} {are}.")
+            } else if compared == outside {
+                let it = if outside == 1 { "it" } else { "they" };
+                format!("{compared} of {of} could be compared with limits; {it} {are}.")
+            } else {
+                format!("{compared} of {of} could be compared with limits; {outside} of them {are}.")
+            }
+        }
+    }
+}
+
+/// What the files say about their values as a whole. Nothing of it is a decision.
+fn summary(all: &[Imported], files: &[SourceFile]) -> String {
+    let at = |place: Place| all.iter().filter(|i| i.place == place).count();
+    let have = |n: usize, one: &str| format!("{} {one}", count(n, "value"));
+    // What the files say about the values outside, if they say the same about all of them.
+    let outside: Vec<&Imported> = all.iter().filter(|i| matches!(i.place, Place::Above | Place::Below)).collect();
+    let claims: BTreeSet<Option<&str>> = outside.iter().map(|i| i.status.as_deref()).collect();
+    let several = outside.iter().map(|i| i.file).collect::<BTreeSet<_>>().len() > 1;
+    let file = if several { "the source files say" } else { "the source file says" };
+    let of_outside = match claims.first() {
+        Some(Some(said)) if claims.len() == 1 => Some(format!("{file} {}", claim(said))),
+        Some(None) if claims.len() == 1 => Some(format!("{file} nothing about it")),
+        _ => None,
+    };
+    let mut said_first = vec![places(all, of_outside.as_deref())];
+    let contradiction = at(Place::Contradiction);
     if contradiction > 0 {
         let (it, is) = if contradiction == 1 { ("it", "is") } else { ("they", "are") };
         said_first.push(format!(
-            "The limits of {} contradict each other, so {it} {is} only in the tables of the source file.",
-            count(contradiction, "value")
+            "The limits of {} contradict each other, so {it} {is} only in the tables of the source file, and no \
+             other count includes {}.",
+            count(contradiction, "value"),
+            if contradiction == 1 { "it" } else { "them" }
         ));
     }
-    let without = at(&[Place::NoLimits, Place::Unknown]).len();
+    let without = at(Place::NoLimits);
     if without > 0 {
-        let have = if without == 1 { "has" } else { "have" };
-        said_first.push(format!("{} {have} no limits to compare with.", count(without, "value")));
+        let verb = if without == 1 { "has no limits" } else { "have no limits" };
+        said_first.push(format!("{}.", have(without, verb)));
     }
-    let skipped: usize = data.files.iter().map(|f| f.skipped_count).sum();
+    let unknown = at(Place::Unknown);
+    if unknown > 0 {
+        let verb = if unknown == 1 { "has limits" } else { "have limits" };
+        said_first.push(format!("{} that cannot be read.", have(unknown, verb)));
+    }
+    // What the files say of the others, in their own words.
+    let named = |i: &&Imported| of_outside.is_none() || !matches!(i.place, Place::Above | Place::Below);
+    let mut words: BTreeMap<String, usize> = BTreeMap::new();
+    for status in all.iter().filter(|i| not_ok(i)).filter(named).filter_map(|i| i.status.as_deref()) {
+        *words.entry(claim(status)).or_default() += 1;
+    }
+    if !words.is_empty() {
+        let values: usize = words.values().sum();
+        let more = if all.iter().filter(|i| not_ok(i)).count() > values { "other " } else { "" };
+        let file = if files.len() > 1 { "The source files give" } else { "The source file gives" };
+        let mut list: Vec<String> =
+            words.iter().take(MAX_CLAIMS).map(|(word, n)| format!("\"{word}\" for {}", count(*n, "value"))).collect();
+        if words.len() > MAX_CLAIMS {
+            list.push(count(words.len() - MAX_CLAIMS, "more word"));
+        }
+        said_first.push(format!(
+            "{file} {} another status than OK: {}.",
+            count(values, &format!("{more}value")),
+            list.join(", ")
+        ));
+    }
+    let skipped: usize = files.iter().map(|f| f.skipped_count).sum();
     if skipped > 0 {
         let (were, their) = if skipped == 1 { ("was", "Its") } else { ("were", "Their") };
         said_first.push(format!(
@@ -344,6 +430,43 @@ fn template(from: &Provenance) -> String {
     format!("{} version {}", name.map_or_else(|| used.id.to_string(), str::to_owned), used.version)
 }
 
+/// The texts of the deviation summary that stand over the counts and the list, and the one in place of a list.
+const SUMMARY: &str = "rpt.starter.deviation_summary.";
+
+/// Whether `payload` is the table of outcomes, and none of its results has one.
+fn nothing_decided(payload: &CValue) -> bool {
+    /// The first rows are those of the outcomes that a decision has.
+    const DECIDED: usize = 3;
+    let CValue::Obj(table) = payload else { return false };
+    let Some(Arr(rows)) = table.get("rows") else { return false };
+    let zero = |cell: &CValue| matches!(cell, CValue::Obj(o) if o.get("text") == Some(&string("0")));
+    rows.len() > DECIDED
+        && rows.iter().take(DECIDED).all(|row| matches!(row, Arr(cells) if cells.iter().skip(1).all(zero)))
+}
+
+/// Puts one sentence in place of the deviation summary if there is nothing for it to sum up: three empty
+/// sections between the results and what stands out would only be in the way.
+fn without_decisions(blocks: Vec<GeneratedBlock>, sentence: &GeneratedBlock) -> Vec<GeneratedBlock> {
+    let key = |block: &GeneratedBlock| match &block.payload {
+        CValue::Obj(o) => match o.get("key") {
+            Some(Str(key)) => key.strip_prefix(SUMMARY).map(str::to_owned),
+            _ => None,
+        },
+        _ => None,
+    };
+    let counts = |pair: &[GeneratedBlock]| match pair {
+        [title, table] => key(title).as_deref() == Some("outcomes_heading") && nothing_decided(&table.payload),
+        _ => false,
+    };
+    let Some(at) = blocks.windows(2).position(counts) else { return blocks };
+    let kept = |(n, block): (usize, GeneratedBlock)| match key(&block).as_deref() {
+        Some("outcomes_heading") => Some(sentence.clone()),
+        Some("heading" | "nonconforming_heading" | "none_nonconforming") => None,
+        _ => (n != at + 1).then_some(block),
+    };
+    blocks.into_iter().enumerate().filter_map(kept).collect()
+}
+
 /// `report` with what it is about and what stands out above the results, with its sources below them and with
 /// a footer on every page. The title that a person gave it is above all, if it was made from the report `of`.
 pub(super) fn add(
@@ -365,6 +488,13 @@ pub(super) fn add(
         label_stages(&mut block.payload, &labels);
     }
 
+    let undecided = "No value was decided in this project, so this report counts no outcomes and lists no \
+                     nonconforming characteristics.";
+    for page in &mut pages {
+        let sentence = blocks.text(&format!("undecided.{}", page.id), undecided)?;
+        page.blocks = without_decisions(std::mem::take(&mut page.blocks), &sentence);
+    }
+
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let first = match (known, comparisons.is_empty()) {
@@ -372,25 +502,27 @@ pub(super) fn add(
         (false, false) => "Uncertainty: not evaluated. This report does not decide whether a part conforms.".to_owned(),
         (true, _) => format!(
             "{} Uncertainty: not evaluated. This report does not decide whether a value conforms.",
-            summary(data)
+            summary(&data.imported, &data.files)
         ),
     };
     blocks.add_text("uncertainty", &first)?;
     let left_out = data.imported.iter().filter(|i| !i.shown && i.place != Place::Contradiction).count();
     if left_out > 0 {
-        let (have, stand) = if left_out == 1 { ("has", "stands") } else { ("have", "stand") };
+        let (have, stand, it) = if left_out == 1 { ("has", "stands", "it") } else { ("have", "stand", "them") };
         blocks.add_text(
             "left_out",
             &format!(
                 "{} {have} no unit that this report can show, or a number that it cannot read or that is too long, \
-                 and {stand} only in the table \"As the source files state it\".",
+                 and {stand} only in the table \"As the source files state it\". No other count includes {it}.",
                 count(left_out, "value")
             ),
         )?;
     }
-    let out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
+    let mut out: Vec<&Imported> = data.imported.iter().filter(|i| stands_out(i)).collect();
+    // What is outside of its limits comes first, so that no number of other words can push it off the page.
+    out.sort_by_key(|i| !misplaced(i));
     if !out.is_empty() {
-        blocks.add_text("out.heading", "Outside the limits, or not in order in the source file")?;
+        blocks.add_text("out.heading", "Outside the limits, or with another status than OK in the source file")?;
         let (header, rows) = source_table(out.iter().copied().take(MAX_FIRST), stages, false, data);
         blocks.add_table("out", &header, rows)?;
         if out.len() > MAX_FIRST {
@@ -416,6 +548,9 @@ pub(super) fn add(
         let mut note = "The comparison with the limits leaves out the uncertainty, so it is not a decision. The \
                         status is the claim of the source file."
             .to_owned();
+        if data.imported.iter().any(|i| i.nominal.is_some()) {
+            note.push_str(" The deviation is the value minus the nominal.");
+        }
         if data.imported.iter().all(|i| i.uncertainty.is_none()) {
             note.push_str(" The files state no uncertainty.");
         }
@@ -480,4 +615,89 @@ pub(super) fn add(
         page.blocks.extend(below);
     }
     ResolvedReport::finalize(provenance, pages, warnings).map_err(|e| bad(format!("{}: {e}", e.code())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(place: Place, status: Option<&str>) -> Imported {
+        Imported {
+            name: "Bore".to_owned(),
+            part: None,
+            stage: Uuid::from_u128(1),
+            value: "8.4 mm".to_owned(),
+            nominal: None,
+            deviation: None,
+            limits: String::new(),
+            place,
+            status: status.map(str::to_owned),
+            uncertainty: None,
+            measured: None,
+            file: 0,
+            shown: false,
+        }
+    }
+
+    /// Only a value that was compared with limits is said to be inside or outside of them, and a word of the
+    /// file that is not known as "in order" is repeated.
+    #[test]
+    fn the_first_sentence_never_makes_a_part_look_better() {
+        use Place::{Above, Below, Contradiction, Inside, NoLimits, Unknown};
+        let ok = Some("OK");
+        for (values, words) in [
+            (&[(Inside, ok)][..], "The only value is inside its limits."),
+            (&[(Inside, ok), (Inside, None)], "None of 2 values is outside its limits."),
+            (
+                &[(NoLimits, Some("n.i.O")), (NoLimits, Some("Fehler")), (Inside, ok)],
+                "1 of 3 values could be compared with limits; it is inside its limits. 2 values have no limits. The \
+                 source file gives 2 values another status than OK: \"Fehler\" for 1 value, \"n.i.O\" for 1 value.",
+            ),
+            (
+                &[(NoLimits, Some("NOK")), (NoLimits, ok)],
+                "None of 2 values could be compared with limits. 2 values have no limits. The source file gives 1 \
+                 value another status than OK: \"NOK\" for 1 value.",
+            ),
+            (&[(NoLimits, None)], "The only value could not be compared with limits. 1 value has no limits."),
+            (
+                &[(Above, Some("NOK")), (Contradiction, Some("i.O.")), (Inside, ok)],
+                "2 of 3 values could be compared with limits; 1 of them is outside its limits (the source file says \
+                 NOK). The limits of 1 value contradict each other, so it is only in the tables of the source file, \
+                 and no other count includes it.",
+            ),
+            (
+                &[(Above, ok), (Below, Some("NOK")), (Inside, Some("warn")), (Inside, Some("warn"))],
+                "2 of 4 values are outside their limits. The source file gives 3 values another status than OK: \
+                 \"NOK\" for 1 value, \"warn\" for 2 values.",
+            ),
+            (
+                &[(Above, ok), (Unknown, Some("?"))],
+                "1 of 2 values could be compared with limits; it is outside its limits (the source file says OK). 1 \
+                 value has limits that cannot be read. The source file gives 1 value another status than OK: \"?\" \
+                 for 1 value.",
+            ),
+            (
+                &[(Above, Some("NOK")), (Inside, Some("NOK"))],
+                "1 of 2 values is outside its limits (the source file says NOK). The source file gives 1 other value \
+                 another status than OK: \"NOK\" for 1 value.",
+            ),
+        ] {
+            let all: Vec<_> = values.iter().map(|(place, status)| value(*place, *status)).collect();
+            assert_eq!(summary(&all, &[]), words);
+        }
+        let claims: Vec<_> = (0..7).map(|n| value(NoLimits, Some(["a", "b", "c", "d", "e", "f", "g"][n]))).collect();
+        assert!(summary(&claims, &[]).ends_with("\"e\" for 1 value, 2 more words."));
+        assert_eq!(claim(&"long\n word ".repeat(9)).chars().count(), MAX_CLAIM + 1);
+    }
+
+    #[test]
+    fn only_a_word_that_is_known_to_mean_so_is_in_order() {
+        for word in ["OK", "ok", " Ok. ", "i.O.", "I.O", "io", "in Ordnung", "PASS", "Within tolerance", "conforms"] {
+            assert!(!not_ok(&value(Place::Inside, Some(word))), "{word}");
+        }
+        for word in ["NOK", "n.i.O", "n.i.O.", "N.I.O", "Fehler", "not ok", "KO", "0", "1", "?", "OK?NO", "warn"] {
+            assert!(stands_out(&value(Place::Inside, Some(word))), "{word}");
+        }
+        assert!(!stands_out(&value(Place::NoLimits, None)));
+    }
 }

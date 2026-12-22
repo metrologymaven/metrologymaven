@@ -253,18 +253,22 @@ fn values_on_a_limit_keep_the_digits_of_the_file() {
 #[test]
 fn rows_that_were_not_imported_are_named() {
     let pc = Computer::new("skipped-report");
-    let rows =
-        ["C1,25.000,25.012,24.980,25.020,mm,OK", "C2,8.000,--fail--,7.975,8.025,mm,NOK", "C3,5.000,,4.9,5.1,mm,"];
+    let rows = [
+        "C1,25.000,25.012,24.980,25.020,mm,OK",
+        "C2,8.000,--fail--,7.975,8.025,mm,NOK",
+        "C3,5.000,,4.9,5.1,mm,",
+        ",5.000,5.001,4.9,5.1,mm,OK",
+    ];
     write_file(&pc, "skip", &rows.map(str::to_owned));
     import(&pc, "skip", &["--skip-bad-rows", "true"]);
     for (format, shown) in all_formats(&pc, &new_report(&pc), "skip") {
-        for fact in ["C2", "--fail--", "NOK", "C3"] {
+        for fact in ["C2", "--fail--", "NOK", "C3", "no name in the file"] {
             assert!(shown.contains(fact), "{format}: {fact}: {shown}");
         }
         let results = shown.find("25.012").unwrap();
         assert!(shown.find("--fail--").unwrap() < results, "{format}: {shown}");
         if ["PDF", "HTML"].contains(&format) {
-            assert!(shown.contains("2 rows of the source files were not imported"), "{format}: {shown}");
+            assert!(shown.contains("3 rows of the source files were not imported"), "{format}: {shown}");
         }
     }
 }
@@ -289,8 +293,25 @@ fn undo_passes_over_an_export() {
     for (format, shown) in all_formats(&pc, &report, "right") {
         assert!(shown.contains("25.012") && !shown.contains("99.999"), "{format}: {shown}");
     }
-    // The files stay where they are, and the wrong import can be redone from where it was undone.
+    // The files stay where they are.
     assert!(pc.base.join("out/wrong.pdf").exists());
+}
+
+/// An export after an undo changes nothing in the project, so the undone work can still be redone.
+#[test]
+fn redo_works_after_an_export() {
+    let pc = Computer::new("redo-report");
+    let report = new_report(&pc);
+    results_file(&pc);
+    import(&pc, "results", &[]);
+    let export = |name: &str| {
+        pc.done(&["report", "export-html", "--resolved", &report, "--root", "root:out", "--name", name]);
+        std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()
+    };
+    pc.done(&["journal", "undo"]);
+    assert!(!export("undone.html").contains("25.012"));
+    pc.done(&["journal", "redo"]);
+    assert!(export("redone.html").contains("25.012"));
 }
 
 #[test]
@@ -380,7 +401,7 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         .into_iter()
         .map(str::to_owned)
         .collect());
-    let csv = csv_with(&pc, "housing", "Deviation");
+    let csv = csv_with(&pc, "housing", "Stage 1 Deviation");
     for ([name, nominal, actual, lower, upper, _], line) in ROWS.into_iter().zip(csv.lines().skip(1)) {
         let deviation = millimetres(micrometres(actual) - micrometres(nominal));
         let numbers = format!(",{name},{nominal},{lower},{upper},");
@@ -434,8 +455,8 @@ fn the_first_page_says_what_stands_out() {
         "State of the project: 20",
         "2 of 62 values are outside their limits.",
         "This report does not decide whether a value conforms.",
-        "Z9 8.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
-        "Z10 8.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
+        "Z9 8.031 mm 8.000 mm 0.031 mm min 7.975 mm, max 8.025 mm above the upper limit NOK",
+        "Z10 8.032 mm 8.000 mm 0.032 mm min 7.975 mm, max 8.025 mm above the upper limit OK",
     ] {
         assert!(first.contains(fact), "{fact}: {first}");
     }
@@ -477,8 +498,58 @@ fn a_row_with_contradicting_limits_does_not_stop_the_report() {
         assert!(shown.contains("limits contradict each other"), "{format}: {shown}");
         assert!(shown.contains("8.001") && shown.contains("25.012"), "{format}: {shown}");
         if matches!(format, "PDF" | "HTML") {
-            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file.";
+            let why = "The limits of 1 value contradict each other, so it is only in the tables of the source file, and no other count includes it.";
             assert!(shown.contains(why), "{format}: {shown}");
+        }
+    }
+}
+
+/// A part that its file calls bad never reads as fine, also where there are no limits to compare with.
+#[test]
+fn a_bad_part_without_limits_does_not_read_as_fine() {
+    let pc = Computer::new("claims");
+    let rows = ["Bore,8.0,8.4,,,mm,n.i.O", "Slot,7.000,6.9,,,mm,Fehler", "Pin,25.000,25.012,24.980,25.020,mm,OK"];
+    write_file(&pc, "claims", &rows.map(str::to_owned));
+    import(&pc, "claims", &[]);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "claims") {
+        // Both stand above the results, with nominal and deviation.
+        let results = shown.find("25.012").unwrap();
+        for word in ["n.i.O", "Fehler", "-0.100"] {
+            assert!(shown.find(word).unwrap() < results, "{format}: {word}: {shown}");
+        }
+        if matches!(format, "PDF" | "HTML") {
+            for fact in [
+                "1 of 3 values could be compared with limits; it is inside its limits. 2 values have no limits.",
+                "2 values another status than OK: \"Fehler\" for 1 value, \"n.i.O\" for 1 value.",
+                "Bore 8.4 mm 8.0 mm 0.4 mm no limits in the file n.i.O",
+            ] {
+                assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+            }
+            assert!(!shown.contains("None of"), "{format}: {shown}");
+        }
+    }
+}
+
+/// A plain number has no unit behind it, which would read as one more digit. A value in a unit that reports do
+/// not know keeps its nominal and its deviation.
+#[test]
+fn numbers_of_the_file_are_shown_whole() {
+    let pc = Computer::new("numbers");
+    let rows = ["Bore,25.0,25.0,24,26,mm,OK", "Ratio,0.7000,0.6999,0.6,0.8,1,OK", "Hardness,60.0,58.5,58,62,HRC,OK"];
+    write_file(&pc, "numbers", &rows.map(str::to_owned));
+    import(&pc, "numbers", &[]);
+    let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Housing"]);
+    for (format, shown) in all_formats(&pc, &text(&made, &["report_id"]), "numbers") {
+        let ends = |number: &str| {
+            let more =
+                shown.split(number).skip(1).find(|after| after.starts_with(" 1") || after.starts_with(['1', '.']));
+            assert!(shown.contains(number) && more.is_none(), "{format}: {number}: {shown}");
+        };
+        for number in ["0.6999", "0.7000", "-0.0001", "min 0.6", "max 0.8"] {
+            ends(number);
+        }
+        for number in ["58.5 HRC", "60.0 HRC", "-1.5 HRC"] {
+            assert!(shown.contains(number), "{format}: {number}: {shown}");
         }
     }
 }
@@ -516,41 +587,30 @@ fn what_the_pdf_cannot_show_is_said_on_the_page() {
     assert!(pages.iter().any(|p| p.contains("This page of the report is empty.")), "{pages:?}");
 }
 
-/// The deviation summary of the same file: how many results have which outcome, and none is listed as
-/// nonconforming, because nothing was decided.
+/// A deviation summary has nothing to sum up while nothing is decided. It says so in one sentence, and what the
+/// file states is still there.
 #[test]
-fn a_deviation_summary_counts_what_was_not_decided() {
+fn a_deviation_summary_without_a_decision_is_one_sentence() {
     let pc = Computer::new("summary-report");
     results_file(&pc);
     import(&pc, "results", &[]);
     let made = pc.done(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "Housing"]);
-    let report = text(&made, &["report_id"]);
-    for (command, name) in [("export-pdf", "s.pdf"), ("export-html", "s.html"), ("export-spreadsheet", "s.xlsx")] {
-        pc.done(&["report", command, "--resolved", &report, "--root", "root:out", "--name", name]);
-    }
-    pc.done(&["report", "export-csv", "--resolved", &report, "--root", "root:out", "--base", "s"]);
-    let file = |name: &str| std::fs::read(pc.base.join("out").join(name)).unwrap();
-    let html = html_texts(&String::from_utf8(file("s.html")).unwrap()).join(" ");
-    for shown in [pdf_words(&file("s.pdf")), html] {
-        for fact in [
-            "Outcome Counts",
-            "nonconforms 0",
-            "indeterminate 0",
-            "Nonconforming Characteristics",
-            "No result was decided as nonconforming. That does not mean that every result conforms",
-            "Uncertainty: not evaluated.",
-        ] {
-            assert!(shown.contains(fact), "{fact}: {shown}");
+    for (format, shown) in all_formats(&pc, &text(&made, &["report_id"]), "s") {
+        for section in ["Deviation Summary", "Outcome Counts", "Nonconforming Characteristics", "indeterminate"] {
+            assert!(!shown.contains(section), "{format}: {section}: {shown}");
         }
-        let undecided =
-            shown.split("not decidable (taken over from another program and not decided here)").nth(1).unwrap();
-        let count = undecided.split_whitespace().find(|word| word.bytes().all(|b| b.is_ascii_digit()));
-        assert_eq!(count, Some("3"), "{shown}");
+        for [name, nominal, actual, .., status] in ROWS {
+            let deviation = millimetres(micrometres(actual) - micrometres(nominal));
+            for fact in [name, nominal, actual, &deviation, status] {
+                assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+            }
+        }
+        if matches!(format, "PDF" | "HTML") {
+            assert_eq!(shown.matches("No value was decided in this project").count(), 1, "{format}: {shown}");
+            assert!(shown.contains("Uncertainty: not evaluated."), "{format}: {shown}");
+            assert!(!shown.contains("This page of the report is empty"), "{format}: {shown}");
+        }
     }
-    let csv = csv_with(&pc, "s", "conforms,0");
-    let lines: Vec<_> = csv.lines().collect();
-    assert_eq!(lines[1..4], ["conforms,0,", "nonconforms,0,", "indeterminate,0,"], "{csv}");
-    assert!(lines[4].starts_with("not decidable (taken over from another program and not decided here),3,"), "{csv}");
 }
 
 /// The deviations of three points from a flat scan are their heights over it.
