@@ -73,3 +73,4 @@ CONTRACT (plug-in contract and expansion), THERM, STYLUS, SAMPLE, REG (one leaf 
 | UNC.MODEL.CONTRIB.LIN | Weighted sum of a budget (leaf) | 002 | none |
 | UNC.MODEL.CONTRIB.PROD | Product and quotient of a budget (leaf) | 002 | none |
 | UNC.MODEL.CONTRIB.CIRC | Circle fit as an operator of a budget (leaf) | 002 | none |
+| UNC.MODEL.CONTRIB.FEAT | Uncertainty Model from a fitted circle of the project (leaf) | 002 | none |
