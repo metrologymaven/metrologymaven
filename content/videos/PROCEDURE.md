@@ -61,6 +61,8 @@ A new version of the software may draw a legend or place the camera in another w
 5. A person who is not the author watches the film and checks the captions and the transcript. Nothing in the package changes after that.
 6. The owner says yes, and only then does it go online.
 
+For `flange-turntable`, step 3 needs other numbers than the preview: `source/record.py ... --frames 144 --fps 12 --poster 36`. Since the software brings the part nearer, 180 frames make 5.85 MB, more than the site takes; 144 frames made 4.57 MB in a trial on 2026-12-22, with the same 12 seconds, the same numbers on screen and captions that still fit. Then change what the texts say of the film: "180 frames" in `video.md`, and "180 frames at 15 per second", "Frame 45" and the commit in `README.txt`.
+
 The present `flange-turntable` is such a preview: later versions draw other frames, so its journal cannot replay as `IDENTICAL` on a release.
 
 ## Record the replay
