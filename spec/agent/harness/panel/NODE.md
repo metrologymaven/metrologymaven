@@ -48,7 +48,7 @@ Records what practising metrologists decide when they review an agent's proposal
 
 ## Acceptance criteria
 
-- **AC-1** Given three runs and two reviewers in `fixtures/agent/harness/panel/` (4 adopts of 6 verdicts), when `fid-eval panel report` runs, then the human-adoption rate is `2/3` and it appears in its own section.
+- **AC-1** Given three runs and two reviewers (4 adopts of 6 verdicts), when `fid-eval panel report` runs, then the human-adoption rate is `2/3` and it appears in its own section.
 - **AC-2** (error path) Given a second verdict by reviewer `r1` on run `a`, then `panel record` fails with `duplicate_verdict`.
 - **AC-3** Given the generated review package, then no file in it contains the declared model name.
 
@@ -64,7 +64,7 @@ Records what practising metrologists decide when they review an agent's proposal
 
 ## Test fixtures
 
-Project-authored verdict files and archived runs under `fixtures/agent/harness/panel/`.
+Verdicts and archived runs that the test puts together from `fixtures/agent/harness/runs/triple`.
 
 ## Build prompt
 
@@ -73,7 +73,7 @@ Project-authored verdict files and archived runs under `fixtures/agent/harness/p
 ## Open questions
 
 - The commands take `--runs <dir>`, the panel file, and the date from the organiser; the program reads no clock. `panel package --runs <dir> --out <dir> --key <file>` makes the review package.
-- Blinding looks for the declared model and the adapter name as whole words in every file and refuses the package if it finds one. A family name alone, or a name inside a compressed blob, is not found.
+- Blinding looks for the declared model and the adapter name anywhere in every file, in small or capital letters, and refuses the package if it finds one; a very short name can therefore refuse a harmless package. A family name alone, or a name inside a compressed blob, is not found.
 - Recruiting reviewers (practising metrologists) is a community task outside this leaf.
 
 ## Children

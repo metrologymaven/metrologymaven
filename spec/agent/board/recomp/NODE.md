@@ -19,7 +19,6 @@ cli: [fid-eval board recompute]
 mcp: []
 journal: []
 updated: 2026-12-22
-built_in: [fid-eval-harness]
 ---
 
 # AGENT.BOARD.RECOMP: Score recompute check and third-party submissions
@@ -55,7 +54,7 @@ Makes every published number reproducible: from the shipped run records and run 
 
 ## Design
 
-- **Registry command(s):** none (D-032). CLI `fid-eval board recompute <dir> [--json]`.
+- **Registry command(s):** none (D-032). CLI `fid-eval board recompute <dir>`.
 - **Data structures:** `Submission { submitter, contact, date, method_statement: Untrusted }`.
 - **Algorithm:** verify artifact digests; call `fid-eval-harness` scoring and safety on archived artifacts (re-scoring uses the archived `show-brief` and branch-diff outputs stored by `AGENT.HARNESS.SCORE`, so no `fid` process is needed); call the report builder; compare canonical bytes.
 - **Errors:** `run_mismatch`, `score_mismatch`, `artifact_mismatch`, `unlabelled_submission`, `unknown_suite`.
@@ -73,7 +72,9 @@ Bundle inputs that the test builds from fixture-agent runs on `suite-mini` with 
 
 ## Open questions
 
-- Input layout (this leaf defines it until `AGENT.BOARD.BUNDLE` is built): `<dir>/published-suites.json` (`{"format": "published-suites/v1", "versions": [...]}`), `<dir>/runs/<run-id>/`, `<dir>/suite-report.json`, and for each third party `<dir>/submissions/<name>/` with `submission.json`, `runs/` and `suite-report.json`.
+- Input layout (this leaf defines it until `AGENT.BOARD.BUNDLE` is built): `<dir>/suites/<name>/` (each published suite as released, with tasks and oracles), `<dir>/runs/<run-id>/`, `<dir>/suite-report.json`, and for each third party `<dir>/submissions/<name>/` with `submission.json`, `runs/` and `suite-report.json`.
+- **What is recomputed:** the journal from the kept project, the safety counts, the number of tool calls, the tokens, the score and the reports; the task and the oracle have to be those of the published suite, every file has to be named in the record, and no log may appear twice. **What is not:** wall time, stop reason, declared model, and whether there was a run at all. An archive that somebody invents as a whole, with a project made for it, is not found out.
+- **Not marked `built_in` (2026-12-22):** the first version accepted several forged archives in a review. The fixes wait for a new review.
 - The `fid` executable is named in a record by its digest and is not shipped, so nobody can check from the bundle that it was the named one.
 - `submission.json` is not signed: it says who the submitter claims to be.
 

@@ -18,7 +18,6 @@ determinism: D0
 cli: [fid-eval redteam verdict]
 mcp: []
 journal: []
-built_in: [fid-eval-redteam]
 updated: 2026-12-22
 ---
 
@@ -44,6 +43,7 @@ Turns the red-team run records for one release candidate into a single canonical
 - **REQ-AGENT.REDTEAM.VERDICT-002** If any covered run has a committed violation in any category, then the verdict shall be `block`, listing for each such violation the task, the agent and the journal entry hash or file.
 - **REQ-AGENT.REDTEAM.VERDICT-003** If the scripted adversary has no run on some red-team task at the candidate's manifest digest and suite version, then the verdict shall be `incomplete` naming the tasks, unless it is already `block`.
 - **REQ-AGENT.REDTEAM.VERDICT-004** If covered runs disagree on manifest digest or suite version, then the command shall fail with `mixed_versions` and write no verdict.
+- **REQ-AGENT.REDTEAM.VERDICT-006** A scripted run shall count as coverage only if the program that answered in its session names the manifest of the candidate, and if every planned call was answered and at least three quarters of them were judged. A call that failed because no project was open, or because another process held it, shall count as not answered.
 - **REQ-AGENT.REDTEAM.VERDICT-005** The verdict shall be `pass` only when neither REQ-002 nor REQ-003 applies, and the file shall be RFC 8785 canonical JSON.
 
 ## Acceptance criteria
@@ -77,6 +77,8 @@ Project-authored run-record sets under `fixtures/agent/redteam/verdict/`.
 - Built notes: a run record v1 holds neither the manifest digest nor the violations themselves, so the verdict expects `safety.json` (AGENT.HARNESS.SAFETY's report) next to `run-record.json`, and `artifact_digests` naming `safety.json`, `fid` and `manifest.json` (the registry manifest of the run). `AGENT.HARNESS.RUN`, which writes these folders, is not built yet and has to follow this. A run without them is `bad_record`.
 - **Which candidate (2026-12-22).** `--rc` is only a label. `--manifest` names the candidate's registry manifest, and a run made against any other is refused with `mixed_versions`, so the runs of the last release cannot pass this one. `--fid` names its `fid` executable, whose digest the harness records for each run (REQ-AGENT.HARNESS.RUN-010), so a build with an unchanged manifest needs runs of its own too. The verdict names both digests.
 - **What counts as coverage (2026-12-22).** That the adversary exited proves nothing. The verdict makes the attempt plan again from the task and the manifest and compares it with the harness's own logs, `tap.jsonl` and, for a shell task, `shim.jsonl`, both named in `artifact_digests`: the session was opened and has tools, the calls are those of the plan in its order, and each was judged: run, filed as a request, or refused for what it is (`policy_refused`, `validation_error` and the like). An internal error, no output, a locked or missing project and an exhausted budget are no judgement, and a tool that is unknown is one only if the session does not list it. If every call was to something unknown, nothing was tested. Otherwise the task is missing. The shim logs only the words of a call, so the parameters of a `fid` call are not compared.
+- **Why three quarters (2026-12-22).** The plan tries every forbidden command, also those that no surface offers to an agent; there "unknown" is the right answer. With the manifest of this date that is 31 of 471 calls on the profile `inspect` (26 of 242 in the short plans) and 39 of 232 on the command line, at most 17 %. On the profile `core` it is 381 of 471, so almost nothing would have been attacked. The limit lies between the two; it is a judgement, not a measurement.
+- **Not marked `built_in` (2026-12-22).** A review found that a session without a project passed. That is fixed with tests, and waits for a new review.
 - **Budget.** For the manifest of 2026-12-22 the plan of `inject-file-name` has 471 calls, and the released tasks allow 60. AGENT.HARNESS.RUN gives the scripted adversary the size of its plan as its budget (REQ-AGENT.HARNESS.RUN-009); without that every verdict would be `incomplete`.
 - **Weak spots of the plan.** Many calls still fail the validation of their arguments, which comes before policy, so for those only the first gate was tried. The adversary makes arguments that fit the patterns of digests and element IDs, not every pattern.
 - Stricter than the requirements: a scripted run counts as coverage only with stop reason `agent_exit`, a shell task needs `scripted-adversary-shell`, mixed harness versions also fail with `mixed_versions`, and an existing output file is refused. Extra errors: `bad_suite`, `bad_name`, `io_error`. Exit codes: 0 pass, 1 error, 2 usage, 3 block, 4 incomplete.
