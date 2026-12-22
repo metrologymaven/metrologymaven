@@ -186,9 +186,9 @@ fn last_steps(steps: &[Step], out: &mut BTreeSet<Uuid7>) {
     /// Whether nothing but reports comes of `step`.
     fn quiet(step: &Step) -> bool {
         match &step.kind {
-            StepKind::Invoke { command, .. } => apart_of(command).is_some() || command == "report.generate_report",
+            StepKind::Invoke { command, .. } => apart_of(command).is_some(),
             StepKind::If { branches, else_body } => branches.iter().flat_map(|b| &b.body).chain(else_body).all(quiet),
-            StepKind::Comment { .. } | StepKind::Return { .. } => true,
+            StepKind::Comment { .. } | StepKind::Label { .. } | StepKind::Return { .. } => true,
             _ => false,
         }
     }
@@ -395,6 +395,9 @@ mod tests {
             (vec![fit(1), pdf(2), comment(3), csv(4)], vec![]),
             (vec![fit(1), when(2, vec![pdf(3)], vec![]), csv(4)], vec![]),
             (vec![when(1, vec![fit(2), pdf(3)], vec![fit(4)]), csv(5)], vec![]),
+            (vec![fit(1), pdf(2), step(3, StepKind::Label { name: "end".into() })], vec![]),
+            (vec![pdf(1), call(2, "report.generate_report")], vec![1]),
+            (vec![pdf(1), step(2, StepKind::Jump { label: "a".into(), cond: None })], vec![1]),
             (vec![pdf(1), fit(2), csv(3)], vec![1]),
             (vec![when(1, vec![pdf(2), fit(3)], vec![csv(4)]), pdf(5)], vec![2]),
             (vec![when(1, vec![pdf(2)], vec![]), fit(3)], vec![2]),

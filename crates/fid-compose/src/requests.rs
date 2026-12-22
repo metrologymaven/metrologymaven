@@ -15,9 +15,9 @@ use fid_canon::CValue;
 use std::sync::Arc;
 
 /// So that nobody waits: approving takes a proof that a person is there, which nothing here can give yet (D-072).
-const NOTE: &str =
-    "A pending request cannot be approved in this version yet. A person runs the command themselves, or \
-                    the requester withdraws the request.";
+const NOTE: &str = "A pending request cannot be approved in this version yet, so do not wait for it. Its command \
+                    needs a person whom this computer confirmed, and the command line cannot confirm anybody yet \
+                    either. The requester can withdraw the request.";
 
 /// The answer of the list, with [`NOTE`] if a request in it is pending.
 fn noted(mut listed: CValue) -> CValue {

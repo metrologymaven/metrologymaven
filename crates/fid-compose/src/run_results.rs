@@ -73,7 +73,7 @@ pub(crate) fn elements(
         .map(|e| e.element.clone())
         .collect();
     // Nothing measured is in what follows from written values, with or without a number given on the way.
-    let unmeasured = follow(&inputs, known.clone());
+    let unmeasured = follow(&inputs, known.iter().cloned().chain(only_numbers(&inputs, &with_number)).collect());
     inputs.retain(|element, _| !with_number.contains(element));
     let written = follow(&inputs, known);
     for e in elements.iter_mut().filter(|e| e.origin == Origin::Run) {
@@ -81,6 +81,14 @@ pub(crate) fn elements(
         e.number_given = !e.same_outside && unmeasured.contains(&e.element);
     }
     Ok(elements)
+}
+
+/// The elements made from nothing but numbers, such as a point given by its coordinates.
+fn only_numbers<'a>(
+    inputs: &'a BTreeMap<String, Vec<String>>,
+    with_number: &'a BTreeSet<String>,
+) -> impl Iterator<Item = String> + 'a {
+    with_number.iter().filter(|e| inputs.get(*e).is_some_and(Vec::is_empty)).cloned()
 }
 
 /// `written` and every element that is made from such ones alone: it is no more of this part than they are.
@@ -156,6 +164,12 @@ mod tests {
         let inputs = inputs.into_iter().map(|(e, of)| (e.to_owned(), names(of))).collect();
         let written = follow(&inputs, BTreeSet::from(["n".to_owned()]));
         assert_eq!(written.into_iter().collect::<Vec<_>>(), names("a b c d n"));
+        // Two typed points, a line through them, an offset of a fit: only the fit has points of its own.
+        let inputs = [("p", ""), ("q", ""), ("line", "p q"), ("fit", ""), ("off", "fit")];
+        let inputs = inputs.into_iter().map(|(e, of)| (e.to_owned(), names(of))).collect();
+        let numbers = names("off p q").into_iter().collect();
+        let found = follow(&inputs, only_numbers(&inputs, &numbers).collect());
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), names("line p q"));
         let value = |v: &str| fid_canon::parse(v.as_bytes()).unwrap();
         let of = |v: &str| (inputs_of(&value(v)).join(" "), has_number(&value(v)));
         let two = |values: &str| {

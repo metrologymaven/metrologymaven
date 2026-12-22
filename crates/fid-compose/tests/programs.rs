@@ -4375,6 +4375,9 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     let slope = text(&go(&mut t, "geo.create_point_set@1", &points).1, "element");
     let ramp = text(&go(&mut t, "fit.ls_plane@1", &[("element", s(&slope)), ("name", s("ramp"))]).1, "element");
     let both = || CValue::Arr(vec![s(&face), s(&ramp)]);
+    let corner = [("name", s("corner")), ("variant", s("coords")), ("x", CValue::Num(0.007))];
+    let corner = [&corner[..], &[("y", CValue::Num(0.0)), ("z", CValue::Num(0.0))]].concat();
+    go(&mut t, "construct.build_point@1", &corner);
     let half = [("branch", s("acute")), ("inputs", both()), ("name", s("half"))];
     go(&mut t, "construct.bisect_elements@1", &half);
     let up = CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec());
@@ -4385,6 +4388,16 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     go(&mut t, "construct.relate_elements@1", &tilt);
     let compare =
         [("actual", s(&top)), ("max_distance", CValue::Num(0.2)), ("method", s("normal")), ("reference", s(&cube))];
+    go(&mut t, "compare.surface_actual@1", &compare);
+    let thin = go(&mut t, "cloud.subsample_grid@1", &[("cloud", s(&top)), ("spacing", CValue::Num(0.0001))]).1;
+    let mut thinned = Vec::new();
+    uuids(&thin, &mut thinned);
+    let compare = [
+        ("actual", s(thinned.iter().find(|id| **id != top).unwrap())),
+        compare[1].clone(),
+        compare[2].clone(),
+        compare[3].clone(),
+    ];
     go(&mut t, "compare.surface_actual@1", &compare);
     // Without a version, as the guide has it: the program keeps the one that was taken.
     let template = [("template", s("tmpl:char-table")), ("title", s("Bracket"))];
@@ -4407,7 +4420,7 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     assert!(codes(&before).contains(&"not_stage_bound".to_owned()), "a run replaces no file: {before:?}");
     let digest = lifted(&mut t, &id, &digest);
     let after = check(&mut t);
-    assert_eq!(codes(&after), ["recorded_data", "recorded_data"], "{after:?}");
+    assert_eq!(codes(&after), ["recorded_data"; 3], "{after:?}");
 
     let CValue::Obj(shown) = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))]))) else { panic!() };
     assert_eq!(shown["passed"], CValue::Bool(true));
@@ -4422,12 +4435,12 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
     }
     let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
     let recorded = words_of(&read("first.html"));
-    assert!(recorded.contains("0.0123") && recorded.contains("Scan comparison 1 of 1"), "{recorded}");
+    assert!(recorded.contains("0.0123") && recorded.contains("Scan comparison 1 of 2"), "{recorded}");
     for (at, (run, serial)) in runs.iter().enumerate() {
         let shown = words_of(&read(&format!("report-{run}.html")));
         let (own, other) = if at < 2 { ("0.0345", "0.0123") } else { ("0.0123", "0.0345") };
         assert!(shown.contains(own) && !shown.contains(other), "{shown}");
-        assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
+        assert!(shown.contains("Scan comparison 1 of 2"), "{shown}");
         for expected in [
             "This is a trial",
             "Features, distances and angles|",
@@ -4444,7 +4457,9 @@ fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
             ("half||plane", "Follows from values written into the program."),
             ("tilt||angle||45.0000 deg||Asked for: nominal 44 deg. Not compared.", "Follows from values"),
             ("above||plane", "No point of this part is in it."),
-            ("Remark on the scan", "Follows from values"),
+            ("corner||point", "Follows from values written into the program."),
+            ("Remark on the scan||Follows", " from values"),
+            ("Remark on the scan||Calculated from a scan of which this holds:", "Not measured on this part."),
         ] {
             let row = shown.split_once(name).unwrap_or_else(|| panic!("{name}: {shown}")).1;
             assert!(row.chars().take(200).collect::<String>().contains(remark), "{name}: {row}");

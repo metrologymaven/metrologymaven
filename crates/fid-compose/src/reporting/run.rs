@@ -35,6 +35,14 @@ impl RunPart {
         let mut remarks: BTreeMap<Uuid, String> = earlier.map(|id| (id, BEFORE.to_owned())).collect();
         let said = features.iter().map(|e| (Uuid::parse(&e.element), origin(e)));
         remarks.extend(said.filter_map(|(id, remark)| Some((id.ok()?, remark?.to_owned()))));
+        // What a step of the run calculated from such a scan is no more of this part than the scan.
+        for (_, event) in view.project_events().get(run.before..).unwrap_or_default() {
+            let of = crate::scan::worked_on(event.body()).iter().find_map(|scan| remarks.get(scan).cloned());
+            if let Some(remark) = of {
+                let made = crate::scan::outputs(event.body()).into_iter();
+                remarks.extend(made.map(|id| (id, calculated(&remark))));
+            }
+        }
         // A set of points has no numbers to show, but one that failed is missing in what follows from it.
         features.retain(|e| ["feature.", "relation."].iter().any(|kind| e.kind.starts_with(kind)) || !e.current);
         let shared = |e: &Made| matches!(e.origin, Origin::Program);
@@ -102,6 +110,16 @@ impl RunPart {
 
 /// Of a scan that is older than the run.
 const BEFORE: &str = "In the project before the run. It is of this part only if somebody named it for the run.";
+
+/// The remark of what was calculated from a scan with this one.
+fn calculated(remark: &str) -> String {
+    const FROM: &str = "Calculated from a scan of which this holds: ";
+    if remark.starts_with(FROM) {
+        remark.to_owned()
+    } else {
+        format!("{FROM}{remark}")
+    }
+}
 
 /// What the reader has to know of where an element comes from.
 fn origin(e: &Made) -> Option<&'static str> {
