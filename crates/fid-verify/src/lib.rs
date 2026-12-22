@@ -5,8 +5,10 @@
 //!   `TRUST.VERIFY.REPORT`).
 //! - [`command`]: `verify.package@1`, which runs the checks on a package (spec node
 //!   `TRUST.VERIFY.CLI`).
+//! - [`mcp`]: the same checks as tools for an AI client (spec node `TRUST.VERIFY.MCP`).
 //! - [`cli`]: the command line of the program `fid-verify` and of `fid verify package`.
 
 pub mod cli;
 pub mod command;
+pub mod mcp;
 pub mod report;

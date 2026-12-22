@@ -29,6 +29,8 @@ Checks a Result Package: files, signatures, journal chain and result links. Work
   --json               print the whole report as JSON, or the error
   --version            alone or with --json: the versions of program, report and package format
   --help               alone: print this text
+  mcp                  as the first word: serve the checks to an AI client, see `fid-verify mcp --help`;
+                       a package of that name is checked as ./mcp
   --                   what follows is the package, even if it begins with a hyphen; scripts
                        that do not choose the file name themselves need this
 

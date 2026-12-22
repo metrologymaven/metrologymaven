@@ -1,0 +1,16 @@
+{"id":1,"jsonrpc":"2.0","method":"tools/list"}
+{"id":2,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{},"clientInfo":{"name":"t","version":"1"},"protocolVersion":"2025-06-18"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"id":"p","jsonrpc":"2.0","method":"ping"}
+{"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:0/../x"},"name":"verify_package"}}
+{"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"/etc/passwd"},"name":"verify_inspect_package"}}
+{"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"C:\\x"},"name":"verify_check_chain"}}
+{"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:7/points.zip","trust_root":"root:0/index.json"},"name":"verify_check_signature"}}
+{"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"root":"/"},"name":"verify_list_files"}}
+{"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"verify_replay"}}
+{"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"package":"root:0/points.zip","roots":["/"]},"name":"verify_package"}}
+{"id":10,"jsonrpc":"2.0","method":"roots/set","params":{}}
+[]
+not json
+{"id":null,"jsonrpc":"2.0","method":"ping"}
+{"id":11,"method":"ping"}

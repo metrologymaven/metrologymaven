@@ -59,3 +59,18 @@ fn schemas_compile_and_accept_real_values() {
         assert!(params.evaluate(&parse(p.as_bytes()), &NoHooks).is_err(), "{p}");
     }
 }
+
+/// The same for `verify.list_files@1` (TRUST.VERIFY.MCP).
+#[test]
+fn the_list_of_files_fits_its_schema() {
+    use fid_verify::mcp::{list, roots::Roots};
+    let def = list::declarations().remove(0).def;
+    let params = Compiled::compile(&def.params_schema).unwrap();
+    let result = Compiled::compile(&def.result_schema).unwrap();
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/pkg/golden");
+    let after = r#"{"after":"root:0/points.zip"}"#;
+    params.evaluate(&fid_canon::parse(after.as_bytes()).unwrap(), &NoHooks).map_err(|f| f.message).unwrap();
+    assert!(params.evaluate(&fid_canon::parse(br#"{"root":"/"}"#).unwrap(), &NoHooks).is_err());
+    let files = list::list_files(&Roots::open(&[golden]).unwrap(), list::ListParams::default()).unwrap();
+    result.evaluate(&fid_canon::parse(&files.to_canonical_bytes()).unwrap(), &NoHooks).map_err(|f| f.message).unwrap();
+}
