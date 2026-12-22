@@ -4,7 +4,8 @@
 //!
 //! What the fenced blocks of a page mean, by their info string:
 //!
-//! - `sh`: one command, for the shell a user has (`sh`, on Windows PowerShell). Or `export NAME=value`; then
+//! - `sh`: one command, for the shell a user has (`sh`, on Windows PowerShell:
+//!   Windows PowerShell 5.1, or with `--shell pwsh` PowerShell 7). Or `export NAME=value`; then
 //!   a `powershell` block with the same variable and value has to follow.
 //! - `text`: the answer to the command before it. Every command needs one. `…` stands for any text within a
 //!   line. `<name>` stands for an ID: the first time it takes the ID that is there, later it has to be the
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-pub const USAGE: &str = "usage: cargo xtask page-run --page <md> --folder <dir> [--settings]";
+pub const USAGE: &str = "usage: cargo xtask page-run --page <md> --folder <dir> [--settings | --shell powershell|pwsh]";
 
 /// Any text within a line, in the answers of a page.
 const ANY: char = '…';
@@ -208,7 +209,7 @@ fn check_answer(page: &str, answer: &str, ids: &mut BTreeMap<String, String>) ->
 }
 
 /// Does the steps of a page as its reader, in `folder`.
-fn run(steps: &[Step], folder: &Path) -> Result<usize, String> {
+fn run(steps: &[Step], folder: &Path, windows_shell: &str) -> Result<usize, String> {
     let mut ids = BTreeMap::from([("folder".to_string(), slashes(folder))]);
     let mut env: Vec<(&str, &str)> = Vec::new();
     for dir in ["projects", "incoming"] {
@@ -232,7 +233,7 @@ fn run(steps: &[Step], folder: &Path) -> Result<usize, String> {
                 let at = |e: String| format!("line {line}: {command}\n{e}");
                 let command = fill(command, &ids).map_err(at)?;
                 let mut shell = if cfg!(windows) {
-                    let mut c = Command::new("powershell");
+                    let mut c = Command::new(windows_shell);
                     c.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(format!("{command}; exit $LASTEXITCODE"));
                     c
                 } else {
@@ -290,9 +291,12 @@ fn write_settings(page: &str, steps: &[Step], folder: &Path) -> Result<PathBuf, 
 
 pub fn cli(args: &[String]) -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (page, folder, settings) = match args.as_slice() {
-        ["--page", page, "--folder", folder] => (*page, Path::new(folder), false),
-        ["--page", page, "--folder", folder, "--settings"] => (*page, Path::new(folder), true),
+    let (page, folder, settings, shell) = match args.as_slice() {
+        ["--page", page, "--folder", folder] => (*page, Path::new(folder), false, "powershell"),
+        ["--page", page, "--folder", folder, "--settings"] => (*page, Path::new(folder), true, ""),
+        ["--page", page, "--folder", folder, "--shell", shell @ ("powershell" | "pwsh")] if cfg!(windows) => {
+            (*page, Path::new(folder), false, *shell)
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -313,7 +317,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     let done = if settings {
         write_settings(&text, &steps, folder).map(|p| format!("wrote {}", p.display()))
     } else {
-        run(&steps, folder).map(|n| format!("{page}: {n} commands answer as the page says"))
+        run(&steps, folder, shell).map(|n| format!("{page}: {n} commands answer as the page says"))
     };
     match done {
         Ok(what) => {
