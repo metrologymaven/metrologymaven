@@ -282,6 +282,15 @@ pub(super) fn unit_in(row: &Row) -> Option<String> {
     unit_above(std::slice::from_ref(row))
 }
 
+/// The lengths that a text names in words or by their sign. `in` alone is a word of English and German.
+pub(super) fn lengths_in(text: &str) -> Vec<String> {
+    const LENGTHS: &str = "mm|cm|inch|inches|zoll|millimeter|millimeters|millimetre|millimetres|micron|\
+                           microns|\u{b5}m|\u{3bc}m|um|mil|mils";
+    let lower = text.to_lowercase();
+    let words = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| is_one_of(w, LENGTHS));
+    words.map(str::to_owned).collect()
+}
+
 /// Whether two units are the same, however they are written.
 pub(super) fn same_unit(a: &str, b: &str) -> bool {
     canonical(a) == canonical(b)
@@ -323,7 +332,7 @@ pub(crate) fn is_angle(characteristic: &str) -> bool {
     let name = characteristic.to_lowercase();
     let words: Vec<&str> = name.split(|c: char| !c.is_alphabetic()).filter(|w| !w.is_empty()).collect();
     // The axes A, B and C of a machine or a frame turn.
-    let is_axis = |w: &str| w.ends_with("achse") || is_one_of(w, "axis|axe|eje|asse|rotation");
+    let is_axis = |w: &str| w.ends_with("achse") || is_one_of(w, "axis|axe|eje|asse");
     let turns = |w: &[&str]| {
         matches!(w, [axis, "a" | "b" | "c"] if is_axis(axis)) || matches!(w, ["a" | "b" | "c", axis] if is_axis(axis))
     };
@@ -331,7 +340,7 @@ pub(crate) fn is_angle(characteristic: &str) -> bool {
         w.contains("winkel")
             || is_one_of(
                 w,
-                "ang|angle|angles|angular|angularity|neigung|tilt|taper|inclination|\u{e1}ngulo|angulo|angolo|degree|degrees|grad",
+                "axisa|axisb|axisc|rotation|cone|ang|angle|angles|angular|angularity|neigung|tilt|taper|inclination|\u{e1}ngulo|angulo|angolo|degree|degrees|grad",
             )
     };
     words.iter().any(by_name) || words.windows(2).any(turns)
@@ -607,6 +616,13 @@ pub(super) fn recognise(
     let mut unit: Option<(String, String)> = None;
     let of_headings = columns.iter().filter(|(f, _)| numeric.contains(f));
     let of_headings = of_headings.filter_map(|(_, h)| Some((h.unit.clone()?, format!("\"{}\"", h.text))));
+    let named: Vec<(usize, String)> =
+        rows.iter().take(before).filter_map(|r| Some((r.line, unit_above(std::slice::from_ref(r))?))).collect();
+    if let [(first, unit), more @ ..] = named.as_slice() {
+        if let Some((line, other)) = more.iter().find(|(_, other)| !same_unit(unit, other)) {
+            return Err(refused(format!("line {first} names the unit {unit} and line {line} the unit {other}")));
+        }
+    }
     let above = unit_above(rows.get(..before).unwrap_or_default()).map(|u| (u, "the lines above the table".to_owned()));
     for (found, place) in of_headings.chain(above) {
         if let Some((known, first)) = &unit {

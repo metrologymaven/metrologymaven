@@ -274,6 +274,8 @@ pub struct SourceRow {
     pub unit: Option<String>,
     /// The unit is not that of the source: it states none, and the caller of the import gave this one.
     pub unit_given: bool,
+    /// The source says that it is an angle, so that a unit of length for the rest is not its own.
+    pub angle: bool,
     /// The status as the importer classified it.
     pub status: SourceStatus,
     /// The status text as the source wrote it.

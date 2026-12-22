@@ -177,6 +177,12 @@ fn result_name(r: &crate::trans::model::TranscribedResult) -> String {
     name
 }
 impl Input<'_> {
+    /// The unit that a row without one gets from the caller. A length is none for an angle.
+    pub(crate) fn unit_for(&self, row: &SourceRow) -> Option<&str> {
+        let named = [&row.characteristic, &row.measurand].into_iter().flatten();
+        let angle = row.angle || named.into_iter().any(|name| crate::csv::headings::is_angle(name));
+        self.unit.filter(|_| !angle)
+    }
     /// The rows with their units, how many got the caller's, and what to warn about
     /// (REQ-IO.RES.TRANS.MODEL-008 to 011). `place` says where the file could have stated a unit.
     fn units(&self, rows: &[SourceRow], place: &UnitPlace) -> Result<(Vec<SourceRow>, Option<usize>, Vec<Warning>)> {
@@ -188,9 +194,8 @@ impl Input<'_> {
             if row.unit.is_none() {
                 without += 1;
                 // A length for the rows without a unit is not one for an angle among them.
-                let named = [&row.characteristic, &row.measurand].into_iter().flatten();
-                let angle = named.into_iter().any(|name| crate::csv::headings::is_angle(name));
-                let unit = self.unit.filter(|_| !angle);
+                let unit = self.unit_for(row);
+                let angle = unit.is_none();
                 row.unit = unit.map(str::to_owned);
                 row.unit_given = unit.is_some();
                 angles += usize::from(angle && self.unit.is_some());
@@ -388,7 +393,7 @@ impl import::Reader for Reader<'_> {
                     CValue::Obj(form)
                 }
                 // Nothing is stored then.
-                How::Show(_) => CValue::Obj(form),
+                How::Show(_) | How::Planned(_) => CValue::Obj(form),
             };
             o.insert("map".into(), map);
             o.insert("skip_bad_rows".into(), CValue::Bool(skip));

@@ -509,3 +509,56 @@ fn a_later_table_keeps_its_warnings() {
     let said = format!("{:?}", at(&list(&seen, &["readings"])[0], &["warnings"]));
     assert!(said.contains("b.csv: ") && said.contains("Inspector: Ada"), "{said}");
 }
+
+/// The same with the columns of an earlier import, which the tables alone would not give.
+#[test]
+fn an_earlier_reading_lets_no_other_table_in() {
+    let h = History::new("history-earlier");
+    let command = "stats.import_history@1";
+    let own = [("source_software", s("CMM")), ("create_missing", Bool(true))];
+    let head = "Feature;Actual [mm];Low;High\n";
+    h.write("../first.csv", &format!("{head}Bore;10.02;9.95;10.05\n"));
+    let first = [&own[..], &[("source", s("root:src/first.csv"))]].concat();
+    let seen = h.0.ok("import.results_csv@1", &first);
+    let reading = text_at(&seen, &["metadata", "reading", "text"]).unwrap();
+    let reading = reading.replace("actual=2", "lower=3,upper=4,actual=2");
+    h.0.ok("import.results_csv@1", &[&first[..], &[("reading", Str(reading))]].concat());
+
+    h.write("a.csv", &format!("{head}Bore;10.01;9.95;10.05\n"));
+    h.write("b.csv", &format!("{head}Bore;10.03;-0.05;0.05\n"));
+    let folder = [("folder", s("root:src/history")), own[0].clone(), ("skip_faulty", Bool(true))];
+    let seen = h.0.ok(command, &folder);
+    assert_eq!(files(&seen, "faulty"), ["b.csv"]);
+    let readings = list(&seen, &["readings"]).iter().map(|k| at(k, &["reading"]).clone()).collect();
+    let done = h.0.ok(command, &[&folder[..], &[("reading", CValue::Arr(readings))]].concat());
+    assert_eq!((files(&done, "imported"), files(&done, "faulty")), (vec!["a.csv".into()], vec!["b.csv".into()]));
+}
+
+/// The decimal mark of a later file is named, and a workbook with other numbers is read as it was shown.
+#[test]
+fn a_later_table_shows_its_decimal_mark() {
+    let h = History::new("history-mark");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    h.write("a.csv", "Feature;Actual [mm]\nA;10\n");
+    h.write("b.csv", "Feature;Actual [mm]\nB;1,234\n");
+    let seen = h.0.ok("stats.import_history@1", &folder);
+    let kinds = list(&seen, &["readings"]);
+    let said = format!("{:?}", at(&kinds[0], &["warnings"]));
+    assert!(kinds.len() == 1 && said.contains("b.csv: ") && said.contains("not a number of thousands"), "{said}");
+}
+
+/// Without `file=` a reading is for every table with its headings, also for one that says too little alone.
+#[test]
+fn a_reading_without_a_file_needs_no_recognition() {
+    let h = History::new("history-by-hand");
+    let source = [("source", s("root:src/t.csv")), ("source_software", s("CMM")), ("create_missing", Bool(true))];
+    h.write("../t.csv", "Feature;Value;Reading\nA;1.5;2.5\n");
+    h.write("a.csv", "Feature;Value;Reading\nA;1.5;2.5\n");
+    let why = h.0.refused("import.results_csv@1", &source);
+    assert!(why.contains("headings_unclear"), "{why}");
+    let mark = fid_io_res::csv::reading::headings_of(&["Feature", "Value", "Reading"]);
+    let reading = format!("headings={mark},separator=semicolon,decimal=point,characteristic=1,actual=2,all=mm");
+    let folder = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let all = [&folder[..], &[("reading", CValue::Arr(vec![Str(reading)]))]].concat();
+    assert_eq!(files(&h.0.ok("stats.import_history@1", &all), "imported"), ["a.csv"]);
+}

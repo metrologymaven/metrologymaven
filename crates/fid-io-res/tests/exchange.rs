@@ -972,3 +972,45 @@ fn cells_of_a_workbook_that_are_no_numbers() {
     let e = csv::read(&data("csv/in/two_sheets.xlsx"), csv::How::Reading(&a), Some("B"), false, &req).unwrap_err();
     assert_eq!(e.code, "reading_of_another_file");
 }
+
+/// What the second review found: what is shown with a unit is stored with it, and no unit goes unseen.
+#[test]
+fn a_unit_is_shown_as_it_is_stored() {
+    let req = Input { unit: Some("mm"), software: Some("S"), ..input() };
+    let batch =
+        csv::import(b"Feature;Actual\nBore;10.01\nAxis A;45\nRotation Z;30\n", None, None, false, &req).unwrap();
+    let rows = batch.shown.unwrap().rows;
+    assert!(rows[0].contains("10.01 mm") && rows[1].contains("45 without a unit"), "{rows:?}");
+    assert!(rows[2].contains("30 without a unit"), "{rows:?}");
+    // The axis in a column of its own.
+    let batch = csv::import(b"Feature;Axis;Actual\nCIR1;X;1\nCIR1;A;45\n", None, None, false, &req).unwrap();
+    let units: Vec<_> = batch.transcription.results().iter().map(|r| r.unit().map(|u| u.escaped())).collect();
+    assert_eq!(units, [Some("mm".to_owned()), None]);
+
+    let table = |line: &str| format!("Units: mm\nFeature;Actual\nA;1.5\n{line}\nD;0.4\n");
+    for line in ["Units: inches (all)", "Note: next block in inch", "Units;inch", "Note: mm above, inch below"] {
+        for skip in [false, true] {
+            let e = csv::import(table(line).as_bytes(), None, None, skip, &shop()).unwrap_err();
+            assert!(e.code == "headings_unclear" && e.at == "4" && e.column.contains("inch"), "{line}: {e:?}");
+        }
+    }
+    csv::import(table("Note: all in mm").as_bytes(), None, None, false, &shop()).unwrap();
+    let e = by_headings("Units: inch\nUnits: mm\nFeature;Actual\nA;1.5\n").unwrap_err();
+    assert!(e.contains("line 1 names the unit inch and line 2 the unit mm"), "{e}");
+}
+
+/// Limits that the earlier import did not read are named.
+#[test]
+fn limits_left_out_before_are_named() {
+    let read =
+        |text: &str, earlier: &[_]| csv::read(text.as_bytes(), csv::How::Show(earlier), None, false, &shop()).unwrap();
+    let head = "Feature;LSL;USL;Actual\n";
+    let first = read(&format!("{head}Bore;-0.05;0.05;10.01\n"), &[]).shown.unwrap().reading;
+    let next = read(&format!("{head}Bore;9.95;10.05;10.08\n"), &[first]);
+    let said = format!("{:?}", next.warnings);
+    assert!(said.contains("limits_not_read") && said.contains("column 2 and 3"), "{said}");
+}
+
+fn shop() -> Input<'static> {
+    Input { software: Some("S"), ..input() }
+}

@@ -70,8 +70,17 @@ pub fn file_mark(bytes: &[u8], sheet: Option<&str>) -> String {
 
 /// What `headings=` says of a row.
 pub(super) fn headings_mark(row: &Row) -> String {
+    marked(row.cells.iter().map(|(i, cell)| (*i, cell.as_str())))
+}
+
+/// The same of headings that stand side by side from the first column on.
+pub fn headings_of(headings: &[&str]) -> String {
+    marked(headings.iter().copied().enumerate())
+}
+
+fn marked<'a>(cells: impl Iterator<Item = (usize, &'a str)>) -> String {
     let mut text = String::new();
-    for (i, cell) in row.cells.iter().filter(|(_, c)| !c.trim().is_empty()) {
+    for (i, cell) in cells.filter(|(_, c)| !c.trim().is_empty()) {
         text.push_str(&format!("{i}\u{1f}{}\u{1e}", cell.trim().to_lowercase()));
     }
     short(text.as_bytes())

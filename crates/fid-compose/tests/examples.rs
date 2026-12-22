@@ -155,6 +155,15 @@ impl Run {
         self.pc.fid(&path.into_iter().chain(flags.iter().map(String::as_str)).collect::<Vec<_>>())
     }
 
+    /// The example of a table shows how it is read. What it gives as the next command stores it.
+    fn table(&mut self) {
+        let shown = self.example("import.results_csv");
+        let reading = text_at(&shown, &["metadata", "reading", "text"]).unwrap();
+        assert!(text_at(&shown, &["next"]).unwrap().contains(&reading), "{shown:?}");
+        let line = "import results-csv --source root:in/parts.csv --source-software CMM --create-missing --reading";
+        self.pc.fid(&line.split(' ').chain([reading.as_str()]).collect::<Vec<_>>());
+    }
+
     /// The same call as a trial, said in its parameters: it can work or be refused, and writes nothing.
     fn try_out(&self, path: &[&str], example: &BTreeMap<String, CValue>) {
         let state = || {
@@ -183,7 +192,7 @@ fn one_part_as_dfq(r: &mut Run) {
     let parts = std::fs::read_to_string(fifty.base.join("in/parts.csv")).unwrap();
     r.pc.write("parts.csv", &parts.lines().take(3).map(|l| format!("{l}\n")).collect::<String>());
     r.file(fifty.base.join("in/map.json"), "map.json");
-    r.example("import.results_csv");
+    r.table();
     r.example("export.results_aqdef");
     r.example("export.results_piweb");
     let one = std::mem::replace(&mut r.pc, fifty);
@@ -203,7 +212,7 @@ fn the_examples_for_results_and_statistics_run() {
     for name in ["parts.csv", "map.json"] {
         r.file(fixture("stats/fifty_parts").join(name), name);
     }
-    r.example("import.results_csv");
+    r.table();
 
     let set = r.example("stats.save_dataset");
     r.is("DATASET_ID", &set, &["id"]);

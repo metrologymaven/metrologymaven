@@ -19,9 +19,9 @@ fid import results-csv --source root:in/parts.csv --source-software PC-DMIS --cr
 ```
 
 - Each column is a number, counted from 1: `id`, `characteristic`, `feature`, `part`, `nominal`, `lower`, `upper`, `actual`, `unit`, `status`, `time` and `software`. Change a number, or take a column out.
-- `all` is the unit of the rows that state none. An angle does not get it: write its unit into a column.
-- `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings.
-- The next table with the same headings is offered with the columns of the reading that you stored. Its unit, its decimal mark and its limits are judged by the new table.
+- `all` is the unit of the rows that state none. An angle does not get it. A result counts as an angle if its name says so, as `Angle 1`, `Winkel` or `Axis A` do. If there are others, give the table a column with the units.
+- `file` and `headings` tie the reading to this file, and to its sheet if it is a workbook. If one byte of it changes, the import refuses the reading. Without `file=…,` the reading holds for every table with the same headings, and nothing is compared any more.
+- The next table with the same headings is offered with the columns of the reading that you stored. Its unit and its decimal mark are judged by the new table, and so is whether its limits are limits. If the earlier reading has no limits and the new table has some, the answer names their columns: put them into the reading.
 
 ## From the table to a PDF
 
@@ -72,8 +72,8 @@ A table needs the characteristic and the measured value. Several parts need a co
 
 - A cell of a column of numbers that the workbook keeps as a date. A spreadsheet turns a typed `10.01` into 10 January. Format the column as text or as numbers and type the value again.
 - A row with a cell to the right of the last heading. In a table with commas between the columns an empty one counts too.
-- A line in the table that names another unit than the one above it.
-- Numbers with a decimal point and numbers with a decimal comma in one table.
+- A line between the results that names another unit than the headings or the lines above them, or two different units above the headings.
+- Numbers with a decimal point and numbers with a decimal comma in one table that has no map.
 - `TRUE`, `FALSE` or an error of the workbook, such as `#N/A`, in a column that is read.
 - A lower limit that is above the upper one.
 - A text such as `1,234` in a column whose other cells are numbers.
