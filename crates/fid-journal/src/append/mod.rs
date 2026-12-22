@@ -187,6 +187,8 @@ pub enum JournalError {
     /// [`Journal::on_store`]: the lent store is not opened for writing, or no longer holds
     /// its project write lock.
     ReadOnly(String),
+    /// The store of the project does not open; `code` is the store's.
+    NotOpened { code: &'static str, detail: String },
 }
 
 impl JournalError {
@@ -203,6 +205,7 @@ impl JournalError {
             JournalError::InputLimit(_) => "input_limit",
             JournalError::EmptyStream(_) => "empty_stream",
             JournalError::ReadOnly(_) => "read_only",
+            JournalError::NotOpened { code, .. } => code,
         }
     }
 }
@@ -227,6 +230,7 @@ impl fmt::Display for JournalError {
             JournalError::InputLimit(m) => write!(f, "input_limit: {m}"),
             JournalError::EmptyStream(s) => write!(f, "empty_stream: stream {s:?} has no entries"),
             JournalError::ReadOnly(m) => write!(f, "read_only: {m}"),
+            JournalError::NotOpened { detail, .. } => f.write_str(detail),
         }
     }
 }
@@ -647,7 +651,8 @@ impl Journal {
         clock: Arc<dyn Clock>,
     ) -> Result<Journal, JournalError> {
         check_stream_name(stream)?;
-        let store = Store::open_locked(location, lock).map_err(|e| failed("open project", e))?;
+        let store = Store::open_locked(location, lock)
+            .map_err(|e| JournalError::NotOpened { code: e.code(), detail: e.to_string() })?;
         check_chain(&store, stream)?;
         Ok(Journal {
             stream: stream.to_string(),

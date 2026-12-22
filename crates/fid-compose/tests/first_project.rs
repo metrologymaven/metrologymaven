@@ -526,6 +526,11 @@ fn the_first_look_at_the_results() {
     keep("a file of somebody else in an unfinished store");
     std::fs::remove_dir_all(folder).unwrap();
     pc.done(Some("root:work/p"), &query);
+    let bytes = std::fs::read(&db).unwrap();
+    std::fs::write(&db, &bytes[..bytes.len() - 1]).unwrap();
+    keep("a store without its last byte");
+    std::fs::write(&db, &bytes).unwrap();
+    pc.done(Some("root:work/p"), &query);
     std::fs::remove_dir_all(folder.join("blobs")).unwrap();
     keep("a store without its objects");
     std::fs::remove_dir_all(folder).unwrap();

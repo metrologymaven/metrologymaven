@@ -76,7 +76,9 @@ use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FIL
 use crate::Locked;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
+use std::collections::BTreeSet;
 use std::fmt;
+use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -440,55 +442,103 @@ fn check_untouched(
         let file = std::fs::symlink_metadata(&path).ok()?;
         Some((file.len(), file.modified().ok()?))
     };
-    let len = std::fs::symlink_metadata(&path).map_err(StoreError::Io)?.len();
-    let (false, Some(before)) = (loc.created(), state()) else { return Ok(Content::WithLog(len)) };
-    let Some(conn) = connect_immutable(&path)? else { return Ok(Content::WithLog(len)) };
+    let (false, Some(before)) = (loc.created(), state()) else { return Ok(Content::WithLog(path)) };
+    let Some(conn) = connect_immutable(&path)? else { return Ok(Content::WithLog(path)) };
     let found = checked_version(&conn, plan, Content::Alone(before.0)).and_then(|version| filled(version, loc));
     drop(conn);
     if state() != Some(before) {
-        return Ok(Content::WithLog(len));
+        return Ok(Content::WithLog(path));
     }
     found.map(|_| Content::Checked)
 }
 
 /// What an open still has to check of the content of a database, with the length of its file. SQLite reads
-/// the missing end of a cut page as zeros, and `PRAGMA quick_check` does not compare the indexes with their
-/// tables, so it can miss that.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the missing end of a cut page as zeros, and `PRAGMA quick_check` can miss that; no check of SQLite sees it in
+/// the text of an entry.
+#[derive(Debug, PartialEq, Eq)]
 enum Content {
     /// Nothing: an earlier connection of this open did.
     Checked,
     /// The file is the whole state: no log has content.
     Alone(u64),
-    /// Only the file with its log is.
-    WithLog(u64),
+    /// Only the file at this path with its log is.
+    WithLog(PathBuf),
 }
 
 impl Content {
     fn check(self, conn: &Connection) -> Result<(), SchemaError> {
         let number = |name: &str| conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, u32>(0).map(u64::from));
-        let len = match self {
-            Content::Checked => return Ok(()),
-            Content::Alone(len) | Content::WithLog(len) => len,
-        };
+        if self == Content::Checked {
+            return Ok(());
+        }
         quick_check(conn)?;
-        let page = number("page_size")?;
+        let (page, count) = (number("page_size")?, number("page_count")?);
         match self {
+            Content::Checked => {}
             // SQLite writes the header with the pages, and cuts the file when it has merged a log. The count
             // is that of the header if this can be trusted, else that of the file, rounded up.
-            Content::Alone(_) => {
-                let should = page.saturating_mul(number("page_count")?);
+            Content::Alone(len) => {
+                let should = page.saturating_mul(count);
                 if len != should {
                     let text = format!("the database file has {len} bytes and should have {should}");
                     return Err(SchemaError::SchemaInvalid(text));
                 }
             }
-            // The missing end may be in the log.
-            _ if len.checked_rem(page) != Some(0) => check_content(conn, "integrity_check")?,
-            _ => {}
+            Content::WithLog(path) => {
+                let whole = || -> Result<u64, StoreError> {
+                    Ok(std::fs::symlink_metadata(&path).map_err(StoreError::Io)?.len().checked_div(page).unwrap_or(0))
+                };
+                if whole()? >= count {
+                    return Ok(());
+                }
+                // The log before the file, because a page that another program moves from the one to the other
+                // meanwhile is then seen in one of them.
+                let logged = pages_in_log(&path, page).map_err(StoreError::Io)?;
+                let whole = whole()?;
+                if let Some(lost) = (whole + 1..=count).find(|n| !logged.contains(n)) {
+                    return Err(SchemaError::SchemaInvalid(format!(
+                        "page {lost} of {count} is neither whole in the database file nor in its log"
+                    )));
+                }
+            }
         }
         Ok(())
     }
+}
+
+/// The pages of which the log beside the database at `path` holds a committed version, as SQLite reads it: the
+/// frames that carry the salts of the header, up to the last one that ends a commit.
+fn pages_in_log(path: &Path, page: u64) -> std::io::Result<BTreeSet<u64>> {
+    let mut name = path.as_os_str().to_owned();
+    name.push("-wal");
+    let mut log = match std::fs::File::open(name) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e),
+    };
+    let (mut header, mut frame) = ([0u8; 32], [0u8; 24]);
+    let (mut committed, mut open) = (BTreeSet::new(), Vec::new());
+    let size = frame.len() as u64 + page;
+    let mut at = header.len() as u64;
+    let end = log.metadata()?.len();
+    if end < at {
+        return Ok(committed);
+    }
+    log.read_exact(&mut header)?;
+    let word = |bytes: &[u8], at: usize| bytes.iter().skip(at).take(4).fold(0u64, |n, b| n << 8 | u64::from(*b));
+    while at.saturating_add(size) <= end {
+        log.seek(std::io::SeekFrom::Start(at))?;
+        log.read_exact(&mut frame)?;
+        if frame.get(8..16) != header.get(16..24) {
+            break;
+        }
+        open.push(word(&frame, 0));
+        if word(&frame, 4) != 0 {
+            committed.extend(open.drain(..));
+        }
+        at += size;
+    }
+    Ok(committed)
 }
 
 /// `file:` URI of a canonical absolute path with `mode=ro&immutable=1`. Every byte but
@@ -559,16 +609,12 @@ pub fn check_root_pages(conn: &Connection) -> Result<(), SchemaError> {
 
 /// `PRAGMA quick_check` must answer exactly `ok`.
 pub fn quick_check(conn: &Connection) -> Result<(), SchemaError> {
-    check_content(conn, "quick_check")
-}
-
-fn check_content(conn: &Connection, check: &str) -> Result<(), SchemaError> {
-    let mut st = conn.prepare(&format!("PRAGMA {check}"))?;
+    let mut st = conn.prepare("PRAGMA quick_check")?;
     let rows = st.query_map([], |r| r.get::<_, String>(0))?;
     let answers = rows.collect::<Result<Vec<String>, _>>()?;
     if answers != ["ok"] {
         let first = answers.first().cloned().unwrap_or_default();
-        return Err(SchemaError::SchemaInvalid(format!("{check}: {first}")));
+        return Err(SchemaError::SchemaInvalid(format!("quick_check: {first}")));
     }
     Ok(())
 }
