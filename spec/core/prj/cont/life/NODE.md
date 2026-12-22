@@ -66,6 +66,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
   - a source-side `save_project_as` entry whose output record claims `fid-project-identity/1` (re-identification of the source);
   - a replayed `ProjectSavedAs`;
   - a genesis whose principal differs from its session header's principal;
+  - a source-side save-as whose `head` is neither the entry before it nor the one before its session header on `main` (four cases);
   - an identity effect on a branch other than `main`;
   - an identity entry also carrying a `Request*` event.
   The valid create and save-as journals are read correctly. Given a save-as whose source head moves before the commit, then `conflict/head_moved`, the source journal is unchanged and nothing exists at the target.
@@ -93,7 +94,7 @@ The project as a file-system object, the CORE answer to the incumbents' project 
     - its principal (kind and commitment) equals `S`'s.
   - **Create.** `S` is at sequence 1 (`prev` is the genesis constant) and the genesis is at sequence 2 (REQ-001).
   - **Save-as.** The copy holds the source's entries up to head `H` (the backup snapshot). Then the copy's own session header `S` follows, with `S.prev = H`, and then the copy's genesis `G`, with `G.prev = S`, `source.head = H` and `source.project` the source's identity at `H`. So the copy's own journal starts with `S` and `G`.
-  - **The source's entry of a save-as.** `head` of its record is the head it was decided against: the entry's own `prev`, or, if the entry is the first of its session, the `prev` of the session header on `main` that is written directly before it in the same transaction (D-077). Anything else is refused (`stale_head`). With one program per command a save-as always begins its session.
+  - **The source's entry of a save-as.** `head` of its record is the head it was decided against: the entry's own `prev`, or, if the entry is the first of its session, the `prev` of the session header on `main` that is written directly before it in the same transaction (D-077). The first form is valid also if that `prev` is itself a session header: an earlier program wrote one when it only opened the project, and the save-as was then decided on it. Anything else is refused (`stale_head`). With one program per command a save-as always begins its session.
   - **Identity read.** Walk verified headers (`CORE.JRN.CHAIN.VERIFY`) on branch `main` of stream `record`. The project's identity is its latest valid genesis. Every earlier genesis must be the identity that the next genesis names as `source.project`, with `source.head` equal to the `prev` of that genesis's session header.
   - **Effects.** `ProjectIdentified` belongs to `project.create_project@1`. `ProjectCopiedFrom` (the copy's genesis) and `ProjectSavedAs` (the source-side entry, carrying the `fid-project-saved-as/1` record) belong to `project.save_project_as@1`. All three are reserved in `RESERVED_EFFECTS`. Their bodies repeat the record for state views and the activity log, and the read checks that they equal the committed record but never takes a value from them.
   - **Save-as commit order (REQ-011).** Chosen so that a refusal writes nothing:
