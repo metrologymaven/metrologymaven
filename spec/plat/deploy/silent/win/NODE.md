@@ -75,7 +75,8 @@ Fixture MSIs built in CI from tiny test sources (one shows a dialog, one deletes
 
 ## Open questions
 
-- `FID_APPS` list syntax and exact msiexec switches need checking against ECO.REL.PKG.WIN [unverified].
+- **`FID_APPS` does not fit the packages.** `ECO.REL.PKG.PLAN` makes one `.msi` per program, so the set of apps is the set of `.msi` files an administrator installs, and a property that names apps has nothing to choose from. REQ-003 and AC-1 can be met only if that is said here (then `FID_APPS` goes, and `FID_SHORTCUTS` stays for the `.msi` of an app), or if the plan gets a bundle of all apps. Not decided.
+- `platform/silent-contract.toml` exists with the commands for Windows, their log switch and the four exit codes, and `docs/deploy/silent-install.md` is made from it (`PLAT.DEPLOY.SILENT.UNIX`). `packaging/windows/smoke.ps1` and `upgrade.ps1` already check in CI on Windows Server 2025: a silent install, upgrade and removal for a user and for the machine, exit codes 0 and 1603, no leftovers, and that projects, user settings and `settings.json` of the machine stay. Missing: the test for a window, a log with the version, `INSTALLDIR`, `policy.toml`, the two broken fixtures, and Windows Server 2022.
 
 ## Children
 
