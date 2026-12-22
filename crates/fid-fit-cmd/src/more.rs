@@ -11,7 +11,7 @@
 //! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
 //!
 //! The slot and the rectangle say what stands in [`crate::outline`] besides, the tangential plane and
-//! line what stands in [`crate::tangent`].
+//! line what stands in [`crate::tangent`], and an envelope cylinder, when asked, what stands in [`crate::axis`].
 //!
 //! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
 //! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 
 use fid_bus::error::BusError;
 use fid_canon::CValue;
+use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{
     CommandRow, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, ResidualStats, TWO_PI,
 };
@@ -34,6 +35,7 @@ use fid_fit::{
 };
 use fid_project::TreeError;
 
+use crate::axis::{self, AxisBound};
 use crate::defs::{angle, described, length, object, ratio, saying};
 use crate::outline::{self, Outline};
 use crate::shape::{exactly, number, wrong, Members};
@@ -162,6 +164,7 @@ pub(crate) struct Extra {
     pub trust: Option<MicParams>,
     pub outline: Option<Outline>,
     pub tangent: Option<Tangent>,
+    pub axis: Option<AxisBound>,
 }
 
 pub(crate) fn given(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<f64>, BusError> {
@@ -190,7 +193,7 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
     };
     let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
     let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
-    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent })
+    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent, axis: AxisBound::read(c, o)? })
 }
 
 impl Extra {
@@ -207,6 +210,9 @@ impl Extra {
         if let Some(t) = self.tangent {
             o.insert("tangent".to_string(), t.value());
         }
+        if let Some(a) = self.axis {
+            o.insert("axis_bound".to_string(), a.value());
+        }
     }
 
     pub(crate) fn seed_value(&self) -> CValue {
@@ -221,6 +227,7 @@ pub(crate) struct Found {
     pub flag: bool,
     pub outline: Option<outline::Report>,
     pub tangent: Option<tangent::Touch>,
+    pub axis: Option<AxisSpan>,
 }
 
 impl FitCommand {
@@ -247,22 +254,26 @@ impl FitCommand {
     }
 
     pub(crate) fn run(&self, pts: &PointsView<'_>, params: &FitParams, extra: &Extra) -> Result<Found, FitError> {
+        if let Some(a) = extra.axis {
+            let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
+            return Ok(Found { result, flag: false, outline: None, tangent: None, axis: Some(span) });
+        }
         let (result, flag) = match (self.fit, extra.trust, extra.outline) {
             (Runner::Plain(f), _, _) => f.fit_flagged(pts, params, extra.seed)?,
             (Runner::Trust(f), Some(t), _) => f(t).fit_flagged(pts, params, extra.seed)?,
             (Runner::Trust(_), None, _) => return Err(FitError::InvalidParams { field: "tr_fraction" }),
             (Runner::Outline, _, Some(o)) => {
                 let (result, report) = o.run(pts, params)?;
-                return Ok(Found { result, flag: false, outline: Some(report), tangent: None });
+                return Ok(Found { result, flag: false, outline: Some(report), tangent: None, axis: None });
             }
             (Runner::Tangent, _, _) => {
                 let t = extra.tangent.ok_or(FitError::InvalidParams { field: "variant" })?;
                 let (result, flag, touch) = t.run(pts, params, extra.seed)?;
-                return Ok(Found { result, flag, outline: None, tangent: Some(touch) });
+                return Ok(Found { result, flag, outline: None, tangent: Some(touch), axis: None });
             }
             (Runner::Outline, _, None) => return Err(FitError::InvalidParams { field: "outline" }),
         };
-        Ok(Found { result, flag, outline: None, tangent: None })
+        Ok(Found { result, flag, outline: None, tangent: None, axis: None })
     }
 }
 
@@ -296,6 +307,9 @@ pub(crate) fn members(c: &FitCommand, found: &Found) -> Option<Vec<(&'static str
     }
     if let Some(t) = &found.tangent {
         out.push(("tangent", tangent::member(t)));
+    }
+    if let Some(a) = &found.axis {
+        out.push(("axis_bound", axis::member(a)));
     }
     Some(out)
 }
@@ -450,6 +464,9 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     if c.tangent() {
         out.extend(tangent::params(c.primitive));
     }
+    if axis::has(c) {
+        out.extend(axis::params());
+    }
     out
 }
 
@@ -472,5 +489,6 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     let keys = keys(c);
     let outline = c.outline().then(|| outline::result(c.primitive));
     let tangent = c.tangent().then(|| tangent::result(c.primitive));
-    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).collect()
+    let axis = axis::has(c).then(axis::result);
+    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).chain(axis).collect()
 }

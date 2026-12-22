@@ -209,7 +209,7 @@ impl Rejection {
             let words = warning(&name_at(c), r);
             r.insert("warning".to_string(), words);
         }
-        let found = Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None };
+        let found = Found { result: o.fit, flag: o.local_optimum_only, outline: None, tangent: None, axis: None };
         Ok(Some((found, rejection)))
     }
 }

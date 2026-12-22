@@ -2,14 +2,17 @@
 //! registry says of them. On a project they run in `fid-compose/tests/fit_more.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_fit::axis_span::{mcc_axis_span, mic_axis_span};
 use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView, Primitive};
-use fid_fit::mic_cyl::{MicCylinderFit, MicParams};
-use fid_fit_cmd::more::MORE;
+use fid_fit::mcc_cyl::fit_mcc_cylinder;
+use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinderFit, MicParams};
+use fid_fit_cmd::more::{DEFAULT_BOUNDARY_TOL, MORE};
 use fid_fit_cmd::{command_defs, commands, run_fit, value_of, FitCommand, FEATURE_FITTED};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_VALUE_KIND};
 use fid_project::{
@@ -551,4 +554,81 @@ fn a_keyhole_is_proven_near_the_start_only() {
     let (_, v) = value_of(&body).unwrap();
     assert!((number(v, &["feature", "r"]) - 0.008).abs() < 1e-12);
     assert_eq!(at(v, &["optimum"]), s("proven to be the best one within the searched region"));
+}
+
+/// REQ-KRN.ENV.MIC.CYL-006 and REQ-KRN.ENV.MCC.CYL-006 in the commands: the numbers of the kernel, only
+/// when asked for, and no value that says something else.
+#[test]
+fn how_far_the_axis_can_be() {
+    let points = near(Primitive::Cylinder);
+    let st = state(&points);
+    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let zone = [[0.0, 0.0, 0.05], [0.0, 0.0, 0.1]];
+    let list = CValue::Arr(zone.iter().map(|p| CValue::Arr(p.iter().map(|x| n(*x)).collect())).collect());
+    for method in [Method::MaximumInscribed, Method::MinimumCircumscribed] {
+        let c = command(method, Primitive::Cylinder);
+        let plain = fit(c, &st, &required(c)).unwrap();
+        let (_, plain) = value_of(&plain).unwrap();
+        assert!(!matches!(plain, CValue::Obj(o) if o.contains_key("axis_bound")));
+        let ask = |more: &[(&'static str, CValue)]| fit(c, &st, &[required(c), more.to_vec()].concat());
+        let body = ask(&[("axis_bound", CValue::Bool(true))]).unwrap();
+        let (_, v) = value_of(&body).unwrap();
+        assert_eq!(at(v, &["output_digest"]), at(plain, &["output_digest"]));
+        assert_eq!(at(v, &["axis_bound", "projected_shift"]), CValue::Null);
+        assert_eq!(at(v, &["axis_bound", "reason"]), CValue::Null);
+
+        let params = FitParams::new(method);
+        let span = if method == Method::MaximumInscribed {
+            let t = MicParams::new(number(v, &["params", "trust_region", "tr_fraction"]), DEFAULT_BOUNDARY_TOL);
+            let m = fit_mic_cylinder(&pts, &params, &t, Some(7)).unwrap();
+            mic_axis_span(&pts, &params, &m, Some(zone)).unwrap()
+        } else {
+            let m = fit_mcc_cylinder(&pts, &params, Some(7)).unwrap();
+            mcc_axis_span(&pts, &params, &m, Some(zone)).unwrap()
+        };
+        let b = span.bound().unwrap();
+        let body = ask(&[("projected_zone", list.clone())]).unwrap();
+        let (_, v) = value_of(&body).unwrap();
+        for (key, x) in [("shift", b.shift_m), ("tilt", b.tilt_rad), ("projected_shift", b.projected_shift_m.unwrap())]
+        {
+            assert_eq!(number(v, &["axis_bound", key]), x, "{key}");
+        }
+        assert!(b.projected_shift_m.unwrap() > 0.0 && b.shift_m > 0.0);
+
+        // A number without a proof, a proof without a number, and a bound that was not asked for.
+        let forge = |change: &dyn Fn(&mut BTreeMap<String, CValue>)| {
+            let CValue::Obj(mut value) = v.clone() else { panic!() };
+            change(&mut value);
+            let CValue::Obj(mut b) = body.clone() else { panic!() };
+            b.insert("digest".to_string(), s(&digest(&CValue::Obj(value.clone()))));
+            b.insert("value".to_string(), CValue::Obj(value));
+            value_of(&CValue::Obj(b)).map(|_| ())
+        };
+        assert!(forge(&|_| {}).is_ok());
+        for (key, x) in [
+            ("reason", s("other_direction")),
+            ("reason", s("late")),
+            ("shift", CValue::Null),
+            ("shift", n(-1.0)),
+            ("projected_shift", CValue::Null),
+            ("resolved", n(1.0)),
+        ] {
+            let e = forge(&|v| {
+                if let Some(CValue::Obj(b)) = v.get_mut("axis_bound") {
+                    b.insert(key.to_string(), x.clone());
+                }
+            });
+            assert!(e.is_err(), "{key}");
+        }
+        assert!(forge(&|v| {
+            v.remove("axis_bound");
+        })
+        .is_err());
+
+        let both = [("axis_bound", CValue::Bool(false)), ("projected_zone", list.clone())];
+        assert!(ask(&both).unwrap_err().detail().as_untrusted_str().contains("projected_zone needs axis_bound"));
+        let short = [("projected_zone", CValue::Arr(vec![n(1.0)]))];
+        assert!(ask(&short).unwrap_err().detail().as_untrusted_str().contains("two points"));
+    }
 }

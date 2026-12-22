@@ -389,6 +389,37 @@ fn a_ring_gauge_on_a_shaft() {
     assert_eq!(journal_headers(&dir).len(), before);
 }
 
+/// REQ-KRN.ENV.MIC.CYL-006 and REQ-KRN.ENV.MCC.CYL-006 on a project: the bound on the axis is stored with the
+/// fit and shown, and only when it was asked for.
+#[test]
+fn how_far_the_axis_can_be() {
+    let base = temp_dir("fit-axis-bound");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let id = given(&mut t, "part", &part("cylinder"));
+    let zone = ("projected_zone", CValue::Arr(vec![nums(&[0.0, 0.0, 0.0]), nums(&[0.0, 0.0, 0.1])]));
+    let trust = ("tr_fraction", CValue::Num(0.2));
+    for (command, base) in [("mi_cylinder", vec![trust]), ("mc_cylinder", vec![])] {
+        let plain = fitted(fit(&mut t, command, &id, &base));
+        assert!(matches!(&plain, CValue::Obj(o) if !o.contains_key("axis_bound")));
+        for more in [("axis_bound", CValue::Bool(true)), zone.clone()] {
+            let projected = more.0 == "projected_zone";
+            let more = [&base[..], &[more]].concat();
+            let result = fitted(fit(&mut t, command, &id, &more));
+            assert_eq!(member(&result, &["output_digest"]), member(&plain, &["output_digest"]));
+            assert_eq!(member(&result, &["axis_bound", "reason"]), CValue::Null, "{command}");
+            assert!(numbers(&member(&result, &["axis_bound", "shift"]))[0] > 0.0);
+            let there = member(&result, &["axis_bound", "projected_shift"]) != CValue::Null;
+            assert_eq!(there, projected);
+        }
+        let before = journal_headers(&dir).len();
+        let bad = [&base[..], &[("axis_bound", CValue::Bool(false)), zone.clone()]].concat();
+        let (code, shown) = refused(fit(&mut t, command, &id, &bad));
+        assert!(code == ErrorCode::ValidationError && shown.contains("projected_zone needs axis_bound"), "{shown}");
+        assert_eq!(journal_headers(&dir).len(), before);
+    }
+}
+
 /// The smallest circle around a square, as typed: half the diagonal.
 #[test]
 fn a_smallest_circle_as_typed() {

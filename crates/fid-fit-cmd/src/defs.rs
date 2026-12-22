@@ -258,7 +258,8 @@ fn result_schema(c: &FitCommand) -> CValue {
         members.push(("off_plane", saying(object(&["max", "min"], off), d)));
     }
     members.extend(more::result(c));
-    let required: Vec<&str> = members.iter().map(|(k, _)| *k).collect();
+    // Only when asked for.
+    let required: Vec<&str> = members.iter().map(|(k, _)| *k).filter(|k| *k != "axis_bound").collect();
     object(&required, members)
 }
 

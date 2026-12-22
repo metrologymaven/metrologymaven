@@ -40,6 +40,7 @@
 //! The stage is not in the value: the slot of the element has it, and the same fit gives the same
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
+mod axis;
 pub mod defs;
 pub mod more;
 mod outline;
@@ -446,6 +447,10 @@ fn run_with(
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
     let (found, rejected) = match rejection {
         None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        // Under a policy the points of the last round decide, and the bound is not wired to them.
+        Some(_) if extra.axis.is_some() => {
+            return Err(schema("axis_bound and projected_zone are not for a fit with an outlier policy"))
+        }
         Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
             Some((found, v)) => (found, Some(v)),
             None => return Ok(None),
@@ -514,7 +519,9 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in ["certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"] {
+    for k in
+        ["axis_bound", "certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"]
+    {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }

@@ -225,8 +225,8 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         keys.extend(["frame", "off_plane"]);
     }
     keys.extend(more::keys(command));
-    // The two came later than the first values.
-    for key in ["optimum", "rejection"] {
+    // These came later than the first values, or are there only when asked for.
+    for key in ["axis_bound", "optimum", "rejection"] {
         if all.contains_key(key) {
             keys.push(key);
         }
@@ -259,7 +259,11 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.tangent() {
         keys.push("tangent");
     }
+    if o.contains_key("axis_bound") {
+        keys.push("axis_bound");
+    }
     let params = exactly(o.get("params"), "params", &keys)?;
+    crate::axis::check(command, o, params)?;
     if command.trust() {
         more::check_trust(params)?;
     }
