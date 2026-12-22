@@ -53,35 +53,43 @@ fn both(
     same && replay_one(register, &RegisterEnv { sheets: sources.sheets, chars: &chars }, whole)
 }
 
+/// Replays the event (canonical bytes) that follows those of `gdt` and `register`. `sources.sheets` are
+/// the sheets as they were when it was made: a sheet can get another size once its balloons are gone.
+/// After an outcome that is not `IDENTICAL` the states are of no use.
+pub fn replay_next(
+    gdt: &mut GdtState,
+    register: &mut BalloonRegister,
+    recorded: &[u8],
+    sources: ReplaySources<'_>,
+) -> ReplayOutcome {
+    let value = fid_canon::parse_with_limits(recorded, MAX_EVENT_BYTES, fid_canon::MAX_DEPTH).ok();
+    let Some(Ok(event)) = value.as_ref().map(BalloonEvent::from_value) else {
+        return step(gdt, recorded, sources.content, sources.vocabs);
+    };
+    let canonical = fid_canon::to_canonical_bytes(&event.to_value()).is_ok_and(|b| b == *recorded);
+    let same = match &event {
+        _ if !canonical => false,
+        BalloonEvent::AddChar(ev) => both(gdt, register, sources, ev, &event),
+        _ => {
+            // These events do not say who acted. An agent sees every characteristic.
+            let chars = CharsOn(gdt, Branch::Agent);
+            replay_one(register, &RegisterEnv { sheets: sources.sheets, chars: &chars }, &event)
+        }
+    };
+    if !same {
+        return ReplayOutcome::Divergent;
+    }
+    register.push_event(event);
+    ReplayOutcome::Identical
+}
+
 /// Replays `events` (canonical bytes) from the GDT state `start` and an empty balloon register.
 pub fn replay(start: &GdtState, events: &[Vec<u8>], sources: ReplaySources<'_>) -> CharBalloonReplay {
     let mut gdt = start.clone();
     let mut register = BalloonRegister::new();
     let mut steps = Vec::with_capacity(events.len());
     for recorded in events {
-        let value = fid_canon::parse_with_limits(recorded, MAX_EVENT_BYTES, fid_canon::MAX_DEPTH).ok();
-        let outcome = match value.as_ref().map(BalloonEvent::from_value) {
-            Some(Ok(event)) => {
-                let canonical = fid_canon::to_canonical_bytes(&event.to_value()).is_ok_and(|b| b == *recorded);
-                let same = match &event {
-                    _ if !canonical => false,
-                    BalloonEvent::AddChar(ev) => both(&mut gdt, &mut register, sources, ev, &event),
-                    _ => {
-                        // These events do not say who acted. An agent sees every characteristic.
-                        let chars = CharsOn(&gdt, Branch::Agent);
-                        let env = RegisterEnv { sheets: sources.sheets, chars: &chars };
-                        replay_one(&mut register, &env, &event)
-                    }
-                };
-                if same {
-                    register.push_event(event);
-                    ReplayOutcome::Identical
-                } else {
-                    ReplayOutcome::Divergent
-                }
-            }
-            _ => step(&mut gdt, recorded, sources.content, sources.vocabs),
-        };
+        let outcome = replay_next(&mut gdt, &mut register, recorded, sources);
         steps.push(outcome);
         if outcome != ReplayOutcome::Identical {
             break;

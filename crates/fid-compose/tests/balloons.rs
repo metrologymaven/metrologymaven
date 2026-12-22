@@ -188,6 +188,41 @@ fn a_scan_gets_its_size() {
     assert_eq!(at(&sized, &["status"]), &s("ready"));
 }
 
+/// A balloon that was removed before its sheet got another size was still valid when it was made.
+#[test]
+fn a_sheet_can_get_another_size_when_its_balloons_are_gone() {
+    let p = Part::new("balloons-resize");
+    let (rev, sheets) = p.import("carry_two_revs/scan_nodpi.tif", "S");
+    let size = |width: &str| {
+        let size = parse(&format!(r#"{{"kind":"width","cmm":"{width}"}}"#));
+        p.lab.ok("report.set_size_drawing_balloon@1", &[("sheet", s(&sheets[0])), ("size", size)])
+    };
+    size("42000");
+    let mut far = p.callout(&rev, &sheets[0], 40000);
+    far.retain(|(k, _)| !matches!(*k, "anchor" | "label"));
+    far.extend([("anchor", point(40000, 100)), ("label", point(40100, 200))]);
+    let made = p.lab.ok("report.add_char_balloon@1", &far);
+    // It is in the working project, whoever asked for it.
+    assert_eq!(at(&made, &["branch"]), &s("working"));
+    p.lab.ok("report.remove_balloon@1", &[("balloon", s(&text_at(&made, &["balloon", "id"]).unwrap()))]);
+    size("21000");
+    assert!(p.numbers(&rev).is_empty());
+    let why = p.lab.refused("report.add_char_balloon@1", &far);
+    assert!(why.contains("report.balloon_off_sheet"), "{why}");
+    p.lab.ok("report.add_char_balloon@1", &p.callout(&rev, &sheets[0], 10));
+    assert_eq!(p.numbers(&rev), ["1"]);
+}
+
+/// A drawing that cannot be kept is refused before it is read.
+#[test]
+fn a_drawing_that_is_too_large_is_refused_at_once() {
+    let p = Part::new("balloons-large");
+    let params = p.drawing("carry_two_revs/rev_b.pdf", "B");
+    fs::write(p.lab.0.join("in/drawing.pdf"), vec![b' '; 6_000_001]).unwrap();
+    let why = p.lab.refused("report.add_drawing_balloon@1", &params);
+    assert!(why.contains("more than 6 MB"), "{why}");
+}
+
 /// The proposals for a drawing can be taken as they are, and the drawing leaves with its balloons.
 #[test]
 fn proposals_become_balloons_and_a_pack() {

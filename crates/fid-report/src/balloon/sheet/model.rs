@@ -256,6 +256,35 @@ impl DrawingSheet {
             ("width_cmm", CValue::Str(self.width_cmm.to_string())),
         ])
     }
+
+    /// Reads the form of [`Self::to_value`] back.
+    pub fn from_value(v: &CValue) -> Result<Self, SheetError> {
+        let bad = || SheetError::Store("invalid drawing sheet".into());
+        let CValue::Obj(m) = v else { return Err(bad()) };
+        let part = |k: &str| match m.get(k) {
+            Some(CValue::Null) => Ok(None),
+            Some(CValue::Obj(o)) => Ok(Some(o)),
+            _ => Err(bad()),
+        };
+        let image = part("image")?.map(|o| -> Result<BlobRef, SheetError> {
+            let digest = Digest::parse(req_str(o, "digest")?).map_err(|_| bad())?;
+            Ok(BlobRef { digest, size: req_str(o, "size")?.parse().map_err(|_| bad())? })
+        });
+        let px = part("px")?.map(|o| -> Result<(u32, u32), SheetError> {
+            let side = |k: &str| parse_u32_str(req_str(o, k)?).ok_or_else(bad);
+            Ok((side("width")?, side("height")?))
+        });
+        Ok(DrawingSheet {
+            id: SheetId::parse(req_str(m, "id")?)?,
+            drawing_rev: DrawingRevId::parse(req_str(m, "drawing_rev")?)?,
+            index: parse_u32_str(req_str(m, "index")?).ok_or_else(bad)?,
+            width_cmm: parse_i64_str(req_str(m, "width_cmm")?).ok_or_else(bad)?,
+            height_cmm: parse_i64_str(req_str(m, "height_cmm")?).ok_or_else(bad)?,
+            status: SheetStatus::parse(req_str(m, "status")?)?,
+            image: image.transpose()?,
+            px: px.transpose()?,
+        })
+    }
 }
 
 /// One imported 2D drawing revision linked to a part revision (`Design: Data structures`).

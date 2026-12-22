@@ -5,9 +5,13 @@
 //! each part. An event that does not replay stops the command: a register with a balloon missing
 //! would give its number away again.
 //!
+//! Each event is replayed on the state at its place, so a balloon is checked against the size that its
+//! sheet had then.
+//!
 //! **The file of a drawing** is in the event that imports it, as base64, so that no file outside the
 //! project is needed later and no copy survives a refused commit. The bound of a command's payload
-//! is therefore the bound of a drawing.
+//! is therefore the bound of a drawing. The sheets that the import made are in the event too, under the digest
+//! of its result: a scan is not decoded again for each call.
 //!
 //! **Characteristics.** A balloon links to a characteristic that `report.add_char_balloon@1` made. The
 //! results imported from files have no such characteristic and get no balloon, so an exported table
@@ -25,7 +29,6 @@ use fid_gdt::chars::cmds::{CreateEnv, GdtState, PlanIndex};
 use fid_gdt::chars::dprof::{Branch, KeyVocabulary};
 use fid_gdt::chars::qpid::QpidAssigner;
 use fid_gdt::chars::spec::PlanId;
-use fid_io_draw::read_drawing_bytes;
 use fid_io_reg::{RootId, RootSet};
 use fid_project::id::IdIndex;
 use fid_project::{uuid_v7, Container, ObservationSource as _, SystemSource, Uuid};
@@ -36,8 +39,8 @@ use fid_report::balloon::auto_propose::{ProposeEnv, PROPOSE_BALLOONS};
 use fid_report::balloon::char::{self, CharBalloonEnv, CharsOn, ReplaySources, ADD_CHAR_BALLOON};
 use fid_report::balloon::register::{self, BalloonEvent, BalloonRegister, RegisterEnv, RegisterSink};
 use fid_report::balloon::sheet::{
-    self, DrawingBlobBackend as _, DrawingEvent, DrawingStore, ImportEnv, MemoryDrawingBlobs, SheetError, UuidV7Gen,
-    ADD_DRAWING_BALLOON, CARRY_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
+    self, DrawingBlobBackend as _, DrawingEvent, DrawingSheet, DrawingStore, ImportEnv, MemoryDrawingBlobs, SheetError,
+    UuidV7Gen, ADD_DRAWING_BALLOON, CARRY_DRAWING_BALLOON, LIST_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON,
 };
 use fid_report::fmt::Catalog;
 use fid_report_out::balloon_pack::{self, PackRequest, PreparedPack};
@@ -64,8 +67,11 @@ pub(crate) const EVENTS: [&str; 9] = [
     SET_SIZE_DRAWING_BALLOON,
 ];
 
-/// Most bytes of a drawing. As base64 it leaves room for the rest of its event.
-const MAX_DRAWING: usize = 11 << 20;
+/// Most bytes of a drawing. As base64 this is 8,000,000 bytes, and the rest of its event has to fit into the
+/// 8 MiB of a journal entry too.
+const MAX_DRAWING: u64 = 6_000_000;
+
+const TOO_LARGE: &str = "report.limit_exceeded: a drawing of more than 6 MB cannot be kept in a project";
 
 /// The refusal of a command, by its stable code.
 fn refused(code: &str, e: impl Display) -> BusError {
@@ -130,22 +136,15 @@ fn stored(e: impl Display) -> BusError {
     failed(format!("a stored drawing or balloon cannot be read: {e}"))
 }
 
-/// The pixels of a scanned page are kept beside its file, where the replay looks for them.
-fn keep(blobs: &mut MemoryDrawingBlobs, source: &[u8]) -> Result<(), BusError> {
-    blobs.put_blob(source).map_err(stored)?;
-    for page in read_drawing_bytes(None, source).map_err(stored)?.pages {
-        if let Some(raster) = page.raster {
-            blobs.put_blob(&raster.pixels).map_err(stored)?;
-        }
-    }
-    Ok(())
-}
-
 impl State {
     fn read(view: &dyn StateView, ctx: &HandlerCtx) -> Result<State, HandlerError> {
         let mut blobs = MemoryDrawingBlobs::default();
-        let mut drawings = Vec::new();
-        let mut balloons = Vec::new();
+        let mut drawings = DrawingStore::new();
+        let mut register = BalloonRegister::new();
+        let mut gdt = GdtState::default();
+        // No event of GDT.CHAR.DPROF is among these, so nothing asks for a profile or a vocabulary.
+        let content = BTreeMap::<Digest, (Vec<u8>, Digest)>::new();
+        let vocabs = BTreeMap::<Digest, KeyVocabulary>::new();
         for (_, event) in view.project_events() {
             let kind = event.type_id().as_str();
             if !EVENTS.contains(&kind) {
@@ -157,28 +156,33 @@ impl State {
             let CValue::Obj(body) = event.body() else { return Err(stored("no object").into()) };
             let whole = body.get("event").ok_or_else(|| stored("no event"))?;
             if [ADD_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON, CARRY_DRAWING_BALLOON].contains(&kind) {
-                drawings.push(DrawingEvent::from_value(whole).map_err(stored)?);
+                let done = match DrawingEvent::from_value(whole).map_err(stored)? {
+                    DrawingEvent::AddDrawingBalloon(add) => {
+                        let (Some(CValue::Str(source)), Some(CValue::Arr(sheets))) =
+                            (body.get("source"), body.get("sheets"))
+                        else {
+                            return Err(stored("no drawing").into());
+                        };
+                        let source = BASE64_STANDARD.decode(source).map_err(stored)?;
+                        if blobs.put_blob(&source).map_err(stored)?.digest != add.source_digest {
+                            return Err(stored("the drawing is another").into());
+                        }
+                        let sheets = sheets.iter().map(DrawingSheet::from_value).collect::<Result<_, _>>();
+                        sheet::restore_added(&mut drawings, &add, sheets.map_err(stored)?)
+                    }
+                    event => sheet::replay_next(&mut drawings, &blobs, &event),
+                };
+                done.map_err(|_| stored("the drawings do not replay"))?;
             }
-            if let Some(source) = body.get("source") {
-                let CValue::Str(source) = source else { return Err(stored("source").into()) };
-                keep(&mut blobs, &BASE64_STANDARD.decode(source).map_err(stored)?)?;
-            } else if kind != SET_SIZE_DRAWING_BALLOON {
-                balloons.push(to_canonical_bytes(whole).map_err(stored)?);
+            if ![ADD_DRAWING_BALLOON, SET_SIZE_DRAWING_BALLOON].contains(&kind) {
+                let sources = ReplaySources { sheets: &drawings, content: &content, vocabs: &vocabs };
+                let whole = to_canonical_bytes(whole).map_err(stored)?;
+                if char::replay_next(&mut gdt, &mut register, &whole, sources) != ReplayOutcome::Identical {
+                    return Err(stored("the balloons do not replay").into());
+                }
             }
         }
-        let sheets = sheet::replay_exact(&drawings, &blobs);
-        if sheets.outcome != ReplayOutcome::Identical {
-            return Err(stored("the drawings do not replay").into());
-        }
-        // No event of GDT.CHAR.DPROF is among these, so nothing asks for a profile or a vocabulary.
-        let content = BTreeMap::<Digest, (Vec<u8>, Digest)>::new();
-        let vocabs = BTreeMap::<Digest, KeyVocabulary>::new();
-        let sources = ReplaySources { sheets: &sheets.store, content: &content, vocabs: &vocabs };
-        let run = char::replay(&GdtState::default(), &balloons, sources);
-        if run.outcome != ReplayOutcome::Identical {
-            return Err(stored("the balloons do not replay").into());
-        }
-        Ok(State { drawings: sheets.store, blobs, register: run.register, gdt: run.gdt })
+        Ok(State { drawings, blobs, register, gdt })
     }
 }
 
@@ -242,6 +246,10 @@ impl Adapter {
                     given.insert("file".into(), CValue::Str(file(&self.roots, ctx, &self.def, "file", path)?));
                 }
                 let roots = root_set(&self.roots)?;
+                let opened = roots.resolve_import(who, text(&given, "file").unwrap_or_default()).map_err(invalid)?;
+                if opened.file.metadata().map_err(failed)?.len() > MAX_DRAWING {
+                    return Err(invalid(TOO_LARGE));
+                }
                 let sink = RegisterSink { register: &mut state.register, chars: &CharsOn(&state.gdt, SEEN) };
                 let mut env = ImportEnv { roots: &roots, principal: who, blobs: &mut state.blobs, ids: &mut NewIds };
                 refuse!(sheet::execute(&self.id, &given, &mut state.drawings, &sink, &mut env))
@@ -265,7 +273,12 @@ impl Adapter {
                     balloon_ids: &mut NewIds,
                 };
                 let done = char::execute(&mut state.gdt, &mut state.register, &mut env, who, params, false);
-                refuse!(done).map(|done| done.to_value())
+                let mut done = refuse!(done)?.to_value();
+                // [`SEEN`] is no place that the user knows.
+                if let (CValue::Obj(done), false) = (&mut done, who == fid_io_reg::Principal::Agent) {
+                    done.insert("branch".into(), CValue::Str(Branch::Working.as_str().to_owned()));
+                }
+                Ok(done)
             }
             _ => {
                 let env = RegisterEnv { sheets: &state.drawings, chars: &CharsOn(&state.gdt, SEEN) };
@@ -283,12 +296,12 @@ impl Adapter {
                 DrawingEvent::AddDrawingBalloon(add) => {
                     let source = state.blobs.get_blob(&add.source_blob_digest).map_err(failed)?;
                     let source = source.ok_or_else(|| failed("the drawing is not at hand"))?;
-                    if source.len() > MAX_DRAWING {
-                        return Err(invalid(format!(
-                            "report.limit_exceeded: a drawing of more than {} MiB cannot be kept in a project",
-                            MAX_DRAWING >> 20
-                        )));
+                    if source.len() as u64 > MAX_DRAWING {
+                        return Err(invalid(TOO_LARGE));
                     }
+                    let sheets = add.sheet_ids.iter().filter_map(|id| state.drawings.sheet(*id));
+                    let sheets = sheets.map(|s| wire(&s.to_value())).collect::<Result<_, _>>()?;
+                    body.insert("sheets".into(), CValue::Arr(sheets));
                     if !dry_run {
                         body.insert("source".into(), CValue::Str(BASE64_STANDARD.encode(source)));
                     }

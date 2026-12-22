@@ -8,7 +8,7 @@
 
 use super::carry::replay_carry;
 use super::command::AddDrawingResult;
-use super::event::{canonical_digest, DrawingEvent};
+use super::event::{canonical_digest, AddDrawingEvent, DrawingEvent};
 use super::model::{compute_raster_bounds_cmm, DrawingRevision, DrawingSheet, ReaderWarning, SheetStatus};
 use super::store::{digest_bytes, DrawingBlobBackend, DrawingStore};
 use fid_io_draw::read_drawing_bytes;
@@ -31,7 +31,7 @@ pub fn replay_exact(events: &[DrawingEvent], blobs: &dyn DrawingBlobBackend) -> 
     let mut store = DrawingStore::new();
 
     for (idx, ev) in events.iter().enumerate() {
-        match replay_one(&mut store, blobs, ev) {
+        match replay_next(&mut store, blobs, ev) {
             Ok(()) => {}
             Err(outcome) => {
                 return SheetReplayRun { outcome, first_mismatch: Some(idx), store };
@@ -42,32 +42,16 @@ pub fn replay_exact(events: &[DrawingEvent], blobs: &dyn DrawingBlobBackend) -> 
     SheetReplayRun { outcome: ReplayOutcome::Identical, first_mismatch: None, store }
 }
 
-fn replay_one(
+/// Replays the event that follows those of `store`.
+pub fn replay_next(
     store: &mut DrawingStore,
     blobs: &dyn DrawingBlobBackend,
     ev: &DrawingEvent,
 ) -> Result<(), ReplayOutcome> {
     match ev {
         DrawingEvent::AddDrawingBalloon(add) => {
-            let super::event::AddDrawingEvent {
-                drawing_rev,
-                part_rev,
-                drawing_number,
-                revision_label,
-                title,
-                source_digest,
-                source_blob_digest,
-                sheet_ids,
-                warnings,
-                result_digest,
-            } = add.as_ref();
-            if store.has_revision_key(
-                *part_rev,
-                drawing_number.untrusted_value().as_str(),
-                revision_label.untrusted_value().as_str(),
-            ) {
-                return Err(ReplayOutcome::Divergent);
-            }
+            let AddDrawingEvent { drawing_rev, source_digest, source_blob_digest, sheet_ids, warnings, .. } =
+                add.as_ref();
             let raw = blobs
                 .get_blob(source_blob_digest)
                 .map_err(|_| ReplayOutcome::Divergent)?
@@ -125,29 +109,7 @@ fn replay_one(
                 });
             }
 
-            let rev = DrawingRevision {
-                id: *drawing_rev,
-                part_rev: *part_rev,
-                drawing_number: drawing_number.clone(),
-                revision_label: revision_label.clone(),
-                title: title.clone(),
-                source_digest: *source_digest,
-                sheets: sheet_ids.clone(),
-                warnings: warnings.clone(),
-                carried_from: BTreeMap::new(),
-            };
-            let res = AddDrawingResult {
-                drawing_rev: rev.clone(),
-                sheets: sheets.clone(),
-                warnings: warnings.clone(),
-                committed: true,
-            };
-            let got = canonical_digest(&res.to_value()).map_err(|_| ReplayOutcome::Divergent)?;
-            if got != *result_digest {
-                return Err(ReplayOutcome::Divergent);
-            }
-            store.insert_revision_and_sheets(rev, sheets, ev.clone());
-            Ok(())
+            restore_added(store, add, sheets)
         }
         DrawingEvent::SetSizeDrawingBalloon { sheet, size, width_cmm, height_cmm, result_digest } => {
             let existing = store.sheet(*sheet).ok_or(ReplayOutcome::Divergent)?.clone();
@@ -175,4 +137,42 @@ fn replay_one(
             }
         }
     }
+}
+
+/// Takes an import with the sheets that it made, without reading the drawing again. The event has the
+/// digest of the whole result, so other sheets than those of the import are a divergence.
+pub fn restore_added(
+    store: &mut DrawingStore,
+    add: &AddDrawingEvent,
+    sheets: Vec<DrawingSheet>,
+) -> Result<(), ReplayOutcome> {
+    let AddDrawingEvent { drawing_number, revision_label, sheet_ids, warnings, .. } = add;
+    let (number, label) = (drawing_number.untrusted_value(), revision_label.untrusted_value());
+    let own = sheets.iter().all(|s| s.drawing_rev == add.drawing_rev) && sheets.iter().map(|s| &s.id).eq(sheet_ids);
+    if !own || store.has_revision_key(add.part_rev, number.as_str(), label.as_str()) {
+        return Err(ReplayOutcome::Divergent);
+    }
+    let rev = DrawingRevision {
+        id: add.drawing_rev,
+        part_rev: add.part_rev,
+        drawing_number: drawing_number.clone(),
+        revision_label: revision_label.clone(),
+        title: add.title.clone(),
+        source_digest: add.source_digest,
+        sheets: sheet_ids.clone(),
+        warnings: warnings.clone(),
+        carried_from: BTreeMap::new(),
+    };
+    let res = AddDrawingResult {
+        drawing_rev: rev.clone(),
+        sheets: sheets.clone(),
+        warnings: warnings.clone(),
+        committed: true,
+    };
+    let got = canonical_digest(&res.to_value()).map_err(|_| ReplayOutcome::Divergent)?;
+    if got != add.result_digest {
+        return Err(ReplayOutcome::Divergent);
+    }
+    store.insert_revision_and_sheets(rev, sheets, DrawingEvent::AddDrawingBalloon(Box::new(add.clone())));
+    Ok(())
 }

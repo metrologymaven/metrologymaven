@@ -35,7 +35,7 @@ pub const MAX_PAGES: usize = 200;
 /// Maximum input stream size accepted (500 MiB, `REQ-006`).
 pub const MAX_INPUT_BYTES: usize = 500 * 1024 * 1024;
 /// Maximum pixel count per raster page (400 Mpx, `REQ-006`).
-pub const MAX_RASTER_PIXELS: u64 = 400_000_000;
+pub const MAX_RASTER_PIXELS: u64 = 400_000_000; // of all pages together
 /// Registered format ID for vector PDF page-structure drawings (`Design: Registry commands`).
 pub const FORMAT_PDF_DRAWING: &str = "pdf-drawing";
 /// Registered format ID for PNG and TIFF raster drawings (`Design: Registry commands`).

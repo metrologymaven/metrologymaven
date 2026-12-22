@@ -23,7 +23,7 @@ pub use command::{add_char_balloon, execute, AddCharBalloon, CharBalloon, CharBa
 pub use defs::command_defs;
 pub use error::CharBalloonError;
 pub use event::CharBalloonEvent;
-pub use replay::{replay, CharBalloonReplay, ReplaySources};
+pub use replay::{replay, replay_next, CharBalloonReplay, ReplaySources};
 
 /// Command and event ID.
 pub const ADD_CHAR_BALLOON: &str = "report.add_char_balloon@1";

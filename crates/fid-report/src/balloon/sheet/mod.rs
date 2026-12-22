@@ -39,7 +39,7 @@ pub use model::{
     DrawingSheet, ReaderWarning, RevisionId, SheetId, SheetInfo, SheetPoint, SheetStatus, SizeSpec, MAX_DPI,
     MAX_DRAWING_TEXT_BYTES, MAX_SHEET_DIM_CMM,
 };
-pub use replay::{replay_exact, SheetReplayRun};
+pub use replay::{replay_exact, replay_next, restore_added, SheetReplayRun};
 pub use store::{
     digest_bytes, CasDrawingBlobs, DrawingBlobBackend, DrawingStore, MemoryDrawingBlobs, MAX_CAS_READ_BYTES,
 };

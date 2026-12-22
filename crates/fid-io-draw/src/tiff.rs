@@ -83,6 +83,7 @@ pub fn decode_tiff(bytes: &[u8]) -> Result<Vec<RasterPage>, DrawError> {
     let mut next_ifd = endian.u32(&bytes[4..8]) as usize;
     let mut visited: BTreeSet<usize> = BTreeSet::new();
     let mut pages = Vec::new();
+    let mut left = MAX_RASTER_PIXELS;
 
     while next_ifd != 0 {
         if pages.len() >= MAX_PAGES {
@@ -92,7 +93,7 @@ pub fn decode_tiff(bytes: &[u8]) -> Result<Vec<RasterPage>, DrawError> {
             return Err(DrawError::malformed("cycle detected in TIFF IFD chain", next_ifd as u64));
         }
         let (tags, after_ifd) = parse_ifd(bytes, next_ifd, endian)?;
-        let page = decode_ifd_page(bytes, &tags, next_ifd as u64)?;
+        let page = decode_ifd_page(bytes, &tags, next_ifd as u64, &mut left)?;
         pages.push(page);
         next_ifd = after_ifd;
     }
@@ -178,7 +179,14 @@ fn parse_ifd(bytes: &[u8], off: usize, endian: Endian) -> Result<(BTreeMap<u16, 
     Ok((tags, next_ifd))
 }
 
-fn decode_ifd_page(bytes: &[u8], tags: &BTreeMap<u16, TagVal>, ifd_off: u64) -> Result<RasterPage, DrawError> {
+/// `left` is how many pixels the pages to come can still have. A small file can hold many large pages, and
+/// all of them are in memory together.
+fn decode_ifd_page(
+    bytes: &[u8],
+    tags: &BTreeMap<u16, TagVal>,
+    ifd_off: u64,
+    left: &mut u64,
+) -> Result<RasterPage, DrawError> {
     let width = tags
         .get(&256)
         .and_then(TagVal::first_u32)
@@ -191,9 +199,11 @@ fn decode_ifd_page(bytes: &[u8], tags: &BTreeMap<u16, TagVal>, ifd_off: u64) -> 
         return Err(DrawError::malformed("TIFF zero dimension", ifd_off));
     }
     let total_pixels = u64::from(width).saturating_mul(u64::from(height));
-    if total_pixels > MAX_RASTER_PIXELS {
-        return Err(DrawError::limit_exceeded("pixels", format!("{total_pixels} exceeds {MAX_RASTER_PIXELS}")));
+    if total_pixels > *left {
+        let all = (MAX_RASTER_PIXELS - *left).saturating_add(total_pixels);
+        return Err(DrawError::limit_exceeded("pixels", format!("{all} exceeds {MAX_RASTER_PIXELS}")));
     }
+    *left -= total_pixels;
 
     let compression = tags.get(&259).and_then(TagVal::first_u32).unwrap_or(1);
     let photometric = tags.get(&262).and_then(TagVal::first_u32).unwrap_or(1);
