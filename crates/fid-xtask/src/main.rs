@@ -32,6 +32,11 @@ const USAGE: &str = "usage: cargo xtask layers [--workspace <dir>] [--map <layer
                      cargo xtask plat-hw result-schema\n       \
                      cargo xtask plat-deploy netlist --manifest <registry manifest json> \
                      --settings <settings-manifest.json> [--json <out>] [--md <out>] [--check]\n       \
+                     cargo xtask plat-deploy silent-contract [--check] [--contract <file>] [--plan <file>] \
+                     [--page <file>]\n       \
+                     cargo xtask plat-deploy silent-jobs --phase <P> [--matrix <file>] [--runners <file>]\n       \
+                     cargo xtask plat-deploy silent-unix --package <file> --logs <dir> [--contract <file>] \
+                     [--wrapper <file>] [--timeout <seconds>] [--machine-dir <dir>]\n       \
                      cargo xtask plat-gpu invariance --backends <a,b,...> [--sequence <toml>] \
                      [--examples <dir>] [--work <dir>] [--fid <path>]\n       \
                      cargo xtask plat-gpu invariance --recorded <dir>\n       \
@@ -105,6 +110,12 @@ fn main() -> ExitCode {
         Some("plat-matrix") => fid_platform(&args, "plat-matrix"),
         Some("plat-hw") => fid_platform(&args, "plat-hw"),
         Some("plat-deploy") if args.get(1).map(String::as_str) == Some("netlist") => plat_deploy_netlist(&args[2..]),
+        Some("plat-deploy") if args.get(1).map(String::as_str) == Some("silent-unix") => {
+            fid_xtask::plat_deploy_silent_unix::cli(&args[2..])
+        }
+        Some("plat-deploy") if matches!(args.get(1).map(String::as_str), Some("silent-contract" | "silent-jobs")) => {
+            fid_xtask::plat_deploy_silent::cli(&args[1], &args[2..])
+        }
         Some("plat-gpu") if args.get(1).map(String::as_str) == Some("invariance") => plat_gpu_invariance(&args[2..]),
         Some("plat-gpu") if args.get(1).map(String::as_str) == Some("validate") => fid_platform(&args, "plat-gpu"),
         Some("plat-deploy")

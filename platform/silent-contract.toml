@@ -1,0 +1,88 @@
+# Unattended install and removal (spec nodes PLAT.DEPLOY.SILENT.WIN and PLAT.DEPLOY.SILENT.UNIX).
+#
+#   cargo xtask plat-deploy silent-contract           writes docs/deploy/silent-install.md from this file
+#   cargo xtask plat-deploy silent-contract --check   checks this file and that the page is its fresh output
+#   cargo xtask plat-deploy silent-unix --package <file>
+#                                                     does what a [[unix.row]] says, on a throw-away machine
+#
+# Every command needs no terminal and no answer, exits with 0 when it worked and with another code when
+# it did not, and writes a log to the file that the caller names.
+schema_version = 1
+
+# PLAT.DEPLOY.SILENT.WIN is not finished. One .msi holds one program, so "which apps" is which .msi files
+# are installed; properties for a set of apps and for shortcuts do not exist and are not promised here.
+[msi]
+install = ["msiexec", "/i", "{file}", "ALLUSERS=1", "MSIINSTALLPERUSER=\"\"", "/qn", "/norestart", "/l*v", "{log}"]
+uninstall = ["msiexec", "/x", "{file}", "ALLUSERS=1", "MSIINSTALLPERUSER=\"\"", "/qn", "/norestart", "/l*v", "{log}"]
+
+# From the documentation of Windows Installer. 0 and 1603 are what the package tests see.
+[[msi.exit_code]]
+code = 0
+meaning = "it worked"
+
+[[msi.exit_code]]
+code = 3010
+meaning = "it worked, and Windows has to be restarted"
+
+[[msi.exit_code]]
+code = 1603
+meaning = "it failed; also: a newer version is installed"
+
+[[msi.exit_code]]
+code = 1618
+meaning = "another installation is running; try again later"
+
+# On Linux and macOS the commands run through packaging/fid-unattended.sh, which writes the log.
+[unix]
+wrapper = ["sh", "fid-unattended.sh", "--log", "{log}"]
+# Put between the wrapper and `--` when a row says `unpack`: the command then runs in the unpacked folder.
+unpack = ["--unpack", "{file}"]
+
+# os: the family, `linux` or `macos`. root: the command needs the rights of an administrator.
+# In the commands: {file} the package file, {name} its name for the package manager, {title} the name of
+# an app that people see.
+[[unix.row]]
+os = "linux"
+format = "deb"
+root = true
+unpack = false
+systems = "Ubuntu"
+install = ["dpkg", "-i", "{file}"]
+uninstall = ["dpkg", "-r", "{name}"]
+
+[[unix.row]]
+os = "linux"
+format = "rpm"
+root = true
+unpack = false
+systems = "Fedora (tested, not a supported system)"
+install = ["rpm", "-U", "{file}"]
+uninstall = ["rpm", "-e", "{name}"]
+
+[[unix.row]]
+os = "linux"
+format = "tar.gz"
+root = false
+unpack = true
+systems = "Ubuntu, for one user"
+install = ["sh", "./install.sh"]
+uninstall = ["sh", "./uninstall.sh"]
+
+# The commands of the note in the archive, which has no install script.
+[[unix.row]]
+os = "macos"
+format = "tar.gz"
+root = false
+unpack = true
+systems = "macOS, for one user"
+install = ["sh", "-c", 'sed -n "/^\`\`\`sh$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu']
+uninstall = ["sh", "-c", 'sed -n "/^\`\`\`sh remove$/,/^\`\`\`$/p" docs/INSTALL.md | sed "/^\`\`\`/d" | sh -eu']
+
+[[unix.row]]
+os = "macos"
+format = "dmg"
+root = true
+unpack = false
+systems = "macOS, apps (none is released yet)"
+install = ["sh", "-c", 'm=$(mktemp -d) && hdiutil attach -quiet -nobrowse -readonly -mountpoint "$m" "$1" && { test ! -e "/Applications/$2.app" && cp -R "$m/$2.app" /Applications/; code=$?; hdiutil detach -quiet "$m"; exit $code; }', "sh", "{file}", "{title}"]
+uninstall = ["rm", "-r", "/Applications/{title}.app"]
