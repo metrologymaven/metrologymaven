@@ -149,14 +149,24 @@ pub struct StepStatus {
     pub state: StepState,
     /// A step before this one is not done yet. This is advice: the step can still be chosen.
     pub blocked: bool,
+    /// It is done, and an earlier attempt failed.
+    pub failed_before: bool,
 }
 
 /// The state of every step for the elements of a project (REQ-VIZ.SHELL.DOCK.RAIL-001, -002, -004).
 pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
-    let facts: Vec<_> = elements.iter().filter_map(|row| Some((facts(row)?, row.state))).collect();
+    evaluate_without(spec, elements, &BTreeSet::new())
+}
+
+/// The same, where some elements were replaced by a later attempt that succeeded: they say nothing about the state
+/// of their step (REQ-VIZ.SHELL.DOCK.RAIL-005).
+pub fn evaluate_without(spec: &RailSpec, elements: &[TreeRowModel], replaced: &BTreeSet<String>) -> Vec<StepStatus> {
+    let facts: Vec<_> =
+        elements.iter().filter_map(|row| Some((facts(row)?, row.state, replaced.contains(&row.entity_id)))).collect();
     let mut open = false;
     let mut out = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
+        let mut failed = false;
         let state = match &step.done_when {
             Err(_) => StepState::Unavailable,
             Ok(query) => {
@@ -164,7 +174,11 @@ pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
                 // whatever status the query asks for: the step was begun, and is not done.
                 let any = query.for_any_status();
                 let mut unfinished = false;
-                let worst = facts.iter().fold(StepState::Todo, |worst, (e, state)| {
+                let worst = facts.iter().fold(StepState::Todo, |worst, (e, state, is_replaced)| {
+                    if *is_replaced {
+                        failed |= *state == ElementState::Failed && any.matches(e);
+                        return worst;
+                    }
                     let now = match state {
                         ElementState::Failed if any.matches(e) => StepState::Failed,
                         ElementState::NotComputed if any.matches(e) => {
@@ -185,7 +199,7 @@ pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
                 }
             }
         };
-        out.push(StepStatus { state, blocked: open });
+        out.push(StepStatus { state, blocked: open, failed_before: failed && state == StepState::Done });
         open |= state != StepState::Done;
     }
     out
@@ -227,7 +241,11 @@ impl WorkflowRail {
     }
     /// Reads the steps from the elements of the project again.
     pub fn update(&mut self, elements: &[TreeRowModel]) {
-        self.statuses = evaluate(&self.spec, elements);
+        self.update_without(elements, &BTreeSet::new());
+    }
+    /// The same, where some elements were replaced by a later attempt that succeeded.
+    pub fn update_without(&mut self, elements: &[TreeRowModel], replaced: &BTreeSet<String>) {
+        self.statuses = evaluate_without(&self.spec, elements, replaced);
     }
 
     /// The command whose form to open for a step. The rail submits nothing itself (REQ-003).
@@ -261,7 +279,7 @@ impl WorkflowRail {
                     (state, _) => state.as_str().to_string(),
                 };
                 ui.ax_action("start", label, step.start.clone(), &state);
-                let word = msg(status.state.message());
+                let word = msg(if status.failed_before { "rail.state.done_again" } else { status.state.message() });
                 ui.ax_status_chip(
                     "state",
                     status.state.glyph(),

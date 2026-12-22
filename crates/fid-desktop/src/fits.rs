@@ -15,6 +15,18 @@ pub(crate) fn is_usable(fit: &Fit) -> bool {
     fit.status == "ok" && matches!(fit.pose, Some(Transform::Rigid(_)))
 }
 
+/// The alignments that count no more, because a later one succeeded: every one that failed, and one that is out
+/// of date when the same two were fitted again.
+pub(crate) fn replaced(fits: &[Fit]) -> BTreeSet<String> {
+    let later = |i: usize| fits.iter().skip(i + 1).filter(|f| f.status == "ok");
+    let is_old = |(i, f): &(usize, &Fit)| match f.status.as_str() {
+        "ok" => false,
+        "outdated" => later(*i).any(|n| (n.measured, n.reference) == (f.measured, f.reference)),
+        _ => later(*i).next().is_some(),
+    };
+    fits.iter().enumerate().filter(is_old).map(|(_, f)| f.id.to_string()).collect()
+}
+
 /// The alignments that a form can offer.
 pub(crate) fn offered(frame: Option<&DisplayFrame>) -> Vec<Fitted> {
     let fits = frame.iter().flat_map(|f| f.fits.iter()).filter(|f| is_usable(f));

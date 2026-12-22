@@ -99,6 +99,27 @@ fn an_outdated_match_is_never_done() {
     assert_eq!(third(&doc), Outdated);
 }
 
+/// REQ-005: a later success stands for the step, and what failed before is still said.
+#[test]
+fn a_replaced_failure_is_no_state_of_its_step() {
+    let mut doc = document();
+    let mut old = alignment(ResultOutcome::NotEvaluated);
+    old.entity_id = "00000000-0000-8000-8000-0000000000f1".into();
+    old.state = ElementState::Failed;
+    doc.push(alignment(ResultOutcome::NotEvaluated));
+    let replaced = std::collections::BTreeSet::from([old.entity_id.clone()]);
+    doc.insert(0, old);
+    let mut rail = WorkflowRail::new(spec());
+    rail.update(&doc);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Failed, false));
+    rail.update_without(&doc, &replaced);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Done, true));
+    // Without the success nothing is done.
+    doc.pop();
+    rail.update_without(&doc, &replaced);
+    assert_eq!((rail.statuses()[1].state, rail.statuses()[1].failed_before), (Todo, false));
+}
+
 #[test]
 fn ac4_a_step_names_its_command_and_the_rail_runs_nothing() {
     let mut rail = WorkflowRail::new(spec());

@@ -218,6 +218,48 @@ fn a_fit_after_a_comparison_says_that_the_picture_is_older() {
     assert!(!has(&see(&mut session, "placed-held-again"), "Made before the last fit"));
 }
 
+/// Opening the scale and running it unchanged changes nothing.
+#[test]
+fn a_scale_in_inches_stays_in_inches() {
+    let (_project, mut session, [block, scan, _]) = parts("placed-inches");
+    let made = fit(&mut session, &scan, &block);
+    let field = compare(&mut session, COMPARE, &scan, &block, &made);
+    let edges = ["-0.000254", "-0.000127", "0.000127", "0.000254"].map(s).to_vec();
+    let spec = obj(&[
+        ("mode", s("stepped")),
+        ("edges_m", V::Arr(edges)),
+        ("display_unit", s("in")),
+        ("palette", obj(&[("id", s("pal.step.cvd")), ("version", V::Num(1.))])),
+        ("out_of_range", s("clamp_hatch")),
+    ]);
+    commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+    let key = |session: &mut Session, name: &str| {
+        let ax = see(session, name);
+        ["key", "key_bin_0", "key_bin_4"].map(|id| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone())
+    };
+    let before = key(&mut session, "placed-inches");
+    assert!(before[0].ends_with(" (in)") && before[2].starts_with("Above 0.0100"), "{before:?}");
+    form(&mut session, "view.set_colormap@1");
+    let ax = see(&mut session, "placed-inches-form");
+    assert_eq!(value(&ax, "view.set_colormap@1", "limit").as_deref(), Some("0.01"));
+    session.key(fid_desktop::input::Key::Enter, Default::default());
+    assert_eq!(session.dialog(), None);
+    assert_eq!(key(&mut session, "placed-inches-after"), before);
+}
+
+/// The bar tells how the job stands, and not how it once stood.
+#[test]
+fn a_fit_that_succeeded_stands_for_one_that_failed_before() {
+    let (_project, mut session, [block, scan, _]) = parts("placed-rail");
+    let state =
+        |session: &mut Session, name: &str| see(session, name).get_str("viz.rail/fit/state").unwrap().name.clone();
+    // The block fits on itself in more than one way.
+    commit(&mut session, "align.run_prealign@1", &[("measured", s(&scan)), ("reference", s(&block))]);
+    assert!(state(&mut session, "placed-rail-failed").ends_with("Failed"));
+    fit(&mut session, &scan, &block);
+    assert!(state(&mut session, "placed-rail").ends_with("Done, an earlier one failed"));
+}
+
 /// One colour then means two things in one picture.
 #[test]
 fn two_scales_in_one_picture_are_said() {

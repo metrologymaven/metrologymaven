@@ -1698,6 +1698,7 @@ const BUNDLED_ENGLISH_ENTRIES: &[(&str, &str)] = &[
     ("problems.severity.warning", "Warning"),
     ("problems.status.summary", "{count} problems"),
     ("rail.state.done", "Done"),
+    ("rail.state.done_again", "Done, an earlier one failed"),
     ("rail.state.failed", "Failed"),
     ("rail.state.outdated", "Out of date"),
     ("rail.state.todo", "To do"),

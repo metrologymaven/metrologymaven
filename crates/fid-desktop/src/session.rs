@@ -686,7 +686,8 @@ impl Session {
     fn place_rows(&mut self) {
         let Some(rows) = &self.listed else { return };
         let (rows, labels) = self.with_view(rows.clone());
-        lock(&self.rail).update(&rows);
+        let replaced = self.frame.as_ref().map(|f| fits::replaced(&f.fits)).unwrap_or_default();
+        lock(&self.rail).update_without(&rows, &replaced);
         let set = {
             let mut tree = lock(&self.tree);
             tree.set_labels(labels);
@@ -2509,7 +2510,7 @@ impl Session {
             };
             tree.rows().map(offered).collect()
         };
-        let units = self.units();
+        let mut units = self.units();
         let mut args = args.clone();
         if command.name() == crate::scale::COMMAND {
             // The scale that is on show: of the field that is given or selected, or else of the only one.
@@ -2522,6 +2523,8 @@ impl Session {
             };
             let only = || if given.is_none() && fields().count() == 1 { fields().next() } else { None };
             if let Some(field) = fields().find(is_given).or_else(only) {
+                // In the unit of its key: a scale in inches does not become another by looking at it.
+                units = units.with_unit("length", field.unit());
                 for (name, value) in crate::scale::entries(field) {
                     args.entry(name).or_insert(value);
                 }
