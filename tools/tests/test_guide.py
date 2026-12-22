@@ -495,7 +495,7 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
                              f"disallowed script tag on workbench page: <script{attrs}>")
 
         wb_scripts = sorted((ROOT / "site" / "src").glob("workbench*.js"))
-        self.assertGreaterEqual(len(wb_scripts), 3)
+        self.assertGreaterEqual(len(wb_scripts), 4)
         for js_path in wb_scripts:
             src_txt = js_path.read_text(encoding="utf-8")
             self.assertIsNone(re.search(r"\.style\.", src_txt), f"{js_path.name} must not write inline styles")
@@ -563,6 +563,11 @@ if (single.exitCode !== 0 || !single.response.ok || single.response.result.canon
             {"op": "workbench.pattern_eval", "params": {"preset": "bolt_circle_6", "modifier": "MMC"}},
             {"op": "workbench.unc_budget", "params": {"preset": "cmm_aluminum", "temp_dist": "arcsine", "seed": 2026}},
             {"op": "workbench.decision_risk", "params": {"guard_r": 1.0}},
+            {"op": "workbench.primitive_fit", "params": {"primitive": "cone", "form_error_um": 18.0, "noise_um": 3.0}},
+            {"op": "workbench.filter_points", "params": {"feature": "circle2", "spike_count": 4, "spike_um": 140.0, "k": 2.5}},
+            {"op": "workbench.construct_geom", "params": {"kind": "plane_plane_int", "angle_deg": 60.0, "offset_mm": 18.0}},
+            {"op": "workbench.align_methods", "params": {"shift_mm": 14.0, "rot_deg": 8.5, "pad_wear_um": 35.0}},
+            {"op": "workbench.nurbs_eval", "params": {"preset": "airfoil_suction", "profile_tol_mm": 0.12, "bump_um": 42.0}},
         ]
         native_digests = []
         for req in wb_requests:

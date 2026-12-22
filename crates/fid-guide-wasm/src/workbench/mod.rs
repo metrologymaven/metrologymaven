@@ -7,6 +7,7 @@
 
 pub mod form_spc;
 pub mod gdt_unc;
+pub mod geom_ops;
 pub mod inspect;
 pub mod mesh_io;
 pub mod mesh_scan;

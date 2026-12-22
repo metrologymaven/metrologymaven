@@ -82,6 +82,11 @@ pub fn dispatch(input: &[u8]) -> (u8, Vec<u8>) {
         "workbench.pattern_eval" => workbench::gdt_unc::pattern_eval(params),
         "workbench.unc_budget" => workbench::gdt_unc::unc_budget(params),
         "workbench.decision_risk" => workbench::gdt_unc::decision_risk(params),
+        "workbench.primitive_fit" => workbench::geom_ops::primitive_fit(params),
+        "workbench.filter_points" => workbench::geom_ops::filter_points(params),
+        "workbench.construct_geom" => workbench::geom_ops::construct_geom(params),
+        "workbench.align_methods" => workbench::geom_ops::align_methods(params),
+        "workbench.nurbs_eval" => workbench::geom_ops::nurbs_eval(params),
         _ => Err(LabError::new("unknown_op", format!("unsupported lab operation `{op}`"))),
     };
 
