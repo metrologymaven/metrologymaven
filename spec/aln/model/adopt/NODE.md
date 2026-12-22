@@ -48,7 +48,7 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 - **REQ-ALN.MODEL.ADOPT-005** If the issuing principal is an agent (including the authoring agent), then the adopt command shall fail with `adopter_not_human` and journal nothing.
 - **REQ-ALN.MODEL.ADOPT-006** If the expected digest differs from the alignment's current digest, then adoption shall fail with `digest_mismatch` and journal nothing.
 - **REQ-ALN.MODEL.ADOPT-007** When an agent modifies an `adopted` alignment, the state shall return to `proposed`.
-- **REQ-ALN.MODEL.ADOPT-008** When an alignment is recalled from a definition that no human principal saved, or whose parameters come from an alignment content that no human made or adopted, the system shall set its state to `proposed`, also when a human principal recalls it.
+- **REQ-ALN.MODEL.ADOPT-008** When an alignment is recalled, the system shall set its state to `proposed`, also when a human principal recalls it, unless a human principal made the save that stands behind the name now, a human principal made or adopted the alignment content that its parameters come from, and both hold for the definition that names the parent, if the caller names none.
 - **REQ-ALN.MODEL.ADOPT-009** If a journaled adoption meets an alignment with another content, or none, the system shall count it as not given, show it with the alignment, and keep the project readable.
 - **REQ-ALN.MODEL.ADOPT-010** A named frame shall have its creator as the journal records it, and shall block like an alignment: with what is placed by it, unless a human principal made it or adopted the content it has. A frame whose creator is not recorded shall show the state `not_known` and block.
 
@@ -62,7 +62,7 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 - **AC-6** Given the MCP projection, then `align_adopt_alignment` called by an agent produces only a pending human request and never changes state.
 
 - **AC-7** Given a definition of a person that `agent-1` replaced with its own `align.set_matrix@1` alignment and whose source it then deleted, when `qa-1` recalls the name, then the new alignment is `proposed` and `release_block` names it and the deleted source.
-- **AC-8** Given an adoption whose digest is not the content of the alignment at that place of the journal, when the journal is opened, then the alignment is `proposed`, blocks, and can be adopted again.
+- **AC-8** Given an adoption whose digest is not the content of the alignment at that place of the journal, when the journal is opened, then the alignment has the state it would have without that adoption, and can be adopted again.
 
 - **AC-9** Given a frame that `agent-1` made and a run of `qa-1` with locks in that frame, then `release_block` of the frame, of the run and of a result evaluated in the frame names the frame, the run says `lock_frame_adopted: false`, and nothing blocks after `qa-1` adopted the frame.
 
@@ -101,6 +101,8 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
   - An unknown element is `not_found`, not an empty list. So is a result that was evaluated in no alignment: the release command has to know that case.
   - Every event of a command names its caller now. Re-parentings and deletions of older projects name none: what an agent changed there still shows as `human`. A definition of an older project has no saver, so what is recalled from it is `proposed`.
   - Of a definition only the parameters count (REQ-008), not how the alignment it was saved from turned out or what that stood on. The block names the alignment the numbers came from, also when that is deleted. It goes when a person adopts that content or the recalled alignment.
+  - Every save of a definition is its own: an agent that puts back what a person has replaced makes a proposal, although the content is one the person once saved.
+  - An agent that makes another alignment active (`align.set_active@1`) chooses where a person's next comparison is made. The event names the agent, but nothing blocks. This needs a decision.
   - An adoption is a W3 record, so `journal.undo@1` stops there (`released_record`). REQ-009 is for branches that come together. That case is tested on journals put together by hand, because no command merges branches yet.
   - `recompute` is not journaled yet. An adoption of a recomputed content needs that first.
   - No release command calls `release_block` yet (`TRUST`, `RPT`), and the 20 ms budget is not measured.

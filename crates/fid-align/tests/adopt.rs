@@ -639,3 +639,72 @@ fn a_frame_has_a_maker() {
     let event = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
     assert!(!event.contains("lock_frame_adopted"), "an old run replays as it is");
 }
+
+fn save_as(w: &mut Workspace, n: u8, name: &str, by: &Actor<'_>) {
+    let p = json(&format!(r#"{{"alignment":"{}","name":"{name}","replace":true}}"#, key(n)));
+    w.save_alignment(&p, by, &|_| None).unwrap();
+}
+fn recall_as(w: &mut Workspace, n: u8, name: &str, by: Actor<'_>) {
+    let plan = w.plan_recall(&json(&format!(r#"{{"name":"{name}"}}"#)), &|_| vec![]).unwrap();
+    w.recall(&plan, Some(key(n)), &Sources::default(), by).unwrap();
+}
+
+/// REQ-008: an agent that puts back what a person has replaced has chosen, though the person had once saved the
+/// same. What the person recalled before stays sound.
+#[test]
+fn an_agent_does_not_undo_a_replacement() {
+    let mut w = chain();
+    matrix(&mut w, 5, None, PERSON);
+    save_as(&mut w, 0, "jig", &PERSON);
+    recall_as(&mut w, 0x20, "jig", PERSON);
+    save_as(&mut w, 5, "jig", &PERSON);
+    save_as(&mut w, 0, "jig", &AGENT);
+    recall_as(&mut w, 0x21, "jig", PERSON);
+    assert_eq!((state(&w, 0x21), blocks(&w, 0x21)), (ProvenanceState::Proposed, vec![key(0), key(0x21)]));
+    assert_eq!((state(&w, 0x20), blocks(&w, 0x20)), (ProvenanceState::Human, vec![]));
+    replays(&w);
+}
+
+/// REQ-008: a definition names its parent by a name, and who gives that name to another alignment chooses the
+/// place of all that is recalled below it.
+#[test]
+fn who_names_the_parent_counts() {
+    for alias in [false, true] {
+        let mut w = chain();
+        matrix(&mut w, 5, None, PERSON);
+        save_as(&mut w, 0, "base", &PERSON);
+        if alias {
+            // It comes before the name of the person, so that the child is saved below it.
+            save_as(&mut w, 0, "a", &AGENT);
+        }
+        save_as(&mut w, 1, "child", &PERSON);
+        if !alias {
+            recall_as(&mut w, 0x20, "child", PERSON);
+            assert_eq!((state(&w, 0x20), blocks(&w, 0x20)), (ProvenanceState::Human, vec![]));
+        }
+        save_as(&mut w, 5, if alias { "a" } else { "base" }, &AGENT);
+        recall_as(&mut w, 0x21, "child", PERSON);
+        assert_eq!(w.model.get(&key(0x21)).unwrap().parent().unwrap().id, key(5));
+        assert_eq!((state(&w, 0x21), blocks(&w, 0x21)), (ProvenanceState::Proposed, vec![key(5), key(0x21)]));
+        // Who names the parent in the call has chosen it.
+        let p = json(&format!(r#"{{"name":"child","parent":"{}"}}"#, key(5)));
+        let plan = w.plan_recall(&p, &|_| vec![]).unwrap();
+        w.recall(&plan, Some(key(0x22)), &Sources::default(), PERSON).unwrap();
+        assert_eq!((state(&w, 0x22), blocks(&w, 0x22)), (ProvenanceState::Human, vec![]));
+        replays(&w);
+    }
+}
+
+/// REQ-008: only the parameters are in a definition. That the alignment it was saved from is no good fit says
+/// nothing about a run on other data.
+#[test]
+fn a_definition_does_not_bring_the_result_of_its_source() {
+    let mut start = Workspace::default();
+    matrix(&mut start, 0, None, PERSON);
+    let mut w = Workspace::default();
+    let e = String::from_utf8(start.journal()[0].clone()).unwrap();
+    w.restore_run(e.replace(r#""status":"ok""#, r#""status":"not_converged""#).as_bytes()).unwrap();
+    save_as(&mut w, 0, "bad", &PERSON);
+    recall_as(&mut w, 0x20, "bad", PERSON);
+    assert_eq!((blocks(&w, 0), blocks(&w, 0x20)), (vec![key(0)], vec![]));
+}

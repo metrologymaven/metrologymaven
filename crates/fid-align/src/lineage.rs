@@ -34,7 +34,7 @@ pub(crate) struct Content {
     /// Where the parameters came from: a saved definition, and for that the alignment it was saved from. Only
     /// who stands behind those counts here. How that alignment turned out, and what it stood on, says nothing
     /// about a run on other data.
-    numbers: Option<Version>,
+    numbers: BTreeSet<Version>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,8 +44,10 @@ pub(crate) struct Lineage {
     taken: BTreeMap<Uuid, BTreeSet<Version>>,
     /// The content that a named frame has now.
     frames: BTreeMap<Uuid, Version>,
-    /// The definition that an alignment was recalled from.
-    recalled: BTreeMap<Uuid, Version>,
+    /// The definitions that an alignment was recalled from: its own, and the one that named its parent.
+    recalled: BTreeMap<Uuid, BTreeSet<Version>>,
+    /// Which save stands behind the name of a definition now.
+    defined: BTreeMap<String, Version>,
 }
 
 impl Lineage {
@@ -105,7 +107,7 @@ impl Lineage {
             }
             let covered = covered || c.adopted;
             next.extend(c.behind.iter().filter(|_| !numbers).map(|b| (*b, covered, false)));
-            next.extend(c.numbers.map(|b| (b, covered, true)));
+            next.extend(c.numbers.iter().map(|b| (*b, covered, true)));
         }
     }
 }
@@ -183,7 +185,7 @@ impl Workspace {
             adopted: false,
             status: bad(a.status()),
             behind: BTreeSet::new(),
-            numbers: self.lineage.recalled.get(&key).copied(),
+            numbers: self.lineage.recalled.get(&key).cloned().unwrap_or_default(),
         };
         let from = lock.into_iter().chain(a.parent().map(|p| p.id).filter(|_| !stated));
         let behind = from.chain(a.inputs().iter().map(|i| i.id)).flat_map(|k| self.contents_of(k)).collect();
@@ -201,22 +203,32 @@ impl Workspace {
         self.lineage.put(version, Content { accepted, adopted, behind, ..old });
     }
 
-    /// A definition was saved by `actor`.
-    pub(crate) fn saved_by(&mut self, made: &AlignmentDefinition, actor: Option<&Actor<'_>>) {
+    /// A definition was saved by `actor`. Every saver has a version of it: when an agent puts back what a person
+    /// has replaced, that is the choice of the agent.
+    pub(crate) fn saved_by(&mut self, made: &AlignmentDefinition, actor: Option<&Actor<'_>>) -> R<()> {
         let accepted = actor.is_some_and(|a| a.kind == PrincipalKind::Human);
-        let numbers = Some((made.source, made.source_digest));
-        self.lineage.put(made.version(), Content { accepted, numbers, ..Content::default() });
+        let numbers = BTreeSet::from([(made.source, made.source_digest)]);
+        let by = actor.map_or(V::Null, |a| V::Obj(a.members().into_iter().collect()));
+        let saved = value_digest(&obj([("definition", text(made.digest.as_str())), ("saved_by", by)]))?;
+        self.lineage.put((made.source, saved), Content { accepted, numbers, ..Content::default() });
+        self.lineage.defined.insert(made.name.clone(), (made.source, saved));
+        Ok(())
     }
 
-    /// `key` was recalled from the definition `from`. Whether nobody stands behind the parameters of that.
-    pub(crate) fn numbers_from(&mut self, key: Uuid, from: Version) -> bool {
+    /// The save behind the definition `name`.
+    pub(crate) fn saved(&self, name: &str) -> R<Version> {
+        self.lineage.defined.get(name).copied().ok_or_else(missing)
+    }
+
+    /// `key` was recalled from the definitions `from`. Whether nobody stands behind one of them.
+    pub(crate) fn numbers_from(&mut self, key: Uuid, from: BTreeSet<Version>) -> bool {
         let mut found = BTreeMap::new();
-        self.lineage.walk(vec![(from, false, true)], |_| true, &mut found);
-        self.lineage.recalled.insert(key, from);
+        self.lineage.walk(from.iter().map(|v| (*v, false, true)).collect(), |_| true, &mut found);
         if let Some(c) = self.version(key).and_then(|v| self.lineage.contents.get_mut(&v)) {
-            c.numbers = Some(from);
+            c.numbers = from.clone();
             c.accepted &= found.is_empty();
         }
+        self.lineage.recalled.insert(key, from);
         !found.is_empty()
     }
 

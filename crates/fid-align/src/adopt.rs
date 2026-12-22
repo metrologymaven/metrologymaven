@@ -159,9 +159,13 @@ impl Workspace {
         Ok(obj([("alignment", id_value(&key)), ("not_given", text(&e.code))]))
     }
 
-    /// `key` has the parameters of the definition `from`. Where nobody stands behind those, it is a proposal, also
+    /// `key` has the parameters of the definitions `from`. Where nobody stands behind those, it is a proposal, also
     /// when a person recalled it.
-    pub(crate) fn takes_numbers(&mut self, key: Uuid, from: crate::lineage::Version) -> R<()> {
+    pub(crate) fn takes_numbers(
+        &mut self,
+        key: Uuid,
+        from: std::collections::BTreeSet<crate::lineage::Version>,
+    ) -> R<()> {
         if self.numbers_from(key, from) {
             self.set_state(key, None, ProvenanceState::Proposed)?;
         }

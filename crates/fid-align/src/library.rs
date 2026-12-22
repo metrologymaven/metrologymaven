@@ -23,7 +23,7 @@ use crate::{
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_types::Digest;
 use fid_uuid::Uuid;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Registry command ID and journal name of the save.
 pub const SAVE_ALIGNMENT: &str = "align.save_alignment@1";
@@ -138,10 +138,6 @@ impl AlignmentDefinition {
         }
         Ok(out)
     }
-    /// How the project remembers who stands behind these parameters: under the alignment they came from.
-    pub(crate) fn version(&self) -> Version {
-        (self.source, self.digest)
-    }
     fn link(&self) -> V {
         obj([("name", text(&self.name)), ("digest", text(self.digest.as_str()))])
     }
@@ -156,7 +152,7 @@ pub struct Recall {
     asked: V,
     algorithm: String,
     link: V,
-    made: Version,
+    made: BTreeSet<Version>,
 }
 
 fn valid_name(name: &str) -> bool {
@@ -329,7 +325,7 @@ impl Workspace {
         ]);
         event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
         self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
-        self.saved_by(&made, actor);
+        self.saved_by(&made, actor)?;
         self.definitions.insert(name.into(), made);
         Ok(result)
     }
@@ -348,6 +344,13 @@ impl Workspace {
             .ok_or_else(|| EditError::with("parent_not_saved", text(&format!("save the parent alignment {key} first"))))
     }
 
+    /// The saves that decide what a recall of `d` does: its own, and unless the caller names a parent, that of the
+    /// definition that names the parent.
+    fn chosen(&self, d: &AlignmentDefinition, parent: Option<Uuid>) -> R<BTreeSet<Version>> {
+        let named = d.parent.iter().filter(|_| parent.is_none());
+        [&d.name].into_iter().chain(named).map(|n| self.saved(n)).collect()
+    }
+
     /// The alignments that stand for the definition `name`.
     fn standing_for(&self, name: &str) -> Vec<Uuid> {
         let keys = self.model.iter().map(crate::Alignment::id);
@@ -364,7 +367,8 @@ impl Workspace {
             EditError::with("not_found", text(&format!("no definition {name}; saved: {known}")))
         })?;
         if !available(&d.command, &d.algorithm) {
-            return Err(EditError::with("method_unavailable", text(&d.algorithm)));
+            let why = format!("{} of an earlier version; run the method again and save that as {name}", d.algorithm);
+            return Err(EditError::with("method_unavailable", text(&why)));
         }
         let mut bound = BTreeMap::new();
         for row in p.get("bindings").map(arr).transpose()?.unwrap_or_default() {
@@ -418,7 +422,7 @@ impl Workspace {
             asked: params.clone(),
             algorithm: d.algorithm.clone(),
             link: d.link(),
-            made: d.version(),
+            made: self.chosen(d, optional(p.get(PARENT))?)?,
         })
     }
 
@@ -449,7 +453,7 @@ impl Workspace {
         ]);
         stage.journal.push(to_canonical_bytes(&event).map_err(graph)?);
         stage.recalled.insert(key, plan.link.clone());
-        stage.takes_numbers(key, plan.made)?;
+        stage.takes_numbers(key, plan.made.clone())?;
         *self = stage;
         let V::Obj(mut result) = result else { return Err(invalid()) };
         result.insert("run".into(), run);
@@ -485,7 +489,7 @@ impl Workspace {
         if !ran || *result != expected || parse_id(&key.to_string()).is_none() {
             return Err(EditError::new("replay_mismatch"));
         }
-        let (link, made) = (d.link(), d.version());
+        let (link, made) = (d.link(), self.chosen(d, optional(p.get(PARENT))?)?);
         let mut stage = self.clone();
         stage.recalled.insert(key, link);
         stage.takes_numbers(key, made)?;
@@ -508,7 +512,7 @@ mod tests {
             (ITERATIVE, rps_run::ITER_ALGORITHM),
         ] {
             assert!(available(command, algorithm), "{command}");
-            assert!(!available(command, &algorithm.replace("@1.0.0", "@1.0.1")), "{command}");
+            assert!(!available(command, &format!("{algorithm}1")), "{command}");
         }
         assert!(!available("align.run_other@1", fid_align_solve::RPS321_ALGORITHM_ID));
         let definition = AlignmentDefinition {
