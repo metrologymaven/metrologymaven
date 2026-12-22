@@ -211,19 +211,13 @@ fn facts(row: &TreeRowModel) -> Option<EntityFacts<'_>> {
 pub struct WorkflowRail {
     spec: RailSpec,
     statuses: Vec<StepStatus>,
-    /// The project cannot change, so no step can be started.
-    locked: bool,
 }
 
 impl WorkflowRail {
     /// A rail for a job, with nothing done yet.
     pub fn new(spec: RailSpec) -> Self {
         let statuses = evaluate(&spec, &[]);
-        Self { spec, statuses, locked: false }
-    }
-    /// Locks the steps of a project that cannot change. Their state is still shown.
-    pub fn set_locked(&mut self, locked: bool) {
-        self.locked = locked;
+        Self { spec, statuses }
     }
     pub const fn spec(&self) -> &RailSpec {
         &self.spec
@@ -266,11 +260,7 @@ impl WorkflowRail {
                     (StepState::Todo, true) => "todo, blocked".to_string(),
                     (state, _) => state.as_str().to_string(),
                 };
-                if self.locked {
-                    ui.ax_action_disabled("start", label, step.start.clone(), "read-only");
-                } else {
-                    ui.ax_action("start", label, step.start.clone(), &state);
-                }
+                ui.ax_action("start", label, step.start.clone(), &state);
                 let word = msg(status.state.message());
                 ui.ax_status_chip(
                     "state",

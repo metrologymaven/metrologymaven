@@ -162,6 +162,8 @@ pub(crate) enum What {
 pub(crate) enum Replaced {
     /// They are not painted yet, so nobody can mean them.
     Unseen,
+    /// They are painted, and a window has not shown them yet.
+    Painted(Instant),
     Seen(Instant),
 }
 
@@ -375,7 +377,9 @@ impl Session {
     pub(crate) fn set_read_only(&mut self, on: bool) {
         self.read_only = on;
         lock(&self.chrome).read_only = on;
-        lock(&self.rail).set_locked(on);
+        let reason = names::say(self.text.as_ref(), "desktop.read_only.reason", &Args::new());
+        let lock = fid_shell::CommandLock { commands: self.dialogs.writing().clone(), reason };
+        self.dock.set_command_lock(on.then_some(lock));
     }
     /// Says why nothing can be changed, when that is so. Returns whether it is.
     pub(crate) fn refuse_write(&self) -> bool {
@@ -384,6 +388,10 @@ impl Session {
             self.tell(ProblemSeverity::Info, "read_only", &said);
         }
         self.read_only
+    }
+    /// The same for one command: what only reads is not refused.
+    fn refuse(&self, command: Option<&CommandId>) -> bool {
+        command.is_some_and(|c| self.dialogs.writing().contains(c)) && self.refuse_write()
     }
     /// The title of the window: the project, and whether it can only be looked at.
     pub fn title(&self) -> String {
@@ -1378,7 +1386,7 @@ impl Session {
             frame = self.paint_once(fonts, size, scale)?;
         }
         if matches!(self.replaced, Some(Replaced::Unseen)) {
-            self.replaced = Some(Replaced::Seen(Instant::now()));
+            self.replaced = Some(Replaced::Painted(Instant::now()));
         }
         if let Some(slot) = frame.viewports.first() {
             self.viewport = pixels(slot.rect);
@@ -1392,6 +1400,13 @@ impl Session {
             }
         }
         Ok(frame)
+    }
+
+    /// The window shows what was painted last: from now on a person can mean what is new there.
+    pub fn presented(&mut self) {
+        if matches!(self.replaced, Some(Replaced::Painted(_))) {
+            self.replaced = Some(Replaced::Seen(Instant::now()));
+        }
     }
 
     /// Brings panels back that are scrolled past their end. Returns whether there was one: what was
@@ -1418,7 +1433,7 @@ impl Session {
         match self.replaced {
             None => false,
             Some(Replaced::Unseen) => true,
-            Some(Replaced::Seen(at)) => at.elapsed() < DOUBLE_CLICK,
+            Some(Replaced::Painted(at) | Replaced::Seen(at)) => at.elapsed() < DOUBLE_CLICK,
         }
     }
 
@@ -1647,7 +1662,7 @@ impl Session {
     pub fn set_hover(&mut self, hit: Option<&Hit>) -> bool {
         let id = hit.and_then(|h| match &h.target {
             Target::Widget { id, .. } | Target::Expand(id) => Some(id.clone()),
-            Target::Tab(_) | Target::Outside => None,
+            Target::Tab(_) | Target::Outside | Target::Locked(_) => None,
         });
         let changed = self.hover != id;
         self.hover = id;
@@ -1705,6 +1720,10 @@ impl Session {
         }
         let id = match &hit.target {
             Target::Tab(_) => return Ok(()),
+            Target::Locked(why) => {
+                self.tell(ProblemSeverity::Info, "locked", why);
+                return Ok(());
+            }
             Target::Outside => {
                 // A press beside a form does not throw away what was typed into it.
                 if self.dialog.as_ref().is_some_and(|d| d.as_str() == dialog::PALETTE) {
@@ -1824,7 +1843,7 @@ impl Session {
             }
             return Ok(());
         }
-        if self.is_busy() {
+        if self.is_busy() || self.refuse_write() {
             return Ok(());
         }
         let reply = self.later(|s| {
@@ -1855,14 +1874,11 @@ impl Session {
             shapes.iter().filter(|id| !visible && self.saved_off.contains(*id)).cloned().map(CValue::Str).collect();
         let change: Vec<&str> =
             shapes.iter().filter(|id| hidden.contains(*id) != visible).map(String::as_str).collect();
-        if (change.is_empty() && saved.is_empty()) || self.is_busy() {
+        if (change.is_empty() && saved.is_empty()) || self.is_busy() || self.refuse_write() {
             return Ok(());
         }
         // A saved flag is changed first; the next press shows what the view itself hides.
         if !saved.is_empty() {
-            if self.refuse_write() {
-                return Ok(());
-            }
             let args = BTreeMap::from([("ids".into(), CValue::Arr(saved)), ("visible".into(), CValue::Bool(true))]);
             self.later(|s| s.submit("project.set_visibility@1", CValue::Obj(args)))?;
             return Ok(());
@@ -1899,7 +1915,7 @@ impl Session {
             }
             Some(_) if name.contains("/fix_") => {
                 drop(results);
-                if self.is_busy() {
+                if self.is_busy() || self.refuse(command.as_ref()) {
                     return Ok(());
                 }
                 self.worker.later(self.background);
@@ -1934,7 +1950,7 @@ impl Session {
 
     /// Runs a fix or replay action of the problems panel or the Why? panel.
     fn press_action(&mut self, id: &str, command: Option<CommandId>) {
-        if command.is_none() || self.is_busy() {
+        if command.is_none() || self.is_busy() || self.refuse(command.as_ref()) {
             return;
         }
         self.worker.later(self.background);
@@ -2136,7 +2152,9 @@ impl Session {
 
     /// Whether a space goes into a text, and presses nothing.
     pub(crate) fn is_typing(&self) -> bool {
-        self.dialog() == Some(dialog::PALETTE) || self.focus.as_ref().is_some_and(|f| self.fields.contains(f))
+        self.dialog() == Some(dialog::PALETTE)
+            || self.tree().renaming().is_some()
+            || self.focus.as_ref().is_some_and(|f| self.fields.contains(f))
     }
     pub fn focused_widget(&self) -> Option<&str> {
         self.focus.as_ref().map(WidgetId::as_str)

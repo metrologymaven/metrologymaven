@@ -55,7 +55,7 @@ impl Pointer {
     /// Whether a click here would do something.
     pub fn over_widget(&self, frame: &Frame) -> bool {
         let hit = frame.hit(self.at[0] as f32, self.at[1] as f32);
-        hit.is_some_and(|h| h.target != Target::Outside)
+        hit.is_some_and(|h| !matches!(h.target, Target::Outside | Target::Locked(_)))
     }
 
     pub fn moved(&mut self, to: [f64; 2], mods: Mods, session: &mut Session, frame: &Frame) -> Redraw {

@@ -30,6 +30,8 @@ pub enum Target {
     Tab(PanelId),
     /// The window around an open dialog.
     Outside,
+    /// An action that cannot run now, with the reason in words.
+    Locked(String),
 }
 
 /// A visible region that takes the pointer.
@@ -228,7 +230,9 @@ impl Painter<'_> {
             return;
         }
         self.bounds.insert(node.widget_id.clone(), seen);
-        if node.interactive && !node.ax.disabled && !node.is_viewport_slot {
+        if let (true, Some(why)) = (node.ax.disabled, &node.ax.description) {
+            self.hits.push(Hit { panel: self.panel.clone(), target: Target::Locked(why.clone()), rect: seen });
+        } else if node.interactive && !node.ax.disabled && !node.is_viewport_slot {
             self.hits.push(Hit {
                 panel: self.panel.clone(),
                 target: Target::Widget { id: node.widget_id.clone(), command: node.ax.command.clone() },

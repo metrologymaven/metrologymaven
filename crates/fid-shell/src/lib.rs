@@ -124,8 +124,8 @@ pub use palette::{
     PALETTE_PANEL_ID, QUANTITY_CATALOGUE_FORMAT, QUANTITY_KINDS_FORMAT, RECENCY_FORMAT_ID, RECENCY_FORMAT_VERSION,
 };
 pub use panel::{
-    collect_interactive_nodes, sanitize_untrusted_text, verify_interactive_targets, AxMeta, DockArea, MessageId,
-    PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole, UiStyleToken,
+    collect_interactive_nodes, sanitize_untrusted_text, verify_interactive_targets, AxMeta, CommandLock, DockArea,
+    MessageId, PanelDecl, PanelId, PanelMeta, PanelUi, UiNode, UiRole, UiStyleToken,
 };
 pub use theme::{
     bidi_isolate_for_shaping, decode_logo_bytes, decode_logo_file, sanitize_non_negative_px,

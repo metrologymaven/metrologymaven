@@ -133,7 +133,7 @@ fn a_file_to_import_leads_to_the_list_of_files() {
 fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
     let base = Project::new("start-refused");
     let mut session = start(&base.0);
-    for project in ["Gone", "Broken"] {
+    for project in ["Gone", "Part", "Broken"] {
         typed(&mut session, project);
         session.key(Key::Enter, Mods::default());
         drop(session.open_chosen().unwrap());
@@ -163,6 +163,71 @@ fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
     let said = name(&ax, "problem").unwrap();
     assert!(said.starts_with("work/Broken is damaged and cannot be opened."), "{said}");
     assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none(), "closed again");
+
+    // A note about who has it open that cannot be read, as a power failure leaves it, is no damage to
+    // the project: nobody is told to put an old copy in its place, and it can be looked at.
+    typed(&mut session, "Cut");
+    session.key(Key::Enter, Mods::default());
+    drop(session.open_chosen().unwrap());
+    std::fs::write(base.0.join("Cut/lock"), b"{\"pid\":1").unwrap();
+    let mut session = start(&base.0);
+    let ax = press(&mut session, "Cut");
+    let said = name(&ax, "problem").unwrap();
+    assert!(said.contains("keep it as it is") && !said.contains("backup"), "{said}");
+    session.activate("viz.start/read_only");
+    assert!(session.open_chosen().is_some());
+
+    // A folder of the wrong spelling, a path and a lost drive, as the real bus refuses them.
+    let refused = |handle: &str| {
+        let mut host = std::mem::ManuallyDrop::new(Project(base.0.clone())).host();
+        let e = host.open_project(ProjectRef::Handle(handle.into()), OpenMode::Write).unwrap_err();
+        let fid_compose::HostError::Bus(e) = e else { panic!("{e}") };
+        DesktopError::Open { code: e.reason().into(), detail: e.detail().into() }
+    };
+    let path = base.0.join("Cut").to_string_lossy().to_string();
+    for (handle, words) in [
+        ("root:Work/Part", "does not name a project"),
+        (path.as_str(), "was named by its path"),
+        ("root:nowhere/Part", "the administrator of this computer has approved"),
+    ] {
+        session.could_not_open(handle, &refused(handle));
+        let said = name(&seen(&mut session, "start-refused-more"), "problem").unwrap();
+        assert!(said.contains(words), "{handle}: {said}");
+    }
+
+    // A project that lacks one of its records is there: nobody is told that it is gone.
+    let blobs = base.0.join("Part/blobs");
+    if blobs.is_dir() {
+        std::fs::remove_dir_all(&blobs).unwrap();
+        std::fs::create_dir(&blobs).unwrap();
+        let ax = press(&mut session, "Part");
+        assert!(!name(&ax, "problem").unwrap().contains("not there any more"));
+    }
+    // A name that is a link is taken, and nothing is made behind it.
+    #[cfg(unix)]
+    {
+        let away = Project::new("start-away");
+        std::os::unix::fs::symlink(&away.0, base.0.join("Link")).unwrap();
+        let mut session = start(&base.0);
+        typed(&mut session, "Link");
+        session.key(Key::Enter, Mods::default());
+        assert!(session.open_chosen().is_none());
+        let said = name(&seen(&mut session, "start-link"), "problem").unwrap();
+        assert!(said.starts_with("There is already something with the name Link"), "{said}");
+    }
+    // The approved folder itself is gone, as with a drive that is not connected.
+    let drive = Project::new("start-drive");
+    let place = drive.0.to_string_lossy().to_string();
+    let mut session = start_with(&base.0, &[("drive", "export", &place)]);
+    drop(drive);
+    let ax = seen(&mut session, "start-drive");
+    let button = (0..2).map(|i| format!("place_{i}")).find(|p| name(&ax, p).is_some_and(|n| n.contains("drive")));
+    session.activate(&format!("viz.start/{}", button.unwrap()));
+    typed(&mut session, "Lid");
+    session.key(Key::Enter, Mods::default());
+    assert!(session.open_chosen().is_none());
+    let said = name(&seen(&mut session, "start-drive"), "problem").unwrap();
+    assert!(said.starts_with("The folder drive is not there"), "{said}");
 
     // What the program was started with, as `main` does it.
     for handle in ["root:nowhere/Part", "root:nowhere/../x"] {
@@ -222,8 +287,39 @@ fn a_project_opened_to_look_at_says_so_and_stays_as_it_is() {
     assert_eq!(look.dialog(), Some(fid_shell::PALETTE_PANEL_ID), "it does not run");
     look.close_dialog();
 
-    // Every other way to write: a step, the keys, and the bus itself.
+    // Every other way to write: a step, a fix that a panel offers, a new name, the keys, and the bus.
+    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/viz/results-500/results-500.json");
+    look.results().set_rows(fid_shell::ResultsPanel::load_fixture_file(fixture.as_ref()).unwrap()).unwrap();
     let ax = seen_all(&mut look);
+    let fixes: Vec<_> = ax.iter().filter(|n| n.id.as_str().contains("/fix_")).collect();
+    let locked = |n: &fid_shell::AxNode| !n.state.enabled && format!("{n:?}").contains("opened only to look at");
+    assert!(fixes.iter().any(|n| locked(n)), "{fixes:?}");
+    // The same actions are enabled in the window that can write.
+    let rows = fid_shell::ResultsPanel::load_fixture_file(fixture.as_ref()).unwrap();
+    holder.results().set_rows(rows).unwrap();
+    let writable = seen_all(&mut holder);
+    for n in fixes.iter().filter(|n| locked(n)) {
+        assert!(writable.get_str(n.id.as_str()).unwrap().state.enabled, "{}", n.id.as_str());
+    }
+    // A press on one says the reason on the screen, and does nothing else, by its ID too.
+    let fix = fixes.iter().find(|n| locked(n)).unwrap().id.to_string();
+    look.activate(&fix);
+    look.activate(&format!("viz.tree/{scan}/visibility"));
+    let shown = still(&mut look, &mut View3d::cpu(), [1000, 700]);
+    let greyed = |h: &&fid_desktop::paint::Hit| matches!(h.target, fid_desktop::paint::Target::Locked(_));
+    let hit = shown.frame.hits.iter().find(greyed).unwrap().clone();
+    let told = |s: &mut Session| {
+        let ax = seen_all(s);
+        ax.iter().filter(|n| n.id.panel_id() == "viz.problems" && n.name.contains("opened only to look at")).count()
+    };
+    let before_press = told(&mut look);
+    assert!(before_press > 0);
+    look.press(&hit, fid_shell::SelectMode::Replace).unwrap();
+    assert!(told(&mut look) >= before_press);
+    look.tree().select(&scan, fid_shell::SelectMode::Replace).unwrap();
+    look.accessible_action(&format!("viz.tree/{scan}"), accesskit::Action::Focus, None);
+    look.key(Key::F2, Mods::default());
+    assert!(look.tree().renaming().is_none());
     let steps: Vec<_> =
         ax.iter().filter(|n| n.id.panel_id() == "viz.rail" && n.id.as_str().ends_with("/start")).collect();
     assert!(steps.len() == 3 && steps.iter().all(|n| !n.state.enabled));
@@ -376,7 +472,7 @@ fn a_project_that_is_locked_or_damaged_is_explained_in_the_window() {
     second.activate("viz.start/open_0");
     assert!(second.open_chosen().is_none());
     let said = name(&seen(&mut second, "start-damaged"), "problem").unwrap();
-    assert!(said.starts_with("There is no project of this program in work/Part, or its files are damaged."), "{said}");
+    assert!(said.starts_with("There is no project of this program in work/Part, or it cannot be read."), "{said}");
 }
 
 #[test]
@@ -560,30 +656,41 @@ fn the_list_says_where_it_is_and_what_each_answer_means() {
     let mut view = View3d::cpu();
     let mut fonts = fid_desktop::paint::Fonts::bundled().unwrap();
     let mut pointer = Pointer::default();
-    let mut click = |session: &mut Session, id: &str| {
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(700));
+    // Two clicks at one place. The second belongs to the first when it begins soon after the new lines
+    // are painted, however long that takes (`slow`), and however late it ends.
+    let mut click = |session: &mut Session, id: &str, slow: bool| {
         let frame = session.paint(&mut fonts, [1000, 700], 1.).unwrap();
         let at = *frame.bounds.get(&format!("viz.files/{id}")).unwrap();
-        let mut twice = |session: &mut Session, frame: &fid_desktop::paint::Frame| {
-            pointer.moved([f64::from(at.x + 9.), f64::from(at.bottom() - 9.)], Mods::default(), session, frame);
-            pointer.pressed(Button::Left, session, frame);
-            pointer.released(Button::Left, Mods::default(), session, &mut view, frame).unwrap();
-        };
-        twice(session, &frame);
+        let place = [f64::from(at.x + 9.), f64::from(at.bottom() - 9.)];
+        pointer.moved(place, Mods::default(), session, &frame);
+        pointer.pressed(Button::Left, session, &frame);
+        pointer.released(Button::Left, Mods::default(), session, &mut view, &frame).unwrap();
+        if slow {
+            wait();
+        }
         let frame = session.paint(&mut fonts, [1000, 700], 1.).unwrap();
-        // Only a second click that comes soon belongs to the first; a slow machine proves nothing here.
-        let hit = frame.hit(at.x + 9., at.bottom() - 9.).cloned();
-        twice(session, &frame);
-        hit
+        if slow {
+            wait();
+        }
+        session.presented();
+        pointer.pressed(Button::Left, session, &frame);
+        if slow {
+            wait();
+        }
+        pointer.released(Button::Left, Mods::default(), session, &mut view, &frame).unwrap();
+        format!("{:?}", frame.hit(at.x + 9., at.bottom() - 9.))
     };
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    let under = click(&mut session, "below_1");
-    let under = format!("{under:?}");
-    assert!(under.contains("viz.files/file_1"), "a file stands where the folder was: {under}");
-    assert_eq!(session.tree().len(), 0, "the second click imported no file");
-    assert!(line(&mut session, "folder_0").contains("tuesday"));
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    click(&mut session, "up");
-    assert!(!line(&mut session, "folder_0").contains("tuesday"));
+    for slow in [false, true] {
+        wait();
+        let under = click(&mut session, "below_1", slow);
+        assert!(under.contains("viz.files/file_1"), "a file stands where the folder was: {under}");
+        assert_eq!(session.tree().len(), 0, "the second click imported no file");
+        assert!(line(&mut session, "folder_0").contains("tuesday"));
+        wait();
+        click(&mut session, "up", false);
+        assert!(!line(&mut session, "folder_0").contains("tuesday"));
+    }
 
     // In a low window the keys bring what they lead to into view.
     let mut seen = 0;

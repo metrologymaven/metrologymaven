@@ -4,7 +4,7 @@
 //! folders are those that were approved for this machine, and the person chooses between them.
 use crate::input::{Key, Mods};
 use crate::refusal::{place, support, Cause};
-use crate::session::{lock, Session, What};
+use crate::session::{lock, Replaced, Session, What};
 use crate::worker::Worker;
 use crate::{names, DesktopError};
 use fid_canon::CValue;
@@ -247,6 +247,8 @@ impl Session {
         let support = self.support(why.code(), &detail);
         let readable = cause.perhaps_readable().then(|| handle.to_string());
         lock(&self.start).say(Some(said), Some(support), readable);
+        // The lines moved: the second half of a double click was meant for what stood there before.
+        self.replaced = Some(Replaced::Unseen);
     }
 
     /// The line for whoever helps.
@@ -386,13 +388,22 @@ impl Session {
         let Some(Creating { name, place, .. }) = lock(&self.start).creating.take() else { return };
         let cause = match Cause::of(code, detail, false) {
             // Other causes do not come from making a project; they have no words of their own here.
-            c @ (Cause::Missing | Cause::Denied | Cause::Unapproved | Cause::Taken) => c,
+            // A link under this name leads outside; it is not followed, and the name is taken.
+            Cause::Unapproved if code == "outside_root" => Cause::Taken,
+            c @ (Cause::Missing
+            | Cause::Denied
+            | Cause::Unapproved
+            | Cause::Taken
+            | Cause::TooLong
+            | Cause::Full
+            | Cause::Network) => c,
             _ => Cause::Unknown,
         };
         let id = format!("desktop.start.create_{}", cause.words());
         let said = names::say(self.words(), &id, &Args::new().with_text("name", &name).with_text("place", &place));
         let support = self.support(code, detail);
         lock(&self.start).say(Some(said), Some(support), None);
+        self.replaced = Some(Replaced::Unseen);
     }
 
     /// Opens what was chosen on the start screen. The session that it gives takes the place of this one;

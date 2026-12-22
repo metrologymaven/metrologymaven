@@ -39,6 +39,11 @@ pub(crate) enum Step {
     Done(Box<Envelope>),
 }
 
+/// The bus records every such call, and refuses it in a project that is open only for reading.
+fn does_more_than_read(class: SideEffect) -> bool {
+    !matches!(class, SideEffect::R0 | SideEffect::R1)
+}
+
 /// The preconditions of the registry, and before them whether the project can change at all.
 struct Gate<'a> {
     inner: BoundPreconditionEvaluator<'a>,
@@ -46,8 +51,7 @@ struct Gate<'a> {
 }
 impl Gate<'_> {
     fn open(&self, command: &PaletteCommandDef) -> Result<(), PreconditionFailure> {
-        // The bus records every call that does more than read, and refuses it in such a project.
-        if self.read_only && !matches!(command.class, SideEffect::R0 | SideEffect::R1) {
+        if self.read_only && does_more_than_read(command.class) {
             return Err(PreconditionFailure::Unsatisfied { message_key: "desktop.read_only.reason".into() });
         }
         Ok(())
@@ -76,6 +80,8 @@ pub(crate) struct Dialogs {
     read_only: bool,
     /// The commands of this version.
     known: std::collections::BTreeSet<CommandId>,
+    /// Those of them that do more than read.
+    writing: std::collections::BTreeSet<CommandId>,
 }
 
 use crate::session::lock;
@@ -91,6 +97,8 @@ impl Dialogs {
         let commands = fid_surface::project(manifest).map_err(|e| shell(&e))?.commands;
         let names = commands.iter().filter_map(|c| c.command_id.name().split('.').next());
         let known = commands.iter().map(|c| c.command_id.clone()).collect();
+        let writes = commands.iter().filter(|c| does_more_than_read(c.side_effect));
+        let writing = writes.map(|c| c.command_id.clone()).collect();
         let scope = PaletteScope::for_namespaces(names).with_include_cli(true);
         let index = PaletteIndex::from_manifest_bytes(manifest, &scope).map_err(|e| shell(&e))?;
         Ok(Self {
@@ -103,6 +111,7 @@ impl Dialogs {
             generation: 0,
             read_only: false,
             known,
+            writing,
         })
     }
 
@@ -127,6 +136,10 @@ impl Dialogs {
         Ok([CommandPalette::panel_decl(Arc::clone(&self.palette), PALETTE_ROWS)?, form])
     }
 
+    /// The commands that a project opened only to look at refuses.
+    pub fn writing(&self) -> &std::collections::BTreeSet<CommandId> {
+        &self.writing
+    }
     /// Whether this version has a command.
     pub fn knows(&self, command: &CommandId) -> bool {
         self.known.contains(command)

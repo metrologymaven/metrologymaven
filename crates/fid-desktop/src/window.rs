@@ -213,6 +213,7 @@ impl App {
             }
             Output::None => {}
         }
+        self.session.presented();
         if std::mem::take(&mut self.dirty) {
             if let Some(frame) = &self.frame {
                 // Without it the window can still be used, so a fault is shown and not fatal.

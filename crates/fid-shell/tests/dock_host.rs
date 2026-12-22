@@ -1116,3 +1116,36 @@ fn audit_ui_matrix_passes_out_of_process_and_is_falsifiable() {
         "expected NS-LAY-TARGET finding in negative control output:\n{neg_stdout}"
     );
 }
+
+/// A locked command is offered disabled with the reason in every panel, and others as before.
+#[test]
+fn a_command_lock_disables_the_actions_of_its_commands_only() {
+    let [write, read] = ["journal.undo@1", "journal.list_branches@1"].map(|c| CommandId::parse(c).unwrap());
+    let mut host = DockHost::new(1);
+    let (w, r) = (write.clone(), read.clone());
+    let id = PanelId::parse("viz.locked").unwrap();
+    host.register(PanelDecl {
+        id: id.clone(),
+        owning_crate: "fid-shell".into(),
+        title: MessageId::parse("panel.viz.rail.title").unwrap(),
+        default_area: DockArea::Center,
+        is_viewport: false,
+        redact_in_capture: false,
+        render: Box::new(move |ui| {
+            let label = MessageId::parse("panel.viz.rail.title").unwrap();
+            ui.ax_action("write", label.clone(), w.clone(), "enabled");
+            ui.ax_action("read", label, r.clone(), "enabled");
+        }),
+    })
+    .unwrap();
+    let states = |host: &mut DockHost| {
+        let nodes = host.render_panel(&id).unwrap();
+        nodes.iter().map(|n| (n.ax.disabled, n.ax.description.clone())).collect::<Vec<_>>()
+    };
+    assert_eq!(states(&mut host), [(false, None), (false, None)]);
+    let reason = "Only to look at.".to_string();
+    host.set_command_lock(Some(fid_shell::CommandLock { commands: [write].into(), reason: reason.clone() }));
+    assert_eq!(states(&mut host), [(true, Some(reason)), (false, None)]);
+    host.set_command_lock(None);
+    assert_eq!(states(&mut host), [(false, None), (false, None)]);
+}

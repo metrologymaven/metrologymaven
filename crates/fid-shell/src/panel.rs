@@ -357,6 +357,14 @@ pub struct PanelUi {
     scopes: Vec<String>,
     stack: Vec<UiNode>,
     roots: Vec<UiNode>,
+    lock: Option<Arc<CommandLock>>,
+}
+
+/// Commands that cannot run now, whatever panel offers them, with the reason in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLock {
+    pub commands: BTreeSet<CommandId>,
+    pub reason: String,
 }
 
 impl PanelUi {
@@ -376,7 +384,12 @@ impl PanelUi {
     /// [`crate::theme::PanelScaleContext`] and [`UiText`] localization hook
     /// (`REQ-VIZ.SHELL.THEME.L10N-001`, `REQ-004`).
     pub fn with_l10n(panel_id: PanelId, scale_ctx: crate::theme::PanelScaleContext, ui_text: Arc<dyn UiText>) -> Self {
-        Self { panel_id, scale_ctx, ui_text, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new() }
+        Self { panel_id, scale_ctx, ui_text, scopes: Vec::new(), stack: Vec::new(), roots: Vec::new(), lock: None }
+    }
+
+    /// Draws the actions of locked commands disabled, with the reason.
+    pub fn set_command_lock(&mut self, lock: Option<Arc<CommandLock>>) {
+        self.lock = lock;
     }
 
     /// Active [`crate::theme::PanelScaleContext`] governing target floors, scaling, and motion.
@@ -968,6 +981,9 @@ impl PanelUi {
     /// Emits a keyboard-focusable action button guaranteed to carry a registry [`CommandId`]
     /// (`REQ-VIZ.SHELL.A11Y.AXTREE-004`), enforcing the active theme's minimum target size.
     pub fn ax_action(&mut self, key: &str, label: impl Into<UiLabel>, command: CommandId, state: &str) {
+        if let Some(lock) = self.lock.clone().filter(|l| l.commands.contains(&command)) {
+            return self.push_disabled_action(key, label.into(), command, "disabled", Some(&lock.reason));
+        }
         let (clean, label_msg_id) = self.resolve_label(label.into());
         let nominal = self.nominal_interactive_row_size(&clean);
         let (logical_size, physical_size) = self.scale_ctx.enforce_interactive_size(nominal);
@@ -1003,7 +1019,11 @@ impl PanelUi {
 
     /// Emits a disabled action button carrying its registry [`CommandId`] and non-empty reason state.
     pub fn ax_action_disabled(&mut self, key: &str, label: impl Into<UiLabel>, command: CommandId, state: &str) {
-        let (clean, label_msg_id) = self.resolve_label(label.into());
+        self.push_disabled_action(key, label.into(), command, state, None);
+    }
+
+    fn push_disabled_action(&mut self, key: &str, label: UiLabel, command: CommandId, state: &str, why: Option<&str>) {
+        let (clean, label_msg_id) = self.resolve_label(label);
         let nominal = self.nominal_interactive_row_size(&clean);
         let (logical_size, physical_size) = self.scale_ctx.scale_non_interactive_size(nominal);
         self.push_leaf(UiNode {
@@ -1027,6 +1047,7 @@ impl PanelUi {
                 message_id: label_msg_id,
                 role_override: Some(AxRole::Button),
                 disabled: true,
+                description: why.map(sanitize_untrusted_text),
                 ..AxMeta::default()
             },
             children: Vec::new(),
