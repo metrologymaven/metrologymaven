@@ -18,11 +18,7 @@ mod stepx;
 
 use std::{process::ExitCode, time::Instant};
 
-pub type Res<T> = Result<T, String>;
-
-pub fn err<E: std::fmt::Debug>(e: E) -> String {
-    format!("{e:?}")
-}
+pub use parts::{err, Res};
 
 /// Runs one step; an error is a failed check, not the end of the run.
 fn step(r: &mut report::Report, what: &str, f: impl FnOnce(&mut report::Report) -> Res<()>) {

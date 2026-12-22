@@ -25,7 +25,7 @@ use springrep::{
 
 use crate::{
     err,
-    parts::{Ours, Part, Shape, P3},
+    parts::{Ours, Part, Shape, Span, P3},
     report::{dist, Report, Rng, Who, T_EVAL, T_LIN, T_REL},
     Res,
 };
@@ -85,7 +85,11 @@ fn elements(o: &Ours) -> Res<Vec<Item>> {
         // Bodies keep canonical order; the extents were recorded by label.
         let label = f.id().to_string();
         let k: usize = label.trim_matches(|c: char| !c.is_ascii_digit()).parse().map_err(err)?;
-        out.push((format!("f{i}"), g, o.extents.get(k).copied().flatten(), None));
+        let extent = o.extents.get(k).copied().flatten().map(|s| match s {
+            Span::Rect(a, b, c, d) => Extent::Rect(a, b, c, d),
+            Span::Axial(a, b) => Extent::Axial(a, b),
+        });
+        out.push((format!("f{i}"), g, extent, None));
     }
     Ok(out)
 }

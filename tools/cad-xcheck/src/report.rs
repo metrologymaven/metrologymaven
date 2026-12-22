@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+pub use crate::parts::Rng;
 use crate::parts::P3;
 
 /// Point evaluation, mm. Both kernels only add, multiply and call sin and cos;
@@ -47,7 +48,6 @@ struct Row {
 /// passes only when each still fails somewhere and nothing untagged does, so a fix on either side
 /// shows up as a stale entry.
 pub const KNOWN: &[(&str, &str)] = &[
-    ("O1", "ours: TRIM decides the far end of a periodic face from rounding noise"),
     ("O2", "ours: a cone face that ends in its apex is classified inside out"),
     ("O3", "ours: a unitless parameter-space context is refused as unit_required"),
     ("O4", "ours: a normal is made up from rounding noise at a rational pole"),
@@ -165,26 +165,4 @@ pub fn dist(a: P3, b: P3) -> f64 {
 /// Angle between two unit vectors, accurate when it is small.
 pub fn angle(a: P3, b: P3) -> f64 {
     2.0 * (dist(a, b) / 2.0).min(1.0).asin()
-}
-
-/// SplitMix64, seeded per check so checks do not depend on each other's order.
-pub struct Rng(u64);
-
-impl Rng {
-    pub fn new(tag: &str) -> Rng {
-        Rng(tag.bytes().fold(0x9e37_79b9_7f4a_7c15, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)))
-    }
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-    pub fn within(&mut self, lo: f64, hi: f64) -> f64 {
-        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
-    }
-    pub fn point(&mut self, b: [P3; 2], margin: f64) -> P3 {
-        [0, 1, 2].map(|k| self.within(b[0][k] - margin, b[1][k] + margin))
-    }
 }

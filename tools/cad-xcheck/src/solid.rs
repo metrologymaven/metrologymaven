@@ -244,7 +244,7 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
     for (name, shape) in shapes {
         let mut rng = Rng::new(name);
         for k in 0..30i32 {
-            // The first is the smallest reproducer of O1: x and z reversed about a turn of cosine 9/41.
+            // The first once turned the hole's wall inside out: x and z reversed about a turn of cosine 9/41.
             let q = if k == 0 { [0, 0, 5, 4] } else { [k % 5, 1 + k % 3, k % 7 - 3, 1 + k / 6] };
             let part = Part { name, shape, at: crate::parts::Place::turned(q) };
             let o = part.body()?;
@@ -258,7 +258,7 @@ pub fn turned_bodies(r: &mut Report) -> Res<()> {
                 let l = if i == 0 { [20.0, 17.0, 4.0] } else { rng.point(part.local_box(), 5.0) };
                 let x = part.sdf(l);
                 let got = project(&t, part.at.point(l), None);
-                let id = "3 turned bodies: distance to the boundary [O1]";
+                let id = "3 turned bodies: distance to the boundary";
                 let here = || format!("{name} turned by {q:?} query local {l:?}, exact {}", x.abs());
                 match got {
                     Ok(Some(h)) => r.diff(id, Who::Ours, h.distance * 1e3 - x.abs(), T_FACE, "mm", here),
