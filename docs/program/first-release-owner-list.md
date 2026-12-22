@@ -123,6 +123,7 @@ measurement, and time. **Without it** the uncertainty calculation stays switched
 
 All tests on Windows and macOS ran on rented test machines. Before the first beta, somebody should install,
 upgrade and remove the program on an ordinary Windows 10, Windows 11 and macOS 26 computer. About an hour each.
+macOS 26 comes first: it has not been tried at all, since no test machine with it was free on 22 December 2026.
 
 ### 13. Speed on the reference computer
 

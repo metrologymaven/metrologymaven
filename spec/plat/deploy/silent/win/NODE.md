@@ -80,7 +80,7 @@ Fixture MSIs built in CI from tiny test sources (one shows a dialog, one deletes
 - As built: the test is `packaging/windows/silent.ps1`, not a subcommand of `xtask`; it gets the commands, options and exit codes from `cargo xtask plat-deploy silent-contract --msi-json`. `silent-jobs` lists the jobs `windows-<version>-x86_64-silent-msi` in the form of `plat-matrix jobs`; the release workflow that lets them block a release does not exist yet.
 - As built: a window counts when its process is `msiexec` or was started by it, looked for every 50 ms. The test with a package that shows one proves that the machine can show it.
 - Passed on 2026-12-22 on Windows Server 2025 and 2022, which stand in for Windows 11 and 10 (`platform/ci-runners.toml`). Exit codes 3010 and 1618 are from the documentation of Windows Installer and were not seen [unverified].
-- Without `INSTALLDIR`, an upgrade goes to the usual folder also when the version before was elsewhere [unverified: not in the test]. An uninstall finds the folder by itself.
+- Without `INSTALLDIR`, an upgrade goes to the usual folder also when the version before was elsewhere [unverified: not in the test]. An uninstall finds the folder by itself, as long as what it undoes names a folder with files of the package: Windows Installer takes the others for the usual ones. That is why the entry in `PATH` is the folder of the program (`BinDir`).
 
 ## Children
 
