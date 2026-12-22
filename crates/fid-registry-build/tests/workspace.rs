@@ -106,6 +106,9 @@ fn geo_frame_alone_still_refuses_the_domain_kinds() {
         unknown("mesh.smooth", "/params_schema/properties/mu/x-quantity"),
         unknown("geo.evaluate_curve", "/params_schema/properties/params/items/x-quantity"),
         unknown("geo.evaluate_surface", "/params_schema/properties/params/items/items/x-quantity"),
+        unknown("geo.evaluate_surface", "/result_schema/properties/results/items/properties/curvature/oneOf/0/properties/d1/oneOf/0/items/properties/hex/x-quantity"),
+        unknown("geo.evaluate_surface", "/result_schema/properties/results/items/properties/curvature/oneOf/0/properties/d2/oneOf/0/items/properties/hex/x-quantity"),
+        unknown("geo.evaluate_surface", "/result_schema/properties/results/items/properties/normal/oneOf/0/items/properties/hex/x-quantity"),
         unknown("geo.project_points", "/params_schema/properties/direction/items/x-quantity"),
         unknown(
             "geo.query_selection",
