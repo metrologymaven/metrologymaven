@@ -61,6 +61,7 @@ With the real program:
 - **AC-5** Given `--dry-run`, then nothing is written, and the ID that was taken is said.
 - **AC-6** Given a name in `--params`, then it is not looked up, and the bus refuses it.
 - **AC-7** Given a name with an escape sequence or a line break, then a message has neither.
+- **AC-8** Given an element "Top", when its name stands for the ID in `project show-value`, `project describe-element`, `project show-dependencies`, `project move-element`, `geo describe-element`, `geo query-knn` and `geo create-selection`, then each runs on that element and says its ID; given an ID that nothing in the project has, or that of a group where an element is needed, then the refusal names the parameter, the ID, the two kinds or how to list the elements.
 
 ## Design
 
@@ -82,7 +83,8 @@ None; the tests make a project with the real program.
 
 ## Open questions
 
-- The schemas mark few parameters yet: `fit.*`, `construct.*` and `mesh.invert_normals@1`. There is no mark for "any entity of the element tree", which `project.show_value@1` and `project.move_element@1` take. Asked on 2026-12-22.
+- Decided 2026-12-22 ([D-123](../../../../decisions/D-123-a-reference-to-any-entity.md)): `x-ref: "entity"` marks a parameter that takes any entity. `project.*` and `geo.*` have it; `mesh.*`, `scan.*` and `align.*` get it from their owners.
+- Groups, stages, frames and selections have IDs, but the list of elements does not have them, so their names are not looked up yet. An alignment has no name in `align.list_alignments@1`, only its ID and its algorithm; once it has one, that list can be used in the same way.
 - Another process can rename an element between the lookup and the call. The ID that was said is the one that is used.
 
 ## Children
