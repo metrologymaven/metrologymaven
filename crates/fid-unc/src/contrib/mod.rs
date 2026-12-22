@@ -528,10 +528,11 @@ impl SubGraph {
         self.valid_model.model()
     }
 
-    /// The supplied source of every parameter that became part of an operator's parameters, by
-    /// parameter name (REQ-002). The sources of the other parameters are on their input nodes:
-    /// `model/v1` has no place for a source on an operator, so these travel beside the model and
-    /// are not covered by [`Self::digest`].
+    /// The supplied source of every parameter that has no input node, by parameter name
+    /// (REQ-002: no supplied source is dropped). These are the parameters that became part of an
+    /// operator's parameters, and any that the contributor declares but its template does not
+    /// use. The other sources are on their input nodes. `model/v1` has no place for these, so
+    /// they travel beside the model and are not covered by [`Self::digest`].
     pub fn parameter_sources(&self) -> &BTreeMap<String, SourceRef> {
         &self.parameter_sources
     }
