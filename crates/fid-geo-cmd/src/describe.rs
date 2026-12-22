@@ -347,7 +347,6 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 "element",
                 obj([
                     ("type", text("string")),
-                    ("x-ref", text("element")),
                     ("pattern", text(ID_PATTERN)),
                     ("description", text("The element to describe.")),
                 ]),

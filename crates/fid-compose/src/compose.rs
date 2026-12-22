@@ -45,6 +45,7 @@ use fid_bus::route::{BranchHook, BranchState, SessionRouter};
 use fid_bus::validate::{CommandTable, NoRoots};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_fit_cmd::{FEATURE_FITTED, FEATURE_VALUE_KIND};
+use fid_geo_cmd::document;
 use fid_geo_cmd::geometry::bus::{is_geometry_event, GeometryHost, GeometryState};
 use fid_geo_cmd::given::{self, POINT_SET_CREATED, POINT_SET_VALUE_KIND};
 use fid_journal::branch::BranchName;
@@ -130,12 +131,15 @@ const TREE_EVENTS: [&str; 10] = [
 /// Whether the element tree reads events of this type: the [`TREE_EVENTS`], and those of the
 /// construction commands, which have the names of their commands.
 fn in_tree(kind: &str) -> bool {
-    TREE_EVENTS.contains(&kind) || fid_construct_cmd::EVENTS.contains(&kind) || crate::interop::IMPORTS.contains(&kind)
+    TREE_EVENTS.contains(&kind)
+        || document::TREE_EVENTS.contains(&kind)
+        || fid_construct_cmd::EVENTS.contains(&kind)
+        || crate::interop::IMPORTS.contains(&kind)
 }
 
 /// Whether an event of this type brings a value.
 fn brings_value(kind: &str) -> bool {
-    [POINT_SET_CREATED, FEATURE_FITTED].contains(&kind)
+    [POINT_SET_CREATED, FEATURE_FITTED, document::APPLY_TRANSFORM].contains(&kind)
         || fid_construct_cmd::EVENTS.contains(&kind)
         || crate::interop::IMPORTS.contains(&kind)
 }
@@ -849,6 +853,7 @@ fn add_value(values: &mut Values, kind: &str, body: &CValue) -> Result<(), BusEr
     let brought = match kind {
         POINT_SET_CREATED => given::value_of(body).map(|(digest, value)| (digest, value, POINT_SET_VALUE_KIND)),
         FEATURE_FITTED => fid_fit_cmd::value_of(body).map(|(digest, value)| (digest, value, FEATURE_VALUE_KIND)),
+        document::APPLY_TRANSFORM => document::value_of(body),
         _ => match fid_construct_cmd::value_of_event(kind, body) {
             Some(brought) => brought,
             None => return Ok(()),
@@ -955,6 +960,9 @@ fn fold(store: &Store, payloads: Vec<(String, String)>) -> Result<Folded, BusErr
                 out.operations.push((entry_hash(&hash)?, Arc::new(event)));
             } else if is_geometry_event(kind) {
                 without_metadata(&event)?;
+                if in_tree(kind) {
+                    tree.push(TreeEvent::new(kind, event.body().clone()));
+                }
                 out.geometry.push(event);
             } else if in_tree(kind) {
                 without_metadata(&event)?;
@@ -978,6 +986,7 @@ fn replay_tree(namespace: Uuid, commits: &[Vec<TreeEvent>]) -> Result<TreeState,
     given::register_types(&mut types).map_err(bad)?;
     fid_fit_cmd::register_types(&mut types).map_err(bad)?;
     fid_construct_cmd::register_types(&mut types).map_err(bad)?;
+    document::register_types(&mut types).map_err(bad)?;
     let mut tree = Tree::new(namespace, Arc::new(types)).map_err(bad)?;
     for events in commits {
         // Whatever the code of the refusal says of a parameter, here the journal is wrong.
@@ -1125,6 +1134,9 @@ impl Held {
             } else if is_geometry_event(kind) {
                 without_metadata(e)?;
                 Arc::make_mut(&mut self.geometry).apply(e)?;
+                if in_tree(kind) {
+                    tree.push(e.clone());
+                }
             } else if in_tree(kind) {
                 without_metadata(e)?;
                 tree.push(e.clone());
@@ -1281,6 +1293,7 @@ fn state_events() -> Watch {
         .chain(TREE_EVENTS)
         .chain(fid_construct_cmd::EVENTS)
         .chain(crate::interop::IMPORTS)
+        .chain(document::EVENTS)
         .chain(UNFOLDED_EVENTS);
     Watch::Effects(kinds.map(str::to_string).collect())
 }

@@ -117,6 +117,24 @@ impl ArgParser for Args<'_> {
         }
     }
 
+    fn read_file(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
+        if !is_handle(source) {
+            return Err(usage(format!(
+                "give the object as JSON, or a file as a handle such as `root:in/camera.json`, not {}",
+                shown(source)
+            )));
+        }
+        let file = self.handles.open_array(source).map_err(|why| cannot_read(source, &why))?;
+        let mut bytes = Vec::new();
+        let limit = u64::try_from(MAX_OBJECT_BYTES).unwrap_or(u64::MAX).saturating_add(1);
+        file.take(limit).read_to_end(&mut bytes).map_err(|e| cannot_read(source, &e.to_string()))?;
+        match read_json(&bytes) {
+            Ok(CValue::Obj(document)) => Ok(document),
+            Ok(_) => Err(Fault::Parse("must be a JSON object".to_string()).refusal(CLI_COMMAND_ID, source)),
+            Err(fault) => Err(fault.refusal(CLI_COMMAND_ID, source)),
+        }
+    }
+
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
         let mut file;
         let from: &mut dyn Read = if source == "-" {
@@ -166,7 +184,7 @@ pub(crate) fn escaped(text: &str, most: usize) -> String {
 
 /// The decimal and the unit of `raw`, both exactly as typed. The number is read as far as it
 /// goes: `[+-]?\d+(\.\d+)?([eE][+-]?\d+)?`, the grammar of the bus, then spaces, then the unit.
-fn split_quantity(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_quantity(raw: &str) -> Option<(&str, &str)> {
     let bytes = raw.as_bytes();
     let digits = |from: usize| bytes.iter().skip(from).take_while(|b| b.is_ascii_digit()).count();
     let sign = |at: usize| usize::from(matches!(bytes.get(at), Some(b'+' | b'-')));

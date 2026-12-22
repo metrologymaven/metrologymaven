@@ -25,6 +25,7 @@
 mod cli;
 mod compose;
 mod decisions;
+mod geometry;
 mod host;
 pub mod inspection;
 mod interop;

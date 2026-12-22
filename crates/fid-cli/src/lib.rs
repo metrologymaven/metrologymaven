@@ -19,6 +19,7 @@ pub mod ctrl;
 pub mod dispatch;
 pub mod exit;
 pub mod gate;
+mod geo_args;
 pub mod output;
 mod scan_args;
 pub mod target;

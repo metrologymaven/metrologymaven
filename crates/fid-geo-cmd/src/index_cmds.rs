@@ -1005,12 +1005,7 @@ fn uuid_schema(desc: &str) -> CValue {
 }
 
 fn element_ref_schema(desc: &str) -> CValue {
-    obj([
-        ("type", text("string")),
-        ("x-ref", text("element")),
-        ("pattern", text(ID_PATTERN)),
-        ("description", text(desc)),
-    ])
+    obj([("type", text("string")), ("pattern", text(ID_PATTERN)), ("description", text(desc))])
 }
 
 fn query_result_schema() -> CValue {

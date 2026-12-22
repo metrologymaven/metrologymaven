@@ -210,7 +210,8 @@ impl fmt::Display for GeoCmdError {
                 write!(f, ": needed {needed} bytes, budget {budget} bytes")
             }
             GeoCmdError::FrameInUse { frame, refs } => {
-                write!(f, ": frame {frame} referenced by {} entit(y/ies)", refs.len())
+                write!(f, ": frame {frame} is used by")?;
+                refs.iter().try_for_each(|id| write!(f, " {id}"))
             }
             GeoCmdError::UnknownFrame(s) => write!(f, ": {s}"),
             GeoCmdError::Cycle(ids) => write!(f, ": cycle of length {}", ids.len()),

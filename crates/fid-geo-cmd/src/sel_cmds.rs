@@ -748,34 +748,38 @@ pub fn invoke_sel_mcp(
     let CValue::Obj(o) = &val else {
         return Err(GeoCmdError::BadParams("params must be an object"));
     };
-    match tool {
+    let value = dispatch(selections, tx, journal, log, principal, tool, o)?;
+    to_canonical_bytes(&value).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+}
+
+/// Runs one of the five tools on parsed parameters.
+pub(crate) fn dispatch(
+    selections: &mut SelectionRegistry,
+    tx: &mut GeoTx<'_>,
+    journal: &mut Vec<SelJournalEntry>,
+    log: &mut Vec<ActivityEntry>,
+    principal: &FramePrincipal,
+    tool: &str,
+    o: &BTreeMap<String, CValue>,
+) -> Result<CValue, GeoCmdError> {
+    Ok(match tool {
         MCP_CREATE_SELECTION => {
-            let p = parse_mcp_create_selection(o)?;
-            let res = create_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            create_selection(selections, tx, journal, principal, &parse_mcp_create_selection(o)?)?.to_value()
         }
         MCP_RESOLVE_SELECTION => {
-            let p = parse_mcp_resolve_selection(o)?;
-            let res = resolve_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            resolve_selection(selections, tx, journal, principal, &parse_mcp_resolve_selection(o)?)?.to_value()
         }
         MCP_COMBINE_SELECTION => {
-            let p = parse_mcp_combine_selection(o)?;
-            let res = combine_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            combine_selection(selections, tx, journal, principal, &parse_mcp_combine_selection(o)?)?.to_value()
         }
         MCP_GROW_SELECTION => {
-            let p = parse_mcp_grow_selection(o)?;
-            let res = grow_or_shrink_selection(selections, tx, journal, principal, &p)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            grow_or_shrink_selection(selections, tx, journal, principal, &parse_mcp_grow_selection(o)?)?.to_value()
         }
         MCP_DESCRIBE_SELECTION => {
-            let id = parse_uuid_field(o, "selection")?;
-            let res = describe_selection(selections, tx.tree, log, Surface::Mcp, id)?;
-            to_canonical_bytes(&res.to_value()).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+            describe_selection(selections, tx.tree, log, Surface::Mcp, parse_uuid_field(o, "selection")?)?.to_value()
         }
-        other => Err(GeoCmdError::UnknownCommand(kept(other))),
-    }
+        other => return Err(GeoCmdError::UnknownCommand(kept(other))),
+    })
 }
 
 // ================================================================== Registry definitions
@@ -828,7 +832,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         ("maxItems", CValue::Num(MAX_INLINE_INDICES as f64)),
                     ]),
                 ),
-                ("target", obj([("type", text("string")), ("x-ref", text("element")), ("pattern", text(ID_PATTERN))])),
+                ("target", uuid_schema()),
             ]),
         ),
     ]);
@@ -849,7 +853,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                     obj([("type", text("object")), ("description", text("Screen-space pixel pick and tolerance."))]),
                 ),
                 ("rule", obj([("type", text("string")), ("enum", strs(&["all_vertices", "any_vertex", "centroid"]))])),
-                ("target", obj([("type", text("string")), ("x-ref", text("element")), ("pattern", text(ID_PATTERN))])),
+                ("target", uuid_schema()),
             ]),
         ),
     ]);
@@ -1588,17 +1592,17 @@ fn validate_fresh(sel_id: EntityId, sel: &Selection, elem: &GeometryElement) -> 
     }
 }
 
-fn sel_content_digest(sel: &Selection) -> Result<Digest, GeoCmdError> {
+pub(crate) fn sel_content_digest(sel: &Selection) -> Result<Digest, GeoCmdError> {
     sel.content_digest()
         .map(|d| d.to_digest())
         .ok_or_else(|| GeoCmdError::Selection("selection has no index-set digest".to_owned()))
 }
 
-fn to_sel_entity(id: EntityId) -> SelEntityId {
+pub(crate) fn to_sel_entity(id: EntityId) -> SelEntityId {
     SelEntityId::from_bytes(*id.as_bytes())
 }
 
-fn from_sel_entity(id: SelEntityId) -> EntityId {
+pub(crate) fn from_sel_entity(id: SelEntityId) -> EntityId {
     Uuid::from_bytes(id.to_bytes())
 }
 
@@ -1626,7 +1630,7 @@ fn map_canon_err(e: CanonError) -> GeoCmdError {
     }
 }
 
-fn parse_domain(s: &str) -> Result<Domain, GeoCmdError> {
+pub(crate) fn parse_domain(s: &str) -> Result<Domain, GeoCmdError> {
     match s {
         "points" => Ok(Domain::Points),
         "triangles" => Ok(Domain::Triangles),

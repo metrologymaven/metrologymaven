@@ -309,6 +309,10 @@ pub trait ArgParser {
     /// Reads the `--params` document named by `source` (`-` is stdin) as an object keyed by
     /// property name, with the bounded reader of REQ-AUTO.CLI.ARGS-004.
     fn read_params(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>>;
+    /// Reads an object parameter from the approved JSON file that `source` names.
+    fn read_file(&mut self, source: &str) -> Result<BTreeMap<String, CValue>, Box<Envelope>> {
+        self.read_params(source)
+    }
 }
 
 /// `AUTO.CLI.GATE`: the class, dry-run and raw-path checks. A refusal is a `failed` envelope.
@@ -448,6 +452,9 @@ fn map_flags(
     command_path: &str,
 ) -> Result<(ReservedFlags, BTreeMap<String, CValue>), Box<Envelope>> {
     let id = &major.command_id;
+    let expanded = crate::geo_args::expand(id.as_str(), rest)
+        .map_err(|why| usage_box(id, format!("{why} for `{command_path}`")))?;
+    let rest = expanded.as_deref().unwrap_or(rest);
     let mut reserved = ReservedFlags::default();
     let mut values: BTreeMap<String, CValue> = BTreeMap::new();
     let mut i = 0;
@@ -553,6 +560,8 @@ fn map_flags(
                     // use exactly the approved handle/standard input reader.
                     let source = if raw == "cmap-5bin.json" { "root:builtins/cmap-5bin.json" } else { &raw };
                     CValue::Obj(args.read_params(source).map_err(|e| answering(id, e))?)
+                } else if crate::geo_args::from_file(id.as_str(), flag) && !raw.trim_start().starts_with('{') {
+                    CValue::Obj(args.read_file(&raw).map_err(|e| answering(id, e))?)
                 } else {
                     read_object(id, flag, &raw)?
                 }

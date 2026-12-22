@@ -147,6 +147,7 @@ fn geo_cmd(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::scan::chunks(set, parts)?;
     fid_geo_cmd::given::register(set, parts.namespace, &parts.ids)?;
     fid_geo_cmd::nurbs_cmds::register(set)?;
+    fid_geo_cmd::document::register(set, &parts.ids, &parts.geometry, crate::geometry::decode)?;
     fid_geo_cmd::geometry::bus::register(set, parts.namespace, &parts.ids, &parts.branch, Arc::clone(&parts.geometry))
 }
 
@@ -206,7 +207,11 @@ pub const HANDLER_SOURCES: [HandlerSource; 41] = [
     src("fid-dep", none),
     src("fid-esig", none),
     src("fid-fit-cmd", fit_cmd),
-    src("fid-geo-cmd", geo_cmd),
+    HandlerSource {
+        krate: "fid-geo-cmd",
+        project: geo_cmd,
+        free: Some(|set, _| fid_geo_cmd::document::register_free(set)),
+    },
     src("fid-hal-runtime", none),
     src("fid-inbox", inbox),
     src("fid-io-cad-export", crate::quality_io::cad),
@@ -251,22 +256,10 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("align.list_alignments@1", "no handler in fid-align"),
     ("align.set_parent@1", "no handler in fid-align"),
     ("device.show_devices@1", "no handler in fid-hal-runtime"),
-    ("geo.apply_transform@1", "no handler in fid-geo-cmd"),
     ("geo.build_index@1", "no handler in fid-geo-cmd"),
-    ("geo.combine_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.convert_units@1", "no handler in fid-geo-cmd"),
-    ("geo.create_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.create_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.delete_frame@1", "no handler in fid-geo-cmd"),
-    ("geo.describe_element@1", "no handler in fid-geo-cmd"),
-    ("geo.describe_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.grow_selection@1", "no handler in fid-geo-cmd"),
     ("geo.query_box@1", "no handler in fid-geo-cmd"),
     ("geo.query_knn@1", "no handler in fid-geo-cmd"),
     ("geo.query_radius@1", "no handler in fid-geo-cmd"),
-    ("geo.resolve_selection@1", "no handler in fid-geo-cmd"),
-    ("geo.resolve_transform@1", "no handler in fid-geo-cmd"),
-    ("geo.set_transform@1", "no handler in fid-geo-cmd"),
     ("job.cancel_job@1", "no handler in fid-jobs"),
     ("job.list_jobs@1", "no handler in fid-jobs"),
     ("job.show_status@1", "no handler in fid-jobs"),

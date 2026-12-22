@@ -71,7 +71,7 @@ fn project(document: &CadDocument) -> Result<Entities, CommandError> {
 }
 
 pub fn is_geometry_event(kind: &str) -> bool {
-    matches!(kind, COLLECTIONS | NOMINALS)
+    matches!(kind, COLLECTIONS | NOMINALS) || crate::document::is_document_event(kind)
 }
 
 /// Snapshot of the typed geometry and its document at the view's head.
@@ -84,6 +84,8 @@ pub struct GeometryState {
     /// together with the referenced elements and verified CAD sources.
     pub frames: fid_geo_frame::FrameTree,
     pub tree: BTreeMap<Uuid, TreeEntry>,
+    /// The frame of every element that `geo.apply_transform@1` made.
+    pub placed: BTreeMap<Uuid, fid_geo_types::FrameRef>,
     pub edges: EdgeIndex,
     pub states: ElementStates,
     pub selections: SelectionRegistry,
@@ -105,6 +107,7 @@ impl GeometryState {
             entities: BTreeMap::new(),
             frames: fid_geo_frame::FrameTree::new(),
             tree: BTreeMap::new(),
+            placed: BTreeMap::new(),
             edges: EdgeIndex::new(),
             states: ElementStates::new(),
             selections: SelectionRegistry::new(),
@@ -112,6 +115,23 @@ impl GeometryState {
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),
         }
+    }
+
+    /// The project namespace of derived IDs.
+    pub fn namespace(&self) -> Uuid {
+        self.namespace
+    }
+
+    pub(crate) fn put_entity(&mut self, id: Uuid, kind: &'static str, body: V) -> Result<(), BusError> {
+        let key = EntityId::new(&id.to_string())?;
+        match self.entities.insert(id, (key, kind, body)) {
+            Some((_, before, _)) if before != kind => Err(invariant(format!("{id} is a {before} and a {kind}"))),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) fn remove_entity(&mut self, id: &Uuid) {
+        self.entities.remove(id);
     }
 
     /// Every canonical document entity, in UUID order.
@@ -126,9 +146,13 @@ impl GeometryState {
         (key == id).then_some(EntityRef { id: key, kind, body })
     }
 
-    /// Refuse malformed events, missing dependencies and replay divergence
-    /// without publishing any staged tree, document or dependency edits.
+    /// Refuse malformed events, missing dependencies and replay divergence.
+    /// A CAD event changes nothing then. After the refusal of an event of
+    /// [`crate::document`] the state must be dropped, as the project does.
     pub fn apply(&mut self, event: &Event) -> Result<(), BusError> {
+        if crate::document::is_document_event(event.type_id().as_str()) {
+            return crate::document::fold(self, event);
+        }
         let entry = decode(event).map_err(refusal)?;
         let mut tx = GeoTx {
             tree: &mut self.tree,
@@ -147,7 +171,11 @@ impl GeometryState {
             cancel: &AtomicBool::new(false),
             recording: false,
         };
-        self.entities = self.document.replay_with(&mut ctx, std::slice::from_ref(&entry), project).map_err(refusal)?;
+        let cad = self.document.replay_with(&mut ctx, std::slice::from_ref(&entry), project).map_err(refusal)?;
+        self.entities.retain(|_, (_, kind, _)| !kind.starts_with("cad_"));
+        for (id, (_, kind, body)) in cad {
+            self.put_entity(id, kind, body)?;
+        }
         Ok(())
     }
 }

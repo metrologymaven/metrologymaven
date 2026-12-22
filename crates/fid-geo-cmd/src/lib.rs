@@ -13,6 +13,8 @@
 //!   (spec node `GEO.TYPES.GIVEN`). It is on the bus and uses the CORE element tree. [`valued`] is
 //!   the part of it that other elements with a value use too, such as a fitted feature.
 //!
+//! - [`document`]: the describe, selection and frame commands on the bus, and what their events mean.
+//!
 //! [`geometry`] dispatches document-bound CAD and projection commands on the
 //! caller's branch transaction. [`nurbs_cmds`] also registers the three inline
 //! geometry operations directly on the native bus.
@@ -24,6 +26,8 @@ pub mod cad_nominal;
 pub mod cad_topo;
 pub mod describe;
 pub mod dist_cmds;
+#[cfg(not(target_family = "wasm"))]
+pub mod document;
 mod error;
 pub mod frame_cmds;
 pub mod geometry;

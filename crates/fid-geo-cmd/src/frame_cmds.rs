@@ -406,8 +406,16 @@ pub fn create_frame(
     let parent_id = resolve_frame_target(frames, &params.parent)?;
     let (to_parent, records) = build_transform(&params.rotation, &params.translation, params.scale)?;
     // Validate frame name / duplicate name before drawing UUID.
-    if params.name.is_empty() || params.name.eq_ignore_ascii_case("world") {
-        return Err(GeoCmdError::BadParams("bad frame name"));
+    // A name that reads as an ID could stand for another frame wherever a frame is named.
+    if params.name.is_empty()
+        || params.name.eq_ignore_ascii_case("world")
+        || fid_project::ElementName::new(&params.name).is_err()
+        || Uuid::parse(&params.name).is_ok()
+        || FrameId::parse(&params.name).is_ok()
+    {
+        return Err(GeoCmdError::BadParams(
+            "bad frame name: not empty, not `world`, not an ID, no control characters, NFC",
+        ));
     }
     if frames.find_by_name(&params.name).is_some() {
         return Err(GeoCmdError::BadParams("duplicate frame name"));
@@ -503,7 +511,20 @@ fn commit_set_transform(
     ensure_frame_dep_node(tx, fid)?;
 
     let f_uuid = frame_uuid(fid);
-    let prop = propagate(tx.edges, tx.states, tx.mode, &[f_uuid], &[]).map_err(GeoCmdError::Prop)?;
+    // A frame moves with every frame above it, so what was placed in a frame below this one is
+    // no longer where the frames say.
+    let mut changed = vec![f_uuid];
+    let mut below = vec![fid];
+    while let Some(next) = below.pop() {
+        for child in frames.children(next).map_err(map_frame_err)? {
+            below.push(child);
+            if tx.edges.contains(&frame_uuid(child)) {
+                changed.push(frame_uuid(child));
+            }
+        }
+    }
+    changed.sort_unstable();
+    let prop = propagate(tx.edges, tx.states, tx.mode, &changed, &[]).map_err(GeoCmdError::Prop)?;
     let marked_outdated = prop.event.as_ref().map_or(0, |e| e.elements().len());
 
     let tree_digest = frames.digest();
@@ -833,7 +854,23 @@ pub fn invoke_frame_mcp(
     let CValue::Obj(o) = &v else {
         return Err(GeoCmdError::BadParams("params not object"));
     };
-    let val = match tool {
+    let val = dispatch(frames, tx, usage, journal, log, principal, tool, o)?;
+    to_canonical_bytes(&val).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+}
+
+/// Runs one of the six tools on parsed parameters.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch(
+    frames: &mut FrameTree,
+    tx: &mut GeoTx<'_>,
+    usage: &dyn FrameUsageIndex,
+    journal: &mut Vec<FrameJournalEntry>,
+    log: &mut Vec<ActivityEntry>,
+    principal: &FramePrincipal,
+    tool: &str,
+    o: &BTreeMap<String, CValue>,
+) -> Result<CValue, GeoCmdError> {
+    Ok(match tool {
         MCP_CREATE_FRAME => {
             let p = parse_mcp_create_frame(o)?;
             create_frame(frames, tx, journal, principal, &p)?.to_value()
@@ -856,24 +893,35 @@ pub fn invoke_frame_mcp(
             let to = req_str(o, "to")?;
             resolve_transform(frames, log, Surface::Mcp, from, to)?.to_value()
         }
-        MCP_CONVERT_UNITS => {
-            let txt = req_str(o, "text")?;
-            let unit = req_str(o, "unit")?;
-            let to_u = match o.get("to_unit") {
-                None | Some(CValue::Null) => None,
-                Some(CValue::Str(s)) => Some(s.as_str()),
-                _ => return Err(GeoCmdError::BadParams("bad to_unit")),
-            };
-            let digits = match o.get("digits") {
-                None | Some(CValue::Null) => None,
-                Some(CValue::Num(n)) if *n >= 0.0 && *n <= 15.0 && n.fract() == 0.0 => Some(*n as u8),
-                _ => return Err(GeoCmdError::BadParams("bad digits")),
-            };
-            convert_units(log, Surface::Mcp, txt, unit, to_u, digits)?.to_value()
-        }
+        MCP_CONVERT_UNITS => convert_logged(o, log)?,
         other => return Err(GeoCmdError::UnknownCommand(kept(other))),
+    })
+}
+
+/// The six commands, `name@major`.
+pub(crate) const fn command_ids() -> [&'static str; 6] {
+    [CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM, RESOLVE_TRANSFORM, CONVERT_UNITS]
+}
+
+/// `geo.convert_units@1`, which needs no project.
+pub(crate) fn convert(o: &BTreeMap<String, CValue>) -> Result<CValue, GeoCmdError> {
+    convert_logged(o, &mut Vec::new())
+}
+
+fn convert_logged(o: &BTreeMap<String, CValue>, log: &mut Vec<ActivityEntry>) -> Result<CValue, GeoCmdError> {
+    let txt = req_str(o, "text")?;
+    let unit = req_str(o, "unit")?;
+    let to_u = match o.get("to_unit") {
+        None | Some(CValue::Null) => None,
+        Some(CValue::Str(s)) => Some(s.as_str()),
+        _ => return Err(GeoCmdError::BadParams("bad to_unit")),
     };
-    to_canonical_bytes(&val).map_err(|_| GeoCmdError::Internal("canonical_encode"))
+    let digits = match o.get("digits") {
+        None | Some(CValue::Null) => None,
+        Some(CValue::Num(n)) if *n >= 0.0 && *n <= 15.0 && n.fract() == 0.0 => Some(*n as u8),
+        _ => return Err(GeoCmdError::BadParams("bad digits")),
+    };
+    convert_units(log, Surface::Mcp, txt, unit, to_u, digits).map(|r| r.to_value())
 }
 
 // ================================================================== Registry definitions (AC-6)
@@ -907,7 +955,10 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     ]);
     let rot_schema = obj([
         ("type", text("object")),
-        ("description", text("Tagged rotation: identity, matrix, quaternion, axis_angle or euler.")),
+        ("description", text(
+            "The rotation, by its member kind: identity; matrix with rows; quaternion with w x y z; axis_angle with axis \
+             and angle_rad; euler with seq and angles_rad, or with angles as text such as ZYX:0,0,90deg.",
+        )),
     ]);
     let uuid_schema = || obj([("type", text("string")), ("pattern", text(ID_PATTERN))]);
     let scale_schema = || obj([("type", text("string"))]);
@@ -991,13 +1042,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
         ("required", strs(&["element", "to"])),
-        (
-            "properties",
-            obj([
-                ("element", obj([("type", text("string")), ("x-ref", text("element")), ("pattern", text(ID_PATTERN))])),
-                ("to", obj([("type", text("string"))])),
-            ]),
-        ),
+        ("properties", obj([("element", uuid_schema()), ("to", obj([("type", text("string"))]))])),
     ]);
     let apply_result = obj([
         ("type", text("object")),
@@ -1180,11 +1225,11 @@ fn build_cmd(
 
 // ================================================================== Helpers
 
-fn frame_uuid(id: FrameId) -> Uuid {
+pub(crate) fn frame_uuid(id: FrameId) -> Uuid {
     Uuid::from_bytes(id.to_bytes())
 }
 
-fn ensure_frame_dep_node(tx: &mut GeoTx<'_>, fid: FrameId) -> Result<(), GeoCmdError> {
+pub(crate) fn ensure_frame_dep_node(tx: &mut GeoTx<'_>, fid: FrameId) -> Result<(), GeoCmdError> {
     let u = frame_uuid(fid);
     if !tx.edges.contains(&u) {
         let empty = BTreeSet::new();
@@ -1255,7 +1300,7 @@ fn transform_matrix4(t: &Transform) -> ([[f64; 4]; 4], f64) {
     (m, s)
 }
 
-fn transform_hex_value(t: &Transform) -> CValue {
+pub(crate) fn transform_hex_value(t: &Transform) -> CValue {
     let (r, tr, s) = match *t {
         Transform::Rigid(rg) => (rg.r(), rg.t(), None),
         Transform::Similarity(sm) => (sm.rigid().r(), sm.rigid().t(), Some(sm.s())),
@@ -1269,7 +1314,7 @@ fn transform_hex_value(t: &Transform) -> CValue {
     ])
 }
 
-fn parse_transform_hex(v: &CValue) -> Result<Transform, GeoCmdError> {
+pub(crate) fn parse_transform_hex(v: &CValue) -> Result<Transform, GeoCmdError> {
     let CValue::Obj(o) = v else { return Err(GeoCmdError::BadParams("bad transform hex")) };
     let Some(CValue::Arr(rows)) = o.get("r") else { return Err(GeoCmdError::BadParams("bad r")) };
     if rows.len() != 3 {
@@ -1328,11 +1373,11 @@ fn parse_records(v: &CValue) -> Result<[ConversionRecord; 3], GeoCmdError> {
 
 pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
     if let Ok(v) = s.parse::<f64>() {
-        // Plain numeric zero is unambiguous (0 deg == 0 rad); otherwise treat as radians.
-        if !v.is_finite() {
-            return Err(GeoCmdError::BadQuantity(kept(s)));
+        // Zero is the same angle in every unit. Any other number needs one: 90 is not 90 rad.
+        if v != 0.0 {
+            return Err(GeoCmdError::BadQuantity(format!("the angle {} has no unit", kept(s))));
         }
-        return Ok(v);
+        return Ok(0.0);
     }
     let idx = s
         .find(|c: char| c.is_ascii_alphabetic() || c == '°' || c == '′' || c == '″')
@@ -1351,7 +1396,7 @@ pub(crate) fn parse_angle_str(s: &str) -> Result<f64, GeoCmdError> {
     Ok(q.si())
 }
 
-fn frame_kind_str(k: FrameKind) -> &'static str {
+pub(crate) fn frame_kind_str(k: FrameKind) -> &'static str {
     match k {
         FrameKind::World => "world",
         FrameKind::Part => "part",
@@ -1637,6 +1682,12 @@ fn parse_mcp_rotation(v: Option<&CValue>) -> Result<RotationParam, GeoCmdError> 
             axis: parse_num_vec3(o.get("axis").ok_or(GeoCmdError::BadParams("missing axis"))?)?,
             angle_rad: req_num(o, "angle_rad")?,
         }),
+        "euler" if o.contains_key("angles") => {
+            if o.keys().any(|k| !matches!(k.as_str(), "kind" | "angles")) {
+                return Err(GeoCmdError::BadParams("euler angles as text take no other member"));
+            }
+            RotationParam::parse_cli_euler(req_str(o, "angles")?)
+        }
         "euler" => {
             let seq = EulerSeq::from_name(req_str(o, "seq")?).ok_or(GeoCmdError::BadParams("bad euler seq"))?;
             let kind = match o.get("euler_kind") {
