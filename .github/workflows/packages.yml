@@ -14,6 +14,7 @@ on:
       - "crates/fid-xtask/src/rel/pkg_*"
       - "crates/fid-xtask/src/rel/pkg_*/**"
       - "crates/fid-install/**"
+      - "Cargo.lock"
       - "fixtures/rel/pkg*/**"
       - "platform/peruser-layout.toml"
       - ".github/workflows/packages.yml"
@@ -49,10 +50,13 @@ jobs:
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
-            --registration fixtures/rel/pkglinux/registration.toml --out stub
+            --registration fixtures/rel/pkglinux/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
       - name: Build and package the real programs
         run: &build |
           set -euo pipefail
+          # Every crate source, so that the packages can be built with the licence notices without a
+          # network.
+          cargo fetch --locked
           # The C runtime goes into the Windows programs: a new computer does not have it.
           [ "$RUNNER_OS" != Windows ] || export RUSTFLAGS="-C target-feature=+crt-static"
           cargo build --release --locked -p fid-compose -p fid-verify
@@ -106,14 +110,14 @@ jobs:
           rustc -O -o stub-dynamic/report.exe fixtures/rel/pkgwin/stub.rs
           code=0
           cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-dynamic --package report \
-            --registration fixtures/rel/pkgwin/registration.toml --out stub-refused 2> refused.txt || code=$?
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-refused 2> refused.txt || code=$?
           cat refused.txt
           [ "$code" -eq 1 ] && grep -q 'needs VCRUNTIME140.dll' refused.txt
           rustc -O -C target-feature=+crt-static -o stub-bin/report.exe fixtures/rel/pkgwin/stub.rs
           cp stub-bin/report.exe stub-bin/fid.exe
           cp stub-bin/report.exe stub-bin/fid-verify.exe
           cargo xtask rel pkg-win --plan fixtures/rel/pkgwin/plan.json --bin stub-bin \
-            --registration fixtures/rel/pkgwin/registration.toml --out stub
+            --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
           for f in $(jq -r '.artefacts[] | select(.os == "windows") | .file_name' fixtures/rel/pkgwin/plan.json | tr -d '\r'); do
             test -f "stub/$f"
           done
@@ -128,7 +132,7 @@ jobs:
           for v in 1.4.0-beta.2 1.4.0; do
             sed "s/1\.4\.0-beta\.1/$v/g" fixtures/rel/pkgwin/plan.json > plan-next.json
             cargo xtask rel pkg-win --plan plan-next.json --bin stub-bin --package fid \
-              --registration fixtures/rel/pkgwin/registration.toml --out stub-next
+              --registration fixtures/rel/pkgwin/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub-next
           done
       - name: An older beta does not replace a newer one
         shell: pwsh
@@ -164,7 +168,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo xtask rel pkg-mac --plan fixtures/rel/pkgmac/plan.json --bin fixtures/rel/pkgmac/bin \
-            --registration fixtures/rel/pkgmac/registration.toml --out stub
+            --registration fixtures/rel/pkgmac/registration.toml --metadata fixtures/rel/notices/metadata.json --out stub
           for f in $(jq -r '.artefacts[].file_name' fixtures/rel/pkgmac/plan.json); do test -f "stub/$f"; done
       - name: Build and package the real programs
         run: *build
