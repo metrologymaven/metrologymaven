@@ -52,6 +52,7 @@ A project keeps a fitted feature as a value in the event that made it. This modu
 - **REQ-TRUST.REPLAY.VALUE-006** The module shall give with each answer the last entry up to which it looked for a later value.
 - **REQ-TRUST.REPLAY.VALUE-007** If a value has a member or a parameter that this module does not know, or that the kernel does not take in one call, then the module shall not call the kernel and shall say so.
 - **REQ-TRUST.REPLAY.VALUE-008** The module shall name each member of the value that the kernel's output does not have, and so was not calculated again.
+- **REQ-TRUST.REPLAY.VALUE-010** The module shall pass to the kernel the digest of the kernel that the entry names, and shall give with each answer the element's name as the project has it, marked as not checked.
 - **REQ-TRUST.REPLAY.VALUE-009** If the rows, an entry or an event have not the published form, then the module shall refuse the package as `pkg.malformed` and judge no value.
 
 ## Acceptance criteria
