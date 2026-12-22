@@ -103,22 +103,33 @@ impl CallRecord {
         Ok(())
     }
 
-    /// Whether `text` stands in a file that the call has read.
-    pub(crate) fn in_content(&self, text: &str) -> Result<bool, BusError> {
-        let text = text.as_bytes();
+    /// Whether `path`, with one `/` between two names, stands in a file that the call has read, where `\\` and
+    /// more than one of either are the same.
+    pub(crate) fn in_content(&self, path: &str) -> Result<bool, BusError> {
+        let path = path.as_bytes();
         let inner = self.lock()?;
-        Ok(inner.contents.0.iter().any(|file| file.windows(text.len().max(1)).any(|part| part == text)))
+        Ok(inner.contents.0.iter().any(|file| {
+            let mut plain: Vec<u8> = file.iter().map(|b| if *b == b'\\' { b'/' } else { *b }).collect();
+            plain.dedup_by(|a, b| *a == b'/' && *b == b'/');
+            plain.windows(path.len().max(1)).any(|part| part == path)
+        }))
     }
 
-    /// Whether `holds` is true of a value that the call has read or of a decision, as far as the entry gets
-    /// them.
-    pub(crate) fn tells(&self, holds: &dyn Fn(&CValue) -> bool) -> Result<bool, BusError> {
+    /// Gives every text to `found` that the entry gets from here: the values that the call has read, its
+    /// decisions and what its output values belong to. A gap is a name of the program.
+    pub(crate) fn each_text(&self, found: &mut dyn FnMut(&str)) -> Result<(), BusError> {
         let inner = self.lock()?;
-        let read = inner.record.observations.iter().any(|o| match o {
-            ObservedInput::Inline { value, .. } => holds(value),
-            ObservedInput::Blob { .. } => false,
-        });
-        Ok(read || inner.record.decisions.iter().any(|d| holds(&CValue::Str(d.clone()))))
+        for observation in &inner.record.observations {
+            if let ObservedInput::Inline { value, .. } = observation {
+                crate::policy::fs::texts_of(value, &mut |text| found(text));
+            }
+        }
+        inner.record.decisions.iter().for_each(|d| found(d));
+        for value in &inner.record.values {
+            found(&value.entity);
+            found(&value.quantity);
+        }
+        Ok(())
     }
 
     /// Records that the call read the input `name`, which the journal does not hold. The entry

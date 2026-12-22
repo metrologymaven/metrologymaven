@@ -62,7 +62,11 @@ const LIFECYCLE: &str =
     "the list of recent projects, which is no part of a project; the IDs of a new project, which its entry has";
 const NOT_AUDITED: &str = "files that commands name which are not on the audited list; their entries name that gap";
 const DOCTOR: &str = "looks at the computer for `doctor.*`, which needs no project and commits nothing";
-const SUITES: &str = "a program for the reference suites, not a handler";
+const SUITES: &str =
+    "`load_dir`, by which `ors-ci` and the tests read suites; the handler in this file does not call it";
+const DENYLIST: &str = "a program that builds the list of refused bytes, not a handler";
+const AGE: &str =
+    "the age of a file that is written and not yet in place; it can stop an export and changes nothing in it";
 
 /// `(path under crates/, reason)`. A path that ends in `/` stands for all below it.
 const KNOWN: &[(&str, &str)] = &[
@@ -112,9 +116,9 @@ const KNOWN: &[(&str, &str)] = &[
     ("fid-qif/src/", NOT_CALLED),
     ("fid-qual/src/", NOT_CALLED),
     ("fid-registry-build/src/", NOT_CALLED),
-    ("fid-rdl/src/bin/", SUITES),
+    ("fid-rdl/src/bin/", DENYLIST),
     ("fid-render/src/", SURFACE),
-    ("fid-report-out/src/", WRITES),
+    ("fid-report-out/src/", AGE),
     ("fid-scan-cmd/src/poly/scratch.rs", SCRATCH),
     ("fid-compose/src/reads.rs", READS),
     ("fid-gdt/src/chars/dprof/", NOT_CALLED),

@@ -3514,6 +3514,10 @@ impl Handler for Tells {
             ctx.record().observe([("setting", CValue::Str(read.to_string()))])?;
             return Ok(vec![event("Imported", CValue::Obj(Default::default()))]);
         }
+        if let Some(entity) = says.strip_prefix("value ") {
+            ctx.record().output_value(entity, "length", 1.0)?;
+            return Ok(vec![event("Imported", CValue::Obj(Default::default()))]);
+        }
         if let Some(decided) = says.strip_prefix("decide ") {
             ctx.record().decide(decided)?;
             return Ok(vec![event("Imported", CValue::Obj(Default::default()))]);
@@ -3539,7 +3543,7 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     let path = given.to_str().unwrap();
 
     let schema = json(
-        r#"{"type":"object","properties":{"note":{"type":"string"},"source":{"type":"string","path_like":true}},"required":["source"]}"#,
+        r#"{"type":"object","properties":{"ids":{"type":"array"},"note":{},"source":{"type":"string","path_like":true}},"required":["source"]}"#,
     );
     let def =
         synthetic_def("test.import", "W2", "read_root", "none", &["Imported"], schema, json(r#"{"type":"object"}"#));
@@ -3585,7 +3589,7 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
     };
     let real = std::fs::canonicalize(&given).unwrap_or_else(|_| given.clone());
     for told in [given.as_path(), given.parent().unwrap(), real.as_path(), real.parent().unwrap()] {
-        let told = format!("read from {} today", told.to_str().unwrap());
+        let told = format!("taken from {} today", told.to_str().unwrap());
         *handler.0.lock().unwrap() = (told.clone(), Vec::new());
         assert_err(run(path, None), "internal", "invariant_violated");
         assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), None);
@@ -3630,11 +3634,45 @@ fn a_path_of_a_person_stays_out_of_the_journal() {
         ("C:\\Users\\jane\\acme", "C:\\Users\\jane\\acme"),
         ("/home/jane/acme", "read /home/jane/acme"),
         ("/home/jane/acme", "decide /home/jane/acme"),
+        ("/home/jane/acme", "value /home/jane/acme"),
+        ("/home/jane/acme, /srv/x/y", "/home/jane/acme"),
+        ("\"/home/jane/acme\"", "/home/jane/acme"),
+        ("file://localhost/home/jane/acme/s.csv", "/home/jane/acme/s.csv"),
+        ("/home/jane//acme/s.csv", "/home/jane/acme/s.csv"),
+        ("/home/jane/acme/", "/home/jane/acme"),
+        ("C:\\Users\\jane\\acme", "C:/Users/jane/acme"),
+        ("C:/Users/jane/acme", "C:\\\\Users\\\\jane\\\\acme"),
     ] {
         *note.lock().unwrap() = Some(left_out.to_string());
         *handler.0.lock().unwrap() = (told.to_string(), Vec::new());
         assert_err(run("root:src/b.csv", None), "internal", "invariant_violated");
     }
+
+    // A handler that leaves out more than can be looked for is refused.
+    *handler.0.lock().unwrap() = ("a.csv".to_string(), Vec::new());
+    let many = |n: usize| {
+        let paths = (0..n).map(|i| CValue::Str(format!("/home/jane/{i}")));
+        let params =
+            [("note".to_string(), CValue::Arr(paths.collect())), ("source".into(), CValue::Str("root:s/a".into()))];
+        let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap();
+        let call = Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots };
+        let mut inv = Invocation::new(cid("test.import@1"), CValue::Obj(params.into()));
+        inv.dry_run = true;
+        bus.execute(&call, &inv)
+    };
+    assert!(many(64).is_ok());
+    assert_err(many(65), "internal", "invariant_violated");
+    // Looking through many arguments that stay takes no longer for each of them the more there are.
+    *note.lock().unwrap() = None;
+    let ids = CValue::Arr((0..200_000).map(|i| CValue::Str(format!("{i:036}"))).collect());
+    let params = CValue::Obj([("ids".to_string(), ids), ("source".into(), CValue::Str("root:s/a".into()))].into());
+    let head = RecordJournal::branch_head(journal.as_ref(), MAIN).unwrap().unwrap();
+    let call = Call { sessions: &sessions, channel: &gui, view: &View { head }, roots: &NoRoots };
+    let mut inv = Invocation::new(cid("test.import@1"), params);
+    inv.dry_run = true;
+    let start = std::time::Instant::now();
+    bus.execute(&call, &inv).unwrap();
+    assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
 
     let mut kept = Vec::new();
     journal

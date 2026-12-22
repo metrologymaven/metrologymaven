@@ -874,10 +874,15 @@ pub(crate) fn kept_params(def: &CommandDef, mut params: CValue) -> CValue {
     params
 }
 
-/// Refuses `events` and a `record` in which a string contains a path of this computer from `params`, the same path after
-/// links are resolved, or the folder of either (D-110). What stands in a file that the call has read is
-/// from there, and what the caller has typed into another parameter is text of theirs: the arguments hold it
-/// already. A folder of one component, such as `/tmp`, says nothing and is in many paths.
+/// How many paths a handler may leave out of its arguments (`Handler::kept_params`): each is looked for in
+/// all that the entry holds.
+const MAX_LEFT_OUT: usize = 64;
+
+/// Refuses `events` and a `record` in which a string contains a path of this computer from `params`, the
+/// same path after links are resolved, or the folder of either (D-110), written with `/` or `\\` and with one
+/// or more of them between two names. What stands in a file that the call has read is from there, and what
+/// the caller has typed into another parameter is text of theirs: the arguments hold it already. A folder of
+/// one component, such as `/tmp`, says nothing and is in many paths.
 pub(crate) fn no_full_paths(
     def: &CommandDef,
     params: &CValue,
@@ -886,36 +891,57 @@ pub(crate) fn no_full_paths(
     record: &CallRecord,
 ) -> Result<(), BusError> {
     let mut wanted = BTreeSet::new();
-    for (_, path) in raw_paths(def, params) {
+    let raw = raw_paths(def, params);
+    for path in raw.iter().map(|(_, path)| path) {
         // What a replay passes names no file.
         if !path.starts_with(FILE_LABEL) {
-            paths_of(&path, &mut wanted);
+            paths_of(path, &mut wanted);
         }
     }
-    // What the handler has left out may not come back, in whatever form it was written.
+    // What the handler has left out may not come back.
+    let mut stays = BTreeSet::new();
+    texts_of(kept, &mut |text| {
+        stays.insert(text);
+    });
+    let mut left_out = BTreeSet::new();
     texts_of(params, &mut |text| {
-        if !is_handle(text) && !holds(kept, text) {
-            let one = text.trim();
-            let parts = one.split([':', ';']).map(str::trim);
-            for part in [one, one.strip_prefix("file://").unwrap_or(one)].into_iter().chain(parts) {
-                paths_of(part, &mut wanted);
-            }
+        let known = stays.contains(text) || raw.iter().any(|(_, path)| path == text);
+        if text.contains(['/', '\\']) && !known && !is_handle(text) {
+            left_out.insert(text);
         }
     });
+    if left_out.len() > MAX_LEFT_OUT {
+        return Err(invariant(&format!("the handler leaves more than {MAX_LEFT_OUT} paths out of its arguments")));
+    }
+    for text in left_out {
+        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | '(' | ')');
+        let whole = text.trim_matches(ends);
+        for part in std::iter::once(whole).chain(whole.split([':', ';', ',', '|', '\n']).map(|p| p.trim_matches(ends)))
+        {
+            paths_of(part, &mut wanted);
+        }
+        // `file://host/path`, where the host is mostly empty.
+        if let Some((_, path)) = whole.strip_prefix("file://").and_then(|rest| rest.split_once('/')) {
+            paths_of(&format!("/{path}"), &mut wanted);
+        }
+    }
     if wanted.is_empty() {
         return Ok(());
     }
+    let mut told = Vec::new();
+    let mut tells = |text: &str| told.extend(with_slashes(text));
+    events.iter().for_each(|e| texts_of(e.body(), &mut |text| tells(text)));
+    record.each_text(&mut tells)?;
     let paths = path_like_params(def);
-    let typed = |text: &str| match kept {
-        CValue::Obj(all) => all.iter().any(|(name, value)| !paths.contains(name) && holds(value, text)),
-        _ => false,
-    };
-    for text in wanted {
-        if typed(&text) {
-            continue;
+    let mut typed = Vec::new();
+    if let CValue::Obj(all) = kept {
+        for (_, value) in all.iter().filter(|(name, _)| !paths.contains(*name)) {
+            texts_of(value, &mut |text| typed.extend(with_slashes(text)));
         }
-        let told = events.iter().any(|e| holds(e.body(), &text)) || record.tells(&|v| holds(v, &text))?;
-        if told && !record.in_content(&text)? {
+    }
+    let holds = |all: &[String], path: &str| all.iter().any(|text| text.contains(path));
+    for path in wanted {
+        if holds(&told, &path) && !holds(&typed, &path) && !record.in_content(&path)? {
             let why = "an event or a recorded input holds a path of this computer; use a handle below an approved root";
             return Err(invariant(why));
         }
@@ -923,12 +949,25 @@ pub(crate) fn no_full_paths(
     Ok(())
 }
 
-/// Adds `path`, the same after links are resolved and the folder of either to `wanted`, if they name more
-/// than one folder or file.
+/// `text` with one `/` for each run of `/` and `\\`, or nothing if it has none and so holds no path.
+fn with_slashes(text: &str) -> Option<String> {
+    let mut last = false;
+    let same = |c: char| {
+        let slash = matches!(c, '/' | '\\');
+        let again = std::mem::replace(&mut last, slash) && slash;
+        (!again).then_some(if slash { '/' } else { c })
+    };
+    text.contains(['/', '\\']).then(|| text.chars().filter_map(same).collect())
+}
+
+/// Adds `path`, the same after links are resolved and the folder of either to `wanted`, as
+/// [`with_slashes`] writes them, if they name more than one folder or file.
 fn paths_of(path: &str, wanted: &mut BTreeSet<String>) {
     let mut add = |path: &str| {
-        let names = |p: &str| p.split(['/', '\\']).filter(|n| !matches!(*n, "" | "." | ".." | "~")).count();
-        let folder = path.trim_end_matches(['/', '\\']).rsplit_once(['/', '\\']).map(|(folder, _)| folder);
+        let Some(path) = with_slashes(path) else { return };
+        let path = path.trim_end_matches('/');
+        let names = |p: &str| p.split('/').filter(|n| !matches!(*n, "" | "." | ".." | "~")).count();
+        let folder = path.rsplit_once('/').map(|(folder, _)| folder);
         wanted.extend([Some(path), folder].into_iter().flatten().filter(|p| names(p) > 1).map(str::to_string));
     };
     add(path);
@@ -943,23 +982,18 @@ fn paths_of(path: &str, wanted: &mut BTreeSet<String>) {
     }
 }
 
-/// Gives every string in `value` to `found`.
-fn texts_of(value: &CValue, found: &mut dyn FnMut(&str)) {
+/// Gives every string in `value`, and every name of a member, to `found`.
+pub(crate) fn texts_of<'a>(value: &'a CValue, found: &mut dyn FnMut(&'a str)) {
     match value {
         CValue::Str(s) => found(s),
         CValue::Arr(items) => items.iter().for_each(|v| texts_of(v, found)),
-        CValue::Obj(o) => o.values().for_each(|v| texts_of(v, found)),
+        CValue::Obj(o) => {
+            for (name, v) in o {
+                found(name);
+                texts_of(v, found);
+            }
+        }
         _ => {}
-    }
-}
-
-/// Whether a string in `value`, or a name of a member, contains `text`.
-fn holds(value: &CValue, text: &str) -> bool {
-    match value {
-        CValue::Str(s) => s.contains(text),
-        CValue::Arr(items) => items.iter().any(|v| holds(v, text)),
-        CValue::Obj(o) => o.iter().any(|(k, v)| k.contains(text) || holds(v, text)),
-        _ => false,
     }
 }
 
