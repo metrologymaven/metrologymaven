@@ -1,7 +1,7 @@
 ---
 id: D-085
 title: Free directions of element alignment come from the nominal features
-status: open
+status: accepted
 raised_by: ALN.DATUM.ELEM.LEVELS implementation on claude/mm-align
 blocks: [ALN.DATUM.ELEM.LEVELS, ALN.DATUM.ELEM.CMD]
 decide_by: 2027-01-31
@@ -33,8 +33,14 @@ For exact data both choices are the same. Real parts differ in two ways:
 
 ## The error made by nominal directions
 
-A free **translation** changes no component. A free **turn** by φ about the nominal axis rotates a residual tilt vector of the higher level: its length, and with it the objective, stays, but its two components change by at most `2 δ L sin(φ/2)` for a residual tilt δ and a length scale L. With δ = 0.05 mrad, L = 50 mm and φ = 1°, that is 44 nm between the components, and 0 in the objective. This happens only when a level that leaves a turn free has a residual tilt, for instance two features about one axis that disagree. A single plane has no residual, so AC-2 is not affected.
+A free **translation** changes no component. A free **turn** by φ about the nominal axis takes the residuals of the higher level round with it: the tilt of a direction and the lateral offset of an axis or a centre. Their lengths, and with them the objective, stay. Their two components change by at most `2 r sin(φ/2)`, where r is the offset, or `δ L` for a residual tilt δ and a length scale L. With δ = 0.05 mrad, L = 50 mm and φ = 1° that is 44 nm. It grows with the turn: at φ = 180° it is `2 r`, here 5 µm. This happens only when a level that leaves a turn free has a residual tilt, for instance two features about one axis that disagree. A single plane has no residual, so AC-2 is not affected.
 
-## Recommendation
+## Nominals that a file has rounded
 
-Adopt nominal directions, and restate REQ-002 as "evaluated at the higher-level nominal features" and REQ-003 as "the deviation components, or for a free turn the length of the angular deviation". The code on `claude/mm-align` does this; the test `a_part_with_errors_keeps_what_the_higher_level_reached` checks the count and the invariance on the numbers above. Until this is accepted both leaves stay without `built_in`. The rank tolerance and the length scales remain provisional (D-045).
+The same rank tolerance applies to the nominals. A STEP file that writes directions with 7 decimals can leave an axis 1e-7 rad off the normal of its plane. That is above 1e-9, so it counts as a different direction and holds the turn that a lower priority should have. The run warns with `near_rank_threshold` when a decision falls within a factor of 1000 of the tolerance. The tolerance itself is not changed here.
+
+## Decision
+
+Accepted on 2026-12-22 after the review of the coordinating session, with the two sections above added.
+
+Adopt nominal directions, and restate REQ-002 as "evaluated at the higher-level nominal features" and REQ-003 as "the deviation components, or for a free turn the lengths of the angular and of the lateral deviation". The code on `claude/mm-align` does this; the test `a_part_with_errors_keeps_what_the_higher_level_reached` checks the count and the invariance on the numbers above. The restated requirements are in the node. Both leaves stay without `built_in` until they are reviewed against them. The rank tolerance and the length scales remain provisional (D-045).

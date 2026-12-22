@@ -1,7 +1,7 @@
 ---
 id: D-086
 title: Authored literals of saved alignment definitions
-status: open
+status: accepted
 raised_by: ALN.MODEL.LIB implementation on claude/mm-align
 blocks: [ALN.MODEL.LIB]
 decide_by: 2027-01-31
@@ -28,6 +28,6 @@ The recall is not affected: it runs on SI values, so the result has the same bit
 | Let the handler read the journal entry of the source run | No new contract | `StateView` gives events, not entry arguments; the entry can be on another branch |
 | Accept the reference to the source entry | Nothing to build | A definition cannot show its literals once the source is deleted; REQ-001 has to change |
 
-## Recommendation
+## Decision
 
-The first option: `HandlerCtx` offers the entered document read-only. The owner of CORE.BUS decides. Until then ALN.MODEL.LIB stays without `built_in`.
+Accepted on 2026-12-22: the first option. `HandlerCtx` offers the entered document read-only; that is work in `fid-bus`. Until then ALN.MODEL.LIB stays without `built_in`.

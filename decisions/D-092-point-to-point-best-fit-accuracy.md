@@ -18,6 +18,8 @@ updated: 2026-12-22
 
 Point to plane meets it: all 12 cases, at tight and at the default stopping criteria, 8 to 10 s for the corpus with its noisy copies on 4 cores. Point to point does not: at the default criteria (limit 100, tolerances 1e-9) 9 of the 12 cases end `not_converged`. The other 3, all prismatic, end `ok` with a rotation error of 3.5e-9 to 4.4e-9 rad, above the 1e-9 rad of AC-2. With tolerances of 1e-13 none of the 12 is done after 100. It is not stuck. It gains a constant factor per iteration, because each step only pulls the points towards their present foot points and sliding along the surface costs it nothing to leave undone.
 
+The counts are from one run over all 12 cases; the test that stays in the repository runs one case of each family.
+
 Measured with 50,000 points and the default tolerances of 1e-9, limit raised to 300:
 
 | Case | RMS after 10 | after 100 | End |
