@@ -509,13 +509,35 @@ fn can_be_unit(word: &str) -> bool {
         && word.chars().next().is_some_and(|c| !c.is_ascii_digit() && !"-+/\u{b1}".contains(c))
 }
 
+/// Most groups of digits in a number.
+const MAX_GROUPS: usize = 5;
+
+/// Whether `word` can be the start of a number with blanks between its thousands, or a group within it: `1`, `-12`
+/// or `000`.
+fn is_group(word: &str) -> bool {
+    let digits = word.trim_start_matches(AROUND).trim_start_matches(['+', '-', '\u{2212}', '\u{b1}']);
+    (1..=3).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `word` can go on such a number: three digits, and after them its decimals: `000`, `500,` or `000.25`.
+fn is_thousands(word: &str) -> bool {
+    let word = word.trim_end_matches(AROUND).trim_end_matches('.');
+    let (group, rest) = word.split_at_checked(3).unwrap_or((word, ""));
+    group.len() == 3
+        && group.bytes().all(|b| b.is_ascii_digit())
+        && (rest.is_empty() || rest.strip_prefix(['.', ',']).is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit())))
+}
+
 /// Whether a line may not end between `before` and `after`, two words with one blank between them: `8.031 mm`,
 /// `+0.025 / 0`, `25 N / mm\u{b2}`, `\u{b1} 0.020`. `part` is what is kept together up to and with `before`.
 fn belong_together(part: &str, before: &str, after: &str) -> bool {
     const SIGNS: [&str; 5] = ["/", "\u{b1}", "+", "-", "\u{2212}"];
     let of_number = part.split(' ').next().is_some_and(is_number);
+    if is_group(before) && is_thousands(after) && part.split(' ').count() < MAX_GROUPS {
+        return true;
+    }
     // A unit follows a number and no other unit, or a text of short words would be one part.
-    let first = part.rsplit(' ').nth(1).is_none_or(|sign| SIGNS.contains(&sign));
+    let first = part.rsplit(' ').skip(1).find(|word| !is_group(word)).is_none_or(|sign| SIGNS.contains(&sign));
     let ends = before.ends_with([',', ';', ':', '.', ')', ']']);
     match (before, after) {
         ("/", after) if of_number => is_number(after) || can_be_unit(after),
@@ -602,7 +624,14 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
         }
         groups.push(vec![row]);
     }
-    Ok(Table { titles, repeated: 1, named: 1, groups, notes, row_notes, absent: vec![], form })
+    // How many columns tell what a row is about.
+    let named = match optional_text(payload, "named") {
+        None => 1,
+        Some(n) => {
+            n.parse().ok().filter(|n| (1..=2).contains(n)).ok_or("a table without a column that names its rows")?
+        }
+    };
+    Ok(Table { titles, repeated: named, named, groups, notes, row_notes, absent: vec![], form })
 }
 
 /// A cell with its `kind`.

@@ -56,14 +56,16 @@ fn table_exports_are_bounded_root_writes_with_closed_receipts() {
         let result = Compiled::compile(&def.result_schema).unwrap();
         let file = if field == "name" { target } else { "bracket-01.csv" };
         let single = format!(
-            r#"{{"report":"{digest}","dry_run":true,"files":[{{"root":"root://out","name":"{file}","bytes":"12","sha256":"{digest}"}}]}}"#
+            r#"{{"report":"{digest}","dry_run":true,"files":[{{"root":"root://out","name":"{file}","bytes":"12","sha256":"{digest}"}}],"left_out":["1 mesh is not in this report: Scan."]}}"#
         );
         let accepts = |s: &str| result.evaluate_result(&parse(s.as_bytes()).unwrap(), &NoHooks).is_ok();
         assert_eq!(accepts(&single), field == "name");
         let meta = format!(r#",{{"root":"root://out","name":"bracket-meta.json","bytes":"42","sha256":"{digest}"}}]"#);
-        let response = if field == "name" { single } else { single.replace(']', &meta) };
+        let response = if field == "name" { single } else { single.replacen(']', &meta, 1) };
         assert!(accepts(&response));
         assert!(!accepts(&response.replace(r#""12""#, "12")));
         assert!(!accepts(&response.replace("root://out", "/tmp")));
+        // Who exports is always told whether something is missing (D-102).
+        assert!(!accepts(&response.replace(r#","left_out":["1 mesh is not in this report: Scan."]"#, "")));
     }
 }

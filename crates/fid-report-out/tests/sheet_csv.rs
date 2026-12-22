@@ -129,7 +129,7 @@ fn ac1_the_bracket_report_gives_the_expected_files() {
     let CValue::Obj(event) = event else { panic!() };
     assert_eq!(event["files"], CValue::Arr(receipts.iter().map(ExportReceipt::to_value).collect()));
     assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
-    let renderer = [("id", "csv"), ("version", "1.1.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+    let renderer = [("id", "csv"), ("version", "1.2.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
     assert_eq!(event["renderer"], CValue::Obj(renderer.into()));
     assert_eq!(
         (&event["type"], &event["overwrite"]),
@@ -422,3 +422,28 @@ fn a_table_without_notes_of_its_rows_stays_as_it_was() {
 const PLAIN: &str = r#"{"schema":"resolved_table@1","header":["Name","Measured",""],"rows":[
     [{"kind":"text","text":"Bore"},{"kind":"value","value":{"canonical":"8.031","display":"8.031","formatter":"fmt.length@1","labels":["interpretation: provisional"],"markers":[],"side":"above","unit":"mm"}},{"kind":"missing","text":"not provided"}],
     [{"kind":"text","text":"Depth"},{"kind":"value","value":{"canonical":"12.5","display":"12.5","formatter":"fmt.length@1","labels":[],"markers":[],"side":"not_applicable","unit":"mm"}},{"kind":"text","text":""}]]}"#;
+
+/// What the report does not show is in a file of its own after the tables, and changes none of those.
+#[test]
+fn what_is_missing_is_in_the_last_file() {
+    let before = fid_report_out::sheet::csv::files(&bracket(), "b", false).unwrap();
+    let mut report = bracket();
+    let mut block = report.pages[0].blocks[0].clone();
+    block.kind = fid_report::doc::BlockKindId::new("text").unwrap();
+    let text = |t: &str| CValue::Str(t.to_owned());
+    let payload = [
+        ("schema", text("resolved_text@1")),
+        ("key", text(ResolvedReport::LEFT_OUT_KEY)),
+        ("text", text("1 mesh is not in this report: Scan, first.\n=1 other")),
+    ];
+    block.payload = CValue::Obj(payload.map(|(k, v)| (k.to_owned(), v)).into());
+    report.pages[0].blocks.push(block);
+    let after = fid_report_out::sheet::csv::files(&report, "b", false).unwrap();
+    let tables = before.len() - 1;
+    assert_eq!(after[..tables], before[..tables]);
+    assert_eq!(after.len(), before.len() + 1);
+    let (name, bytes) = &after[tables];
+    assert_eq!(*name, format!("b-{:02}.csv", tables + 1));
+    let expected = "Not in this report\r\n\"1 mesh is not in this report: Scan, first.\"\r\n'=1 other\r\n";
+    assert_eq!(String::from_utf8(bytes.clone()).unwrap(), expected);
+}

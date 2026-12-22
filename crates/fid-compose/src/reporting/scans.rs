@@ -79,12 +79,12 @@ impl Open {
                  changed since."
             ),
             (Self::Proposed, true) => format!(
-                "The alignment of scan comparison {of} is only proposed: an agent or a script made or changed it, \
-                 and nobody has adopted it."
+                "An agent or a script made or changed the alignment of scan comparison {of}. It is a proposal and has \
+                 not been adopted."
             ),
             (Self::Proposed, false) => format!(
-                "The alignments of scan comparisons {of} are only proposed: an agent or a script made or changed \
-                 them, and nobody has adopted them."
+                "An agent or a script made or changed the alignments of scan comparisons {of}. They are proposals and \
+                 have not been adopted."
             ),
         }
     }
@@ -156,7 +156,7 @@ fn alignment(id: &str, behind: Option<&Behind>, from: &[String], doubts: &[Strin
     }
     said.push_str(&format!(" ({id})."));
     if behind.proposed {
-        said.push_str(" Only proposed: an agent or a script made or changed it, and nobody has adopted it.");
+        said.push_str(" An agent or a script made or changed it. It is a proposal and has not been adopted.");
     }
     for code in doubts {
         said.push(' ');
@@ -333,7 +333,7 @@ mod tests {
             "The alignment of scan comparison 3 was deleted.",
             "Scan comparisons 1, 3 are outdated: their",
             "This project does not follow what became of the alignment of scan comparison 2: it can",
-            "The alignments of scan comparisons 1, 3 are only proposed: an agent",
+            "An agent or a script made or changed the alignments of scan comparisons 1, 3. They",
         ];
         assert_eq!(all.len(), starts.len());
         assert!(all.iter().zip(starts).all(|(said, start)| said.starts_with(start)), "{all:?}");

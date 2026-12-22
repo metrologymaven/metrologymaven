@@ -78,7 +78,7 @@ pub fn warning_value(warning: &LayoutWarning) -> CValue {
         LayoutWarning::TableWide { block, column } => (
             block,
             format!(
-                "The table is wider than an A4 page, so a printer cuts off its last columns. The most room goes to \"{column}\". On paper, use the PDF or a wider page."
+                "The columns of the table may need more room than an A4 page has. A browser then prints the page smaller or without the last columns. The most room goes to \"{column}\". The PDF has all columns on every page size."
             ),
         ),
         LayoutWarning::GlyphMissing { block, code_point } => (block, format!("U+{code_point:04X}")),

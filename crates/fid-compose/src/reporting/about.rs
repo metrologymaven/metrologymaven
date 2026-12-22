@@ -22,6 +22,8 @@ const MAX_FIRST: usize = 20;
 /// Most names that a line of the first facts lists, and the longest text of a file that it repeats whole.
 const MAX_NAMES: usize = 5;
 const MAX_CLAIM: usize = 40;
+/// The title of the column that says in which stage a value was measured.
+const STAGE: &str = "Stage";
 /// The words with which programs say that a value is in order, without dots and blanks. A person sees the
 /// values with any other word first: a word that is not known here can mean that a part is bad.
 const OK: [&str; 16] = [
@@ -55,6 +57,11 @@ fn cell(text: &str) -> CValue {
 fn number(text: &str) -> CValue {
     let kind = if text.len() <= MAX_WHOLE { "source_value" } else { "text" };
     obj([("kind", string(kind)), ("text", string(text))])
+}
+
+/// What a file or a comparison says about a value, such as `NOK`. No word of it is broken.
+fn verdict(text: &str) -> CValue {
+    number(text)
 }
 
 /// The same in bold type.
@@ -122,9 +129,13 @@ impl Blocks {
     }
 
     fn add_table(&mut self, name: &str, header: &[&str], rows: Vec<Vec<CValue>>) -> Result<(), BusError> {
+        // Two rows with the same characteristic differ in the stage. So a page that has no room for all columns, and
+        // shows some of them further down, repeats both.
+        let named = if header.get(1) == Some(&STAGE) { "2" } else { "1" };
         let payload = obj([
             ("schema", string("resolved_table@1")),
             ("header", Arr(header.iter().map(|h| string(h)).collect())),
+            ("named", string(named)),
             ("rows", Arr(rows.into_iter().map(Arr).collect())),
         ]);
         let block = self.block(name, "table", payload)?;
@@ -203,7 +214,7 @@ fn source_table<'a>(
     let measured = whole && data.values.iter().any(|i| i.measured.is_some());
     let nominal = data.values.iter().any(|i| i.nominal.is_some());
     let mut header = vec!["Characteristic"];
-    header.extend(stages.map(|_| "Stage"));
+    header.extend(stages.map(|_| STAGE));
     header.push("Value");
     header.extend(nominal.then_some(["Nominal", "Deviation"]).into_iter().flatten());
     header.extend(["Limits", "Compared with the limits"]);
@@ -226,8 +237,8 @@ fn source_table<'a>(
             let deviation = i.deviation.as_deref().map_or_else(|| cell(unknown), number);
             row.extend([i.nominal.as_deref().map_or_else(|| cell("none"), number), deviation]);
         }
-        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(cell(i.compared()))]);
-        row.extend(status.then(|| if i.imported() { bold(cell(said(&i.status))) } else { cell("no file") }));
+        row.extend([cell(if i.limits.is_empty() { "none" } else { &i.limits }), bold(verdict(i.compared()))]);
+        row.extend(status.then(|| if i.imported() { bold(verdict(said(&i.status))) } else { cell("no file") }));
         row.extend(uncertainty.then(|| cell(said(&i.uncertainty))));
         row.extend(measured.then(|| cell(said(&i.measured))));
         if let (true, Origin::File(n)) = (files, i.origin) {
@@ -249,7 +260,7 @@ fn skipped_table(files: &[SourceFile]) -> (Vec<&'static str>, Vec<Vec<CValue>>) 
             let mut cells = vec![
                 strong(cell(row.characteristic.as_deref().unwrap_or("no name in the file"))),
                 strong(cell(said(&row.value))),
-                strong(cell(said(&row.status))),
+                strong(verdict(said(&row.status))),
                 cell(&row.why),
                 number(&row.at),
             ];
@@ -480,7 +491,7 @@ fn alignment(view: &dyn StateView, values: &[Value], compared: bool) -> Result<S
 fn signed(view: &dyn StateView) -> String {
     let entries = view.project_events().iter().filter(|(_, event)| event.type_id().as_str().starts_with("sign."));
     match entries.count() {
-        0 => "No. Nobody has signed this project or this report.".to_owned(),
+        0 => "No. This project and this report have no signature.".to_owned(),
         n => format!("Not checked. The journal has {n} entries about signatures, and this report did not check them."),
     }
 }

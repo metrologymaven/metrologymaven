@@ -1608,3 +1608,55 @@ fn a_table_that_is_no_form_stays_as_it_was() {
         "sha256:666dbf58ca049aab5fd95563d8d6a2f0f14f61f10062adafd632e8f014155655"
     );
 }
+
+/// A table by stage that is too wide for the page has the stage in front of each group of its columns.
+#[test]
+fn a_split_table_repeats_the_stage() {
+    let titles = ["Characteristic", "Stage", "Value", "Nominal", "Limits", "Compared", "Status", "Source"];
+    let long = "a rather long text of a cell";
+    let row = |stage: &str| {
+        let cells = ["Height", stage, "20.010 mm", long, long, long, long, long];
+        let cells: Vec<String> = cells.iter().map(|c| format!(r#"{{"kind":"source_value","text":"{c}"}}"#)).collect();
+        format!("[{}]", cells.join(","))
+    };
+    let table = |named: &str| {
+        let titles: Vec<String> = titles.iter().map(|t| format!("\"{t}\"")).collect();
+        let rows = ["Op 10", "Op 20"].map(row).join(",");
+        format!(r#"{{"schema":"resolved_table@1","header":[{}],{named}"rows":[{rows}]}}"#, titles.join(","))
+    };
+    let times = |payload: &str, text: &str| {
+        let layout = lay(&report(&[&[block("t", "table", payload)]]));
+        all_lines(&layout).iter().filter(|line| *line == text).count()
+    };
+    let both = table(r#""named":"2","#);
+    let groups = times(&both, "Characteristic");
+    assert!(groups > 1, "the table has to be split");
+    for text in ["Stage", "Op 10", "Op 20"] {
+        assert_eq!(times(&both, text), groups, "{text}");
+        assert_eq!(times(&table(""), text), 1, "{text}");
+    }
+    for named in ["0", "3", "two"] {
+        let payload = table(&format!(r#""named":"{named}","#));
+        assert!(laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default()).is_err(), "{named}");
+    }
+}
+
+/// `1 000 mm` is one number, also in the name of a characteristic. Numbers of a list are not.
+#[test]
+fn a_number_with_blanks_is_whole() {
+    use fid_report_pdf::layout::content::unbroken;
+    let kept = |text: &str| -> Vec<String> { unbroken(text, false).into_iter().map(|r| text[r].to_owned()).collect() };
+    for (text, whole) in [
+        ("Bore at 1 000 mm depth", "1 000 mm"),
+        ("(-12 500.25 um)", "(-12 500.25 um)"),
+        ("Length 1 000 000 mm, left", "1 000 000 mm,"),
+        ("at most 1 250, then", "1 250,"),
+    ] {
+        assert!(kept(text).iter().any(|k| k == whole), "{text}: {:?}", kept(text));
+    }
+    for apart in ["Bore 12 25", "Bore 1000 250", "Bore 1 0000", "Bore 1, 250"] {
+        assert!(kept(apart).iter().all(|k| !k.contains(' ')), "{apart}: {:?}", kept(apart));
+    }
+    let list = ["100"; 40].join(" ");
+    assert!(kept(&list).iter().all(|k| k.len() <= 19), "a list of numbers has room on every page");
+}

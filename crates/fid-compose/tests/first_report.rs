@@ -399,7 +399,7 @@ fn imported_results_become_a_pdf_and_an_html_report() {
         assert!(shown.contains(&report), "{shown}");
         assert!(shown.contains("Shop CMM 4.2"), "{shown}");
         assert!(shown.contains(env!("CARGO_PKG_VERSION")), "{shown}");
-        assert!(shown.contains("Nobody has signed this project"), "{shown}");
+        assert!(shown.contains("This project and this report have no signature"), "{shown}");
         assert!(shown.contains("Alignment"), "{shown}");
         assert!(shown.contains("Journal head"), "{shown}");
     }
@@ -674,7 +674,7 @@ fn a_scan_comparison_is_in_the_report() {
             "Uncertainty not evaluated",
             "Alignment None. The scan was compared in the coordinates that it came in.",
             "so this report does not decide whether a part conforms.",
-            "Nobody has signed this project",
+            "This project and this report have no signature",
         ] {
             assert!(shown.contains(fact), "{fact}: {shown}");
         }
@@ -737,15 +737,15 @@ fn a_comparison_in_an_outdated_alignment_is_named_first() {
         html_texts(&std::fs::read_to_string(pc.base.join("out").join(name)).unwrap()).join(" ")
     };
     let told =
-        format!("Alignment by picked point pairs ({on}). Only proposed: an agent or a script made or changed it");
+        format!("Alignment by picked point pairs ({on}). An agent or a script made or changed it. It is a proposal");
     let now = shown("now");
     for fact in [&told, "It was made from numbers only", "Largest deviation 0.0150 mm"] {
         assert!(now.contains(fact), "{fact}: {now}");
     }
     assert!(!now.contains("utdated") && !now.contains("OUTDATED"), "{now}");
-    // Nothing has changed, but nobody has adopted what an agent aligned: that stands at the start too.
-    let proposed = "The alignment of scan comparison 1 is only proposed: an agent or a script made or changed it, and \
-                    nobody has adopted it.";
+    // Nothing has changed, but an agent made the alignment: that stands at the start too.
+    let proposed = "An agent or a script made or changed the alignment of scan comparison 1. It is a proposal and has \
+                    not been adopted.";
     let at = now.find(proposed);
     assert!(at.is_some() && at < now.find("Uncertainty was not evaluated"), "{now}");
     assert!(at < now.find("Scan comparison 1 of 1"), "{now}");
@@ -909,5 +909,58 @@ fn a_measured_value_is_compared_only_with_limits_that_it_has() {
         for decided in ["CONFORMS", "conforming", "Pass", "PASS", "Fail", "FAIL"] {
             assert!(!shown.contains(decided), "{format}: {decided}: {shown}");
         }
+    }
+}
+
+/// Every element has an empty place in every stage. A relation that was measured in one stage is not missing in the
+/// others, one that has no value at all is, and what was measured in a removed stage is named.
+#[test]
+fn a_stage_in_which_nothing_was_measured_misses_nothing() {
+    let pc = Computer::new("stages-report");
+    let id = |field: &str, argv: &[&str]| text(&pc.done(argv), &[field]);
+    let part = id("part", &["project", "create-part", "--label", "Block"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+    let stages = ["Op 10", "Op 20", "Op 30"];
+    let missing = |report: &str| -> Vec<String> {
+        let all = left_out(&pc.done(&["report", "generate-report", "--report", report]));
+        all.into_iter().filter(|line| line.contains("distance") || line.contains("value")).collect()
+    };
+    let mut report = String::new();
+    let mut of = vec![];
+    for (n, label) in stages.iter().enumerate() {
+        let stage = id("stage", &["project", "add-stage", "--run", &run, "--label", label]);
+        pc.done(&["project", "set-active-stage", "--stage", &stage]);
+        of.push(stage);
+        if n > 0 {
+            // A stage in which nothing was measured yet.
+            assert_eq!(missing(&new_report(&pc)), Vec::<String>::new(), "{label}");
+        }
+        let points = |what: &str, z: &str| {
+            let xyz = format!("5 5 {z}; 55 5 {z}; 5 35 {z}; 55 35 {z}");
+            let set = ["geo", "create-point-set", "--name", what, "--unit", "mm", "--coordinates", &xyz];
+            let set = element(&pc, &set);
+            element(&pc, &["fit", "ls-plane", "--element", &set, "--name", &format!("{what} plane {label}")])
+        };
+        let planes = [points("Top", ["20.010", "20.060", "20.020"][n]), points("Bottom", "0")];
+        distance(&pc, "Height", &planes, &LIMITS);
+        report = new_report(&pc);
+        assert_eq!(missing(&report), Vec::<String>::new(), "{label}");
+    }
+    for (format, shown) in all_formats(&pc, &report, "stages") {
+        for fact in ["20.010", "20.060", "20.020", "above the upper limit", "Op 10", "Op 20", "Op 30"] {
+            assert!(shown.contains(fact), "{format}: {fact}: {shown}");
+        }
+        assert!(!shown.contains("no value"), "{format}: {shown}");
+        // What is missing travels with each file.
+        assert!(shown.contains("Not in this report"), "{format}: {shown}");
+        assert!(shown.contains("6 features are not in this report"), "{format}: {shown}");
+    }
+    pc.done(&["project", "remove-stage", "--stage", &of[1]]);
+    let left = ["1 value is not in this report because its stage was removed: Height (Op 20)."];
+    assert_eq!(missing(&report), left);
+    for (format, shown) in all_formats(&pc, &new_report(&pc), "removed") {
+        assert!(shown.contains(left[0]) && !shown.contains("20.060"), "{format}: {shown}");
     }
 }

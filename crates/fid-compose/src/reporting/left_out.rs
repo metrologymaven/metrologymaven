@@ -8,15 +8,20 @@ use fid_geo_cmd::given::POINT_SET_TYPE;
 use fid_project::{Tree, Uuid};
 use std::collections::BTreeSet;
 
+/// The stage in which something was measured, if the project has several.
+type Stage = Option<String>;
+
 /// One thing that the report does not show, with its name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LeftOut {
     /// A distance or an angle whose features have changed since.
-    Outdated(String),
+    Outdated(String, Stage),
     /// One that has no value.
-    NoValue(String),
+    NoValue(String, Stage),
     /// One in a form that this version cannot show.
-    Unreadable(String),
+    Unreadable(String, Stage),
+    /// A value of a stage that was removed from the project.
+    Removed(String, Stage),
     Feature(String),
     PointSet(String),
     Mesh(String),
@@ -28,9 +33,10 @@ pub(super) enum LeftOut {
 
 impl LeftOut {
     fn name(&self) -> &str {
-        let (Self::Outdated(name)
-        | Self::NoValue(name)
-        | Self::Unreadable(name)
+        let (Self::Outdated(name, _)
+        | Self::NoValue(name, _)
+        | Self::Unreadable(name, _)
+        | Self::Removed(name, _)
         | Self::Feature(name)
         | Self::PointSet(name)
         | Self::Mesh(name)
@@ -40,25 +46,37 @@ impl LeftOut {
         name
     }
 
+    fn stage(&self) -> Stage {
+        match self {
+            Self::Outdated(_, stage)
+            | Self::NoValue(_, stage)
+            | Self::Unreadable(_, stage)
+            | Self::Removed(_, stage) => stage.clone(),
+            _ => None,
+        }
+    }
+
     /// Whether a value is missing, not only what it was made from.
     fn value(&self) -> bool {
-        matches!(self, Self::Outdated(_) | Self::NoValue(_) | Self::Unreadable(_))
+        matches!(self, Self::Outdated(..) | Self::NoValue(..) | Self::Unreadable(..))
     }
 
     /// The sentence about all things of this kind.
     fn said(&self, names: &str, n: usize) -> String {
         let one = n == 1;
         let (what, why) = match self {
-            Self::Outdated(_) if one => {
+            Self::Outdated(..) if one => {
                 ("measured value", " because what it was measured from has changed since. Measure it again")
             }
-            Self::Outdated(_) => {
+            Self::Outdated(..) => {
                 ("measured value", " because what they were measured from has changed since. Measure them again")
             }
-            Self::NoValue(_) if one => ("distance or angle", " because it has no value"),
-            Self::NoValue(_) => ("distances or angles", " because they have no value"),
-            Self::Unreadable(_) if one => ("measured value", " because this version cannot show it"),
-            Self::Unreadable(_) => ("measured value", " because this version cannot show them"),
+            Self::NoValue(..) if one => ("distance or angle", " because it has no value"),
+            Self::NoValue(..) => ("distances or angles", " because they have no value"),
+            Self::Unreadable(..) if one => ("measured value", " because this version cannot show it"),
+            Self::Unreadable(..) => ("measured value", " because this version cannot show them"),
+            Self::Removed(..) if one => ("value", " because its stage was removed"),
+            Self::Removed(..) => ("value", " because their stages were removed"),
             Self::Feature(_) if one => {
                 return format!("The position, direction and size of 1 feature are not in this report: {names}.")
             }
@@ -78,13 +96,12 @@ impl LeftOut {
     }
 }
 
-/// The elements of the stages `live` that no part of a report shows. Distances, angles and imported results are
+/// The elements that no part of a report shows. Distances, angles and imported results are
 /// not among them, since `Data` knows which of those it shows, nor are the scans `known`.
-pub(super) fn elements(tree: &Tree, live: &BTreeSet<Uuid>, known: &BTreeSet<Uuid>) -> Vec<LeftOut> {
+pub(super) fn elements(tree: &Tree, known: &BTreeSet<Uuid>) -> Vec<LeftOut> {
     let kind = |id: &Uuid| {
         let element = tree.element(id)?;
-        let mut slots = element.slots().iter();
-        if known.contains(id) || !slots.any(|(stage, slot)| live.contains(stage) && slot.digest.is_some()) {
+        if known.contains(id) || !element.slots().values().any(|slot| slot.digest.is_some()) {
             return None;
         }
         let of: fn(String) -> LeftOut = match element.type_id() {
@@ -110,7 +127,7 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
     let kinds = all.chunk_by(|a, b| rank(a) == rank(b));
     kinds
         .filter_map(|of| {
-            let names = names(of.iter().map(|l| (Some(l.name()), None)), of.len());
+            let names = names(of.iter().map(|l| (Some(l.name()), l.stage())), of.len());
             of.first().map(|first| first.said(&names, of.len()))
         })
         .collect()
@@ -118,15 +135,16 @@ pub(super) fn lines(all: &[LeftOut], values: bool) -> Vec<String> {
 
 fn rank(of: &LeftOut) -> usize {
     match of {
-        LeftOut::Outdated(_) => 0,
-        LeftOut::NoValue(_) => 1,
-        LeftOut::Unreadable(_) => 2,
-        LeftOut::Feature(_) => 3,
-        LeftOut::PointSet(_) => 4,
-        LeftOut::Mesh(_) => 5,
-        LeftOut::Scan(_) => 6,
-        LeftOut::Plan(_) => 7,
-        LeftOut::Other(_) => 8,
+        LeftOut::Outdated(..) => 0,
+        LeftOut::NoValue(..) => 1,
+        LeftOut::Unreadable(..) => 2,
+        LeftOut::Removed(..) => 3,
+        LeftOut::Feature(_) => 4,
+        LeftOut::PointSet(_) => 5,
+        LeftOut::Mesh(_) => 6,
+        LeftOut::Scan(_) => 7,
+        LeftOut::Plan(_) => 8,
+        LeftOut::Other(_) => 9,
     }
 }
 
@@ -140,14 +158,15 @@ mod tests {
         let all = [
             LeftOut::PointSet(s("Top points")),
             LeftOut::Feature(s("Top")),
-            LeftOut::Outdated(s("Height")),
+            LeftOut::Outdated(s("Height"), None),
             LeftOut::Feature(s("Hole")),
-            LeftOut::Outdated(s("Width")),
-            LeftOut::NoValue(s("Angle")),
+            LeftOut::Outdated(s("Width"), Some(s("Op 20"))),
+            LeftOut::NoValue(s("Angle"), None),
+            LeftOut::Removed(s("Bore"), Some(s("Op 30"))),
         ];
         let values = [
             "2 measured values are not in this report because what they were measured from has changed since. \
-             Measure them again: Height, Width.",
+             Measure them again: Height, Width (Op 20).",
             "1 distance or angle is not in this report because it has no value: Angle.",
         ];
         assert_eq!(lines(&all, true), values);
@@ -156,6 +175,7 @@ mod tests {
         assert_eq!(
             said[2..],
             [
+                "1 value is not in this report because its stage was removed: Bore (Op 30).",
                 "The positions, directions and sizes of 2 features are not in this report: Top, Hole.",
                 "1 point set is not in this report: Top points."
             ]

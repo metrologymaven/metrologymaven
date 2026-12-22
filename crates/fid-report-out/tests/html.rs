@@ -357,3 +357,21 @@ fn a_table_that_is_too_wide_is_not_silent() {
     assert_eq!(refused, fid_report_out::pdf::pdf(&report, &Default::default()).unwrap_err().to_string());
     assert!(refused.contains("a form with values too wide for the page"), "{refused}");
 }
+
+/// A table that is too wide loses no word of an outcome to it, and the warning says what a browser does.
+#[test]
+fn a_short_word_stays_whole_in_a_wide_table() {
+    let titles: Vec<String> = (1..=12).map(|n| format!("T{n}")).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut row = vec![("source_value", "123456789012.12345678 mm".to_owned()); 10];
+    row.push(("text", "NOK".to_owned()));
+    row.push(("source_value", "below the lower limit".to_owned()));
+    let (bytes, warnings) = html(&with_table(&titles, &[row])).unwrap();
+    assert_eq!(warnings.len(), 1);
+    let file = String::from_utf8(bytes).unwrap();
+    // Only a word in a span of the class `b` can be broken.
+    assert!(!file.contains("<span class=\"b\">"), "{file}");
+    let said = fid_canon::to_canonical_bytes(&fid_report_out::commands::warning_value(&warnings[0])).unwrap();
+    let said = String::from_utf8(said).unwrap();
+    assert!(said.contains("prints the page smaller or without the last columns"), "{said}");
+}

@@ -146,9 +146,22 @@ pub fn tables(report: &ResolvedReport, si: bool) -> Result<Vec<SheetTable>, Shee
         let (header, rows) = grid.into_cells();
         SheetTable { name: format!("table_{:02}", i + 1), block: block.id.to_string(), header, rows }
     });
-    let tables: Vec<_> = tables.collect();
+    let mut tables: Vec<_> = tables.collect();
     if tables.is_empty() {
         return Err(SheetError::UnsupportedBlock { block: None, reason: "no table" });
+    }
+    // The file is read without the answer of the program, and without the texts of the report. What is missing stands
+    // after the tables, so that the numbers of those do not depend on it.
+    let left_out = report.left_out();
+    if !left_out.is_empty() {
+        let keyed = |b: &&GeneratedBlock| matches!(&b.payload, CValue::Obj(o) if o.get("key") == Some(&CValue::Str(ResolvedReport::LEFT_OUT_KEY.to_owned())));
+        let block = report.pages.iter().flat_map(|p| &p.blocks).find(keyed);
+        tables.push(SheetTable {
+            name: "not_in_this_report".to_owned(),
+            block: block.map(|b| b.id.to_string()).unwrap_or_default(),
+            header: vec![HeaderCell { text: SafeText::new("Not in this report"), unit: None }],
+            rows: left_out.iter().map(|line| vec![Cell::Text(SafeText::new(line))]).collect(),
+        });
     }
     Ok(tables)
 }

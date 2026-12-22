@@ -507,6 +507,11 @@ fn derived(namespace: &Uuid, value: &CValue) -> Result<Uuid, BusError> {
     Ok(uuid_v5(namespace, &bytes(value)?))
 }
 
+/// What the project calls a stage, also a removed one.
+fn label(tree: &Tree, stage: &Uuid) -> Option<String> {
+    tree.stage(stage).map(|stage| stage.label().as_untrusted_str().to_owned())
+}
+
 fn bytes(value: &CValue) -> Result<Vec<u8>, BusError> {
     fid_canon::to_canonical_bytes(value).map_err(|_| bad("the result has no canonical form"))
 }
@@ -560,20 +565,20 @@ impl Data {
             statements: BTreeMap::new(),
         };
         data.results(view, tree, head)?;
-        let live = data.stages.iter().map(|(id, _)| *id).collect();
-        data.left_out.extend(super::left_out::elements(tree, &live, scans));
+        data.left_out.extend(super::left_out::elements(tree, scans));
         Ok(data)
     }
 
     fn results(&mut self, view: &dyn StateView, tree: &Tree, head: &Digest) -> Result<(), BusError> {
-        let live: BTreeSet<Uuid> = self.stages.iter().map(|(id, _)| *id).collect();
+        let live: BTreeMap<Uuid, String> = self.stages.iter().cloned().collect();
         let mut files: BTreeMap<Digest, usize> = BTreeMap::new();
         // A file whose rows were all left out has a record and no result.
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == "results.transcription_record") else {
                 continue;
             };
-            for digest in element.slots().iter().filter(|(stage, _)| live.contains(stage)).filter_map(|(_, s)| s.digest)
+            for digest in
+                element.slots().iter().filter(|(stage, _)| live.contains_key(stage)).filter_map(|(_, s)| s.digest)
             {
                 if let std::collections::btree_map::Entry::Vacant(new) = files.entry(digest) {
                     new.insert(self.files.len());
@@ -587,8 +592,12 @@ impl Data {
                 continue;
             };
             for (stage, slot) in element.slots() {
-                let Some(digest) = slot.digest.filter(|_| live.contains(stage)) else { continue };
+                let Some(digest) = slot.digest else { continue };
                 let result = fields(payload(view, &digest)?)?;
+                if !live.contains_key(stage) {
+                    self.left_out.push(LeftOut::Removed(name(result)?, label(tree, stage)));
+                    continue;
+                }
                 let of_record = fields(get(result, "record")?)?;
                 let digest = Digest::parse(text(of_record, "digest")?).map_err(bad)?;
                 let record = fields(payload(view, &digest)?)?;
@@ -650,31 +659,43 @@ impl Data {
         &mut self,
         view: &dyn StateView,
         tree: &Tree,
-        live: &BTreeSet<Uuid>,
+        live: &BTreeMap<Uuid, String>,
     ) -> Result<Vec<(Found, usize)>, BusError> {
         let mut found = Vec::new();
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| RELATION_TYPES.contains(&e.type_id())) else { continue };
             let shown = super::measured::name(tree, id);
+            // Every element has a slot for every stage, also for those in which nobody measured it.
+            let mut measured_somewhere = false;
             for (stage, slot) in element.slots() {
-                if !live.contains(stage) {
+                let Some(of_stage) = live.get(stage) else {
+                    if slot.digest.is_some() {
+                        measured_somewhere = true;
+                        self.left_out.push(LeftOut::Removed(shown.clone(), label(tree, stage)));
+                    }
+                    continue;
+                };
+                if slot.state == ElementState::NotComputed {
                     continue;
                 }
+                measured_somewhere = true;
+                // A project with one stage has nothing to tell apart.
+                let at = (live.len() > 1).then(|| of_stage.clone());
                 let digest = match (slot.state, slot.digest) {
                     (ElementState::Current, Some(digest)) => digest,
                     (ElementState::Outdated, _) => {
-                        self.left_out.push(LeftOut::Outdated(shown.clone()));
+                        self.left_out.push(LeftOut::Outdated(shown.clone(), at));
                         continue;
                     }
                     _ => {
-                        self.left_out.push(LeftOut::NoValue(shown.clone()));
+                        self.left_out.push(LeftOut::NoValue(shown.clone(), at));
                         continue;
                     }
                 };
                 let value = view.entity(&EntityId::new(digest.as_str())?).filter(|v| v.kind == RELATION_VALUE_KIND);
                 let value = value.ok_or_else(|| bad("the value of a measured distance or angle is missing"))?;
                 let Some(relation) = Relation::read(value.body)? else {
-                    self.left_out.push(LeftOut::Unreadable(shown.clone()));
+                    self.left_out.push(LeftOut::Unreadable(shown.clone(), at));
                     continue;
                 };
                 let between: Vec<String> = relation.between.iter().map(|id| super::measured::name(tree, id)).collect();
@@ -706,6 +727,9 @@ impl Data {
                     found.push((one, self.values.len()));
                 }
                 self.values.push(measured(&relation, &shown, how, *stage));
+            }
+            if !measured_somewhere {
+                self.left_out.push(LeftOut::NoValue(shown, None));
             }
         }
         Ok(found)

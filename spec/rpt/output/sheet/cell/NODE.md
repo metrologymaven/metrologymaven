@@ -50,6 +50,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-012** If a text has a character that changes the direction of text, then the cell model shall put U+FFFD in its place, as the HTML export does (D-102); the original stays in the cell's untrusted source field.
 - **REQ-RPT.OUTPUT.SHEET.CELL-013** When a table has the look of a form with a heading, every row shall have this heading in a first column `Table`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-014** When a table signs its texts itself, the notes of a row shall be in the notes column of this row, and a table in which one sign could have two meanings shall be refused.
+- **REQ-RPT.OUTPUT.SHEET.CELL-015** When a report with a table has the block `rpt.about.left_out`, the conversion shall add its lines as the rows of a last table `not_in_this_report`, so that a workbook has a sheet and a CSV export a file of its own for what the report does not show.
 
 ## Acceptance criteria
 
@@ -60,6 +61,7 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **AC-5** Given a value with a tie marker, then its cell is text with the marker; given labels (`claimed`), then they are in the notes of the row.
 - **AC-6** Given a report with a value above its limit, then the notes of its row have "above max"; given a table without rows beside one with rows, then only the second is converted.
 - **AC-7** (CELL-012) Given the text `1.5`, U+202E, `9.8`, then the cell has U+FFFD between the two numbers.
+- **AC-8** (CELL-015) Given a report that says in two lines what it does not show, then the last CSV file and the last sheet before the metadata have these two lines, and the other tables are as without them.
 
 ## Design
 

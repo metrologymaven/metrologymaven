@@ -73,6 +73,8 @@ fn escaped(text: &str) -> String {
     out
 }
 
+/// The longest word that stays whole in a table that is too wide whatever is broken.
+const SHORT: usize = 6;
 /// The part of a form in percent that the notes of its rows get.
 const ROW_NOTES: i64 = 25;
 
@@ -246,7 +248,8 @@ pub fn html(report: &ResolvedReport) -> Result<(Vec<u8>, Vec<LayoutWarning>), Ht
                         OnPaper::Fits { word } => word,
                         OnPaper::TooWide { column } => {
                             warnings.push(LayoutWarning::TableWide { block: id.clone(), column });
-                            1
+                            // Breaking the shortest words, too, would not bring it onto the page.
+                            SHORT
                         }
                     };
                     table(&mut body, &of_block, longest);

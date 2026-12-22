@@ -61,6 +61,8 @@ Turns a `ResolvedReport` into positioned pages: page size and body area, block p
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-024** The engine shall show the nominal value and both limits of every characteristic of a table by stage, whichever rows of results it leaves out.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-025** The engine shall end a line within a word of up to 40 characters that has a digit only when its column has no room for the whole word.
 - **REQ-RPT.OUTPUT.PDF.LAYOUT-026** If a value has no room, then the refusal shall name the column, the row and the value that needs the most room.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-027** When a table says by `named` that its first two columns tell what a row is about, such as the characteristic and the stage, the engine shall repeat both in front of every group of columns.
+- **REQ-RPT.OUTPUT.PDF.LAYOUT-028** The engine shall end no line within a number that is written with blanks between its thousands.
 
 ## Acceptance criteria
 

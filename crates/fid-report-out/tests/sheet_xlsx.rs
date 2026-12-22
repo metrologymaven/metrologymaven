@@ -105,7 +105,7 @@ fn ac1_the_workbook_has_the_recorded_bytes() {
         let CValue::Obj(event) = prepared.event() else { panic!() };
         assert_eq!(event["files"], CValue::Arr(vec![dry.to_value()]));
         assert_eq!(event["report"], CValue::Str(report.digest.as_str().to_owned()));
-        let renderer = [("id", "xlsx"), ("version", "1.1.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
+        let renderer = [("id", "xlsx"), ("version", "1.2.0")].map(|(k, v)| (k.to_owned(), CValue::Str(v.into())));
         assert_eq!(event["renderer"], CValue::Obj(renderer.into()));
         assert_eq!(event["type"], CValue::Str("report.export_spreadsheet@1".into()));
         assert_eq!(event["overwrite"], CValue::Bool(overwrite));
@@ -313,7 +313,7 @@ fn the_last_sheet_is_the_metadata_record() {
     let record = parse(json.as_bytes()).unwrap();
     assert_eq!(to_canonical_bytes(&record).unwrap(), json.as_bytes());
     let CValue::Obj(record) = record else { panic!() };
-    assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.1.0"}"#);
+    assert_eq!(to_canonical_bytes(&record["renderer"]).unwrap(), br#"{"id":"xlsx","version":"1.2.0"}"#);
 }
 
 /// The notes that a table can have for each row change nothing for a table that has none. The digest is the one
