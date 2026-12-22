@@ -520,7 +520,8 @@ impl InProcessHost {
                 OpenedProject::open(path, mode)?
             }
         };
-        self.composition.warnings().lock_taken(opened.lock_warnings());
+        let (uuid, found) = opened.lock_warnings();
+        self.composition.warnings().lock_taken(uuid, found);
         let (bus, guard) = self.composition.compose_project(opened).map_err(|e| HostError::bus(&e))?.into_parts();
         let Some(port) = self.port.as_mut() else { return Err(HostError::Bus(self.closed.clone())) };
         // Attach before the transport is handed out: a pending upgrade is recorded first. A
@@ -685,18 +686,11 @@ impl BusPort for ScopedPort {
         self.port.confirm_human()
     }
     fn call(&mut self, call: &BusCall) -> ApiReply {
-        let user = crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
-        // The catalog belongs to the person and holds the results of every project they registered.
-        // An agent works in the one project it was started for: it neither changes nor reads it.
-        if user && self.port.principal_kind() == PrincipalKind::Agent {
-            let refused = BusError::Policy(
-                PolicyReason::OutsideRoot,
-                Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
-            );
-            return ApiReply::Failed(
-                to_api_error(&refused, ApiStage::Route).unwrap_or_else(|_| self.unavailable.clone()),
-            );
-        }
+        // The catalog belongs to the person and holds the results of every project they registered. An agent
+        // works in the one project it was started for: its call stays there, where the bus does not know
+        // the command (D-035).
+        let user = self.port.principal_kind() != PrincipalKind::Agent
+            && crate::inspection::SETTINGS_COMMANDS.contains(&call.command.as_str());
         if user != self.on_settings {
             let bus = if user {
                 match self.settings_bus() {
@@ -817,7 +811,7 @@ impl HostTransport {
     }
 
     /// What the user has to know and no answer says, each once: that the lock of a program that did not
-    /// close a project was taken over.
+    /// close a project was taken over, or that the project is on a drive of an unknown kind.
     pub fn take_warnings(&self) -> Vec<String> {
         self.warnings.take()
     }
