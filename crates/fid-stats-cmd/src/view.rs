@@ -5,7 +5,7 @@ use crate::chart::{build_chart, series_json, ChartKind};
 use crate::control::{build_control_chart, control_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
 use crate::dashboard_format::{count, extremum, number, ref_line};
-use crate::dataset::{with_lost, Column, ExclusionReason, Materialised, Snapshot};
+use crate::dataset::{with_lost, Column, ExclusionReason, Materialised, Snapshot, AS_STATED};
 use crate::definition::OrderKey;
 use crate::dispatch::{DispatchError, StatsSession};
 use crate::invoke::{obj, text};
@@ -89,7 +89,14 @@ fn basis(r: &CapabilityIndex<'_>) -> TileResult<CValue> {
             }),
         ),
         ("uncertainty".into(), text("NOT_EVALUATED")),
+        ("pieces".into(), count(r.pieces)?),
     ]);
+    if r.stated() {
+        fields.insert("values".into(), text(AS_STATED));
+    }
+    if let Some(order) = r.order_note() {
+        fields.insert("order".into(), text(order));
+    }
     if let Within::Pair(pair) = &r.within {
         fields.insert("estimator".into(), text(pair.estimator.as_str()));
     }
@@ -115,9 +122,17 @@ fn common_status(rows: &[CValue]) -> Option<&'static str> {
             common = Some(status);
         }
     }
-    [SHORT, "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID", "NOT_APPLICABLE", "UNDEFINED_ZERO_SPREAD"]
-        .into_iter()
-        .find(|&s| common == Some(s))
+    [
+        SHORT,
+        "NO_TOLERANCE",
+        "LIMITS_DIFFER",
+        "LIMITS_INVALID",
+        "UNITS_DIFFER",
+        "NOT_APPLICABLE",
+        "UNDEFINED_ZERO_SPREAD",
+    ]
+    .into_iter()
+    .find(|&s| common == Some(s))
 }
 
 fn outcomes(column: &Column) -> TileResult<CValue> {
@@ -190,6 +205,7 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
         def_digest: data.def_digest,
         without_stage: data.without_stage.clone(),
         user_exclusions: data.user_exclusions.clone(),
+        rows_are: data.rows_are,
     }))
 }
 
@@ -199,6 +215,7 @@ struct Plot {
     charts: Vec<CValue>,
     labels: Vec<CValue>,
     violations: Vec<CValue>,
+    order: Option<&'static str>,
 }
 
 fn lines(series: &ChartSeries, unit: &str) -> TileResult<Vec<CValue>> {
@@ -278,6 +295,7 @@ fn evaluate(
                         labels: lines(&series, &c.unit)?,
                         charts: vec![series_json(&series).map_err(|e| e.code())?],
                         violations: Vec::new(),
+                        order: c.order_note(),
                     })
                 };
                 plots.push((c.characteristic.as_str(), shown()));
@@ -295,7 +313,8 @@ fn evaluate(
                 let shown = || {
                     let result =
                         build_control_chart(session, data, &request, Some(rules), false).map_err(|e| e.code())?;
-                    let mut plot = Plot { labels: lines(&result.location, &c.unit)?, ..Plot::default() };
+                    let mut plot =
+                        Plot { labels: lines(&result.location, &c.unit)?, order: result.order, ..Plot::default() };
                     plot.labels.extend(lines(&result.dispersion, &c.unit)?);
                     let CValue::Obj(mut fields) = control_value(&result).map_err(|e| e.code())? else {
                         return Err("stats.chart_invalid");
@@ -324,9 +343,11 @@ fn evaluate(
     let mut violations = Vec::new();
     let mut labels = Vec::new();
     let mut missing = Vec::new();
+    let mut order = None;
     for (id, plot) in plots {
         match plot {
             Ok(plot) => {
+                order = order.or(plot.order);
                 characteristics.extend(plot.charts.iter().map(|_| text(id)));
                 charts.extend(plot.charts);
                 violations.extend(plot.violations);
@@ -343,6 +364,9 @@ fn evaluate(
         ("characteristics".to_owned(), CValue::Arr(characteristics)),
         ("violations".to_owned(), CValue::Arr(violations)),
     ]);
+    if let Some(order) = order {
+        body.insert("order".to_owned(), text(order));
+    }
     if !missing.is_empty() {
         let rows = missing
             .into_iter()

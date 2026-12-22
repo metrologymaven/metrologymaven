@@ -173,6 +173,7 @@ fn a_result_file_gives_indices_limits_and_a_chart() {
     close(number(&limits, &["values", "location", "lcl"]), 97.692);
     close(number(&limits, &["values", "location", "ucl"]), 102.308);
     let series = lab.ok("stats.build_control_chart@1", &chart);
+    assert_eq!(at(&series, &["order"]), &s("in the order of the rows; the file states no times"));
     assert_eq!(list(&series, &["location", "points"]).len(), 25);
     assert_eq!(list(&series, &["location", "ref_lines"]).len(), 3);
     let trend = lab.ok("stats.build_chart@1", &[("dataset", s(&set)), ("char", s("Bore")), ("kind", s("trend"))]);
@@ -211,7 +212,8 @@ fn an_excluded_reading_is_named_and_moves_no_other_subgroup() {
     assert!(why.contains("stats.not_excluded"), "{why}");
 }
 
-/// What the rows cannot support has no number, and what is left out has a reason.
+/// What the rows cannot support has no number. What a source states is never left out in silence:
+/// a value beyond its own limits stays and is named, and one in another unit stops the index.
 #[test]
 fn no_index_without_enough_values_or_one_tolerance() {
     let lab = Lab::new("stats-honest");
@@ -225,39 +227,149 @@ fn no_index_without_enough_values_or_one_tolerance() {
         rows.push(format!("P{i};Moved;{value:.3};mm;24.980;{upper};"));
         rows.push(format!("P{i};Open;{value:.3};mm;;;"));
         rows.push(format!("P{i};Swapped;{value:.3};mm;25.020;24.980;"));
-        // The source says pass to a value beyond its own limit, and once gives another unit.
-        let (value, unit) = if i == 3 { ("25.021", "mm") } else { ("25.020", if i == 4 { "in" } else { "mm" }) };
-        rows.push(format!("P{i};Judged;{value};{unit};24.980;25.020;CONFORMS"));
+        // The source passes one value beyond its limit, and writes one limit in two ways.
+        let (value, upper) = if i == 3 { (25.021, "25.02") } else { (value, "25.020") };
+        rows.push(format!("P{i};Judged;{value:.3};mm;24.980;{upper};CONFORMS"));
+        rows.push(format!("P{i};Mixed;{value:.3};{};;25.030;", if i == 4 { "in" } else { "mm" }));
+        rows.push(format!("P{i};Same;25.020;mm;24.980;25.020;"));
     }
     lab.import("r.csv", &table(rows));
     let set = lab.everything();
     let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
-    let row = |name: &str| {
+    let row = |all: &CValue, name: &str| {
         let of = |r: &&CValue| text_at(r, &["char"]).unwrap().ends_with(&format!("/{name}"));
-        list(&all, &["indices"]).iter().find(of).unwrap()
+        list(all, &["indices"]).iter().find(of).unwrap().clone()
     };
-    assert_eq!((at(row("Few"), &["ppk"]), number(row("Few"), &["n"])), (&s("INSUFFICIENT_DATA"), 24.0));
-    for (name, status) in [("Moved", "LIMITS_DIFFER"), ("Open", "NO_TOLERANCE"), ("Swapped", "LIMITS_INVALID")] {
+    let few = row(&all, "Few");
+    assert_eq!((at(&few, &["ppk"]), number(&few, &["n"])), (&s("INSUFFICIENT_DATA"), 24.0));
+    let none = [
+        ("Moved", "LIMITS_DIFFER"),
+        ("Open", "NO_TOLERANCE"),
+        ("Swapped", "LIMITS_INVALID"),
+        ("Mixed", "UNITS_DIFFER"),
+    ];
+    for (name, status) in none {
         for index in ["pp", "ppk", "cp", "cpk", "status"] {
-            assert_eq!(at(row(name), &[index]), &s(status), "{name} {index}");
+            assert_eq!(at(&row(&all, name), &[index]), &s(status), "{name} {index}");
         }
     }
-    // The value that is exactly on its limit is inside it, and prints as the source wrote it.
-    let judged = row("Judged");
-    assert_eq!((number(judged, &["n"]), number(judged, &["usl"]).to_string()), (28.0, "25.02".to_owned()));
-    assert_eq!(at(judged, &["ppk"]), &s("UNDEFINED_ZERO_SPREAD"));
-    assert_eq!(at(judged, &["stability", "reason"]), &s("ZERO_SPREAD"));
-    let mut reasons: Vec<_> = list(judged, &["excluded"]).iter().map(|r| text_at(r, &["reason"]).unwrap()).collect();
-    reasons.sort();
-    assert_eq!(reasons, ["NOT_DECIDABLE", "UNIT_MISMATCH"]);
-    let why =
-        lab.refused("stats.build_chart@1", &[("dataset", s(&set)), ("char", s("Moved")), ("kind", s("histogram"))]);
+    let judged = row(&all, "Judged");
+    // Computed with 60 digits from the thirty values, the one of 25.021 among them.
+    // The spread is small beside the values, so the last digits of the values show in the index.
+    let ppk = number(&judged, &["ppk"]) - 0.44272196862948043;
+    assert!(ppk.abs() < 1e-11, "{ppk}");
+    assert_eq!((number(&judged, &["n"]), number(&judged, &["usl"]).to_string()), (30.0, "25.02".to_owned()));
+    let source = at(&judged, &["source"]);
+    assert_eq!(at(source, &["values"]), &s("values as stated by the source, not checked by this program"));
+    assert_eq!(at(source, &["order"]), &s("in the order of the rows; the file states no times"));
+    assert_eq!(number(source, &["without_status"]), 0.0);
+    let [beyond] = list(source, &["contradicted"]) else { panic!("{source:?}") };
+    assert!(text_at(beyond, &["piece"]).unwrap().ends_with(":P3"));
+    assert_eq!(number(&few, &["source", "without_status"]), 24.0);
+    // Values exactly on their limit, all equal: inside, and without a spread.
+    let same = row(&all, "Same");
+    assert_eq!(at(&same, &["ppk"]), &s("UNDEFINED_ZERO_SPREAD"));
+    assert_eq!(at(&same, &["stability", "reason"]), &s("ZERO_SPREAD"));
+
+    let chart = |name: &str| [("dataset", s(&set)), ("char", s(name)), ("kind", s("histogram"))];
+    let why = lab.refused("stats.build_chart@1", &chart("Moved"));
     assert!(why.contains("stats.limits_differ"), "{why}");
+    let control = [("dataset", s(&set)), ("char", s("Mixed")), ("chart", s("imr"))];
+    for command in ["stats.compute_limits@1", "stats.freeze_limits@1", "stats.build_control_chart@1"] {
+        let why = lab.refused(command, &control);
+        assert!(why.contains("stats.units_differ"), "{command}: {why}");
+    }
+    // The user leaves the one in inches out, and says why.
+    let [inches] = list(&row(&all, "Mixed"), &["excluded"]).to_vec().try_into().unwrap();
+    assert_eq!(at(&inches, &["reason"]), &s("UNIT_MISMATCH"));
+    let record = text_at(&inches, &["record"]).unwrap();
+    lab.ok(
+        "stats.exclude_dataset@1",
+        &[("dataset", s(&set)), ("record", s(&record)), ("reason", s("typed in inches"))],
+    );
+    let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+    assert_eq!((number(&row(&all, "Mixed"), &["n"]), at(&row(&all, "Mixed"), &["pp"])), (29.0, &s("NOT_APPLICABLE")));
     // An import has no time of measurement. No order is made up for it.
     let def = obj(&[("name", s("t")), ("source", obj(&[("runs", s("all"))])), ("order", s("run-time"))]);
     let data = lab.ok("stats.compute_dataset@1", &[("dataset", def)]);
     assert!(list(&data, &["chars", "0", "entries"]).is_empty());
     assert_eq!(at(&data, &["chars", "0", "excluded", "0", "reason"]), &s("MISSING_ORDER_KEY"));
+}
+
+/// A DFQ series does not say whether its values are of several pieces or of one. The answer differs,
+/// so the user has to say it.
+#[test]
+fn a_series_is_not_guessed_to_be_pieces_or_repeats() {
+    let lab = Lab::new("stats-series");
+    let mut text =
+        "K0100 1\nK1900 source_software=Gauge\nK2001/1 Bore\nK2002/1 Bore\nK2142/1 mm\nK2110/1 24.90\nK2111/1 25.10\n"
+            .to_owned();
+    for i in 1..=30 {
+        text.push_str(&format!("K0001/1/{i} {:.3}\n", 25.0 + f64::from(i % 5 - 2) / 100.0));
+    }
+    fs::write(lab.0.join("in/series.dfq"), text).unwrap();
+    lab.ok("import.results_aqdef@1", &[("source", s("root:src/series.dfq")), ("create_missing", CValue::Bool(true))]);
+    let set = lab.everything();
+    let why = lab.refused("stats.compute_capability@1", &[("dataset", s(&set))]);
+    assert!(why.contains("stats.rows_unclear") && why.contains("repeats"), "{why}");
+    let answer = |rows: &str| {
+        let def = obj(&[
+            ("id", s(&set)),
+            ("name", s("all")),
+            ("source", obj(&[("runs", s("all"))])),
+            ("order", s("part-sequence")),
+            ("rows_are", s(rows)),
+        ]);
+        lab.ok("stats.save_dataset@1", &[("def", def)]);
+        let all = lab.ok("stats.compute_capability@1", &[("dataset", s(&set))]);
+        at(&all, &["indices", "0"]).clone()
+    };
+    let pieces = answer("pieces");
+    assert_eq!((number(&pieces, &["n"]), number(&pieces, &["pieces"])), (30.0, 30.0));
+    assert!(number(&pieces, &["ppk"]) > 0.0);
+    let repeats = answer("repeats");
+    assert_eq!((number(&repeats, &["n"]), number(&repeats, &["pieces"])), (30.0, 1.0));
+    assert_eq!(at(&repeats, &["ppk"]), &s("INSUFFICIENT_DATA"));
+}
+
+/// A data set from a saved query of the catalog, over two projects. When one of them is gone, its
+/// values are excluded and named.
+#[test]
+fn a_saved_query_brings_the_results_of_two_projects() {
+    let (a, b) = (Lab::new("stats-catalog-a"), Lab::new("stats-catalog-b"));
+    a.import("a.csv", &table((1..=15).map(|i| format!("A{i};Bore;{}.0;mm;;;", 10 + i % 3))));
+    b.import("b.csv", &table((1..=15).map(|i| format!("B{i};Bore;{}.0;mm;;;", 20 + i % 3))));
+    // One folder with both, and settings that the user keeps.
+    let base = temp_dir("stats-catalog");
+    fs::rename(a.0.join("p"), base.join("a")).unwrap();
+    fs::rename(b.0.join("p"), base.join("b")).unwrap();
+    let ask = |command: &str, params: &[(&str, CValue)]| {
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base))
+            .with_catalog_settings(base.join("settings"));
+        h.open_project(ProjectRef::Handle("root:work/a".into()), OpenMode::Write).unwrap();
+        let reply = send(&mut tracker(h.into_transport()), command, obj(params));
+        assert!(reply.error.is_none(), "{command}: {reply:?}");
+        reply.result.unwrap()
+    };
+    for project in ["root://work/a", "root://work/b"] {
+        ask("stats.register_catalog@1", &[("project", s(project))]);
+    }
+    let query = text_at(&ask("stats.save_query_catalog@1", &[("name", s("bores"))]), &["id"]).unwrap();
+    let def = obj(&[("name", s("both")), ("source", obj(&[("query", s(&query))])), ("order", s("part-sequence"))]);
+    let set = text_at(&ask("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap();
+    let data = ask("stats.compute_dataset@1", &[("dataset", s(&set))]);
+    assert_eq!((list(&data, &["sources"]).len(), list(&data, &["chars"]).len()), (2, 1));
+    let summary = ask("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let row = at(&summary, &["summaries", "0"]);
+    assert_eq!((at(row, &["char"]), number(row, &["n"]), number(row, &["mean"])), (&s("Bore"), 30.0, 16.0));
+    let diff = ask("stats.compare_parts@1", &[("dataset", s(&set)), ("a", s("B1")), ("b", s("A1"))]);
+    assert_eq!(number(&diff, &["rows", "0", "value"]), 10.0);
+    fs::rename(base.join("b"), base.join("elsewhere")).unwrap();
+    let summary = ask("stats.compute_summary@1", &[("dataset", s(&set))]);
+    let row = at(&summary, &["summaries", "0"]);
+    assert_eq!((number(row, &["n"]), list(row, &["excluded"]).len()), (15.0, 15));
+    assert_eq!(at(row, &["excluded", "0", "reason"]), &s("UNAVAILABLE"));
+    fs::remove_dir_all(base).unwrap();
 }
 
 /// Frozen limits stay when more is imported and when the program is started again.

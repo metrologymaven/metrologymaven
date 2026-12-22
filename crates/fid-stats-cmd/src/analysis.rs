@@ -2,7 +2,8 @@
 //! The two families have distinct populations. A short subgroup tail remains
 //! in the overall population and is excluded only from the within estimate.
 
-use crate::dataset::{with_lost, Column, LimitState, Materialised};
+use crate::dataset::{with_lost, Column, LimitState, Materialised, AS_STATED};
+use crate::definition::RowsAre;
 use fid_canon::CValue;
 use fid_stats::{
     capability, constants, default_rule_set, evaluate_rules, limits, subgroup_stats, subgroup_with_gaps, summary,
@@ -144,6 +145,10 @@ pub struct CapabilityIndex<'a> {
     pub usl: Option<f64>,
     pub limits: LimitState,
     pub stability: Stability,
+    /// How many different pieces the used values are of. Repeats on one piece say nothing about others.
+    pub pieces: u64,
+    repeats: bool,
+    column: &'a Column,
     pub min_n: u64,
     pub overall: Option<IndexPair>,
     pub within: Within,
@@ -171,6 +176,14 @@ pub(crate) fn validate(mode: SubgroupMode, estimator: &EstimatorId) -> Result<()
 }
 
 impl<'a> CapabilityIndex<'a> {
+    pub(crate) fn stated(&self) -> bool {
+        self.column.entries.iter().any(|e| e.stated)
+    }
+
+    pub(crate) fn order_note(&self) -> Option<&'static str> {
+        self.column.order_note()
+    }
+
     /// The status in place of every index, when the characteristic has no limits to compute one from.
     pub fn refusal(&self) -> Option<&'static str> {
         self.limits.refusal().or((self.lsl.is_none() && self.usl.is_none()).then_some("NO_TOLERANCE"))
@@ -191,6 +204,8 @@ impl<'a> CapabilityIndex<'a> {
             // Enough values, but none of them gives a spread.
             None => (0, (0.0, 0.0)),
         };
+        // Where a file holds repeats, the pieces count, and not how often each was measured.
+        let n = if self.repeats { n.min(self.pieces) } else { n };
         capability(mean, spread, n, self.lsl, self.usl, self.min_n, family, id)
     }
 
@@ -265,6 +280,9 @@ pub fn compute_capability(
             usl: c.usl,
             limits: c.limits,
             stability: stability(c, &values, request.as_ref())?,
+            pieces: c.entries.iter().map(|e| &e.piece).collect::<std::collections::BTreeSet<_>>().len() as u64,
+            repeats: dataset.rows_are == Some(RowsAre::Repeats),
+            column: c,
             min_n,
             overall: None,
             within: Within::NotRequested,
@@ -348,6 +366,20 @@ fn index(v: IndexValue) -> CValue {
     }
 }
 
+/// What a reader must know of values that another program or a person has stated.
+fn source(column: &Column) -> CValue {
+    if !column.entries.iter().any(|e| e.stated) {
+        return CValue::Null;
+    }
+    let without = column.entries.iter().filter(|e| e.outcome == "NOT_DECIDABLE" && !e.contradicted).count();
+    obj([
+        ("values", text(AS_STATED)),
+        ("order", column.order_note().map_or(CValue::Null, text)),
+        ("without_status", CValue::Num(without as f64)),
+        ("contradicted", column.contradicted()),
+    ])
+}
+
 fn stability_json(s: Stability) -> CValue {
     let (status, reason, chart, points, beyond) = match s {
         Stability::NotChecked(reason) => ("NOT_CHECKED", text(reason), CValue::Null, 0, 0),
@@ -397,6 +429,8 @@ fn capability_row(dataset: &Materialised, r: CapabilityIndex<'_>) -> CValue {
         ("side", side),
         ("stability", stability_json(r.stability)),
         ("uncertainty", text("NOT_EVALUATED")),
+        ("pieces", CValue::Num(r.pieces as f64)),
+        ("source", source(r.column)),
         ("min_n", CValue::Num(r.min_n as f64)),
         ("n", CValue::Num(r.records.used.len() as f64)),
         ("pp", pp),

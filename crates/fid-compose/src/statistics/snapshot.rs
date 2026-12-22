@@ -4,27 +4,33 @@
 //! them. The value is the source's decimal text read once into binary64, so `25.020` stays 25.02 and
 //! no unit is converted.
 //!
-//! **A piece** is what one part label of a run names. A series that counts its readings has one piece
-//! for each count, and a file that names no part is about one piece: that of its stage, if the stage
-//! has a serial number, or one of its own.
+//! **A piece** is what one part label of a run names. A file that names no part is about one piece:
+//! that of its stage, if the stage has a serial number, or one of its own. A file that counts its
+//! readings (a DFQ series) does not say whether they are of several pieces or of one. Where such a
+//! file has more than one for a characteristic, the user has to say it in the data set.
 //!
 //! **The order** of the pieces is that of the rows in the files, and of the files as they were
-//! imported. An import keeps no time of measurement, so no result has a run time.
+//! imported. An import hands over no time of measurement, so no result has a run time and every
+//! answer that depends on the order says what it rests on.
 //!
 //! **What is left out.** Nothing of a live stage: a value that cannot be used is excluded with its
-//! reason when the data set is read.
+//! reason when the data set is read, and only what is no measurement is excluded without the user.
 
 use fid_bus::error::BusError;
 use fid_bus::handler::StateView;
 use fid_canon::CValue;
+use fid_catalog::{EntryStatus, RecordStatus};
 use fid_chart_series::Unit;
 use fid_io_reg::env::import::ImportEvent;
 use fid_project::{Tree, Uuid};
-use fid_stats_cmd::dataset::{Candidate, Column, Reading, Snapshot, StatedLimits};
+use fid_stats_cmd::dataset::{
+    Candidate, CatalogSnapshot, CatalogStatus, Column, Limit, Reading, Snapshot, Source, StatedLimits,
+};
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decisions::{plans, TRANSCRIBED};
+use crate::inspection::results::Selected;
 use crate::interop::payload;
 use crate::uncertainty::{failed, invalid};
 
@@ -55,10 +61,6 @@ fn text<'a>(v: &'a CValue, path: &[&str]) -> Option<&'a str> {
         Some(CValue::Str(s)) => Some(s),
         _ => None,
     }
-}
-
-fn number(v: &CValue, path: &[&str]) -> Option<f64> {
-    text(v, path).map(|t| t.trim().parse().unwrap_or(f64::NAN))
 }
 
 /// A name from a source, as it can stand in an ID. Text that hides or reorders what is read, or that
@@ -113,20 +115,27 @@ struct Row {
     kind: String,
     unit: String,
     outcome: String,
-    unjudged: bool,
+    contradicted: bool,
     limits: StatedLimits,
+}
+
+fn limits(body: &CValue) -> StatedLimits {
+    let given = ["lower_limit", "upper_limit"].map(|key| text(body, &["as_reported", key]));
+    let [lower, upper] = given.map(|t| t.and_then(Limit::parse));
+    let unreadable = (given[0].is_some() && lower.is_none()) || (given[1].is_some() && upper.is_none());
+    StatedLimits { lower, upper, unreadable }
 }
 
 fn row(body: &CValue) -> Option<Row> {
     let (kind, unit) = unit(text(body, &["value", "unit"]));
     Some(Row {
         // Digits without end are no number that anybody measured.
-        value: number(body, &["value", "text"]).filter(|v| v.is_finite()),
+        value: text(body, &["value", "text"]).and_then(|t| t.trim().parse().ok()).filter(|v: &f64| v.is_finite()),
         kind,
         unit,
         outcome: text(body, &["decision", "outcome"])?.to_owned(),
-        unjudged: matches!(text(body, &["decision", "reason"]), Some("no_source_status" | "status_unrecognized")),
-        limits: (number(body, &["as_reported", "lower_limit"]), number(body, &["as_reported", "upper_limit"])),
+        contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
+        limits: limits(body),
     })
 }
 
@@ -136,10 +145,37 @@ impl Row {
         let mut c = Candidate::new(characteristic, reading);
         c.value = self.value;
         c.outcome = self.outcome;
-        c.unjudged = self.unjudged;
+        c.stated = true;
+        c.contradicted = self.contradicted;
         c.limits = self.limits;
         c.order_key = None;
         c
+    }
+}
+
+/// A value of a file that counts its readings: what is the piece if they are repeats, and if they are
+/// pieces of their own.
+struct Counted {
+    candidate: usize,
+    one: String,
+    own: String,
+}
+
+/// A series of one reading is no series. Of several, nothing says what they are.
+fn series(candidates: &mut [Candidate], counted: Vec<Counted>) {
+    let mut readings = BTreeMap::<(String, String), Vec<Counted>>::new();
+    for c in counted {
+        if let Some(candidate) = candidates.get(c.candidate) {
+            readings.entry((candidate.characteristic.clone(), c.one.clone())).or_default().push(c);
+        }
+    }
+    for several in readings.into_values().filter(|r| r.len() > 1) {
+        for c in several {
+            if let Some(candidate) = candidates.get_mut(c.candidate) {
+                candidate.repeat_of = Some((candidate.piece.0.clone(), c.one));
+                candidate.piece.1 = c.own;
+            }
+        }
     }
 }
 
@@ -227,6 +263,7 @@ impl Project {
         }
         elements.sort_unstable();
         let mut sequence = BTreeMap::<(usize, String), i64>::new();
+        let mut counted = Vec::new();
         for (place, position, id, stage, digest) in elements {
             if stopped() {
                 return Err(failed("cancelled"));
@@ -243,16 +280,18 @@ impl Project {
             let part = text(body, &["part"])
                 .or_else(|| record.and_then(|s| s.serial()).map(|s| s.as_untrusted_str()))
                 .map(part_name);
-            let piece = match (&part, text(body, &["source_occurrence"])) {
-                (part, Some(n)) => format!("{run}:{}#{n}@{file}", part.as_deref().unwrap_or_default()),
-                (Some(part), None) => format!("{run}:{part}"),
-                (None, None) => format!("{run}:@{file}"),
-            };
+            let piece = part.as_ref().map_or_else(|| format!("{run}:@{file}"), |part| format!("{run}:{part}"));
+            let own = text(body, &["source_occurrence"])
+                .map(|n| format!("{run}:{}#{n}@{file}", part.as_deref().unwrap_or_default()));
             if let Some(part) = text(body, &["part"]) {
                 out.pieces.entry(part.to_owned()).or_default().insert(piece.clone());
             }
             let next = i64::try_from(sequence.len()).map_err(failed)? + 1;
-            let turn = *sequence.entry((place.0, piece.clone())).or_insert(next);
+            // Each reading of a series has a turn of its own, whatever it turns out to be.
+            let turn = *sequence.entry((place.0, own.clone().unwrap_or_else(|| piece.clone()))).or_insert(next);
+            if let Some(own) = own {
+                counted.push(Counted { candidate: out.snapshot.project.records.len(), one: piece.clone(), own });
+            }
             let mut c = row.candidate(&characteristic, &id.to_string(), project, &piece);
             c.run = run;
             c.stage = Some(stage.to_string());
@@ -262,8 +301,75 @@ impl Project {
             out.characteristics.entry(local).or_default().insert(characteristic);
             out.snapshot.project.records.push(c);
         }
+        series(&mut out.snapshot.project.records, counted);
         out.snapshot.project.columns = columns(&mut out.snapshot.project.records);
         Ok(out)
+    }
+
+    /// Add what a saved query selected from the catalog of the user. The projects in it have plans of
+    /// their own, so a characteristic goes by its ID alone, and the query says which ones belong
+    /// together. The names of parts are from here on those of the query.
+    pub(super) fn select(&mut self, query: &str, selected: Selected) -> Result<(), BusError> {
+        let mut source = Source {
+            heads: selected.heads.into_iter().map(|(project, head)| (project.to_string(), head)).collect(),
+            ..Source::default()
+        };
+        self.pieces.clear();
+        let mut sequence = BTreeMap::<(String, String, String), i64>::new();
+        let mut counted = Vec::new();
+        for entry in selected.entries {
+            let result = entry.document.as_ref().and_then(|d| match d {
+                CValue::Obj(o) => o.get("result"),
+                _ => None,
+            });
+            let given =
+                |key: &str| text(&entry.value, &[key]).ok_or_else(|| failed("a catalog entry without its data"));
+            let row = match result {
+                Some(result) => row(result).ok_or_else(|| failed("a stored result is not one"))?,
+                None => {
+                    let (kind, unit) = unit(text(&entry.value, &["value", "unit"]));
+                    let number = text(&entry.value, &["value", "literal"]).and_then(|t| t.trim().parse().ok());
+                    let value = number.filter(|v: &f64| v.is_finite());
+                    let outcome = given("decision_outcome")?.to_owned();
+                    Row { value, kind, unit, outcome, contradicted: false, limits: StatedLimits::default() }
+                }
+            };
+            let project = given("project_id")?.to_owned();
+            let (file, stage) = (given("run")?, given("stage")?);
+            let part = match result {
+                Some(result) => text(result, &["part"]),
+                None => Some(given("part")?),
+            };
+            let piece = part.map_or_else(|| format!("{stage}:@{file}"), |part| format!("{stage}:{}", part_name(part)));
+            let own = result
+                .and_then(|r| text(r, &["source_occurrence"]))
+                .map(|n| format!("{stage}:{}#{n}@{file}", part.map(part_name).unwrap_or_default()));
+            if let Some(part) = part {
+                self.pieces.entry(part.to_owned()).or_default().insert(format!("{project}/{piece}"));
+            }
+            let next = i64::try_from(sequence.len()).map_err(failed)? + 1;
+            let turn_of = own.clone().unwrap_or_else(|| piece.clone());
+            let turn = *sequence.entry((project.clone(), file.to_owned(), turn_of)).or_insert(next);
+            if let Some(own) = own {
+                counted.push(Counted { candidate: source.records.len(), one: piece.clone(), own });
+            }
+            // The record ID of a transcription is that of its element in its own project.
+            let mut c = row.candidate(&name(given("characteristic")?), given("record_id")?, &project, &piece);
+            c.stated = result.is_some();
+            c.run = stage.to_owned();
+            c.voided = entry.record != RecordStatus::Active;
+            c.catalog_status = Some(match entry.status {
+                EntryStatus::Ok => CatalogStatus::Current,
+                EntryStatus::Stale => CatalogStatus::Stale,
+                _ => CatalogStatus::Unavailable,
+            });
+            c.part_sequence = Some(turn);
+            source.records.push(c);
+        }
+        series(&mut source.records, counted);
+        source.columns = columns(&mut source.records);
+        self.snapshot.catalogs.insert(query.to_owned(), CatalogSnapshot { id: selected.id, source });
+        Ok(())
     }
 
     pub(super) fn characteristic(&self, id: &str) -> Result<String, BusError> {
@@ -314,8 +420,11 @@ mod tests {
             .unwrap()
         };
         let r = row(&body("25.020")).unwrap();
-        assert_eq!((r.value, r.limits), (Some(25.02), (Some(24.98), Some(25.02))));
-        assert_eq!((r.kind.as_str(), r.unit.as_str(), r.unjudged), ("length", "mm", true));
+        assert_eq!(r.value, Some(25.02));
+        assert_eq!((r.limits.lower, r.limits.upper), (Limit::parse("24.98"), Limit::parse("+2502.0e-2")));
+        assert_eq!((r.kind.as_str(), r.unit.as_str(), r.contradicted), ("length", "mm", false));
+        assert_ne!(Limit::parse("25.02"), Limit::parse("25.0200000000000000001"));
+        assert_eq!(Limit::parse("-0.0"), Limit::parse("0"));
         assert_eq!(row(&body("1e999")).unwrap().value, None);
     }
 }

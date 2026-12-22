@@ -89,6 +89,8 @@ pub struct FreeParts {
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
     pub(crate) catalog_path: Option<std::path::PathBuf>,
+    /// The project with the user's own settings, in which the saved queries are.
+    pub(crate) catalog_settings: Option<std::path::PathBuf>,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
     /// Initial viewport state provided by the host.

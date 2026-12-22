@@ -8,7 +8,7 @@ use crate::chart::{chart_json, parse_rule, ChartKind};
 use crate::compare::{compare_existing_reference_json, compare_json, step_json, CompareError};
 use crate::dashboard::{Dashboard, DashboardStore};
 use crate::dataset::{DataError, Materialised, Snapshot, DEFAULT_MAX_CANDIDATES};
-use crate::definition::{DataSetDef, DefinitionStore, OrderKey};
+use crate::definition::{DataSetDef, DataSetSource, DefinitionStore, OrderKey};
 use crate::freeze::FrozenStore;
 use crate::invoke::{obj, response, subgroup_mode, text};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
@@ -362,6 +362,12 @@ impl StatsSession {
             "compute_limits" | "freeze_limits" => {
                 let request = limits_request(p)?;
                 let set = data()?;
+                let units = |c: &crate::dataset::Column| {
+                    c.characteristic == request.characteristic && c.limits == crate::dataset::LimitState::Units
+                };
+                if set.chars.iter().any(units) {
+                    return Err(crate::control::ControlError::UnitsDiffer.into());
+                }
                 let reader = set.reader(request.dataset);
                 if command == "compute_limits" {
                     response(&compute_limits(&reader, &request)?)
@@ -376,11 +382,17 @@ impl StatsSession {
             "compare_parts" => compare_json(&data()?, string(p, "a")?, string(p, "b")?)?,
             "compare_reference" => {
                 let set = data()?;
+                let from = match &self.definitions.get(id()?)?.source {
+                    DataSetSource::Catalog { query } => {
+                        &source.catalogs.get(query).ok_or(DataError::InvalidSource("source.query"))?.source
+                    }
+                    DataSetSource::Project { .. } => &source.project,
+                };
                 let reference = string(p, "reference")?;
                 let (project, run) = reference.split_once('/').map_or((None, reference), |(p, r)| (Some(p), r));
                 let here = |c: &&crate::dataset::Candidate| project.is_none_or(|id| c.piece.0 == id);
                 // The reference is one piece: the one named, or the only one that the run named has.
-                let named = source.project.records.iter().filter(here).filter(|c| c.piece.1 == run || c.run == run);
+                let named = from.records.iter().filter(here).filter(|c| c.piece.1 == run || c.run == run);
                 let pieces: std::collections::BTreeSet<_> = named.map(|c| &c.piece).collect();
                 let piece = match (pieces.first(), pieces.len()) {
                     (Some(piece), 1) => (*piece).clone(),
@@ -390,7 +402,7 @@ impl StatsSession {
                         if !source.runs.contains(run) || run.contains('/') || run.trim().is_empty() {
                             return Err(CompareError::RunNotFound.into());
                         }
-                        let mut projects = source.project.heads.keys().filter(|p| project.is_none_or(|id| *p == id));
+                        let mut projects = from.heads.keys().filter(|p| project.is_none_or(|id| *p == id));
                         let matched = projects.next().ok_or(CompareError::RunNotFound)?;
                         if projects.next().is_some() {
                             return Err(CompareError::AmbiguousRun.into());
@@ -399,14 +411,14 @@ impl StatsSession {
                     }
                 };
                 let mut records = Vec::new();
-                for c in source.project.records.iter().filter(|c| c.piece == piece) {
+                for c in from.records.iter().filter(|c| c.piece == piece) {
                     if records.len() >= DEFAULT_MAX_CANDIDATES {
                         return Err(DataError::TooLarge.into());
                     }
                     c.validate_outcome()?;
                     let mut candidate = c.clone();
                     candidate.order_key = c.key(set.order);
-                    if let Some(column) = source.project.columns.get(&c.characteristic) {
+                    if let Some(column) = from.columns.get(&c.characteristic) {
                         candidate.char_unit.clone_from(&column.unit);
                     }
                     records.push(candidate);

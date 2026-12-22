@@ -306,6 +306,7 @@ impl Composition {
             displays: Default::default(),
             inspection: Arc::default(),
             catalog_path: None,
+            catalog_settings: None,
             project_root: None,
             viewport: Arc::default(),
             roots: Arc::default(),
@@ -414,6 +415,10 @@ impl Composition {
 
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
         self.free.catalog_path = Some(path);
+    }
+
+    pub(crate) fn set_catalog_settings(&mut self, path: std::path::PathBuf) {
+        self.free.catalog_settings = Some(path);
     }
 
     /// Supply the immutable, approved inspection inputs for this project.

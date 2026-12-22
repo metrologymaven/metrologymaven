@@ -6,7 +6,7 @@
 //! No command changes these observations or evaluates a decision a second time.
 
 use crate::definition::{
-    CharSelection, DataSetDef, DataSetSource, DefError, OrderKey, References, RunSelection, UserExclusion,
+    CharSelection, DataSetDef, DataSetSource, DefError, OrderKey, References, RowsAre, RunSelection, UserExclusion,
 };
 use crate::invoke::{obj, text};
 use fid_canon::{digest, CValue};
@@ -73,11 +73,51 @@ pub struct Reading {
     pub outcome: String,
     /// The limits that the source states with this value, in its unit.
     pub limits: StatedLimits,
+    /// The value is that of a source, and no result of this program.
+    pub stated: bool,
+    /// The source passes a value that lies beyond the limits it states itself.
+    pub contradicted: bool,
+}
+
+/// A limit as a source wrote it. Two spellings of one decimal are one limit; two decimals are two,
+/// also where binary64 cannot tell them apart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Limit {
+    pub value: f64,
+    /// Sign, digits without zeros at either end, and the power of ten of the last digit.
+    decimal: (bool, String, i64),
+}
+
+impl Limit {
+    /// `None` for text that is no decimal number.
+    pub fn parse(source: &str) -> Option<Self> {
+        let source = source.trim();
+        let value = source.parse::<f64>().ok().filter(|v| v.is_finite())?;
+        let (number, exponent) = match source.split_once(['e', 'E']) {
+            Some((number, exponent)) => (number, exponent.parse::<i64>().ok()?),
+            None => (source, 0),
+        };
+        let digits = number.trim_start_matches(['+', '-']);
+        let (whole, part) = digits.split_once('.').unwrap_or((digits, ""));
+        let all = format!("{whole}{part}");
+        let kept = all.trim_end_matches('0');
+        let zeros = i64::try_from(all.len() - kept.len()).ok()?;
+        let last = exponent.checked_sub(i64::try_from(part.len()).ok()?)?.checked_add(zeros)?;
+        let kept = kept.trim_start_matches('0').to_owned();
+        let decimal = if kept.is_empty() { (false, kept, 0) } else { (number.starts_with('-'), kept, last) };
+        Some(Self { value, decimal })
+    }
 }
 
 /// What one source row says about the limits of its characteristic: lower, then upper. A row that
 /// states neither says nothing.
-pub type StatedLimits = (Option<f64>, Option<f64>);
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatedLimits {
+    pub lower: Option<Limit>,
+    pub upper: Option<Limit>,
+    /// The source states a limit that is no number.
+    pub unreadable: bool,
+}
 
 /// Where the limits of a column come from, or why it has none.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -91,6 +131,8 @@ pub enum LimitState {
     Differ,
     /// The one pair that the used values state is no interval.
     Invalid,
+    /// Some values are in another unit, and no user has left them out.
+    Units,
 }
 
 impl LimitState {
@@ -100,6 +142,7 @@ impl LimitState {
             Self::Model | Self::Rows(_) => None,
             Self::Differ => Some("LIMITS_DIFFER"),
             Self::Invalid => Some("LIMITS_INVALID"),
+            Self::Units => Some("UNITS_DIFFER"),
         }
     }
 }
@@ -120,7 +163,9 @@ impl Reading {
             unit: unit.into(),
             // The project adapter supplies the recorded decision. Never infer a pass.
             outcome: "INDETERMINATE".into(),
-            limits: (None, None),
+            limits: StatedLimits::default(),
+            stated: false,
+            contradicted: false,
         }
     }
 }
@@ -137,9 +182,15 @@ pub struct Candidate {
     pub unit: String,
     pub char_unit: String,
     pub outcome: String,
-    /// The source gave the value without a verdict that can be read, so nobody has judged it. The
-    /// value is as good as its neighbours: `NOT_DECIDABLE` then says nothing against it.
-    pub unjudged: bool,
+    /// The value is that of a source. `NOT_DECIDABLE` then speaks of the source's verdict, which is
+    /// missing or contradicts its own limits, and not of the value. Leaving the value out could hide a
+    /// bad part, so it stays (D-104).
+    pub stated: bool,
+    /// The source passes a value that lies beyond the limits it states itself.
+    pub contradicted: bool,
+    /// The source gives several values for this characteristic and does not say whether they are of
+    /// several pieces or of one. This is the one piece; `piece` is that of the value alone.
+    pub repeat_of: Option<PieceId>,
     /// The limits that the source states with this value.
     pub limits: StatedLimits,
     pub voided: bool,
@@ -172,7 +223,9 @@ impl Candidate {
             char_unit: entry.unit.clone(),
             unit: entry.unit,
             outcome: entry.outcome,
-            unjudged: false,
+            stated: entry.stated,
+            contradicted: entry.contradicted,
+            repeat_of: None,
             limits: entry.limits,
             voided: false,
             catalog_status: None,
@@ -204,8 +257,9 @@ pub fn auto_exclusion(c: &Candidate) -> Option<ExclusionReason> {
         Some(CatalogStatus::Stale) => Some(Stale),
         _ if c.voided => Some(Voided),
         _ if c.value.is_none() => Some(NoValue),
-        _ if c.unit != c.char_unit => Some(UnitMismatch),
-        _ if c.outcome == "NOT_DECIDABLE" && !c.unjudged => Some(NotDecidable),
+        // A source value without a unit is no measurement.
+        _ if c.unit != c.char_unit || (c.stated && c.unit.is_empty()) => Some(UnitMismatch),
+        _ if c.outcome == "NOT_DECIDABLE" && !c.stated => Some(NotDecidable),
         _ if c.order_key.is_none() => Some(MissingOrderKey),
         _ => None,
     }
@@ -248,7 +302,11 @@ impl Column {
         if self.lsl.is_some() || self.usl.is_some() {
             return;
         }
-        let mut stated = self.entries.iter().map(|e| e.limits).filter(|l| *l != (None, None));
+        if self.limits == LimitState::Units {
+            return;
+        }
+        let nothing = StatedLimits::default();
+        let mut stated = self.entries.iter().map(|e| &e.limits).filter(|l| **l != nothing);
         let Some(first) = stated.next() else { return };
         let mut rows = 1u32;
         for other in stated {
@@ -258,13 +316,13 @@ impl Column {
             }
             rows = rows.saturating_add(1);
         }
-        let finite = [first.0, first.1].into_iter().flatten().all(f64::is_finite);
-        if !finite || matches!(first, (Some(l), Some(u)) if l >= u) {
+        let (lower, upper) = (first.lower.as_ref().map(|l| l.value), first.upper.as_ref().map(|l| l.value));
+        if first.unreadable || matches!((lower, upper), (Some(l), Some(u)) if l >= u) {
             self.limits = LimitState::Invalid;
             return;
         }
         self.limits = LimitState::Rows(rows);
-        (self.lsl, self.usl) = first;
+        (self.lsl, self.usl) = (lower, upper);
     }
 
     fn json(&self) -> CValue {
@@ -310,6 +368,29 @@ pub struct Materialised {
     pub without_stage: Vec<String>,
     /// Who left a record out, and why, for every record excluded as `USER`.
     pub user_exclusions: BTreeMap<String, UserExclusion>,
+    /// What the user said about several values of one characteristic in one file.
+    pub rows_are: Option<RowsAre>,
+}
+
+/// What a source guarantees about the order of its values.
+pub const ROW_ORDER: &str = "in the order of the rows; the file states no times";
+/// What stands behind a value that this program has not measured or evaluated.
+pub const AS_STATED: &str = "values as stated by the source, not checked by this program";
+
+impl Column {
+    /// What the order of the values rests on, if that is less than a time or a sequence number.
+    pub fn order_note(&self) -> Option<&'static str> {
+        self.entries.iter().any(|e| e.stated && e.run_time.is_none()).then_some(ROW_ORDER)
+    }
+
+    /// The used values that their source passes although they lie beyond its own limits.
+    pub(crate) fn contradicted(&self) -> CValue {
+        let rows = self.entries.iter().filter(|e| e.contradicted);
+        CValue::Arr(
+            rows.map(|e| obj([("record", text(&e.record)), ("piece", text(&format!("{}/{}", e.piece.0, e.piece.1)))]))
+                .collect(),
+        )
+    }
 }
 
 impl Materialised {
@@ -325,6 +406,7 @@ impl Materialised {
             chars,
             without_stage: Vec::new(),
             user_exclusions: BTreeMap::new(),
+            rows_are: None,
         }
     }
 
@@ -368,6 +450,7 @@ impl Materialised {
                 for (row, column) in rows.iter_mut().zip(&self.chars) {
                     if let CValue::Obj(row) = row {
                         row.insert("excluded".into(), self.excluded_of(column));
+                        row.insert("contradicted".into(), column.contradicted());
                     }
                 }
             }
@@ -444,6 +527,8 @@ pub enum DataError {
     /// A record of a characteristic that the source has no column for.
     UnknownCharacteristic(String),
     BadDigest,
+    /// Nobody has said whether several values of one characteristic are of one piece.
+    RowsUnclear(String),
 }
 impl DataError {
     pub fn code(&self) -> &'static str {
@@ -455,6 +540,7 @@ impl DataError {
             Self::MissingRecord => "stats.record_not_in_dataset",
             Self::InvalidSource(_) | Self::UnknownCharacteristic(_) => "stats.dataset_invalid",
             Self::BadDigest => "stats.dataset_digest_failed",
+            Self::RowsUnclear(_) => "stats.rows_unclear",
         }
     }
 }
@@ -465,6 +551,12 @@ impl fmt::Display for DataError {
             Self::NonFinite(r) => write!(f, "{}: record {r}", self.code()),
             Self::MixedUnits(id) => write!(f, "{}: characteristic {id}", self.code()),
             Self::InvalidSource(field) => write!(f, "{}: {field}", self.code()),
+            Self::RowsUnclear(id) => write!(
+                f,
+                "{}: a file has several values of characteristic {id} and does not say whether they are of several \
+                 pieces or repeats on one; save the data set with \"rows_are\": \"pieces\" or \"repeats\"",
+                self.code()
+            ),
             Self::UnknownCharacteristic(r) => {
                 write!(f, "{}: the source does not know the characteristic of record {r}", self.code())
             }
@@ -604,6 +696,13 @@ impl Snapshot {
             }
             let column = columns.get_mut(candidate.characteristic.as_str()).ok_or(DataError::InvalidSource("chars"))?;
             let mut c = candidate.clone();
+            if let Some(one) = c.repeat_of.take() {
+                match def.rows_are {
+                    Some(RowsAre::Pieces) => {}
+                    Some(RowsAre::Repeats) => c.piece = one,
+                    None => return Err(DataError::RowsUnclear(c.characteristic)),
+                }
+            }
             if selected.snapshot.is_some() && c.catalog_status.is_none() {
                 return Err(DataError::InvalidSource("catalog_status"));
             }
@@ -620,6 +719,10 @@ impl Snapshot {
             {
                 if let (ExclusionReason::User, Some(key)) = (reason, c.order_key) {
                     left_out.entry(&candidate.characteristic).or_default().push((key, &candidate.record));
+                }
+                let measured = reason == ExclusionReason::UnitMismatch && c.stated && !c.unit.is_empty();
+                if measured && !users.contains(c.record.as_str()) {
+                    column.limits = LimitState::Units;
                 }
                 column.excluded.push((c.record, reason));
                 continue;
@@ -643,6 +746,8 @@ impl Snapshot {
                 unit: c.unit,
                 outcome: c.outcome,
                 limits: c.limits,
+                stated: c.stated,
+                contradicted: c.contradicted,
             });
         }
         for col in columns.values_mut() {
@@ -667,6 +772,7 @@ impl Snapshot {
             without_stage: selected.without_stage(),
             catalog_snapshot: selected.snapshot,
             user_exclusions: def.user_exclusions.iter().map(|e| (e.record.clone(), e.clone())).collect(),
+            rows_are: def.rows_are,
         };
         result.digest = Digest::from_bytes(digest(&result.content()).map_err(|_| DataError::BadDigest)?.0);
         Ok(result)

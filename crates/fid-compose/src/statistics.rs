@@ -16,13 +16,15 @@ use fid_bus::handler::{
 };
 use fid_canon::CValue;
 use fid_project::{uuid_v7, ObservationSource as _, SystemSource};
+use fid_stats::ChartType;
+use fid_stats_cmd::definition::DataSetSource;
 use fid_stats_cmd::dispatch::{DispatchError, StatsSession, WriteContext};
 use fid_stats_cmd::stored::STORED;
 use snapshot::Project;
 pub(crate) use snapshot::IMPORTS;
 use std::collections::BTreeMap;
 
-use crate::sources::ProjectParts;
+use crate::sources::{FreeParts, ProjectParts};
 use crate::uncertainty::{differs, failed, invalid, not_now, unknown};
 use crate::TreeSnapshot;
 
@@ -34,6 +36,8 @@ struct Adapter {
     writes: bool,
     tree: Option<TreeSnapshot>,
     project: String,
+    /// The roots and the catalog of the user, for a data set that comes from a saved query.
+    free: FreeParts,
 }
 
 fn refusal(e: &DispatchError) -> BusError {
@@ -51,6 +55,8 @@ fn refusal(e: &DispatchError) -> BusError {
         | "stats.insufficient_data"
         | "stats.bad_lines"
         | "stats.limits_differ"
+        | "stats.units_differ"
+        | "stats.rows_unclear"
         | "stats.limits_invalid"
         | "stats.frozen_subgroup_mismatch"
         | "stats.frozen_unit_mismatch"
@@ -75,13 +81,53 @@ fn stored(view: &dyn StateView, ctx: &HandlerCtx) -> Result<StatsSession, Handle
     Ok(session)
 }
 
-/// The parameters with every short name replaced by the whole one.
-fn whole_names(project: &Project, params: &CValue) -> Result<Params, BusError> {
+/// The saved query that the data set of this call comes from, if it does.
+fn query_of(session: &StatsSession, params: &CValue) -> Option<String> {
+    let CValue::Obj(params) = params else { return None };
+    let given = |def: Option<&CValue>| {
+        let Some(CValue::Obj(def)) = def else { return None };
+        let Some(CValue::Obj(source)) = def.get("source") else { return None };
+        match source.get("query") {
+            Some(CValue::Str(id)) => Some(id.clone()),
+            _ => None,
+        }
+    };
+    let saved = match (params.get("dataset"), params.get("dashboard")) {
+        (Some(CValue::Str(id)), _) => id.as_str(),
+        (_, Some(CValue::Str(id))) => session.dashboards.get(id).ok()?.dataset.as_str(),
+        (_, Some(CValue::Obj(board))) => match board.get("dataset") {
+            Some(CValue::Str(id)) => id,
+            _ => return None,
+        },
+        (inline, None) => return given(inline).or_else(|| given(params.get("def"))),
+        _ => return None,
+    };
+    match &session.definitions.get(saved).ok()?.source {
+        DataSetSource::Catalog { query } => Some(query.clone()),
+        DataSetSource::Project { .. } => None,
+    }
+}
+
+/// The parameters with every short name replaced by the whole one. In a data set from the catalog a
+/// characteristic has no plan, so its ID is whole.
+fn whole_names(
+    project: &Project,
+    session: &StatsSession,
+    params: &CValue,
+    from_catalog: bool,
+) -> Result<Params, BusError> {
     let CValue::Obj(given) = params else { return Err(invalid("parameters expected")) };
     let mut out = given.clone();
+    let charts = [ChartType::XbarR, ChartType::XbarS, ChartType::Imr];
     for (key, value) in &mut out {
         match (key.as_str(), value) {
-            ("char", CValue::Str(id)) => *id = project.characteristic(id)?,
+            ("char", CValue::Str(id)) => {
+                let frozen = charts.iter().any(|c| session.frozen.active_limits(id, *c).is_some());
+                // To unfreeze, no data set is named: what is frozen under this name is meant.
+                if !from_catalog && (given.contains_key("dataset") || !frozen) {
+                    *id = project.characteristic(id)?;
+                }
+            }
             ("current" | "a" | "b" | "piece" | "reference", CValue::Str(id)) => *id = project.piece(id)?,
             ("move", CValue::Str(to)) => {
                 if let Some((word, id)) = to.split_once(':') {
@@ -89,7 +135,7 @@ fn whole_names(project: &Project, params: &CValue) -> Result<Params, BusError> {
                 }
             }
             ("def" | "dataset", CValue::Obj(def)) => definition(project, def)?,
-            ("dashboard", CValue::Obj(dashboard)) => {
+            ("dashboard", CValue::Obj(dashboard)) if !from_catalog => {
                 if let Some(CValue::Arr(tiles)) = dashboard.get_mut("tiles") {
                     for tile in tiles {
                         if let CValue::Obj(tile) = tile {
@@ -105,15 +151,13 @@ fn whole_names(project: &Project, params: &CValue) -> Result<Params, BusError> {
 }
 
 fn definition(project: &Project, def: &mut Params) -> Result<(), BusError> {
-    let mut of_project = true;
     if let Some(CValue::Obj(source)) = def.get_mut("source") {
-        of_project = !source.contains_key("query");
+        if source.contains_key("query") {
+            return Ok(());
+        }
         names(source.get_mut("stages"), |id| project.stage(id))?;
     }
-    if of_project {
-        names(def.get_mut("chars"), |id| project.characteristic(id))?;
-    }
-    Ok(())
+    names(def.get_mut("chars"), |id| project.characteristic(id))
 }
 
 fn names(list: Option<&mut CValue>, whole: impl Fn(&str) -> Result<String, BusError>) -> Result<(), BusError> {
@@ -136,13 +180,19 @@ impl Adapter {
     ) -> Result<(Vec<Event>, CValue), HandlerError> {
         let mut session = stored(view, ctx)?;
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let project = if matches!(self.verb.as_str(), "list_dataset" | "list_dashboard") {
+        let mut project = if matches!(self.verb.as_str(), "list_dataset" | "list_dashboard") {
             // Neither says anything about the results.
             Project::default()
         } else {
             Project::read(tree.tree(), view, &self.project, &|| ctx.cancel().is_cancelled())?
         };
-        let params = whole_names(&project, params.value())?;
+        let query = query_of(&session, params.value());
+        if let Some(query) = &query {
+            if let Some(selected) = crate::inspection::results::selected(&self.free, view, ctx, query)? {
+                project.select(query, selected)?;
+            }
+        }
+        let params = whole_names(&project, &session, params.value(), query.is_some())?;
         let who = format!("{}:{}", ctx.principal().kind().as_str(), ctx.principal().id().as_str());
         let new_id = if self.writes {
             let (ms, bits) = SystemSource.draw_v7().map_err(failed)?;
@@ -202,6 +252,7 @@ pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(),
             writes: !def.effects.is_empty(),
             tree: parts.tree.clone(),
             project: parts.namespace.to_string(),
+            free: parts.free.clone(),
         };
         set.register(def, Box::new(adapter))?;
     }

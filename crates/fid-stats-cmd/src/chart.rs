@@ -50,6 +50,7 @@ impl ChartError {
             Self::BadParams(_) => "bad_params",
             Self::BadRule => "stats.bad_binning",
             Self::Limits("LIMITS_DIFFER") => "stats.limits_differ",
+            Self::Limits("UNITS_DIFFER") => "stats.units_differ",
             Self::Limits(_) => "stats.limits_invalid",
         }
     }
@@ -66,6 +67,13 @@ impl fmt::Display for ChartError {
                 write!(
                     f,
                     "{}: the values were given with different limits; choose the runs of one tolerance",
+                    self.code()
+                )
+            }
+            Self::Limits("UNITS_DIFFER") => {
+                write!(
+                    f,
+                    "{}: some values are in another unit; exclude them, with a reason, or import them again",
                     self.code()
                 )
             }

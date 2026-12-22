@@ -83,7 +83,7 @@ pub(super) fn either(a: CValue, b: CValue) -> CValue {
     obj([("anyOf", CValue::Arr(vec![a, b]))])
 }
 
-fn nullable(schema: CValue) -> CValue {
+pub(super) fn nullable(schema: CValue) -> CValue {
     either(schema, kind("null"))
 }
 
@@ -113,9 +113,10 @@ pub(super) fn definition() -> CValue {
             ("source", either(project, record([("query", id())]))),
             ("chars", all_or_list()),
             ("order", order()),
+            ("rows_are", choice(&["pieces", "repeats"])),
             ("user_exclusions", exclusions),
         ],
-        &["id", "schema", "chars", "user_exclusions"],
+        &["id", "schema", "chars", "rows_are", "user_exclusions"],
     )
 }
 
@@ -148,6 +149,11 @@ fn excluded() -> CValue {
     array(closed(fields, &["by", "note"]))
 }
 
+/// Values that their source passes although they lie beyond its own limits. They stay in the calculation.
+fn contradicted() -> CValue {
+    array(record([("record", source_id()), ("piece", label())]))
+}
+
 /// Text that came with the data: a characteristic, a piece or a unit as the source wrote it.
 pub(super) fn label() -> CValue {
     obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])
@@ -176,6 +182,7 @@ pub(super) fn dataset() -> CValue {
         ("unit", label()),
         ("entries", array(entry)),
         ("excluded", excluded()),
+        ("contradicted", contradicted()),
     ]);
     with_lost(record([
         ("def_digest", digest()),
@@ -314,6 +321,7 @@ pub(super) fn indices() -> CValue {
                 "NO_TOLERANCE",
                 "LIMITS_DIFFER",
                 "LIMITS_INVALID",
+                "UNITS_DIFFER",
                 "NOT_REQUESTED",
                 "NOT_APPLICABLE",
                 "INSUFFICIENT_DATA",
@@ -329,6 +337,12 @@ pub(super) fn indices() -> CValue {
         ("rule_set", kind("string")),
         ("points", count()),
         ("points_beyond_limits", count()),
+    ]);
+    let source = record([
+        ("values", choice(&[crate::dataset::AS_STATED])),
+        ("order", nullable(choice(&[crate::dataset::ROW_ORDER]))),
+        ("without_status", count()),
+        ("contradicted", contradicted()),
     ]);
     let row = analysis_row([
         ("lsl", nullable(coefficient())),
@@ -348,7 +362,9 @@ pub(super) fn indices() -> CValue {
         ("side", nullable(kind("string"))),
         ("stability", stability),
         ("uncertainty", choice(&["NOT_EVALUATED"])),
-        ("status", choice(&["OK", "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID"])),
+        ("pieces", count()),
+        ("source", nullable(source)),
+        ("status", choice(&["OK", "NO_TOLERANCE", "LIMITS_DIFFER", "LIMITS_INVALID", "UNITS_DIFFER"])),
     ]);
     with_lost(measured([("indices", array(row))]))
 }

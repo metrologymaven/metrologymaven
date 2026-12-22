@@ -98,6 +98,21 @@ impl OrderKey {
     }
 }
 
+/// What several values of one characteristic in one file are, where the file does not say (D-104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowsAre {
+    Pieces,
+    Repeats,
+}
+impl RowsAre {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pieces => "pieces",
+            Self::Repeats => "repeats",
+        }
+    }
+}
+
 /// C6. This is data. Keep access explicit (no Display or Deref), preserve the
 /// original string in canonical JSON, and enforce each field's own text limit.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -145,6 +160,7 @@ pub struct DataSetDef {
     pub source: DataSetSource,
     pub chars: CharSelection,
     pub order: OrderKey,
+    pub rows_are: Option<RowsAre>,
     pub user_exclusions: Vec<UserExclusion>,
 }
 
@@ -283,7 +299,7 @@ impl DataSetDef {
     /// Parse only the definition schema. In particular, a query cannot be combined with
     /// project filters, and a definition cannot acquire embedded measurement values.
     pub fn parse(v: &CValue) -> Result<Self, DefError> {
-        let o = object(v, "def", &["id", "schema", "name", "source", "chars", "order", "user_exclusions"])?;
+        let o = object(v, "def", &["id", "schema", "name", "source", "chars", "order", "rows_are", "user_exclusions"])?;
         if !matches!(o.get("schema"), None | Some(CValue::Num(1.0))) {
             return Err(invalid("schema"));
         }
@@ -301,11 +317,17 @@ impl DataSetDef {
             "part-sequence" => OrderKey::PartSequence,
             _ => return Err(invalid("order")),
         };
+        let rows_are = match o.get("rows_are") {
+            None => None,
+            Some(CValue::Str(s)) if s == "pieces" => Some(RowsAre::Pieces),
+            Some(CValue::Str(s)) if s == "repeats" => Some(RowsAre::Repeats),
+            Some(_) => return Err(invalid("rows_are")),
+        };
         let user_exclusions = match o.get("user_exclusions") {
             None => Vec::new(),
             Some(v) => items(v, "user_exclusions")?.iter().map(UserExclusion::parse).collect::<Result<_, _>>()?,
         };
-        let def = Self { id: id.into(), schema: 1, name: name.into(), source, chars, order, user_exclusions };
+        let def = Self { id: id.into(), schema: 1, name: name.into(), source, chars, order, rows_are, user_exclusions };
         def.check(None)?;
         Ok(def)
     }
@@ -366,7 +388,7 @@ impl DataSetDef {
             CharSelection::All => CValue::Str("all".into()),
             CharSelection::List(list) => id_array(list),
         };
-        obj([
+        let mut value = obj([
             ("id", text(&self.id)),
             ("schema", CValue::Num(f64::from(self.schema))),
             ("name", self.name.to_value()),
@@ -374,7 +396,11 @@ impl DataSetDef {
             ("chars", chars),
             ("order", text(self.order.as_str())),
             ("user_exclusions", CValue::Arr(sorted.into_iter().map(UserExclusion::to_value).collect())),
-        ])
+        ]);
+        if let (CValue::Obj(fields), Some(rows)) = (&mut value, self.rows_are) {
+            fields.insert("rows_are".into(), text(rows.as_str()));
+        }
+        value
     }
 
     pub fn digest(&self) -> Result<Digest, DefError> {

@@ -30,19 +30,14 @@ fn send(
         commands.dispatch(cmd, &to_canonical_bytes(args).map_err(invalid)?, actor, ids).map_err(|e| bad(e.code()))?;
     parse(&serde_json::to_vec(&value).map_err(invalid)?).map_err(invalid)
 }
-pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerCtx, preview: bool) -> Reply {
-    let fallback = CatalogHost::new(Arc::new(super::registered::Approved(a.roots.clone())));
-    let host = a.inputs.catalog.as_ref().unwrap_or(&fallback);
-    let cmd = a.command.as_str();
-    let actor = match c.principal().kind() {
-        fid_types::PrincipalKind::Human => Principal::Human,
-        fid_types::PrincipalKind::Agent => Principal::Agent,
-        _ => Principal::Script,
-    };
-    let user = c.principal().id().as_str();
+/// The projects that the user has registered, and the queries saved.
+fn settings<'v>(
+    events: impl Iterator<Item = Result<&'v V, BusError>>,
+    user: &str,
+) -> Result<(BTreeMap<Uuid, CatalogText>, Vec<&'v V>), BusError> {
     let mut registered = BTreeMap::new();
     let mut saves = vec![];
-    for old in history(view, "catalog") {
+    for old in events {
         let old = old?;
         if text(old, "actor") != Some(user) {
             continue;
@@ -66,6 +61,147 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
             _ => return Err(bad("bad catalog operation")),
         }
     }
+    Ok((registered, saves))
+}
+
+/// Every result that a saved query selects, for the statistics.
+pub(crate) struct Selected {
+    /// The query and the state of the projects it was run on.
+    pub(crate) id: String,
+    /// The journal head of each project that has a result in it.
+    pub(crate) heads: BTreeMap<Uuid, fid_types::Digest>,
+    /// By the time of the import, then as in the file.
+    pub(crate) entries: Vec<Entry>,
+}
+pub(crate) struct Entry {
+    /// The machine form of the entry, without its tags.
+    pub(crate) value: V,
+    /// The document of a transcription.
+    pub(crate) document: Option<V>,
+    pub(crate) status: fid_catalog::EntryStatus,
+    pub(crate) record: fid_catalog::RecordStatus,
+}
+
+/// The catalog operations in the settings project of the user, which another bus writes.
+fn kept(folder: &std::path::Path) -> Result<Vec<V>, BusError> {
+    use fid_journal::entry::Field;
+    let store = fid_store::Store::open(folder, fid_store::OpenMode::Read).map_err(invalid)?;
+    let mut out = Vec::new();
+    let visited = fid_journal::Journal::visit_verified_store(&store, crate::compose::RECORD_STREAM, |mut entry| {
+        if let Some(V::Arr(events)) = entry.payload.values.remove(&Field::Events) {
+            for event in events {
+                let event = Event::from_value(event)?;
+                if text(event.body(), "inspection") == Some("catalog") {
+                    out.push(field(event.body(), "data")?.clone());
+                }
+            }
+        }
+        Ok::<_, BusError>(())
+    });
+    visited.map_err(invalid)??;
+    Ok(out)
+}
+
+/// Run the newest version of the query that this user saved as `id`. `None` if there is none.
+pub(crate) fn selected(
+    free: &crate::sources::FreeParts,
+    view: &dyn StateView,
+    c: &HandlerCtx,
+    id: &str,
+) -> Result<Option<Selected>, BusError> {
+    if c.principal().kind() == fid_types::PrincipalKind::Agent {
+        return Err(closed_to_agents());
+    }
+    let kept = match free.catalog_settings.as_deref() {
+        Some(folder) if folder.exists() => kept(folder)?,
+        Some(_) => return Ok(None),
+        None => history(view, "catalog").map(|e| e.cloned()).collect::<Result<_, _>>()?,
+    };
+    let (registered, saves) = settings(kept.iter().map(Ok), c.principal().id().as_str())?;
+    let mut saved = None;
+    for old in saves {
+        if text(field(old, "result")?, "id") == Some(id) {
+            saved = Some(field(old, "canonical_query")?);
+        }
+    }
+    let Some(saved) = saved else { return Ok(None) };
+    let mut query = query::CatalogQuery::parse(&to_canonical_bytes(saved).map_err(invalid)?).map_err(invalid)?;
+    query.page_size = 10_000;
+    let fallback = CatalogHost::new(Arc::new(super::registered::Approved(free.roots.clone())));
+    let host = free.inspection.catalog.as_ref().unwrap_or(&fallback);
+    let mut guard = host.index.lock().map_err(|_| bad("catalog busy"))?;
+    if guard.is_none() {
+        *guard = Some(
+            match &free.catalog_path {
+                Some(path) => Catalog::open(path, fid_catalog::Mode::ReadWrite),
+                None => Catalog::scratch(),
+            }
+            .map_err(invalid)?,
+        );
+    }
+    let catalog = guard.as_mut().ok_or_else(|| bad("no catalog"))?;
+    catalog.reconcile_projects(&registered).map_err(invalid)?;
+    let mut settings = UserSettings::default();
+    let mut entries = Vec::new();
+    loop {
+        if c.cancel().is_cancelled() {
+            return Err(bad("cancelled"));
+        }
+        let mut commands = Commands { catalog, settings: &mut settings, sources: host.sources.as_ref() };
+        let page = commands.query(&query).map_err(|e| bad(e.code()))?;
+        entries.extend(page.entries);
+        query.cursor = page.next;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    let used: std::collections::BTreeSet<_> = entries.iter().map(|e| e.project_id).collect();
+    let mut heads = BTreeMap::new();
+    for project in catalog.projects().map_err(invalid)? {
+        if let (Some((_, head)), true) = (project.indexed, used.contains(&project.project_id)) {
+            heads.insert(project.project_id, head);
+        }
+    }
+    let state = obj([
+        ("query", saved.clone()),
+        ("heads", V::Obj(heads.iter().map(|(p, h)| (p.to_string(), V::Str(h.to_string()))).collect())),
+    ]);
+    let id = fid_canon::digest(&state).map_err(invalid)?.to_string();
+    let mut documents = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let document = catalog.transcription(&entry).map_err(invalid)?;
+        documents.push((entry, document));
+    }
+    let row = |d: &Option<V>| {
+        let result = d.as_ref().and_then(|d| field(d, "result").ok())?;
+        match field(result, "source_row").ok()? {
+            V::Str(n) => n.parse::<u64>().ok(),
+            V::Num(n) => Some(*n as u64),
+            _ => None,
+        }
+    };
+    documents
+        .sort_by_cached_key(|(e, d)| (e.timestamp.clone(), e.project_id, e.journal_seq, row(d), e.record_id.clone()));
+    let entry = |(e, document): (fid_catalog::CatalogEntryRow, _)| Entry {
+        value: fid_catalog::check::entry_value(&e, &[]),
+        document,
+        status: e.entry_status,
+        record: e.record_status,
+    };
+    Ok(Some(Selected { id, heads, entries: documents.into_iter().map(entry).collect() }))
+}
+
+pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerCtx, preview: bool) -> Reply {
+    let fallback = CatalogHost::new(Arc::new(super::registered::Approved(a.roots.clone())));
+    let host = a.inputs.catalog.as_ref().unwrap_or(&fallback);
+    let cmd = a.command.as_str();
+    let actor = match c.principal().kind() {
+        fid_types::PrincipalKind::Human => Principal::Human,
+        fid_types::PrincipalKind::Agent => Principal::Agent,
+        _ => Principal::Script,
+    };
+    let user = c.principal().id().as_str();
+    let (registered, saves) = settings(history(view, "catalog"), user)?;
     let mut guard = host.index.lock().map_err(|_| bad("catalog busy"))?;
     // This database is disposable. Always reconcile it with committed
     // settings before use, even after a crash during a registration change.

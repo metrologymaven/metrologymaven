@@ -3,7 +3,7 @@
 //! provenance, even when the new sample is small.
 
 use crate::chart::{chart_exclusions, chart_unit, ordinal_axis, piece_id, quantity_axis, series_json};
-use crate::dataset::{Column, Materialised};
+use crate::dataset::{Column, LimitState, Materialised};
 use crate::dispatch::StatsSession;
 use crate::invoke::{obj, text};
 use fid_canon::CValue;
@@ -27,6 +27,8 @@ pub enum ControlError {
     FrozenSubgroupMismatch,
     FrozenUnitMismatch,
     InvalidMinimum,
+    /// Some values are in another unit, and no user has left them out.
+    UnitsDiffer,
 }
 
 impl ControlError {
@@ -37,6 +39,7 @@ impl ControlError {
             Self::FrozenSubgroupMismatch => "stats.frozen_subgroup_mismatch",
             Self::FrozenUnitMismatch => "stats.frozen_unit_mismatch",
             Self::InvalidMinimum => "stats.invalid_min_subgroups",
+            Self::UnitsDiffer => "stats.units_differ",
         }
     }
 }
@@ -69,6 +72,8 @@ impl From<ChartSeriesError> for ControlError {
 /// panel refers to the interval between observations one and two.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlChart {
+    /// What the order of the points rests on, if that is less than a time or a sequence number.
+    pub order: Option<&'static str>,
     pub location: ChartSeries,
     pub dispersion: ChartSeries,
     pub violations: Vec<(SeriesKind, RuleViolation)>,
@@ -215,6 +220,9 @@ pub fn build_control_chart(
     }
     let column =
         data.chars.iter().find(|c| c.characteristic == req.characteristic).ok_or(StatsError::CharNotInDataset)?;
+    if column.limits == LimitState::Units {
+        return Err(ControlError::UnitsDiffer);
+    }
     let n = req.subgrouping.size()?;
     let row_n = req.chart.constants_n(n)?;
     let location_rules = rule_set(rules)?;
@@ -317,7 +325,7 @@ pub fn build_control_chart(
         &dispersion_rules,
         &mut violations,
     )?;
-    Ok(ControlChart { location, dispersion, violations })
+    Ok(ControlChart { order: column.order_note(), location, dispersion, violations })
 }
 
 pub fn control_json(
@@ -349,6 +357,7 @@ pub(crate) fn control_value(chart: &ControlChart) -> Result<CValue, ControlError
         })
         .collect();
     Ok(obj([
+        ("order", chart.order.map_or(CValue::Null, text)),
         ("location", series_json(&chart.location)?),
         ("dispersion", series_json(&chart.dispersion)?),
         ("violations", CValue::Arr(violations)),

@@ -4,7 +4,7 @@
 mod kernel;
 pub(crate) mod registered;
 mod reports;
-mod results;
+pub(crate) mod results;
 pub(crate) const SETTINGS_COMMANDS: [&str; 5] = [
     fid_catalog::register::REGISTER,
     fid_catalog::register::UNREGISTER,
@@ -193,14 +193,17 @@ pub(crate) fn report(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusErro
 pub(crate) fn forms(s: &mut HandlerSet, p: &ProjectParts) -> Result<(), BusError> {
     register(s, p, ppap::command_defs(), reports::form)
 }
+fn closed_to_agents() -> BusError {
+    BusError::Policy(
+        fid_bus::error::PolicyReason::OutsideRoot,
+        Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
+    )
+}
 /// The commands of the user's results catalog, which covers every project the user registered. An
 /// agent works in one project, so it gets none of it, whichever surface it comes from.
 fn own_catalog(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, dry_run: bool) -> Reply {
     if c.principal().kind() == fid_bus::principal::PrincipalKind::Agent {
-        return Err(BusError::Policy(
-            fid_bus::error::PolicyReason::OutsideRoot,
-            Detail::new("the results catalog covers all projects of the user and is not open to an agent"),
-        ));
+        return Err(closed_to_agents());
     }
     results::dispatch(a, v, args, c, dry_run)
 }

@@ -343,7 +343,9 @@ impl InProcessHost {
         // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
         let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
-            session.catalog_settings = Some(folder.join("catalog-settings"));
+            let settings = folder.join("catalog-settings");
+            session.composition.set_catalog_settings(settings.clone());
+            session.catalog_settings = Some(settings);
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
         }
         Ok(session)
@@ -451,6 +453,7 @@ impl InProcessHost {
     /// There is no command parameter that can override this location.
     pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
         self.composition.set_catalog_path(directory.with_extension("sqlite"));
+        self.composition.set_catalog_settings(directory.clone());
         self.catalog_settings = Some(directory);
         self
     }

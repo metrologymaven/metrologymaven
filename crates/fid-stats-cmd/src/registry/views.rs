@@ -3,12 +3,13 @@
 
 use super::command;
 use super::schema::{
-    array, capability_fields, choice, closed, definition_ref, digest, either, id, kind, label, obj, order, pattern,
-    record, selection, source_id, strings, subgroup, text, untrusted, with_lost,
+    array, capability_fields, choice, closed, definition_ref, digest, either, id, kind, label, nullable, obj, order,
+    pattern, record, selection, source_id, strings, subgroup, text, untrusted, with_lost,
 };
 use crate::chart::{HISTOGRAM_ALGORITHM_ID, TREND_ALGORITHM_ID};
 use crate::control::CHART_ALGORITHM;
 use crate::dashboard::MAX_TILES;
+use crate::dataset::{AS_STATED, ROW_ORDER};
 use fid_canon::{parse, CValue};
 use fid_registry::{CommandDef, DefError, SideEffect};
 
@@ -19,6 +20,7 @@ const CELL_STATUS: &[&str] = &[
     "NO_TOLERANCE",
     "LIMITS_DIFFER",
     "LIMITS_INVALID",
+    "UNITS_DIFFER",
     "NOT_APPLICABLE",
     "NOT_REQUESTED",
     "UNDEFINED_ZERO_SPREAD",
@@ -214,10 +216,13 @@ fn dashboard_view() -> CValue {
             ("excluded", value_text()),
             ("stability", choice(&["NOT_CHECKED", "NO_SIGNAL", "SIGNALS"])),
             ("uncertainty", choice(&["NOT_EVALUATED"])),
+            ("pieces", value_text()),
+            ("values", choice(&[AS_STATED])),
+            ("order", choice(&[ROW_ORDER])),
             ("estimator", kind("string")),
             ("constants", kind("string")),
         ],
-        &["estimator", "constants"],
+        &["estimator", "constants", "values", "order"],
     );
     let row = closed([("characteristic", label()), ("cells", cells), ("basis", basis)], &["basis"]);
     let not_shown = array(record([("characteristic", label()), ("status", source_id())]));
@@ -229,8 +234,9 @@ fn dashboard_view() -> CValue {
                 ("characteristics", array(label())),
                 ("violations", violations(true)),
                 ("not_shown", not_shown),
+                ("order", choice(&[ROW_ORDER])),
             ],
-            &["not_shown"],
+            &["not_shown", "order"],
         ),
         record([("status", source_id())]),
     ];
@@ -252,6 +258,7 @@ pub(super) fn definitions() -> Result<Vec<CommandDef>, DefError> {
     use SideEffect::{R0, R1, W2};
     let defs = chart_defs()?;
     let control = record([
+        ("order", nullable(choice(&[ROW_ORDER]))),
         ("location", series(&["CONTROL_XBAR", "CONTROL_I"])),
         ("dispersion", series(&["CONTROL_R", "CONTROL_S", "CONTROL_MR"])),
         ("violations", violations(false)),

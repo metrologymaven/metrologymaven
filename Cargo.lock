@@ -1448,6 +1448,7 @@ dependencies = [
  "fid-report-forms",
  "fid-scan-cmd",
  "fid-scan-preview",
+ "fid-stats",
  "fid-stats-cmd",
  "fid-store",
  "fid-surface",
