@@ -129,25 +129,51 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
-    match parse(std::env::args().skip(1)).and_then(run) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e @ DesktopError::Usage(_)) => {
-            eprintln!("{e}");
-            ExitCode::from(2)
-        }
-        Err(e) => {
-            eprintln!("fid-desktop: {e}");
-            // A test of the package waits for the end, and nobody reads a message there.
-            let is_test = std::env::args().any(|a| a == "--exit-after-first-frame");
-            // Elsewhere a terminal or the journal of the session has the other errors.
-            let has_no_console = cfg!(windows);
-            match &e {
-                _ if is_test => {}
-                DesktopError::System(said) => _ = fid_desktop::system::show(said),
-                other if has_no_console => _ = fid_desktop::system::show(&other.to_string()),
-                _ => {}
-            }
-            ExitCode::FAILURE
-        }
+    let Err(e) = parse(std::env::args().skip(1)).and_then(run) else { return ExitCode::SUCCESS };
+    let is_usage = matches!(e, DesktopError::Usage(_));
+    if is_usage {
+        eprintln!("{e}");
+    } else {
+        eprintln!("fid-desktop: {e}");
+    }
+    // A test of the package waits for the end, and nobody reads a message there.
+    let is_test = std::env::args().any(|a| a == "--exit-after-first-frame");
+    if let Some(said) = message(&e, cfg!(windows)).filter(|_| !is_test) {
+        fid_desktop::system::show(&said);
+    }
+    if is_usage {
+        ExitCode::from(2)
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// What a person reads in a message of the desktop. Where a program has a console, or its output is in the
+/// journal of the session, only what they can do something about is worth one.
+fn message(e: &DesktopError, has_no_console: bool) -> Option<String> {
+    match e {
+        DesktopError::System(said) => Some(said.clone()),
+        _ if !has_no_console => None,
+        DesktopError::Usage(said) => Some(said.clone()),
+        other => Some(format!(
+            "Metrology Maven has ended, because something it needs did not work. Start it again without options to \
+             come to its start screen.\n\nDetails for support: {other}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_sees_no_console_gets_a_message() {
+        let usage = parse(["--nonsense".to_string()].into_iter()).err().map(|e| message(&e, true));
+        assert!(usage.flatten().is_some_and(|said| said.contains("--nonsense")));
+        let fault = DesktopError::Open { code: "bad_root".into(), detail: "no folder is approved".into() };
+        let said = message(&fault, true).unwrap_or_default();
+        assert!(said.starts_with("Metrology Maven has ended") && said.contains("bad_root: no folder is approved"));
+        assert_eq!(message(&fault, false), None);
+        assert_eq!(message(&DesktopError::System("no screen".into()), false).as_deref(), Some("no screen"));
     }
 }
