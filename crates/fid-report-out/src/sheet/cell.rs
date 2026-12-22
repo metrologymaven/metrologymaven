@@ -357,7 +357,7 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
 fn cell(v: &CValue, notes: &mut Notes) -> Result<Raw, Refusal> {
     let o = object(v)?;
     match text(o, "kind")? {
-        "text" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
+        "text" | "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => {
             Ok(Raw::Text(text(o, "text")?.to_owned()))
         }
         "value" => value(member(o, "value")?, notes),

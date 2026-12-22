@@ -9,19 +9,21 @@ use fid_types::Digest;
 use std::collections::BTreeMap;
 
 const ROOT: &str = "^root://[A-Za-z0-9][A-Za-z0-9_-]{0,63}$";
+/// `root:out` as a person writes it, or `root://out`.
+pub(crate) const ROOT_PARAM: &str = "^root:(//)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}$";
 const NAME: &str = "^[A-Za-z0-9_-][A-Za-z0-9._-]*$";
 const REPORT_ID: &str = "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
-fn text(s: &str) -> CValue {
+pub(crate) fn text(s: &str) -> CValue {
     CValue::Str(s.into())
 }
-fn strings(names: &[&str]) -> CValue {
+pub(crate) fn strings(names: &[&str]) -> CValue {
     CValue::Arr(names.iter().map(|s| text(s)).collect())
 }
-fn obj<'a>(fields: impl IntoIterator<Item = (&'a str, CValue)>) -> CValue {
+pub(crate) fn obj<'a>(fields: impl IntoIterator<Item = (&'a str, CValue)>) -> CValue {
     CValue::Obj(fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
 }
-fn closed(fields: BTreeMap<&str, CValue>, optional: &[&str]) -> CValue {
+pub(crate) fn closed(fields: BTreeMap<&str, CValue>, optional: &[&str]) -> CValue {
     let keys = fields.keys().copied().filter(|k| !optional.contains(k)).collect::<Vec<_>>();
     obj([
         ("type", text("object")),
@@ -30,22 +32,43 @@ fn closed(fields: BTreeMap<&str, CValue>, optional: &[&str]) -> CValue {
         ("additionalProperties", CValue::Bool(false)),
     ])
 }
-fn pattern(s: &str) -> CValue {
+pub(crate) fn pattern(s: &str) -> CValue {
     obj([("type", text("string")), ("pattern", text(s))])
 }
-fn name(s: &str, max: usize) -> CValue {
+pub(crate) fn name(s: &str, max: usize) -> CValue {
     obj([("type", text("string")), ("pattern", text(s)), ("maxLength", number(max))])
+}
+/// What names a report in a call: the digest of a resolved one, or the ID of a report.
+pub(crate) fn resolved() -> CValue {
+    CValue::Arr(vec![pattern(Digest::PATTERN), pattern(REPORT_ID)])
+}
+/// The ID of a command without its major version.
+pub(crate) fn wire_id(id: &str) -> &str {
+    id.trim_end_matches("@1")
+}
+/// One file that an export wrote.
+pub(crate) fn receipt() -> CValue {
+    closed(
+        BTreeMap::from([
+            ("bytes", pattern(U64_PATTERN)),
+            ("root", pattern(ROOT)),
+            ("name", name(NAME, MAX_EXPORT_NAME_BYTES)),
+            ("sha256", pattern(Digest::PATTERN)),
+        ]),
+        &[],
+    )
 }
 fn params(workbook: bool) -> CValue {
     let overwrite = obj([("type", text("boolean")), ("default", CValue::Bool(false))]);
     let root = obj([
         ("type", text("string")),
-        ("pattern", text(ROOT)),
+        ("pattern", text(ROOT_PARAM)),
         ("path_like", CValue::Bool(true)),
+        // Of the files that are written into this folder.
+        ("x-extensions", strings(if workbook { &["xlsx"] } else { &["csv", "json"] })),
         ("description", text("Local export root handle, without a file name or subdirectory.")),
     ]);
-    let resolved =
-        obj([("type", text("string")), ("oneOf", CValue::Arr(vec![pattern(Digest::PATTERN), pattern(REPORT_ID)]))]);
+    let resolved = obj([("type", text("string")), ("oneOf", resolved())]);
     // `--dry-run` is a reserved flag of the workspace CLI.
     let preview = obj([
         ("type", text("boolean")),
@@ -66,19 +89,10 @@ fn params(workbook: bool) -> CValue {
     closed(fields, &["overwrite", "preview", "units"])
 }
 fn result(workbook: bool) -> CValue {
-    let receipt = closed(
-        BTreeMap::from([
-            ("bytes", pattern(U64_PATTERN)),
-            ("root", pattern(ROOT)),
-            ("name", name(NAME, MAX_EXPORT_NAME_BYTES)),
-            ("sha256", pattern(Digest::PATTERN)),
-        ]),
-        &[],
-    );
     let max = if workbook { 1 } else { csv::MAX_TABLES + 1 };
     let files = obj([
         ("type", text("array")),
-        ("items", receipt),
+        ("items", receipt()),
         ("minItems", number(if workbook { 1 } else { 2 })),
         ("maxItems", number(max)),
     ]);
@@ -103,7 +117,7 @@ fn export(workbook: bool) -> Result<CommandDef, DefError> {
         (csv::EXPORT_CSV,"Export report tables as CSV","Write numbered CSV files and a metadata file together. A dry run checks every destination without placing files.")
     };
     CommandDef::from_value(obj([
-        ("id", text(id.trim_end_matches("@1"))),
+        ("id", text(wire_id(id))),
         ("major", number(1)),
         ("title", text(title)),
         ("description", text(description)),

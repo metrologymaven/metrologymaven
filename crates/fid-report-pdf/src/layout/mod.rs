@@ -10,7 +10,7 @@
 //! The report is read from its canonical JSON (`ResolvedReport::to_value`), because the crate that makes
 //! it needs a database and this one also runs on wasm32.
 
-mod content;
+pub mod content;
 mod frames;
 mod lines;
 

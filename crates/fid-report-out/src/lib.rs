@@ -7,6 +7,8 @@
 //! export of a ballooned drawing with the start of its Form 3.
 
 pub mod balloon_pack;
+pub mod commands;
+pub mod html;
 pub mod meta;
 pub mod pdf;
 pub mod sheet;

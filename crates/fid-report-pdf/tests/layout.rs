@@ -199,28 +199,47 @@ fn ac5_clipping_one_frame_preserves_the_other_boxes_and_reports_its_id() {
     assert!(encoded.contains(r#""block":"fixed","code":"report.block_overflow""#));
 }
 
+/// REQ-007: a frame that would cut a value or its note refuses the text. The value would stay on the page
+/// and "claimed" or "provisional" would not.
 #[test]
 fn frame_height_is_compared_to_full_line_height_including_label_notes() {
-    let measured = value("5.123", "mm", &[], &["claimed"]);
-    let payload = format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"value","value":{measured}}}]}}"#);
-    let at_height = |height| {
-        let measured = framed(block("value", "text", &payload), 0, 0, 8_000, height);
-        laid(&report(&[&[measured]]), &Setup::default()).unwrap()
+    let text_of = |labels: &[&str]| {
+        let measured = value("5.123", "mm", &[], labels);
+        format!(r#"{{"schema":"resolved_text@1","runs":[{{"kind":"value","value":{measured}}}]}}"#)
+    };
+    let payload = text_of(&["claimed"]);
+    let at = |payload: &str, height| {
+        let measured = framed(block("value", "text", payload), 0, 0, 8_000, height);
+        laid(&report(&[&[measured]]), &Setup::default())
     };
     // A body line plus a small note uses 4,800 + 3,100 micrometres.
-    let exact = at_height(790);
+    let exact = at(&payload, 790).unwrap();
     assert!(exact.warnings.is_empty());
     assert_eq!(shown(&exact.pages[0]), ["5.123 mm [a]", "[a] claimed"]);
     sound(&exact, &PageSetup::default());
+    assert_eq!(shown(&at(&text_of(&[]), 480).unwrap().pages[0]), ["5.123 mm"]);
+    let provisional = text_of(&["provisional"]);
+    for (payload, height) in [(&payload, 100), (&payload, 480), (&payload, 789), (&provisional, 480)] {
+        match at(payload, height).unwrap_err() {
+            LayoutError::UnsupportedBlock { block, reason } => {
+                assert_eq!(block, "value");
+                assert_eq!(reason, "the text has a value and does not fit into its designer frame");
+            }
+            other => panic!("{other}"),
+        }
+    }
+    let err = at(&text_of(&[]), 479).unwrap_err();
+    assert!(matches!(err, LayoutError::UnsupportedBlock { block, .. } if block == "value"));
+
+    // Text without a value is clipped, and partly visible ink stays even if the baseline is below the clip.
     for height in [100, 345, 480, 789] {
-        let layout = at_height(height);
-        let b = placed(&layout.pages[0], "value");
-        assert_eq!(b.rect.height, height * 10);
-        assert!(b.clip);
-        assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "value".into() }]);
-        // Preserve partially visible ink even if the baseline is below the clip.
+        let clipped = framed(words("words", "first\\nsecond"), 0, 0, 8_000, height);
+        let layout = laid(&report(&[&[clipped]]), &Setup::default()).unwrap();
+        let b = placed(&layout.pages[0], "words");
+        assert_eq!((b.rect.height, b.clip), (height * 10, true));
+        assert_eq!(layout.warnings, [LayoutWarning::BlockOverflow { block: "words".into() }]);
         if height <= 480 {
-            assert_eq!(shown(&layout.pages[0]), ["5.123 mm [a]"]);
+            assert_eq!(shown(&layout.pages[0]), ["first"]);
         }
     }
     // Framing must not bypass validation of a missing labels member.

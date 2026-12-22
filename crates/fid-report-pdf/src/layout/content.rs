@@ -7,12 +7,12 @@ use super::LayoutError;
 use fid_canon::CValue;
 use std::collections::BTreeMap;
 
-pub(super) type Object = BTreeMap<String, CValue>;
+pub type Object = BTreeMap<String, CValue>;
 type Refusal = &'static str;
 
 /// A part of a text.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Part {
+pub enum Part {
     Text(String),
     /// A value or a decision, which is never broken between two characters.
     Whole(String),
@@ -21,14 +21,14 @@ pub(super) enum Part {
 }
 
 /// What a block shows.
-pub(super) enum Content {
+pub enum Content {
     Text { parts: Vec<Part>, heading: bool, notes: Vec<String> },
     Table(Table),
 }
 
 /// What a cell of a table shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Shown {
+pub struct Shown {
     pub text: String,
     /// Not to be broken between two characters, only at a space: half a number would be another number.
     pub whole: bool,
@@ -45,7 +45,7 @@ impl Shown {
 }
 
 /// A table whose rows all have as many cells as it has titles.
-pub(super) struct Table {
+pub struct Table {
     pub titles: Vec<Shown>,
     /// How many columns, from the first, stand in front of every group of columns.
     pub repeated: usize,
@@ -93,7 +93,7 @@ fn sign(n: usize) -> String {
 }
 
 /// `report` is the digest of the report, which the report itself cannot hold.
-pub(super) fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<Content, LayoutError> {
+pub fn read(block: &str, kind: &str, payload: &CValue, report: &str) -> Result<Content, LayoutError> {
     let content = object(payload).and_then(|payload| match (kind, optional_text(payload, "schema")) {
         ("text" | "header" | "footer", Some("resolved_text@1")) => text_block(payload, report),
         ("table", Some("resolved_column_group@1")) => column_group(payload).map(Content::Table),
@@ -307,7 +307,8 @@ fn cell(v: &CValue, notes: &mut Notes) -> Result<Shown, Refusal> {
     let o = object(v)?;
     let whole = match text(o, "kind")? {
         "text" => return Ok(Shown::name(text(o, "text")?)),
-        "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
+        // The words of a source file about a value, with its number as the file has it.
+        "source_value" | "missing" | "uncertainty_not_evaluated" | "uncertainty_class" => text(o, "text")?.to_owned(),
         "value" => value(member(o, "value")?, notes, None)?,
         "outcome" => outcome(member(o, "outcome")?, notes)?,
         "uncertainty" => value(member(o, "value")?, notes, Some(text(o, "class")?))?,
@@ -352,25 +353,25 @@ fn labels(o: &Object) -> Result<Vec<&str>, Refusal> {
     Ok(labels)
 }
 
-pub(super) fn object(v: &CValue) -> Result<&Object, Refusal> {
+pub fn object(v: &CValue) -> Result<&Object, Refusal> {
     match v {
         CValue::Obj(o) => Ok(o),
         _ => Err("a member that is no object"),
     }
 }
 
-pub(super) fn member<'a>(o: &'a Object, key: &str) -> Result<&'a CValue, Refusal> {
+pub fn member<'a>(o: &'a Object, key: &str) -> Result<&'a CValue, Refusal> {
     o.get(key).ok_or("a member is missing")
 }
 
-pub(super) fn text<'a>(o: &'a Object, key: &str) -> Result<&'a str, Refusal> {
+pub fn text<'a>(o: &'a Object, key: &str) -> Result<&'a str, Refusal> {
     match member(o, key)? {
         CValue::Str(s) => Ok(s),
         _ => Err("a member that is no text"),
     }
 }
 
-pub(super) fn list<'a>(o: &'a Object, key: &str) -> Result<&'a [CValue], Refusal> {
+pub fn list<'a>(o: &'a Object, key: &str) -> Result<&'a [CValue], Refusal> {
     match member(o, key)? {
         CValue::Arr(items) => Ok(items),
         _ => Err("a member that is no list"),
