@@ -10,7 +10,7 @@ use fid_canon::{to_canonical_bytes, CValue};
 use fid_kunc::contrib::product::{Power, ProductParams};
 use fid_kunc::dist::{Distribution, Quantity, UnitCode};
 use fid_kunc::model::{CorrelationGroup, Edge, Endpoint, InPort, InputSourceKind};
-use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, Mark, Method, PrincipalKind, SourceKind, UncertaintyStatement};
 use fid_replay::ReplayOutcome;
 use fid_types::Digest;
 use fid_unc::propagate::select::{is_nonsmooth, COMPARE_METHODS, PROPAGATE_AUTO};
@@ -429,9 +429,22 @@ fn what_is_propagated_linearly_passes_the_comparison() {
             budget(&[("a", "length", n(2e-7)), ("b", "length", rect(2.4e-7)), ("c", "length", rect(2.4e-7))]);
         let matrix = vec![vec![1.0, r], vec![r, 1.0]];
         parts.correlations.push(CorrelationGroup { inputs: vec!["b".into(), "c".into()], matrix });
-        texts(&auto(&World::new(parts, &["a"])), "why")
+        World::new(parts, &["a"])
     };
-    assert!(of(0.95).is_empty());
+    // The answer says so itself, and nothing can be released with it.
+    let w = of(0.95);
+    let lpu = w.call(PROPAGATE_LPU, &[("result", CValue::Str("R-1".into()))]).unwrap();
+    let got = auto(&w);
+    assert_eq!((statement(&got).method(), texts(&got, "why").len()), (Some(Method::Lpu), 0));
+    assert_eq!(statement(&got).marks(), [Mark::ShapeNotChecked]);
+    for answer in [&lpu, &got] {
+        assert!(texts(answer, "held_back_by").contains(&"shape_not_checked".to_owned()));
+        let [advice] = texts(answer, "advice").try_into().unwrap();
+        assert!(advice.starts_with("b, c: ") && advice.contains("rest on a normal distribution"), "{advice}");
+    }
+    let e = ask(&w, COMPARE_METHODS, 7).unwrap_err();
+    assert_eq!(e.code(), "no_trials");
+    assert!(e.to_string().contains("b, c are correlated") && e.to_string().contains("nothing to compare"), "{e}");
 }
 
 /// UNC.MODEL.CONTRIB.PROD AC-5: `y = a b` has the variance `(a u_b)^2 + (b u_a)^2 + (u_a u_b)^2`. With small relative

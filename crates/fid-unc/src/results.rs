@@ -244,6 +244,11 @@ pub trait Results {
     fn stored_statement(&self, _digest: &Digest) -> Result<Option<UncertaintyStatement>, ResultsError> {
         Ok(None)
     }
+    /// The digest of everything that is stored under exactly this ID: a file imported into two stages gives two
+    /// results with one ID.
+    fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
+        Ok(vec![self.result(id)?.digest])
+    }
     /// Whether the result with exactly this ID comes from another program. A host with many results
     /// answers this without reading the result.
     fn is_transcribed(&self, id: &str) -> Result<bool, ResultsError> {

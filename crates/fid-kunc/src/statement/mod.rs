@@ -236,6 +236,9 @@ wire_enum! {
         PartUnclear => "part_unclear",
         /// A moved distribution has values below zero, which its quantity cannot have (rule 5).
         ReachesBelowZero => "reaches_below_zero",
+        /// Correlated inputs are not normal, so there are no trials that could check the normal distribution that the
+        /// limits rest on.
+        ShapeNotChecked => "shape_not_checked",
         /// The value of the model at the estimates is not the measured one: it corrects the value or does not
         /// use it (rule 1).
         ValueDiffers => "value_differs",

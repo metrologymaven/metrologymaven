@@ -475,7 +475,7 @@ pub fn evaluate(
             Basis::Transcribed { status } => status.clone(),
             Basis::Evaluated => None,
         },
-        rule_changes: inputs.rules.marks(&result.id).iter().map(change).collect(),
+        rule_changes: inputs.rules.marks(&result.id, &result.digest).map(change).collect(),
     };
     Ok((view, rule))
 }

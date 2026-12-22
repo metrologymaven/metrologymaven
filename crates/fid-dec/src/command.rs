@@ -356,7 +356,7 @@ fn bound(event: &DecEvent) -> Result<BindResult, DecError> {
         bindings: rows.collect(),
         rule: rule.to_string(),
         proposal: *author_kind != AuthorKind::Human,
-        marked_results: change.iter().flat_map(|(_, marks)| marks).map(|(_, r, _)| r.clone()).collect(),
+        marked_results: change.iter().flat_map(|(_, marks)| marks).map(|m| m.result.clone()).collect(),
     })
 }
 
@@ -481,7 +481,7 @@ pub fn set_default_rule(ctx: &mut DecCtx<'_>, params: SetDefaultParams) -> Resul
     Ok(SetDefaultResult {
         previous: previous.map(|r| r.to_string()),
         rule: rule.to_string(),
-        marked_results: change.into_iter().flat_map(|(_, marks)| marks).map(|(_, r, _)| r).collect(),
+        marked_results: change.into_iter().flat_map(|(_, marks)| marks).map(|m| m.result).collect(),
     })
 }
 

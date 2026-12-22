@@ -363,7 +363,7 @@ fn every_suggested_command_exists() {
 /// active stage, and never the other one silently.
 #[test]
 fn one_result_id_in_two_stages_means_that_of_the_active_one() {
-    let csv = "characteristic_id;before;after;unit;lsl;usl;status\nC01;10,004;10,020;mm;9,99;10,01;OK\n";
+    let csv = "characteristic_id;before;after;third;unit;lsl;usl;status\nC01;10,004;10,020;10,006;mm;9,99;10,01;OK\n";
     let p = Project::empty("decide-stages");
     std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
     let map = |column: &str, id: &str| {
@@ -394,6 +394,18 @@ fn one_result_id_in_two_stages_means_that_of_the_active_one() {
     let changed = p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
     let CValue::Obj(o) = &changed else { panic!() };
     assert_eq!(o["marked_results"], CValue::Arr(vec![s(&id)]));
+    let marks = || {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s("C01"))]);
+        let CValue::Obj(o) = &d else { panic!() };
+        let CValue::Arr(changes) = &o["rule_changes"] else { panic!() };
+        changes.len()
+    };
+    assert_eq!(marks(), 1);
+    // The same file once more with a third column has the ID again and a value that was not there at the change.
+    activate("C");
+    map("third", "example.third");
+    p.import();
+    assert_eq!(marks(), 0);
 }
 
 /// Two parts whose plans both have a characteristic C01. What is declared or chosen for one says

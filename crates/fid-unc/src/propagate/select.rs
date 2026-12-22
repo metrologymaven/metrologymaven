@@ -216,6 +216,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
     let prepared = prepare(ctx, result)?;
     let node = prepared.model.model().outputs().get(prepared.output).ok_or(PropagateError::Internal("output"))?;
     let non_negative = NON_NEGATIVE_KINDS.contains(&node.quantity_kind.as_str());
+    let no_trials = !prepared.inputs.correlated_shapes.is_empty();
     let mut why = Vec::new();
     let kinked = nonsmooth(prepared.model.model(), &node.id);
     if kinked {
@@ -244,7 +245,8 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
         }
         let parts = out.sensitivities.iter().zip(&prepared.inputs.inputs).map(|(c, i)| c * i.u);
         let parts: Vec<f64> = parts.collect();
-        let off = shape::off_normal(prepared.model.model(), &parts, out.u_c, linear.ratio.unwrap_or(0.0)) * out.u_c;
+        let off = shape::off_normal(prepared.model.model(), &parts, out.u_c, linear.ratio.unwrap_or(0.0), no_trials)
+            * out.u_c;
         // Without a tolerance there is no standard uncertainty, which the linearity has said already.
         if tolerance(out.u_c, DEFAULT_N_DIG).is_ok_and(|t| off > t.delta() / 2.0) {
             why.push("not_normal".to_owned());
@@ -255,6 +257,10 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
     }
     let (mut found, mut validation) = (None, None);
     if !why.is_empty() || kind == Kind::Compared {
+        if no_trials {
+            let inputs = prepared.inputs.correlated_shapes.clone();
+            return Err(PropagateError::NoTrials { inputs, why });
+        }
         let profile = mcm::profile(MAX_TRIALS).map_err(|e| PropagateError::Engine(LpuError::Kernel(e)))?;
         let run = mcm::run(ctx, &prepared, u64::from(seed), profile, kind == Kind::Compared, mcm::auto_threads())?;
         if run.run.step.not_converged() {
@@ -499,7 +505,7 @@ pub struct SelectResult {
     pub mean_minus_y_u: Option<String>,
     #[fid(description = "Everything that would keep a release from resting on this uncertainty.")]
     pub held_back_by: Vec<String>,
-    #[fid(description = "What to change in the model, one sentence for each input that needs it.")]
+    #[fid(description = "What to know about the model or to change in it, one sentence each.")]
     pub advice: Vec<String>,
     #[fid(description = "Whether a Monte Carlo run gave the same coverage interval as linear propagation.")]
     pub lpu_validated_by_mc: Option<bool>,

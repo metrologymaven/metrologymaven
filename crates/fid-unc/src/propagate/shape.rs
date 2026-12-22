@@ -15,7 +15,8 @@
 //! out, do not: a rectangle and a t distribution can have an excess of zero together.
 //!
 //! **A gap.** The Monte Carlo engine cannot draw correlated inputs that are not normal. For a model with such a group
-//! there is only linear propagation, whatever the shapes are, so this says nothing about it.
+//! there is only linear propagation, whatever the shapes are, so this says nothing about it. The statement has the mark
+//! `shape_not_checked`, which holds back a release.
 
 use fid_kunc::dist::Params;
 use fid_kunc::model::UncertaintyModel;
@@ -49,16 +50,12 @@ fn moments(d: Params) -> (f64, f64) {
 }
 
 /// How far an end of the 95 % interval can be from that of a normal distribution, in standard uncertainties. `parts` is
-/// what each input contributes, `c u` with its sign, `u_c` the standard uncertainty of the output and `curved` the relative change
-/// of the variance without the straight line.
-pub(super) fn off_normal(model: &UncertaintyModel, parts: &[f64], u_c: f64, curved: f64) -> f64 {
-    let shaped = |id: &String| {
-        let input = model.inputs().iter().find(|i| i.id == *id);
-        input.is_some_and(|i| !matches!(i.distribution.params(), Params::Normal { .. }))
-    };
+/// what each input contributes, `c u` with its sign, `u_c` the standard uncertainty of the output and `curved` the
+/// relative change of the variance without the straight line. With `no_trials` there is no other method, so 0.
+pub(super) fn off_normal(model: &UncertaintyModel, parts: &[f64], u_c: f64, curved: f64, no_trials: bool) -> f64 {
     let leaning = 6.0 * (curved / 2.0).sqrt();
-    if model.correlations().iter().any(|g| g.inputs.iter().any(shaped)) {
-        return OF_SKEW * leaning;
+    if no_trials {
+        return 0.0;
     }
     let (mut skew, mut excess) = (leaning, 0.0);
     for (input, part) in model.inputs().iter().zip(parts) {

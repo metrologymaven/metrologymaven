@@ -110,6 +110,13 @@ pub enum PropagateError {
         /// Trials so far.
         trials: u64,
     },
+    /// Only trials would do, and correlated inputs that are not normal cannot be drawn.
+    NoTrials {
+        /// Those inputs.
+        inputs: Vec<String>,
+        /// Why linear propagation would not do. Empty for a comparison.
+        why: Vec<String>,
+    },
     /// The numbers make no statement.
     Statement(AssignError),
     /// The statement that was asked for is not what comes out now.
@@ -145,6 +152,7 @@ impl PropagateError {
             PropagateError::Engine(e) => e.code(),
             PropagateError::TrialFailures { .. } => "trial_failures",
             PropagateError::NotConverged { .. } => "not_converged",
+            PropagateError::NoTrials { .. } => "no_trials",
             PropagateError::Statement(e) => e.code(),
             PropagateError::StaleStatement { .. } => "stale_statement",
             PropagateError::AlreadyAttached => "already_attached",
@@ -186,6 +194,14 @@ impl fmt::Display for PropagateError {
                 f,
                 "{code}: {trials} trials were not enough for stable numbers, so there is no statement; unc.propagate_mcm@1 shows them. A distribution of the model with very long tails does this; without another model, declare the uncertainty"
             ),
+            PropagateError::NoTrials { inputs, why } => {
+                write!(f, "{code}: {} are correlated and not normal, which the Monte Carlo method cannot draw yet", inputs.join(", "))?;
+                if why.is_empty() {
+                    f.write_str("; so there is nothing to compare linear propagation with")
+                } else {
+                    write!(f, ", and linear propagation is not good enough here ({})", why.join(", "))
+                }
+            }
             PropagateError::Statement(e) => write!(f, "the numbers make no uncertainty statement: {e}"),
             PropagateError::StaleStatement { now } => write!(
                 f,

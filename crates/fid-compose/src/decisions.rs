@@ -499,6 +499,12 @@ impl Results for Transcribed<'_> {
     fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
         Ok(true)
     }
+
+    fn digests(&self, id: &str) -> Result<Vec<Digest>, ResultsError> {
+        let place = split_plan(id).and_then(|(plan, local)| Some((Uuid::parse(plan).ok()?, local)));
+        let rows = self.rows_at(&self.by_id, place.ok_or(ResultsError::ResultNotFound)?);
+        Ok(rows.iter().map(|r| r.digest).collect())
+    }
 }
 
 // ------------------------------------------------------------------ errors
@@ -827,6 +833,7 @@ fn propagate_error(e: &PropagateError) -> BusError {
         | PropagateError::Engine(_)
         | PropagateError::TrialFailures { .. }
         | PropagateError::NotConverged { .. }
+        | PropagateError::NoTrials { .. }
         | PropagateError::Statement(_)
         | PropagateError::AlreadyAttached => not_now(e),
         PropagateError::StaleStatement { .. } => differs(e),

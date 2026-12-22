@@ -457,8 +457,17 @@ fn bind_ac3_a_change_marks_every_result_in_one_event() {
             (text(change, "old_rule"), text(change, "new_rule"), text(change, "reason")),
             (old, GUARD, "customer request")
         );
-        assert_eq!(w.rules.marks(result)[0].by, "alice");
+        let digest = fid_types::Digest::from_bytes([0; 32]);
+        assert_eq!(w.rules.marks(result, &digest).next().unwrap().by, "alice");
+        assert_eq!(w.rules.marks(result, &fid_types::Digest::from_bytes([1; 32])).count(), 0, "another value");
     }
+    // An event from before the digests were recorded still warns, whatever is stored now.
+    let old = String::from_utf8(w.journal.events[0].event.clone()).unwrap();
+    let digest = format!(r#""digests":["sha256:{}"],"#, "0".repeat(64));
+    assert!(old.contains(&digest));
+    let mut rules = Rules::default();
+    rules.restore(&DecEvent::from_canonical_bytes(old.replace(&digest, "").as_bytes()).unwrap()).unwrap();
+    assert_eq!(rules.marks("F-1", &fid_types::Digest::from_bytes([1; 32])).count(), 1);
     assert_eq!(w.person(CHANGE_RULE, &params).unwrap_err().code(), "rule_unchanged");
 }
 
@@ -671,7 +680,8 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
     // A mark on a result of another plan than its characteristic.
     let other = r#""result":"11111111-1111-4111-8111-111111111111/F-1""#;
     assert_eq!(with(1, r#""result":"F-1""#, other), ReplayOutcome::Divergent);
-    let mark = |c: &str| format!(r#""characteristic":"{c}","old_rule":"{ISO}""#);
+    let digests = format!(r#""digests":["sha256:{}"]"#, "0".repeat(64));
+    let mark = |c: &str| format!(r#""characteristic":"{c}",{digests},"old_rule":"{ISO}""#);
     assert_eq!(with(1, &mark("F-1"), &mark("X-1")), ReplayOutcome::Divergent);
     let mut w = World::default();
     w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"r"}}"#)).unwrap();

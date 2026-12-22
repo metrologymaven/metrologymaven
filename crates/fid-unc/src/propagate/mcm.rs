@@ -117,7 +117,7 @@ pub struct PropagateMcmResult {
     pub profile_digest: String,
     #[fid(description = "What is doubtful about the inputs.")]
     pub marks: Vec<String>,
-    #[fid(description = "What to change in the model, one sentence for each input that needs it.")]
+    #[fid(description = "What to know about the model or to change in it, one sentence each.")]
     pub advice: Vec<String>,
     #[fid(
         description = "Everything that keeps a release from resting on this uncertainty. Empty does not mean released: this command attaches nothing to the result."
