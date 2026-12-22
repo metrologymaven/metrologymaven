@@ -67,7 +67,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/linux/full-disk.sh packaging/linux/with-libraries.sh packaging/*/smoke.sh packaging/*/page.sh packaging/*/unattended.sh packaging/*/window.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -95,7 +95,8 @@ jobs:
           set -euo pipefail
           for image in $IMAGES; do
             docker pull -q "$image"
-            packaging/linux/smoke.sh "$image" stub report report --self-check
+            # An app asks for libraries that could not be fetched there.
+            packaging/linux/smoke.sh "$(packaging/linux/with-libraries.sh "$image" stub report)" stub report report --self-check
             packaging/linux/smoke.sh "$image" stub fid-verify fid-verify --self-check
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
@@ -104,7 +105,7 @@ jobs:
         run: |
           set -euo pipefail
           for image in $IMAGES; do
-            packaging/linux/unattended.sh "$image" stub target/debug/fid-xtask report
+            packaging/linux/unattended.sh "$(packaging/linux/with-libraries.sh "$image" stub report)" stub target/debug/fid-xtask report
             packaging/linux/unattended.sh "$image" dist target/debug/fid-xtask fid fid-verify
           done
       - name: Install the app and open its window
