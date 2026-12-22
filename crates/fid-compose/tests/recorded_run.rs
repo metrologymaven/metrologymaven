@@ -18,24 +18,23 @@ const MAY: [&str; 7] = [
     "crates/fid-compose/tests/recorded_run.rs",
 ];
 
-/// The names of [`NAMES`] in `source`, outside line comments.
+/// The names of [`NAMES`] in `source`, comments included: leaving those out would need a parser, or
+/// something could hide behind what looks like one.
 fn named(source: &str) -> Vec<&'static str> {
-    let code: Vec<&str> = source.lines().map(|l| l.split("//").next().unwrap_or("")).collect();
-    let words = |l: &'static str| {
-        code.iter().any(|c| c.split(|c: char| !c.is_alphanumeric() && c != '_').any(|word| word == l))
-    };
-    NAMES.into_iter().filter(|n| words(n)).collect()
+    let words: std::collections::BTreeSet<&str> = source.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+    NAMES.into_iter().filter(|n| words.contains(n)).collect()
 }
 
+/// Every file below `dir` that could be compiled, whatever its extension, but no build output.
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
         if path.is_dir() {
-            if name != "target" && !name.starts_with('.') && name != "node_modules" {
+            if name != ".git" && name != "node_modules" && !path.join("CACHEDIR.TAG").exists() {
                 sources(&path, out);
             }
-        } else if name.ends_with(".rs") {
+        } else if ![".md", ".json", ".png", ".db"].iter().any(|end| name.ends_with(end)) {
             out.push(path);
         }
     }
@@ -50,12 +49,26 @@ fn only_the_replay_uses_recorded_run() {
     let mut found = Vec::new();
     for file in files {
         let path = file.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
-        let names = named(&std::fs::read_to_string(&file).unwrap());
+        let names = named(&String::from_utf8_lossy(&std::fs::read(&file).unwrap()));
         if !names.is_empty() && !MAY.contains(&path.as_str()) {
             found.push((path, names));
         }
     }
     assert!(found.is_empty(), "only the replay may use it: {found:?}");
+}
+
+/// The files that may name it pass it on under no other name.
+#[test]
+fn it_is_not_exported_again() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in MAY.iter().filter(|f| f.contains("/src/")) {
+        let source = std::fs::read_to_string(root.join(file)).unwrap();
+        for statement in source.split(';').filter(|s| !named(s).is_empty()) {
+            let last = statement.lines().filter(|l| !l.trim_start().starts_with("//")).collect::<Vec<_>>().join(" ");
+            let again = ["pub use ", "pub type ", "pub(crate) use ", "pub(super) use "];
+            assert!(!again.iter().any(|a| last.trim_start().starts_with(a)), "{file}: {last}");
+        }
+    }
 }
 
 #[test]
@@ -68,8 +81,11 @@ fn every_way_to_import_it_is_found() {
         "use fid_bus::*;\nfn f() { recorded_run::RecordedRun::new(p); }",
         "extern crate fid_bus as b;\nuse b::recorded_run::*;",
         "fn f() { fid_bus::recorded_run::RecordedRun::new(p); }",
+        "open(\"https://x\", fid_bus::recorded_run::RecordedRun::new(p))",
+        "/* // */ use fid_bus::recorded_run::RecordedRun;",
+        "use fid_bus::r#recorded_run::*;",
     ] {
         assert!(!named(source).is_empty(), "{source}");
     }
-    assert!(named("// recorded_run\n/// [`RecordedRun`]\nlet recorded_running = 1;").is_empty());
+    assert!(named("let recorded_running = 1;").is_empty());
 }

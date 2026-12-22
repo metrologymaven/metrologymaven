@@ -222,6 +222,8 @@ struct Steps {
     broken: Option<String>,
     /// The states after the last entries, by the hash of the entry.
     states: VecDeque<(Digest, Held)>,
+    /// The commands whose whole entry came out with the recorded hash.
+    whole: BTreeSet<u64>,
     /// The entries since the branch table was read may have changed it.
     branched: bool,
     /// Commands folded again ([`MAX_REFOLDED`]).
@@ -321,6 +323,7 @@ impl<'a> Replay<'a> {
                 scratch,
                 broken: None,
                 states: VecDeque::new(),
+                whole: BTreeSet::new(),
                 branched: true,
                 refolded: 0,
                 moved: Vec::new(),
@@ -444,7 +447,8 @@ impl<'a> Replay<'a> {
                 let kind = entry.header().principal.kind;
                 let why = format!("a {kind} principal cannot have made the entry: {why}");
                 // Under other rules it may have been allowed.
-                let same = entry.header().manifests.registry == self.composition.manifests.registry;
+                let same = entry.header().manifests.registry == self.composition.manifests.registry
+                    && record.context.get(POLICY) == Some(&policy_rules());
                 Err(if same {
                     differs("not_allowed", why)
                 } else {
@@ -547,9 +551,13 @@ impl<'a> Replay<'a> {
         let same = made.outputs == recorded.outputs
             && made.decisions == record.decisions
             && entry.payload().values.get(&Field::Events) == Some(&CValue::Arr(made.events.clone()));
-        // With other events, outputs or decisions the loop has the finding.
-        if same && !made.differs.is_empty() {
+        // With other events, outputs or decisions the loop has the finding. All of them are in the member
+        // `command` of the header or in none, so any other member is a finding of its own.
+        if !made.differs.is_empty() && (same || made.differs.iter().any(|name| name != "command")) {
             return Err(header_differs(&made.differs));
+        }
+        if made.differs.is_empty() {
+            steps.whole.insert(seq);
         }
         let output = |o: &OutputDigest| {
             let kind = o.entity.clone().unwrap_or_else(|| "output".to_string());
@@ -803,7 +811,7 @@ impl Findings {
         }
     }
 
-    fn step(&mut self, step: &StepRecord, outcome: ReplayOutcome, incomplete: Option<&String>) {
+    fn step(&mut self, step: &StepRecord, outcome: ReplayOutcome, why: Option<String>) {
         let mut item = vec![
             ("seq", number(step.seq)),
             ("entry", text(step.entry_hash.as_str())),
@@ -815,7 +823,7 @@ impl Findings {
             item.push(("events_differ", CValue::Bool(step.events_differ)));
         }
         if outcome != ReplayOutcome::Identical {
-            item.push(("reason", text(&incomplete.cloned().unwrap_or_else(|| reason(step)))));
+            item.push(("reason", text(&why.unwrap_or_else(|| reason(step)))));
         }
         self.items.insert(step.seq, (outcome, object(item)));
     }
@@ -936,9 +944,14 @@ impl Replayer {
 
     /// Notes the entries of the span that are on other branches, which this replay does not visit. Asked
     /// for a project and not for a branch, it is then no match.
+    ///
+    /// Where the query names no end of the span, the whole journal counts, and not only what lies between
+    /// the first and the last entry of the branch.
     fn elsewhere(&self, span: &Span, query: &ReplayQuery, found: &mut Findings) -> Result<(), BusError> {
         let bound = |n: u64| i64::try_from(n).map_err(|_| invariant("a sequence is out of range"));
-        let ends = (bound(span.from_seq)?, bound(span.to_seq)?, span.branch.as_str());
+        let first = query.from_seq.map_or(Ok(0), bound)?;
+        let last = query.to_seq.map_or(Ok(i64::MAX), bound)?;
+        let ends = (first, last, span.branch.as_str());
         let rows: Vec<(i64, String, String)> = self
             .past
             .store
@@ -1006,8 +1019,15 @@ impl Replayer {
             .map_err(|e| run_error(&e))?;
             let outcomes =
                 run.classify_all(&exact, Some(&observations)).map_err(|e| invariant(&format!("replay: {e}")))?;
+            let whole = std::mem::take(&mut bus.steps.borrow_mut().whole);
             for (step, result) in run.steps.iter().zip(&outcomes) {
-                found.step(step, result.outcome, lacking.get(&step.seq));
+                // The loop compares events, outputs and decisions. A match needs the whole entry.
+                let (mut outcome, mut why) = (result.outcome, lacking.get(&step.seq).cloned());
+                if outcome == ReplayOutcome::Identical && !whole.contains(&step.seq) {
+                    outcome = ReplayOutcome::Divergent;
+                    why = Some("the entry does not come out with its hash".to_string());
+                }
+                found.step(step, outcome, why);
             }
             let mut reached = run.steps.last().map_or(from.saturating_sub(1), |s| s.seq);
             if !run.cancelled && !cancel.is_cancelled() {

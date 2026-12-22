@@ -11,7 +11,8 @@ use fid_canon::{parse, to_canonical_bytes, CValue, Digest};
 use fid_journal::{
     build, parse_digest, utc_instant, utc_order, verify_header_value, Append, AppendRequest, Clock, CrashPoint,
     DraftBody, EntryDraft, Field, Journal, JournalError, ObservedInput, RecordedSalts, ReplayRecord, Salt,
-    GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH, MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF, SYNCHRONOUS_FULL,
+    VerifiedEntry, GENESIS_PREV, MAX_AHEAD_SECS, MAX_BATCH, MAX_BLOBS, MAX_QUEUE, ROLE_PAYLOAD, ROLE_REF,
+    SYNCHRONOUS_FULL,
 };
 use fid_store::cas::{BlobStore, PutOpts};
 use fid_store::schema::{is_append_only, open_read, open_write};
@@ -1973,4 +1974,56 @@ fn opening_crash_child() {
     req.opening = Some(Box::new(w2("main", "2026-11-19T10:00:01Z", 1, 0)));
     let _ = j.append(req);
     std::process::exit(0);
+}
+
+/// D-107, 2: an entry that is made from its parts passes the checks of one that was read.
+#[test]
+fn a_verified_entry_is_made_only_from_parts_that_a_journal_would_accept() {
+    let (_dir, root, journal) = new_journal("verified");
+    drop(root);
+    journal.append(w2("main", "2026-12-22T00:00:00Z", 1, 1)).unwrap();
+    let mut read = Vec::new();
+    journal
+        .for_each_verified_entry::<()>(|e| {
+            read.push(e);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    let good = read.pop().unwrap();
+    let (header, payload) = good.clone().into_parts();
+    assert_eq!(VerifiedEntry::check(header.clone(), payload.clone()).unwrap(), good);
+
+    // Not the hash of the header.
+    let mut other = header.clone();
+    other.time.mono_ns += 1;
+    assert!(VerifiedEntry::check(other.clone(), payload.clone()).is_err());
+    other.hash = other.compute_hash().unwrap();
+    VerifiedEntry::check(other, payload.clone()).unwrap();
+    // A fitting hash over a header that the schema refuses.
+    let mut other = header.clone();
+    let fid_journal::HeaderBody::Command(c) = &mut other.body else { panic!() };
+    c.id = "NOT an id".into();
+    other.hash = other.compute_hash().unwrap();
+    assert!(VerifiedEntry::check(other, payload.clone()).is_err());
+    // A value that is missing, another one, and one that nothing commits to.
+    let mut other = payload.clone();
+    other.values.remove(&Field::Args);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    let mut other = payload.clone();
+    other.values.insert(Field::Args, CValue::Null);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    let mut other = payload.clone();
+    other.values.insert(Field::Replay, CValue::Null);
+    assert!(VerifiedEntry::check(header.clone(), other).is_err());
+    // Events that are no array, with a commitment that fits.
+    let mut other = payload.clone();
+    other.values.insert(Field::Events, CValue::Str("no array".into()));
+    let commit = fid_journal::commitment(&payload.salts[&Field::Events], &other.values[&Field::Events]).unwrap();
+    let mut forged = header;
+    let fid_journal::HeaderBody::Command(c) = &mut forged.body else { panic!() };
+    c.events_commit = commit;
+    forged.hash = forged.compute_hash().unwrap();
+    let e = VerifiedEntry::check(forged, other).unwrap_err();
+    assert!(e.to_string().contains("not an array"), "{e}");
 }

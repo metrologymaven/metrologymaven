@@ -6,8 +6,9 @@
 //!
 //! What keeps that from being mistaken for a person is what the type cannot do. It has a journal that
 //! keeps the finished entry to itself and appends nothing, no permit for a network, no port and no
-//! session that anybody else could use. Its callers get events, outputs and decisions, but no context,
-//! no principal, no draft and no salts. Files that a command has prepared are discarded.
+//! session that anybody else could use. It returns events, outputs and decisions, but no context, no
+//! principal, no draft and no salts. The handlers that it is made with do get a context, as on any bus;
+//! nothing takes one back. Files that a command has prepared are discarded.
 //!
 //! This protects against our own mistakes. It stops nobody who has these crates: a journal takes a
 //! draft that says `human` from whoever appends it.
@@ -244,7 +245,9 @@ impl RecordedRun {
             )),
             None => None,
         };
-        let (events, outputs) = (made.events.clone(), made.outputs.clone());
+        // As an entry that was read holds them: a handler may give a number in another form.
+        let events = canonical(&made.events).map_err(NotRun::Failed)?;
+        let outputs = made.outputs.clone();
         Ok(Rerun { events, outputs, decisions, differs: differs(draft, entry)? })
     }
 
@@ -297,9 +300,20 @@ impl RecordedRun {
         }
         match (self.capture.take().map_err(NotRun::Failed)?, done) {
             (Some(draft), _) => Ok(draft),
+            // A rule of the policy that looks at the arguments, such as a path that only a person may give.
+            (None, Err((_, e @ BusError::Policy(..)))) => Err(NotRun::NotAllowed(e.to_string())),
             (None, Err((_, e))) => Err(NotRun::Failed(e)),
             (None, Ok(_)) => Err(NotRun::NoEntry),
         }
+    }
+}
+
+fn canonical(events: &[CValue]) -> Result<Vec<CValue>, BusError> {
+    let failed = |why: &dyn fmt::Display| invariant(&format!("the events are not canonical: {why}"));
+    let bytes = fid_canon::to_canonical_bytes(&CValue::Arr(events.to_vec())).map_err(|e| failed(&e))?;
+    match fid_canon::parse_with_limits(&bytes, bytes.len(), fid_canon::MAX_DEPTH).map_err(|e| failed(&e))? {
+        CValue::Arr(events) => Ok(events),
+        _ => Err(failed(&"no array")),
     }
 }
 
@@ -318,5 +332,6 @@ fn differs(mut draft: EntryDraft, entry: &VerifiedEntry) -> Result<Vec<String>, 
         return Ok(vec!["header".to_string()]);
     };
     let keys: BTreeSet<&String> = new.keys().chain(old.keys()).filter(|k| *k != "hash").collect();
-    Ok(keys.into_iter().filter(|k| new.get(*k) != old.get(*k)).cloned().collect())
+    let names: Vec<String> = keys.into_iter().filter(|k| new.get(*k) != old.get(*k)).cloned().collect();
+    Ok(if names.is_empty() { vec!["header".to_string()] } else { names })
 }

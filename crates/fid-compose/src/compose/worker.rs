@@ -156,11 +156,10 @@ impl Replayer {
             BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(why))
         })?;
         let span = self.span(query)?;
-        let query = ReplayQuery { from_seq: Some(span.from_seq), to_seq: Some(span.to_seq), ..query.clone() };
         let store = &self.past.store;
         // The worker may be stopped at any moment, so its folder belongs to this process.
         let scratch = super::replay::scratch_dir(self.scratch.as_deref()).map_err(failed)?;
-        let task = task(store.location().root(), store.is_immutable(), scratch.path(), &query)?;
+        let task = task(store.location().root(), store.is_immutable(), scratch.path(), query)?;
         let mut sandboxed = Command::new(UNSHARE);
         sandboxed.args(["--user", "--map-root-user", "--net", "--"]).arg(program.as_path()).arg(REPLAY_WORKER);
         let mut plain = Command::new(program.as_path());
@@ -184,7 +183,7 @@ impl Replayer {
         } else {
             "resource: the worker ended without a report"
         };
-        self.refuse(Mode::Verify { no_network: false }, &span, &query, why, cancelled)
+        self.refuse(Mode::Verify { no_network: false }, &span, query, why, cancelled)
     }
 }
 

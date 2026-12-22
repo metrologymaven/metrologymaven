@@ -98,7 +98,6 @@ use crate::ledger::{
     build_ledger, validate_ledger_payload_value, verify_ledger_entry_value, LedgerAppendRequest, LedgerError,
     LedgerHeadProvider, ACCESS_LEDGER_KIND, ACCESS_LEDGER_STREAM,
 };
-use crate::CommitError;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest, MAX_DEPTH};
 use fid_store::cas::{address_of, Address, BlobStore, CasError, CHUNK_SIZE};
 use fid_store::{Locked, ProjectLocation, Store, Txn, TxnError, Value};
@@ -130,16 +129,20 @@ pub struct VerifiedEntry {
 }
 
 impl VerifiedEntry {
-    /// Checks that `header` has its canonical hash and that `payload` opens every commitment in it, and
-    /// nothing else. Where the entry is in a journal is not checked.
-    pub fn check(header: EntryHeader, payload: EntryPayload) -> Result<VerifiedEntry, CommitError> {
-        header.verify_hash().map_err(|_| CommitError::Mismatch)?;
+    /// Makes the checks of a journal that is read: `header` fits the schema and has its canonical hash,
+    /// `payload` opens every commitment in it and nothing else, and events and replay record have their
+    /// form. Where the entry is in a journal is not checked.
+    pub fn check(header: EntryHeader, payload: EntryPayload) -> Result<VerifiedEntry, JournalError> {
+        let bad = |why: &dyn fmt::Display| JournalError::ChainInvalid(format!("entry {}: {why}", header.seq));
+        crate::validate_header_value(&header.to_value()).map_err(|e| bad(&e))?;
+        header.verify_hash().map_err(|e| bad(&e))?;
         for &field in Field::ALL {
             let (salt, value) = (payload.salts.get(&field), payload.values.get(&field));
             if header.commitment(field).is_some() || salt.is_some() || value.is_some() {
-                verify_commitment(&header, field, salt, value)?;
+                verify_commitment(&header, field, salt, value).map_err(|e| bad(&format!("{field:?}: {e:?}")))?;
             }
         }
+        check_values(&header, &payload.values)?;
         let decided_at = header.logical_parent.unwrap_or(GENESIS_PREV);
         Ok(VerifiedEntry { header, payload, decided_at })
     }
@@ -161,6 +164,9 @@ impl VerifiedEntry {
 
     /// The entry without its opening of `field`, as after a removal of the payload. What is left opens
     /// its commitments as before.
+    ///
+    /// For tests: this is an entry that [`VerifiedEntry::check`] refuses.
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn without(mut self, field: Field) -> VerifiedEntry {
         self.payload.salts.remove(&field);
         self.payload.values.remove(&field);
@@ -2048,6 +2054,13 @@ fn load_verified_payload(
     if !obj.is_empty() || !salts_obj.is_empty() {
         return Err(bad("payload contains unexpected fields"));
     }
+    check_values(header, &values)?;
+    Ok(EntryPayload { salts, values })
+}
+
+/// The form of the committed values of an entry.
+fn check_values(header: &EntryHeader, values: &BTreeMap<Field, CValue>) -> Result<(), JournalError> {
+    let bad = |why: &str| JournalError::ChainInvalid(format!("entry {} payload: {why}", header.seq));
     if matches!(header.body, HeaderBody::Command(_)) {
         match values.get(&Field::Events) {
             Some(CValue::Arr(events)) => {
@@ -2061,7 +2074,7 @@ fn load_verified_payload(
     if let Some(record) = values.get(&Field::Replay) {
         crate::ReplayRecord::from_value(record).map_err(|_| bad("payload.replay is not a replay record"))?;
     }
-    Ok(EntryPayload { salts, values })
+    Ok(())
 }
 
 /// Refuses a stream name that is not a lowercase identifier (`schema`).

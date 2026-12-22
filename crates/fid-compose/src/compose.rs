@@ -522,7 +522,8 @@ impl Composition {
             namespace,
         }));
         bus.set_output_source(Arc::clone(&state) as Arc<dyn OutputSource>);
-        bus.set_replay_context([("namespace".to_string(), namespace.to_string())].into());
+        let context = [("namespace".to_string(), namespace.to_string()), (POLICY.to_string(), policy_rules())];
+        bus.set_replay_context(context.into());
         if let Some(opening) = &opening {
             bus.set_session_start(Arc::clone(opening) as Arc<dyn SessionStart>);
         }
@@ -637,6 +638,16 @@ impl Composition {
         let handlers = self.project_handlers(&parts)?;
         Ok(Composed { handlers, state, record, table, upgrades, hold, opening })
     }
+}
+
+/// The value of a replay record's context that names the rules of who may run which class.
+const POLICY: &str = "policy";
+
+/// The digest of those rules in this program. The registry does not cover them, so a replay that finds
+/// a principal without the right to a command has to know whether the rules were the same (D-107, 5).
+fn policy_rules() -> String {
+    // The matrix is a constant of strings and flags, which always has a canonical form.
+    fid_canon::digest(&fid_bus::policy::class::policy_matrix_value()).map_or_else(|_| String::new(), |d| d.to_string())
 }
 
 /// What the bus of a project is made of.

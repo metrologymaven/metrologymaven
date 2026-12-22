@@ -949,3 +949,135 @@ fn an_export_of_a_person_is_never_run() {
     assert_eq!(fs::read(lab.base.join("out.json")).unwrap(), written);
     fs::remove_dir_all(&lab.base).unwrap();
 }
+
+/// Appends the entry `like` to the project in `dir`, past the bus, with a flag and a reason that the
+/// command did not give. Hash and commitments fit.
+fn append_with_a_reason(dir: &Path, like: &VerifiedEntry) {
+    forge(dir, like, |draft| {
+        draft.reason = Some("reviewed and released by QA".into());
+        draft.agent_coedited = true;
+    });
+}
+
+/// Appends the entry `like` to the project in `dir`, past the bus, after `change`.
+fn forge(dir: &Path, like: &VerifiedEntry, change: impl FnOnce(&mut fid_journal::EntryDraft)) {
+    use fid_journal::append::AppendRequest;
+    use fid_journal::{CommandDraft, DraftBody, EntryDraft, PrincipalDraft};
+    let (header, payload) = (like.header(), like.payload());
+    let HeaderBody::Command(c) = &header.body else { panic!() };
+    let Arr(events) = payload.values[&Field::Events].clone() else { panic!() };
+    let (location, lock) = fid_store::ProjectLocation::open(dir, OpenMode::Write).unwrap();
+    let journal = Journal::open(location, lock.unwrap(), "record").unwrap();
+    let mut draft = EntryDraft {
+        stream: "record".into(),
+        branch: "main".into(),
+        logical_parent: journal.tail().unwrap().map(|t| t.hash),
+        time: header.time.clone(),
+        principal: PrincipalDraft {
+            kind: header.principal.kind,
+            identity: payload.values[&Field::Identity].clone(),
+            on_behalf_of: None,
+        },
+        ai_assistance: header.ai_assistance,
+        manifests: header.manifests,
+        reason: None,
+        human_assertion: None,
+        agent_coedited: false,
+        body: DraftBody::Command(CommandDraft {
+            id: c.id.clone(),
+            major: c.major,
+            class: c.class,
+            determinism: c.determinism,
+            seed: c.seed,
+            args: payload.values[&Field::Args].clone(),
+            events,
+            inputs: vec![],
+            consumed_r1: vec![],
+            outputs: c.outputs.clone(),
+            algorithms: c.algorithms.clone(),
+            event_sources: vec![],
+            replay: Some(Box::new(record_of(like))),
+        }),
+    };
+    change(&mut draft);
+    let mut salts = payload.recorded_salts();
+    if draft.reason.is_some() {
+        salts.0.insert(Field::Reason, payload.salts[&Field::Args]);
+    }
+    let mut req = AppendRequest::new(draft);
+    req.salts = Some(salts);
+    journal.append(req).unwrap();
+}
+
+/// REPORT-009: a header that says more than the command gave is a difference, whatever its events hold.
+/// The events of imports and exports hold integers, which a handler gives in another form than a journal
+/// that was read.
+#[test]
+fn a_header_that_the_command_does_not_give_is_no_match() {
+    let mut lab = Lab::new("replay-header");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.run("import.qif_json@1", &[("source", s("root:src/data.json"))]);
+    let document = imported(&lab, "qif.document");
+    lab.run("export.qif_json@1", &[("source", document), ("target", s("root:work/out.json"))]);
+    forged_headers_differ(lab);
+    let mut lab = Lab::new("replay-header-person");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    lab.step("import.qif_json@1", &[("source", s("root:src/data.json"))], Who::Human);
+    lab.points("cloud", &[[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]]);
+    forged_headers_differ(lab);
+}
+
+fn forged_headers_differ(lab: Lab) {
+    let project = lab.base.join("p");
+    let commands = entries(&project).into_iter().filter(|e| matches!(e.header().body, HeaderBody::Command(_)));
+    for (step, like) in lab.steps.iter().zip(commands) {
+        let copy = step.before.join("p");
+        copy_dir(&project.join("blobs"), &copy.join("blobs"));
+        append_with_a_reason(&copy, &like);
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &step.before));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), "DIVERGENT", "{}: {report:?}", step.command);
+        let Obj(fields) = &report else { panic!() };
+        let Arr(items) = &fields["entries"] else { panic!() };
+        let reason = text_at(items.last().unwrap(), &["reason"]).unwrap();
+        assert!(reason.contains("agent_coedited") && reason.contains("reason_commit"), "{reason}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}
+
+/// D-107, 5: a path of the computer is for a person only. An entry of a script with one cannot have come
+/// about, unless the rules were others then.
+#[test]
+fn a_script_with_the_path_of_a_person_is_no_match() {
+    let mut lab = Lab::new("replay-raw-script");
+    lab.fixture("io/qif/json/cmd/ok.json", "data.json");
+    let path = lab.base.join("in/data.json").to_str().unwrap().to_string();
+    lab.step("import.qif_json@1", &[("source", s(&path))], Who::Human);
+    let project = lab.base.join("p");
+    let like = entries(&project).pop().unwrap();
+    for (n, outcome) in ["DIVERGENT", "NOT_REPLAYABLE", "NOT_REPLAYABLE"].into_iter().enumerate() {
+        let base = lab.base.join(format!("forged-{n}"));
+        copy_dir(&lab.steps[0].before.join("p"), &base.join("p"));
+        copy_dir(&project.join("blobs"), &base.join("p/blobs"));
+        forge(&base.join("p"), &like, |draft| {
+            draft.principal.kind = fid_types::PrincipalKind::Script;
+            draft.ai_assistance = fid_journal::AiAssistance::None;
+            let fid_journal::DraftBody::Command(c) = &mut draft.body else { panic!() };
+            match n {
+                // Another registry, or another matrix of rights.
+                1 => draft.manifests.registry = fid_canon::Digest([9; 32]),
+                2 => {
+                    c.replay.as_mut().unwrap().context.insert("policy".into(), "other".into());
+                }
+                _ => {}
+            }
+        });
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
+        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Read).unwrap();
+        let report = send(&mut tracker(h.into_transport()), "journal.replay_exact@1", obj(&[])).result.unwrap();
+        assert_eq!(text_at(&report, &["aggregate"]).unwrap(), outcome, "{n}: {report:?}");
+        assert!(format!("{report:?}").contains("cannot have made the entry"), "{report:?}");
+    }
+    fs::remove_dir_all(&lab.base).unwrap();
+}

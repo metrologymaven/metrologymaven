@@ -516,3 +516,25 @@ fn an_entry_that_its_principal_could_not_make_is_no_match() {
 fn journal_all(dir: &Path) -> u64 {
     all_headers(dir).len() as u64
 }
+
+/// The same when nothing on `main` follows: asked for the project, the whole journal counts.
+#[test]
+fn work_that_ends_on_another_branch_is_named() {
+    let base = temp_dir("replay-ends-elsewhere");
+    let dir = new_project(&base);
+    let ring = points(&mut open(&base, OpenMode::Write), "ring", &ring(0.0));
+    let copy = base.join("other");
+    std::fs::create_dir(&copy).unwrap();
+    copy_dir(&dir, &copy.join("p"));
+    made(&mut open(&base, OpenMode::Write), "fit.ls_circle3@1", &[("element", s(&ring)), ("name", s("c"))]);
+    let like = entries(&dir, 4).pop().unwrap();
+    append(&copy.join("p"), "other", &like, like.payload.as_ref().unwrap().values.get(&Field::Replay), |_| {});
+    let mut t = open(&copy, OpenMode::Read);
+    let report = replay(&mut t, &[]);
+    assert_eq!(at(&report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(at(&report, &["counts", "other_branches"]), "1");
+    // Who names the branch or an end asks for that part only.
+    for params in [vec![("branch", s("main"))], vec![("to_seq", s("2"))]] {
+        assert_eq!(at(&replay(&mut t, &params), &["aggregate"]), "IDENTICAL");
+    }
+}

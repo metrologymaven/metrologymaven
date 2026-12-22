@@ -57,8 +57,8 @@ fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a
                 origin: Some(origin),
                 journal: Some(journal),
                 decided_at: entry.decided_at(),
-                header: &entry.header(),
-                payload: &entry.payload(),
+                header: entry.header(),
+                payload: entry.payload(),
                 args: Some(args),
             };
             Ok((record, events))
@@ -68,8 +68,8 @@ fn record_from_verified<'a>(entry: &'a VerifiedEntry) -> Result<(CommitRecord<'a
                 origin: None,
                 journal: None,
                 decided_at: entry.decided_at(),
-                header: &entry.header(),
-                payload: &entry.payload(),
+                header: entry.header(),
+                payload: entry.payload(),
                 args: None,
             };
             let events = match &entry.header().body {
