@@ -755,6 +755,54 @@ fn an_uncertainty_is_attached_and_decides() {
     assert!(why.contains("stale_statement"), "{why}");
 }
 
+const BUDGET: &str = "unc.show_budget@1";
+
+/// `UNC.UEC.BUDGET` AC-1, AC-4 and AC-5 in a real project: the budget of the fixture, before and after it was attached.
+#[test]
+fn the_budget_of_a_diameter() {
+    let p = Project::new("budget");
+    let c01 = [("result", s("C01"))];
+    let (code, why) = refused(p.call(false, BUDGET, &c01));
+    assert_eq!(code, ErrorCode::PreconditionFailed);
+    assert!(why.contains("model_missing") && why.contains("unc.bind_model@1"), "{why}");
+    p.bound(false, &p.store(diameter()), &DIAMETER);
+    let before = p.entries();
+    let got = p.done(false, BUDGET, &c01);
+    let inputs = rows(&got, "inputs");
+    let ids: Vec<String> = inputs.iter().map(|i| text(i, "input")).collect();
+    assert_eq!(ids, ["indication", "probe", "form_dev", "temperature"]);
+    let u = u_c("diameter");
+    let want = [4e-7, 2.0 * 1.5e-7, 2.5e-7, 2.875e-7 * 0.3];
+    for (row, want) in inputs.iter().zip(want) {
+        close(number(row, "contribution"), want);
+        assert!((number(row, "share") - want * want / (u * u)).abs() < 1e-12, "{row:?}");
+    }
+    let calculated = p.done(false, AUTO, &seeded("C01"));
+    for key in ["u_c", "k", "U", "y"] {
+        assert_eq!(text(&got, key), text(get(&calculated, "lpu"), key), "{key}");
+    }
+    assert_eq!((get(&got, "in_force_is_this"), text_at(&got, &["notice"])), (&CValue::Bool(false), None));
+    assert_eq!(p.entries(), before, "nothing is journaled");
+
+    p.done(false, COMMIT, &attach("C01", &text(&calculated, "statement_digest")));
+    assert_eq!(get(&p.done(false, BUDGET, &c01), "in_force_is_this"), &CValue::Bool(true));
+    // Another model gives another budget, and what was attached stays in force.
+    p.bound(false, &p.store(difference("other", Some(0.5))), &["a:value", "b:model"]);
+    let got = p.done(false, BUDGET, &c01);
+    assert_eq!((get(&got, "in_force_is_this"), texts(&got, "correlated").len()), (&CValue::Bool(false), 2));
+    close(number(get(&got, "in_force"), "U"), 2.0 * u);
+
+    // The program as it is shipped says what it is, also on paper.
+    for format in ["table", "csv"] {
+        let params = [("result", s("C01")), ("format", s(format))];
+        let got = p.call_with(uncertainty::Inputs::default(), false, BUDGET, &params).result.unwrap();
+        let said = "calculated by a version that has not been released";
+        assert_eq!(text(&got, "notice"), said);
+        assert!(texts(&got, "printout").iter().any(|l| l.contains(said)), "{got:?}");
+        assert!(texts(&got, "held_back_by").contains(&"kernel_unreleased".to_owned()));
+    }
+}
+
 /// One file in two stages gives two results with one ID. What is attached to one is not that of the other, and it
 /// needs the values that the model took to be there.
 #[test]

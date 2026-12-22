@@ -420,3 +420,17 @@ fn warnings_and_a_failed_run_have_lines_of_their_own() {
     env.result = Some(parse(br#"{"error":null,"outcome":"succeeded","warnings":[]}"#).unwrap());
     assert_eq!(render_human(&env).lines().count(), 2);
 }
+
+/// Lines that a command made for a person stand on lines of their own, and forge no others.
+#[test]
+fn a_printout_has_its_own_lines() {
+    let result = r#"{"printout":["a | b","1 | 2\nerror[x]: y",""],"u":"1"}"#;
+    let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+    let text = render_human(&env);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[2..], ["a | b", "1 | 2\u{fffd}error[x]: y", ""], "{text}");
+    for result in [r#"{"printout":"a"}"#, r#"{"printout":[1]}"#, r#"{"u":"1"}"#] {
+        let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+        assert_eq!(render_human(&env).lines().count(), 2, "{result}");
+    }
+}

@@ -11,6 +11,7 @@
 //! its unit, then the propagation. Whatever fails gives no number.
 
 pub mod attach;
+pub mod budget;
 pub mod lpu;
 pub mod mcm;
 pub mod select;
@@ -18,6 +19,7 @@ mod shape;
 mod trials;
 
 pub use attach::{replay, Attached, CommitEvent, CommitJournal, PROPAGATE_COMMIT};
+pub use budget::{show_budget, ShowBudgetParams, ShowBudgetResult, SHOW_BUDGET};
 pub use lpu::{propagate_lpu, PropagateLpuParams, PropagateLpuResult, PROPAGATE_LPU};
 pub use mcm::{propagate_mcm, PropagateMcmParams, PropagateMcmResult, PROPAGATE_MCM};
 
@@ -28,7 +30,7 @@ use crate::model_store::{
     StoreError,
 };
 use crate::results::{shortest, Results, ResultsError, MAX_ID_BYTES};
-use crate::uec::Declarations;
+use crate::uec::{Declarations, InForce};
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
 use fid_kunc::model::ValidModel;
@@ -236,8 +238,8 @@ struct Prepared {
     output: usize,
     estimates: Estimates,
     released: ReleaseManifest,
-    in_force: Option<InForceRow>,
-    not_used: Option<InForceRow>,
+    /// The uncertainty that the result has already.
+    shown: Shown,
     /// The file of the result says something about its uncertainty.
     reported: bool,
     /// Which measurement the result is of.
@@ -307,8 +309,7 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
         return Err(PropagateError::UnitDiffers { output: node.id.clone() });
     }
     let before = ctx.declarations.in_force(&evaluated).map_err(|e| PropagateError::Inputs(e.into()))?;
-    let in_force = (before.statement.class() != EvidenceClass::Uec0).then(|| InForceRow::of(&before.statement));
-    let not_used = before.not_used.as_ref().map(InForceRow::of);
+    let shown = before.shown();
     let value = evaluated.value.map_err(PropagateError::Project)?.nearest;
     let estimates = Estimates::new(&model, &inputs.measured()).map_err(PropagateError::Estimates)?;
     ctx.go_on()?;
@@ -319,8 +320,7 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
         output,
         estimates,
         released,
-        in_force,
-        not_used,
+        shown,
         reported: evaluated.uncertainty_reported,
         measurement: evaluated.measurement,
         result_digest: evaluated.digest,
@@ -361,6 +361,36 @@ pub struct InForceRow {
     pub marks: Vec<String>,
     #[fid(description = "What every surface has to show in the same place as U. Missing if there is nothing to say.")]
     pub notice: Option<String>,
+}
+
+/// The uncertainty of a result with everything that belongs beside it: who stated it, the largest of the others, one
+/// that was passed over, and what to look at. Whoever shows or exports the number takes this and not the number alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Shown {
+    /// The one in force. `None`: nothing was evaluated or stated.
+    pub in_force: Option<InForceRow>,
+    /// The largest of all others there were.
+    pub replaced: Option<InForceRow>,
+    /// One of a program that is not released, which gave way to a declared one.
+    pub calculated_not_used: Option<InForceRow>,
+    /// A declared one that gave way to a calculated one.
+    pub declared_not_used: Option<InForceRow>,
+    /// What to look at before relying on it.
+    pub warnings: Vec<String>,
+}
+
+impl InForce {
+    /// What every surface has to show.
+    pub fn shown(&self) -> Shown {
+        let row = |s: &Option<UncertaintyStatement>| s.as_ref().map(InForceRow::of);
+        Shown {
+            in_force: (self.statement.class() != EvidenceClass::Uec0).then(|| InForceRow::of(&self.statement)),
+            replaced: row(&self.replaced),
+            calculated_not_used: row(&self.not_used),
+            declared_not_used: row(&self.declared_not_used),
+            warnings: self.warnings(),
+        }
+    }
 }
 
 impl InForceRow {
@@ -559,7 +589,14 @@ fn texts(all: &[String]) -> CValue {
 
 /// The command definitions, for the registry build.
 pub fn command_defs() -> Vec<CommandDef> {
-    let mut defs = [lpu::command_defs(), mcm::command_defs(), select::command_defs(), attach::command_defs()].concat();
+    let mut defs = [
+        lpu::command_defs(),
+        mcm::command_defs(),
+        select::command_defs(),
+        attach::command_defs(),
+        budget::command_defs(),
+    ]
+    .concat();
     for def in &mut defs {
         if let CValue::Obj(schema) = &mut def.params_schema {
             schema.insert("examples".to_owned(), CValue::Arr(vec![example(&def.id)]));
@@ -572,7 +609,7 @@ pub fn command_defs() -> Vec<CommandDef> {
 fn example(id: &str) -> CValue {
     let text = |s: &str| CValue::Str(s.to_owned());
     let mut call = BTreeMap::from([("result".to_owned(), text("RESULT_ID"))]);
-    if id != "unc.propagate_lpu" {
+    if id != "unc.propagate_lpu" && id != "unc.show_budget" {
         call.insert("seed".to_owned(), CValue::Num(1.0));
     }
     if id == "unc.propagate_commit" {
@@ -619,6 +656,7 @@ pub fn dispatch(ctx: &mut PropagateCtx<'_>, command: &str, params: &CValue) -> R
             let kind = if command == select::PROPAGATE_AUTO { select::Kind::Auto } else { select::Kind::Compared };
             Ok(select::call(ctx, kind, select::params(o)?)?.to_value())
         }
+        SHOW_BUDGET => Ok(budget::show_budget(ctx, budget::params(o)?)?.to_value()),
         PROPAGATE_COMMIT => Ok(attach::propagate_commit(ctx, attach::params(o)?)?.to_value()),
         _ => bad("unknown command"),
     }

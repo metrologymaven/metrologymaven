@@ -41,7 +41,7 @@ use fid_kunc::prop::lpu::tan::TanError;
 use fid_kunc::prop::mcm::adapt::{tolerance, DEFAULT_N_DIG};
 use fid_kunc::prop::nlin::NlinOutcome;
 use fid_kunc::prop::propagate::LpuError;
-use fid_kunc::prop::rank::{rank, RankInput};
+use fid_kunc::prop::rank::{rank, RankInput, RankOutput};
 use fid_kunc::prop::valid::{validate_lpu, ValidateInput};
 use fid_kunc::uec::{assign, AssignInput, Basis, ContributorSource, RecordTable, SourceClaim};
 use fid_kunc::{Contributor, EvidenceClass, Expanded, Method, SourceKind, SourceRef, StatementParts, Uec0Reason};
@@ -69,7 +69,7 @@ const CLEAR_OF_ZERO: f64 = 3.0;
 /// `unc.propagate_mcm@1` would give no statement there.
 const MAX_TRIALS: u64 = 4_000_000;
 /// Most inputs whose shares are worked out: it takes a matrix with the square of their number.
-const MAX_RANKED: usize = 1000;
+pub(super) const MAX_RANKED: usize = 1000;
 
 /// What was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,11 +218,23 @@ fn validated(out: &LpuOutput, found: &mcm::Found) -> Result<Validation, Propagat
     })
 }
 
-/// Calculates `result` and chooses the method.
-pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind) -> Result<Selection, PropagateError> {
-    let prepared = prepare(ctx, result)?;
+/// Linear propagation of one result: all of it, how linear the output is, and the output.
+pub(super) type Line = (LpuResult, NlinOutcome, LpuOutput);
+
+/// Whether the output cannot be negative.
+fn non_negative(prepared: &Prepared) -> Result<bool, PropagateError> {
     let node = prepared.model.model().outputs().get(prepared.output).ok_or(PropagateError::Internal("output"))?;
-    let non_negative = NON_NEGATIVE_KINDS.contains(&node.quantity_kind.as_str());
+    Ok(NON_NEGATIVE_KINDS.contains(&node.quantity_kind.as_str()))
+}
+
+/// Linear propagation if there is any, and everything that speaks against it before a trial is made.
+pub(super) fn judge(
+    ctx: &PropagateCtx<'_>,
+    prepared: &Prepared,
+    kind: Kind,
+) -> Result<(Option<Line>, Vec<String>), PropagateError> {
+    let node = prepared.model.model().outputs().get(prepared.output).ok_or(PropagateError::Internal("output"))?;
+    let non_negative = non_negative(prepared)?;
     let no_trials = !prepared.inputs.correlated_shapes.is_empty();
     let mut why = Vec::new();
     let kinked = nonsmooth(prepared.model.model(), &node.id);
@@ -231,7 +243,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
     }
     let mut line = None;
     if !kinked || kind == Kind::Compared {
-        match lpu::run(ctx, &prepared) {
+        match lpu::run(ctx, prepared) {
             Ok(done) => line = Some(done),
             Err(e) => why.push(no_line(&e).ok_or(e)?.to_owned()),
         }
@@ -239,7 +251,7 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
     let output = |lpu: &LpuResult| {
         lpu.outputs.get(prepared.output).cloned().ok_or(PropagateError::Internal("output of linear propagation"))
     };
-    let line: Option<(LpuResult, NlinOutcome, LpuOutput)> = match line {
+    let line: Option<Line> = match line {
         Some((lpu, linear)) => {
             let out = output(&lpu)?;
             Some((lpu, linear, out))
@@ -262,9 +274,17 @@ pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind
             why.push("near_zero".to_owned());
         }
     }
+    Ok((line, why))
+}
+
+/// Calculates `result` and chooses the method.
+pub(super) fn select(ctx: &PropagateCtx<'_>, result: &str, seed: u32, kind: Kind) -> Result<Selection, PropagateError> {
+    let prepared = prepare(ctx, result)?;
+    let non_negative = non_negative(&prepared)?;
+    let (line, mut why) = judge(ctx, &prepared, kind)?;
     let (mut found, mut validation) = (None, None);
     if !why.is_empty() || kind == Kind::Compared {
-        if no_trials {
+        if !prepared.inputs.correlated_shapes.is_empty() {
             let inputs = prepared.inputs.correlated_shapes.clone();
             return Err(PropagateError::NoTrials { inputs, why });
         }
@@ -432,10 +452,15 @@ fn assigned(
 
 /// The share of each input, or nothing if one of them has none that a statement can hold.
 fn contributors(model: &UncertaintyModel, prepared: &Prepared, sensitivities: &[f64]) -> Vec<Contributor> {
+    ranked(model, prepared, sensitivities).and_then(|r| r.statement_contributors().ok()).unwrap_or_default()
+}
+
+/// The inputs by what they contribute, or nothing if there are too many or the numbers allow no order.
+pub(super) fn ranked(model: &UncertaintyModel, prepared: &Prepared, sensitivities: &[f64]) -> Option<RankOutput> {
     let inputs = &prepared.inputs.inputs;
     let n = inputs.len();
     if n > MAX_RANKED {
-        return Vec::new();
+        return None;
     }
     let at: BTreeMap<&str, usize> = inputs.iter().enumerate().map(|(i, x)| (x.id.as_str(), i)).collect();
     let mut cov = vec![0.0; n * n];
@@ -458,8 +483,7 @@ fn contributors(model: &UncertaintyModel, prepared: &Prepared, sensitivities: &[
         }
     }
     let ids: Vec<&str> = inputs.iter().map(|i| i.id.as_str()).collect();
-    let ranked = rank(&RankInput::Lpu { c: sensitivities, cov: &cov, ids: &ids });
-    ranked.and_then(|r| r.statement_contributors()).unwrap_or_default()
+    rank(&RankInput::Lpu { c: sensitivities, cov: &cov, ids: &ids }).ok()
 }
 
 /// Parameters of the two commands.
@@ -567,8 +591,8 @@ impl Selection {
             lpu_validated_by_mc: self.validation.as_ref().map(|v| v.validated),
             statement_digest: statement.digest().as_str().to_owned(),
             statement: Document(document(statement)?),
-            in_force: self.prepared.in_force.clone(),
-            calculated_not_used: self.prepared.not_used.clone(),
+            in_force: self.prepared.shown.in_force.clone(),
+            calculated_not_used: self.prepared.shown.calculated_not_used.clone(),
             seed: seed.to_string(),
             why: self.why,
             validation: self.validation,

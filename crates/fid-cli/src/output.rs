@@ -122,8 +122,8 @@ fn internal(json: bool, stderr: &mut dyn Write, command_id: &str, msg: &str) -> 
 ///
 /// Lines: `<command_id>: <outcome>`, then `journal entry: <hash>` when committed,
 /// `error[<code>]: <message>` when failed, `job:` / `request:` when present, one line for each
-/// project that the result is about, and the result as canonical JSON. What a person must not miss in
-/// the result follows on lines of its own ([`notices`]). Control characters in text from the bus are
+/// project that the result is about, and the result as canonical JSON. What a command made for a person
+/// to read follows ([`printout`]), then what nobody must miss in the result ([`notices`]), on lines of their own. Control characters in text from the bus are
 /// replaced.
 pub fn render_human(env: &Envelope) -> String {
     let mut s = format!("{}: {}\n", sanitize(&env.command_id), sanitize(env.outcome.as_str()));
@@ -146,9 +146,22 @@ pub fn render_human(env: &Envelope) -> String {
         if let Ok(b) = to_canonical_bytes(r) {
             s.push_str(&format!("result: {}\n", sanitize(&String::from_utf8_lossy(&b))));
         }
+        printout(r, &mut s);
         notices(r, &mut s);
     }
     s
+}
+
+/// The lines that a command made for a person to read, such as a table (`UNC.UEC.BUDGET`): the member
+/// `printout`, if it is a list of texts.
+fn printout(result: &CValue, s: &mut String) {
+    let CValue::Obj(o) = result else { return };
+    let Some(CValue::Arr(lines)) = o.get("printout") else { return };
+    let text = |v: &CValue| if let CValue::Str(t) = v { Some(sanitize(t)) } else { None };
+    for line in lines.iter().map_while(text) {
+        s.push_str(&line);
+        s.push('\n');
+    }
 }
 
 /// The ID, folder and name of the project in a result, or of each one in its list of `projects`. The ID is

@@ -986,7 +986,7 @@ fn wire(set: &mut HandlerSet, parts: &ProjectParts, defs: Vec<CommandDef>, run: 
     Ok(())
 }
 
-/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the five of `fid_unc::propagate`.
+/// The three commands of `fid_unc::uec`, the two of `fid_unc::model_bind` and the six of `fid_unc::propagate`.
 pub(crate) fn uncertainties(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     wire(set, parts, model_bind::command_defs(), binding)?;
     wire(set, parts, propagate::command_defs(), propagation)?;
