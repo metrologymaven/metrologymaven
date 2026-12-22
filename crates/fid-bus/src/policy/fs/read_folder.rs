@@ -397,7 +397,8 @@ pub fn resolve_root_folders(def: &CommandDef, root_id: &str, roots: &Roots) -> R
     if def.fs_effect == FsEffect::None {
         return Err(policy(PolicyReason::BadRoot, "the command declares no file effect"));
     }
-    let id = RootId::new(root_id).ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))?;
+    let id = RootId::new(root_id)
+        .ok_or_else(|| policy(PolicyReason::BadRoot, "the name of the folder is not one that a folder can have."))?;
     let root = roots.approved(&id)?;
     if root.kind() != RootKind::Import {
         return Err(policy(PolicyReason::BadRoot, &format!("root {} is an export root", root.id())));

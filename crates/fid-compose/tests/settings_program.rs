@@ -73,6 +73,8 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     assert!(only_user.contains("goes into \"locked\"") && !only_user.contains("\"values\""), "{only_user}");
     let typo = pc.refused(None, &["settings", "set-admin-value", "--key", "report.grid_pich"]).1;
     assert_eq!(typo, "there is no setting report.grid_pich; see fid settings list-values");
+    let none = pc.refused(None, &["settings", "set-admin-value", "--key", "Foo Bar"]).1;
+    assert_eq!(none, "there is no setting Foo Bar; see fid settings list-values");
     let short = pc.refused(None, &["settings", "set-admin-value@1", "--key=bus.fs_roots"]).1;
     assert!(short.contains("the line \"bus.fs_roots\": <value>"), "{short}");
     // A value that would stop every command is not one to write.

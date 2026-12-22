@@ -46,7 +46,7 @@ use fid_types::CommandId;
 use crate::args::{read_json, Fault};
 use crate::exit::ExitCode;
 use crate::output::Output;
-use crate::show::{next_step, People};
+use crate::show::{given, is_trial, next_step, takes, People};
 use crate::tree::{nearest_match, resolve_args, CliCommand, CliMajor, CliParam, CliTree, ResolveOutcome};
 
 /// Flags every major shares (REQ-003). A property whose flag would equal one has no flag and is
@@ -418,8 +418,9 @@ impl Advice {
             _ => None,
         };
         let person = matches!(said("bus_reason"), Some("human_only" | "class_forbidden"));
+        let folder = error.code == ErrorCode::RawPathRefused || said("bus_reason") == Some("bad_root");
         let more = match error.code {
-            ErrorCode::RawPathRefused => match self.folders.as_deref() {
+            _ if folder => match self.folders.as_deref() {
                 Some([]) => " No folder is approved yet; docs/cli/first-project.md says how.".to_string(),
                 Some(all) => format!(" Approved folders: {}.", all.join(", ")),
                 None => String::new(),
@@ -439,6 +440,9 @@ impl Advice {
             }
             _ => return env,
         };
+        if folder && !more.is_empty() && !error.message.ends_with('.') {
+            error.message.push('.');
+        }
         error.message.push_str(&more);
         env
     }
@@ -835,23 +839,12 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         Prepared::Refused { envelope, json } => return Output::new(json, stdout, stderr).finish(&envelope),
         Prepared::Send { invocation, json, view, reserved } => (invocation, (json, reserved), view),
     };
-    deliver(
-        target,
-        invocation,
-        &view,
-        (form.0, &form.1),
-        (d.version, d.timeout),
-        argv,
-        clock,
-        keys,
-        progress,
-        stdout,
-        stderr,
-    )
+    let form = (form.0, &form.1);
+    deliver(target, invocation, &view, form, (d.version, d.timeout), argv, clock, keys, progress, stdout, stderr)
 }
 
 /// The send and the answer of a prepared invocation over `target`, which is open. The answer is JSON,
-/// or readable text as `flags` say. `of` is the
+/// or readable text, in SI and with IDs if the flags say so. `of` is the
 /// version of the program and the deadline.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
@@ -902,13 +895,20 @@ pub(crate) fn deliver<C: MonotonicClock, K: KeySource>(
             }
         }
     }
+    let (given, tried) = (given(&invocation.params), is_trial(&invocation.params));
     let envelope = send(target, clock, keys, progress, invocation, timeout);
     let envelope = target.advice().on(envelope);
     if is_absent_answer(&envelope) {
         let (outcome, tree) = absent_refusal(view, &id, argv);
         return crate::render_outcome(&tree, version, outcome, stdout, stderr);
     }
-    let people = view.terminal.map(|width| People { width, ids: flags.ids, next: next_step(view, &envelope) });
+    let people = view.terminal.map(|width| People {
+        width,
+        ids: flags.ids,
+        next: next_step(view, &envelope, &given, flags.project.as_deref()),
+        takes: takes(view, id.as_str()),
+        tried,
+    });
     let out = Output::new(json, stdout, stderr).for_people(people);
     if flags.si { out } else { out.in_units(view.units, view.results.get(id.as_str())) }.finish(&envelope)
 }

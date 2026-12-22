@@ -108,6 +108,18 @@ impl PrincipalKind {
             PrincipalKind::System => "system",
         }
     }
+
+    /// Who calls, as a refusal says it. What a person types is a script's until that person has confirmed it.
+    fn caller(self) -> &'static str {
+        match self {
+            PrincipalKind::Human => "a person",
+            PrincipalKind::Agent => "an agent",
+            PrincipalKind::Script => "a call that no person has confirmed",
+            PrincipalKind::Service => "a service",
+            PrincipalKind::Device => "a device",
+            PrincipalKind::System => "the program itself",
+        }
+    }
 }
 
 impl fmt::Display for PrincipalKind {
@@ -207,8 +219,9 @@ impl fmt::Display for RootError {
             RootError::RawPathRefused { kind, param } => {
                 write!(
                     f,
-                    "raw_path_refused: a {kind} cannot use a path of the computer in {param:?}. Say the file as \
-                     root:<folder>/<file>, for example root:import/scan.stl."
+                    "raw_path_refused: {} cannot use a path of the computer in {param:?}. Say it as \
+                     root:<folder>/<name>, for example root:import/scan.stl.",
+                    kind.caller()
                 )
             }
             RootError::BadHandle { param } => write!(f, "bad_handle: path_like parameter {param:?} must be a string"),

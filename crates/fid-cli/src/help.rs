@@ -241,7 +241,7 @@ fn example(cmd: &CliCommand, values: &Obj) -> Option<String> {
 }
 
 /// A word for `sh` and PowerShell alike.
-fn quoted(word: &str) -> Option<String> {
+pub(crate) fn quoted(word: &str) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_.:/".contains(c);
     if !word.is_empty() && word.chars().all(plain) {
         Some(word.to_string())

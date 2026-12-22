@@ -688,7 +688,7 @@ impl Roots {
         if root.is_none() {
             self.check_usable()?;
         }
-        root.ok_or_else(|| policy(PolicyReason::BadRoot, "the root is not configured"))
+        root.ok_or_else(|| no_such_folder(id.as_str()))
     }
 
     /// The root with this ID.
@@ -832,13 +832,30 @@ fn may_pass_raw(kind: PrincipalKind) -> bool {
     }
 }
 
+/// Who calls, as a refusal says it. What a person types is a script's until that person has confirmed it.
+pub(super) fn caller(kind: PrincipalKind) -> &'static str {
+    match kind {
+        PrincipalKind::Human => "a person",
+        PrincipalKind::Agent => "an agent",
+        PrincipalKind::Script => "a call that no person has confirmed",
+        PrincipalKind::Service => "a service",
+        PrincipalKind::Device => "a device",
+        PrincipalKind::System => "the program itself",
+    }
+}
+
+/// The refusal of a handle whose folder is not approved. An ID has no characters that need care.
+fn no_such_folder(id: &str) -> BusError {
+    policy(PolicyReason::BadRoot, &format!("no approved folder has the name {id}."))
+}
+
 fn raw_refused(kind: PrincipalKind) -> BusError {
     policy(
         PolicyReason::RawPathRefused,
         &format!(
-            "a {} cannot use a path of the computer. Say the file as root:<folder>/<file>, for example \
+            "{} cannot use a path of the computer. Say it as root:<folder>/<name>, for example \
              root:import/scan.stl.",
-            kind.as_str()
+            caller(kind)
         ),
     )
 }

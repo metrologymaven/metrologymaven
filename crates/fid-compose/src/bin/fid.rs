@@ -163,13 +163,14 @@ fn names_command(args: &[String], id: &str) -> bool {
 fn by_hand(args: &[String]) -> ExitCode {
     let after = args.iter().skip_while(|a| *a != "--key").nth(1).map(String::as_str);
     let key = after.or_else(|| args.iter().find_map(|a| a.strip_prefix("--key=")));
-    let key = key.filter(|k| fid_store::settings::is_valid_key(k));
     let path = fid_store::settings::machine_config_dir().unwrap_or_default();
-    let default = key.map_or(Some(true), fid_compose::has_a_default_of_the_computer);
+    let default = key.map_or(Some(true), |k| {
+        fid_store::settings::is_valid_key(k).then(|| fid_compose::has_a_default_of_the_computer(k))?
+    });
     let said = match default {
         Some(default) => fid_store::settings::by_hand(&path, key.unwrap_or("<setting>"), Some("<value>"), default),
         // A name that is none stops every command once it is in the file.
-        None => format!("there is no setting {}; see fid settings list-values", key.unwrap_or_default()),
+        None => format!("there is no setting {}; see fid settings list-values", key.unwrap_or_default().escape_debug()),
     };
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("{said}");

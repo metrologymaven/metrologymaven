@@ -163,7 +163,15 @@ fid project close-project
 fid project list-projects
 ```
 
-`create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
+At a terminal, `create-project`, `open-project` and `save-project-as` show the name, the folder and the ID of the project, each in a line of its own, and `list-projects` shows a table; `--show-ids` adds the IDs to it:
+
+```text
+Projects (1):
+  Label    Handle             Last opened
+  Housing  root:work/housing  2026-12-22T18:58:13Z
+```
+
+In a pipe or a file there is one line for each project instead, before the result as JSON:
 
 ```text
 project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
