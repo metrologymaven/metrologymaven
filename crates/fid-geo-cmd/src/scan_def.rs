@@ -34,7 +34,7 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                     text(if kind == "alignment|active" {
                         "Default: the active alignment of the project. none leaves the points where they were measured."
                     } else {
-                        "Applied to the actual only. Default: none, both are taken in the frame they were measured in."
+                        "Applied to the actual only. Default: none, so both scans must come from one setup and share its frame."
                     }),
                 ),
             ]),

@@ -796,6 +796,14 @@ fn a_comparison_is_made_in_the_active_alignment() {
         let other = text_at(&other, &["alignment"]).unwrap();
         ran(&base, &["align", "set-parent", "--alignment", &id, "--parent", &other]);
         says(&compare, "alignment_not_usable");
+        says(&compare, "is outdated; run `fid align run-pick-pairs` again");
+        // The list says the same at a glance.
+        let listed = ran(&base, &["align", "list-alignments"]);
+        let row = arr(&listed).iter().find(|r| text_at(r, &["id"]).as_ref() == Some(&id)).unwrap();
+        assert_eq!((at(row, &["active"]), text_at(row, &["status"]).as_deref()), (&V::Bool(true), Some("outdated")));
+        assert!(num(at(row, &["rms_m"])) < 1e-12 && num(at(row, &["n_used"])) == 4.0, "{row:?}");
+        let row = arr(&listed).iter().find(|r| text_at(r, &["id"]).as_ref() == Some(&other)).unwrap();
+        assert_eq!((at(row, &["active"]), at(row, &["rms_m"])), (&V::Bool(false), &V::Null));
         says(&[&compare[..], &["--alignment", &id]].concat(), "alignment_not_usable");
         assert_eq!(hits(&aligned), points.len() as f64);
         // A frame that hangs on it is no way round, neither below it nor taken from it.

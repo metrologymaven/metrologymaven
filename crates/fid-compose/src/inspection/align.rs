@@ -241,7 +241,14 @@ impl Poses {
         let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
         let usable = |ws: &Workspace, id: Uuid| match ws.model.get(&id).map(fid_align::Alignment::status) {
             None | Some(fid_align::AlignmentStatus::Ok) => Ok(()),
-            Some(status) => Err(no(&format!("alignment_not_usable: {id} is {}", status.as_str()))),
+            Some(status) => {
+                let again = match (status, ws.typed_command(id)) {
+                    (fid_align::AlignmentStatus::Ambiguous, _) => "; choose one of its candidates".to_string(),
+                    (_, Some(command)) => format!("; run `{command}` again"),
+                    _ => String::new(),
+                };
+                Err(no(&format!("alignment_not_usable: {id} is {}{again}", status.as_str())))
+            }
         };
         let mut coarse = false;
         let (placed, stamp) = if ws.model.get(&id).is_some() {

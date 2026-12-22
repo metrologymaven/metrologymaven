@@ -422,6 +422,14 @@ impl Workspace {
     /// parameters, what the solver recorded, and whether the pose is only a coarse start.
     pub fn read(&self, command: &str, params: &V) -> R<V> {
         let mut out = crate::command::read(&self.model, &self.reports, command, params).map_err(aligned)?;
+        if let (V::Arr(rows), crate::LIST_ALIGNMENTS) = (&mut out, command) {
+            for row in rows {
+                let V::Obj(o) = row else { continue };
+                let key = id(field(o, "id")?)?;
+                o.extend(self.listed(key));
+            }
+            return Ok(out);
+        }
         let V::Obj(o) = &mut out else { return Ok(out) };
         let key = match o.get("id") {
             Some(v) if command == crate::GET_ALIGNMENT => id(v)?,
@@ -435,6 +443,32 @@ impl Workspace {
         o.insert("active".into(), V::Bool(self.active == Some(key)));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
+    }
+
+    /// What a list shows of `key` besides the element itself.
+    fn listed(&self, key: Uuid) -> Vec<(String, V)> {
+        let run = self.runs.get(&key);
+        let figure = |names: &[&str]| match run {
+            Some((_, _, V::Obj(o))) => names.iter().find_map(|k| o.get(*k)).cloned().unwrap_or(V::Null),
+            _ => V::Null,
+        };
+        let mut out = vec![
+            ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("coarse".into(), V::Bool(self.is_coarse(key))),
+            ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
+            ("rms_m".into(), figure(&["rms_m"])),
+            ("max_abs_m".into(), figure(&["max_abs_m"])),
+            ("n_used".into(), figure(&["n_used"])),
+        ];
+        out.extend(run.map(|r| ("command".into(), text(&r.0))));
+        out
+    }
+
+    /// The command of `fid` that made `key`, as a person types it.
+    pub fn typed_command(&self, key: Uuid) -> Option<String> {
+        let (command, ..) = self.runs.get(&key)?;
+        let name = command.split('@').next()?;
+        Some(format!("fid {}", name.replace('.', " ").replace('_', "-")))
     }
 
     /// Whether the place of `key` is a rough start only, which every result evaluated in it has to say.
