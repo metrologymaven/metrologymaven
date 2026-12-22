@@ -26,7 +26,10 @@
 //! An `.msi` with a byte outside its streams that is not zero is refused, unless the approved one has the same
 //! at the same place among its small streams: the library of Windows leaves remains of its own tables there.
 //!
-//! What this does not look into is the signature itself: that it is good is for the tools of the system.
+//! Of the signature itself only the form is looked at: nothing else may be beside or behind its parts, and a
+//! macOS program may have no entitlements. That it is good is for the tools of the system. A PKCS #7
+//! signature has places of its own that are not signed (the unsigned attributes, where the timestamp is);
+//! what is in them is not compared.
 
 mod msi;
 mod package;
@@ -110,6 +113,33 @@ fn put(b: &mut [u8], at: usize, new: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// Length of the DER sequence at the beginning of `b`, with its head.
+fn sequence(b: &[u8]) -> Option<usize> {
+    let (0x30, first) = (*b.first()?, *b.get(1)?) else { return None };
+    let more = usize::from(first).checked_sub(0x80);
+    let (head, length) = match more {
+        None => (2, usize::from(first)),
+        Some(n @ 1..=4) => (2 + n, b.get(2..2 + n)?.iter().fold(0, |l, b| l << 8 | usize::from(*b))),
+        Some(_) => return None,
+    };
+    head.checked_add(length).filter(|n| *n <= b.len())
+}
+
+/// Whether this is one DER sequence, as a signature of Windows is, and at most `padding` zeros behind it.
+pub(super) fn is_signature(b: &[u8], padding: usize) -> bool {
+    let rest = sequence(b).and_then(|n| b.get(n..));
+    rest.is_some_and(|r| r.len() <= padding && r.iter().all(|b| *b == 0))
+}
+
+/// The certificate table has one entry (`WIN_CERTIFICATE`, revision 2, PKCS #7) and nothing else in it.
+fn one_certificate(table: &[u8]) -> Option<()> {
+    let length = le32(table, 0)?;
+    let good = le32(table, 4)? == 0x0002_0200
+        && length.checked_next_multiple_of(8)? == table.len()
+        && is_signature(table.get(8..)?, 7);
+    good.then_some(())
+}
+
 /// A Windows program without its signature.
 fn pe(b: &[u8]) -> Result<Vec<u8>, Differ> {
     let look = || {
@@ -122,7 +152,10 @@ fn pe(b: &[u8]) -> Result<Vec<u8>, Differ> {
         let (at, size) = (le32(b, entry)?, le32(b, entry + 4)?);
         let end = match (at, size) {
             (0, 0) => b.len(),
-            _ if at > entry && at.checked_add(size)? == b.len() => at,
+            _ if at > entry && at.checked_add(size)? == b.len() => {
+                one_certificate(b.get(at..)?)?;
+                at
+            }
             _ => return None,
         };
         let mut out = b.get(..end)?.to_vec();
@@ -130,7 +163,47 @@ fn pe(b: &[u8]) -> Result<Vec<u8>, Differ> {
         put(&mut out, entry, &[0; 8])?;
         Some(out)
     };
-    look().ok_or_else(|| Differ::Unknown("not a 64-bit Windows program with its signature at the end".into()))
+    look().ok_or_else(|| Differ::Unknown("not a 64-bit Windows program with one signature at the end".into()))
+}
+
+/// The parts that the signature of a macOS program may have: the number of the part, what it begins with.
+///
+/// Not among them are the entitlements (5, and 7 in DER), which are inside the signature and could switch off
+/// protections of the system: our programs need none, so none is approved. Nor are limits for the start (8 to
+/// 11), which we do not set.
+const SIGNATURE_PARTS: [(std::ops::RangeInclusive<usize>, u32); 4] = [
+    // Digests of the program, also with other algorithms.
+    (0..=0, 0xfade_0c02),
+    (0x1000..=0x1004, 0xfade_0c02),
+    // What it asks of itself.
+    (2..=2, 0xfade_0c01),
+    // The signature with its certificates.
+    (0x10000..=0x10000, 0xfade_0b01),
+];
+
+/// Whether a macOS signature has known parts only, one behind the other, and zeros behind them.
+fn known_parts(b: &[u8]) -> Option<()> {
+    let be32 = |at: usize| Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    let size = |at: usize| usize::try_from(be32(at)?).ok();
+    let (length, count) = (size(4)?, size(8)?);
+    if be32(0)? != 0xfade_0cc0 || !(1..=16).contains(&count) || b.get(length..)?.iter().any(|b| *b != 0) {
+        return None;
+    }
+    let mut end = 12 + count * 8;
+    for i in 0..count {
+        let (part, at) = (size(12 + i * 8)?, size(16 + i * 8)?);
+        let magic = SIGNATURE_PARTS.iter().find(|(parts, _)| parts.contains(&part))?.1;
+        if at != end || be32(at)? != magic || size(at + 4)? < 8 {
+            return None;
+        }
+        end = at.checked_add(size(at + 4)?)?;
+    }
+    (end == length).then_some(())
+}
+
+/// Refuses a macOS program with a signature that has other parts than ours, such as entitlements.
+pub fn check_macos_signature(program: &[u8]) -> Result<(), Differ> {
+    macho(program).map(drop)
 }
 
 /// A macOS program without its signature.
@@ -164,7 +237,10 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
             return None;
         }
         let end = match signature {
-            Some(s) if le32(b, s + 8)?.checked_add(le32(b, s + 12)?)? == b.len() => le32(b, s + 8)?,
+            Some(s) if le32(b, s + 8)?.checked_add(le32(b, s + 12)?)? == b.len() => {
+                known_parts(b.get(le32(b, s + 8)?..)?)?;
+                le32(b, s + 8)?
+            }
             Some(_) => return None,
             None => b.len(),
         };
@@ -181,7 +257,9 @@ fn macho(b: &[u8]) -> Result<Vec<u8>, Differ> {
         }
         Some(out)
     };
-    look().ok_or_else(|| Differ::Unknown("not a 64-bit macOS program with its signature at the end".into()))
+    look().ok_or_else(|| {
+        Differ::Unknown("not a 64-bit macOS program with its signature at the end and only known parts in it".into())
+    })
 }
 
 /// An `.rpm` without its signature header.
@@ -247,14 +325,35 @@ pub(crate) mod tests {
         let mut signed = b.clone();
         signed.resize(size.next_multiple_of(8), 0);
         let table = signed.len() as u32;
-        signed.extend([0x5a; 24]);
+        signed.extend([24, 0, 0, 0, 0, 2, 2, 0, 0x30, 14]);
+        signed.extend([0x5a; 14]);
         at(&mut signed, 0x98 + 64, &[1, 2, 3, 4]);
         at(&mut signed, 0x98 + 144, &[table.to_le_bytes(), 24_u32.to_le_bytes()].concat());
         (b, signed)
     }
 
+    /// A macOS signature of `length` bytes with these parts; the last one takes what the others leave.
+    fn mac_signature(length: usize, parts: &[(u32, u32)]) -> Vec<u8> {
+        let head = 12 + parts.len() * 8;
+        let mut b = [0xfade_0cc0, length as u32, parts.len() as u32].map(u32::to_be_bytes).concat();
+        for (i, (part, _)) in parts.iter().enumerate() {
+            b.extend([*part, (head + i * 8) as u32].map(u32::to_be_bytes).concat());
+        }
+        for (i, (_, magic)) in parts.iter().enumerate() {
+            let size = if i + 1 == parts.len() { length - head - i * 8 } else { 8 };
+            b.extend([*magic, size as u32].map(u32::to_be_bytes).concat());
+        }
+        b.resize(length, 0xfa);
+        b
+    }
+
     /// A macOS program without a signature, and with one of `length` bytes.
     pub fn mac(length: usize) -> (Vec<u8>, Vec<u8>) {
+        mac_with(&mac_signature(length, &[(0, 0xfade_0c02)]))
+    }
+
+    fn mac_with(signature: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        let length = signature.len();
         let mut b = vec![0_u8; 0x205];
         (0x100..0x205).for_each(|i| b[i] = (i % 251) as u8);
         at(&mut b, 0, &MACHO_64);
@@ -267,7 +366,7 @@ pub(crate) mod tests {
         at(&mut b, 32 + 48, &5_u64.to_le_bytes());
         let mut signed = b.clone();
         signed.resize(0x210, 0);
-        signed.extend(vec![0xfa; length]);
+        signed.extend(signature);
         at(&mut signed, 16, &2_u32.to_le_bytes());
         at(&mut signed, 20, &88_u32.to_le_bytes());
         at(&mut signed, 32 + 32, &0x4000_u64.to_le_bytes());
@@ -311,18 +410,67 @@ pub(crate) mod tests {
         for size in [0x200, 0x203] {
             let (b, signed) = windows(size);
             let table = size.next_multiple_of(8);
-            let want: Vec<usize> = (0x98 + 64..0x98 + 68).chain(table..signed.len()).collect();
+            let want: Vec<usize> = (0x98 + 64..0x98 + 68).chain(table + 10..signed.len()).collect();
             assert_eq!(free(&b, &signed), want);
             // Something behind the table, or a table that is not at the end.
             assert!(but_for_signature(&b, &[&signed[..], b"more"].concat()).is_err());
+            // Something in the table: behind the signature, behind its entry, a second entry.
+            let with = |length: u32, more: &[u8]| {
+                let mut s = [&signed[..], more].concat();
+                at(&mut s, table, &length.to_le_bytes());
+                let size = (s.len() - table) as u32;
+                at(&mut s, 0x98 + 148, &size.to_le_bytes());
+                but_for_signature(&b, &s)
+            };
+            assert_eq!(with(24, b""), Ok(()));
+            assert!(with(32, &[0; 8]).is_err());
+            assert!(with(24, &[0; 8]).is_err());
+            assert!(with(32, b"\0\0\0more\0").is_err());
+            assert!(with(24, &signed[table..]).is_err());
         }
+    }
+
+    #[test]
+    fn a_signature_of_windows_is_one_sequence() {
+        assert!(is_signature(&[0x30, 0], 0));
+        assert!(is_signature(&[0x30, 0x81, 2, 7, 7, 0], 1));
+        assert!(is_signature(&[&[0x30, 0x82, 1, 0][..], &[7; 256]].concat(), 0));
+        for bad in [&[][..], &[0x30], &[0x31, 0], &[0x30, 1], &[0x30, 0x80, 0, 0], &[0x30, 0x85, 0, 0, 0, 0, 0]] {
+            assert!(!is_signature(bad, 7), "{bad:x?}");
+        }
+        assert!(!is_signature(&[0x30, 0, 0, 0], 1));
+        assert!(!is_signature(&[0x30, 0, 1], 7));
+    }
+
+    /// Entitlements are in the signature: `disable-library-validation` there would switch off a protection.
+    #[test]
+    fn a_macos_signature_has_no_entitlements() {
+        let program = (0, 0xfade_0c02);
+        let of = |signature: &[u8]| {
+            let (b, signed) = mac_with(signature);
+            assert_eq!(but_for_signature(&b, &signed).is_ok(), check_macos_signature(&signed).is_ok());
+            check_macos_signature(&signed).is_ok()
+        };
+        let usual = mac_signature(200, &[program, (2, 0xfade_0c01), (0x1000, 0xfade_0c02), (0x10000, 0xfade_0b01)]);
+        assert!(of(&usual));
+        // `codesign` leaves room behind it.
+        assert!(of(&[&usual[..], &[0; 40]].concat()));
+        assert!(!of(&[&usual[..], &[0; 40], &[1]].concat()));
+        for part in [(5, 0xfade_7171), (7, 0xfade_7172), (8, 0xfade_8181), (3, 0xfade_0c02), (2, 0xfade_7171)] {
+            assert!(!of(&mac_signature(200, &[program, part])), "{part:x?}");
+        }
+        // A gap between two parts, and nothing at all.
+        let mut gap = usual.clone();
+        at(&mut gap, 12 + 8 + 4, &(44_u32 + 9).to_be_bytes());
+        assert!(!of(&gap));
+        assert!(!of(&[0; 40]));
     }
 
     #[test]
     fn only_the_places_of_a_macos_signature_are_free() {
         let (b, signed) = mac(64);
         // The size in memory of `__LINKEDIT` within its page, and the signature itself.
-        let want: Vec<usize> = [64, 65].into_iter().chain(0x210..signed.len()).collect();
+        let want: Vec<usize> = [64, 65].into_iter().chain(0x210 + 28..signed.len()).collect();
         assert_eq!(free(&b, &signed), want);
         // Signed ad hoc by the linker before, and with a longer signature after.
         assert_eq!(but_for_signature(&signed, &mac(200).1), Ok(()));

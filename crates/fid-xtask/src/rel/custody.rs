@@ -30,7 +30,7 @@ const ALL_SECRETS: [&str; 4] = ["secrets:inherit", "tojson(secrets)", "secrets["
 
 pub const USAGE: &str = "usage: cargo xtask rel custody-check --workflows <dir>\n       \
      cargo xtask rel approvers-check --members <json>\n       \
-     cargo xtask rel approval-record --approvals <json> --run <json> --tag <tag> --presign-digest <sha256:...> \
+     cargo xtask rel approval-record --approvals <json> --run <json> --ref <$GITHUB_REF> --tag <tag> --presign-digest <sha256:...> \
      --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
 
 fn indent(line: &str) -> usize {
@@ -152,6 +152,8 @@ pub fn check_approvers(json: &[u8]) -> Result<Vec<String>, String> {
 /// What `approval.json` says beside the approver.
 #[derive(Debug, Clone, Copy)]
 pub struct Approved<'a> {
+    /// `GITHUB_REF` of the run. A branch may have the name of a tag, and only this tells them apart.
+    pub git_ref: &'a str,
     pub tag: &'a str,
     pub presign_digest: &'a str,
     pub at: &'a str,
@@ -188,6 +190,9 @@ fn run_of(json: &[u8], tag: &str) -> Result<(String, Vec<String>), String> {
 /// who approved [`ENVIRONMENT`], not one of those who started the run, and nobody rejected it.
 pub fn approval_record(json: &[u8], run: &[u8], what: Approved<'_>) -> Result<Vec<u8>, String> {
     parse_tag(what.tag).map_err(|e| e.to_string())?;
+    if what.git_ref.strip_prefix("refs/tags/") != Some(what.tag) {
+        return Err(format!("{:?} is not the tag {}", what.git_ref, what.tag));
+    }
     what.presign_digest.parse::<Digest>().map_err(|_| "the pre-sign digest is not sha256:<64 hex>".to_string())?;
     if !is_valid_time(what.at) {
         return Err("--at is not YYYY-MM-DDThh:mm:ssZ".into());
@@ -244,13 +249,13 @@ pub fn approval_record(json: &[u8], run: &[u8], what: Approved<'_>) -> Result<Ve
 }
 
 fn record(args: &[&str]) -> Result<(), String> {
-    let ["--approvals", json, "--run", run, "--tag", tag, "--presign-digest", presign_digest, "--at", at, "--out", out] =
+    let ["--approvals", json, "--run", run, "--ref", git_ref, "--tag", tag, "--presign-digest", presign_digest, "--at", at, "--out", out] =
         args
     else {
         return Err(USAGE.into());
     };
     let (json, run) = (input::read(Path::new(json))?, input::read(Path::new(run))?);
-    let bytes = approval_record(&json, &run, Approved { tag, presign_digest, at })?;
+    let bytes = approval_record(&json, &run, Approved { git_ref, tag, presign_digest, at })?;
     std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))
 }
 

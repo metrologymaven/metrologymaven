@@ -831,7 +831,8 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
     // REQ-003
     let expected = std::fs::read(fixtures().join("ok-approval.json")).unwrap();
     let digest = presign_digest(&fixtures().join("ok/presign")).unwrap();
-    let what = Approved { tag: "v1.4.0", presign_digest: &digest, at: "2026-12-01T09:00:00Z" };
+    let what =
+        Approved { git_ref: "refs/tags/v1.4.0", tag: "v1.4.0", presign_digest: &digest, at: "2026-12-01T09:00:00Z" };
     let run = |by: &str, again: &str| {
         format!(
             r#"{{"id":4711,"head_branch":"v1.4.0","actor":{{"login":"{by}"}},"triggering_actor":{{"login":"{again}"}}}}"#
@@ -868,8 +869,10 @@ fn the_approval_record_is_the_one_the_signing_asks_for() {
     assert!(approval_record(list.as_bytes(), of_branch.as_bytes(), what).is_err());
     for wrong in [
         Approved { presign_digest: &other_digest, ..what },
-        Approved { tag: "v1.4.1", ..what },
-        Approved { tag: "1.4.0", ..what },
+        Approved { git_ref: "refs/tags/v1.4.1", tag: "v1.4.1", ..what },
+        Approved { git_ref: "refs/heads/v1.4.0", ..what },
+        Approved { git_ref: "v1.4.0", ..what },
+        Approved { git_ref: "refs/tags/1.4.0", tag: "1.4.0", ..what },
         Approved { presign_digest: "sha256:00", ..what },
         Approved { at: "now", ..what },
     ] {

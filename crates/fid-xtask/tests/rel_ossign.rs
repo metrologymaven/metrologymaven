@@ -2,7 +2,9 @@
 //! workflow has the tools of those two look at packages with test certificates.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fid_xtask::rel::ossign::{check, macos_answer, published, readiness, windows_answer, System, Wanted};
+use fid_xtask::rel::ossign::{
+    check, macos_answer, no_entitlements, published, readiness, windows_answer, System, Wanted,
+};
 use fid_xtask::rel::version::Channel;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -253,4 +255,13 @@ fn rpm_accepts_the_packaging_key_and_no_other() {
     // The fingerprint and the key have to belong together.
     let mixed = Wanted { publisher: keys[1].clone(), ..one };
     assert!(check(System::Rpm, &t.0.join("m.json"), &t.0.join("files"), &mixed).is_err());
+}
+
+#[test]
+fn entitlements_are_refused() {
+    assert_eq!(no_entitlements(true, ""), Ok(()));
+    assert_eq!(no_entitlements(true, "\n"), Ok(()));
+    let list = "<?xml version=\"1.0\"?><plist><dict><key>com.apple.security.cs.disable-library-validation</key><true/>";
+    assert!(no_entitlements(true, list).is_err());
+    assert!(no_entitlements(false, "").is_err());
 }

@@ -318,41 +318,65 @@ pub fn stream_name(name: &str, is_table: bool) -> Vec<u16> {
     out
 }
 
-/// The files of a cabinet in their order: name and content.
+/// The files of a cabinet in their order: name and content. Its parts have to follow each other without a gap
+/// (head, list of the folders, list of the files, folders), and so do the files in each folder.
 pub fn cabinet(b: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
-    // One cabinet, with nothing reserved, before or after it.
-    if b.get(..4)? != b"MSCF" || size(le32(b, 8)?)? != b.len() || le16(b, 30)? != 0 {
+    // One cabinet of version 1.3, with nothing reserved, before or after it.
+    let reserved = [4, 12, 20].iter().any(|at| le32(b, *at) != Some(0));
+    if b.get(..4)? != b"MSCF" || size(le32(b, 8)?)? != b.len() || reserved {
+        return None;
+    }
+    if b.get(24..26)? != [3, 1] || le16(b, 30)? != 0 || le16(b, 34)? != 0 {
         return None;
     }
     let (folders, files) = (le16(b, 26)?, le16(b, 28)?);
-    let mut content = Vec::new();
-    for i in 0..folders {
-        let at = 36 + i * 8;
-        content.push(folder(b, size(le32(b, at)?)?, le16(b, at + 4)?, le16(b, at + 6)?)?);
+    let mut at = 36 + folders * 8;
+    if size(le32(b, 16)?)? != at {
+        return None;
     }
-    let mut at = size(le32(b, 16)?)?;
-    let mut out = Vec::new();
+    let mut list = Vec::new();
     for _ in 0..files {
-        let (length, start) = (size(le32(b, at)?)?, size(le32(b, at + 4)?)?);
-        let data = content.get(le16(b, at + 8)?)?.get(start..start.checked_add(length)?)?;
+        let (length, start, folder) = (size(le32(b, at)?)?, size(le32(b, at + 4)?)?, le16(b, at + 8)?);
         let name = b.get(at + 16..)?;
         let name = name.get(..name.iter().take(260).position(|c| *c == 0)?)?;
         at += 16 + name.len() + 1;
-        out.push((String::from_utf8(name.to_vec()).ok()?, data.to_vec()));
+        list.push((String::from_utf8(name.to_vec()).ok()?, folder, start, length));
+    }
+    let mut content = Vec::new();
+    for i in 0..folders {
+        let row = 36 + i * 8;
+        if size(le32(b, row)?)? != at {
+            return None;
+        }
+        let (data, end) = folder(b, at, le16(b, row + 4)?, le16(b, row + 6)?)?;
+        content.push((data, 0));
+        at = end;
+    }
+    if at != b.len() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for (name, folder, start, length) in list {
+        let (data, taken) = content.get_mut(folder)?;
+        if start != *taken {
+            return None;
+        }
+        *taken = start.checked_add(length)?;
+        out.push((name, data.get(start..*taken)?.to_vec()));
     }
     // Every byte of every folder belongs to a file.
-    let named: usize = out.iter().map(|(_, d)| d.len()).sum();
-    (named == content.iter().map(Vec::len).sum::<usize>()).then_some(out)
+    content.iter().all(|(data, taken)| data.len() == *taken).then_some(out)
 }
 
-fn folder(b: &[u8], mut at: usize, blocks: usize, method: usize) -> Option<Vec<u8>> {
+/// The content of a folder, and where its last block ends.
+fn folder(b: &[u8], mut at: usize, blocks: usize, method: usize) -> Option<(Vec<u8>, usize)> {
     let mut out: Vec<u8> = Vec::new();
     for _ in 0..blocks {
         let (packed, plain) = (le16(b, at + 4)?, le16(b, at + 6)?);
         let data = b.get(at + 8..at.checked_add(8 + packed)?)?;
         at += 8 + packed;
-        match method & 15 {
-            0 => out.extend(data),
+        match method {
+            0 if packed == plain => out.extend(data),
             1 => {
                 let block = inflate(data.strip_prefix(b"CK")?, out.get(out.len().saturating_sub(BLOCK)..)?, plain)?;
                 out.extend(block);
@@ -360,7 +384,7 @@ fn folder(b: &[u8], mut at: usize, blocks: usize, method: usize) -> Option<Vec<u
             _ => return None,
         }
     }
-    Some(out)
+    Some((out, at))
 }
 
 /// Unpacks one MSZIP block, which refers back into `before`, the 32 KiB in front of it. To the
@@ -465,6 +489,40 @@ mod tests {
         assert!(changed(56, 512).is_err());
         assert!(changed(56, 8192).is_err());
         assert!(changed(all[0].0 + 120, 64).is_err());
+    }
+
+    /// A cabinet of two files without compression, with something between the parts.
+    fn small_cabinet(gap: usize, second_at: u32) -> Vec<u8> {
+        let mut b = vec![0; 36];
+        b[..4].copy_from_slice(b"MSCF");
+        b[24..30].copy_from_slice(&[3, 1, 1, 0, 2, 0]);
+        put(&mut b, 16, 44);
+        b.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+        for (name, start) in [(b"a\0", 0_u32), (b"b\0", second_at)] {
+            b.extend([&3_u32.to_le_bytes()[..], &start.to_le_bytes(), &[0; 8], name].concat());
+        }
+        b.extend(vec![7; gap]);
+        let data = b.len() as u32;
+        put(&mut b, 36, data);
+        b.extend([0, 0, 0, 0, 6, 0, 6, 0, 1, 2, 3, 4, 5, 6]);
+        let all = b.len() as u32;
+        put(&mut b, 8, all);
+        b
+    }
+
+    #[test]
+    fn a_cabinet_has_no_gaps_and_no_file_twice() {
+        let files = cabinet(&small_cabinet(0, 3)).unwrap();
+        assert_eq!(files, [("a".to_string(), vec![1, 2, 3]), ("b".to_string(), vec![4, 5, 6])]);
+        assert_eq!(cabinet(&small_cabinet(1, 3)), None);
+        // The second file on top of the first; as long together as the folder.
+        assert_eq!(cabinet(&small_cabinet(0, 0)), None);
+        assert_eq!(cabinet(&small_cabinet(0, 2)), None);
+        for reserved in [4, 12, 20, 24, 30, 34] {
+            let mut b = small_cabinet(0, 3);
+            b[reserved] ^= 1;
+            assert_eq!(cabinet(&b), None, "{reserved}");
+        }
     }
 
     /// The examples of RFC 1321, appendix A.5, and one of two blocks.

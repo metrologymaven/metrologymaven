@@ -4,7 +4,7 @@
 //!    signature there: the package, and every program in it. It writes `os-check-<system>.json`.
 //!    - Windows: `Get-AuthenticodeSignature` has to say `Valid`, of this publisher, with a timestamp.
 //!    - macOS: `codesign --verify --strict` has to accept it, of this team, with the hardened runtime and a
-//!      timestamp, and `codesign --check-notarization` has to find it notarised.
+//!      timestamp, and `codesign --check-notarization` has to find it notarised. It may have no entitlements.
 //!    - Linux: `rpmkeys --checksig` with nothing but the packaging key in its list. Without
 //!      `_pkgverify_level all` it accepts a package that has no signature.
 //! 2. `cargo xtask rel os-readiness` puts these together to `os-readiness.json`, which the gate `os-sign` and
@@ -129,6 +129,16 @@ pub fn macos_answer(out: &str, wanted: &Wanted) -> Result<(), String> {
     Ok(())
 }
 
+/// Judges what `codesign -d --entitlements - --xml` writes. Entitlements can switch off protections of the
+/// system. None is approved, since our programs need none.
+pub fn no_entitlements(ok: bool, out: &str) -> Result<(), String> {
+    match (ok, out.trim()) {
+        (true, "") => Ok(()),
+        (true, _) => Err("it has entitlements, and none is approved".into()),
+        (false, _) => Err("its entitlements cannot be read".into()),
+    }
+}
+
 fn run(program: &str, arguments: &[&str], file: &Path) -> Result<(bool, String), String> {
     let mut c = Command::new(program);
     c.args(arguments).env("OS_CHECK_FILE", file).env("LC_ALL", "C");
@@ -164,7 +174,12 @@ fn look(system: System, file: &Path, wanted: &Wanted, work: &Path) -> Result<(),
             if !ok {
                 return Err(first_line(&out).to_string());
             }
-            macos_answer(&run("codesign", &["-d", "--verbose=4", path], file)?.1, wanted)
+            macos_answer(&run("codesign", &["-d", "--verbose=4", path], file)?.1, wanted)?;
+            // Only the entitlements are on standard output.
+            let mut c = Command::new("codesign");
+            c.args(["-d", "--entitlements", "-", "--xml", path]).env("LC_ALL", "C");
+            let o = c.output().map_err(|e| format!("codesign: {e}"))?;
+            no_entitlements(o.status.success(), &String::from_utf8_lossy(&o.stdout))
         }
         System::Rpm => {
             let list = work.join("rpm-keys");
@@ -254,6 +269,10 @@ fn check_file(
         return Err("there is no program in it".into());
     }
     for (i, (inside, program)) in programs.iter().enumerate() {
+        if system == System::Macos {
+            // As our own reader sees it, whatever the tool says.
+            same::check_macos_signature(program).map_err(|e| format!("{inside}: {e}"))?;
+        }
         // The name of a file decides how Windows reads it.
         let at = work.join(format!("{i}{}", if system == System::Windows { ".exe" } else { "" }));
         std::fs::write(&at, program).map_err(|e| e.to_string())?;

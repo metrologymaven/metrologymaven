@@ -18,10 +18,17 @@ pub fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<(), Differ> {
         return Ok(());
     }
     let ends = |e: &str| name.ends_with(e);
+    // The time in an archive is that of the commit, so it is the same as well.
+    let archives = |(b, old): (Tree, u32), (a, new): (Tree, u32)| {
+        if old != new {
+            return Err(Differ::Content);
+        }
+        files(&b, &a)
+    };
     if ends(".zip") {
-        files(&unzip(before)?, &unzip(after)?)
+        archives(unzip(before)?, unzip(after)?)
     } else if ends(".tar.gz") {
-        files(&untar(before)?, &untar(after)?)
+        archives(untar(before)?, untar(after)?)
     } else if ends(".msi") {
         installer(before, after)
     } else if ends(".dmg") || ends(".pkg") {
@@ -35,9 +42,9 @@ pub fn compare(name: &str, before: &[u8], after: &[u8]) -> Result<(), Differ> {
 pub fn programs(name: &str, package: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Differ> {
     let of_tree = |t: Tree| t.into_iter().map(|(path, node)| (path, node.data().to_vec())).collect();
     let files: Vec<(String, Vec<u8>)> = if name.ends_with(".zip") {
-        of_tree(unzip(package)?)
+        of_tree(unzip(package)?.0)
     } else if name.ends_with(".tar.gz") {
-        of_tree(untar(package)?)
+        of_tree(untar(package)?.0)
     } else if name.ends_with(".msi") {
         let cabinet = || {
             let mut streams = msi::read(package)?.streams;
@@ -126,9 +133,9 @@ fn read_all(r: impl Read) -> Option<Vec<u8>> {
     (u64::try_from(n).ok()? < MOST).then_some(out)
 }
 
-/// The files of a `.zip`. It has to be what [`archive::zip`] makes of them, so nothing is in it that this
+/// The files of a `.zip` and its time. It has to be what [`archive::zip`] makes of them, so nothing is in it that this
 /// does not see.
-fn unzip(b: &[u8]) -> Result<Tree, Differ> {
+fn unzip(b: &[u8]) -> Result<(Tree, u32), Differ> {
     let le16 = |at: usize| Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?));
     let le32 = |at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
     let look = || {
@@ -151,13 +158,13 @@ fn unzip(b: &[u8]) -> Result<Tree, Differ> {
     };
     let (tree, time) = look().ok_or_else(|| Differ::Unknown("not a .zip of `rel pkg-win`".into()))?;
     match archive::zip(&tree, time) {
-        Ok(again) if again == b => Ok(tree),
+        Ok(again) if again == b => Ok((tree, time)),
         _ => Err(Differ::Unknown("the .zip is not as `rel pkg-win` writes one".into())),
     }
 }
 
-/// The files of a `.tar.gz`, which has to be what [`archive::tar`] and [`archive::gzip`] make of them.
-fn untar(b: &[u8]) -> Result<Tree, Differ> {
+/// The files of a `.tar.gz` and its time. It has to be what [`archive::tar`] and [`archive::gzip`] make of them.
+fn untar(b: &[u8]) -> Result<(Tree, u32), Differ> {
     let look = || {
         let time = u32::from_le_bytes(b.get(4..8)?.try_into().ok()?);
         let tar = read_all(GzDecoder::new(b))?;
@@ -189,7 +196,7 @@ fn untar(b: &[u8]) -> Result<Tree, Differ> {
     };
     let (tree, time) = look().ok_or_else(|| Differ::Unknown("not a .tar.gz of `rel pkg-mac`".into()))?;
     match archive::tar(&tree, "", time).and_then(|t| archive::gzip(&t, time)) {
-        Ok(again) if again == b => Ok(tree),
+        Ok(again) if again == b => Ok((tree, time)),
         _ => Err(Differ::Unknown("the .tar.gz is not as `rel pkg-mac` writes one".into())),
     }
 }
@@ -203,8 +210,15 @@ fn installer(before: &[u8], after: &[u8]) -> Result<(), Differ> {
     made.hides_nothing_new(&approved).map_err(|why| unknown(&why))?;
     let (mut b, mut a) = (approved.streams, made.streams);
     for s in [&mut b, &mut a] {
-        for name in ["\u{5}DigitalSignature", "\u{5}MsiDigitalSignatureEx"] {
-            s.remove(&name.encode_utf16().collect::<Vec<_>>());
+        let mut signature = |name: &str| s.remove(&name.encode_utf16().collect::<Vec<_>>());
+        // The second one is a digest that belongs to the first.
+        let known = match (signature("\u{5}DigitalSignature"), signature("\u{5}MsiDigitalSignatureEx")) {
+            (Some(s), None) => super::is_signature(&s, 0),
+            (Some(s), Some(digest)) => super::is_signature(&s, 0) && digest.len() <= 64,
+            (None, more) => more.is_none(),
+        };
+        if !known {
+            return Err(unknown("something other than one signature is where that belongs"));
         }
     }
     let hash_name = msi::stream_name("MsiFileHash", true);
@@ -390,6 +404,13 @@ mod tests {
             ] {
                 assert_eq!(compare(name, &before, &after), Err(Differ::Content), "{name}: {what}");
             }
+            // Another time.
+            let later: Pack = if name == "a.zip" {
+                |t| archive::zip(t, TIME + 2).unwrap()
+            } else {
+                |t| archive::gzip(&archive::tar(t, "", TIME + 2).unwrap(), TIME + 2).unwrap()
+            };
+            assert_eq!(compare(name, &before, &later(&tree(&s, &s))), Err(Differ::Content), "{name}");
             // Bytes that a reader of the archive would not show.
             let hidden = [&pack(&tree(&s, &s))[..], b"hidden"].concat();
             assert!(matches!(compare(name, &before, &hidden), Err(Differ::Unknown(_))), "{name}");
