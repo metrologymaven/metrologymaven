@@ -12,6 +12,8 @@ Every command prints the IDs that the next one needs. `fid <domain> <command> --
 fid program record-start --title Bracket
 fid import results-csv --source root:parts/part1.csv --map root:parts/map.json --create-missing true --source-software Caliper
 fid export results-aqdef --stages active --target root:work/part1.dfq
+fid report apply-template --template tmpl:char-table --title Bracket
+fid report export-pdf --resolved <report_id> --root root:work --name bracket.pdf
 fid program record-stop --shared root:parts/map.json
 ```
 
@@ -26,7 +28,7 @@ fid program lift-parameters --program <program_id> --expected-digest <draft_dige
 fid program check --program-id <program_id>
 ```
 
-`lift-parameters` turns the files of the recorded part into parameters, such as `input_1`, and puts `{run}` into the names of the files that the program writes, so that a second run does not find them there.
+`lift-parameters` turns the files of the recorded part into parameters, such as `input_1`, and puts `{run}` into the names of the files that the program writes, so that a second run does not find them there. To have the serial in a name, write `{serial}` into the step.
 
 ## 3. Release
 
@@ -48,6 +50,8 @@ fid program show-results --run <run_id>
 ```
 
 Anybody can run a released program, unless one of its steps asks a person: then a person has to start it. The last lines of the answer say how the run ended, and why if it failed.
+
+The report that a step of the program exports, here `bracket-<run_id>.pdf`, shows the part of the run and nothing of the recorded one. It is written while the program still runs, so ask `fid program get-run-state --run <run_id>` whether the run succeeded.
 
 The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does, for characteristics and for elements with a value, such as fitted features. Look at `origin` and `same_outside`: a value that was typed in while recording is the same in every run and says nothing of the part. `list-runs` lists the runs, the newest first.
 

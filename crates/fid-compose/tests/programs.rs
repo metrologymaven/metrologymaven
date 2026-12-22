@@ -4221,3 +4221,128 @@ fn stages(t: &mut Track) -> Vec<(String, String)> {
     let stage = text(&go(t, "project.add_stage@1", &[("label", s("S")), ("run", s(&run))]).1, "stage");
     vec![("$PART".into(), part), ("$REV".into(), revision), ("$STAGE".into(), stage)]
 }
+
+/// The words of an HTML report, one text after the other.
+fn words_of(html: &[u8]) -> String {
+    let html = String::from_utf8(html.to_vec()).unwrap();
+    let body = html.split_once("<body>").unwrap().1;
+    body.split('<').filter_map(|part| part.split_once('>')).map(|(_, text)| text).collect::<Vec<_>>().join("|")
+}
+
+/// D-121: the last step of a program writes the report, and it shows the part of the run: its values, its
+/// comparison and its features. What the recorded part left in the project is not in it.
+#[test]
+fn the_last_step_of_a_program_writes_the_report_of_its_own_part() {
+    let base = two_parts("programs-report");
+    let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf");
+    for (from, to) in [("cube_mm", "part1"), ("cube_inch", "part2")] {
+        std::fs::copy(mesh.join(format!("{from}.3mf")), base.join(format!("in/{to}.3mf"))).unwrap();
+    }
+    let mut t = open(&base, true);
+    let part = [
+        ("create_missing", CValue::Bool(true)),
+        ("map", s("root:in/map.json")),
+        ("source", s("root:in/part1.csv")),
+        ("source_software", s("Caliper")),
+    ];
+    let (from, _) = go(&mut t, "import.results_csv@1", &part);
+    go(&mut t, "import.mesh_3mf@1", &[("source", s("root:in/part1.3mf"))]);
+    let cube = meshes(&mut t).remove(0);
+    let points = [("coordinates", s("0 0 0; 1 0 0; 0 1 0; 1 1 0")), ("name", s("top")), ("unit", s("mm"))];
+    let top = text(&go(&mut t, "geo.create_point_set@1", &points).1, "element");
+    go(&mut t, "fit.ls_plane@1", &[("element", s(&top)), ("name", s("face"))]);
+    let compare =
+        [("actual", s(&top)), ("max_distance", CValue::Num(0.2)), ("method", s("normal")), ("reference", s(&cube))];
+    go(&mut t, "compare.surface_actual@1", &compare);
+    // Without a version, as the guide has it: the program keeps the one that was taken.
+    let template = [("template", s("tmpl:char-table")), ("title", s("Bracket"))];
+    let report = text(&go(&mut t, "report.apply_template@1", &template).1, "report_id");
+    let export = |t: &mut Track, command: &str, name: (&str, &str), more: &[(&str, CValue)]| {
+        let args = [("resolved", s(&report)), ("root", s("root:work")), (name.0, s(name.1))];
+        go(t, command, &[&args[..], more].concat()).0
+    };
+    let html = export(&mut t, "report.export_html@1", ("name", "report.html"), &[]);
+    std::fs::rename(base.join("report.html"), base.join("first.html")).unwrap();
+    export(&mut t, "report.export_csv@1", ("base", "tables"), &[("overwrite", CValue::Bool(true))]);
+    let to = export(&mut t, "report.export_pdf@1", ("name", "report.pdf"), &[]);
+    assert_ne!(html, to);
+    let shared = CValue::Arr(vec![s("root:in/map.json")]);
+    let (id, digest) = program_of(&mut t, &from, &to, &[("shared", shared)]);
+    let check = |t: &mut Track| done(send(t, "program.check@1", obj(&[("program_id", s(&id))])));
+    let codes = |v: &CValue| text_in(v, "diagnostics", "code");
+    let before = check(&mut t);
+    assert_eq!(codes(&before).iter().filter(|c| *c == "fixed_output").count(), 3, "{before:?}");
+    assert!(codes(&before).contains(&"not_stage_bound".to_owned()), "a run replaces no file: {before:?}");
+    let digest = lifted(&mut t, &id, &digest);
+    let after = check(&mut t);
+    assert_eq!(codes(&after), ["recorded_data"], "{after:?}");
+
+    let CValue::Obj(shown) = done(send(&mut t, "program.check@1", obj(&[("program_id", s(&id))]))) else { panic!() };
+    assert_eq!(shown["passed"], CValue::Bool(true));
+    let inputs = |part: &str| {
+        obj(&[("input_1", s(&format!("root:in/{part}.csv"))), ("input_2", s(&format!("root:in/{part}.3mf")))])
+    };
+    let mut runs = Vec::new();
+    for (part, serial) in [("part2", "SN-2"), ("part2", "SN-3"), ("part1", "SN-1")] {
+        let ran = trial(&mut t, &id, &digest, &[("inputs", inputs(part)), ("serial", s(serial))]);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        runs.push((text(&ran, "run_id"), serial));
+    }
+    let read = |name: &str| std::fs::read(base.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let recorded = words_of(&read("first.html"));
+    assert!(recorded.contains("0.0123") && recorded.contains("Scan comparison 1 of 1"), "{recorded}");
+    for (at, (run, serial)) in runs.iter().enumerate() {
+        let shown = words_of(&read(&format!("report-{run}.html")));
+        let (own, other) = if at < 2 { ("0.0345", "0.0123") } else { ("0.0123", "0.0345") };
+        assert!(shown.contains(own) && !shown.contains(other), "{shown}");
+        assert!(shown.contains("Scan comparison 1 of 1"), "{shown}");
+        for expected in ["This is a trial", "Features|", "|face||plane|", "Not measured on this part.", run, "Bracket"]
+        {
+            assert!(shown.contains(expected), "{expected}: {shown}");
+        }
+        assert!(shown.contains(&format!("Serial: {serial}")), "{shown}");
+        assert!(read(&format!("report-{run}.pdf")).starts_with(b"%PDF"));
+        read(&format!("tables-{run}-meta.json"));
+    }
+}
+
+/// D-121: a program gives the ID of a report and no digest, and replaces no file. A report that every run shares
+/// shows nothing of the project outside the run.
+#[test]
+fn a_shared_report_shows_nothing_of_the_recorded_part() {
+    let stored = format!(r#""resolved":{{"literal":"sha256:{}"}}"#, "0".repeat(64));
+    for (args, code) in [
+        (stored.as_str(), Some("not_stage_bound")),
+        (r#""overwrite":{"literal":true},"resolved":{"literal":"REPORT"}"#, Some("not_stage_bound")),
+        (r#""resolved":{"literal":"REPORT"}"#, None),
+    ] {
+        let base = two_parts("programs-shared-report");
+        let mut t = open(&base, true);
+        let part = [
+            ("create_missing", CValue::Bool(true)),
+            ("map", s("root:in/map.json")),
+            ("source", s("root:in/part1.csv")),
+            ("source_software", s("Caliper")),
+        ];
+        go(&mut t, "import.results_csv@1", &part);
+        let report = text(&go(&mut t, "report.create_report@1", &[("title", s("Bracket"))]).1, "report_id");
+        go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+        let (id, args) = (written_step(1), args.replace("REPORT", &report));
+        let step = format!(
+            r#"{{"args":{{"name":{{"literal":"r-{{run}}.html"}},{args},"root":{{"literal":"root:work"}}}},"command":"report.export_html","kind":"invoke","major":1,"step_id":"{id}"}}"#
+        );
+        let rest = r#""params":[],"subroutines":[],"variables":[]"#;
+        let doc = format!(r#""main":[{step}],"meta":{{"shared_elements":["{report}"]}},{rest}"#);
+        let digest = written(&mut t, &base, &doc);
+        assert_eq!(findings(&mut t).first().map(String::as_str), code, "{args}");
+        let ran = try_out(&mut t, &digest, &[]);
+        if code.is_some() {
+            assert!(format!("{ran:?}").contains("not_stage_bound"), "{ran:?}");
+            continue;
+        }
+        let ran = done(ran);
+        assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+        let shown = words_of(&std::fs::read(base.join(format!("r-{}.html", text(&ran, "run_id")))).unwrap());
+        assert!(shown.contains("This run has no results so far.") && !shown.contains("0.0123"), "{shown}");
+    }
+}

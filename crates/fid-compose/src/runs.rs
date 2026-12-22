@@ -167,6 +167,10 @@ impl RunBus for Session<'_> {
                     self.pins.wrote(file, report);
                 }
             }
+            // An export of a report names each of its files, in the folder that the call gave.
+            for (file, digest) in receipts(result) {
+                self.pins.wrote(&file, digest);
+            }
         }
         match reply {
             ApiReply::Committed { entry, result } => {
@@ -221,6 +225,23 @@ impl RunHost for Quiet {
 impl RunDesk for Quiet {
     fn control(&mut self) -> RunControl {
         RunControl::new()
+    }
+}
+
+/// The files that the answer of a report export lists: `file` or `files`, each with root, name and digest.
+fn receipts(result: Option<&CValue>) -> Vec<(String, Option<fid_types::Digest>)> {
+    let Some(CValue::Obj(o)) = result else { return Vec::new() };
+    let one = |v: &CValue| {
+        let CValue::Obj(o) = v else { return None };
+        let text = |key: &str| if let Some(CValue::Str(s)) = o.get(key) { Some(s.as_str()) } else { None };
+        let root = text("root")?.strip_prefix("root://")?;
+        let digest = text("sha256").and_then(|d| fid_types::Digest::parse(d).ok());
+        Some((format!("root:{root}/{}", text("name")?), digest))
+    };
+    match (o.get("files"), o.get("file")) {
+        (Some(CValue::Arr(files)), _) => files.iter().filter_map(one).collect(),
+        (_, Some(file)) => one(file).into_iter().collect(),
+        _ => Vec::new(),
     }
 }
 

@@ -9,7 +9,7 @@ use crate::reads::Commands;
 use crate::seen::Seen;
 use crate::sources::{FreeParts, ProjectParts, NO_PROJECT_OPEN};
 use fid_bus::error::{BusError, Detail, InternalReason, NotFoundReason, PreconditionReason};
-use fid_bus::handler::{EntityId, Event, HandlerSet, StateView};
+use fid_bus::handler::{Event, HandlerSet, StateView};
 use fid_bus::policy::fs::{self, Roots};
 use fid_bus::principal::{Principal, PrincipalId, PrincipalRef};
 use fid_canon::CValue;
@@ -18,7 +18,7 @@ use fid_journal::{CommandHeader, EntryHeader, Field, HeaderBody, VerifiedEntry};
 use fid_journal_cmd::{BranchSource, UndoSource};
 use fid_program::interp::links::identities;
 use fid_program::stage::RecordedStage;
-use fid_program::{binding_to_value, Uuid7};
+use fid_program::Uuid7;
 use fid_program_rec::bus::ProgramHost;
 use fid_program_rec::conv::RecordedCommand;
 use fid_program_rec::state::EntryMeta;
@@ -26,7 +26,7 @@ use fid_project::{uuid_v7, ElementTypeRegistry, Tree, Uuid, DEFAULT_STAGE_LABEL}
 use fid_project_cmd::SharedSource;
 use fid_registry::{CommandDef, FieldPath, FsEffect, Manifest, ManifestInForce, PredContext, PredError, Value};
 use fid_run::bus::RunProject;
-use fid_run::play::results::{Made, Origin, RunResults};
+use fid_run::play::results::RunResults;
 use fid_run::{run_branch, run_stage, RunRecord};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
@@ -310,67 +310,7 @@ impl RunProject for Host {
         let (tree, view) = (at.tree.tree(), at.view.as_ref());
         let stage = Uuid::parse(&run_stage(self.namespace, id)).map_err(|_| invariant("the stage of a run"))?;
         let results = crate::interop::records::measured(tree, view, &stage)?;
-        let mut given = BTreeSet::new();
-        identities(&binding_to_value(run.binding()), &mut given);
-        // The values that something has outside the run.
-        let outside: BTreeSet<Digest> = tree
-            .elements()
-            .flat_map(|e| e.slots().iter().filter(|(s, _)| **s != stage).filter_map(|(_, slot)| slot.digest))
-            .collect();
-        let mut inputs = BTreeMap::new();
-        let made = |e: &fid_project::Element| {
-            let slot = e.slots().get(&stage)?;
-            if matches!(e.type_id(), "results.transcribed_result" | "results.transcription_record") {
-                return None;
-            }
-            // Every element of the project has a slot here; one without a value counts if a step left it so.
-            if slot.digest.is_none() && !matches!(slot.state.as_str(), "failed" | "outdated") {
-                return None;
-            }
-            // The stage opens with what the program shares and what the caller named.
-            let kept =
-                slot.digest.is_some() && e.slots().iter().any(|(s, other)| *s != stage && other.digest == slot.digest);
-            let origin = match (kept, given.contains(&e.id().to_string())) {
-                (true, true) => Origin::Caller,
-                (true, false) => Origin::Program,
-                (false, _) => Origin::Run,
-            };
-            let found = slot.digest.and_then(|d| view.entity(&EntityId::new(d.as_str()).ok()?));
-            if let Some(v) = &found {
-                inputs.insert(e.id().to_string(), inputs_of(v.body));
-            }
-            let value = found.filter(|v| v.kind == fid_fit_cmd::FEATURE_VALUE_KIND).map(|v| without_residuals(v.body));
-            Some(Made {
-                element: e.id().to_string(),
-                name: e.name().as_untrusted_str().to_owned(),
-                kind: e.type_id().to_owned(),
-                origin,
-                same_outside: slot.digest.is_some_and(|d| outside.contains(&d)),
-                current: slot.digest.is_some() && slot.state.as_str() == "current",
-                value,
-            })
-        };
-        let mut elements: Vec<Made> = tree.elements().filter_map(made).collect();
-        // What is made from such values alone is no more of this part than they are, however often.
-        let mut written: BTreeSet<String> = elements
-            .iter()
-            .filter(|e| e.origin == Origin::Program || (e.origin == Origin::Run && e.same_outside))
-            .map(|e| e.element.clone())
-            .collect();
-        loop {
-            let before = written.len();
-            for e in elements.iter_mut().filter(|e| e.origin == Origin::Run && !e.same_outside) {
-                let of = inputs.get(&e.element).filter(|of| !of.is_empty());
-                if of.is_some_and(|of| of.iter().all(|i| written.contains(i))) {
-                    e.same_outside = true;
-                    written.insert(e.element.clone());
-                }
-            }
-            if written.len() == before {
-                break;
-            }
-        }
-        Ok(RunResults { results, elements })
+        Ok(RunResults { results, elements: crate::run_results::elements(tree, view, &stage, run)? })
     }
 
     fn is_writable(&self) -> bool {
@@ -380,29 +320,6 @@ impl RunProject for Host {
     fn runs(&self) -> Result<Arc<BTreeMap<Uuid7, RunRecord>>, BusError> {
         self.seen.as_ref().ok_or_else(|| invariant(NO_PROJECT_OPEN))?.runs()
     }
-}
-
-/// The elements that a feature was fitted to or constructed from.
-fn inputs_of(value: &CValue) -> Vec<String> {
-    let CValue::Obj(o) = value else { return Vec::new() };
-    let one = |v: &CValue| match v {
-        CValue::Obj(input) => match input.get("element") {
-            Some(CValue::Str(id)) => Some(id.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    let many = match o.get("inputs") {
-        Some(CValue::Arr(list)) => list.iter().filter_map(one).collect(),
-        _ => Vec::new(),
-    };
-    o.get("input").and_then(one).into_iter().chain(many).collect()
-}
-
-/// A feature without the residual of each point, of which there can be millions; its statistics stay.
-fn without_residuals(value: &CValue) -> CValue {
-    let CValue::Obj(o) = value else { return value.clone() };
-    CValue::Obj(o.iter().filter(|(k, _)| *k != "residuals").map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
 /// Whether file parameter `param` of `def` takes files with extension `ext`.

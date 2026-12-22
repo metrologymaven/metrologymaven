@@ -725,7 +725,7 @@ impl Checker<'_> {
             let names = vec![label.clone(), why.to_owned()];
             out.push(diag(Some(step), None, None, Module::Check, NOT_STAGE_BOUND, Severity::Error, names));
         }
-        for (name, a) in args.iter().filter(|(name, _)| output::writes_file(def, name)) {
+        for (name, a) in args.iter().filter(|(name, _)| output::names_output(def, name)) {
             if matches!(a, Arg::Literal(CValue::Str(s)) if !output::has_placeholder(s)) {
                 let names = vec![name.clone()];
                 out.push(diag(Some(step), None, None, Module::Check, FIXED_OUTPUT, Severity::Warning, names));
@@ -774,6 +774,7 @@ impl Checker<'_> {
         def: &CommandDef,
         args: &BTreeMap<String, Arg>,
     ) -> BTreeMap<String, ArgProblem> {
+        let args = &output::as_in_a_run(def, args);
         let mut out = BTreeMap::new();
         let schema = &def.params_schema;
         let root = obj(schema);

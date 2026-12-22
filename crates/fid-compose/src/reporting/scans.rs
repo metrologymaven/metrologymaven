@@ -7,14 +7,18 @@ use fid_num::fmt::{format, FormatSpec, FormatterId, Precision, Unit};
 use fid_project::{Tree, Uuid};
 use fid_scan_cmd::Element;
 use fid_scan_cmp::DeviationField;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What is known, and what it is.
 pub(super) type Facts = Vec<(String, String)>;
 
 /// Millimetres to 0.1 µm. `None` stands for a comparison without a compared point.
 fn millimetres(metres: Option<f64>) -> Result<String, BusError> {
-    let Some(metres) = metres else { return Ok("none, because no point was compared".to_owned()) };
+    metres.map_or_else(|| Ok("none, because no point was compared".to_owned()), length)
+}
+
+/// Millimetres to 0.1 µm.
+pub(super) fn length(metres: f64) -> Result<String, BusError> {
     let spec = FormatSpec {
         formatter: FormatterId::LENGTH_V1,
         unit: Unit::Mm,
@@ -79,11 +83,12 @@ fn facts(
     Ok(what.into_iter().map(|(what, is)| (what.to_owned(), is)).collect())
 }
 
-/// Every comparison at the head of `view`, in the order of their IDs.
+/// Every comparison at the head of `view`, in the order of their IDs, or those among `only`.
 pub(super) fn read(
     host: &crate::scan::Host,
     view: &dyn StateView,
     tree: &Tree,
+    only: Option<&BTreeSet<Uuid>>,
     stop: &CancelToken,
 ) -> Result<Vec<Facts>, BusError> {
     let state = host.snapshot(view, stop).map_err(|e| match e {
@@ -91,7 +96,8 @@ pub(super) fn read(
         _ => bad("the scans of the project cannot be read"),
     })?;
     let elements = &state.project.elements;
-    let fields = elements.values().filter_map(|element| match element {
+    let of_run = elements.iter().filter(|(id, _)| only.is_none_or(|only| only.contains(*id)));
+    let fields = of_run.filter_map(|(_, element)| match element {
         Element::Field { actual, field } => Some(facts(actual, field, elements, tree)),
         _ => None,
     });

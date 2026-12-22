@@ -3,7 +3,8 @@
 //! An export never replaces a file, so a program that names one fixed file runs once. In a file
 //! that a step writes, `{run}` stands for the run ID and `{serial}` for the serial of the part. Only
 //! a run replaces them, in the file parameters of a command: a step can read what an earlier one
-//! wrote. A command that writes into a **folder** names the files itself.
+//! wrote. A command that writes into a **folder** names the files itself. The report exports take the
+//! folder and the name in two parameters ([`APART`]): there the name has the placeholder.
 
 use crate::fmt::{Arg, Program, StepKind, Uuid7};
 use crate::interp::links::Elements;
@@ -13,6 +14,35 @@ use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::Digest;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A command that takes the folder of its file and the name of it in two parameters.
+struct Apart {
+    command: &'static str,
+    folder: &'static str,
+    name: &'static str,
+    /// What the command puts behind the name. An export of tables writes one more file for each table; this
+    /// one is there in every case.
+    ending: &'static str,
+}
+
+const fn apart(command: &'static str, name: &'static str, ending: &'static str) -> Apart {
+    Apart { command, folder: "root", name, ending }
+}
+
+const APART: [Apart; 4] = [
+    apart("report.export_csv", "base", "-meta.json"),
+    apart("report.export_html", "name", ""),
+    apart("report.export_pdf", "name", ""),
+    apart("report.export_spreadsheet", "name", ""),
+];
+/// The longest name that such a command takes, in bytes: `fid_report_out::MAX_EXPORT_NAME_BYTES`.
+const MAX_APART_BYTES: usize = 128;
+/// The longest name of a file on common disks, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+fn apart_of(command: &str) -> Option<&'static Apart> {
+    APART.iter().find(|a| a.command == command)
+}
 
 /// The placeholder of the run ID.
 pub const RUN: &str = "{run}";
@@ -33,8 +63,22 @@ pub fn is_serial(s: &str) -> bool {
         && plain_segment(s)
 }
 
+/// Whether `name` of `def` gives a file that the command writes its name: the file itself, or its name in
+/// a folder.
+pub fn names_output(def: &CommandDef, name: &str) -> bool {
+    writes_file(def, name) || apart_of(&def.id).is_some_and(|a| a.name == name)
+}
+
+/// Whether argument `name` of `def` can have a placeholder: a file, or the name of one.
+pub fn takes_placeholder(def: &CommandDef, name: &str) -> bool {
+    is_file(def, name) || names_output(def, name)
+}
+
 /// Whether `name` of `def` is a file it writes, and not a folder: a file has its extensions declared.
 pub fn writes_file(def: &CommandDef, name: &str) -> bool {
+    if apart_of(&def.id).is_some_and(|a| a.folder == name) {
+        return false;
+    }
     let CValue::Obj(schema) = &def.params_schema else { return false };
     let Some(CValue::Obj(props)) = schema.get("properties") else { return false };
     let extensions = matches!(props.get(name), Some(CValue::Obj(p)) if p.contains_key("x-extensions"));
@@ -62,19 +106,58 @@ pub fn per_run(file: &str) -> String {
     format!("{stem}-{RUN}{ext}")
 }
 
-/// Every file that a step of `program` writes under a fixed handle: command, major, parameter and
-/// handle.
-pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, String, String)> {
+/// A file that a call writes under a fixed handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Output {
+    /// The parameter that has its name.
+    pub param: String,
+    /// The parameter that the file policy judges it by.
+    pub judged: String,
+    pub file: String,
+    /// The longest name the command takes, in bytes.
+    pub longest: usize,
+}
+
+/// The files that a call of `def` with `args` writes under fixed handles.
+pub fn outputs(def: &CommandDef, args: &BTreeMap<String, Arg>) -> Vec<Output> {
+    let fixed = |name: &str| match args.get(name) {
+        Some(Arg::Literal(CValue::Str(s))) => Some(s.as_str()),
+        _ => None,
+    };
+    if let Some(a) = apart_of(&def.id) {
+        let (Some(folder), Some(name)) = (fixed(a.folder), fixed(a.name)) else { return Vec::new() };
+        let file = format!("{}/{name}{}", folder.trim_end_matches('/'), a.ending);
+        let (param, judged) = (a.name.to_owned(), a.folder.to_owned());
+        return vec![Output { param, judged, file, longest: MAX_APART_BYTES }];
+    }
+    let files = args.keys().filter(|name| writes_file(def, name));
+    let output = |name: &String| {
+        let file = fixed(name)?.to_owned();
+        Some(Output { param: name.clone(), judged: name.clone(), file, longest: MAX_NAME_BYTES })
+    };
+    files.filter_map(output).collect()
+}
+
+/// `args` as they are in a run: some run ID and serial stand for the placeholders in the name of a file,
+/// which the schema of the command does not know.
+pub(crate) fn as_in_a_run(def: &CommandDef, args: &BTreeMap<String, Arg>) -> BTreeMap<String, Arg> {
+    const SOME_RUN: &str = "00000000-0000-7000-8000-000000000000";
+    let mut out = args.clone();
+    let name = apart_of(&def.id).and_then(|a| out.get_mut(a.name));
+    if let Some(Arg::Literal(CValue::Str(name))) = name {
+        *name = name.replace(RUN, SOME_RUN).replace(SERIAL, "S");
+    }
+    out
+}
+
+/// Every file that a step of `program` writes under a fixed handle.
+pub fn written(program: &Program, manifest: &Manifest) -> Vec<(CommandRef, Output)> {
     let mut out = Vec::new();
     crate::check::each_step(program, &mut |s| {
         let StepKind::Invoke { command, major, args, .. } = &s.kind else { return };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { return };
-        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
-            if let Arg::Literal(CValue::Str(file)) = a {
-                out.push((key.clone(), name.clone(), file.clone()));
-            }
-        }
+        out.extend(outputs(def, args).into_iter().map(|o| (key.clone(), o)));
     });
     out
 }
@@ -190,7 +273,7 @@ pub fn wants_serial(program: &Program, manifest: &Manifest) -> bool {
             Arg::Literal(_) => false,
             Arg::Expr(e) => e.contains(SERIAL),
         };
-        found |= args.iter().any(|(k, a)| is_file(def, k) && serial(a));
+        found |= args.iter().any(|(k, a)| takes_placeholder(def, k) && serial(a));
     });
     found
 }

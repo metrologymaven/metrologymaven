@@ -33,10 +33,10 @@ use fid_bus::principal::Principal;
 use fid_canon::{parse, CValue};
 use fid_program::interp::links::{identities, Elements};
 use fid_program::output::{
-    call_files, has_placeholder, is_part_file, is_serial, reads, resolve, wants_serial, words, writes_file, written,
+    call_files, has_placeholder, is_part_file, is_serial, outputs, reads, resolve, wants_serial, words, written, Output,
 };
 use fid_program::{
-    binding_from_value, binding_to_value, Arg, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
+    binding_from_value, binding_to_value, Binding, BoundValue, Family, ParamType, Program, StepKind, Uuid7,
 };
 use fid_program_rec::bus::{state_at, ProgramHost};
 use fid_program_rec::life::{ArtifactId, LifeState};
@@ -286,9 +286,6 @@ pub fn version_of(record: &RunRecord) -> (CValue, CValue) {
     (CValue::Str(record.program_digest().as_str().to_owned()), version)
 }
 
-/// Longest name of a file or folder that common file systems take.
-const MAX_NAME_BYTES: usize = 255;
-
 /// What the preparations of one call share, since a batch prepares many runs: the files that the runs
 /// prepared so far will write.
 #[derive(Default)]
@@ -499,7 +496,7 @@ pub fn plan(
     // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
     let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
     let mine: BTreeSet<_> =
-        written(&parsed, manifest).iter().filter_map(|(_, _, f)| project.place(&here(f)?)).collect();
+        written(&parsed, manifest).iter().filter_map(|(_, o)| project.place(&here(&o.file)?)).collect();
     let mut looked = BTreeSet::new();
     for r in reads(&parsed, manifest).into_iter().filter(|r| !elements.shared.contains(&r.file)) {
         let Some(file) = here(&r.file) else { continue };
@@ -520,8 +517,7 @@ pub fn plan(
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { continue };
         let key = CommandRef { id: command.clone(), major: *major };
         let Some(def) = manifest.commands.get(&key) else { continue };
-        for (name, a) in args.iter().filter(|(name, _)| writes_file(def, name)) {
-            let Arg::Literal(CValue::Str(file)) = a else { continue };
+        for Output { param: name, file, .. } in outputs(def, args) {
             if !twice.insert(file.clone()) {
                 let what = format!("output_unusable: {file}: two steps write it ({name} of step {})", step.step_id);
                 return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
@@ -534,18 +530,18 @@ pub fn plan(
         place.unwrap_or_else(|| file.to_owned()).to_lowercase()
     };
     let mut files = BTreeSet::new();
-    for (command, param, file) in written(&parsed, manifest) {
+    for (command, Output { judged, file, longest, .. }) in written(&parsed, manifest) {
         let Some(file) = resolve(&file, &run_id.to_string(), request.serial.as_deref()) else { continue };
-        let long = file.split('/').any(|name| name.len() > MAX_NAME_BYTES);
+        let long = file.split('/').any(|name| name.len() > longest);
         let usable = if long {
-            Err("a name has more than 255 bytes".into())
+            Err(format!("a name has more than {longest} bytes"))
         } else if known.files.borrow().contains(&place(&file)) {
             Err("an earlier run of the batch writes it, or one that differs only in capitals".into())
         } else {
             Ok(())
         };
         let def = manifest.commands.get(&command).ok_or_else(|| invariant("the command is gone"))?;
-        usable.and_then(|()| project.check_output(principal, def, &param, &file)).map_err(|why| {
+        usable.and_then(|()| project.check_output(principal, def, &judged, &file)).map_err(|why| {
             let what = Detail::new(&format!("output_unusable: {file}: {why}"));
             BusError::Precondition(PreconditionReason::False, what)
         })?;

@@ -211,6 +211,8 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
     match (c.class, domain) {
         (SideEffect::W1 | SideEffect::W2, "program" | "script") => Some("program_command"),
         (SideEffect::W1 | SideEffect::W2, "journal") => Some("branch_command"),
+        // An answer to somebody who asked, on another part.
+        (SideEffect::W1 | SideEffect::W2, "request") => Some("request_command"),
         // A run has its own stage. Steps on both sides of a switch are `several_stages`.
         (SideEffect::W1 | SideEffect::W2, _) if STAGE_COMMANDS.contains(&c.command.as_str()) => Some("stage_command"),
         (SideEffect::W1 | SideEffect::W2, _) if VIEW_ONLY.contains(&c.command.as_str()) => Some("view_command"),
@@ -221,6 +223,34 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
         (SideEffect::W1 | SideEffect::W2, _) => None,
         _ => Some("class"),
     }
+}
+
+/// The arguments of `c` with the version of the report template that it took if it was given none, since the
+/// latest one may be another by the time the program runs. `None` for every other command.
+fn with_version(c: &RecordedCommand) -> Option<BTreeMap<String, CValue>> {
+    fn taken(v: &CValue) -> Option<String> {
+        match v {
+            CValue::Obj(o) => match o.get("template") {
+                Some(CValue::Obj(template)) => match template.get("version") {
+                    Some(CValue::Num(n)) => Some(n.to_string()),
+                    Some(CValue::Str(s)) => Some(s.clone()),
+                    _ => None,
+                },
+                _ => o.values().find_map(taken),
+            },
+            CValue::Arr(items) => items.iter().find_map(taken),
+            _ => None,
+        }
+    }
+    let CValue::Obj(args) = &c.args else { return None };
+    let open = matches!(args.get("version"), None | Some(CValue::Null));
+    if !open || c.command != "report.apply_template" {
+        return None;
+    }
+    let version = c.events.iter().find_map(taken)?;
+    let mut args = args.clone();
+    args.insert("version".to_owned(), CValue::Str(version));
+    Some(args)
 }
 
 /// The ID of the step converted from `entry` (module docs).
@@ -284,6 +314,7 @@ pub(crate) fn convert_if(
         identities(&c.args, &mut given);
         let mut shown = BTreeSet::new();
         c.events.iter().for_each(|e| identities(e, &mut shown));
+        let versioned = with_version(c);
         let step = match (inside, reason) {
             (true, None) => {
                 let key = CommandRef { id: c.command.clone(), major: c.major };
@@ -296,6 +327,7 @@ pub(crate) fn convert_if(
                 }
                 let own = Some(&stage.now);
                 let CValue::Obj(args) = &c.args else { return Err(ConvError::BadEntry(c.entry)) };
+                let args = versioned.as_ref().unwrap_or(args);
                 let (mut named, mut fixed) = (BTreeSet::new(), BTreeSet::new());
                 let elements_of = naming(def, args, own);
                 identities(&elements_of, &mut named);

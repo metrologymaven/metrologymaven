@@ -120,7 +120,7 @@ fn drafts() -> [Draft; 4] {
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
             params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the first command to take, by its hash."},"title":{"type":"string","minLength":1,"maxLength":256,"description":"The title of the new program."},"to":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$","description":"The journal entry of the last command to take, by its hash."},SHARED"#,
             required: r#""from","to""#,
-            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command"]}}}}"#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command","request_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,

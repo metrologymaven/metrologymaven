@@ -748,6 +748,13 @@ fn output_rows(result: &V) -> V {
     V::Arr(Vec::new())
 }
 
+/// The elements that a scan event made.
+pub(crate) fn outputs(body: &V) -> Vec<Uuid> {
+    let rows = member(body, "project_outputs").filter(|_| string(body, "domain").ok() == Some(DOMAIN));
+    let Some(V::Arr(rows)) = rows else { return Vec::new() };
+    rows.iter().filter_map(|o| id(o, "element").ok()).collect()
+}
+
 /// The results of a scan event and the alignment or frame of the project they were evaluated in.
 pub(crate) fn evaluated_in(body: &V) -> Vec<(Uuid, Uuid)> {
     if string(body, "domain").ok() != Some(DOMAIN) {

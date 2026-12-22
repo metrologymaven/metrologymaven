@@ -307,7 +307,7 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
     each_step(program, &mut |step| {
         let StepKind::Invoke { command, major, args, .. } = &step.kind else { return };
         let Some(def) = manifest.commands.get(&CommandRef { id: command.clone(), major: *major }) else { return };
-        for (name, arg) in args.iter().filter(|(n, _)| output::writes_file(def, n)) {
+        for (name, arg) in args.iter().filter(|(n, _)| output::names_output(def, n)) {
             if let Arg::Literal(CValue::Str(file)) = arg {
                 if !output::has_placeholder(file) {
                     outputs.push((step.step_id, name.clone(), output::per_run(file)));
@@ -334,10 +334,16 @@ pub fn lift(program: &Program, manifest: &Manifest, replay: &dyn LiftReplay) -> 
     each_step_mut(&mut out, &mut |step| {
         let id = step.step_id;
         if let StepKind::Invoke { args, .. } = &mut step.kind {
-            for (name, arg) in args {
+            let mut new_name = false;
+            for (name, arg) in args.iter_mut() {
                 if let Some(file) = renamed.get(&(id, name.as_str())) {
                     *arg = Arg::Literal(s(file));
+                    new_name = true;
                 }
+            }
+            // A file with a name of its own in every run replaces none, and a run may not allow that.
+            if let Some(overwrite) = args.get_mut("overwrite").filter(|_| new_name) {
+                *overwrite = Arg::Literal(CValue::Bool(false));
             }
         }
     });
