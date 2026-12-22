@@ -227,11 +227,18 @@ impl ModelBindings {
         self.adopted.get(digest).map(String::as_str)
     }
 
-    /// Whether results under the model with this digest can be released: it is stored, and a person
+    /// Whether a person answers for the model with this digest, which a release needs: it is stored, and a person
     /// made it or adopted exactly this digest (REQ-UNC.MODEL.BIND-003).
     pub fn releasable(&self, models: &ModelStore, digest: &Digest) -> bool {
         let made_by = |kind| kind == AuthorKind::Human || self.adopted.contains_key(digest);
         models.by_digest(digest).is_some_and(|m| made_by(m.author_kind))
+    }
+
+    /// Whether results of `characteristic` under its binding can be released: a person answers for the
+    /// model ([`ModelBindings::releasable`]) and also chose the binding. A person's model can still be
+    /// connected wrongly by the map of an agent, so a release has to ask this and not only for the model.
+    pub fn binding_releasable(&self, models: &ModelStore, characteristic: &str) -> bool {
+        self.get(characteristic).is_some_and(|b| !b.is_proposal() && self.releasable(models, &b.model.digest))
     }
 
     /// Takes over a committed event, whole or not at all. `models` are those stored before it; the
@@ -309,7 +316,8 @@ pub(super) fn mixes(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&St
 }
 
 /// An input that would get the value of the same characteristic as another one. They would count as two
-/// measurements, and are one (D-089).
+/// measurements, and are one (D-089). Restoring does not check it, so that a project with an earlier binding
+/// stays readable; whoever evaluates a binding has to.
 pub(super) fn used_twice(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> Option<String> {
     let mut seen = BTreeSet::new();
     let source = |path: &Path| match path {

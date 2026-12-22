@@ -80,7 +80,7 @@ impl Results for Project {
             "X-1" => None,
             _ => return Err(ResultsError::CharNotFound),
         };
-        Ok(Characteristic { id: id.to_owned(), quantity, dialect: None, results: vec![] })
+        Ok(Characteristic { id: id.to_owned(), quantity, dialect: None, results: vec![], part_unclear: false })
     }
     fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
         Err(ResultsError::ResultNotFound)
@@ -235,6 +235,20 @@ fn ac1_a_model_is_bound_with_its_digest_in_one_event() {
     );
 }
 
+/// A person's model that a script connected is not released: the map may be wrong.
+#[test]
+fn a_release_needs_a_person_for_the_model_and_for_the_map() {
+    let mut w = World::new();
+    let params = bind("1.0.0", "\"DIM-1\"", "value");
+    w.on(PrincipalKind::Script, "main", BIND_MODEL, &params).unwrap();
+    let digest = model("1.0.0", false).digest();
+    assert!(w.bindings.releasable(&w.models, &digest));
+    assert!(!w.bindings.binding_releasable(&w.models, "DIM-1"));
+    w.person(BIND_MODEL, &bind("1.0.0", "\"DIM-1\"", "DIM-1.value")).unwrap();
+    assert!(w.bindings.binding_releasable(&w.models, "DIM-1"));
+    assert!(!w.bindings.binding_releasable(&w.models, "C-2"));
+}
+
 #[test]
 fn ac2_what_does_not_fit_commits_nothing() {
     let mut w = World::new();
@@ -244,7 +258,7 @@ fn ac2_what_does_not_fit_commits_nothing() {
         good.replacen(from, to, 1)
     };
     for (params, code, says) in [
-        (one(",\"thermal_strain:model\"", ""), "input_unmapped", "thermal_strain"),
+        (one(",\"thermal_strain:model\"", ""), "input_unmapped", "--map thermal_strain:model"),
         (one("tilt:model", "tilt:model\",\"wind:model"), "input_unknown", "wind"),
         (one("tilt:model", "tilt:model\",\"tilt:value"), "bad_params", "twice"),
         (one("tilt:model", "tilt:4 um"), "bad_params", ""),
@@ -454,7 +468,13 @@ fn an_input_never_comes_from_another_plan() {
         fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
             // As a host does: the answer has the plan, whatever the call said.
             let id = if id.contains('/') { id.to_owned() } else { format!("{B}/{id}") };
-            Ok(Characteristic { id, quantity: Some(Quantity::Length), dialect: None, results: vec![] })
+            Ok(Characteristic {
+                id,
+                quantity: Some(Quantity::Length),
+                dialect: None,
+                results: vec![],
+                part_unclear: false,
+            })
         }
         fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
             Err(ResultsError::ResultNotFound)

@@ -2,10 +2,10 @@
 //! language; numbers are the stored ones, as the shortest decimal that reads back as the same
 //! binary64.
 
-use super::UecError;
+use super::{InForce, UecError};
 use crate::results::shortest;
 use fid_canon::CValue;
-use fid_kunc::{EvidenceClass, Uec0Reason, UncertaintyStatement};
+use fid_kunc::{EvidenceClass, Uec0Reason};
 use fid_registry::FidSchema;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -54,6 +54,8 @@ pub struct MethodFacts {
     pub u: Option<String>,
     #[fid(description = "Coverage factor of U.")]
     pub k: Option<String>,
+    #[fid(description = "True when the declaration gave no k and 2 was taken.")]
+    pub k_assumed: bool,
     #[fid(description = NUMBER)]
     pub u_std: Option<String>,
     #[fid(
@@ -105,6 +107,7 @@ impl MethodFacts {
     fn to_value(&self) -> CValue {
         let mut o = BTreeMap::from([
             ("claimed".to_owned(), CValue::Bool(self.claimed)),
+            ("k_assumed".to_owned(), CValue::Bool(self.k_assumed)),
             ("method".to_owned(), text(&self.method)),
             ("model".to_owned(), text(&self.model)),
             ("proposal".to_owned(), CValue::Bool(self.proposal)),
@@ -150,12 +153,12 @@ impl Explanation {
     }
 }
 
-/// The commands that help against each reason. `uec-fix@1` (REQ-UNC.UEC.EXPL-004) names more:
-/// `unc.list_profile@1` and `unc.propagate_auto@1` are not built yet, and a hint to a command that does
-/// not exist helps nobody.
+/// The commands that help against each reason. `uec-fix@1` (REQ-UNC.UEC.EXPL-004) names more, which do
+/// not help yet: `unc.list_profile@1` and `unc.propagate_auto@1` are not built, and nothing evaluates
+/// what `unc.bind_model@1` binds.
 pub fn fix_commands(reason: Uec0Reason) -> &'static [&'static str] {
     match reason {
-        Uec0Reason::ModelMissing => &["unc.bind_model@1", "unc.declare_uncertainty@1"],
+        Uec0Reason::ModelMissing => &["unc.declare_uncertainty@1"],
         Uec0Reason::UMissing => &["unc.declare_uncertainty@1"],
         Uec0Reason::InstrumentMissing => &["unc.bind_instrument_model@1"],
     }
@@ -171,10 +174,11 @@ fn fixes(reason: Uec0Reason) -> Vec<FixAction> {
 }
 
 /// Explains `statement` of `result` with at most `top` contributors.
-pub(super) fn explain(result: &str, statement: &UncertaintyStatement, top: u32) -> Result<Explanation, UecError> {
+pub(super) fn explain(result: &str, in_force: &InForce, top: u32) -> Result<Explanation, UecError> {
     if !(1..=MAX_TOP).contains(&top) {
         return Err(UecError::TopOutOfRange);
     }
+    let statement = &in_force.statement;
     let class = statement.class();
     let mut out = Explanation {
         result: result.to_owned(),
@@ -209,6 +213,7 @@ pub(super) fn explain(result: &str, statement: &UncertaintyStatement, top: u32) 
         unit: unit.to_owned(),
         u: statement.expanded().map(|e| shortest(e.value)),
         k: statement.expanded().map(|e| shortest(e.k)),
+        k_assumed: in_force.k_assumed,
         u_std: statement.u_std().map(shortest),
         interval: statement.interval().map(|i| vec![shortest(i.low), shortest(i.high), shortest(i.p)]),
         model: format!("{}@{}#{}", model.id, model.semver, model.digest),

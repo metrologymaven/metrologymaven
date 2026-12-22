@@ -91,7 +91,7 @@ struct Project;
 
 fn characteristic(id: &str, quantity: Option<Quantity>, results: &[&str]) -> Characteristic {
     let results = results.iter().map(|r| (*r).to_owned()).collect();
-    Characteristic { id: id.to_owned(), quantity, dialect: None, results }
+    Characteristic { id: id.to_owned(), quantity, dialect: None, results, part_unclear: false }
 }
 
 impl Results for Project {

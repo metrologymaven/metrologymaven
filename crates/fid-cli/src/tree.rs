@@ -469,7 +469,9 @@ fn domain_note(domain: &str) -> Option<&'static str> {
             "    Uncertainty models can be checked and stored only in a version of fid whose calculations\n    \
              have been released together with reviewed reference data. In any other version create-model\n    \
              and validate-model refuse every model with kernel_manifest_unset: the model is not the\n    \
-             cause, and nothing is stored.\n",
+             cause, and nothing is stored. bind-model and adopt-model cannot be used either, because\n    \
+             they need a stored model. Until then, give a known expanded uncertainty with\n    \
+             declare-uncertainty.\n",
         ),
         _ => None,
     }

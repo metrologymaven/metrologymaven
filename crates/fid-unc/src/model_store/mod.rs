@@ -222,7 +222,8 @@ impl fmt::Display for StoreError {
                 f,
                 "{code}: uncertainty models cannot be checked or stored in this version of fid yet, because its \
                  calculations have not been released together with reviewed reference data. Your model is not the \
-                 cause, and nothing was stored."
+                 cause, and nothing was stored. Until then, give a known expanded uncertainty with \
+                 `fid unc declare-uncertainty`."
             ),
             StoreError::KernelUnavailable { code: c } | StoreError::KernelManifestInvalid { code: c } => {
                 write!(f, "{code}: {c}")

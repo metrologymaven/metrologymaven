@@ -117,9 +117,11 @@ impl fmt::Display for BindError {
             | BindError::PolicyRefused { reason: x }
             | BindError::BadEvent(x)
             | BindError::Internal(x) => write!(f, "{code}: {x}"),
+            BindError::InputUnmapped { input } => {
+                write!(f, "{code}: {input}; to keep what the model says of it, add --map {input}:model")
+            }
             BindError::ModelNotValid(x)
             | BindError::Journal(x)
-            | BindError::InputUnmapped { input: x }
             | BindError::InputUnknown { input: x }
             | BindError::ValueUsedTwice { input: x }
             | BindError::QuantityMismatch { node: x }

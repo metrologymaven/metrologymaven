@@ -353,7 +353,12 @@ fn ac6_production_kernel_refuses_create_and_validate() {
         assert!(w.store.is_empty() && w.journal.entries.is_empty() && w.blobs.0.borrow().is_empty());
     }
     let msg = StoreError::KernelManifestUnset.to_string();
-    for part in ["cannot be checked or stored in this version", "Your model is not the cause", "nothing was stored"] {
+    for part in [
+        "cannot be checked or stored in this version",
+        "Your model is not the cause",
+        "nothing was stored",
+        "fid unc declare-uncertainty",
+    ] {
         assert!(msg.contains(part), "{msg}");
     }
     // The toy digests are what the reference script computed.
