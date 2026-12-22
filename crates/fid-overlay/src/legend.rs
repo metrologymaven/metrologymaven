@@ -36,6 +36,8 @@ pub enum Error {
     Palette,
     Font,
     Ids,
+    /// The picture is too small for what it has to say.
+    Room,
 }
 
 /// One band, highest first.
@@ -71,8 +73,10 @@ pub struct Facts {
     pub total: u64,
     /// ...so many are outside the tolerance limits. `None` when no limits are known.
     pub outside: Option<u64>,
-    /// ...and so many beyond the first or last edge of the scale.
+    /// ...so many beyond the first or last edge of the scale...
     pub beyond: u64,
+    /// ...and so many have no value.
+    pub no_data: u64,
     /// Metres. `None` when no sample has a value.
     pub largest: Option<f64>,
     /// Whether triangles stand for samples.
@@ -87,36 +91,63 @@ impl Facts {
             total: samples.len() as u64,
             outside,
             beyond: count(Class::Beyond),
+            no_data: count(Class::NoData),
             largest: values.max_by(f64::total_cmp),
             surface,
         }
     }
-    /// The lines that every picture with a map has. The largest distance is a text of the kernel's
-    /// formatter in the display unit.
-    pub fn lines(&self, unit: LengthUnit) -> Result<Vec<String>, Error> {
+    /// The counts and the largest distance, a text of the kernel's formatter in the display unit.
+    fn counts(&self, unit: LengthUnit, no_data: bool) -> Result<Vec<String>, Error> {
         let of = |n: u64| format!("{} of {} points", grouped(n), grouped(self.total));
-        let mut out = match self.outside {
-            Some(n) => vec![format!("{} outside the limits", of(n))],
-            None => vec!["No tolerance given".to_owned(), format!("{} beyond the scale", of(self.beyond))],
+        let mut out = vec![match self.outside {
+            Some(n) => format!("{} outside the limits", of(n)),
+            None => format!("{} beyond the scale", of(self.beyond)),
+        }];
+        if no_data && self.no_data > 0 {
+            out.push(format!("{} without data", of(self.no_data)));
+        }
+        // A tenth of a micrometre or finer in every unit, so a deviation never reads as zero.
+        let (unit, decimals) = match unit {
+            LengthUnit::M => (Unit::M, 7),
+            LengthUnit::Um => (Unit::Um, 1),
+            LengthUnit::In => (Unit::In, 6),
+            // The formatter has no centimetres or feet; the line says which unit it uses.
+            _ => (Unit::Mm, 4),
         };
-        if let Some(metres) = self.largest {
-            let unit = match unit {
-                LengthUnit::M => Unit::M,
-                LengthUnit::Um => Unit::Um,
-                LengthUnit::In => Unit::In,
-                // The formatter has no centimetres or feet; the line says which unit it uses.
-                _ => Unit::Mm,
-            };
-            let spec =
-                FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision: Precision::Decimals(4), limits: None };
-            let text = format(metres, &spec).map_err(|_| Error::Unit)?.value;
-            out.push(format!("Largest deviation {text} {}", unit.symbol()));
-        }
-        if self.surface {
-            out.push("A triangle shows its worst corner".to_owned());
-        }
+        out.push(match self.largest {
+            Some(metres) => {
+                let precision = Precision::Decimals(decimals);
+                let spec = FormatSpec { formatter: FormatterId::LENGTH_V1, unit, precision, limits: None };
+                let text = format(metres, &spec).map_err(|_| Error::Unit)?.value;
+                format!("Largest deviation {text} {}", unit.symbol())
+            }
+            None => "No point has a value".to_owned(),
+        });
         Ok(out)
     }
+    /// The lines of a picture that has a legend, whose key counts the points without data.
+    pub fn lines(&self, unit: LengthUnit) -> Result<Vec<String>, Error> {
+        Ok(framed(self.outside.is_none(), self.surface, self.counts(unit, false)?))
+    }
+}
+/// What holds for all of the map, around the counts.
+fn framed(no_limits: bool, surface: bool, counts: Vec<String>) -> Vec<String> {
+    let before = no_limits.then(|| "No tolerance given".to_owned());
+    let after = surface.then(|| "A triangle shows its worst corner".to_owned());
+    before.into_iter().chain(counts).chain(after).collect()
+}
+/// The lines of a picture without a legend that shows the maps of these elements. Each has its unit, and a
+/// name that is written when there are several.
+pub fn fact_lines(all: &[(String, Facts, LengthUnit)]) -> Result<Vec<String>, Error> {
+    let mut counts = Vec::new();
+    for (name, facts, unit) in all {
+        if all.len() > 1 {
+            counts.push(format!("Element {name}:"));
+        }
+        counts.extend(facts.counts(*unit, true)?);
+    }
+    let any = |f: fn(&Facts) -> bool| all.iter().any(|(_, facts, _)| f(facts));
+    Ok(framed(any(|f| f.outside.is_none()), any(|f| f.surface), counts))
 }
 
 /// The renderer takes linear light and encodes it back to the same sRGB code.
@@ -208,11 +239,6 @@ impl Legend {
         })
     }
 
-    /// The facts as lines of text.
-    pub fn lines(&self) -> Result<Vec<String>, Error> {
-        self.facts.lines(self.unit)
-    }
-
     pub fn to_value(&self) -> V {
         let text = |s: &str| V::Str(s.to_owned());
         let opt = |s: &Option<String>| s.as_ref().map_or(V::Null, |s| text(s));
@@ -234,6 +260,7 @@ impl Legend {
             ("total".into(), V::Str(self.facts.total.to_string())),
             ("outside_limits".into(), self.facts.outside.map_or(V::Null, |n| V::Str(n.to_string()))),
             ("beyond_scale".into(), V::Str(self.facts.beyond.to_string())),
+            ("no_data".into(), V::Str(self.facts.no_data.to_string())),
             ("largest_m".into(), number(self.facts.largest)),
             ("triangles_show_worst_corner".into(), V::Bool(self.facts.surface)),
         ]));
@@ -376,14 +403,40 @@ fn grouped(n: u64) -> String {
     out
 }
 
+/// Least text height in pixels. The small lines are 0.78 of it.
+const LEAST: f64 = 9.;
+/// Least height of any text in rendered pixels. With less, the thin strokes of a letter fall between the
+/// samples, and a plus can lose a bar and read as a minus.
+const LEAST_RENDERED: f64 = 20.;
+const SMALL: f64 = 0.78;
+
 /// Text height that keeps the legend readable when the picture is shown at half its width.
 pub fn text_px(view: &ViewState) -> f64 {
     let v = view.viewport;
-    (f64::from(v.height_px) / 34.).min(f64::from(v.width_px) / 52.)
+    (f64::from(v.height_px) / 34.).min(f64::from(v.width_px) / 52.).max(LEAST)
 }
-/// Pixels from the left edge that the legend and its margin take.
+/// Pixels from the left edge that the legend or the notes and their margin take.
 pub fn reserved_px(view: &ViewState) -> f64 {
     text_px(view) * (WIDTH + MARGIN)
+}
+/// How many times larger a picture has to be rendered, so that its smallest text of `px` is all there.
+pub fn supersample(px: f64) -> u32 {
+    (LEAST_RENDERED / px.max(1.)).ceil().max(1.) as u32
+}
+/// The text height at which something fits: `height` of a text height. An error when that is too small.
+fn fitted(view: &ViewState, height: impl Fn(f64) -> Result<f64, Error>) -> Result<f64, Error> {
+    let (width_px, height_px) = (f64::from(view.viewport.width_px), f64::from(view.viewport.height_px));
+    let mut size = text_px(view);
+    let (needs, room) = (height(size)?, height_px * 0.96);
+    if needs > room {
+        // Lines break at the same words at any size, so one step is enough.
+        size *= room / needs;
+    }
+    let wide = size * (WIDTH + MARGIN);
+    if size < LEAST * 0.999 || wide > width_px * 0.6 {
+        return Err(Error::Room);
+    }
+    Ok(size)
 }
 
 /// The notes as lines that fit into a panel of `width`: broken between words, never cut.
@@ -408,98 +461,142 @@ fn inner_width(size: f64) -> f64 {
     size * (WIDTH - 1.8)
 }
 
-/// Notes and facts at the lower left: for a picture that has a map but no legend.
-pub fn draw_notes(
-    notes: &[String],
-    facts: &[String],
-    pen: &Pen,
-    view: &ViewState,
-    entity: Uuid,
-    ids: &mut IdTable,
-) -> Result<Mesh, Error> {
-    let size = text_px(view);
-    let notes = lines(notes, pen, size, inner_width(size))?;
-    let facts = lines(facts, pen, size * 0.9, inner_width(size))?;
-    let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-    let height = size * (NOTE_STEP * (notes.len() + facts.len()) as f64 + 1.);
-    let (left, top) = (size * MARGIN, f64::from(view.viewport.height_px) - height - size * MARGIN);
-    panel.rect([left, top, size * WIDTH, height], linear(PANEL));
-    panel.raise();
-    let all = notes.iter().map(|l| (l, size, NOTE_LOOK)).chain(facts.iter().map(|l| (l, size * 0.9, PLAIN)));
-    for (i, (line, high, look)) in all.enumerate() {
-        pen.write(&mut panel, line, [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)], high, look)?;
+/// Notes and facts of a picture that has a map but no legend, laid out for its size.
+pub struct NotePanel {
+    size: f64,
+    lines: Vec<(String, f64, Look)>,
+}
+impl NotePanel {
+    pub fn new(notes: &[String], facts: &[String], pen: &Pen, view: &ViewState) -> Result<Self, Error> {
+        let laid = |size: f64| -> Result<Vec<_>, Error> {
+            let notes = lines(notes, pen, size, inner_width(size))?.into_iter().map(|l| (l, size, NOTE_LOOK));
+            let facts = lines(facts, pen, size * 0.9, inner_width(size))?.into_iter().map(|l| (l, size * 0.9, PLAIN));
+            Ok(notes.chain(facts).collect())
+        };
+        let size = fitted(view, |size| Ok(size * (NOTE_STEP * laid(size)?.len() as f64 + 1. + 2. * MARGIN)))?;
+        Ok(Self { size, lines: laid(size)? })
     }
-    Ok(panel.into_mesh())
+    /// Height of the smallest text in pixels.
+    pub fn smallest_px(&self) -> f64 {
+        self.size * 0.9
+    }
+    /// At the lower left.
+    pub fn draw(&self, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
+        let size = self.size;
+        let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
+        let height = size * (NOTE_STEP * self.lines.len() as f64 + 1.);
+        let (left, top) = (size * MARGIN, f64::from(view.viewport.height_px) - height - size * MARGIN);
+        panel.rect([left, top, size * WIDTH, height], linear(PANEL));
+        panel.raise();
+        for (i, (line, high, look)) in self.lines.iter().enumerate() {
+            let at = [left + size * 0.9, top + size * (NOTE_STEP * (i + 1) as f64)];
+            pen.write(&mut panel, line, at, *high, *look)?;
+        }
+        Ok(panel.into_mesh())
+    }
 }
 
-/// A panel at the left edge, centred in height: title, notes, one row per band, points without data, the
-/// facts, and the digest of the content. Everything becomes smaller when it would not fit.
-pub fn draw(legend: &Legend, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
-    let facts = legend.lines()?;
-    let laid = |size: f64| -> Result<_, Error> {
-        let notes = lines(&legend.notes, pen, size, inner_width(size))?;
-        let facts = lines(&facts, pen, size * 0.9, inner_width(size))?;
-        let rows = size * 1.75 * (legend.rows.len() + 1) as f64;
-        let height = size * (5.2 + NOTE_STEP * (notes.len() + facts.len()) as f64) + rows + size * 0.78 * 3.2;
-        Ok((notes, facts, height))
-    };
-    let mut size = text_px(view);
-    let room = f64::from(view.viewport.height_px) * 0.96;
-    let (mut notes, mut facts, mut height) = laid(size)?;
-    if height > room {
-        // Lines break at the same words at any size, so one step is enough.
-        size *= room / height;
-        (notes, facts, height) = laid(size)?;
-    }
-    let step = size * 1.75;
-    let small = size * 0.78;
-    let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
-    let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
-    let right = left + size * (WIDTH - 0.9);
-    panel.rect([left, top, size * WIDTH, height], linear(PANEL));
-    panel.raise();
-    let inner = left + size * 0.9;
-    let mut y = top + size * 1.8;
-    let title = format!("Deviation ({})", legend.unit.symbol());
-    pen.write(&mut panel, &title, [inner, y], size * 1.2, Look { strong: true, ..PLAIN })?;
-    for line in &notes {
-        y += size * NOTE_STEP;
-        pen.write(&mut panel, line, [inner, y], size, NOTE_LOOK)?;
-    }
-    y += size * 1.8;
-    let quiet = Look { colour: QUIET, ..PLAIN };
-    pen.write(&mut panel, "Band", [inner, y], small, quiet)?;
-    pen.write(&mut panel, "Scan points", [right, y], small, Look { right: true, ..quiet })?;
-    y += size * 0.7;
-    let count = Look { right: true, ..PLAIN };
-    for row in &legend.rows {
-        panel.rect([inner, y, size * 1.7, step], linear(row.colour));
-        let base = y + step / 2. + size * 0.35;
-        // A band holds its upper edge and not its lower one.
-        let label = match (&row.lower, &row.upper) {
+impl Row {
+    /// A band holds its upper edge and not its lower one.
+    fn label(&self) -> String {
+        match (&self.lower, &self.upper) {
             (Some(a), Some(b)) => format!("{a} to {b}"),
             (Some(a), None) => format!("above {a}"),
             (None, Some(b)) => format!("up to {b}"),
             (None, None) => "all".to_owned(),
+        }
+    }
+}
+
+/// A legend laid out for the size of a picture: title, notes, one row per band, points without data, the
+/// facts, and the digest of the content. Everything becomes smaller when it would not fit.
+pub struct Layout<'a> {
+    legend: &'a Legend,
+    size: f64,
+    /// Text height of the bands.
+    label: f64,
+    height: f64,
+    notes: Vec<String>,
+    facts: Vec<String>,
+}
+impl<'a> Layout<'a> {
+    pub fn new(legend: &'a Legend, pen: &Pen, view: &ViewState) -> Result<Self, Error> {
+        let all = legend.facts.lines(legend.unit)?;
+        let laid = |size: f64| -> Result<_, Error> {
+            let notes = lines(&legend.notes, pen, size, inner_width(size))?;
+            let facts = lines(&all, pen, size * 0.9, inner_width(size))?;
+            let rows = size * 1.75 * (legend.rows.len() + 1) as f64;
+            let height = size * (5.2 + NOTE_STEP * (notes.len() + facts.len()) as f64) + rows + size * SMALL * 3.2;
+            Ok((notes, facts, height))
         };
-        pen.write(&mut panel, &label, [inner + size * 2.4, base], size, PLAIN)?;
-        pen.write(&mut panel, &grouped(row.count), [right, base], size, count)?;
-        y += step;
+        let size = fitted(view, |size| Ok(laid(size)?.2))?;
+        let (notes, facts, height) = laid(size)?;
+        // Long edges are written smaller, all of them alike, so that none runs into its count.
+        let mut widest = 0f64;
+        for row in &legend.rows {
+            let count = pen.width(&grouped(row.count), 1., false)?;
+            widest = widest.max(pen.width(&row.label(), 1., false)? + count);
+        }
+        let label = size.min(size * (WIDTH - 1.8 - 2.4 - 0.6) / widest.max(1.));
+        if label < LEAST * SMALL * 0.999 {
+            return Err(Error::Room);
+        }
+        Ok(Self { legend, size, label, height, notes, facts })
     }
-    y += size * 0.4;
-    // The chequer of the part, drawn in the same way.
-    panel.painted([inner, y + step * 0.15, size * 1.7, step * 0.7], linear(NO_DATA_COLOURS[0]), Paint::NoData);
-    let base = y + step / 2. + size * 0.35;
-    pen.write(&mut panel, "no data", [inner + size * 2.4, base], size, PLAIN)?;
-    pen.write(&mut panel, &grouped(legend.no_data), [right, base], size, count)?;
-    y += step + size * 0.3;
-    for line in &facts {
-        y += size * NOTE_STEP;
-        pen.write(&mut panel, line, [inner, y], size * 0.9, PLAIN)?;
+    /// Height of the text of the bands in pixels.
+    pub fn band_px(&self) -> f64 {
+        self.label
     }
-    y += small * 2.;
-    let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
-    let made = format!("{} content {}", legend.palette, short(legend.content));
-    pen.write(&mut panel, &made, [inner, y], small, quiet)?;
-    Ok(panel.into_mesh())
+    /// Height of the smallest text in pixels.
+    pub fn smallest_px(&self) -> f64 {
+        (self.size * SMALL).min(self.label)
+    }
+    /// At the left edge, centred in height.
+    pub fn draw(&self, pen: &Pen, view: &ViewState, entity: Uuid, ids: &mut IdTable) -> Result<Mesh, Error> {
+        let Self { legend, size, label, height, .. } = *self;
+        let step = size * 1.75;
+        let small = size * SMALL;
+        let mut panel = Panel::new(entity, view, ids).map_err(|_| Error::Ids)?;
+        let (left, top) = (size * MARGIN, (f64::from(view.viewport.height_px) - height).max(0.) / 2.);
+        let right = left + size * (WIDTH - 0.9);
+        panel.rect([left, top, size * WIDTH, height], linear(PANEL));
+        panel.raise();
+        let inner = left + size * 0.9;
+        let mut y = top + size * 1.8;
+        let title = format!("Deviation ({})", legend.unit.symbol());
+        pen.write(&mut panel, &title, [inner, y], size * 1.2, Look { strong: true, ..PLAIN })?;
+        for line in &self.notes {
+            y += size * NOTE_STEP;
+            pen.write(&mut panel, line, [inner, y], size, NOTE_LOOK)?;
+        }
+        y += size * 1.8;
+        let quiet = Look { colour: QUIET, ..PLAIN };
+        pen.write(&mut panel, "Band", [inner, y], small, quiet)?;
+        pen.write(&mut panel, "Scan points", [right, y], small, Look { right: true, ..quiet })?;
+        y += size * 0.7;
+        let count = Look { right: true, ..PLAIN };
+        for row in &legend.rows {
+            panel.rect([inner, y, size * 1.7, step], linear(row.colour));
+            let base = y + step / 2. + label * 0.35;
+            pen.write(&mut panel, &row.label(), [inner + size * 2.4, base], label, PLAIN)?;
+            pen.write(&mut panel, &grouped(row.count), [right, base], label, count)?;
+            y += step;
+        }
+        y += size * 0.4;
+        // The chequer of the part, drawn in the same way.
+        panel.painted([inner, y + step * 0.15, size * 1.7, step * 0.7], linear(NO_DATA_COLOURS[0]), Paint::NoData);
+        let base = y + step / 2. + label * 0.35;
+        pen.write(&mut panel, "no data", [inner + size * 2.4, base], label, PLAIN)?;
+        pen.write(&mut panel, &grouped(legend.no_data), [right, base], label, count)?;
+        y += step + size * 0.3;
+        for line in &self.facts {
+            y += size * NOTE_STEP;
+            pen.write(&mut panel, line, [inner, y], size * 0.9, PLAIN)?;
+        }
+        y += small * 2.;
+        let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
+        let made = format!("{} content {}", legend.palette, short(legend.content));
+        pen.write(&mut panel, &made, [inner, y], small, quiet)?;
+        Ok(panel.into_mesh())
+    }
 }

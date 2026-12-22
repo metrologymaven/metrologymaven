@@ -37,7 +37,6 @@ use fid_capture_video::{
     pipe::{Finished, FrameMeta, SegmentWriter, Source, FORMAT as SEGMENT_FORMAT},
 };
 use fid_geo_cmd::scan_def::{obj, text};
-use fid_geo_frame::LengthUnit;
 use fid_geo_frame::Transform;
 use fid_geo_ooc::ChunkStore;
 use fid_overlay::{
@@ -45,7 +44,7 @@ use fid_overlay::{
         shade::{shade_field, Limits, Shade, MAP_BACKGROUND},
         spec::{self, Catalogue, Mode, Resolution},
     },
-    legend::{self, Facts, Legend, Pen},
+    legend::{self, Facts, Legend, NotePanel, Pen},
 };
 use fid_pick::Target;
 use fid_project::{uuid_v7, Uuid};
@@ -119,6 +118,9 @@ impl From<ShotError> for Refusal {
 }
 impl From<legend::Error> for Refusal {
     fn from(e: legend::Error) -> Self {
+        if e == legend::Error::Room {
+            return Self(bad("the picture is too small for the legend and what it has to say; make it larger"));
+        }
         Self(bad(&format!("legend: {e:?}")))
     }
 }
@@ -220,14 +222,25 @@ impl Subject {
         }
     }
 
+    /// How many times larger than `size` this has to be rendered, so that no stroke of its text is lost.
+    fn supersample(&self, view: &ViewState) -> Result<u32, Refusal> {
+        let px = match (&self.legend, &self.notes) {
+            (Some((legend, pen)), _) => legend::Layout::new(legend, pen, view)?.smallest_px(),
+            (None, Some(Notes { said, facts, pen })) => NotePanel::new(said, facts, pen, view)?.smallest_px(),
+            _ => return Ok(1),
+        };
+        Ok(legend::supersample(px))
+    }
+
     /// Adds the legend or the notes as this view shows them, on top of everything drawn so far.
     fn draw_legend(&mut self, view: &ViewState) -> Result<(), Refusal> {
         if let Some((legend, pen)) = &self.legend {
-            let mesh = legend::draw(legend, pen, view, LEGEND_ID, &mut self.ids)?;
+            let mesh = legend::Layout::new(legend, pen, view)?.draw(pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
         if let Some(Notes { said, facts, pen }) = &self.notes {
-            let mesh = legend::draw_notes(said, facts, pen, view, LEGEND_ID, &mut self.ids)?;
+            let panel = NotePanel::new(said, facts, pen, view)?;
+            let mesh = panel.draw(pen, view, LEGEND_ID, &mut self.ids)?;
             self.scene.meshes.push(mesh);
         }
         Ok(())
@@ -289,7 +302,11 @@ fn field_subject(
         about.insert("legend_digest".into(), text(legend.digest()?.as_str()));
         Some((legend, Pen::new()?))
     } else {
-        notes = Some(Notes { said: placed.notes, facts: legend.lines()?, pen: Pen::new()? });
+        notes = Some(Notes {
+            said: placed.notes,
+            facts: legend::fact_lines(&[(String::new(), legend.facts, input.display_unit)])?,
+            pen: Pen::new()?,
+        });
         None
     };
     Ok(Subject { scene, ids, colormap: Some(map.digest()), legend, notes, about, mapped: true })
@@ -396,10 +413,14 @@ impl Shared {
             let mut facts = Vec::new();
             for (id, shades) in colours.iter().filter(shown) {
                 let surface = scene.meshes.iter().any(|m| m.entity == *id);
-                facts.extend(
-                    Facts::of(shades, Limits::default(), surface).lines(LengthUnit::Mm).map_err(Refusal::from)?,
-                );
+                let of = |field: &&Uuid| matches!(snapshot.project.elements.get(field), Some(Element::Field { actual, .. }) if actual == id);
+                // Of several fields of one element the last ID is shown (`views::interactive::colour`).
+                let field = snapshot.color_maps.keys().rfind(of).and_then(|f| snapshot.color_maps.get(f));
+                let unit = field.ok_or_else(|| missing("unknown_color_map"))?.input().display_unit;
+                let name = id.to_string().chars().take(8).collect();
+                facts.push((name, Facts::of(shades, Limits::default(), surface), unit));
             }
+            let facts = legend::fact_lines(&facts).map_err(Refusal::from)?;
             notes = Some(Notes { said, facts, pen: Pen::new().map_err(Refusal::from)? });
         }
         Ok(Subject { scene, ids, colormap: None, legend: None, notes, about, mapped })
@@ -416,8 +437,11 @@ impl Shared {
             view.camera.target_m = [0.; 3];
             view.camera.up = up;
             let sphere = bounds(&subject.scene).ok_or_else(|| missing("nothing to show"))?;
-            let reserved =
-                if subject.legend.is_some() { legend::reserved_px(&view).min(f64::from(size[0]) / 2.) } else { 0. };
+            let reserved = if subject.legend.is_some() || subject.notes.is_some() {
+                legend::reserved_px(&view).min(f64::from(size[0]) / 2.)
+            } else {
+                0.
+            };
             let mut free = view.viewport;
             free.width_px = (f64::from(size[0]) - reserved) as u32;
             let c = &mut view.camera;
@@ -535,6 +559,11 @@ impl Animation {
             }
         };
         format.background = background(args.text("background")?, parts.iter().any(|p| p.mapped))?;
+        for (part, view) in parts.iter().flat_map(|p| cameras.first().map(|v| (p, v))) {
+            format.supersample = format.supersample.max(part.supersample(view)?);
+        }
+        let [w, h] = size.map(|v| v.saturating_mul(format.supersample));
+        anim::check_size(total, w, h).map_err(Refusal::from)?;
         let notes = notes_of(&parts);
         if dry_run {
             return Ok((vec![planned(RENDER_ANIMATION, notes)?], None));

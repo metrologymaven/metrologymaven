@@ -52,6 +52,7 @@ impl Screenshot {
         let store = self.0.views(state)?;
         let view = self.0.view(args.text("view")?.unwrap_or("main"), &store, &subject, size)?;
         format.background = super::background(args.text("background")?, subject.mapped)?;
+        format.supersample = format.supersample.max(subject.supersample(&view)?);
         let notes = super::notes_of([&subject]);
         if dry_run {
             return Ok((vec![super::planned(TAKE_SCREENSHOT, notes)?], None));

@@ -6,7 +6,7 @@ use fid_overlay::{
         shade::{shade_field, Limits, NO_DATA_COLOURS},
         spec::*,
     },
-    legend::{self, Error, Facts, Legend, Pen, Row},
+    legend::{self, fact_lines, Error, Facts, Layout, Legend, NotePanel, Pen, Row},
 };
 use fid_render::{
     headless::{HeadlessError, Options, Renderer},
@@ -102,7 +102,8 @@ fn the_drawn_panel_shows_the_exact_colours_and_stays_inside_the_picture() {
         view.camera.eye_m = [0.3, -0.4, 0.2];
         view.camera.target_m = [0.; 3];
         view.camera.near_m = 0.05;
-        let mesh = legend::draw(&l, &pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap();
+        let mesh =
+            Layout::new(&l, &pen, &view).unwrap().draw(&pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap();
         let frame = gpu.render(&Scene { meshes: vec![mesh], points: vec![] }, &view, size, Options::default()).unwrap();
         let mut seen: BTreeMap<[u8; 3], usize> = BTreeMap::new();
         for p in &frame.rgba {
@@ -144,8 +145,12 @@ fn notes_are_broken_into_lines_and_belong_to_the_content() {
     let size = legend::text_px(&view);
     let room = legend::reserved_px(&view);
     let entity = Uuid::from_u128(9);
-    let full = legend::draw(&l, &pen, &view, entity, &mut IdTable::new()).unwrap();
-    let short = legend::draw_notes(&l.notes, &l.lines().unwrap(), &pen, &view, entity, &mut IdTable::new()).unwrap();
+    let full = Layout::new(&l, &pen, &view).unwrap().draw(&pen, &view, entity, &mut IdTable::new()).unwrap();
+    let short = {
+        let facts = l.facts.lines(l.unit).unwrap();
+        let panel = NotePanel::new(&l.notes, &facts, &pen, &view).unwrap();
+        panel.draw(&pen, &view, entity, &mut IdTable::new()).unwrap()
+    };
     assert!(pen.width(&l.notes[1], size, true).unwrap() > room, "one line would not fit");
     // The picture plane from left to right: no corner lies beyond the room that is kept free.
     let c = &view.camera;
@@ -159,7 +164,8 @@ fn notes_are_broken_into_lines_and_belong_to_the_content() {
         at.fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(x), b.max(x)))
     };
     let l2 = Legend { notes: vec![], ..l.clone() };
-    let without = across(&legend::draw(&l2, &pen, &view, entity, &mut IdTable::new()).unwrap());
+    let without =
+        across(&Layout::new(&l2, &pen, &view).unwrap().draw(&pen, &view, entity, &mut IdTable::new()).unwrap());
     for mesh in [&full, &short] {
         let (a, b) = across(mesh);
         assert!((a - without.0).abs() < 1e-9 && (b - without.1).abs() < 1e-9, "{a} {b} {without:?}");
@@ -191,7 +197,7 @@ fn the_content_digest_covers_all_that_is_shown() {
 fn the_facts_say_what_a_picture_can_hide() {
     let l = legend_of(FIVE, FIVE, FIELD).unwrap();
     assert_eq!(
-        l.lines().unwrap(),
+        l.facts.lines(l.unit).unwrap(),
         [
             "No tolerance given",
             "2 of 1 244 points beyond the scale",
@@ -206,5 +212,80 @@ fn the_facts_say_what_a_picture_can_hide() {
     let lines = facts.lines(spec.input().display_unit).unwrap();
     assert_eq!(lines, ["5 of 1 244 points outside the limits", "Largest deviation 1.0000 mm"]);
     let none = Facts::of(&[], Limits::default(), false).lines(spec.input().display_unit).unwrap();
-    assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale"]);
+    assert_eq!(none, ["No tolerance given", "0 of 0 points beyond the scale", "No point has a value"]);
+    // Without a legend the points without data are counted here, and several elements have their names.
+    let (mm, m) = (spec.input().display_unit, fid_geo_frame::LengthUnit::M);
+    let one = (String::from("0190a3b2"), l.facts.clone(), mm);
+    let two = (String::from("0190a3b3"), Facts { surface: false, largest: Some(0.00004), ..l.facts.clone() }, m);
+    assert_eq!(fact_lines(std::slice::from_ref(&one)).unwrap()[2], "5 of 1 244 points without data");
+    assert_eq!(
+        fact_lines(&[one, two]).unwrap(),
+        [
+            "No tolerance given",
+            "Element 0190a3b2:",
+            "2 of 1 244 points beyond the scale",
+            "5 of 1 244 points without data",
+            "Largest deviation 1.0000 mm",
+            "Element 0190a3b3:",
+            "2 of 1 244 points beyond the scale",
+            "5 of 1 244 points without data",
+            "Largest deviation 0.0000400 m",
+            "A triangle shows its worst corner",
+        ]
+    );
+}
+
+fn screen(width: u32, height: u32) -> fid_view_state::state::ViewState {
+    let mut view = default_view_state(width, height);
+    view.camera.eye_m = [0.3, -0.4, 0.2];
+    view.camera.target_m = [0.; 3];
+    view
+}
+
+/// Whatever the picture says is there in full: it becomes smaller, and when that would be too small to
+/// read the picture is refused.
+#[test]
+fn text_is_never_cut_nor_too_small() {
+    let pen = Pen::new().unwrap();
+    let mut l = legend_of(FIVE, FIVE, FIELD).unwrap();
+    assert!(Layout::new(&l, &pen, &screen(320, 240)).is_ok());
+    assert!(matches!(Layout::new(&l, &pen, &screen(240, 180)), Err(Error::Room)));
+    let many: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
+    let inside = |view: &fid_view_state::state::ViewState, mesh: &fid_view_state::draw::Mesh| {
+        let c = &view.camera;
+        let toward = unit(sub(c.target_m, c.eye_m));
+        let up = unit(cross(unit(cross(toward, c.up)), toward));
+        let fid_view_state::state::Projection::Perspective { fov_y_rad } = c.projection else { panic!() };
+        let edge = (fov_y_rad / 2.).tan();
+        let high = |v: &fid_view_state::draw::Vertex| {
+            let d = sub(v.position, c.eye_m);
+            dot(d, up) / dot(d, toward)
+        };
+        assert!(mesh.vertices.iter().all(|v| high(v).abs() <= edge), "cut at {:?}", view.viewport);
+    };
+    for (w, h) in [(1920, 1080), (960, 540), (1080, 1920)] {
+        let view = screen(w, h);
+        let notes = NotePanel::new(&many[..20], &many[20..28], &pen, &view).unwrap();
+        inside(&view, &notes.draw(&pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap());
+        l.notes = many[..4].to_vec();
+        let legend = Layout::new(&l, &pen, &view).unwrap();
+        inside(&view, &legend.draw(&pen, &view, Uuid::from_u128(9), &mut IdTable::new()).unwrap());
+    }
+    assert!(matches!(NotePanel::new(&many, &many, &pen, &screen(640, 360)), Err(Error::Room)));
+    // Small text is rendered larger and averaged down.
+    assert_eq!([7., 10., 19., 20., 40.].map(legend::supersample), [3, 2, 2, 1, 1]);
+}
+
+/// Edges with many digits are written smaller instead of over the counts.
+#[test]
+fn a_long_band_does_not_run_into_its_count() {
+    let long = FIVE.replace("0.0005", "0.000333333").replace("0.0002", "0.0000666667");
+    let (pen, view) = (Pen::new().unwrap(), screen(1280, 720));
+    let (short, l) = (legend_of(FIVE, FIVE, FIELD).unwrap(), legend_of(&long, &long, FIELD).unwrap());
+    assert_eq!(l.rows[1].lower.as_deref(), Some("+0.0666667"));
+    let px = |l: &Legend| Layout::new(l, &pen, &view).unwrap().band_px();
+    assert_eq!(px(&short), legend::text_px(&view));
+    let both = pen.width("+0.0666667 to +0.333333", px(&l), false).unwrap() + pen.width("0", px(&l), false).unwrap();
+    let room = legend::text_px(&view) * (16.5 - 1.8 - 2.4);
+    assert!(px(&l) < px(&short) && both < room, "{both} of {room}");
 }
