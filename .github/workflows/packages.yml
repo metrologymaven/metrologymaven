@@ -36,7 +36,14 @@ jobs:
     name: packages (ubuntu 24.04)
     # The oldest Tier 1 distribution: its C library is the oldest a release binary may need.
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      # Ubuntu 24.04 and 26.04 are Tier 1; Fedora 43 is there for the .rpm. By digest, so that a changed
+      # image is a change here.
+      IMAGES: >-
+        ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
+        ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+        fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -50,7 +57,7 @@ jobs:
         # they are checked again below as they are shipped.
         run: |
           shellcheck -e SC2154 packaging/linux/install.sh packaging/linux/uninstall.sh
-          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/*/smoke.sh
+          shellcheck packaging/*.sh packaging/linux/common.sh packaging/linux/first-job.sh packaging/linux/upgrade.sh packaging/*/smoke.sh
       - name: Package the stub programs
         run: |
           cargo xtask rel pkg-linux --plan fixtures/rel/pkglinux/plan.json --bin fixtures/rel/pkglinux/bin \
@@ -74,19 +81,22 @@ jobs:
           case "$RUNNER_OS" in Linux) os=linux ;; Windows) os=win ;; macOS) os=mac ;; esac
           cargo xtask rel "pkg-$os" --plan plan.json --bin target/release --out dist
       - name: Install, run and remove in containers without a network
-        # Ubuntu 24.04 and 26.04 are Tier 1; Fedora 43 is there for the .rpm. By digest, so that a
-        # changed image is a change here.
         run: |
           set -euo pipefail
-          for image in \
-            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
-            ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd \
-            fedora:43@sha256:f01112b9a1f1d0504ad962d9adfa401425033f8ab067e0a821904ebdde5b8ca5; do
+          for image in $IMAGES; do
             docker pull -q "$image"
             packaging/linux/smoke.sh "$image" stub report report --self-check
             packaging/linux/smoke.sh "$image" stub fid-verify fid-verify --self-check
             packaging/linux/smoke.sh "$image" dist fid fid --version
             packaging/linux/smoke.sh "$image" dist fid-verify fid-verify --version
+          done
+      - name: Build the same commit as the next version
+        run: &next packaging/next-version.sh dist-next
+      - name: Upgrade the real programs to the next version
+        run: |
+          set -euo pipefail
+          for image in $IMAGES; do
+            for p in fid fid-verify; do packaging/linux/upgrade.sh "$image" dist dist-next "$p"; done
           done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
@@ -98,7 +108,7 @@ jobs:
   windows:
     name: packages (windows)
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
@@ -170,6 +180,13 @@ jobs:
         run: |
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid -Program fid -Check --version
           ./packaging/windows/smoke.ps1 -Dist dist -Package fid-verify -Program fid-verify -Check --version
+      - name: Build the same commit as the next version
+        run: *next
+      - name: Upgrade the real programs to the next version
+        shell: pwsh
+        run: |
+          ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid
+          ./packaging/windows/upgrade.ps1 -Old dist -New dist-next -Package fid-verify
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: github.event_name == 'workflow_dispatch'
         with:
