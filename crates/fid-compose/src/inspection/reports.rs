@@ -123,7 +123,7 @@ fn refused(cmd: &str, params: &V, e: &doc::ReportError) -> BusError {
         (_, Some(e)) => format!(". A {} block is {}. For example {}", e.kind, e.what, e.payload),
         _ => String::new(),
     };
-    bad(&format!("{e}{hint}"))
+    bad(&format!("{}{hint}", escaped(&e.to_string())))
 }
 /// The parameters of `report.create_report@1` without the project, after a check that it is the open one. A
 /// person knows its ID from `project.create_project@1`, which is not the namespace that the reports are under.
@@ -215,4 +215,35 @@ pub(super) fn form(a: &Adapter, view: &dyn StateView, args: &V, _: &HandlerCtx, 
         vec![event("ProjectOperation", "ppap", entry)?]
     };
     Ok((events, result))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use fid_report::blocks::examples;
+
+    fn project() -> Uuid {
+        Uuid::parse("01a29daa-754f-4c16-a2c5-1197a9ae898b").unwrap()
+    }
+
+    /// A kind that is registered without an example fails here.
+    #[test]
+    fn every_registered_kind_has_an_example() {
+        let book = Book::new(project()).unwrap();
+        let kinds: Vec<_> = book.kinds.ids().map(|k| k.as_str().to_owned()).collect();
+        assert_eq!(kinds, examples::EXAMPLES.map(|e| e.kind));
+    }
+
+    /// The journal of an older project has the parameters of a report with the project in them.
+    #[test]
+    fn an_older_event_with_the_project_gives_the_same_report() {
+        let title = ("title", V::Str("R".into()));
+        let named = obj([title.clone(), ("project", V::Str(project().to_string()))]);
+        let mut ids = Recording::new(SystemSource);
+        let made = Book::new(project()).unwrap().apply(doc::CREATE_REPORT, &obj([title]), &mut ids).unwrap();
+        let mut again = ReplaySource::new(ids.observations().to_vec());
+        let old = Book::new(project()).unwrap().apply(doc::CREATE_REPORT, &named, &mut again).unwrap();
+        assert_eq!(old, made);
+    }
 }

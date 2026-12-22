@@ -241,11 +241,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
             )),
             other => bad(other),
         })?;
-        let mut outcome = imports::staged_import(&plan, blobs)?;
-        if let (true, Some(Obj(report))) = (dry, &mut outcome.result) {
-            report.insert("dry_run".into(), Bool(true));
-        }
-        return Ok(outcome);
+        return imports::staged_import(&plan, blobs).map(|o| if dry { imports::dry(o) } else { o });
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let plan = if host.id == cmd::EXPORT {

@@ -8,8 +8,7 @@ mod program;
 
 use common::text_at;
 use fid_canon::CValue;
-use fid_report::blocks::{examples, table::TableBlockKind, text::*};
-use fid_report::doc::{BlockKind, BlockKindId};
+use fid_report::blocks::examples;
 use fid_surface::Envelope;
 use program::Computer;
 
@@ -88,22 +87,16 @@ fn every_kind_of_block_from_the_help() {
         let message = start.refused(&refs(&add(example.kind, r#"{"schema":"other"}"#)));
         assert!(message.contains(example.payload), "{message}");
     }
-    let message = start.refused(&refs(&add("paragraph", "{}")));
-    assert!(message.contains("footer, header, image, table, text"), "{message}");
+    for kind in ["paragraph", "Table"] {
+        let message = start.refused(&refs(&add(kind, "{}")));
+        assert!(message.contains("footer, header, image, table, text"), "{message}");
+    }
     let nowhere = "01a29daa-754f-7c16-a2c5-1197a9ae898b";
     let message = start.refused(&["report", "show-report", "--report", nowhere]);
     assert!(message.contains(nowhere) && message.contains("no report"), "{message}");
     let message = start.refused(&["report", "remove-page", "--report", &report, "--page", &page]);
     assert!(message.contains("`force`"), "{message}");
-    let message = start.refused(&["report", "set-style", "--report", &report, "--role", "nobody", "--size", "9pt"]);
-    assert!(!message.is_empty());
-}
-
-/// The kinds of the examples are those that the program registers. View, chart and drawing blocks join them when
-/// their contents can be set.
-#[test]
-fn the_examples_are_of_the_registered_kinds() {
-    let kinds: [&dyn BlockKind; 5] =
-        [&FooterBlockKind, &HeaderBlockKind, &ImageBlockKind, &TableBlockKind, &TextBlockKind];
-    assert_eq!(kinds.map(|k| k.id()), examples::EXAMPLES.map(|e| BlockKindId::new(e.kind).unwrap()));
+    let message =
+        start.refused(&["report", "set-style", "--report", &report, "--role", "no\u{202e}body", "--size", "9pt"]);
+    assert!(message.contains("no\\u{202e}body"), "{message}");
 }

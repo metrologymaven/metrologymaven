@@ -104,6 +104,14 @@ pub(crate) fn mesh_blob(v: &CValue) -> Result<Vec<u8>, BusError> {
     let Str(value) = v else { return Err(failure("binary occurrence expected")) };
     BASE64_STANDARD.decode(value).map_err(|_| failure("invalid mesh encoding"))
 }
+/// Says in the report of an import that it was a dry run.
+pub(crate) fn dry(mut outcome: HandlerOutcome) -> HandlerOutcome {
+    if let Some(Obj(report)) = &mut outcome.result {
+        report.insert("dry_run".into(), CValue::Bool(true));
+    }
+    outcome
+}
+
 pub(crate) fn staged_import(plan: &PreparedImport, mut blobs: MemoryBlobs) -> Reply {
     let report = wire(&plan.report().to_cvalue())?;
     if plan.events().is_empty() {

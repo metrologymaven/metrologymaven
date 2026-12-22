@@ -69,6 +69,13 @@ fn framed_item_reopens_and_exports_when_source_is_gone() {
     let base = start("quality-tmf");
     fixture(&base, "mesh/tmf/component.3mf");
     let params = obj(&[("source", s("root:src/component.3mf"))]);
+    let mut host = project(&base);
+    let command = fid_types::CommandId::parse(tmf::IMPORT).unwrap();
+    let id = host.submit_dry_run(command, params.clone(), std::time::Duration::from_secs(60)).unwrap();
+    host.pump(&mut ());
+    let Some(Obj(dry)) = host.take(id).unwrap().envelope.result else { panic!() };
+    drop(host);
+    assert!(matches!(&dry["events"], Arr(events) if events.len() == 1), "{dry:?}");
     let import = send(&mut project(&base), tmf::IMPORT, params);
     assert_eq!(import.outcome, Outcome::Committed, "{import:?}");
     let Obj(imported) = operation(&base, tmf::IMPORT) else { panic!() };

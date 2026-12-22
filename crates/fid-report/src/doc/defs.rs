@@ -266,7 +266,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                         "kind",
                         obj([
                             ("type", text("string")),
-                            ("pattern", text(KIND_PATTERN)),
+                            // No pattern: the refusal of the command names the kinds, that of a schema cannot.
                             ("description", text(&format!("One of {}.", examples::kinds()))),
                         ]),
                     ),

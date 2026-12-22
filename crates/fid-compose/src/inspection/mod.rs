@@ -55,7 +55,12 @@ fn bad(s: &str) -> BusError {
     BusError::Validation(ValidationReason::Schema, Detail::new(s))
 }
 fn invalid<T: fmt::Display>(e: T) -> BusError {
-    bad(&e.to_string())
+    bad(&escaped(&e.to_string()))
+}
+/// Text of a call can stand in the message of an error: signs that a person does not see are written out.
+fn escaped(text: &str) -> String {
+    let sign = |c: char| if doc::must_escape(c) { c.escape_unicode().to_string() } else { c.to_string() };
+    text.chars().map(sign).collect()
 }
 fn text<'a>(v: &'a V, k: &str) -> Option<&'a str> {
     match field(v, k).ok()? {

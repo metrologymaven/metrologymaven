@@ -74,7 +74,8 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
     let roots = root_set(&host.roots)?;
     let mut reg = Registry::new();
     let mut params = args.clone();
-    if dry {
+    // An import shows its events in a dry run, and the bus does not commit them. An export would write its file.
+    if dry && host.id != tmf::IMPORT {
         params.insert("dry_run".into(), Bool(true));
     }
     let key = if host.id == tmf::IMPORT { "source" } else { "target" };
@@ -92,7 +93,7 @@ fn run(host: &Host, view: &dyn StateView, tree: &Tree, ctx: &HandlerCtx, args: &
         let env = ImportEnv::new(&reg, &roots, who(ctx), ctx.entry_principal()?, tree, host.namespace);
         let mut blobs = MemoryBlobs::default();
         let plan = tmf::prepare(&env, &value, Some(&mut blobs)).map_err(diagnostic)?;
-        return imports::staged_import(&plan, blobs);
+        return imports::staged_import(&plan, blobs).map(|o| if dry { imports::dry(o) } else { o });
     }
     let env = ExportEnv::new(&reg, &roots, who(ctx));
     let p = tmf::export_params(&value).map_err(diagnostic)?;
