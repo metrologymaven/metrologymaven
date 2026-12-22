@@ -508,7 +508,7 @@ fn a_stop_lets_nothing_more_begin() {
 /// REQ-AUTO.MCP.SESS-016: a client that cancels and tries again commits twice, and is told so.
 #[test]
 fn a_retry_is_told_what_the_cancelled_call_did() {
-    let mut c = Client::start(Duration::from_millis(300));
+    let mut c = Client::start(Duration::from_millis(60));
     c.send(&call(1, "program_save_draft", "{}"));
     while c.ran.lock().unwrap().is_empty() {
         std::thread::sleep(Duration::from_millis(2));
@@ -524,11 +524,24 @@ fn a_retry_is_told_what_the_cancelled_call_did() {
         "{told}"
     );
     assert!(format!("{:?}", at(&answer, "result.content")).contains("WARNING"), "a model reads the content");
+    // Many are named up to a limit and then counted.
+    for id in 10..29 {
+        c.send(&call(id, "program_save_draft", "{}"));
+        while c.ran.lock().unwrap().len() < usize::try_from(id).unwrap() - 7 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        c.cancel(id);
+    }
+    c.send(&call(30, "project_list_features", "{}"));
+    let answer = c.next().1;
+    let CValue::Arr(warnings) = at(&answer, "result._meta.warnings") else { panic!("{answer:?}") };
+    assert_eq!(warnings.len(), 17);
+    assert!(format!("{:?}", warnings[16]).contains("3 more calls"), "{warnings:?}");
     // Once is enough.
     c.send(&call(3, "project_list_features", "{}"));
     assert!(!format!("{:?}", c.next().1).contains("warnings"));
     let (_, ran) = c.end();
-    assert_eq!(ran.len(), 3);
+    assert_eq!(ran.len(), 23);
 }
 
 /// Whoever waits for a bus that ended in a panic hears of it at once, not when the call runs out.

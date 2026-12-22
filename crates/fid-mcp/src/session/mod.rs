@@ -70,7 +70,7 @@ pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Most calls whose answer the client still waits for; a further one is not run.
 pub const MAX_PENDING_CALLS: usize = 64;
-/// Most cancelled calls that one result tells of.
+/// Most cancelled calls that one result names.
 const MAX_NOTICES: usize = 16;
 
 /// The kind of the read error that says that the operator stopped the session.
@@ -891,6 +891,8 @@ pub struct Session<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> {
     abandoned_invs: BTreeSet<InvocationId>,
     /// What cancelled calls did all the same, for the next result (REQ-AUTO.MCP.SESS-016).
     notices: Vec<String>,
+    /// Those beyond [`MAX_NOTICES`], which are only counted.
+    unnamed: usize,
     job_reports: VecDeque<CompletedJob>,
     /// The revision by which the request being handled is served.
     era: Era,
@@ -978,6 +980,7 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             in_flight_invs: BTreeSet::new(),
             abandoned_invs: BTreeSet::new(),
             notices: Vec::new(),
+            unnamed: 0,
             job_reports: VecDeque::new(),
             era: Era::Handshake,
             pending: BTreeMap::new(),
@@ -1955,12 +1958,18 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
                 (Outcome::RequestFiled, _, Some(request)) => format!("filed request {request}"),
                 _ => return Ok(()),
             };
+            self.unnamed += usize::from(self.notices.len() >= MAX_NOTICES);
             if self.notices.len() < MAX_NOTICES {
                 self.notices.push(format!("a call of {command} that you cancelled had already begun; it {what}"));
             }
             return Ok(());
         }
         let mut warnings = std::mem::take(&mut self.notices);
+        match std::mem::take(&mut self.unnamed) {
+            0 => {}
+            n => warnings
+                .push(format!("{n} more calls that you cancelled changed something all the same; read the journal")),
+        }
         warnings.extend(call.warnings);
         let result = format_call_tool_result(&env, call.entry.result_schema.as_ref(), &warnings);
         self.reply_as(call.era, &call.id, result, out)
