@@ -57,8 +57,8 @@ pub struct Legend {
     pub palette: String,
     pub field: Digest,
     pub spec: Digest,
-    /// Of the samples and the colour map without any ID. It is printed, so whoever repeats an example in
-    /// a project of their own gets the same picture; `field` and `spec` depend on the IDs of the project.
+    /// Of the samples and the colour map without any ID, so whoever repeats an example in a project of their
+    /// own gets the same one; `field` and `spec` depend on the IDs of the project. The manifest has it.
     pub content: Digest,
     /// What a picture cannot show by itself: points can hide each other, and a triangle has one colour.
     pub facts: Facts,
@@ -526,7 +526,7 @@ impl<'a> Layout<'a> {
             let notes = lines(&legend.notes, pen, size, inner_width(size))?;
             let facts = lines(&all, pen, size * 0.9, inner_width(size))?;
             let rows = size * 1.75 * (legend.rows.len() + 1) as f64;
-            let height = size * (5.2 + NOTE_STEP * (notes.len() + facts.len()) as f64) + rows + size * SMALL * 3.2;
+            let height = size * (5.2 + NOTE_STEP * (notes.len() + facts.len()) as f64) + rows + size * 1.1;
             Ok((notes, facts, height))
         };
         let size = fitted(view, |size| Ok(laid(size)?.2))?;
@@ -593,10 +593,6 @@ impl<'a> Layout<'a> {
             y += size * NOTE_STEP;
             pen.write(&mut panel, line, [inner, y], size * 0.9, PLAIN)?;
         }
-        y += small * 2.;
-        let short = |d: Digest| d.hex().chars().take(12).collect::<String>();
-        let made = format!("{} content {}", legend.palette, short(legend.content));
-        pen.write(&mut panel, &made, [inner, y], small, quiet)?;
         Ok(panel.into_mesh())
     }
 }
