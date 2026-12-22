@@ -23,7 +23,7 @@ The first window put `NOT_EVALUATED` on every row of the element tree, named der
 | Option | For | Against |
 |---|---|---|
 | A. Keep every field in place | No spec change | The window cannot be read by a person who does not know the codes |
-| B. **Words in the panels, everything else in `viz.details`** | The provenance is one click away and complete; the panels say what a person acts on | A digest is no longer visible at all times |
+| B. **Words in the panels, everything else in `viz.details`** | The provenance is complete and in one place; the panels say what a person acts on | A digest is no longer visible at all times |
 | C. Leave the codes and digests out | Simplest | Hides provenance |
 
 ## Recommendation
@@ -31,12 +31,12 @@ The first window put `NOT_EVALUATED` on every row of the element tree, named der
 Option B.
 
 1. **Words.** An application gives the status words of its message catalogue ("In tolerance", "Out of tolerance"). Codes stay as they are in data, in exports and on the bus.
-2. **Status.** A row shows a status chip only where there is a status. An element that carries no decision has none. One that the project reports as out of date or failed shows it. What a scan command made has no such state on the bus, so nothing is said about it.
-3. **Names.** An element that a command made is called by what it is, and stands below the element that the chain of commands started from. Rows with the same name in the same place are numbered, never with a number that another row has as its name. These words are labels: a rename starts from the stored name, and the details show it.
-4. **Status bar.** A host may show the brief bar: display units, slow graphics, points left out by the detail budget and a recording. It must then offer the full list, with the reason word for each value that is missing, in the panel `viz.details`. That panel also shows the ID, the command and the inputs of the selected element.
-5. **Colour maps.** What a coloured surface was made from and compared with is left out of the view until it is asked for, because it would cover the colours. The tree marks it as not shown. A body without a colour map next to one with a map has the neighbour colour of D-094. A test compares it, in every shade that the light gives it, with every colour that the shipped palettes list.
+2. **Status.** A row shows a status chip only where there is a status. An element that carries no decision has none. One that the project reports as failed, not computed or out of date shows which of these it is, and a step of the workflow is done only when every element in it has a result. What a scan command made has no such state on the bus: the tree says nothing about it, and the details say that the project does not follow it.
+3. **Names.** An element that a command made is called by what it is, and stands below the element that the chain of commands started from. Rows that would read alike are numbered, a group and an element too, never with a number that another row has as its name. Where scans in different groups have one name, the title of a colour key names the groups. These words are labels: a rename starts from the stored name, and the details show it.
+4. **Status bar.** A host may show the brief bar: display units, slow graphics, points left out by the detail budget and a recording. It must then offer the full list, with the reason word for each value that is missing, in the panel `viz.details`. That panel stands below the tree and is always seen. For the selected element it shows the ID, the command and the inputs, and for a deviation, without a further click, the unit, the tolerance, the points without a value, the alignment and the decision, each with what the application cannot tell. It also holds the whole of the last answer that was too long for its line. Points are not left out by any detail budget today, so that mark of the bar cannot appear yet.
+5. **Colour maps.** What a coloured surface was made from and compared with is left out of the view until it is asked for, because it would cover the colours. The tree marks it as not shown. A body without a colour map next to one with a map has the neighbour colour of D-094. A test compares it, in 14 samples of the light from the darkest to the brightest, with every colour that the shipped palettes list.
 
-Not covered: a units preference. No command gives one yet, so the brief bar has no units and the colour key names its own.
+Not covered: an empty group, which no command lists, so the tree cannot show it; and a units preference. No command gives one yet, so the brief bar has no units and the colour key names its own.
 
 ## Decision
 
