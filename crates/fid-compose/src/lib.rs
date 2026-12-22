@@ -36,6 +36,7 @@ mod interop;
 pub mod leftover;
 mod lifecycle;
 pub mod mcp;
+mod newer;
 pub mod observe;
 mod pins;
 pub mod presence;

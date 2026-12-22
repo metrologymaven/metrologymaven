@@ -75,6 +75,8 @@ pub(crate) enum Open {
 #[derive(Clone, Default)]
 pub(crate) struct LifeParts {
     pub manifests: Option<Manifests>,
+    /// The profile in force, if the program says which one that is.
+    pub profile: Option<fid_canon::Digest>,
     /// Where the recent projects are; none are kept without it.
     pub recent: Option<PathBuf>,
     /// The open project, if any.
@@ -319,7 +321,7 @@ impl Lifecycle {
             params,
             &mut SystemSource,
             Arc::new(SystemClock),
-            self.manifests()?,
+            life::Program { manifests: self.manifests()?, profile: self.parts.profile },
         )?;
         caps.set_committed(made.head);
         self.parts.warnings.lock_taken(published.uuid(), published.warnings());
@@ -411,6 +413,7 @@ impl Lifecycle {
             branch: WORKING_BRANCH,
             clock: Arc::new(SystemClock),
             manifests: self.manifests()?,
+            profile: self.parts.profile,
         };
         let mut touched = RecentProjects::new();
         let flag = ctx.cancel().clone();

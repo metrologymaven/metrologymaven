@@ -976,6 +976,7 @@ fn a_copy_is_kept_when_its_entry_may_be_there() {
             branch: "main",
             clock: Arc::clone(&user.clock),
             manifests: test_manifests(),
+            profile: None,
         };
         let params = obj([("target", text(&format!("root:exports/{name}")))]);
         let User { env, who, recent, ids, .. } = &mut user;

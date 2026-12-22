@@ -469,6 +469,7 @@ impl Composition {
     /// recorded ones. Without it nothing is recorded, which says nothing about a profile.
     pub fn with_profile_digest(mut self, digest: Digest) -> Self {
         self.profile = Some(digest);
+        self.free.life.profile = Some(digest);
         self
     }
 
@@ -620,6 +621,11 @@ impl Composition {
 
     /// Reads `project`; with `again` it is the scratch project of a replay.
     fn open_with(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
+        let scan = project.scan_store();
+        self.read_project(project, again).map_err(|e| crate::newer::or(&scan, e))
+    }
+
+    fn read_project(&self, project: OpenedProject, again: Option<replay::Again>) -> Result<Composed, BusError> {
         let scan = project.scan_store();
         // Read first: what is written during the fold moves the head on.
         let at = head_of(&scan, WORKING_BRANCH)?;

@@ -5,7 +5,7 @@
 use super::*;
 use fid_bus::handler::CancelToken;
 use fid_journal::replay::{does_not_show, NotShown};
-use fid_journal::verify::{verify_store_with, Walked, AGENT_MAX_ENTRIES, DEFAULT_MAX_BLOBS};
+use fid_journal::verify::{verify_store_with, VerifyReport, Walked, AGENT_MAX_ENTRIES, DEFAULT_MAX_BLOBS};
 use fid_journal::{
     AiAssistance, CommandDraft, DraftBody, EntryDraft, Field, HeaderBody, PrincipalDraft, VerifiedEntry,
 };
@@ -41,6 +41,8 @@ pub(super) struct Proof {
     projects: Vec<(u64, String)>,
     /// The entries of the span on its branch.
     pub(super) entries: u64,
+    /// What to say of the entry of a newer version of the program at which the check ended.
+    pub(super) newer: Option<String>,
 }
 
 /// Every digest that `value` holds as a text.
@@ -188,7 +190,12 @@ impl Proof {
         let starts = |i: usize, g: &Genesis| if i == 0 { 1 } else { g.seq.saturating_sub(1) };
         proof.projects =
             geneses.iter().enumerate().map(|(i, g)| (starts(i, g), g.record.project.to_string())).collect();
+        let newer = |report: &VerifyReport| Some(report.failure.as_ref()?.newer()?.to_string());
         proof.chain = match checked {
+            Ok(report) if newer(&report).is_some() => {
+                proof.newer = newer(&report);
+                Chain::Unknown(proof.newer.clone().unwrap_or_default())
+            }
             Ok(report) => {
                 if let Some((seq, why)) = report.failure.as_ref().and_then(|f| Some((f.seq?, f.to_string()))) {
                     proof.lost.entry(seq).or_insert_with(|| format!("damaged: {why}"));

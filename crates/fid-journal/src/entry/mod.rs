@@ -125,7 +125,7 @@ impl fmt::Display for EntryError {
             EntryError::MissingSalt(field) => write!(f, "missing_salt: {field}"),
             EntryError::Newer(version) => write!(
                 f,
-                "this was written by a newer version of the program (entry version {version}; this one reads up to \
+                "{NEWER_SAYS} (entry version {version}; this one reads up to \
                  {SCHEMA_VERSION}); update the program to open it"
             ),
             other => f.write_str(other.code()),
@@ -143,6 +143,9 @@ impl From<CanonError> for EntryError {
         }
     }
 }
+
+/// How the message of [`EntryError::Newer`] begins.
+pub(crate) const NEWER_SAYS: &str = "this was written by a newer version of the program";
 
 /// Why [`verify_commitment`] failed.
 #[derive(Debug, Clone, PartialEq, Eq)]

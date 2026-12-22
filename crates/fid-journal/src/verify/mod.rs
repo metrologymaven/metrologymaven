@@ -35,7 +35,7 @@
 //!   4. header bytes not exactly their RFC 8785 form: `hash/non_canonical`;
 //!   5. not an object, or `hash` missing or not a digest: `hash/schema`;
 //!   6. SHA-256 of the canonical header without `hash` != `hash`: `hash/hash_mismatch`;
-//!   7. `schema_version` is not the number 1, 2, 3 or 4: `hash/unknown_version`;
+//!   7. `schema_version` is not the number 1, 2, 3, 4 or 5: `hash/unknown_version`;
 //!   8. the entry schema ([`crate::validate_header_value`]) fails: `hash/schema`;
 //!   9. `hash` column != header hash: `hash/column_mismatch`;
 //!   10. header `seq` != column `seq`: `sequence/header_seq`;
@@ -235,15 +235,25 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// The bus error a caller that refuses on a failed verification reports: the journal is
-    /// corrupt, which is neither the caller's mistake nor a passing fault
-    /// (`internal/invariant_violated`, bus catalogue v3).
-    pub fn bus_code(&self) -> (&'static str, &'static str) {
-        ("internal", "invariant_violated")
+    /// The entry is sound, but a newer version of the program wrote it: what to say of it (REQ-011). No
+    /// other detail of an `unknown_version` begins like that.
+    pub fn newer(&self) -> Option<&str> {
+        let newer = self.reason == "unknown_version" && self.detail.starts_with(crate::entry::NEWER_SAYS);
+        newer.then_some(self.detail.as_str())
     }
 
-    /// `{stream, seq, kind, reason}` (plus `checkpoint` when set); `seq` is a decimal string
-    /// or `null`.
+    /// The bus error a caller that refuses on a failed verification reports: the journal is
+    /// corrupt, which is neither the caller's mistake nor a passing fault
+    /// (`internal/invariant_violated`, bus catalogue v3), or this program is too old for it.
+    pub fn bus_code(&self) -> (&'static str, &'static str) {
+        match self.newer() {
+            Some(_) => ("precondition", "false"),
+            None => ("internal", "invariant_violated"),
+        }
+    }
+
+    /// `{stream, seq, kind, reason}` (plus `checkpoint` when set, and `note` for a newer version); `seq`
+    /// is a decimal string or `null`.
     pub fn to_value(&self) -> CValue {
         let mut o = BTreeMap::new();
         o.insert("stream".to_string(), CValue::Str(self.stream.clone()));
@@ -252,6 +262,9 @@ impl Failure {
         o.insert("reason".to_string(), CValue::Str(self.reason.to_string()));
         if let Some(id) = self.checkpoint {
             o.insert("checkpoint".to_string(), CValue::Str(id.to_string()));
+        }
+        if let Some(newer) = self.newer() {
+            o.insert("note".to_string(), CValue::Str(newer.to_string()));
         }
         CValue::Obj(o)
     }
@@ -296,7 +309,8 @@ pub enum ReadError {
     Cancelled,
     /// Reading the store failed (`internal/storage`).
     Storage(String),
-    /// A listed row does not verify (`internal/invariant_violated`).
+    /// A listed row does not verify (`internal/invariant_violated`), or a newer version of the program
+    /// wrote it (`precondition/false`).
     Corrupt(Failure),
 }
 
@@ -329,7 +343,7 @@ impl ReadError {
             ReadError::InputLimit(_) => ("validation", "input_limit"),
             ReadError::Cancelled => ("cancelled", "requested"),
             ReadError::Storage(_) => ("internal", "storage"),
-            ReadError::Corrupt(_) => ("internal", "invariant_violated"),
+            ReadError::Corrupt(fail) => fail.bus_code(),
         }
     }
 }
@@ -343,7 +357,10 @@ impl fmt::Display for ReadError {
             ReadError::BadParam(m) => write!(f, "bad_param: {m}"),
             ReadError::InputLimit(m) => write!(f, "input_limit: {m}"),
             ReadError::Storage(m) => write!(f, "storage: {m}"),
-            ReadError::Corrupt(fail) => write!(f, "corrupt: {fail}"),
+            ReadError::Corrupt(fail) => match fail.newer() {
+                Some(newer) => f.write_str(newer),
+                None => write!(f, "corrupt: {fail}"),
+            },
             other => f.write_str(other.code()),
         }
     }

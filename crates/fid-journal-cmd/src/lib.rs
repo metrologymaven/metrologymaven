@@ -39,7 +39,8 @@
 //! (`CORE.BUS.ROUTE`) adds them through the journal's crate-private route planner.
 
 use fid_bus::error::{
-    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, ValidationReason,
+    BusError, CancelledReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
+    ValidationReason,
 };
 use fid_bus::handler::{Event, EventType, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
@@ -295,6 +296,7 @@ pub fn diff_bus_error(e: &DiffError) -> BusError {
     let d = Detail::new(&e.detail());
     match e {
         DiffError::UnknownBranch(_) => BusError::NotFound(NotFoundReason::UnknownBranch, d),
+        DiffError::Corrupt(f) if f.newer().is_some() => BusError::Precondition(PreconditionReason::False, d),
         DiffError::Corrupt(_) | DiffError::Tampered(_) => BusError::Internal(InternalReason::InvariantViolated, d),
         DiffError::InputLimit(_) => BusError::Validation(ValidationReason::InputLimit, d),
         DiffError::Cancelled => BusError::Cancelled(CancelledReason::Requested, d),

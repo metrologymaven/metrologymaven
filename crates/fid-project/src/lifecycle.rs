@@ -83,7 +83,7 @@
 
 use crate::id::Uuid;
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue, Digest};
-use fid_journal::entry::{commitment, parse_digest, verify_header_value, Salt, GENESIS_PREV, TOMBSTONE};
+use fid_journal::entry::{commitment, parse_digest, verify_header_value, EntryError, Salt, GENESIS_PREV, TOMBSTONE};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -417,6 +417,8 @@ impl RecordBlobs for BTreeMap<[u8; 32], Vec<u8>> {
 pub enum Refusal {
     /// The header fails its schema or hash, or does not continue the chain.
     Chain,
+    /// The entry is sound, but a newer version of the program wrote it.
+    Newer,
     /// The blob store could not be read.
     Storage,
     /// A record blob does not hash to its header output digest.
@@ -469,6 +471,7 @@ impl Refusal {
     pub fn code(self) -> &'static str {
         match self {
             Refusal::Chain => "chain",
+            Refusal::Newer => "newer_version",
             Refusal::Storage => "storage",
             Refusal::RecordCorrupt => "record_corrupt",
             Refusal::RecordMalformed => "record_malformed",
@@ -650,8 +653,8 @@ fn digest_of(v: Option<&CValue>) -> Option<Digest> {
     }
 }
 
-fn parse_header(v: &CValue) -> Result<Header, String> {
-    let hash = verify_header_value(v).map_err(|e| format!("header: {e}"))?;
+/// Reads a header that [`verify_header_value`] accepted with `hash`.
+fn parse_header(v: &CValue, hash: Digest) -> Result<Header, String> {
     let CValue::Obj(o) = v else { return Err("header is not an object".into()) };
     let seq = u64_of(field(o, "seq")).ok_or("header seq")?;
     let prev = digest_of(field(o, "prev")).ok_or("header prev")?;
@@ -825,12 +828,12 @@ impl<B: RecordBlobs> IdentityReader<B> {
     /// Reads one entry.
     pub fn push(&mut self, entry: &JournalEntry) -> Result<(), IdentityError> {
         let seq_hint = self.next_seq;
-        let h = parse_header(&entry.header).map_err(|d| IdentityError {
-            refusal: Refusal::Chain,
-            seq: Some(seq_hint),
-            entry: None,
-            detail: d,
+        let unread = |refusal, detail| IdentityError { refusal, seq: Some(seq_hint), entry: None, detail };
+        let hash = verify_header_value(&entry.header).map_err(|e| match e {
+            EntryError::Newer(_) => unread(Refusal::Newer, e.to_string()),
+            e => unread(Refusal::Chain, format!("header: {e}")),
         })?;
+        let h = parse_header(&entry.header, hash).map_err(|d| unread(Refusal::Chain, d))?;
         let refuse = |refusal: Refusal, detail: &str| IdentityError {
             refusal,
             seq: Some(h.seq),

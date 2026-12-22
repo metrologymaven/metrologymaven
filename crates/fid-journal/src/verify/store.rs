@@ -421,6 +421,16 @@ fn verify_result() -> CValue {
                                 "checkpoint",
                                 string(ROW_ID, "Checkpoint row id of a checkpoint failure, as stored (untrusted)."),
                             ),
+                            (
+                                "note",
+                                obj([
+                                    ("type", text("string")),
+                                    (
+                                        "description",
+                                        text("That a newer version of the program wrote the entry, so it is not damaged."),
+                                    ),
+                                ]),
+                            ),
                         ]),
                     ),
                 ),

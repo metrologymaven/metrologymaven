@@ -475,16 +475,21 @@ pub fn validate_header_value(v: &CValue) -> Result<(), EntryError> {
 }
 
 /// Checks a recorded header on its own (no payload needed): the schema rules, then
-/// that `hash` equals SHA-256 of the RFC 8785 header without `hash`. Returns the hash.
+/// that `hash` equals SHA-256 of the RFC 8785 header without `hash`. Returns the hash. A newer version is
+/// one only with its own `hash`; otherwise the version is what was damaged (REQ-022).
 pub fn verify_header_value(v: &CValue) -> Result<Digest, EntryError> {
-    validate_header_value(v)?;
+    let newer = match validate_header_value(v) {
+        Ok(()) => None,
+        Err(e @ EntryError::Newer(_)) => Some(e),
+        Err(e) => return Err(e),
+    };
     let mut o = obj(v, "header")?.clone();
     let recorded = match o.remove("hash") {
         Some(h) => digest_value(&h, "header.hash")?,
         None => return Err(err("header", "missing field hash")),
     };
     if digest_bytes(&to_canonical_bytes(&CValue::Obj(o))?) == recorded {
-        Ok(recorded)
+        newer.map_or(Ok(recorded), Err)
     } else {
         Err(EntryError::HashMismatch)
     }

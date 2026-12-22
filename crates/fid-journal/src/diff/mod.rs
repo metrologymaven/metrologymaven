@@ -163,7 +163,8 @@ impl DiffError {
     pub fn bus_code(&self) -> (&'static str, &'static str) {
         match self {
             DiffError::UnknownBranch(_) => ("not_found", "unknown_branch"),
-            DiffError::Corrupt(_) | DiffError::Tampered(_) => ("internal", "invariant_violated"),
+            DiffError::Corrupt(f) => f.bus_code(),
+            DiffError::Tampered(_) => ("internal", "invariant_violated"),
             DiffError::InputLimit(_) => ("validation", "input_limit"),
             DiffError::Cancelled => ("cancelled", "requested"),
             DiffError::Read(e) => e.bus_code(),

@@ -503,23 +503,49 @@ fn a_changed_label_is_no_match() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-/// Appends the entry `header` as it is, but for its place. With `newer` it has a version that does not exist
-/// yet and a member that nobody knows here.
-fn append_as(dir: &Path, header: &CValue, newer: bool, seq: usize, prev: &str) -> String {
+/// What [`append_as`] writes.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    /// The header as it is, but for its place.
+    Same,
+    /// Of a version that does not exist yet, with a member that nobody knows here.
+    Newer,
+    /// The same, and with an event in its payload that nobody knows here.
+    NewerEvent,
+    /// With another version, but the `hash` of before: damage.
+    VersionChanged,
+}
+
+/// Appends an entry with `header` and the payload of the entry that the header is from.
+fn append_as(dir: &Path, header: &CValue, how: As, branch: &str, seq: usize, prev: &str) -> String {
+    let store = Store::open(dir, OpenMode::Write).unwrap();
+    let sql = "SELECT digest FROM entry_blobs WHERE role = 'payload' AND entry_hash = ?1";
+    let of = at(header, &["hash"]);
+    let mut payload: String = store.read(|c| c.query_row(sql, [&of], |r| r.get(0))).unwrap();
+    if how == As::NewerEvent {
+        let bytes = store.blobs().read_object(&fid_types::Digest::parse(&payload).unwrap(), 1 << 20).unwrap();
+        let CValue::Obj(mut o) = parse_with_limits(&bytes, 1 << 20, MAX_DEPTH).unwrap() else { panic!() };
+        assert!(o.insert("events".to_string(), CValue::Arr(vec![obj(&[("something", s("new"))])])).is_some());
+        let new = store.blobs().put_bytes(&to_canonical_bytes(&CValue::Obj(o)).unwrap(), Default::default()).unwrap();
+        payload = new.digest().to_string();
+    }
     let mut header = header.clone();
     let CValue::Obj(o) = &mut header else { panic!() };
     o.remove("hash").unwrap();
-    if newer {
+    if matches!(how, As::Newer | As::NewerEvent) {
         o.insert("schema_version".to_string(), CValue::Num(6.0));
         o.insert("new".to_string(), s("x"));
     }
     o.insert("prev".to_string(), s(prev));
     o.insert("seq".to_string(), s(&seq.to_string()));
+    o.insert("branch".to_string(), s(branch));
     let hash = fid_canon::digest_bytes(&to_canonical_bytes(&header).unwrap()).to_string();
     let kind = at(&header, &["kind"]);
     let CValue::Obj(o) = &mut header else { panic!() };
+    if how == As::VersionChanged {
+        o.insert("schema_version".to_string(), CValue::Num(6.0));
+    }
     o.insert("hash".to_string(), s(&hash));
-    let store = Store::open(dir, OpenMode::Write).unwrap();
     let mut txn = store.transaction();
     let text = |t: &str| fid_store::Value::Text(t.to_string());
     let bytes = to_canonical_bytes(&header).unwrap();
@@ -529,48 +555,144 @@ fn append_as(dir: &Path, header: &CValue, newer: bool, seq: usize, prev: &str) -
             ("seq", fid_store::Value::Integer(seq as i64)),
             ("hash", text(&hash)),
             ("stream", text("record")),
-            ("branch", text("main")),
+            ("branch", text(branch)),
             ("kind", text(&kind)),
             ("prev_hash", text(prev)),
             ("header", fid_store::Value::Blob(bytes)),
         ],
     );
+    txn.insert("entry_blobs", &[("entry_hash", text(&hash)), ("digest", text(&payload)), ("role", text("payload"))]);
     // As every append does.
-    txn.upsert("heads", &[("branch", text("main"))], &[("entry_hash", text(&hash))]);
+    txn.upsert("heads", &[("branch", text(branch))], &[("entry_hash", text(&hash))]);
     txn.commit().unwrap();
     hash
 }
 
-/// CORE.JRN.ENTRY REQ-022: a project that a newer program wrote is no damaged one. Whoever opens it is told
-/// what to do, and nothing in it changes.
-#[test]
-fn a_project_of_a_newer_program_says_so() {
-    let base = lab("replay-life-newer");
-    run(&mut session(&base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+const NEWER: &str = "this was written by a newer version of the program";
+
+/// A project of two entries, in the folder `p`, and the headers of both.
+fn two_entries(base: &Path) -> (std::path::PathBuf, Vec<CValue>) {
+    run(&mut session(base, None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
     let dir = base.join("p");
     let headers = all_headers(&dir);
-    // The entry of a newer program is the last one, and then an older one follows it.
-    let newer = append_as(&dir, &headers[0], true, 3, &at(&headers[1], &["hash"]));
-    for more in [false, true] {
-        if more {
-            append_as(&dir, &headers[0], false, 4, &newer);
-        }
-        let database = || std::fs::read(dir.join("project.db")).unwrap();
-        let before = database();
-        let says = |said: &str| {
-            assert!(said.contains("this was written by a newer version of the program"), "{more}: {said}");
-            assert!(said.contains("update the program to open it"), "{more}: {said}");
-            for word in ["schema", "chain_invalid", "damaged"] {
-                assert!(!said.contains(word), "{more}: {word}: {said}");
+    (dir, headers)
+}
+
+/// What each way to open the project in `base` says, none of which succeeds or changes it.
+fn refusals(base: &Path) -> Vec<String> {
+    let database = || std::fs::read(base.join("p/project.db")).unwrap();
+    let before = database();
+    let mut out = Vec::new();
+    for mode in [OpenMode::Write, OpenMode::Read] {
+        let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
+        out.push(h.open_project(ProjectRef::Handle("root:work/p".into()), mode).map(|_| ()).unwrap_err().to_string());
+    }
+    let opened = send(&mut session(base, None), "project.open_project@1", obj(&[("source", s("root:work/p"))]));
+    out.push(opened.error.as_ref().unwrap().message.clone());
+    assert!(database() == before);
+    out
+}
+
+/// CORE.JRN.ENTRY REQ-022, AC-15: a project that a newer program wrote is no damaged one. Whoever opens it is
+/// told what to do, and nothing in it changes. That holds for an entry without a change and for a command whose
+/// event nobody knows here, which fails before its header is looked at. RPL.EXEC.REPORT AC-15: a replay says so.
+#[test]
+fn a_project_of_a_newer_program_says_so() {
+    for (name, which, how) in [("header", 0, As::Newer), ("command", 1, As::NewerEvent)] {
+        let base = lab(&format!("replay-life-newer-{name}"));
+        let (dir, headers) = two_entries(&base);
+        // The entry of a newer program is the last one, and then an older one follows it.
+        let newer = append_as(&dir, &headers[which], how, "main", 3, &at(&headers[1], &["hash"]));
+        for more in [false, true] {
+            if more {
+                append_as(&dir, &headers[0], As::Same, "main", 4, &newer);
             }
-        };
-        for mode in [OpenMode::Write, OpenMode::Read] {
-            let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
-            says(&h.open_project(ProjectRef::Handle("root:work/p".into()), mode).map(|_| ()).unwrap_err().to_string());
+            for said in refusals(&base) {
+                assert!(said.contains(NEWER), "{name} {more}: {said}");
+                assert!(said.contains("update the program to open it"), "{name} {more}: {said}");
+                for word in ["schema", "chain", "damaged", "invariant", "payload"] {
+                    assert!(!said.contains(word), "{name} {more}: {word}: {said}");
+                }
+            }
+            let report = worker(&dir, &base.join(format!("fid-replay-{more}")), &[]).unwrap();
+            says_newer(&report);
         }
-        let opened = send(&mut session(&base, None), "project.open_project@1", obj(&[("source", s("root:work/p"))]));
-        says(&opened.error.as_ref().unwrap().message);
-        assert!(database() == before);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
+/// The report of a replay of a project in which a newer program wrote (RPL.EXEC.REPORT REQ-022).
+fn says_newer(report: &CValue) {
+    assert_eq!(at(report, &["aggregate"]), "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(at(report, &["counts", "identical"]), "0", "{report:?}");
+    assert_eq!(at(report, &["counts", "checked"]), "0", "{report:?}");
+    assert_eq!(at(report, &["journal", "state"]), "not_checked", "{report:?}");
+    assert!(at(report, &["journal", "reason"]).starts_with(NEWER), "{report:?}");
+    let all = format!("{report:?}");
+    for word in ["damage", "corrupt", "does not fit"] {
+        assert!(!all.contains(word), "{word}: {all}");
+    }
+}
+
+/// CORE.JRN.ENTRY REQ-022: a changed version number is damage and not a newer program.
+#[test]
+fn a_changed_version_number_is_damage() {
+    let base = lab("replay-life-version");
+    let (dir, headers) = two_entries(&base);
+    append_as(&dir, &headers[0], As::VersionChanged, "main", 3, &at(&headers[1], &["hash"]));
+    let mut said = refusals(&base);
+    let report = worker(&dir, &base.join("fid-replay-0"), &[]).unwrap();
+    assert_eq!(at(&report, &["journal", "state"]), "damaged", "{report:?}");
+    assert_eq!(at(&report, &["journal", "seq"]), "3", "{report:?}");
+    said.push(format!("{report:?}"));
+    for said in said {
+        assert!(!said.contains("newer version"), "{said}");
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// JRN.CHAIN.VERIFY AC-8: the same with the version changed and the old hash is damage.
+#[test]
+fn a_changed_version_on_another_branch_is_damage() {
+    let base = lab("replay-life-version-branch");
+    let (dir, headers) = two_entries(&base);
+    let mut t = session(&base, Some(("p", OpenMode::Read)));
+    append_as(&dir, &headers[0], As::VersionChanged, "agent/b", 3, &at(&headers[1], &["hash"]));
+    let checked = send(&mut t, "journal.verify_chain@1", obj(&[])).result.unwrap();
+    assert_eq!(at(&checked, &["failure", "reason"]), "hash_mismatch", "{checked:?}");
+    assert!(!format!("{checked:?}").contains("newer version"), "{checked:?}");
+    let e = format!("{:?}", send(&mut t, "journal.list_entries@1", obj(&[])).error.unwrap());
+    assert!(e.contains("invariant_violated") && e.contains("corrupt"), "{e}");
+    assert!(!e.contains("newer version"), "{e}");
+    let report = format!("{:?}", send(&mut t, "journal.replay_exact@1", obj(&[])).result.unwrap());
+    assert!(report.contains("hash_mismatch") && !report.contains("newer version"), "{report}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// JRN.CHAIN.VERIFY REQ-011: a newer program can write while a project is open for reading, here on another
+/// branch. What checks, lists or replays it then says what it is, and so does opening it.
+#[test]
+fn a_newer_entry_on_another_branch_is_named_too() {
+    let base = lab("replay-life-newer-branch");
+    let (dir, headers) = two_entries(&base);
+    let mut t = session(&base, Some(("p", OpenMode::Read)));
+    append_as(&dir, &headers[0], As::Newer, "agent/b", 3, &at(&headers[1], &["hash"]));
+    for said in refusals(&base) {
+        assert!(said.contains(NEWER), "{said}");
+    }
+    let checked = send(&mut t, "journal.verify_chain@1", obj(&[])).result.unwrap();
+    assert_eq!(at(&checked, &["failure", "reason"]), "unknown_version", "{checked:?}");
+    assert!(at(&checked, &["failure", "note"]).starts_with(NEWER), "{checked:?}");
+    for command in ["journal.list_entries@1", "journal.replay_exact@1"] {
+        let done = send(&mut t, command, obj(&[]));
+        if command == "journal.replay_exact@1" {
+            says_newer(&done.result.unwrap());
+            continue;
+        }
+        let e = done.error.unwrap();
+        let says = format!("{e:?}");
+        assert!(says.to_lowercase().contains("precondition") && !says.contains("invariant"), "{says}");
+        assert!(e.message.contains(NEWER) && !e.message.contains("corrupt"), "{e:?}");
     }
     std::fs::remove_dir_all(&base).unwrap();
 }
@@ -614,5 +736,43 @@ fn a_session_names_the_profile_in_force() {
     let other = report(Some("regulated"));
     assert_eq!(at(&other, &["used"]), digest("regulated").to_string());
     assert_eq!(at(&other, &["note"]), fid_journal::replay::OTHER_PROFILE);
+
+    // A part of the journal: the header that names the profile of its entries lies before it.
+    let last = all_headers(&base.join("p")).len().to_string();
+    let part = |from: &str, to: &str| {
+        let span = obj(&[("from_seq", s(from)), ("to_seq", s(to))]);
+        let done = send(&mut open(None), "journal.replay_exact@1", span);
+        let CValue::Obj(o) = done.result.unwrap() else { panic!() };
+        o["profile"].clone()
+    };
+    assert_eq!(at(headers.last().unwrap(), &["seq"]).parse::<usize>().unwrap() + 1, last.parse::<usize>().unwrap());
+    assert_eq!(part(&last, &last), obj(&[recorded]));
+    assert_eq!(part("1", at(&headers[1], &["seq"]).as_str()), obj(&[("recorded", CValue::Arr(vec![]))]));
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// CORE.JRN.ENTRY REQ-020: the sessions that make a project and a copy of it name the profile too.
+#[test]
+fn new_projects_and_copies_name_the_profile() {
+    let base = lab("replay-life-profile-made");
+    let lean = fid_canon::digest_bytes(b"lean");
+    let open = |project: Option<&str>| {
+        let comp = Composition::workspace().unwrap().with_profile_digest(lean);
+        let mut h =
+            InProcessHost::with_host(plain_host(), PortKind::Cli, roots("work", "export", &base), comp).unwrap();
+        if let Some(p) = project {
+            h.open_project(ProjectRef::Handle(format!("root:work/{p}")), OpenMode::Write).unwrap();
+        }
+        tracker(h.into_transport())
+    };
+    run(&mut open(None), "project.create_project@1", &[("target", s("root:work/p")), ("label", s("A"))]);
+    run(&mut open(Some("p")), "project.save_project_as@1", &[("target", s("root:work/q"))]);
+    for dir in [base.join("p"), base.join("q")] {
+        let sessions: Vec<_> = all_headers(&dir).into_iter().filter(|h| at(h, &["kind"]) == "session_header").collect();
+        assert!(!sessions.is_empty());
+        for h in sessions {
+            assert_eq!(text_at(&h, &["session", "profile_digest"]), Some(lean.to_string()), "{dir:?}");
+        }
+    }
     std::fs::remove_dir_all(&base).unwrap();
 }

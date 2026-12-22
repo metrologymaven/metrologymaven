@@ -525,6 +525,10 @@ def decode_checkpoint(body):
     return seq, v["head"], v["stream"]
 
 
+def is_digest(v):
+    return isinstance(v, str) and DIGEST_RE.match(v) is not None
+
+
 def schema_ok(h):
     """The entry-schema checks a tampered-but-rehashed header can reach in these cases."""
     required = {"schema_version", "kind", "stream", "seq", "prev", "branch", "logical_parent", "time",
@@ -545,10 +549,14 @@ def schema_ok(h):
     v5 = h["schema_version"] == 5
     if any((k in h) != v5 for k in ("promoted_from", "promoted_entry")):
         return False
+    if v5 and any(not is_digest(h[k]) or h[k] == ZERO for k in ("promoted_from", "promoted_entry")):
+        return False
     v4 = h["schema_version"] == 4
     if v4 and (kind != "session_header" or h.get("agent_coedited") is not False):
         return False
     if kind == "session_header" and isinstance(h["session"], dict) and ("profile_digest" in h["session"]) != v4:
+        return False
+    if v4 and not is_digest(h["session"]["profile_digest"]):
         return False
     v2 = h["schema_version"] in (2, 3, 4, 5)
     v3 = h["schema_version"] in (3, 5)
@@ -578,7 +586,8 @@ def schema_ok(h):
 
 COMMITTED = [("identity", ("principal", "commit")), ("on_behalf_of", ("principal", "on_behalf_of_commit")),
              ("reason", ("reason_commit",)), ("args", ("command", "args_commit")),
-             ("events", ("command", "events_commit")), ("upgrade_identity", ("upgrade", "identity_commit"))]
+             ("events", ("command", "events_commit")), ("upgrade_identity", ("upgrade", "identity_commit")),
+             ("replay", ("command", "replay_commit"))]
 
 
 def commitments_of(h):
@@ -930,6 +939,37 @@ def cases(good):
         h = rehash(h)
         add(name, [{"op": "set_header", "seq": 77, "header": canon(h)},
                    {"op": "set_column", "seq": 77, "column": "hash", "value": h["hash"]}])
+    # Versions 4 and 5, each well formed and not. After the well-formed v4 the next entry
+    # links to another hash; that v5 commits to a replay record that its payload does not hold.
+    def v4(h, profile=sha(b"lean")):
+        h.update(schema_version=4, agent_coedited=False)
+        h["session"]["profile_digest"] = profile
+
+    def v5(h, origin=sha(b"source head"), entry=sha(b"source entry")):
+        h.update(schema_version=5, agent_coedited=False, promoted_from=origin, promoted_entry=entry)
+        h["command"]["replay_commit"] = sha(b"record")
+
+    command = next(e["seq"] for e in good["entries"] if json.loads(e["header"])["kind"] == "command")
+    for name, seq, edit in [
+        ("v4_header", 1, v4),
+        ("v4_profile_not_a_digest", 1, lambda h: v4(h, "lean")),
+        ("v4_profile_null", 1, lambda h: v4(h, None)),
+        ("v4_without_profile", 1, lambda h: (v4(h), h["session"].pop("profile_digest"))),
+        ("v4_on_a_command", command, lambda h: h.update(schema_version=4, agent_coedited=False)),
+        ("v5_header", command, v5),
+        ("v5_origin_not_a_digest", command, lambda h: v5(h, origin="main")),
+        ("v5_origin_zero", command, lambda h: v5(h, origin=ZERO)),
+        ("v5_entry_zero", command, lambda h: v5(h, entry=ZERO)),
+        ("v5_without_entry", command, lambda h: (v5(h), h.pop("promoted_entry"))),
+        ("v5_without_record", command, lambda h: (v5(h), h["command"].pop("replay_commit"))),
+        ("v5_on_a_session", 1, lambda h: h.update(schema_version=5, agent_coedited=False,
+                                                  promoted_from=sha(b"a"), promoted_entry=sha(b"b"))),
+    ]:
+        h = header_of(good, seq)
+        edit(h)
+        h = rehash(h)
+        add(name, [{"op": "set_header", "seq": seq, "header": canon(h)},
+                   {"op": "set_column", "seq": seq, "column": "hash", "value": h["hash"]}])
     hb = good["entries"][87]["header"]  # seq 88: human principal, branch main
     assert hb.startswith('{"ai_assistance":"none","branch":"main",')
     add("non_canonical_whitespace", [{"op": "set_header", "seq": 88, "header": hb.replace(",", ", ", 1)}])

@@ -107,7 +107,8 @@ impl UndoError {
             UndoError::Schema(_) => ("validation", "schema"),
             UndoError::InputLimit(_) => ("validation", "input_limit"),
             UndoError::Storage(_) => ("internal", "storage"),
-            UndoError::Tampered(_) | UndoError::Corrupt(_) => ("internal", "invariant_violated"),
+            UndoError::Corrupt(f) => f.bus_code(),
+            UndoError::Tampered(_) => ("internal", "invariant_violated"),
         }
     }
 

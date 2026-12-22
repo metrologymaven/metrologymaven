@@ -870,7 +870,9 @@ struct Findings {
     skipped: Vec<CValue>,
     registries: BTreeSet<String>,
     kernels: BTreeSet<String>,
-    /// The profiles that session headers name.
+    /// The profile that each session header of the journal names, if any, by its sequence.
+    sessions: BTreeMap<u64, Option<String>>,
+    /// The profiles of the sessions in which the entries were recorded.
     profiles: BTreeSet<String>,
     attested: bool,
     any: bool,
@@ -991,9 +993,9 @@ impl Findings {
             self.kernels.insert(m.kernel.to_string());
             self.attested &= fid_journal::same_attested_kernel(&m.kernel, kernel);
             self.any = true;
-            if let HeaderBody::SessionHeader(fid_journal::SessionInfo { profile_digest: Some(d), .. }) = &e.header.body
-            {
-                self.profiles.insert(d.to_string());
+            let session = self.sessions.range(..=e.header.seq).next_back();
+            if let Some((_, Some(profile))) = session {
+                self.profiles.insert(profile.clone());
             }
             if matches!(e.header.body, HeaderBody::Command(_) | HeaderBody::HeadMove(_)) {
                 self.kinds.insert(e.header.principal.kind.as_str());
@@ -1177,7 +1179,8 @@ impl Replayer {
         let first = query.from_seq.map_or(Ok(0), bound)?;
         let last = query.to_seq.map_or(Ok(i64::MAX), bound)?;
         let ends = (first, last, span.branch.as_str(), RECORD_STREAM);
-        let rows: Vec<(Columns, bool)> = self
+        // Beside a row that does not fit its entry, why.
+        let rows: Vec<(Columns, Option<Option<String>>)> = self
             .past
             .store
             .read(|conn| {
@@ -1194,7 +1197,7 @@ impl Replayer {
                         stream: r.get(3)?,
                         hash: r.get(4)?,
                     };
-                    let fits = row.fits(&header);
+                    let fits = if row.fits(&header) { None } else { Some(crate::newer::of_header(&header)) };
                     Ok((row, fits))
                 })?;
                 rows.collect()
@@ -1205,7 +1208,11 @@ impl Replayer {
             .into_iter()
             .map(|(Columns { seq, branch, kind, stream, .. }, fits)| {
                 let kind = if stream == RECORD_STREAM { kind } else { format!("{kind} in the stream {stream}") };
-                let kind = if fits { kind } else { format!("{kind}: the row does not fit its entry") };
+                let kind = match fits {
+                    None => kind,
+                    Some(Some(newer)) => format!("{kind}: {newer}"),
+                    Some(None) => format!("{kind}: the row does not fit its entry"),
+                };
                 object(vec![("seq", text(&seq.to_string())), ("branch", text(&branch)), ("kind", text(&kind))])
             })
             .collect();
@@ -1532,6 +1539,7 @@ impl Replayer {
             let identified = fold(&store, head_payloads(&store, WORKING_BRANCH)?)?.identified;
             Ok::<_, BusError>((identified, identity_of(&store, identified)?))
         };
+        let read = || read().map_err(|e| crate::newer::or(&store, e));
         // The report still says what is damaged.
         let (identified, (namespace, project), unread) = match read() {
             Ok((identified, ids)) => (identified, ids, None),
@@ -1559,7 +1567,8 @@ impl Replayer {
         cancelled: bool,
         proof: Proof,
     ) -> Result<CValue, BusError> {
-        let mut found = Findings { attested: true, cancelled, proof, ..Findings::default() };
+        let mut found =
+            Findings { attested: true, cancelled, proof, sessions: self.sessions()?, ..Findings::default() };
         self.elsewhere(span, query, &mut found)?;
         for part in self.windows(span)? {
             let entries = match StoreSpanSource::from_store(&self.past.store).entries(&part) {
@@ -1607,10 +1616,11 @@ impl Replayer {
             return self.refuse(mode, &span, query, &why, false, Proof::none(&why));
         }
         let proof = Proof::of(&self.past.store, &span, cancel);
-        let done = match &self.unread {
+        let done = match proof.newer.as_ref().or(self.unread.as_ref()) {
             Some(why) => self.refuse(mode, &span, query, why, cancel.is_cancelled(), proof.clone()),
             None => {
-                let mut found = Findings { attested: true, proof: proof.clone(), ..Findings::default() };
+                let sessions = self.sessions()?;
+                let mut found = Findings { attested: true, proof: proof.clone(), sessions, ..Findings::default() };
                 self.elsewhere(&span, query, &mut found)
                     .and_then(|()| self.walk(&span, cancel, &mut found))
                     .map(|()| self.report(mode, &span, query, found))
@@ -1620,6 +1630,32 @@ impl Replayer {
             Err(e @ BusError::Internal(..)) if proof.damaged() => self.unreadable(mode, &span, query, proof, e),
             done => done,
         }
+    }
+
+    /// The profile of each session of the journal. A header that does not read is for the check of the
+    /// journal to name; here it ends the session before it.
+    fn sessions(&self) -> Result<BTreeMap<u64, Option<String>>, BusError> {
+        let profile = |header: &[u8]| {
+            let value = parse_with_limits(header, fid_journal::MAX_HEADER_BYTES, MAX_DEPTH).ok()?;
+            match EntryHeader::from_value(&value).ok()?.body {
+                HeaderBody::SessionHeader(session) => Some(session.profile_digest?.to_string()),
+                _ => None,
+            }
+        };
+        let kind = EntryKind::SessionHeader.as_str();
+        let rows: Vec<(i64, Option<String>)> = self
+            .past
+            .store
+            .read(|conn| {
+                let mut st =
+                    conn.prepare("SELECT seq, header FROM entries WHERE kind = ?1 AND stream = ?2 ORDER BY seq")?;
+                let rows = st.query_map((kind, RECORD_STREAM), |r| {
+                    Ok((r.get(0)?, r.get::<_, Vec<u8>>(1).ok().and_then(|h| profile(&h))))
+                })?;
+                rows.collect()
+            })
+            .map_err(storage)?;
+        Ok(rows.into_iter().filter_map(|(seq, p)| Some((u64::try_from(seq).ok()?, p))).collect())
     }
 
     /// The report of a journal that is too damaged to look at its entries one by one.

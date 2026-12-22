@@ -261,8 +261,8 @@ fn result() -> CValue {
                         (
                             "recorded",
                             list(
-                                "Every profile that the session headers in the span name. An empty list says that \
-                                 none was recorded, not that there was none.",
+                                "The profile of every session in which an entry of the span was recorded, if its \
+                                 header names one. An empty list says that none was recorded, not that there was none.",
                                 string("Digest."),
                             ),
                         ),

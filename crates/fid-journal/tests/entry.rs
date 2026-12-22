@@ -570,14 +570,22 @@ fn ac15_a_newer_version_is_named_as_that() {
     };
     for (case, version) in list(&fixture, "newer").iter().zip(["6", "1000"]) {
         let mut header = ob(case, "header").clone();
-        for _ in 0..2 {
+        for round in 0..2 {
             let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
             assert_eq!(e.code(), "newer_version");
             let said = e.to_string();
             assert!(said.starts_with("this was written by a newer version of the program"), "{said}");
             assert!(said.contains(&format!("entry version {version};")), "{said}");
-            header.insert("something_new".to_string(), CValue::Bool(true));
+            header.insert("something_new".to_string(), CValue::Num(f64::from(round)));
             header.insert("kind".to_string(), CValue::Str("a_new_kind".to_string()));
+            // Without its own hash it is a damaged entry, not one of a newer program.
+            let e = EntryHeader::from_value(&CValue::Obj(header.clone())).unwrap_err();
+            assert_eq!(e.code(), "hash_mismatch");
+            let mut bare = header.clone();
+            bare.remove("hash");
+            assert_eq!(EntryHeader::from_value(&CValue::Obj(bare.clone())).unwrap_err().code(), "schema");
+            let hash = fid_canon::digest_bytes(canon(&CValue::Obj(bare)).as_bytes());
+            header.insert("hash".to_string(), CValue::Str(hash.to_string()));
         }
     }
 }

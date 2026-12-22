@@ -28,9 +28,9 @@ use fid_journal::verify::{verify_store, verify_store_with, CancelFlag, VerifyOpt
 use fid_project::container::ID_PATTERN;
 use fid_project::id::{uuid_v7, ObservationSource};
 use fid_project::lifecycle::{
-    read_identity, Identity, IdentityError, IdentityRecord, JournalEntry, RecordBlobs, SavedAsRecord, SourceRef,
-    CLOSE_PROJECT, CREATE_PROJECT, LIST_PROJECTS, MAIN, OPEN_PROJECT, PROJECT_COPIED_FROM, PROJECT_IDENTIFIED,
-    PROJECT_SAVED_AS, RECORD_STREAM, SAVE_PROJECT_AS,
+    read_identity, Identity, IdentityError, IdentityRecord, JournalEntry, RecordBlobs, Refusal, SavedAsRecord,
+    SourceRef, CLOSE_PROJECT, CREATE_PROJECT, LIST_PROJECTS, MAIN, OPEN_PROJECT, PROJECT_COPIED_FROM,
+    PROJECT_IDENTIFIED, PROJECT_SAVED_AS, RECORD_STREAM, SAVE_PROJECT_AS,
 };
 use fid_project::{ContainerKind, Uuid};
 use fid_registry::{CommandDef, DefError};
@@ -513,7 +513,11 @@ impl RecordBlobs for StoreRecordBlobs<'_> {
 }
 
 fn identity_bus_error(e: &IdentityError) -> BusError {
-    BusError::Internal(InternalReason::InvariantViolated, d(e))
+    match e.refusal {
+        // Its detail says what to do.
+        Refusal::Newer => BusError::Precondition(PreconditionReason::False, d(&e.detail)),
+        _ => BusError::Internal(InternalReason::InvariantViolated, d(e)),
+    }
 }
 
 /// What a person can do about a lock that this computer cannot check (`CORE.STO.LAYOUT`, "Manual
@@ -1331,7 +1335,8 @@ pub fn create_project(
     clock: Arc<dyn Clock>,
     manifests: Manifests,
 ) -> Result<(ProjectSession, CreateResult), BusError> {
-    let (made, published) = make_project(principal, roots, recent, params, source, Arc::clone(&clock), manifests)?;
+    let by = Program { manifests, profile: None };
+    let (made, published) = make_project(principal, roots, recent, params, source, Arc::clone(&clock), by)?;
     let store = published.open().map_err(txn_error_to_bus)?;
     let identity = read_store_identity(&store)?;
     let session = ProjectSession {
@@ -1349,6 +1354,14 @@ pub fn create_project(
     Ok((session, made))
 }
 
+/// What the entries that make a project say of the program that writes them.
+#[derive(Debug, Clone, Copy)]
+pub struct Program {
+    pub manifests: Manifests,
+    /// The profile that governs the session, if the program knows one (CORE.JRN.ENTRY REQ-020).
+    pub profile: Option<CanonDigest>,
+}
+
 /// The work of `project.create_project@1`. The project appears at its target with both its first
 /// entries or not at all ([`Store::create_into`]). If this fails, it did not appear, or the error
 /// says that it could not be taken back.
@@ -1359,8 +1372,9 @@ pub fn make_project(
     params: &CValue,
     source: &mut dyn ObservationSource,
     clock: Arc<dyn Clock>,
-    manifests: Manifests,
+    by: Program,
 ) -> Result<(CreateResult, Published), BusError> {
+    let Program { manifests, profile } = by;
     let target_handle = req_str_param(params, "target")?;
     let label = req_str_param(params, "label")?;
     validate_label(label)?;
@@ -1396,7 +1410,7 @@ pub fn make_project(
             SessionInfo {
                 session_id: sess_id,
                 app_version: env!("CARGO_PKG_VERSION").to_owned(),
-                profile_digest: None,
+                profile_digest: profile,
             },
         );
         let mut s_req = AppendRequest::new(s_draft);
@@ -1644,6 +1658,7 @@ pub fn save_project_as_with_hook(
         branch: &session.branch,
         clock: Arc::clone(&session.clock),
         manifests: session.manifests,
+        profile: None,
     };
     let hook = || {
         if let Some(hook) = before_publish {
@@ -1671,6 +1686,8 @@ pub struct SaveSource<'a> {
     pub branch: &'a str,
     pub clock: Arc<dyn Clock>,
     pub manifests: Manifests,
+    /// The profile that the session of the copy names, if the program knows one.
+    pub profile: Option<CanonDigest>,
 }
 
 /// [`save_project_as`] for a project that a [`SaveSource`] describes. `before_publish` runs between
@@ -1767,7 +1784,7 @@ pub fn save_open_project_as(
                 SessionInfo {
                     session_id: copy_sess_id.clone(),
                     app_version: env!("CARGO_PKG_VERSION").to_owned(),
-                    profile_digest: None,
+                    profile_digest: session.profile,
                 },
             );
             let mut s_req = AppendRequest::new(s_draft);

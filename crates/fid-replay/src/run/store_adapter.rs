@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use fid_canon::{parse_with_limits, to_canonical_bytes, MAX_DEPTH};
 use fid_journal::verify::MAX_PAYLOAD_BYTES;
 use fid_journal::{
-    parse_digest, validate_header_value, EntryHeader, HeaderBody, FIRST_SEQ, GENESIS_PREV, MAX_HEADER_BYTES,
-    ROLE_PAYLOAD,
+    parse_digest, validate_header_value, EntryError, EntryHeader, HeaderBody, FIRST_SEQ, GENESIS_PREV,
+    MAX_HEADER_BYTES, ROLE_PAYLOAD,
 };
 use fid_store::cas::{BlobStore, CasError, CHUNK_SIZE};
 use fid_store::Store;
@@ -87,8 +87,11 @@ fn decode_and_verify_row(row: StoredEntryRow) -> Result<(u64, EntryHeader), RunE
     if to_canonical_bytes(&hdr_val).ok().as_deref() != Some(header_bytes.as_slice()) {
         return Err(RunError::SpanInvalid(format!("entry {seq}: header bytes are not canonical RFC 8785")));
     }
-    validate_header_value(&hdr_val)
-        .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header schema invalid: {e}")))?;
+    match validate_header_value(&hdr_val) {
+        // It is one only with its own hash, which is looked at next.
+        Ok(()) | Err(EntryError::Newer(_)) => {}
+        Err(e) => return Err(RunError::SpanInvalid(format!("entry {seq}: header schema invalid: {e}"))),
+    }
     let header = EntryHeader::from_value(&hdr_val)
         .map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header invalid: {e}")))?;
     header.verify_hash().map_err(|e| RunError::SpanInvalid(format!("entry {seq}: header hash check failed: {e}")))?;
