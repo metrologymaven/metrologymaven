@@ -153,18 +153,24 @@ fn the_fixture_scan_returns_to_its_place() {
     let weak = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into())]);
     assert_eq!(field(&report, "warnings"), &weak);
     assert!(num(field(&report, "leverage")) > 1e3);
+    // In words with the direction: the scans lie nearly in the plane z = 0, so a shift in it is weak.
+    let words = string(field(&report, "weakness")).to_string();
+    assert!(words.starts_with("the scans hardly fix the pose: along ("), "{words}");
+    let along: Vec<f64> = words.split(['(', ')']).nth(1).unwrap().split(", ").map(|v| v.parse().unwrap()).collect();
+    assert!(along[2].abs() < 0.3, "{words}");
+    let said = fid_canon::CValue::Arr(vec![fid_canon::CValue::Str("weak_pose".into()), fid_canon::CValue::Str(words)]);
     // The warning stays with both versions and reaches what is made from them.
     for k in &made {
         let fit = p.cloud(*k).unwrap().registration.as_ref().unwrap().fit.clone().unwrap();
         assert_eq!(fit.warnings, ["weak_pose"]);
     }
     let merged = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", made[0], made[1])).unwrap();
-    assert_eq!(field(&merged.1, "registration_warnings"), &weak);
+    assert_eq!(field(&merged.1, "registration_warnings"), &said);
     let line = format!(
         "mesh polygonize-scans --cloud {} --resolution 6mm --max-gap 12mm --overlap-distance 5mm --rule local_noise",
         merged.0[0]
     );
-    assert_eq!(field(&cli(&mut p, &line).unwrap().1, "registration_warnings"), &weak);
+    assert_eq!(field(&cli(&mut p, &line).unwrap().1, "registration_warnings"), &said);
     // With the default distances of points this sparse the pose is wrong, and the warning says so.
     let line = format!("cloud register-pair --moving {} --fixed {}", id(2), id(1));
     let (made, report) = cli(&mut p, &line).unwrap();
@@ -203,6 +209,7 @@ fn one_command_registers_two_noisy_scans() {
     assert!((0.0006..0.0008).contains(&num(field(&report, "overlap_distance"))), "{report:?}");
     assert_eq!(num(field(&report, "max_corr_distance")), 0.005);
     assert_eq!(field(&report, "warnings"), &fid_canon::CValue::Arr(Vec::new()));
+    assert_eq!(field(&report, "weakness"), &fid_canon::CValue::Null);
     assert!(num(field(&report, "condition_number")) < 100.);
     let registration = field(&report, "registration");
     assert_eq!(string(field(registration, "algorithm_id")), "align.bestfit.point_to_plane@1.0.0");

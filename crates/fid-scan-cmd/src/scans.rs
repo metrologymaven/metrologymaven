@@ -140,11 +140,6 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
 
 /// What the registration of the scans warned about, each once.
 pub(super) fn registration_warnings(clouds: &[&Cloud]) -> CValue {
-    let mut all: Vec<&str> = Vec::new();
-    for w in clouds.iter().filter_map(|c| c.registration.as_ref()?.fit.as_ref()).flat_map(|f| &f.warnings) {
-        if !all.contains(w) {
-            all.push(w);
-        }
-    }
-    CValue::Arr(all.into_iter().map(text).collect())
+    let said = trace::warnings(clouds.iter().filter_map(|c| c.registration.as_ref()?.fit.as_ref()));
+    CValue::Arr(said.into_iter().map(text).collect())
 }

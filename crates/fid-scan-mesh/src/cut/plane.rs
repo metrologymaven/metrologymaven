@@ -288,10 +288,20 @@ pub(crate) fn pick_rows(source: &AttributeSet, kept: &[usize]) -> Result<Attribu
     })
 }
 
+/// Adds a vertex. It stands for the input vertex `row` when it is right there, and is new on the surface
+/// otherwise.
+pub(crate) fn add_known(mesh: &Mesh, p: V, row: usize, out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
+    let id = out.add_vertex(p)?;
+    if mesh.vertex(row as u64) == Some(p) {
+        out.stands_for(0, row as u64, id)?;
+    }
+    Ok(())
+}
+
 pub(super) fn write(work: &Work, inputs: &[VerifiedMeshView<'_>], out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
     let mesh = inputs.first().ok_or(MeshOpError::NoInput)?.mesh();
-    for &p in &work.points {
-        out.add_vertex(p)?;
+    for (&p, &row) in work.points.iter().zip(&work.rows) {
+        add_known(mesh, p, row, out)?;
     }
     for &(t, source) in &work.triangles {
         out.derive_triangle(&[TriRef::new(0, source)], t)?;

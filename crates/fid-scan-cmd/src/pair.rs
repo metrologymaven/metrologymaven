@@ -99,12 +99,15 @@ pub(super) fn run(p: &Project, a: &Args) -> Result<Pending> {
         ("overlap_distance", CValue::Num(out.overlap_distance)),
         ("pose_uncertainty", out.pose_uncertainty.map_or(CValue::Null, CValue::Num)),
         ("registration", registration),
+        ("weakness", out.weakness.as_deref().map_or(CValue::Null, text)),
+        ("first_run_warnings", CValue::Arr(out.first_run_warnings.iter().map(|w| text(w)).collect())),
         ("warnings", CValue::Arr(out.warnings.iter().map(|w| text(w)).collect())),
     ]);
     let fit = PairFit {
         warnings: out.warnings,
         condition_number: out.condition_number,
         pose_uncertainty: out.pose_uncertainty,
+        weakness: out.weakness,
     };
     let outputs = match out.versions {
         Some([m, f]) => {

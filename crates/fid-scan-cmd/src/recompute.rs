@@ -12,7 +12,7 @@ use fid_dep::{
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
-const COMMAND: &str = "project.recompute_dependents@1";
+pub(crate) const COMMAND: &str = "project.recompute_dependents@1";
 
 fn failed(e: impl std::fmt::Display) -> Error {
     Error::with("scan.recompute_failed", e.to_string())

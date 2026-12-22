@@ -133,6 +133,7 @@ pub fn quantity(key: &str, s: &str) -> Result<f64> {
         key,
         "resolution"
             | "cell"
+            | "max_offset"
             | "translation"
             | "polyline"
             | "search"

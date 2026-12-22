@@ -169,6 +169,8 @@ pub struct PairRegistered {
     /// Codes of what ALN warned about: `ill_conditioned` or `unobservable_dof` when the shapes in the
     /// overlap hardly fix, or do not fix, some motion, so that a small residual proves nothing.
     pub warnings: Vec<&'static str>,
+    /// What the first of two runs said of its iterations, as `converged_above_best`.
+    pub first_run_warnings: Vec<&'static str>,
     /// Condition number of the last system, `None` when a motion is unobservable.
     pub condition_number: Option<f64>,
     /// How much further the pose can carry a point of the moving scan than the residuals reach: the
@@ -178,6 +180,8 @@ pub struct PairRegistered {
     /// `leverage` times the RMS residual in metres: the predicted standard deviation of the point of the
     /// moving scan that the pose places worst, if the residuals are independent noise.
     pub pose_uncertainty: Option<f64>,
+    /// The weak pose in words, with the place and the direction it is weak in.
+    pub weakness: Option<String>,
 }
 
 /// The warning that a point of the moving scan can be further off than the residuals show.
@@ -276,10 +280,21 @@ pub fn register_pair(
     };
     let mut limit = coarse;
     let (mut out, mut pose) = run(&params.start.unwrap_or(Rigid::IDENTITY), limit)?;
+    // What the first run warned about stays: the second one only refines the pose it found.
+    // What it says of its own iterations is kept apart, since the second run iterates again.
+    let mut warnings = said(&out);
+    let mut first_run_warnings = Vec::new();
     if limit > d {
         limit = d;
+        first_run_warnings = out.warnings().iter().map(|w| w.code()).collect();
         (out, pose) = run(&pose, limit)?;
+        for w in said(&out) {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
     }
+    warnings.extend(out.warnings().iter().map(|w| w.code()));
 
     let overlap = overlap_fraction(cloud, &pose, &target, d, params.max_samples)?;
     let residuals = residuals(&rows, &pose, &target, limit)?;
@@ -312,10 +327,9 @@ pub fn register_pair(
         Err(e) => return Err(e.into()),
     };
     let seen = out.diagnostics();
-    let mut warnings: Vec<&'static str> =
-        seen.warnings().iter().map(|w| w.code()).chain(out.warnings().iter().map(|w| w.code())).collect();
-    let leverage = leverage(&rows, &pose, &target, limit, params)?;
-    if leverage.is_none_or(|l| l > MAX_LEVERAGE) {
+    let (leverage, weakest) = leverage(&rows, &pose, &target, limit, params)?;
+    let weak = leverage.is_none_or(|l| l > MAX_LEVERAGE);
+    if weak {
         warnings.push(WEAK_POSE);
     }
     Ok(PairRegistered {
@@ -324,10 +338,39 @@ pub fn register_pair(
         overlap_distance: d,
         max_corr_distance: coarse,
         warnings,
+        first_run_warnings,
         condition_number: seen.condition_number(),
         leverage,
         pose_uncertainty: leverage.map(|l| l * residuals.rms_m),
+        weakness: weakest.filter(|_| weak).map(|w| w.words(leverage)),
     })
+}
+
+/// The codes of what a run of the solver warned about: motions that its data hardly fix.
+fn said(out: &BestfitOutput) -> Vec<&'static str> {
+    out.diagnostics().warnings().iter().map(|w| w.code()).collect()
+}
+
+/// The placed point that the pose fixes worst and the unit direction in which it does, in the fixed
+/// scan's frame.
+#[derive(Debug, Clone, Copy)]
+struct Weakest {
+    point: [f64; 3],
+    direction: [f64; 3],
+}
+impl Weakest {
+    fn words(&self, leverage: Option<f64>) -> String {
+        let list = |v: &[f64; 3], digits: usize| v.map(|x| format!("{:.digits$}", x + 0.)).join(", ");
+        let how = match leverage {
+            Some(l) => format!("can be off by {l:.1} times the residual"),
+            None => "is not held at all".to_string(),
+        };
+        format!(
+            "the scans hardly fix the pose: along ({}) the moving scan {how} at ({}) m",
+            list(&self.direction, 2),
+            list(&self.point, 4)
+        )
+    }
 }
 
 /// See [`PairRegistered::leverage`]. The free motions are shifts along and turns about the axes of the
@@ -340,14 +383,14 @@ fn leverage(
     target: &OrientedCloudTarget,
     limit: f64,
     params: &Params,
-) -> Result<Option<f64>, PairError> {
+) -> Result<(Option<f64>, Option<Weakest>), PairError> {
     let place = Transform::Rigid(*pose);
     let opts = ProjectionOptions { max_distance: Some(limit), ..Default::default() };
     let mut placed = Vec::with_capacity(rows.len());
     for p in rows {
         placed.push(place.apply_point(p).map_err(|_| RegError::Inconsistent)?);
     }
-    let Some(&first) = placed.first() else { return Ok(None) };
+    let Some(&first) = placed.first() else { return Ok((None, None)) };
     let (mut low, mut high) = (first, first);
     for q in &placed {
         for k in 0..3 {
@@ -358,7 +401,7 @@ fn leverage(
     let free: Vec<usize> =
         Dof::ALL.iter().enumerate().filter(|(_, d)| !params.locks.is_locked(**d)).map(|(i, _)| i).collect();
     if free.is_empty() {
-        return Ok(Some(0.));
+        return Ok((Some(0.), None));
     }
     let n = free.len();
     // Motions of a point `q`: a shift along axis k, or a turn about it.
@@ -391,20 +434,62 @@ fn leverage(
             }
         }
     }
-    let Some(covariance) = inverse(sums) else { return Ok(None) };
-    let mut worst = 0.;
-    for corner in 0..8 {
-        let q: [f64; 3] = std::array::from_fn(|k| if corner >> k & 1 == 0 { low[k] } else { high[k] });
-        let moves: Vec<[f64; 3]> = free.iter().map(|&m| moved(m, &q)).collect();
-        let mut variance = 0.;
-        for (a, row) in moves.iter().zip(&covariance) {
-            for (b, c) in moves.iter().zip(row) {
-                variance += c * dot(a, b);
+    let corners: [[f64; 3]; 8] =
+        std::array::from_fn(|c| std::array::from_fn(|k| if c >> k & 1 == 0 { low[k] } else { high[k] }));
+    let moves = corners.map(|q| free.iter().map(|&m| moved(m, &q)).collect::<Vec<[f64; 3]>>());
+    // The corner with the largest variance, with that variance and the covariance of the corner.
+    let worst = |covariance: &[Vec<f64>]| {
+        let mut worst = (0., 0, [[0.; 3]; 3]);
+        for (c, moves) in moves.iter().enumerate() {
+            let mut cov = [[0.; 3]; 3];
+            for (a, row) in moves.iter().zip(covariance) {
+                for (b, v) in moves.iter().zip(row) {
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            cov[i][j] += v * a[i] * b[j];
+                        }
+                    }
+                }
+            }
+            // Rounding must not leave it a little unsymmetric.
+            for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+                cov[j][i] = cov[i][j];
+            }
+            let variance = (cov[0][0] + cov[1][1]) + cov[2][2];
+            if variance > worst.0 {
+                worst = (variance, c, cov);
             }
         }
-        worst = if variance > worst { variance } else { worst };
-    }
-    Ok(fid_num::f::sqrt(worst).ok().filter(|l| l.is_finite()))
+        worst
+    };
+    let exact = inverse(sums.clone()).map(|c| worst(&c));
+    let found = exact.or_else(|| {
+        // Something is not held at all: a trace of stiffness everywhere lets it show.
+        let mut held = vec![vec![0.; n]; n];
+        for (i, row) in held.iter_mut().enumerate() {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = moves.iter().map(|m| dot(&m[i], &m[j])).sum();
+            }
+        }
+        let trace = |m: &[Vec<f64>]| (0..n).map(|i| m[i][i]).sum::<f64>();
+        let little = 1e-9 * trace(&sums) / trace(&held);
+        for (row, held) in sums.iter_mut().zip(&held) {
+            for (v, h) in row.iter_mut().zip(held) {
+                *v += little * h;
+            }
+        }
+        inverse(sums).map(|c| worst(&c))
+    });
+    let weakest = found.and_then(|(_, c, cov)| {
+        let eig = fid_num::la::sym_eig(&fid_num::la::Mat::from_rows(&cov).ok()?, 1e-12).ok()?;
+        // Eigenvalues ascend.
+        let v: Vec<f64> = (0..3).map(|k| eig.vectors().get(k, 2).ok()).collect::<Option<_>>()?;
+        let v: [f64; 3] = v.try_into().ok()?;
+        let largest = v.iter().copied().fold(0., |m: f64, x| if x.abs() > m.abs() { x } else { m });
+        Some(Weakest { point: corners[c], direction: v.map(|x| if largest < 0. { 0. - x } else { x }) })
+    });
+    let leverage = exact.and_then(|(v, _, _)| fid_num::f::sqrt(v).ok()).filter(|l| l.is_finite());
+    Ok((leverage, weakest))
 }
 
 /// The inverse of a symmetric positive matrix, scaled to a unit diagonal first; `None` when it is

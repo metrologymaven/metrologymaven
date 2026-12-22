@@ -14,9 +14,13 @@ use std::f64::consts::PI;
 const VERSION: &str = "1.0.0";
 /// Default of `max_angle`: 45 degrees [unverified: a choice of this program].
 const MAX_ANGLE: f64 = 0.25 * PI;
+/// How far a point may be from its nominal once it is made, in metres.
+pub(crate) const ON_NOMINAL: f64 = 1e-8;
 /// Default of `snap`, as for labels.
 const SNAP: f64 = 0.001;
 const UNIT_TOL: f64 = 1e-12;
+/// Default of `max_offset` in metres [unverified: a choice of this program].
+const MAX_OFFSET: f64 = 1e-4;
 /// Most points one command makes.
 const MAX_POINTS: usize = 4096;
 /// The largest whole number that every `f64` below it can tell from its neighbours.
@@ -73,7 +77,7 @@ impl Along {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Source {
     /// A place on the nominal surface in the coordinates of `frame`, with the deviation along `along`.
-    Surface { frame: FrameRef, probe: Probe, along: Along },
+    Surface { nominal: (Uuid, Digest), frame: FrameRef, probe: Probe, along: Along },
     /// A station of an edge comparison.
     Edge { comparison: Uuid, digest: Digest, station: u64, component: Component },
     /// A point of a thickness field.
@@ -90,6 +94,9 @@ pub struct Point {
     pub decision_rule: Option<RuleRef>,
 }
 
+fn element((id, digest): &(Uuid, Digest)) -> CValue {
+    obj([("digest", text(digest.as_str())), ("element", text(&id.to_string()))])
+}
 fn numbers(v: &[f64]) -> CValue {
     CValue::Arr(v.iter().map(|x| CValue::Num(*x + 0.)).collect())
 }
@@ -122,19 +129,18 @@ impl Point {
 
     fn payload(&self) -> CValue {
         let source = match &self.source {
-            Source::Surface { frame, probe, along } => obj([
+            Source::Surface { nominal, frame, probe, along } => obj([
                 (
                     "axis_frame",
                     match along {
-                        Along::Axis(_, Some((id, digest))) => {
-                            obj([("digest", text(digest.as_str())), ("element", text(&id.to_string()))])
-                        }
+                        Along::Axis(_, Some(named)) => element(named),
                         _ => CValue::Null,
                     },
                 ),
                 ("direction", numbers(&probe.direction)),
                 ("frame", text(&Uuid::from_bytes(frame.to_bytes()).to_string())),
                 ("max_angle", CValue::Num(probe.max_angle)),
+                ("nominal", element(nominal)),
                 ("search_radius", CValue::Num(probe.search_radius)),
                 ("type", text(along.as_str())),
             ]),
@@ -178,8 +184,14 @@ impl Point {
         let whole =
             |k: &str| num(s.get(k)).filter(|x| *x >= 0. && x.fract() == 0. && *x <= MAX_INDEX).map(|x| x as u64);
         let position = vector(m.get("position"))?;
+        let element = |v: &CValue| {
+            let CValue::Obj(o) = v else { return None };
+            let id = Uuid::parse(&string(o.get("element"))?).ok()?;
+            Some((id, Digest::parse(&string(o.get("digest"))?).ok()?))
+        };
         let source = match e.kind.as_str() {
             "comparison_point.surface" => Source::Surface {
+                nominal: element(s.get("nominal")?)?,
                 frame: FrameRef::from_bytes(*id("frame")?.as_bytes()),
                 probe: Probe {
                     position,
@@ -190,11 +202,7 @@ impl Point {
                 along: {
                     let axis_frame = match s.get("axis_frame")? {
                         CValue::Null => None,
-                        CValue::Obj(o) => Some((
-                            Uuid::parse(&string(o.get("element"))?).ok()?,
-                            Digest::parse(&string(o.get("digest"))?).ok()?,
-                        )),
-                        _ => return None,
+                        named => Some(element(named)?),
                     };
                     let kind = string(s.get("type"))?;
                     match AXES.iter().position(|t| *t == kind) {
@@ -262,6 +270,8 @@ pub(crate) struct Planned {
     pub plan: String,
     pub points: Vec<CharacteristicInput>,
     pub inputs: Vec<(Uuid, Digest)>,
+    /// How far a typed position was off the nominal, in metres.
+    pub offset: Option<f64>,
 }
 
 fn digest_of(p: &Project, id: Uuid) -> Result<(Uuid, Digest)> {
@@ -293,6 +303,7 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
     };
     let point = |source, position| Point { source, position, lower, upper, decision_rule: decision_rule.clone() };
     let mut inputs = Vec::new();
+    let mut offset = None;
     let points = if spec.id == EDGE_POINTS.id {
         let id = a.id("edge_comparison")?;
         let record = p.record(id, "edge_comparison").ok_or(Error::Parameter("edge_comparison"))?;
@@ -336,16 +347,32 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
         places.into_iter().map(one).collect::<Result<Vec<_>>>()?
     } else {
         let nominal = a.id("nominal")?;
-        inputs.push(digest_of(p, nominal)?);
+        let named_nominal = digest_of(p, nominal)?;
+        inputs.push(named_nominal);
         let frame = p.frame_of(nominal)?;
         let (position, direction) = if a.has("face") {
-            if a.has("position") || a.has("direction") {
+            if a.has("position") || a.has("direction") || a.has("max_offset") {
                 return Err(Error::Parameter("position"));
             }
             let uv = a.numbers("uv")?.try_into().map_err(|_| Error::Parameter("uv"))?;
-            p.face_point(nominal, a.string("face")?, uv)?
+            let (position, normal) = p.face_point(nominal, a.string("face")?, uv)?;
+            // Not where the face is trimmed away.
+            p.on_nominal(nominal, &[(position, normal)], ON_NOMINAL)?;
+            (position, normal)
         } else {
-            (three(a.numbers("position")?, "position")?, three(a.numbers("direction")?, "direction")?)
+            let direction = three(a.numbers("direction")?, "direction")?;
+            if !is_unit(&direction) {
+                return Err(Error::BadDirection);
+            }
+            let limit = if a.has("max_offset") { a.num("max_offset")? } else { MAX_OFFSET };
+            if limit <= 0. {
+                return Err(Error::Parameter("max_offset"));
+            }
+            let typed = three(a.numbers("position")?, "position")?;
+            let placed = p.on_nominal(nominal, &[(typed, direction)], limit)?;
+            let &(position, off) = placed.first().ok_or(Error::Parameter("position"))?;
+            offset = Some(off);
+            (position, direction)
         };
         if !is_unit(&direction) {
             return Err(Error::BadDirection);
@@ -377,12 +404,12 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
         if !probe_ok(&probe) {
             return Err(Error::Parameter("search_radius"));
         }
-        vec![point(Source::Surface { frame, probe, along }, position)]
+        vec![point(Source::Surface { nominal: named_nominal, frame, probe, along }, position)]
     };
     if points.len() > MAX_POINTS {
         return Err(Error::Parameter("points"));
     }
     let name = a.string("name").ok();
     let points = points.iter().map(|q| q.input(name)).collect::<Result<_>>()?;
-    Ok(Planned { plan: a.string("plan")?.to_owned(), points, inputs })
+    Ok(Planned { plan: a.string("plan")?.to_owned(), points, inputs, offset })
 }

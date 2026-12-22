@@ -284,14 +284,20 @@ fn what_a_target_takes_away_is_reported() {
             );
             let report = cli(&mut p, &line).unwrap().1;
             let V::Obj(members) = &report else { panic!() };
-            let Some(named) = members.get("thinned_inputs") else {
+            let Some(named) = members.get("changed_inputs") else {
                 assert!(!thinned);
                 continue;
             };
             let row = &list(named)[0];
             assert!(thinned && list(named).len() == 1);
             assert_eq!(string(field(row, "element")), actual.to_string());
-            assert_eq!(num(field(row, "max_vertex_distance")), if out > back { out } else { back });
+            let step = &list(field(row, "steps"))[0];
+            assert_eq!(string(field(step, "command")), "mesh.thin");
+            assert_eq!(list(field(row, "steps")).len(), 1);
+            for v in [row, step] {
+                assert_eq!(num(field(v, "max_displacement")), if out > back { out } else { back });
+            }
+            assert!(num(field(step, "removed_points")) > 0. && num(field(step, "added_triangles")) == 0.);
         }
     }
 }

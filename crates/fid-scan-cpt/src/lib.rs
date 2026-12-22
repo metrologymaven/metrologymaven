@@ -61,6 +61,7 @@ pub const CREATE: Spec = Spec {
         ("nominal", "id"),
         ("position?", "numbers"),
         ("direction?", "numbers"),
+        ("max_offset?", "number"),
         ("face?", "string"),
         ("uv?", "numbers"),
         ("type?", "normal|axis_x|axis_y|axis_z"),
@@ -274,7 +275,11 @@ impl State {
         next.journal.push(event::creation(spec, who, &params, &wanted, &created)?);
         *self = next;
         let made = created.iter().map(|c| text(c.characteristic().parts().id.as_str())).collect();
-        Ok(obj([("outputs", CValue::Arr(made))]))
+        let mut out = BTreeMap::from([("outputs".to_owned(), CValue::Arr(made))]);
+        if let Some(offset) = wanted.offset {
+            out.insert("offset".to_owned(), CValue::Num(offset));
+        }
+        Ok(CValue::Obj(out))
     }
 
     fn taken(&self) -> Vec<Uuid> {

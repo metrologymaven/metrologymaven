@@ -10,14 +10,18 @@ use fid_gdt::chars::record::{
 use fid_gdt::resolve::{resolve_chain, CharacteristicRef, CHAR_SCHEMA};
 use fid_gps::resolve::Resolution;
 use fid_kdec::eval::DEFAULT_WARN_RATIO;
-use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, RuleId, RuleRef, Tolerance};
+use fid_kdec::{evaluate as decide, Catalog, DecisionRule, EvalInput, Outcome, RuleId, RuleRef, Tolerance};
 use fid_kunc::{EvidenceClass, StatementParts, Uec0Reason};
 use fid_num::kdec::Decimal;
+use fid_scan_cmd::trace::{named, Trace};
 use fid_scan_cmd::{Element, Record};
 
 const UNIT: &str = "si:m";
 /// The component of a station of an edge comparison, as `SCAN.EDGE.EDEV` defines it.
 const EDGE_ALGORITHM: &str = "scan.edge.edev@1.0.0";
+/// The part of the tolerance width that an earlier change of the shape, or the uncertainty of a pose,
+/// may be for a decision [unverified: provisional, `SCAN.CMP.CPT`].
+const SMALL: f64 = 0.1;
 
 pub(crate) struct Item {
     pub char: CharId,
@@ -35,8 +39,8 @@ pub(crate) struct Item {
 pub(crate) struct Evaluated {
     pub run: RunId,
     pub inputs: Vec<(Uuid, Digest)>,
-    /// Thinned meshes among them and how far thinning moved their surface.
-    pub thinned: Vec<(Uuid, f64)>,
+    /// What happened to them before.
+    pub traces: Vec<(Uuid, Trace)>,
     pub items: Vec<Item>,
 }
 
@@ -91,18 +95,12 @@ impl Evaluated {
             CValue::Obj(row)
         });
         let rows = CValue::Arr(rows.collect());
-        let thinned = self
-            .thinned
-            .iter()
-            .map(|(id, d)| obj([("element", text(&id.to_string())), ("max_vertex_distance", CValue::Num(*d))]));
         let mut report = BTreeMap::from([
             ("points".to_owned(), rows),
             ("run".to_owned(), text(self.run.as_str())),
             ("unit".to_owned(), text(UNIT)),
         ]);
-        if !self.thinned.is_empty() {
-            report.insert("thinned_inputs".into(), CValue::Arr(thinned.collect()));
-        }
+        report.extend(named(&self.traces));
         CValue::Obj(report)
     }
 }
@@ -167,22 +165,44 @@ fn chain(id: &CharId, characteristic: &str) -> Result<CharacteristicRef> {
 
 /// A place on the surface, by its index among the points asked for, and the direction of its value.
 type Probed = (usize, fid_scan_cmd::Probe, [f64; 3]);
-/// Values and what they were read from, in the order of `asked`.
-type Read = (Vec<(Option<f64>, String, Vec<Digest>)>, Vec<(Uuid, Digest)>);
+/// A value with its algorithm and what it was read from.
+struct Value {
+    value: Option<f64>,
+    algorithm: String,
+    digests: Vec<Digest>,
+    /// The elements that hold measured data.
+    sources: Vec<Uuid>,
+}
+/// A position and a direction.
+type Place = ([f64; 3], [f64; 3]);
+/// Values in the order of `asked`, and all inputs.
+type Read = (Vec<Value>, Vec<(Uuid, Digest)>);
 
 fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
     let mut inputs = Vec::new();
     let mut probes: BTreeMap<[u8; 16], Vec<Probed>> = BTreeMap::new();
     let mut out = Vec::new();
+    let mut placed: BTreeMap<Uuid, Vec<Place>> = BTreeMap::new();
     for (i, q) in asked.iter().enumerate() {
         out.push(match &q.point.source {
-            Source::Surface { frame, probe, along, .. } => {
+            Source::Surface { nominal: (id, digest), frame, probe, along } => {
+                // The point was put on that nominal, and its value is a deviation from it.
+                if p.elements.get(id).is_none_or(|e| e.digest() != *digest) {
+                    return Err(Error::Stale(id.to_string()));
+                }
+                inputs.push((*id, *digest));
+                placed.entry(*id).or_default().push((probe.position, probe.direction));
                 if let Along::Axis(_, Some(named)) = along {
                     inputs.push(*named);
                 }
                 let along = along.vector(p, *frame, probe.direction)?;
                 probes.entry(frame.to_bytes()).or_default().push((i, *probe, along));
-                (None, Project::probe_algorithm().to_owned(), vec![q.digest])
+                Value {
+                    value: None,
+                    algorithm: Project::probe_algorithm().to_owned(),
+                    digests: vec![q.digest],
+                    sources: Vec::new(),
+                }
             }
             Source::Edge { comparison, digest, station: at, component } => {
                 let stale = || Error::Stale(comparison.to_string());
@@ -193,7 +213,12 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                     _ => None,
                 };
                 inputs.push((*comparison, *digest));
-                (value, EDGE_ALGORITHM.to_owned(), vec![q.digest, *digest])
+                Value {
+                    value,
+                    algorithm: EDGE_ALGORITHM.to_owned(),
+                    digests: vec![q.digest, *digest],
+                    sources: vec![*comparison],
+                }
             }
             Source::Thickness { field, digest, point } => {
                 let stale = || Error::Stale(field.to_string());
@@ -205,9 +230,14 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
                 let limited = scalar.marked.is_some_and(|m| m.get(i) == Some(&true));
                 let value = scalar.values.get(i).copied().filter(|_| valid && !limited);
                 inputs.push((*field, *digest));
-                (value, f.provenance().definition.method().to_owned(), vec![q.digest, *digest])
+                let algorithm = f.provenance().definition.method().to_owned();
+                Value { value, algorithm, digests: vec![q.digest, *digest], sources: vec![*field] }
             }
         });
+    }
+    // An edit of the characteristic can have moved it.
+    for (nominal, places) in &placed {
+        p.on_nominal(*nominal, places, point::ON_NOMINAL)?;
     }
     if probes.is_empty() {
         if a.has("actual") || a.has("alignment") {
@@ -229,8 +259,9 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
         let found = p.read_probes(actual, alignment, fid_geo_types::FrameRef::from_bytes(frame), &list)?;
         for ((i, _, along), v) in group.into_iter().zip(found) {
             if let Some(slot) = out.get_mut(i) {
-                slot.0 = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);
-                slot.2.extend(read.iter().map(|r| r.1));
+                slot.value = v.map(|v| (v[0] * along[0] + v[1] * along[1]) + v[2] * along[2] + 0.);
+                slot.digests.extend(read.iter().map(|r| r.1));
+                slot.sources.extend(read.iter().map(|r| r.0));
             }
         }
     }
@@ -267,6 +298,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         }
     }
     let (values, inputs) = read(&s.project, a, &asked)?;
+    let traces: Vec<(Uuid, Trace)> = inputs.iter().map(|(id, _)| (*id, s.project.trace(*id))).collect();
     let run = match a.string("run") {
         Ok(r) => r.to_owned(),
         // One run per set of measured data, points as they are defined, and uncertainties.
@@ -282,7 +314,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     };
     let run = RunId::parse(&run)?;
     let mut items = Vec::new();
-    for ((q, chain), (value, algorithm, digests)) in asked.into_iter().zip(resolved).zip(values) {
+    for ((q, chain), read) in asked.into_iter().zip(resolved).zip(values) {
+        let Value { value, algorithm, mut digests, sources } = read;
         let mut item = Item {
             char: q.id.clone(),
             element: q.element,
@@ -308,6 +341,13 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                 UncertaintyStatement::new(parts).map_err(|e| Error::Decision(e.to_string()))?
             }
         };
+        // The record names what was read and what had happened to it before.
+        let before: Vec<(Uuid, Trace)> = traces.iter().filter(|(id, _)| sources.contains(id)).cloned().collect();
+        let known = named(&before);
+        if !known.is_empty() {
+            digests.push(hash(&canonical(&CValue::Obj(known.into_iter().collect()))?));
+        }
+        let mut doubt = None;
         let decision = match &q.point.decision_rule {
             None => None,
             Some(r) => {
@@ -317,14 +357,35 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
                     unit: UNIT.to_owned(),
                 };
                 let failed = |e: &dyn fmt::Display| Error::Decision(e.to_string());
-                let input = EvalInput {
-                    value,
-                    statement: &statement,
-                    tolerance: &tolerance,
-                    rule: &rule(r)?,
-                    warn_ratio: Decimal::parse(DEFAULT_WARN_RATIO).map_err(|e| failed(&e))?,
+                let rule = rule(r)?;
+                let at = |value: f64| {
+                    let input = EvalInput {
+                        value,
+                        statement: &statement,
+                        tolerance: &tolerance,
+                        rule: &rule,
+                        warn_ratio: Decimal::parse(DEFAULT_WARN_RATIO).map_err(|e| failed(&e))?,
+                    };
+                    Ok::<_, Error>(decide(&input).map_err(|e| failed(&e))?.decision().clone())
                 };
-                Some(decide(&input).map_err(|e| failed(&e))?.decision().clone())
+                let decision = at(value)?;
+                if !matches!(decision.outcome(), Outcome::NotDecidable(_)) {
+                    let small = SMALL * (q.point.upper - q.point.lower);
+                    // Both sides of a wall can have moved.
+                    let sides = if matches!(q.point.source, Source::Thickness { .. }) { 2. } else { 1. };
+                    let moved = before.iter().map(|(_, t)| t.displacement).sum::<f64>() * sides;
+                    let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
+                    if moved > 0.
+                        && (moved > small
+                            || at(value - moved)?.outcome() != decision.outcome()
+                            || at(value + moved)?.outcome() != decision.outcome())
+                    {
+                        doubt = Some("shape_changed");
+                    } else if fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small)) {
+                        doubt = Some("doubtful_registration");
+                    }
+                }
+                doubt.is_none().then_some(decision)
             }
         };
         let missing = || Error::NoChain("UNRESOLVED");
@@ -346,11 +407,11 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             .interpretation(&[row], Some(profile.doc()), env.register);
         let trial = record.clone().journal_entry(Digest::TOMBSTONE).finish()?;
         item.outcome = trial.decision().outcome().to_owned();
-        item.reason = trial.decision().reason().map(str::to_owned);
+        // The record has no word for a doubt of SCAN: there it is a rule without a decision.
+        item.reason = doubt.or(trial.decision().reason()).map(str::to_owned);
         item.record = Some(record);
         item.trial = Some(trial);
         items.push(item);
     }
-    let thinned = inputs.iter().filter_map(|(id, _)| Some((*id, s.project.thinned_by(*id)?))).collect();
-    Ok(Evaluated { run, inputs, thinned, items })
+    Ok(Evaluated { run, inputs, traces, items })
 }

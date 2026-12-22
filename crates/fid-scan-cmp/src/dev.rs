@@ -523,11 +523,17 @@ fn check_point(point: V3, normal: Option<V3>) -> Result<(), DevError> {
     Ok(())
 }
 
+/// The least cosine between a nominal direction and an actual normal: about 84 degrees [unverified: a
+/// choice of this program].
+const EDGE_ON: f64 = 0.1;
+
 /// How far an actual surface lies from one nominal point, as a vector: the primitive with the two
 /// surfaces exchanged. With `f` the closest point of `actual` and `n_f` its outward normal there, it
-/// is `((f - point) . n_f) n_f`, so its component along the outward nominal direction is positive
-/// where there is material outside the nominal. `direction` is that nominal direction; it is tested
-/// against `n_f` with the angle of `params`, whose method must be `normal`.
+/// goes from the point along `direction`, the outward nominal one, to the plane through `f` with normal
+/// `n_f`: its component along `direction` is `((f - point) . n_f) / (direction . n_f)`, positive where
+/// there is material outside the nominal. (Its length along `n_f` alone would be too small wherever the
+/// actual surface is tilted.) `direction` is tested against `n_f` with the angle of `params`, whose
+/// method must be `normal`; a surface within six degrees of edge-on is never a match.
 ///
 /// Only data at the point counts. On the border of an open mesh there is no match
 /// ([`NoMatchReason::OffEdge`]): beside a rim or over a hole the extended plane of the last triangle says
@@ -560,7 +566,14 @@ pub fn deviation_vector(
         }
     }
     match at {
-        (DevResult::Valid(v), Some(n)) => Ok(Ok(n.map(|x| 0.0 - v * x))),
+        (DevResult::Valid(v), Some(n)) => {
+            let facing = (n[0] * direction[0] + n[1] * direction[1]) + n[2] * direction[2];
+            if facing.abs() < EDGE_ON {
+                return Ok(Err(NoMatchReason::Angle));
+            }
+            let along = 0.0 - v / facing;
+            Ok(Ok(direction.map(|x| along * x)))
+        }
         (DevResult::NoMatch(why), _) => Ok(Err(why)),
         _ => Err(DevError::of_point(0, PointError::Inconsistent)),
     }

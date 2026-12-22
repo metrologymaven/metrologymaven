@@ -39,6 +39,8 @@ impl OpParams for Params {
 struct Plan {
     points: Vec<[f64; 3]>,
     kept: Vec<usize>,
+    /// The output point of every point of all inputs, one input after another.
+    ids: Vec<u64>,
     triangles: Vec<(Tri, TriRef)>,
 }
 
@@ -82,7 +84,7 @@ impl Plan {
         }
         let roots: Vec<usize> = (0..root.len()).map(|v| find(&mut root, v)).collect();
         let mut ids = vec![0u64; roots.len()];
-        let mut plan = Plan { points: Vec::new(), kept: Vec::new(), triangles: Vec::new() };
+        let mut plan = Plan { points: Vec::new(), kept: Vec::new(), ids: Vec::new(), triangles: Vec::new() };
         for (v, &r) in roots.iter().enumerate() {
             if r == v {
                 ids[v] = plan.points.len() as u64;
@@ -105,6 +107,7 @@ impl Plan {
             }
             first += m.vertex_count() as usize;
         }
+        plan.ids = ids;
         let welded = (roots.len() - plan.kept.len()) as u64;
         Ok((plan, MergeReport { inputs, welded, degenerate }))
     }
@@ -136,6 +139,12 @@ impl MeshOp for Merge<'_> {
         let meshes: Vec<&Mesh> = inputs.iter().map(VerifiedMeshView::mesh).collect();
         for &p in &self.0.points {
             out.add_vertex(p)?;
+        }
+        let mut ids = self.0.ids.iter();
+        for (k, m) in meshes.iter().enumerate() {
+            for (v, &id) in (0..m.vertex_count()).zip(&mut ids) {
+                out.stands_for(k, v, id)?;
+            }
         }
         for (t, source) in &self.0.triangles {
             out.derive_triangle(&[*source], *t)?;

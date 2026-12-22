@@ -203,7 +203,10 @@ impl Repaired {
             match row {
                 Some(v) if copied.get(*v) == Some(&u64::MAX) => copied[*v] = out.copy_vertex(0, *v as u64)?,
                 _ => {
-                    out.add_vertex(p)?;
+                    let id = out.add_vertex(p)?;
+                    if let Some(v) = row {
+                        out.stands_for(0, *v as u64, id)?;
+                    }
                 }
             }
         }

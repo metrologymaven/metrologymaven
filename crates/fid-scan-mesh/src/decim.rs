@@ -30,7 +30,7 @@
 //! input edges or of edges inside input triangles, so they stay on the measured facets, and no gaps
 //! arise. With a selection the edges of its triangles are halved; a neighbour outside is only split
 //! along with a shared edge.
-use crate::cut::plane::{pick, pick_rows};
+use crate::cut::plane::{add_known, pick, pick_rows};
 use crate::edit::{add, cross, dot, edge, edges, norm, scale, sub, vertices, Result, Tri, BAD, STALE, V};
 use crate::{
     MeshOp, MeshOpBuilder, MeshOpError, MeshOpOutput, OpParams, ParamsWriter, Registered, TriRef, VerifiedMeshView,
@@ -45,9 +45,6 @@ use std::collections::BinaryHeap;
 
 /// Most triangles a refinement may make.
 pub const MAX_TRIANGLES: usize = 200_000_000;
-
-/// The member of the recorded parameters of `mesh.thin@1` that holds [`ThinReport::max_distance`].
-pub const THINNED_BY: &str = "max_vertex_distance";
 
 /// Why thinning stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,7 +93,7 @@ impl OpParams for Params {
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
         let selection = match self {
             Params::Thin { target, deviation, selection, distance } => {
-                w.f64(THINNED_BY, *distance)?;
+                w.f64("max_vertex_distance", *distance)?;
                 if let Some(n) = target {
                     w.u64("target_triangles", *n)?;
                 }
@@ -125,10 +122,23 @@ struct Shape {
     triangles: Vec<(Tri, u64, Option<u64>)>,
 }
 
-fn write(shape: &Shape, inputs: &[VerifiedMeshView<'_>], out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
+fn write(
+    shape: &Shape,
+    inputs: &[VerifiedMeshView<'_>],
+    params: &Params,
+    out: &mut MeshOpBuilder<'_, '_>,
+) -> Result<()> {
     let mesh = inputs.first().ok_or(MeshOpError::NoInput)?.mesh();
-    for &p in &shape.points {
-        out.add_vertex(p)?;
+    for (&p, &row) in shape.points.iter().zip(&shape.rows) {
+        if let Params::Thin { .. } = params {
+            let id = out.add_vertex(p)?;
+            out.keeps(0, row as u64, id)?;
+        } else {
+            add_known(mesh, p, row, out)?;
+        }
+    }
+    if let Params::Thin { distance, .. } = params {
+        out.displaced(*distance)?;
     }
     for &(t, own, other) in &shape.triangles {
         let own = TriRef::new(0, own);
@@ -154,8 +164,8 @@ macro_rules! operation {
             const ID: &'static str = $id;
             const DETERMINISM: Determinism = Determinism::D0;
             type Params = Params;
-            fn run(&self, inputs: &[VerifiedMeshView<'_>], _: &Params, out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
-                write(self.0, inputs, out)
+            fn run(&self, inputs: &[VerifiedMeshView<'_>], p: &Params, out: &mut MeshOpBuilder<'_, '_>) -> Result<()> {
+                write(self.0, inputs, p, out)
             }
         }
     };

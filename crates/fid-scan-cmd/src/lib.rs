@@ -22,6 +22,7 @@ mod scans;
 mod sect;
 mod select;
 mod thk;
+pub mod trace;
 pub use args::{cli as parse_flags, Args, Spec};
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_geo_cmd::{
@@ -39,7 +40,7 @@ pub use poly::reconstruct_chunks;
 pub use record::Record;
 pub use sect::Section;
 pub use select::{Region, Rows};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {
@@ -102,6 +103,8 @@ pub struct PairFit {
     pub condition_number: Option<f64>,
     /// Predicted standard deviation in metres of the point that the pose places worst.
     pub pose_uncertainty: Option<f64>,
+    /// The warning about a weak pose in words, with the direction it is weak in.
+    pub weakness: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -334,24 +337,8 @@ impl Project {
             cloud::run(self, spec.id, a, None)
         }
     }
-    /// Names the thinned meshes a comparison, section or thickness was read from.
-    fn name_thinned(&self, spec: &Spec, pending: &mut Pending) {
-        let CValue::Obj(report) = &mut pending.report else { return };
-        if !spec.id.starts_with("compare.") {
-            return;
-        }
-        let row = |id: &Uuid| {
-            let distance = CValue::Num(self.thinned_by(*id)?);
-            Some(obj([("element", text(&id.to_string())), ("max_vertex_distance", distance)]))
-        };
-        let rows: Vec<CValue> = pending.inputs.iter().filter_map(row).collect();
-        if !rows.is_empty() {
-            report.insert("thinned_inputs".into(), CValue::Arr(rows));
-        }
-    }
-
     fn publish(&mut self, spec: &Spec, params: CValue, mut pending: Pending) -> Result<CValue> {
-        self.name_thinned(spec, &mut pending);
+        self.name_changed(spec, &mut pending);
         if pending.outputs.is_empty() {
             // A read returns its answer; a write that made nothing says so.
             if spec.reads() {

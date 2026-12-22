@@ -7,7 +7,7 @@ use fid_geo_frame::{Transform, XformError};
 use fid_geo_index::PointTree;
 use fid_geo_nurbs::Surface as _;
 use fid_geo_types::FrameRef;
-use fid_scan_cmp::dev::{deviation_vector, DevParams};
+use fid_scan_cmp::dev::{deviation, deviation_vector, DevParams, DevResult};
 use fid_scan_cmp::Method;
 
 type V3 = [f64; 3];
@@ -26,6 +26,12 @@ pub struct Probe {
     /// Largest angle between `direction` and the normal of the actual surface, in radians.
     pub max_angle: f64,
 }
+
+/// Largest angle between a typed direction and the normal of the nominal: 5 degrees [unverified: a
+/// choice of this program]. At this angle a deviation reads 0.4 % too small.
+const NOMINAL_ANGLE: f64 = std::f64::consts::PI / 36.;
+/// How far a projected place may still be from the nominal, in metres.
+const ON_NOMINAL: f64 = 1e-9;
 
 fn invalid() -> Error {
     Error::new("scan.cmp.invalid_parameter")
@@ -61,6 +67,34 @@ impl Project {
         };
         let (at, n) = read(face.surface()).ok_or_else(|| Error::new("scan.cmp.bad_direction"))?;
         Ok((at, if face.sense() == Sense::Reversed { n.map(|x| 0. - x) } else { n }))
+    }
+
+    /// Moves places, each with its direction, onto the CAD body or mesh `nominal`, along the normal there.
+    /// Returns each place and how far it was off. Fails with `scan.cmp.off_nominal` beyond `max_offset`, where the nominal
+    /// has no single normal, and when `direction` is not that normal.
+    pub fn on_nominal(&self, nominal: Uuid, places: &[(V3, V3)], max_offset: f64) -> Result<Vec<(V3, f64)>> {
+        let failed = |e: fid_scan_cmp::DevError| Error::with(e.code(), e.to_string());
+        let off = |why: &str| Error::with("scan.cmp.off_nominal", why.to_string());
+        let near = |method, max_angle| DevParams { method, max_distance: max_offset, max_angle };
+        compare::run_target(self, nominal, None, false, compare::MIN_NORMALS, |surface| {
+            let distance = |q: V3| match deviation(q, None, surface, &near(Method::Shortest, std::f64::consts::PI)) {
+                Ok(DevResult::Valid(d)) => Ok(d.abs()),
+                Ok(_) => Err(off(&format!("the position is more than {max_offset} m off the nominal"))),
+                Err(e) => Err(failed(e)),
+            };
+            let place = |&(at, direction): &(V3, V3)| {
+                let offset = distance(at)?;
+                let step = deviation_vector(at, direction, surface, &near(Method::Normal, NOMINAL_ANGLE))
+                    .map_err(failed)?
+                    .map_err(|_| off("the direction is not the normal of the nominal there"))?;
+                let moved = std::array::from_fn(|k| at[k] + step[k]);
+                if distance(moved)? > ON_NOMINAL {
+                    return Err(off("the position has no foot on the nominal"));
+                }
+                Ok((moved, offset))
+            };
+            places.iter().map(place).collect()
+        })
     }
 
     /// Where the actual surface lies from every probe, as vectors in the probes' frame `frame`, or
