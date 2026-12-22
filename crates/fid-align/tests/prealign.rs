@@ -360,3 +360,36 @@ fn a_foreign_scan_shows_and_a_cancelled_run_ends() {
     assert_eq!(w.run_solver(PREALIGN_CMD, Some(key(5)), &call(""), &s, ACTOR).unwrap_err().code, "cancelled");
     assert_eq!(w.journal().len(), events);
 }
+
+/// Cancelled while it works: the run ends well before it would have, with nothing stored. The surface
+/// best-fit polls the same flag.
+#[test]
+fn a_run_is_cancelled_in_the_middle() {
+    use fid_align::runs::BESTFIT_CMD;
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+    let there = pose(POSES[1].0, POSES[1].1);
+    let points: Vec<P3> = scan(&bracket(), 60_000, 9, 2e-5).iter().map(|p| apply(&there, *p)).collect();
+    let mut s = sources(&points, bracket());
+    // Tolerances of 0 keep the best-fit busy up to its iteration limit.
+    let busy = r#"{"measured":"A","reference":"B","metric":"point_to_point","translation_tol":0,"rotation_tol":0,"objective_rel_tol":0,"max_iterations":100000}"#;
+    let busy = busy.replace("\"A\"", &format!("\"{}\"", key(1))).replace("\"B\"", &format!("\"{}\"", key(2)));
+    for (command, p) in [(PREALIGN_CMD, call("")), (BESTFIT_CMD, parse(busy.as_bytes()).unwrap())] {
+        let flag = Arc::new(AtomicBool::new(false));
+        s.cancel = Some(Arc::clone(&flag));
+        let mut w = Workspace::default();
+        let (started, late) = (Instant::now(), Duration::from_millis(150));
+        let end = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(late);
+                flag.store(true, Ordering::Release);
+            });
+            w.run_solver(command, Some(key(3)), &p, &s, ACTOR).map(|_| ()).map_err(|e| e.code)
+        });
+        assert_eq!(end, Err("cancelled".to_string()), "{command}");
+        assert!(started.elapsed() >= late, "{command} was working when it was cancelled");
+        assert_eq!((w.journal().len(), w.model.len()), (0, 0));
+    }
+}

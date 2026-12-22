@@ -865,3 +865,50 @@ fn full_run_writes_the_results_file() {
     let bytes = write_results(&target, &prov, &[r]).unwrap();
     read_results(&bytes).unwrap();
 }
+
+/// ALN.BFIT.ICP.LOOP AC-1: every noise-free case of the corpus, at tight and at the default stopping criteria.
+#[test]
+#[ignore = "20 s with optimisation; run explicitly"]
+fn every_case_is_recovered_point_to_plane() {
+    let corpus = generate(DEFAULT_SEED).unwrap();
+    for stop in [bestfit_solver().stop, StopCriteria::default()] {
+        let r = run_cases(&mut BestfitSolver { stop, threads: 4, ..bestfit_solver() }, corpus.cases(), None);
+        assert_eq!((r.gate.cases, r.gate.checks), (12, 24));
+        assert!(r.gate.passed(), "{:?}", r.gate.failures);
+    }
+}
+
+/// ALN.BFIT.ICP.LOOP AC-2 is not met (D-092): point to point gains a constant factor per iteration. At the
+/// default criteria most cases are not done after 100 iterations, and one that stops on its last small step
+/// is still a few nanoradians off, more than the 1e-9 rad of AC-2. This holds what is true meanwhile: a case
+/// either says that it is not done, or is within 1e-9 m and 1e-8 rad.
+#[test]
+#[ignore = "a minute with optimisation; run explicitly"]
+fn point_to_point_is_near_or_says_that_it_is_not_done() {
+    let corpus = generate(DEFAULT_SEED).unwrap();
+    let subset: Vec<BenchCase> = [0usize, 4, 8].iter().map(|&k| corpus.cases()[k].clone()).collect();
+    let mut solver = BestfitSolver { metric: Metric::PointToPoint, stop: StopCriteria::default(), threads: 4 };
+    for c in run_cases(&mut solver, &subset, None).clean {
+        match &c.outcome {
+            CaseOutcome::Solved(e) => assert!(e.translation_m <= 1e-9 && e.rotation_rad <= 1e-8, "{}: {e:?}", c.id),
+            other => assert!(format!("{other:?}").contains("not_converged"), "{}: {other:?}", c.id),
+        }
+    }
+}
+
+/// ALN.BFIT.ICP.LOOP AC-5: a million points on a million triangles, with 1 and with 8 threads.
+#[test]
+#[ignore = "a minute with optimisation; run explicitly"]
+fn the_timing_case_does_not_depend_on_the_threads() {
+    let case = generate_timing(DEFAULT_SEED).unwrap();
+    let solve = |threads: usize| {
+        let mut solver = BestfitSolver { threads, ..bestfit_solver() };
+        let started = std::time::Instant::now();
+        let r = run_cases(&mut solver, std::slice::from_ref(&case), None);
+        eprintln!("{threads} threads: {:?}", started.elapsed());
+        (r.clean, r.noisy)
+    };
+    let (one, eight) = (solve(1), solve(8));
+    assert!(matches!(one.0[0].outcome, CaseOutcome::Solved(_)), "{:?}", one.0[0].outcome);
+    assert_eq!(format!("{one:?}"), format!("{eight:?}"));
+}

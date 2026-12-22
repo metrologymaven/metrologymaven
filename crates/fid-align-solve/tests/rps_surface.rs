@@ -780,3 +780,23 @@ fn ac1_gap_at_default_threshold_is_pinned() {
     assert!(worst.1 > LOCKED_TOL, "AC-1 is not met at the defaults: {:e} m", worst.1);
     assert!(worst.1 < 1e-8, "the gap is small: {:e} m", worst.1);
 }
+
+/// What a threshold costs and gives on the panel (the numbers of D-091): the largest locked deviation and
+/// the number of solves.
+#[test]
+fn a_tighter_threshold_costs_few_solves() {
+    let p = panel();
+    let target = SignTarget::new(MeshTarget::new(&p.mesh, &p.bvh).unwrap()).unwrap();
+    let mut seen = Vec::new();
+    for threshold in [1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13] {
+        let provider =
+            SurfaceProvider::new(MeasuredSource::Mesh(&target), frame(), &p.points, &SurfaceParams::DEFAULT).unwrap();
+        let params = VectorParams::new(threshold, 50).unwrap();
+        let out = solve_vector_points(&p.points, &provider, &params, &Rigid::IDENTITY).unwrap();
+        assert_eq!(out.status(), VectorStatus::Converged, "{threshold:e}");
+        let locked = out.points().iter().zip(&p.points).filter(|(_, q)| q.locked);
+        let worst = locked.map(|(r, _)| r.deviation_m.unwrap().abs()).fold(0.0f64, |m, d| if d > m { d } else { m });
+        seen.push((threshold, out.last_iteration(), worst));
+    }
+    assert!(seen.windows(2).all(|w| w[0].1 <= w[1].1));
+}

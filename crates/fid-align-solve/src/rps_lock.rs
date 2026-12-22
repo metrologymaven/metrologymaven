@@ -183,6 +183,16 @@ pub fn solve_locked_points(
     axes: &Matrix3,
     fallback: &Rigid,
 ) -> Result<LockSolution, LockError> {
+    solve_within(points, mode, axes, fallback, MAX_LOCK_ITERATIONS)
+}
+
+fn solve_within(
+    points: &[LockedPoint],
+    mode: LockMode,
+    axes: &Matrix3,
+    fallback: &Rigid,
+    most: u64,
+) -> Result<LockSolution, LockError> {
     // The account goes through one factorisation, which holds three rows for each of these points.
     if points.len() > MAX_LOCK_POINTS.min(fid_num::la::MAX_DIM / 3) {
         return Err(LockError::TooManyPoints(points.len()));
@@ -215,7 +225,7 @@ pub fn solve_locked_points(
     let mut lin = linearise(&cs, &free).map_err(|e| LockError::Step(e.code()))?;
     let mut r: Vec<f64> = rows.iter().map(|&(i, k)| deviation(&lin.pose(), i, k)).collect();
     let (mut converged, mut iterations) = (false, 0);
-    while !converged && iterations < MAX_LOCK_ITERATIONS {
+    while !converged && iterations < most {
         iterations += 1;
         let map = TwistMap::new(&lin);
         let mut jacobian = Vec::with_capacity(rows.len());
@@ -259,4 +269,30 @@ pub fn solve_locked_points(
     }
     let report = report.finish().map_err(failed)?;
     Ok(LockSolution { pose, converged, iterations, account, rms_m, report })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// REQ-007: a run that reaches the limit says so, and keeps what it has.
+    #[test]
+    fn the_iteration_limit_is_not_converged() {
+        let point = |measured: V3, nominal: V3, locks| LockedPoint { measured, nominal, locks };
+        // The part is turned by a tenth and measured with errors, so one step cannot be enough.
+        let (s, c) = (0.099_833_416_646_828_15, 0.995_004_165_278_025_8);
+        let at = |p: V3, e: f64| [c * p[0] - s * p[1] + e, s * p[0] + c * p[1] - e, p[2] + e];
+        let (a, b, d) = ([0.0, 0.0, 0.0], [1.0, 0.0, 0.1], [0.0, 0.7, 0.0]);
+        let points = [
+            point(at(a, 1e-3), a, [true, true, true]),
+            point(at(b, -2e-3), b, [false, true, true]),
+            point(at(d, 1e-3), d, [true, false, true]),
+        ];
+        let axes = Rigid::IDENTITY.r();
+        let run = |most| solve_within(&points, LockMode::LeastSquares, &axes, &Rigid::IDENTITY, most).unwrap();
+        let (cut, full) = (run(1), run(MAX_LOCK_ITERATIONS));
+        assert_eq!((cut.converged, cut.iterations), (false, 1));
+        assert!(full.converged && full.iterations > 1 && full.rms_m < cut.rms_m);
+    }
 }
