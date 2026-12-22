@@ -1671,6 +1671,24 @@ fn on_aligned(a: [Shifted; DIM], b: [Shifted; DIM], q: [Shifted; DIM], c: usize)
 }
 
 /// Even-odd with the ray `+u` for one chart copy.
+/// Whether the segment is certainly on neither side of `q` in coordinate `p`, or below it in
+/// coordinate `n`, so that it neither holds `q` nor crosses the ray from it along `n`. Rounded
+/// coordinates with a margin far above their rounding: a segment that is not clearly away goes on
+/// to the exact tests.
+fn clear_of(seg: &TrimSeg, q: [Shifted; DIM], per: &[Option<f64>; DIM], p: usize, n: usize) -> bool {
+    let at = |x: f64, k: i64, i: usize| -> (f64, f64) {
+        let turn = k as f64 * per[i].unwrap_or(0.0);
+        (x + turn, abs(x) + abs(turn))
+    };
+    let away = |i: usize, both: bool| -> bool {
+        let ((a, sa), (b, sb)) = (at(seg.pa.x[i], seg.pa.k[i], i), at(seg.pb.x[i], seg.pb.k[i], i));
+        let (x, sx) = at(q[i].x, q[i].k, i);
+        let margin = 1e-14 * (sa + sb + sx);
+        (a < x - margin && b < x - margin) || (both && a > x + margin && b > x + margin)
+    };
+    away(p, true) || away(n, false)
+}
+
 fn even_odd(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM]) -> Result<Pass, TrimError> {
     let per = &index.periods;
     let mut odd = false;
@@ -1684,6 +1702,9 @@ fn even_odd(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM]) -> Result<Pass, Tri
             if vq < seg.bbox[0][1] || vq > seg.bbox[1][1] || uq > seg.bbox[1][0] {
                 continue;
             }
+        }
+        if clear_of(seg, q, per, 1, 0) {
+            continue;
         }
         let (a, b) = (seg.pa.exact(per), seg.pb.exact(per));
         let ga = ord(a[1], q[1])? != Ordering::Less;
@@ -1722,6 +1743,9 @@ fn column(index: &TrimIndex, asm: &Asm, q: [Shifted; DIM], p: usize, n: usize) -
             if pq < seg.bbox[0][p] || pq > seg.bbox[1][p] || nq > seg.bbox[1][n] {
                 continue;
             }
+        }
+        if clear_of(seg, q, per, p, n) {
+            continue;
         }
         let (a, b) = (seg.pa.exact(per), seg.pb.exact(per));
         let ga = ord(a[p], q[p])? != Ordering::Less;
