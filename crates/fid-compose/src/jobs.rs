@@ -75,7 +75,8 @@ impl JobPool {
     }
 }
 
-/// The owner a job of this principal has. The ID is hashed: the service takes only lowercase
+/// The owner a job of this principal has: the agents of one person are told apart by the client that
+/// authenticated, if any did. The ID is hashed: the service takes only lowercase
 /// names, and a name of a person has no place in it.
 pub fn job_owner(principal: &Principal) -> Result<Caller, BusError> {
     let kind = match principal.kind() {
@@ -87,7 +88,12 @@ pub fn job_owner(principal: &Principal) -> Result<Caller, BusError> {
             return Err(BusError::Policy(PolicyReason::ClassForbidden, Detail::new(&d)));
         }
     };
-    let id = digest_bytes(principal.id().as_str().as_bytes()).to_string();
+    let mut id = principal.id().as_str().to_string();
+    if let Some(client) = principal.client_id() {
+        id.push('\0');
+        id.push_str(client.as_str());
+    }
+    let id = digest_bytes(id.as_bytes()).to_string();
     let id = PrincipalId::parse(id.trim_start_matches("sha256:"))?;
     Ok(Caller::new(kind, id))
 }

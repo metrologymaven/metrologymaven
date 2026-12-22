@@ -666,7 +666,7 @@ fn plan(
             Some(p) => JournalTarget::Project { branch: p.branch.clone() },
         },
         Scope::User | Scope::Machine => {
-            created = ctx.file(scope).ok_or_else(|| invalid("no file store"))?.check_writable()?;
+            created = ctx.file(scope).ok_or_else(|| invalid("no file store"))?.check_writable((key, value.as_ref()))?;
             JournalTarget::UserSettings
         }
     };

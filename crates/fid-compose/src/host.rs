@@ -54,6 +54,7 @@ use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKey
 use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -639,6 +640,37 @@ struct ScopedPort {
     unavailable: ApiError,
 }
 
+/// Makes the folder of the user's journal, whole or not at all: under another name first, so that no
+/// other process sees a part of it, and one that is cut off leaves nothing in the way.
+fn make_journal(root: &Path) -> Result<(), HostError> {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let failed = |e: &dyn fmt::Display| HostError::Internal(format!("the user's journal cannot be made: {e}"));
+    let parent = root.parent().ok_or_else(|| failed(&"it has no folder"))?;
+    let name = format!(".journal-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
+    let new = parent.join(name);
+    // A process that only looks whether it can write there removes an empty folder again.
+    let mut made = Err(failed(&"no attempt"));
+    for _ in 0..16 {
+        std::fs::create_dir_all(parent).map_err(|e| failed(&e))?;
+        made = Store::create(&new).map(drop).map_err(|e| failed(&e));
+        if made.is_ok() || parent.is_dir() {
+            break;
+        }
+    }
+    made?;
+    // An empty folder in its place is what a first start that was cut off has left.
+    let _ = std::fs::remove_dir(root);
+    let moved = std::fs::rename(&new, root);
+    if moved.is_err() {
+        let _ = std::fs::remove_dir_all(&new);
+        // Another process was first, and its journal is as good.
+        if !root.join(fid_store::layout::FORMAT_FILE).is_file() {
+            return moved.map_err(|e| failed(&e));
+        }
+    }
+    Ok(())
+}
+
 impl ScopedPort {
     fn settings_bus(&mut self) -> Result<Arc<LocalBus>, HostError> {
         if let Some(s) = &self.settings {
@@ -649,10 +681,8 @@ impl ScopedPort {
             .as_ref()
             .filter(|p| p.is_absolute())
             .ok_or_else(|| HostError::Internal("user settings directory unavailable".into()))?;
-        if !root.try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
-            let parent = root.parent().ok_or_else(|| HostError::Internal("invalid settings directory".into()))?;
-            std::fs::create_dir_all(parent).map_err(|e| HostError::Internal(e.to_string()))?;
-            drop(Store::create(root).map_err(|e| HostError::Internal(e.to_string()))?);
+        if !root.join(fid_store::layout::FORMAT_FILE).try_exists().map_err(|e| HostError::Internal(e.to_string()))? {
+            make_journal(root)?;
         }
         // Another process has it for the time of a call or two.
         let end = Instant::now() + MAX_JOURNAL_WAIT;

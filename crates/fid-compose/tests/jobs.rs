@@ -143,3 +143,33 @@ fn nothing_is_cancelled_that_cannot_be_journaled() {
     assert!(!pool.service().unwrap().is_cancel_requested(id).unwrap());
     pool.jobs().unwrap().cancel(id).unwrap();
 }
+
+/// Two agents of one person are two: neither sees or stops the jobs of the other.
+#[test]
+fn the_jobs_of_another_agent_are_not_shown() {
+    let base = temp_dir("jobs-clients");
+    let dir = new_project(&base);
+    let composition = Composition::workspace().unwrap();
+    let pool = composition.jobs().clone();
+    let composed = composition.compose_project(OpenedProject::open(&dir, OpenMode::Write).unwrap()).unwrap();
+    let agent = |client: &str| {
+        let mut port = port(composed.bus(), PortKind::Mcp);
+        port.authenticate_client_for_tests(fid_bus::principal::ClientId::new(client).unwrap());
+        port
+    };
+    let (mut alice, mut bob) = (agent("alice"), agent("bob"));
+    let owner = |client: &str| {
+        let id = fid_canon::digest_bytes(format!("{}\0{client}", alice.channel().identity).as_bytes()).to_string();
+        Caller::new(PrincipalKind::Agent, PrincipalId::parse(id.trim_start_matches("sha256:")).unwrap())
+    };
+    let alices = owner("alice");
+    let job = [("job", s(&sleep(&pool, &alices, Duration::from_secs(30))))];
+    assert_eq!(state(&computed(call(&mut alice, "job.show_status@1", &job))), "running");
+    for command in ["job.show_status@1", "job.cancel_job@1"] {
+        assert_eq!(refused(call(&mut bob, command, &job)).1, "not_job_owner", "{command}");
+    }
+    assert_eq!(count(&computed(call(&mut bob, "job.list_jobs@1", &[]))), 0);
+    let CValue::Str(id) = &job[0].1 else { panic!() };
+    let job = fid_jobs::commands::JobParams { job: fid_jobs::commands::parse_job_id(id).unwrap() };
+    pool.service().unwrap().cancel_job(&alices, &job).unwrap();
+}

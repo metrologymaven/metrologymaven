@@ -500,7 +500,7 @@ fn plan(ctx: &PrivacyCtx<'_>, params: SetTelemetryConsentParams) -> Result<Plann
         .map_err(|e| SettingsError::Validation(format!("consent record fails schema {e}")))?;
 
     // 4. Verify the user settings file is writable before committing to the journal.
-    let created = ctx.user.check_writable()?;
+    let created = ctx.user.check_writable((TELEMETRY_CONSENT_KEY, Some(&stored_value)))?;
 
     // 5. Look up previous valid stored value (if any).
     let loaded = ctx.user.load();

@@ -73,6 +73,24 @@ pub(crate) struct Loaded {
     pub unreadable: bool,
 }
 
+impl Loaded {
+    /// Makes a change and gives the bytes of the file with it, which can be read again.
+    fn change(&mut self, (key, value): (&str, Option<&CValue>)) -> Result<Vec<u8>, String> {
+        match value {
+            Some(v) => self.values.insert(key.to_string(), v.clone()),
+            None => self.values.remove(key),
+        };
+        if self.values.len() > MAX_SETTINGS {
+            return Err(format!("more than {MAX_SETTINGS} values"));
+        }
+        let bytes = encode(&self.values).map_err(|e| format!("no canonical form ({e})"))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+            return Err(format!("it would be larger than {MAX_FILE_BYTES} bytes; remove values that no setting uses"));
+        }
+        Ok(bytes)
+    }
+}
+
 /// One settings file of the user or machine scope.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileStore {
@@ -150,11 +168,15 @@ impl FileStore {
     /// Missing directories are created for the probe and returned, deepest first, so the caller
     /// removes them again ([`remove_created`]) if the change does not go ahead; on a refusal
     /// they are removed here.
-    pub(crate) fn check_writable(&self) -> Result<Vec<PathBuf>, SettingsError> {
+    ///
+    /// `change` is the change to come: the file must still be one that can be read after it.
+    pub(crate) fn check_writable(&self, change: (&str, Option<&CValue>)) -> Result<Vec<PathBuf>, SettingsError> {
         let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{} settings file: {why}", self.scope));
-        if self.load().unreadable {
+        let mut loaded = self.load();
+        if loaded.unreadable {
             return Err(not_writable("the file is unreadable; repair or remove it by hand"));
         }
+        loaded.change(change).map_err(|why| not_writable(&why))?;
         let dir = self.path.parent().ok_or_else(|| not_writable("no parent directory"))?;
         let mut created = Vec::new();
         let mut at = Some(dir);
@@ -165,13 +187,20 @@ impl FileStore {
             created.push(d.to_path_buf());
             at = d.parent();
         }
-        let probe = fs::create_dir_all(dir)
-            .map_err(|e| format!("cannot create the directory ({})", e.kind()))
-            .and_then(|()| temp_file(dir).map_err(|e| format!("cannot write ({})", e.kind())))
-            .and_then(|(tmp, file)| {
-                drop(file);
-                fs::remove_file(&tmp).map_err(|e| format!("cannot remove a probe file ({})", e.kind()))
-            });
+        // Another process that only looked removes the directory it made for that; then again.
+        let make = || fs::create_dir_all(dir).and_then(|()| temp_file(dir));
+        let again = |r: &io::Result<_>| matches!(r, Err(e) if e.kind() == io::ErrorKind::NotFound);
+        let mut probe = make();
+        for _ in 0..16 {
+            if !again(&probe) {
+                break;
+            }
+            probe = make();
+        }
+        let probe = probe.map_err(|e| format!("cannot write ({})", e.kind())).and_then(|(tmp, file)| {
+            drop(file);
+            fs::remove_file(&tmp).map_err(|e| format!("cannot remove a probe file ({})", e.kind()))
+        });
         if let Err(why) = probe {
             remove_created(&created);
             return Err(not_writable(&why));
@@ -196,18 +225,7 @@ impl FileStore {
         if loaded.unreadable {
             return Err(fault("the file became unreadable".into()));
         }
-        match value {
-            Some(v) => {
-                loaded.values.insert(key.to_string(), v.clone());
-            }
-            None => {
-                loaded.values.remove(key);
-            }
-        }
-        if loaded.values.len() > MAX_SETTINGS {
-            return Err(fault(format!("more than {MAX_SETTINGS} values")));
-        }
-        let bytes = encode(&loaded.values).map_err(|e| fault(format!("no canonical form ({e})")))?;
+        let bytes = loaded.change((key, value)).map_err(fault)?;
         let dir = self.path.parent().ok_or_else(|| fault("no parent directory".into()))?;
         fs::create_dir_all(dir).map_err(|e| fault(format!("cannot create the directory ({})", e.kind())))?;
         let (tmp, mut file) =

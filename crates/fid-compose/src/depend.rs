@@ -4,7 +4,8 @@
 //! The project keeps no list of edges of its own: every event that makes an element says what it
 //! was made from, and the fold takes the edges from there ([`made_from`]), in the order of the
 //! commits. So an undo and a reopened project have the same edges. The scan commands keep their
-//! elements themselves; [`scanned`] adds theirs when somebody asks.
+//! elements themselves; [`scanned`] adds theirs when somebody asks. Those are not marked as outdated
+//! when a frame moves: a scan command reads its inputs again by their digest when the project opens.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -53,7 +54,19 @@ pub(crate) fn made_from(kind: &str, body: &CValue) -> Option<(Uuid, Vec<Uuid>)> 
 }
 
 /// The parameters of the scan commands that name an element they read.
-const SCAN_INPUTS: [&str; 7] = ["actual", "cloud", "element", "field", "mesh", "nominal", "reference"];
+const SCAN_INPUTS: [&str; 11] = [
+    "actual",
+    "actual_selection",
+    "boundary_edge",
+    "cloud",
+    "element",
+    "field",
+    "mesh",
+    "nominal",
+    "nominal_selection",
+    "reference",
+    "selection",
+];
 
 /// Adds what the scan commands made.
 fn scanned(index: &mut EdgeIndex, view: &dyn StateView) -> Result<(), BusError> {

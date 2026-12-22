@@ -99,6 +99,7 @@ fn origin(e: &VerifiedEntry) -> Result<Option<Origin>, BusError> {
 impl Book {
     fn apply(&mut self, entry: &Origin, hash: Digest, events: &[Event]) -> Result<(), BusError> {
         self.requests.apply_entry(&entry.bus, events)?;
+        // The header of an entry has no `promoted_from` yet; no promoted copies are written.
         let entry =
             ProfileEntry { origin: entry.bus.clone(), journal: entry.journal.clone(), promoted_from: None, hash };
         self.profile.apply_entry(&entry, events)

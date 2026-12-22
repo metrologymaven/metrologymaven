@@ -179,3 +179,28 @@ fn without_a_journal_nothing_is_changed() {
     let e = send(&mut t, "settings.list_values@1", obj(&[])).error.unwrap();
     assert!(e.code == ErrorCode::PreconditionFailed && e.message.contains("settings files"), "{e:?}");
 }
+
+/// First changes at the same time in one process, and after a start that was cut off when the folder
+/// of the user's journal was there and empty.
+#[test]
+fn the_journal_of_the_user_is_made_once() {
+    for round in 0..12 {
+        let base = temp_dir(&format!("settings-first-{round}"));
+        if round == 0 {
+            std::fs::create_dir_all(base.join("user/journal")).unwrap();
+        }
+        let set = |key: &'static str, value: f64| {
+            let mut t = tracker(session(&base, false, PortKind::Cli).into_transport());
+            let params = [("key", s(key)), ("scope", s("user")), ("value", CValue::Num(value))];
+            let done = send(&mut t, "settings.set_value@1", obj(&params));
+            assert_eq!(done.outcome, Outcome::Committed, "{done:?}");
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| set("report.grid_pitch", 50.0));
+            scope.spawn(|| set("journal.activity_log_keep", 5.0));
+        });
+        assert_eq!(journal_headers(&base.join("user/journal")).len(), 2);
+        let left: Vec<_> = std::fs::read_dir(base.join("user")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+}

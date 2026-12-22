@@ -947,3 +947,24 @@ fn a_managed_value_counts_and_cannot_be_changed() {
     assert_eq!(refused(env.set(HUMAN, None, LENGTH, Scope::User, num(0.6))), "scope_not_writable");
     assert_eq!(refused(env.reset(HUMAN, None, LENGTH, Scope::User)), "scope_not_writable");
 }
+
+/// A change that would make the file larger than what is read is refused before it is committed.
+#[test]
+fn a_change_that_the_file_has_no_room_for_is_refused() {
+    let env = Env::new("full");
+    std::fs::create_dir_all(env.user.path().parent().unwrap()).unwrap();
+    let head = r#"{"format":"fid-settings/1","values":{"#;
+    let mut text = head.to_string();
+    let mut n = 0;
+    while text.len() < 1024 * 1024 - 70_000 {
+        text.push_str(&format!(r#""old.key{n}":"{}","#, "x".repeat(60_000)));
+        n += 1;
+    }
+    let rest = 1024 * 1024 - text.len() - r#""old.rest":""}}"#.len();
+    text.push_str(&format!(r#""old.rest":"{}"}}}}"#, "x".repeat(rest)));
+    assert_eq!(text.len(), 1024 * 1024);
+    std::fs::write(env.user.path(), &text).unwrap();
+    let e = env.set(HUMAN, None, LENGTH, Scope::User, num(0.5)).unwrap_err();
+    assert_eq!(e.code(), "scope_not_writable", "{e}");
+    assert_eq!(std::fs::read_to_string(env.user.path()).unwrap(), text);
+}
