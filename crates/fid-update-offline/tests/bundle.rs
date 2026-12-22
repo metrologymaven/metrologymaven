@@ -41,7 +41,18 @@ fn ac1_a_genuine_bundle_verifies() {
     for name in ["ok", "ok-rotated"] {
         assert_eq!(check(name, "1.2.0"), Ok(("1.3.0".into(), 4)), "{name}");
     }
-    assert_eq!(check("rotated-too-early", "1.2.0"), Err(Refusal::SignatureInvalid));
+    for name in ["rotated-too-early", "rotated-passed-on"] {
+        assert_eq!(check(name, "1.2.0"), Err(Refusal::SignatureInvalid), "{name}");
+    }
+    // One signature that may sign the version is enough, wherever its key sorts.
+    let key = |n: &str| PublicKey::from_pem(&std::fs::read_to_string(fixture(n)).unwrap()).unwrap().fingerprint();
+    let mut before = 0;
+    for n in ["B", "C", "D"] {
+        before += usize::from(key(&format!("keys/{n}.pem")) < key("keys/A.pem"));
+        let name = format!("two-signatures-{}", n.to_lowercase());
+        assert_eq!(check(&name, "1.2.0"), Ok(("1.3.0".into(), 4)), "{name}");
+    }
+    assert!((1..3).contains(&before), "both orders are needed");
 }
 
 /// AC-2: a changed byte, and files that are missing or not listed.
@@ -97,6 +108,11 @@ fn ac4_versions_and_platform() {
     assert_eq!(check("ok", "1.4.0"), Err(Refusal::Downgrade));
     assert_eq!(check("ok", "1.3.0"), Err(Refusal::SameVersion));
     assert_eq!(check("ok", "1.0.9"), Err(Refusal::NotUpgradableFrom));
+    // A beta counts as its release, but is below a range that begins there.
+    assert_eq!(check("ok", "1.2.0-beta.1"), Ok(("1.3.0".into(), 4)));
+    for below in ["1.1.0-beta.1", "1.0.9-beta.1"] {
+        assert_eq!(check("ok", below), Err(Refusal::NotUpgradableFrom), "{below}");
+    }
     let back = verify(&fixture("ok"), &trusted(), &installed("1.4.0"), true).unwrap();
     assert_eq!(back.manifest.version.to_string(), "1.3.0");
     for other in [

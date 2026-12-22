@@ -11,14 +11,14 @@
 //! wrong. The transitions and new keys have to be read before the signature is known to be good;
 //! they are bounded, and by themselves they give no trust (see [`crate::keys`]).
 
-use crate::keys::KeySet;
+use crate::keys::{KeySet, TrustedKey};
 use crate::{text, Obj};
 use fid_canon::{digest_bytes, parse_with_limits, to_canonical_bytes, CValue};
 use fid_install::install_manifest::{check_path_list, hash_file, walk};
 use fid_platform_core::matrix::{Arch, OsFamily};
 use fid_sign_core::{Envelope, Fingerprint, PublicKey};
 use fid_types::Digest;
-use semver::{Version, VersionReq};
+use semver::{Comparator, Op, Version, VersionReq};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
@@ -246,14 +246,15 @@ pub fn verify_with(
         Ok(o) => with_transitions(trusted, o)?,
         Err(_) => trusted.clone(),
     };
-    let signer = trusted.keys().values().find(|k| fid_sign_core::verify(&envelope, &k.key).is_ok());
-    let signer = signer.ok_or(Refusal::SignatureInvalid)?;
+    let mut signers = trusted.keys().values().filter(|k| fid_sign_core::verify(&envelope, &k.key).is_ok()).peekable();
+    signers.peek().ok_or(Refusal::SignatureInvalid)?;
 
     let manifest = parse_manifest(&payload?)?;
-    // A key that replaced another signs from its first version on, nothing older.
-    if signer.from_version.as_ref().is_some_and(|v| manifest.version.cmp_precedence(v) == Ordering::Less) {
-        return Err(Refusal::SignatureInvalid);
-    }
+    // A key that replaced another signs from its first version on, nothing older. Of several
+    // signatures one that may sign this version is enough.
+    let may =
+        |k: &&TrustedKey| k.from_version.as_ref().is_none_or(|v| manifest.version.cmp_precedence(v) != Ordering::Less);
+    let signer = signers.find(may).ok_or(Refusal::SignatureInvalid)?;
     if (manifest.os, manifest.arch) != (installed.os, installed.arch) {
         return Err(Refusal::WrongPlatform);
     }
@@ -262,7 +263,7 @@ pub fn verify_with(
         Ordering::Less if !allow_downgrade => return Err(Refusal::Downgrade),
         // `from_versions` says what the bundle upgrades; a permitted downgrade starts above it.
         Ordering::Less => {}
-        Ordering::Greater if !manifest.from_versions.matches(&installed.version) => {
+        Ordering::Greater if !in_range(&manifest.from_versions, &installed.version) => {
             return Err(Refusal::NotUpgradableFrom);
         }
         Ordering::Greater => {}
@@ -274,6 +275,21 @@ pub fn verify_with(
         signer: signer.key.fingerprint(),
         manifest,
     })
+}
+
+/// Whether `range` takes `version` in. Cargo's rule leaves pre-releases out of a range that names none,
+/// which would strand users of a beta: here `1.2.0-beta.1` counts as `1.2.0`, but is still below a
+/// range that begins at `1.2.0`.
+fn in_range(range: &VersionReq, version: &Version) -> bool {
+    if version.pre.is_empty() || range.matches(version) {
+        return range.matches(version);
+    }
+    let same = |c: &Comparator| {
+        (c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0)) == (version.major, version.minor, version.patch)
+    };
+    let begins_here = |c: &Comparator| same(c) && !matches!(c.op, Op::Less | Op::LessEq | Op::Greater);
+    let decided = range.comparators.iter().any(|c| begins_here(c) || (same(c) && !c.pre.is_empty()));
+    !decided && range.matches(&Version::new(version.major, version.minor, version.patch))
 }
 
 fn malformed(detail: &str) -> Refusal {

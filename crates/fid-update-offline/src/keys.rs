@@ -146,7 +146,8 @@ impl KeySet {
 
     /// The set with every key that `statements` lead to. The result does not depend on the order
     /// of `statements` or `candidates`; the reports are in the order of the statements' digests.
-    /// When two statements lead to one key, the lower first version counts.
+    /// When two statements lead to one key, the lower first version counts. A key passes on no more
+    /// than it holds: its successor signs nothing older than the key itself may sign.
     pub fn extend(
         &self,
         statements: &[Vec<u8>],
@@ -166,17 +167,21 @@ impl KeySet {
                 let Some(signer) = set.keys.get(&s.old).filter(|k| signed_by(s, &k.key)) else { continue };
                 let mut via = signer.via.clone();
                 via.push(s.old.clone());
+                let from = match &signer.from_version {
+                    Some(v) if *v > s.from => v.clone(),
+                    _ => s.from.clone(),
+                };
                 match set.keys.get_mut(&s.new) {
                     Some(known) => {
                         // A shipped key (no first version) stays as it is.
-                        if known.from_version.as_ref().is_some_and(|v| s.from < *v) {
-                            known.from_version = Some(s.from.clone());
+                        if known.from_version.as_ref().is_some_and(|v| from < *v) {
+                            known.from_version = Some(from);
                             grown = true;
                         }
                     }
                     None => {
                         if let Some(key) = candidates.get(&s.new) {
-                            let key = TrustedKey { key: (*key).clone(), from_version: Some(s.from.clone()), via };
+                            let key = TrustedKey { key: (*key).clone(), from_version: Some(from), via };
                             set.keys.insert(s.new.clone(), key);
                             grown = true;
                         }

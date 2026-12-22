@@ -167,6 +167,17 @@ def outputs():
     # Key C signs from 1.3.0 on, so it cannot sign 1.2.9.
     early = manifest(version="1.2.9", key_transitions=[steps["a-to-b"], steps["b-to-c"]], new_keys=[pem("B"), pem("C")])
     bundle("rotated-too-early", envelope(early, UPDATE, "C"))
+    # B signs from 1.4.0 on, so what it says about C from 1.0.0 on counts from 1.4.0 on.
+    late = [transition("A", "B", "1.4.0"), transition("B", "C", "1.0.0")]
+    wide = manifest(key_transitions=late, new_keys=[pem("B"), pem("C")])
+    bundle("rotated-passed-on", envelope(wide, UPDATE, "C"))
+    # Two signatures: by a key that is not valid for 1.3.0 yet, and by the shipped one. Both orders of
+    # the fingerprints occur.
+    for new in "BCD":
+        both = manifest(key_transitions=[transition("A", new, "1.4.0")], new_keys=[pem(new)])
+        env = envelope(both, UPDATE, new)
+        env["signatures"] += envelope(both, UPDATE, "A")["signatures"]
+        bundle(f"two-signatures-{new.lower()}", env)
     bundle("tampered-file", good, dict(FILES, **{"app/fid.exe": FILES["app/fid.exe"].replace(b"stub", b"Stub")}))
     bundle("extra-file", good, dict(FILES, **{"app/extra.dll": b"x"}))
     bundle("signed-by-unknown", envelope(manifest(), UPDATE, "C"))
