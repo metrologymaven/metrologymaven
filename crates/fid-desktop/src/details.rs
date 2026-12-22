@@ -7,14 +7,15 @@ use crate::DesktopError;
 use fid_canon::CValue;
 use fid_compose::Made;
 use fid_shell::{
-    Args, DockArea, ElementState, MessageId, PanelDecl, PanelId, PanelUi, StatusBar, TreeRowModel, UiStyleToken,
+    Args, DockArea, ElementState, MessageId, PanelDecl, PanelId, PanelUi, StatusBar, TreeRowModel, UiNumber,
+    UiStyleToken,
 };
 use std::sync::{Arc, Mutex};
 
 pub const DETAILS_PANEL_ID: &str = "viz.details";
 
 /// The one selected element.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Selected {
     pub row: TreeRowModel,
     /// What the tree calls it.
@@ -27,6 +28,47 @@ pub(crate) struct Selected {
     pub from: Vec<String>,
     /// What a reader must know before trusting it: the message of the line and its value.
     pub caveats: Vec<(&'static str, String)>,
+    pub extent: Option<Extent>,
+}
+
+/// How large an element is and what it consists of, as far as it is known.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Extent {
+    /// Along x, y and z.
+    pub size_m: [f64; 3],
+    pub points: Option<usize>,
+    pub triangles: Option<usize>,
+}
+
+impl Extent {
+    /// The size of what is drawn; none without a point.
+    pub(crate) fn of(
+        at: impl Iterator<Item = [f64; 3]>,
+        points: Option<usize>,
+        triangles: Option<usize>,
+    ) -> Option<Self> {
+        let first = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        let [lo, hi] = at.fold(first, |[mut lo, mut hi], p| {
+            lo.iter_mut().zip(p).for_each(|(l, v)| *l = l.min(v));
+            hi.iter_mut().zip(p).for_each(|(h, v)| *h = h.max(v));
+            [lo, hi]
+        });
+        let [[a, b, c], [x, y, z]] = [lo, hi];
+        let size = [x - a, y - b, z - c];
+        size.iter().all(|s| s.is_finite()).then_some(Self { size_m: size, points, triangles })
+    }
+}
+
+/// A length to get an idea of the size: four digits, and no result.
+fn about_mm(m: f64) -> String {
+    let mm = m * 1000.;
+    let digits = (3. - mm.abs().max(1e-3).log10().floor()).clamp(0., 3.) as usize;
+    let text = format!("{mm:.digits$}");
+    match text.split_once('.') {
+        Some((whole, part)) if part.trim_end_matches('0').is_empty() => whole.to_string(),
+        Some((whole, part)) => format!("{whole}.{}", part.trim_end_matches('0')),
+        None => text,
+    }
 }
 
 /// What the panel shows.
@@ -125,6 +167,12 @@ fn element(ui: &mut PanelUi, selected: &Selected) {
     // First what must be read before the colours are trusted.
     lines.extend(selected.caveats.iter().cloned());
     lines.push(("type", type_name));
+    if let Some(extent) = &selected.extent {
+        lines.push(("size", extent.size_m.map(about_mm).join(" x ")));
+        let number = |n: usize| ui.ui_text().format_ui_number(UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX)));
+        lines.extend(extent.points.map(|n| ("points", number(n))));
+        lines.extend(extent.triangles.map(|n| ("triangles", number(n))));
+    }
     let state = match selected.state {
         Some(ElementState::Current) => Some("current"),
         Some(ElementState::NotComputed) => Some("not_computed"),

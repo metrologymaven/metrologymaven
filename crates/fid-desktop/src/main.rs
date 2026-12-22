@@ -1,8 +1,8 @@
 //! The `fid-desktop` executable: a project in a window, or one frame of it as an image.
 #![forbid(unsafe_code)]
 // Started from the desktop of Windows, a released program opens no console beside its window. What it
-// says on a console is then only seen when its output is sent to a file; it says in a message box why a
-// window cannot open.
+// says on a console is then only seen when its output is sent to a file; a message says why it ends
+// without a window.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use fid_desktop::paint::Fonts;
@@ -129,8 +129,13 @@ fn main() -> ExitCode {
             eprintln!("fid-desktop: {e}");
             // A test of the package waits for the end, and nobody reads a message there.
             let is_test = std::env::args().any(|a| a == "--exit-after-first-frame");
-            if let (DesktopError::System(said), false) = (&e, is_test) {
-                fid_desktop::system::show(said);
+            // Elsewhere a terminal or the journal of the session has the other errors.
+            let has_no_console = cfg!(windows);
+            match &e {
+                _ if is_test => {}
+                DesktopError::System(said) => _ = fid_desktop::system::show(said),
+                other if has_no_console => _ = fid_desktop::system::show(&other.to_string()),
+                _ => {}
             }
             ExitCode::FAILURE
         }

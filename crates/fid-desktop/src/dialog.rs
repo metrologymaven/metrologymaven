@@ -1,15 +1,16 @@
 //! The command palette and the argument forms, shown over the window (`VIZ.SHELL.PALETTE`).
 //! Every command of the registry can be run from here; the bus decides what it allows.
+use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::DesktopError;
 use fid_canon::CValue;
 use fid_registry::{pred::Value, Catalogue};
 use fid_shell::{
     palette::{PreconditionEvaluator, PreconditionFailure},
-    prefill_command_form, CommandForm, CommandPalette, ContextGeneration, DockArea, FieldKind, FieldValue,
-    FormFieldSpec, FormPreconditionEvaluator, FormSubmitOutcome, MessageId, PaletteCommandDef, PaletteExecution,
-    PaletteIndex, PaletteScope, PanelDecl, PanelId, QuantityCatalog, RecencyList, ShellBus, StaticSelectionSource,
-    UiStyleToken, UiText,
+    prefill_command_form, CommandForm, CommandPalette, ContextGeneration, DisplayUnitPrefs, DockArea, FieldKind,
+    FieldValue, FormFieldSpec, FormPreconditionEvaluator, FormPrincipalPolicy, FormSpec, FormSubmitOutcome, MessageId,
+    PaletteCommandDef, PaletteExecution, PaletteIndex, PaletteScope, PanelDecl, PanelId, QuantityCatalog, RecencyList,
+    ShellBus, StaticSelectionSource, UiStyleToken, UiText,
 };
 use fid_surface::Envelope;
 use fid_types::{CommandId, SideEffect};
@@ -31,10 +32,12 @@ pub(crate) enum Step {
     /// The dialog changed, or nothing happened.
     Stay,
     Close,
-    /// The palette closed for a form.
-    Form,
+    /// The palette closes for the form of a command.
+    Form(CommandId),
     /// The form is wrong or was refused, and says why.
     Refused,
+    /// Something was chosen for this widget, which has the focus again.
+    Focus(String),
     /// The bus answered; the dialog is done.
     Done(Box<Envelope>),
 }
@@ -158,21 +161,32 @@ impl Dialogs {
         self.generation += 1;
     }
 
-    pub fn open_palette(&mut self, text: &dyn UiText) {
+    /// Opens the palette over a project that holds elements of these types.
+    pub fn open_palette(&mut self, kinds: &[&str], text: &dyn UiText) {
+        lock(&self.palette).set_guide(crate::guide::guide(self.known.iter(), kinds));
         let evaluator = Gate { inner: self.evaluator.with_context(&self.context), read_only: self.read_only };
         lock(&self.palette).open(ContextGeneration::new(self.generation), &evaluator, text);
     }
 
-    /// Opens the form of a command, with some arguments filled in. An error is a command that is
-    /// not in the registry, or one whose parameters no form can hold.
-    pub fn open_form(&mut self, command: &CommandId, args: &BTreeMap<String, CValue>) -> Result<(), DesktopError> {
+    /// Opens the form of a command, with some arguments filled in and the elements of the project to
+    /// choose from. An error is a command that is not in the registry, or one whose parameters no form
+    /// can hold.
+    pub fn open_form(
+        &mut self,
+        command: &CommandId,
+        args: &BTreeMap<String, CValue>,
+        elements: &[Offered],
+        units: &DisplayUnitPrefs,
+    ) -> Result<(), DesktopError> {
         let palette = lock(&self.palette);
         let def = palette
             .index()
             .get(command)
             .ok_or_else(|| DesktopError::Shell(format!("{command} is not a command of this version")))?;
-        let mut form = CommandForm::from_command_def(def, self.quantities.clone())
-            .map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let spec = FormSpec::from_command_def(def, &self.quantities).map_err(|e| DesktopError::Shell(e.to_string()))?;
+        let (help, filled) = crate::guide::help(command, spec.top_level_fields(), elements, args);
+        let mut form =
+            CommandForm::with_options(spec, self.quantities.clone(), units.clone(), FormPrincipalPolicy::Human);
         // What the window knows: its viewport, and the selected elements for a list of entities.
         let mut known = args.clone();
         known.entry("viewport".into()).or_insert_with(|| CValue::Str(crate::session::VIEWPORT.into()));
@@ -181,7 +195,11 @@ impl Dialogs {
         if !picked.is_empty() {
             known.entry("entities".into()).or_insert(CValue::Arr(picked));
         }
+        for (name, id) in filled {
+            known.entry(name).or_insert(CValue::Str(id));
+        }
         prefill_command_form(&mut form, &known);
+        form.set_help(help);
         drop(palette);
         *lock(&self.form) = Some(form);
         Ok(())
@@ -189,9 +207,14 @@ impl Dialogs {
 
     /// The name of a command in words, or its ID.
     pub fn title(&self, command: &CommandId, text: &dyn UiText) -> String {
-        let _ = text;
         let palette = lock(&self.palette);
-        palette.index().get(command).map_or_else(|| command.to_string(), |def| def.fallback_title.clone())
+        let Some(def) = palette.index().get(command) else { return command.to_string() };
+        let said = text.message(&def.title_id, &fid_shell::Args::new());
+        // A catalogue without the name gives its ID in brackets.
+        if said.starts_with('[') {
+            return def.fallback_title.clone();
+        }
+        said.into_owned()
     }
 
     /// Shows in the form why the bus refused it.
@@ -241,10 +264,7 @@ impl Dialogs {
             PaletteExecution::Submitted(reply) => Ok(Step::Done(Box::new(reply))),
             // The palette shows why a command is disabled.
             PaletteExecution::Disabled { .. } => Ok(Step::Stay),
-            PaletteExecution::NeedsForm { command, .. } => {
-                self.open_form(&command, &BTreeMap::new())?;
-                Ok(Step::Form)
-            }
+            PaletteExecution::NeedsForm { command, .. } => Ok(Step::Form(command)),
         }
     }
 
@@ -270,8 +290,10 @@ impl Dialogs {
         let mut form = lock(&self.form);
         let Some(now) = form.as_mut() else { return };
         let mut tried = now.clone();
-        if tried.validate(text, Some(&self.selection), Some(&evaluator)).is_ok() {
-            *now = tried;
+        match tried.validate(text, Some(&self.selection), Some(&evaluator)) {
+            Ok(_) => *now = tried,
+            // What was wrong and is right now is no longer said.
+            Err(_) => now.keep_errors_of(&tried),
         }
     }
 
@@ -284,6 +306,11 @@ impl Dialogs {
         }
         let mut form = lock(&self.form);
         let Some(form) = form.as_mut() else { return Ok(Step::Close) };
+        if part == "ctrl/more" {
+            let open = form.shows_more();
+            form.show_more(!open);
+            return Ok(Step::Stay);
+        }
         let within = format!("{}/", form.command());
         let (what, path) = match part.split_once(&within) {
             Some((what, path)) => (what.trim_end_matches('/'), path),
@@ -291,8 +318,28 @@ impl Dialogs {
         };
         // An edit that does not fit the field leaves it as it was.
         let _ = match what {
-            "" => toggle(form, path, &self.selection),
+            "" => {
+                let _ = toggle(form, path, &self.selection);
+                // The keys go on in the list that has opened.
+                if let Some(open) = form.choosing().filter(|open| *open == path) {
+                    let at = form.chosen(open).unwrap_or(0);
+                    if !form.choices(open).is_empty() {
+                        return Ok(Step::Focus(format!("{FORM}/ctrl/choose/{within}{open}/{at}")));
+                    }
+                }
+                Ok(())
+            }
             "unit" => next_unit(form, path),
+            "ctrl/choose" => {
+                let Some((path, at)) = path.rsplit_once('/') else { return Ok(Step::Stay) };
+                let _ = match at.parse() {
+                    Ok(at) => form.choose(path, at),
+                    Err(_) if at == "clear" => form.unchoose(path),
+                    // The list itself.
+                    Err(_) => return Ok(Step::Stay),
+                };
+                return Ok(Step::Focus(format!("{FORM}/{within}{path}")));
+            }
             "ctrl/pick" => form.apply_selection(path, &self.selection).map(|_| ()),
             "ctrl/variant" => next_variant(form, if path == "root" { "" } else { path }),
             "ctrl/add" => form.add_array_item(path).map(|_| ()),
@@ -315,6 +362,23 @@ impl Dialogs {
         text: &dyn UiText,
     ) -> Result<Step, DesktopError> {
         let part = focus.and_then(|id| id.strip_prefix(FORM)).map(|id| id.trim_start_matches('/'));
+        if let Some(form) = lock(&self.form).as_mut() {
+            if let Some(path) = form.choosing().map(str::to_string) {
+                let list = format!("ctrl/choose/{}/{path}/", form.command());
+                let row = part.and_then(|p| p.strip_prefix(&list)).map(|row| row.parse::<usize>().unwrap_or(0));
+                let last = form.choices(&path).len().saturating_sub(1);
+                match (key, row) {
+                    // Only the list closes.
+                    (Key::Escape, _) => {
+                        form.list_choices(None);
+                        return Ok(Step::Focus(format!("{FORM}/{}/{path}", form.command())));
+                    }
+                    (Key::Down, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", (at + 1).min(last)))),
+                    (Key::Up, Some(at)) => return Ok(Step::Focus(format!("{FORM}/{list}{}", at.saturating_sub(1)))),
+                    _ => {}
+                }
+            }
+        }
         match key {
             Key::Escape => return Ok(Step::Close),
             Key::Enter => {
@@ -333,8 +397,35 @@ impl Dialogs {
         let Some(path) = part.strip_prefix(&within) else {
             return if key == Key::Char(' ') { self.press_form(part, bus, text) } else { Ok(Step::Stay) };
         };
-        let mut form = lock(&self.form);
-        let Some(form) = form.as_mut() else { return Ok(Step::Close) };
+        let mut guard = lock(&self.form);
+        let Some(form) = guard.as_mut() else { return Ok(Step::Close) };
+        let all = form.choices(path);
+        if !all.is_empty() {
+            let at = form.chosen(path);
+            let next = match key {
+                Key::Char(' ') => {
+                    drop(guard);
+                    return self.press_form(part, bus, text);
+                }
+                Key::Backspace => {
+                    if form.can_clear(path) {
+                        let _ = form.unchoose(path);
+                    }
+                    None
+                }
+                Key::Char('e' | 'E') if mods.command => {
+                    let selected = fid_shell::SelectionSource::current(&self.selection);
+                    all.iter().position(|c| selected.iter().any(|e| e.id == c.value))
+                }
+                Key::Right | Key::Down => Some(at.map_or(0, |at| (at + 1).min(all.len() - 1))),
+                Key::Left | Key::Up => Some(at.map_or(0, |at| at.saturating_sub(1))),
+                _ => None,
+            };
+            if let Some(next) = next {
+                let _ = form.choose(path, next);
+            }
+            return Ok(Step::Stay);
+        }
         let Some(before) = typed(form, path) else {
             if matches!(key, Key::Char(' ') | Key::Right | Key::Down) {
                 let _ = toggle(form, path, &self.selection);
@@ -411,8 +502,14 @@ fn typed(form: &CommandForm, path: &str) -> Option<String> {
 
 type Edit = Result<(), fid_shell::FormError>;
 
-/// What a press on a field does: switch it, choose the next option, or take the selection.
+/// What a press on a field does: switch it, list what it can be, or take the selection.
 fn toggle(form: &mut CommandForm, path: &str, selection: &StaticSelectionSource) -> Edit {
+    let read_only = form.spec().field_at(path).is_some_and(|f| f.read_only);
+    if !read_only && !form.choices(path).is_empty() {
+        let open = form.choosing() == Some(path);
+        form.list_choices((!open).then_some(path));
+        return Ok(());
+    }
     let Some((spec, value)) = form.spec().field_at(path).zip(form.value_at(path)) else { return Ok(()) };
     if matches!(value, FieldValue::Nullable { explicit_null: true, .. }) {
         return form.set_nullable_explicit_null(path, false);
@@ -423,10 +520,6 @@ fn toggle(form: &mut CommandForm, path: &str, selection: &StaticSelectionSource)
         (_, FieldValue::Bool(on)) => {
             let on = *on;
             form.set_bool(path, on != Some(true))
-        }
-        (FieldKind::Enum { options, .. }, FieldValue::Enum(at)) => {
-            let next = at.map_or(0, |i| (i + 1) % options.len().max(1));
-            form.set_enum_index(path, next)
         }
         (FieldKind::EntityRef { .. } | FieldKind::EntityRefList { .. }, _) => {
             form.apply_selection(path, selection).map(|_| ())

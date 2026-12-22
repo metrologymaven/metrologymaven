@@ -400,15 +400,20 @@ impl Painter<'_> {
         let ink = self.ink(node);
         let lines = self.fonts.lines(face, d.font, text(node), at.w);
         let mut y = at.y;
-        for line in &lines {
+        for (i, line) in lines.iter().enumerate() {
+            self.signed = i == 0 && node.role == UiRole::Status;
             self.label(line, face, d.font, Rect { y, h: d.line, ..at }, ink, clip);
             y += d.line;
         }
+        self.signed = false;
         self.place(node, Rect { h: y - at.y, ..at }, clip);
         y - at.y
     }
 
     fn ink(&self, node: &UiNode) -> Rgb8 {
+        if self.named_fields && node.widget_id.contains("/error/") {
+            return self.colour(UiStyleToken::StatusNonconforms);
+        }
         self.colour(if node.ax.disabled { UiStyleToken::TextMuted } else { node.fg })
     }
 
@@ -418,6 +423,11 @@ impl Painter<'_> {
     }
     /// The same with its text in lines that were broken before; without any, on one line.
     fn leaf_lines(&mut self, node: &UiNode, rect: Rect, clip: Rect, lines: &[String]) {
+        self.signed = node.role == UiRole::Status;
+        self.leaf_text(node, rect, clip, lines);
+        self.signed = false;
+    }
+    fn leaf_text(&mut self, node: &UiNode, rect: Rect, clip: Rect, lines: &[String]) {
         self.place(node, rect, clip);
         if rect.intersect(clip).is_empty() {
             return;
@@ -429,6 +439,8 @@ impl Painter<'_> {
         let ink = self.ink(node);
         let hover = node.interactive && self.look.hover == Some(node.widget_id.as_str());
         let field = node.ax.role_override == Some(AxRole::TextField);
+        let choice = node.ax.role_override == Some(AxRole::ComboBox) && !node.ax.read_only;
+        let wrong = self.named_fields && self.wrong.contains(&node.widget_id);
         let mut inner = rect;
         if is_button(node) || is_chip(node) || field {
             let bounds = if is_chip(node) { chip(rect, d) } else { rect.inset(d.unit) };
@@ -437,10 +449,22 @@ impl Painter<'_> {
             // A filled button keeps its fill: its text is made for it.
             let plain = matches!(node.bg, UiStyleToken::SurfaceRaised | UiStyleToken::SurfaceBase);
             let under = if field || (hover && plain) { UiStyleToken::SurfaceSunken } else { node.bg };
+            let edge = if wrong { self.colour(UiStyleToken::StatusNonconforms) } else { edge };
             self.canvas.round(bounds, radius, edge, clip);
             let fill = self.colour(under);
-            self.canvas.round(bounds.inset(d.unit.max(1.)), radius - d.unit, fill, clip);
+            let border = if wrong { 2. * d.unit } else { d.unit };
+            self.canvas.round(bounds.inset(border.max(1.)), radius - border, fill, clip);
             inner = Rect::new(rect.x + d.pad, rect.y, (rect.w - 2. * d.pad).max(0.), rect.h);
+            // A field that opens a list has an arrow down at its end.
+            if self.named_fields && choice {
+                let half = (d.font * 0.3).round().max(2.);
+                inner.w = (inner.w - 2. * half - d.gap).max(0.);
+                let (x, y) = (rect.right() - d.pad - 2. * half, (rect.y + (rect.h - half) / 2.).round());
+                for row in 0..half as u32 {
+                    let r = row as f32;
+                    self.canvas.fill(Rect::new(x + r, y + r, 2. * (half - r), 1.), ink, clip);
+                }
+            }
         } else if hover || node.ax.selected == Some(true) {
             let under = if hover { UiStyleToken::SurfaceSunken } else { UiStyleToken::BrandSubtle };
             let fill = self.colour(under);

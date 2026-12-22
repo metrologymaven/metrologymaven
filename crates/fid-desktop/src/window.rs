@@ -87,6 +87,9 @@ struct App {
     painted: u64,
     /// The panels must be painted again.
     dirty: bool,
+    /// The last frame showed the panels over an older picture of the view, so that a press is answered
+    /// at once. The next one waits for the picture.
+    follows: bool,
     mods: Mods,
     pointer: Pointer,
     ticked: Instant,
@@ -132,6 +135,7 @@ pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
         missed: 0,
         painted: 0,
         dirty: true,
+        follows: false,
         mods: Mods::default(),
         pointer: Pointer::default(),
         ticked: now,
@@ -199,6 +203,9 @@ impl App {
         let millis = u64::try_from(now.duration_since(self.started).as_millis()).unwrap_or(u64::MAX);
         self.dirty |= self.session.set_renderer(&self.view, millis);
         let (scale, passes) = (self.scale(), self.view.metrics().passes);
+        let mut drawing = now;
+        let soon = self.dirty && !self.follows;
+        self.follows = false;
         let Some(shown) = &mut self.shown else { return Ok(()) };
         match &mut shown.output {
             Output::Gpu(gpu) => {
@@ -212,10 +219,21 @@ impl App {
                 gpu.resize(&self.view, size);
                 let clear = self.session.backdrop()?;
                 let slot = frame.viewports.first().map(|v| v.rect);
+                drawing = Instant::now();
                 if let Some(rect) = slot {
                     let state = self.session.view_state(pixels(rect));
-                    match self.view.texture(self.session.scene(), &state, pixels(rect), clear) {
-                        Ok(_) => self.dirty |= self.session.view_failed(None),
+                    self.follows = soon && self.view.can_follow(&self.session, &state, pixels(rect), clear);
+                    let drawn = if self.follows {
+                        Ok(())
+                    } else {
+                        let drawn = self.view.texture(self.session.scene(), &state, pixels(rect), clear).map(|_| ());
+                        if drawn.is_ok() {
+                            self.view.shows(self.session.content());
+                        }
+                        drawn
+                    };
+                    match drawn {
+                        Ok(()) => self.dirty |= self.session.view_failed(None),
                         Err(DesktopError::Scene(why)) => self.dirty |= self.session.view_failed(Some(why)),
                         // The device failed, not the scene: go on without it.
                         Err(e) => return self.leave_gpu(&e),
@@ -223,7 +241,9 @@ impl App {
                 }
                 if let Some(graph) = self.view.graph() {
                     let targets = self.view.targets().zip(slot);
-                    let over = slot.map(|s| self.session.over_view(s, scale)).unwrap_or_default();
+                    // A ring over an older picture would mark another place of the part.
+                    let in_place = |s: &crate::paint::Rect| self.view.is_seen_by(&self.session.view_state(pixels(*s)));
+                    let over = slot.filter(in_place).map(|s| self.session.over_view(s, scale)).unwrap_or_default();
                     match gpu.show((graph.device(), graph.queue()), &frame, self.painted, targets, over) {
                         Ok(true) => (self.presented, self.missed) = (true, 0),
                         // The window system was busy: the picture comes with the next try. A window that is
@@ -242,7 +262,9 @@ impl App {
                 self.frame = Some(frame);
             }
             Output::Cpu(cpu) => {
-                let still = still::compose(&mut self.session, &mut self.view, &mut self.fonts, size, scale)?;
+                let (session, view, fonts) = (&mut self.session, &mut self.view, &mut self.fonts);
+                let (still, follows) = still::compose_with(session, view, fonts, size, scale, soon)?;
+                self.follows = follows;
                 cpu.show(&still)?;
                 self.presented = true;
                 self.frame = Some(still.frame);
@@ -260,7 +282,11 @@ impl App {
             }
         }
         // The counts of a new 3D pass reach the status bar with the next frame.
-        if self.view.metrics().passes != passes || self.session.camera().anim.is_some() {
+        let drawn = self.view.metrics().passes != passes;
+        if drawn && !self.view.is_cpu() {
+            self.view.note(drawing.elapsed());
+        }
+        if drawn || self.follows || self.session.camera().anim.is_some() {
             shown.window.request_redraw();
         }
         Ok(())

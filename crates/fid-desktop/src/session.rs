@@ -4,6 +4,7 @@ use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::files::FILES_PANEL_ID;
 use crate::findings::FINDINGS_PANEL_ID;
+use crate::guide::Offered;
 use crate::input::{Key, Mods};
 use crate::notice::NOTICE_PANEL_ID;
 use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
@@ -71,6 +72,8 @@ struct ViewportChrome {
     mode: MeshDisplayMode,
     cpu: bool,
     empty: bool,
+    /// Why something of the project is not in the view, when it cannot be drawn.
+    not_drawn: Option<String>,
     /// Whether the elements behind a coloured surface are shown; none where there are none.
     reference: Option<bool>,
     /// Why the scene cannot be drawn.
@@ -119,6 +122,26 @@ struct Key3d {
     doubtful: bool,
     /// The highest and the lowest deviation as text, and their places.
     extremes: Vec<(String, Extreme)>,
+}
+
+/// Tells the shapes of one scene and their places from those of another. Colours are not in it: those of a
+/// selection may follow later, and those of a map are in the keys.
+fn fingerprint(scene: &Scene) -> u64 {
+    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(23);
+    let at = |h: u64, p: [f64; 3]| p.iter().fold(h, |h, v| mix(h, v.to_bits()));
+    let id = |h: u64, id: &Uuid| id.as_bytes().iter().fold(h, |h, v| mix(h, (*v).into()));
+    let h = scene.meshes.iter().fold(0xcbf2_9ce4_8422_2325, |h, m| {
+        let h = m.vertices.iter().fold(id(h, &m.entity), |h, v| at(h, v.position));
+        mix(h, m.triangles.len() as u64)
+    });
+    let h = scene.points.iter().fold(h, |h, (e, all)| all.iter().fold(id(h, e), |h, p| at(h, p.position)));
+    scene.lines.iter().fold(h, |h, l| l.segments.iter().fold(h, |h, s| s.ends.iter().fold(h, |h, p| at(h, *p))))
+}
+
+/// Whether two sets of keys stand for the same colours on the same elements.
+fn same_colours(a: &[Key3d], b: &[Key3d]) -> bool {
+    let of = |k: &Key3d| (k.element.clone(), k.field.clone(), k.rows.clone(), k.outdated);
+    a.iter().map(of).eq(b.iter().map(of))
 }
 
 /// What of a scene can hide a place: its bodies and their sizes. Colours and modes hide nothing.
@@ -275,6 +298,12 @@ pub struct Session {
     /// Shared with a search that runs beside the window.
     scene: Arc<Scene>,
     revision: u64,
+    /// Counts the changes of what the scene shows: other elements, or other colours. A highlight, the way
+    /// a body is drawn and the camera change nothing of that.
+    content: u64,
+    print: u64,
+    /// The size of the element that was selected last, and the revision of its scene.
+    measured: Option<(String, u64, Option<details::Extent>)>,
     /// The bounds of the scene, measured once for each scene.
     extent: Option<BoundingSphere>,
     camera: CameraController,
@@ -487,6 +516,7 @@ impl Session {
         let details = Arc::new(Mutex::new(details::Shown::default()));
         dock.register(details::panel(Arc::clone(&details), Arc::clone(&status))?)?;
         lock(&status).set_brief(true);
+        lock(&status).set_known_only(true);
         let steps = RailSpec::from_json_bytes(include_bytes!("../rail-scan.json")).map_err(|e| fault("steps", &e))?;
         let rail = Arc::new(Mutex::new(WorkflowRail::new(steps)));
         dock.register(WorkflowRail::panel_decl(Arc::clone(&rail))?)?;
@@ -521,6 +551,9 @@ impl Session {
             frame: None,
             scene: Arc::default(),
             revision: 0,
+            content: 0,
+            print: 0,
+            measured: None,
             extent: None,
             camera: CameraController::new(camera),
             viewport: [1280, 720],
@@ -609,7 +642,34 @@ impl Session {
         if let Err(e) = set {
             self.out_of_date(e.code(), &e.to_string());
         }
+        self.name_missing();
         self.name_keys();
+    }
+
+    /// Names what has a shape and is not in the view although nobody has hidden it.
+    fn name_missing(&self) {
+        let Some(frame) = &self.frame else { return };
+        let drawn = |id: &str| {
+            let is = |e: &Uuid| e.to_string() == id;
+            frame.scene.meshes.iter().any(|m| is(&m.entity))
+                || frame.scene.points.iter().any(|(e, _)| is(e))
+                || frame.hidden.keys().any(is)
+        };
+        let tree = lock(&self.tree);
+        let is_cad = |kind: &str| matches!(kind, "scan.cad" | "geo.cad_body");
+        let has_shape = |kind: &str| is_cad(kind) || matches!(kind, "geo.mesh" | "scan.mesh" | "scan.cloud");
+        let missing = tree.rows().filter(|r| has_shape(&r.kind) && r.visible && !drawn(&r.entity_id));
+        let missing: Vec<&TreeRowModel> = missing.collect();
+        let say = |id: &str, args: &Args| names::say(self.text.as_ref(), id, args);
+        lock(&self.chrome).not_drawn = match missing.as_slice() {
+            [] => None,
+            [one] if is_cad(&one.kind) => Some(say("desktop.view.cad_not_drawn", &Args::new())),
+            all => {
+                let label = |r: &&TreeRowModel| tree.label(&r.entity_id).unwrap_or_else(|| r.name.clone());
+                let names = all.iter().take(3).map(label).collect::<Vec<_>>().join(", ");
+                Some(say("desktop.view.not_drawn", &Args::new().with_text("names", names)))
+            }
+        };
     }
 
     /// A read failed: what is shown may not be the project any more.
@@ -824,6 +884,9 @@ impl Session {
         lock(&self.chrome).reference = (left_out > 0).then_some(!self.uncovered.is_empty());
         // Another set of bodies can hide a place that was seen, or show one that was hidden.
         let changed = shapes(&scene) != shapes(&self.scene);
+        let print = fingerprint(&scene);
+        self.content += u64::from(print != self.print);
+        self.print = print;
         self.scene = Arc::new(scene);
         let again = self.search.as_ref().map(|s| s.button.clone()).filter(|_| changed);
         if changed {
@@ -887,6 +950,7 @@ impl Session {
         // A ring stays only on a place that a key still names.
         let named = |at: &Point| keys.iter().flat_map(|k| &k.extremes).any(|(_, e)| e.at == *at);
         self.mark = self.mark.filter(named);
+        self.content += u64::from(!same_colours(&chrome.keys, &keys));
         chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
@@ -1346,6 +1410,10 @@ impl Session {
     pub fn scene(&self) -> (&Scene, u64) {
         (&self.scene, self.revision)
     }
+    /// The number of what the scene shows, for [`View3d::can_follow`].
+    pub fn content(&self) -> u64 {
+        self.content
+    }
     pub fn view_state(&self, size: [u32; 2]) -> ViewState {
         let mut view = self.frame.as_ref().map_or_else(|| default_view_state(size[0], size[1]), |f| f.view.clone());
         view.viewport = fid_view::state::Viewport { width_px: size[0], height_px: size[1] };
@@ -1537,7 +1605,30 @@ impl Session {
         }
     }
 
+    /// The size of an element that is drawn. The view draws all of its triangles and points, so their
+    /// number is right; the corners of a mesh are doubled at its creases, so they are not counted.
+    fn extent_of(&self, id: &str) -> Option<details::Extent> {
+        let scene = &self.frame.as_ref()?.scene;
+        if let Some(mesh) = scene.meshes.iter().find(|m| m.entity.to_string() == id) {
+            return details::Extent::of(mesh.vertices.iter().map(|v| v.position), None, Some(mesh.triangles.len()));
+        }
+        let (_, points) = scene.points.iter().find(|(e, _)| e.to_string() == id)?;
+        details::Extent::of(points.iter().map(|p| p.position), Some(points.len()), None)
+    }
+
     fn fill_details(&mut self) {
+        // Measured once for each scene: this runs for every frame.
+        let one = {
+            let tree = lock(&self.tree);
+            let mut chosen = tree.selection().iter();
+            chosen.next().filter(|_| chosen.next().is_none()).cloned()
+        };
+        if let Some(id) = one {
+            if self.measured.as_ref().is_none_or(|(of, at, _)| *of != id || *at != self.revision) {
+                let extent = self.extent_of(&id);
+                self.measured = Some((id, self.revision, extent));
+            }
+        }
         let id = |shown: &details::Shown| shown.selected.as_ref().map(|s| s.row.entity_id.clone());
         let before = id(&lock(&self.details));
         self.describe_selected();
@@ -1560,7 +1651,9 @@ impl Session {
             let state = (known && row.kind != "group").then_some(row.state);
             let label = tree.label(&row.entity_id).unwrap_or_default();
             let caveats = self.caveats(&tree, row, made.as_ref());
-            Selected { row: row.clone(), label, state, made, from, caveats }
+            let extent = self.measured.as_ref().filter(|(id, _, _)| *id == row.entity_id);
+            let extent = extent.and_then(|(_, _, e)| e.clone());
+            Selected { row: row.clone(), label, state, made, from, caveats, extent }
         });
         *lock(&self.details) = details::Shown { selected, answer: self.answer_lines() };
     }
@@ -2169,7 +2262,9 @@ impl Session {
         self.close_dialog();
         let picked = self.picked();
         self.dialogs.set_context(picked, self.read_only);
-        self.dialogs.open_palette(self.text.as_ref());
+        let kinds: Vec<String> = lock(&self.tree).rows().map(|r| r.kind.clone()).collect();
+        let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+        self.dialogs.open_palette(&kinds, self.text.as_ref());
         self.show_dialog(dialog::PALETTE);
     }
     /// Opens the form of a command with some of its arguments filled in.
@@ -2180,13 +2275,31 @@ impl Session {
         self.close_dialog();
         let picked = self.picked();
         self.dialogs.set_context(picked, self.read_only);
-        match self.dialogs.open_form(command, args) {
+        let elements: Vec<Offered> = {
+            let tree = lock(&self.tree);
+            let offered = |r: &fid_shell::TreeRowModel| Offered {
+                id: r.entity_id.clone(),
+                // After those of all that it stands in, as "Surface" alone can be any.
+                label: names::path(&tree, &r.entity_id).unwrap_or_else(|| r.name.clone()),
+                kind: r.kind.clone(),
+                selected: tree.selection().contains(&r.entity_id),
+            };
+            tree.rows().map(offered).collect()
+        };
+        let units = self.units();
+        match self.dialogs.open_form(command, args, &elements, &units) {
             Ok(()) => {
                 self.dialogs.check(self.text.as_ref());
                 self.show_dialog(dialog::FORM);
             }
             Err(e) => self.fail(e.code(), &e.to_string()),
         }
+    }
+    /// The units that the person has chosen, or those of the window: it shows millimetres and degrees.
+    fn units(&self) -> fid_shell::DisplayUnitPrefs {
+        let status = lock(&self.status);
+        let units = status.model().units.clone().unwrap_or_else(fid_shell::DisplayUnits::metric_default);
+        fid_shell::DisplayUnitPrefs::new().with_unit("length", units.length).with_unit("angle", units.angle)
     }
     pub fn close_dialog(&mut self) {
         self.dialogs.close();
@@ -2245,11 +2358,10 @@ impl Session {
             Ok(Step::Stay) if self.dialog() == Some(dialog::FORM) => self.dialogs.check(self.text.as_ref()),
             Ok(Step::Stay | Step::Refused) => {}
             Ok(Step::Close) => self.close_dialog(),
-            Ok(Step::Form) => {
-                if let Some(id) = self.dialog.take() {
-                    let _ = self.dock.close(&id);
-                }
-                self.show_dialog(dialog::FORM);
+            Ok(Step::Form(command)) => self.open_form(&command, &BTreeMap::new()),
+            Ok(Step::Focus(widget)) => {
+                self.focus_on(&widget);
+                self.dialogs.check(self.text.as_ref());
             }
             Ok(Step::Done(reply)) => {
                 if let Some(ticket) = Worker::ticket(&reply) {
@@ -2646,7 +2758,10 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
             let line = ui.message(&text.hidden, &Args::new().with_text("value", value));
             ui.text("hidden", line, UiStyleToken::StatusStale, raised);
         }
-        if chrome.empty {
+        if let Some(said) = &chrome.not_drawn {
+            let said = fid_shell::UntrustedText::from_content(said);
+            ui.text("not_drawn", said, UiStyleToken::TextPrimary, raised);
+        } else if chrome.empty {
             ui.text("empty", text.empty.clone(), UiStyleToken::TextSecondary, raised);
         }
     });

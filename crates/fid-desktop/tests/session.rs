@@ -1147,7 +1147,7 @@ fn the_search_for_a_free_view_does_not_stop_the_window() {
 fn the_details_scroll_by_keys() {
     let (_project, mut session) = project_with_map("keys-scroll");
     let mut view = View3d::cpu();
-    let size = [900, 600];
+    let size = [900, 440];
     let row = session.tree().shown().next().unwrap().to_string();
     session.activate(&format!("viz.tree/{row}"));
     let shown = still(&mut session, &mut view, size);

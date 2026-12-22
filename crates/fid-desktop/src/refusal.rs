@@ -18,6 +18,15 @@ pub(crate) enum Cause {
     /// reading needs a small file that may not be made there. While that is not told apart, nobody is
     /// told to copy it: a copy of a project that is being changed can hold half of a change.
     CannotLook,
+    /// Another program is writing to it at this moment.
+    Writer,
+    /// It was not closed: its last changes are in a file beside it, and taking them in needs writing.
+    Unmerged,
+    /// It lies where a database cannot be read without writing, as on a network drive.
+    OddPlace,
+    /// Reading needs a small file in its folder, where this person may not write. Only here is it known
+    /// that nobody is changing it, so only this leads to a copy.
+    NeedsCopy,
     /// It has a form that this program did not give it. Looking at it with another program is enough for
     /// that, so the project can be sound.
     Changed,
@@ -101,6 +110,16 @@ impl Cause {
     }
     fn of_merged(code: &str, detail: &str, import_only: bool) -> Self {
         let says = |words: &[&str]| words.iter().any(|w| detail.contains(w));
+        if code == "read_only_unavailable" || says(&["read_only_unavailable: "]) {
+            // One code for four causes; a text that is not known says nothing for certain.
+            let causes = [
+                ("another program is writing", Self::Writer),
+                ("was not closed cleanly", Self::Unmerged),
+                ("a project on this path", Self::OddPlace),
+                ("does not permit this user to write in the project folder", Self::NeedsCopy),
+            ];
+            return causes.into_iter().find(|(words, _)| says(&[words])).map_or(Self::CannotLook, |(_, cause)| cause);
+        }
         // Texts from before these causes had codes of their own: the code alone says too much.
         if says(&["leftover rollback journal"]) {
             return Self::Leftover;
@@ -156,6 +175,10 @@ impl Cause {
             Self::FormatInvalid => "format_invalid",
             Self::Leftover => "leftover",
             Self::CannotLook => "cannot_look",
+            Self::Writer => "writer",
+            Self::Unmerged => "unmerged",
+            Self::OddPlace => "odd_place",
+            Self::NeedsCopy => "needs_copy",
             Self::Changed => "changed",
             Self::Damaged => "damaged",
             Self::Broken => "broken",
@@ -264,6 +287,19 @@ mod tests {
             ("format_invalid", "format_invalid: the first line is another one", Cause::FormatInvalid),
             ("append_failed", &journal("leftover_journal: project.db-journal"), Cause::Leftover),
             ("read_only_unavailable", "read_only_unavailable: a file is needed", Cause::CannotLook),
+            (
+                "false",
+                "read_only_unavailable: another program is writing to the project; wait until it has finished",
+                Cause::Writer,
+            ),
+            ("false", "read_only_unavailable: the project was not closed cleanly, so its last", Cause::Unmerged),
+            ("false", "read_only_unavailable: a project on this path cannot be read", Cause::OddPlace),
+            (
+                "false",
+                "read_only_unavailable: reading a project needs a small file beside its database, and the operating \
+                 system does not permit this user to write in the project folder; copy the project",
+                Cause::NeedsCopy,
+            ),
             ("integrity", &format!("integrity: sha256:0a; {UNMERGED}"), Cause::Leftover),
             ("append_failed", &journal(&format!("sqlite: file is not a database; {UNMERGED}")), Cause::Leftover),
             ("locked", &format!("locked: held by pid 1; {UNMERGED}"), Cause::InUse),
@@ -310,6 +346,10 @@ mod tests {
             (Cause::FormatInvalid, "the data is still there"),
             (Cause::Leftover, "Keep that file with the project"),
             (Cause::CannotLook, "Wait a little and open it again"),
+            (Cause::Writer, "Wait until it has finished"),
+            (Cause::Unmerged, "was not closed"),
+            (Cause::OddPlace, "a folder on this computer"),
+            (Cause::NeedsCopy, "Copy the whole folder"),
             (Cause::Changed, "This project may be sound"),
             (Cause::Damaged, "If it is still being copied, wait until that is done"),
             (Cause::Damaged, "Rename its folder to keep it"),
@@ -319,7 +359,7 @@ mod tests {
             let said = sentence(cause);
             assert!(said.contains(words), "{cause:?}: {said}");
             assert_eq!(said.contains("backup"), cause == Cause::Damaged, "{said}");
-            assert!(!said.contains("Copy the") && !said.contains("copy the"), "{said}");
+            assert_eq!(said.contains("Copy the whole folder"), cause == Cause::NeedsCopy, "{said}");
         }
         for (id, said) in messages {
             let CValue::Str(said) = said else { continue };

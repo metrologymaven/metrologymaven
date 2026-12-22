@@ -68,20 +68,30 @@ pub(crate) fn no_screen(detail: &str) -> DesktopError {
 /// desktop does that, since this one cannot open a window; nobody waits for it. Returns whether one started.
 pub fn show(message: &str) -> bool {
     use std::io::IsTerminal;
-    if !cfg!(target_os = "linux") || std::io::stderr().is_terminal() {
+    if std::io::stderr().is_terminal() {
         return false;
     }
     let title = "Metrology Maven";
-    let ways = [
-        ("zenity", vec!["--error", "--no-markup", "--title", title, "--text", message]),
-        ("kdialog", vec!["--title", title, "--error", message]),
-        ("xmessage", vec!["-center", message]),
-        ("notify-send", vec!["--urgency=critical", title, message]),
-    ];
+    // The text goes there in the environment, so that nothing in it is read as a command.
+    let windows = "Add-Type -AssemblyName System.Windows.Forms; \
+                   [void][System.Windows.Forms.MessageBox]::Show($env:FID_MESSAGE, 'Metrology Maven')";
+    let mac = "display alert \"Metrology Maven\" message (system attribute \"FID_MESSAGE\")";
+    let ways = if cfg!(windows) {
+        vec![("powershell", vec!["-NoProfile", "-WindowStyle", "Hidden", "-Command", windows])]
+    } else if cfg!(target_os = "macos") {
+        vec![("osascript", vec!["-e", mac])]
+    } else {
+        vec![
+            ("zenity", vec!["--error", "--no-markup", "--title", title, "--text", message]),
+            ("kdialog", vec!["--title", title, "--error", message]),
+            ("xmessage", vec!["-center", message]),
+            ("notify-send", vec!["--urgency=critical", title, message]),
+        ]
+    };
     let quiet = std::process::Stdio::null;
     ways.into_iter().any(|(program, args)| {
         let mut run = std::process::Command::new(program);
-        run.args(args).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
+        run.env("FID_MESSAGE", message).args(args).stdin(quiet()).stdout(quiet()).stderr(quiet()).spawn().is_ok()
     })
 }
 

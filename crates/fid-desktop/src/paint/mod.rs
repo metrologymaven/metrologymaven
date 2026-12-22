@@ -8,6 +8,7 @@
 pub mod canvas;
 pub mod font;
 mod node;
+mod signs;
 mod table;
 
 pub use canvas::{Canvas, Rect};
@@ -17,7 +18,7 @@ pub(crate) use node::LINES;
 use crate::DesktopError;
 use fid_shell::{DockTree, PanelId, Rgb8, SplitAxis, ThemeTokens, UiNode, UiStyleToken};
 use fid_types::CommandId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a pointer press on a region means.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +227,11 @@ struct Painter<'a> {
     rows: BTreeMap<String, [String; 3]>,
     /// Controls that belong to a form field, by the ID of the field. They stand at its right end.
     beside: BTreeMap<String, Vec<UiNode>>,
+    /// The text being drawn is a status of the application, so a sign in brackets before it is drawn as
+    /// one. A name in a project that begins so stays as it is.
+    signed: bool,
+    /// The form fields with an entry that is missing or wrong.
+    wrong: BTreeSet<String>,
 }
 
 impl Painter<'_> {
@@ -263,7 +269,16 @@ impl Painter<'_> {
         let shown = self.fonts.fit(face, px, text, rect.w + 0.5);
         let (ascent, descent) = self.fonts.line(face, px);
         let y = rect.y + (rect.h - ascent - descent) / 2.;
-        self.fonts.draw(&mut self.canvas, face, px, [rect.x, y], &shown, colour, clip);
+        let sign = signs::sign(&shown).filter(|_| self.signed);
+        let mut x = rect.x;
+        if let Some(sign) = sign {
+            let (w, side) = (self.fonts.width(face, px, sign), px.round());
+            let square = Rect::new(x + ((w - side) / 2.).round(), (rect.y + (rect.h - side) / 2.).round(), side, side);
+            signs::draw(&mut self.canvas, sign, square, colour, clip);
+            x += w;
+        }
+        let rest = shown.strip_prefix(sign.unwrap_or_default()).unwrap_or(&shown);
+        self.fonts.draw(&mut self.canvas, face, px, [x, y], rest, colour, clip);
     }
 
     fn leaf(
@@ -336,6 +351,9 @@ impl Painter<'_> {
         let most = Rect::new(((window.w - w) / 2.).round(), 3. * d.row, w, (window.h - 5. * d.row).max(d.row));
         let mut content = content.clone();
         self.beside = take_beside(&mut content.nodes, id.as_str());
+        let errors = format!("{id}/error/");
+        let wrong = content.nodes.iter().filter_map(|n| n.widget_id.strip_prefix(&errors));
+        self.wrong = wrong.map(|field| format!("{id}/{field}")).collect();
         let content = &content;
         // The first pass measures; nothing it draws or places is kept.
         let kept = (self.canvas.clone(), self.hits.clone(), self.bounds.clone(), self.viewports.len());
@@ -353,6 +371,7 @@ impl Painter<'_> {
         let size = self.panel(content, rect);
         self.named_fields = false;
         self.beside.clear();
+        self.wrong.clear();
         self.panel = None;
         self.bounds.insert(id.as_str().to_string(), rect);
         Placed { rect, body: rect, content: size }
@@ -450,6 +469,8 @@ pub fn paint_window(
         greeted: false,
         rows: BTreeMap::new(),
         beside: BTreeMap::new(),
+        wrong: BTreeSet::new(),
+        signed: false,
     };
     let mut area = window;
     if !top.is_empty() {

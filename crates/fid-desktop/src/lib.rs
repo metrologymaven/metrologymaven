@@ -19,6 +19,7 @@ pub mod dialog;
 pub mod error;
 pub mod files;
 pub mod findings;
+mod guide;
 pub mod input;
 mod names;
 mod notice;

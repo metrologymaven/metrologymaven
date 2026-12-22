@@ -22,13 +22,36 @@ pub fn compose(
     size: [u32; 2],
     scale: f32,
 ) -> Result<Still, DesktopError> {
+    compose_with(session, view, fonts, size, scale, false).map(|(still, _)| still)
+}
+
+/// The same, where `soon` shows the panels at once over the last picture of the view when the next one
+/// would let them wait. Returns whether it did: then that picture is still to come.
+pub fn compose_with(
+    session: &mut Session,
+    view: &mut View3d,
+    fonts: &mut Fonts,
+    size: [u32; 2],
+    scale: f32,
+    soon: bool,
+) -> Result<(Still, bool), DesktopError> {
+    let mut follows = false;
     let frame = session.paint(fonts, size, scale)?;
     let clear = session.backdrop()?;
     let mut rgba = frame.canvas.rgba().to_vec();
     for slot in &frame.viewports {
         let [w, h] = pixels(slot.rect);
         let state = session.view_state([w, h]);
-        let drawn = view.pixels(session.scene(), &state, [w, h], clear).map(<[u8]>::to_vec);
+        let drawn = if soon && view.can_follow(session, &state, [w, h], clear) {
+            follows = true;
+            Ok(view.last_pixels().to_vec())
+        } else {
+            let drawn = view.pixels(session.scene(), &state, [w, h], clear).map(<[u8]>::to_vec);
+            if drawn.is_ok() {
+                view.shows(session.content());
+            }
+            drawn
+        };
         let (under, fault) = match drawn {
             Ok(under) => (under, None),
             // The panels stay usable, and one of them says why there is no picture.
@@ -39,10 +62,12 @@ pub fn compose(
             Err(e) => return Err(e),
         };
         if session.view_failed(fault) {
-            return compose(session, view, fonts, size, scale);
+            return compose_with(session, view, fonts, size, scale, false);
         }
         let mut under = under;
-        for (at, image) in session.over_view(slot.rect, scale) {
+        // A ring over an older picture would mark another place of the part.
+        let over = if follows && !view.is_seen_by(&state) { Vec::new() } else { session.over_view(slot.rect, scale) };
+        for (at, image) in over {
             let (left, top) = ((at.x - slot.rect.x) as usize, (at.y - slot.rect.y) as usize);
             for (row, line) in image.chunks_exact(at.w as usize * 4).enumerate() {
                 let start = ((top + row) * w as usize + left) * 4;
@@ -68,7 +93,7 @@ pub fn compose(
             }
         }
     }
-    Ok(Still { size, rgba, frame })
+    Ok((Still { size, rgba, frame }, follows))
 }
 
 /// Writes a frame as a PNG file.

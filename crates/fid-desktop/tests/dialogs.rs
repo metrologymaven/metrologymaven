@@ -55,6 +55,10 @@ fn a_command_is_found_filled_in_and_run_with_the_keys() {
     }
     let unit = format!("{FORM}/geo.create_point_set@1/unit");
     session.activate(&unit);
+    let millimetres = session.form().unwrap().choices("unit").iter().position(|c| c.value == "mm");
+    if let Some(at) = millimetres {
+        session.activate(&format!("{FORM}/ctrl/choose/geo.create_point_set@1/unit/{at}"));
+    }
     if let Some(fid_shell::FieldValue::Text(text)) = session.form().unwrap().value_at("unit") {
         assert!(text.is_empty());
         write(&mut session, "mm");
@@ -116,8 +120,8 @@ fn a_form_takes_the_selected_element_and_shows_a_refusal() {
 
     // An element that is not there: the bus refuses, and the form stays with the reason.
     session.open_form(&command, &BTreeMap::from([("k".to_string(), V::Num(8.))]));
-    session.activate(&format!("{FORM}/{command}/cloud"));
-    write(&mut session, "018f0000-0000-7000-8000-000000000000");
+    let nobody = "018f0000-0000-7000-8000-000000000000";
+    assert!(session.accessible_action(&format!("{FORM}/{command}/cloud"), accesskit::Action::SetValue, Some(nobody)));
     session.key(Key::Enter, Mods::default());
     assert_eq!(session.dialog(), Some(FORM));
     let form = session.form().unwrap();
