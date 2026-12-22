@@ -1,0 +1,291 @@
+//! `UNC.PROP.SELECT` on a project in memory: which method, what the statement says, and what is attached.
+//! `crates/fid-compose` runs the commands over the bus. The operator with a kink is a test operator: a real fit is
+//! no operator of a model yet.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use common::*;
+use fid_canon::{to_canonical_bytes, CValue};
+use fid_kunc::dist::{Distribution, Quantity};
+use fid_kunc::model::CorrelationGroup;
+use fid_kunc::{EvidenceClass, Method, PrincipalKind, SourceKind, UncertaintyStatement};
+use fid_replay::ReplayOutcome;
+use fid_types::Digest;
+use fid_unc::propagate::select::{is_nonsmooth, COMPARE_METHODS, PROPAGATE_AUTO};
+use fid_unc::propagate::{replay, Attached, CommitEvent, PropagateError, PROPAGATE_COMMIT, PROPAGATE_MCM};
+
+const V: f64 = 0.010004;
+
+fn sum() -> World {
+    World::new(budget(&[("a", "length", normal(0.0, 3e-7, M)), ("b", "length", normal(0.0, 4e-7, M))]), &["a"])
+}
+
+fn ask(w: &World, command: &str, seed: u32) -> Result<CValue, PropagateError> {
+    w.call(command, &[("result", CValue::Str("R-1".into())), ("seed", CValue::Num(f64::from(seed)))])
+}
+
+fn auto(w: &World) -> CValue {
+    ask(w, PROPAGATE_AUTO, 7).unwrap()
+}
+
+fn commit(w: &World, seed: u32, kind: &str, digest: &str) -> Result<CValue, PropagateError> {
+    let s = |t: &str| CValue::Str(t.to_owned());
+    let params =
+        [("result", s("R-1")), ("seed", CValue::Num(f64::from(seed))), ("kind", s(kind)), ("statement", s(digest))];
+    w.call(PROPAGATE_COMMIT, &params)
+}
+
+/// The statement of an answer, read back as a reader of the project does.
+fn statement(answer: &CValue) -> UncertaintyStatement {
+    let made = UncertaintyStatement::parse_canonical(&to_canonical_bytes(get(answer, "statement")).unwrap()).unwrap();
+    assert_eq!(made.digest().as_str(), text(answer, "statement_digest"));
+    assert_eq!((made.selection_rule(), made.estimate_convention()), (Some("unc-select@1"), Some("est-policy@1")));
+    assert_eq!((made.provenance().principal.as_ref(), made.provenance().proposal), (None, false));
+    made
+}
+
+fn has(v: &CValue, key: &str) -> bool {
+    matches!(v, CValue::Obj(o) if o.contains_key(key))
+}
+
+/// AC-1, the straight line: u = 0.3 um and 0.4 um give 0.5 um, with shares of 0.36 and 0.64.
+#[test]
+fn a_sum_is_propagated_linearly() {
+    let got = auto(&sum());
+    let made = statement(&got);
+    assert_eq!((made.method(), made.class()), (Some(Method::Lpu), EvidenceClass::Uec1));
+    assert!(texts(&got, "why").is_empty() && !has(&got, "mcm") && !has(&got, "lpu_validated_by_mc"));
+    let u = made.u_std().unwrap();
+    assert!((u - 5e-7).abs() < 1e-21);
+    assert_eq!(made.expanded().map(|e| (e.value, e.k)), Some((2.0 * u, 2.0)));
+    assert_eq!((made.interval(), made.bias(), made.lpu_validated_by_mc()), (None, None, None));
+    assert!(made.nonlinearity().unwrap().lpu_reportable());
+    let shares: Vec<(&str, f64)> =
+        made.contributors().iter().map(|c| (c.input_id.as_str(), c.variance_share)).collect();
+    assert!(shares.iter().zip([("a", 0.36), ("b", 0.64)]).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 1e-15));
+    // Nothing confirms what the model says of its sources.
+    let [source] = made.sources() else { panic!("{:?}", made.sources()) };
+    assert!(source.unverified && source.kind == SourceKind::Declared);
+    assert!(made.rests_on_uncharacterized_input() && made.rests_on_declared_input());
+    assert!(made.binding().is_some());
+    assert_eq!(number(&got, "y"), V);
+    // The seed is only for the trials.
+    assert_eq!(text(&ask(&sum(), PROPAGATE_AUTO, 8).unwrap(), "statement_digest"), text(&got, "statement_digest"));
+}
+
+/// AC-1 and AC-2, the kink: `y = |a + b|` at 0 with u = 0.5 um. The mean of the size of a normal variable is
+/// `u sqrt(2/pi)`, so the trials are that much above the reported 0.
+#[test]
+fn a_kink_needs_trials_and_a_form_near_zero_discloses_its_bias() {
+    let inputs = [("a", "length", normal(0.0, 3e-7, M)), ("b", "length", normal(0.0, 4e-7, M))];
+    let got = auto(&World::new(kinked(&inputs, "form"), &[]));
+    assert_eq!(texts(&got, "why"), ["nonsmooth_operator"]);
+    let made = statement(&got);
+    assert_eq!((made.method(), made.expanded(), number(&got, "y").to_bits()), (Some(Method::Mcm), None, 0));
+    assert_eq!(get(&got, "bias_disclosed"), &CValue::Bool(true));
+    let bias = made.bias().unwrap();
+    assert_eq!(number(&got, "mean_minus_y"), bias);
+    assert!((bias - 5e-7 * (2.0 / std::f64::consts::PI).sqrt()).abs() < 5e-9, "{bias}");
+    let interval = made.interval().unwrap();
+    assert!(interval.low > 0.0 && interval.p == 0.95);
+    // No approximation is passed off as a share, and the surface shows the interval where U would be.
+    assert!(made.contributors().is_empty() && !has(&got, "lpu"));
+    let shown = get(&got, "uncertainty");
+    assert_eq!(numbers(shown, "interval"), [interval.low, interval.high, 0.95]);
+    assert!(!has(shown, "U"));
+    // Of a length, which can be negative, no bias is disclosed.
+    let length = auto(&World::new(kinked(&inputs, "length"), &[]));
+    assert_eq!((get(&length, "bias_disclosed"), statement(&length).bias()), (&CValue::Bool(false), None));
+}
+
+/// REQ-004: linear propagation would do, but it does not show a bias. Far from zero it is used.
+#[test]
+fn a_straight_line_near_zero_is_run_as_trials() {
+    let model = || of_kind(budget(&[("a", "length", normal(0.0, 3e-7, M))]), "form");
+    let near = auto(&World::new(model(), &[]));
+    assert_eq!((texts(&near, "why"), statement(&near).method()), (vec!["near_zero".to_owned()], Some(Method::Mcm)));
+    assert!(statement(&near).bias().is_some());
+    assert_eq!(statement(&auto(&World::new(model(), &["a"]))).method(), Some(Method::Lpu));
+}
+
+/// AC-3: a normal output is validated. A rectangular one has an interval of 0.95 a = 1.645 u, not 1.96 u.
+#[test]
+fn the_comparison_of_the_two_methods() {
+    let got = ask(&sum(), COMPARE_METHODS, 7).unwrap();
+    assert_eq!(get(&got, "lpu_validated_by_mc"), &CValue::Bool(true));
+    assert!(has(&got, "lpu") && has(&got, "mcm"));
+    let made = statement(&got);
+    assert_eq!((made.method(), made.lpu_validated_by_mc()), (Some(Method::Lpu), Some(true)));
+    assert!((number(get(&got, "validation"), "k") - 1.959964).abs() < 1e-6);
+
+    let q = |value| Quantity { value, unit: M };
+    let rect = Distribution::rect(q(-1e-6), q(1e-6)).unwrap();
+    let w = World::new(budget(&[("a", "length", normal(0.0, 1e-9, M)), ("b", "length", rect)]), &["a"]);
+    assert_eq!(statement(&auto(&w)).method(), Some(Method::Lpu), "the line is straight");
+    let got = ask(&w, COMPARE_METHODS, 7).unwrap();
+    assert_eq!(get(&got, "lpu_validated_by_mc"), &CValue::Bool(false));
+    assert_eq!((texts(&got, "why"), statement(&got).method()), (vec!["not_validated".into()], Some(Method::Mcm)));
+    let ends = statement(&got).interval().unwrap();
+    assert!((ends.high - ends.low - 1.9e-6).abs() < 2e-8, "{ends:?}");
+
+    // With a kink there is no line to compare with, and that is said.
+    let got = ask(&World::new(kinked(&[("a", "length", normal(0.0, 3e-7, M))], "length"), &[]), COMPARE_METHODS, 7);
+    let got = got.unwrap();
+    assert_eq!(text(get(&got, "validation"), "reason"), "no_derivative");
+    assert_eq!(texts(&got, "why"), ["nonsmooth_operator", "no_derivative"]);
+}
+
+/// The shares of correlated inputs: r = 0.5 gives two that add up to 1, and an input that lowers the variance has a
+/// negative one, which a statement cannot hold. Then none is stated.
+#[test]
+fn shares_of_correlated_inputs() {
+    let with = |r: f64| {
+        let mut parts = budget(&[("a", "length", normal(0.0, 1e-7, M)), ("b", "length", normal(0.0, 4e-7, M))]);
+        let matrix = vec![vec![1.0, r], vec![r, 1.0]];
+        parts.correlations.push(CorrelationGroup { inputs: vec!["a".into(), "b".into()], matrix });
+        statement(&auto(&World::new(parts, &["a"])))
+    };
+    let half = with(0.5);
+    let shares: Vec<f64> = half.contributors().iter().map(|c| c.variance_share).collect();
+    // 1 + 16 + 2 * 0.5 * 4 = 21 parts, of which a has 1 + 2 and b 16 + 2.
+    assert!((shares[0] - 3.0 / 21.0).abs() < 1e-12 && (shares[1] - 18.0 / 21.0).abs() < 1e-12, "{shares:?}");
+    assert!(with(-0.9).contributors().is_empty());
+}
+
+/// AC-6. The comparison has nothing to say then.
+#[test]
+fn without_a_model_a_result_is_not_evaluated() {
+    let mut w = sum();
+    w.unbind();
+    let got = auto(&w);
+    assert_eq!((text(&got, "class"), text(&got, "reason")), ("UEC-0".into(), "model_missing".into()));
+    assert!(["uncertainty", "y", "lpu", "mcm"].iter().all(|k| !has(&got, k)));
+    for refused in [ask(&w, COMPARE_METHODS, 7), commit(&w, 7, "auto", &text(&got, "statement_digest"))] {
+        assert_eq!(refused.unwrap_err().code(), "model_missing");
+    }
+}
+
+/// AC-4, AC-5 and AC-7.
+#[test]
+fn what_is_attached_is_what_was_shown() {
+    let mut w = World::new(kinked(&[("a", "length", normal(0.0, 3e-7, M))], "length"), &["a"]);
+    let shown = auto(&w);
+    let digest = text(&shown, "statement_digest");
+    // Another seed, another kind of call or another statement: nothing is committed, and the new one is named.
+    let other = text(&ask(&w, PROPAGATE_AUTO, 8).unwrap(), "statement_digest");
+    for (seed, statement) in [(8, &digest), (7, &other)] {
+        let e = commit(&w, seed, "auto", statement).unwrap_err();
+        assert_eq!(e.code(), "stale_statement");
+        assert!(e.to_string().contains(if seed == 7 { &digest } else { &other }), "{e}");
+    }
+    assert_eq!(commit(&w, 7, "best", &digest).unwrap_err().code(), "bad_params");
+    assert!(w.committed.borrow().0.is_empty());
+
+    let done = commit(&w, 7, "auto", &digest).unwrap();
+    let event = w.committed.borrow().0[0].clone();
+    assert_eq!(event.calculated.as_str(), digest);
+    assert_eq!(event.y, V);
+    let (made, attached) = (statement(&shown), event.statement.clone());
+    assert_eq!(text(get(&done, "attached"), "statement_digest"), attached.digest().as_str());
+    assert_ne!(attached.digest().as_str(), digest, "it names who attached it");
+    let mut parts = attached.to_parts();
+    assert_eq!((parts.provenance.principal.as_deref(), parts.provenance.proposal), (Some("nightly"), true));
+    assert_eq!(parts.provenance.principal_kind, Some(PrincipalKind::Script));
+    parts.provenance = made.provenance().clone();
+    assert_eq!(UncertaintyStatement::new(parts).unwrap(), made, "nothing else differs");
+
+    // The same bytes again, from the journal alone.
+    let bytes = event.to_canonical_bytes().unwrap();
+    assert_eq!(CommitEvent::from_canonical_bytes(&bytes).unwrap(), event);
+    assert_eq!(w.with(|ctx| replay(ctx, &bytes)), ReplayOutcome::Identical);
+    let changed = String::from_utf8(bytes.clone()).unwrap().replace(r#""seed":"7""#, r#""seed":"8""#);
+    assert_eq!(w.with(|ctx| replay(ctx, changed.as_bytes())), ReplayOutcome::Divergent);
+
+    // Once is enough.
+    w.statement = Some(attached.clone());
+    assert_eq!(commit(&w, 7, "auto", &digest).unwrap_err().code(), "already_attached");
+    // Another one replaces it and names it.
+    let next = commit(&w, 8, "auto", &other).unwrap();
+    assert_eq!(text(&next, "supersedes"), attached.digest().as_str());
+}
+
+/// An event that does not hold together is refused, whoever wrote it.
+#[test]
+fn a_changed_event_is_refused() {
+    let w = sum();
+    commit(&w, 7, "auto", &text(&auto(&w), "statement_digest")).unwrap();
+    let event = w.committed.borrow().0[0].clone();
+    let bytes = String::from_utf8(event.to_canonical_bytes().unwrap()).unwrap();
+    for (from, to, why) in [
+        (r#""by":"nightly""#, r#""by":"alice""#, "another principal"),
+        (r#""author_kind":"script""#, r#""author_kind":"human""#, "another principal"),
+        (r#""variance_share""#, r#""variance_shard""#, "malformed"),
+        (event.calculated.as_str(), &format!("sha256:{}", "0".repeat(64)), "not the one that was calculated"),
+        (r#""seed":"7""#, r#""seed":"07""#, "canonical"),
+        (r#""kind":"auto""#, r#""kind":"best""#, "bad kind"),
+        ("UEC-1", "UEC-0", ""),
+    ] {
+        assert!(bytes.contains(from), "{from}");
+        let e = CommitEvent::from_canonical_bytes(bytes.replace(from, to).as_bytes()).unwrap_err();
+        assert!(e.to_string().contains(why), "{from}: {e}");
+    }
+    // A claim is not what this command attaches.
+    let claim = include_bytes!("../../../fixtures/unc/stmt/valid/uec1_declared.json");
+    let mut forged = event;
+    forged.statement = UncertaintyStatement::parse_canonical(claim).unwrap();
+    let e = CommitEvent::from_canonical_bytes(&forged.to_canonical_bytes().unwrap()).unwrap_err();
+    assert!(e.to_string().contains("not evaluated here"), "{e}");
+}
+
+/// A statement holds as long as every result it was made from is stored as it was.
+#[test]
+fn an_attached_statement_ends_with_its_results() {
+    let w = sum();
+    commit(&w, 7, "auto", &text(&auto(&w), "statement_digest")).unwrap();
+    let mut event = w.committed.borrow().0[0].clone();
+    let (own, other) = (event.result_digest, Digest::from_bytes([1; 32]));
+    event.others.insert("R-2".into(), other);
+    let made = event.statement.clone();
+    let mut attached = Attached::default();
+    attached.restore(event.clone());
+    let stored = |a: Digest, b: Digest| move |id: &str, d: &Digest| *d == if id == "R-1" { a } else { b };
+    assert_eq!(attached.of("R-1", "", &stored(own, other)), Some(&made));
+    assert_eq!(attached.of("R-1", "", &stored(other, other)), None);
+    assert_eq!(attached.of("R-1", "", &stored(own, own)), None);
+    // The same file in another stage is another measurement.
+    assert_eq!(attached.of("R-1", "another", &stored(own, other)), None);
+    // A decision names a statement by its digest, also after another one took its place.
+    event.statement = statement(&auto(&w));
+    attached.restore(event);
+    assert_eq!(attached.by_digest(&made.digest()), Some(&made));
+}
+
+/// Of the fits of this workspace, those with a kink are in the table, and the least-squares fits are not.
+#[test]
+fn the_table_knows_the_fits() {
+    let cards = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fid-fit/cards");
+    let (mut kinks, mut smooth) = (0, 0);
+    for file in std::fs::read_dir(cards).unwrap() {
+        let name = file.unwrap().file_name().into_string().unwrap();
+        let id = name.split('@').next().unwrap();
+        let method = id.rsplit('.').next().unwrap();
+        let known = method == "ls" || ["mz", "mc", "mi", "tan"].iter().any(|m| method.starts_with(m));
+        assert!(known, "{id}: nobody has said whether it has a kink");
+        assert_eq!(is_nonsmooth(id), method != "ls", "{id}");
+        *(if method == "ls" { &mut smooth } else { &mut kinks }) += 1;
+    }
+    assert!(kinks > 10 && smooth > 5);
+    assert!(!is_nonsmooth("unc.op.linear") && !is_nonsmooth("unc.op.stylus_radius") && is_nonsmooth("unc.op.max"));
+}
+
+/// A standard uncertainty of 0.99 um is the hardest to pin down to two digits. It still gets a statement.
+#[test]
+fn the_least_stable_uncertainty_has_a_statement() {
+    let w = World::new(kinked(&[("a", "length", normal(0.0, 9.9e-7, M))], "length"), &["a"]);
+    let stopped = w.call(PROPAGATE_MCM, &[("result", CValue::Str("R-1".into())), ("seed", CValue::Num(7.0))]).unwrap();
+    assert_eq!(get(&stopped, "converged"), &CValue::Bool(false), "with the default of the other command");
+    let got = auto(&w);
+    assert!((statement(&got).u_std().unwrap() - 9.9e-7).abs() < 5e-9);
+    assert!(number(get(&got, "mcm"), "trials") > 1e6);
+}

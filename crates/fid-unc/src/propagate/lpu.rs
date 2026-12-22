@@ -159,30 +159,54 @@ pub fn propagate_lpu(
         return Err(PropagateError::BadParams { detail: "the only profile is lpu-profile@1" });
     }
     let prepared = prepare(ctx, &params.result)?;
-    let (model, released) = (&prepared.model, &prepared.released);
+    let (lpu, linear) = run(ctx, &prepared)?;
+    report(&prepared, &lpu, &linear)
+}
+
+/// Lends the kernel, with the derivatives of the operators.
+fn with_engine<T>(
+    ctx: &PropagateCtx<'_>,
+    prepared: &Prepared,
+    f: impl Fn(&Engine<'_>) -> Result<T, PropagateError>,
+) -> Result<T, PropagateError> {
     let tangents = tangents().map_err(|_| PropagateError::Internal("the derivatives of the operators"))?;
     ctx.go_on()?;
     let mut done = None;
     let mut compute = |kernel: &fid_kci::AlgorithmTable| {
-        let engine = Engine { manifest: released.manifest(), kernel, tangents: &tangents };
-        let run = || {
-            let lpu = propagate_lpu_at(model, &engine, &prepared.estimates, &[], &LpuProfile::DEFAULT)
-                .map_err(PropagateError::Engine)?;
-            ctx.go_on()?;
-            let linear = assess_nonlinearity_until(model, &engine, &lpu, ctx.cancelled);
-            let linear = linear.map_err(|e| match e {
-                LpuError::Cancelled => PropagateError::Cancelled,
-                e => PropagateError::Engine(e),
-            })?;
-            ctx.go_on()?;
-            Ok((lpu, linear))
-        };
-        done = Some(run());
+        done = Some(f(&Engine { manifest: prepared.released.manifest(), kernel, tangents: &tangents }));
     };
     ctx.kernel.with_table(&mut compute).map_err(unavailable)?;
-    let (lpu, linear) = done.ok_or(PropagateError::Internal("the kernel was not used"))??;
-    let linear = linear.get(prepared.output).ok_or(PropagateError::Internal("linearity"))?;
-    report(&prepared, &lpu, linear)
+    done.ok_or(PropagateError::Internal("the kernel was not used"))?
+}
+
+/// The propagation, and how linear the output is.
+pub(super) fn run(ctx: &PropagateCtx<'_>, prepared: &Prepared) -> Result<(LpuResult, NlinOutcome), PropagateError> {
+    with_engine(ctx, prepared, |engine| {
+        let lpu = propagate_lpu_at(&prepared.model, engine, &prepared.estimates, &[], &LpuProfile::DEFAULT)
+            .map_err(PropagateError::Engine)?;
+        ctx.go_on()?;
+        let linear = assess_nonlinearity_until(&prepared.model, engine, &lpu, ctx.cancelled);
+        let mut linear = linear.map_err(|e| match e {
+            LpuError::Cancelled => PropagateError::Cancelled,
+            e => PropagateError::Engine(e),
+        })?;
+        ctx.go_on()?;
+        if prepared.output >= linear.len() {
+            return Err(PropagateError::Internal("linearity"));
+        }
+        Ok((lpu, linear.swap_remove(prepared.output)))
+    })
+}
+
+/// `k` and `U` for the coverage probability of a Monte Carlo run (0.95), to compare the two with each other. The
+/// `k = 2` of the profile claims no probability.
+pub(super) fn covering(ctx: &PropagateCtx<'_>, prepared: &Prepared) -> Result<(f64, f64), PropagateError> {
+    let lpu = with_engine(ctx, prepared, |engine| {
+        let profile = &LpuProfile::WELCH_SATTERTHWAITE;
+        propagate_lpu_at(&prepared.model, engine, &prepared.estimates, &[], profile).map_err(PropagateError::Engine)
+    })?;
+    let out = lpu.outputs.get(prepared.output).ok_or(PropagateError::Internal("output"))?;
+    Ok((out.k, out.u_expanded))
 }
 
 fid_commands![propagate_lpu];
@@ -191,7 +215,11 @@ pub(super) fn command_defs() -> Vec<CommandDef> {
     declarations().into_iter().map(|d| d.def).collect()
 }
 
-fn report(prepared: &Prepared, lpu: &LpuResult, linear: &NlinOutcome) -> Result<PropagateLpuResult, PropagateError> {
+pub(super) fn report(
+    prepared: &Prepared,
+    lpu: &LpuResult,
+    linear: &NlinOutcome,
+) -> Result<PropagateLpuResult, PropagateError> {
     let out = lpu.outputs.get(prepared.output).ok_or(PropagateError::Internal("output"))?;
     let bytes = lpu.canonical_json().map_err(|e| PropagateError::Engine(e.into()))?;
     let document = fid_canon::parse(&bytes).map_err(|_| PropagateError::Internal("the result cannot be read back"))?;

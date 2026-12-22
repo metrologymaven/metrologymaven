@@ -339,7 +339,7 @@ impl Declarations {
     }
 }
 
-fn not_evaluated(reason: Uec0Reason) -> Result<UncertaintyStatement, UecError> {
+pub(crate) fn not_evaluated(reason: Uec0Reason) -> Result<UncertaintyStatement, UecError> {
     let mut parts = StatementParts::new(EvidenceClass::Uec0);
     parts.uec0_reason = Some(reason);
     UncertaintyStatement::new(parts).map_err(|_| UecError::Internal("UEC-0 statement"))

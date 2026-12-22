@@ -318,7 +318,7 @@ fn default_ac4_an_undecided_result_names_the_fix() {
     assert!(commands(&e).contains(&BIND_RULE.to_owned()));
     let e = explain(&mut w, "N-1");
     assert_eq!(text(at(&e, "decision").unwrap(), "reason"), "u_missing");
-    assert_eq!(commands(&e), ["unc.declare_uncertainty@1"]);
+    assert_eq!(commands(&e), ["unc.propagate_auto@1", "unc.declare_uncertainty@1"]);
     // A decided one: what the rule asks, what it read and the risk 1 - p of accepting.
     let e = explain(&mut w, "F-1");
     assert!(commands(&e).is_empty());

@@ -454,10 +454,10 @@ pub fn evaluate(
 
 /// What helps a result that is not decidable, by reason. A result exists, so a rule is chosen with
 /// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet. Only
-/// commands that exist are named, which `unc.propagate_auto@1` does not yet (REQ-UNC.DEC.DEFAULT-005).
+/// commands that exist are named (REQ-UNC.DEC.DEFAULT-005).
 pub const FIXES: [(&str, &[&str]); 6] = [
     ("rule_missing", &["decide.bind_rule@1", "decide.change_rule@1"]),
-    ("u_missing", &["unc.declare_uncertainty@1"]),
+    ("u_missing", &["unc.propagate_auto@1", "unc.declare_uncertainty@1"]),
     // A probability needs a distribution, which a claimed U does not have. A guard band needs U only.
     ("pdf_unavailable", &["decide.change_rule@1"]),
     ("label_only", &["decide.change_rule@1"]),

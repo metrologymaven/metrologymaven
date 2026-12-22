@@ -685,3 +685,149 @@ fn a_model_with_the_thermal_operator_is_held_back() {
     let want = terms.iter().map(|t| t * t).sum::<f64>().sqrt();
     assert!((number(&got, "u_c") - want).abs() < 1e-9 * want);
 }
+
+const AUTO: &str = "unc.propagate_auto@1";
+const COMMIT: &str = "unc.propagate_commit@1";
+
+fn seeded(result: &str) -> [(&'static str, CValue); 2] {
+    [("result", s(result)), ("seed", CValue::Num(7.0))]
+}
+
+fn attach(result: &str, digest: &str) -> Vec<(&'static str, CValue)> {
+    seeded(result).into_iter().chain([("statement", s(digest))]).collect()
+}
+
+/// `UNC.PROP.SELECT` AC-4 and AC-5 in a real project: calculated by a script, attached, used by a decision, and taken
+/// over by a person. Every call is a session of its own.
+#[test]
+fn an_uncertainty_is_attached_and_decides() {
+    let p = Project::new("select-attach");
+    // Without a model it says so, and the explanation names both ways out.
+    let none = p.done(false, AUTO, &seeded("C01"));
+    assert_eq!((text(&none, "class"), text(&none, "reason")), ("UEC-0".into(), "model_missing".into()));
+    let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    let fixes: Vec<String> = rows(&e, "fixes").iter().map(|f| text(f, "command")).collect();
+    assert_eq!(fixes, [AUTO, "unc.declare_uncertainty@1"]);
+
+    let model = p.store(diameter());
+    p.bound(true, &model, &DIAMETER);
+    p.done(true, "unc.adopt_model@1", &[("model", s(&model))]);
+    let before = p.entries();
+    let got = p.done(false, AUTO, &seeded("C01"));
+    assert_eq!(p.entries(), before, "nothing is journaled");
+    let digest = text(&got, "statement_digest");
+    assert!(texts(&got, "held_back_by").is_empty() && text_at(&got, &["notice"]).is_none());
+
+    let decide = |p: &Project| {
+        let rule = [("result", s("C01")), ("rule", s("dr:simple-acceptance@1"))];
+        p.done(false, "decide.evaluate_rule@1", &rule)
+    };
+    assert_eq!(text(&decide(&p), "uncertainty_class"), "UEC-0");
+    // A wrong digest commits nothing.
+    let (code, why) = refused(p.call(false, COMMIT, &attach("C01", &format!("sha256:{}", "0".repeat(64)))));
+    assert_eq!((code, p.entries()), (ErrorCode::Conflict, before), "{why}");
+    assert!(why.contains("stale_statement") && why.contains(&digest), "{why}");
+
+    let done = p.done(false, COMMIT, &attach("C01", &digest));
+    assert_eq!(p.entries(), before + 1);
+    assert_eq!((get(&done, "proposal"), get(&done, "in_force")), (&CValue::Bool(true), &CValue::Bool(true)));
+    let stored = text(get(&done, "attached"), "statement_digest");
+    // The decision and the explanation use it, and the statement is found by its digest.
+    let d = decide(&p);
+    assert_eq!((text(&d, "statement_digest"), text(&d, "uncertainty_class")), (stored.clone(), "UEC-1".into()));
+    close(number(&d, "U"), 2.0 * u_c("diameter"));
+    let e = p.done(false, "unc.explain_result@1", &[("result", s("C01"))]);
+    assert_eq!((text(&e, "label"), rows(&e, "contributors").len()), ("evaluated".into(), 4));
+    assert_eq!(get(get(&e, "method"), "proposal"), &CValue::Bool(true));
+    // Another result has nothing of it.
+    let other = p.done(false, "unc.explain_result@1", &[("result", s("C02"))]);
+    assert_eq!(text(&other, "class"), "UEC-0");
+    let (_, why) = refused(p.call(false, COMMIT, &attach("C01", &digest)));
+    assert!(why.contains("already_attached"), "{why}");
+
+    // A person attaches the same, and answers for it.
+    let done = p.done(true, COMMIT, &attach("C01", &digest));
+    assert_eq!((get(&done, "proposal"), text(&done, "supersedes")), (&CValue::Bool(false), stored.clone()));
+    let now = text(get(&done, "attached"), "statement_digest");
+    assert_eq!(text(&decide(&p), "statement_digest"), now);
+    let shown = p.done(false, "unc.show_statement@1", &[("digest", s(&stored))]);
+    assert_eq!(
+        text_at(&shown, &["provenance", "proposal"]).as_deref(),
+        Some("true"),
+        "the replaced one is still there"
+    );
+
+    // It goes before a declaration, and a new binding changes the statement that would come out, not this one.
+    let declare = [("char", s("C01")), ("U", s("0.1")), ("unit", s("um")), ("source", s("cert"))];
+    p.done(true, "unc.declare_uncertainty@1", &declare);
+    p.bound(true, &model, &["indication:C01.value", "probe:model", "form_dev:model", "temperature:model"]);
+    assert_eq!(text(&decide(&p), "statement_digest"), now);
+    let (_, why) = refused(p.call(true, COMMIT, &attach("C01", &digest)));
+    assert!(why.contains("stale_statement"), "{why}");
+}
+
+/// One file in two stages gives two results with one ID. What is attached to one is not that of the other, and it
+/// needs the values that the model took to be there.
+#[test]
+fn an_attached_uncertainty_is_that_of_one_measurement() {
+    let p = Project::empty("select-stages");
+    let run = p.run("P1");
+    p.stage(&run, "SN-1");
+    p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
+    p.bound(false, &p.store(difference("stated", Some(0.9))), &["a:value", "b:C02.value"]);
+    let digest = text(&p.done(false, AUTO, &seeded("C01")), "statement_digest");
+    p.done(false, COMMIT, &attach("C01", &digest));
+    let class = |p: &Project| text(&p.done(false, "unc.explain_result@1", &[("result", s("C01"))]), "class");
+    assert_eq!(class(&p), "UEC-1");
+    p.stage(&run, "SN-2");
+    p.import("same", &[("C01", "10.004"), ("C02", "10.001")]);
+    assert_eq!(class(&p), "UEC-0");
+}
+
+/// D-108: the shipped program attaches its uncertainty with the mark. Nothing is decided by it, a declared one goes
+/// before it, and both are shown with their values.
+#[test]
+fn the_shipped_program_attaches_with_the_mark() {
+    let p = Project::new("select-shipped");
+    let shipped = |person: bool, command: &str, params: &[(&str, CValue)]| {
+        let e = p.call_with(uncertainty::Inputs::default(), person, command, params);
+        assert!(matches!(e.outcome, Outcome::Committed | Outcome::Computed), "{command} {e:?}");
+        e.result.unwrap()
+    };
+    let model = UncertaintyModel::new(diameter()).unwrap();
+    let inline = [("inline", s(std::str::from_utf8(model.canonical_json()).unwrap()))];
+    shipped(true, "unc.create_model@1", &inline);
+    let list = |items: &[&str]| CValue::Arr(items.iter().map(|i| s(i)).collect());
+    let reference = format!("{}#{}", model.id(), model.digest());
+    let bind = [("model", s(&reference)), ("chars", list(&["C01"])), ("map", list(&DIAMETER))];
+    shipped(true, "unc.bind_model@1", &bind);
+
+    let words = "calculated by a version that has not been released";
+    let got = shipped(false, AUTO, &seeded("C01"));
+    assert_eq!((text(&got, "notice").as_str(), texts(&got, "held_back_by")), (words, vec!["kernel_unreleased".into()]));
+    let done = shipped(true, COMMIT, &attach("C01", &text(&got, "statement_digest")));
+    assert_eq!((text(&done, "notice").as_str(), get(&done, "in_force")), (words, &CValue::Bool(true)));
+    let ask = |command: &str| shipped(false, command, &[("result", s("C01"))]);
+    let rule = [("result", s("C01")), ("rule", s("dr:simple-acceptance@1"))];
+    let d = shipped(false, "decide.evaluate_rule@1", &rule);
+    assert_eq!((text(&d, "outcome"), text(&d, "reason")), ("NOT_DECIDABLE".into(), "kernel_unreleased".into()));
+    assert_eq!(text(&d, "notice"), words);
+    assert_eq!(text(get(&ask("unc.explain_result@1"), "method"), "notice"), words);
+
+    let declare = [("char", s("C01")), ("U", s("0.1")), ("unit", s("um")), ("source", s("cert"))];
+    shipped(true, "unc.declare_uncertainty@1", &declare);
+    let calculated = text(get(&done, "attached"), "U");
+    let d = shipped(false, "decide.evaluate_rule@1", &rule);
+    assert_eq!((text(&d, "outcome"), text(&d, "U")), ("CONFORMS".into(), "1e-7".into()));
+    for shown in [d, ask("unc.explain_result@1"), shipped(false, AUTO, &seeded("C01"))] {
+        let other = get(&shown, "calculated_not_used");
+        assert_eq!((text(other, "U"), text(other, "notice").as_str()), (calculated.clone(), words));
+    }
+    // A released program calculates again: its statement has another digest and goes before the declaration.
+    let again = p.done(false, AUTO, &seeded("C01"));
+    assert!(texts(get(&again, "uncertainty"), "marks").is_empty());
+    let done = p.done(true, COMMIT, &attach("C01", &text(&again, "statement_digest")));
+    assert_eq!(get(&done, "in_force"), &CValue::Bool(true));
+    let d = p.done(false, "decide.evaluate_rule@1", &rule);
+    assert_eq!((text(&d, "U"), text_at(&d, &["notice"])), (text(get(&done, "attached"), "U"), None));
+}

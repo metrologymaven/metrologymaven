@@ -2,17 +2,21 @@
 //! `UNC.PROP.LPU.CMD`) and `unc.propagate_mcm@1` ([`mcm`], `UNC.PROP.MCM.CMD`). What a measured value does
 //! is D-089.
 //!
-//! The commands commit nothing (R1). They attach no uncertainty to the result, so no decision uses their
-//! numbers; that is for `UNC.PROP.SELECT`.
+//! Those two commit nothing (R1) and attach no uncertainty to the result, so no decision uses their numbers.
+//! [`select`] (`UNC.PROP.SELECT`) chooses between them and makes a statement, and `unc.propagate_commit@1`
+//! ([`attach`]) attaches it.
 //!
 //! **Order of the checks.** The result, its binding (`model_missing`), the release manifest of the running
 //! kernel, the stored model against it, the inputs ([`crate::inputs`]), the output for the characteristic and
 //! its unit, then the propagation. Whatever fails gives no number.
 
+pub mod attach;
 pub mod lpu;
 pub mod mcm;
+pub mod select;
 mod trials;
 
+pub use attach::{replay, Attached, CommitEvent, CommitJournal, PROPAGATE_COMMIT};
 pub use lpu::{propagate_lpu, PropagateLpuParams, PropagateLpuResult, PROPAGATE_LPU};
 pub use mcm::{propagate_mcm, PropagateMcmParams, PropagateMcmResult, PROPAGATE_MCM};
 
@@ -29,6 +33,7 @@ use fid_canon::CValue;
 use fid_kunc::model::ValidModel;
 use fid_kunc::prop::estimates::{EstimateError, Estimates};
 use fid_kunc::prop::propagate::LpuError;
+use fid_kunc::uec::AssignError;
 use fid_kunc::{EvidenceClass, Mark, UncertaintyStatement};
 use fid_registry::{CommandDef, FidSchema};
 use fid_types::Digest;
@@ -55,6 +60,10 @@ pub struct PropagateCtx<'a> {
     pub kernel: &'a (dyn RunningKernel + Sync),
     /// The manifest it was released with.
     pub release_manifest: &'a dyn ReleaseManifestSource,
+    /// The branch the bus routed the call to.
+    pub branch: &'a str,
+    /// The journal seam. Only `unc.propagate_commit@1` uses it.
+    pub journal: &'a mut dyn CommitJournal,
     /// Whether the call was cancelled. It is asked between the steps, and often in a Monte Carlo run.
     pub cancelled: &'a dyn Fn() -> bool,
 }
@@ -95,6 +104,24 @@ pub enum PropagateError {
         /// None may fail, because a distribution reaches below zero (D-089 rule 5).
         all_have_to_work: bool,
     },
+    /// The Monte Carlo run ended before its numbers were stable, so there is no statement.
+    NotConverged {
+        /// Trials so far.
+        trials: u64,
+    },
+    /// The numbers make no statement.
+    Statement(AssignError),
+    /// The statement that was asked for is not what comes out now.
+    StaleStatement {
+        /// The one that comes out.
+        now: Digest,
+    },
+    /// The result has this statement already, and a person answers for it.
+    AlreadyAttached,
+    /// The journal did not take the event.
+    Journal(String),
+    /// Recorded bytes do not hold together.
+    BadEvent(&'static str),
     /// The call was cancelled.
     Cancelled,
     /// A broken invariant (a bug).
@@ -116,6 +143,12 @@ impl PropagateError {
             PropagateError::Estimates(e) => e.code(),
             PropagateError::Engine(e) => e.code(),
             PropagateError::TrialFailures { .. } => "trial_failures",
+            PropagateError::NotConverged { .. } => "not_converged",
+            PropagateError::Statement(e) => e.code(),
+            PropagateError::StaleStatement { .. } => "stale_statement",
+            PropagateError::AlreadyAttached => "already_attached",
+            PropagateError::Journal(_) => "journal_failed",
+            PropagateError::BadEvent(_) => "bad_event",
             PropagateError::Cancelled => "cancelled",
             PropagateError::Internal(_) => "internal",
         }
@@ -128,6 +161,7 @@ impl fmt::Display for PropagateError {
         match self {
             PropagateError::BadParams { detail: x }
             | PropagateError::PolicyRefused { reason: x }
+            | PropagateError::BadEvent(x)
             | PropagateError::Internal(x) => write!(f, "{code}: {x}"),
             PropagateError::Project(e) => e.fmt(f),
             PropagateError::ModelMissing { characteristic } => {
@@ -147,6 +181,19 @@ impl fmt::Display for PropagateError {
                     ". At most 1 in 1000 may fail"
                 })
             }
+            PropagateError::NotConverged { trials } => write!(
+                f,
+                "{code}: {trials} trials were not enough for stable numbers, so there is no statement; unc.propagate_mcm@1 shows them and takes more trials"
+            ),
+            PropagateError::Statement(e) => write!(f, "the numbers make no uncertainty statement: {e}"),
+            PropagateError::StaleStatement { now } => write!(
+                f,
+                "{code}: with what the project has now, this seed and this kind the statement is {now}; look at it again before it is attached"
+            ),
+            PropagateError::AlreadyAttached => {
+                write!(f, "{code}: the result has this uncertainty, and a person answers for it")
+            }
+            PropagateError::Journal(e) => write!(f, "{code}: {e}"),
             PropagateError::Cancelled => f.write_str(code),
         }
     }
@@ -180,6 +227,12 @@ struct Prepared {
     not_used: Option<InForceRow>,
     /// The file of the result says something about its uncertainty.
     reported: bool,
+    /// Which measurement the result is of.
+    measurement: String,
+    /// Digest of what is stored of the result.
+    result_digest: Digest,
+    /// The statement that is attached to it.
+    attached: Option<UncertaintyStatement>,
 }
 
 /// What stands beside every number of a program that has not been released (D-108 rule 3).
@@ -252,6 +305,9 @@ fn prepare(ctx: &PropagateCtx<'_>, result: &str) -> Result<Prepared, PropagateEr
         in_force,
         not_used,
         reported: evaluated.uncertainty_reported,
+        measurement: evaluated.measurement,
+        result_digest: evaluated.digest,
+        attached: evaluated.statement,
     })
 }
 
@@ -274,6 +330,12 @@ pub struct InForceRow {
     pub k: Option<String>,
     #[fid(description = "Standard uncertainty.")]
     pub u_std: Option<String>,
+    #[fid(
+        description = "Lower and upper end of the coverage interval, and its probability. A Monte Carlo run has this and no U.",
+        min_items = 3,
+        max_items = 3
+    )]
+    pub interval: Option<Vec<String>>,
     #[fid(description = "What is doubtful about it.")]
     pub marks: Vec<String>,
     #[fid(description = "What every surface has to show in the same place as U. Missing if there is nothing to say.")]
@@ -290,6 +352,7 @@ impl InForceRow {
             u: statement.expanded().map(|e| shortest(e.value)),
             k: statement.expanded().map(|e| shortest(e.k)),
             u_std: statement.u_std().map(shortest),
+            interval: statement.interval().map(|i| vec![shortest(i.low), shortest(i.high), shortest(i.p)]),
             marks: statement.marks().iter().map(|m| m.wire().to_owned()).collect(),
             notice: notice_of(statement),
         }
@@ -306,6 +369,7 @@ impl InForceRow {
         ];
         let mut out = object(&[("statement_digest", &self.statement_digest), ("class", &self.class)], &maybe);
         out.insert("marks".to_owned(), texts(&self.marks));
+        out.extend(self.interval.as_ref().map(|i| ("interval".to_owned(), texts(i))));
         CValue::Obj(out)
     }
 }
@@ -470,7 +534,7 @@ fn texts(all: &[String]) -> CValue {
 
 /// The command definitions, for the registry build.
 pub fn command_defs() -> Vec<CommandDef> {
-    lpu::command_defs().into_iter().chain(mcm::command_defs()).collect()
+    [lpu::command_defs(), mcm::command_defs(), select::command_defs(), attach::command_defs()].concat()
 }
 
 fn bad<T>(detail: &'static str) -> Result<T, PropagateError> {
@@ -507,6 +571,11 @@ pub fn dispatch(ctx: &mut PropagateCtx<'_>, command: &str, params: &CValue) -> R
     match command {
         PROPAGATE_LPU => Ok(propagate_lpu(ctx, lpu::params(o)?)?.to_value()),
         PROPAGATE_MCM => Ok(propagate_mcm(ctx, mcm::params(o)?)?.to_value()),
+        select::PROPAGATE_AUTO | select::COMPARE_METHODS => {
+            let kind = if command == select::PROPAGATE_AUTO { select::Kind::Auto } else { select::Kind::Compared };
+            Ok(select::call(ctx, kind, select::params(o)?)?.to_value())
+        }
+        PROPAGATE_COMMIT => Ok(attach::propagate_commit(ctx, attach::params(o)?)?.to_value()),
         _ => bad("unknown command"),
     }
 }

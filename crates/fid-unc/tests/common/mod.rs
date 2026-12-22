@@ -29,7 +29,7 @@ use fid_unc::model_store::{
     bind_release_manifest, resolve, AuthorKind, BlobKey, CreateModelEvent, ModelBlobs, ModelStore, ReleaseManifest,
     ReleaseManifestSource, RunningKernel,
 };
-use fid_unc::propagate::{dispatch, PropagateCtx, PropagateError};
+use fid_unc::propagate::{dispatch, CommitEvent, CommitJournal, PropagateCtx, PropagateError};
 use fid_unc::results::{Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, DECLARE_UNCERTAINTY};
 use std::cell::RefCell;
@@ -106,6 +106,22 @@ pub fn budget(inputs: &[Input<'_>]) -> ModelParts {
     }
 }
 
+/// [`budget`] with [`KINKED`] in the place of the sum, for a quantity `kind`.
+pub fn kinked(inputs: &[Input<'_>], kind: &str) -> ModelParts {
+    let mut parts = of_kind(budget(inputs), kind);
+    let (id, version) = KINKED.split_once('@').unwrap();
+    let op = &mut parts.operators[0];
+    (op.algorithm_id, op.algorithm_version, op.params) = (id.into(), version.into(), Json::Obj(vec![]));
+    parts
+}
+
+/// `parts` with this kind of quantity as its output.
+pub fn of_kind(mut parts: ModelParts, kind: &str) -> ModelParts {
+    parts.operators[0].ports_out[0].quantity_kind = kind.into();
+    parts.outputs[0].quantity_kind = kind.into();
+    parts
+}
+
 /// [`budget`] with the expansion of 10 mm added, from its coefficient and temperature.
 pub fn with_thermal(inputs: &[Input<'_>], thermal: &[Input<'_>; 2]) -> ModelParts {
     let placeholder = ("expansion", "length", normal(0.0, 1.0, M));
@@ -132,15 +148,39 @@ pub fn with_thermal(inputs: &[Input<'_>], thermal: &[Input<'_>; 2]) -> ModelPart
 /// TEST ONLY: the operators of `fid-kunc` with a manifest that lists them.
 struct Released(KernelManifest);
 
+/// TEST ONLY: the size of the sum of its inputs, under the ID of an algorithm with kinks. No derivative is known.
+pub const KINKED: &str = "fit.circle2.mz@1.0.0";
+
+struct Kinked;
+
+impl KernelAlgorithm for Kinked {
+    fn id(&self) -> AlgorithmId {
+        AlgorithmId::parse(KINKED).unwrap()
+    }
+    fn input_arity(&self) -> InputArity {
+        InputArity::between(1, 64).unwrap()
+    }
+    fn validate(&self, _: &[u8]) -> Result<(), KernelError> {
+        Ok(())
+    }
+    fn run(&self, _: &[u8], _: Option<u64>, inputs: &[&[u8]]) -> Result<Vec<u8>, KernelError> {
+        let sum: f64 = inputs.iter().map(|x| f64::from_le_bytes((*x).try_into().unwrap())).sum();
+        Ok(sum.abs().to_le_bytes().to_vec())
+    }
+}
+
 fn algorithms() -> AlgorithmTable {
     let all = Operator::ALL.iter().map(|o| Box::new(OperatorAlgorithm::new(*o).unwrap()) as Box<dyn KernelAlgorithm>);
-    AlgorithmTable::new(all.collect(), cards()).unwrap()
+    AlgorithmTable::new(all.chain([Box::new(Kinked) as Box<dyn KernelAlgorithm>]).collect(), cards()).unwrap()
 }
 
 fn cards() -> CardRegistry {
     let ids: Vec<&str> = Operator::ALL.iter().map(|o| o.id()).collect();
     let cards = fid_kunc::cards::CARDS.iter().map(|c| parse_card(c).unwrap());
-    CardRegistry::new(cards.filter(|c| ids.contains(&c.id.to_string().as_str())).collect()).unwrap()
+    let linear = fid_kunc::cards::CARDS.iter().find(|c| c.contains("id = \"unc.op.linear@1.0.0\"")).unwrap();
+    let kinked = parse_card(&linear.replace("unc.op.linear@1.0.0", KINKED)).unwrap();
+    let cards = cards.filter(|c| ids.contains(&c.id.to_string().as_str()));
+    CardRegistry::new(cards.chain([kinked]).collect()).unwrap()
 }
 
 impl Released {
@@ -148,10 +188,10 @@ impl Released {
         let toy = include_bytes!("../../../../fixtures/unc/model/graph/store/toy_release_manifest.json");
         let toy = KernelManifest::parse_canonical(toy).unwrap();
         let cards = cards();
-        let mut algorithms: Vec<_> = Operator::ALL
-            .iter()
-            .map(|o| {
-                let id = AlgorithmId::parse(o.id()).unwrap();
+        let ids = Operator::ALL.iter().map(|o| o.id()).chain([KINKED]);
+        let mut algorithms: Vec<_> = ids
+            .map(|id| {
+                let id = AlgorithmId::parse(id).unwrap();
                 AlgorithmEntry { card_digest: *cards.digest(&id).unwrap(), impl_digest: sha256_digest(b"test"), id }
             })
             .collect();
@@ -229,7 +269,8 @@ impl RunningKernel for Lending {
                     _ => Box::new(inner),
                 }
             };
-            let table = AlgorithmTable::new(Operator::ALL.iter().map(algorithm).collect(), cards()).unwrap();
+            let all = Operator::ALL.iter().map(algorithm).chain([Box::new(Kinked) as Box<dyn KernelAlgorithm>]);
+            let table = AlgorithmTable::new(all.collect(), cards()).unwrap();
             run(&table.with_manifest_core_digest(*Released::new().0.core_digest()));
             return Ok(());
         }
@@ -309,7 +350,19 @@ pub struct World {
     /// The statement that the result has already.
     pub statement: Option<UncertaintyStatement>,
     pub declarations: Declarations,
+    /// The committed events.
+    pub committed: RefCell<Committed>,
     pub cancelled: Box<dyn Fn() -> bool>,
+}
+
+#[derive(Default)]
+pub struct Committed(pub Vec<CommitEvent>);
+
+impl CommitJournal for Committed {
+    fn commit(&mut self, event: &CommitEvent) -> Result<(), String> {
+        self.0.push(event.clone());
+        Ok(())
+    }
 }
 
 struct NoJournal;
@@ -372,11 +425,23 @@ impl World {
             breaks_at: None,
             statement: None,
             declarations: Declarations::default(),
+            committed: RefCell::default(),
             cancelled: Box::new(|| false),
         }
     }
 
+    /// Takes the binding away.
+    pub fn unbind(&mut self) {
+        self.bindings = ModelBindings::default();
+    }
+
     pub fn call(&self, command: &str, params: &[(&str, CValue)]) -> Result<CValue, PropagateError> {
+        let params = params.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
+        self.with(|ctx| dispatch(ctx, command, &CValue::Obj(params)))
+    }
+
+    /// Runs `f` with what a command gets.
+    pub fn with<T>(&self, f: impl FnOnce(&mut PropagateCtx<'_>) -> T) -> T {
         let released = Released::new();
         let mut ctx = PropagateCtx {
             principal: &script(),
@@ -393,9 +458,10 @@ impl World {
             },
             release_manifest: &released,
             cancelled: &*self.cancelled,
+            branch: "main",
+            journal: &mut *self.committed.borrow_mut(),
         };
-        let params = params.iter().map(|(k, v)| ((*k).to_owned(), v.clone())).collect();
-        dispatch(&mut ctx, command, &CValue::Obj(params))
+        f(&mut ctx)
     }
 
     /// The model, its estimates for R-1 and the released kernel, for calls of the kernel without the command.

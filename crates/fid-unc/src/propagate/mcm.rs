@@ -196,14 +196,34 @@ pub fn propagate_mcm(
         return bad("max_trials is at most 10000000");
     }
     let cap = params.max_trials.map_or(DEFAULT_CAP, u64::from);
-    let profile = AdaptProfile::new(GumSuiteProfile::default(), COVERAGE_P, DEFAULT_N_DIG, cap);
-    let Ok(profile) = profile else { return bad("max_trials is at least 20000") };
+    let Ok(profile) = profile(cap) else { return bad("max_trials is at least 20000") };
     let threads = match params.threads {
         Some(n) if (1..=MAX_THREADS).contains(&n) => n as usize,
         Some(_) => return bad("threads is 1 to 64"),
-        None => std::thread::available_parallelism().map_or(1, |n| n.get().min(AUTO_THREADS)),
+        None => auto_threads(),
     };
     let prepared = prepare(ctx, &params.result)?;
+    report(&prepared, &run(ctx, &prepared, u64::from(params.seed), profile, threads)?)
+}
+
+/// The number of threads if nobody says.
+pub(super) fn auto_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(AUTO_THREADS))
+}
+
+/// The profile with at most `cap` trials.
+pub(super) fn profile(cap: u64) -> Result<AdaptProfile, McmError> {
+    AdaptProfile::new(GumSuiteProfile::default(), COVERAGE_P, DEFAULT_N_DIG, cap)
+}
+
+/// The run.
+pub(super) fn run(
+    ctx: &PropagateCtx<'_>,
+    prepared: &Prepared,
+    seed: u64,
+    profile: AdaptProfile,
+    threads: usize,
+) -> Result<Found, PropagateError> {
     let sampling = SamplingPlan::at(&prepared.model, &prepared.estimates).map_err(engine)?;
     let plan = Plan {
         model: &prepared.model,
@@ -211,7 +231,7 @@ pub fn propagate_mcm(
         kernel: ctx.kernel,
         estimates: &prepared.estimates,
         sampling: &sampling,
-        seed: u64::from(params.seed),
+        seed,
         profile: &profile,
         output: prepared.output,
         threads,
@@ -225,20 +245,19 @@ pub fn propagate_mcm(
     let header = SampleSetHeader {
         model_digest: sampling.model_digest(),
         inputs_digest: sampling.digest(),
-        seed: plan.seed,
+        seed,
         profile_digest,
         outputs: outputs.iter().map(|o| o.id.clone()).collect(),
         trials: run.step.trials,
         failed: run.failed,
     };
-    let set = match run.blocks.as_ref().map(|blocks| samples::encode(blocks, &header, samples::DEFAULT_CAP)) {
+    let samples = match run.blocks.as_ref().map(|blocks| samples::encode(blocks, &header, samples::DEFAULT_CAP)) {
         Some(Ok(set)) => Some(set.digest),
         None | Some(Err(McmError::SamplesNotRetained { .. })) => None,
         Some(Err(e)) => return Err(engine(e)),
     };
     ctx.go_on()?;
-    let found = Found { seed: plan.seed, profile: &profile, profile_digest, sampling: &sampling, run: &run };
-    report(&prepared, &found, set)
+    Ok(Found { seed, profile, profile_digest, sampling, run, samples })
 }
 
 fid_commands![propagate_mcm];
@@ -279,20 +298,19 @@ fn profile_document(profile: &AdaptProfile) -> CValue {
     ])
 }
 
-struct Found<'a> {
+/// A run and what it was made from.
+pub(super) struct Found {
     seed: u64,
-    profile: &'a AdaptProfile,
+    profile: AdaptProfile,
     profile_digest: Digest,
-    sampling: &'a SamplingPlan,
-    run: &'a trials::Run,
+    sampling: SamplingPlan,
+    pub(super) run: trials::Run,
+    /// Digest of the sample set.
+    samples: Option<Digest>,
 }
 
-fn report(
-    prepared: &Prepared,
-    found: &Found<'_>,
-    samples: Option<Digest>,
-) -> Result<PropagateMcmResult, PropagateError> {
-    let (run, inputs) = (found.run, &prepared.inputs);
+pub(super) fn report(prepared: &Prepared, found: &Found) -> Result<PropagateMcmResult, PropagateError> {
+    let (run, inputs, samples) = (&found.run, &prepared.inputs, found.samples);
     let (summary, step) = (&run.summary, &run.step);
     let node = prepared.model.model().outputs().get(prepared.output).ok_or(PropagateError::Internal("output"))?;
     let ends = |i: &CoverageInterval| CValue::Arr(vec![hex(i.low), hex(i.high)]);
