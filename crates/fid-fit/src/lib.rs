@@ -70,6 +70,7 @@ pub mod mz_flat;
 pub mod mz_line3;
 pub mod mz_plan;
 pub mod mz_sph;
+pub mod mz_table;
 pub mod plan2d_assign;
 mod radial;
 pub mod tan_cyl;

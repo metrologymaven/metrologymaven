@@ -62,6 +62,7 @@ None beyond the committed expected digest.
 
 ## Open questions
 
+- **Built (2026-12-22):** `fid-fit` module `mz_table`. `Method::MinimumZone.defined_for` says the same as the table, so `algorithm_id` and the command rows refuse every other pair too. The names are the slugs of the contract (`line2`, `circle2`), and `curve2d` has no primitive of its own.
 - Whether a 3D circle (roundness in a plane fitted from 3D data) should be a defined pair or always a projection to `circle2d` by the caller is for `GDT` to say; it is undefined here.
 
 ## Children

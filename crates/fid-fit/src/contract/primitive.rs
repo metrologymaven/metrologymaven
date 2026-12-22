@@ -123,7 +123,8 @@ impl Primitive {
 
 impl Method {
     /// Whether the method is defined for the primitive (pinned table): least squares for
-    /// every primitive; minimum zone for every primitive except `point`; maximum inscribed for
+    /// every primitive; minimum zone for the primitives of `mz_table::TABLE` (spec node
+    /// `KRN.MZ.EXT.UNDEF`); maximum inscribed for
     /// `circle2`, `sphere` and `cylinder` (`mic_tr::MIC_DEFINED`, spec node `KRN.ENV.MIC.TR`;
     /// a 3D circle is projected to `circle2` by the caller); minimum circumscribed for
     /// `circle2`, `circle3`, `sphere` and `cylinder`;
@@ -132,7 +133,15 @@ impl Method {
     pub const fn defined_for(self, p: Primitive) -> bool {
         match self {
             Method::LeastSquares => true,
-            Method::MinimumZone => !matches!(p, Primitive::Point),
+            Method::MinimumZone => !matches!(
+                p,
+                Primitive::Point
+                    | Primitive::Circle3
+                    | Primitive::Torus
+                    | Primitive::Paraboloid
+                    | Primitive::Polyline
+                    | Primitive::Spline
+            ),
             Method::MaximumInscribed => matches!(p, Primitive::Circle2 | Primitive::Sphere | Primitive::Cylinder),
             Method::MinimumCircumscribed => {
                 matches!(p, Primitive::Circle2 | Primitive::Circle3 | Primitive::Sphere | Primitive::Cylinder)
