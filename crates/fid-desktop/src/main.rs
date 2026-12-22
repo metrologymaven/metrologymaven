@@ -8,9 +8,11 @@ use fid_render::frame::graph::WgpuSource;
 use fid_shell::ThemeId;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Instant;
 
 const USAGE: &str = "usage: fid-desktop [root:ID/PROJECT] [--write] [--theme light|dark|hc|floor] \
-[--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png]\n\
+[--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png] \
+[--exit-after-first-frame]\n\
 Without a project it shows the start screen: a new project and the recent ones.\n\
 On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
 
@@ -23,6 +25,8 @@ struct Args {
     size: [u32; 2],
     cpu: bool,
     headless: Option<PathBuf>,
+    /// End with the first picture in the window, for tests of an installed program.
+    until_first: Option<Instant>,
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
@@ -35,12 +39,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
         size: [1440, 900],
         cpu: false,
         headless: None,
+        until_first: None,
     };
+    let started = Instant::now();
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or_else(|| wrong(&format!("{arg} needs a value")));
         match arg.as_str() {
             "--write" => out.write = true,
             "--cpu" => out.cpu = true,
+            "--exit-after-first-frame" => out.until_first = Some(started),
             "--headless" => out.headless = Some(value()?.into()),
             "--theme" => out.theme = ThemeId::parse_any(&value()?).ok_or_else(|| wrong("unknown theme"))?,
             "--scale" => {
@@ -63,6 +70,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, DesktopError> {
 }
 
 fn run(args: Args) -> Result<(), DesktopError> {
+    if args.headless.is_none() {
+        // Before a project is opened, which would take it from others for nothing.
+        fid_desktop::system::ready()?;
+    }
     let mut session = match args.project.as_str() {
         "" => Session::start()?,
         handle => match Session::open(handle, args.write) {
@@ -79,7 +90,10 @@ fn run(args: Args) -> Result<(), DesktopError> {
     session.set_theme(args.theme);
     let scale = f32::from(args.scale) / 100.;
     let Some(path) = args.headless else {
-        return window::run(session, window::Options { size: args.size, scale, cpu: args.cpu });
+        return window::run(
+            session,
+            window::Options { size: args.size, scale, cpu: args.cpu, until_first: args.until_first },
+        );
     };
     let mut view = if args.cpu { View3d::cpu() } else { View3d::new(&WgpuSource::new()) };
     let mut fonts = Fonts::bundled()?;
@@ -101,6 +115,9 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             eprintln!("fid-desktop: {e}");
+            if let DesktopError::System(said) = &e {
+                fid_desktop::system::show(said);
+            }
             ExitCode::FAILURE
         }
     }

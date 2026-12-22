@@ -29,6 +29,7 @@ mod refusal;
 pub mod session;
 pub mod start;
 pub mod still;
+pub mod system;
 mod triad;
 pub mod view3d;
 pub mod window;

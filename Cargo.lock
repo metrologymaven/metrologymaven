@@ -1829,8 +1829,11 @@ dependencies = [
  "pollster 0.4.0",
  "softbuffer",
  "swash",
+ "wayland-sys",
  "wgpu",
  "winit",
+ "x11-dl",
+ "xkbcommon-dl",
 ]
 
 [[package]]

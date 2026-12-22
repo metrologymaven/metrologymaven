@@ -18,6 +18,8 @@ pub enum DesktopError {
     Scene(String),
     /// The OS window or its surface failed.
     Window(String),
+    /// The system lacks something that the window needs: a whole sentence for the person.
+    System(String),
     /// A file could not be written.
     Io(String),
     /// Wrong command-line arguments.
@@ -35,6 +37,7 @@ impl DesktopError {
             Self::Render(_) => "render",
             Self::Scene(_) => "scene",
             Self::Window(_) => "window",
+            Self::System(_) => "system",
             Self::Io(_) => "io",
             Self::Usage(_) => "usage",
         }
@@ -47,6 +50,7 @@ impl fmt::Display for DesktopError {
             // Storage errors begin with their code already.
             Self::Open { code, detail } if detail.starts_with(&format!("{code}:")) => f.write_str(detail),
             Self::Open { code, detail } => write!(f, "{code}: {detail}"),
+            Self::System(said) => f.write_str(said),
             Self::Size { width, height } => write!(f, "size: {width}x{height} cannot be drawn"),
             Self::Font(d)
             | Self::Shell(d)

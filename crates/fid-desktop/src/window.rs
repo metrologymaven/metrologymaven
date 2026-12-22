@@ -27,6 +27,9 @@ pub struct Options {
     pub scale: f32,
     /// Draw the 3D view on the CPU.
     pub cpu: bool,
+    /// End when the first picture was given to the window system, and say how long that took since
+    /// this moment.
+    pub until_first: Option<Instant>,
 }
 
 /// What other parts tell the event loop.
@@ -90,7 +93,11 @@ struct App {
 /// Opens the window and runs until it is closed.
 pub fn run(session: Session, options: Options) -> Result<(), DesktopError> {
     let fault = |e: &dyn std::fmt::Display| DesktopError::Window(e.to_string());
-    let events = EventLoop::<Wake>::with_user_event().build().map_err(|e| fault(&e))?;
+    crate::system::ready()?;
+    let events = EventLoop::<Wake>::with_user_event().build();
+    // The library puts places of its own source before the cause.
+    let cause = |e: &dyn std::fmt::Display| e.to_string().rsplit(": ").next().unwrap_or_default().to_string();
+    let events = events.map_err(|e| crate::system::no_screen(&cause(&e)))?;
     let source = WgpuSource::new();
     let view = if options.cpu { View3d::cpu() } else { View3d::new(&source) };
     let now = Instant::now();
@@ -334,6 +341,11 @@ impl App {
                     }
                     self.session.report(e.code(), &e.to_string());
                     self.touch();
+                } else if let Some(since) = self.options.until_first.filter(|_| self.frame.is_some()) {
+                    // Who starts it so may not read what it says.
+                    let said = format!("first frame after {} ms", since.elapsed().as_millis());
+                    let _ = std::io::Write::write_all(&mut std::io::stdout(), format!("{said}\n").as_bytes());
+                    self.leave(events);
                 }
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.touch(),

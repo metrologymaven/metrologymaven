@@ -1,0 +1,74 @@
+//! `VIZ.SHELL.DOCK.WINDOW` AC-16 and AC-17: how the program starts where something is missing, and that
+//! it can be asked for its first picture only.
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+use std::path::PathBuf;
+use std::process::{Child, Command, Output, Stdio};
+
+struct Screen(Child, String, PathBuf);
+impl Drop for Screen {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+        let _ = std::fs::remove_dir_all(&self.2);
+    }
+}
+fn screen(n: u32) -> Screen {
+    let folder = std::env::temp_dir().join(format!("fid-desktop-system-{}-{n}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = format!(":{}", 6000 + std::process::id() % 5000 + n);
+    let mut server = Command::new("Xvfb");
+    server.args([&name, "-screen", "0", "1280x800x24"]).stdout(Stdio::null()).stderr(Stdio::null());
+    let server = server.spawn().expect("AC-17 needs a virtual display: install Xvfb");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    Screen(server, name, folder)
+}
+/// The program with no settings of the person who runs the test, and no messages of their desktop.
+fn program() -> Command {
+    let mut run = Command::new(env!("CARGO_BIN_EXE_fid-desktop"));
+    for name in ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"] {
+        run.env_remove(name);
+    }
+    run.env("PATH", "/nonexistent");
+    run
+}
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+fn no_fault(out: &Output) {
+    let said = text(&out.stderr);
+    assert!(!said.contains("panicked") && !said.contains("RUST_BACKTRACE"), "{said}");
+}
+
+#[test]
+fn without_a_screen_a_sentence_says_so() {
+    for display in [None, Some(":59999")] {
+        let mut run = program();
+        run.envs(display.map(|d| ("DISPLAY", d)));
+        let out = run.output().unwrap();
+        no_fault(&out);
+        assert_eq!(out.status.code(), Some(1));
+        let said = text(&out.stderr);
+        assert!(said.starts_with("fid-desktop: There is no screen here that the window could open on."), "{said}");
+    }
+}
+
+#[test]
+fn it_can_end_with_its_first_picture_also_without_a_graphics_driver() {
+    let screen = screen(1);
+    for driver in [None, Some("/nonexistent")] {
+        let mut run = program();
+        run.env("DISPLAY", &screen.1).arg("--exit-after-first-frame");
+        // Settings and recent projects of whoever runs the test stay out of it.
+        run.env("HOME", &screen.2).env("XDG_CONFIG_HOME", &screen.2).env("XDG_DATA_HOME", &screen.2);
+        for name in ["VK_DRIVER_FILES", "VK_ICD_FILENAMES"] {
+            run.envs(driver.map(|d| (name, d)));
+        }
+        let out = run.output().unwrap();
+        no_fault(&out);
+        assert!(out.status.success(), "{driver:?}: {}", text(&out.stderr));
+        let said = text(&out.stdout);
+        let time = said.strip_prefix("first frame after ").and_then(|t| t.trim().strip_suffix(" ms"));
+        assert!(time.is_some_and(|t| t.parse::<u64>().is_ok()), "{said}");
+    }
+}
