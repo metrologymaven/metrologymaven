@@ -283,6 +283,8 @@ pub struct SourceRow {
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
     pub upper_limit: Option<String>,
+    /// When the value was measured, as the source writes it.
+    pub measured_at: Option<String>,
     /// The source also holds this value's measured points.
     pub has_points: bool,
     /// The source also holds this value's fitted features.
@@ -377,10 +379,32 @@ pub struct Dropped {
     pub reason: DropReason,
 }
 
+/// Most rows that a record lists in [`TranscriptionRecord::skipped`]. It counts all of them.
+pub const MAX_SKIPPED: usize = 1_000;
+/// Most bytes of a text of a [`SkippedRow`].
+const MAX_SKIPPED_TEXT: usize = 200;
+
+/// A row of the source file that the import left out because somebody asked for it, and what the file says
+/// in it. Nothing in it could be read as a result, so it is text only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedRow {
+    /// The line of the file, or the cell of the sheet.
+    pub at: String,
+    /// The column that cannot be read, if it is one.
+    pub column: String,
+    /// The code of the error.
+    pub reason: &'static str,
+    pub characteristic: Option<SourceText>,
+    pub value: Option<SourceText>,
+    pub status: Option<SourceText>,
+}
+
 /// One transcription record per source file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscriptionRecord {
     raw_fields: Vec<SourceText>,
+    skipped: Vec<SkippedRow>,
+    skipped_count: usize,
     id: Uuid,
     source_software: SourceText,
     source_version: SourceText,
@@ -392,6 +416,14 @@ pub struct TranscriptionRecord {
 impl TranscriptionRecord {
     pub fn raw_fields(&self) -> &[SourceText] {
         &self.raw_fields
+    }
+    /// The first [`MAX_SKIPPED`] rows that the import left out, in the order of the file.
+    pub fn skipped(&self) -> &[SkippedRow] {
+        &self.skipped
+    }
+    /// How many rows the import left out.
+    pub fn skipped_count(&self) -> usize {
+        self.skipped_count
     }
     pub fn to_canonical_json(&self) -> Result<Vec<u8>, TransError> {
         fid_canon::to_canonical_bytes(&json::record_value(self)).map_err(|_| TransError::Internal("record_json"))
@@ -439,6 +471,8 @@ pub struct AsReported {
     pub nominal: Option<SourceText>,
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
+    /// Absent from the canonical JSON if the source states none.
+    pub measured_at: Option<SourceText>,
 }
 
 /// One transcribed result: the CONSTITUTION §5 fields with status `transcribed`.
@@ -670,6 +704,7 @@ fn too_long(row: &SourceRow) -> bool {
         &row.nominal,
         &row.lower_limit,
         &row.upper_limit,
+        &row.measured_at,
     ]
     .iter()
     .any(|f| f.as_ref().is_some_and(|s| s.len() > MAX_TEXT_BYTES))
@@ -699,6 +734,8 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
         ids.derive_v5(&json::record_id_inputs(&source.file_sha256)).map_err(|_| TransError::Internal("id_service"))?;
     Ok(TranscriptionRecord {
         raw_fields: vec![],
+        skipped: vec![],
+        skipped_count: 0,
         id,
         source_software: SourceText::new(&source.software),
         source_version: SourceText::new(version),
@@ -715,7 +752,17 @@ fn build_record(source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcriptio
 /// `version`, `imported_at`, `format`. Rows are never an error: each unusable row becomes
 /// a [`Dropped`] entry.
 pub fn transcribe(rows: &[SourceRow], source: &SourceInfo, ids: &IdService<'_>) -> Result<Transcription, TransError> {
-    transcribe_with_fields(rows, source, ids, Vec::new())
+    transcribe_with_fields(rows, source, ids, Vec::new(), Vec::new())
+}
+
+fn shortened(text: &SourceText) -> SourceText {
+    let end = (0..=MAX_SKIPPED_TEXT.min(text.len())).rev().find(|i| text.raw().is_char_boundary(*i)).unwrap_or(0);
+    let start = text.raw().get(..end).unwrap_or_default();
+    if end < text.len() {
+        SourceText::new(&format!("{start}\u{2026}"))
+    } else {
+        SourceText::new(start)
+    }
 }
 
 pub fn transcribe_with_fields(
@@ -723,12 +770,21 @@ pub fn transcribe_with_fields(
     source: &SourceInfo,
     ids: &IdService<'_>,
     raw: Vec<SourceText>,
+    mut skipped: Vec<SkippedRow>,
 ) -> Result<Transcription, TransError> {
-    if rows.len() > MAX_ROWS || raw.len() > MAX_ROWS {
+    if rows.len() > MAX_ROWS || raw.len() > MAX_ROWS || skipped.len() > MAX_ROWS {
         return Err(TransError::TooManyRows);
     }
     let mut record = build_record(source, ids)?;
     record.raw_fields = raw;
+    record.skipped_count = skipped.len();
+    skipped.truncate(MAX_SKIPPED);
+    for row in &mut skipped {
+        for text in [&mut row.characteristic, &mut row.value, &mut row.status].into_iter().flatten() {
+            *text = shortened(text);
+        }
+    }
+    record.skipped = skipped;
     let record_digest = record.digest()?;
     let uncertainty = uec0_statement()?;
     let mut keys = BTreeSet::new();
@@ -810,6 +866,7 @@ pub fn transcribe_with_fields(
                 nominal: text(&row.nominal),
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
+                measured_at: text(&row.measured_at),
             },
         });
     }

@@ -5,6 +5,7 @@ use crate::{
         out, xlsx,
     },
     exchange::*,
+    trans::model::{SkippedRow, SourceText},
 };
 use fid_io_reg::{Budget, Principal};
 use std::collections::BTreeMap;
@@ -114,6 +115,7 @@ pub fn import(
         }
     }
     let mut dropped = vec![];
+    let mut skipped = vec![];
     let mut values = vec![];
     let mut normalized = 0;
     let mut software = None;
@@ -169,11 +171,28 @@ pub fn import(
                 normalized += changed;
                 values.push(r)
             }
-            Err(e) if skip => dropped.push(e),
+            Err(mut e) if skip => {
+                if e.at.is_empty() {
+                    e.at = row.line.to_string();
+                }
+                let said = |field| {
+                    let (_, i) = slots.iter().find(|(c, _)| c.field == field)?;
+                    row.cells.get(i).filter(|s| !s.trim().is_empty()).map(|s| SourceText::new(s))
+                };
+                skipped.push(SkippedRow {
+                    at: e.at.clone(),
+                    column: e.column.clone(),
+                    reason: e.code,
+                    characteristic: said(Field::CharacteristicId).or_else(|| said(Field::CharacteristicName)),
+                    value: said(Field::Actual),
+                    status: said(Field::Status),
+                });
+                dropped.push(e)
+            }
             Err(e) => return Err(e),
         }
     }
-    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![])?;
+    let mut batch = input.batch(bytes, "results_csv", software.as_deref(), &values, vec![], skipped)?;
     batch.map = Some(map.identity().to_cvalue());
     batch.dropped = dropped;
     batch.warnings = warnings;

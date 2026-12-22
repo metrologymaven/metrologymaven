@@ -70,6 +70,7 @@ impl Input<'_> {
         software: Option<&str>,
         rows: &[SourceRow],
         raw: Vec<SourceText>,
+        skipped: Vec<SkippedRow>,
     ) -> Result<Batch> {
         let software = software.or(self.software).filter(|s| !s.trim().is_empty()).ok_or("source_software_required")?;
         let source = SourceInfo {
@@ -82,7 +83,7 @@ impl Input<'_> {
         let mut replay = ReplaySource::new(vec![]);
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
-        let transcription = transcribe_with_fields(rows, &source, &ids, raw).map_err(|e| e.code())?;
+        let transcription = transcribe_with_fields(rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             return Err(Error::malformed(drop.row + 1, drop.reason.as_str()));
         }
@@ -112,6 +113,7 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
         lower_limit: get(LowerLimit),
         upper_limit: get(UpperLimit),
         decision_rule: get(DecisionRule),
+        measured_at: get(TimestampText),
         ..Default::default()
     }
 }
