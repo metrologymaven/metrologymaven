@@ -31,6 +31,8 @@ pub const TREE_RENAME_CMD: &str = "project.rename_element@1";
 pub const TREE_MOVE_CMD: &str = "project.move_element@1";
 const LIST_CMD: &str = "project.list_elements@1";
 const DESCRIBE_CMD: &str = "project.describe_element@1";
+/// Types of which nothing is drawn.
+const NO_SHAPE: [&str; 3] = ["scan.field", "scan.alignment", "scan.cad"];
 /// Most rows the panel holds.
 pub const MAX_TREE_ROWS: usize = 100_000;
 /// Longest filter text, in bytes.
@@ -134,6 +136,16 @@ impl ReadOnlyInfo for AllEditable {
     }
 }
 
+/// Whether an element has a result (`CORE.PRJ.TREE`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ElementState {
+    #[default]
+    Current,
+    NotComputed,
+    Outdated,
+    Failed,
+}
+
 /// One element or group, as the project lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeRowModel {
@@ -146,6 +158,9 @@ pub struct TreeRowModel {
     /// Untrusted name.
     pub name: String,
     pub status: ResultOutcome,
+    pub state: ElementState,
+    /// The names of the groups above that have no row of their own, for a group.
+    pub within: Vec<String>,
     pub visible: bool,
 }
 
@@ -261,18 +276,17 @@ fn query(bus: &mut ShellBus, id: &str, args: CValue) -> Result<CValue, TreeError
     }
 }
 
-/// The status of an element slot (`CORE.PRJ.TREE`). An element is not a decision, so one that is
-/// current or not computed shows no chip.
-fn status_of(state: &str) -> ResultOutcome {
+fn state_of(state: &str) -> ElementState {
     match state {
-        "outdated" => ResultOutcome::Stale,
-        "failed" => ResultOutcome::NotDecidable,
-        _ => ResultOutcome::NotEvaluated,
+        "current" => ElementState::Current,
+        "outdated" => ElementState::Outdated,
+        "failed" => ElementState::Failed,
+        _ => ElementState::NotComputed,
     }
 }
 
 /// One row for each group, below the nearest group above it that is known. The names of groups in
-/// between, whose IDs no command gives, are part of its name.
+/// between, whose IDs no command gives, stand before its own in the panel.
 fn group_rows(paths: &BTreeMap<String, Vec<String>>) -> Vec<TreeRowModel> {
     let above = |path: &[String]| {
         (1..path.len()).rev().find_map(|n| {
@@ -287,8 +301,10 @@ fn group_rows(paths: &BTreeMap<String, Vec<String>>) -> Vec<TreeRowModel> {
             entity_id: id.clone(),
             parent,
             kind: "group".into(),
-            name: path.get(known..).unwrap_or_default().join(" / "),
+            name: path.last().cloned().unwrap_or_default(),
             status: ResultOutcome::NotEvaluated,
+            state: ElementState::Current,
+            within: path.get(known..path.len().saturating_sub(1)).unwrap_or_default().to_vec(),
             visible: true,
         }
     };
@@ -332,7 +348,13 @@ impl ElementTree {
                     parent: string(item, "parent").map(str::to_string),
                     kind: field("type")?,
                     name: member(item, "name").and_then(|n| string(n, "text")).unwrap_or_default().to_string(),
-                    status: status_of(&field("state")?),
+                    // An element is not a decision. One that is out of date says so.
+                    status: match state_of(&field("state")?) {
+                        ElementState::Outdated => ResultOutcome::Stale,
+                        _ => ResultOutcome::NotEvaluated,
+                    },
+                    state: state_of(&field("state")?),
+                    within: Vec::new(),
                     visible: member(item, "visible") != Some(&CValue::Bool(false)),
                 });
             }
@@ -427,6 +449,20 @@ impl ElementTree {
                 self.open.insert(node.row.entity_id.clone());
             }
         }
+        // A group is shown while anything in it is.
+        let deepest_first: Vec<usize> = queue.iter().rev().map(|&(i, _)| i).collect();
+        let mut any: Vec<bool> = nodes.iter().map(|n| n.row.kind != "group" && n.row.visible).collect();
+        let shapeless: Vec<bool> = nodes.iter().map(|n| NO_SHAPE.contains(&n.row.kind.as_str())).collect();
+        for i in deepest_first {
+            let below = nodes.get(i).is_some_and(|n| n.children.iter().any(|&c| any.get(c) == Some(&true)));
+            let own = any.get(i) == Some(&true) && shapeless.get(i) == Some(&false);
+            if let (Some(any), Some(node)) = (any.get_mut(i), nodes.get_mut(i)) {
+                *any = own || below;
+                if node.row.kind == "group" && !node.children.is_empty() {
+                    node.row.visible = below;
+                }
+            }
+        }
         self.open.retain(|id| by_id.contains_key(id));
         self.selected.retain(|id| by_id.contains_key(id));
         for keep in [&mut self.focus, &mut self.anchor] {
@@ -448,10 +484,13 @@ impl ElementTree {
         self.reflow();
     }
     /// What a row is called in the panel.
-    pub fn label(&self, id: &str) -> Option<&str> {
+    pub fn label(&self, id: &str) -> Option<String> {
         let row = &self.node(id).ok()?.row;
-        let stored = if row.name.is_empty() { &row.kind } else { &row.name };
-        Some(self.labels.get(id).unwrap_or(stored))
+        if let Some(label) = self.labels.get(id) {
+            return Some(label.clone());
+        }
+        let own = if row.name.is_empty() { &row.kind } else { &row.name };
+        Some(row.within.iter().chain([own]).map(String::as_str).collect::<Vec<_>>().join(" / "))
     }
 
     /// Rebuilds the list of shown rows.
@@ -472,7 +511,7 @@ impl ElementTree {
             let mut keep = vec![false; self.nodes.len()];
             for (i, node) in self.nodes.iter().enumerate() {
                 let label = self.label(&node.row.entity_id).unwrap_or_default();
-                let names = [label, node.row.name.as_str(), node.row.kind.as_str()];
+                let names = [label.as_str(), node.row.name.as_str(), node.row.kind.as_str()];
                 if !names.iter().any(|n| n.to_lowercase().contains(&wanted)) {
                     continue;
                 }
@@ -721,6 +760,24 @@ impl ElementTree {
         Ok(bus.submit(command(TREE_MOVE_CMD)?, args))
     }
 
+    /// What the eye of a row stands for: the element, or for a group every element in it with what
+    /// was made from them.
+    pub fn shapes(&self, id: &str) -> Vec<String> {
+        let Ok(node) = self.node(id) else { return Vec::new() };
+        if node.row.kind != "group" {
+            return vec![node.row.entity_id.clone()];
+        }
+        let mut out = Vec::new();
+        let mut stack = node.children.clone();
+        while let Some(node) = stack.pop().and_then(|i| self.nodes.get(i)) {
+            if node.row.kind != "group" && !NO_SHAPE.contains(&node.row.kind.as_str()) {
+                out.push(node.row.entity_id.clone());
+            }
+            stack.extend(&node.children);
+        }
+        out
+    }
+
     /// Shows or hides elements in a viewport. A group stands for the elements in it.
     pub fn set_visible(
         &self,
@@ -729,19 +786,10 @@ impl ElementTree {
         ids: &[&str],
         visible: bool,
     ) -> Result<Envelope, TreeError> {
-        let mut leaves = BTreeSet::new();
-        let mut stack = Vec::new();
         for id in ids {
             self.editable(id)?;
-            stack.extend(self.by_id.get(*id).copied());
         }
-        while let Some(node) = stack.pop().and_then(|i| self.nodes.get(i)) {
-            if node.row.kind == "group" {
-                stack.extend(&node.children);
-            } else {
-                leaves.insert(node.row.entity_id.clone());
-            }
-        }
+        let leaves: BTreeSet<String> = ids.iter().flat_map(|id| self.shapes(id)).collect();
         let list = leaves.into_iter().map(CValue::Str).collect();
         let op = if visible { "show" } else { "hide" };
         let args = params([
@@ -799,7 +847,7 @@ impl ElementTree {
         let expanded = (!node.children.is_empty()).then(|| self.open.contains(id) || !self.filter.is_empty());
         let selected = self.selected.contains(id);
         let state = if node.badge.is_some() { "read-only" } else { "editable" };
-        let label = UntrustedText::from_content(name);
+        let label = UntrustedText::from_content(&name);
         ui.ax_tree_row(id, label, selected, expanded, id, place, state, |ui| {
             if let Some((_, text)) = self.renaming.as_ref().filter(|(r, _)| r == id) {
                 ui.ax_text_field("rename", msg("tree.rename"), text, false, false, None);
@@ -810,19 +858,19 @@ impl ElementTree {
                 ui.text("count", text, UiStyleToken::TextSecondary, UiStyleToken::SurfaceRaised);
             }
             let status = node.row.status;
-            if status != ResultOutcome::NotEvaluated {
-                ui.ax_status_chip(
-                    "status",
-                    status.glyph(),
-                    msg(status.message_key()),
-                    status.style_token(),
-                    UiStyleToken::SurfaceRaised,
-                    None,
-                    None,
-                );
+            let chip = match node.row.state {
+                ElementState::Failed => Some(("[!]", "tree.state.failed", UiStyleToken::StatusNonconforms)),
+                ElementState::NotComputed => Some(("[ ]", "tree.state.not_computed", UiStyleToken::TextSecondary)),
+                _ if status != ResultOutcome::NotEvaluated => {
+                    Some((status.glyph(), status.message_key(), status.style_token()))
+                }
+                _ => None,
+            };
+            if let Some((glyph, text, token)) = chip {
+                ui.ax_status_chip("status", glyph, msg(text), token, UiStyleToken::SurfaceRaised, None, None);
             }
             // Nothing of these is drawn, so there is nothing to hide.
-            if matches!(node.row.kind.as_str(), "scan.field" | "scan.alignment" | "scan.cad") {
+            if NO_SHAPE.contains(&node.row.kind.as_str()) {
                 return;
             }
             let eye = msg(if node.row.visible { "tree.action.hide" } else { "tree.action.show" });

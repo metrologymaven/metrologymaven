@@ -3,8 +3,8 @@
 #![cfg(not(target_family = "wasm"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use fid_shell::{
-    evaluate_rail, AxRole, DockHost, InspectionOptions, PanelHost as _, PanelScaleContext, RailSpec, ResultOutcome,
-    StepState, TreeRowModel, WorkflowRail,
+    evaluate_rail, AxRole, DockHost, ElementState, InspectionOptions, PanelHost as _, PanelScaleContext, RailSpec,
+    ResultOutcome, StepState, TreeRowModel, WorkflowRail,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -13,7 +13,16 @@ fn spec() -> RailSpec {
     RailSpec::from_json_bytes(include_bytes!("../../../fixtures/viz/rail-4step/rail.json")).unwrap()
 }
 fn row(id: &str, kind: &str, status: ResultOutcome) -> TreeRowModel {
-    TreeRowModel { entity_id: id.into(), parent: None, kind: kind.into(), name: String::new(), status, visible: true }
+    TreeRowModel {
+        entity_id: id.into(),
+        parent: None,
+        kind: kind.into(),
+        name: String::new(),
+        status,
+        state: ElementState::Current,
+        within: Vec::new(),
+        visible: true,
+    }
 }
 /// The elements of the fixture's document.
 fn document() -> Vec<TreeRowModel> {
@@ -32,7 +41,28 @@ fn states(rail: &WorkflowRail) -> Vec<(StepState, bool)> {
     rail.statuses().iter().map(|s| (s.state, s.blocked)).collect()
 }
 
-use StepState::{Done, Outdated, Todo, Unavailable};
+use StepState::{Done, Failed, Outdated, Todo, Unavailable};
+
+/// A step is done only when everything in it has a result.
+#[test]
+fn failed_and_missing_results_do_not_look_done() {
+    let state = |states: &[ElementState]| {
+        let mut doc = document();
+        doc.extend(states.iter().enumerate().map(|(i, s)| {
+            let mut a =
+                row(&format!("00000000-0000-4000-8000-0000000000b{i}"), "alignment", ResultOutcome::NotEvaluated);
+            a.state = *s;
+            a
+        }));
+        evaluate_rail(&spec(), &doc)[1].state
+    };
+    use ElementState::{Current, Failed as F, NotComputed, Outdated as O};
+    assert_eq!(state(&[Current]), Done);
+    assert_eq!(state(&[Current, NotComputed]), Todo);
+    assert_eq!(state(&[NotComputed]), Todo);
+    assert_eq!(state(&[Current, F, O]), Failed);
+    assert_eq!(state(&[Current, O, NotComputed]), Outdated);
+}
 
 #[test]
 fn ac1_to_ac3_the_steps_follow_the_project_and_nothing_else() {

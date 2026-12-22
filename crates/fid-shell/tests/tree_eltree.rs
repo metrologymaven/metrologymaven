@@ -5,8 +5,9 @@
 use fid_bus_api::{ApiError, ApiReply, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_canon::CValue as V;
 use fid_shell::{
-    AxRole, DockHost, ElementTree, PanelHost, PanelScaleContext, ReadOnlyBadge, ReadOnlyInfo, ResultOutcome,
-    SelectMode, ShellBus, TreeError, TreeRowModel, TreeStep, WidgetId, TREE_RENAME_CMD, TREE_VISIBILITY_CMD,
+    AxRole, DockHost, ElementState, ElementTree, PanelHost, PanelScaleContext, ReadOnlyBadge, ReadOnlyInfo,
+    ResultOutcome, SelectMode, ShellBus, TreeError, TreeRowModel, TreeStep, WidgetId, TREE_RENAME_CMD,
+    TREE_VISIBILITY_CMD,
 };
 use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, VecDeque};
@@ -56,6 +57,8 @@ fn row(id: u64, parent: Option<u64>, kind: &str, name: &str) -> TreeRowModel {
         kind: kind.into(),
         name: name.into(),
         status: ResultOutcome::NotEvaluated,
+        state: ElementState::Current,
+        within: Vec::new(),
         visible: true,
     }
 }
@@ -166,7 +169,10 @@ fn a_refresh_reads_every_page_and_names_the_groups() {
     ]);
     let mut tree = ElementTree::default();
     tree.refresh(&mut port).unwrap();
-    assert_eq!(shown(&tree), ["Outer / Inner", "e3", "e4", "e5"]);
+    assert_eq!(shown(&tree), ["Inner", "e3", "e4", "e5"]);
+    assert_eq!(tree.row(&uid(2)).unwrap().within, ["Outer"]);
+    // The panel shows the group above; the stored name stays its own.
+    assert_eq!(tree.label(&uid(2)).as_deref(), Some("Outer / Inner"));
     assert_eq!(tree.row(&uid(4)).unwrap().status, ResultOutcome::Stale);
     assert_eq!(calls.lock().unwrap()[1].1, json(r#"{"page_token":"more"}"#));
     // A failed read leaves the rows as they were.
@@ -333,4 +339,33 @@ fn a_row_opens_with_its_first_children_and_stays_as_it_was_put() {
     let has = |n: u64, what: &str| ax.get_str(&format!("viz.tree/{}/{what}", uid(n))).is_some();
     assert_eq!([has(1, "status"), has(2, "status"), has(3, "status")], [false, false, true]);
     assert_eq!([has(1, "visibility"), has(2, "visibility")], [true, false]);
+}
+
+#[test]
+fn a_failed_element_says_failed_and_a_group_is_shown_while_anything_in_it_is() {
+    let mut rows = small();
+    rows[1].state = ElementState::Failed;
+    rows[3].state = ElementState::NotComputed;
+    for i in [1, 3] {
+        rows[i].visible = false;
+    }
+    let mut made = row(6, Some(4), "scan.mesh", "Surface");
+    rows.push(row(7, Some(4), "scan.field", "Deviation"));
+    rows.push(made.clone());
+    let mut tree = ElementTree::default();
+    tree.set_rows(rows.clone()).unwrap();
+    // The surface made from the hidden bore is still shown, so its groups are.
+    assert_eq!([1, 3].map(|n| tree.row(&uid(n)).unwrap().visible), [true, true]);
+    let mut shapes = tree.shapes(&uid(1));
+    shapes.sort();
+    assert_eq!(shapes, [2, 4, 6].map(uid));
+    assert_eq!(tree.shapes(&uid(4)), [uid(4)]);
+    made.visible = false;
+    rows.pop();
+    rows.push(made);
+    tree.set_rows(rows).unwrap();
+    assert_eq!([1, 3].map(|n| tree.row(&uid(n)).unwrap().visible), [false, false]);
+    let ax = ax(tree);
+    let chip = |n: u64| ax.get_str(&format!("viz.tree/{}/status", uid(n))).map(|c| c.name.clone());
+    assert_eq!([chip(2), chip(4)], [Some("[!] Failed".into()), Some("[ ] Not computed".into())]);
 }

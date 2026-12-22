@@ -6,7 +6,7 @@
 use crate::error::DockError;
 use crate::panel::{DockArea, MessageId, PanelDecl, PanelId, PanelUi, UiStyleToken};
 use crate::theme::{Args, UiNumber};
-use crate::tree::{ProblemDiagnostic, ResultOutcome, TreeRowModel};
+use crate::tree::{ElementState, ProblemDiagnostic, ResultOutcome, TreeRowModel};
 use fid_canon::CValue;
 use fid_types::CommandId;
 use fid_view_state::state::visib::{EntityFacts, EntityQuery};
@@ -95,10 +95,12 @@ impl RailSpec {
 pub enum StepState {
     /// The project holds nothing that the step makes.
     Todo,
-    /// It holds something, and all of it is up to date.
+    /// It holds something, and all of it has an up-to-date result.
     Done,
     /// It holds something that is out of date.
     Outdated,
+    /// Something of it could not be computed.
+    Failed,
     /// The query of the step cannot be read.
     Unavailable,
 }
@@ -109,6 +111,7 @@ impl StepState {
             Self::Todo => "todo",
             Self::Done => "done",
             Self::Outdated => "outdated",
+            Self::Failed => "failed",
             Self::Unavailable => "unavailable",
         }
     }
@@ -117,6 +120,7 @@ impl StepState {
             Self::Todo => "[ ]",
             Self::Done => "[x]",
             Self::Outdated => "[~]",
+            Self::Failed => "[!]",
             Self::Unavailable => "[!]",
         }
     }
@@ -125,6 +129,7 @@ impl StepState {
             Self::Todo => "rail.state.todo",
             Self::Done => "rail.state.done",
             Self::Outdated => "rail.state.outdated",
+            Self::Failed => "rail.state.failed",
             Self::Unavailable => "rail.state.unavailable",
         }
     }
@@ -133,7 +138,7 @@ impl StepState {
             Self::Todo => UiStyleToken::TextSecondary,
             Self::Done => UiStyleToken::StatusConforms,
             Self::Outdated => UiStyleToken::StatusStale,
-            Self::Unavailable => UiStyleToken::StatusNonconforms,
+            Self::Failed | Self::Unavailable => UiStyleToken::StatusNonconforms,
         }
     }
 }
@@ -148,24 +153,36 @@ pub struct StepStatus {
 
 /// The state of every step for the elements of a project (REQ-VIZ.SHELL.DOCK.RAIL-001, -002, -004).
 pub fn evaluate(spec: &RailSpec, elements: &[TreeRowModel]) -> Vec<StepStatus> {
-    let facts: Vec<EntityFacts<'_>> = elements.iter().filter_map(facts).collect();
+    let facts: Vec<_> = elements.iter().filter_map(|row| Some((facts(row)?, row.state))).collect();
     let mut open = false;
     let mut out = Vec::with_capacity(spec.steps.len());
     for step in &spec.steps {
         let state = match &step.done_when {
             Err(_) => StepState::Unavailable,
             Ok(query) => {
-                // An element that is out of date counts for the step whatever status the query asks
-                // for: the step was done, and has to be done again.
-                let stale = query.for_any_status();
-                facts.iter().fold(StepState::Todo, |state, e| {
-                    let now = match e.status == "stale" {
-                        true if stale.matches(e) => StepState::Outdated,
-                        false if query.matches(e) => StepState::Done,
+                // An element that is out of date, failed or has no result yet counts for the step
+                // whatever status the query asks for: the step was begun, and is not done.
+                let any = query.for_any_status();
+                let mut unfinished = false;
+                let worst = facts.iter().fold(StepState::Todo, |worst, (e, state)| {
+                    let now = match state {
+                        ElementState::Failed if any.matches(e) => StepState::Failed,
+                        ElementState::NotComputed if any.matches(e) => {
+                            unfinished = true;
+                            StepState::Todo
+                        }
+                        ElementState::Outdated if any.matches(e) => StepState::Outdated,
+                        ElementState::Current if e.status == "stale" && any.matches(e) => StepState::Outdated,
+                        ElementState::Current if e.status != "stale" && query.matches(e) => StepState::Done,
                         _ => StepState::Todo,
                     };
-                    state.max(now)
-                })
+                    worst.max(now)
+                });
+                if unfinished && worst == StepState::Done {
+                    StepState::Todo
+                } else {
+                    worst
+                }
             }
         };
         out.push(StepStatus { state, blocked: open });
