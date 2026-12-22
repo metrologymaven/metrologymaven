@@ -12,7 +12,7 @@ Sources: condensed from Design Baseline v3.1 (`../docs/concept/00-design-baselin
 | C2 | **The GPU is for display only.** No value of record comes from the GPU. Picks and lassos are resolved on the CPU into index sets or semantic queries before they are journaled. GPU output is tested against a CPU reference. |
 | C3 | **One command registry, no side doors.** Every change to document, record or configuration state is a registry command. GUI menus, CLI, MCP tools, Python bindings, the control channel and documentation are **generated** from the registry manifest. |
 | C4 | **Record everything.** Every command is written to a semantic journal that can be replayed, diffed and turned into a program. Screenshots and video capture are commands too. |
-| C5 | **Agent-first, closed human gates (D-037).** Agents do everything by default. Agent-authored plans, filters, alignments and decision-rule choices are provenance-tagged. A human acts only at the closed list of gates in §3.2, and adopts agent-authored choices at release (H2), in one batched act. |
+| C5 | **Agent-first, no approvals in the product (D-072).** A person, a script and an agent may take the same steps, and no step waits for a person. The agent's own client decides what it asks its user, so every tool says truthfully what it does. Who did something is always recorded and never blocks. The gates that are left are in §3.2. |
 | C6 | **Untrusted text is data.** Every string that comes from content is typed as untrusted and never treated as instructions. |
 | C7 | **Local first.** Everything runs offline, with no account. Telemetry is off unless the user opts in. |
 | C8 | **Verification is free.** Result formats and the verifier are open and free under every licensing outcome. |
@@ -66,26 +66,30 @@ Every command declares one class. The class decides how it is projected to MCP.
 | R0 | read | exposed |
 | R1 | compute (pure, scratch result) | exposed |
 | W1 | mutate draft / agent branch | named tool |
-| W2 | mutate working document (journaled) | named tool; agents write to an agent branch |
-| W3 | mutate controlled record (release, publish) | human-only request |
-| X1 | egress (data leaves the machine) | request only |
+| W2 | mutate working document (journaled) | named tool; agents write to an agent branch by default |
+| W3 | mutate controlled record (release, publish) | named tool |
+| X1 | egress (data leaves the machine) | named tool with the open-world hint |
 | I1 | simulator I/O | exposed |
-| D1 | device I/O, energized but no motion | request only |
-| M1 | physical motion | **never on MCP**; approval station only |
-| S1 | signing | human only, out of band |
-| A0 | admin and safety configuration | **never on MCP** |
+| D1 | device I/O, energized but no motion | named tool with the destructive hint |
+| M1 | physical motion | **never on MCP**; approval station only (no product feature yet) |
+| S1 | signing in the name of a person | that person only, out of band |
+| A0 | admin configuration | named tool with the destructive hint. Machine-safety configuration and the limits set by the administrator of the computer: **never on MCP** |
 
-Agents never perform M1, S1, W3 or A0, and never adopt their own proposals; a human adopts them at the H2 gate (§3.2). Agents never pass raw file paths; they get handles to approved import and export roots and cannot widen those roots.
+**Autonomy (D-072).** The class says what a command does, not who may call it. Agents may adopt and promote their own work, release and withdraw records, run programs, enter readings, export, and add an approved import or export root. Agents never perform M1, never sign in the name of a person (S1), and never change what the administrator of the computer has set (D-101, D-112). Agents pass handles to approved roots and not raw file paths.
 
-**Human-only commands (D-031).** A registry command may declare `human_only: true`. The bus then refuses agent and script principals whatever the command's class, and MCP projects it as request-only. Adoption commands (`*.adopt_*`) and manual readings use it. Such a command stays W2 unless it releases a controlled record (W3). Under D-037, adoption commands are invoked as items of the H2 release batch, not as separate stops.
+**Truthful tools (D-072).** Every projected tool carries its class, whether it only reads, whether it destroys or replaces something, and whether data leaves the computer, so that the agent's client can ask its user. A hint that understates an effect is a defect of the highest severity.
+
+**Truthful record (D-072).** An entry names the true actor: a person, a script, or an agent with its name and on whose behalf. No text, report or package says or suggests that a person confirmed something that a script or an agent did.
+
+**Human-only commands (D-031, superseded by D-072).** `human_only` no longer refuses a caller. Existing declarations go when the command is next changed. New commands do not declare it.
 
 **Principals (D-012, D-030).**
 - CLI and Python callers are `script` by default.
-- A person can upgrade a CLI session or script run to `human` for its lifetime by confirming in the running app, or with an OS user-presence check when headless. The session records the human as the principal from then on.
+- No check by the OS that a person is present is built, and none is a condition of a command (D-072).
 - Raw file paths stay refused for `script`.
 - On the self-hosted server, every caller except a service credential is `script`, with the user recorded as `on_behalf_of`. Releases and signatures on server-held records are made in a desktop app and pushed.
-- **Injected input (D-035).** A GUI action counts as `human` only when its input comes from local OS input devices. Input injected through the control channel, accessibility automation or any agent surface carries **that channel's principal**. The UI host passes an origin token to the bus. An agent driving the UI therefore cannot pass a `human_only`, W3, S1, A0 or M1 gate.
-- **Lean human assertion (D-035).** In the Lean profile, the human assertion that W3 release and protected-branch promotion need is CORE.BUS.PRIN's `HumanPresence` confirmation, which is OS user verification. TRUST.ESIG is the Regulated path. Signatures stay optional in Lean.
+- **Injected input (D-035).** A GUI action counts as `human` only when its input comes from local OS input devices. Input injected through the control channel, accessibility automation or any agent surface carries **that channel's principal**. The UI host passes an origin token to the bus. The record therefore does not show an agent that drives the UI as a person.
+- **Lean profile (D-035 as amended by D-072).** W3 release and promotion into a protected branch need no human assertion. TRUST.ESIG is the Regulated path. Signatures stay optional in Lean.
 - **Registry visibility (D-035).** Registry list and describe queries filter by the caller's projection. MCP callers never see `never`-projected commands.
 
 **Motion (D-008 as amended by D-037):**
@@ -104,7 +108,7 @@ Product runtime gates stay intact for shop-floor safety and regulated records; b
 | Gate | Human act | Agents do everything else, for example |
 |---|---|---|
 | **H1 Motion envelope** | Approve a program plus its envelope once (shop-floor runtime safety) | Author, simulate, optimise; re-run within the envelope |
-| **H2 Record release** | Release (and, where required, sign) controlled records in batches, adopting the agent-authored choices they depend on in the same act | Measure, evaluate, draft and check; release non-controlled results |
+| **H2 Record release (dropped by D-072)** | None. A signature, where a customer requires one, is given by the person it names | Release records, and adopt the choices they depend on |
 | **H3 Conformance authority** | Accept or reject parts only where the customer's quality system requires a named person | Decide everywhere else under typed decision rules |
 | **H4 Interpretation sign-off (non-blocking, D-045/D-052)** | Optional credentialed sign-off upgrades a rule from `provisional` to `signed_off` | Author and evaluate all rules autonomously using clean-room math and independent oracles; label unreviewed rules `interpretation: provisional` everywhere |
 | **P1 External account/legal/financial acts (D-052)** | Secrets, DNS, spending money, changing licences | Architecture, crate, solver, UI/rendering, milestone, and specification decisions (verified by independent agent review and CI) |
@@ -115,8 +119,8 @@ Product runtime gates stay intact for shop-floor safety and regulated records; b
 | Operation | Class |
 |---|---|
 | Write an export file into an approved **local** export root | W1, `fs_effect: write_root`. X1 only when the destination leaves the machine. |
-| Install, enable, update or remove a plugin or industry pack | A0 (never on MCP). Listing them is R0. |
-| Cancel a job | W1 for the requester's own jobs. Cancelling another principal's job needs a human. |
+| Install, enable, update or remove a plugin or industry pack | A0. Listing them is R0. |
+| Cancel a job | W1 for the requester's own jobs. Cancelling another principal's job is W2 with the destructive hint. |
 | Live alarm sound or visual | Not a command (UI effect). Acknowledging an alarm is W2. |
 | MCP "describe, then invoke by command ID" dispatcher | Allowed for R0/R1 only. It is generated, so it is not an alias. |
 | Single-verb CLI command where the domain is the verb (e.g. `fid doctor`) | Allowed when generated from the registry |
@@ -124,7 +128,7 @@ Product runtime gates stay intact for shop-floor safety and regulated records; b
 | Launching another app (D-031) | Not a command (UI or OS action). Passing a project to another app means opening it. |
 | Site-wide update-check or telemetry policy (D-031) | A0 |
 | A user's own update-check or telemetry consent (D-031) | W2, journaled. It never defaults to on. |
-| Data leaving the machine (D-031) | Only through the CORE.BUS primitive `egress.send@1` (X1, request-only for agents), which takes a staged artifact and a declared destination. Other domains stage artifacts and call it. |
+| Data leaving the machine (D-031) | Only through the CORE.BUS primitive `egress.send@1` (X1), which takes a staged artifact and a declared destination. Other domains stage artifacts and call it. |
 | Responses from `egress.send@1` (D-035) | It returns a bounded, size-capped response body. A pure fetch is the same X1 primitive with an empty payload. Responses are untrusted data (C6). |
 | Connecting to a driver host on another machine (D-023) | As decided in D-023. The R0 read-only host handshake gets a scoped socket permit in CORE.BUS.POL.EGRESS (D-035). |
 | A leaf with several commands | `side_effect:` may be a list, one class per command in cli/mcp order |
