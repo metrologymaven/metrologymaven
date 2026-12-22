@@ -119,7 +119,7 @@ mod store;
 
 pub use crate::chars::interp::{Interpreted, Uninterpreted};
 pub use builder::{
-    reading_is_whole, NotDecidableReason, RecordDecision, ResultRecord, ResultRecordBuilder, Uncertainty,
+    reading_is_whole, LeftOut, NotDecidableReason, RecordDecision, ResultRecord, ResultRecordBuilder, Uncertainty,
     DECISION_SOURCE_GDT, DECISION_SOURCE_UNC, READING_SCHEMA, RECORD_SCHEMA, STAGE_SCHEMA,
 };
 pub use command::{
