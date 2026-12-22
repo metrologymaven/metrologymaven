@@ -91,3 +91,5 @@ fid project list-projects
 `list-projects` shows the projects that you created, opened or copied on this computer, the latest first.
 
 A new project and a copy go into a folder of their own. `fid` refuses a target inside another project.
+
+The next page: [Compare your first scan](first-scan.md).
