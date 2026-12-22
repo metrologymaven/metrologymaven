@@ -85,6 +85,7 @@ Gathers the facts `fid doctor` reasons about: OS and version, architecture, CPU,
 ## Open questions
 
 - Detecting the physical (not logical) core count reliably on every OS may need per-OS code [unverified].
+- `xrandr`, `df` and `powershell` are started by name, so the first program of that name in the folders of `PATH` runs. Whoever can set `PATH` or write to one of its folders decides what runs. Open: whether to use a fixed place per system. No change until a decision covers all programs that `fid` starts.
 
 ## Children
 

@@ -399,6 +399,7 @@ impl Composition {
 
     /// Where the user's recent projects are kept.
     pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
+        self.free.life.warnings.remember_in(path.with_file_name(crate::lifecycle::DRIVES_FILE));
         self.free.life.recent = Some(path);
     }
 
@@ -710,9 +711,13 @@ impl OpenedProject {
         OpenedProject { inner: Inner::ReadOnly { store: Arc::new(store) }, lock_warnings: Vec::new() }
     }
 
-    /// What was found when the write lock was taken.
-    pub(crate) fn lock_warnings(&self) -> &[StoreWarning] {
-        &self.lock_warnings
+    /// The UUID in the `format` file, and what was found when the write lock was taken.
+    pub(crate) fn lock_warnings(&self) -> (&str, &[StoreWarning]) {
+        let store = match &self.inner {
+            Inner::Writable { scan, .. } => scan,
+            Inner::ReadOnly { store } => store,
+        };
+        (store.location().uuid(), &self.lock_warnings)
     }
 
     /// Whether the project was opened with the write lock.

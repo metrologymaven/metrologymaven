@@ -234,7 +234,7 @@ fn points_and_digits() {
             None => assert_eq!(name, "cylinder-normals"),
         }
     }
-    assert_eq!(seen, 22);
+    assert_eq!(seen, 27);
     assert_eq!(points_bytes(&[[-0.0, 1.0, 0.0]]), points_bytes(&[[0.0, 1.0, 0.0]]));
     let good = points_bytes(&[[1.0, 2.0, 3.0]]);
     let changed = |at: usize, to: u8| {

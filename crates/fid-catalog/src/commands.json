@@ -30,7 +30,7 @@
       }
     },
     "side_effect": "W1",
-    "mcp_projection": "exposed",
+    "mcp_projection": "never",
     "determinism": "D0",
     "idempotency": "none",
     "fs_effect": "none",
@@ -41,8 +41,7 @@
     ],
     "algorithms": [],
     "exposure": [
-      "cli",
-      "mcp"
+      "cli"
     ],
     "lifecycle": {
       "state": "active",
@@ -81,7 +80,7 @@
       }
     },
     "side_effect": "W1",
-    "mcp_projection": "exposed",
+    "mcp_projection": "never",
     "determinism": "D0",
     "idempotency": "none",
     "fs_effect": "none",
@@ -92,8 +91,7 @@
     ],
     "algorithms": [],
     "exposure": [
-      "cli",
-      "mcp"
+      "cli"
     ],
     "lifecycle": {
       "state": "active",
@@ -133,7 +131,7 @@
       }
     },
     "side_effect": "W1",
-    "mcp_projection": "exposed",
+    "mcp_projection": "never",
     "determinism": "D0",
     "idempotency": "none",
     "fs_effect": "none",
@@ -144,8 +142,7 @@
     ],
     "algorithms": [],
     "exposure": [
-      "cli",
-      "mcp"
+      "cli"
     ],
     "lifecycle": {
       "state": "active",
@@ -235,7 +232,7 @@
       }
     },
     "side_effect": "R0",
-    "mcp_projection": "exposed",
+    "mcp_projection": "never",
     "determinism": "D0",
     "idempotency": "natural",
     "fs_effect": "none",
@@ -244,8 +241,7 @@
     "effects": [],
     "algorithms": [],
     "exposure": [
-      "cli",
-      "mcp"
+      "cli"
     ],
     "lifecycle": {
       "state": "active",
@@ -340,7 +336,7 @@
       }
     },
     "side_effect": "W2",
-    "mcp_projection": "exposed",
+    "mcp_projection": "never",
     "determinism": "D0",
     "idempotency": "none",
     "fs_effect": "none",
@@ -351,8 +347,7 @@
     ],
     "algorithms": [],
     "exposure": [
-      "cli",
-      "mcp"
+      "cli"
     ],
     "lifecycle": {
       "state": "active",
