@@ -30,3 +30,6 @@ cargo test --locked --manifest-path tools/video-encode/Cargo.toml
 It does not prove that a difference below these limits is absent: a mark of a pixel or two with little contrast can be lost. It proves nothing about who ran it. `encoding.json` is a statement until somebody repeats step 3. The encoder settings in it cannot be read back from the video; step 3 checks that they are those of this version of the tool.
 
 The coded bytes may differ on another computer. The record names the file that was made, not a file that everybody will get.
+
+Exit status: 0 when everything is right, 1 when the file or its record is wrong, 2 when that could not be found out,
+for example because a frame or `dav1d` is missing.

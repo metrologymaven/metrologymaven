@@ -2,7 +2,8 @@
 use fid_canon::{to_canonical_bytes, CValue as V};
 use std::{collections::BTreeMap, path::PathBuf, process::ExitCode};
 use video_encode::{
-    check, encode,
+    check::{self, Fault},
+    encode,
     frames::{read_file, Frames},
     sha256, Result,
 };
@@ -27,7 +28,7 @@ fn blocks(values: [f64; 3]) -> V {
 }
 
 /// Everything about a finished file that can be found out again from the file and the frames.
-fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V> {
+fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V, Fault> {
     let m = check::check(media, frames, fps, &std::env::temp_dir())?;
     let list = (0..frames.len()).filter_map(|i| frames.digest(i)).collect::<Vec<_>>().join("\n");
     Ok(object([
@@ -87,7 +88,7 @@ fn both(paths: &[PathBuf; 2], bytes: [&[u8]; 2]) -> Result<()> {
     Ok(())
 }
 
-fn run() -> Result<String> {
+fn run() -> Result<String, Fault> {
     let mut args = std::env::args().skip(1);
     let command = args.next().ok_or(USAGE)?;
     let mut given = BTreeMap::new();
@@ -109,10 +110,10 @@ fn run() -> Result<String> {
             // Found out before the long work: nothing may be there, and the folder must be.
             let paths = ["media.webm", "encoding.json"].map(|name| out.join(name));
             if let Some(p) = paths.iter().find(|p| p.symlink_metadata().is_ok()) {
-                return Err(format!("{} exists", p.display()));
+                return Err(format!("{} exists", p.display()).into());
             }
             if !out.is_dir() {
-                return Err(format!("{} is not a folder", out.display()));
+                return Err(format!("{} is not a folder", out.display()).into());
             }
             let media = encode::encode(&frames, fps)?;
             // A file that does not show its frames is never written.
@@ -146,7 +147,7 @@ fn run() -> Result<String> {
                 }
             }
             if to_canonical_bytes(&found).map_err(|_| "record")? != said {
-                return Err(format!("the record says something else than was found: {found:?}"));
+                return Err(Fault::Differs(format!("the record says something else than was found: {found:?}")));
             }
             Ok("the video shows every frame, in order, within the limits, and the record is right".into())
         }
@@ -162,7 +163,10 @@ fn main() -> ExitCode {
         }
         Err(why) => {
             eprintln!("video-encode: {why}");
-            ExitCode::FAILURE
+            match why {
+                Fault::Differs(_) => ExitCode::from(1),
+                Fault::NotRun(_) => ExitCode::from(2),
+            }
         }
     }
 }

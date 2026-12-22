@@ -109,7 +109,7 @@ fn a_file_shows_its_own_frames_and_nothing_else_does() {
         let other = capture(&format!("wrong-{i}"), pictures);
         let media = encode(&other.frames(), 30).unwrap();
         check::check(&media, &other.frames(), 30, &tmp).unwrap();
-        let said = check::check(&media, &right.frames(), 30, &tmp).unwrap_err();
+        let said = check::check(&media, &right.frames(), 30, &tmp).unwrap_err().to_string();
         assert!(said.contains(why), "{what}: {said}");
         std::fs::remove_dir_all(other.dir).unwrap();
     }
@@ -174,6 +174,22 @@ fn the_record_is_what_the_check_finds() {
     }
     std::fs::write(&record, &text).unwrap();
     assert!(verify().0);
+    // A file that is wrong is 1. A comparison that could not be made is 2 and says nothing about the file.
+    let code = || {
+        let files = ["--manifest", c.manifest.to_str().unwrap(), "--frames", c.dir.to_str().unwrap()];
+        let more = ["--media", media.to_str().unwrap(), "--record", record.to_str().unwrap()];
+        Command::new(env!("CARGO_BIN_EXE_video-encode")).arg("verify").args(files).args(more).status().unwrap().code()
+    };
+    let good = std::fs::read(&media).unwrap();
+    std::fs::write(&media, &good[..good.len() - 9]).unwrap();
+    assert_eq!(code(), Some(1));
+    std::fs::write(&media, &good).unwrap();
+    let stem = c.manifest.file_name().unwrap().to_str().unwrap()[..16].to_owned();
+    let (frame, away) = (c.dir.join(format!("{stem}-0003.png")), c.dir.join("away"));
+    std::fs::rename(&frame, &away).unwrap();
+    assert_eq!(code(), Some(2));
+    std::fs::rename(&away, &frame).unwrap();
+    assert_eq!(code(), Some(0));
     // An old record in the folder, or no folder: said at once, and no half of the pair is left.
     std::fs::remove_file(&media).unwrap();
     assert!(run(&["encode", "--fps", "30", "--out", to]).1.contains("exists"));
@@ -258,7 +274,7 @@ fn exchanged_colours_and_missing_small_marks_are_found() {
     {
         let other = capture(&format!("legend-{i}"), &vec![wrong; 3]);
         let media = encode(&other.frames(), 30).unwrap();
-        let said = check::check(&media, &right.frames(), 30, &tmp).unwrap_err();
+        let said = check::check(&media, &right.frames(), 30, &tmp).unwrap_err().to_string();
         assert!(said.contains("picture 0 is not its frame"), "{i}: {said}");
         std::fs::remove_dir_all(other.dir).unwrap();
     }
@@ -272,7 +288,7 @@ fn the_container_says_what_is_shown_and_nothing_else() {
     let frames = c.frames();
     let media = encode(&frames, 30).unwrap();
     let tmp = std::env::temp_dir();
-    let said = |m: &[u8]| check::check(m, &frames, 30, &tmp).unwrap_err();
+    let said = |m: &[u8]| check::check(m, &frames, 30, &tmp).unwrap_err().to_string();
     check::check(&media, &frames, 30, &tmp).unwrap();
     let track = |f: fn(&mut webm::Track)| {
         let mut t = video_encode::encode::track(W as u32, H as u32, 30, 12).unwrap();
@@ -332,7 +348,7 @@ fn only_the_expected_sequence_header_is_taken() {
         let mut b = blocks.clone();
         change(&mut b);
         assert!(b != blocks, "{what}");
-        let said = check::check(&webm::write(&track, &b), &frames, 30, &tmp).unwrap_err();
+        let said = check::check(&webm::write(&track, &b), &frames, 30, &tmp).unwrap_err().to_string();
         assert!(said.contains("not one picture"), "{what}: {said}");
     };
     let header = video_encode::encode::sequence_header(W as u32, H as u32, 30).unwrap();
@@ -355,6 +371,10 @@ fn only_the_expected_sequence_header_is_taken() {
     refused("two", &|b| b[0].data.splice(0..0, header.clone()).for_each(drop));
     refused("in a later block", &|b| b[3].data.splice(0..0, header.clone()).for_each(drop));
     refused("a mark that says key frame", &|b| b[3].key = true);
+    refused("a mark and a header that say key frame", &|b| {
+        b[3].key = true;
+        b[3].data.splice(0..0, header.clone()).for_each(drop);
+    });
     refused("a key frame without its mark", &|b| b[0].key = false);
     std::fs::remove_dir_all(c.dir).unwrap();
 }

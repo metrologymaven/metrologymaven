@@ -7,7 +7,7 @@ pub mod obu;
 pub mod webm;
 
 /// Why something was not done. The text is for a person.
-pub type Result<T> = std::result::Result<T, String>;
+pub type Result<T, E = String> = std::result::Result<T, E>;
 
 pub fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{}", fid_canon::digest_bytes(bytes).0.iter().map(|b| format!("{b:02x}")).collect::<String>())

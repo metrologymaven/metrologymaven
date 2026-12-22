@@ -23,6 +23,34 @@ pub const MIN_PSNR_DB: f64 = 40.;
 pub const MAX_BLOCKS: [f64; 3] = [12., 20., 8.];
 pub const BLOCK_NAMES: [&str; 3] = ["brightness_8x8", "brightness_4x4", "colour_8x8"];
 
+/// Why there is no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// The file does not show the frames, or says something else.
+    Differs(String),
+    /// The comparison could not be made: a frame or the decoder is missing, for example.
+    NotRun(String),
+}
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Differs(why) | Self::NotRun(why)) = self;
+        f.write_str(why)
+    }
+}
+impl From<String> for Fault {
+    fn from(why: String) -> Self {
+        Self::NotRun(why)
+    }
+}
+impl From<&str> for Fault {
+    fn from(why: &str) -> Self {
+        Self::NotRun(why.into())
+    }
+}
+fn differs<T>(why: impl Into<String>) -> Result<T, Fault> {
+    Err(Fault::Differs(why.into()))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
     pub decoder: String,
@@ -78,14 +106,17 @@ fn one_picture(block: &webm::Block, first: bool, header: &[u8]) -> bool {
             None => return false,
         }
     }
-    let mut shown = 0;
+    let (mut shown, mut key) = (0, false);
     while !data.is_empty() {
         let Some((kind, unit, body)) = unit(data) else { return false };
         match kind {
             // Frame header, or a frame with its tiles. The first bits say whether a picture that is
             // already decoded is shown, else the type in two bits and whether this one is shown.
             3 | 6 => match unit.get(body) {
-                Some(b) => shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0),
+                Some(b) => {
+                    shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0);
+                    key |= b & 0xE0 == 0;
+                }
                 None => return false,
             },
             // Tiles of the frame header before them.
@@ -94,23 +125,24 @@ fn one_picture(block: &webm::Block, first: bool, header: &[u8]) -> bool {
         }
         data = data.get(unit.len()..).unwrap_or_default();
     }
-    shown == 1
+    // A player jumps to marked pictures, and only a key frame can be shown without those before it.
+    shown == 1 && key == block.key
 }
 
 /// Decodes `media` and compares it with the frames. An error says what is wrong with the file.
-pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<Measured> {
-    let blocks = webm::read(media)?;
+pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<Measured, Fault> {
+    let blocks = webm::read(media).map_err(Fault::Differs)?;
     let times = (0..frames.len() as u64).map(|i| time_ms(i, fps));
     if !blocks.iter().map(|b| b.time_ms).eq(times) {
-        return Err("the video does not have one picture for every frame at its time".into());
+        return differs("the video does not have one picture for every frame at its time");
     }
     let track = track(frames.width, frames.height, fps, frames.len())?;
     if webm::write(&track, &blocks) != media {
-        return Err("the video file says something else, or holds more, than this tool writes".into());
+        return differs("the video file says something else, or holds more, than this tool writes");
     }
     let header = sequence_header(frames.width, frames.height, fps)?;
     if let Some((i, _)) = blocks.iter().enumerate().find(|(i, b)| !one_picture(b, *i == 0, &header)) {
-        return Err(format!("block {i} is not one picture and nothing else"));
+        return differs(format!("block {i} is not one picture and nothing else"));
     }
     // The coded stream alone, each picture behind a delimiter, as the decoder reads it.
     let mut stream = Vec::with_capacity(media.len());
@@ -140,7 +172,7 @@ impl Drop for Scratch {
     }
 }
 
-fn decoded(input: &Path, frames: &Frames) -> Result<Measured> {
+fn decoded(input: &Path, frames: &Frames) -> Result<Measured, Fault> {
     let say = |e: &dyn std::fmt::Display| format!("dav1d, which this check needs: {e}");
     let version = std::process::Command::new("dav1d").arg("--version").output().map_err(|e| say(&e))?;
     let text = [version.stdout, version.stderr].concat();
@@ -158,12 +190,12 @@ fn decoded(input: &Path, frames: &Frames) -> Result<Measured> {
     let status = child.wait().map_err(|e| say(&e))?;
     let measured = result?;
     if !status.success() {
-        return Err(say(&status));
+        return differs(say(&status));
     }
     Ok(measured)
 }
 
-fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Measured> {
+fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Measured, Fault> {
     let (w, h) = (frames.width as usize, frames.height as usize);
     let size = w * h + 2 * w.div_ceil(2) * h.div_ceil(2);
     let mut out =
@@ -173,11 +205,11 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
     let mut now = plane(0)?;
     let mut got = vec![0; size];
     for i in 0..frames.len() {
-        pipe.read_exact(&mut got).map_err(|_| format!("the video ends before frame {i}"))?;
+        pipe.read_exact(&mut got).map_err(|_| Fault::Differs(format!("the video ends before frame {i}")))?;
         let next = if i + 1 < frames.len() { Some(plane(i + 1)?) } else { None };
         let (psnr, blocks) = compare(&got, &now, w, h).ok_or("frame size")?;
         if psnr < MIN_PSNR_DB || blocks.iter().zip(MAX_BLOCKS).any(|(b, max)| *b > max) {
-            return Err(format!(
+            return differs(format!(
                 "picture {i} is not its frame: {psnr:.1} dB (at least {MIN_PSNR_DB}), worst blocks {blocks:.1?} \
                  (at most {MAX_BLOCKS:?}: {BLOCK_NAMES:?})"
             ));
@@ -185,7 +217,7 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
         // Neighbours are alike. The picture must be nearest to its own frame, or the order is wrong.
         for other in [before.as_ref(), next.as_ref()].into_iter().flatten().filter(|o| **o != now) {
             if compare(&got, other, w, h).is_none_or(|(p, _)| p >= psnr) {
-                return Err(format!("picture {i} is nearer to the frame beside its own"));
+                return differs(format!("picture {i} is nearer to the frame beside its own"));
             }
         }
         out.min_psnr_db = out.min_psnr_db.min(psnr);
@@ -194,7 +226,7 @@ fn pictures(pipe: &mut impl Read, frames: &Frames, version: String) -> Result<Me
         before = next.map(|n| std::mem::replace(&mut now, n));
     }
     if pipe.read(&mut got).map_err(|e| e.to_string())? != 0 {
-        return Err("the video has more pictures than there are frames".into());
+        return differs("the video has more pictures than there are frames");
     }
     Ok(out)
 }
