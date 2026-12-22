@@ -15,6 +15,7 @@
 //! cannot be renamed away and replaced by a junction. Remaining window: `entries()` lists by
 //! path, which only affects the listing, not where data is written.
 
+use super::Drive;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -177,6 +178,10 @@ impl Dir {
         f.set_len(0)?;
         f.write_all(bytes)?;
         f.sync_all()
+    }
+
+    pub(super) fn drive(&self) -> io::Result<Drive> {
+        Ok(if self.is_network()? { Drive::OtherComputer } else { Drive::ThisComputer })
     }
 
     pub(super) fn is_network(&self) -> io::Result<bool> {

@@ -113,6 +113,12 @@ impl MemoryTemplateBackend {
         MemoryTemplateBackend { project, docs: BTreeMap::new(), objects: BTreeMap::new(), journal: Vec::new() }
     }
 
+    /// The project that the commands after this one run against. A host that replays the commands of a
+    /// copied project gives each the project that it ran in.
+    pub fn set_project(&mut self, project: Uuid) {
+        self.project = project;
+    }
+
     pub fn journal(&self) -> &[JournalEntry] {
         &self.journal
     }

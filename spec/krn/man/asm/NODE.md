@@ -79,6 +79,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 | `fit.line3.mz@1.0.0` | the points are at least twice as long as they are wide |
 | `fit.line2.mz@1.0.0`, `fit.plane.mz@1.0.0`, `fit.cylinder.mz@1.0.0` | the solver settings (100 steps, relative step 1e-12) |
 
+- **Operators of uncertainty models.** `unc.op.linear@1.0.0`, `unc.contrib.thermal@1.0.0` and `unc.contrib.stylus_radius@1.0.0` are registered since 2026-12-22. Their encodings are those of `UNC.PROP.MCM.BLOCK`: canonical JSON parameters of their own, and one little-endian double for each port. They take no seed.
 - **Seed.** Cylinder and cone (least squares), circle and cylinder (minimum zone) and the smallest circumscribed cylinder draw random starts. A call of these must have a seed, and a call of another fit must not. The functions use 0 without a seed; a call does not, because the result would not say so.
 - **What a fit takes** is asked of the fit: with no points it refuses the parameters, or else that there are no points. One fault of the parameters shows only with points: a fixed direction of `fit.line2.mz@1.0.0` that has no part in the plane.
 - **Errors carry a code only.** The index or number that some errors of the fits have is left out, as `KRN.MAN.KCI` asks.
@@ -93,7 +94,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 
 ## Open questions
 
-- **Not registered yet:** 9 of the 25 fits. Five need a setting that has no default (the two maximum inscribed fits with their trust region, the three tangent planes with the material side), and four return a result type of their own. Each needs an encoding for what `fit-params@1` does not have. The same holds for the cards of `fid-construct`, `fid-kdec` and `fid-kunc`, which have other inputs than points.
+- **Not registered yet:** 9 of the 25 fits. Five need a setting that has no default (the two maximum inscribed fits with their trust region, the three tangent planes with the material side), and four return a result type of their own. Each needs an encoding for what `fit-params@1` does not have. The same holds for the cards of `fid-construct` and `fid-kdec`, which have other inputs than points, and for 10 of the 13 cards of `fid-kunc`, which work on models and samples.
 - **Large point sets.** The crate takes up to 2^24 points. A call to the reference artifact may have 64 MiB, which is about 1.3 million points, and its limit of fuel can stop a large fit earlier. So there are results that the artifact cannot repeat.
 - **`depends_on` does not name `KRN.LSQ.TRAIT`,** whose parameters and results the encodings carry. That page depends on `KRN.MAN`, so the spec tree would have a cycle.
 - **Nothing tells a caller that a fit is missing.** A call of one of the 9 gets `unknown_algorithm`, like a misspelled ID.
@@ -101,6 +102,7 @@ Puts the algorithms of the kernel into one table that can be called by ID. The k
 - **The validation harness sends these bytes.** `crates/fid-val/src/call.rs` writes `points@1` and `fit-params@1` from this page, and the CI job `wasm32` puts the reference data to the sealed module with them (`scripts/val-chain-ci.sh`). Its toy artifact for the fixtures of `KRN.MAN.VAL.RUN` still has algorithms of its own.
 - **Nothing in the program makes calls by ID yet.** The fit commands call the functions. Once results of record name their call, they should go through `fits::call` and `evaluate`.
 - **Maintainer waiver, 2026-12-15** (AGENTS rule 1): the pull request that adds this page also has the code, because the page records the encodings that the code defines. The waiver covers the pages of `KRN.MAN` and `KRN.MAN.WASM` too, where the same pull request corrects what they say about the table and the errors.
+- **Which kernel (D-090).** `table()` attaches the core digest of a release build, and `identity()` gives it or says that the kernel is unreleased. The fit commands of `fid` call the functions and not the table; `crates/fid-fit-cmd/tests/kernel_table.rs` names the 12 algorithms of commands that the table lacks. No result records the identity yet.
 
 ## Children
 

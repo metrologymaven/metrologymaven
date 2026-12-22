@@ -1,4 +1,5 @@
-//! Registry schemas and JSON dispatch shared by the catalog CLI and MCP projections.
+//! Registry schemas and JSON dispatch for the catalog commands on the command line. No agent has them (D-083, item 12): the
+//! catalog holds the results of every project of the user.
 use crate::{
     index::Status,
     query::{CatalogQuery, QueryError},

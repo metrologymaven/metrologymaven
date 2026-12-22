@@ -361,7 +361,8 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         warnings.push(("part_unclear", text.to_owned()));
     }
     warnings.extend(times.place(&mut rows, &places));
-    let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, &exchange::UnitPlace::Read)?;
+    let mut batch =
+        input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw, vec![], &exchange::UnitPlace::Read)?;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);
     Ok(batch)

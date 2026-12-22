@@ -30,6 +30,8 @@ fid-render = { path = "../fid-render" }
 fid-surface = { path = "../fid-surface" }
 fid-types = { path = "../fid-types" }
 fid-uuid = { path = "../fid-uuid" }
+# Entity queries of the workflow rail (viewer layer; no [core] edge, already transitive via fid-render).
+fid-view-state = { path = "../fid-view-state" }
 # Exact same backend set as fid-render (no `metal`, which pulls paste RUSTSEC-2024-0436).
 wgpu = { version = "27", default-features = false, features = ["dx12", "vulkan", "wgsl", "std", "parking_lot"] }
 

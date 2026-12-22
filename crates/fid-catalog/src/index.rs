@@ -10,7 +10,6 @@ pub use imports::{transcription_changes, Transcription};
 
 pub const COMMAND: &str = "stats.reindex_catalog@1";
 pub const CLI: &str = "fid stats reindex-catalog";
-pub const MCP: &str = "stats_reindex_catalog";
 pub enum Change {
     Commit(Box<CatalogEntryRow>),
     /// All changes from one journal entry share one position and transaction.

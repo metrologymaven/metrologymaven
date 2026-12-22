@@ -319,6 +319,24 @@ fn human_rendering() {
     assert!(!text.contains('\u{1b}'));
 }
 
+/// The ID of a project is needed as a parameter, so a person does not have to look for it in the JSON.
+#[test]
+fn the_projects_of_a_result_have_a_line_of_their_own() {
+    let row = r#"{"handle":"root:work/p","label":"P\nproject\u202e x","project":"01a2"}"#;
+    let line = "project 01a2 in root:work/p: P\u{fffd}project\u{fffd} x";
+    for (result, lines) in [
+        (row.to_owned(), 1),
+        (format!(r#"{{"projects":[{row},{row}]}}"#), 2),
+        (r#"{"projects":[]}"#.to_owned(), 0),
+        (r#"{"project":"01a2"}"#.to_owned(), 0),
+    ] {
+        let env = Envelope::computed("demo.show_thing@1", fid_canon::parse(result.as_bytes()).unwrap());
+        let text = render_human(&env);
+        assert_eq!(text.lines().filter(|l| *l == line).count(), lines, "{text}");
+        assert_eq!(text.lines().count(), 2 + lines, "{text}");
+    }
+}
+
 #[test]
 fn guided_fixes_preserve_diagnostics_and_use_the_check_status() {
     struct CheckBus(&'static str, &'static str);

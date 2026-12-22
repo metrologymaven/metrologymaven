@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid view set-clip]
 mcp: [view_set_clip]
 journal: [view.set_clip@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.CLIP: Clipping planes and boxes
@@ -67,7 +67,12 @@ Display clipping: add, change and remove clip planes and clip boxes in a viewpor
 
 ## Open questions
 
+- **Not flagged as built.** The code is in `fid-view`, `fid-view-defs` and `fid-compose`. The replay criterion was tested by running the calls again, not by an exact-mode replay, so `built_in` waits for that.
 - Whether agent-issued clip changes go to the agent branch (W2 rule) or are presentation-only is CORE's call; this leaf follows the W2 default.
+- **Boxes.** `ViewState.clips` holds planes only, so a box is stored as the six planes of its faces, which share the clip number in their IDs (`8n + 1` to `8n + 6`; a plane has `8n`). No new schema was needed.
+- **Limit.** The renderer draws at most 8 planes, so the command refuses a ninth. One box and two planes fit; two boxes do not.
+- **Not built: `enabled`.** The Design lists a flag that switches a clip off and keeps it. No requirement or criterion uses it and the view state has no place for it.
+- Parameters are flat (`--op add --shape plane --point 0,0,0 --normal 0,0,1`), as the registry generates the command line, in place of `--add-plane`.
 
 ## Children
 

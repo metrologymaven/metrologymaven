@@ -6,7 +6,7 @@
 //! answer that the limits and flags of the file contradict is refused. What the limits are is in [`limits`].
 
 use crate::exchange::{self, Batch, Error, Input, Result, UnitPlace};
-use crate::trans::model::{Decimal, SourceRow, SourceStatus};
+use crate::trans::model::{Decimal, SkippedRow, SourceRow, SourceStatus, SourceText};
 use fid_io_dmis::gdef::TolFlag;
 use fid_io_dmis::lex::{LexOptions, Relaxation};
 use fid_io_dmis::out::{is_angle, is_zone, read_dmis_output, DmisOutput, HeaderFact, TolRow, Unread};
@@ -254,6 +254,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
         return Err(refused("units_not_understood", unread.line, text));
     }
     let mut dropped = Vec::new();
+    let mut skipped = Vec::new();
     let mut normalized = 0_usize;
     let mut read: Vec<(&TolRow, Cow<'_, str>)> = Vec::new();
     for row in &output.tolerances {
@@ -272,6 +273,15 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
             [] => "it has no number",
             _ => "it has more than one number",
         };
+        // A report names what the file has and this import does not.
+        skipped.push(SkippedRow {
+            at: row.line.to_string(),
+            column: why.to_owned(),
+            reason: "result_left_out",
+            characteristic: Some(SourceText::new(&row.label)).filter(|_| !row.label.trim().is_empty()),
+            value: (!row.values.is_empty()).then(|| SourceText::new(&row.values.join(" "))),
+            status: flag(row).map(SourceText::new),
+        });
         dropped.push(refused(
             "result_left_out",
             row.line,
@@ -383,7 +393,7 @@ pub fn import(bytes: &[u8], said: Said, input: &Input<'_>) -> Result<Batch> {
     }
     header(&output, &mut warnings);
     unread(&output.unread, &mut warnings);
-    let mut batch = input.batch(bytes, "results_dmis", None, &rows, vec![], &UnitPlace::Read)?;
+    let mut batch = input.batch(bytes, "results_dmis", None, &rows, vec![], skipped, &UnitPlace::Read)?;
     batch.dropped = dropped;
     batch.normalized = normalized;
     batch.warnings.splice(..0, warnings);

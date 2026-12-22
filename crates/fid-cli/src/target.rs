@@ -38,6 +38,8 @@ const CONFIRM: &str = "--confirm-human";
 const CLOSE_PROJECT: &str = "project.close_project@1";
 /// Longest text of the storage layer or of a lock record that a message repeats, in characters.
 const DETAIL_CHARS: usize = 300;
+/// Longest advice shown with a lock, which has the name of a computer in it.
+const ADVICE_CHARS: usize = 1200;
 
 /// Where a command runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,8 +159,9 @@ pub struct Holder {
 pub enum OpenError {
     /// The bus's refusal, for example `policy/raw_path_refused` or `policy/outside_root`.
     Bus(ApiError),
-    /// Another process holds the write lock; who, if its lock record could be read.
-    Locked { holder: Option<Holder> },
+    /// Another process holds the write lock; who, if its lock record could be read. `advice` is what a
+    /// person can do if it cannot be seen from here whether that process still has the project open.
+    Locked { holder: Option<Holder>, advice: Option<String> },
     /// Any other answer of the storage layer: its code and detail.
     Store { code: String, detail: String },
 }
@@ -198,7 +201,7 @@ impl OpenError {
         let id = command.as_str();
         match self {
             OpenError::Bus(e) => envelope_for(command, &ApiReply::Failed(e)),
-            OpenError::Locked { holder } => {
+            OpenError::Locked { holder, advice } => {
                 let (who, named) = match holder {
                     Some(Holder { pid, host }) => {
                         let host = escaped(&host, DETAIL_CHARS);
@@ -207,7 +210,12 @@ impl OpenError {
                     }
                     None => ("another process".to_owned(), CValue::Null),
                 };
-                let m = format!("the project is open for writing in {who}; nothing was run");
+                let m = match advice {
+                    Some(advice) => {
+                        format!("the project is locked; nothing was run. {}", escaped(&advice, ADVICE_CHARS))
+                    }
+                    None => format!("the project is open for writing in {who}; nothing was run"),
+                };
                 // The reason of the bus for the same refusal by `project.open_project@1`, so that a script
                 // has one name to look for.
                 let reason = ("bus_reason", text("project_locked"));
@@ -334,7 +342,8 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         Ok(transport) => transport,
         Err(envelope) => return Output::new(json, stdout, stderr).finish(&envelope),
     };
-    deliver(
+    show_warnings(transport.as_mut(), json, stdout, stderr);
+    let exit = deliver(
         transport.as_mut(),
         invocation,
         &view,
@@ -346,5 +355,16 @@ pub fn run<C: MonotonicClock, K: KeySource>(
         progress,
         stdout,
         stderr,
-    )
+    );
+    // A command can open a project of its own.
+    show_warnings(transport.as_mut(), json, stdout, stderr);
+    exit
+}
+
+/// Shows on `stderr` what the target has to tell the user.
+fn show_warnings(target: &mut dyn TargetTransport, json: bool, stdout: &mut dyn Write, stderr: &mut dyn Write) {
+    let mut out = Output::new(json, stdout, stderr);
+    for warning in target.take_warnings() {
+        out.warn(&escaped(&warning, ADVICE_CHARS));
+    }
 }

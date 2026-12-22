@@ -80,10 +80,33 @@ pub enum IdentityPlatform {
     Unix,
 }
 
+/// The name in the account record of the process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccountName {
+    Name(OsString),
+    /// The account is a bare number, as in a container: there is no name that could be in a report.
+    Nameless,
+    /// It could not be found out. There may be a name, so a report is refused.
+    Unknown,
+}
+
+impl AccountName {
+    /// From what the program `id` prints: `number` for `id -u`, if it worked; `name` for `id -un`, also when
+    /// it failed, since most of them print the number of an account without a name and then fail.
+    pub fn of_id(number: Option<&str>, name: Option<(bool, &str)>) -> AccountName {
+        let number = number.map(str::trim).filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        match (number, name.map(|(ok, name)| (ok, name.trim()))) {
+            (Some(number), Some((_, name))) if name == number => AccountName::Nameless,
+            (Some(_), Some((true, name))) if !name.is_empty() => AccountName::Name(name.into()),
+            _ => AccountName::Unknown,
+        }
+    }
+}
+
 /// What the account record of the process says, where the session says nothing.
 #[derive(Debug, Clone, Copy)]
 pub struct Account {
-    pub user: fn() -> Option<OsString>,
+    pub user: fn() -> AccountName,
     pub home: fn() -> Option<OsString>,
 }
 
@@ -105,6 +128,7 @@ impl Identity {
     /// [`Identity::from_lookup`] for a session that may state no user or home, such as a service or a
     /// container: then those of the account record. An account without a name (a bare number, as containers
     /// have) leaves no name to redact but the last folder of the home directory, which stands in for it.
+    /// When the record cannot be read, the user is unknown and the identity is refused.
     pub fn from_session(
         platform: IdentityPlatform,
         env: impl Fn(&str) -> Option<OsString>,
@@ -120,9 +144,11 @@ impl Identity {
         let with_account = |name: &str| {
             get(name).or_else(|| match name {
                 // Asked for only when `USER` is not there.
-                n if n == user => {
-                    (account.user)().or_else(|| Some(std::path::Path::new(&own_home()?).file_name()?.to_os_string()))
-                }
+                n if n == user => match (account.user)() {
+                    AccountName::Name(name) => Some(name),
+                    AccountName::Nameless => Some(std::path::Path::new(&own_home()?).file_name()?.to_os_string()),
+                    AccountName::Unknown => None,
+                },
                 n if n == home => own_home(),
                 _ => None,
             })
@@ -248,17 +274,23 @@ fn command_host(program: &str) -> Option<String> {
     String::from_utf8(out.stdout).ok().and_then(|s| host_ok(&s))
 }
 
-/// The name of the account of this process, by its number. Windows always states it in the session.
-fn account_user() -> Option<OsString> {
+/// The name of the account of this process, by its number. Windows always states it in the session, so there
+/// it is unknown when it is missing.
+fn account_user() -> AccountName {
     if cfg!(windows) {
-        return None;
+        return AccountName::Unknown;
     }
-    // By absolute path, not through `PATH`. It fails for a number without a name.
-    ["/usr/bin/id", "/bin/id"].into_iter().find_map(|id| {
-        let out = std::process::Command::new(id).arg("-un").output().ok().filter(|o| o.status.success())?;
-        let name = String::from_utf8(out.stdout).ok()?;
-        Some(OsString::from(name.trim())).filter(|n| !n.is_empty())
-    })
+    // By absolute path, not through `PATH`.
+    let Some(id) = ["/usr/bin/id", "/bin/id"].into_iter().find(|p| std::path::Path::new(p).exists()) else {
+        return AccountName::Unknown;
+    };
+    let ask = |option: &str| {
+        let out = std::process::Command::new(id).arg(option).output().ok()?;
+        Some((out.status.success(), String::from_utf8(out.stdout).ok()?))
+    };
+    let number = ask("-u").and_then(|(ok, n)| ok.then_some(n));
+    let name = ask("-un");
+    AccountName::of_id(number.as_deref(), name.as_ref().map(|(ok, n)| (*ok, n.as_str())))
 }
 
 /// The home directory of the account; the standard library reads its record when `HOME` is not there.

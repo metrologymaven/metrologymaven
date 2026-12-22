@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fid_canon::CValue;
 use fid_types::Digest;
 
-use super::{SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
+use super::{SkippedRow, SourceText, TransError, TranscribedResult, Transcription, TranscriptionRecord};
 use super::{DECISION_RULE, RECORD_SCHEMA, RESULT_SCHEMA, STATUS_TRANSCRIBED, TRANSCRIPTION_SCHEMA};
 
 fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> CValue {
@@ -71,6 +71,21 @@ pub(in crate::trans) fn record_value(r: &TranscriptionRecord) -> CValue {
     if let CValue::Obj(ref mut fields) = value {
         if !r.raw_fields.is_empty() {
             fields.insert("raw_fields".into(), CValue::Arr(r.raw_fields.iter().map(t).collect()));
+        }
+        // Only a record of an import that left something out has these members.
+        if r.skipped_count > 0 {
+            let row = |row: &SkippedRow| {
+                obj([
+                    ("at", s(&row.at)),
+                    ("column", s(&row.column)),
+                    ("reason", s(row.reason)),
+                    ("characteristic", opt(row.characteristic.as_ref())),
+                    ("value", opt(row.value.as_ref())),
+                    ("status", opt(row.status.as_ref())),
+                ])
+            };
+            fields.insert("skipped_rows".into(), CValue::Arr(r.skipped.iter().map(row).collect()));
+            fields.insert("skipped_row_count".into(), CValue::U64(r.skipped_count as u64));
         }
     }
     value

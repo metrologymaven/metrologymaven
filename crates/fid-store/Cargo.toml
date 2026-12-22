@@ -36,7 +36,7 @@ rustix = { version = "1", features = ["fs", "system"] }
 # `GetFileInformationByHandle`, which stable std does not expose; safe wrapper, no `unsafe` here.
 # Already in the lock through cap-std and fid-bus.
 winx = "0.36"
-# The `ProgramData` folder from the system (`SHGetKnownFolderPath`) and not from the environment, which
+# The `Program Files` folder from the system (`SHGetKnownFolderPath`) and not from the environment, which
 # a caller controls: the machine settings there decide what is approved. Safe wrapper, no `unsafe` here.
 # Apache-2.0 OR MIT; its only dependency, windows-sys 0.61, is already in the lock.
 known-folders = "1.4"
@@ -45,8 +45,12 @@ known-folders = "1.4"
 # already.
 winapi-util = "0.1.11"
 
+# Whether administrators alone can change the machine settings (owner and access list, D-101).
+fid-ctrl-acl = { path = "../fid-ctrl-acl" }
+
 [features]
-# Compiles the commit probe hook (`txn::CommitProbe`) used by the fault-injection tests. Enabled
+# Compiles the commit probe hook (`txn::CommitProbe`) used by the fault-injection tests, and on Windows
+# the reading of machine settings in a folder of the test (`settings::machine::read_in_folder`). Enabled
 # only by the dev-dependency below, so normal builds have no probe.
 test-probe = []
 

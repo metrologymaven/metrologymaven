@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 
 // ------------------------------------------------------------------ params
 
-/// `report.create_report@1` parameters: `{title: string, project?: uuid | null}`. Without
-/// `project` it is that of the backend.
+/// `report.create_report@1` parameters: `{title: string, project?: uuid}`. Without `project`, [`execute`]
+/// takes the open project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateReport {
     pub title: Untrusted<Text>,
@@ -91,7 +91,7 @@ fn opt_id_param(o: &BTreeMap<String, CValue>, key: &'static str) -> Result<Optio
 }
 
 impl CreateReport {
-    /// `open` is the project of the backend, which a caller need not name.
+    /// `open` is the project that is open.
     pub fn from_value(v: &CValue, open: Uuid) -> Result<CreateReport, ReportError> {
         let o = params(v, &["title", "project"])?;
         let title = match o.get("title") {
@@ -99,7 +99,8 @@ impl CreateReport {
             Some(_) => return Err(ReportError::BadParams("title is not a string")),
             None => return Err(ReportError::BadParams("missing title")),
         };
-        Ok(CreateReport { title, project: opt_id_param(o, "project")?.unwrap_or(open) })
+        let project = if o.contains_key("project") { id_param(o, "project")? } else { open };
+        Ok(CreateReport { title, project })
     }
 }
 
@@ -340,8 +341,8 @@ pub fn execute(
     let id = |k: &str, u: Uuid| obj([(k, CValue::Str(u.to_string()))]);
     match command {
         CREATE_REPORT => {
-            let create = CreateReport::from_value(params, backend.project())?;
-            summary_value(&create_report(backend, kinds, ids, &create)?)
+            let p = CreateReport::from_value(params, backend.project())?;
+            summary_value(&create_report(backend, kinds, ids, &p)?)
         }
         ADD_PAGE => Ok(id("page_id", add_page(backend, kinds, ids, &AddPage::from_value(params)?)?.uuid())),
         REMOVE_PAGE => remove_page(backend, kinds, &RemovePage::from_value(params)?).map(|()| obj([])),

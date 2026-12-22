@@ -75,6 +75,7 @@ Small synthetic manifests and files under `fixtures/io/corp/manif/` (CC-BY-4.0);
 ## Open questions
 
 - The redistribution allowlist should come from ECO.RULES once written.
+- `curl` is started by name, so the first program of that name in the folders of `PATH` runs. Whoever can set `PATH` or write to one of its folders decides what runs, and the digest check covers what it fetches but not what else it does. Open: whether to use a fixed place per system. No change until a decision covers all programs that `fid` starts.
 
 ## Children
 

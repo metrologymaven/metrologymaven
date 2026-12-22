@@ -90,7 +90,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         ("determinism", text("D0")),
         ("idempotency", text("none")),
         ("fs_effect", text("write_root")),
-        ("undo", text("not_undoable")),
+        ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
         ("effects", strs(&[EXPORT_BALLOON_PACK])),
         ("algorithms", CValue::Arr(Vec::new())),

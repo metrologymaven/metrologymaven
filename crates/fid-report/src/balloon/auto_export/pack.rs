@@ -6,9 +6,11 @@ use crate::balloon::auto_text::AutoTextError;
 use crate::balloon::block::{resolve, DrawingPayload, Sources};
 use crate::balloon::register::{BalloonEvent, BalloonRegister};
 use crate::balloon::sheet::{DrawingBlobBackend, DrawingRevId, DrawingSheet, DrawingStore, SheetError};
+use crate::blocks::table::filter_outcome_of;
 use crate::doc::ReportError;
 use crate::fmt::{Catalog, OutcomeText, ValueText};
 use crate::layout::frame::BlockFrame;
+use crate::tmpl::slot::Outcome;
 use fid_gdt::chars::cmds::GdtState;
 use fid_gdt::chars::dprof::{Branch, CharId};
 use fid_gdt::chars::spec::StdRef;
@@ -179,7 +181,8 @@ pub fn pack(from: PackSources<'_>, options: &PackOptions) -> Result<Pack, PackEr
         });
     }
 
-    let outcomes = from.results.iter().map(|(id, r)| (id.clone(), r.outcome.outcome())).collect();
+    let outcome = |r: &Form3Result| r.outcome.outcome().map_or(Outcome::NotDecidable, filter_outcome_of);
+    let outcomes = from.results.iter().map(|(id, r)| (id.clone(), outcome(r))).collect();
     let sources =
         Sources { register: from.register, sheets: from.drawings, outcomes: &outcomes, catalog: from.catalog };
     let (mut contents, mut drawn, mut cut) = (Vec::new(), 0, Vec::new());

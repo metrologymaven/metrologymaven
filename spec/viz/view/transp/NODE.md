@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid view set-transparency]
 mcp: [view_set_transparency]
 journal: [view.set_transparency@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # VIZ.VIEW.TRANSP: Per-entity and per-group transparency
@@ -64,7 +64,8 @@ Set opacity for individual entities or groups (by entity IDs or a semantic query
 
 ## Open questions
 
-- None blocking.
+- **Not flagged as built.** The code is in `fid-view`, `fid-view-defs` and `fid-compose`. The replay criterion was tested by running the calls again, not by an exact-mode replay, so `built_in` waits for that.
+- The query is the entity query of `VIZ.VIEW.VISIB.MODEL`. It is resolved when the command runs, and the view keeps one entry per entity: an entity that matches later stays opaque.
 
 ## Children
 

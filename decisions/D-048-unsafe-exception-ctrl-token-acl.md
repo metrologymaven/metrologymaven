@@ -44,7 +44,9 @@ owner-only DACL on Windows (REQ-AUTO.CTRL.AUTH-001, -002)? If so, within which b
 
 Option A, bounded as follows.
 
-1. **Scope.** Only the Windows token-file security: creation with an owner-only protected
+1. **Scope.** The check of the machine settings file and its folders
+   ([D-101](D-101-owner-check-of-the-windows-machine-settings.md)), which adds no `unsafe`
+   code, and otherwise only the Windows token-file security: creation with an owner-only protected
    DACL, reading back a handle's owner and DACL (for the token file and for its directory),
    reading the process user's SID, and reading a file's identity (volume serial number and
    file index). It lives in the crate `fid-ctrl-acl`, module `ffi`, and nowhere else; `ffi`

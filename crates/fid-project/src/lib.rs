@@ -26,8 +26,8 @@ pub use id::{
     ReplaySource, SystemSource, Uuid, V7_RANDOM_BITS,
 };
 pub use query::{
-    describe_element, describe_element_tree, list_elements, list_elements_tree, ListParams, PageToken,
-    DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES,
+    describe_element, describe_element_tree, list_elements, list_elements_counted, list_elements_tree, ListParams,
+    PageToken, DESCRIBE_ELEMENT, LIST_ELEMENTS, MAX_PAGE_SIZE, MAX_TOKEN_BYTES,
 };
 pub use stage::{
     add_stage, list_stages, remove_stage, reorder_stages, stage_list_id, Stage, StageListing, ADD_STAGE,

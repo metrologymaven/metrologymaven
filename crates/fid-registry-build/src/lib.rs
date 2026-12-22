@@ -111,7 +111,8 @@ fn unc_defs() -> Result<Vec<CommandDef>, DefError> {
     let model = fid_unc::model_store::declarations().into_iter().map(|d| d.def);
     let contrib = fid_unc::contrib::declarations().into_iter().map(|d| d.def);
     let bind = fid_unc::model_bind::command_defs();
-    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).collect())
+    let propagate = fid_unc::propagate::command_defs();
+    Ok(model.chain(contrib).chain(fid_unc::uec::command_defs()).chain(bind).chain(propagate).collect())
 }
 
 /// The two doctor commands of `PLAT.DOCTOR.CMD`, both R0. Their handlers are in `fid-doctor`, an
@@ -122,6 +123,22 @@ fn doctor_defs() -> Result<Vec<CommandDef>, DefError> {
         return Err(DefError::Json("doctor"));
     };
     defs.into_iter().map(CommandDef::from_value).collect()
+}
+
+/// `report.generate_report@1` of RPT.MODEL.BIND.GEN. `report.save_report@1` is left out: it saves a digest
+/// that only the same process knows, and every call of a project session is a process of its own.
+pub fn report_generation_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut defs = fid_report::bind::gen_command_defs()?;
+    defs.retain(|def| def.id == "report.generate_report");
+    Ok(defs)
+}
+
+/// `fid-report-out`: the exports of tables (RPT.OUTPUT.SHEET) and of whole reports (RPT.OUTPUT.PDF.WRITE,
+/// D-102).
+fn report_out_defs() -> Result<Vec<CommandDef>, DefError> {
+    let mut defs = fid_report_out::sheet::command_defs()?;
+    defs.extend(fid_report_out::commands::command_defs()?);
+    Ok(defs)
 }
 
 /// The six document commands of RPT.MODEL.DOC, the four template commands of
@@ -137,6 +154,7 @@ fn doctor_defs() -> Result<Vec<CommandDef>, DefError> {
 /// (`report.move_block_layout@1`), plus the chart and saved view commands of RPT.MODEL.BLOCKS.
 fn report_defs() -> Result<Vec<CommandDef>, DefError> {
     let mut defs = fid_report::doc::command_defs()?;
+    defs.extend(report_generation_defs()?);
     defs.extend(fid_report::blocks::chart::command_defs()?);
     defs.extend(fid_report::blocks::view::command_defs()?);
     defs.extend(fid_report::tmpl::ver::command_defs()?);
@@ -250,7 +268,7 @@ pub const SOURCES: [Source; 42] = [
     Source { krate: "fid-registry", defs: registry_defs },
     Source { krate: "fid-report", defs: report_defs },
     Source { krate: "fid-report-forms", defs: report_forms_defs },
-    Source { krate: "fid-report-out", defs: fid_report_out::sheet::command_defs },
+    Source { krate: "fid-report-out", defs: report_out_defs },
     Source { krate: "fid-scan-cmd", defs: fid_scan_cmd::command_defs },
     Source { krate: "fid-scan-mesh-cmd", defs: fid_scan_mesh_cmd::command_defs },
     Source { krate: "fid-scan-preview", defs: fid_view_defs::scan::preview },

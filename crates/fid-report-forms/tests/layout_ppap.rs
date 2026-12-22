@@ -9,7 +9,7 @@ use fid_report::bind::{FieldId, FieldSource, FieldValue, RowSource};
 use fid_report::doc::{Text, Untrusted};
 use fid_report::fmt::ValueText;
 use fid_report::tmpl::ver::BuiltinRegistry;
-use fid_report_forms::layout::fai::validate_footer_citations;
+use fid_report_forms::layout::fai::{validate_footer_citations, NOT_PROVIDED};
 use fid_report_forms::layout::ppap::{
     load_ppap_template, ppap_labels_en, register_all_builtin_forms, register_ppap_template, resolve_ppap_form,
     DEFAULT_MAX_PARTS_PER_GROUP, DEFAULT_PPAP_ROWS_PER_PAGE, PPAP_DIM_NAME,
@@ -189,6 +189,30 @@ fn ac3_ppap_10parts_80rows_splits_into_two_column_groups_with_repeating_headers(
             Some(format!("Page {} of 8", page.page_number).as_str())
         );
     }
+}
+
+/// A blank would read as a field that somebody left empty on purpose: the form says that a header field, a
+/// cell or a column has no source, and names it.
+#[test]
+fn a_field_and_a_cell_without_a_source_are_named_and_not_left_blank() {
+    let bytes = std::fs::read(repo_root().join("fixtures/rpt/forms/ppap_10parts/ppap_10parts.json")).unwrap();
+    let mut src = PpapFixtureSource::from_json(&bytes);
+    src.fields.remove(&FieldId::new("part_revision").unwrap());
+    for column in ["spec", "part_8"] {
+        src.rows[1].remove(&FieldId::new(column).unwrap());
+    }
+    let rep =
+        resolve_ppap_form(&[&src], &NoopFormatter, &src.parts, DEFAULT_MAX_PARTS_PER_GROUP, DEFAULT_PPAP_ROWS_PER_PAGE)
+            .unwrap();
+    assert_eq!(rep.fields["part_revision"], NOT_PROVIDED);
+    assert!(rep.pages.iter().all(|p| p.identifying_header["part_revision"] == NOT_PROVIDED));
+    let row = rep.column_groups[0].rows.iter().position(|r| r["spec"] == NOT_PROVIDED).unwrap();
+    assert_eq!(rep.column_groups[1].rows[row]["spec"], NOT_PROVIDED);
+    assert_eq!(rep.column_groups[1].rows[row]["part_8"], NOT_PROVIDED);
+    assert_eq!(
+        rep.warnings,
+        ["part_revision".to_owned(), format!("ppap_rows[{row}].spec"), format!("ppap_rows[{row}].part_8")]
+    );
 }
 
 /// AC-4 (clean room): All shipped PPAP labels pass clean-room verification and every citation

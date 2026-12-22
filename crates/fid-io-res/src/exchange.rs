@@ -211,6 +211,7 @@ impl Input<'_> {
         software: Option<&str>,
         rows: &[SourceRow],
         raw: Vec<SourceText>,
+        skipped: Vec<SkippedRow>,
         place: &UnitPlace,
     ) -> Result<Batch> {
         let software = software.or(self.software).filter(|s| !s.trim().is_empty()).ok_or("source_software_required")?;
@@ -225,7 +226,7 @@ impl Input<'_> {
         let existing = Vec::new();
         let ids = IdService::new(self.project, &mut replay, &existing);
         let (rows, units_filled, warnings) = self.units(rows, place)?;
-        let transcription = transcribe_with_fields(&rows, &source, &ids, raw).map_err(|e| e.code())?;
+        let transcription = transcribe_with_fields(&rows, &source, &ids, raw, skipped).map_err(|e| e.code())?;
         if let Some(drop) = transcription.dropped().first() {
             let line = rows.get(drop.row).and_then(|row| row.source_line).map_or(drop.row + 1, |line| line as usize);
             return Err(Error::malformed(line, drop.reason.as_str()));

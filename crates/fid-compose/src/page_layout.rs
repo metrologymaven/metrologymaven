@@ -225,7 +225,7 @@ impl EditBackend for State {
 
 struct Adapter {
     command: String,
-    namespace: Uuid,
+    project: Uuid,
 }
 
 impl Adapter {
@@ -258,7 +258,8 @@ impl Handler for Adapter {
         _: &HandlerCtx,
         caps: &ExecCaps<'_, '_>,
     ) -> Result<HandlerOutcome, HandlerError> {
-        let (documents, kinds) = crate::inspection::documents(view, self.namespace)?;
+        let book = crate::inspection::book(self.project, view)?;
+        let (documents, kinds) = (book.backend, book.kinds);
         let mut state = State::read(view, documents)?;
         let result = self.execute(&mut state, &kinds, params.value(), caps.dry_run()).map_err(|e| refused(&e))?;
         if state.other_page {
@@ -288,7 +289,7 @@ fn all(parts: [Result<Vec<CommandDef>, DefError>; 3]) -> Result<Vec<CommandDef>,
 pub(crate) fn register(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     for def in all([page::command_defs(), frame::command_defs(), edit::command_defs()])? {
         let command = format!("{}@{}", def.id, def.major);
-        set.register(def, Box::new(Adapter { command, namespace: parts.namespace }))?;
+        set.register(def, Box::new(Adapter { command, project: parts.project }))?;
     }
     use fid_report::{balloon, blocks};
     for def in all([blocks::view::command_defs(), blocks::chart::command_defs(), balloon::block::command_defs()])? {

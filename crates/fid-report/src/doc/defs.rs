@@ -220,10 +220,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                             ("description", text("Report title; at most 4096 bytes of UTF-8, no NUL.")),
                         ]),
                     ),
-                    (
-                        "project",
-                        nullable_id("The open project, if it is to be checked: the ID that create-project printed."),
-                    ),
+                    ("project", id("The project ID; the open project if absent.")),
                 ]),
             ),
             result: summary,

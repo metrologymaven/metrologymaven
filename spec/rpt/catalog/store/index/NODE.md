@@ -68,13 +68,12 @@ Keeps the catalog current. For each registered project, the indexer reads journa
 
 ## Build prompt
 
-> In crate `fid-catalog`, module `index`, implement incremental indexing and `stats.reindex_catalog@1` (W1, `--json`; CLI `fid stats reindex-catalog`; MCP name derived). For each registered project (project-ID order), open it read-only, check the stored head hash is in its journal (else `UNAVAILABLE`, `head_mismatch`), read only entries after the stored position, insert one row per committed ResultRecord with its journal entry hash, and update record status on voids and supersessions. Store position and head hash in the same transaction as the rows. Skip projects that cannot be opened (`UNAVAILABLE`, rows `unverified`). Provide a catch-up hook that every other catalog command calls first. Tests AC-1 to AC-5 with fixture `fixtures/rpt/catalog/three_projects`, including fault injection. CONSTITUTION §8 rules apply; projects are never written. Spec: `spec/rpt/catalog/store/index/NODE.md`.
+> In crate `fid-catalog`, module `index`, implement incremental indexing and `stats.reindex_catalog@1` (W1, `--json`; CLI `fid stats reindex-catalog`; not offered to agents and not on MCP (D-083, item 12)). For each registered project (project-ID order), open it read-only, check the stored head hash is in its journal (else `UNAVAILABLE`, `head_mismatch`), read only entries after the stored position, insert one row per committed ResultRecord with its journal entry hash, and update record status on voids and supersessions. Store position and head hash in the same transaction as the rows. Skip projects that cannot be opened (`UNAVAILABLE`, rows `unverified`). Provide a catch-up hook that every other catalog command calls first. Tests AC-1 to AC-5 with fixture `fixtures/rpt/catalog/three_projects`, including fault injection. CONSTITUTION §8 rules apply; projects are never written. Spec: `spec/rpt/catalog/store/index/NODE.md`.
 
 ## Open questions
 
 - An index that was filled before REQ-007 was built still lists what was undone until then, unless a new row collides with it. No released program has filled one. Deleting `catalog.sqlite` makes the program read all journals again.
-
-- None yet.
+- 2026-12-22 (D-083, item 12): the catalog covers every project that the user registered, so no agent has these commands. The `mcp` list still has the reserved name, because `tools/scope.py` wants one for every feature leaf (CONSTITUTION C3 and C4); no such tool exists.
 
 ## Children
 

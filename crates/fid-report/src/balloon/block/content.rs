@@ -9,9 +9,9 @@ use crate::doc::model::obj;
 use crate::doc::ReportError;
 use crate::fmt::Catalog;
 use crate::layout::frame::BlockFrame;
+use crate::tmpl::slot::Outcome;
 use fid_canon::CValue;
 use fid_gdt::chars::dprof::CharId;
-use fid_kdec::Outcome;
 use fid_store::cas::BlobRef;
 use std::collections::BTreeMap;
 
@@ -136,7 +136,7 @@ impl OutcomeMark {
             Some(Outcome::Indeterminate) => {
                 ("status.indeterminate", "state.indeterminate", "report.outcome.indeterminate")
             }
-            Some(Outcome::NotDecidable(_)) => {
+            Some(Outcome::NotDecidable) => {
                 ("status.not-decidable", "state.not-decidable", "report.outcome.not_decidable")
             }
             None => ("status.not-evaluated", "state.not-evaluated", "report.outcome.not_evaluated"),
