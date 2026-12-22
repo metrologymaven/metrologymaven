@@ -161,6 +161,10 @@ pub enum Doubt {
     FitLetterCase,
     /// The two features have a face in common.
     FeaturesShareAFace,
+    /// The faces of the dimension have another size in the model, outside the limits.
+    DiffersFromModel,
+    /// Some faces of the dimension have another size in the model, and others the one it says.
+    FaceOfOtherSize,
 }
 
 impl Doubt {
@@ -174,6 +178,8 @@ impl Doubt {
             Doubt::NegativeSize => "negative_size",
             Doubt::FitLetterCase => "fit_letter_case",
             Doubt::FeaturesShareAFace => "features_share_a_face",
+            Doubt::DiffersFromModel => "differs_from_model",
+            Doubt::FaceOfOtherSize => "face_of_other_size",
         }
     }
 }
@@ -696,6 +702,44 @@ impl Limits {
     }
 }
 
+/// Relative difference between a value and the model that is not yet doubted.
+const MODEL_ROUNDING: f64 = 1e-3;
+
+/// The lowest and the highest value that limits allow around `value`.
+fn allowed(limits: &ToleranceLimits, value: f64) -> [Option<f64>; 2] {
+    match limits {
+        ToleranceLimits::Linear(l) => [&l.min, &l.max].map(|v| {
+            let v = v.as_ref()?.quantity().si();
+            Some(if l.as_limits { v } else { value + v })
+        }),
+        _ => [None; 2],
+    }
+}
+
+/// Whether faces have another size than the dimension says, outside its `limits`, which are the
+/// lowest and the highest value allowed (REQ-IO.CAD.PMI.DIM-014).
+fn differs(graph: &PmiGraph, kind: QifKind, faces: &[u64], value: f64, limits: [Option<f64>; 2]) -> Option<Doubt> {
+    let per_radius = match kind {
+        QifKind::Diameter | QifKind::SphericalDiameter => 2.0,
+        QifKind::Radius | QifKind::SphericalRadius => 1.0,
+        _ => return None,
+    };
+    let size = |f: &u64| {
+        let r = graph.radii.get(f)?;
+        Some(number(&r.lexeme, unit_of(r.unit)?, *f).ok()?.quantity.si() * per_radius)
+    };
+    let other = |m: f64| {
+        let allowed = limits[0].is_none_or(|l| m >= l) && limits[1].is_none_or(|l| m <= l);
+        let limited = limits.iter().any(Option::is_some);
+        (m - value).abs() > MODEL_ROUNDING * value.abs() && !(limited && allowed)
+    };
+    let sizes = || faces.iter().filter_map(size);
+    if !sizes().any(other) {
+        return None;
+    }
+    Some(if sizes().all(other) { Doubt::DiffersFromModel } else { Doubt::FaceOfOtherSize })
+}
+
 /// A fit such as H7, whether its letter suits its zone, and the source it names.
 fn fit(item: &PmiItem) -> Result<(LimitsAndFits, bool, Option<Remark>), Refused> {
     let text = |i: usize| text_of(param(item, "LIMITS_AND_FITS", i)).map(word).unwrap_or_default();
@@ -892,6 +936,7 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
                 return refuse(n, "no_value");
             }
             sized.doubts(value.as_ref(), family, &mut doubts);
+            doubts.extend(value.as_ref().and_then(|v| differs(graph, kind, &faces, v.quantity.si(), [None; 2])));
             remarks.extend(said.words);
             let reference = said.reference;
             let plain = PlainDimension { entity: n, kind, value, faces, sides, remarks, reference, doubts };
@@ -900,6 +945,10 @@ fn map(graph: &PmiGraph, with: &Companions<'_>, file: &Digest, item: &PmiItem) -
     };
     if said.basic || said.reference {
         return refuse(n, "tolerance_conflict");
+    }
+
+    if let Some(v) = value.as_ref().map(|v| v.quantity.si()) {
+        doubts.extend(differs(graph, kind, &faces, v, allowed(&limits, v)));
     }
 
     // The nominal record of a kind between two features demands what no file says.

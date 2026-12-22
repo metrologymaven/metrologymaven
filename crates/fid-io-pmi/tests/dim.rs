@@ -478,11 +478,40 @@ fn every_row_of_the_tables() {
     assert_eq!(WORDS.len(), 24);
 }
 
+/// The face #32 is a cylinder of radius 10 mm.
+#[test]
+fn ac14_a_value_that_is_not_that_of_the_model() {
+    let doubts = |t: &str| only(t).doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>();
+    let none: [&str; 0] = [];
+    assert_eq!(doubts(&file("dim/dia_pm.stp")), none);
+    let inch = "#13=(CONVERSION_BASED_UNIT('INCH',#14)LENGTH_UNIT()NAMED_UNIT(#15));\n\
+                #14=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#10);\n\
+                #15=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n#61=";
+    let small = dia("#2,10.)", "#2,4.)");
+    let eight = small.replace("(20.),#10)", "(8.),#10)");
+    assert_eq!(doubts(&eight), none);
+    let limits = small.replace("(20.),#10)", "(8.),#13)").replace("#61=", inch);
+    let limits = limits.replace("(-5.E-02),#10)", "(-0.2),#13)").replace("(0.1),#10)", "(0.2),#13)");
+    assert_eq!(doubts(&limits), ["differs_from_model"]);
+    // Within the limits the model can be drawn at another size.
+    assert_eq!(doubts(&dia("#2,10.)", "#2,10.04)")), none);
+    assert_eq!(doubts(&dia("#2,10.)", "#2,10.06)")), ["differs_from_model"]);
+    let two = "#33=ADVANCED_FACE('',(),#5,.T.);\n#5=CYLINDRICAL_SURFACE('',#2,3.);\n\
+               #53=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#42,#20,#33);\n#60=";
+    assert_eq!(doubts(&dia("#60=", two)), ["face_of_other_size"]);
+    let radius = dia("'diameter'", "'radius'");
+    assert_eq!(doubts(&radius), ["differs_from_model"]);
+    assert_eq!(doubts(&radius.replace("(20.)", "(10.)")), none);
+    let sphere = dia("'diameter'", "'spherical diameter'").replace("CYLINDRICAL_SURFACE", "SPHERICAL_SURFACE");
+    assert_eq!(doubts(&sphere), none);
+    assert_eq!(doubts(&sphere.replace("#2,10.)", "#2,9.)")), ["differs_from_model"]);
+}
+
 #[test]
 fn doubts_of_each_kind() {
     let doubts = |t: &str| only(t).doubts.iter().map(|d| d.as_str()).collect::<Vec<_>>();
     assert_eq!(doubts(&dia("(-5.E-02)", "(0.1)")), ["zero_width"]);
-    assert_eq!(doubts(&dia("(20.)", "(-20.)")), ["negative_size"]);
+    assert_eq!(doubts(&dia("(20.)", "(-20.)")), ["negative_size", "differs_from_model"]);
     assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(9.99)")), ["nominal_outside_limits"]);
     assert_eq!(doubts(&file("occt/limits.stp").replace("(10.05)", "(30.)")), ["tolerance_over_value"]);
     // A deviation above a full turn, on a value of zero.
@@ -567,11 +596,14 @@ fn angles_between_features_and_remaining_doubts() {
     let limits = file("occt/limits.stp");
     assert_eq!(doubts(&limits.replace("(9.95)", "(10.01)")), [Doubt::NominalOutsideLimits]);
     assert_eq!(doubts(&limits.replace("(9.95)", "(-1.)")), [Doubt::ToleranceOverValue, Doubt::NegativeSize]);
-    assert_eq!(doubts(&file("dim/fit_h7.stp").replace("(20.)", "(-20.)")), [Doubt::NegativeSize]);
+    assert_eq!(
+        doubts(&file("dim/fit_h7.stp").replace("(20.)", "(-20.)")),
+        [Doubt::NegativeSize, Doubt::DiffersFromModel]
+    );
     let o = map(&plain(&["theoretical"]).replace("(20.)", "(-20.)"));
-    assert_eq!(o.basics[0].doubts, [Doubt::NegativeSize]);
+    assert_eq!(o.basics[0].doubts, [Doubt::NegativeSize, Doubt::DiffersFromModel]);
     let o = map(&plain(&[]).replace("(20.)", "(-20.)"));
-    assert_eq!(o.untoleranced[0].doubts, [Doubt::NegativeSize]);
+    assert_eq!(o.untoleranced[0].doubts, [Doubt::NegativeSize, Doubt::DiffersFromModel]);
     let complex = plain(&["x"]).replace(
         "DESCRIPTIVE_REPRESENTATION_ITEM('','x')",
         "(DESCRIPTIVE_REPRESENTATION_ITEM('theoretical')REPRESENTATION_ITEM(''))",
@@ -662,6 +694,7 @@ fn ac12_directed_locations_datum_sizes_and_designed_values() {
 /// One line per dimension: its list, kind, value and limits, or why it is unsupported.
 fn lines(o: &DimMapOut) -> Vec<String> {
     let value = |v: &Option<fid_io_pmi::dim::AuthoredValue>| v.as_ref().map_or("-".into(), |v| q(&v.quantity));
+    let said = |d: &[Doubt]| d.iter().map(|d| format!(" ?{}", d.as_str())).collect::<String>();
     let mut out = Vec::new();
     for m in &o.characteristics {
         let l = match &m.characteristic.parts().dimension.as_ref().unwrap().limits {
@@ -672,10 +705,16 @@ fn lines(o: &DimMapOut) -> Vec<String> {
                 format!("{} {lower} .. {upper}", if size { "limits" } else { "deviations" })
             }
         };
-        out.push(format!("#{} {:?} {} {l}", m.entity, kind(m), value(&m.value)));
+        out.push(format!("#{} {:?} {} {l}{}", m.entity, kind(m), value(&m.value), said(&m.doubts)));
     }
-    out.extend(o.basics.iter().map(|p| format!("#{} {:?} {} basic", p.entity, p.kind, value(&p.value))));
-    out.extend(o.untoleranced.iter().map(|p| format!("#{} {:?} {} untoleranced", p.entity, p.kind, value(&p.value))));
+    out.extend(
+        o.basics.iter().map(|p| format!("#{} {:?} {} basic{}", p.entity, p.kind, value(&p.value), said(&p.doubts))),
+    );
+    out.extend(
+        o.untoleranced
+            .iter()
+            .map(|p| format!("#{} {:?} {} untoleranced{}", p.entity, p.kind, value(&p.value), said(&p.doubts))),
+    );
     out.extend(o.unsupported.iter().map(|u| format!("#{} unsupported {}", u.entity, u.cause)));
     out
 }

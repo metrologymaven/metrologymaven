@@ -441,3 +441,12 @@ fn ac10_a_position_with_an_undefined_part_and_bounds_of_target_shapes() {
     let e = read_bytes(text.as_bytes(), &opts).unwrap_err();
     assert_eq!(e, PmiError::LimitExceeded { bound: PmiBound::Alloc, value: 400_000 });
 }
+
+#[test]
+fn ac11_radii_of_cylinders_and_spheres() {
+    let text = std::fs::read_to_string(dir().join("../dim/dia_pm.stp")).unwrap();
+    let sphere = "#6=SPHERICAL_SURFACE('',#2,2.5E0);\n#31=ADVANCED_FACE('right',(),#6,.T.);";
+    let g = read_text(&text.replace("#31=ADVANCED_FACE('right',(),#3,.T.);", sphere)).unwrap();
+    let radii: Vec<_> = g.radii.iter().map(|(f, r)| (*f, &*r.lexeme, r.unit.as_str())).collect();
+    assert_eq!(radii, [(31, "2.5E0", "mm"), (32, "10.", "mm")]);
+}

@@ -39,7 +39,8 @@ By one agent, by eye: `ctc_*` and `stc_*` with the drawings, `ftc_*` with the fe
 | stc_10 | 18 | 0 | 3 | 3 | 0 |
 | Sum | 200 | 1 | 21 | 22 | 0 |
 
-- **The wrong one**, `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, and nothing warns yet (`IO.CAD.PMI.CMD`, REQ-008).
+- **The wrong one**, `ftc_09` #9251: the drawing has .315 inch with 8 mm beside it; the file says 8.0 with the unit inch. It is taken by its word, with the doubt `differs_from_model`, because the face it belongs to has a diameter of 8 mm. No other dimension of the 17 files has that doubt.
+- **Two with a face of another size** (`face_of_other_size`): `stc_10` #299 and #307, counterbores of 10 mm, which the file ties also to a wall of the smaller hole through them.
 - **Unsupported:** features without a face or edge, mostly lines and thread curves (13, among them the basic dimensions of `ctc_05` and the reference dimensions of `ftc_06`), the fit G6 written as `'G6','hole',''` or `'G','','6'` (6), sizes with the qualifier `average` (2).
 - **Not data:** `stc_07` ties the texts of four depths to the radius of a groove; `stc_10` has the diameter and depth of the M3 threads, but their class only as text; `ftc_08` tg has no data of PMI at all, as NIST says.
 - `ctc_01`, `ctc_03`: five dimensions that carry a geometric tolerance have no value in the file and none on the drawing. They are listed as untoleranced and not counted here. `ftc_09` #9192 (3.000 inch, `unsupported`) is not in the index and not counted either.

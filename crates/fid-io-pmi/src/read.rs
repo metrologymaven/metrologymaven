@@ -2,8 +2,8 @@
 
 use crate::names::{self, Class};
 use crate::{
-    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiRelation, PmiValue,
-    ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
+    PmiBound, PmiClass, PmiError, PmiGraph, PmiItem, PmiKind, PmiNote, PmiOptions, PmiPlacement, PmiRadius,
+    PmiRelation, PmiValue, ValueUnit, IDENT_COST, INDEX_COST, ITEM_COST, LINK_COST, PARAM_COST, VALUE_COST,
 };
 use fid_io_step::{defined_unit, DefinedUnit, Instance, P21File, Param, StepHeaderInfo, StepText};
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,7 +71,12 @@ pub fn read_pmi_with(file: &P21File, header: &StepHeaderInfo, opts: &PmiOptions)
         }
     }
     let proposed_context = crate::context::propose(file, header, ctx.meter)?;
-    Ok(PmiGraph { items, body_contexts: idx.body_contexts, proposed_context })
+    let unit = |c: Option<u64>| {
+        let c = c.and_then(|c| header.contexts.get(&c));
+        c.map_or(ValueUnit::Unresolved, |c| ValueUnit::Length(c.length_unit))
+    };
+    let radii = idx.radii.into_iter().map(|(f, (lexeme, c))| (f, PmiRadius { lexeme, unit: unit(c) })).collect();
+    Ok(PmiGraph { items, radii, body_contexts: idx.body_contexts, proposed_context })
 }
 
 /// Allocation and work accounting.
@@ -140,6 +145,24 @@ fn references(p: Option<&Param>, entity: u64) -> Result<Vec<u64>, PmiError> {
 /// The description of a relationship that leads from a datum feature to the aspect it is.
 fn is_same_feature(p: Option<&Param>) -> bool {
     matches!(p, Some(Param::Str(t)) if t.to_untrusted().as_display().to_string() == names::SAME_FEATURE)
+}
+
+/// The radius of the cylinder or sphere of a face, as spelled.
+fn radius(file: &P21File, face: u64) -> Option<&str> {
+    let face = file.data.get(&face)?;
+    if !has_any(face, &["ADVANCED_FACE", "FACE_SURFACE"]) {
+        return None;
+    }
+    let Some(Param::Ref(surface)) = attr(face, "FACE_SURFACE", 2) else { return None };
+    let surface = file.data.get(surface)?;
+    match (surface.parts.as_slice(), attr(surface, "", 2)) {
+        ([(n, _)], Some(Param::Real(_, Some(l))))
+            if matches!(n.as_str(), "CYLINDRICAL_SURFACE" | "SPHERICAL_SURFACE") =>
+        {
+            Some(l.as_str())
+        }
+        _ => None,
+    }
 }
 
 /// Neither a face nor an edge.
@@ -243,6 +266,8 @@ struct Index {
     relations: BTreeMap<u64, Vec<u64>>,
     /// Contexts of the representations that usages name.
     body_contexts: BTreeSet<u64>,
+    /// Face to its radius and the context of the representation it was named in.
+    radii: BTreeMap<u64, (Box<str>, Option<u64>)>,
     /// Datum feature to the aspects that it is.
     same: BTreeMap<u64, Vec<u64>>,
     /// Datum target to its shape representations.
@@ -265,6 +290,7 @@ impl Index {
             under: BTreeMap::new(),
             relations: BTreeMap::new(),
             body_contexts: BTreeSet::new(),
+            radii: BTreeMap::new(),
             same: BTreeMap::new(),
             shapes: BTreeMap::new(),
             unit_ctx: BTreeMap::new(),
@@ -345,9 +371,20 @@ impl Index {
                         Some(Param::Ref(r)) => file.data.get(r),
                         _ => None,
                     };
-                    if let Some(Param::Ref(c)) = rep.and_then(|r| attr(r, "REPRESENTATION", 2)) {
-                        if idx.body_contexts.insert(*c) {
+                    let context = match rep.and_then(|r| attr(r, "REPRESENTATION", 2)) {
+                        Some(Param::Ref(c)) => Some(*c),
+                        _ => None,
+                    };
+                    if let Some(c) = context {
+                        if idx.body_contexts.insert(c) {
                             meter.charge(INDEX_COST)?;
+                        }
+                    }
+                    for &face in &items {
+                        meter.step(1)?;
+                        if let Some(r) = radius(file, face).filter(|_| !idx.radii.contains_key(&face)) {
+                            meter.charge(INDEX_COST.saturating_add(len64(r.len())))?;
+                            idx.radii.insert(face, (Box::from(r), context));
                         }
                     }
                     idx.usages.entry(def).or_default().extend(items);

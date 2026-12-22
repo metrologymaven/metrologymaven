@@ -270,6 +270,15 @@ pub struct PmiRelation {
     pub description: Option<StepText>,
 }
 
+/// The radius of a cylindrical or spherical face (REQ-IO.CAD.PMI.READ-014).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PmiRadius {
+    /// The number as the file spells it.
+    pub lexeme: Box<str>,
+    /// The length unit of the representation that the usage names.
+    pub unit: ValueUnit,
+}
+
 /// One graph item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PmiItem {
@@ -318,6 +327,8 @@ pub struct PmiGraph {
     pub proposed_context: Option<context::ProposedSpecContext>,
     /// The contexts of the representations that the usages take geometry from.
     pub body_contexts: BTreeSet<u64>,
+    /// The radii of the faces that usages name, where the surface has one.
+    pub radii: BTreeMap<u64, PmiRadius>,
     /// Every PMI-related instance, by entity number.
     pub items: BTreeMap<u64, PmiItem>,
 }
