@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 
 use fid_bus_api::{ApiError, PortKind};
+use fid_canon::CValue;
 use fid_cli::dispatch::{Channel, ChannelKind, TargetKind, TargetTransport};
 use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
 use fid_cli::tree::{emit, parse_tree, CliTree};
@@ -29,6 +30,20 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
         tree.not_available.insert(CommandId::parse(&id).map_err(|e| failed("command tree", &e))?);
     }
     Ok(tree)
+}
+
+/// The parameter schema of a command in the manifest in force.
+pub fn workspace_params(command: &CommandId) -> Option<CValue> {
+    let catalogue = fid_registry_build::workspace_catalogue().ok()?;
+    let manifest = fid_registry_build::build_workspace(&catalogue).ok()?;
+    let CValue::Obj(mut o) = fid_canon::parse(&manifest.bytes).ok()? else { return None };
+    let Some(CValue::Arr(commands)) = o.remove("commands") else { return None };
+    commands.into_iter().find_map(|c| {
+        let CValue::Obj(mut c) = c else { return None };
+        let same = c.get("id") == Some(&CValue::Str(command.name().to_string()))
+            && c.get("major") == Some(&CValue::Num(f64::from(command.major())));
+        same.then(|| c.remove("params_schema")).flatten()
+    })
 }
 
 /// The session of one `fid` process, before a target is chosen.
@@ -114,8 +129,8 @@ fn holder_of(h: fid_store::layout::LockInfo) -> Holder {
 fn open_error(e: HostError) -> OpenError {
     match e {
         HostError::Bus(e) => OpenError::Bus(e),
-        HostError::Store { code, holder, .. } if code == "locked" => {
-            OpenError::Locked { holder: holder.map(holder_of) }
+        HostError::Store { code, holder, advice, .. } if code == "locked" || advice.is_some() => {
+            OpenError::Locked { holder: holder.map(holder_of), advice }
         }
         HostError::Store { code, detail, .. } => OpenError::Store { code, detail },
         HostError::Internal(detail) => OpenError::Store { code: "internal".to_owned(), detail },
@@ -155,5 +170,9 @@ impl TargetTransport for Session {
 
     fn principal_kind(&self) -> PrincipalKind {
         surface_kind(self.transport.principal_kind())
+    }
+
+    fn take_warnings(&mut self) -> Vec<String> {
+        self.transport.take_warnings()
     }
 }

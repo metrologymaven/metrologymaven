@@ -51,11 +51,11 @@
 #![deny(clippy::wildcard_enum_match_arm, clippy::match_wildcard_for_single_variants)]
 
 use crate::error::{BusError, Code, Detail, InternalReason, PreconditionReason, UpgradeRefusedReason};
-use crate::handler::{Event, StateView};
+use crate::handler::{CancelSource, CancelToken, Event, StateView};
 use crate::pipeline::{Bus, Call, CommandResult, Invocation, Stage};
 use crate::principal::{
-    Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, PrincipalId,
-    SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
+    Channel, ChannelKind, ClientId, ConfirmedUpgrade, HumanPresence, Identity, JournalAppend, OsUser, Principal,
+    PrincipalId, SessionId, SessionKey, SessionTable, UpgradeClock, UpgradeContext, UpgradeGrant,
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, InvalidApiError, PortKind};
 use fid_canon::CValue;
@@ -277,8 +277,15 @@ impl SessionHost {
             .write()
             .and_then(|mut table| table.open_session(label))
             .map_err(|e| self.api_error(&e, ApiStage::Session))?;
-        let channel =
-            LocalChannel { kind, os_user: self.os_user.clone(), client: None, key, grant: None, review_branch: None };
+        let channel = LocalChannel {
+            kind,
+            os_user: self.os_user.clone(),
+            client: None,
+            key,
+            grant: None,
+            review_branch: None,
+            canceller: CallCanceller::default(),
+        };
         Ok(LocalPort { host: Arc::clone(self), bus, channel: Some(channel), pending: None, recorded_on: None })
     }
 
@@ -329,6 +336,25 @@ impl fmt::Debug for SessionHost {
 
 // ------------------------------------------------------------------ the port
 
+/// Asks to stop the call that a port runs, from another thread. The handler of the call decides
+/// where it can stop; a call that has begun to commit is not stopped. It holds nothing of the
+/// port and does nothing while no call runs.
+#[derive(Debug, Clone, Default)]
+pub struct CallCanceller(Arc<Mutex<Option<CancelSource>>>);
+
+impl CallCanceller {
+    /// Asks the running call to stop. Returns whether there was one that was not asked before.
+    pub fn cancel(&self) -> bool {
+        self.slot().as_ref().is_some_and(CancelSource::request_cancel)
+    }
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<CancelSource>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn token(&self) -> CancelToken {
+        self.slot().as_ref().map_or_else(CancelToken::never, CancelSource::token)
+    }
+}
+
 /// A port's authenticated channel: its kind, the host's OS user, the bus-issued key and the
 /// grant, if any. Private to this crate (REQ-004).
 struct LocalChannel {
@@ -339,9 +365,14 @@ struct LocalChannel {
     key: SessionKey,
     review_branch: Option<fid_journal::branch::BranchName>,
     grant: Option<UpgradeGrant>,
+    canceller: CallCanceller,
 }
 
 impl Channel for LocalChannel {
+    fn cancel(&self) -> CancelToken {
+        self.canceller.token()
+    }
+
     fn kind(&self) -> ChannelKind {
         channel_kind(self.kind)
     }
@@ -414,6 +445,11 @@ fn reply(result: CommandResult, host: &SessionHost) -> ApiReply {
 }
 
 impl LocalPort {
+    /// What cancels the calls of this port.
+    pub fn canceller(&self) -> CallCanceller {
+        self.channel.as_ref().map(|c| c.canceller.clone()).unwrap_or_default()
+    }
+
     fn chan(&self) -> Result<&LocalChannel, BusError> {
         self.channel.as_ref().ok_or_else(|| invariant("the port is closed"))
     }
@@ -448,6 +484,13 @@ impl LocalPort {
         }
         self.bus = bus;
         Ok(())
+    }
+
+    /// The principal the bus derives for the port's channel now, as every call on it has. For a host
+    /// that issues a series of calls for one caller and has to name who that is.
+    pub fn principal(&self) -> Result<Principal, ApiError> {
+        let derived = self.chan().and_then(|channel| self.host.read()?.derive_principal(channel));
+        derived.map_err(|e| self.host.api_error(&e, ApiStage::Session))
     }
 
     /// Whether the port holds a confirmed upgrade that no journal has recorded yet (read by
@@ -511,8 +554,10 @@ impl LocalPort {
         inv.dry_run = call.dry_run;
         let table = self.host.read().map_err(session)?;
         let call = Call { sessions: &table, channel, view: &*view, roots: &*roots };
-        let result = self.bus.bus.execute_staged(&call, &inv).map_err(|(stage, e)| (api_stage(stage), e))?;
-        Ok(reply(result, &self.host))
+        *channel.canceller.slot() = Some(CancelSource::new());
+        let result = self.bus.bus.execute_staged(&call, &inv);
+        *channel.canceller.slot() = None;
+        Ok(reply(result.map_err(|(stage, e)| (api_stage(stage), e))?, &self.host))
     }
 }
 

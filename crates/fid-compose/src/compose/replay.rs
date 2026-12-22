@@ -427,12 +427,14 @@ impl Replayer {
                 held.map(|h| Arc::clone(&h.tree)).ok_or_else(|| invariant("the replayed state is not that of the call"))
             })),
             namespace: self.parts.namespace,
+            project: self.parts.project,
             ids: Arc::clone(ids) as fid_project_cmd::SharedSource,
             branch: WORKING_BRANCH.to_string(),
             branches: Arc::new(NoProjectJournal),
             diffs: Arc::new(NoProjectJournal),
             history: Arc::new(NoProjectJournal),
             entries: Arc::new(NoProjectJournal),
+            seen: None,
             undo: Arc::new(NoProjectJournal),
             replay: None,
             free: self.parts.free.clone(),
@@ -440,7 +442,7 @@ impl Replayer {
         let handlers = self.composition.project_handlers(&parts)?;
         let record: Arc<dyn RecordJournal> = Arc::clone(journal) as Arc<dyn RecordJournal>;
         let activity = ActivityLog::nowhere(self.composition.manifests);
-        let bus = self.composition.bus(handlers, record, None, router_for(None)?, activity)?;
+        let bus = self.composition.bus(handlers, record, None, router_for(WORKING_BRANCH, None)?, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::clone(state) as Arc<dyn CallParts>, None)))
     }
 
@@ -504,6 +506,7 @@ impl ReplayHost for Replayer {
             sessions: None,
             journal: Arc::clone(&journal) as Arc<dyn RecordJournal>,
             branch: WORKING_BRANCH.to_string(),
+            unborn: GENESIS_PREV,
             past: None,
             reads_only: true,
         });

@@ -148,7 +148,9 @@ def main():
         drawn = list(content(stream(found[ref(page, b"Contents")]), fonts))
         expected = list(expected_content(laid))
         assert drawn == expected, next(pair for pair in zip(drawn, expected) if pair[0] != pair[1])
-        texts.update(re.sub(r" \[[a-z]+\]$", "", line.split(" ", 4)[4]) for line in drawn if not line.endswith(" f"))
+        said = [re.sub(r" \[[a-z]+\]$", "", line.split(" ", 4)[4]) for line in drawn if not line.endswith(" f")]
+        # A text of several words can go on on a second line of its cell.
+        texts.update(said + [f"{line} {after}" for line, after in zip(said, said[1:])])
     expected = collections.Counter(shown(REPORT["pages"]))
     for text, count in expected.items():
         assert texts[text] == count, (text, count, texts[text])

@@ -385,8 +385,16 @@ impl RunRecord {
     }
 
     /// Puts the shards of one run together. All have to be there, once each, of the same suites and the
-    /// same kernel.
+    /// same kernel, which each has to name.
     pub fn merge(shards: &[RunRecord]) -> Result<RunRecord, RunError> {
+        if shards.iter().any(|s| s.kernel_manifest_digest.is_none()) {
+            return Err(RunError::ShardsDiffer("a shard names no kernel, so it could be of another build"));
+        }
+        RunRecord::merge_of_one_build(shards)
+    }
+
+    /// [`Self::merge`] of shards that name no kernel. The caller answers for them being of one build.
+    pub fn merge_of_one_build(shards: &[RunRecord]) -> Result<RunRecord, RunError> {
         let differ = RunError::ShardsDiffer;
         let first = shards.first().ok_or(differ("no record"))?;
         let mut seen = BTreeSet::new();
@@ -606,7 +614,8 @@ fn compare(case: &CValue, record: &RdlDataset, answer: &Answer) -> (Verdict, Opt
     (if pass { Verdict::Passed } else { Verdict::Failed }, worst)
 }
 
-/// Whether the aim of a data set names the command `id@major`: it is the ID, or the ID and more parts.
+/// Whether the aim of a data set names the command `id@major`: it is the ID, or the ID and more parts. The
+/// major is not compared, because an aim has none; the input names it and is pinned by its digest.
 fn is_for(aim: &str, command: &str) -> bool {
     let Some((id, _)) = command.split_once('@') else { return false };
     aim.strip_prefix(id).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))

@@ -72,7 +72,7 @@
 //! use fid_store::schema::set_config;
 //! ```
 
-use crate::layout::{OpenMode, ProjectLocation, StoreError, DB_FILE};
+use crate::layout::{OpenMode, ProjectLocation, ReadOnlyCause, StoreError, DB_FILE};
 use crate::Locked;
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
@@ -231,7 +231,9 @@ impl fmt::Display for SchemaError {
             SchemaError::WalUnavailable(why) => write!(f, "wal_unavailable: {why}"),
             SchemaError::SchemaInvalid(why) => write!(f, "schema_invalid: {why}"),
             SchemaError::HardeningFailed(why) => write!(f, "hardening_failed: {why}"),
-            SchemaError::PathUnsupported(p) => write!(f, "path_unsupported: {}", p.display()),
+            SchemaError::PathUnsupported(_) => {
+                write!(f, "path_unsupported: the path of the database cannot be given to SQLite")
+            }
             SchemaError::Store(e) => write!(f, "{e}"),
             SchemaError::Sqlite(e) => write!(f, "sqlite: {e}"),
         }
@@ -340,17 +342,20 @@ pub fn open_read_with(loc: &ProjectLocation, plan: &MigrationPlan) -> Result<Dat
 
 /// Opens `project.db` of a read-only project folder (`CORE.STO.LAYOUT` REQ-011, a folder
 /// resolved in an import root) so that no file is created or written: SQLite's `immutable=1`
-/// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Such a file
-/// already present means the database cannot be read without the WAL, so the open fails with
-/// `read_only_unavailable`. The same schema and integrity checks as [`open_read`] run.
+/// with `mode=ro`, which takes no lock and never touches a `-wal` or `-shm` file. Every read of a
+/// project that can be written leaves an empty `-wal` and a `-shm`, which hold no data: they are
+/// ignored. A `-wal` with content or a `-journal` means that the database file alone is not the
+/// whole state, so the open fails with `read_only_unavailable`. The same schema and integrity checks as
+/// [`open_read`] run.
 pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaError> {
     PLAN.validate()?;
     let root = std::fs::canonicalize(loc.root()).map_err(StoreError::Io)?;
-    for suffix in ["-wal", "-shm", "-journal"] {
+    for suffix in ["-wal", "-journal"] {
         match std::fs::symlink_metadata(root.join(format!("{DB_FILE}{suffix}"))) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(StoreError::Io(e).into()),
-            Ok(_) => return Err(StoreError::ReadOnlyUnavailable.into()),
+            Ok(m) if suffix == "-wal" && m.is_file() && m.len() == 0 => {}
+            Ok(_) => return Err(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Unmerged).into()),
         }
     }
     let path = root.join(DB_FILE);
@@ -361,12 +366,12 @@ pub fn open_read_immutable(loc: &ProjectLocation) -> Result<Database, SchemaErro
     if !meta.is_file() {
         return Err(StoreError::NotRegularFile.into());
     }
-    let uri = immutable_uri(&path).ok_or(StoreError::ReadOnlyUnavailable)?;
+    let uri = immutable_uri(&path).ok_or(StoreError::ReadOnlyUnavailable(ReadOnlyCause::Path))?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_NOFOLLOW
         | OpenFlags::SQLITE_OPEN_URI;
-    let conn = Connection::open_with_flags(uri, flags)?;
+    let conn = Connection::open_with_flags(uri, flags).map_err(without_path)?;
     harden(&conn)?;
     let version = checked_version(&conn, &PLAN, true)?;
     Ok(Database { conn, version, mode: OpenMode::Read })
@@ -615,7 +620,7 @@ fn harden(conn: &Connection) -> Result<(), SchemaError> {
 fn open_path(path: &Path, flags: OpenFlags) -> Result<Connection, SchemaError> {
     let Some(s) = path.to_str() else { return Err(SchemaError::PathUnsupported(path.to_path_buf())) };
     let verbatim = crate::layout::windows_verbatim(s);
-    Ok(Connection::open_with_flags_and_vfs(verbatim, flags, "win32-longpath")?)
+    Ok(Connection::open_with_flags_and_vfs(verbatim, flags, "win32-longpath").map_err(without_path)?)
 }
 
 /// See the Windows variant.
@@ -626,7 +631,17 @@ fn open_path(path: &Path, flags: OpenFlags) -> Result<Connection, SchemaError> {
         let chars = crate::layout::path_chars(&path.to_string_lossy());
         return Err(StoreError::PathTooLong { chars }.into());
     }
-    Ok(Connection::open_with_flags(path, flags)?)
+    Ok(Connection::open_with_flags(path, flags).map_err(without_path)?)
+}
+
+/// An error of opening a database, without the path that rusqlite puts into its text: the text goes to
+/// whoever ran the command, also to an agent, which only knows the handle.
+pub(crate) fn without_path(e: rusqlite::Error) -> rusqlite::Error {
+    match e {
+        rusqlite::Error::SqliteFailure(code, _) => rusqlite::Error::SqliteFailure(code, None),
+        rusqlite::Error::InvalidPath(_) => rusqlite::Error::InvalidPath(DB_FILE.into()),
+        other => other,
+    }
 }
 
 /// Reads the schema version: 0 for a database without any schema object, else the largest
@@ -826,4 +841,24 @@ fn count_rows(conn: &Connection, sql: &str) -> Result<u64, rusqlite::Error> {
         n = n.saturating_add(1);
     }
     Ok(n)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// rusqlite names the path when it cannot open a file; the errors of this crate do not.
+    #[test]
+    fn an_open_error_does_not_name_the_path() {
+        let path = std::env::temp_dir().join("fid-no-such-folder").join(DB_FILE);
+        let e = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
+        assert!(e.to_string().contains("fid-no-such-folder"), "the case of this test: {e}");
+        for e in [e, rusqlite::Error::InvalidPath(path.clone())] {
+            let e = SchemaError::from(without_path(e));
+            assert_eq!(e.code(), "sqlite");
+            assert!(!e.to_string().contains("fid-no-such-folder"), "{e}");
+        }
+        assert!(!SchemaError::PathUnsupported(path).to_string().contains("fid-no-such-folder"));
+    }
 }

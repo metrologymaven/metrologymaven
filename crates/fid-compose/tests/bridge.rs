@@ -244,7 +244,7 @@ fn calls_over_a_real_bus_are_accepted_at_once_and_a_waiting_one_is_cancelled() {
 }
 
 /// The catalog of the user covers other projects. The sessions of the app are on the bus of its
-/// project, which has the handlers, and are agents all the same.
+/// project, which has the handlers, and are agents all the same: for them there are no such commands.
 #[test]
 fn the_catalog_is_closed_to_the_control_channel_too() {
     let base = temp_dir("bridge-catalog");
@@ -268,7 +268,7 @@ fn the_catalog_is_closed_to_the_control_channel_too() {
             t.pump(&mut ());
         }
         let e = t.take(id).unwrap().envelope;
-        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::RootEscape), "{command}");
+        assert_eq!((e.outcome, e.error.unwrap().code), (Outcome::Failed, ErrorCode::NotFound), "{command}");
     }
     drop((t, sessions, guard));
 }

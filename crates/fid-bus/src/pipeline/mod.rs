@@ -1976,7 +1976,7 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?
             .with_review_branch(if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
@@ -2127,6 +2127,13 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
+        // The last moment to stop: from here on the entry is written. What a command has already
+        // done outside the project (sent, moved a machine) is always recorded.
+        let inside = matches!(def.side_effect, SideEffect::W1 | SideEffect::W2 | SideEffect::W3);
+        if inside && ctx.cancel().is_cancelled() {
+            let detail = Detail::new("cancel requested before the commit");
+            return Err(BusError::Cancelled(crate::error::CancelledReason::Requested, detail));
+        }
         let hash = self.commit(
             &mut target,
             (&principal, ctx.entry_salts()),

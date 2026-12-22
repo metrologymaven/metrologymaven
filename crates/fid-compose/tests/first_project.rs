@@ -94,6 +94,12 @@ impl Computer {
 
     /// One `fid` process; `project` is what `FID_PROJECT` names.
     fn fid(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope) {
+        let (code, envelope, _) = self.fid_with_messages(project, args);
+        (code, envelope)
+    }
+
+    /// Also with what the process wrote to stderr.
+    fn fid_with_messages(&self, project: Option<&str>, args: &[&str]) -> (i32, Envelope, String) {
         let out = self
             .program(args)
             .arg("--json")
@@ -101,10 +107,10 @@ impl Computer {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        let text = String::from_utf8(out.stdout).unwrap();
+        let (text, messages) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap());
         let envelope = Envelope::decode(text.trim_end().as_bytes())
-            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{}", String::from_utf8_lossy(&out.stderr)));
-        (out.status.code().unwrap(), envelope)
+            .unwrap_or_else(|e| panic!("{args:?}: {e:?}\n{text}\n{messages}"));
+        (out.status.code().unwrap(), envelope, messages)
     }
 
     fn done(&self, project: Option<&str>, args: &[&str]) -> (Envelope, CValue) {
@@ -198,7 +204,11 @@ fn a_first_project_with_only_the_program() {
 
     // Open it again: the same project, with one more session on its journal.
     let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:work/housing"]);
-    assert_eq!(text(&opened, "project"), text(&made, "project"));
+    for (key, expected) in
+        [("project", text(&made, "project").as_str()), ("handle", "root:work/housing"), ("label", "Housing")]
+    {
+        assert_eq!((text(&opened, key).as_str(), text(&made, key).as_str()), (expected, expected));
+    }
     assert_eq!((checked().as_str(), elements()), ("11", 1));
 
     // A copy has an identity of its own, the source goes on, and both verify.
@@ -207,6 +217,7 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(envelope.outcome, Outcome::Committed);
     assert_eq!(text(&saved, "source_project"), text(&made, "project"));
     assert_ne!(text(&saved, "project"), text(&made, "project"));
+    assert_eq!((text(&saved, "handle"), text(&saved, "label")), ("root:work/copy".into(), "Copy".into()));
     assert_eq!(pc.refused(project, &copy).0, ErrorCode::PolicyRefused);
     pc.done(project, &["project", "create-group", "--name", "Datums"]);
     assert_eq!(checked(), "13");
@@ -226,6 +237,58 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(lock_record(&work.join("housing")).trim(), "");
     let close = ["project", "close-project"];
     assert_eq!(pc.refused(None, &close).0, ErrorCode::UsageError, "nothing to close");
+}
+
+/// `CORE.STO.LAYOUT`, "Manual recovery": a lock that another computer left, or that cannot be read, is
+/// kept, and the refusal says who left it, since when, and what a person can do, without claiming that the
+/// project is open. What it says to do works.
+#[test]
+fn a_lock_left_by_another_computer_is_explained() {
+    let pc = Computer::new("locked");
+    pc.approve(&[("work", "export", &pc.base.join("work"))]);
+    let (p, project) = ("root:work/p", Some("root:work/p"));
+    pc.done(None, &["project", "create-project", "--target", p, "--label", "P"]);
+    let lock = pc.base.join("work/p/lock");
+    let record = |host: &str| format!("fid-lock@1\npid=4242\nhost={host}\nstarted=1760000000\n");
+    let attempts: [(Option<&str>, &[&str], ErrorCode); 3] = [
+        (project, &["project", "create-part", "--label", "No"], ErrorCode::Conflict),
+        (project, &["project", "close-project"], ErrorCode::Conflict),
+        (None, &["project", "open-project", "--source", p], ErrorCode::PreconditionFailed),
+    ];
+    let elsewhere = &["4242 on the computer lab-pc", "at 2025-10-09T08:53:20Z", "close-project"][..];
+    let nameless = &["4242 opened", "without a name of its own (`localhost`)"][..];
+    let locks =
+        [(record("lab-pc"), elsewhere), (record("localhost"), nameless), ("garbled".to_owned(), &["cannot be read"])];
+    for (left, expected) in locks {
+        std::fs::write(&lock, &left).unwrap();
+        for (project, args, code) in attempts.clone() {
+            let (refused, message) = pc.refused(project, args);
+            assert_eq!(refused, code, "{message}");
+            for part in expected.iter().chain(&["the project is locked", "deletes the file `lock`"]) {
+                assert!(message.contains(part), "{part}: {message}");
+            }
+            assert!(!message.contains("is open for writing"), "{message}");
+            assert_eq!(std::fs::read_to_string(&lock).unwrap(), left);
+        }
+        // Reading needs no lock.
+        pc.done(project, &["project", "list-elements"]);
+    }
+    std::fs::remove_file(&lock).unwrap();
+    pc.done(project, &["project", "create-part", "--label", "Yes"]);
+
+    // On the computer that left it, the next command that writes takes the lock over and says so, once.
+    let here = String::from_utf8(Command::new("uname").arg("-n").output().unwrap().stdout).unwrap();
+    for (project, args) in [(project, &["project", "close-project"][..]), (None, attempts[2].1)] {
+        std::fs::write(&lock, record(here.trim()).replace("4242", "4294967294")).unwrap();
+        for warnings in [1, 0] {
+            let (code, envelope, messages) = pc.fid_with_messages(project, args);
+            assert_eq!(code, 0, "{:?}", envelope.error);
+            let shown =
+                messages.lines().filter(|l| l.contains("process 4294967294 on") && l.contains("seems to have ended"));
+            assert_eq!(shown.count(), warnings, "{args:?}: {messages}");
+        }
+    }
+    pc.done(project, &["journal", "verify-chain"]);
 }
 
 /// `CORE.PRJ.TPL.PKG` AC-3: the templates of the approved import folders, each with its verdict.
@@ -460,4 +523,36 @@ fn an_invalid_setting_of_what_to_do_without_an_app_is_told() {
         assert!(err.contains(&format!("setting mcp.app_closed_action in scope {why}")), "{err}");
         assert!(!err.contains("alwayss") && !err.contains("view.other"), "{err}");
     }
+}
+
+/// LIFE AC-8 as a user meets it: a project that was written, read and closed is copied into an import
+/// folder and read there. Nothing in the folder changes, and nothing is written.
+#[test]
+fn a_used_project_opens_from_an_import_folder() {
+    let pc = Computer::new("import");
+    let (work, inbox) = (pc.base.join("work"), pc.base.join("in"));
+    pc.approve(&[("work", "export", &work), ("in", "import", &inbox)]);
+    let project = Some("root:work/p");
+    pc.done(None, &["project", "create-project", "--target", "root:work/p", "--label", "P"]);
+    pc.done(project, &["project", "create-part", "--label", "Bracket"]);
+    let (_, there) = pc.done(project, &["project", "list-elements"]);
+    assert!(work.join("p/project.db-wal").exists(), "the case of this test: a read left an empty log");
+    let copied = Command::new("cp").arg("-r").arg(work.join("p")).arg(&inbox).status().unwrap();
+    assert!(copied.success());
+    let files = || {
+        let listed = Command::new("sh")
+            .args(["-c", r#"cd "$0" && find . -type f -exec sha256sum {} + | sort -k2 && find . -type d | sort"#])
+            .arg(inbox.join("p"))
+            .output()
+            .unwrap();
+        String::from_utf8(listed.stdout).unwrap()
+    };
+    let before = files();
+    assert!(before.contains("project.db"));
+    let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:in/p"]);
+    let CValue::Obj(opened) = opened else { panic!("{opened:?}") };
+    assert_eq!(opened.get("read_only"), Some(&CValue::Bool(true)));
+    assert_eq!(pc.done(Some("root:in/p"), &["project", "list-elements"]).1, there);
+    pc.refused(Some("root:in/p"), &["project", "create-part", "--label", "No"]);
+    assert_eq!(files(), before);
 }

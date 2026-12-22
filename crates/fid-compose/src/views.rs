@@ -53,6 +53,8 @@ pub(crate) fn snapshot(view: &dyn StateView, initial: &Store) -> Result<Store, B
         let kind = event.type_id().as_str();
         if kind == "ViewportLayoutSet" {
             fid_view::interaction::fold_layout(&mut store, event)?;
+        } else if kind == fid_view::edit::STATE_EVENT {
+            fid_view::edit::fold_state(&mut store, event)?;
         } else if kind.starts_with("NamedView") {
             store.fold_operation(kind, event.body(), Digest::from_bytes(entry.0)).map_err(domain)?;
         }

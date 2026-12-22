@@ -1008,6 +1008,45 @@ fn array_documents_are_checked_at_the_import_root() {
     assert!(open_json_input(&roots, tree.p("imports/sub/good.json").to_str().unwrap()).is_err());
 }
 
+/// A guard sees every file read by a handle before its reader does. It may refuse it or put another
+/// one in its place, a write does not ask it, and the roots without it stay as they were.
+#[test]
+fn a_guard_stands_before_every_read() {
+    let tree = Tree::new();
+    let mut table = SessionTable::new();
+    let agent = principal_as(&mut table, PrincipalKind::Agent);
+    let folder = tree.p("imports");
+    std::fs::write(folder.join("guarded.stl"), "one").unwrap();
+    std::fs::write(folder.join("refused.stl"), "two").unwrap();
+    std::fs::write(folder.join("other.stl"), "other").unwrap();
+    let plain = tree.roots();
+    let id = plain.iter().find(|r| r.path() == folder).unwrap().id().to_string();
+    let (replaced, refused) = (format!("root:{id}/guarded.stl"), format!("root:{id}/refused.stl"));
+    let (a, b, other) = (replaced.clone(), refused.clone(), folder.join("other.stl"));
+    let guarded = plain.guarded(fid_bus::policy::fs::ReadGuard::new(move |handle, file| {
+        if handle == a {
+            std::fs::File::open(&other)
+        } else if handle == b {
+            Err(std::io::Error::other("changed: not the file it was"))
+        } else {
+            Ok(file)
+        }
+    }));
+    let read = |roots: &Roots, handle: &str| {
+        let mut text = String::new();
+        let mut file = resolve(&agent, &read_def(), "source", handle, roots)?.open_read()?;
+        file.read_to_string(&mut text).unwrap();
+        Ok::<_, BusError>(text)
+    };
+    assert_eq!(read(&guarded, &replaced).unwrap(), "other");
+    assert_eq!(read(&plain, &replaced).unwrap(), "one");
+    assert_eq!(read(&guarded, &format!("root:{id}/other.stl")).unwrap(), "other");
+    let e = read(&guarded, &refused).unwrap_err();
+    assert_eq!((e.code().as_str(), e.reason()), ("precondition", "false"));
+    assert_eq!(e.detail().as_untrusted_str(), "changed: not the file it was");
+    assert!(guarded != plain && guarded == guarded.clone());
+}
+
 /// If the machine settings are not used, every handle is refused with the reason, not as if only this
 /// folder were missing (D-101).
 #[test]

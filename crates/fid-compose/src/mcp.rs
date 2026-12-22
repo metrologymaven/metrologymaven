@@ -88,7 +88,7 @@ fn not_opened(e: &HostError, handle: &str) -> ModeFailure {
         }
         ("precondition", "false") => ("not_a_project", format!("{handle} is no project that can be opened; {CREATE}")),
         ("policy", "bad_handle") => ("bad_handle", "write --project root:<root id>/<project>".to_string()),
-        ("policy", "bad_root") if told.detail.ends_with("the root is not configured") => {
+        ("policy", "bad_root") if told.detail.contains(" is not configured; approved roots: ") => {
             let root = handle.split('/').next().unwrap_or(handle);
             let file = machine_config_dir().map_or_else(String::new, |f| format!(" in {}", f.display()));
             ("bad_root", format!("{root} is no approved folder; their IDs are in the setting bus.fs_roots{file}"))

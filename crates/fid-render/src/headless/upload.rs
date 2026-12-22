@@ -94,7 +94,7 @@ pub(super) fn prepare(
     edges: &mut EdgeCache,
 ) -> Result<Draw, HeadlessError> {
     let mut draw = Draw { batches: vec![], caps: vec![], stats: ShadeStats::default(), points: 0, transparent: false };
-    for mesh in &scene.meshes {
+    for (place, mesh) in scene.meshes.iter().enumerate() {
         draw.stats.tri_total += mesh.triangles.len() as u64;
         let alpha = opacity(view, mesh.entity);
         if alpha == 0.0 || mesh.triangles.is_empty() {
@@ -112,16 +112,18 @@ pub(super) fn prepare(
             caps(mesh, view, size, id, &mut draw)?;
         }
         let mode = mesh.mode;
-        let features = if matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine) {
-            edges.features(mesh)?
-        } else {
-            &[]
-        };
+        let lines = matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
+        // Unlit colours show no shape, so their outline is drawn, with the other lines or alone.
+        let unlit = mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
+        let outlined = unlit && matches!(mode, MeshDisplayMode::Shaded | MeshDisplayMode::ShadedEdges);
+        let edges = if lines || outlined { Some(edges.edges_at(place, mesh)?) } else { None };
+        let features = edges.filter(|_| lines).map(|e| e.features.as_slice()).unwrap_or_default();
+        let outline = edges.filter(|_| outlined).map(|e| e.outline(mesh, &view.camera)).unwrap_or_default();
         let mut verts = Vec::new();
         let mut current = centre;
-        for t in &mesh.triangles {
+        for (at, t) in mesh.triangles.iter().enumerate() {
             let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
-            let mut mask = 0u32;
+            let mut mask = outline.get(at).copied().filter(|_| t.paint != Paint::Lit).unwrap_or(0);
             for k in 0..3 {
                 let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
                 pair.sort();
@@ -194,7 +196,7 @@ pub(super) fn prepare(
                         pos: vector(p[k], v.deviation_m as f32),
                         normal: vector(v.normal, mesh.exaggeration as f32),
                         rgb: colour(t.colour, alpha)?,
-                        meta: [t.id[0], t.id[1], mode as u32, mask],
+                        meta: [t.id[0], t.id[1], mode as u32, mask | (t.paint as u32) << 3],
                         coord,
                     });
                 }

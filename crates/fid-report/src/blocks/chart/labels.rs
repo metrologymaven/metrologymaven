@@ -210,7 +210,7 @@ mod tests {
                 id,
                 value: SiValue::from_bits(bits),
                 basis: EvaluationBasis::Points,
-                decision: &decision,
+                decision: (&decision).into(),
                 statement: &statement,
                 acceptance: None,
                 transcription: None,

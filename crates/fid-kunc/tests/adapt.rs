@@ -623,3 +623,22 @@ fn d0_bits_are_pinned() {
     }
     assert_eq!(text, read("crate_bits.txt"));
 }
+
+/// `pooled_u` is the standard uncertainty of all values together, also with blocks of different sizes and a mean
+/// that is large beside it.
+#[test]
+fn the_pooled_uncertainty_is_that_of_all_values() {
+    use fid_kunc::prop::mcm::adapt::pooled_u;
+    use fid_kunc::prop::mcm::interval::summarize;
+    // Values k (k mod 7) 2^-30 above an offset of 1, exact in binary64.
+    let value = |k: u32| 1.0 + f64::from(k * (k % 7)) / f64::from(1 << 30);
+    let blocks: Vec<Vec<f64>> = [(0, 100), (100, 153), (153, 400)].map(|(a, b)| (a..b).map(value).collect()).into();
+    let parts: Vec<_> = blocks.iter().map(|b| summarize(b, 0.95, 1.0).unwrap()).map(|s| (s.m, s.mean, s.u)).collect();
+    let all = summarize(&blocks.concat(), 0.95, 1.0).unwrap().u;
+    let pooled = pooled_u(&parts).unwrap();
+    assert!((pooled - all).abs() < 1e-9 * all, "{pooled} {all}");
+    assert_eq!(pooled_u(&parts[..1]).unwrap(), parts[0].2);
+    assert_eq!(pooled_u(&[(5, 1.0, 0.0), (5, 1.0, 0.0)]).unwrap(), 0.0);
+    assert!(pooled_u(&[]).is_err() && pooled_u(&[(1, 1.0, 0.0)]).is_err());
+    assert!(pooled_u(&[(5, f64::NAN, 0.0)]).is_err());
+}
