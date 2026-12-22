@@ -174,10 +174,10 @@ fn tower(levels: usize, twice: usize) -> String {
     let part = |i: usize| 10_000 + 10 * i;
     for i in 0..levels {
         let n = part(i);
-        let _ = write!(
+        let _ = writeln!(
             out,
             "#{}=PRODUCT('p','p','',(#2));#{}=PRODUCT_DEFINITION_FORMATION('','',#{});#{}=PRODUCT_DEFINITION('design','',#{},#3);\
-             #{}=PRODUCT_DEFINITION_SHAPE('','',#{});#{}=SHAPE_REPRESENTATION('p',(#7),#9005);#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});\n",
+             #{}=PRODUCT_DEFINITION_SHAPE('','',#{});#{}=SHAPE_REPRESENTATION('p',(#7),#9005);#{}=SHAPE_DEFINITION_REPRESENTATION(#{},#{});",
             n, n + 1, n, n + 2, n + 1, n + 3, n + 2, n + 4, n + 5, n + 3, n + 4
         );
     }
@@ -186,11 +186,11 @@ fn tower(levels: usize, twice: usize) -> String {
     for i in 1..levels {
         let (above, below) = (part(i - 1), part(i));
         for _ in 0..if i + twice >= levels { 2 } else { 1 } {
-            let _ = write!(
+            let _ = writeln!(
                 out,
                 "#{n}=NEXT_ASSEMBLY_USAGE_OCCURRENCE('u','u','',#{},#{},$);#{}=PRODUCT_DEFINITION_SHAPE('','',#{n});\
                  #{}=(REPRESENTATION_RELATIONSHIP('','',#{},#{})REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(#8)SHAPE_REPRESENTATION_RELATIONSHIP());\
-                 #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});\n",
+                 #{}=CONTEXT_DEPENDENT_SHAPE_REPRESENTATION(#{},#{});",
                 above + 2, below + 2, n + 1, n + 2, below + 4, above + 4, n + 3, n + 2, n + 1
             );
             n += 10;
