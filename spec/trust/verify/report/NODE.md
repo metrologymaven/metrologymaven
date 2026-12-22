@@ -88,6 +88,8 @@ Composes the signature, chain and replay sections into one verification report, 
 
 ## Open questions
 
+- **Report 1.1.0 (2026-12-22):** the replay section has two new fields. `limitations` says what a replay does not show, for example that the kernel came with the package. `error` says why a package could not be replayed at all: one malformed record ends the replay, and no longer hides what the signatures and the chain are like.
+
 - `TRUST.SIGN.TROOT` adds the per-signature status `UNKNOWN_KEY` (no listed key can check the signature); it is blocking like `INVALID` and never yields `PASS` (maintainer decision on #408; maintainer waiver: cross-leaf edit from the TROOT build).
 - Resolved at build: a `VALID_UNTRUSTED` signature beside a trusted one gives `FAIL`. REQ-002 allowed it, REQ-TRUST.VERIFY-004 of the parent does not; the parent wins. A user who accepts a countersignature adds its key to the trust root.
 - Resolved at build: a key revoked after the claimed signing time keeps the status `VALID_TRUSTED` (`TRUST.SIGN.TROOT`), so the verdict stays `PASS`. The signer wrote that time, so the report names the revocation in its limitations and the summary. Whether such a signature should fail without a trusted timestamp belongs to `TRUST.SIGN.TROOT`.
