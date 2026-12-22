@@ -577,9 +577,24 @@ impl Stand {
             let w = face.width(self.counts(self.zone(datum, 0.0)));
             return (w, w);
         }
-        // For the small turns that count here the direction changes by the same amount for each step.
-        let from = self.counts(self.zone(datum, 0.0));
-        let step = self.counts([0, 1, 2].map(|i| self.zone(datum, 0.5)[i] - self.zone(datum, -0.5)[i]));
+        // Near one turn the direction changes by the same amount for each step, so that turn is looked for
+        // again from the one that was found.
+        let (mut turn, mut z) = (0.0, self.near(face, datum, 0.0));
+        for _ in 0..20 {
+            let more = z.at[0];
+            turn += more;
+            z = self.near(face, datum, turn);
+            if more.abs() < 1e-3 {
+                break;
+            }
+        }
+        (z.low, z.high)
+    }
+
+    /// The narrowest zone with a direction that changes from that turn on by the same amount for each step.
+    fn near(&self, face: &Plate, datum: V2, turn: f64) -> Zone {
+        let from = self.counts(self.zone(datum, turn));
+        let step = self.counts([0, 1, 2].map(|i| self.zone(datum, turn + 0.5)[i] - self.zone(datum, turn - 0.5)[i]));
         let row = |p: V2, h: f64| {
             let of = |k: V3| k[0] * h + k[1] * p[0] + k[2] * p[1];
             (of(from), vec![-of(step)])
@@ -587,8 +602,7 @@ impl Stand {
         let start = [[0.7, 0.6], [-0.8, 0.1], [0.3, -0.7]]
             .map(|[x, y]| row([x * face.size[0] / 2.0, y * face.size[1] / 2.0], face.at(x, y)));
         let k = |a: f64| [0, 1, 2].map(|i| from[i] + a * step[i]);
-        let z = zone(start.to_vec(), &|a| face.ends(k(a[0]), &row));
-        (z.low, z.high)
+        zone(start.to_vec(), &|a| face.ends(k(a[0]), &row))
     }
 
     /// The same of the points alone, with the lean of the datum that they show.
@@ -1237,10 +1251,22 @@ fn about(d: &mut Dice, [l, h]: V2, near: f64, zero: f64) -> Limits {
 }
 
 fn search(parts: usize, wild: bool) -> [Tally; 8] {
+    // Two sets of parts, each the same in every run. The second is one of a review.
+    let mut sum = [NONE; 8];
+    for seed in [0x5eed_0000, 0x1b2d_7700] {
+        sum.iter_mut().zip(search_of(seed, parts / 2, wild)).for_each(|(a, b)| a.add(&b));
+    }
+    for (t, name) in sum.iter().zip(NAMES) {
+        println!("{}", t.line(name));
+    }
+    sum
+}
+
+fn search_of(seed: u64, parts: usize, wild: bool) -> [Tally; 8] {
     let threads = 4;
     let one = |t: usize| {
         let mut tally = [NONE; 8];
-        let mut d = Dice(0x5eed_0000 + t as u64 + if wild { 1000 } else { 0 });
+        let mut d = Dice(seed + t as u64 + if wild { 1000 } else { 0 });
         for i in 0..parts / threads {
             let kind = i % 8;
             tally[kind].take(&case(&mut d, kind, wild), NAMES[kind]);
@@ -1254,9 +1280,6 @@ fn search(parts: usize, wild: bool) -> [Tally; 8] {
             sum.iter_mut().zip(t.join().unwrap()).for_each(|(a, b)| a.add(&b));
         }
     });
-    for (t, name) in sum.iter().zip(NAMES) {
-        println!("{}", t.line(name));
-    }
     sum
 }
 

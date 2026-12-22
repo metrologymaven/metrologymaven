@@ -258,6 +258,12 @@ fn points_to_datums_to_results_to_decisions() {
     ];
     let result = ok(&mut t, "check.eval_diameter@1", &cylinder);
     measured(&result, 10.020, "mm");
+    let on = format!("{:?}", member(&result, &["judged_on"]));
+    assert!(on.contains("That the part has up to 2 waves per turn was stated by a person."), "{on}");
+    // An oval is always possible.
+    let mut round = cylinder.clone();
+    round[4].1 = CValue::Num(1.0);
+    refused(&mut t, "check.eval_diameter@1", &round, "waves_per_turn");
     // The same characteristic in another run, on the fitted circle and with the fit it was made by.
     let again = id(&ok(&mut t, "project.create_run@1", &[plan_p.clone(), ("revision", s(&revision))]), "run");
     let section = [("char", s(&diameter)), ("run", s(&again)), ("feature", s(&circle))];

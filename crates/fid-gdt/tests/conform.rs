@@ -270,6 +270,37 @@ fn roundness_and_cylindricity_need_every_row() {
     }
 }
 
+/// Whoever states that a part has no more than one wave in a turn states that it is not oval, and that is
+/// what the check has to find out. All four points of each section of this bore, which is 0.1 mm out of
+/// round, are at one distance from the axis.
+#[test]
+fn an_oval_cannot_be_stated_away() {
+    let of = |n: usize, waves: usize| {
+        let s = rings(&WHOLE, n, |a: f64, _| 10.0 + 0.050 * (2.0 * (a - PI / 4.0)).cos());
+        let tube = Tube { length: Some(30.0 * MM), waves };
+        let value = |v: f64| if n == 4 { 0.0 } else { v };
+        [
+            conform::roundness(&s, tube, value(0.1 * MM), false),
+            conform::cylindricity(&s.concat(), AXIS, tube, value(0.1 * MM), Reference::Least),
+            conform::diameter(&s.concat(), AXIS, tube, 20.0 * MM),
+        ]
+    };
+    let limits = |i: usize, t: f64| if i < 2 { (None, Some(t)) } else { (Some(20.0 - t), Some(20.0 + t)) };
+    for waves in [0, 1, 2] {
+        for (i, p) in of(4, waves).iter().enumerate() {
+            for t in [0.0023, 0.02, 0.09, 0.5] {
+                let said = verdict(p, limits(i, t), 0.001, true);
+                assert_eq!(said, (Verdict::Open, vec!["part_of_circle_only"]), "{waves} {i} {t}");
+            }
+        }
+        // With enough points the oval is found.
+        for (i, p) in of(12, waves).iter().enumerate() {
+            assert_ne!(verdict(p, limits(i, 0.09), 0.001, true).0, Verdict::Conforms, "{waves} {i}");
+            assert_eq!(verdict(p, limits(i, 0.2), 0.001, true).0, Verdict::Conforms, "{waves} {i}");
+        }
+    }
+}
+
 /// The parts of the reviews.
 #[test]
 fn bad_parts_that_once_passed() {

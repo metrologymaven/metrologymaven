@@ -47,7 +47,7 @@
 //! With U to 0 and sections at one height only the second is left, about a thousandth of M.
 
 use super::face::{empty, lean};
-use super::{across, dot, mm, parabolas, principal, root, sub, Gap, Lin, Proof, MAX_WAVES, V3};
+use super::{across, dot, mm, parabolas, principal, root, sub, Gap, Lin, Proof, MAX_WAVES, MIN_WAVES, V3};
 use crate::evidence::{enough, Spread, SAME_PLACE};
 use fid_num::f::{atan2, cos, sin};
 use std::f64::consts::{PI, TAU};
@@ -76,6 +76,13 @@ pub struct Tube {
     pub length: Option<f64>,
     /// The most waves in a turn.
     pub waves: usize,
+}
+
+impl Tube {
+    /// An oval is always possible.
+    fn waves(&self) -> usize {
+        self.waves.clamp(MIN_WAVES, MAX_WAVES)
+    }
 }
 
 /// The points of a section: how far from the axis they are, and how they stand around it.
@@ -258,9 +265,7 @@ impl Carried {
         let added = |m: f64| {
             let c = 4.0 / PI * m;
             let r = low - (m - first) - c;
-            // With less than an oval, what a cylinder that leans looks like is not one of the waves.
-            let lean = if self.waves < 2 { 8.0 * c / self.long } else { 0.0 };
-            let bent = c * c / (2.0 * r) + self.waves as f64 * m * c / r + r * lean * lean / 2.0;
+            let bent = c * c / (2.0 * r) + self.waves as f64 * m * c / r;
             if r > 0.0 {
                 gain * 8.0 * m * self.level / self.long + (1.0 + gain) * bent
             } else {
@@ -377,14 +382,14 @@ fn others(
     let Some(length) = tube.length else { return };
     for way in [Other::Points, Other::Sections, Other::Ends] {
         let Some((action, new)) = other(way, sections, length) else { continue };
-        let range = Carried::of(&new, length, tube.waves.clamp(1, MAX_WAVES)).and_then(|c| bounds(&c, &new));
+        let range = Carried::of(&new, length, tube.waves()).and_then(|c| bounds(&c, &new));
         proof.others.extend(range.map(|r| (action, r)));
     }
 }
 
 /// Checks the rows of a cylinder, and carries its sections to its ends.
 fn carry(proof: &mut Proof, sections: &[Section], tube: Tube) -> Option<Carried> {
-    let waves = tube.waves.clamp(1, MAX_WAVES);
+    let waves = tube.waves();
     let Some(length) = tube.length.filter(|l| l.is_finite() && *l > 0.0) else {
         proof.missing.push(Gap::of(
             "extent_unknown",
@@ -499,7 +504,7 @@ pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proo
     let steep = steep(&sections, tube);
     for g in &groups {
         let own = own_centre(g).and_then(|c| Section::about(g, c));
-        let Some((s, f)) = own.and_then(|s| s.factor(tube.waves.clamp(1, MAX_WAVES)).map(|f| (s, f))) else { continue };
+        let Some((s, f)) = own.and_then(|s| s.factor(tube.waves()).map(|f| (s, f))) else { continue };
         let Some(off) = off_level(steep, s.level) else { continue };
         let half = f * (s.half + off.at);
         let (l, h) = (2.0 * (s.mid - half), 2.0 * (s.mid + half));
@@ -517,7 +522,7 @@ pub fn diameter(points: &[V3], (p, d): (V3, V3), tube: Tube, value: f64) -> Proo
 /// points add to that; `None` when it is not known, because the sections do not say it.
 fn steep(sections: &[Section], tube: Tube) -> Option<Lin> {
     let length = tube.length.filter(|l| l.is_finite() && *l > 0.0)?;
-    let c = Carried::of(sections, length, tube.waves.clamp(1, MAX_WAVES))?;
+    let c = Carried::of(sections, length, tube.waves())?;
     let (low, high) = radii(&c, sections)?;
     // A point is off by half of what the proof counts as an error.
     Some(Lin { at: 4.0 * (high - low) / c.long, per_u: 4.0 * c.gain() / c.long })

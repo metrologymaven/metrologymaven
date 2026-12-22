@@ -112,16 +112,7 @@ impl Check<'_> {
         self.right_kind(params)?;
         let mut params = params.clone();
         let stated = Stated::take(&mut params, self.command)?;
-        if stated.separate && self.principal != Principal::Human {
-            let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
-            return Err(refuse("needs_person", m));
-        }
-        // A script says what whoever wrote it knows about the measurement, as it does for U.
-        if stated.one_setup && self.principal == Principal::Agent {
-            let m =
-                "an agent cannot declare that all points are from one setup, because nothing in the points shows it";
-            return Err(refuse("needs_person", m));
-        }
+        stated.allowed(self.principal)?;
         let mut done = match self.command {
             linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => self.linear(&params, &stated),
             angle::EVAL_ANGLE_COMMAND => self.angle(&params),
@@ -149,12 +140,17 @@ impl Check<'_> {
             if stated.one_setup {
                 proof.from_one_setup(if self.principal == Principal::Human { "A person" } else { "A script" });
             }
+            let who = match self.principal {
+                Principal::Human => "a person",
+                Principal::Agent => "an agent",
+                Principal::Script => "a script",
+            };
+            if let Some(waves) = stated.waves {
+                proof.note(format!(
+                    "That the part has up to {waves} waves per turn was stated by {who}. Whether it has more is not checked."
+                ));
+            }
             if !stated.sizes.is_empty() {
-                let who = match self.principal {
-                    Principal::Human => "a person",
-                    Principal::Agent => "an agent",
-                    Principal::Script => "a script",
-                };
                 proof.note(format!(
                     "The sizes of the surfaces were stated by {who} with this check, so after the measurement."
                 ));
@@ -786,7 +782,8 @@ impl Check<'_> {
 /// What the caller states about the surfaces, beside the parameters of the evaluator.
 struct Stated {
     sizes: BTreeMap<String, Extent>,
-    waves: usize,
+    /// `None` when the call does not state them.
+    waves: Option<usize>,
     separate: bool,
     one_setup: bool,
 }
@@ -848,9 +845,14 @@ impl Stated {
             return Err(bad(&format!("there is no surface {of} in this check")));
         }
         let waves = match params.remove(conform::WAVES_PER_TURN) {
-            None => conform::WAVES,
-            Some(CValue::Num(x)) if (1..=conform::MAX_WAVES).any(|n| n as f64 == x) => x as usize,
-            Some(_) => return Err(bad(&format!("waves_per_turn must be 1 to {}", conform::MAX_WAVES))),
+            None => None,
+            Some(CValue::Num(x)) if (conform::MIN_WAVES..=conform::MAX_WAVES).any(|n| n as f64 == x) => {
+                Some(x as usize)
+            }
+            Some(_) => {
+                let (least, most) = (conform::MIN_WAVES, conform::MAX_WAVES);
+                return Err(bad(&format!("waves_per_turn must be {least} to {most}: every part can be oval")));
+            }
         };
         let mut yes = |k: &str| match params.remove(k) {
             None => Ok(false),
@@ -861,6 +863,21 @@ impl Stated {
         Ok(Stated { sizes, waves, separate, one_setup })
     }
 
+    /// Nothing in the points shows any of these, so not everybody can state them.
+    fn allowed(&self, by: Principal) -> Result<(), BusError> {
+        if self.separate && by != Principal::Human {
+            let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
+            return Err(refuse("needs_person", m));
+        }
+        // A script says what whoever wrote it knows about the measurement, as it does for U.
+        if self.one_setup && by == Principal::Agent {
+            let m =
+                "an agent cannot declare that all points are from one setup, because nothing in the points shows it";
+            return Err(refuse("needs_person", m));
+        }
+        Ok(())
+    }
+
     fn of(&self, surface: &str) -> Option<Extent> {
         self.sizes.get(surface).copied()
     }
@@ -868,7 +885,7 @@ impl Stated {
     fn tube(&self) -> Tube {
         let length =
             self.sizes.values().find_map(|e| if let Extent::Tube { length } = e { Some(*length) } else { None });
-        Tube { length, waves: self.waves }
+        Tube { length, waves: self.waves.unwrap_or(conform::WAVES) }
     }
 }
 
@@ -962,4 +979,43 @@ fn exact3(v: &CValue) -> Option<[f64; 3]> {
 
 fn raw(params: &BTreeMap<String, CValue>) -> Result<Vec<u8>, BusError> {
     to_canonical_bytes(&CValue::Obj(params.clone())).map_err(|e| failed("params", &e))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// On the bus an agent does not get this far, because it has no branch to write on yet.
+    #[test]
+    fn who_can_state_what_the_points_do_not_show() {
+        for (stated, allowed) in [
+            (None, [true, true, true]),
+            (Some(conform::ONE_SETUP), [true, true, false]),
+            (Some(conform::SEPARATE_FACES), [true, false, false]),
+        ] {
+            let mut params: BTreeMap<String, CValue> =
+                stated.map(|k| (k.to_owned(), CValue::Bool(true))).into_iter().collect();
+            let taken = Stated::take(&mut params, loc::EVAL_PARALLELISM_COMMAND).unwrap();
+            assert!(params.is_empty());
+            for (by, yes) in [Principal::Human, Principal::Script, Principal::Agent].into_iter().zip(allowed) {
+                let said = taken.allowed(by);
+                assert_eq!(said.is_ok(), yes, "{stated:?} {by:?}");
+                if !yes {
+                    assert!(format!("{:?}", said.unwrap_err()).contains("needs_person"), "{stated:?} {by:?}");
+                }
+            }
+        }
+    }
+
+    /// Every part can be oval.
+    #[test]
+    fn fewer_than_two_waves_cannot_be_stated() {
+        let take = |n: f64| {
+            let mut params = BTreeMap::from([(conform::WAVES_PER_TURN.to_owned(), CValue::Num(n))]);
+            Stated::take(&mut params, form::EVAL_ROUNDNESS_COMMAND).map(|s| s.waves)
+        };
+        assert!([0.0, 1.0, 2.5, 16.0].into_iter().all(|n| take(n).is_err()));
+        assert_eq!((take(2.0).unwrap(), take(15.0).unwrap()), (Some(2), Some(15)));
+    }
 }
