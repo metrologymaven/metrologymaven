@@ -1,7 +1,7 @@
 ---
 id: D-098
 title: The sense of fitted directions
-status: proposed
+status: accepted
 raised_by: alignment work on datum faces along the axes
 blocks: []
 decide_by: 2027-01-05
@@ -66,4 +66,4 @@ The cone has its axis from the apex into the cone, so its own sign does not chan
 
 ## Decision
 
-_Open._ No behaviour changes before this is reviewed. If accepted: change REQ-KRN.LSQ.TRAIT-007 and the function in one commit with the regenerated fixtures, make `tan_plane` and `disclose` use the one function, and add a test that turns faces along the axes and at 30, 45 and 60 degrees by noise.
+**Option C as recommended**, accepted 2026-12-22 after the review of an independent agent ([D-052](D-052-autonomous-zero-human-bottlenecks.md)). To do: change REQ-KRN.LSQ.TRAIT-007 and the function in one state with the regenerated fixtures, make `tan_plane` and `disclose` use the one function, look into the four failures above, and add a test that turns faces along the axes and at 30, 45 and 60 degrees by noise.
