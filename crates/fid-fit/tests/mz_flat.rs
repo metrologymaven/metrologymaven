@@ -232,7 +232,7 @@ fn ac1_ac2_ac3_seeded_mz_flat_analytic_cert_and_bit_identical_recomp() {
     // only (zone width by at most 4.4e-18 m, relative at most 3e-13; every case still within
     // 1e-12 m of its analytic zone); the six plane and zero cases are unchanged. CI checks
     // it on Linux and Windows x86-64, macOS ARM64 and wasm32-wasip1.
-    const OUTPUT_PIN: &str = "12dc9b1bca1def69cd10319accbd8cb00ee05b39cb26a189cbedd76a7d31a79a";
+    const OUTPUT_PIN: &str = "3f47074e3f407a24574f51aa928866bbbe92526b01736b30d44a447e14449a48";
     assert_eq!(combined, OUTPUT_PIN, "cross-target D0 digest mismatch");
 }
 

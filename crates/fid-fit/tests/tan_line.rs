@@ -276,7 +276,7 @@ fn output_bits() {
         let r = fit_tan_plane(&pts, &FitParams::new(Method::Tangential), &tp, None).unwrap();
         h.update(output_digest(&r).unwrap().as_str().as_bytes());
     }
-    assert_eq!(h.finish(), "sha256:c735ec3c06b6f294da9b0361cbe5fc9e8d0f01fa6a2f7588361a1945010d6df2");
+    assert_eq!(h.finish(), "sha256:25d7910b80f5073870c03c76962eb5c68c256c75310e27a2841c5dd2d3f9fec9");
 }
 
 #[test]

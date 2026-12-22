@@ -230,7 +230,7 @@ def unit(d):
 
 
 def sign_normalize(u):
-    first = next((x for x in u if x != 0.0), 0.0)
+    first = next(x for x in reversed(u) if abs(x) >= 0.4375)
     if first < 0.0:
         u = [-x for x in u]
     return [x + 0.0 for x in u]

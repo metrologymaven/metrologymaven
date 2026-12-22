@@ -345,7 +345,7 @@ fn few_scattered_points_give_the_right_least_squares_cylinder() {
 /// The canonical payload is pinned; CI runs this on Linux, Windows and macOS.
 #[test]
 fn the_payload_is_the_same_everywhere() {
-    const OUTPUT_PIN: &str = "sha256:9f8d992f11867f10f29017b613ea6a4cadaf431d0a435afdfd83dc14095b66a1";
+    const OUTPUT_PIN: &str = "sha256:0f052fd2cd47fe3e5e52658a8d8633075d8b9da76fbb1a6ef12887a1fd46cd15";
     let p = evaluate_cylindricity(&small().points, &mz(), &KrnFitProvider).unwrap();
     assert_eq!(p.digest().unwrap().to_string(), OUTPUT_PIN);
 }

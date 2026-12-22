@@ -130,7 +130,8 @@ pub struct DatumEvidence {
     /// Planes: `strict_local` (free normal, certified), `closed_form` (fixed normal) or
     /// `closed_form_enumerated` (perpendicular to `z`, best of the hull-edge candidates).
     /// Cylinders: `strict_local_cross_checked` (free direction, certified, global cross-check
-    /// passed) or `global` (fixed direction, a convex problem).
+    /// passed) or `global` (fixed direction, a convex problem). Bores: `global_in_region`, nothing
+    /// better in the trust region (`bore_sim`).
     pub optimality: &'static str,
     /// The `fid.cert@1` certificate digest (free plane normal, and every cylinder).
     pub certificate: Option<Digest>,
@@ -149,11 +150,11 @@ pub struct DatumEvidence {
     pub max_violation: f64,
     /// The contact points, ascending.
     pub contacts: Vec<u32>,
-    /// A free-direction cylinder's global cross-check outcome (always `passed`: any other is
-    /// refused); `None` for planes and fixed-direction cylinders.
+    /// A free-direction cylinder's or a bore's global cross-check outcome (always `passed`: any other is
+    /// refused); `None` for planes and fixed-direction shafts.
     pub cross_check: Option<&'static str>,
     /// The work of that cross-check: cap tests, full (all-point) tests and the deepest cap
-    /// level reached; `None` where `cross_check` is. Recorded (and digested) so that a change
+    /// level reached, for a bore its cubes and distances; `None` where `cross_check` is. Recorded (and digested) so that a change
     /// in how the cross-check passes is visible on replay.
     pub cross_check_work: Option<[u32; 3]>,
     /// The multi-start seed of a cylinder fit; `None` for planes.
@@ -240,9 +241,9 @@ pub enum SimError {
         /// The datum.
         label: String,
     },
-    /// `unsupported_datum_type_p1a{label}`: an internal cylindrical datum feature (a bore). Its
-    /// simulator, the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`), is not built, so no axis
-    /// is made up for it.
+    /// `unsupported_datum_type_p1a{label}`: an internal cylindrical datum feature (a bore) whose
+    /// simulator, the maximum inscribed cylinder (`KRN.ENV.MIC.CYL`), is not in the chain: no other
+    /// fit stands in for it.
     UnsupportedDatumType {
         /// The datum.
         label: String,

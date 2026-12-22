@@ -2,14 +2,17 @@
 //! registry says of them. On a project they run in `fid-compose/tests/fit_more.rs`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{EntityId, EntityRef, SettingKey, StateView};
 use fid_canon::{to_canonical_bytes, CValue};
+use fid_fit::axis_span::{mcc_axis_span, mic_axis_span};
 use fid_fit::contract::{encode, Fit, FitParams, Method, PointsView, Primitive};
-use fid_fit::mic_cyl::{MicCylinderFit, MicParams};
-use fid_fit_cmd::more::MORE;
+use fid_fit::mcc_cyl::fit_mcc_cylinder;
+use fid_fit::mic_cyl::{fit_mic_cylinder, MicCylinderFit, MicParams};
+use fid_fit_cmd::more::{DEFAULT_BOUNDARY_TOL, MORE};
 use fid_fit_cmd::{command_defs, commands, run_fit, value_of, FitCommand, FEATURE_FITTED};
 use fid_geo_cmd::given::{create_point_set, point_set_value, POINT_SET_VALUE_KIND};
 use fid_project::{
@@ -153,7 +156,9 @@ fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     if c.primitive == Primitive::Rectangle {
         out.push(("corner", s("sharp")));
     }
-    if c.tangent() {
+    if c.tangent() && c.primitive == Primitive::Cylinder {
+        out.extend([("side", s("outer")), ("variant", s("constrained_l2"))]);
+    } else if c.tangent() {
         let up = if c.primitive == Primitive::Plane { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
         out.extend([("outward", CValue::Arr(up.map(n).to_vec())), ("variant", s("constrained_l2"))]);
     }
@@ -179,7 +184,9 @@ fn every_fit_makes_its_feature() {
         let method = if c.tangent() { "tan_l2" } else { c.method.slug() };
         assert_eq!(at(value, &["algorithm"]), s(&format!("fit.{}.{method}@1.0.0", c.primitive.slug())));
         assert_eq!(at(value, &["seed"]), if c.seeded { n(7.0) } else { CValue::Null }, "{}", name(c));
-        assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(false), "{}", name(c));
+        // A sum of depths about a shaft that leans freely has no proof, and says so.
+        let open = c.tangent() && c.primitive == Primitive::Cylinder;
+        assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(open), "{}", name(c));
         let certified = matches!(at(value, &["certificate"]), CValue::Obj(_));
         assert_eq!(certified, c.method != Method::LeastSquares, "{}", name(c));
         let (max, min) = (number(value, &["stats", "max"]), number(value, &["stats", "min"]));
@@ -385,7 +392,8 @@ fn a_forged_value_is_refused() {
         (&mz, "local_optimum_only", Some(n(0.0)), "is not true or false"),
         (&mz, "seed", Some(CValue::Null), "seed is not a number"),
         (&mz, "seed", Some(n(0.5)), "seed is not a seed"),
-        (&mz, "algorithm", Some(s("fit.cylinder.tan@1.0.0")), "not one of a command"),
+        (&mz, "algorithm", Some(s("fit.cylinder.huber@1.0.0")), "not one of a command"),
+        (&mz, "algorithm", Some(s("fit.cylinder.tan@1.0.0")), "exactly the keys"),
         (&mz, "algorithm", Some(s("fit.cylinder.mi@1.0.0")), "exactly the keys"),
         (&mi, "zone_width", Some(n(1.0)), "exactly the keys"),
         (&mi, "params", Some(at(&mz, &["value", "params"])), "params must have exactly"),
@@ -469,6 +477,7 @@ fn the_definitions_follow_the_rows() {
             "fit.mi_sphere",
             "fit.tan_plane",
             "fit.tan_line2",
+            "fit.tan_cylinder",
             "fit.mi_cylinder",
         ]
     );
@@ -476,4 +485,150 @@ fn the_definitions_follow_the_rows() {
     titles.sort();
     titles.dedup();
     assert_eq!(titles.len(), defs.len(), "two commands with one title");
+}
+
+/// KRN.ENV.TAN.CYL: the options of a call, and what the value says of them.
+#[test]
+fn tangential_cylinders() {
+    let c = command(Method::Tangential, Primitive::Cylinder);
+    let st = state(&near(Primitive::Cylinder));
+    let up = ("direction", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]));
+    let given = |side: &str, variant: &str| vec![("side", s(side)), ("variant", s(variant)), up.clone()];
+    for side in ["inner", "outer"] {
+        for (variant, method) in
+            [("external_minimax", "tan_minimax"), ("constrained_l1", "tan_l1"), ("constrained_l2", "tan_l2")]
+        {
+            let body = fit(c, &st, &given(side, variant)).unwrap();
+            let (_, v) = value_of(&body).unwrap();
+            assert_eq!(at(v, &["algorithm"]), s(&format!("fit.cylinder.{method}@1.0.0")));
+            assert_eq!(at(v, &["tangent", "side"]), s(side));
+            assert_eq!(at(v, &["params", "tangent", "side"]), s(side));
+            assert_eq!(at(v, &["tangent", "optimality"]), s("global"));
+            assert_eq!(at(v, &["local_optimum_only"]), CValue::Bool(false));
+            let (max, min) = (number(v, &["stats", "max"]), number(v, &["stats", "min"]));
+            assert!(if side == "inner" { min == 0.0 && max > 0.0 } else { max == 0.0 && min < 0.0 });
+            // Another side in the value than in the parameters is no value of this command.
+            let CValue::Obj(mut value) = v.clone() else { panic!() };
+            let CValue::Obj(mut t) = at(v, &["tangent"]) else { panic!() };
+            t.insert("side".to_string(), s(if side == "inner" { "outer" } else { "inner" }));
+            value.insert("tangent".to_string(), CValue::Obj(t));
+            let CValue::Obj(mut b) = body.clone() else { panic!() };
+            b.insert("digest".to_string(), s(&digest(&CValue::Obj(value.clone()))));
+            b.insert("value".to_string(), CValue::Obj(value));
+            assert!(value_of(&CValue::Obj(b)).is_err());
+        }
+    }
+    for (more, reason, says) in [
+        (vec![("variant", s("constrained_l1"))], "schema", "side must be inner or outer"),
+        (vec![("side", s("inner"))], "schema", "variant must be one of"),
+        (
+            [given("inner", "constrained_l1"), vec![("radius", n(0.0251))]].concat(),
+            "false",
+            "undefined: fit: undefined (no_feasible_tangent)",
+        ),
+        ([given("outer", "constrained_l1"), vec![("radius", n(0.0249))]].concat(), "false", "no_feasible_tangent"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{e}: {detail}");
+    }
+}
+
+/// An inscribed fit is proven in its region only: a keyhole has a larger circle in its other part.
+#[test]
+fn a_keyhole_is_proven_near_the_start_only() {
+    let mut points = Vec::new();
+    for (x, r, count) in [(0.0, 0.008, 360u32), (0.013, 0.009, 24)] {
+        for i in 0..count {
+            let a = std::f64::consts::TAU * f64::from(i) / f64::from(count);
+            let p = [x + r * a.cos(), r * a.sin(), 0.0];
+            let other = if x == 0.0 { [0.013, 0.009] } else { [0.0, 0.008] };
+            if (p[0] - other[0]).hypot(p[1]) > other[1] - 1e-9 {
+                points.push(p);
+            }
+        }
+    }
+    let c = command(Method::MaximumInscribed, Primitive::Circle2);
+    let up = ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]));
+    let body = fit(c, &state(&points), &[("tr_fraction", n(0.4)), up]).unwrap();
+    let (_, v) = value_of(&body).unwrap();
+    assert!((number(v, &["feature", "r"]) - 0.008).abs() < 1e-12);
+    assert_eq!(at(v, &["optimum"]), s("proven to be the best one within the searched region"));
+}
+
+/// REQ-KRN.ENV.MIC.CYL-006 and REQ-KRN.ENV.MCC.CYL-006 in the commands: the numbers of the kernel, only
+/// when asked for, and no value that says something else.
+#[test]
+fn how_far_the_axis_can_be() {
+    let points = near(Primitive::Cylinder);
+    let st = state(&points);
+    let xyz: Vec<f64> = points.iter().flatten().copied().collect();
+    let pts = PointsView::new(&xyz, None).unwrap();
+    let zone = [[0.0, 0.0, 0.05], [0.0, 0.0, 0.1]];
+    let list = CValue::Arr(zone.iter().map(|p| CValue::Arr(p.iter().map(|x| n(*x)).collect())).collect());
+    for method in [Method::MaximumInscribed, Method::MinimumCircumscribed] {
+        let c = command(method, Primitive::Cylinder);
+        let plain = fit(c, &st, &required(c)).unwrap();
+        let (_, plain) = value_of(&plain).unwrap();
+        assert!(!matches!(plain, CValue::Obj(o) if o.contains_key("axis_bound")));
+        let ask = |more: &[(&'static str, CValue)]| fit(c, &st, &[required(c), more.to_vec()].concat());
+        let body = ask(&[("axis_bound", CValue::Bool(true))]).unwrap();
+        let (_, v) = value_of(&body).unwrap();
+        assert_eq!(at(v, &["output_digest"]), at(plain, &["output_digest"]));
+        assert_eq!(at(v, &["axis_bound", "projected_shift"]), CValue::Null);
+        assert_eq!(at(v, &["axis_bound", "reason"]), CValue::Null);
+
+        let params = FitParams::new(method);
+        let span = if method == Method::MaximumInscribed {
+            let t = MicParams::new(number(v, &["params", "trust_region", "tr_fraction"]), DEFAULT_BOUNDARY_TOL);
+            let m = fit_mic_cylinder(&pts, &params, &t, Some(7)).unwrap();
+            mic_axis_span(&pts, &params, &m, Some(zone)).unwrap()
+        } else {
+            let m = fit_mcc_cylinder(&pts, &params, Some(7)).unwrap();
+            mcc_axis_span(&pts, &params, &m, Some(zone)).unwrap()
+        };
+        let b = span.bound().unwrap();
+        let body = ask(&[("projected_zone", list.clone())]).unwrap();
+        let (_, v) = value_of(&body).unwrap();
+        for (key, x) in [("shift", b.shift_m), ("tilt", b.tilt_rad), ("projected_shift", b.projected_shift_m.unwrap())]
+        {
+            assert_eq!(number(v, &["axis_bound", key]), x, "{key}");
+        }
+        assert!(b.projected_shift_m.unwrap() > 0.0 && b.shift_m > 0.0);
+
+        // A number without a proof, a proof without a number, and a bound that was not asked for.
+        let forge = |change: &dyn Fn(&mut BTreeMap<String, CValue>)| {
+            let CValue::Obj(mut value) = v.clone() else { panic!() };
+            change(&mut value);
+            let CValue::Obj(mut b) = body.clone() else { panic!() };
+            b.insert("digest".to_string(), s(&digest(&CValue::Obj(value.clone()))));
+            b.insert("value".to_string(), CValue::Obj(value));
+            value_of(&CValue::Obj(b)).map(|_| ())
+        };
+        assert!(forge(&|_| {}).is_ok());
+        for (key, x) in [
+            ("reason", s("other_direction")),
+            ("reason", s("late")),
+            ("shift", CValue::Null),
+            ("shift", n(-1.0)),
+            ("projected_shift", CValue::Null),
+            ("resolved", n(1.0)),
+        ] {
+            let e = forge(&|v| {
+                if let Some(CValue::Obj(b)) = v.get_mut("axis_bound") {
+                    b.insert(key.to_string(), x.clone());
+                }
+            });
+            assert!(e.is_err(), "{key}");
+        }
+        assert!(forge(&|v| {
+            v.remove("axis_bound");
+        })
+        .is_err());
+
+        let both = [("axis_bound", CValue::Bool(false)), ("projected_zone", list.clone())];
+        assert!(ask(&both).unwrap_err().detail().as_untrusted_str().contains("projected_zone needs axis_bound"));
+        let short = [("projected_zone", CValue::Arr(vec![n(1.0)]))];
+        assert!(ask(&short).unwrap_err().detail().as_untrusted_str().contains("two points"));
+    }
 }

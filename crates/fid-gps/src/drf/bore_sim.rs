@@ -1,0 +1,138 @@
+//! The simulator of a **bore** as a datum feature, the counterpart of [`super::cyl_sim::simulate_cylinder`]: the
+//! maximum inscribed cylinder of `fid-fit` (`KRN.ENV.MIC.CYL`, `fit.cylinder.mi@1.0.0`), accepted by the
+//! same checks.
+//!
+//! `interpretation: provisional`: that a bore is simulated by its largest inscribed cylinder follows the
+//! open leaf text of `GDT.DRF.BUILD`; no reviewer of the standards has confirmed it.
+//!
+//! # What is accepted
+//!
+//! The `Fit` trait's gate ([`to_fit_result`]): a fit whose optimality is not proven is refused,
+//! `flagged_fit{label}`. Then again here: the global search over the trust region must have passed, the
+//! optimality must be `global`, and no certificate may carry `local_optimum_only`. A bore whose points leave
+//! it open to a side has no such cylinder: `simulation_failed{label:unbounded_envelope}`.
+//!
+//! The proof is about axes in the region of [`BORE_REGION`] of the least-squares radius about the least-squares
+//! axis. `gap` is about the radius only. [`simulate_bore_axis`] and [`simulate_shaft_axis`] also say how far
+//! the axis can be from another that is as good (`fid_fit::axis_span`), which every position and orientation
+//! that is taken from the axis needs.
+
+use fid_fit::axis_span::{mcc_axis_span, mic_axis_span, AxisSpan};
+use fid_fit::contract::{Constraint, FitParams, FitResult, FittedFeature, Method, PointsView};
+use fid_fit::mcc_cyl::{fit_mcc_cylinder, CrossOutcome, Optimality};
+use fid_fit::mic_cirsph::MicParams;
+use fid_fit::mic_cyl::{algorithm, fit_mic_cylinder, to_fit_result, MicCylinder};
+
+use super::cyl_sim::{
+    accept_cylinder, cylinder_digest, cylinder_params, fit_error, Identity, MCC_SEED, PROVEN_ABS, PROVEN_REL,
+};
+use super::plane_sim::{DatumEvidence, Orientation, SimError, V3};
+
+/// The seed of every bore fit (recorded in the evidence).
+pub const MIC_SEED: u64 = 0;
+/// The trust region, as a fraction of the least-squares radius \[unverified\].
+pub const BORE_REGION: f64 = 0.2;
+/// Least distance of the axis from the end of that region, metres.
+pub const BORE_BOUNDARY: f64 = 1e-9;
+
+/// The algorithm ID of the bore simulator, `fit.cylinder.mi@1.0.0` (`fid-fit`'s ID).
+pub fn mic_algorithm_id() -> String {
+    algorithm().to_string()
+}
+
+/// The parameters of an inscribed cylinder: free, or along the fixed direction `fixed`.
+pub fn bore_params(fixed: Option<V3>) -> FitParams {
+    let mut fp = FitParams::new(Method::MaximumInscribed);
+    fp.constraints.extend(fixed.map(Constraint::FixedAxisDirection));
+    fp
+}
+
+/// The gate of the module documentation. Returns the accepted contract result and the evidence.
+pub fn accept_bore(label: &str, m: &MicCylinder, fixed: bool) -> Result<(FitResult, DatumEvidence), SimError> {
+    let accepted = to_fit_result(m.clone()).map_err(|e| fit_error(label, e))?;
+    let certified_local = m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only);
+    if m.local_optimum_only
+        || certified_local
+        || m.cross_check.outcome != CrossOutcome::Passed
+        || m.optimality != Optimality::Global
+    {
+        return Err(SimError::FlaggedFit { label: label.to_owned() });
+    }
+    let FittedFeature::Cylinder { p, d, r } = accepted.feature else {
+        return Err(SimError::Fit { label: label.to_owned(), code: "not_a_cylinder" });
+    };
+    let cert = m.certificate.as_ref().map(|c| *c.digest());
+    let orientation = if fixed { Orientation::Fixed } else { Orientation::Free };
+    // Cubes, distances (their low and high halves), in place of the caps of a circumscribed cylinder.
+    let work = [m.cross_check.cells, m.cross_check.work as u32, (m.cross_check.work >> 32) as u32];
+    let outcome = m.cross_check.outcome.as_str();
+    let alg = m.algorithm.to_string();
+    let identity = Identity {
+        alg: &alg,
+        seed: MIC_SEED,
+        optimality: "global_in_region",
+        orientation: orientation.as_str(),
+        max_violation: m.max_violation,
+        cross_check: Some((outcome, work)),
+    };
+    let ev = DatumEvidence {
+        orientation,
+        optimality: "global_in_region",
+        certificate: cert,
+        local_optimum_only: false,
+        fit_digest: cylinder_digest(p, d, r, &m.contacts, cert.as_ref(), &identity),
+        points: m.residuals.len() as u32,
+        candidates: 1,
+        objective: r,
+        max_violation: m.max_violation,
+        contacts: m.contacts.clone(),
+        cross_check: Some(outcome),
+        cross_check_work: Some(work),
+        seed: Some(MIC_SEED),
+        gap: m.gap,
+        proven: m.gap <= PROVEN_ABS || m.gap <= PROVEN_REL * (accepted.stats.max - accepted.stats.min),
+    };
+    Ok((accepted, ev))
+}
+
+fn fit(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<MicCylinder, SimError> {
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let region = MicParams::new(BORE_REGION, BORE_BOUNDARY);
+    fit_mic_cylinder(&pts, &bore_params(fixed), &region, Some(MIC_SEED)).map_err(|e| fit_error(label, e))
+}
+
+/// The simulator of one bore, free (`fixed` `None`) or along a fixed direction: `fit_mic_cylinder` with
+/// [`bore_params`] and [`MIC_SEED`], then [`accept_bore`].
+pub fn simulate_bore(label: &str, xyz: &[f64], fixed: Option<V3>) -> Result<(FitResult, DatumEvidence), SimError> {
+    accept_bore(label, &fit(label, xyz, fixed)?, fixed.is_some())
+}
+
+/// [`simulate_bore`] with the bounds on its axis, over the length of the points and, between the feet of two
+/// given points, over a projected zone.
+pub fn simulate_bore_axis(
+    label: &str,
+    xyz: &[f64],
+    fixed: Option<V3>,
+    projected: Option<[V3; 2]>,
+) -> Result<(FitResult, DatumEvidence, AxisSpan), SimError> {
+    let m = fit(label, xyz, fixed)?;
+    let (r, ev) = accept_bore(label, &m, fixed.is_some())?;
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let span = mic_axis_span(&pts, &bore_params(fixed), &m, projected).map_err(|e| fit_error(label, e))?;
+    Ok((r, ev, span))
+}
+
+/// `cyl_sim::simulate_cylinder` with the bounds on its axis, as [`simulate_bore_axis`].
+pub fn simulate_shaft_axis(
+    label: &str,
+    xyz: &[f64],
+    fixed: Option<V3>,
+    projected: Option<[V3; 2]>,
+) -> Result<(FitResult, DatumEvidence, AxisSpan), SimError> {
+    let pts = PointsView::new(xyz, None).map_err(|e| fit_error(label, e))?;
+    let params = cylinder_params(fixed);
+    let m = fit_mcc_cylinder(&pts, &params, Some(MCC_SEED)).map_err(|e| fit_error(label, e))?;
+    let (r, ev) = accept_cylinder(label, &m, fixed.is_some())?;
+    let span = mcc_axis_span(&pts, &params, &m, projected).map_err(|e| fit_error(label, e))?;
+    Ok((r, ev, span))
+}
