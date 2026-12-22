@@ -91,6 +91,7 @@ Owns the closed list of exclusion reasons and the rule that decides, for each ca
 
 - Values recorded in another unit of the same quantity kind are excluded as `UNIT_MISMATCH` rather than converted. Converting would be a journaled rounding (CONSTITUTION §4); revisit when a user needs mixed-unit catalogs.
 - Whether excluding a record should be `human_only` under the Regulated profile is not settled; it is W2 on an agent branch for now.
+- **Not marked built (2026-12-22):** the commands `stats.exclude_dataset@1`, `stats.reinclude_dataset@1` have no project handler, so a user cannot run them: `crates/fid-compose/src/sources.rs` lists them in `UNWIRED` (no project data-set store adapter). The library functions and their tests exist.
 
 ## Children
 

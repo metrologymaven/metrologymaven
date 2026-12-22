@@ -1,0 +1,24 @@
+[package]
+name = "fid-update-offline"
+description = "Metrology Maven offline updates: the release keys an installed version trusts (PLAT.DEPLOY.UPDATE.KEYROT) and the check of an update bundle (PLAT.DEPLOY.UPDATE.VERIFY); no network"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# No network crate (REQ-PLAT.DEPLOY.UPDATE.VERIFY-006).
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+# The path rules, folder walk and no-follow file hash of the bundle and install formats.
+fid-install = { path = "../fid-install" }
+fid-platform-core = { path = "../fid-platform-core" }
+# DSSE envelopes, public keys and fingerprints (TRUST.SIGN.DSSE).
+fid-sign-core = { path = "../fid-sign-core" }
+fid-types = { path = "../fid-types" }
+# Version order and ranges; already in the lock (fid-platform, fid-outreach).
+semver = "1.0.28"
+
+[lints]
+workspace = true

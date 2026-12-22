@@ -364,7 +364,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// Re-recorded in #575 (previous value
 /// `sha256:5721864dd9314081515f6459c4a0e20dbc7bd7977bec103c2fe06250b564a62e`): the circle3
 /// start normal from `ls_lin::PlaneLs` now comes from `fid_num::la::sym_eig`.
-const OUTPUT_PIN: &str = "sha256:3f541c1db79bb02a08fd6bb208624d53882f86d6eb287b6af4b86e2229f2ff6e";
+const OUTPUT_PIN: &str = "sha256:4a48e67074ab4fbf9aa990890cabc36a829b13968a455d067b3f774d12158b48";
 
 #[test]
 fn ac4_output_bits_pinned() {

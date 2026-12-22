@@ -1,0 +1,20 @@
+[package]
+name = "fid-install"
+description = "Metrology Maven install manifest and offline bundle formats (PLAT.DEPLOY.OFFLINE.BUNDLE), below the tool layer so that fid doctor, the offline updater and the package builders share them; re-exported by fid-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+fid-canon = { path = "../fid-canon" }
+# The shared per-segment relative-path rule (`RelPath`).
+fid-io-reg = { path = "../fid-io-reg" }
+fid-platform-core = { path = "../fid-platform-core" }
+fid-types = { path = "../fid-types" }
+sha2 = "0.10"
+
+[lints]
+workspace = true

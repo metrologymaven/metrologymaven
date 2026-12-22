@@ -71,7 +71,7 @@ Moves an element by a signed distance along a defined direction: a plane along i
 ## As built (2026-12-12, landed from #607)
 
 - **Direction (REQ-001).** The distance is signed along the stored direction, as amended above. An earlier draft followed the sign of the raw input while storing the normalised direction, so offsetting a plane with normal (0, 0, -1) twice by 5 mm returned it to where it started.
-- The sign rule looks at the first non-zero component. A direction almost perpendicular to X (or with noise as its X component) can therefore be stored either way round, and the offset follows the stored direction. Callers that need a fixed side should read the stored direction first.
+- The sign rule (D-098) keeps directions along the axes and at 30, 45 and 60 degrees between two of them. Others can be stored either way round by noise, and the offset follows the stored direction. Callers that need a fixed side should read the stored direction first.
 - **REQ-003** cannot be reached: `Inputs::bind` refuses a zero or non-finite direction with `InvalidFeature{invalid_direction}` before a variant runs.
 - **Determinism (AC-4).** The harness runs on every fixture row of every variant, and one digest over all the outputs is pinned in `crates/fid-construct/tests/ops_offs.rs`. The same test runs in CI on x86-64, ARM64 and wasm32, so a platform whose output bits differ fails.
 - **AC-1 tolerance.** "Within 1e-12 relative" is tested as 1e-12 times the larger of 1 m and the size of the expected value, so a millimetre feature near the origin is checked to 1e-12 m, not to 1e-12 of its own size.

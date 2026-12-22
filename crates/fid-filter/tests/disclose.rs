@@ -378,8 +378,8 @@ fn ac4_parameter_order_follows_the_encoding() {
 fn opposed_directions_are_named() {
     // Hand-labelled: a plane normal that crosses the sign-rule boundary flips in canonical
     // form; its components' deltas are large, and the record says why.
-    let before = || FittedFeature::Plane { p: [0.0; 3], n: [0.6, 0.0, 0.8] };
-    let after = || FittedFeature::Plane { p: [0.0; 3], n: [0.6, 0.0, -0.8] };
+    let before = || FittedFeature::Plane { p: [0.0; 3], n: [-0.8, 0.0, 0.6] };
+    let after = || FittedFeature::Plane { p: [0.0; 3], n: [0.96, 0.0, -0.28] };
     let d = ImpactDisclosure::new((before(), stats(10)), (after(), stats(9))).unwrap();
     assert_eq!(d.opposed_directions(), &["n"]);
     let f = fixture();

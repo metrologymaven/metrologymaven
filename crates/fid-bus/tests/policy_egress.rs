@@ -1639,3 +1639,14 @@ fn m13c_ergonomics_send_sync_destinations_source_owned_transports_and_dry_run() 
     assert_err(sender.dry_run(*cleared, &w.destinations, &ctx), Code::Validation, "bad_artifact");
     assert_eq!(r.count(), 0);
 }
+
+/// If the machine settings are not used, a send is refused with the reason (D-101).
+#[test]
+fn refused_machine_settings_are_the_reason_of_a_refused_send() {
+    let why = Destinations::from_value(&CValue::Null).unwrap_err();
+    let none = Destinations::refused(&why);
+    assert!(none.is_empty());
+    let e = none.lookup("upload").unwrap_err();
+    assert_eq!(e.reason(), "bad_destination");
+    assert!(e.detail().as_untrusted_str().contains(&why.to_string()), "{e:?}");
+}

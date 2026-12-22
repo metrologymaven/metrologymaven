@@ -645,8 +645,9 @@ fn digest_or_null(d: Option<Digest>) -> CValue {
 
 /// The `fit` object of a datum row. A cylinder's also holds `cross_check` (for a free
 /// direction `{outcome: passed, caps, full_tests, depth}`, the global cross-check and its
-/// work; `null` for a fixed one) and `seed`; a plane's has neither key, so planar documents
-/// are unchanged.
+/// work; `null` for a fixed one), `gap` (metres: how much smaller another envelope could be),
+/// `optimum` (the same in words) and `seed`; a plane's has none of them, so planar documents are
+/// unchanged.
 fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
     let mut v = obj([
         ("candidates", CValue::Num(f64::from(e.candidates))),
@@ -672,6 +673,9 @@ fn evidence(e: &DatumEvidence, cylinder: bool) -> CValue {
             };
             m.insert("cross_check".to_owned(), check);
             // Seeds are small integers (0 today), exact as JSON numbers.
+            m.insert("gap".to_owned(), s(&hex(e.gap)));
+            let words = if e.proven { "proven" } else { "not proven" };
+            m.insert("optimum".to_owned(), s(&format!("{words} to be the smallest one")));
             m.insert("seed".to_owned(), e.seed.map_or(CValue::Null, |x| CValue::Num(x as f64)));
         }
     }

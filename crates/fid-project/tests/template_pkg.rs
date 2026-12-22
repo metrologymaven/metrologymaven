@@ -9,7 +9,7 @@ use fid_project::template_pkg::{
     blob_filename, sort_summaries, truncate_summary_error, validate_rfc3339_utc, ElementDef, GroupDef, LoadLimits,
     MemoryPackageSource, PackageEntry, PackageEntryKind, PackageListing, PackageSource, Template, TemplateError,
     TemplateManifest, TemplateStatus, TemplateSummary, LIST_TEMPLATES, MANIFEST_FILE, MAX_BLOB_BYTES,
-    MAX_MANIFEST_BYTES, MAX_SUMMARY_ERROR_CHARS, UNNAMED_ENTRY_LABEL,
+    MAX_MANIFEST_BYTES, MAX_PACKAGE_BYTES, MAX_SUMMARY_ERROR_CHARS, STREAM_BUF_BYTES, UNNAMED_ENTRY_LABEL,
 };
 use fid_project::{MetaTarget, Tag, Untrusted, Uuid, MAX_GROUP_DEPTH};
 use fid_types::Digest;
@@ -781,6 +781,7 @@ fn load_limits_clamped_enforces_all_ceilings_and_depth_32_boundary() {
         max_manifest_elements: usize::MAX,
         max_package_entries: usize::MAX,
         max_blob_bytes: u64::MAX,
+        max_package_bytes: u64::MAX,
     };
     assert_eq!(huge.clamped(), LoadLimits::default());
     assert_eq!(huge.clamped().max_blob_bytes, MAX_BLOB_BYTES);
@@ -791,6 +792,7 @@ fn load_limits_clamped_enforces_all_ceilings_and_depth_32_boundary() {
         max_manifest_elements: 64,
         max_package_entries: 4,
         max_blob_bytes: 4096,
+        max_package_bytes: 8192,
     };
     assert_eq!(tight.clamped(), tight);
 
@@ -1137,4 +1139,88 @@ fn probe_summary_skips_plain_folders_without_listing_and_load_rechecks_listing_c
     .unwrap_err();
     assert_eq!(err_unnamed.code(), "validation");
     assert!(err_unnamed.is_input_limit(), "expected input_limit validation error, got {err_unnamed}");
+}
+
+/// A package whose blobs are streams of zeros, as long as `sizes` says; counts what is read.
+struct ZeroBlobs {
+    manifest: Vec<u8>,
+    sizes: BTreeMap<String, u64>,
+    read: std::rc::Rc<std::cell::Cell<u64>>,
+}
+
+struct Counted(io::Take<io::Repeat>, std::rc::Rc<std::cell::Cell<u64>>);
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.set(self.1.get() + n as u64);
+        Ok(n)
+    }
+}
+
+impl PackageSource for ZeroBlobs {
+    fn handle(&self) -> &str {
+        "root:in/zeros"
+    }
+    fn list(&self, _limit: usize) -> Result<PackageListing, TemplateError> {
+        let names = self.sizes.keys().cloned().chain([MANIFEST_FILE.to_string()]);
+        let entry = |name| PackageEntry { name: Untrusted::new(name), kind: PackageEntryKind::File };
+        Ok(PackageListing { entries: names.map(entry).collect(), unnamed: 0 })
+    }
+    fn open_file(&self, name: &str) -> Result<Box<dyn Read>, TemplateError> {
+        if name == MANIFEST_FILE {
+            return Ok(Box::new(Cursor::new(self.manifest.clone())));
+        }
+        let size = self.sizes.get(name).ok_or_else(|| TemplateError::NotFound(name.to_string()))?;
+        Ok(Box::new(Counted(io::repeat(0).take(*size), std::rc::Rc::clone(&self.read))))
+    }
+}
+
+fn zero_blobs(sizes: &[u64]) -> ZeroBlobs {
+    let mut blobs: Vec<(Digest, u64)> = sizes
+        .iter()
+        .map(|size| {
+            let mut h = Sha256Hasher::new();
+            h.update(&vec![0; usize::try_from(*size).unwrap()]);
+            (Digest::from_bytes(h.finalize_bytes()), *size)
+        })
+        .collect();
+    blobs.sort();
+    let mut manifest = Template::load(&load_fixture_dir_into_memory("good")).unwrap().manifest;
+    manifest.blobs = blobs.iter().map(|(d, _)| *d).collect();
+    ZeroBlobs {
+        manifest: manifest.to_canonical_bytes().unwrap(),
+        sizes: blobs.iter().map(|(d, size)| (blob_filename(d).to_string(), *size)).collect(),
+        read: std::rc::Rc::default(),
+    }
+}
+
+/// The blobs of a package are bounded together, not only one by one, and the reading stops there.
+#[test]
+fn the_blobs_of_a_package_are_bounded_together() {
+    let source = zero_blobs(&[100_000, 200_000, 300_000]);
+    let upto = |bytes| LoadLimits { max_package_bytes: bytes, ..LoadLimits::default() };
+    assert!(Template::load_with_limits(&source, None, upto(600_000)).is_ok());
+    source.read.set(0);
+    let e = Template::load_with_limits(&source, None, upto(599_999)).unwrap_err();
+    assert!(e.is_input_limit() && e.code() == "validation", "{e}");
+    assert!(source.read.get() <= 600_000);
+    let summary = Template::probe_summary_with_limits(&source, upto(150_000)).unwrap();
+    assert_eq!((summary.status, summary.id.is_some()), (TemplateStatus::Invalid, true));
+    assert!(summary.error.unwrap().as_untrusted_str().contains("byte limit"));
+    assert_eq!(LoadLimits::default().max_package_bytes, MAX_PACKAGE_BYTES);
+}
+
+/// A check that is stopped in the middle of a blob reads no more than one further buffer, and gives
+/// no verdict on the package.
+#[test]
+fn a_check_stops_in_the_middle_of_a_blob() {
+    let source = zero_blobs(&[10_000_000]);
+    let stop_at = 1_000_000;
+    let read = std::rc::Rc::clone(&source.read);
+    let stopped = Template::probe_summary_until(&source, LoadLimits::default(), &|| read.get() >= stop_at);
+    assert_eq!(stopped, Err(TemplateError::Cancelled));
+    assert!(source.read.get() < stop_at + STREAM_BUF_BYTES as u64, "{}", source.read.get());
+    let whole = Template::probe_summary_until(&source, LoadLimits::default(), &|| false).unwrap().unwrap();
+    assert_eq!(whole.status, TemplateStatus::Valid);
 }

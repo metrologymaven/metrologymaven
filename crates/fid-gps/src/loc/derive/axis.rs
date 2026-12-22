@@ -247,7 +247,7 @@ pub fn associate(call: &DeriveCall<'_>) -> Result<AxialFit, ImplError> {
                 return Err(failed());
             }
             let (p, d) = cylinder_axis(&m.feature)?;
-            let local = m.local_optimum_only || m.certificate.flags().local_optimum_only;
+            let local = m.local_optimum_only || m.certificate.as_ref().is_some_and(|c| c.flags().local_optimum_only);
             let cross_checked = match (m.optimality, m.cross_check) {
                 (MccOptimality::StrictLocal, Some(c)) => m.cross_check_passed && c.outcome == CrossOutcome::Passed,
                 _ => false,

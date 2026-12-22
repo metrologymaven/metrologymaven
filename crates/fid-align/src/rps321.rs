@@ -1,7 +1,7 @@
 //! Classic 3-2-1 alignment command `align.run_321@1` (W2, D0; spec node `ALN.RPS.CLASSIC`,
 //! `REQ-001`..`REQ-007`, `AC-1`..`AC-6`).
 
-use crate::command::{ID_PATTERN, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
+use crate::command::{MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
 use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
@@ -35,7 +35,6 @@ pub const MAX_RPS_ELEMENTS: usize = 4096;
 const MAX_CLI_ARGS: usize = 32;
 pub const MAX_321_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVENT_DEPTH: usize = 12;
-const LIFECYCLE_SINCE: &str = "2026-11-23";
 const REPORT_NS: Uuid =
     Uuid::from_bytes([0x8c, 0x22, 0x55, 0xa3, 0x30, 0x3e, 0x4d, 0x12, 0x9b, 0x55, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]);
 
@@ -339,8 +338,13 @@ fn prepare(
 ) -> Result<Prepared, Run321Error> {
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
     let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
+    let solution = solve(elements, params)?;
+    Ok(Prepared { provenance, parent_ref, solution })
+}
 
-    let solution = match &params.mode {
+/// The solution alone, without a project.
+pub(crate) fn solve(elements: &Rps321Elements, params: &Run321Params) -> Result<Rps321Solution, Run321Error> {
+    Ok(match &params.mode {
         Run321Mode::Elements { primary, secondary, tertiary } => {
             let e1 = elements.get(primary).ok_or_else(|| Run321Error::ElementMissing(primary.clone()))?;
             let e2 = elements.get(secondary).ok_or_else(|| Run321Error::ElementMissing(secondary.clone()))?;
@@ -350,8 +354,7 @@ fn prepare(
         Run321Mode::ThreePoints { points } => {
             solve_321_three_points(*points, params.primary_axis, params.secondary_axis, Rps321Tolerances::default())?
         }
-    };
-    Ok(Prepared { provenance, parent_ref, solution })
+    })
 }
 
 /// Builds the alignment, its edges and its event; stores nothing.
@@ -499,88 +502,16 @@ pub fn invoke_321_cli(
 
 /// Returns the validated [`CommandDef`] for `align.run_321@1`.
 pub fn run_321_command_def() -> Result<CommandDef, DefError> {
-    let text = |s: &str| CValue::Str(s.to_owned());
-    let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
-    let axes = &["+X", "-X", "+Y", "-Y", "+Z", "-Z"];
-    let params_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("mode", obj([("enum", strs(&["elements", "three_points"])), ("type", text("string"))])),
-                ("parent", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-                ("points", obj([("type", text("array"))])),
-                ("primary", obj([("type", text("string"))])),
-                ("primary_axis", obj([("enum", strs(axes)), ("type", text("string"))])),
-                ("secondary", obj([("type", text("string"))])),
-                ("secondary_axis", obj([("enum", strs(axes)), ("type", text("string"))])),
-                ("tertiary", obj([("type", text("string"))])),
-            ]),
-        ),
-        ("required", CValue::Arr(Vec::new())),
-        ("type", text("object")),
-    ]);
-    let result_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("alignment_digest", obj([("type", text("string"))])),
-                ("command", obj([("enum", strs(&[RUN_321])), ("type", text("string"))])),
-                ("id", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-                ("origin_world", obj([("type", text("array"))])),
-                ("primary_axis", obj([("enum", strs(axes)), ("type", text("string"))])),
-                ("report_digest", obj([("type", text("string"))])),
-                ("secondary_axis", obj([("enum", strs(axes)), ("type", text("string"))])),
-                ("transform", obj([("type", text("object"))])),
-            ]),
-        ),
-        (
-            "required",
-            strs(&[
-                "alignment_digest",
-                "command",
-                "id",
-                "origin_world",
-                "primary_axis",
-                "report_digest",
-                "secondary_axis",
-                "transform",
-            ]),
-        ),
-        ("type", text("object")),
-    ]);
-    CommandDef::from_value(obj([
-        ("algorithms", strs(&[RPS321_ALGORITHM_ID])),
-        ("cli_bare", CValue::Bool(false)),
-        (
-            "description",
-            text("Computes a closed-form right-handed classic 3-2-1 alignment from primary/secondary/tertiary elements or three points."),
-        ),
-        ("determinism", text("D0")),
-        ("effects", strs(&[RUN_321])),
-        ("exposure", strs(&["cli", "mcp"])),
-        ("fs_effect", text("none")),
-        ("human_only", CValue::Bool(false)),
-        ("id", text("align.run_321")),
-        ("idempotency", text("none")),
-        ("lifecycle", obj([("since", text(LIFECYCLE_SINCE)), ("state", text("active"))])),
-        ("major", CValue::Num(1.0)),
-        ("mcp_projection", text("exposed")),
-        ("network", text("none")),
-        ("params_schema", params_schema),
-        ("preconditions", CValue::Arr(Vec::new())),
-        ("result_schema", result_schema),
-        ("side_effect", text("W2")),
-        ("title", text("Compute classic 3-2-1 or three-point alignment")),
-        ("undo", text("head_move")),
-        ("web", text("available")),
-    ]))
+    crate::runs::command_def("align.run_321")
 }
 
 // ------------------------------------------------------------------ helpers
 
-fn parse_params_value(v: &CValue, principal: &str, principal_kind: PrincipalKind) -> Result<Run321Params, Run321Error> {
+pub(crate) fn parse_params_value(
+    v: &CValue,
+    principal: &str,
+    principal_kind: PrincipalKind,
+) -> Result<Run321Params, Run321Error> {
     let CValue::Obj(o) = v else { return Err(Run321Error::BadParams("params not object")) };
     for k in o.keys() {
         if !matches!(

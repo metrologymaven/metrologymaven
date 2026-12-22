@@ -113,13 +113,13 @@ fn check_region(region: &[V2]) -> Result<(), FitError> {
     for k in 0..m {
         let (a, b) = edge(region, k)?;
         let (_, c) = edge(region, k + 1)?;
-        if orient2d(a, b, c) <= 0 {
+        if orient2d(a, b, c)? <= 0 {
             return Err(bad);
         }
     }
     let v0 = region[0];
     for w in region[1..].windows(2) {
-        if orient2d(v0, w[0], w[1]) <= 0 {
+        if orient2d(v0, w[0], w[1])? <= 0 {
             return Err(bad);
         }
     }
@@ -169,8 +169,8 @@ pub fn intersect_convex(a: &[V2], b: &[V2]) -> Result<Vec<V2>, FitError> {
         let m = cur.len();
         for (j, &c) in cur.iter().enumerate() {
             let pr = cur[(j + m - 1) % m];
-            let in_c = orient2d(p, q, c) >= 0;
-            let in_p = orient2d(p, q, pr) >= 0;
+            let in_c = orient2d(p, q, c)? >= 0;
+            let in_p = orient2d(p, q, pr)? >= 0;
             if in_c != in_p {
                 let sc = cross(sub(q, p), sub(c, p));
                 let sp = cross(sub(q, p), sub(pr, p));
@@ -210,7 +210,13 @@ pub fn intersect_convex(a: &[V2], b: &[V2]) -> Result<Vec<V2>, FitError> {
         if m < 3 {
             break;
         }
-        let bad = (0..m).find(|&j| orient2d(poly[(j + m - 1) % m], poly[j], poly[(j + 1) % m]) <= 0);
+        let mut bad = None;
+        for j in 0..m {
+            if orient2d(poly[(j + m - 1) % m], poly[j], poly[(j + 1) % m])? <= 0 {
+                bad = Some(j);
+                break;
+            }
+        }
         match bad {
             Some(j) => {
                 poly.remove(j);
@@ -269,7 +275,7 @@ fn inside_closed(region: &[V2], c: V2) -> Result<bool, FitError> {
     }
     for k in 0..region.len() {
         let (a, b) = edge(region, k)?;
-        if orient2d(a, b, c) < 0 {
+        if orient2d(a, b, c)? < 0 {
             return Ok(false);
         }
     }

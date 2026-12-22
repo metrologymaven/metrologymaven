@@ -264,7 +264,7 @@ def foot(c, p, d):
 
 
 def canonical(d):
-    k = next(i for i in range(3) if d[i] != 0)
+    k = next(i for i in (2, 1, 0) if abs(d[i]) >= 0.4375)
     return [-x for x in d] if d[k] < 0 else d
 
 

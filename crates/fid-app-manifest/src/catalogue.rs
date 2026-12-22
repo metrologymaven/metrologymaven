@@ -37,7 +37,7 @@ pub const QUANTITIES_FILE: &str = "quantities.json";
 /// Largest panel, layout or template catalogue, or quantity catalogue, in bytes.
 const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
 /// Largest `apps.toml` (the ECO.APPS.LIST limit).
-const MAX_APPS_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_APPS_BYTES: usize = 64 * 1024;
 /// Largest seed file, and most seed files read from one directory.
 const MAX_SEED_BYTES: usize = 1024 * 1024;
 const MAX_SEED_FILES: usize = 512;
@@ -75,6 +75,12 @@ impl RegistryView {
     /// CORE.REG.VAL's rules and the canonical-form check are left to CORE.REG.MAN, which wrote
     /// the manifest; the quantity catalogue it names is not compared with one in force.
     pub fn from_manifest_bytes(bytes: &[u8]) -> Result<RegistryView, &'static str> {
+        Self::read_definitions(bytes).map(|(view, _)| view)
+    }
+
+    /// The export keeps the per-command commitments from the same validation pass.
+    pub(crate) fn read_definitions(bytes: &[u8]) -> Result<(RegistryView, BTreeMap<CommandId, String>), &'static str> {
+        let mut digests = BTreeMap::new();
         if bytes.len() > fid_registry::MAX_MANIFEST_BYTES {
             return Err("too_large");
         }
@@ -120,11 +126,12 @@ impl RegistryView {
             last = Some(key);
             let name = CommandName::parse(&def.id).map_err(|_| "definition")?;
             let id = CommandId::new(&name, def.major).map_err(|_| "definition")?;
+            digests.insert(id.clone(), stated);
             if commands.insert(id, def.side_effect).is_some() {
                 return Err("duplicate");
             }
         }
-        Ok(RegistryView::from_commands(commands))
+        Ok((RegistryView::from_commands(commands), digests))
     }
 
     /// Every command and its class, sorted by ID.
@@ -155,16 +162,24 @@ impl Catalogues {
     /// Reads the catalogue files of `dir` (see the module docs) and, when given, every `*.md`
     /// seed file directly in `seeds`. `Err` lists every unreadable or invalid file, sorted.
     pub fn from_dir(dir: &Path, seeds: Option<&Path>) -> Result<Catalogues, Vec<Finding>> {
+        let registry = read_bounded(&dir.join(REGISTRY_FILE), fid_registry::MAX_MANIFEST_BYTES)
+            .and_then(|bytes| RegistryView::from_manifest_bytes(&bytes));
+        let apps = read_bounded(&dir.join(APPS_FILE), MAX_APPS_BYTES).and_then(|bytes| read_app_ids(&bytes));
+        Self::with_inputs(dir, seeds, registry, apps)
+    }
+
+    /// Use the same auxiliary catalogues for checking and exporting, even when the
+    /// caller gives the app list and registry manifest different file names.
+    pub(crate) fn with_inputs(
+        dir: &Path,
+        seeds: Option<&Path>,
+        registry: Result<RegistryView, &'static str>,
+        apps: Result<BTreeSet<String>, &'static str>,
+    ) -> Result<Catalogues, Vec<Finding>> {
         let mut f = Vec::new();
         let mut io = |file: &str, why: &'static str| f.push(Finding::new(code::IO, file, why));
-
-        let registry = match read_bounded(&dir.join(REGISTRY_FILE), fid_registry::MAX_MANIFEST_BYTES) {
-            Ok(b) => RegistryView::from_manifest_bytes(&b).map_err(|why| io(REGISTRY_FILE, why)).ok(),
-            Err(why) => {
-                io(REGISTRY_FILE, why);
-                None
-            }
-        };
+        let registry = registry.map_err(|why| io(REGISTRY_FILE, why)).ok();
+        let apps = apps.map_err(|why| io(APPS_FILE, why)).ok();
         let quantities = match read_optional(&dir.join(QUANTITIES_FILE), MAX_LIST_BYTES) {
             Ok(Some(b)) => Catalogue::from_json(&b).map_err(|_| io(QUANTITIES_FILE, "invalid")).ok(),
             Ok(None) => Catalogue::geo_frame().map_err(|_| io(QUANTITIES_FILE, "builtin")).ok(),
@@ -195,13 +210,6 @@ impl Catalogues {
         let panels = list(PANELS_FILE, "fid.panels", "panels");
         let layouts = list(LAYOUTS_FILE, "fid.layouts", "layouts");
         let templates = list(TEMPLATES_FILE, "fid.templates", "templates");
-        let apps = match read_bounded(&dir.join(APPS_FILE), MAX_APPS_BYTES) {
-            Ok(b) => read_app_ids(&b).map_err(|why| io(APPS_FILE, why)).ok(),
-            Err(why) => {
-                io(APPS_FILE, why);
-                None
-            }
-        };
         let seeds = match seeds {
             None => Some(None),
             Some(p) => read_seed_dir(p).map(Some).map_err(|why| io("seeds", why)).ok(),

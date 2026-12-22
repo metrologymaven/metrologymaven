@@ -17,7 +17,7 @@ determinism: D0
 cli: [fid stats compute-summary]
 mcp: [stats_compute_summary]
 journal: [stats.compute_summary@1]
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # RPT.STATS.DESC: Descriptive statistics per characteristic
@@ -46,7 +46,7 @@ Computes the descriptive statistics of each characteristic over a data set: coun
 
 ## Acceptance criteria
 
-- **AC-1** Given fixture `fixtures/rpt/stats/strd_univariate` (the NIST StRD univariate summary-statistics datasets with certified mean and standard deviation), when the kernel function runs on each dataset, then mean and standard deviation match the certified values with relative error at most 1e-13 for the lower-difficulty sets and at most 1e-9 for the higher-difficulty sets [unverified tolerances until measured].
+- **AC-1** Given fixture `fixtures/rpt/stats/summary_cases.json` (project-authored values with exact rational references for the mean and the sample standard deviation), when the kernel function runs on each case, then both match the reference with a relative error of at most 1e-13 for the cases marked `lower` and at most 1e-9 for those marked `average` or `higher`.
 - **AC-2** Given fixture `fixtures/rpt/stats/three_part_run` (one project, three parts, five characteristics, one record excluded as `NOT_DECIDABLE` by DSET), when `fid stats compute-summary --dataset <id> --json` runs, then it returns five summaries with n = 3 except n = 2 for the characteristic with the exclusion, and that summary lists the excluded record and its reason.
 - **AC-3** (insufficient data) Given a data set with one value for characteristic A and none for B, when the command runs, then A has a standard deviation of `INSUFFICIENT_DATA` and B is `INSUFFICIENT_DATA` throughout; no number is emitted for them.
 - **AC-4** (error path) Given fixture `fixtures/rpt/stats/mixed_units` (one characteristic with a length value and an angle value), when the command runs, then it fails with `stats.mixed_units` and writes nothing to the Activity Log beyond the failed call.
@@ -66,7 +66,7 @@ Computes the descriptive statistics of each characteristic over a data set: coun
 
 ## Test fixtures
 
-- `fixtures/rpt/stats/strd_univariate`: NIST Statistical Reference Datasets, univariate summary statistics (US government work, public domain); stored with their certified values.
+- `fixtures/rpt/stats/summary_cases.json`: eight project-authored cases of rising difficulty, written by `fixtures/rpt/stats/make_summary_cases.py` with exact rational arithmetic and independently of `fid-stats`, CC-BY-4.0. The NIST Statistical Reference Datasets are not redistributed (D-038).
 - `fixtures/rpt/stats/three_part_run` and `fixtures/rpt/stats/mixed_units`: synthetic projects built by a test builder with fixed values; authored in-project, CC-BY-4.0.
 
 ## Build prompt
@@ -77,13 +77,15 @@ Computes the descriptive statistics of each characteristic over a data set: coun
 >
 > **Command:** `stats.compute_summary@1(dataset: DataSetId) -> Vec<StatSummary>`, class R1, registered in the command registry with `--json`; CLI `fid stats compute-summary`, MCP `stats_compute_summary`. It reads the `DataSet` (ordered records per characteristic plus exclusions, provided by the `RPT.STATS.DSET` module; use its trait or a test stub) and returns one `StatSummary` per characteristic with algorithm ID `stats.desc.summary@1.0.0`, kernel version, data-set digest, and used and excluded record IDs. Values of one characteristic must share quantity kind and unit, otherwise `stats.mixed_units`.
 >
-> **Acceptance tests:** AC-1 to AC-6 above, with fixtures `fixtures/rpt/stats/strd_univariate` (NIST StRD), `three_part_run` and `mixed_units`; include a cross-target digest test (x86-64, ARM64, wasm32).
+> **Acceptance tests:** AC-1 to AC-6 above, with fixtures `fixtures/rpt/stats/summary_cases.json` (exact references, made by `make_summary_cases.py`), `three_part_run` and `mixed_units`; include a cross-target digest test (x86-64, ARM64, wasm32).
 >
 > **Constraints:** CONSTITUTION §8 (no panic, no `unsafe`, no `unwrap`/`expect`); C1 (values of record only from the kernel); never embed standards text; reference datasets are used only in tests, never referenced from kernel source (KNP-1 dataset-constant ban). Spec: `spec/rpt/stats/desc/NODE.md`.
 
 ## Open questions
 
-- The relative-error tolerances in AC-1 are proposals; confirm once `fid-num` reductions are measured.
+- **Not marked built (2026-12-22):** the command `stats.compute_summary@1` has no project handler, so a user cannot run it: `crates/fid-compose/src/sources.rs` lists it in `UNWIRED` (no project data-set reader adapter). The library functions and their tests exist. The criterion that asks for equal digests on ARM64 and wasm32 has been run on x86-64 only.
+- **Extra check with the NIST StRD univariate files.** D-038 does not let the repository redistribute them, so AC-1 does not name them. `nist_strd_univariate_local` in `crates/fid-stats/tests/summary.rs` is ignored by default and reads a local copy.
+- On that local copy all nine datasets met the tolerances of AC-1 on 2026-12-22 (x86-64), except the standard deviation of NumAcc4: rounding its observations to binary64 alone moves it by 5.59e-9, so no kernel can reach 1e-9 there. The test allows 5.6e-9.
 
 ## Children
 

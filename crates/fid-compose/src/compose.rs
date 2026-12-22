@@ -26,6 +26,7 @@
 //! Determinism N (clock, OS randomness, locks); a composition from the same workspace and
 //! project is deterministic in content.
 
+use crate::lifecycle::{LifeParts, Open};
 use crate::reads::Commands;
 use crate::sources::{
     coverage, unwired_list, FreeParts, HandlerSource, NoProject, ProjectParts, Unwired, HANDLER_SOURCES,
@@ -85,6 +86,11 @@ const MAX_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 /// Domain events folded on the active head, including a restored or reopened revision.
 const PROJECT_OPERATIONS: &[&str] = &[
     "ProjectOperation",
+    "decide.adopt_rule@1",
+    "decide.bind_rule@1",
+    "decide.change_rule@1",
+    "decide.set_default_rule@1",
+    "rdl.freeze_release@1",
     "report.add_block@1",
     "report.add_page@1",
     "report.apply_template@1",
@@ -92,6 +98,13 @@ const PROJECT_OPERATIONS: &[&str] = &[
     "report.remove_block@1",
     "report.remove_page@1",
     "report.save_template@1",
+    "unc.adopt_model@1",
+    "unc.bind_instrument_model@1",
+    "unc.bind_model@1",
+    "unc.create_model@1",
+    "unc.declare_uncertainty@1",
+    "unc.derive_instrument_model@1",
+    "unc.import_instrument_model@1",
     "NamedViewSaved",
     "NamedViewRenamed",
     "NamedViewDeleted",
@@ -280,11 +293,13 @@ impl Composition {
             viewport: Arc::default(),
             roots: Arc::default(),
             commands: Arc::new(Commands::new(manifest)),
+            life: LifeParts::default(),
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
         let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
+        let free = FreeParts { life: LifeParts { manifests: Some(manifests), ..LifeParts::default() }, ..free };
         Ok(Composition {
             scan_loader: None,
             geometry_loader: None,
@@ -375,6 +390,11 @@ impl Composition {
         self
     }
 
+    /// Where the user's recent projects are kept.
+    pub(crate) fn set_recent_projects(&mut self, path: PathBuf) {
+        self.free.life.recent = Some(path);
+    }
+
     pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
         self.free.catalog_path = Some(path);
     }
@@ -445,12 +465,12 @@ impl Composition {
         handlers: HandlerSet,
         journal: Arc<dyn RecordJournal>,
         branches: Option<Arc<BranchHook>>,
-        activity: PathBuf,
+        activity: ActivityLog,
     ) -> Result<Bus, BusError> {
         let branch = BranchName::parse(WORKING_BRANCH).map_err(|e| invariant(&format!("working branch: {e:?}")))?;
         // Recording is never switched on by this composition, so the Activity Log writes
         // nothing and its folder is never created.
-        let activity = Arc::new(ActivityLog::new(activity, ActivityLogConfig::default(), self.manifests));
+        let activity = Arc::new(activity);
         let router = match &branches {
             Some(table) => SessionRouter::with_branches(branch, Arc::clone(table) as Arc<dyn BranchState>),
             None => SessionRouter::new(branch),
@@ -475,7 +495,8 @@ impl Composition {
     /// The bus of a process with no project open (REQ-005, REQ-006): free handlers and
     /// no-project stubs, a Record Journal that refuses every append, no upgrade journal.
     pub fn no_project_bus(&self) -> Result<Arc<LocalBus>, BusError> {
-        let activity = std::env::temp_dir().join("fid-no-project-activity");
+        // Never a folder of its own: one in the shared temporary folder can be made first by another user.
+        let activity = ActivityLog::nowhere(self.manifests);
         let bus = self.bus(self.free_handlers()?, Arc::new(NoProjectJournal), None, activity)?;
         Ok(Arc::new(LocalBus::new(bus, Arc::new(NoProjectParts), None)))
     }
@@ -491,8 +512,13 @@ impl Composition {
         let folded = fold(&scan, head_payloads(&scan, WORKING_BRANCH)?)?;
         let namespace = namespace_of(&scan, folded.identified)?;
         let root = scan.location().root().to_path_buf();
-        let undoable =
-            self.defs.iter().filter(|(_, def)| def.undo == Undo::HeadMove).map(|(id, _)| id.clone()).collect();
+        // No state comes before the entry that made the project, whatever its definition says.
+        let undoable = self
+            .defs
+            .iter()
+            .filter(|(id, def)| def.undo == Undo::HeadMove && id.as_str() != "project.create_project@1")
+            .map(|(id, _)| id.clone())
+            .collect();
         let history = Arc::new(History { store: Arc::clone(&scan), seen: Mutex::new(None), undoable });
         // A project open for reading commits nothing, so nothing is routed by the table. One whose
         // damage the fold above does not meet, as on another branch, still opens that way, so that
@@ -515,6 +541,15 @@ impl Composition {
         let base = Arc::new(base);
         let scan_host = crate::scan::Host::new(namespace, inputs, Arc::clone(&base), Arc::clone(&scan))?;
         let held = folded.held(namespace, Arc::clone(&base))?;
+        let life = LifeParts {
+            open: Some(match &project.inner {
+                Inner::Writable { journal, scan } => {
+                    Open::Writable { journal: Arc::clone(journal), store: Arc::clone(scan) }
+                }
+                Inner::ReadOnly { .. } => Open::ReadOnly,
+            }),
+            ..self.free.life.clone()
+        };
         let (record, upgrades, guard): (Arc<dyn RecordJournal>, Option<UpgradeJournal>, ProjectHold) =
             match project.inner {
                 Inner::Writable { journal, .. } => {
@@ -565,10 +600,12 @@ impl Composition {
             history: Arc::clone(&history) as Arc<dyn HistorySource>,
             entries: Arc::clone(&history) as Arc<dyn fid_inbox::EntrySource>,
             undo: Arc::clone(&history) as Arc<dyn UndoSource>,
-            free: FreeParts { project_root: Some(Arc::new(root.clone())), ..self.free.clone() },
+            free: FreeParts { project_root: Some(Arc::new(root.clone())), life, ..self.free.clone() },
         };
         let handlers = self.project_handlers(&parts)?;
-        let mut bus = self.bus(handlers, record, table, root.join("tmp").join("activity"))?;
+        let activity =
+            ActivityLog::new(root.join("tmp").join("activity"), ActivityLogConfig::default(), self.manifests);
+        let mut bus = self.bus(handlers, record, table, activity)?;
         bus.register_hook(Arc::new(StateHook {
             state: Arc::clone(&state),
             displays: self.free.displays.clone(),
@@ -1307,7 +1344,7 @@ impl crate::sources::RevisionSource for ProjectState {
         let history = fold(&past.store, payloads_of(&past.store, &path)?)?;
         let held = history.held(past.namespace, Arc::clone(&past.base))?;
         let geometry = Arc::clone(&held.geometry);
-        let view = Box::new(ProjectView { held, head: Digest(head.to_bytes()) });
+        let view = Box::new(ProjectView::new(held, Digest(head.to_bytes())));
         Ok(crate::sources::Revision { view, geometry })
     }
 }
@@ -1332,7 +1369,7 @@ impl CallParts for ProjectState {
             ));
         }
         let head = self.current(&mut cell)?;
-        let view = ProjectView { held: cell.held.clone(), head };
+        let view = ProjectView::new(cell.held.clone(), head);
         Ok((Box::new(view), Box::new(NoRoots)))
     }
 }
@@ -1341,6 +1378,14 @@ impl CallParts for ProjectState {
 struct ProjectView {
     held: Held,
     head: Digest,
+    /// The alignments among the operations, looked up when a call names one.
+    alignments: std::sync::OnceLock<BTreeMap<EntityId, CValue>>,
+}
+
+impl ProjectView {
+    fn new(held: Held, head: Digest) -> ProjectView {
+        ProjectView { held, head, alignments: std::sync::OnceLock::new() }
+    }
 }
 
 impl StateView for ProjectView {
@@ -1356,7 +1401,11 @@ impl StateView for ProjectView {
         if let Some((id, (kind, body))) = self.held.values.get_key_value(id) {
             return Some(EntityRef { id, kind, body });
         }
-        self.held.tree.entity(id).or_else(|| self.held.geometry.entity(id))
+        self.held.tree.entity(id).or_else(|| self.held.geometry.entity(id)).or_else(|| {
+            use crate::inspection::align::{entities, KIND};
+            let (id, body) = self.alignments.get_or_init(|| entities(&self.held.operations)).get_key_value(id)?;
+            Some(EntityRef { id, kind: KIND, body })
+        })
     }
 
     fn head(&self) -> Digest {
@@ -1425,7 +1474,7 @@ impl StagedFold for StagedState<'_> {
         }
         // Keep only viewports that survive every layout in this commit.
         // Closing and opening a pane with the same ID creates a new surface.
-        let view = ProjectView { held: self.held.clone(), head: record.hash() };
+        let view = ProjectView::new(self.held.clone(), record.hash());
         let store = crate::views::snapshot(&view, &self.hook.initial)?;
         if let Some(open) = &mut self.surviving {
             open.retain(|id| store.viewports.contains_key(id));
@@ -1706,7 +1755,7 @@ mod tests {
         let replayed = replay(body(&digest)).unwrap();
         // What a handler gets that looks up the digest.
         let there = |held: &Held, digest: &str, value: &CValue| {
-            let view = ProjectView { held: held.clone(), head: GENESIS_PREV };
+            let view = ProjectView::new(held.clone(), GENESIS_PREV);
             let id = EntityId::new(digest).unwrap();
             let found = view.entity(&id).unwrap();
             assert_eq!((found.id, found.kind, found.body), (&id, POINT_SET_VALUE_KIND, value));
@@ -1732,7 +1781,7 @@ mod tests {
         there(&both, &digest, &value);
         there(&both, &second, &other);
         // A fit of them has a value of its own kind (KRN.LSQ.CMD).
-        let view = ProjectView { held: both.clone(), head: GENESIS_PREV };
+        let view = ProjectView::new(both.clone(), GENESIS_PREV);
         let call = [("element", ID), ("id", &ID.replace('1', "3")), ("name", "c")];
         let call = call.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect();
         let mut none = fid_project::ReplaySource::new(Vec::new());
@@ -1742,7 +1791,7 @@ mod tests {
         let fit = fid_bus::handler::EventType::new(&made.event_type).unwrap();
         fitted.apply(&[Event::new(fit, made.body.clone())]).unwrap();
         let (digest_of_fit, stored) = fid_fit_cmd::value_of(&made.body).unwrap();
-        let view = ProjectView { held: fitted, head: GENESIS_PREV };
+        let view = ProjectView::new(fitted, GENESIS_PREV);
         let id = EntityId::new(digest_of_fit.as_str()).unwrap();
         let found = view.entity(&id).unwrap();
         assert_eq!((found.kind, found.body), (FEATURE_VALUE_KIND, stored));

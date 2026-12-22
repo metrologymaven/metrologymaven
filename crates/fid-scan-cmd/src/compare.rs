@@ -19,7 +19,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             ("actual", "id"),
             ("nominal", "id"),
-            ("alignment", "id"),
+            ("alignment?", "alignment|active"),
             ("method", "normal|shortest"),
             ("max_distance", "number"),
             ("max_angle", "number"),
@@ -33,7 +33,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             ("actual", "id"),
             ("reference", "id"),
-            ("alignment?", "id"),
+            ("alignment?", "alignment|none"),
             ("method", "normal|shortest"),
             ("max_distance", "number"),
             ("max_angle?", "number"),
@@ -222,7 +222,7 @@ pub(super) fn run(p: &Project, id: &str, a: &Args, stream: Option<&mut dyn Point
         selected.is_none_or(|s| s.get(i as usize) == Some(&true))
             && measured.as_ref().is_none_or(|s| s.get(i as usize) == Some(&true))
     };
-    let (alignment, alignment_id, alignment_digest) = if a.has("alignment") {
+    let (alignment, alignment_id, alignment_digest) = if a.has("alignment") && a.string("alignment")? != "none" {
         let key = a.id("alignment")?;
         inputs.push(key);
         let el = p.elements.get(&key).ok_or_else(invalid)?;

@@ -39,6 +39,7 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 - **REQ-KRN.ENV.MIC.CYL-003** If the optimum axis point lies on the trust-region boundary, then the fit shall return `unbounded_envelope` and no envelope.
 - **REQ-KRN.ENV.MIC.CYL-004** When a fixed axis direction is given, the module shall solve the 2D maximum inscribed circle of the projected points (as in `KRN.ENV.MIC.CIRSPH`) and return it as a cylinder along that direction.
 - **REQ-KRN.ENV.MIC.CYL-005** When the command is committed, the system shall journal one `fit.mic_cylinder@1` event with algorithm ID, parameter digest, input digest, seed and output digest; a dry run shall return the R1 result and journal nothing.
+- **REQ-KRN.ENV.MIC.CYL-006** When the caller asks how far the axis can be from another one that is as good, the module shall give upper bounds, over the length of the points and over a given projected zone, of the distance between the reported axis and every axis in the trust region whose empty cylinder has a radius within `gap` of the largest, and of the angle between them; when the fit is not proven it shall give the reason and no number.
 
 ## Acceptance criteria
 
@@ -46,6 +47,7 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 - **AC-2** Given a bore scanned over 90 degrees of circumference, then the fit returns `unbounded_envelope` and journals nothing.
 - **AC-3** Given a fixed axis direction, then the result equals the 2D MIC circle of the projected points within 1e-12 m.
 - **AC-4** Given AC-1 on x86-64, ARM64 and wasm32 with the same seed, then output digests are identical; replay in exact mode is `IDENTICAL`.
+- **AC-5** Given short bores, bores with few or evenly worn contacts, with three contacts nearly on one side, and with a keyway, then no axis that a search independent of the bound finds within `gap` is farther from the reported one than the bound says, in shift, projected shift or tilt.
 
 ## Design
 
@@ -67,6 +69,7 @@ The largest cylinder that fits inside the points: the mating envelope of a bore,
 ## Open questions
 
 - No NMI reference exists for the MIC cylinder [unverified]; evidence is synthetic and open-suite only.
+- **The bound on the axis (REQ-006, as built 2026-12-22).** Module `axis_span`, shared with `KRN.ENV.MCC.CYL`; parameters `axis_bound` and `projected_zone` of the command. On the cases of AC-5 it is up to a quarter above what the search found, most often a few hundredths; when its limits end the search (`resolved: false`) it can be many times too large. It is about the measured points: their errors and the surface between them are not in it. Not available in `fit.reject_outliers`.
 
 ## Children
 

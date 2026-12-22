@@ -12,10 +12,19 @@
 //! - [`subst`]: ISO 15530-3 calibrated-workpiece substitution inputs, procedure profiles
 //!   and condition checks (`UNC.MODEL.SUBST.INPUT`).
 //!
+//! - [`inputs`]: what the inputs of a bound model are for a result, before propagation (D-089).
+//! - [`results`]: what the commands read of a project, given by the host.
+//! - [`uec`]: declared uncertainties (`UNC.UEC.DECL`) and the explanation of an uncertainty
+//!   (`UNC.UEC.EXPL`).
+//!
 //! The kernel types, canonical form, digest and validation of a model are in `fid-kunc`
 //! (`model`); this crate adds storage, contributors, substitution checks, the journal, the
 //! principal and the surfaces.
 
 pub mod contrib;
+pub mod inputs;
+pub mod model_bind;
 pub mod model_store;
+pub mod results;
 pub mod subst;
+pub mod uec;

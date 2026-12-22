@@ -11,7 +11,7 @@
 // `FitError` is large by design (see the note in `fid-fit`'s lib.rs); the helpers return it whole.
 #![allow(clippy::result_large_err)]
 
-use fid_fit::contract::{Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, Weights};
+use fid_fit::contract::{sign_turns, Constraint, Fit, FitError, FitParams, FittedFeature, Method, PointsView, Weights};
 use fid_fit::tan_plane::{
     algorithm_id, command_row, encode, fit_tan_plane, output_digest, Optimality, TanPlane, TanPlaneParams,
     TanPlaneResult,
@@ -205,15 +205,22 @@ fn ac1_free_normal_matches_exact_optimum() {
     }
 }
 
-/// AC-1 (kernel part), constrained L2 with a free normal: not certifiable by the vertex
-/// certificate (Open questions), so it fails closed with a typed error and no value.
+/// AC-1 (kernel part), constrained L2 with a free normal: proven over every outward normal, with
+/// neither a start nor a seed. Its values are compared with an exact reference in `tests/tan_line.rs`.
 #[test]
-fn ac1_free_normal_l2_is_refused() {
-    let c = case("pins-small");
-    assert_eq!(
-        run(&c, TanVariant::ConstrainedL2, false).unwrap_err(),
-        FitError::NotCertifiable { variant: TanVariant::ConstrainedL2 }
-    );
+fn ac1_free_normal_l2_is_proven() {
+    for c in cases() {
+        let r = run(&c, TanVariant::ConstrainedL2, false).unwrap_or_else(|e| panic!("{}: {e:?}", c.name));
+        let low = r.lower_bound.unwrap();
+        assert!(low <= r.objective && r.objective - low <= 1e-9 * r.objective, "{}: {low} {}", c.name, r.objective);
+        assert_eq!((r.optimality, r.seed, r.max_violation), (Optimality::Global, None, 0.0));
+        // Not above that of the plane with the smallest sum.
+        if let Ok(l1) = run(&c, TanVariant::ConstrainedL1, false) {
+            let squares: f64 = l1.residuals.iter().map(|d| d * d).sum();
+            // The strip is so thin that its slope across is known to a millionth of the form only.
+            assert!(low <= squares && r.objective <= squares * (1.0 + 1e-9), "{}: {} {squares}", c.name, r.objective);
+        }
+    }
 }
 
 /// AC-1 and AC-4: with a fixed normal every variant is exact; the plane passes through the
@@ -376,7 +383,10 @@ fn error_cases() -> Vec<FitError> {
     out.push(go(&xyz[..6], &p, &t, Some(SEED)));
     out.push(go(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0], &p, &t, Some(SEED)));
     out.push(go(&[], &q, &t, Some(SEED)));
-    out.push(go(&xyz, &p, &tparams(&c, Some(TanVariant::ConstrainedL2)), Some(SEED)));
+    // A set as thick as it is wide.
+    let corner = |i: u32| [f64::from(i & 1), f64::from(i >> 1 & 1), 0.8 * f64::from(i >> 2)];
+    let thick: Vec<f64> = (0..8).flat_map(corner).collect();
+    out.push(go(&thick, &p, &tparams(&c, Some(TanVariant::ConstrainedL2)), Some(SEED)));
     out
 }
 
@@ -426,14 +436,17 @@ fn point_normals_side() {
 }
 
 /// The `Fit` trait: the contract summary of the same fit. Residuals are signed as the contract
-/// has them (positive on the canonical normal's side): pins-small's outward normal has a
-/// positive first component, so the sign rule keeps it and the residuals are `-depth`;
-/// slant-far's has a negative first component, so the rule flips it and they are `+depth`. The
+/// has them (positive on the canonical normal's side): the sign rule (D-098)
+/// keeps the outward normal of pins-small, so the residuals are `-depth`; it turns that of
+/// slant-far, mirrored in the origin, round, and they are `+depth`. The
 /// gap is the certificate's value bound times the form scale and the scale.
 #[test]
 fn fit_trait_summary() {
     for (name, flipped) in [("pins-small", false), ("slant-far", true)] {
-        let c = case(name);
+        let mut c = case(name);
+        if flipped {
+            c.xyz.iter_mut().chain(c.outward.iter_mut()).for_each(|x| *x = -*x);
+        }
         let pts = PointsView::new(&c.xyz, None).unwrap();
         let f = TanPlane::new(tparams(&c, Some(TanVariant::ConstrainedL1))).unwrap();
         assert_eq!(f.algorithm_id().to_string(), "fit.plane.tan_l1@1.0.0");
@@ -445,8 +458,8 @@ fn fit_trait_summary() {
             FittedFeature::Plane { n, .. } => n,
             _ => panic!("not a plane"),
         };
-        assert_eq!(n[0] < 0.0, flipped, "{name}");
-        assert_eq!(cn[0] * n[0] < 0.0, flipped, "{name}");
+        assert_eq!(sign_turns(&n), flipped, "{name} {n:?}");
+        assert_eq!((0..3).map(|k| cn[k] * n[k]).sum::<f64>() < 0.0, flipped, "{name}");
         let want: Vec<f64> = r.residuals.iter().map(|&d| if flipped { d } else { 0.0 - d }).collect();
         assert_eq!(s.residuals, want, "{name}");
         if flipped {
@@ -473,9 +486,6 @@ fn contacts_do_not_depend_on_side_tol() {
     let pts = PointsView::new(&c.xyz, None).unwrap();
     for v in TanVariant::ALL {
         for fixed in [false, true] {
-            if !fixed && *v == TanVariant::ConstrainedL2 {
-                continue;
-            }
             let base = run(&c, *v, fixed).unwrap();
             let mut params = FitParams::new(Method::Tangential);
             if fixed {

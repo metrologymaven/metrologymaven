@@ -24,16 +24,23 @@
 
 mod cli;
 mod compose;
+mod decisions;
+pub mod doctor;
 mod gdt;
 mod host;
 pub mod inspection;
 mod interop;
+mod lifecycle;
 pub mod presence;
 mod quality;
 mod quality_io;
 mod reads;
+mod refdata;
 pub mod scan;
+mod scan_mesh;
 mod sources;
+pub mod suites;
+pub mod uncertainty;
 mod views;
 
 pub use cli::{workspace_tree, HostConnector};
@@ -42,8 +49,8 @@ pub use compose::{
     NO_KERNEL_MANIFEST, RECORD_STREAM, UNFOLDED_EVENTS, WORKING_BRANCH,
 };
 pub use host::{
-    port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError, HostTransport,
-    InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
+    open_json_input, port_kind_for, presence_provider, process_label, process_os_user, roots_from_settings, HostError,
+    HostTransport, InProcessHost, Platform, ProjectRef, PRESENCE_PROVIDERS,
 };
 pub use interop::TreeSnapshot;
 pub use reads::Commands;

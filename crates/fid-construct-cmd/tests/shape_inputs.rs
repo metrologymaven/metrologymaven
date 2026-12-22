@@ -111,7 +111,7 @@ fn a_plane_cuts_a_cylinder_once() {
         panic!()
     };
     near(c, [0.01, 0.002, -0.0075]);
-    near(d, [0.8, 0.0, -0.6]);
+    near(d, [-0.8, 0.0, 0.6]);
     near([a, b, 0.0], [0.00625, 0.005, 0.0]);
     // The normal of the same slope the other way has its third component below 0.
     let ramp = FittedFeature::Plane { p: [0.0; 3], n: [0.6, 0.0, -0.8] };

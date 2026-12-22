@@ -63,6 +63,7 @@ How characteristic balloons look on drawing sheets and in reports: shape, size r
 ## Open questions
 
 - RPT.BALLOON should follow this style (`uses_artifacts: [UX.REPORT.BALLOON]` on the RPT side).
+- **Not marked built (2026-12-22):** the specification files exist and pass their automatic check, but the design review has no record. `design/review/records/` does not exist, and `tools/design_review_gate.py` needs a `design-review@1` record of a person.
 
 ## Children
 

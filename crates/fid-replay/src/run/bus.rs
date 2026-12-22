@@ -330,6 +330,10 @@ impl ReplayBus for ReplayDispatchTable {
 /// [`crate::run::StoreSpanSource`] do. The replay loop validates logical branch ordering and
 /// `logical_parent` linkage on the returned branch slice, relying on `SpanSource` to
 /// authenticate any skipped inter-branch physical entries.
+///
+/// They must also refuse a span they do not hold completely (first and last physical sequence
+/// number equal to the span's ends): the loop sees one branch only and cannot tell a missing
+/// tail from entries of another branch.
 pub trait SpanSource {
     fn entries(&self, span: &Span) -> Result<Vec<ReplayEntry>, RunError>;
 }
@@ -403,6 +407,7 @@ impl SpanSource for MemSpanSource {
         let mut prev: Option<(u64, fid_canon::Digest)> = None;
         let mut expected_stream: Option<&str> = None;
         let mut other_count: usize = 0;
+        let mut first_seq: Option<u64> = None;
 
         for (&seq, &entry) in by_seq.range(span.from_seq..=span.to_seq) {
             let hdr = &entry.header;
@@ -517,8 +522,10 @@ impl SpanSource for MemSpanSource {
                 }
             }
 
+            first_seq.get_or_insert(seq);
             prev = Some((seq, hdr.hash));
         }
+        span.verify_coverage(first_seq, prev.map(|(seq, _)| seq))?;
 
         Ok(filtered)
     }

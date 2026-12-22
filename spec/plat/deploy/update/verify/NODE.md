@@ -9,6 +9,7 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
+built_in: [fid-update-offline]
 satisfies: [REQ-PLAT.DEPLOY.UPDATE-001, REQ-PLAT.DEPLOY.UPDATE-002, REQ-PLAT.DEPLOY.UPDATE-003, REQ-PLAT.DEPLOY.UPDATE-004]
 covers: []
 depends_on: [TRUST.SIGN.DSSE, PLAT.DEPLOY.OFFLINE.BUNDLE, PLAT.DEPLOY.UPDATE.KEYROT]

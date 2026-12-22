@@ -188,7 +188,7 @@ def rounded(p):
 
 
 def sign_norm(n):
-    k = next(k for k in range(3) if n[k] != 0)
+    k = next(k for k in (2, 1, 0) if abs(n[k]) >= 0.4375)
     return [-x for x in n] if n[k] < 0 else n
 
 

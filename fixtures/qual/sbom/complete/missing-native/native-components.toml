@@ -1,0 +1,7 @@
+[[component]]
+name = "Fixture Sans"
+version = "1.0"
+source = "https://example.org/fixture-sans.ttf"
+license = "OFL-1.1"
+sha256 = "795ea3efa43d0872b63bf0067be97553b46983e4f075097669391e9d15388ecc"
+artefacts = ["app"]
