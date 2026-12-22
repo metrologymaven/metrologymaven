@@ -242,6 +242,26 @@
         },
         "upper_limit": {
           "$ref": "#/$defs/opt_text"
+        },
+        "nominal": {
+          "$ref": "#/$defs/text"
+        },
+        "measured_at": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text",
+            "zone"
+          ],
+          "properties": {
+            "text": {
+              "$ref": "#/$defs/text"
+            },
+            "zone": {
+              "type": "string",
+              "pattern": "^([+-][0-9]{2}:[0-9]{2}|NOT_STATED|NOT_READ)$"
+            }
+          }
         }
       }
     }

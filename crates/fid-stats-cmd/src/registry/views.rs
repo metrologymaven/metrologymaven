@@ -9,7 +9,7 @@ use super::schema::{
 use crate::chart::{HISTOGRAM_ALGORITHM_ID, TREND_ALGORITHM_ID};
 use crate::control::CHART_ALGORITHM;
 use crate::dashboard::MAX_TILES;
-use crate::dataset::{AS_STATED, ROW_ORDER};
+use crate::dataset::{AS_STATED, ORDER_NOTES};
 use fid_canon::{parse, CValue};
 use fid_registry::{CommandDef, DefError, SideEffect};
 
@@ -22,6 +22,8 @@ const CELL_STATUS: &[&str] = &[
     "LIMITS_INVALID",
     "UNITS_DIFFER",
     "VALUES_UNREADABLE",
+    "TIMES_MISSING",
+    "NOMINALS_DIFFER",
     "OUT_OF_RANGE",
     "NOT_APPLICABLE",
     "NOT_REQUESTED",
@@ -220,7 +222,7 @@ fn dashboard_view() -> CValue {
             ("uncertainty", choice(&["NOT_EVALUATED"])),
             ("pieces", value_text()),
             ("values", choice(&[AS_STATED])),
-            ("order", choice(&[ROW_ORDER])),
+            ("order", choice(&ORDER_NOTES)),
             ("estimator", kind("string")),
             ("constants", kind("string")),
         ],
@@ -236,7 +238,7 @@ fn dashboard_view() -> CValue {
                 ("characteristics", array(label())),
                 ("violations", violations(true)),
                 ("not_shown", not_shown),
-                ("order", choice(&[ROW_ORDER])),
+                ("order", choice(&ORDER_NOTES)),
             ],
             &["not_shown", "order"],
         ),
@@ -260,7 +262,7 @@ pub(super) fn definitions() -> Result<Vec<CommandDef>, DefError> {
     use SideEffect::{R0, R1, W2};
     let defs = chart_defs()?;
     let control = record([
-        ("order", nullable(choice(&[ROW_ORDER]))),
+        ("order", nullable(choice(&ORDER_NOTES))),
         ("location", series(&["CONTROL_XBAR", "CONTROL_I"])),
         ("dispersion", series(&["CONTROL_R", "CONTROL_S", "CONTROL_MR"])),
         ("violations", violations(false)),

@@ -110,6 +110,8 @@ pub(crate) fn source_row(fields: &BTreeMap<Field, String>, characteristic: Strin
         status_text,
         lower_limit: get(LowerLimit),
         upper_limit: get(UpperLimit),
+        nominal: get(Nominal),
+        measured_at: get(TimestampText),
         decision_rule: get(DecisionRule),
         ..Default::default()
     }
@@ -134,7 +136,8 @@ pub fn import_command<'a>(input: Input<'a>, table: Table<'a>) -> Result<import::
     };
     let info = ReaderInfo {
         id: ReaderId::new(format).map_err(|_| "invalid_reader")?,
-        version: VersionToken::new("1").map_err(|_| "invalid_reader")?,
+        // 2 keeps the nominal and the time of measurement.
+        version: VersionToken::new("2").map_err(|_| "invalid_reader")?,
     };
     import::ImportCommand::new(
         Reader { format: FormatId::new(format).map_err(|_| "invalid_reader")?, info, input, table },

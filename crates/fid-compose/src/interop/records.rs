@@ -122,7 +122,11 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
                 .with(Field::EvaluationBasis, text(result, "evaluation_basis")?)
                 .with(Field::SourceSoftware, text(record, "source_software")?)
                 .with(Field::SourceVersion, text(record, "source_version")?)
-                .with(Field::TimestampText, text(record, "imported_at")?);
+                .with_recorded_at(text(record, "imported_at")?);
+            // Never the time of the import: whoever reads the file would take it for that of the measurement.
+            if let Some(Obj(at)) = reported.get("measured_at") {
+                row = row.with(Field::TimestampText, text(at, "text")?);
+            }
             if let Some(Str(n)) = result.get("source_occurrence") {
                 row = row.with_source_occurrence(n.parse().map_err(bad)?);
             }
@@ -132,6 +136,7 @@ pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> 
                 (result, "measurand", Field::CharacteristicName),
                 (reported, "lower_limit", Field::LowerLimit),
                 (reported, "upper_limit", Field::UpperLimit),
+                (reported, "nominal", Field::Nominal),
             ] {
                 if let Some(Str(v)) = source.get(key) {
                     row = row.with(field, v);

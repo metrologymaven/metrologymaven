@@ -21,7 +21,8 @@ const MAP: &str = r#"{"schema":"colmap@1","id":"test.results","version":"1.0.0",
 "columns":[{"field":"part_id","header":"part","required":true},{"field":"characteristic_id","header":"char","required":true},
 {"field":"actual","header":"value","required":true},{"field":"unit","header":"unit","required":false},
 {"field":"lower_limit","header":"lower","required":false},{"field":"upper_limit","header":"upper","required":false},
-{"field":"status","header":"status","required":false}]}"#;
+{"field":"status","header":"status","required":false},{"field":"nominal","header":"nominal","required":false},
+{"field":"timestamp_text","header":"time","required":false}]}"#;
 
 /// The 125 readings of the worked example, one part each, with the limits 90 and 111.
 fn worked() -> String {
@@ -368,6 +369,62 @@ fn each_characteristic_keeps_the_order_of_its_rows() {
     let parts = list(flat, &["entries"]).iter().map(|e| text_at(e, &["piece"]).unwrap());
     let parts: Vec<_> = parts.map(|p| p.rsplit(':').next().unwrap().to_owned()).collect();
     assert_eq!(parts, (1..=60).map(|i| format!("P{i}")).collect::<Vec<_>>());
+}
+
+/// Times and nominals come from the file. A chart in the order of time says so, and one that is not, too.
+#[test]
+fn the_times_of_a_file_give_the_order() {
+    let lab = Lab::new("stats-time");
+    let file = |char: &str, time: &dyn Fn(i32) -> String, nominal: &dyn Fn(i32) -> String| {
+        // The rows are in the reverse order of time.
+        let row = |i: i32| format!("P{i};{char};25.{:03};mm;24;26;;{};{}", i, nominal(i), time(i));
+        let rows: Vec<_> = (1..=30).rev().map(row).collect();
+        format!("part;char;value;unit;lower;upper;status;nominal;time\n{}\n", rows.join("\n"))
+    };
+    let clock = |i: i32| format!("01.03.2026 08:{i:02}:00");
+    lab.import("local.csv", &file("Local", &clock, &|_| "25.0".into()));
+    let zoned = |i: i32| format!("2026-03-01T{:02}:{:02}:00+{:02}:00", 8 + i % 2, i, i % 2);
+    lab.import("zoned.csv", &file("Zoned", &zoned, &|_| "25".into()));
+    lab.import("mixed.csv", &file("Mixed", &|i| if i == 5 { zoned(i) } else { clock(i) }, &|_| String::new()));
+    lab.import(
+        "some.csv",
+        &file("Some", &|i| if i == 5 { "3/1/2026 8:05".into() } else { clock(i) }, &|_| "25".into()),
+    );
+    lab.import("two.csv", &file("Two", &clock, &|i| if i == 5 { "25.1".into() } else { "25.00".into() }));
+    let set = |char: &str, order: &str| {
+        let source = obj(&[("runs", s("all"))]);
+        let def = obj(&[("name", s(char)), ("source", source), ("order", s(order)), ("chars", Arr(vec![s(char)]))]);
+        text_at(&lab.ok("stats.save_dataset@1", &[("def", def)]), &["id"]).unwrap()
+    };
+    let chart = |set: &str, char: &str| [("dataset", s(set)), ("char", s(char)), ("chart", s("imr"))];
+    let order = |char: &str, order: &str| {
+        let shown = lab.ok("stats.build_control_chart@1", &chart(&set(char, order), char));
+        let first = text_at(at(&shown, &["location", "points", "0"]), &["piece"]).unwrap();
+        (text_at(&shown, &["order"]).unwrap(), first.rsplit(':').next().unwrap().to_owned())
+    };
+    let time = "in the order of the times that the source states";
+    assert_eq!(order("Zoned", "run-time"), (time.into(), "P1".into()));
+    assert_eq!(order("Local", "run-time"), (format!("{time}; it does not state their time zone"), "P1".into()));
+    let rows = "in the order of the rows, and not of the times that the file states";
+    assert_eq!(order("Local", "part-sequence"), (rows.into(), "P30".into()));
+    let trend = [("dataset", s(&set("Zoned", "run-time"))), ("char", s("Zoned")), ("kind", s("trend"))];
+    let trend = lab.ok("stats.build_chart@1", &trend);
+    assert_eq!(at(&trend, &["points", "0", "x_label"]), &s("2026-03-01T08:01:00Z"));
+    let nominal = |l: &CValue| at(l, &["kind"]) == &s("NOMINAL");
+    assert!(list(&trend, &["ref_lines"]).iter().any(nominal), "{trend:?}");
+
+    let why = lab.refused("stats.compute_capability@1", &[("dataset", s(&set("Mixed", "run-time")))]);
+    assert!(why.contains("stats.times_not_comparable"), "{why}");
+    assert_eq!(at(&capability(&lab, &set("Mixed", "part-sequence"), "Mixed"), &["status"]), &s("OK"));
+    let some = set("Some", "run-time");
+    let row = capability(&lab, &some, "Some");
+    assert_eq!((at(&row, &["ppk"]), number(&row, &["n"])), (&s("TIMES_MISSING"), 29.0));
+    let why = lab.refused("stats.build_control_chart@1", &chart(&some, "Some"));
+    assert!(why.contains("stats.times_missing"), "{why}");
+    let two = set("Two", "part-sequence");
+    assert_eq!(at(&capability(&lab, &two, "Two"), &["ppk"]), &s("NOMINALS_DIFFER"));
+    let why = lab.refused("stats.build_control_chart@1", &chart(&two, "Two"));
+    assert!(why.contains("stats.nominals_differ"), "{why}");
 }
 
 /// Five parts measured five times are five parts, whatever file each value came with.

@@ -23,7 +23,7 @@ pub fn target(directory: &str, rows: &[ResultRow], run: &str) -> Result<String> 
     let part = rows.first().and_then(|r| r.get(Field::PartId)).ok_or("part_required")?;
     let date = rows
         .iter()
-        .filter_map(|r| r.get(Field::TimestampText))
+        .filter_map(|r| r.recorded_at.as_deref().or_else(|| r.get(Field::TimestampText)))
         .filter_map(|s| s.get(..10))
         .filter(|s| s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }))
         .max()

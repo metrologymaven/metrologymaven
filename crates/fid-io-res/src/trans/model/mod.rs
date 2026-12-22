@@ -48,6 +48,9 @@
 //!   (the first row wins). A blank or whitespace-only part is `None` everywhere (key, ID,
 //!   output); non-blank text is never trimmed, so `C1` and `C1 ` keep different IDs but
 //!   the second is dropped as a duplicate.
+//! - **Nominal and time of measurement** are kept as the source wrote them, beside what it says about the
+//!   zone of its clock ([`MeasuredAt`]). A source that states none gets none, and the time of the import never
+//!   stands in for it. Results without them have the same bytes as before there were such fields.
 //! - **Untrusted text.** Everything taken from the source is a [`SourceText`]: no
 //!   `Deref`, no `Display`; [`SourceText::escaped`] is the only view for people, and the
 //!   canonical JSON writer escapes control characters (RFC 8785).
@@ -55,6 +58,7 @@
 mod decimal;
 mod json;
 mod rows;
+mod time;
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -68,6 +72,7 @@ pub use decimal::decimal_places;
 use decimal::Decimal;
 
 pub use rows::{load_rows, MAX_ROWS_FILE_BYTES, ROWS_SCHEMA};
+pub use time::{MeasuredAt, TIME_NOT_READ, ZONE_NOT_STATED};
 
 /// Schema of one transcribed result.
 pub const RESULT_SCHEMA: &str = "transcribed-result@1";
@@ -281,6 +286,10 @@ pub struct SourceRow {
     pub lower_limit: Option<String>,
     /// Upper limit as the source states it (decimal text, the row's unit).
     pub upper_limit: Option<String>,
+    /// Nominal as the source states it (decimal text, the row's unit).
+    pub nominal: Option<String>,
+    /// Time of measurement as the source states it.
+    pub measured_at: Option<String>,
     /// The source also holds this value's measured points.
     pub has_points: bool,
     /// The source also holds this value's fitted features.
@@ -435,6 +444,8 @@ pub struct AsReported {
     pub outcome: Option<SourceText>,
     pub lower_limit: Option<SourceText>,
     pub upper_limit: Option<SourceText>,
+    pub nominal: Option<SourceText>,
+    pub measured_at: Option<SourceText>,
 }
 
 /// One transcribed result: the CONSTITUTION §5 fields with status `transcribed`.
@@ -665,6 +676,8 @@ fn too_long(row: &SourceRow) -> bool {
         &row.outcome,
         &row.lower_limit,
         &row.upper_limit,
+        &row.nominal,
+        &row.measured_at,
     ]
     .iter()
     .any(|f| f.as_ref().is_some_and(|s| s.len() > MAX_TEXT_BYTES))
@@ -804,6 +817,8 @@ pub fn transcribe_with_fields(
                 outcome: text(&row.outcome),
                 lower_limit: text(&row.lower_limit),
                 upper_limit: text(&row.upper_limit),
+                nominal: text(&row.nominal),
+                measured_at: text(&row.measured_at),
             },
         });
     }

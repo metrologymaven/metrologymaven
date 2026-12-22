@@ -10,8 +10,8 @@
 //! file has more than one for a characteristic, the user has to say it in the data set.
 //!
 //! **The order** of the pieces is that of the rows in the files, and of the files as they were
-//! imported. An import hands over no time of measurement, so no result has a run time and every
-//! answer that depends on the order says what it rests on.
+//! imported. A time of measurement that a file states is the run time of its result. No other time ever
+//! takes its place, and every answer that depends on the order says what it rests on.
 //!
 //! **What is left out.** Nothing of a live stage: a value that cannot be used is excluded with its
 //! reason when the data set is read, and only what is no measurement is excluded without the user.
@@ -22,6 +22,7 @@ use fid_canon::CValue;
 use fid_catalog::{EntryStatus, RecordStatus};
 use fid_chart_series::Unit;
 use fid_io_reg::env::import::ImportEvent;
+use fid_io_res::trans::model::MeasuredAt;
 use fid_project::{Tree, Uuid};
 use fid_stats_cmd::dataset::{
     Candidate, CatalogSnapshot, CatalogStatus, Column, Limit, Reading, Snapshot, Source, StatedLimits,
@@ -118,6 +119,8 @@ struct Row {
     outcome: String,
     contradicted: bool,
     limits: StatedLimits,
+    nominal: Option<Limit>,
+    time: Option<MeasuredAt>,
 }
 
 fn limits(body: &CValue) -> StatedLimits {
@@ -146,6 +149,8 @@ fn row(body: &CValue) -> Option<Row> {
         outcome: text(body, &["decision", "outcome"])?.to_owned(),
         contradicted: text(body, &["decision", "reason"]) == Some("pass_outside_limit"),
         limits: limits(body),
+        nominal: text(body, &["as_reported", "nominal"]).and_then(Limit::parse),
+        time: text(body, &["as_reported", "measured_at", "text"]).and_then(MeasuredAt::parse),
     })
 }
 
@@ -159,6 +164,9 @@ impl Row {
         c.stated = true;
         c.contradicted = self.contradicted;
         c.limits = self.limits;
+        c.nominal = self.nominal;
+        c.run_time = self.time.map(|t| t.ms);
+        c.local_time = self.time.is_some_and(|t| t.offset.is_none());
         c.order_key = None;
         c
     }
@@ -332,7 +340,17 @@ impl Project {
                     let (kind, unit) = unit(text(&entry.value, &["value", "unit"]));
                     let (value, unreadable) = finite(text(&entry.value, &["value", "literal"]));
                     let outcome = given("decision_outcome")?.to_owned();
-                    Row { value, unreadable, kind, unit, outcome, contradicted: false, limits: StatedLimits::default() }
+                    Row {
+                        value,
+                        unreadable,
+                        kind,
+                        unit,
+                        outcome,
+                        contradicted: false,
+                        limits: StatedLimits::default(),
+                        nominal: None,
+                        time: None,
+                    }
                 }
             };
             let project = given("project_id")?.to_owned();

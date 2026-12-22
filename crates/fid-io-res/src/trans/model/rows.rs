@@ -33,13 +33,15 @@ const MAX_DEPTH: usize = 4;
 
 const TOP_KEYS: [&str; 3] = ["rows", "schema", "source"];
 const SOURCE_KEYS: [&str; 5] = ["file_sha256", "format", "imported_at", "software", "version"];
-const ROW_KEYS: [&str; 14] = [
+const ROW_KEYS: [&str; 16] = [
     "characteristic",
     "decision_rule",
     "has_features",
     "has_points",
     "lower_limit",
     "measurand",
+    "measured_at",
+    "nominal",
     "outcome",
     "part",
     "status",
@@ -115,6 +117,8 @@ fn row_of(item: &CValue, n: usize) -> Result<SourceRow, TransError> {
         outcome: text(o, "outcome", at)?,
         lower_limit: text(o, "lower_limit", at)?,
         upper_limit: text(o, "upper_limit", at)?,
+        nominal: text(o, "nominal", at)?,
+        measured_at: text(o, "measured_at", at)?,
         has_points: flag(o, "has_points", at)?,
         has_features: flag(o, "has_features", at)?,
     })

@@ -32,6 +32,10 @@ pub enum ControlError {
     UnitsDiffer,
     /// Some values are no finite number, and no user has left them out.
     ValuesUnreadable,
+    /// The values are asked for in the order of their times, and some have none.
+    TimesMissing,
+    /// The values state different nominals.
+    NominalsDiffer,
 }
 
 impl ControlError {
@@ -44,6 +48,8 @@ impl ControlError {
             Self::InvalidMinimum => "stats.invalid_min_subgroups",
             Self::UnitsDiffer => "stats.units_differ",
             Self::ValuesUnreadable => "stats.values_unreadable",
+            Self::TimesMissing => "stats.times_missing",
+            Self::NominalsDiffer => "stats.nominals_differ",
         }
     }
 }
@@ -88,6 +94,8 @@ pub(crate) fn complete(column: &Column) -> Result<(), ControlError> {
     match column.limits {
         LimitState::Units => Err(ControlError::UnitsDiffer),
         LimitState::Values => Err(ControlError::ValuesUnreadable),
+        LimitState::Times => Err(ControlError::TimesMissing),
+        LimitState::Nominals => Err(ControlError::NominalsDiffer),
         LimitState::Model | LimitState::Rows(_) | LimitState::Differ | LimitState::Invalid => Ok(()),
     }
 }

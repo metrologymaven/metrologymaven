@@ -52,6 +52,8 @@ impl ChartError {
             Self::Limits("LIMITS_DIFFER") => "stats.limits_differ",
             Self::Limits("UNITS_DIFFER") => "stats.units_differ",
             Self::Limits("VALUES_UNREADABLE") => "stats.values_unreadable",
+            Self::Limits("TIMES_MISSING") => "stats.times_missing",
+            Self::Limits("NOMINALS_DIFFER") => "stats.nominals_differ",
             Self::Limits(_) => "stats.limits_invalid",
         }
     }
@@ -80,6 +82,15 @@ impl fmt::Display for ChartError {
             }
             Self::Limits("VALUES_UNREADABLE") => {
                 write!(f, "{}: some values are no finite number; exclude them, with a reason", self.code())
+            }
+            Self::Limits("TIMES_MISSING") => write!(
+                f,
+                "{}: some values have no time that can be read; exclude them, with a reason, or use the order \
+                 part-sequence",
+                self.code()
+            ),
+            Self::Limits("NOMINALS_DIFFER") => {
+                write!(f, "{}: the values were given with different nominals", self.code())
             }
             Self::Limits(_) => write!(f, "{}: the lower limit is not below the upper one", self.code()),
         }
@@ -182,12 +193,30 @@ fn ref_lines(c: &Column, unit: Unit) -> Vec<RefLine> {
         .collect()
 }
 
+/// A time to read: in UTC with a `Z`, or without one if the source does not state the zone.
+fn clock(ms: i64, local: bool) -> String {
+    let (day, rest) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
+    // Years that begin in March, in eras of 400 years.
+    let z = day + 719_468;
+    let (era, of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+    let year = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let m = (5 * of_year + 2) / 153;
+    let (d, month) = (of_year - (153 * m + 2) / 5 + 1, if m < 10 { m + 3 } else { m - 9 });
+    let year = year + era * 400 + i64::from(month <= 2);
+    let (s, thousandth) = (rest / 1000, rest % 1000);
+    let fraction = if thousandth == 0 { String::new() } else { format!(".{thousandth:03}") };
+    let zone = if local { "" } else { "Z" };
+    format!("{year:04}-{month:02}-{d:02}T{:02}:{:02}:{:02}{fraction}{zone}", s / 3600, s / 60 % 60, s % 60)
+}
+
 fn trend_point(entry: &Reading, index: usize, order: OrderKey) -> Result<Point, ChartError> {
     if !entry.value.is_finite() {
         return Err(StatsError::NonFinite { index }.into());
     }
     let label = match order {
         OrderKey::PartSequence => entry.key.0.to_string(),
+        OrderKey::RunTime if entry.stated => clock(entry.key.0, entry.local_time),
         OrderKey::RunTime => format!("UTC {} ms", entry.key.0),
         OrderKey::Stage => entry.stage_label.as_ref().or(entry.stage.as_ref()).cloned().ok_or_else(|| {
             ChartSeriesError::Invalid { field: format!("points[{index}].x_label"), reason: InvalidReason::Missing }

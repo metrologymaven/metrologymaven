@@ -26,6 +26,8 @@ pub struct ResultRow {
     values: BTreeMap<Field, String>,
     // Series metadata for indexed exports, separate from the CSV column vocabulary.
     pub(crate) source_occurrence: Option<u32>,
+    // When the result came into the project. It is no time of measurement.
+    pub(crate) recorded_at: Option<String>,
     // Raw field strings cannot attest that a GD&T record is signed off.
     gdt: Option<crate::ilabel::Interpretation>,
 }
@@ -33,12 +35,24 @@ pub struct ResultRow {
 impl ResultRow {
     /// A row with no values yet.
     pub fn new(result_id: &str) -> ResultRow {
-        ResultRow { result_id: result_id.to_owned(), values: BTreeMap::new(), gdt: None, source_occurrence: None }
+        ResultRow {
+            result_id: result_id.to_owned(),
+            values: BTreeMap::new(),
+            gdt: None,
+            source_occurrence: None,
+            recorded_at: None,
+        }
     }
 
     /// Attach the original reading number within an imported historical series.
     pub fn with_source_occurrence(mut self, n: u32) -> Self {
         self.source_occurrence = Some(n);
+        self
+    }
+
+    /// When the result came into the project. Only the name of a file goes by it, no column does.
+    pub fn with_recorded_at(mut self, at: &str) -> Self {
+        self.recorded_at = Some(at.to_owned());
         self
     }
 

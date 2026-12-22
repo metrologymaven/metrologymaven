@@ -83,6 +83,25 @@ fn uncertainty(r: &TranscribedResult) -> Result<CValue, TransError> {
 
 pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> {
     let a = &r.as_reported;
+    let mut reported = obj([
+        ("value", t(&a.value)),
+        ("unit", opt(a.unit.as_ref())),
+        ("status", opt(a.status.as_ref())),
+        ("uncertainty", opt(a.uncertainty.as_ref())),
+        ("decision_rule", opt(a.decision_rule.as_ref())),
+        ("outcome", opt(a.outcome.as_ref())),
+        ("lower_limit", opt(a.lower_limit.as_ref())),
+        ("upper_limit", opt(a.upper_limit.as_ref())),
+    ]);
+    if let CValue::Obj(fields) = &mut reported {
+        if let Some(nominal) = &a.nominal {
+            fields.insert("nominal".into(), t(nominal));
+        }
+        if let Some(at) = &a.measured_at {
+            let zone = super::time::zone_text(at.raw());
+            fields.insert("measured_at".into(), obj([("text", t(at)), ("zone", CValue::Str(zone))]));
+        }
+    }
     let result = obj([
         ("schema", s(RESULT_SCHEMA)),
         ("id", s(&r.id.to_string())),
@@ -117,19 +136,7 @@ pub(super) fn result_value(r: &TranscribedResult) -> Result<CValue, TransError> 
         ("algorithm", CValue::Null),
         ("kernel_version", CValue::Null),
         ("input_digests", CValue::Arr(r.input_digests().iter().map(d).collect())),
-        (
-            "as_reported",
-            obj([
-                ("value", t(&a.value)),
-                ("unit", opt(a.unit.as_ref())),
-                ("status", opt(a.status.as_ref())),
-                ("uncertainty", opt(a.uncertainty.as_ref())),
-                ("decision_rule", opt(a.decision_rule.as_ref())),
-                ("outcome", opt(a.outcome.as_ref())),
-                ("lower_limit", opt(a.lower_limit.as_ref())),
-                ("upper_limit", opt(a.upper_limit.as_ref())),
-            ]),
-        ),
+        ("as_reported", reported),
     ]);
     Ok(with_occurrence(result, r.source_occurrence))
 }

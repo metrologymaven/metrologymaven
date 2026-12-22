@@ -323,6 +323,8 @@ pub(super) fn indices() -> CValue {
                 "LIMITS_INVALID",
                 "UNITS_DIFFER",
                 "VALUES_UNREADABLE",
+                "TIMES_MISSING",
+                "NOMINALS_DIFFER",
                 "OUT_OF_RANGE",
                 "NOT_REQUESTED",
                 "NOT_APPLICABLE",
@@ -342,7 +344,7 @@ pub(super) fn indices() -> CValue {
     ]);
     let source = record([
         ("values", choice(&[crate::dataset::AS_STATED])),
-        ("order", nullable(choice(&[crate::dataset::ROW_ORDER]))),
+        ("order", nullable(choice(&crate::dataset::ORDER_NOTES))),
         ("without_status", count()),
         ("contradicted", contradicted()),
     ]);
@@ -375,6 +377,8 @@ pub(super) fn indices() -> CValue {
                 "LIMITS_INVALID",
                 "UNITS_DIFFER",
                 "VALUES_UNREADABLE",
+                "TIMES_MISSING",
+                "NOMINALS_DIFFER",
                 "OUT_OF_RANGE",
             ]),
         ),

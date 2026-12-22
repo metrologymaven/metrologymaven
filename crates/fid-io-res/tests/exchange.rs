@@ -324,3 +324,32 @@ fn command_roundtrip() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A series keeps the time of each reading and its nominal. Times can come before or after the readings,
+/// for one characteristic or for all, and a reading without one gets none.
+#[test]
+fn a_dfq_keeps_times_and_nominals() {
+    let head = "K0100 2\nK1001 P\nK1900 source_software=V\nK2001/1 A\nK2101/1 1,0\nK2001/2 B\n";
+    let text = format!(
+        "{head}K0004/1/1 01.03.2026/08:00:00\nK0001/1/1 1,01\nK0001/2/1 2\nK0001/1/2 1,02\nK0001/2/2 2\nK0001/1/3 1\n\
+         K0004/0/2 2026-03-01T09:00:00+01:00\n"
+    );
+    let batch = dfq::import(text.as_bytes(), &input()).unwrap();
+    assert!(batch.warnings.is_empty());
+    let reported: Vec<_> = batch.transcription.results().iter().map(|r| r.as_reported().clone()).collect();
+    let times: Vec<_> = reported.iter().map(|r| r.measured_at.as_ref().map(|t| t.escaped())).collect();
+    let (one, all) = (Some("01.03.2026/08:00:00".into()), Some("2026-03-01T09:00:00+01:00".into()));
+    assert_eq!(times, [one, None, all.clone(), all, None]);
+    assert!(reported[0].nominal.as_ref().unwrap().is("1.0") && reported[1].nominal.is_none());
+    let json = String::from_utf8(batch.transcription.results()[2].to_canonical_json().unwrap()).unwrap();
+    assert!(json.contains(r#""measured_at":{"text":"2026-03-01T09:00:00+01:00","zone":"+01:00"}"#), "{json}");
+    // What the source does not state is not there, so older results keep their bytes.
+    let json = String::from_utf8(batch.transcription.results()[1].to_canonical_json().unwrap()).unwrap();
+    assert!(!json.contains("measured_at") && !json.contains("nominal"), "{json}");
+    for bad in ["K0004/3/1 x", "K0004/1 x", "K0004/1/1 x\nK0004/1/1 y", "K0004/1/1  "] {
+        assert_eq!(
+            dfq::import(format!("{head}{bad}\nK0001/1/1 1\n").as_bytes(), &input()).unwrap_err().code,
+            "malformed"
+        );
+    }
+}

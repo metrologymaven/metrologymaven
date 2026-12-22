@@ -66,6 +66,7 @@ pub struct Reading {
     pub stage_label: Option<String>,
     pub(crate) stage_position: Option<i64>,
     pub(crate) run_time: Option<i64>,
+    pub(crate) local_time: bool,
     pub(crate) part_sequence: Option<i64>,
     pub value: f64,
     pub kind: String,
@@ -73,6 +74,7 @@ pub struct Reading {
     pub outcome: String,
     /// The limits that the source states with this value, in its unit.
     pub limits: StatedLimits,
+    pub nominal: Option<Limit>,
     /// The value is that of a source, and no result of this program.
     pub stated: bool,
     /// The source passes a value that lies beyond the limits it states itself.
@@ -135,6 +137,10 @@ pub enum LimitState {
     Units,
     /// The source states something that is no finite number, and no user has left it out.
     Values,
+    /// The values are asked for in the order of their times, and some have none.
+    Times,
+    /// The used values state different nominals, so they are not of one characteristic.
+    Nominals,
 }
 
 impl LimitState {
@@ -146,6 +152,8 @@ impl LimitState {
             Self::Invalid => Some("LIMITS_INVALID"),
             Self::Units => Some("UNITS_DIFFER"),
             Self::Values => Some("VALUES_UNREADABLE"),
+            Self::Times => Some("TIMES_MISSING"),
+            Self::Nominals => Some("NOMINALS_DIFFER"),
         }
     }
 }
@@ -160,6 +168,7 @@ impl Reading {
             stage_label: None,
             stage_position: None,
             run_time: None,
+            local_time: false,
             part_sequence: None,
             value,
             kind: kind.into(),
@@ -167,6 +176,7 @@ impl Reading {
             // The project adapter supplies the recorded decision. Never infer a pass.
             outcome: "INDETERMINATE".into(),
             limits: StatedLimits::default(),
+            nominal: None,
             stated: false,
             contradicted: false,
         }
@@ -198,6 +208,8 @@ pub struct Candidate {
     pub repeat_of: Option<PieceId>,
     /// The limits that the source states with this value.
     pub limits: StatedLimits,
+    /// The nominal that the source states with this value.
+    pub nominal: Option<Limit>,
     pub voided: bool,
     pub catalog_status: Option<CatalogStatus>,
     pub stage: Option<String>,
@@ -205,6 +217,8 @@ pub struct Candidate {
     pub stage_label: Option<String>,
     pub stage_position: Option<i64>,
     pub run_time: Option<i64>,
+    /// `run_time` is that of a clock whose zone the source does not state.
+    pub local_time: bool,
     pub part_sequence: Option<i64>,
     pub order_key: Option<OrderValue>,
 }
@@ -233,25 +247,41 @@ impl Candidate {
             contradicted: entry.contradicted,
             repeat_of: None,
             limits: entry.limits,
+            nominal: entry.nominal,
             voided: false,
             catalog_status: None,
             stage: entry.stage,
             stage_label: entry.stage_label,
             stage_position: entry.stage_position,
             run_time: entry.run_time,
+            local_time: entry.local_time,
             part_sequence: entry.part_sequence,
             order_key: Some(entry.key),
         }
     }
 
     pub fn key(&self, order: OrderKey) -> Option<OrderValue> {
-        Some(match order {
-            // Without a time, the sequence of the pieces keeps those of one stage in order.
-            OrderKey::Stage => (self.stage_position?, self.run_time.or(self.part_sequence)?),
-            OrderKey::RunTime => (self.run_time?, 0),
-            OrderKey::PartSequence => (self.part_sequence?, 0),
-        })
+        key(order, self.stated, self.stage_position, self.run_time, self.part_sequence)
     }
+}
+
+/// The place of a value in `order`. A source can state a time with some of its values only, and with one
+/// second for several, so its times count only where they are asked for, and then the rows break a tie.
+pub(crate) fn key(
+    order: OrderKey,
+    stated: bool,
+    stage: Option<i64>,
+    time: Option<i64>,
+    row: Option<i64>,
+) -> Option<OrderValue> {
+    Some(match (order, stated) {
+        (OrderKey::Stage, true) => (stage?, row?),
+        // Without a time, the sequence of the pieces keeps those of one stage in order.
+        (OrderKey::Stage, false) => (stage?, time.or(row)?),
+        (OrderKey::RunTime, true) => (time?, row?),
+        (OrderKey::RunTime, false) => (time?, 0),
+        (OrderKey::PartSequence, _) => (row?, 0),
+    })
 }
 
 /// The first applicable reason is the only one recorded. User filtering is
@@ -283,6 +313,8 @@ pub struct Column {
     pub usl: Option<f64>,
     pub limits: LimitState,
     pub entries: Vec<Reading>,
+    /// The entries are in the order of their times.
+    pub by_time: bool,
     /// The place of each reading that a user excluded or that states no usable value: the index of the entry that follows it. A
     /// subgroup keeps its members and no moving range spans the gap (D-097).
     pub gaps: Vec<u32>,
@@ -300,6 +332,7 @@ impl Column {
             usl: None,
             limits: LimitState::Model,
             entries: Vec::new(),
+            by_time: false,
             gaps: Vec::new(),
             excluded: Vec::new(),
         }
@@ -308,6 +341,15 @@ impl Column {
     /// Take the limits from the used values where the model gives none. Limits that differ are no
     /// limits: choosing one pair would judge some of the values by a tolerance they were not made to.
     fn read_limits(&mut self) {
+        if self.limits == LimitState::Model && self.nominal.is_none() {
+            let mut stated = self.entries.iter().filter_map(|e| e.nominal.as_ref());
+            let first = stated.next();
+            if stated.any(|other| Some(other) != first) {
+                self.limits = LimitState::Nominals;
+                return;
+            }
+            self.nominal = first.map(|n| n.value);
+        }
         if self.lsl.is_some() || self.usl.is_some() {
             return;
         }
@@ -385,13 +427,26 @@ pub struct Materialised {
 
 /// What a source guarantees about the order of its values.
 pub const ROW_ORDER: &str = "in the order of the rows; the file states no times";
+/// The source states times, but the order asked for is another one.
+pub const ROW_ORDER_TIMED: &str = "in the order of the rows, and not of the times that the file states";
+pub const TIME_ORDER: &str = "in the order of the times that the source states";
+pub const TIME_ORDER_LOCAL: &str =
+    "in the order of the times that the source states; it does not state their time zone";
+pub(crate) const ORDER_NOTES: [&str; 4] = [ROW_ORDER, ROW_ORDER_TIMED, TIME_ORDER, TIME_ORDER_LOCAL];
 /// What stands behind a value that this program has not measured or evaluated.
 pub const AS_STATED: &str = "values as stated by the source, not checked by this program";
 
 impl Column {
-    /// What the order of the values rests on, if that is less than a time or a sequence number.
+    /// What the order of the values rests on, if a source has given it.
     pub fn order_note(&self) -> Option<&'static str> {
-        self.entries.iter().any(|e| e.stated && e.run_time.is_none()).then_some(ROW_ORDER)
+        let stated = || self.entries.iter().filter(|e| e.stated);
+        stated().next()?;
+        Some(match (self.by_time, stated().any(|e| e.local_time), stated().any(|e| e.run_time.is_some())) {
+            (true, false, _) => TIME_ORDER,
+            (true, true, _) => TIME_ORDER_LOCAL,
+            (false, _, true) => ROW_ORDER_TIMED,
+            (false, _, false) => ROW_ORDER,
+        })
     }
 
     /// The used values that their source passes although they lie beyond its own limits.
@@ -541,6 +596,8 @@ pub enum DataError {
     BadDigest,
     /// Nobody has said whether several values of one characteristic are of one piece.
     RowsUnclear(String),
+    /// Some times are in a known zone and some are not.
+    TimesDiffer(String),
 }
 impl DataError {
     pub fn code(&self) -> &'static str {
@@ -553,6 +610,7 @@ impl DataError {
             Self::InvalidSource(_) | Self::UnknownCharacteristic(_) => "stats.dataset_invalid",
             Self::BadDigest => "stats.dataset_digest_failed",
             Self::RowsUnclear(_) => "stats.rows_unclear",
+            Self::TimesDiffer(_) => "stats.times_not_comparable",
         }
     }
 }
@@ -567,6 +625,12 @@ impl fmt::Display for DataError {
                 f,
                 "{}: a file has several values of characteristic {id} and does not say whether they are of several \
                  pieces or repeats on one; save the data set with \"rows_are\": \"pieces\" or \"repeats\"",
+                self.code()
+            ),
+            Self::TimesDiffer(id) => write!(
+                f,
+                "{}: some values of characteristic {id} state the zone of their time and others do not, so nothing \
+                 says which came first; use the order part-sequence",
                 self.code()
             ),
             Self::UnknownCharacteristic(r) => {
@@ -602,7 +666,11 @@ fn excluded_by_users(def: &DataSetDef) -> BTreeSet<&str> {
 /// A fault of a stated value that a user can take the responsibility for. The others are not about the
 /// value itself, or say that there is none.
 fn is_fault(c: &Candidate, reason: Option<ExclusionReason>) -> bool {
-    c.stated && matches!(reason, Some(ExclusionReason::UnitMismatch | ExclusionReason::NoValue))
+    c.stated
+        && matches!(
+            reason,
+            Some(ExclusionReason::UnitMismatch | ExclusionReason::NoValue | ExclusionReason::MissingOrderKey)
+        )
 }
 
 /// Validate selections once. Large explicit run and stage lists must not make
@@ -722,6 +790,7 @@ impl Snapshot {
             let (kind, unit) = units.get(id).copied().unwrap_or((&meta.kind, &meta.unit));
             let mut column = Column::new(id, kind, unit);
             column.unit_from_rows = meta.unit_from_rows;
+            column.by_time = def.order == OrderKey::RunTime;
             column.lsl = meta.lsl;
             column.usl = meta.usl;
             column.nominal = meta.nominal;
@@ -774,10 +843,16 @@ impl Snapshot {
                     left_out.entry(&candidate.characteristic).or_default().push((key, &candidate.record));
                 }
                 if fault && !user {
-                    if reason == ExclusionReason::UnitMismatch {
-                        column.limits = LimitState::Units;
-                    } else if c.unreadable && column.limits != LimitState::Units {
-                        column.limits = LimitState::Values;
+                    // The first of these faults is named, in this order.
+                    let state = match reason {
+                        ExclusionReason::UnitMismatch => LimitState::Units,
+                        ExclusionReason::MissingOrderKey => LimitState::Times,
+                        _ if c.unreadable => LimitState::Values,
+                        _ => LimitState::Model,
+                    };
+                    let rank = [LimitState::Units, LimitState::Values, LimitState::Times, LimitState::Model];
+                    if let Some(first) = rank.into_iter().find(|s| [state, column.limits].contains(s)) {
+                        column.limits = first;
                     }
                 }
                 column.excluded.push((c.record, reason));
@@ -796,12 +871,14 @@ impl Snapshot {
                 stage_label: c.stage_label,
                 stage_position: c.stage_position,
                 run_time: c.run_time,
+                local_time: c.local_time,
                 part_sequence: c.part_sequence,
                 value,
                 kind: c.kind,
                 unit: c.unit,
                 outcome: c.outcome,
                 limits: c.limits,
+                nominal: c.nominal,
                 stated: c.stated,
                 contradicted: c.contradicted,
             });
@@ -811,6 +888,10 @@ impl Snapshot {
             // Their lexical order is the order of the 16 UUID bytes.
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));
             col.excluded.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            let zoned = |local: bool| col.entries.iter().any(|e| e.run_time.is_some() && e.local_time == local);
+            if col.by_time && zoned(true) && zoned(false) {
+                return Err(DataError::TimesDiffer(col.characteristic.clone()));
+            }
             col.read_limits();
             let mut places = left_out.remove(col.characteristic.as_str()).unwrap_or_default();
             places.sort_unstable();

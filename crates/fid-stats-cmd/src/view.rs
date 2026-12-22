@@ -5,7 +5,7 @@ use crate::chart::{build_chart, series_json, ChartKind};
 use crate::control::{build_control_chart, control_value};
 use crate::dashboard::{Dashboard, Tile, TileParams};
 use crate::dashboard_format::{count, extremum, number, ref_line};
-use crate::dataset::{with_lost, Column, ExclusionReason, Materialised, Snapshot, AS_STATED};
+use crate::dataset::{key, with_lost, Column, ExclusionReason, Materialised, Snapshot, AS_STATED};
 use crate::definition::OrderKey;
 use crate::dispatch::{DispatchError, StatsSession};
 use crate::invoke::{obj, text};
@@ -129,6 +129,8 @@ fn common_status(rows: &[CValue]) -> Option<&'static str> {
         "LIMITS_INVALID",
         "UNITS_DIFFER",
         "VALUES_UNREADABLE",
+        "TIMES_MISSING",
+        "NOMINALS_DIFFER",
         OUT_OF_RANGE,
         "NOT_APPLICABLE",
         "UNDEFINED_ZERO_SPREAD",
@@ -185,15 +187,11 @@ fn select<'a>(data: &'a Materialised, tile: &Tile) -> TileResult<Cow<'a, Materia
     }
     if let Some(order) = reorder {
         for col in &mut chars {
+            col.by_time = order == OrderKey::RunTime;
             for entry in &mut col.entries {
                 let missing = "stats.missing_order_key";
-                entry.key = match order {
-                    OrderKey::RunTime => (entry.run_time.ok_or(missing)?, 0),
-                    OrderKey::PartSequence => (entry.part_sequence.ok_or(missing)?, 0),
-                    OrderKey::Stage => {
-                        (entry.stage_position.ok_or(missing)?, entry.run_time.or(entry.part_sequence).ok_or(missing)?)
-                    }
-                };
+                let (stage, time, row) = (entry.stage_position, entry.run_time, entry.part_sequence);
+                entry.key = key(order, entry.stated, stage, time, row).ok_or(missing)?;
             }
             col.entries.sort_unstable_by(|a, b| a.key.cmp(&b.key).then_with(|| a.record.cmp(&b.record)));
         }

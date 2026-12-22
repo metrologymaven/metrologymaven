@@ -5,6 +5,11 @@ use crate::{
     exchange::{self, Batch, Input},
     trans::model::SourceText,
 };
+/// The time of a reading. It is no field of `aqdef-kset@1`, so its lines also stay raw evidence like those of
+/// every other field that the table does not have.
+const TIME: &str = "K0004";
+/// Longest time text.
+const MAX_TIME: usize = 64;
 pub const COMMAND: &str = "import.results_aqdef@1";
 pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     if bytes.len() > exchange::MAX_INPUT {
@@ -19,6 +24,9 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     let mut rows = vec![];
     let mut warnings = vec![];
     let mut normalized = 0;
+    // By characteristic, 0 for all of them, and occurrence.
+    let mut times = BTreeMap::<(u32, u32), String>::new();
+    let mut places = vec![];
     let mut repetitions = BTreeMap::<u32, u32>::new();
     let data = crate::csv::map::decode_utf8(bytes).map_err(|_| "malformed")?;
     for (line, s) in data.lines().enumerate() {
@@ -39,6 +47,13 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
         }
         let Some(row) = table.fields.get(k) else {
             raw.push(SourceText::new(s));
+            if k == TIME {
+                let (i, n) = i.zip(stage).filter(|(i, _)| count.is_some_and(|n| *i <= n)).ok_or_else(malformed)?;
+                if value.len() > MAX_TIME || value.trim().is_empty() || times.insert((i, n), value.into()).is_some() {
+                    return Err(malformed());
+                }
+                continue;
+            }
             warnings.push(("kfield_unmapped", k.into()));
             continue;
         };
@@ -82,7 +97,9 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
             let mut r = exchange::source_row(fields, id);
             r.value = Some(value);
             r.part = part.clone();
-            r.source_occurrence = Some(stage.unwrap_or(*n));
+            let n = stage.unwrap_or(*n);
+            r.source_occurrence = Some(n);
+            places.push((i, n));
             rows.push(r)
         } else if row.level == "char" {
             fields.insert(f, value);
@@ -90,6 +107,9 @@ pub fn import(bytes: &[u8], input: &Input<'_>) -> Result<Batch> {
     }
     if count.map(|n| n as usize) != Some(fields.len()) || rows.is_empty() {
         return Err(Error::malformed(1, "K0100"));
+    }
+    for (row, (i, n)) in rows.iter_mut().zip(places) {
+        row.measured_at = times.get(&(i, n)).or_else(|| times.get(&(0, n))).cloned();
     }
     let mut batch = input.batch(bytes, "results_aqdef", software.as_deref(), &rows, raw)?;
     batch.normalized = normalized;
