@@ -105,6 +105,19 @@ declared step.units.not_declared contexts=1 override=0 caller=1
 declared step.units.not_declared_1 #14
 == parametric_3d.stp unit=none override=false
 error unit_required entity 14
+== flat_no_unit.stp unit=none override=false
+error unit_required entity 15
+== flat_no_unit.stp unit=mm override=false
+schema ap214
+system 6669642073796e7468657469632067656e657261746f72
+context 14 unit mm factor 3f50624dd2f1a9fc angle radian uncertainty none source declared geometry true
+context 15 unit mm factor 3f50624dd2f1a9fc angle none uncertainty none source caller geometry true
+prov unit mm source caller overridden true
+declared step.contexts 2
+declared step.units.group_1 length=mm factor_m=0.001 source=declared declared=mm angle=radian uncertainty=none geometry=true contexts=1 first=#14
+declared step.units.group_2 length=mm factor_m=0.001 source=caller declared=none angle=none uncertainty=none geometry=true contexts=1 first=#15
+declared step.units.not_declared contexts=1 override=0 caller=1
+declared step.units.not_declared_1 #15
 == ap203_cm_deg.stp unit=none override=false
 schema ap203
 system 6669642073796e7468657469632067656e657261746f72

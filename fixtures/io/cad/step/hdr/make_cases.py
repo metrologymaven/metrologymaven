@@ -156,6 +156,13 @@ FIXTURES["parametric_3d.stp"] = step_file(
     "parametric_3d.stp", "A context called parametric but with three dimensions still needs a unit.",
     one(SCHEMA_214), [POINT, MM, RAD, SR, PARAMETRIC.format(14, 3), shape(20, 14)])
 
+FIXTURES["flat_no_unit.stp"] = step_file(
+    "flat_no_unit.stp", "A 2D context that is not parametric holds lengths and needs a unit.", one(SCHEMA_214), [
+        POINT, MM, RAD, SR, ctx(14, [10, 11, 12]), shape(20, 14),
+        "#15=(GEOMETRIC_REPRESENTATION_CONTEXT(2)REPRESENTATION_CONTEXT('2D SPACE','synthetic'));",
+        "#21=DEFINITIONAL_REPRESENTATION('',(),#15);",
+    ])
+
 FIXTURES["ap203_cm_deg.stp"] = step_file("ap203_cm_deg.stp", "AP203 first edition, centimetre, simple-form SI units.",
                                          "('  config_control_design  ')", [
     POINT,
@@ -337,6 +344,8 @@ CASES = [
     ("parametric_no_unit.stp", None, False),
     ("parametric_no_unit.stp", "mm", False),
     ("parametric_3d.stp", None, False),
+    ("flat_no_unit.stp", None, False),
+    ("flat_no_unit.stp", "mm", False),
     ("ap203_cm_deg.stp", None, False),
     ("ap203_cm_deg.stp", "mm", True),
     ("ap203e2_foot_warn.stp", None, False),
