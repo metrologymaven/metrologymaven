@@ -420,8 +420,8 @@ jobs:
           chmod -R a+rX "$share"
           cd "$share/work"
           packaging/macos/unattended.sh mmsmoke fid-xtask dist/*.tar.gz dist/*.dmg stub/*.tar.gz stub/*.dmg
-          # Everybody with a GitHub account can download what is uploaded here. The app for macOS has no notices
-          # of the software of others yet, so its disk image stays on this machine.
+          # Everybody with a GitHub account can download what is uploaded here. The app for macOS lacks licence
+          # texts (ci/licence-texts.txt), so its disk image stays on this machine.
           rm dist/*.dmg
           tar -czf "$GITHUB_WORKSPACE/macos-next.tar.gz" -C "$share" work
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -434,7 +434,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         with:
           name: metrologymaven-macos
-          # Without the app: it has no notices of the software of others yet.
+          # Without the app: it lacks licence texts (ci/licence-texts.txt).
           path: |
             dist
             !dist/*.dmg
