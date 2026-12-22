@@ -1,6 +1,7 @@
 //! Acceptance tests of SCAN.MESHOP.DECIM through the commands.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod synth;
+use fid_canon::CValue as V;
 use fid_geo_dist::{MeshProjection, MeshQuery, MeshTarget};
 use fid_geo_index::PrimitiveBvh;
 use fid_geo_types::Mesh;
@@ -60,7 +61,10 @@ fn bounded(depth: usize, bound: f64) {
     let thin = shape(&p, made[0]);
     let reported = num(field(&report, "max_vertex_distance"));
     assert!(reported <= bound);
-    assert!((farthest(&thin, &sphere) - reported).abs() < 1e-12);
+    let [out, back] = [farthest(&thin, &sphere), farthest(&sphere, &thin)];
+    assert!((num(field(&report, "output_vertices_to_input")) - out).abs() < 1e-12);
+    assert!((num(field(&report, "input_vertices_to_output")) - back).abs() < 1e-12);
+    assert!((if out > back { out } else { back } - reported).abs() < 1e-12);
     // The other way round: no input vertex is farther from the thinned surface either.
     assert!(farthest(&sphere, &thin) <= bound + 1e-12);
     assert!(thin.triangle_count() * 5 <= sphere.triangle_count(), "{}", thin.triangle_count());
@@ -239,4 +243,55 @@ fn a_collapse_over_a_filled_hole_stays_synthesized() {
         assert!(over.iter().all(|&i| view.synthesized(i) == Some(true)));
     }
     assert!(matches!(&p.elements[&thin], Element::DerivedMesh(_)));
+}
+
+/// A 20 mm plate of 0.5 mm cells with the height `z`.
+fn plate(z: impl Fn(f64, f64) -> f64) -> Mesh {
+    let n = 40u64;
+    let at = |i: u64| i as f64 * 0.0005;
+    let points: Vec<[f64; 3]> =
+        (0..(n + 1) * (n + 1)).map(|k| (at(k % (n + 1)), at(k / (n + 1)))).map(|(x, y)| [x, y, z(x, y)]).collect();
+    let cell = |k: u64| {
+        let a = k / n * (n + 1) + k % n;
+        [[a, a + 1, a + n + 2], [a, a + n + 2, a + n + 1]]
+    };
+    Mesh::from_points(FRAME, &points, &(0..n * n).flat_map(cell).collect::<Vec<_>>()).unwrap()
+}
+
+/// A target alone may take shape away; the report and every comparison say how much.
+#[test]
+fn what_a_target_takes_away_is_reported() {
+    // One vertex stands 0.5 mm above its cells of 0.5 mm.
+    let bump = |x: f64, y: f64| if (x - 0.01).abs() + (y - 0.01).abs() < 1e-6 { 0.0005 } else { 0. };
+    let wave = |x: f64, y: f64| 0.0005 * (x / 0.001).sin() * (y / 0.0013).cos();
+    for (part, gone) in [(plate(bump), 0.0004), (plate(wave), 0.0003)] {
+        let mut p = with(part.clone());
+        p.elements.insert(id(2), mesh(part.clone()));
+        let (made, report) = cli(&mut p, &format!("mesh thin --mesh {} --target 1", id(1))).unwrap();
+        let thin = shape(&p, made[0]);
+        let [out, back] = [farthest(&thin, &part), farthest(&part, &thin)];
+        let value = |k: &str| num(field(&report, k));
+        assert!((value("output_vertices_to_input") - out).abs() < 1e-12);
+        assert!((value("input_vertices_to_output") - back).abs() < 1e-12);
+        assert_eq!(value("max_vertex_distance"), if out > back { out } else { back });
+        assert!(back > gone, "{out} {back}");
+        // Also after a further step the comparison names what was thinned, and only that.
+        let finer = cli(&mut p, &format!("mesh refine --mesh {} --max-edge 5mm", made[0])).unwrap().0[0];
+        for (actual, thinned) in [(made[0], true), (finer, true), (id(2), false)] {
+            let line = format!(
+                "compare surface-actual --actual {actual} --reference {} --method shortest --max-distance 2mm",
+                id(1)
+            );
+            let report = cli(&mut p, &line).unwrap().1;
+            let V::Obj(members) = &report else { panic!() };
+            let Some(named) = members.get("thinned_inputs") else {
+                assert!(!thinned);
+                continue;
+            };
+            let row = &list(named)[0];
+            assert!(thinned && list(named).len() == 1);
+            assert_eq!(string(field(row, "element")), actual.to_string());
+            assert_eq!(num(field(row, "max_vertex_distance")), if out > back { out } else { back });
+        }
+    }
 }

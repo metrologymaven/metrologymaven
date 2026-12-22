@@ -46,6 +46,9 @@ use std::collections::BinaryHeap;
 /// Most triangles a refinement may make.
 pub const MAX_TRIANGLES: usize = 200_000_000;
 
+/// The member of the recorded parameters of `mesh.thin@1` that holds [`ThinReport::max_distance`].
+pub const THINNED_BY: &str = "max_vertex_distance";
+
 /// Why thinning stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
@@ -69,18 +72,31 @@ pub struct ThinReport {
     pub after: u64,
     pub stop: Stop,
     /// The largest distance of an output vertex from the input surface in metres.
-    pub max_distance: f64,
+    pub output_to_input: f64,
+    /// The largest distance of an input vertex from the output surface in metres: shape that is gone.
+    pub input_to_output: f64,
+}
+impl ThinReport {
+    /// The larger of the two distances.
+    pub fn max_distance(&self) -> f64 {
+        if self.input_to_output > self.output_to_input {
+            self.input_to_output
+        } else {
+            self.output_to_input
+        }
+    }
 }
 
 /// Which mesh a parameter record belongs to.
 enum Params {
-    Thin { target: Option<u64>, deviation: Option<f64>, selection: Option<Digest> },
+    Thin { target: Option<u64>, deviation: Option<f64>, selection: Option<Digest>, distance: f64 },
     Refine { max_edge: f64, selection: Option<Digest> },
 }
 impl OpParams for Params {
     fn write(&self, w: &mut ParamsWriter) -> Result<()> {
         let selection = match self {
-            Params::Thin { target, deviation, selection } => {
+            Params::Thin { target, deviation, selection, distance } => {
+                w.f64(THINNED_BY, *distance)?;
                 if let Some(n) = target {
                     w.u64("target_triangles", *n)?;
                 }
@@ -442,6 +458,7 @@ pub fn thin(
             around[v as usize].push(i as u32);
         }
     }
+    let used: Vec<bool> = around.iter().map(|a| !a.is_empty()).collect();
     let table = edges(mesh);
     let mut fixed = vec![false; points.len()];
     for (e, list) in &table {
@@ -511,8 +528,34 @@ pub fn thin(
         shape.triangles.push((work.triangles[i].map(|v| new[v as usize]), i as u64, work.taint[i]));
     }
     let stop = if work.left <= goal { Stop::Target } else { Stop::NoCollapse };
-    let report = ThinReport { before: count as u64, after: work.left as u64, stop, max_distance };
-    let params = Params::Thin { target, deviation, selection: selection.map(|(_, d)| d) };
+    let made: Vec<Tri> = shape.triangles.iter().map(|t| t.0).collect();
+    let output = fid_geo_types::Mesh::from_points(mesh.frame(), &shape.points, &made).map_err(MeshOpError::Geometry)?;
+    let ids: Vec<u64> = (0..output.triangle_count()).collect();
+    let bvh = PrimitiveBvh::build(&output, &ids, 1).map_err(|e| failed(e.code()))?;
+    let output = MeshTarget::new(&output, &bvh).map_err(|e| failed(e.code()))?;
+    let mut input_to_output = 0.;
+    for v in 0..mesh.vertex_count() {
+        // A vertex without a triangle belongs to no surface.
+        if !used[v as usize] {
+            continue;
+        }
+        let query = MeshQuery { max_distance: None, subset: None };
+        let p = mesh.vertex(v).ok_or(BAD)?;
+        if let MeshProjection::Hit(h) = output.closest(p, &query).map_err(|e| failed(e.code()))? {
+            if h.dist > input_to_output {
+                input_to_output = h.dist;
+            }
+        }
+    }
+    let report = ThinReport {
+        before: count as u64,
+        after: work.left as u64,
+        stop,
+        output_to_input: max_distance,
+        input_to_output,
+    };
+    let distance = report.max_distance();
+    let params = Params::Thin { target, deviation, selection: selection.map(|(_, d)| d), distance };
     Ok((Registered::new(ThinOp(&shape))?.run(&[input], &params)?, report))
 }
 

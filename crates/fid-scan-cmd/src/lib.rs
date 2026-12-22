@@ -321,7 +321,24 @@ impl Project {
             cloud::run(self, spec.id, a, None)
         }
     }
-    fn publish(&mut self, spec: &Spec, params: CValue, pending: Pending) -> Result<CValue> {
+    /// Names the thinned meshes a comparison, section or thickness was read from.
+    fn name_thinned(&self, spec: &Spec, pending: &mut Pending) {
+        let CValue::Obj(report) = &mut pending.report else { return };
+        if !spec.id.starts_with("compare.") {
+            return;
+        }
+        let row = |id: &Uuid| {
+            let distance = CValue::Num(self.thinned_by(*id)?);
+            Some(obj([("element", text(&id.to_string())), ("max_vertex_distance", distance)]))
+        };
+        let rows: Vec<CValue> = pending.inputs.iter().filter_map(row).collect();
+        if !rows.is_empty() {
+            report.insert("thinned_inputs".into(), CValue::Arr(rows));
+        }
+    }
+
+    fn publish(&mut self, spec: &Spec, params: CValue, mut pending: Pending) -> Result<CValue> {
+        self.name_thinned(spec, &mut pending);
         if pending.outputs.is_empty() {
             // A read returns its answer; a write that made nothing says so.
             if spec.reads() {

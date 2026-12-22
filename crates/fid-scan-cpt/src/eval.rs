@@ -35,6 +35,8 @@ pub(crate) struct Item {
 pub(crate) struct Evaluated {
     pub run: RunId,
     pub inputs: Vec<(Uuid, Digest)>,
+    /// Thinned meshes among them and how far thinning moved their surface.
+    pub thinned: Vec<(Uuid, f64)>,
     pub items: Vec<Item>,
 }
 
@@ -89,7 +91,19 @@ impl Evaluated {
             CValue::Obj(row)
         });
         let rows = CValue::Arr(rows.collect());
-        obj([("points", rows), ("run", text(self.run.as_str())), ("unit", text(UNIT))])
+        let thinned = self
+            .thinned
+            .iter()
+            .map(|(id, d)| obj([("element", text(&id.to_string())), ("max_vertex_distance", CValue::Num(*d))]));
+        let mut report = BTreeMap::from([
+            ("points".to_owned(), rows),
+            ("run".to_owned(), text(self.run.as_str())),
+            ("unit".to_owned(), text(UNIT)),
+        ]);
+        if !self.thinned.is_empty() {
+            report.insert("thinned_inputs".into(), CValue::Arr(thinned.collect()));
+        }
+        CValue::Obj(report)
     }
 }
 
@@ -329,5 +343,6 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         item.trial = Some(trial);
         items.push(item);
     }
-    Ok(Evaluated { run, inputs, items })
+    let thinned = inputs.iter().filter_map(|(id, _)| Some((*id, s.project.thinned_by(*id)?))).collect();
+    Ok(Evaluated { run, inputs, thinned, items })
 }
