@@ -1,0 +1,126 @@
+//! The operator's first screen: a released program of the station, then the part's serial (spec
+//! node `VIZ.KIOSK.PROGPICK`).
+//!
+//! The choices are the result of `program.list_operator_programs@1` with the station. The list is
+//! read again when a program is touched ([`select`]), so one that left the released state in the
+//! meantime is not started; the start of the run checks it once more.
+
+use fid_canon::CValue;
+use fid_program::Uuid7;
+use std::fmt;
+
+/// Longest serial, in characters.
+pub const MAX_SERIAL_CHARS: usize = 64;
+/// Longest serial pattern, in bytes.
+pub const MAX_PATTERN_BYTES: usize = 256;
+/// Largest compiled pattern, in bytes.
+const MAX_COMPILED: usize = 1 << 20;
+
+/// One program on the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choice {
+    pub program: Uuid7,
+    pub digest: String,
+    pub version: u32,
+    /// Untrusted text: shown as it is, never as markup.
+    pub title: String,
+    /// Untrusted texts.
+    pub variants: Vec<String>,
+    /// What a serial must look like, if the program says so.
+    pub serial_pattern: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PickError {
+    /// The program is not on the list any more: read the list again.
+    ProgramNotReleased,
+    SerialTooLong,
+    SerialInvalid,
+    /// The program's own pattern is no usable pattern, so no serial can be accepted.
+    BadPattern,
+    /// The result is not one of `program.list_operator_programs@1`.
+    BadList,
+}
+
+impl PickError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            PickError::ProgramNotReleased => "ProgramNotReleased",
+            PickError::SerialTooLong => "SerialTooLong",
+            PickError::SerialInvalid => "SerialInvalid",
+            PickError::BadPattern => "BadPattern",
+            PickError::BadList => "BadList",
+        }
+    }
+}
+
+impl fmt::Display for PickError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+impl std::error::Error for PickError {}
+
+fn text(v: Option<&CValue>) -> Option<&str> {
+    match v {
+        Some(CValue::Str(s)) => Some(s),
+        // Text of the document: {"text", "untrusted"}.
+        Some(CValue::Obj(o)) => match o.get("text") {
+            Some(CValue::Str(s)) => Some(s),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The choices of a list result, in its order. One entry that does not read refuses the list.
+pub fn choices(result: &CValue) -> Result<Vec<Choice>, PickError> {
+    let one = |v: &CValue| {
+        let CValue::Obj(o) = v else { return None };
+        let Some(CValue::Num(version)) = o.get("version") else { return None };
+        let Some(CValue::Arr(variants)) = o.get("variants") else { return None };
+        Some(Choice {
+            program: Uuid7::parse(text(o.get("program_id"))?)?,
+            digest: text(o.get("program_digest"))?.to_owned(),
+            version: *version as u32,
+            title: text(o.get("title"))?.to_owned(),
+            variants: variants.iter().map(|v| text(Some(v)).map(str::to_owned)).collect::<Option<_>>()?,
+            serial_pattern: text(o.get("serial_pattern")).map(str::to_owned),
+        })
+    };
+    let CValue::Obj(o) = result else { return Err(PickError::BadList) };
+    let Some(CValue::Arr(programs)) = o.get("programs") else { return Err(PickError::BadList) };
+    programs.iter().map(one).collect::<Option<_>>().ok_or(PickError::BadList)
+}
+
+/// The touched program as the list read just now has it: still there, and the same version.
+pub fn select<'a>(touched: &Choice, now: &'a [Choice]) -> Result<&'a Choice, PickError> {
+    let same = |c: &&Choice| c.program == touched.program && c.digest == touched.digest;
+    now.iter().find(same).ok_or(PickError::ProgramNotReleased)
+}
+
+/// A serial as typed or scanned, checked: at most [`MAX_SERIAL_CHARS`], no control characters,
+/// and in full what the pattern describes. A scanner's closing line break is dropped.
+pub fn serial(typed: &str, pattern: Option<&str>) -> Result<String, PickError> {
+    let serial = typed.trim_end_matches(['\r', '\n']);
+    if serial.chars().count() > MAX_SERIAL_CHARS {
+        return Err(PickError::SerialTooLong);
+    }
+    if serial.is_empty() || serial.chars().any(char::is_control) {
+        return Err(PickError::SerialInvalid);
+    }
+    if let Some(p) = pattern {
+        if p.len() > MAX_PATTERN_BYTES {
+            return Err(PickError::BadPattern);
+        }
+        let compiled = |p: &str| regex::RegexBuilder::new(p).size_limit(MAX_COMPILED).build();
+        // Anchored here as well: a pattern without anchors must not accept a longer text. It must be
+        // a pattern of its own first, or an odd parenthesis could end the anchored group early.
+        let whole = compiled(p).and_then(|_| compiled(&format!("^(?:{p})$")));
+        if !whole.map_err(|_| PickError::BadPattern)?.is_match(serial) {
+            return Err(PickError::SerialInvalid);
+        }
+    }
+    Ok(serial.to_owned())
+}

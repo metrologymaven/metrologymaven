@@ -1423,6 +1423,7 @@ dependencies = [
  "fid-jobs",
  "fid-journal",
  "fid-journal-cmd",
+ "fid-kiosk",
  "fid-mcp",
  "fid-mig",
  "fid-num",
@@ -2198,6 +2199,17 @@ dependencies = [
  "fid-sign-core",
  "getrandom 0.2.17",
  "zeroize",
+]
+
+[[package]]
+name = "fid-kiosk"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-overlay",
+ "fid-program",
+ "fid-registry",
+ "regex",
 ]
 
 [[package]]

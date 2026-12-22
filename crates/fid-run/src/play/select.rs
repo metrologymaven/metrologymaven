@@ -4,7 +4,8 @@
 //! One entry per program with a released version, the newest one, by title and then by program ID,
 //! in byte order. A program names the stations it is for in its `meta.stations`, a list of texts;
 //! with `station`, only programs that name it are listed. The assignment is thus part of the
-//! released content.
+//! released content. `meta.serial_pattern`, a regular expression, says what a part serial for the
+//! program looks like.
 
 use crate::bus::{invariant, text, RunProject};
 use fid_bus::error::BusError;
@@ -21,10 +22,10 @@ const DEF: &str = r#"{
  "id":"program.list_operator_programs","major":1,"title":"List operator programs",
  "description":"Lists the programs an operator may run: the newest released version of each, with its variants and the parameters it needs. With a station, only programs whose meta.stations names it.",
  "params_schema":{"type":"object","additionalProperties":false,"properties":{"station":{"type":"string","minLength":1,"maxLength":64}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["program_digest","program_id","required_params","title","variants","version"],"properties":{
+ "result_schema":{"type":"object","additionalProperties":false,"required":["programs"],"properties":{"programs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["program_digest","program_id","required_params","serial_pattern","title","variants","version"],"properties":{
   "program_digest":{"type":"string"},"program_id":{"type":"string"},
   "required_params":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["name","quantity_kind","type"],"properties":{"name":{"type":"string"},"quantity_kind":{"type":["string","null"]},"type":{"type":"string"}}}},
-  "title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
+  "serial_pattern":{"type":["string","null"]},"title":{"x-untrusted":true},"variants":{"type":"array","items":{"x-untrusted":true}},"version":{"type":"integer","minimum":1}}}}}},
  "side_effect":"R0","mcp_projection":"exposed","determinism":"D0","idempotency":"natural","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":[],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -41,6 +42,7 @@ struct Entry {
     digest: String,
     variants: Vec<String>,
     required: Vec<ParamDecl>,
+    serial_pattern: Option<String>,
 }
 
 fn s(v: &str) -> CValue {
@@ -68,6 +70,7 @@ impl Entry {
             ("program_digest", s(&self.digest)),
             ("program_id", s(&self.id.to_string())),
             ("required_params", CValue::Arr(self.required.iter().map(param).collect())),
+            ("serial_pattern", self.serial_pattern.as_deref().map_or(CValue::Null, s)),
             ("title", untrusted(&self.title)),
             ("variants", CValue::Arr(self.variants.iter().map(|v| untrusted(v)).collect())),
             ("version", CValue::Num(f64::from(self.version))),
@@ -101,6 +104,7 @@ fn list(project: &dyn RunProject, view: &dyn StateView, station: Option<&str>) -
             version: v.version,
             digest: v.digest.as_str().to_owned(),
             variants: family.variants().iter().map(|v| v.name.clone()).collect(),
+            serial_pattern: text(program.meta.get("serial_pattern")).map(str::to_owned),
             required: family.params().iter().filter(|p| p.required && p.default.is_none()).cloned().collect(),
         });
     }

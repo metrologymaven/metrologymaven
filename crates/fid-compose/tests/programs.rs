@@ -10,6 +10,8 @@ use fid_bus::policy::fs::Roots;
 use fid_bus_api::PortKind;
 use fid_canon::{parse, CValue};
 use fid_compose::{ProjectRef, RunDesk};
+use fid_kiosk::host::{End, Kiosk, Screen, Touch};
+use fid_kiosk::progpick::{choices, select, serial};
 use fid_program::interp::{OperatorInputError, RunEvent};
 use fid_run::play::answer::{field_errors, OperatorStep};
 use fid_run::play::control::RunControl;
@@ -820,4 +822,104 @@ fn an_operator_sees_released_programs_only() {
     let mut t = open(&base, true);
     done(life(&mut t, "register", &draft, &digest));
     assert_eq!(list(&mut t, obj(&[])), all);
+}
+
+// ------------------------------------------------------------------ VIZ.KIOSK
+
+/// A kiosk's host without a window: it draws nothing, notes every screen, and touches only what
+/// the kiosk admits.
+struct Station {
+    kiosk: Arc<Mutex<Kiosk>>,
+    screens: Arc<Mutex<Vec<String>>>,
+    /// What the operator types into the gap, per try.
+    typed: Vec<&'static str>,
+    control: RunControl,
+}
+
+impl Station {
+    fn note(&self) {
+        let name = match self.kiosk.lock().unwrap().screen() {
+            Screen::Step(k) => format!("step {}", &k.step_id.to_string()[34..]),
+            other => format!("{other:?}"),
+        };
+        let mut screens = self.screens.lock().unwrap();
+        if screens.last() != Some(&name) {
+            screens.push(name);
+        }
+    }
+}
+
+impl RunHost for Station {
+    fn event(&mut self, _: &RunEvent, _: Option<Progress>) {
+        self.note();
+    }
+    fn wait(&mut self, _: &str) {}
+    fn operator(&mut self, step: &mut OperatorStep<'_>) -> bool {
+        let (key, descriptor) = (step.key().clone(), step.descriptor().unwrap().clone());
+        self.kiosk.lock().unwrap().asked(&key, &descriptor);
+        self.note();
+        let answer = {
+            let mut kiosk = self.kiosk.lock().unwrap();
+            let form = kiosk.form().unwrap();
+            if !form.fields.is_empty() {
+                let gap = self.typed.remove(0);
+                form.enter("gap", None);
+                gap.chars().for_each(|c| assert!(form.key("gap", c)));
+                form.enter("remark", Some("left"));
+            }
+            let Some(answer) = form.submit() else {
+                assert_eq!(form.fields[0].error, Some("above_max"));
+                return true;
+            };
+            kiosk.admit(&Touch::Answer(key)).unwrap();
+            answer
+        };
+        step.submit(&answer).unwrap();
+        self.kiosk.lock().unwrap().accepted();
+        self.note();
+        true
+    }
+}
+
+impl RunDesk for Station {
+    fn control(&mut self) -> RunControl {
+        self.kiosk.lock().unwrap().started();
+        self.control.clone()
+    }
+}
+
+/// A cycle at a station: choose, answer the steps, next part.
+#[test]
+fn a_program_runs_through_the_kiosk() {
+    let base = temp_dir("programs-kiosk");
+    let dir = new_project(&base);
+    reading(&base, READING, "Reading", r#"["S1"],"serial_pattern":"P[0-9]{3}""#);
+    let (kiosk, screens) = (Arc::new(Mutex::new(Kiosk::new())), Arc::new(Mutex::new(Vec::new())));
+    let desk = Station {
+        kiosk: Arc::clone(&kiosk),
+        screens: Arc::clone(&screens),
+        typed: vec!["22.5", "19.50"],
+        control: RunControl::new(),
+    };
+    let mut h = host(confirming_host(), PortKind::Cli, both_roots(&base)).with_run_desk(Box::new(desk));
+    h.confirm_human().unwrap();
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+
+    let list = done(send(&mut t, "program.list_operator_programs@1", obj(&[("station", s("S1"))])));
+    let shown = choices(&list).unwrap();
+    let chosen = select(&shown[0], &shown).unwrap();
+    assert_eq!(serial("P123", chosen.serial_pattern.as_deref()).unwrap(), "P123");
+    assert!(serial("P12", chosen.serial_pattern.as_deref()).is_err());
+    kiosk.lock().unwrap().admit(&Touch::Start).unwrap();
+    let ran = run_it(&mut t, &chosen.program.to_string());
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    kiosk.lock().unwrap().ended(End::Succeeded, None);
+    // The step stays on the screen after the refused gap, and the program works between the steps.
+    assert_eq!(*screens.lock().unwrap(), ["Working", "step 01", "Working", "step 03", "Working"]);
+    assert!(kiosk.lock().unwrap().next_part());
+    let all = entries(&dir);
+    let answers: Vec<_> = all.iter().filter(|e| e.1 == "program.answer_step").collect();
+    assert_eq!(text_at(&answers[0].2, &["answer", "gap", "value"]).unwrap(), "19.50");
+    assert_eq!(answers.len(), 2);
 }
