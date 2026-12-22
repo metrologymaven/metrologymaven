@@ -205,6 +205,9 @@ fn alignment(a: &Adapter, v: &dyn StateView, args: &V, c: &HandlerCtx, _: bool) 
     let mut ws = a.inputs.alignments.clone();
     let sources = &a.inputs.measurements;
     for entry in history(v, "alignment") {
+        if c.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
         let data = entry?;
         let bytes = to_canonical_bytes(data).map_err(invalid)?;
         if matches!(text(data, "command"), Some(ITERATIVE | VECTOR)) {

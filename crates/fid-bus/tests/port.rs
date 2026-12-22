@@ -354,6 +354,8 @@ fn table() -> Arc<CommandTable> {
 
 /// How many calls of [`Probe`] have begun to wait to be asked.
 static HOLDING: AtomicUsize = AtomicUsize::new(0);
+/// How many calls with the target `acts slowly` have begun.
+static SLOW: AtomicUsize = AtomicUsize::new(0);
 
 /// Writes one `TestWritten` event for a commit class (`TestOther`, which no command declares,
 /// for target `undeclared`), nothing for a read.
@@ -396,6 +398,11 @@ impl Handler for Probe {
                 if s == "is asked to stop" {
                     return Err(HandlerError::Cancelled);
                 }
+            }
+            Some(CValue::Str(s)) if s == "acts slowly" => {
+                SLOW.fetch_add(1, Ordering::SeqCst);
+                ctx.acted_outside();
+                until_cancelled();
             }
             Some(CValue::Str(s)) if s == "acts" => {
                 ctx.acted_outside();
@@ -1038,4 +1045,36 @@ fn ac15_a_command_asks_another_to_stop_without_its_turn() {
         assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
         assert_eq!(store.len(), entries);
     }
+}
+
+/// REQ-017: while a call runs, ports open and end, another port calls, and a person confirms. The entry
+/// of the confirmation waits for its turn, so the call that runs still commits.
+#[test]
+fn ac12_a_running_call_keeps_no_other_port_waiting() {
+    let (store, bus) = project();
+    let host = host(Some(&Scripted::confirms(USER)));
+    let mut a = open(&host, PortKind::Cli, "a", &bus);
+    let mut b = open(&host, PortKind::Cli, "b", &bus);
+    let mut c = open(&host, PortKind::Cli, "c", &bus);
+    let flag = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&flag);
+    let running = std::thread::spawn(move || a.call_cancellable(&write_call("acts slowly"), flag));
+    while SLOW.load(Ordering::SeqCst) == 0 {
+        std::thread::yield_now();
+    }
+    let confirming = std::thread::spawn(move || (c.confirm_human(), c.principal_kind()));
+    let begun = Instant::now();
+    drop(open(&host, PortKind::Cli, "d", &bus));
+    assert!(matches!(b.call(&r0()), ApiReply::Computed { .. }));
+    cancelled(&b.call_cancellable(&w2(), Arc::new(AtomicBool::new(true))));
+    assert_eq!(b.principal_kind(), PrincipalKind::Script);
+    assert!(begun.elapsed() < Duration::from_millis(500));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!running.is_finished() && !confirming.is_finished());
+    stop.store(true, Ordering::SeqCst);
+    let reply = running.join().unwrap();
+    assert!(matches!(reply, ApiReply::Committed { .. }), "{reply:?}");
+    assert_eq!(confirming.join().unwrap(), (Ok(()), PrincipalKind::Human));
+    let kinds: Vec<EntryKind> = store.kinds().into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, [EntryKind::Command, EntryKind::PrincipalUpgrade]);
 }

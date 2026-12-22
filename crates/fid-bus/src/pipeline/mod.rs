@@ -981,6 +981,14 @@ pub(crate) struct TargetOwned {
     pub(crate) _ticket: BranchTicket,
 }
 
+/// What the idempotency key of a call says.
+enum Known {
+    /// Nothing yet: the key to record, if there is one.
+    New(Option<(String, Digest)>),
+    /// The call was committed before.
+    Replay { entry: EntryHash, result: Option<CValue>, events: Vec<Event> },
+}
+
 /// Result of the route guard: proceed to handler/commit under `Target`, or short-circuit with
 /// a verified idempotency replay.
 enum GuardOutcome<'r, 'c> {
@@ -1372,7 +1380,7 @@ impl BusHandle {
     fn commit_common(
         &self,
         reserved: Option<&RecordedSalts>,
-        cancel: Option<&CancelToken>,
+        (cancel, acted): (Option<&CancelToken>, bool),
         route: &RouteTarget,
         branch: &str,
         expected_head: Digest,
@@ -1410,7 +1418,8 @@ impl BusHandle {
                     ));
                 }
                 let fork_now = self.resolve_branch_head(create.fork_from_branch.as_str())?;
-                if fork_now != create.fork_from {
+                // A deed is recorded all the same, on a branch that leaves its source where it was.
+                if fork_now != create.fork_from && !acted {
                     return Err(BusError::Conflict(
                         ConflictReason::HeadMoved,
                         Detail::new(&format!(
@@ -1599,7 +1608,7 @@ impl BusHandle {
         self.commit_common(
             ctx.entry_salts(),
             // The scheduler has ended the job as succeeded: from then on nobody can cancel it.
-            None,
+            (None, ctx.has_acted_outside()),
             route,
             branch,
             head,
@@ -1963,6 +1972,7 @@ impl Bus {
             }
         };
 
+        ctx.stops_call().check("cancel requested before the handler")?;
         // Long-running job hand-off (REQ-004, REQ-005, AC-4, AC-5): only for live (non-dry-run)
         // commands explicitly registered as long-running. Fast path for R0 / sync commands does
         // a single `BTreeSet::is_empty()` check with zero allocations or locks.
@@ -2183,7 +2193,7 @@ impl Bus {
         }
         let hash = self.commit(
             &mut target,
-            (&principal, ctx.entry_salts(), ctx.stops_commit(def.side_effect)),
+            (&principal, ctx.entry_salts(), (ctx.stops_commit(def.side_effect), ctx.has_acted_outside())),
             call.channel,
             draft,
             &mut events,
@@ -2210,14 +2220,17 @@ impl Bus {
         let route_target = self.handle.router.route(principal, call.channel, def, self.handle.journal.as_ref())?;
         let reservation = TentativeReservationGuard::new(self.handle.router.as_ref(), call.channel, &route_target);
         check_agent_branch(principal, &route_target, call.channel, self.handle.branches.as_deref())?;
-        // Nothing is done for a caller who has another state in mind. The guard decides about that call,
-        // which may be the retry of one that was committed.
-        let expected = match inv.expected_head {
-            Some(head) => self.handle.resolve_branch_head(route_target.branch.as_str())? == head,
-            None => true,
-        };
-        if expected && !inv.dry_run && def.side_effect != SideEffect::X1 && !self.long_running.contains(&inv.command) {
-            if let Ok(handler) = self.handle.handlers.get(inv.command.as_str()) {
+        if !inv.dry_run && def.side_effect != SideEffect::X1 && !self.long_running.contains(&inv.command) {
+            // Nothing is done for a call that the guard will refuse, or answer from an earlier one.
+            let new = match self.known(inv, route_target.branch.as_str(), validated.entry_params(), idem_kind)? {
+                Known::New(_) => true,
+                Known::Replay { .. } => false,
+            };
+            let expected = match inv.expected_head {
+                Some(head) => self.base(&route_target, call.channel)?.0 == head,
+                None => true,
+            };
+            if let (true, true, Ok(handler)) = (new, expected, self.handle.handlers.get(inv.command.as_str())) {
                 self.handle.refuse_if_poisoned()?;
                 ctx.cancel().check("cancel requested before the handler")?;
                 handler.ahead(validated.params(), ctx).map_err(HandlerError::into_bus_error)?;
@@ -2253,43 +2266,17 @@ impl Bus {
         check_agent_branch(principal, &route, call.channel, self.handle.branches.as_deref())?;
         let branch = route.branch.as_str().to_string();
 
-        let idempotency = if let Some(key) = inv.idempotency_key.as_deref() {
-            validate_idempotency_key(key)?;
-            let req_args = match idem_kind {
-                IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
-                IdempotencyKind::RunApproved { request, .. } => {
-                    approval_args_digest(&inv.command, entry_params, request)?
-                }
-                IdempotencyKind::File { .. } => filing_args_digest(&inv.command, entry_params)?,
-            };
-            match self.handle.check_idempotency(&branch, key, req_args, idem_kind)? {
-                IdempotencyDecision::Replay { entry, result, events } => {
-                    return Ok(GuardOutcome::Replay { entry, result, events });
-                }
-                IdempotencyDecision::Proceed => Some((key.to_string(), req_args)),
-            }
-        } else {
-            None
-        };
-
-        let current_branch_head = self.handle.journal.branch_head(&branch)?;
-        let (head, create_agent_branch) = match (current_branch_head, &route.create_agent_branch) {
-            (Some(h), _) => (h, None),
-            (None, Some((client, n))) => {
-                let fork_from_branch = match self.handle.router.fork_source(call.channel)? {
-                    Some(b) => b,
-                    None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
-                };
-                let fork_from = self.handle.resolve_branch_head(fork_from_branch.as_str())?;
-                (
-                    fork_from,
-                    Some(PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from }),
-                )
-            }
-            (None, None) => (self.handle.resolve_branch_head(&branch)?, None),
-        };
-        // What a command has done ahead is recorded wherever the branch is now (D-093, 8).
         let acted = ctx.has_acted_outside();
+        let idempotency = match self.known(inv, &branch, entry_params, idem_kind) {
+            Ok(Known::New(key)) => key,
+            Ok(Known::Replay { entry, result, events }) => return Ok(GuardOutcome::Replay { entry, result, events }),
+            // Another command has taken the key since the lookup before `ahead`. The deed is recorded
+            // without it.
+            Err(BusError::IdempotencyMismatch(..)) if acted => None,
+            Err(e) => return Err(e),
+        };
+        let (head, create_agent_branch) = self.base(&route, call.channel)?;
+        // What a command has done ahead is recorded wherever the branch is now (D-093, 8).
         if !acted {
             check_expected_head(&branch, inv.expected_head, head)?;
         }
@@ -2311,6 +2298,62 @@ impl Bus {
             reservation,
             ticket,
         })))
+    }
+
+    /// Looks the idempotency key of the call up, if it has one.
+    fn known(
+        &self,
+        inv: &Invocation,
+        branch: &str,
+        entry_params: &CValue,
+        idem_kind: IdempotencyKind<'_>,
+    ) -> Result<Known, BusError> {
+        let Some(key) = inv.idempotency_key.as_deref() else { return Ok(Known::New(None)) };
+        validate_idempotency_key(key)?;
+        let req_args = match idem_kind {
+            IdempotencyKind::Run => args_digest(&inv.command, entry_params)?,
+            IdempotencyKind::RunApproved { request, .. } => approval_args_digest(&inv.command, entry_params, request)?,
+            IdempotencyKind::File { .. } => filing_args_digest(&inv.command, entry_params)?,
+        };
+        Ok(match self.handle.check_idempotency(branch, key, req_args, idem_kind)? {
+            IdempotencyDecision::Replay { entry, result, events } => Known::Replay { entry, result, events },
+            IdempotencyDecision::Proceed => Known::New(Some((key.to_string(), req_args))),
+        })
+    }
+
+    /// The head that a call on `route` starts from: that of its branch, or where a branch that it has to
+    /// make for an agent leaves its source.
+    fn base(
+        &self,
+        route: &RouteTarget,
+        channel: &dyn Channel,
+    ) -> Result<(Digest, Option<PendingAgentCreate>), BusError> {
+        let branch = route.branch.as_str();
+        match (self.handle.journal.branch_head(branch)?, &route.create_agent_branch) {
+            (Some(head), _) => Ok((head, None)),
+            (None, None) => Ok((self.handle.resolve_branch_head(branch)?, None)),
+            (None, Some((client, n))) => {
+                let fork_from_branch = match self.handle.router.fork_source(channel)? {
+                    Some(b) => b,
+                    None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
+                };
+                let fork_from = self.handle.resolve_branch_head(fork_from_branch.as_str())?;
+                let create = PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from };
+                Ok((fork_from, Some(create)))
+            }
+        }
+    }
+
+    /// Runs `write`, which appends an entry past the pipeline, while no call writes to `branch` and none
+    /// commits.
+    pub(crate) fn alone_on<T>(
+        &self,
+        branch: &BranchName,
+        write: impl FnOnce() -> Result<T, BusError>,
+    ) -> Result<T, BusError> {
+        let _ticket = self.handle.sync.branch_locks.acquire(branch)?;
+        let _lock = self.handle.sync.commit_lock.lock().map_err(|_| invariant("the commit lock is poisoned"))?;
+        write()
     }
 
     /// REQ-003: a pending request instead of the command. A dry run stops after the route
@@ -2381,7 +2424,7 @@ impl Bus {
     fn commit(
         &self,
         target: &mut Target<'_, '_>,
-        (principal, reserved, cancel): (&Principal, Option<&RecordedSalts>, Option<&CancelToken>),
+        (principal, reserved, last): (&Principal, Option<&RecordedSalts>, (Option<&CancelToken>, bool)),
         channel: &dyn Channel,
         draft: EntryDraft,
         events: &mut Vec<Event>,
@@ -2405,7 +2448,7 @@ impl Bus {
         let mut confirm = || reservation.confirm();
         self.handle.commit_common(
             reserved,
-            cancel,
+            last,
             route,
             branch,
             head,
@@ -2513,7 +2556,7 @@ impl JournalAppend for FilingSink<'_, '_, '_> {
             CValue::Obj(BTreeMap::from([("request_id".to_string(), CValue::Str(self.request_id.to_string()))]));
         let hash = self.bus.commit(
             self.target,
-            (self.principal, None, Some(&self.channel.cancel())),
+            (self.principal, None, (Some(&self.channel.cancel()), false)),
             self.channel,
             draft,
             &mut events,

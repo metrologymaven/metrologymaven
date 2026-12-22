@@ -208,6 +208,8 @@ impl Handler for Interactive {
                     session.branches.insert(name.to_owned(), branch);
                 }
                 let result = self.displays.publish(self.namespace, viewport, session, table, p.value(), c)?;
+                // It is on the screen, so a late cancellation does not say otherwise.
+                c.acted_outside();
                 Ok((vec![], Some(result)))
             }
             _ => {

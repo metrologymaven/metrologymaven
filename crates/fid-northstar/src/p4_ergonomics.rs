@@ -747,7 +747,10 @@ impl BusPort for WorkflowBusPort {
         Ok(())
     }
 
-    fn call_cancellable(&mut self, call: &BusCall, _: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
+    fn call_cancellable(&mut self, call: &BusCall, cancel: std::sync::Arc<dyn fid_bus_api::CancelFlag>) -> ApiReply {
+        if cancel.is_cancelled() {
+            return ApiReply::Failed(self.make_err("cancelled", "requested", "cancelled", ApiStage::Handler));
+        }
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         // Unconditional one-shot consumption: reset human_confirmed BEFORE any branch returns
         // (even if the command fails, is rejected, or is non-H2).

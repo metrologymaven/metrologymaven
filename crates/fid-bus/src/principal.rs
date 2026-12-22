@@ -798,6 +798,19 @@ impl Default for SessionTable {
 }
 
 impl SessionTable {
+    /// The table as it is now, for the calls that run. Not a public `Clone`: two tables that open
+    /// sessions would give out the same numbers. A key that is dropped and a grant that is revoked are
+    /// gone in the copy too, because their rows only point to them.
+    pub(crate) fn snapshot(&self) -> SessionTable {
+        SessionTable {
+            id: self.id,
+            table_uuid: self.table_uuid,
+            next: self.next,
+            rows: self.rows.clone(),
+            prune_at: self.prune_at,
+        }
+    }
+
     /// An empty table with a process-unique number and 128-bit random nonce.
     pub fn new() -> Self {
         // Compare-and-swap rather than `fetch_add`, so the counter never wraps and reuses a

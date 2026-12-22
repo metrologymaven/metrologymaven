@@ -18,13 +18,13 @@
 //! or server channel through a port: a `gui` channel derives `human` without an upgrade
 //! (REQ-CORE.BUS.PRIN-005), and none of the four port kinds does.
 //!
-//! **Locks.** The [`SessionTable`] sits behind an `RwLock` in the host. [`SessionHost::open`],
-//! the commit of an upgrade and the end of a session take the write lock;
-//! [`BusPort::principal_kind`], the first upgrade step and [`Bus::execute`] take the read
-//! lock. [`PendingUpgrade::confirm`](crate::principal::PendingUpgrade::confirm), which asks a
-//! person, runs with no table lock held, so other ports of the same host keep calling and new
-//! ports keep opening while a person is asked (AC-5). The host clock is locked only for each
-//! reading, never across the prompt.
+//! **Locks.** The [`SessionTable`] sits behind a mutex in the host that is held only to read or change
+//! it. A call takes the table as it is and holds no lock while it runs, so other ports of the same host
+//! keep calling, opening and ending, also to stop that call (REQ-017). If the table changes meanwhile, a
+//! new one takes its place; a session that ends and a grant that is revoked end in the old one too.
+//! [`PendingUpgrade::confirm`](crate::principal::PendingUpgrade::confirm), which asks a person, runs
+//! with no lock held (AC-5). The entry of an upgrade waits for its turn on its branch as a command does.
+//! The host clock is locked only for each reading, never across the prompt.
 //!
 //! **Upgrade order** (REQ-007 .. REQ-011, REQ-015). [`BusPort::confirm_human`] runs
 //! `prepare_upgrade` first (a `control` or `mcp` port gets `upgrade_refused/channel` whatever
@@ -65,7 +65,7 @@ use fid_types::PrincipalKind;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The detail of the `upgrade_refused/declined` refusal of a host with no presence provider
 /// (REQ-008).
@@ -210,6 +210,14 @@ impl fmt::Debug for LocalBus {
 
 // ------------------------------------------------------------------ the session host
 
+/// The table to change: a copy if a running call still uses this one.
+fn own(table: &mut Arc<SessionTable>) -> Result<&mut SessionTable, BusError> {
+    if Arc::get_mut(table).is_none() {
+        *table = Arc::new(table.snapshot());
+    }
+    Arc::get_mut(table).ok_or_else(|| invariant("a new session table is shared"))
+}
+
 /// The host clock, locked for one reading at a time, so no lock is held while a person is
 /// asked.
 struct HostClock<'a>(&'a Mutex<Box<dyn UpgradeClock + Send>>);
@@ -223,7 +231,7 @@ impl UpgradeClock for HostClock<'_> {
 /// The sessions of one process: the [`SessionTable`], the OS user every port's channel
 /// carries, the presence provider (or none) and the upgrade clock.
 pub struct SessionHost {
-    sessions: RwLock<SessionTable>,
+    sessions: Mutex<Arc<SessionTable>>,
     os_user: OsUser,
     presence: Option<Arc<dyn HumanPresence + Send + Sync>>,
     clock: Mutex<Box<dyn UpgradeClock + Send>>,
@@ -258,7 +266,7 @@ impl SessionHost {
         )
         .map_err(|e| invariant(&e.to_string()))?;
         Ok(SessionHost {
-            sessions: RwLock::new(SessionTable::new()),
+            sessions: Mutex::new(Arc::new(SessionTable::new())),
             os_user,
             presence,
             clock: Mutex::new(clock),
@@ -270,10 +278,7 @@ impl SessionHost {
     /// labelled `label`, whose channel presents this host's OS user (REQ-002). The port starts
     /// as `script` (`cli`, `python`) or `agent` (`control`, `mcp`).
     pub fn open(self: &Arc<Self>, kind: PortKind, label: SessionId, bus: Arc<LocalBus>) -> Result<LocalPort, ApiError> {
-        let key = self
-            .write()
-            .and_then(|mut table| table.open_session(label))
-            .map_err(|e| self.api_error(&e, ApiStage::Session))?;
+        let key = self.change(|table| table.open_session(label)).map_err(|e| self.api_error(&e, ApiStage::Session))?;
         let channel = LocalChannel {
             kind,
             os_user: self.os_user.clone(),
@@ -287,15 +292,20 @@ impl SessionHost {
 
     /// The number of sessions of this host that hold a live upgrade grant.
     pub fn upgraded_sessions(&self) -> usize {
-        self.sessions.read().unwrap_or_else(PoisonError::into_inner).len()
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
-    fn read(&self) -> Result<RwLockReadGuard<'_, SessionTable>, BusError> {
-        self.sessions.read().map_err(|_| invariant("the session table lock is poisoned"))
+    /// The table as it is now. A call keeps it while it runs and holds no lock, so that ports open, end
+    /// and call meanwhile (REQ-017).
+    fn read(&self) -> Result<Arc<SessionTable>, BusError> {
+        let table = self.sessions.lock().map_err(|_| invariant("the session table lock is poisoned"))?;
+        Ok(Arc::clone(&table))
     }
 
-    fn write(&self) -> Result<RwLockWriteGuard<'_, SessionTable>, BusError> {
-        self.sessions.write().map_err(|_| invariant("the session table lock is poisoned"))
+    /// Changes the table. Calls that run keep the one that they began with.
+    fn change<T>(&self, f: impl FnOnce(&mut SessionTable) -> Result<T, BusError>) -> Result<T, BusError> {
+        let mut table = self.sessions.lock().map_err(|_| invariant("the session table lock is poisoned"))?;
+        f(own(&mut table)?)
     }
 
     fn api_error(&self, e: &BusError, stage: ApiStage) -> ApiError {
@@ -423,7 +433,7 @@ impl LocalPort {
     fn attach_to(&mut self, bus: Arc<LocalBus>) -> Result<(), BusError> {
         if let Some(confirmed) = self.pending.take() {
             match &bus.upgrades {
-                Some(journal) => self.commit(confirmed, journal)?,
+                Some(journal) => self.commit(confirmed, &bus, journal)?,
                 None => self.pending = Some(confirmed),
             }
         } else if let Some(recorded) = &self.recorded_on {
@@ -468,7 +478,7 @@ impl LocalPort {
         let confirmed = pending.confirm(presence.as_ref(), &mut HostClock(&self.host.clock))?;
         let bus = Arc::clone(&self.bus);
         match &bus.upgrades {
-            Some(journal) => self.commit(confirmed, journal),
+            Some(journal) => self.commit(confirmed, &bus, journal),
             None => {
                 self.pending = Some(confirmed);
                 Ok(())
@@ -476,21 +486,31 @@ impl LocalPort {
         }
     }
 
-    /// Records `confirmed` on `journal` and keeps the grant (write lock, then the journal's
-    /// append lock). On error nothing changes and the port stays as it was.
-    fn commit(&mut self, confirmed: ConfirmedUpgrade, journal: &UpgradeJournal) -> Result<(), BusError> {
-        let grant = {
-            let mut table = self.host.write()?;
-            let mut append = journal.append.lock().map_err(|_| invariant("the upgrade journal lock is poisoned"))?;
-            table.commit_upgrade(confirmed, &mut **append, &journal.ctx)?
-        };
+    /// Records `confirmed` on `journal`, that of `bus`, and keeps the grant. The entry moves the head of
+    /// its branch, so it waits for its turn there like the entry of a command. On error nothing changes
+    /// and the port stays as it was.
+    fn commit(
+        &mut self,
+        confirmed: ConfirmedUpgrade,
+        bus: &LocalBus,
+        journal: &UpgradeJournal,
+    ) -> Result<(), BusError> {
+        let branch = fid_journal::branch::BranchName::parse(&journal.ctx.branch)
+            .map_err(|e| invariant(&format!("the branch of the upgrade journal: {e:?}")))?;
+        let grant = bus.bus.alone_on(&branch, || {
+            self.host.change(|table| {
+                let mut append =
+                    journal.append.lock().map_err(|_| invariant("the upgrade journal lock is poisoned"))?;
+                table.commit_upgrade(confirmed, &mut **append, &journal.ctx)
+            })
+        })?;
         let channel = self.channel.as_mut().ok_or_else(|| invariant("the port is closed"))?;
         channel.grant = Some(grant);
         self.recorded_on = Some(journal.id.clone());
         Ok(())
     }
 
-    /// One call (REQ-006): the bus's inputs, then one [`Bus::execute`] under the read lock.
+    /// One call (REQ-006): the bus's inputs, then one [`Bus::execute`] with the sessions as they are now.
     fn run(&self, call: &BusCall) -> Result<ApiReply, (ApiStage, BusError)> {
         let session = |e: BusError| (ApiStage::Session, e);
         let channel = self.chan().map_err(session)?;
@@ -549,8 +569,10 @@ impl Drop for LocalPort {
     fn drop(&mut self) {
         self.pending = None;
         if let Some(LocalChannel { key, .. }) = self.channel.take() {
-            let mut table = self.host.sessions.write().unwrap_or_else(PoisonError::into_inner);
-            table.end_session(key);
+            let mut table = self.host.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Ok(table) = own(&mut table) {
+                table.end_session(key);
+            }
         }
     }
 }

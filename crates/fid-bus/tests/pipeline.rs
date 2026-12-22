@@ -1821,6 +1821,19 @@ fn ac11_prepared_file_protocol_places_after_commit_and_discards_on_failure_and_d
     assert!(dir_names(&export_dir).is_empty(), "failed commit must leave zero temp or target files");
     tj.fail_append.store(APPEND_OK, Ordering::SeqCst);
 
+    // AC-14: so does a cancellation after the handler has prepared the file.
+    let source = Arc::new(fid_bus::CancelSource::new());
+    bus.set_probe(Arc::new(StopAt(Stage::Commit, Arc::clone(&source))));
+    let stopping = Stopping { channel: &gui, source };
+    assert_err(
+        bus.execute(&Call { sessions: &sessions, channel: &stopping, view: &view0, roots: &NoRoots }, &live_inv),
+        "cancelled",
+        "requested",
+    );
+    assert!(dir_names(&export_dir).is_empty(), "a cancelled commit must leave zero temp or target files");
+    assert_eq!(RecordJournal::tail(journal.as_ref()).unwrap(), None);
+    bus.set_probe(Arc::new(Recorder::default()));
+
     // 3. Illicit prepared files from `fs_effect: none`, `R0`, or `dry_run` handler are discarded and refused.
     assert_err(
         bus.execute(
@@ -3287,6 +3300,10 @@ fn egress_send_cancelled_outcome_commits_as_done() {
         fid_bus::EgressApproval::ask(&sessions, &gui, &dlg, &mut OneClock, art_digest, dests.lookup("share").unwrap())
             .unwrap();
 
+    // AC-14: whoever cancels after the data has been sent does not lose the record of it.
+    let source = Arc::new(fid_bus::CancelSource::new());
+    bus.set_probe(Arc::new(StopAt(Stage::Effects, Arc::clone(&source))));
+    let gui = Stopping { channel: &gui, source: Arc::clone(&source) };
     let v0 = View { head: fid_journal::GENESIS_PREV };
     let send_inv = Invocation::new(
         cid("egress.send@1"),
@@ -3302,6 +3319,7 @@ fn egress_send_cancelled_outcome_commits_as_done() {
     else {
         panic!("expected Done on SendOutcome::Cancelled")
     };
+    assert!(source.is_cancelled());
     assert_eq!(transport_calls.load(Ordering::SeqCst), 1);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].type_id().as_str(), "EgressSend");
