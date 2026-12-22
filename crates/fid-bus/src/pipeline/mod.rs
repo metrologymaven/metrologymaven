@@ -1964,7 +1964,7 @@ impl Bus {
         // 6. handler  &  7. effects
         self.enter(at, Stage::Handler)?;
         let seed = self.handle.env.seed();
-        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, CancelToken::never())?.with_review_branch(
+        let ctx = HandlerCtx::derive(call.sessions, call.channel, seed, call.channel.cancel())?.with_review_branch(
             if principal.kind() == PrincipalKind::Agent {
                 self.handle.router.review_branch(call.channel)?
             } else {
