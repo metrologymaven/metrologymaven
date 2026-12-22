@@ -91,6 +91,10 @@ pub struct GeometryState {
     pub selections: SelectionRegistry,
     /// The queries of the selections that were made by one.
     pub queries: BTreeMap<Uuid, crate::document::query::Queried>,
+    /// For a selection that was made from others: the digest of what those were then.
+    pub sources: BTreeMap<Uuid, fid_types::Digest>,
+    /// Reads the imported values of the project as geometry.
+    pub decode: crate::document::Decode,
     pub document: CadDocument,
     pub source: Arc<dyn BodySource + Send + Sync>,
     pub topology: Arc<dyn TopologyLookup + Send + Sync>,
@@ -114,6 +118,8 @@ impl GeometryState {
             states: ElementStates::new(),
             selections: SelectionRegistry::new(),
             queries: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            decode: |_, _| None,
             document: CadDocument::default(),
             source: Arc::new(BTreeMap::<fid_types::Digest, Vec<u8>>::new()),
             topology: Arc::new(BTreeMap::<Uuid, fid_geo_cad::Body>::new()),
@@ -354,6 +360,13 @@ impl Handler for Adapter {
         } else {
             FramePrincipal::Human { id }
         };
+        for key in ["points", "selection", "subset"] {
+            let V::Obj(o) = params.value() else { break };
+            let Some(id) = o.get(key).and_then(|v| uuid(v).ok()) else { continue };
+            if state.selections.get(&id).is_some() && !crate::document::query::is_fresh_in(view, &state, &id)? {
+                return Err(refusal(crate::adapter::error("stale_selection", id)).into());
+            }
+        }
         let mut tree = ReplayTree { base: &state.tree, edits: BTreeMap::new(), additions: BTreeMap::new() };
         let mut document = CadDocument::default();
         let write = self.cmd == EXTRACT_NOMINAL || cad_groups::COMMANDS.contains(&self.cmd.as_str());

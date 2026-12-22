@@ -572,7 +572,9 @@ pub fn describe_selection(
         };
         let target_id = from_sel_entity(stored.selection.target());
         let (stale, frame) = match tree.get(&target_id) {
-            Some(TreeEntry::Geometry(g)) => (apply(&stored.selection, &g.element).is_err(), Some(g.facts.frame)),
+            Some(TreeEntry::Geometry(g)) => {
+                (validate_fresh(selection_id, &stored.selection, &g.element).is_err(), Some(g.facts.frame))
+            }
             _ => (true, None),
         };
         let dig = sel_content_digest(&stored.selection)?;
@@ -1619,7 +1621,8 @@ fn default_domain(el: &GeometryElement) -> Domain {
 
 fn validate_fresh(sel_id: EntityId, sel: &Selection, elem: &GeometryElement) -> Result<(), GeoCmdError> {
     match apply(sel, elem) {
-        Ok(_) => Ok(()),
+        // The digests are compared first. A body has no count here, but the same body has the same faces.
+        Ok(_) | Err(SelError::TopologyCountRequired { .. }) => Ok(()),
         Err(SelError::StaleSelection { .. }) => Err(GeoCmdError::StaleSelection(sel_id)),
         Err(e) => Err(map_sel_err(e)),
     }

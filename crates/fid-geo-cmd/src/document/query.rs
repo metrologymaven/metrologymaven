@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 use fid_geo_cad::{derive_pcurves, Adjacency, Body, DEFAULT_TOL_M};
 use fid_geo_sel::query::{
     canonicalize, evaluate, parse_and_canonicalize, to_canonical_bytes, CadEvaluatorImpl, ElementResolver, EvalContext,
-    EvalError, Expr, NearEvaluatorImpl, NearRef, Predicate, QueryError, ResolvedTarget, SelectionQuery,
+    EvalError, Expr, NearEvaluator, NearEvaluatorImpl, NearPred, NearRef, Predicate, QueryError, ResolvedTarget,
+    SelectionQuery, MAX_QUERY_BYTES,
 };
 use fid_geo_sel::EntityId as SelId;
 use fid_registry::{CommandDef, DefError};
@@ -177,11 +178,14 @@ struct Around<'a> {
     tree: &'a Overlay<'a>,
     bodies: &'a BTreeMap<Uuid, Body>,
     selections: &'a SelectionRegistry,
+    /// The ID that the body of the target has itself, and its element.
+    own: Option<(Uuid, Uuid)>,
 }
 
 impl ElementResolver for Around<'_> {
     fn element(&self, id: SelId) -> Option<ResolvedTarget<'_>> {
         let id = from_sel_entity(id);
+        let id = self.own.filter(|(own, _)| *own == id).map_or(id, |(_, element)| element);
         let Some(TreeEntry::Geometry(entry)) = ElementTree::get(self.tree, &id) else { return None };
         Some(ResolvedTarget { element: &entry.element, body: self.bodies.get(&id) })
     }
@@ -198,8 +202,8 @@ fn made_from(scene: &mut Scene<'_>, target: Uuid, n: &Names, chain: usize) -> Re
     elements.insert(target);
     for id in &n.selections {
         let unknown = || said("unresolved_reference", format!("there is no selection {id}"));
-        let stored = scene.state.selections.get(id).ok_or_else(unknown)?.clone();
-        if !is_fresh(scene, &stored, chain.saturating_add(1))? {
+        let stored = scene.state.selections.get(id).ok_or_else(unknown)?;
+        if !is_fresh(scene, id, chain.saturating_add(1))? {
             return Err(refusal(&GeoCmdError::StaleSelection(*id)));
         }
         elements.insert(from_sel_entity(stored.selection.target()));
@@ -229,33 +233,98 @@ fn made_from(scene: &mut Scene<'_>, target: Uuid, n: &Names, chain: usize) -> Re
     valued::digest_of(&CValue::Obj(parts)).map_err(broken)
 }
 
-/// Whether a selection still says what it said when it was made. One that somebody made by hand
-/// depends on its element only.
-pub(super) fn is_fresh(scene: &mut Scene<'_>, stored: &StoredSelection, chain: usize) -> Result<bool, BusError> {
+/// The selections among `inputs` with what they hold now, as one digest; `None` if there are none.
+pub(super) fn sources(state: &GeometryState, inputs: &BTreeSet<Uuid>) -> Result<Option<Digest>, BusError> {
+    let mut parts = Fields::new();
+    for id in inputs {
+        if let Some(stored) = state.selections.get(id) {
+            let own = sel_content_digest(&stored.selection).map_err(|e| refusal(&e))?;
+            parts.insert(id.to_string(), text(own.as_str()));
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    valued::digest_of(&CValue::Obj(parts)).map(Some).map_err(broken)
+}
+
+/// Keeps the query of a committed selection, and what it was made from.
+pub(super) fn fold(state: &mut GeometryState, id: Uuid, value: &Fields) -> Result<(), BusError> {
+    state.queries.remove(&id);
+    state.sources.remove(&id);
+    if value.contains_key("query") {
+        state.queries.insert(id, Queried::read(value)?);
+    } else if value.contains_key("made_from") {
+        state.sources.insert(id, digest(value, "made_from")?);
+    }
+    Ok(())
+}
+
+/// Whether a selection still says what it said when it was made. It does not when its element, or
+/// anything that its query or its source selections were made from, is another one now. Every selection
+/// is looked at once in a call.
+pub(super) fn is_fresh(scene: &mut Scene<'_>, id: &Uuid, chain: usize) -> Result<bool, BusError> {
+    if let Some(known) = scene.fresh.get(id) {
+        return Ok(*known);
+    }
     if chain > MAX_CHAIN {
         return Err(said("query_limit", format!("more than {MAX_CHAIN} selections depend on each other")));
     }
-    let target = from_sel_entity(stored.selection.target());
-    let refused_is_stale = |e: BusError| match e {
-        BusError::Precondition(..) | BusError::Conflict(..) | BusError::NotFound(..) => Ok(false),
-        other => Err(other),
+    let Some(stored) = scene.state.selections.get(id) else { return Ok(false) };
+    let fresh = match look_at(scene, stored, chain) {
+        Err(BusError::Precondition(..) | BusError::Conflict(..) | BusError::NotFound(..)) => false,
+        found => found?,
     };
-    if let Err(e) = scene.load(&target) {
-        return refused_is_stale(e);
-    }
+    scene.fresh.insert(*id, fresh);
+    Ok(fresh)
+}
+
+fn look_at(scene: &mut Scene<'_>, stored: &StoredSelection, chain: usize) -> Result<bool, BusError> {
+    let state = scene.state;
+    let target = from_sel_entity(stored.selection.target());
+    scene.load(&target)?;
     match ElementTree::get(&scene.tree, &target) {
         Some(TreeEntry::Geometry(entry)) if entry.facts.digest == stored.selection.target_digest() => {}
         _ => return Ok(false),
     }
-    let Some(queried) = scene.state.queries.get(&stored.id) else { return Ok(true) };
-    let query = queried.parsed()?;
-    match made_from(scene, target, &names(&query), chain) {
-        Ok(now) => Ok(now == queried.made_from),
-        Err(e) => refused_is_stale(e),
+    if let Some(queried) = state.queries.get(&stored.id) {
+        let query = queried.parsed()?;
+        return Ok(made_from(scene, target, &names(&query), chain)? == queried.made_from);
+    }
+    let inputs = state.edges.inputs_of(&stored.id).cloned().unwrap_or_default();
+    for id in inputs.iter().filter(|id| state.selections.get(id).is_some()) {
+        if !is_fresh(scene, id, chain.saturating_add(1))? {
+            return Ok(false);
+        }
+    }
+    // An entry of an older version has no digest of the sources.
+    let before = state.sources.get(&stored.id);
+    Ok(before.is_none() || before == sources(state, &inputs)?.as_ref())
+}
+
+/// [`is_fresh`] for the commands outside of this document.
+pub(crate) fn is_fresh_in(view: &dyn StateView, state: &GeometryState, id: &Uuid) -> Result<bool, BusError> {
+    is_fresh(&mut Scene::new(view, state, state.decode), id, 0)
+}
+
+/// Asks between two predicates whether the caller still wants an answer.
+struct Stoppable<'a>(NearEvaluatorImpl<'a>, &'a dyn Fn() -> bool);
+
+impl NearEvaluator for Stoppable<'_> {
+    fn near(&self, element: &GeometryElement, domain: Domain, pred: &NearPred<'_>) -> Result<IndexSet, EvalError> {
+        if (self.1)() {
+            return Err(EvalError::InvalidPredicate { detail: "cancelled".to_string() });
+        }
+        self.0.near(element, domain, pred)
     }
 }
 
-fn answer(scene: &mut Scene<'_>, target: Uuid, query: &SelectionQuery) -> Result<(Selection, Digest, Names), BusError> {
+fn answer(
+    scene: &mut Scene<'_>,
+    target: Uuid,
+    query: &SelectionQuery,
+    stop: &dyn Fn() -> bool,
+) -> Result<(Selection, Digest, Names), BusError> {
     let n = names(query);
     let made_from = made_from(scene, target, &n, 0)?;
     let entry = match ElementTree::get(&scene.tree, &target) {
@@ -279,11 +348,16 @@ fn answer(scene: &mut Scene<'_>, target: Uuid, query: &SelectionQuery) -> Result
             bodies.insert(id, body);
         }
     }
-    let around = Around { tree: &scene.tree, bodies: &bodies, selections: &scene.state.selections };
-    let near = NearEvaluatorImpl { resolver: &around };
+    let around = Around {
+        tree: &scene.tree,
+        bodies: &bodies,
+        selections: &scene.state.selections,
+        own: bodies.get(&target).map(|b| (Uuid::from_bytes(*b.id()), target)),
+    };
+    let near = Stoppable(NearEvaluatorImpl { resolver: &around }, stop);
     let mut ctx = EvalContext::new(&entry.element);
     ctx.near = Some(&near);
-    let set = match bodies.get(&target).filter(|_| n.cad) {
+    let set = match bodies.get(&target) {
         None => evaluate(query, &ctx),
         Some(body) => {
             let own = SelId::from_bytes(*body.id());
@@ -302,7 +376,7 @@ fn answer(scene: &mut Scene<'_>, target: Uuid, query: &SelectionQuery) -> Result
 }
 
 /// Runs one of [`COMMANDS`].
-pub(super) fn run(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
+pub(super) fn run(scene: &mut Scene<'_>, command: &str, params: &CValue, stop: &dyn Fn() -> bool) -> Reply {
     let o = fields(params)?;
     let id_of =
         |key: &'static str| given_id(o, key).ok_or_else(|| refusal(&GeoCmdError::BadParams("an ID is missing")));
@@ -325,9 +399,32 @@ pub(super) fn run(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Repl
         let old = stored.selection.target();
         let target = given_id(o, "target").unwrap_or_else(|| from_sel_entity(old));
         let new = to_sel_entity(target);
-        (target, renamed(&query, true, &|id| if id == old { new } else { id })?)
+        // The old body may be named by its element or by the ID it has itself.
+        // An old element that is outdated cannot be read, and that is no reason not to ask another one.
+        match scene.load(&from_sel_entity(old)) {
+            Err(BusError::Precondition(..)) if new != old => {}
+            done => done?,
+        }
+        let body = match ElementTree::get(&scene.tree, &from_sel_entity(old)) {
+            Some(TreeEntry::Geometry(e)) => match &e.element {
+                GeometryElement::CadBody(b) => Some(SelId::from_bytes(b.body())),
+                _ => None,
+            },
+            _ => None,
+        };
+        let on_old = |id: &&Uuid| scene.state.selections.get(id).is_some_and(|s| s.selection.target() == old);
+        if new != old {
+            if let Some(id) = names(&query).selections.iter().find(on_old) {
+                let m = format!(
+                    "the query names the selection {id}, which is on the old element; make that one on the new element \
+                     and ask a query that names it"
+                );
+                return Err(said("names_old_part", m));
+            }
+        }
+        (target, renamed(&query, true, &|id| if id == old || (new != old && Some(id) == body) { new } else { id })?)
     };
-    let (selection, made_from, n) = answer(scene, target, &query)?;
+    let (selection, made_from, n) = answer(scene, target, &query, stop)?;
     let SelectionBody::IndexSet(set) = selection.body() else { return Err(broken("not an index set")) };
     let count = set.len();
     match expected {
@@ -342,6 +439,11 @@ pub(super) fn run(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Repl
     }
 
     let bytes = to_canonical_bytes(&query).map_err(|e| bad_query(&e))?;
+    if bytes.len() > MAX_QUERY_BYTES {
+        let m =
+            format!("the query has {} bytes in its canonical form, at most {MAX_QUERY_BYTES} are kept", bytes.len());
+        return Err(said("query_limit", m));
+    }
     let queried = Queried {
         query: fid_canon::parse(&bytes).map_err(broken)?,
         digest: fid_geo_sel::query::digest_canonical_bytes(&bytes).to_digest(),
@@ -417,7 +519,11 @@ fn query_schema() -> CValue {
     let authored = |what: &str| {
         let o = closed(
             &["text", "unit"],
-            obj([("text", obj([("type", text("string"))])), ("unit", obj([("type", text("string"))]))]),
+            obj([
+                ("text", obj([("type", text("string"))])),
+                ("unit", obj([("type", text("string"))])),
+                ("si", obj([("type", text("string")), ("pattern", text("^0x[0-9a-f]{16}$"))])),
+            ]),
         );
         let CValue::Obj(mut o) = o else { return CValue::Null };
         o.insert("description".to_string(), text(what));

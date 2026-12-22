@@ -147,6 +147,11 @@ pub trait CadEvaluator {
         pred: &CadPred<'_>,
         eval_seed: &dyn Fn(&Expr) -> Result<IndexSet, EvalError>,
     ) -> Result<IndexSet, EvalError>;
+
+    /// How many members the body has in `domain`, for `all` and `not`; `None` when that is not known.
+    fn count(&self, _domain: Domain) -> Option<u64> {
+        None
+    }
 }
 
 /// Evaluation context carrying the target [`GeometryElement`] and optional pluggable evaluators.
@@ -184,6 +189,7 @@ pub fn evaluate(query: &SelectionQuery, ctx: &EvalContext<'_>) -> Result<IndexSe
             return Err(EvalError::ElementMismatch { domain: canon.domain, element_kind: ctx.element.kind() });
         }
     };
+    let count = count.or_else(|| ctx.cad.and_then(|cad| cad.count(canon.domain)));
     eval_expr(&canon.root, canon.domain, count, ctx)
 }
 
@@ -303,16 +309,9 @@ fn eval_expr(root: &Expr, domain: Domain, count: Option<u64>, ctx: &EvalContext<
 }
 
 fn all_set(domain: Domain, count: Option<u64>) -> Result<IndexSet, EvalError> {
-    match domain {
-        Domain::Points | Domain::Triangles => {
-            let n = count.ok_or(EvalError::DomainMismatch { predicate: "all", domain })?;
-            if n == 0 {
-                Ok(IndexSet::empty(domain))
-            } else {
-                Ok(IndexSet::from_canonical_ranges(domain, vec![(0, n)]))
-            }
-        }
-        Domain::Faces | Domain::Edges => Err(EvalError::DomainMismatch { predicate: "all", domain }),
+    match count.ok_or(EvalError::DomainMismatch { predicate: "all", domain })? {
+        0 => Ok(IndexSet::empty(domain)),
+        n => Ok(IndexSet::from_canonical_ranges(domain, vec![(0, n)])),
     }
 }
 

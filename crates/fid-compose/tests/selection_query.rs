@@ -144,7 +144,7 @@ fn a_question_is_kept_and_asked_again_of_the_next_part() {
     assert!(pc.no(&["geo", "describe-selection", &selection]).1.contains("not_found"));
 }
 
-/// AC-2: a selection that depends on another one is stale with it, and is asked again.
+/// AC-2: a selection is stale when its element has moved, and is asked again of another one.
 #[test]
 fn what_the_answer_was_made_from_makes_it_stale() {
     let pc = Computer::with_project("query-stale");
@@ -166,7 +166,8 @@ fn what_the_answer_was_made_from_makes_it_stale() {
     assert!(stale(&made));
     let grow = ["geo", "grow-selection", &made, "--radius", "1 mm"];
     assert!(pc.no(&grow).1.contains("stale_selection"));
-    assert!(!pc.no(&["geo", "reevaluate-selection", &made]).1.is_empty());
+    let (_, message) = pc.no(&["geo", "reevaluate-selection", &made]);
+    assert!(message.contains("no current value"), "{message}");
     // On the element that did not move, the same question holds.
     pc.run(&["geo", "reevaluate-selection", &made, "--target", &element]);
     // A length in a frame with a scale would be another length.
@@ -174,6 +175,68 @@ fn what_the_answer_was_made_from_makes_it_stale() {
     let tiny = at(&pc.run(&["geo", "apply-transform", &element, "--to", &small]), "id");
     let near = r#"{"v":1,"domain":"points","where":{"in_sphere":{"centre":[{"text":"0","unit":"mm"},{"text":"0","unit":"mm"},{"text":"0","unit":"mm"}],"radius":{"text":"1","unit":"mm"}}}}"#;
     assert!(pc.no(&["geo", "query-selection", &tiny, "--query", near]).1.contains("without a scale"));
+}
+
+fn near(of: &str, id: &str, mm: &str) -> String {
+    format!(
+        r#"{{"v":1,"domain":"points","where":{{"near":{{"of":{{"{of}":"{id}"}},"distance":{{"text":"{mm}","unit":"mm"}}}}}}}}"#
+    )
+}
+
+/// A question that names a selection on the old part would measure the new part against the old one.
+#[test]
+fn a_question_that_names_the_old_part_is_not_asked_of_the_next() {
+    let pc = Computer::with_project("query-old-part");
+    let (first, second) = (give(&pc, "first", &grid(0.0)), give(&pc, "second", &grid(0.5)));
+    let corner = pc.run(&["geo", "create-selection", &first, "--domain", "points", "--indices", "0"]);
+    let made = pc.run(&["geo", "query-selection", &first, "--query", &near("selection", &at(&corner, "id"), "1.2")]);
+    assert_eq!(count(&made), 3.0);
+    let (_, message) = pc.no(&["geo", "reevaluate-selection", &at(&made, "selection"), "--target", &second]);
+    assert!(message.contains("names_old_part") && message.contains(&at(&corner, "id")), "{message}");
+    // What the program shows of a query can be asked again as it stands.
+    let CValue::Obj(told) = pc.run(&["geo", "describe-selection", &at(&made, "selection")]) else { panic!() };
+    let shown = String::from_utf8(fid_canon::to_canonical_bytes(&told["query"]).unwrap()).unwrap();
+    assert!(shown.contains("\"si\""));
+    assert_eq!(pc.run(&["geo", "query-selection", &first, "--query", &shown]), made);
+
+    // A query whose canonical form is too long is refused as such.
+    let ball = r#"{"in_sphere":{"centre":[{"text":"0","unit":"mm"},{"text":"0","unit":"mm"},{"text":"0","unit":"mm"}],"radius":{"text":"R","unit":"mm"}}}"#;
+    let many: Vec<String> = (1..=300).map(|i| ball.replace('R', &i.to_string())).collect();
+    let long = format!(r#"{{"v":1,"domain":"points","where":{{"or":[{}]}}}}"#, many.join(","));
+    let (code, message) = pc.no(&["geo", "query-selection", &first, "--query", &long]);
+    assert!(code != fid_surface::ErrorCode::InternalError && message.contains("canonical form"), "{message}");
+    // The parts of an answer: an element that is not there is not one that has changed.
+    let nowhere = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let state = format!("sha256:{}", "a".repeat(64));
+    let gone = ["geo", "query-knn", nowhere, "--k", "1", "--points", "[0,0,0]", "--start", "5", "--state", &state];
+    assert_eq!(pc.no(&gone).0, fid_surface::ErrorCode::NotFound);
+}
+
+/// Selections that lead to one another in many ways are each looked at once.
+#[test]
+fn a_net_of_selections_is_checked_in_time() {
+    let pc = Computer::with_project("query-net");
+    let element = give(&pc, "part", &grid(0.0));
+    let ask = |query: &str| at(&pc.run(&["geo", "query-selection", &element, "--query", query]), "selection");
+    let mut below: Vec<String> = Vec::new();
+    for level in 0..14 {
+        below = (0..3)
+            .map(|i| {
+                if below.is_empty() {
+                    return ask(&format!(r#"{{"v":1,"domain":"points","where":{{"ids":{{"ids":[{i}]}}}}}}"#));
+                }
+                let all: Vec<String> = below
+                    .iter()
+                    .map(|id| format!(r#"{{"near":{{"of":{{"selection":"{id}"}},"distance":{{"text":"{level}.{i}","unit":"mm"}}}}}}"#))
+                    .collect();
+                ask(&format!(r#"{{"v":1,"domain":"points","where":{{"or":[{}]}}}}"#, all.join(",")))
+            })
+            .collect();
+    }
+    // Three to the power of thirteen ways lead down; the time of one call must not grow with them.
+    let start = std::time::Instant::now();
+    pc.run(&["geo", "describe-selection", &below[0]]);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 /// The cube of the CAD fixtures with labelled faces, as the body `id`.
@@ -250,8 +313,22 @@ fn faces_of_a_cad_body() {
     let next = [("selection", s(&at(&made, "selection"))), ("target", s(ELEMENTS[1]))];
     let next = ask("geo.reevaluate_selection@1", &next).unwrap();
     assert_eq!((count(&next), at(&next, "target").as_str()), (2.0, ELEMENTS[1]));
-    let wrong = ask("geo.query_selection@1", &query(ELEMENTS[1], faces(named))).unwrap_err();
+    let wrong = ask("geo.query_selection@1", &query(ELEMENTS[1], faces(named.clone()))).unwrap_err();
     assert!(wrong.contains("unresolved_reference"), "{wrong}");
+    // Named by the ID of the body itself, it goes to the next part too; so do all faces, and all but two.
+    let own = named.replace(ELEMENTS[0], PARTS[0]);
+    let made_own = ask("geo.query_selection@1", &query(ELEMENTS[0], faces(own.clone()))).unwrap();
+    let next_own = [("selection", s(&at(&made_own, "selection"))), ("target", s(ELEMENTS[1]))];
+    assert_eq!(count(&ask("geo.reevaluate_selection@1", &next_own).unwrap()), 2.0);
+    for (expr, found) in [(r#"{"all":{}}"#.to_string(), 6.0), (format!(r#"{{"not":{own}}}"#), 4.0)] {
+        let some = ask("geo.query_selection@1", &query(ELEMENTS[0], faces(expr))).unwrap();
+        assert_eq!(count(&some), found);
+    }
+    let layer = at(&ask("geo.create_layer@1", &[("name", s("tooling"))]).unwrap(), "id");
+    let on_layer = [("layer", s(&layer)), ("add", json(&format!(r#"[{{"body":"{}","face":"{a}"}}]"#, PARTS[0])))];
+    ask("geo.assign_layer@1", &on_layer).unwrap();
+    let of_layer = faces(format!(r#"{{"in_layer":{{"layer":"{layer}"}}}}"#));
+    assert_eq!(count(&ask("geo.query_selection@1", &query(ELEMENTS[0], of_layer)).unwrap()), 1.0);
     let lost = format!(r#"{{"face_ids":{{"body":"{}","ids":["no such face"]}}}}"#, ELEMENTS[0]);
     assert!(ask("geo.query_selection@1", &query(ELEMENTS[0], faces(lost)))
         .unwrap_err()
@@ -266,17 +343,38 @@ fn faces_of_a_cad_body() {
     let bores = ask("geo.query_selection@1", &query(ELEMENTS[0], of_group)).unwrap();
     assert_eq!(count(&bores), 1.0);
     let bores = s(&at(&bores, "selection"));
+    // Fresh, it is a selection like any other: a union with faces chosen by hand.
+    let by_hand = [("domain", s("faces")), ("indices", json("[2]")), ("target", s(ELEMENTS[0]))];
+    let by_hand = ask("geo.create_selection@1", &by_hand);
+    let more = by_hand.map_or_else(|_| s(&at(&made, "selection")), |v| s(&at(&v, "id")));
+    let both = ask("geo.combine_selection@1", &[("a", bores.clone()), ("b", more), ("op", s("union"))]).unwrap();
+    let both = s(&at(&both, "id"));
+    let told = ask("geo.describe_selection@1", &[("selection", both.clone())]).unwrap();
+    assert!(matches!(&told, CValue::Obj(o) if o["stale"] == CValue::Bool(false)));
     ask("geo.assign_group@1", &assign(&b)).unwrap();
     let told = ask("geo.describe_selection@1", &[("selection", bores.clone())]).unwrap();
     assert!(matches!(&told, CValue::Obj(o) if o["stale"] == CValue::Bool(true)));
-    let invert = [("a", bores.clone()), ("op", s("invert"))];
-    assert!(ask("geo.combine_selection@1", &invert).unwrap_err().contains("stale_selection"));
+    let (mine, other) = (bores.clone(), s(&at(&made, "selection")));
+    let union = |a: &CValue| [("a", a.clone()), ("b", other.clone()), ("op", s("union"))];
+    // No command uses it, also none that only reads, and nothing that was made from it is fresh.
+    assert!(ask("geo.combine_selection@1", &union(&bores)).unwrap_err().contains("stale_selection"));
+    assert!(ask("geo.combine_selection@1", &union(&both)).unwrap_err().contains("stale_selection"));
+    let stale = |v: CValue| matches!(&v, CValue::Obj(o) if o["stale"] == CValue::Bool(true));
+    assert!(stale(ask("geo.describe_selection@1", &[("selection", both.clone())]).unwrap()));
+    let nominal = [("body", s(ELEMENTS[0])), ("selection", mine.clone())];
+    let refused = ask("geo.extract_nominal@1", &nominal).unwrap_err();
+    assert!(refused.contains("stale_selection"), "{refused}");
+    let points = json("[[0.5,0.5,2]]");
+    let project = [("target", s(ELEMENTS[0])), ("points", points), ("subset", mine)];
+    assert!(ask("geo.project_points@1", &project).unwrap_err().contains("stale_selection"));
     let changed = ask("geo.reevaluate_selection@1", &[("selection", bores.clone())]).unwrap_err();
     assert!(changed.contains("finds 2, expected were 1"), "{changed}");
     let again = [("selection", bores.clone()), ("expected_count", CValue::Num(2.0))];
     assert_eq!(count(&ask("geo.reevaluate_selection@1", &again).unwrap()), 2.0);
     let told = ask("geo.describe_selection@1", &[("selection", bores)]).unwrap();
     assert!(matches!(&told, CValue::Obj(o) if o["stale"] == CValue::Bool(false)));
+    // The union was made from the one face of before, so it stays stale.
+    assert!(stale(ask("geo.describe_selection@1", &[("selection", both)]).unwrap()));
     assert!(ask("geo.delete_group@1", &[("group", s(&group))]).unwrap_err().contains("in_use"));
     drop(t);
 
@@ -285,4 +383,28 @@ fn faces_of_a_cad_body() {
     let told = send(&mut t, "geo.describe_selection@1", obj(&[("selection", s(&at(&next, "selection")))]));
     assert_eq!(told.outcome, Outcome::Computed, "{told:?}");
     assert_eq!(count(&told.result.unwrap()), 2.0);
+}
+
+/// AC-6: the schema of the command takes every query that the grammar takes.
+#[test]
+fn the_schema_takes_every_valid_query() {
+    let text = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/geo/sel/query/valid_v1.json"));
+    let CValue::Obj(all) = parse(&text.unwrap()).unwrap() else { panic!() };
+    let CValue::Arr(cases) = &all["cases"] else { panic!() };
+    let base = temp_dir("query-schema");
+    new_project(&base);
+    let mut t = with_cubes(&base);
+    for case in cases {
+        let CValue::Obj(case) = case else { panic!() };
+        // Its index is above 2^53, which no JSON number of the bus can say exactly.
+        if case["name"] == s("ids_large_u64") {
+            continue;
+        }
+        let e =
+            send(&mut t, "geo.query_selection@1", obj(&[("target", s(ELEMENTS[0])), ("query", case["query"].clone())]));
+        let Some(error) = e.error else { continue };
+        // Refused is only the answer, for what the cube does not have; never the form.
+        let form = ["additionalProperties", "required", "type at", "minItems", "pattern", "bad_query", "Properties at"];
+        assert!(!form.iter().any(|f| error.message.contains(f)), "{:?}: {}", case["name"], error.message);
+    }
 }

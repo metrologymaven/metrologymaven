@@ -232,6 +232,8 @@ struct Scene<'a> {
     stages: Option<(Uuid, BTreeSet<String>)>,
     loaded: BTreeMap<Uuid, (String, Digest)>,
     tree: Overlay<'a>,
+    /// Which selections still say what they said, as far as this call has asked.
+    fresh: BTreeMap<Uuid, bool>,
 }
 
 struct Overlay<'a> {
@@ -266,7 +268,7 @@ impl ElementTree for Overlay<'_> {
 impl<'a> Scene<'a> {
     fn new(view: &'a dyn StateView, state: &'a GeometryState, decode: Decode) -> Scene<'a> {
         let tree = Overlay { frames: &state.frames, base: &state.tree, more: BTreeMap::new() };
-        Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree }
+        Scene { view, state, decode, stages: None, loaded: BTreeMap::new(), tree, fresh: BTreeMap::new() }
     }
 
     fn stages(&mut self) -> Result<&(Uuid, BTreeSet<String>), BusError> {
@@ -405,9 +407,7 @@ fn selection_of(value: &CValue) -> Result<StoredSelection, BusError> {
     let stored = StoredSelection { id: uuid(o, "id")?, selection };
     // The digest and the form of the members are checked together.
     let mut plain = o.clone();
-    if query::MEMBERS.iter().all(|key| o.contains_key(*key)) {
-        plain.retain(|key, _| !query::MEMBERS.contains(&key.as_str()));
-    }
+    plain.retain(|key, _| !query::MEMBERS.contains(&key.as_str()));
     if selection_value(&stored)? != CValue::Obj(plain) {
         return Err(broken("a selection is not the one its digest names"));
     }
@@ -445,8 +445,7 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
                 Err(BusError::Precondition(..)) => return Err(refusal(&GeoCmdError::StaleSelection(id))),
                 done => done?,
             }
-            let queried = scene.state.queries.contains_key(&id);
-            if queried && !reads && !query::is_fresh(scene, stored, 0)? {
+            if !reads && !query::is_fresh(scene, &id, 0)? {
                 return Err(refusal(&GeoCmdError::StaleSelection(id)));
             }
         }
@@ -476,23 +475,29 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     let mut result =
         sel_cmds::dispatch(&mut known, &mut tx, &mut journal, &mut log, &nobody, &tool, o).map_err(|e| refusal(&e))?;
     if let (true, Some(id)) = (reads, given_id(o, "selection")) {
-        if let (Some(queried), Some(stored)) = (scene.state.queries.get(&id), scene.state.selections.get(&id)) {
-            let stale = !query::is_fresh(scene, stored, 0)?;
-            if let CValue::Obj(result) = &mut result {
+        let stale = !query::is_fresh(scene, &id, 0)?;
+        if let CValue::Obj(result) = &mut result {
+            result.insert("stale".to_string(), CValue::Bool(stale));
+            if let Some(queried) = scene.state.queries.get(&id) {
                 result.insert("query".to_string(), queried.query.clone());
                 result.insert("query_digest".to_string(), text(queried.digest.as_str()));
-                result.insert("stale".to_string(), CValue::Bool(stale));
             }
         }
     }
     let Some(entry) = journal.pop() else { return Ok((Vec::new(), result)) };
     let stored = known.get(&entry.selection_id).ok_or_else(|| broken("the selection was not stored"))?;
     let current = scene.state.states.get(&stored.id) == Some(ElementState::Current);
-    if current && scene.state.selections.get(&stored.id) == Some(stored) {
+    let inputs = edges.inputs_of(&stored.id).ok_or_else(|| broken("a selection without inputs"))?;
+    let sources = query::sources(scene.state, inputs)?;
+    let same = scene.state.selections.get(&stored.id) == Some(stored);
+    if current && same && scene.state.sources.get(&stored.id) == sources.as_ref() {
         return Ok((Vec::new(), result));
     }
-    let inputs = edges.inputs_of(&stored.id).ok_or_else(|| broken("a selection without inputs"))?;
-    let body = obj([("command", text(command)), ("inputs", ids(inputs)), ("selection", selection_value(stored)?)]);
+    let mut value = selection_value(stored)?;
+    if let (CValue::Obj(o), Some(sources)) = (&mut value, &sources) {
+        o.insert("made_from".to_string(), text(sources.as_str()));
+    }
+    let body = obj([("command", text(command)), ("inputs", ids(inputs)), ("selection", value)]);
     let size = |v: &CValue| to_canonical_bytes(v).map(|b| b.len()).map_err(broken);
     if size(&body)?.saturating_add(size(params)?) > MAX_SELECTION_BYTES {
         return Err(refusal(&GeoCmdError::InputLimit("the selection is too large for one journal entry")));
@@ -523,7 +528,7 @@ fn neighbours(
     let mut points = BTreeMap::new();
     if let Some(id) = given_id(o, "selection") {
         if let Some(stored) = scene.state.selections.get(&id) {
-            if scene.state.queries.contains_key(&id) && !query::is_fresh(scene, stored, 0)? {
+            if !query::is_fresh(scene, &id, 0)? {
                 return Err(refusal(&GeoCmdError::StaleSelection(id)));
             }
             points.insert(id, selected_points(scene, &id, &stored.selection)?);
@@ -539,6 +544,8 @@ fn neighbours(
     let before = asked.remove("state");
     let state = if command == index_cmds::BUILD_INDEX { None } else { asked_of(scene, command, &asked, &points)? };
     match before {
+        // There is no such element, and the command says so.
+        _ if state.is_none() => {}
         None | Some(CValue::Null) if start == 0 => {}
         None | Some(CValue::Null) => {
             return Err(refusal(&GeoCmdError::BadParams("start needs the state of the answer before")))
@@ -848,10 +855,7 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
             let stored = selection_of(value)?;
             let id = stored.id;
             derive(state, id, uuids(get(o, "inputs")?)?)?;
-            match fields(value)? {
-                o if o.contains_key("query") => state.queries.insert(id, query::Queried::read(o)?),
-                _ => state.queries.remove(&id),
-            };
+            query::fold(state, id, fields(value)?)?;
             state.selections.insert(stored);
             return state.put_entity(id, SELECTION_KIND, value.clone());
         }
@@ -1022,7 +1026,10 @@ impl Handler for Command {
         } else if frame_cmds::command_ids().contains(&command) {
             frame(&mut scene, command, params.value(), &self.ids)?
         } else if query::COMMANDS.contains(&command) {
-            query::run(&mut scene, command, params.value())?
+            match query::run(&mut scene, command, params.value(), &|| ctx.cancel().is_cancelled()) {
+                Err(_) if ctx.cancel().is_cancelled() => return Err(HandlerError::Cancelled),
+                done => done?,
+            }
         } else {
             select(&mut scene, command, params.value())?
         };

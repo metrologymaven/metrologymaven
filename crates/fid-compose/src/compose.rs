@@ -562,6 +562,7 @@ impl Composition {
         let identified = folded.identified;
         let reads_only = matches!(project.inner, Inner::ReadOnly { .. });
         let mut base = GeometryState::new(namespace);
+        base.decode = crate::geometry::decode;
         if let Some(load) = &self.geometry_loader {
             load(namespace, &mut base)?;
         }
