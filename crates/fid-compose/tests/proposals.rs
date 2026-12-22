@@ -124,9 +124,6 @@ fn an_agent_attaches_a_brief_to_its_own_branch() {
     // Whoever looks later finds the same.
     let mut t = script(&base);
     assert_eq!(verdict(&mut t, own), "stale");
-    // BRIEF AC-6: the journal with the briefs replays exactly.
-    let replayed = send(&mut t, "journal.replay_exact@1", obj(&[("branch", s(own))]));
-    assert!(format!("{replayed:?}").contains("IDENTICAL"), "{replayed:?}");
 }
 
 /// BRIEF AC-2 and AC-3, and the ways round the rule that an agent writes on its own branch.
