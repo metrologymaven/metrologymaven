@@ -86,6 +86,42 @@ pub fn points(n: u32, cols: u32) -> Vec<Sprite> {
 }
 
 /// 250 by 200 quads. Seeded height field with two elongated lobes and a rounded body.
+/// A smooth unit sphere, 48 by 24, in the colour of a band around zero.
+pub fn sphere(eye: Point) -> Mesh {
+    let mut mesh = plane(12, 0., [0.; 3]);
+    mesh.vertices.clear();
+    mesh.triangles.clear();
+    mesh.mode = MeshDisplayMode::ShadedEdges;
+    for j in 0..=24_u32 {
+        for i in 0..48_u32 {
+            // Turned and moved a little, so that no pixel centre lies on an edge.
+            let (a, b) =
+                (0.0257 + f64::from(i) * std::f64::consts::TAU / 48., f64::from(j) * std::f64::consts::PI / 24.);
+            let p = [b.sin() * a.cos(), b.sin() * a.sin(), b.cos()];
+            mesh.vertices.push(Vertex::at([p[0] + 0.0031, p[1] - 0.0017, p[2] + 0.0023], p));
+        }
+    }
+    for j in 0..24_u32 {
+        for i in 0..48_u32 {
+            // Each pole is one point.
+            let at = |i: u32, j: u32| if j == 0 || j == 24 { j * 48 } else { j * 48 + i % 48 };
+            let (paint, colour) = if j < 4 { (Paint::NoData, [0.53, 0., 0.53]) } else { (Paint::Flat, [0.91; 3]) };
+            let faces = [[at(i, j), at(i, j + 1), at(i + 1, j + 1)], [at(i, j), at(i + 1, j + 1), at(i + 1, j)]];
+            // The two rows at the poles have one triangle for each step.
+            for (corners, _) in faces.into_iter().zip([j < 23, j > 0]).filter(|(_, real)| *real) {
+                // Without the far side, which meets the near one at equal depth on the outline.
+                if corners.iter().map(|&c| mesh.vertices[c as usize]).all(|v| dot(v.normal, sub(eye, v.position)) < 0.)
+                {
+                    continue;
+                }
+                // One ID for each paint: a GPU may give a pixel on a shared edge to either triangle.
+                mesh.triangles.push(Triangle { id: [12, u32::from(j < 4)], corners, colour, paint });
+            }
+        }
+    }
+    mesh
+}
+
 pub fn bunny() -> Mesh {
     let mut mesh = plane(11, 0., [0.; 3]);
     mesh.vertices.clear();
@@ -142,6 +178,12 @@ pub fn fixture(name: &str) -> Result<(Scene, ViewState), String> {
                 t.paint = if t.id[0] % 4 < 2 { Paint::Flat } else { Paint::Hatched };
             }
             scene.meshes.push(cube);
+        }
+        // A body within tolerance, almost as light as a light background: only its outline shows it.
+        // Its top has no data.
+        "sphere-data" => {
+            view = fixture("golden-cube")?.1;
+            scene.meshes.push(sphere(view.camera.eye_m));
         }
         "mesh-bunny-like" => {
             // At 640 x 600 each grid cell covers 2 x 2.5 px. A quarter-pixel

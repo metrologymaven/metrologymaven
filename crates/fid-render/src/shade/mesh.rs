@@ -3,7 +3,8 @@
 use crate::prec::Error;
 use fid_types::Digest;
 pub use fid_view_state::draw::MeshDisplayMode;
-use fid_view_state::draw::{cross, dot, sub, unit, Mesh, Point};
+use fid_view_state::draw::{cross, dot, sub, unit, Mesh, Point, Triangle};
+use fid_view_state::state::{Camera, Projection};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -16,12 +17,47 @@ pub struct ShadeStats {
 
 #[derive(Default)]
 pub struct EdgeCache {
-    entries: BTreeMap<Digest, Vec<[u32; 2]>>,
+    entries: BTreeMap<Digest, Edges>,
+}
+
+/// The edges of a mesh that do not depend on the view.
+#[derive(Debug, Default)]
+pub struct Edges {
+    /// Single-sided boundaries and dihedrals of at least 30 degrees, sorted.
+    pub features: Vec<[u32; 2]>,
+    /// The unit normal of each triangle.
+    normals: Vec<Point>,
+    /// The triangle across the edge opposite each corner, or `u32::MAX`.
+    beside: Vec<[u32; 3]>,
+}
+
+impl Edges {
+    /// For each triangle a bit for each edge, named by the opposite corner, where the surface
+    /// turns from facing the viewer to facing away: the outline of the mesh in this view.
+    pub fn outline(&self, mesh: &Mesh, camera: &Camera) -> Vec<u32> {
+        let forward = unit(sub(camera.target_m, camera.eye_m));
+        let faces = |(t, n): (&Triangle, &Point)| match camera.projection {
+            Projection::Ortho { .. } => dot(*n, forward) < 0.,
+            Projection::Perspective { .. } => {
+                mesh.triangle(t).is_some_and(|v| dot(*n, sub(camera.eye_m, v[0].position)) > 0.)
+            }
+        };
+        let front: Vec<bool> = mesh.triangles.iter().zip(&self.normals).map(faces).collect();
+        let turns = |own: bool, other: u32| front.get(other as usize).is_some_and(|f| *f != own);
+        let mask = |(beside, own): (&[u32; 3], &bool)| {
+            (0..3).filter(|&k| turns(*own, beside[k])).fold(0, |mask, k| mask | 1 << k)
+        };
+        self.beside.iter().zip(&front).map(mask).collect()
+    }
 }
 
 impl EdgeCache {
     /// Single-sided boundaries and dihedrals of at least 30 degrees.
     pub fn features(&mut self, mesh: &Mesh) -> Result<&[[u32; 2]], Error> {
+        self.edges(mesh).map(|e| e.features.as_slice())
+    }
+
+    pub fn edges(&mut self, mesh: &Mesh) -> Result<&Edges, Error> {
         let key = mesh.digest();
         if self.entries.len() >= 32 && !self.entries.contains_key(&key) {
             self.entries.pop_first();
@@ -31,20 +67,31 @@ impl EdgeCache {
             return Ok(e.into_mut());
         }
         let mut edges = BTreeMap::new();
-        for t in &mesh.triangles {
+        let mut normals = Vec::with_capacity(mesh.triangles.len());
+        let mut beside = vec![[u32::MAX; 3]; mesh.triangles.len()];
+        for (at, t) in mesh.triangles.iter().enumerate() {
             let [a, b, c] = mesh.triangle(t).ok_or(Error::MeshTooLarge)?.map(|v| v.position);
             let normal = unit(cross(sub(b, a), sub(c, a)));
+            normals.push(normal);
             for i in 0..3 {
                 let mut pair = [t.corners[i], t.corners[(i + 1) % 3]];
                 pair.sort();
-                let e = edges.entry(pair).or_insert((normal, 0usize, false));
+                let side = (at, (i + 2) % 3);
+                let e = edges.entry(pair).or_insert((normal, 0usize, false, side));
+                if e.1 == 1 {
+                    let other = e.3;
+                    beside[at][side.1] = u32::try_from(other.0).unwrap_or(u32::MAX);
+                    beside[other.0][other.1] = u32::try_from(at).unwrap_or(u32::MAX);
+                }
                 e.1 += 1;
                 e.2 |= dot(e.0, normal) <= 30f64.to_radians().cos();
             }
         }
-        let features =
-            edges.into_iter().filter_map(|(pair, (_, count, sharp))| (count == 1 || sharp).then_some(pair)).collect();
-        Ok(slot.or_insert(features))
+        let features = edges
+            .into_iter()
+            .filter_map(|(pair, (_, count, sharp, _))| (count == 1 || sharp).then_some(pair))
+            .collect();
+        Ok(slot.or_insert(Edges { features, normals, beside }))
     }
 }
 

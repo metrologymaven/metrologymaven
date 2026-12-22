@@ -150,7 +150,9 @@ fn missing_and_extreme_values_look_like_nothing_else() {
         let missing = frame.scene.meshes[0].triangles.iter().filter(|t| is_none(t.colour)).count();
         assert_eq!(missing > 0, second == 1, "{missing}");
         assert_eq!(frame.fields[0].no_data > 0, second == 1);
-        assert!(frame.scene.meshes[0].triangles.iter().all(|t| t.paint == Paint::Flat));
+        // No data has a pattern besides its colour, for every colour vision.
+        let paint = |t: &fid_view::draw::Triangle| if is_none(t.colour) { Paint::NoData } else { Paint::Flat };
+        assert!(frame.scene.meshes[0].triangles.iter().all(|t| t.paint == paint(t)));
         if second == 1 {
             // One corner without a value is enough: more triangles than those with three.
             let far = |i: u32| frame.scene.meshes[0].vertices[i as usize].position[2].abs() > 0.0004;

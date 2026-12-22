@@ -417,9 +417,9 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     keep("key", &shown);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let name = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).unwrap().name.clone();
-    assert_eq!(name("key"), "Deviation from Nominal (mm)");
+    assert_eq!(name("key"), "Scan: Deviation from Nominal (mm)");
     // cmap-5bin has its edges at -0.5, -0.2, 0.2 and 0.5 mm.
-    let texts: Vec<String> = (0..5).map(|i| name(&format!("bin_{i}"))).collect();
+    let texts: Vec<String> = (0..5).map(|i| name(&format!("key_bin_{i}"))).collect();
     let ranges: Vec<&str> = texts.iter().map(|t| t.split(':').next().unwrap()).collect();
     assert_eq!(
         ranges,
@@ -430,7 +430,7 @@ fn the_colour_key_shows_the_edges_and_counts_of_the_kernel_bins() {
     let vertices: u64 = texts.iter().map(|t| count(t)).sum();
     assert!(vertices > 400 && count(&texts[2]) > 0 && count(&texts[4]) > 0, "{texts:?}");
     // Each sample is the colour of its bin, and the surface has that colour from above.
-    let bounds = shown.frame.bounds["viz.viewport/bin_2"];
+    let bounds = shown.frame.bounds["viz.viewport/key_bin_2"];
     let at = ((bounds.y + bounds.h / 2.) as usize * 1280 + bounds.x as usize + 8) * 4;
     let sample = &shown.rgba[at..at + 3];
     session.key(Key::Char('5'), Mods::default());
@@ -479,7 +479,7 @@ fn derived_elements_have_names_and_places_and_do_not_cover_the_colours() {
     let first = still(&mut session, &mut view, [1280, 800]);
     keep("names", &first);
     let ax = session.ax_tree(&first.frame).unwrap();
-    assert_eq!(ax.get_str("viz.viewport/key").unwrap().name, "Deviation from Nominal (mm)");
+    assert_eq!(ax.get_str("viz.viewport/key").unwrap().name, "Scan: Deviation from Nominal (mm)");
     assert!(session.activate("viz.viewport/reference"));
     assert_eq!(drawn(&session), (1, 6));
     assert!(session.tree().row(&ids[0]).unwrap().visible);
@@ -537,5 +537,134 @@ fn a_fit_fills_the_view_beside_the_colour_key() {
         let share = ((right - left) / room[0]).max((bottom - top) / room[1]);
         assert!((0.85..=0.95).contains(&share), "{button}: {share} {reach:?}");
         assert!(left >= f64::from(key) && right <= f64::from(slot.w) && top >= 0. && bottom <= f64::from(slot.h));
+    }
+}
+
+/// Two scans with different maps: each has its own key, through hiding, undo and a new comparison.
+#[test]
+fn every_coloured_scan_has_its_own_key() {
+    let project = Project::new("two-keys");
+    let mut session = project.open(OpenMode::Write);
+    let oriented = |session: &mut fid_desktop::Session, name: &str, z: &dyn Fn(f64, f64) -> f64| {
+        let made = points(session, name, sheet(14, z));
+        let normals = commit(session, "cloud.estimate_normals@1", &[("cloud", s(&made)), ("k", V::Num(8.))]);
+        let toward = [("cloud", s(&normals)), ("mode", s("propagate")), ("axis", s("z"))];
+        commit(session, "cloud.orient_normals@1", &toward)
+    };
+    let nominal = oriented(&mut session, "Nominal", &|_, _| 0.);
+    let compare = |session: &mut fid_desktop::Session, scan: &str, reach: f64| {
+        let of = [("actual", s(scan)), ("reference", s(&nominal)), ("method", s("normal"))];
+        commit(session, "compare.surface_actual@1", &[&of[..], &[("max_distance", V::Num(reach))]].concat())
+    };
+    let map = |session: &mut fid_desktop::Session, field: &str, edge: &str| {
+        let spec = format!(
+            r#"{{"mode":"stepped","edges_m":["-0.0005","-{edge}","{edge}","0.0005"],"display_unit":"mm",
+            "palette":{{"id":"pal.step.cvd","version":1}},"out_of_range":"clamp_hatch"}}"#
+        );
+        let spec = fid_canon::parse(spec.as_bytes()).unwrap();
+        commit(session, "view.set_colormap@1", &[("field", s(field)), ("spec", spec)]);
+    };
+    let first = oriented(&mut session, "Left", &|x, _| x * 0.04 - 0.25);
+    let second = oriented(&mut session, "Right", &|_, y| 1.5 - y * 0.05);
+    let (a, b) = (compare(&mut session, &first, 0.002), compare(&mut session, &second, 0.002));
+    map(&mut session, &a, "0.0001");
+    map(&mut session, &b, "0.0003");
+    let mut view = View3d::cpu();
+    let mut keys = |session: &mut fid_desktop::Session, name: &str| {
+        let shown = still(session, &mut view, [1280, 800]);
+        keep(name, &shown);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        let text = |id: &str| ax.get_str(&format!("viz.viewport/{id}")).map(|n| n.name.clone());
+        let line = |id: &str| Some((text(id)?, text(&format!("{id}_bin_2"))?.split(':').next()?.to_string()));
+        assert!(text("key_missing").is_none());
+        // Each key lies over the view, beside the others.
+        let slot = shown.frame.viewports[0].rect;
+        let boxes = ["key", "key_2"].map(|id| shown.frame.bounds.get(&format!("viz.viewport/{id}")).copied());
+        for at in boxes.iter().flatten() {
+            assert!(at.x >= slot.x && at.y >= slot.y && at.right() <= slot.right() && at.bottom() <= slot.bottom());
+        }
+        if let [Some(a), Some(b)] = boxes {
+            assert!(a.right() < b.x);
+        }
+        ["key", "key_2"].into_iter().filter_map(line).collect::<Vec<_>>()
+    };
+    let of = |scan: &str, range: &str| (format!("{scan}: Deviation from Nominal (mm)"), range.to_string());
+    let (left, right) = (of("Left", "-0.1000 to 0.1000"), of("Right", "-0.3000 to 0.3000"));
+    assert_eq!(keys(&mut session, "two-keys"), [left.clone(), right.clone()]);
+    // Without its key a colour can be misread, so a small view says that one is missing.
+    let small = still(&mut session, &mut View3d::cpu(), [760, 420]);
+    let ax = session.ax_tree(&small.frame).unwrap();
+    assert!(ax.get_str("viz.viewport/key_missing").is_some());
+
+    assert!(session.activate(&format!("viz.tree/{second}/visibility")));
+    assert_eq!(keys(&mut session, "two-keys-hidden"), vec![left.clone()]);
+    assert!(session.activate(&format!("viz.tree/{second}/visibility")));
+    // Undo takes back showing, hiding and the second map, one after the other.
+    for want in [vec![left.clone()], vec![left.clone(), right.clone()], vec![left.clone()]] {
+        session.submit("journal.undo@1", obj(&[])).unwrap();
+        assert_eq!(keys(&mut session, "two-keys-undone"), want);
+    }
+    // The first scan is compared again, with another map: its key follows, and there is only one.
+    let again = compare(&mut session, &first, 0.0015);
+    map(&mut session, &again, "0.0002");
+    let shown = keys(&mut session, "two-keys-again");
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].1, "-0.2000 to 0.2000");
+    assert!(shown[0].0.starts_with("Left: Deviation from Nominal"), "{shown:?}");
+}
+
+/// A part within tolerance is almost as light as a light background; its outline shows it, in
+/// every theme.
+#[test]
+fn a_part_within_tolerance_stands_out_from_the_background() {
+    for theme in [ThemeId::Light, ThemeId::Dark] {
+        let project = Project::new("in-tolerance");
+        let mut session = project.open(OpenMode::Write);
+        // A dome: smooth, so only its outline and its border can show it.
+        let height = |x: f64, y: f64| {
+            let r = (x - 12.).hypot(y - 12.) / 6.;
+            7. * (-r * r).exp()
+        };
+        let oriented = |session: &mut fid_desktop::Session, name: &str| {
+            let made = points(session, name, sheet(25, height));
+            let normals = commit(session, "cloud.estimate_normals@1", &[("cloud", s(&made)), ("k", V::Num(8.))]);
+            let toward = [("cloud", s(&normals)), ("mode", s("propagate")), ("axis", s("z"))];
+            commit(session, "cloud.orient_normals@1", &toward)
+        };
+        let (nominal, scan) = (oriented(&mut session, "Nominal"), oriented(&mut session, "Scan"));
+        let made = [("cloud", s(&scan)), ("resolution", V::Num(0.0005)), ("max_gap", V::Num(0.003))];
+        let mesh = commit(&mut session, "mesh.polygonize_cloud@1", &made);
+        let of = [("actual", s(&mesh)), ("reference", s(&nominal)), ("method", s("normal"))];
+        let field =
+            commit(&mut session, "compare.surface_actual@1", &[&of[..], &[("max_distance", V::Num(0.002))]].concat());
+        let spec = fid_canon::parse(include_bytes!("../../../fixtures/viz/devfield-10k/cmap-5bin.json")).unwrap();
+        commit(&mut session, "view.set_colormap@1", &[("field", s(&field)), ("spec", spec)]);
+        session.set_theme(theme);
+        let mut view = View3d::new(&WgpuSource::new());
+        still(&mut session, &mut view, [1280, 800]);
+        session.activate("viz.viewport/front");
+        session.settle();
+        let shown = still(&mut session, &mut view, [1280, 800]);
+        keep(&format!("in-tolerance-{theme:?}"), &shown);
+        // From the background down onto the dome, the first other pixel is much darker than both.
+        let slot = shown.frame.viewports[0].rect;
+        let (width, pixels) = (slot.right() as usize - slot.x as usize, pixels_of(&shown));
+        let empty = pixels[2];
+        let key = shown.frame.bounds["viz.viewport/key"].right() - slot.x;
+        let columns = (key as usize + 60..width - 120).step_by(10);
+        let mut lines = 0;
+        let mut seen = 0;
+        for x in columns {
+            let column: Vec<[u8; 4]> = pixels.iter().skip(x).step_by(width).copied().collect();
+            let Some(top) = column.iter().position(|c| *c != empty) else { continue };
+            // The skirt of the dome is seen edge-on, thinner than its lines.
+            if column[top..].iter().take_while(|c| **c != empty).count() < 20 {
+                continue;
+            }
+            seen += 1;
+            lines +=
+                usize::from(column[top..(top + 4).min(column.len())].iter().any(|c| c[..3].iter().all(|v| *v < 110)));
+        }
+        assert!(seen > 15 && lines * 20 >= seen * 19, "{theme:?}: {lines} of {seen}");
     }
 }

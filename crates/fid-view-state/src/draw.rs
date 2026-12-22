@@ -33,6 +33,8 @@ pub enum Paint {
     Flat = 1,
     /// Data beyond the range of its colour map: hatched with a darker line.
     Hatched = 3,
+    /// No data: a chequer of the colour and a light grey, which no colour vision takes for a band.
+    NoData = 5,
 }
 
 #[derive(Debug, Clone, Copy)]

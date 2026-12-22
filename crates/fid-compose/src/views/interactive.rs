@@ -68,10 +68,11 @@ fn samples(element: &GeometryElement) -> u64 {
     }
 }
 
-/// The colour of a body, and of a body beside one with a colour map: a grey, which no palette
-/// shows, so that it cannot be read as a deviation (linear RGB).
+/// The colour of a body, and of a body beside one with a colour map: a muted violet, far from the
+/// colours of every shipped palette in any light, so that it is not read as a deviation (linear
+/// RGB).
 const BODY: [f32; 3] = [0.3, 0.65, 0.9];
-const BESIDE_MAP: [f32; 3] = [0.34, 0.34, 0.34];
+pub(crate) const BESIDE_MAP: [f32; 3] = [0.352, 0.216, 0.392];
 
 fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable), BusError> {
     let mut table = IdTable::new();
@@ -88,7 +89,8 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
                 id: [rid, u32::try_from(i).map_err(|_| invalid("TooManyPoints"))?],
                 position: position.ok_or_else(|| invalid("InvalidGeometry"))?,
                 colour: tint(i).map_or(colour, colour::Sample::point),
-                size_px: 5,
+                // A point is too small for a pattern, so one without data is larger.
+                size_px: if tint(i).is_some_and(|s| s.paint == Paint::NoData) { 11 } else { 5 },
             })
         };
         match &t.geometry {
@@ -128,7 +130,8 @@ fn scene(targets: &Targets, colours: &colour::Colours) -> Result<(Scene, IdTable
                     entity,
                     vertices,
                     triangles,
-                    mode: MeshDisplayMode::Shaded,
+                    // Unlit colours show no shape: the creases and the outline do.
+                    mode: if mapped.is_some() { MeshDisplayMode::ShadedEdges } else { MeshDisplayMode::Shaded },
                     exaggeration: 1,
                     cap_id: None,
                 });

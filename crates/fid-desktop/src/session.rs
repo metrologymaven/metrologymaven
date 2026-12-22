@@ -3,7 +3,7 @@
 use crate::details::{self, Selected, DETAILS_PANEL_ID};
 use crate::dialog::{self, Dialogs, Step};
 use crate::input::{Key, Mods};
-use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Rect, Target};
+use crate::paint::{paint_window, Fonts, Frame, Hit, Layers, Look, PanelContent, Pattern, Rect, Target};
 use crate::view3d::View3d;
 use crate::worker::{Worker, WorkerPort};
 use crate::DesktopError;
@@ -36,8 +36,14 @@ use std::time::Instant;
 pub const VIEWPORT_PANEL_ID: &str = "viz.viewport";
 /// The viewport whose frames the bus publishes.
 pub(crate) const VIEWPORT: &str = "main";
-/// The start of the IDs of the lines of the colour key.
-const KEY_BIN: &str = "viz.viewport/bin_";
+/// The ID of the colour key at a place in the list, and the start of the IDs of its lines.
+fn key_id(at: usize) -> String {
+    if at == 0 {
+        "key".into()
+    } else {
+        format!("key_{}", at + 1)
+    }
+}
 const HIGHLIGHT_CMD: &str = "view.highlight@1";
 /// Physical pixels that a drag turns by one radian.
 const PIXELS_PER_RADIAN: f64 = 220.;
@@ -64,8 +70,10 @@ struct ViewportChrome {
     fault: Option<String>,
     /// The last refresh failed: the panels show the project as it was before.
     stale: bool,
-    /// The deviation field whose colours are shown.
-    key: Option<Key3d>,
+    /// The deviation fields whose colours are shown.
+    keys: Vec<Key3d>,
+    /// The viewport is too small for a key.
+    key_missing: bool,
     /// The command that runs, and for how many seconds.
     running: Option<(String, u64)>,
     /// Something was asked for that must wait for that command.
@@ -75,8 +83,10 @@ struct ViewportChrome {
 /// The key of a colour map.
 #[derive(Debug, Clone, PartialEq)]
 struct Key3d {
-    /// The field, by its ID until the tree has its name.
+    element: String,
     field: String,
+    /// The names in the tree of the scan and of the field.
+    scan: String,
     name: String,
     unit: &'static str,
     rows: Vec<KeyRow>,
@@ -115,6 +125,7 @@ struct ViewportText {
     buttons: Vec<(&'static str, MessageId)>,
     modes: [(&'static str, MeshDisplayMode, MessageId); 2],
     reference: MessageId,
+    key_missing: MessageId,
     running: MessageId,
     wait: MessageId,
     cancel: MessageId,
@@ -341,7 +352,7 @@ impl Session {
         if let Err(e) = set {
             self.out_of_date(e.code(), &e.to_string());
         }
-        self.name_key();
+        self.name_keys();
     }
 
     /// A read failed: what is shown may not be the project any more.
@@ -381,11 +392,18 @@ impl Session {
         rows
     }
 
-    /// Gives the colour key the name that its field has in the tree.
-    fn name_key(&self) {
-        if let Some(key) = &mut lock(&self.chrome).key {
-            if let Some(row) = lock(&self.tree).row(&key.field) {
-                key.name.clone_from(&row.name);
+    /// Gives each colour key the names that its scan and its field have in the tree.
+    fn name_keys(&self) {
+        let tree = lock(&self.tree);
+        for key in &mut lock(&self.chrome).keys {
+            // A surface made from a scan stands below it.
+            let of = |id: &str| {
+                let row = tree.row(id)?;
+                let above = row.parent.as_deref().and_then(|p| tree.row(p)).filter(|p| p.kind != "group");
+                Some(above.map_or_else(|| row.name.clone(), |p| p.name.clone()))
+            };
+            if let Some((scan, row)) = of(&key.element).zip(tree.row(&key.field)) {
+                (key.scan, key.name) = (scan, row.name.clone());
             }
         }
     }
@@ -486,18 +504,22 @@ impl Session {
         for mesh in &mut self.scene.meshes {
             mesh.mode = chrome.mode;
         }
-        // With several mapped fields the key is that of the last one, whose colours lie on top.
-        let field = self.frame.as_ref().and_then(|f| f.fields.last());
-        chrome.key = field.and_then(|f| {
+        // Every field whose colours are in the view has a key of its own.
+        let mut keys = Vec::new();
+        for f in self.frame.iter().flat_map(|f| f.fields.iter()) {
             let shown = self.scene.meshes.iter().any(|m| m.entity == f.element)
                 || self.scene.points.iter().any(|(e, _)| *e == f.element);
-            let rows = f.key().ok().filter(|_| shown)?;
-            Some(Key3d { field: f.field.to_string(), name: String::new(), unit: f.unit(), rows, no_data: f.no_data })
-        });
+            if let Some(rows) = f.key().ok().filter(|_| shown) {
+                let (element, field) = (f.element.to_string(), f.field.to_string());
+                let (scan, name) = Default::default();
+                keys.push(Key3d { element, field, scan, name, unit: f.unit(), rows, no_data: f.no_data });
+            }
+        }
+        chrome.keys = keys;
         chrome.empty = self.scene.meshes.is_empty() && self.scene.points.is_empty();
         self.revision += 1;
         drop(chrome);
-        self.name_key();
+        self.name_keys();
         self.extent = self.measure();
     }
 
@@ -744,7 +766,9 @@ impl Session {
     /// The colour behind the scene.
     pub(crate) fn backdrop(&self) -> Result<fid_shell::Rgb8, DesktopError> {
         let tokens = self.theme.active_tokens().ok_or_else(|| DesktopError::Shell("no theme".into()))?;
-        Ok(tokens.color_of(UiStyleToken::SurfaceSunken))
+        // The band around zero is nearly white: behind a map the background is a step darker.
+        let mapped = !lock(&self.chrome).keys.is_empty();
+        Ok(tokens.color_of(if mapped { UiStyleToken::BorderSubtle } else { UiStyleToken::SurfaceSunken }))
     }
 
     /// The element shown at a point of the viewport, in its pixels, at the live camera.
@@ -816,7 +840,13 @@ impl Session {
     pub fn paint(&mut self, fonts: &mut Fonts, size: [u32; 2], scale: f32) -> Result<Frame, DesktopError> {
         self.fill_details();
         let mut frame = self.paint_once(fonts, size, scale)?;
-        if self.fit_rows(&frame, scale) {
+        // A coloured surface without its key can be misread, so the window says that it is missing.
+        let missing = {
+            let mut chrome = lock(&self.chrome);
+            let missing = key_bounds(&frame).count() < chrome.keys.len();
+            std::mem::replace(&mut chrome.key_missing, missing) != missing
+        };
+        if self.fit_rows(&frame, scale) || missing {
             frame = self.paint_once(fonts, size, scale)?;
         }
         for (id, placed) in &frame.panels {
@@ -827,7 +857,8 @@ impl Session {
         }
         if let Some(slot) = frame.viewports.first() {
             self.viewport = pixels(slot.rect);
-            let key = frame.bounds.get("viz.viewport/key").map_or(0., |k| k.right() - slot.rect.x);
+            let right = key_bounds(&frame).map(Rect::right).fold(slot.rect.x, f32::max);
+            let key = right - slot.rect.x;
             self.key_share = f64::from((key / slot.rect.w).clamp(0., 1.));
             if self.unfitted && self.bounds().is_some() {
                 self.unfitted = false;
@@ -902,13 +933,16 @@ impl Session {
             let nodes = self.dock.render_panel_with_l10n(&meta.id, context, Arc::clone(&text))?;
             let scroll = self.scroll.get(&meta.id).copied().unwrap_or_default();
             let mut samples = BTreeMap::new();
-            if let Some(key) = lock(&self.chrome).key.as_ref().filter(|_| meta.id.as_str() == VIEWPORT_PANEL_ID) {
-                let sample = |(i, r): (usize, &KeyRow)| {
-                    let ([r, g, b], r_hatched) = (r.colour, r.hatched);
-                    Some((format!("{KEY_BIN}{i}"), (hex([r, g, b])?, r_hatched)))
-                };
-                samples = key.rows.iter().enumerate().filter_map(sample).collect();
-                samples.extend(hex(NO_DATA_COLOUR).map(|c| ("viz.viewport/no_data".to_string(), (c, false))));
+            if meta.id.as_str() == VIEWPORT_PANEL_ID {
+                for (k, key) in lock(&self.chrome).keys.iter().enumerate() {
+                    let id = key_id(k);
+                    for (i, r) in key.rows.iter().enumerate() {
+                        let how = if r.hatched { Pattern::Hatched } else { Pattern::Plain };
+                        samples.extend(hex(r.colour).map(|c| (format!("viz.viewport/{id}_bin_{i}"), (c, how))));
+                    }
+                    let none = hex(NO_DATA_COLOUR).map(|c| (c, Pattern::NoData));
+                    samples.extend(none.map(|s| (format!("viz.viewport/{id}_no_data"), s)));
+                }
             }
             panels.insert(meta.id, PanelContent { title, nodes, scroll, samples });
         }
@@ -1464,6 +1498,11 @@ impl Session {
     }
 }
 
+/// Where the colour keys are.
+pub(crate) fn key_bounds(frame: &Frame) -> impl Iterator<Item = Rect> + '_ {
+    (0..).map_while(|k| frame.bounds.get(&format!("viz.viewport/{}", key_id(k))).copied())
+}
+
 /// The number in the last `fix_<n>` of a widget ID.
 fn fix_number(id: &str) -> usize {
     let after = id.rsplit_once("fix_").map(|(_, n)| n).unwrap_or_default();
@@ -1575,6 +1614,7 @@ fn viewport_panel(chrome: Arc<Mutex<ViewportChrome>>) -> Result<PanelDecl, Deskt
         stale: msg("desktop.view.stale")?,
         buttons,
         reference: msg("desktop.view.reference")?,
+        key_missing: msg("desktop.key.missing")?,
         running: msg("desktop.view.running")?,
         wait: msg("desktop.view.wait")?,
         cancel: msg("desktop.view.cancel")?,
@@ -1633,6 +1673,9 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         if chrome.stale {
             ui.text("stale", text.stale.clone(), UiStyleToken::StatusStale, raised);
         }
+        if chrome.key_missing {
+            ui.text("key_missing", text.key_missing.clone(), UiStyleToken::StatusStale, raised);
+        }
         if let Some(why) = &chrome.fault {
             let why = ui.message(&text.fault, &Args::new().with_text("why", why));
             ui.text("fault", why, UiStyleToken::StatusNonconforms, raised);
@@ -1642,8 +1685,8 @@ fn draw_viewport(ui: &mut PanelUi, text: &ViewportText, chrome: &ViewportChrome)
         }
     });
     ui.viewport_slot("canvas", text.canvas.clone(), "active");
-    if let Some(key) = &chrome.key {
-        draw_key(ui, text, key);
+    for (k, key) in chrome.keys.iter().enumerate() {
+        draw_key(ui, text, key, &key_id(k));
     }
 }
 
@@ -1651,11 +1694,14 @@ fn hex([r, g, b]: [u8; 3]) -> Option<Rgb8> {
     Rgb8::parse_hex(&format!("#{r:02x}{g:02x}{b:02x}")).ok()
 }
 
-fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
+fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d, id: &str) {
     let [title, above, at, below, between, counted, no_data] = &text.key;
-    let title = ui.message(title, &Args::new().with_text("name", &key.name).with_text("unit", key.unit));
+    let title = ui.message(
+        title,
+        &Args::new().with_text("scan", &key.scan).with_text("name", &key.name).with_text("unit", key.unit),
+    );
     let whole = |n: u64| UiNumber::Count(i64::try_from(n).unwrap_or(i64::MAX));
-    ui.ax_list("key", title, "legend", |ui| {
+    ui.ax_list(id, title, "legend", |ui| {
         let line = |ui: &mut PanelUi, name: &str, label| {
             ui.text(name, label, UiStyleToken::TextPrimary, UiStyleToken::SurfaceRaised);
         };
@@ -1669,23 +1715,23 @@ fn draw_key(ui: &mut PanelUi, text: &ViewportText, key: &Key3d) {
                 }
                 args
             };
-            let id = match (&row.from, &row.to) {
+            let range = match (&row.from, &row.to) {
                 (None, _) => below,
                 (_, None) => above,
                 (Some(a), Some(b)) if a == b => at,
                 _ => between,
             };
-            let mut label = ui.message(id, &args(Args::new()));
+            let mut label = ui.message(range, &args(Args::new()));
             if let Some(count) = row.count {
                 let args = Args::new().with_text("range", label.as_str()).with_ui_number("count", whole(count));
                 label = ui.message(counted, &args);
             }
-            line(ui, &format!("bin_{i}"), label);
+            line(ui, &format!("{id}_bin_{i}"), label);
         }
         // Shown at zero too: it says that every point has a value.
         {
             let label = ui.message(no_data, &Args::new().with_ui_number("count", whole(key.no_data)));
-            line(ui, "no_data", label);
+            line(ui, &format!("{id}_no_data"), label);
         }
     });
 }

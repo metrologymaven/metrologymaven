@@ -112,16 +112,17 @@ pub(super) fn prepare(
             caps(mesh, view, size, id, &mut draw)?;
         }
         let mode = mesh.mode;
-        let features = if matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine) {
-            edges.features(mesh)?
-        } else {
-            &[]
-        };
+        let lines = matches!(mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine);
+        let edges = if lines { Some(edges.edges(mesh)?) } else { None };
+        let features = edges.map(|e| e.features.as_slice()).unwrap_or_default();
+        // Unlit colours show no shape, so the outline is drawn too.
+        let unlit = mesh.triangles.iter().any(|t| t.paint != Paint::Lit);
+        let outline = edges.filter(|_| unlit).map(|e| e.outline(mesh, &view.camera)).unwrap_or_default();
         let mut verts = Vec::new();
         let mut current = centre;
-        for t in &mesh.triangles {
+        for (at, t) in mesh.triangles.iter().enumerate() {
             let tri = mesh.triangle(t).ok_or(HeadlessError::InvalidGeometry)?;
-            let mut mask = 0u32;
+            let mut mask = outline.get(at).copied().filter(|_| t.paint != Paint::Lit).unwrap_or(0);
             for k in 0..3 {
                 let mut pair = [t.corners[(k + 1) % 3], t.corners[(k + 2) % 3]];
                 pair.sort();

@@ -2,9 +2,6 @@
 use super::*;
 use fid_shell::{AxRole, CheckedState, UiRole};
 
-/// The end of the ID of a list that lies over the viewport of its panel.
-const OVERLAY: &str = "/key";
-
 /// The parts a node is drawn as.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -45,6 +42,12 @@ pub(super) fn is_chip(node: &UiNode) -> bool {
     node.role == UiRole::Status && node.border.is_some()
 }
 
+/// The colour keys of a viewport, `key` and `key_2` and so on, lie over it.
+fn is_overlay(node: &UiNode) -> bool {
+    let name = node.widget_id.rsplit('/').next().unwrap_or_default();
+    name.strip_prefix("key").is_some_and(|n| n.is_empty() || n.starts_with('_'))
+}
+
 impl Painter<'_> {
     /// The nodes of a panel in its body, scrolled. A viewport slot takes the height that the
     /// other nodes leave. Returns the size of the content.
@@ -61,7 +64,7 @@ impl Painter<'_> {
         }
         if let Some(slot) = slot {
             let (over, rest): (Vec<&UiNode>, Vec<&UiNode>) =
-                nodes.iter().filter(|n| !n.is_viewport_slot).partition(|n| n.widget_id.ends_with(OVERLAY));
+                nodes.iter().filter(|n| !n.is_viewport_slot).partition(|n| is_overlay(n));
             let inner = Rect::new(body.x + d.pad, body.y, (body.w - 2. * d.pad).max(0.), body.h);
             let used = if rest.is_empty() { 0. } else { self.stack(&rest, inner, body) + d.gap };
             let rect = Rect { y: body.y + used, h: (body.h - used).max(0.), ..body };
@@ -87,18 +90,21 @@ impl Painter<'_> {
     }
 
     /// A list in a box at the lower left of a viewport, with a colour sample before each text.
-    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, (Rgb8, bool)>) {
+    fn overlay(&mut self, list: &UiNode, slot: Rect, samples: &BTreeMap<String, (Rgb8, Pattern)>) {
         let d = self.dims;
         let side = (d.font * 1.1).round();
         let mut lines = vec![list];
         lines.extend(&list.children);
         let widest = lines.iter().map(|n| self.fonts.width(Face::Regular, d.font, &n.label).ceil()).fold(0., f32::max);
         let size = [widest + side + 3. * d.pad, lines.len() as f32 * d.line + d.pad];
-        let at = Rect::new(slot.x + d.pad, slot.bottom() - size[1] - d.pad, size[0], size[1]);
+        // Beside the keys that are there already.
+        let left = self.beside_keys.max(slot.x);
+        let at = Rect::new(left + d.pad, slot.bottom() - size[1] - d.pad, size[0], size[1]);
         // A viewport too small for the key shows the scene alone.
         if at.y < slot.y + d.pad || at.right() > slot.right() {
             return;
         }
+        self.beside_keys = at.right();
         let (edge, under) = (self.colour(UiStyleToken::BorderSubtle), self.colour(UiStyleToken::SurfaceRaised));
         self.canvas.fill(at.inset(-d.unit.max(1.)), edge, slot);
         self.canvas.fill(at, under, slot);
@@ -109,11 +115,13 @@ impl Painter<'_> {
             let mut text = row;
             if i > 0 {
                 self.place(node, row, slot);
-                if let Some((colour, hatched)) = samples.get(&node.widget_id) {
+                if let Some((colour, pattern)) = samples.get(&node.widget_id) {
                     let sample = Rect::new(row.x, (row.y + (row.h - side) / 2.).round(), side, side);
                     self.canvas.fill(sample, *colour, slot);
-                    if *hatched {
-                        self.hatch(sample, slot);
+                    match pattern {
+                        Pattern::Plain => {}
+                        Pattern::Hatched => self.hatch(sample, slot),
+                        Pattern::NoData => self.chequer(sample, slot),
                     }
                     self.canvas.frame(sample, d.unit.max(1.), edge, slot);
                 }
@@ -131,6 +139,17 @@ impl Painter<'_> {
         for y in 0..rect.h as u32 {
             for x in (0..rect.w as u32).filter(|x| (x + y) % 8 < 2) {
                 self.canvas.fill(Rect::new(rect.x + x as f32, rect.y + y as f32, 1., 1.), ink, clip);
+            }
+        }
+    }
+
+    /// Light squares, as the 3D view draws them.
+    fn chequer(&mut self, rect: Rect, clip: Rect) {
+        let ink = self.colour(UiStyleToken::BorderSubtle);
+        for y in (0..rect.h as u32).step_by(4) {
+            for x in (0..rect.w as u32).step_by(4).filter(|x| (x / 4 + y / 4) % 2 == 0) {
+                let square = Rect::new(rect.x + x as f32, rect.y + y as f32, 4., 4.).intersect(rect);
+                self.canvas.fill(square, ink, clip);
             }
         }
     }

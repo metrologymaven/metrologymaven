@@ -172,6 +172,15 @@ tol_rgba = [2, 2, 2, 0]
 exclude = []
 
 [[path]]
+id = "sphere-data"
+fixture = "sphere-data"
+module = "surface"
+mode = "shaded-edges"
+size = [640, 480]
+tol_rgba = [2, 2, 2, 0]
+exclude = []
+
+[[path]]
 id = "transp-stack"
 fixture = "transp-stack"
 module = "composite"

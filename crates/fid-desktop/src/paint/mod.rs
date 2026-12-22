@@ -80,6 +80,15 @@ impl Frame {
     }
 }
 
+/// How the 3D view fills a colour of a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pattern {
+    Plain,
+    /// Beyond the range of the map.
+    Hatched,
+    NoData,
+}
+
 /// The content of one panel.
 #[derive(Debug, Clone, Default)]
 pub struct PanelContent {
@@ -87,9 +96,9 @@ pub struct PanelContent {
     pub nodes: Vec<UiNode>,
     /// Scroll offset in physical pixels.
     pub scroll: [f32; 2],
-    /// Colour samples before texts, by widget ID, and whether they are hatched. They come from
+    /// Colour samples before texts, by widget ID, and their patterns. They come from
     /// the data, not from the theme.
-    pub samples: BTreeMap<String, (Rgb8, bool)>,
+    pub samples: BTreeMap<String, (Rgb8, Pattern)>,
 }
 
 /// How a window is drawn.
@@ -179,6 +188,8 @@ struct Painter<'a> {
     widest: f32,
     /// Chips of the tree being drawn show their sign only.
     short_chips: bool,
+    /// The right end of the colour keys drawn so far.
+    beside_keys: f32,
     /// Fields are drawn under their names, as in a form.
     named_fields: bool,
     /// Controls that belong to a form field, by the ID of the field. They stand at its right end.
@@ -345,6 +356,7 @@ pub fn paint_window(
         scroll_x: 0.,
         widest: 0.,
         short_chips: false,
+        beside_keys: 0.,
         named_fields: false,
         beside: BTreeMap::new(),
     };

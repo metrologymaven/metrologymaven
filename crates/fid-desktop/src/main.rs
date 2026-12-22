@@ -10,7 +10,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: fid-desktop <root:ID/PROJECT> [--write] [--theme light|dark|hc|floor] \
-[--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png]";
+[--scale PERCENT] [--size WIDTHxHEIGHT] [--cpu] [--headless FILE.png]\n\
+On macOS the 3D view is drawn on the CPU: this version has no Metal renderer.";
 
 struct Args {
     project: String,

@@ -46,8 +46,7 @@ impl Pointer {
     fn in_view(&self, session: &Session, frame: &Frame) -> Option<[f64; 2]> {
         let slot = frame.viewports.first()?.rect;
         let [x, y] = self.at.map(|v| v as f32);
-        let covered =
-            session.dialog().is_some() || frame.bounds.get("viz.viewport/key").is_some_and(|r| r.contains(x, y));
+        let covered = session.dialog().is_some() || crate::session::key_bounds(frame).any(|r| r.contains(x, y));
         (slot.contains(x, y) && !covered).then(|| [self.at[0] - f64::from(slot.x), self.at[1] - f64::from(slot.y)])
     }
 

@@ -177,10 +177,13 @@ impl Sample {
 /// The display of each sample of an element.
 pub(crate) type Colours = BTreeMap<Uuid, Vec<Sample>>;
 
-/// The rank of a band among `edges.len() + 1` bands, from 0 (holds zero) to 1 (outermost).
+/// The rank of a band among `edges.len() + 1` bands, from 0 (holds or touches zero) to 1
+/// (outermost). Of two samples with the same rank the larger one stands for the triangle.
 fn band_rank(edges: &[f64], bin: usize) -> f64 {
-    let zero = edges.partition_point(|e| *e <= 0.);
-    let (steps, side) = if bin < zero { (zero - bin, zero) } else { (bin - zero, edges.len() - zero) };
+    // Two bands meet at zero when an edge lies there; else one band holds it.
+    let first = edges.partition_point(|e| *e < 0.);
+    let last = edges.partition_point(|e| *e <= 0.);
+    let (steps, side) = if bin < first { (first - bin, first) } else { (bin.saturating_sub(last), edges.len() - last) };
     if side == 0 {
         0.
     } else {
@@ -236,7 +239,7 @@ pub(super) fn of(snapshot: &Snapshot, ctx: &HandlerCtx) -> Result<Mapped, BusErr
                 let value = field.values().get(i).copied();
                 if bin == NO_DATA {
                     let colour = NO_DATA_COLOUR.map(linear);
-                    return Some(Sample { colour, paint: Paint::Flat, rank: 3., size: 0. });
+                    return Some(Sample { colour, paint: Paint::NoData, rank: 3., size: 0. });
                 }
                 let c = swatches.get(pick(i, bin))?;
                 let v = value?;
@@ -319,6 +322,20 @@ mod tests {
         let five = [-0.5, -0.2, 0.2, 0.5];
         assert_eq!([0, 1, 2, 3, 4].map(|b| band_rank(&five, b)), [1., 0.5, 0., 0.5, 1.]);
         assert_eq!([0, 1, 2].map(|b| band_rank(&[0.1, 0.2], b)), [0., 0.5, 1.]);
+        // An edge at zero: the bands on both sides of it are equally good, and size decides.
+        assert_eq!([0, 1, 2, 3].map(|b| band_rank(&[-0.1, 0., 0.1], b)), [1., 0., 0., 1.]);
+        assert_eq!([0, 1, 2, 3].map(|b| band_rank(&[0., 0.05, 0.1], b)), [0., 0., 0.5, 1.]);
+        assert_eq!([0, 1, 2, 3].map(|b| band_rank(&[-0.1, -0.05, 0.], b)), [1., 0.5, 0., 0.]);
+        assert_eq!([0, 1, 2].map(|b| band_rank(&[-0.02, 0.5], b)), [1., 0., 1.]);
+        // Stepped by hand from edges and values, as the kernel bins them.
+        let worst = |edges: &[f64], values: [f64; 2]| {
+            let at = |v: f64| band_rank(edges, edges.partition_point(|e| *e <= v));
+            let all = values.map(|v| Sample { colour: [0.; 3], paint: Paint::Flat, rank: at(v), size: v.abs() });
+            Sample::worst(all.into_iter()).unwrap().size
+        };
+        assert_eq!(worst(&[-0.1, 0., 0.1], [-0.001, 0.09]), 0.09);
+        assert_eq!(worst(&[0., 0.05, 0.1], [0., 0.09]), 0.09);
+        assert_eq!(worst(&[0., 0.05, 0.1], [0., 0.04]), 0.04);
         let of = |rank, size| Sample { colour: [size as f32; 3], paint: Paint::Flat, rank, size };
         let (within, out, none) = (of(0., 0.3), of(1., 0.2), of(3., 0.));
         assert_eq!(Sample::worst([within, out, within].into_iter()), Some(out));
@@ -327,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn no_shipped_palette_looks_like_no_data() {
+    fn no_shipped_palette_looks_like_no_data_or_a_plain_body() {
         for name in ["pal.step.cvd", "pal.step.tol", "pal.cont.seq-a", "pal.cont.seq-cvd"] {
             for resolution in [Resolution::Native, Resolution::FiveStepCvd] {
                 let all = Catalogue::shipped(resolution).unwrap();
@@ -336,6 +353,13 @@ mod tests {
                     let n = u32::from_str_radix(&hex[1..], 16).unwrap().to_be_bytes();
                     let far: i32 = (0..3).map(|k| (i32::from(n[k + 1]) - i32::from(NO_DATA_COLOUR[k])).pow(2)).sum();
                     assert!(far > 80 * 80, "{name} {hex}: {far}");
+                    // Nor does a body without a map, from its darkest to its lightest shade.
+                    for light in [0.35_f32, 0.5, 0.65, 0.8, 1.] {
+                        let to = |c: f32| (1.055 * (c * light).powf(1. / 2.4) - 0.055) * 255.;
+                        let near = (0..3).map(|k| (to(super::super::BESIDE_MAP[k]) - f32::from(n[k + 1])).powi(2));
+                        let near = near.sum::<f32>().sqrt();
+                        assert!(near > 25., "{name} {hex} in light {light}: {near}");
+                    }
                 }
             }
         }

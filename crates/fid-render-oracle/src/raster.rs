@@ -205,15 +205,25 @@ fn inside(clips: &[ClipPlane], p: Point) -> bool {
 fn interp(v: [Point; 3], b: Point) -> Point {
     std::array::from_fn(|k| b[0] * v[0][k] + b[1] * v[1][k] + b[2] * v[2][k])
 }
-fn shaded(mode: MeshDisplayMode, colour: Rgb, paint: Paint, normal: Point, edge_dist: f64, curve: f64) -> Point {
+fn shaded(
+    mode: MeshDisplayMode,
+    colour: Rgb,
+    paint: Paint,
+    normal: Point,
+    [edge_dist, rim]: [f64; 2],
+    curve: f64,
+) -> Point {
     let base = colour.map(f64::from);
-    let s = ((edge_dist - 0.1) / 1.15).clamp(0., 1.);
+    let (from, over) = if paint == Paint::Lit { (0.1, 1.15) } else { (0.7, 1.3) };
+    let s = ((edge_dist - from) / over).clamp(0., 1.);
     let t = s * s * (3. - 2. * s);
+    let r = if paint == Paint::Lit { 1. } else { ((rim - 0.5) / 2.5).clamp(0., 1.) };
+    let outlined = t.min(r * r * (3. - 2. * r));
     let light = if paint == Paint::Lit { 0.35 + 0.65 * normal[2].max(0.) } else { 1. };
     let lit = base.map(|v| v * light);
     match mode {
         MeshDisplayMode::Shaded => lit,
-        MeshDisplayMode::ShadedEdges => lit.map(|v| 0.02 * (1. - t) + v * t),
+        MeshDisplayMode::ShadedEdges => lit.map(|v| 0.02 * (1. - outlined) + v * outlined),
         MeshDisplayMode::Wireframe => base.map(|v| v * (1. - t)),
         MeshDisplayMode::HiddenLine => [0.02 + 0.87 * t; 3],
         MeshDisplayMode::MatCap => [0.18, 0.3, 0.55].map(|v| v * (1. + normal[1]) + normal[2].max(0.).powi(8)),
@@ -231,15 +241,18 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
         return Ok(());
     }
     let mut caps = BTreeMap::new();
-    let mut neighbours: BTreeMap<[u32; 2], Vec<Point>> = BTreeMap::new();
+    let mut neighbours: BTreeMap<[u32; 2], Vec<(Point, bool)>> = BTreeMap::new();
     if matches!(mesh.mode, MeshDisplayMode::ShadedEdges | MeshDisplayMode::HiddenLine) {
         for t in &mesh.triangles {
             let [a, b, c] = mesh.triangle(t).ok_or(Error::InvalidScene)?.map(|v| v.position);
             let n = unit(cross(sub(b, a), sub(c, a)));
+            // Whether the triangle faces the viewer.
+            let to_eye = if map.perspective() { sub(map.c.eye_m, a) } else { map.basis[2].map(|v| -v) };
+            let front = dot(n, to_eye) > 0.;
             for i in 0..3 {
                 let mut k = [t.corners[i], t.corners[(i + 1) % 3]];
                 k.sort();
-                neighbours.entry(k).or_default().push(n);
+                neighbours.entry(k).or_default().push((n, front));
             }
         }
     }
@@ -279,9 +292,10 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
             }
             let mut key = [t.corners[(i + 1) % 3], t.corners[(i + 2) % 3]];
             key.sort();
-            neighbours
-                .get(&key)
-                .is_some_and(|n| n.len() == 1 || n.iter().any(|&u| dot(u, n[0]) <= 30f64.to_radians().cos()))
+            neighbours.get(&key).is_some_and(|n| {
+                let turns = t.paint != Paint::Lit && n.len() == 2 && n[0].1 != n[1].1;
+                n.len() == 1 || turns || n.iter().any(|&(u, _)| dot(u, n[0].0) <= 30f64.to_radians().cos())
+            })
         });
         for y in limits(1, map.h) {
             for x in limits(0, map.w) {
@@ -317,9 +331,15 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                 }
                 let n = unit(interp(normal, w));
                 let line = t.paint == Paint::Hatched && (x + y) % 8 < 2;
-                let colour = if line { t.colour.map(|v| v * 0.2) } else { t.colour };
+                let blank = t.paint == Paint::NoData && (x / 4 + y / 4) % 2 == 0;
+                let colour = match (line, blank) {
+                    (true, _) => t.colour.map(|v| v * 0.2),
+                    (_, true) => [0.8; 3],
+                    _ => t.colour,
+                };
                 let mut curve = 0.;
                 let mut dist = f64::INFINITY;
+                let mut rim = f64::INFINITY;
                 if mesh.mode != MeshDisplayMode::Shaded {
                     let dx = weights([p[0] + if x % 2 == 0 { 1. } else { -1. }, p[1], 0.]);
                     let dy = weights([p[0], p[1] + if y % 2 == 0 { 1. } else { -1. }, 0.]);
@@ -328,6 +348,19 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                             dist = dist.min(w[k] / ((w[k] - dx[k]).abs() + (w[k] - dy[k]).abs()).max(1e-7));
                         }
                     }
+                    // How much the surface faces the viewer, and how fast that changes.
+                    let facing = |w: [f64; 3]| {
+                        let n = unit(interp(normal, w));
+                        if !map.perspective() {
+                            return n[2];
+                        }
+                        let d = sub(map.c.eye_m, interp(world, w));
+                        let [x, y, z] = map.basis.map(|axis| dot(axis, d));
+                        dot(n, unit([x, y, -z]))
+                    };
+                    let here = facing(w);
+                    let change = (facing(dx) - here).abs() + (facing(dy) - here).abs();
+                    rim = here.abs() / change.max(1e-7);
                     for dw in [dx, dy] {
                         let d = sub(unit(interp(normal, dw)), n);
                         curve += 30. * dot(d, d).sqrt();
@@ -337,7 +370,7 @@ fn render_mesh(map: &CameraMap, mesh: &Mesh, view: &ViewState, out: &mut Buffer)
                     i,
                     Fragment {
                         id: t.id,
-                        c: shaded(mesh.mode, colour, t.paint, n, dist, curve.min(1.)),
+                        c: shaded(mesh.mode, colour, t.paint, n, [dist, rim], curve.min(1.)),
                         depth: map.depth(z),
                         alpha,
                     },
