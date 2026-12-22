@@ -4,7 +4,7 @@ title: Section curves of nominal surfaces
 level: 4
 parent: KRN.CONS.DERIV
 kind: feature
-status: open
+status: split
 phase: P1b
 size: L
 owners: []
@@ -15,7 +15,7 @@ depends_on: [KRN.CONS.DECL, GEO.CAD.TOPO, GEO.NURBS.EVAL, GEO.NURBS.INVERT]
 cli: [fid construct cut-section]
 mcp: [construct_cut_section]
 journal: [construct.cut_section@1]
-updated: 2026-11-17
+updated: 2026-12-15
 ---
 
 # KRN.CONS.DERIV.SECT: Section curves of nominal surfaces
@@ -56,9 +56,15 @@ MESH (plane-mesh section and chaining; can be a leaf on its own), CAD (exact pla
 
 ## Open questions
 
-- Plane-surface intersection near tangency (a plane grazing a cylinder) is ill-conditioned; the threshold and its typed error (`IllConditioned{measure: "graze_angle"}`) must be chosen at the leaf.
-- Whether CAD sections should start from a mesh section of `GEO.CAD.TESS` output (simple, needs a tessellation dependency) or march on the exact surfaces directly [unverified which is more robust].
+- Resolved at split (D-052): near-tangency (grazing plane-surface intersection) is controlled by `ConstructParams::angular_threshold()` (CLI/builder default `1e-3 rad`, validated floor `1e-4 rad`, no hidden fallback defaults per `REQ-KRN.CONS.DECL-004`), checked through live `fid_construct::contract::Condition::check(fid_construct::contract::Measure::Angle, graze_angle_rad, threshold)` returning `ConstructError::IllConditioned` (using live `Measure::Angle` rather than adding a new `Measure` variant). A shifted orthogonalized plane-plane solver keeps on-plane residuals `<= 2.1e-15 m` for intersections on a `10 m` face and `<= 5e-11 m` across arbitrary `10 m`-separated plane origins at `1e-4 rad` (well inside `1e-9 m`, whereas an unshifted closest-to-origin `2x2` normal system degrades past `1e-9 m` at `10 m, 1e-4 rad` and `1e-5 rad`), and the `1e-4 rad` validated floor (default `1e-3 rad`) preserves conditioning across plane-plane and curved analytic/NURBS sections.
+- Resolved at split (D-034, D-052): CAD sections intersect directly against exact `fid_geo_nurbs::AnalyticSurface` (closed-form conics plus algebraic/parametric torus) and `fid_geo_nurbs::NurbsSurface` (Boehm Bézier pruning plus predictor-corrector Newton marching) using built L0 `GEO.CAD.TOPO.{MODEL,ADJ,PCURVE,TRIM}` and `GEO.NURBS.{ANALYTIC,EVAL,INVERT}`, avoiding `GEO.CAD.TESS` (whose `mesh_face` is partial and never guarantees chordal bounds or values of record).
 
 ## Children
 
-_None yet: status `open`._
+| ID | Title | Satisfies | Covers |
+|---|---|---|---|
+| `KRN.CONS.DERIV.SECT.MODEL` | Section plane frame, branch types, canonical ordering and error helpers | REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004 | — |
+| `KRN.CONS.DERIV.SECT.MESH` | Exact plane-mesh sectioning and deterministic polyline chaining | REQ-KRN.CONS.DERIV.SECT-001, REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004 | GOM.CON.10 |
+| `KRN.CONS.DERIV.SECT.ANALYTIC` | Exact plane sections of analytic CAD faces with trimming and refinement | REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-004 | GOM.CON.10 |
+| `KRN.CONS.DERIV.SECT.NURBS` | Exact plane sections of freeform NURBS CAD faces with marching and trimming | REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-004 | GOM.CON.10 |
+| `KRN.CONS.DERIV.SECT.CMD` | Cross-face CAD stitching, cut-section command, journal event and spec cards | REQ-KRN.CONS.DERIV.SECT-001, REQ-KRN.CONS.DERIV.SECT-002, REQ-KRN.CONS.DERIV.SECT-003, REQ-KRN.CONS.DERIV.SECT-004, REQ-KRN.CONS.DERIV.SECT-005 | GOM.CON.10 |
