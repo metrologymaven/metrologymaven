@@ -1,0 +1,250 @@
+{
+ "points": [
+  {
+   "record": "hole-1",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "hole-2",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "hole-3",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  }
+ ],
+ "no-kernel": [
+  {
+   "record": "hole-1",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_UNAVAILABLE",
+   "first_diff": null
+  },
+  {
+   "record": "hole-2",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_UNAVAILABLE",
+   "first_diff": null
+  },
+  {
+   "record": "hole-3",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_UNAVAILABLE",
+   "first_diff": null
+  }
+ ],
+ "tampered-value": [
+  {
+   "record": "hole-1",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "hole-2",
+   "outcome": "DIVERGENT",
+   "reason": "BIT_EXACT",
+   "first_diff": "value"
+  },
+  {
+   "record": "hole-3",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  }
+ ],
+ "trap": [
+  {
+   "record": "a",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "b",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:SANDBOX_trap",
+   "first_diff": null
+  },
+  {
+   "record": "after-b",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:SANDBOX_trap",
+   "first_diff": null
+  },
+  {
+   "record": "c",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "after-a",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  }
+ ],
+ "claims": [
+  {
+   "record": "unit",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "value"
+  },
+  {
+   "record": "u",
+   "outcome": "DIVERGENT",
+   "reason": "BIT_EXACT",
+   "first_diff": "uncertainty.value"
+  },
+  {
+   "record": "k",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "uncertainty.value"
+  },
+  {
+   "record": "method",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "uncertainty.value"
+  },
+  {
+   "record": "class",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "uncertainty.status"
+  },
+  {
+   "record": "verdict",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "decision.outcome"
+  },
+  {
+   "record": "rule",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "decision.rule_id"
+  },
+  {
+   "record": "status",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "status"
+  },
+  {
+   "record": "no-u",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "uncertainty.value"
+  },
+  {
+   "record": "other-k-no-u",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "uncertainty.value"
+  },
+  {
+   "record": "no-number",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "value"
+  },
+  {
+   "record": "no-value",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "value"
+  },
+  {
+   "record": "no-decision",
+   "outcome": "DIVERGENT",
+   "reason": "FIELD_CHANGED",
+   "first_diff": "decision.outcome"
+  },
+  {
+   "record": "bare",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "journal",
+   "outcome": "DIVERGENT",
+   "reason": "OUTPUT_CHANGED",
+   "first_diff": null
+  }
+ ],
+ "limits": [
+  {
+   "record": "a-fit",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:OUTPUT_NOT_A_RESULT",
+   "first_diff": null
+  },
+  {
+   "record": "other-form",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:OUTPUT_NOT_A_RESULT",
+   "first_diff": null
+  },
+  {
+   "record": "no-json",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:OUTPUT_NOT_A_RESULT",
+   "first_diff": null
+  },
+  {
+   "record": "no-value",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:OUTPUT_NOT_A_RESULT",
+   "first_diff": null
+  },
+  {
+   "record": "refused",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_unknown_algorithm",
+   "first_diff": null
+  },
+  {
+   "record": "fake",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:KERNEL_ANSWER",
+   "first_diff": null
+  },
+  {
+   "record": "good",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  }
+ ],
+ "spin": [
+  {
+   "record": "before",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
+  },
+  {
+   "record": "spin",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:BUDGET",
+   "first_diff": null
+  },
+  {
+   "record": "after",
+   "outcome": "NOT_REPLAYABLE",
+   "reason": "NOT_REPLAYABLE:BUDGET",
+   "first_diff": null
+  }
+ ]
+}
