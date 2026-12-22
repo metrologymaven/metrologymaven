@@ -600,6 +600,7 @@ fn map_flags(
             values.insert(spec.property.clone(), value);
         }
     }
+    crate::written::check(id.as_str(), &mut values).map_err(|why| usage_box(id, why))?;
     Ok((reserved, values))
 }
 

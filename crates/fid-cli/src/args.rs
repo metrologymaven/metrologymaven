@@ -227,7 +227,9 @@ fn is_invisible(c: char) -> bool {
 /// the unit that the user has set, because the same script must mean the same for everyone.
 pub(crate) fn without_unit(value: &str, kind: &str) -> Result<&'static str, String> {
     let Some((_, unit, proposed)) = ZERO.iter().find(|(k, ..)| *k == kind) else { return Err(String::new()) };
-    if decimal(value).is_some_and(|(_, digits, _)| digits.is_empty()) {
+    // Whatever the exponent is.
+    let digits = value.split(['e', 'E']).next().unwrap_or_default();
+    if digits.contains('0') && !digits.contains(|c: char| ('1'..='9').contains(&c)) {
         return Ok(unit);
     }
     // A number that a message would cut is not repeated: what is proposed can be typed.
@@ -258,7 +260,11 @@ fn quantity_value(raw: &str, kind: &str, declared_unit: Option<&str>) -> Result<
         },
         Some((value, unit)) => Ok(sent(value, unit)),
         None if pure => Err(format!("{} is not a decimal number ({kind}; {})", shown(raw), accepted())),
-        None => Err(format!("{} is not a decimal number with a unit ({kind}; {})", shown(raw), accepted())),
+        None => {
+            let such = crate::written::such_as(kind);
+            let such = if such.is_empty() { String::new() } else { format!(", such as {such}") };
+            Err(format!("{} is not a decimal number with a unit{such} ({kind}; {})", shown(raw), accepted()))
+        }
     }
 }
 

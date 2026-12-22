@@ -89,6 +89,10 @@ fn frame_refusals_say_why_and_write_nothing() {
     let euler = |angles: &str| obj(&[("kind", s("euler")), ("angles", s(angles))]);
     for (name, more, why) in [
         ("a", vec![("translation", zero()), ("rotation", euler("ZYX:0,0,90"))], "no unit"),
+        // The advice can be typed, and a number that only rounds to zero is not zero.
+        ("a", vec![("translation", zero()), ("rotation", euler("ZYX:.5,0,0"))], "Say the unit: 90deg"),
+        ("a", vec![("translation", zero()), ("rotation", euler("ZYX:1e-400,0,0"))], "Say the unit: 1e-400deg"),
+        ("a", vec![("translation", zero()), ("rotation", euler("ZYX:nan,0,0"))], "bad_quantity"),
         ("a", vec![("translation", zero()), ("rotation", euler("ZZZ:0,0,0"))], "euler"),
         ("a", vec![("translation", at("1", "deg"))], "bad_quantity"),
         ("a", vec![("translation", at("1,5", "mm"))], "bad_quantity"),

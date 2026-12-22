@@ -114,3 +114,80 @@ fn the_help_says_that_the_unit_is_needed() {
     assert!(bins.contains("0.1mm or 0.1in") && bins.contains("--params"), "{bins}");
     assert!(!help("project.create_part").contains("0.1mm"));
 }
+
+/// The parameters whose length, area or angle is a text, or beside its unit. Their schema does not say what
+/// they are, so the second half finds those that nobody has put on the list.
+#[test]
+fn what_is_written_as_a_text_needs_the_unit_too() {
+    use fid_cli::written::WRITTEN;
+    let tree = workspace_tree().unwrap();
+    let majors = || tree.domains.values().flatten().flat_map(|c| c.majors.iter().map(move |m| (c, m)));
+    for (id, name, kind) in WRITTEN {
+        let (command, major) = majors().find(|(_, m)| m.command_id.as_str() == id).unwrap();
+        assert!(major.params.iter().any(|p| p.name == name), "{id} {name}");
+        assert!(tree.render_command_help(command, major).contains("0.1mm or 0.1in"), "{id}");
+        if id == "align.set_matrix@1" {
+            continue;
+        }
+        let run = |raw: &str| {
+            let mut argv: Vec<String> = command.path.iter().skip(1).cloned().collect();
+            argv.push(format!("--{}={raw}", name.replace('_', "-")));
+            said(&tree, &argv.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let kind = if kind == "value" { "length" } else { kind };
+        let why = run("0.1").unwrap_or_default();
+        assert!(why.contains(&advice(kind, "0.1").unwrap()), "{id} {name}: {why}");
+        assert!(!run("0").unwrap_or_default().contains("unit"), "{id} {name}");
+        let why = run(".5").unwrap_or_default();
+        assert!(why.contains(".5") && why.contains("such as"), "{id} {name}: {why}");
+    }
+    // Names that mean a length, an area or an angle, and what these are here instead.
+    const OTHER: [(&str, &str, &str); 6] = [
+        ("align.set_matrix@1", "translation", "refused without --length-unit by the command itself"),
+        ("compare.surface_cad@1", "nominal", "an element"),
+        ("compare.surface_cad@1", "nominal_selection", "a selection"),
+        ("compare.surface_preview@1", "nominal", "an element"),
+        ("report.set_break_block_layout@1", "repeat_header_rows", "a count"),
+        ("report.set_header_ppap@1", "header", "a document"),
+    ];
+    let words = ["radius", "toler", "distance", "area", "width", "height", "margin", "length", "gap", "spacing"];
+    let more = ["deviation", "nominal", "transl", "depth", "thick", "header", "footer", "offset", "matrix", "merge_"];
+    let short = ["x", "y", "z", "w", "h", "dx", "dy", "dw", "dh", "angle"];
+    for (_, major) in majors() {
+        let id = major.command_id.as_str();
+        for p in &major.params {
+            let declared = p.quantity_kind.is_some() || p.items.as_ref().is_some_and(|i| i.quantity_kind.is_some());
+            let plain = p.accepts.without_null().names();
+            let named = words.iter().chain(&more).any(|w| p.name.contains(w)) || short.contains(&p.name.as_str());
+            let unit_or_count = p.name.ends_with("_unit") || matches!(plain.as_slice(), ["integer"] | ["boolean"]);
+            if named && !declared && !unit_or_count {
+                let known = |all: &[(&str, &str, &str)]| all.iter().any(|(c, n, _)| *c == id && *n == p.name);
+                assert!(known(&WRITTEN) || known(&OTHER), "{id} {}: a length? Then it belongs in WRITTEN", p.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_else_was_taken_without_a_unit() {
+    let tree = workspace_tree().unwrap();
+    let id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    let noise = |area: &str| said(&tree, &["mesh", "remove-noise", "--mesh", id, "--min-area", area]);
+    assert!(noise("0.0001").unwrap().contains("Say the unit: 0.0001m2"));
+    assert!(noise("100mm2").unwrap().contains("0.0001m2"));
+    assert_eq!(noise("0.0001m2"), None);
+    let shift = |x: &str| format!("1,0,0,{x},0,1,0,0,0,0,1,0,0,0,0,1");
+    let start =
+        ["align", "set-matrix", "--form", "matrix4", "--direction", "data_to_reference", "--order", "row_major"];
+    let matrix = |x: &str, unit: &[&str]| said(&tree, &[&start[..], &["--matrix", &shift(x)], unit].concat());
+    assert!(matrix("10", &[]).unwrap().contains("Say the unit: --length-unit mm"));
+    assert_eq!(matrix("10", &["--length-unit", "mm"]), None);
+    assert_eq!(matrix("0", &[]), None);
+    let relate = |variant: &str, nominal: &str| {
+        let two = ["construct", "relate-elements", "--name", "a", "--inputs", id, "--inputs", id];
+        said(&tree, &[&two[..], &["--variant", variant, "--nominal", nominal]].concat())
+    };
+    assert!(relate("plane_plane_angle", "90").unwrap().contains("Say the unit: 90deg or 90rad"));
+    assert!(relate("point_point", "9").unwrap().contains("Say the unit: 9mm or 9in"));
+    assert_eq!(relate("point_point", "0"), None);
+}

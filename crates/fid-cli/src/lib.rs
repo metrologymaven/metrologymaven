@@ -26,6 +26,7 @@ mod scan_args;
 pub mod target;
 pub mod tree;
 pub mod units;
+pub mod written;
 
 pub use exit::{exit_codes_markdown, ExitCode, EXIT_CODES_DOC};
 pub use output::{render_human, Output, CLI_COMMAND_ID};

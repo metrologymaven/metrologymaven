@@ -460,7 +460,7 @@ impl CliTree {
         if major.params.is_empty() {
             out.push_str("    (none)\n");
         } else {
-            let mut typed = false;
+            let mut typed = crate::written::takes(major.command_id.as_str());
             for p in &major.params {
                 let mut meta = vec![p.ty.clone()];
                 // Of a list, what its elements are.
