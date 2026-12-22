@@ -68,3 +68,5 @@ MODEL (record types), MAP (value and outcome mapping), VIEW (display rule helper
 | IO.RES.TRANS.MODEL | Transcription record model and value mapping (leaf) | 001 002 003 004 | none |
 | IO.RES.TRANS.VIEW | Transcribed-status marking for views and exports (leaf) | 005 | none |
 | IO.RES.TRANS.DMIS | DMIS results import command (leaf) | 006 | PW.IMP.05 |
+| IO.RES.TRANS.TABLE | Results of one file as one table (leaf) | 001 002 | none |
+| IO.RES.TRANS.USE | Tables of results in the project (leaf) | 001 002 005 | none |

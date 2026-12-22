@@ -1,0 +1,83 @@
+---
+id: IO.RES.TRANS.TABLE
+title: Results of one file as one table
+level: 4
+parent: IO.RES.TRANS
+kind: task
+status: leaf
+phase: P1b
+size: M
+owners: []
+claimed_by:
+satisfies: [REQ-IO.RES.TRANS-001, REQ-IO.RES.TRANS-002]
+covers: []
+depends_on: [IO.RES.TRANS.MODEL, IO.REG.ENV.IMPORT, CORE.PRJ.CONT.ID, CORE.JRN.CANON]
+side_effect: R1
+determinism: D0
+updated: 2026-12-22
+---
+
+# IO.RES.TRANS.TABLE: Results of one file as one table
+
+## Purpose
+
+Stores the transcribed results of one imported file as one table instead of one element for each result. What is the same in every result is written once. The table gives back every single result, with its ID and byte for byte as `IO.RES.TRANS.MODEL` defines it. The reason is speed: today a result takes about 1.9 kB in the journal although some 25 bytes differ from row to row, and everything that opens a project reads all of it.
+
+## Scope
+
+**In:**
+- The value `transcribed-table@1` and its canonical form
+- Writing it from a `Transcription`; reading one row, all rows, the ID and the digest of a row
+- Bounds against hostile tables
+
+**Out:**
+- What a result is and how a row of a file becomes one (`IO.RES.TRANS.MODEL`)
+- Reading the files (`IO.RES.CSV`, `IO.RES.AQDEF`, `IO.RES.TRANS.DMIS`)
+- The element in the project, undo, and every reader of results (`IO.RES.TRANS.USE`)
+
+## Requirements
+
+- **REQ-IO.RES.TRANS.TABLE-001** For every transcription, the table written from it shall give back the same results in the same order, each with the same canonical bytes as before.
+- **REQ-IO.RES.TRANS.TABLE-002** The ID of a result shall not be stored but derived from the digest of the file, the characteristic, the part and the occurrence, with the same inputs as `IO.RES.TRANS.MODEL`, so that it is the same ID as in a project made before.
+- **REQ-IO.RES.TRANS.TABLE-003** The table shall write a member once if it is the same in all rows, and each different text of a member once if it repeats.
+- **REQ-IO.RES.TRANS.TABLE-004** Numbers of the source shall stay as written, never as binary numbers.
+- **REQ-IO.RES.TRANS.TABLE-005** When a table is read, the reader shall refuse it if a column has another length than the table has rows, an index points at no text, a member is unknown, two rows have the same ID, or it is not in the canonical form that the writer gives for its rows.
+- **REQ-IO.RES.TRANS.TABLE-006** If a table has more than 1 048 576 rows, or its rows together would have more than 64 MiB of text, then the reader shall refuse it before it makes a row.
+- **REQ-IO.RES.TRANS.TABLE-007** Reading one row shall not need the others to be built.
+- **REQ-IO.RES.TRANS.TABLE-008** The table of 100 000 results with a characteristic, a part, a value of six digits, a unit and a line, over 8 characteristics and 12 500 parts, shall have at most 4 MiB in canonical form.
+
+## Acceptance criteria
+
+- **AC-1** Given each fixture of the CSV, DFQ and DMIS imports, when its transcription is written as a table and read back, then every result has the canonical bytes, the digest and the ID that `IO.RES.TRANS.MODEL` gives.
+- **AC-2** Given 100 000 generated results as in REQ-008, then the table has at most 4 MiB, and an independent script that knows only this node reads the same IDs, values and lines from it.
+- **AC-3** (error path) Given a table with one changed length, index, text or member, or with a repeated row, then it is refused with its reason; no input makes the reader panic.
+- **AC-4** (error path) Given a table of 20 kB whose rows would have more than 64 MiB of text, then it is refused without building them.
+- **AC-5** Given a table and the number of a row, then the row is the same as in the list of all rows.
+
+## Design
+
+- **Registry commands:** none (library).
+- **Data structures:** `transcribed-table@1`: `{ schema, rows, texts: { <member>: [Text] }, columns: { <member>: Column } }`. A column is `{ all: <value> }` for one value in all rows, `{ of: [index] }` with indices into the texts of its member, or `{ each: [Text or null] }`. The members are those of `transcribed-result@1`, nested ones by their path (`as_reported.value`). Members that follow from others or from the file (ID, digests of the record, the uncertainty of a stated value, the source status text where the outcome says it) are not stored and are listed in the module documentation.
+- **Which form a column has** is no choice of the writer: `all` if all values are equal, else `of` if it is shorter in canonical bytes, else `each`. So a table has one form only.
+- **Algorithm:** one pass over the results collects the texts in the order of their first use, one pass writes the columns.
+- **Errors:** `table_malformed` with the member and row, `table_too_large`.
+- **Determinism:** D0.
+- **Performance budget:** writing and reading 100 000 rows in < 0.5 s each [unverified until measured].
+- **Crate:** `fid-io-res` (module `trans::table`).
+
+## Test fixtures
+
+The fixtures of the three imports; generated tables in the tests; `fixtures/io/res/trans/table/` with one small table written by hand from this node (CC-BY-4.0).
+
+## Build prompt
+
+> In crate `fid-io-res`, add module `trans::table` with the value `transcribed-table@1`: write it from a `Transcription`, read it strictly, and give single rows, all rows, and the ID and digest of a row without storing them. The rows must have the exact canonical bytes of `trans::model`. Follow the column forms and bounds of this node; refuse everything that is not the canonical form of its rows. CONSTITUTION §8: no panic, no unwrap, BTreeMap only. Tests AC-1 to AC-5, with the independent reader of AC-2 as a script under `tools/` or the tests of the crate.
+
+## Open questions
+
+- **What the size rests on.** A trial script wrote the results of the project of the measurement of 2026-12-22 in the column forms of this node: 100 005 results of 202 files took 190.7 MB of payloads and would take 2.3 MB as tables, 23 bytes for a result. Its values repeat more often than real ones, so REQ-008 asks for 4 MiB with six different digits [unverified]. If that cannot be met without a form that is harder to read, the number is to be changed, not the readability.
+- A binary column form (as in the store of point clouds) would be smaller and faster still, but nobody could read a journal without this program. Not proposed.
+
+## Children
+
+_Leaf: none._
