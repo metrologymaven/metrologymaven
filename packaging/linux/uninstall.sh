@@ -17,7 +17,9 @@ case "$data" in
 /*) ;;
 *) data="$HOME/.local/share" ;;
 esac
+while [ "${data%/}" != "$data" ] && [ "$data" != / ]; do data=${data%/}; done
 app="$data/@APP_DIR@"
+root="$app/$package"
 receipt="$app/receipts/$package"
 [ -f "$receipt/files" ] || fail "@TITLE@ is not installed in $app"
 
@@ -30,9 +32,19 @@ prune() {
     done
 }
 
+# Whether a folder between the program folder and a file in it is a link, which leads elsewhere.
+moved() {
+    d=$(dirname -- "$1")
+    while :; do
+        [ ! -L "$d" ] || return 0
+        [ "$d" != "$root" ] || return 1
+        d=$(dirname -- "$d")
+    done
+}
+
 while IFS= read -r f; do
     case "$f" in
-    "$app/$package"/* | "$data"/* | "$HOME/.local/bin"/*) ;;
+    "$root"/* | "$data"/* | "$HOME/.local/bin"/*) ;;
     *) fail "the receipt lists a path outside the install folders: $f" ;;
     esac
     case "$f" in
@@ -43,10 +55,18 @@ while IFS= read -r f; do
     "$HOME/.local/bin"/*)
         [ -L "$f" ] || continue
         case "$(readlink -- "$f")" in
-        "$app/$package"/*) ;;
+        "$root"/*) ;;
         *) continue ;;
         esac
         ;;
+    "$root"/*)
+        if moved "$f"; then
+            echo "uninstall.sh: left alone, a folder above it is a link: $f" >&2
+            continue
+        fi
+        ;;
+    # Nor is an entry that the user made a link.
+    *) [ ! -L "$f" ] || continue ;;
     esac
     rm -f -- "$f"
 done <"$receipt/files"
@@ -58,5 +78,13 @@ while IFS= read -r f; do
 done <"$receipt/files"
 
 rm -f -- "$receipt/files" "$receipt/version" "$receipt/uninstall.sh"
+# What an interrupted install left is of no use any more.
+for d in "$app/.new-$package-"*; do
+    pid=${d##*/.new-"$package"-}
+    case "$pid" in
+    '' | *[!0-9]*) continue ;;
+    esac
+    [ ! -d "$d" ] || kill -0 "$pid" 2>/dev/null || rm -rf -- "$d"
+done
 prune "$receipt"
 echo "Removed @TITLE@. Projects and settings were not touched."

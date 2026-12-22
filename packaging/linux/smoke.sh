@@ -70,7 +70,8 @@ if [ "${1:-}" = inside ]; then
         "/usr/bin/$program" "$check"
         intact "/usr/bin/$program"
         if command -v dpkg >/dev/null; then dpkg -r "$name"; else rpm -e "$name"; fi
-        if [ -e /opt/metrologymaven ] || [ -L "/usr/bin/$program" ]; then
+        if [ -e /opt/metrologymaven ] || [ -L "/usr/bin/$program" ] ||
+            [ -e "/usr/share/doc/$name" ]; then
             echo "smoke.sh: files are left after the removal" >&2
             exit 1
         fi

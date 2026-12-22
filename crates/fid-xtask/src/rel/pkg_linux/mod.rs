@@ -172,11 +172,11 @@ fn deb(b: &Build, e: &Entry, m: &Meta, system: &Tree) -> Result<Vec<u8>, String>
 }
 
 fn rpm_package(b: &Build, e: &Entry, m: &Meta, system: Tree) -> Result<Vec<u8>, String> {
-    // The package owns its folder below /opt and what is in it, never a folder of the system.
-    let own = format!("opt/{PRODUCT}");
+    // The package owns its folders below /opt and in the documentation, never a folder of the system.
+    let own = [format!("opt/{PRODUCT}"), format!("usr/share/{PRODUCT}"), format!("usr/share/doc/{}", e.package_name())];
     let files: Tree = with_folders(system)
         .into_iter()
-        .filter(|(p, n)| *n != Node::Dir || p.starts_with(&own) || p.starts_with(&format!("usr/share/{PRODUCT}")))
+        .filter(|(p, n)| *n != Node::Dir || own.iter().any(|o| p.starts_with(o)))
         .collect();
     let name = e.package_name();
     let version = os_version(&b.plan.version);

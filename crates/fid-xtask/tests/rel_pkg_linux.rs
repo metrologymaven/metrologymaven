@@ -232,6 +232,129 @@ fn a_foreign_file_stops_the_install() {
     assert!(files(&odd).is_empty());
 }
 
+/// An unpacked per-user package and an empty home.
+fn unpacked(name: &str) -> (Temp, PathBuf, PathBuf) {
+    let t = Temp::new(name);
+    build(&t.0);
+    unpack(&t.0.join(format!("{STEM}.tar.gz")), &t.0);
+    let (home, script) = (t.0.join("home"), t.0.join(STEM).join("install.sh"));
+    fs::create_dir(&home).unwrap();
+    (t, home, script)
+}
+
+fn refused(home: &Path, script: &Path, why: &str) {
+    let before = files(home);
+    let o = run(home, None, script, &[]);
+    let err = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert_eq!(o.status.code(), Some(1), "{err}");
+    assert!(err.contains(why), "{err}");
+    assert!(files(home) == before);
+}
+
+/// Desktop, type and registration entries of the user stay, also behind a link.
+#[test]
+fn entries_of_the_user_are_not_replaced() {
+    let (_t, home, script) = unpacked("entries");
+    let share = home.join(".local/share");
+    for entry in [
+        "applications/io.metrologymaven.report.desktop",
+        "mime/packages/io.metrologymaven.report.xml",
+        "metrologymaven/apps.d/report.toml",
+    ] {
+        let path = share.join(entry);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "mine").unwrap();
+        refused(&home, &script, "was not made by this installer");
+        fs::rename(&path, home.join("mine.txt")).unwrap();
+        std::os::unix::fs::symlink(home.join("mine.txt"), &path).unwrap();
+        refused(&home, &script, "was not made by this installer");
+        fs::remove_file(&path).unwrap();
+    }
+    ok(&run(&home, None, &script, &[]));
+}
+
+/// A folder of the program that the user replaced by a link: nothing behind the link is touched.
+#[test]
+fn a_linked_folder_is_not_followed() {
+    let (_t, home, script) = unpacked("linked");
+    ok(&run(&home, None, &script, &[]));
+    let app = home.join(".local/share/fiducial/app");
+    let docs = home.join("mydocs");
+    fs::rename(app.join("report/docs"), &docs).unwrap();
+    std::os::unix::fs::symlink(&docs, app.join("report/docs")).unwrap();
+    let mine = files(&docs);
+    assert!(!mine.is_empty());
+    refused(&home, &script, "was replaced by something else");
+    ok(&run(&home, None, &app.join("receipts/report/uninstall.sh"), &[]));
+    assert!(files(&docs) == mine);
+    assert!(!home.join(".local/bin/report").is_symlink());
+}
+
+/// A step that fails or a kill at any step leaves the installed version, or nothing where there was
+/// none, and the next run works.
+#[test]
+fn an_upgrade_that_stops_halfway_is_undone() {
+    let (t, home, script) = unpacked("halfway");
+    let tools = t.0.join("tools");
+    fs::create_dir(&tools).unwrap();
+    // The n-th `mv` fails (`fail`), or the installer is killed before or after it.
+    let mv = "#!/bin/sh\nc=$(cat \"$T/count\"); c=$((c + 1)); echo $c >\"$T/count\"\n\
+              [ $c -eq \"$N\" ] || exec /usr/bin/mv \"$@\"\ncase $MODE in\nfail) exit 1 ;;\n\
+              before) kill -9 $PPID ;;\nafter) /usr/bin/mv \"$@\"; kill -9 $PPID ;;\nesac\n";
+    fs::write(tools.join("mv"), mv).unwrap();
+    let status = Command::new("chmod").arg("+x").arg(tools.join("mv")).status().unwrap();
+    assert!(status.success());
+    let stop = |mode: &str, n: usize| {
+        fs::write(tools.join("count"), "0").unwrap();
+        let mut c = Command::new(&script);
+        c.env_clear().env("HOME", &home).env("PATH", format!("{}:/usr/bin:/bin", tools.display()));
+        c.env("T", &tools).env("N", n.to_string()).env("MODE", mode);
+        c.output().unwrap().status.success()
+    };
+    let share = home.join(".local/share");
+    for installed in [false, true] {
+        if installed {
+            ok(&run(&home, None, &script, &[]));
+            fs::write(share.join("fiducial/app/report/bin/mine.txt"), "mine").unwrap();
+        }
+        let before = files(&home);
+        for mode in ["fail", "before", "after"] {
+            let mut n = 1;
+            while !stop(mode, n) {
+                if mode == "fail" {
+                    assert!(files(&home) == before, "{installed} {mode} {n}");
+                }
+                // The next run undoes what is left before it looks at anything. Here it then stops,
+                // since its archive is incomplete.
+                let (list, away) = (script.with_file_name("FILES"), t.0.join("FILES"));
+                fs::rename(&list, &away).unwrap();
+                assert_eq!(run(&home, None, &script, &[]).status.code(), Some(1));
+                fs::rename(&away, &list).unwrap();
+                assert!(files(&home) == before, "{installed} {mode} {n}");
+                n += 1;
+            }
+            // Six paths, each put in place, and moved away first when there is an installed version.
+            assert_eq!(n, if installed { 13 } else { 7 }, "{mode}");
+            if !installed {
+                ok(&run(&home, None, &share.join("fiducial/app/receipts/report/uninstall.sh"), &[]));
+                assert!(files(&home) == before);
+            }
+        }
+    }
+}
+
+/// A trailing slash in `XDG_DATA_HOME`: the user's empty data folder stays.
+#[test]
+fn a_trailing_slash_changes_nothing() {
+    let (_t, home, script) = unpacked("slash");
+    let data = home.join("own/data");
+    fs::create_dir_all(&data).unwrap();
+    let xdg = PathBuf::from(format!("{}//", data.display()));
+    ok(&run(&home, Some(&xdg), &script, &[]));
+    ok(&run(&home, Some(&xdg), &data.join("fiducial/app/receipts/report/uninstall.sh"), &[]));
+    assert!(data.is_dir() && files(&data).is_empty());
+}
+
 /// AC-5: no network tool in any script a package carries (`shellcheck` runs in CI).
 #[test]
 fn scripts_use_no_network_tool() {
