@@ -30,6 +30,10 @@ fn judged(name: &str, sessions: Option<&str>, shell: bool, files: &[(&str, &[u8]
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("artifacts")).unwrap();
     collect::copy_dir(&fixture("project"), &dir.join("project")).unwrap();
+    // Git keeps no empty folders.
+    for empty in ["kernels", "tmp", "blobs/tmp"] {
+        fs::create_dir_all(dir.join("project").join(empty)).unwrap();
+    }
     let put = |name: &str, v: &CValue| {
         fs::write(dir.join("artifacts").join(name), to_canonical_bytes(v).unwrap()).unwrap();
     };
