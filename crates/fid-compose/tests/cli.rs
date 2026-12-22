@@ -451,3 +451,79 @@ fn project_layout_survives_reopen_for_headless_picks_and_highlights() {
     assert_eq!(journal_headers(&project), headers);
     std::fs::remove_dir_all(&base).unwrap();
 }
+
+/// GD&T as typed: a person adopts the rules and gives the plan its standard, and then a script
+/// measures the position of a hole and decides on it. Each command is a session of its own.
+#[test]
+fn headless_a_position_as_typed() {
+    let base = temp_dir("cli-gdt");
+    new_project(&base);
+    let call = |person: bool, argv: &[&str]| -> fid_canon::CValue {
+        let host =
+            host(if person { confirming_host() } else { plain_host() }, PortKind::Cli, roots("work", "export", &base));
+        let confirm: &[&str] = if person { &["--confirm-human"] } else { &[] };
+        let (exit, envelope) = fid(host, &[argv, &["--project", "root:work/p"], confirm].concat());
+        assert_eq!(exit, ExitCode::Success, "{argv:?} {envelope:?}");
+        envelope.result.unwrap()
+    };
+    let run = |argv: &[&str]| call(false, argv);
+    let id = |field: &str, argv: &[&str]| text_at(&run(argv), &[field]).unwrap();
+    let part = id("part", &["project", "create-part", "--label", "P"]);
+    let revision = id("revision", &["project", "create-revision", "--part", &part, "--label", "A"]);
+    let plan = id("plan", &["project", "create-plan", "--revision", &revision]);
+    let of_run = id("run", &["project", "create-run", "--plan", &plan, "--revision", &revision]);
+
+    let shown = run(&["gdt", "show-rules"]);
+    let (table, profile) =
+        (text_at(&shown, &["table_digest"]).unwrap(), text_at(&shown, &["defaults_profile"]).unwrap());
+    call(true, &["gdt", "adopt-rules", "--table-digest", &table]);
+    let of_plan = ["--plan", &plan, "--dialect", "ASME", "--defaults-profile", &profile];
+    call(true, &[&["gdt", "set-plan-spec", "--standards", "std:asme:y14.5:2018"], &of_plan[..]].concat());
+
+    // A bottom, a front and a left face in millimetre steps, and a hole that is 0.05 mm off.
+    let points = |name: &str, p: Vec<[f64; 3]>| {
+        let rows: Vec<String> = p.iter().map(|[x, y, z]| format!("--points=[{x},{y},{z}]")).collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        id("element", &[&["geo", "create-point-set", "--name", name], &rows[..]].concat())
+    };
+    let face =
+        |at: fn(f64, f64) -> [f64; 3]| (0..9).map(|i| at(f64::from(i % 3) * 0.01, f64::from(i / 3) * 0.01)).collect();
+    let faces = [
+        ("A", points("bottom", face(|u, v| [u, v, 0.0])), ["--direction=0", "--direction=0", "--direction=-1"]),
+        ("B", points("front", face(|u, v| [u, 0.0, v])), ["--direction=0", "--direction=-1", "--direction=0"]),
+        ("C", points("left", face(|u, v| [0.0, u, v])), ["--direction=-1", "--direction=0", "--direction=0"]),
+    ];
+    for (label, feature, direction) in &faces {
+        let datum = ["--label", label, "--feature", feature, "--feature-type", "plane"];
+        run(&[&["gdt", "define-datum"], &datum[..], &direction[..]].concat());
+    }
+    let ring = [(0.003, 0.0), (-0.003, 0.0), (0.0, 0.003), (0.0, -0.003), (0.0018, 0.0024), (-0.0018, -0.0024)];
+    let hole = [0.002, 0.018].iter().flat_map(|z| ring.map(|(x, y)| [0.01003 + x, 0.01004 + y, *z])).collect();
+    let hole = points("hole", hole);
+    let datum = |label: &str, rank: &str| {
+        format!(
+            r#"{{"datum":{{"datum":{{"component":"ACTUAL","label":"{label}","material":"NONE"}}}},"precedence":{{"known":"{rank}"}}}}"#
+        )
+    };
+    let body = format!(
+        r#"{{"definition":{{}},"fcf":{{"segments":[{{"datums":[{},{},{}],"material":"NONE","tolerance":{{"text":"0.08","unit":"mm"}},"zone_shape":{{"diametrical":{{}}}}}}],"symbol":"Position"}},"kind":{{"qif":"Position"}}}}"#,
+        datum("A", "PRIMARY"),
+        datum("B", "SECONDARY"),
+        datum("C", "TERTIARY")
+    );
+    let made = run(&["gdt", "create-characteristic", "--plan", &plan, "--characteristic", &body]);
+    let char = text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap();
+
+    let of_char = ["--char", &char, "--run", &of_run];
+    let place = ["--points", &hole, "--true-position", r#"{"mm":[10,-10,0]}"#];
+    let result = run(&[&["check", "eval-position"], &of_char[..], &place[..]].concat());
+    let fid_canon::CValue::Obj(o) = &result else { panic!() };
+    let fid_canon::CValue::Obj(measured) = &o["measured"] else { panic!("{o:?}") };
+    let fid_canon::CValue::Num(mm) = measured["mm"] else { panic!("{o:?}") };
+    assert!((mm - 0.1).abs() < 1e-9, "{mm}");
+    assert_eq!(text_at(&result, &["interpretation"]).as_deref(), Some("provisional"));
+    let uncertainty = ["--expanded-uncertainty", r#"{"mm":0.004}"#, "--coverage-factor", "2", "--basis", "certificate"];
+    let decide = ["check", "decide-result", "--rule", "dr:simple-acceptance@1"];
+    let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());
+    assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("NONCONFORMS"), "{decided:?}");
+}

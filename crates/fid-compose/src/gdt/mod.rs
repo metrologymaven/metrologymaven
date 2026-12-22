@@ -26,12 +26,13 @@ use fid_gdt::chars::spec::{plan, PlanId, SetRequest, SET_COMMAND};
 use fid_gdt::decide::{decide, DecideRequest, DECIDE_COMMAND};
 use fid_gdt::drf::build::{self, BuildInputs, FeaturePoints, BUILD_COMMAND, GET_COMMAND};
 use fid_gdt::drf::datum::{self, active_label_pattern, FeatureType, DEFINE_COMMAND};
+use fid_gdt::requirement;
 use fid_gdt::resolve::{self, CharacteristicRef, CHAR_SCHEMA, GET_DMT_ROW_COMMAND, RESOLVE_CHAIN_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
 use fid_gps::drf::cyl_sim::CylinderSide;
 use fid_gps::drf::nominal::square_nominals;
 use fid_io_reg::Principal;
-use fid_project::{ContainerKind, IdIndex, StageListing, Uuid};
+use fid_project::{Container, ContainerKind, Hierarchy, IdIndex, StageListing, Uuid};
 use fid_project_cmd::{BusView, SharedSource};
 use state::{find_check, journaled, unwrap, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -430,38 +431,6 @@ impl Call<'_> {
         Ok((vec![journaled(DEFINE_COMMAND, &event, context)?], result))
     }
 
-    /// The measured points of the datum features of `labels`, each with its nominal direction.
-    fn feature_points(&self, state: &State, plan: &str, labels: &[&str]) -> Result<FeaturePoints, BusError> {
-        let mut out = FeaturePoints::new();
-        let Some(model) = state.datums.get(plan) else { return Ok(out) };
-        let stage = self.stage()?;
-        let mut found = Vec::new();
-        for label in labels {
-            // The label of a reference can carry a material condition.
-            let label = label.split('(').next().unwrap_or(label);
-            if let Some(datum) = model.datum(self.principal, label) {
-                let direction = state.direction(self.principal, plan, label);
-                found.push((datum, direction.ok_or_else(|| failed("datums", "a datum without its direction"))?));
-            }
-        }
-        let stated: Vec<[f64; 3]> = found.iter().map(|(_, d)| *d).collect();
-        let square = square_nominals(&stated).ok_or_else(|| failed("datums", "a direction without a length"))?;
-        for ((datum, _), direction) in found.iter().zip(square) {
-            let feature = datum.feature_ref().as_str();
-            let element = Element::get(self.view, &stage, feature)?;
-            let points = element.points().ok_or_else(|| refuse("datum_feature_not_measured", feature))?;
-            let put = match datum.feature_type() {
-                FeatureType::Cylinder => {
-                    let side = datum.side().unwrap_or(CylinderSide::External);
-                    out.insert_cylinder(feature, flat(points), direction, side)
-                }
-                _ => out.insert(feature, flat(points), direction),
-            };
-            put.map_err(|e| refuse(e.code(), &e))?;
-        }
-        Ok(out)
-    }
-
     fn build_drf(&self) -> Reply {
         let mut state = State::read(self.view)?;
         state.need_rules()?;
@@ -475,7 +444,7 @@ impl Call<'_> {
             }
             _ => Vec::new(),
         };
-        let points = self.feature_points(&state, &plan, &labels)?;
+        let points = datum_points(self.view, &self.stage()?, &state, self.principal, &plan, &labels)?;
         state.datums_of(&plan)?;
         let State { rules, gdt, datums, drfs, .. } = &mut state;
         let datums = datums.get(&plan).ok_or_else(|| failed("datums", "lost"))?;
@@ -506,14 +475,37 @@ impl Call<'_> {
         Ok((Vec::new(), parsed(bytes)?))
     }
 
+    /// The stage whose values a check in `run` of `char` reads. The run has to be one of the plan
+    /// that the characteristic is in, and an active stage has to be one of that run: anything else
+    /// would put the measurements of one part against the tolerances of another.
+    fn stage_of(&self, state: &State, run: &str, char: &str) -> Result<Uuid, BusError> {
+        let view = BusView(self.view);
+        let id = Uuid::parse(run).map_err(|_| refuse("run_not_found", run))?;
+        let Ok(Container::Run(found)) = Hierarchy::new(&view).expect(&id, ContainerKind::Run, "run") else {
+            return Err(refuse("run_not_found", run));
+        };
+        let stored = CharId::parse(char).and_then(|c| state.gdt.get(Branch::for_principal(self.principal), &c));
+        let plan = stored.ok_or_else(|| refuse("not_found", char))?.plan().as_str();
+        if Uuid::parse(plan).ok() != Some(found.plan) {
+            let m = format!("run {run} is of plan {}, and characteristic {char} is of plan {plan}", found.plan);
+            return Err(refuse("run_of_another_plan", &m));
+        }
+        let stages = StageListing::read(&view, self.namespace).map_err(|e| fid_project_cmd::tree::to_bus_error(&e))?;
+        let active = stages.active_stage;
+        match stages.stages.iter().find(|s| s.id() == active) {
+            Some(s) if s.run() != id => {
+                let m = format!("the active stage is of run {}; set a stage of run {run} active first", s.run());
+                Err(refuse("stage_of_another_run", &m))
+            }
+            _ => Ok(active),
+        }
+    }
+
     fn check(&self, command: &str) -> Reply {
         let state = State::read(self.view)?;
         state.need_rules()?;
         let run = self.str("run")?;
-        if !is_container(&BusView(self.view), run, ContainerKind::Run) {
-            return Err(refuse("run_not_found", run));
-        }
-        let stage = self.stage()?;
+        let stage = self.stage_of(&state, run, self.str("char")?)?;
         let done =
             Check { view: self.view, state: &state, stage, principal: self.principal, command }.run(&self.params)?;
         let mut result = fid_gdt::with_measured(done.result);
@@ -557,14 +549,33 @@ impl Call<'_> {
         Ok((Vec::new(), parsed(&bytes)?))
     }
 
+    /// Refuses a result of a characteristic that asks for something else since. Only its limits may
+    /// have changed: they are what a decision reads, and no value depends on them.
+    fn unchanged(&self, state: &State, run: &str, char: &str, id: &CharId) -> Result<(), BusError> {
+        let Some((at, ..)) = find_check(self.view, self.principal, run, char)? else { return Ok(()) };
+        let then = State::until(self.view, at)?;
+        let branch = Branch::for_principal(self.principal);
+        let asked = |s: &State| {
+            let char = s.gdt.get(branch, id)?.characteristic();
+            let size = requirement::size_characteristic(char).and_then(|c| s.gdt.get(branch, &c));
+            Some((requirement::without_limits(char), size.map(|s| s.characteristic().clone())))
+        };
+        if asked(&then) == asked(state) {
+            return Ok(());
+        }
+        Err(refuse("characteristic_changed", "it was edited after the check; evaluate it again in another run"))
+    }
+
     fn decide(&self) -> Reply {
         let (run, char) = (self.str("run")?, self.str("char")?);
         let state = State::read(self.view)?;
         let id = CharId::parse(char).ok_or_else(|| refuse("bad_params", "char"))?;
         let stored =
             state.gdt.get(Branch::for_principal(self.principal), &id).ok_or_else(|| refuse("not_found", char))?;
+        self.unchanged(&state, run, char, &id)?;
         let (result, _) = self.again(run, char)?;
         let (value, _) = fid_gdt::value_of(&result).ok_or_else(|| failed("result", "no value"))?;
+        let bonus = fid_gdt::loc::bonus_of(&result);
         let req = DecideRequest {
             rule: self.str("rule")?,
             expanded_uncertainty: self.quantity("expanded_uncertainty")?,
@@ -572,7 +583,7 @@ impl Call<'_> {
             basis: self.str("basis")?,
         };
         let person = self.principal == Principal::Human;
-        let mut out = decide(stored.characteristic(), value, person, &req).map_err(|e| refuse(e.code(), &e))?;
+        let mut out = decide(stored.characteristic(), value, bonus, person, &req).map_err(|e| refuse(e.code(), &e))?;
         if let CValue::Obj(o) = &mut out {
             for k in ["char", "interpretation", "label", "run"] {
                 o.insert(k.to_owned(), text(text_of(&result, k).unwrap_or_default()));
@@ -580,4 +591,42 @@ impl Call<'_> {
         }
         Ok((Vec::new(), out))
     }
+}
+
+/// The measured points of the datum features of `labels`, each with its nominal direction.
+fn datum_points(
+    view: &dyn StateView,
+    stage: &Uuid,
+    state: &State,
+    principal: Principal,
+    plan: &str,
+    labels: &[&str],
+) -> Result<FeaturePoints, BusError> {
+    let mut out = FeaturePoints::new();
+    let Some(model) = state.datums.get(plan) else { return Ok(out) };
+    let mut found = Vec::new();
+    for label in labels {
+        // The label of a reference can carry a material condition.
+        let label = label.split('(').next().unwrap_or(label);
+        if let Some(datum) = model.datum(principal, label) {
+            let direction = state.direction(principal, plan, label);
+            found.push((datum, direction.ok_or_else(|| failed("datums", "a datum without its direction"))?));
+        }
+    }
+    let stated: Vec<[f64; 3]> = found.iter().map(|(_, d)| *d).collect();
+    let square = square_nominals(&stated).ok_or_else(|| failed("datums", "a direction without a length"))?;
+    for ((datum, _), direction) in found.iter().zip(square) {
+        let feature = datum.feature_ref().as_str();
+        let element = Element::get(view, stage, feature)?;
+        let points = element.points().ok_or_else(|| refuse("datum_feature_not_measured", feature))?;
+        let put = match datum.feature_type() {
+            FeatureType::Cylinder => {
+                let side = datum.side().unwrap_or(CylinderSide::External);
+                out.insert_cylinder(feature, flat(points), direction, side)
+            }
+            _ => out.insert(feature, flat(points), direction),
+        };
+        put.map_err(|e| refuse(e.code(), &e))?;
+    }
+    Ok(out)
 }

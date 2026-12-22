@@ -10,7 +10,8 @@
 //! The decision itself is `fid_kdec::evaluate`; this module only builds its input. The limits are
 //! exact decimals of the authored text: limits of size as drawn, deviations added to the nominal,
 //! or 0 to the tolerance value of a feature control frame. Angles in units other than the radian
-//! are the only limits that are rounded (pi/180 to 30 digits).
+//! are the only limits that are rounded (pi/180 to 30 digits). A result within [`ON_LIMIT`] of a
+//! limit is on it, and conforms.
 
 use crate::chars::model::charac::Target;
 use crate::chars::model::{Characteristic, ToleranceLimits, Wire};
@@ -18,7 +19,7 @@ use crate::rules::{definition, Shape};
 use fid_canon::CValue;
 use fid_geo_frame::units::{AngleUnit, LengthUnit, Unit};
 use fid_kdec::eval::{evaluate, EvalInput, Tolerance, DEFAULT_WARN_RATIO};
-use fid_kdec::{Catalog, RuleRef};
+use fid_kdec::{Catalog, DecisionRule, RuleParams, RuleRef};
 use fid_kunc::{EvidenceClass, Expanded, Method, ModelRef, PrincipalKind, SourceKind, SourceRef, StatementParts};
 use fid_kunc::{Provenance, UncertaintyStatement};
 use fid_num::kdec::Decimal;
@@ -172,6 +173,11 @@ pub fn limits(char: &Characteristic) -> Result<Tolerance, DecideError> {
     Ok(Tolerance { lsl, usl, unit: unit.to_owned() })
 }
 
+/// A result closer than this to a limit is on the limit (1 pm, or 1e-12 rad): far below what any
+/// machine measures and above the rounding of the fits. Limits are exact decimals and results are
+/// binary64, so 0.05 mm as a result is a little less or a little more than the limit 0.050 mm.
+pub const ON_LIMIT: f64 = 1e-12;
+
 /// What the caller states.
 #[derive(Debug, Clone, Copy)]
 pub struct DecideRequest<'a> {
@@ -185,12 +191,44 @@ pub struct DecideRequest<'a> {
     pub basis: &'a str,
 }
 
-/// Decides `value` (SI units) against the limits of `char`. `person` says whether a person or a
-/// program states the uncertainty.
-pub fn decide(char: &Characteristic, value: f64, person: bool, req: &DecideRequest<'_>) -> Result<CValue, DecideError> {
+/// `value`, or if it is on a limit ([`ON_LIMIT`]) or on the limit of what a guard band of `r` times
+/// the expanded uncertainty accepts, a value just within it.
+fn on_limit(value: f64, expanded: f64, tolerance: &Tolerance, rule: &DecisionRule) -> Option<f64> {
+    let held_back = match rule.params() {
+        RuleParams::GuardBand { r } => r.as_ref()?.to_f64("r").ok()? * expanded,
+        _ => 0.0,
+    };
+    let near = |limit: f64| (value - limit).abs() <= ON_LIMIT;
+    let at = |d: &Option<Decimal>| d.as_ref().map(|d| d.to_f64()).transpose().ok();
+    if let Some(upper) = at(&tolerance.usl)?.map(|x| x - held_back).filter(|x| near(*x)) {
+        return Some(upper - ON_LIMIT);
+    }
+    Some(match at(&tolerance.lsl)?.map(|x| x + held_back).filter(|x| near(*x)) {
+        Some(lower) => lower + ON_LIMIT,
+        None => value,
+    })
+}
+
+/// Decides `value` (SI units) against the limits of `char`. `bonus` is what a material condition
+/// adds to the tolerance of its frame, in metres. `person` says whether a person or a program states
+/// the uncertainty.
+pub fn decide(
+    char: &Characteristic,
+    value: f64,
+    bonus: Option<f64>,
+    person: bool,
+    req: &DecideRequest<'_>,
+) -> Result<CValue, DecideError> {
     let bad = |reason| DecideError::Bad { reason };
     let refused = |code, e: &dyn fmt::Display| DecideError::Refused { code, detail: e.to_string() };
-    let tolerance = limits(char)?;
+    let mut tolerance = limits(char)?;
+    if let (Some(bonus), Some(usl)) = (bonus, &tolerance.usl) {
+        if !(bonus.is_finite() && bonus >= 0.0 && char.parts().fcf.is_some()) {
+            return Err(bad("bonus"));
+        }
+        // To a femtometre, which is far below what a result says.
+        tolerance.usl = Some(add(usl, &Decimal::parse(&format!("{bonus:.15}")).map_err(numeric)?)?);
+    }
     let (stated, unit) = req.expanded_uncertainty;
     let of_angle = matches!(Unit::from_symbol(unit), Some(Unit::Angle(_)));
     if of_angle != (tolerance.unit == "si:rad") {
@@ -227,13 +265,9 @@ pub fn decide(char: &Characteristic, value: f64, person: bool, req: &DecideReque
     let statement = UncertaintyStatement::new(parts).map_err(|e| refused("uncertainty_refused", &e))?;
     let rule = RuleRef::parse(req.rule).map_err(|e| refused("bad_rule", &e))?;
     let rule = Catalog::builtin().and_then(|c| c.resolve(&rule)).map_err(|e| refused("bad_rule", &e))?;
-    let input = EvalInput {
-        value,
-        statement: &statement,
-        tolerance: &tolerance,
-        rule: &rule,
-        warn_ratio: Decimal::parse(DEFAULT_WARN_RATIO).map_err(numeric)?,
-    };
+    let warn_ratio = Decimal::parse(DEFAULT_WARN_RATIO).map_err(numeric)?;
+    let on = on_limit(value, expanded, &tolerance, &rule).ok_or(bad("rule"))?;
+    let input = EvalInput { value: on, statement: &statement, tolerance: &tolerance, rule: &rule, warn_ratio };
     let record = evaluate(&input).map_err(|e| refused(e.code(), &e))?;
     let limit = |d: &Option<Decimal>| match d {
         None => Ok(CValue::Null),
@@ -243,6 +277,7 @@ pub fn decide(char: &Characteristic, value: f64, person: bool, req: &DecideReque
     Ok(obj([
         ("basis", text(req.basis)),
         ("claimed", CValue::Bool(record.decision().is_claimed())),
+        ("coverage_factor", CValue::Num(req.coverage_factor)),
         ("expanded_uncertainty", readable(expanded, &tolerance.unit)),
         ("flags", CValue::Arr(record.flags().iter().map(|f| text(f.wire())).collect())),
         ("lower_limit", limit(&tolerance.lsl)?),
@@ -295,10 +330,11 @@ pub fn measured_schema(types: &[&str], keys: &[&str]) -> CValue {
 }
 
 /// The members that [`decide`] gives; the host adds `char`, `interpretation`, `label` and `run`.
-const RESULT: [(&str, &[&str]); 15] = [
+const RESULT: [(&str, &[&str]); 16] = [
     ("basis", &["string"]),
     ("char", &["string"]),
     ("claimed", &["boolean"]),
+    ("coverage_factor", &["number"]),
     ("expanded_uncertainty", &["object"]),
     ("flags", &["array"]),
     ("interpretation", &["string"]),
@@ -324,7 +360,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("char", words(128, "The characteristic.")),
         (
             "coverage_factor",
-            described(&["number"], "dimensionless", "1", "The coverage factor of the uncertainty, often 2."),
+            described(&["number"], "dimensionless", "1", "The coverage factor that the expanded uncertainty was stated with, often 2. A guard band is r times the expanded uncertainty as stated, so one stated with a smaller factor holds back less."),
         ),
         ("expanded_uncertainty", measured_schema(&["object"], &["deg", "mm"])),
         ("rule", words(128, "The decision rule: dr:simple-acceptance@1 or dr:guard-band(r=1)@1. A rule on a probability gets no answer from a stated uncertainty.")),
@@ -372,7 +408,7 @@ mod tests {
 
     fn outcome(c: &str, mm: f64, rule: &str, u: f64) -> (String, CValue) {
         let req = DecideRequest { rule, expanded_uncertainty: (u * 1e-3, "mm"), coverage_factor: 2.0, basis: "test" };
-        let CValue::Obj(o) = decide(&char(c), mm * 1e-3, true, &req).unwrap() else { panic!() };
+        let CValue::Obj(o) = decide(&char(c), mm * 1e-3, None, true, &req).unwrap() else { panic!() };
         assert_eq!(o["claimed"], CValue::Bool(true));
         let CValue::Str(s) = &o["outcome"] else { panic!() };
         (s.clone(), o["probability_conforming"].clone())
@@ -400,8 +436,24 @@ mod tests {
             assert_eq!(outcome(FLAT, mm, simple, 4.0).0, by_value, "{mm}");
             assert_eq!(outcome(FLAT, mm, guard, 4.0).0, guarded, "{mm}");
         }
+        // On a limit it conforms, whichever side the binary number is on; 2 nm beyond, it does not.
+        for (mm, u, rule) in [(0.05, 4.0, simple), (0.046, 4.0, guard), (0.047, 3.0, guard), (0.049, 1.0, guard)] {
+            assert_eq!(outcome(FLAT, mm, rule, u).0, "CONFORMS", "{mm}");
+            assert_eq!(outcome(FLAT, mm + 2e-6, rule, u).0, "NONCONFORMS", "{mm}");
+        }
+        for (mm, beyond) in [(25.35, -2e-6), (25.5, 2e-6)] {
+            assert_eq!(outcome(BORE, mm, simple, 4.0).0, "CONFORMS", "{mm}");
+            assert_eq!(outcome(BORE, mm + beyond, simple, 4.0).0, "NONCONFORMS", "{mm}");
+        }
         assert_eq!(outcome(BORE, 25.349, simple, 4.0).0, "NONCONFORMS");
         assert_eq!(outcome(BORE, 25.351, simple, 4.0).0, "CONFORMS");
+        // A bonus of 0.02 mm moves the limit from 0.05 to 0.07 mm.
+        let req =
+            DecideRequest { rule: simple, expanded_uncertainty: (4e-3, "mm"), coverage_factor: 2.0, basis: "test" };
+        for (mm, want) in [(0.069, "CONFORMS"), (0.07, "CONFORMS"), (0.071, "NONCONFORMS")] {
+            let CValue::Obj(o) = decide(&char(FLAT), mm * 1e-3, Some(2e-5), true, &req).unwrap() else { panic!() };
+            assert_eq!(o["outcome"], text(want), "{mm}");
+        }
         let iso = "dr:iso14253-1:2017/default@1";
         assert_eq!(outcome(FLAT, 0.040, iso, 4.0), ("NOT_DECIDABLE".to_owned(), CValue::Null));
     }
@@ -410,7 +462,7 @@ mod tests {
     fn what_cannot_be_decided_is_refused() {
         let req =
             |rule, unit, u| DecideRequest { rule, expanded_uncertainty: (u, unit), coverage_factor: 2.0, basis: "t" };
-        let code = |r: DecideRequest<'_>| decide(&char(FLAT), 1e-5, true, &r).unwrap_err().code();
+        let code = |r: DecideRequest<'_>| decide(&char(FLAT), 1e-5, None, true, &r).unwrap_err().code();
         assert_eq!(code(req("dr:simple-acceptance@1", "deg", 1.0)), "bad_params");
         assert_eq!(code(req("dr:simple-acceptance@1", "mm", 0.0)), "bad_params");
         assert_eq!(code(req("dr:none@1", "mm", 1.0)), "bad_rule");

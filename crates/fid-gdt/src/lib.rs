@@ -40,6 +40,9 @@
 //! - [`form`] (`GDT.FORM`): the form checks on measured points, today flatness
 //!   (`GDT.FORM.FLAT`, `check.eval_flatness@1`), their ResultRecord, journal event and exact
 //!   replay;
+//! - [`loc`] (`GDT.LOC`): parallelism, perpendicularity, angularity and the position of one feature
+//!   in the datum reference frame that the characteristic names;
+//! - [`requirement`]: what a tolerance frame asks for, and what in it no check evaluates;
 //! - [`rules`]: the draft rules the program ships and their adoption by a person (D-071);
 //! - [`decide`]: `check.decide_result@1`, a result against the limits of its characteristic under a
 //!   stated uncertainty (D-071);
@@ -60,6 +63,8 @@ pub mod dmt_inventory;
 pub mod dmt_lint;
 pub mod drf;
 pub mod form;
+pub mod loc;
+pub mod requirement;
 pub mod resolve;
 pub mod rules;
 
@@ -98,6 +103,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         form::straightness_command_def()?,
         decide::command_def()?,
     ]);
+    defs.extend(loc::command_defs()?);
     let text = |s: &str| CValue::Str(s.to_owned());
     for def in &mut defs {
         // A dry run is a property of a call on the bus, not a parameter of a command.

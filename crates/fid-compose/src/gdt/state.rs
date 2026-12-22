@@ -20,17 +20,21 @@ use fid_gdt::drf::datum::{self, DatumModel, DEFINE_COMMAND};
 use fid_gdt::rules::{self, RuleSet};
 use fid_io_reg::Principal;
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The events of the commands here, for the project fold.
 pub(crate) const EVENTS: &[&str] = &[
     "check.eval_angle@1",
+    "check.eval_angularity@1",
     "check.eval_caliper@1",
     "check.eval_cylindricity@1",
     "check.eval_deviation@1",
     "check.eval_diameter@1",
     "check.eval_distance@1",
     "check.eval_flatness@1",
+    "check.eval_parallelism@1",
+    "check.eval_perpendicularity@1",
+    "check.eval_position@1",
     "check.eval_radius@1",
     "check.eval_roundness@1",
     "check.eval_scalar@1",
@@ -54,6 +58,8 @@ pub(super) struct State {
     /// The stated direction of each datum, by plan, branch and label.
     directions: BTreeMap<(String, Branch, String), [f64; 3]>,
     pub drfs: DrfStore,
+    /// The plans whose datums each frame was built from.
+    pub drf_plans: BTreeMap<String, BTreeSet<String>>,
     pub results: ResultStore,
 }
 
@@ -110,6 +116,7 @@ impl State {
             datums: BTreeMap::new(),
             directions: BTreeMap::new(),
             drfs: DrfStore::new(),
+            drf_plans: BTreeMap::new(),
             results: ResultStore::new(),
         };
         for (_, event) in view.project_events().iter().take(n) {
@@ -163,6 +170,9 @@ impl State {
             }
             BUILD_COMMAND => {
                 let event = DrfEvent::from_canonical_bytes(&bytes).map_err(|e| failed(kind, &e))?;
+                let stored = self.gdt.get(event.branch(), event.char());
+                let plan = stored.ok_or_else(|| failed(kind, &"no such characteristic"))?.plan().as_str().to_owned();
+                self.drf_plans.entry(event.drf_id().as_str().to_owned()).or_default().insert(plan);
                 self.drfs.restore(&event).map_err(|e| failed(kind, &e))
             }
             _ => {

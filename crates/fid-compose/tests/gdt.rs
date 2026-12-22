@@ -111,6 +111,13 @@ struct Part {
     run: String,
 }
 
+fn set_spec(t: &mut Track, plan: &str) {
+    let profile = id(&ok(t, "gdt.show_rules@1", &[]), "defaults_profile");
+    let standards = CValue::Arr(vec![s("std:asme:y14.5:2018")]);
+    let spec = [("plan", s(plan)), ("dialect", s("ASME")), ("standards", standards), ("defaults_profile", s(&profile))];
+    ok(t, "gdt.set_plan_spec@1", &spec);
+}
+
 fn part(t: &mut Track) -> Part {
     let part = id(&ok(t, "project.create_part@1", &[("label", s("block"))]), "part");
     let revision = id(&ok(t, "project.create_revision@1", &[("part", s(&part)), ("label", s("A"))]), "revision");
@@ -126,10 +133,7 @@ fn adopt(t: &mut Track, plan: &str) {
     assert_eq!(id(&shown, "interpretation"), "provisional");
     ok(t, "gdt.adopt_rules@1", &[("table_digest", s(&id(&shown, "table_digest")))]);
     assert_eq!(member(&ok(t, "gdt.show_rules@1", &[]), &["adopted"]), CValue::Bool(true));
-    let profile = id(&shown, "defaults_profile");
-    let standards = CValue::Arr(vec![s("std:asme:y14.5:2018")]);
-    let spec = [("plan", s(plan)), ("dialect", s("ASME")), ("standards", standards), ("defaults_profile", s(&profile))];
-    ok(t, "gdt.set_plan_spec@1", &spec);
+    set_spec(t, plan);
 }
 
 fn characteristic(t: &mut Track, plan: &str, name: &str, body: &str) -> String {
@@ -362,4 +366,272 @@ fn a_program_does_not_adopt_rules_and_a_dry_run_writes_nothing() {
     refused(&mut t, "gdt.get_result@1", &[("char", s(&flat)), ("run", s(&run))], "result_not_found");
     drop(t);
     assert_eq!(journal_headers(&dir).len(), before);
+}
+
+/// A characteristic with datums: `size` of a hole at maximum material, if it has one.
+fn located(kind: &str, tolerance: &str, zone: &str, datums: &str, size: Option<&str>) -> String {
+    let ranks = ["PRIMARY", "SECONDARY", "TERTIARY"];
+    let datums: Vec<String> = datums
+        .chars()
+        .zip(ranks)
+        .map(|(l, r)| {
+            format!(r#"{{"datum":{{"datum":{{"component":"ACTUAL","label":"{l}","material":"NONE"}}}},"precedence":{{"known":"{r}"}}}}"#)
+        })
+        .collect();
+    let material = size.map_or(r#""material":"NONE","#.to_string(), |c| {
+        format!(r#""material":"MAXIMUM","size_characteristic":"{c}","#)
+    });
+    format!(
+        r#"{{"definition":{{}},"fcf":{{"segments":[{{"datums":[{}],{material}"tolerance":{{"text":"{tolerance}","unit":"mm"}},
+        "zone_shape":{{"{zone}":{{}}}}}}],"symbol":"{kind}"}},"kind":{{"qif":"{kind}"}}}}"#,
+        datums.join(",")
+    )
+}
+
+/// Points of a cylinder of radius 5.01 mm about the axis from `from` along the unit vector `d`,
+/// at the lengths 0 and `length`.
+fn tube(from: [f64; 3], d: [f64; 3], length: f64) -> Vec<[f64; 3]> {
+    let r = 5.01;
+    // Two directions across d, which is never along x.
+    let n = (d[1] * d[1] + d[2] * d[2]).sqrt();
+    let u = [0.0, d[2] / n, -d[1] / n];
+    let v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    let mut out = Vec::new();
+    for t in [0.0, length] {
+        for (a, b) in
+            [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (0.6, 0.8), (-0.6, -0.8), (-0.8, 0.6), (0.8, -0.6)]
+        {
+            out.push([0, 1, 2].map(|k| from[k] + t * d[k] + r * (a * u[k] + b * v[k])));
+        }
+    }
+    out
+}
+
+fn define_faces(t: &mut Track, plan: &str) {
+    let faces = [
+        ("A", given(t, "bottom", &grid(|u, v| [50.0 * u, 30.0 * v, 0.0])), [0.0, 0.0, -1.0]),
+        ("B", given(t, "front", &grid(|u, v| [50.0 * u, 0.0, 10.0 * v])), [0.8, -0.6, 0.0]),
+        ("C", given(t, "left", &grid(|u, v| [0.0, 30.0 * u, 10.0 * v])), [-0.6, -0.8, 0.0]),
+    ];
+    for (label, face, n) in &faces {
+        let datum = [
+            ("plan", s(plan)),
+            ("label", s(label)),
+            ("feature", s(face)),
+            ("feature_type", s("plane")),
+            ("direction", CValue::Arr(n.map(CValue::Num).to_vec())),
+        ];
+        ok(t, "gdt.define_datum@1", &datum);
+    }
+}
+
+fn outcome(t: &mut Track, char: &str, run: &str) -> String {
+    let params = [
+        ("char", s(char)),
+        ("run", s(run)),
+        ("rule", s("dr:simple-acceptance@1")),
+        ("expanded_uncertainty", obj(&[("mm", CValue::Num(0.004))])),
+        ("coverage_factor", CValue::Num(2.0)),
+        ("basis", s("certificate of the machine")),
+    ];
+    let d = ok(t, "check.decide_result@1", &params);
+    assert_eq!(id(&d, "interpretation"), "provisional");
+    id(&d, "outcome")
+}
+
+/// Orientation and position in the frame of the datums A, B and C, from points to a decision. The
+/// part stands turned and shifted in the world, so nothing here is right without the frame.
+///
+/// The axes of the frame are the outward normals of the datums: z down, y to the front and x along
+/// the block. The point (30, 20, 0) of the block is (30, -20, 0) there.
+#[test]
+fn orientation_and_position_in_the_datum_frame() {
+    let base = temp_dir("gdt-loc");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let Part { plan, revision, run } = part(&mut t);
+    adopt(&mut t, &plan);
+    define_faces(&mut t, &plan);
+    let run_p = ("run", s(&run));
+    let xyz = |v: [f64; 3]| CValue::Arr(v.map(CValue::Num).to_vec());
+    let at = |v: [f64; 3]| ("true_position", obj(&[("mm", xyz(v))]));
+
+    // The chequered top of +-5 um is 10 um wide between planes parallel to A.
+    let bump = |u: f64, v: f64| 0.005 * (1.0 - 2.0 * ((u + v) % 2.0));
+    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + bump(u, v)]));
+    let char = characteristic(&mut t, &plan, "top", &located("Parallelism", "0.010", "planar", "A", None));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&top))];
+    let result = ok(&mut t, "check.eval_parallelism@1", &params);
+    measured(&result, 0.010, "mm");
+    assert_eq!(id(&result, "frame"), "drf");
+    assert_eq!(member(&result, &["datum_mobility", "within_envelope"]), CValue::Bool(true));
+    // A value on the limit is within it, whatever the last bit of the measured value is.
+    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+
+    // A top that rises 40 um over 60 mm has a flatness of 0 and a parallelism of 40 um.
+    let slope = given(&mut t, "slope", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
+    let char = characteristic(&mut t, &plan, "slope", &located("Parallelism", "0.030", "planar", "ABC", None));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope))];
+    measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.040, "mm");
+    assert_eq!(outcome(&mut t, &char, &run), "NONCONFORMS");
+
+    // A face at 30 degrees to A, which faces the front and up.
+    let (cos, sin) = (0.75f64.sqrt(), 0.5);
+    let ramp = grid(|u, v| {
+        let (along, off) = (10.0 * v, bump(u, v));
+        [20.0 * u, along * cos - off * sin, 30.0 + along * sin + off * cos]
+    });
+    let ramp = given(&mut t, "ramp", &ramp);
+    let char = characteristic(&mut t, &plan, "ramp", &located("Angularity", "0.012", "planar", "AB", None));
+    let mut params = vec![
+        ("char", s(&char)),
+        run_p.clone(),
+        ("points", s(&ramp)),
+        ("basic_angle", obj(&[("deg", CValue::Num(30.0))])),
+    ];
+    refused(&mut t, "check.eval_angularity@1", &params, "direction is needed");
+    params.push(("direction", xyz([0.0, 0.5, -0.866])));
+    measured(&ok(&mut t, "check.eval_angularity@1", &params), 0.010, "mm");
+    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+
+    // A hole through the block whose axis leans 0.6 mrad: over 16 mm that is 9.6 um sideways,
+    // which is the diameter of the zone that holds the axis.
+    let lean: f64 = 6e-4;
+    let d = [0.6 * lean, 0.8 * lean, (1.0 - lean * lean).sqrt()];
+    let hole = given(&mut t, "leaning", &tube([70.0, 30.0, 2.0], d, 16.0));
+    let char =
+        characteristic(&mut t, &plan, "leaning", &located("Perpendicularity", "0.010", "diametrical", "A", None));
+    let axis = ("variant", s("axis_ls_cylinder"));
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&hole)), axis];
+    refused(&mut t, "check.eval_perpendicularity@1", &params[..3], "zone_shape_mismatch");
+    measured(&ok(&mut t, "check.eval_perpendicularity@1", &params), 16.0 * lean, "mm");
+    assert_eq!(outcome(&mut t, &char, &run), "CONFORMS");
+
+    // A hole of diameter 10.020 mm that is off by (0.036, 0.048), so 0.060 mm: position 0.120 mm.
+    let hole = given(&mut t, "hole", &tube([30.036, 20.048, 2.0], [0.0, 0.0, 1.0], 16.0));
+    let size = DIAMETER.replace("0.030", "0.10");
+    let size = characteristic(&mut t, &plan, "size", &size);
+    let rfs = characteristic(&mut t, &plan, "rfs", &located("Position", "0.10", "diametrical", "ABC", None));
+    let mmc = characteristic(&mut t, &plan, "mmc", &located("Position", "0.10", "diametrical", "ABC", Some(&size)));
+    let params = |char: &str| [("char", s(char)), run_p.clone(), ("points", s(&hole)), at([30.0, -20.0, 0.0])];
+    let result = ok(&mut t, "check.eval_position@1", &params(&rfs));
+    measured(&result, 0.120, "mm");
+    let CValue::Arr(off) = member(&result, &["deviation", "mm"]) else { panic!() };
+    for (got, want) in off.iter().zip([0.036, -0.048, 0.0]) {
+        let CValue::Num(got) = got else { panic!() };
+        assert!((got - want).abs() < 1e-9, "{got} is not {want}");
+    }
+    assert_eq!(outcome(&mut t, &rfs, &run), "NONCONFORMS");
+
+    // At maximum material the hole is 0.020 mm larger than its smallest size, which is the bonus:
+    // the same deviation is now on the limit of 0.100 + 0.020 mm.
+    refused(&mut t, "check.eval_position@1", &params(&mmc), "side belongs to");
+    let with_side = [&params(&mmc)[..], &[("side", s("internal"))]].concat();
+    let result = ok(&mut t, "check.eval_position@1", &with_side);
+    measured(&result, 0.120, "mm");
+    for (k, want) in [("bonus", 0.020), ("tolerance", 0.120)] {
+        assert!((number(&result, &[k, "mm"]) - want).abs() < 1e-9, "{result:?}");
+    }
+    assert_eq!(outcome(&mut t, &mmc, &run), "CONFORMS");
+
+    // What no check evaluates is refused by name, and the true position is not optional.
+    let projected = located("Position", "0.10", "diametrical", "ABC", None)
+        .replace(r#""tolerance""#, r#""projected_zone":{"text":"5","unit":"mm"},"tolerance""#);
+    let projected = characteristic(&mut t, &plan, "projected", &projected);
+    refused(&mut t, "check.eval_position@1", &params(&projected), "projected_zone");
+    let other = id(&ok(&mut t, "project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))]), "run");
+    let without = [("char", s(&rfs)), ("run", s(&other)), ("points", s(&hole))];
+    refused(&mut t, "check.eval_position@1", &without, "a required member is missing");
+    drop(t);
+    // The results are the same after the project was closed.
+    let mut t = open(&base, true);
+    assert_eq!(outcome(&mut t, &mmc, &run), "CONFORMS");
+}
+
+/// Two parts whose characteristics have the same name and whose datums have the same labels. What
+/// belongs to one is never used for the other, and a label that could be of either is refused.
+#[test]
+fn two_parts_with_the_same_names_stay_apart() {
+    let base = temp_dir("gdt-two");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (one, two) = (part(&mut t), part(&mut t));
+    adopt(&mut t, &one.plan);
+    set_spec(&mut t, &two.plan);
+    // C01 is a parallelism to A of 0.030 mm on the first part and of 0.050 mm on the second.
+    let c01 = |tolerance: &str| {
+        located("Parallelism", tolerance, "planar", "A", None)
+            .replace(r#""definition":{}"#, r#""definition":{"designator":"C01","name":"C01"}"#)
+    };
+    let tight = characteristic(&mut t, &one.plan, "C01", &c01("0.030"));
+    let loose = characteristic(&mut t, &two.plan, "C01", &c01("0.050"));
+    assert_ne!(tight, loose);
+    // The datum A of the second part leans by the 40 um that the measured face rises.
+    let level = given(&mut t, "bottom", &grid(|u, v| [50.0 * u, 30.0 * v, 0.0]));
+    let leaning = given(&mut t, "bottom", &grid(|u, v| [50.0 * u, 30.0 * v, 0.020 * v]));
+    let datum = |feature: &str| {
+        vec![
+            ("label", s("A")),
+            ("feature", s(feature)),
+            ("feature_type", s("plane")),
+            ("direction", CValue::Arr([0.0, 0.0, -1.0].map(CValue::Num).to_vec())),
+        ]
+    };
+    refused(&mut t, "gdt.define_datum@1", &datum(&level), "name the plan");
+    for (plan, feature) in [(&one.plan, &level), (&two.plan, &leaning)] {
+        ok(&mut t, "gdt.define_datum@1", &[&datum(feature)[..], &[("plan", s(plan))]].concat());
+    }
+    let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
+    let of = |char: &str, run: &str| [("char", s(char)), ("run", s(run)), ("points", s(&top))];
+    // A name is not an ID, and a run of one part does not take a characteristic of the other.
+    refused(&mut t, "check.eval_parallelism@1", &of("C01", &one.run), "not_found");
+    refused(&mut t, "check.eval_parallelism@1", &of(&loose, &one.run), "run_of_another_plan");
+    refused(&mut t, "check.eval_parallelism@1", &of(&tight, &two.run), "run_of_another_plan");
+
+    measured(&ok(&mut t, "check.eval_parallelism@1", &of(&tight, &one.run)), 0.040, "mm");
+    // The second part has no result yet, whatever the first has.
+    let query = |char: &str, run: &str| [("char", s(char)), ("run", s(run))];
+    for (char, run) in [(&loose, &two.run), (&loose, &one.run), (&tight, &two.run)] {
+        refused(&mut t, "gdt.get_result@1", &query(char, run), "result_not_found");
+    }
+    measured(&ok(&mut t, "check.eval_parallelism@1", &of(&loose, &two.run)), 0.0, "mm");
+    assert_eq!(outcome(&mut t, &tight, &one.run), "NONCONFORMS");
+    assert_eq!(outcome(&mut t, &loose, &two.run), "CONFORMS");
+
+    // The size that gives a bonus, and a frame, are of the same plan as the characteristic.
+    let size = characteristic(&mut t, &two.plan, "size", DIAMETER);
+    let bore = characteristic(&mut t, &one.plan, "bore", &located("Position", "0.1", "diametrical", "A", Some(&size)));
+    let place = ("true_position", obj(&[("mm", CValue::Arr([0.0; 3].map(CValue::Num).to_vec()))]));
+    let bore = [&of(&bore, &one.run)[..], &[place, ("side", s("internal"))]].concat();
+    refused(&mut t, "check.eval_position@1", &bore, "size_of_another_plan");
+    let drf = id(&ok(&mut t, "gdt.build_drf@1", &[("char", s(&loose)), ("datums", json(r#"["A"]"#))]), "id");
+    let mode = r#""nominal":{"analysis_mode":{"distance":"THREEDIMENSIONAL"},"#;
+    let off = DIAMETER.replace("Diameter", "DistanceFrom").replace(r#""nominal":{"#, mode);
+    let off = characteristic(&mut t, &one.plan, "off", &off);
+    let plane = fit(&mut t, "plane", &level);
+    let off = [&of(&off, &one.run)[..], &[("nominals", s(&plane)), ("frame", s(&drf))]].concat();
+    refused(&mut t, "check.eval_deviation@1", &off, "frame_of_another_plan");
+
+    // With the stage of the second run active there are no values of the first run to read.
+    ok(&mut t, "project.add_stage@1", &[("run", s(&one.run)), ("label", s("1"))]);
+    let stage = id(&ok(&mut t, "project.add_stage@1", &[("run", s(&two.run)), ("label", s("1"))]), "stage");
+    ok(&mut t, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    let again = characteristic(&mut t, &one.plan, "again", &c01("0.030"));
+    refused(&mut t, "check.eval_parallelism@1", &of(&again, &one.run), "stage_of_another_run");
+}
+
+/// An imported identity can be given once. A second part that brings the same one is refused, not
+/// joined with the first.
+#[test]
+fn an_imported_identity_is_of_one_part() {
+    let base = temp_dir("gdt-qpid");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let (one, two) = (part(&mut t), part(&mut t));
+    adopt(&mut t, &one.plan);
+    set_spec(&mut t, &two.plan);
+    let same = ("qpid", s("0190a3b2-0000-7000-8000-0000000000aa"));
+    let make = |plan: &str| [("plan", s(plan)), ("characteristic", json(FLATNESS)), same.clone()];
+    ok(&mut t, "gdt.create_characteristic@1", &make(&one.plan));
+    refused(&mut t, "gdt.create_characteristic@1", &make(&two.plan), "id_collision");
 }

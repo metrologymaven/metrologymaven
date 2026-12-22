@@ -11,7 +11,9 @@ use fid_gdt::chars::dprof::{Branch, CharId};
 use fid_gdt::chars::model::{CharacteristicKind, QifKind};
 use fid_gdt::chars::record::{ResultRecord, ResultStore};
 use fid_gdt::dim::{angle, linear, ptdev, radial, scalar};
-use fid_gdt::form;
+use fid_gdt::drf::build::BuildInputs;
+use fid_gdt::drf::datum::DatumModel;
+use fid_gdt::{form, loc, requirement};
 use fid_geo_frame::xform::Rigid;
 use fid_gps::dim::angle::ElementDirectionKind as Kind;
 use fid_gps::dim::linear::LinearElement;
@@ -71,6 +73,10 @@ fn kinds(command: &str) -> &'static [QifKind] {
         radial::EVAL_DIAMETER_COMMAND => &[Q::Diameter, Q::SphericalDiameter],
         radial::EVAL_RADIUS_COMMAND => &[Q::Radius, Q::SphericalRadius],
         angle::EVAL_ANGLE_COMMAND => &[Q::Angle, Q::AngleFrom, Q::AngleBetween],
+        loc::EVAL_PARALLELISM_COMMAND => &[Q::Parallelism],
+        loc::EVAL_PERPENDICULARITY_COMMAND => &[Q::Perpendicularity],
+        loc::EVAL_ANGULARITY_COMMAND => &[Q::Angularity],
+        loc::EVAL_POSITION_COMMAND => &[Q::Position],
         linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => &[
             Q::DistanceFrom,
             Q::DistanceBetween,
@@ -100,6 +106,7 @@ impl Check<'_> {
             radial::EVAL_DIAMETER_COMMAND | radial::EVAL_RADIUS_COMMAND => self.radial(&mut params),
             ptdev::EVAL_DEVIATION_COMMAND => self.deviation(&params),
             scalar::EVAL_SCALAR_COMMAND => self.scalar(&params),
+            _ if self.located() => self.located_check(&params),
             _ => self.form(&params),
         }
     }
@@ -114,22 +121,40 @@ impl Check<'_> {
                 "characteristic_kind_mismatch",
                 &format!("{} is not a check of a characteristic of kind {}", self.command, k.as_str()),
             )),
-            _ => Ok(()),
+            _ => match requirement::unread(stored.characteristic(), self.located()) {
+                Some(what) => Err(refuse(
+                    "unsupported_requirement",
+                    &format!("the characteristic asks for {what}, which no check evaluates yet"),
+                )),
+                None => Ok(()),
+            },
         }
+    }
+
+    /// Whether the check is one in the datum reference frame of its characteristic.
+    fn located(&self) -> bool {
+        loc::COMMANDS.contains(&self.command)
     }
 
     fn element(&self, id: &str) -> Result<Element, BusError> {
         Element::get(self.view, &self.stage, id)
     }
 
-    /// The axes and the origin of the frame `id`: the world, or a datum reference frame.
-    fn frame(&self, id: &str) -> Result<([[f64; 3]; 3], [f64; 3]), BusError> {
+    /// The axes and the origin of the frame `id`: the world, or a datum reference frame of the plan
+    /// that the characteristic `char` is in.
+    fn frame(&self, char: Option<&str>, id: &str) -> Result<([[f64; 3]; 3], [f64; 3]), BusError> {
         if id == WORLD {
             return Ok(([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0; 3]));
         }
         let bytes = self.state.drfs.get(self.principal, id);
         let bytes = bytes
             .ok_or_else(|| refuse("frame_unknown", &format!("{id} is neither world nor a datum reference frame")))?;
+        let char = char.and_then(CharId::parse);
+        let plan = char.and_then(|c| self.state.gdt.get(Branch::for_principal(self.principal), &c)).map(|s| s.plan());
+        let plans = self.state.drf_plans.get(id);
+        if !plan.is_some_and(|p| plans.is_some_and(|of| of.contains(p.as_str()))) {
+            return Err(refuse("frame_of_another_plan", &format!("{id} was built from the datums of another plan")));
+        }
         let doc = super::parsed(bytes)?;
         let bad = || failed("drf", "a datum reference frame without its axes");
         let axes = member(&doc, "axes").ok_or_else(bad)?;
@@ -174,7 +199,7 @@ impl Check<'_> {
             store.insert_element(id, shape).map_err(refused)?;
         }
         if let Some(id) = measurand.and_then(|m| text_of(m, "frame")) {
-            let ([x, y, z], _) = self.frame(id)?;
+            let ([x, y, z], _) = self.frame(named(params, "char"), id)?;
             store.insert_frame(id, x, y, z).map_err(refused)?;
         }
         if let Some(id) = named(params, "points") {
@@ -270,7 +295,7 @@ impl Check<'_> {
         let refused = |e: ptdev::EvalError| refuse(e.code(), &e);
         let mut store = ptdev::PtDevStore::new();
         if let Some(id) = named(params, "frame") {
-            let ([x, y, z], origin) = self.frame(id)?;
+            let ([x, y, z], origin) = self.frame(named(params, "char"), id)?;
             // The axes are the columns of the rotation from the frame to the world.
             let r = [[x[0], y[0], z[0]], [x[1], y[1], z[1]], [x[2], y[2], z[2]]];
             let frame = Rigid::new(r, origin).map_err(|e| failed("drf", &format!("{e:?}")))?;
@@ -382,6 +407,46 @@ impl Check<'_> {
         };
         let done = form::command::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
         done!(done, form::Evaluated::to_value, |d: &form::Evaluated| d.event())
+    }
+
+    fn located_check(&self, params: &BTreeMap<String, CValue>) -> Result<Done, BusError> {
+        let branch = Branch::for_principal(self.principal);
+        let not_found = |id: &str| refuse("not_found", id);
+        let id = named(params, "char").unwrap_or_default();
+        let stored = CharId::parse(id).and_then(|c| self.state.gdt.get(branch, &c)).ok_or_else(|| not_found(id))?;
+        let char = stored.characteristic();
+        let size = match requirement::size_characteristic(char) {
+            Some(c) => {
+                let size = self.state.gdt.get(branch, &c).ok_or_else(|| not_found(c.as_str()))?;
+                if size.plan() != stored.plan() {
+                    let m = format!("the size characteristic {} is of another plan", c.as_str());
+                    return Err(refuse("size_of_another_plan", &m));
+                }
+                Some(size.characteristic())
+            }
+            None => None,
+        };
+        let labels = requirement::datum_labels(char);
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let plan = stored.plan().as_str();
+        let points = super::datum_points(self.view, &self.stage, self.state, self.principal, plan, &labels)?;
+        let none = DatumModel::new(plan).map_err(|e| refuse(e.code(), &e))?;
+        let mut store = linear::LinearStore::new();
+        if let Some(id) = named(params, "points") {
+            store.insert_point_set(id, self.points(id)?).map_err(|e| refuse(e.code(), &e))?;
+        }
+        let (gdt, rules) = (&self.state.gdt, &self.state.rules);
+        let frame = BuildInputs {
+            spec: &gdt.specs,
+            dprof: &gdt.dprof,
+            table: Some(rules.table()),
+            datums: self.state.datums.get(plan).unwrap_or(&none),
+            points: &points,
+            register: rules.register(),
+        };
+        let inputs = loc::EvalInputs { frame, characteristic: char, size, store: &store };
+        let done = loc::invoke_mcp(&self.taken(), &inputs, self.principal, &self.tool(), &raw(params)?);
+        done!(done, loc::Evaluated::to_value, |d: &loc::Evaluated| d.event())
     }
 
     /// The measured points of `id`: a point set, or a fitted feature with its points.
