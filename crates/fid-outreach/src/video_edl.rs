@@ -1,7 +1,7 @@
 //! Recording edit lists (OUTR.CONTENT.VIDEO.REC). Only hash cut sources that are named
 //! by a capture attachment, and cache the result when several cuts use one segment.
 use crate::site::import::hash_file;
-use crate::video_encoded::{self, Compare, Cut};
+use crate::video_encoded::{self, Compare, Compared, Cut};
 use crate::video_package::{file, io_error, metadata, read, string, Finding, Object, TEXT_LIMIT};
 use fid_canon::CValue;
 use fid_types::{CommandId, CommandName, Digest};
@@ -169,7 +169,7 @@ fn check_segment(dir: &Path, id: Digest) -> Result<Option<&'static str>, String>
     Ok((hash_file(&path).map_err(io_error)? != id).then_some("segment_digest_mismatch"))
 }
 
-/// Checks where every cut comes from. Returns the digest of the program that compared an encoded file with
+/// Checks where every cut comes from. Returns the comparison of an encoded file with
 /// its frames, when there was one.
 pub(crate) fn verify(
     root: &Path,
@@ -177,7 +177,7 @@ pub(crate) fn verify(
     journal: Option<&str>,
     how: &Compare,
     findings: &mut Vec<Finding>,
-) -> Result<Option<Digest>, String> {
+) -> Result<Option<Compared>, String> {
     let segments = root.join("segments");
     let exists = metadata(&segments)?.is_some_and(|m| m.is_dir());
     let attached = journal.map(journal_segments).transpose()?.unwrap_or_default();

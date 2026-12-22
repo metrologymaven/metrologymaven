@@ -1,0 +1,45 @@
+//! The units that an AV1 stream consists of, as far as this tool has to tell them apart.
+
+/// Kind of the first unit in `data`, the whole unit, and where its body begins in it. `None` when it
+/// is written in another way than this tool writes units: with a size, and without extensions.
+pub fn unit(data: &[u8]) -> Option<(u8, &[u8], usize)> {
+    let (&head, rest) = data.split_first()?;
+    // No extension byte, a size field, reserved and forbidden bits clear.
+    if head & 0x87 != 0x02 {
+        return None;
+    }
+    let (mut size, mut read) = (0usize, 0);
+    for (i, b) in rest.iter().take(4).enumerate() {
+        size |= usize::from(b & 0x7F) << (7 * i);
+        read = i + 1;
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    let body = 1 + read;
+    Some((head >> 3, data.get(..body + size)?, body))
+}
+
+/// Everything after the size of the pictures: no frame numbers, the coding tools that `rav1e` turns on,
+/// 8 bits in 4:2:0, BT.709 primaries and matrix with the sRGB transfer in the limited range, no film
+/// grain, and the end mark. Pictures below 32 pixels go without restoration filters.
+const TAIL: &str = "0001000010000101011001000000010000110100000001000101";
+const TAIL_SMALL: &str = "0001000010000101000001000000010000110100000001000101";
+
+/// The sequence header that `rav1e` 0.8.1 writes for pictures of this size with the settings of
+/// `tools/video-encode`, which has a test that it does.
+pub fn sequence_header(width: u32, height: u32) -> Vec<u8> {
+    let bits = |v: u32| (u32::BITS - v.leading_zeros()).max(1) as usize;
+    let (w, h) = (width.saturating_sub(1), height.saturating_sub(1));
+    let (wb, hb) = (bits(w), bits(h));
+    let tail = if width >= 32 && height >= 32 { TAIL } else { TAIL_SMALL };
+    // Main profile, one operating point, level 31 which stands for any.
+    let mut text = format!("{:024}111110{:04b}{:04b}{w:0wb$b}{h:0hb$b}{tail}", 0, wb - 1, hb - 1);
+    while text.len() % 8 != 0 {
+        text.push('0');
+    }
+    let body = text.as_bytes().chunks(8).map(|c| c.iter().fold(0, |a, b| a << 1 | (b & 1)));
+    let mut out = vec![0x0A, (text.len() / 8) as u8];
+    out.extend(body);
+    out
+}

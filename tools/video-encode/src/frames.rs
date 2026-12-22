@@ -1,6 +1,6 @@
 //! The exported frames of one animation. Every file is checked against the frame manifest, and the
 //! manifest is what the journal names, so nothing else can get into the video.
-use crate::{sha256, Result};
+use crate::{file::reduced::Grid, sha256, Result};
 use fid_canon::CValue as V;
 use std::path::{Path, PathBuf};
 
@@ -89,33 +89,23 @@ impl Frames {
         }
         Ok(out)
     }
-}
 
-/// Y, Cb and Cr (BT.709, limited range, chroma at half size rounded up), one after the other. Integer
-/// arithmetic, so the encoder's input and the reference of the check are the same planes.
-pub fn yuv420(rgba: &[u8], width: usize, height: usize) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 || width.checked_mul(height)?.checked_mul(4)? != rgba.len() {
-        return None;
-    }
-    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
-    let mut out = Vec::with_capacity(width * height + 2 * cw * ch);
-    let pixel = |x: usize, y: usize| -> [i32; 3] {
-        let at = 4 * (y.min(height - 1) * width + x.min(width - 1));
-        [rgba[at], rgba[at + 1], rgba[at + 2]].map(i32::from)
-    };
-    for p in rgba.chunks_exact(4) {
-        let [r, g, b] = [p[0], p[1], p[2]].map(i32::from);
-        out.push((16 + ((11966 * r + 40254 * g + 4064 * b + 32768) >> 16)) as u8);
-    }
-    for (kr, kg, kb) in [(-6596, -22188, 28784), (28784, -26145, -2639)] {
-        for j in 0..ch {
-            for i in 0..cw {
-                // An odd edge repeats its last row or column.
-                let four = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| pixel(2 * i + dx, 2 * j + dy));
-                let sum = |k: usize| four.iter().map(|p| p[k]).sum::<i32>();
-                out.push((128 + ((kr * sum(0) + kg * sum(1) + kb * sum(2) + 131_072) >> 18)) as u8);
-            }
+    /// The small pictures of all frames, one below the other in one PNG.
+    pub fn reference(&self) -> Result<Vec<u8>> {
+        let grid =
+            Grid::new(self.width as usize, self.height as usize).ok_or("the sides of a frame have to be even")?;
+        let mut all = Vec::new();
+        for i in 0..self.len() {
+            all.extend(grid.reduce(&self.rgba(i)?).ok_or("frame size")?);
         }
+        let [columns, rows] = grid.size();
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, columns as u32, (rows * self.len()) as u32);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        let say = |e: png::EncodingError| format!("reference: {e}");
+        encoder.write_header().and_then(|mut w| w.write_image_data(&all)).map_err(say)?;
+        Ok(out)
     }
-    Some(out)
 }

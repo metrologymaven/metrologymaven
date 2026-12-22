@@ -9,10 +9,9 @@
 //! notice one changed digit in a legend or two colours exchanged, so small blocks of brightness and of
 //! colour have limits of their own.
 use crate::{
-    encode::{sequence_header, time_ms, track},
-    frames::{yuv420, Frames},
-    obu::unit,
-    webm, Result,
+    file::{pictures as pictures_of, planes::yuv420, stream},
+    frames::Frames,
+    Result,
 };
 use std::{io::Read, path::Path, process::Stdio};
 
@@ -91,68 +90,12 @@ pub fn compare(a: &[u8], b: &[u8], width: usize, height: usize) -> Option<(f64, 
     Some((psnr, [worst_block(ya, yb, width, 8), worst_block(ya, yb, width, 4), colour]))
 }
 
-/// Whether a block holds one temporal unit as this tool writes it: coded pictures only, each with its
-/// size, and exactly one picture that is shown. The first block, and each other that is marked as a key
-/// frame, begins with `header`. A sequence header anywhere else, or another one, is refused: a player
-/// takes the colours from it, and the decoder of this check hands out the numbers without them.
-fn one_picture(block: &webm::Block, first: bool, header: &[u8]) -> bool {
-    if first && !block.key {
-        return false;
-    }
-    let mut data = block.data.as_slice();
-    if block.key {
-        match data.strip_prefix(header) {
-            Some(rest) => data = rest,
-            None => return false,
-        }
-    }
-    let (mut shown, mut key) = (0, false);
-    while !data.is_empty() {
-        let Some((kind, unit, body)) = unit(data) else { return false };
-        match kind {
-            // Frame header, or a frame with its tiles. The first bits say whether a picture that is
-            // already decoded is shown, else the type in two bits and whether this one is shown.
-            3 | 6 => match unit.get(body) {
-                Some(b) => {
-                    shown += usize::from(b & 0x80 != 0 || b & 0x10 != 0);
-                    key |= b & 0xE0 == 0;
-                }
-                None => return false,
-            },
-            // Tiles of the frame header before them.
-            4 => {}
-            _ => return false,
-        }
-        data = data.get(unit.len()..).unwrap_or_default();
-    }
-    // A player jumps to marked pictures, and only a key frame can be shown without those before it.
-    shown == 1 && key == block.key
-}
-
 /// Decodes `media` and compares it with the frames. An error says what is wrong with the file.
 pub fn check(media: &[u8], frames: &Frames, fps: u32, scratch: &Path) -> Result<Measured, Fault> {
-    let blocks = webm::read(media).map_err(Fault::Differs)?;
-    let times = (0..frames.len() as u64).map(|i| time_ms(i, fps));
-    if !blocks.iter().map(|b| b.time_ms).eq(times) {
-        return differs("the video does not have one picture for every frame at its time");
-    }
-    let track = track(frames.width, frames.height, fps, frames.len())?;
-    if webm::write(&track, &blocks) != media {
-        return differs("the video file says something else, or holds more, than this tool writes");
-    }
-    let header = sequence_header(frames.width, frames.height, fps)?;
-    if let Some((i, _)) = blocks.iter().enumerate().find(|(i, b)| !one_picture(b, *i == 0, &header)) {
-        return differs(format!("block {i} is not one picture and nothing else"));
-    }
-    // The coded stream alone, each picture behind a delimiter, as the decoder reads it.
-    let mut stream = Vec::with_capacity(media.len());
-    for b in &blocks {
-        stream.extend([0x12, 0x00]);
-        stream.extend(&b.data);
-    }
+    let blocks = pictures_of(media, [frames.width, frames.height], fps, frames.len()).map_err(Fault::Differs)?;
     let folder = Scratch::new(scratch)?;
     let input = folder.0.join("video.obu");
-    std::fs::write(&input, stream).map_err(|e| format!("{}: {e}", input.display()))?;
+    std::fs::write(&input, stream(&blocks)).map_err(|e| format!("{}: {e}", input.display()))?;
     decoded(&input, frames)
 }
 

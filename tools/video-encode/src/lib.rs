@@ -3,8 +3,7 @@
 pub mod check;
 pub mod encode;
 pub mod frames;
-pub mod obu;
-pub mod webm;
+pub use fid_capture_video::file;
 
 /// Why something was not done. The text is for a person.
 pub type Result<T, E = String> = std::result::Result<T, E>;

@@ -1,9 +1,13 @@
 //! AV1 by `rav1e`. The coded bytes are not promised to repeat on another computer; the record names
 //! the digest of the file that was made.
 use crate::{
-    frames::{yuv420, Frames},
-    obu::unit,
-    webm::{self, Block, Track},
+    file::{
+        obu::unit,
+        planes::yuv420,
+        time_ms, track,
+        webm::{self, Block},
+    },
+    frames::Frames,
     Result,
 };
 use rav1e::prelude::*;
@@ -42,15 +46,9 @@ fn context(width: u32, height: u32, fps: u32) -> Result<Context<u8>> {
     Config::new().with_encoder_config(enc).with_threads(threads).new_context().map_err(|e| format!("{ENCODER}: {e}"))
 }
 
-/// When a picture is shown, in milliseconds.
-pub fn time_ms(i: u64, fps: u32) -> u64 {
-    i * 1000 / u64::from(fps)
-}
-
-/// What the head of the file says of `count` pictures. The check builds it again and compares.
-pub fn track(width: u32, height: u32, fps: u32, count: usize) -> Result<Track> {
-    let codec_private = context(width, height, fps)?.container_sequence_header();
-    Ok(Track { width, height, codec_private, duration_ms: time_ms(count as u64, fps) })
+/// What the encoder itself says of its configuration, for the test that the expected one is right.
+pub fn codec_private(width: u32, height: u32, fps: u32) -> Result<Vec<u8>> {
+    Ok(context(width, height, fps)?.container_sequence_header())
 }
 
 /// The sequence header that this encoder writes for such a video, with its size. It says how a player
@@ -119,6 +117,6 @@ pub fn encode(frames: &Frames, fps: u32) -> Result<Vec<u8>> {
     if blocks.len() != frames.len() || !blocks.first().is_some_and(|b| b.key) {
         return Err("the encoder did not return every frame".into());
     }
-    let track = track(frames.width, frames.height, fps, frames.len())?;
+    let track = track(frames.width, frames.height, fps, frames.len());
     Ok(webm::write(&track, &blocks))
 }

@@ -6,7 +6,7 @@ use crate::site::{
     build::escape,
     import::{hash_bytes, read_bounded},
 };
-use crate::video_encoded::{Compare, RECORD};
+use crate::video_encoded::{Compare, Compared, RECORD};
 use crate::{content_check, qa::a11y::html, shot_check, video_captions, video_edl};
 use fid_canon::CValue;
 use fid_types::Digest;
@@ -123,7 +123,7 @@ impl Finding {
     }
 }
 
-fn report(mut findings: Vec<Finding>, compared: Option<Digest>, json: bool) -> Result<ExitCode, String> {
+fn report(mut findings: Vec<Finding>, compared: Option<Compared>, json: bool) -> Result<ExitCode, String> {
     findings.sort();
     findings.dedup();
     let mut out = std::io::stdout().lock();
@@ -132,7 +132,8 @@ fn report(mut findings: Vec<Finding>, compared: Option<Digest>, json: bool) -> R
             ("findings".into(), CValue::Arr(findings.iter().map(Finding::json).collect())),
             ("ok".into(), CValue::Bool(findings.is_empty())),
         ]);
-        if let Some(program) = compared {
+        if let Some(Compared { full, program }) = compared {
+            value.insert("compared".into(), CValue::Str(if full { "full" } else { "reduced" }.into()));
             value.insert("compared_by".into(), CValue::Str(program.to_string()));
         }
         out.write_all(&content_check::canonical(&CValue::Obj(value))?).map_err(io_error)?;
@@ -141,8 +142,14 @@ fn report(mut findings: Vec<Finding>, compared: Option<Digest>, json: bool) -> R
             let at = finding.at.map(|(k, n)| format!(" {k} {n}")).unwrap_or_default();
             writeln!(out, "{} {}{at}", finding.code, finding.file).map_err(io_error)?;
         }
-        if let Some(program) = compared {
-            writeln!(out, "pictures compared by {program}").map_err(io_error)?;
+        if let Some(Compared { full, program }) = compared {
+            let what = if full {
+                "every picture was compared with its whole frame"
+            } else {
+                "reduced check: every picture was compared with a small picture of its frame. The comparison with \
+                 the whole frames was made at recording, which encoding.json states and this check cannot repeat"
+            };
+            writeln!(out, "{what} ({program})").map_err(io_error)?;
         }
         writeln!(out, "{} findings", findings.len()).map_err(io_error)?;
     }
@@ -278,7 +285,7 @@ fn package(
     author: &str,
     how: &Compare,
     findings: &mut Vec<Finding>,
-) -> Result<Option<Digest>, String> {
+) -> Result<Option<Compared>, String> {
     for name in ["video.md", "edit.toml", "captions.vtt", "transcript.txt", "caption-review.toml"] {
         if !file(&root.join(name))? {
             findings.push(Finding::new(name, "file_missing"));
@@ -396,9 +403,9 @@ fn embed(root: &Path, status: &Path, out: &Path) -> Result<(), String> {
 
 fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
     let keys: &[&str] = match cmd {
-        "video-edl" => &["--package", "--frames", "--compare", "--timeout"],
+        "video-edl" => &["--package", "--frames", "--compare", "--decoder", "--timeout"],
         "video-captions" => &["--package", "--roster", "--author"],
-        "video-package" => &["--package", "--roster", "--author", "--frames", "--compare", "--timeout"],
+        "video-package" => &["--package", "--roster", "--author", "--frames", "--compare", "--decoder", "--timeout"],
         "shot-check" => &["--root"],
         "video-embed" => &["--package", "--status", "--out"],
         _ => return Err(format!("unknown command {cmd}")),
@@ -412,6 +419,7 @@ fn run(cmd: &str, args: &[String]) -> Result<ExitCode, String> {
     let how = Compare {
         frames: args.get("--frames").map(Into::into),
         program: args.get("--compare").map(Into::into),
+        decoder: args.get("--decoder").map(Into::into),
         timeout: Duration::from_secs(seconds.ok_or("invalid timeout")?.into()),
     };
     let mut findings = Vec::new();

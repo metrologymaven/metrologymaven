@@ -17,6 +17,8 @@ rav1e = { version = "=0.8.1", default-features = false, features = ["threading"]
 png = "=0.18.1"
 # Canonical JSON and the SHA-256 of the project.
 fid-canon = { path = "../../crates/fid-canon" }
+# What a finished file looks like and the reduced comparison, shared with fid-outreach.
+fid-capture-video = { path = "../../crates/fid-capture-video" }
 
 # The encoder is about 40 times slower unoptimised; checks stay on.
 [profile.dev]

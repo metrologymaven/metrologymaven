@@ -10,7 +10,9 @@ use video_encode::{
 
 const USAGE: &str = "video-encode encode --manifest FILE --frames DIR --fps N --out DIR
 video-encode verify --manifest FILE --frames DIR --media FILE --record FILE";
-const FORMAT: &str = "video-encoding@2";
+const FORMAT: &str = "video-encoding@3";
+/// What `encode` writes.
+const FILES: [&str; 3] = ["media.webm", "encoding.json", "reference.png"];
 
 fn text(s: &str) -> V {
     V::Str(s.to_owned())
@@ -27,17 +29,26 @@ fn blocks(values: [f64; 3]) -> V {
     V::Obj(check::BLOCK_NAMES.iter().zip(values).map(|(k, v)| ((*k).to_owned(), rounded(v))).collect())
 }
 
-/// Everything about a finished file that can be found out again from the file and the frames.
-fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V, Fault> {
+/// The digest of this very program.
+fn build() -> Result<String> {
+    let path = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+    Ok(sha256(&read_file(&path)?))
+}
+
+/// Everything about a finished file that can be found out again from the file and the frames, and the
+/// small pictures of the frames.
+fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<(V, Vec<u8>), Fault> {
     let m = check::check(media, frames, fps, &std::env::temp_dir())?;
+    let reference = frames.reference()?;
     let list = (0..frames.len()).filter_map(|i| frames.digest(i)).collect::<Vec<_>>().join("\n");
-    Ok(object([
+    let all = object([
         ("format", text(FORMAT)),
         (
             "encoder",
             object([
                 ("name", text(encode::ENCODER)),
                 ("version", text(encode::VERSION)),
+                ("build", text(&build()?)),
                 ("quantizer", V::Num(encode::QUANTIZER as f64)),
                 ("speed", V::Num(encode::SPEED.into())),
                 ("tiles", V::Num(encode::TILES as f64)),
@@ -54,6 +65,7 @@ fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V, Fault> {
             ]),
         ),
         ("output", object([("sha256", text(&sha256(media))), ("bytes", V::Num(media.len() as f64))])),
+        ("reference", object([("sha256", text(&sha256(&reference))), ("bytes", V::Num(reference.len() as f64))])),
         (
             "compared",
             object([
@@ -65,11 +77,12 @@ fn record(media: &[u8], frames: &Frames, fps: u32) -> Result<V, Fault> {
                 ("limit_blocks", blocks(check::MAX_BLOCKS)),
             ]),
         ),
-    ]))
+    ]);
+    Ok((all, reference))
 }
 
-/// Writes both files or neither.
-fn both(paths: &[PathBuf; 2], bytes: [&[u8]; 2]) -> Result<()> {
+/// Writes all files or none.
+fn write(paths: &[PathBuf; 3], bytes: [&[u8]; 3]) -> Result<()> {
     let mut made: Vec<&PathBuf> = vec![];
     for (path, bytes) in paths.iter().zip(bytes) {
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(path);
@@ -108,7 +121,7 @@ fn run() -> Result<String, Fault> {
                 return Err(USAGE.into());
             }
             // Found out before the long work: nothing may be there, and the folder must be.
-            let paths = ["media.webm", "encoding.json"].map(|name| out.join(name));
+            let paths = FILES.map(|name| out.join(name));
             if let Some(p) = paths.iter().find(|p| p.symlink_metadata().is_ok()) {
                 return Err(format!("{} exists", p.display()).into());
             }
@@ -117,9 +130,9 @@ fn run() -> Result<String, Fault> {
             }
             let media = encode::encode(&frames, fps)?;
             // A file that does not show its frames is never written.
-            let record = record(&media, &frames, fps)?;
+            let (record, reference) = record(&media, &frames, fps)?;
             let record = to_canonical_bytes(&record).map_err(|_| "record")?;
-            both(&paths, [&media, &record])?;
+            write(&paths, [&media, &record, &reference])?;
             Ok(String::from_utf8_lossy(&record).into_owned())
         }
         "verify" => {
@@ -139,11 +152,13 @@ fn run() -> Result<String, Fault> {
                 },
                 _ => return Err("the record has no input".into()),
             };
-            let mut found = record(&read_file(&media)?, &frames, fps)?;
-            // Another build of the decoder is not another result.
-            if let (V::Obj(f), Some(V::Obj(theirs))) = (&mut found, o.get("compared")) {
-                if let (Some(V::Obj(mine)), Some(d)) = (f.get_mut("compared"), theirs.get("decoder")) {
-                    mine.insert("decoder".into(), d.clone());
+            let (mut found, _) = record(&read_file(&media)?, &frames, fps)?;
+            // Another build of the decoder or of this tool is not another result.
+            for (part, key) in [("compared", "decoder"), ("encoder", "build")] {
+                if let (V::Obj(f), Some(V::Obj(theirs))) = (&mut found, o.get(part)) {
+                    if let (Some(V::Obj(mine)), Some(d @ V::Str(_))) = (f.get_mut(part), theirs.get(key)) {
+                        mine.insert(key.into(), d.clone());
+                    }
                 }
             }
             if to_canonical_bytes(&found).map_err(|_| "record")? != said {

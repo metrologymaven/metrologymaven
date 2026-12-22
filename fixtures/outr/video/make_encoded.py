@@ -1,5 +1,5 @@
 """Makes the package `edl-encoded` and its frames, and tries the real comparison (OUTR.CONTENT.VIDEO.REC
-AC-6 to AC-8). Needs `video-encode` built, `dav1d`, and for `check` a built `fid-outreach`:
+AC-6 to AC-10). Needs `video-encode` built, `dav1d`, and for `check` a built `fid-outreach`:
 
     python3 make_encoded.py make  VIDEO_ENCODE
     python3 make_encoded.py check VIDEO_ENCODE FID_OUTREACH
@@ -14,6 +14,14 @@ def sha(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
+def png(raw: bytes) -> bytes:
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    head = struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(raw, 9))
+            + chunk(b"IEND", b""))
+
+
 def picture(n: int) -> bytes:
     """A light block that goes round over a dark ground, and as many small marks as the frame's number."""
     rows = []
@@ -24,12 +32,7 @@ def picture(n: int) -> bytes:
             mark = y in (8, 9, 10, 11) and x % 6 < 4 and x // 6 < n
             row += bytes((230, 150, 60, 255) if on else (240, 240, 240, 255) if mark else (24, 40 + y // 4, 70, 255))
         rows.append(bytes(row))
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    head = struct.pack(">IIBBBBB", W, H, 8, 6, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head) + chunk(b"IDAT", zlib.compress(b"".join(rows), 9))
-            + chunk(b"IEND", b""))
+    return png(b"".join(rows))
 
 
 def canonical(v) -> bytes:
@@ -86,6 +89,13 @@ def check(tool: str, outreach: str) -> None:
         "one repeated in place of its neighbour": right[:9] + [right[8]] + right[10:],
         "two exchanged": right[:9] + [right[10], right[9]] + right[11:],
     }
+    start = right[12].index(b"IDAT") + 4
+    colour = bytearray(zlib.decompressobj().decompress(right[12][start:]))
+    stride, at = 4 * W + 1, 6 * 12
+    for y in range(40, 70):
+        for x in range(at, at + 18):
+            colour[y * stride + 1 + 4 * x:y * stride + 4 + 4 * x] = bytes((60, 150, 230))
+    cases["another colour in one region"] = right[:12] + [png(bytes(colour))] + right[13:]
     failed = False
     for name, pictures in cases.items():
         with tempfile.TemporaryDirectory() as t:
@@ -93,20 +103,25 @@ def check(tool: str, outreach: str) -> None:
             package = t / "package"
             shutil.copytree(HERE / "edl-encoded", package)
             theirs = json.loads((package / "encoding.json").read_bytes())
-            for f in ("media.webm", "encoding.json"):
+            reference = (package / "reference.png").read_bytes()
+            for f in ("media.webm", "encoding.json", "reference.png"):
                 (package / f).unlink()
             encode(tool, frames(t / "frames", pictures), package)
             # The lie: a record that says this file was made from the journaled frames.
             record = json.loads((package / "encoding.json").read_bytes())
-            record["input"] = theirs["input"]
+            record["input"], record["reference"] = theirs["input"], theirs["reference"]
+            (package / "reference.png").write_bytes(reference)
             (package / "encoding.json").write_bytes(canonical(record))
             edit(package)
-            run = subprocess.run([outreach, "video-edl", "--package", package, "--frames", HERE / "edl-encoded-frames",
-                                  "--compare", tool, "--json"], capture_output=True, text=True)
-            codes = [f["code"] for f in json.loads(run.stdout)["findings"]]
-            good = codes == ([] if pictures is right else ["picture_mismatch"])
-            failed |= not good
-            print("ok  " if good else "BAD ", name, codes, run.stderr.strip())
+            whole = ["--frames", HERE / "edl-encoded-frames", "--compare", tool]
+            for level, how in [("full", whole), ("reduced", ["--decoder", shutil.which("dav1d")])]:
+                run = subprocess.run([outreach, "video-edl", "--package", package, *how, "--json"],
+                                     capture_output=True, text=True)
+                said = json.loads(run.stdout)
+                codes = [f["code"] for f in said["findings"]]
+                good = said.get("compared") == level and codes == ([] if pictures is right else ["picture_mismatch"])
+                failed |= not good
+                print("ok  " if good else "BAD ", level, name, codes, run.stderr.strip())
     sys.exit(failed)
 
 

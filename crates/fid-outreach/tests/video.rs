@@ -275,11 +275,10 @@ fn hex(bytes: &[u8]) -> String {
     fid_canon::digest_bytes(bytes).0.iter().map(|b| format!("{b:02x}")).collect()
 }
 /// A program with the interface of `tools/video-encode`, whose answer the test chooses.
-fn stub() -> Result<(tempfile::TempDir, PathBuf), Box<dyn std::error::Error>> {
+fn stub(source: &str) -> Result<(tempfile::TempDir, PathBuf), Box<dyn std::error::Error>> {
     let dir = tempfile::tempdir()?;
     let program = dir.path().join(format!("compare{}", std::env::consts::EXE_SUFFIX));
-    let built =
-        Command::new("rustc").arg("--edition=2021").arg(fixture("compare-stub.rs")).arg("-o").arg(&program).status()?;
+    let built = Command::new("rustc").arg("--edition=2021").arg(fixture(source)).arg("-o").arg(&program).status()?;
     assert!(built.success());
     Ok((dir, program))
 }
@@ -295,7 +294,7 @@ fn encoded(cmd: &str, root: &Path, more: &[&std::ffi::OsStr]) -> Result<(i32, St
 
 #[test]
 fn rec_an_encoded_file_counts_only_after_it_was_compared() -> Test {
-    let (dir, program) = stub()?;
+    let (dir, program) = stub("compare-stub.rs")?;
     let sha = format!("sha256:{}", hex(&fs::read(&program)?));
     let root = fixture("edl-encoded");
     let (frames, compare) = ("--frames".as_ref(), "--compare".as_ref());
@@ -308,7 +307,7 @@ fn rec_an_encoded_file_counts_only_after_it_was_compared() -> Test {
             &[frames, folder, compare, program.as_os_str(), "--timeout".as_ref(), timeout.as_ref()],
         )
     };
-    let good = (0, format!("{{\"compared_by\":\"{sha}\",\"findings\":[],\"ok\":true}}"));
+    let good = (0, format!("{{\"compared\":\"full\",\"compared_by\":\"{sha}\",\"findings\":[],\"ok\":true}}"));
     assert_eq!(with("0", "60")?, good);
     assert_eq!(with("0", "60")?, good);
     for (status, timeout, code) in [
@@ -333,7 +332,7 @@ fn rec_an_encoded_file_counts_only_after_it_was_compared() -> Test {
 
 #[test]
 fn rec_an_encoded_file_belongs_to_the_journal_and_is_published_whole() -> Test {
-    let (dir, program) = stub()?;
+    let (dir, program) = stub("compare-stub.rs")?;
     fs::write(dir.path().join("status"), "0")?;
     let all = ["--frames".as_ref(), dir.path().as_os_str(), "--compare".as_ref(), program.as_os_str()];
     // Changes one file of a copy of the package and returns the codes that are found then.
@@ -371,7 +370,9 @@ fn rec_an_encoded_file_belongs_to_the_journal_and_is_published_whole() -> Test {
     assert_eq!(after(manifest, &|s| Some(s.replace("160", "161")))?, ["sequence_digest_mismatch"]);
     assert_eq!(after(manifest, &|_| None)?, ["sequence_missing"]);
     assert_eq!(after("encoding.json", &|_| None)?, ["segment_not_journaled"]);
-    assert_eq!(after("encoding.json", &|s| Some(s.replace("encoding@2", "encoding@1")))?, ["segment_not_journaled"]);
+    assert_eq!(after("encoding.json", &|s| Some(s.replace("encoding@3", "encoding@2")))?, ["segment_not_journaled"]);
+    assert_eq!(after("reference.png", &|s| Some(s + "x"))?, ["reference_digest_mismatch"]);
+    assert_eq!(after("reference.png", &|_| None)?, ["reference_missing"]);
     assert_eq!(after("media.webm", &|s| Some(s + "x"))?, ["media_not_compared"]);
     assert_eq!(after("media.webm", &|_| None)?, ["segment_missing"]);
     let title = "\n[[op]]\nkind = \"title\"\ntext = \"More\"\nduration_s = 1\n";
@@ -393,7 +394,7 @@ fn rec_an_encoded_file_belongs_to_the_journal_and_is_published_whole() -> Test {
 
 #[test]
 fn package_with_an_encoded_file_needs_no_segments_but_the_comparison() -> Test {
-    let (dir, program) = stub()?;
+    let (dir, program) = stub("compare-stub.rs")?;
     fs::write(dir.path().join("status"), "0")?;
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
@@ -420,5 +421,77 @@ fn package_with_an_encoded_file_needs_no_segments_but_the_comparison() -> Test {
     }
     fs::remove_file(root.join("encoding.json"))?;
     assert!(encoded("video-package", root, &all)?.1.contains("segments"));
+    Ok(())
+}
+
+/// Without the frames: the pictures that a decoder finds against the small ones in the package.
+#[test]
+fn rec_the_reduced_check_finds_wrong_pictures_and_says_that_it_is_the_reduced_one() -> Test {
+    use fid_capture_video::file::planes::yuv420;
+    let (dir, program) = stub("decoder-stub.rs")?;
+    let mut names: Vec<_> = fs::read_dir(fixture("edl-encoded-frames"))?.collect::<Result<Vec<_>, _>>()?;
+    names.sort_by_key(|f| f.file_name());
+    let frame = |file: &fs::DirEntry| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(fs::read(file.path())?)).read_info()?;
+        let mut rgba = vec![0; reader.output_buffer_size().ok_or("size")?];
+        reader.next_frame(&mut rgba)?;
+        Ok(rgba)
+    };
+    let right = names.iter().map(frame).collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(right.len(), 24);
+    let root = fixture("edl-encoded");
+    let run =
+        |pictures: &[Vec<u8>], status: &str, timeout: &str| -> Result<(i32, String), Box<dyn std::error::Error>> {
+            let planes: Vec<u8> = pictures.iter().filter_map(|p| yuv420(p, 160, 96)).flatten().collect();
+            fs::write(dir.path().join("planes"), planes)?;
+            fs::write(dir.path().join("status"), status)?;
+            let how = ["--decoder".as_ref(), program.as_os_str(), "--timeout".as_ref(), timeout.as_ref()];
+            encoded("video-edl", &root, &how)
+        };
+    let (exit, report) = run(&right, "0", "60")?;
+    assert!(exit == 0 && report.contains("\"compared\":\"reduced\""), "{report}");
+
+    let mut repeated = right.clone();
+    repeated[9] = right[8].clone();
+    let mut exchanged = right.clone();
+    exchanged.swap(9, 10);
+    let mut coloured = right.clone();
+    for y in 40..70 {
+        for x in 72..90 {
+            coloured[12][4 * (y * 160 + x)..][..3].copy_from_slice(&[60, 150, 230]);
+        }
+    }
+    let added = [&right[..], &right[3..4]].concat();
+    for (what, shown) in [
+        ("left out", &[&right[..9], &right[10..]].concat()),
+        ("added", &added),
+        ("repeated", &repeated),
+        ("exchanged", &exchanged),
+        ("coloured", &coloured),
+    ] {
+        // Whatever the decoder says of itself, the pictures are wrong.
+        for status in ["0", "1"] {
+            let (exit, report) = run(shown, status, "60")?;
+            assert!(exit == 1 && report.contains("picture_mismatch"), "{what}: {report}");
+        }
+    }
+    // A decoder that fails or does not end has shown nothing, also when its pictures are right.
+    for (status, timeout) in [("1", "60"), ("sleep", "1")] {
+        let (exit, report) = run(&right, status, timeout)?;
+        assert!(exit == 1 && report.contains("comparison_not_run") && !report.contains("compared_by"), "{report}");
+    }
+    let nowhere = dir.path().join("nowhere");
+    let (_, report) = encoded("video-edl", &root, &["--decoder".as_ref(), nowhere.as_os_str()])?;
+    assert!(report.contains("comparison_not_run"), "{report}");
+    // Said to people as well.
+    run(&right, "0", "60")?;
+    let output = Command::new(env!("CARGO_BIN_EXE_fid-outreach"))
+        .args(["video-edl", "--package"])
+        .arg(&root)
+        .arg("--decoder")
+        .arg(&program)
+        .output()?;
+    let said = String::from_utf8(output.stdout)?;
+    assert!(said.contains("reduced check") && said.contains("made at recording"), "{said}");
     Ok(())
 }

@@ -1,0 +1,158 @@
+//! A small picture of every frame, made from the frames themselves when a video is recorded. Whoever has
+//! only the published file can compare its decoded pictures with them.
+//!
+//! The cells of the grid lie on whole colour samples, so that averages of either side cover the same
+//! pixels. What a comparison finds is a difference in the mean of a cell, so a change that a cell
+//! evens out passes. The full comparison of `tools/video-encode` has no such gap, but needs the frames.
+use super::planes::yuv420;
+use std::io::Read;
+
+/// Most cells in a row.
+const COLUMNS: usize = 96;
+/// Least side of a cell in colour samples, so 8 pixels: in less, the loss of the compression does not even
+/// out.
+const SIDE: usize = 4;
+/// Most difference of a mean from the reference, in steps of 255, of brightness or of either colour.
+/// Set before a video was measured.
+pub const LIMIT: f64 = 3.;
+
+/// Where the cells of pictures of one size lie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Grid {
+    width: usize,
+    height: usize,
+    /// Edges in colour samples, one more than there are cells.
+    x: Vec<usize>,
+    y: Vec<usize>,
+}
+
+/// Mean brightness and colours of a cell.
+type Cell = [f64; 3];
+
+impl Grid {
+    /// `None` for a picture without pixels, one too large to count, and one with an odd side: its last
+    /// colour samples stand for pixels that are not there.
+    pub fn new(width: usize, height: usize) -> Option<Self> {
+        width.checked_mul(height)?.checked_mul(4)?;
+        if width % 2 + height % 2 != 0 {
+            return None;
+        }
+        let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+        let columns = COLUMNS.min(cw / SIDE).max(1);
+        let rows = ((columns * height + width / 2).checked_div(width)?).clamp(1, (ch / SIDE).max(1));
+        let edges = |n: usize, size: usize| (0..=n).map(|i| i * size / n.max(1)).collect::<Vec<_>>();
+        (cw > 0 && ch > 0).then(|| Self { width, height, x: edges(columns, cw), y: edges(rows, ch) })
+    }
+    /// Columns and rows.
+    pub fn size(&self) -> [usize; 2] {
+        [self.x.len() - 1, self.y.len() - 1]
+    }
+
+    /// The mean of every cell of a plane whose rows have `width` samples of `bytes` bytes. `scale` is how
+    /// many samples of the plane there are for one of colour in either direction.
+    fn means(&self, plane: &[u8], [width, height]: [usize; 2], scale: usize, bytes: usize) -> Vec<Vec<f64>> {
+        let [columns, rows] = self.size();
+        let mut sums = vec![vec![(0u64, 0u64); columns * rows]; bytes];
+        let edge = |e: &usize, end: usize| (e * scale).min(end);
+        for (r, y) in self.y.windows(2).enumerate() {
+            let [top, bottom] = [y.first(), y.last()].map(|e| e.map_or(0, |e| edge(e, height)));
+            for line in plane.chunks(width * bytes).take(bottom).skip(top) {
+                for (c, x) in self.x.windows(2).enumerate() {
+                    let [left, right] = [x.first(), x.last()].map(|e| e.map_or(0, |e| edge(e, width)));
+                    let Some(run) = line.get(left * bytes..right * bytes) else { continue };
+                    for (k, sums) in sums.iter_mut().enumerate() {
+                        if let Some((sum, n)) = sums.get_mut(r * columns + c) {
+                            *sum += run.iter().skip(k).step_by(bytes).map(|v| u64::from(*v)).sum::<u64>();
+                            *n += (right - left) as u64;
+                        }
+                    }
+                }
+            }
+        }
+        sums.into_iter().map(|s| s.into_iter().map(|(sum, n)| sum as f64 / n.max(1) as f64).collect()).collect()
+    }
+
+    /// The small picture of a frame: three bytes for each cell, row by row.
+    pub fn reduce(&self, rgba: &[u8]) -> Option<Vec<u8>> {
+        if rgba.len() != self.width * self.height * 4 {
+            return None;
+        }
+        let means = self.means(rgba, [self.width, self.height], 2, 4);
+        let [r, g, b, _] = means.as_slice() else { return None };
+        Some(r.iter().zip(g).zip(b).flat_map(|((r, g), b)| [r, g, b].map(|v| v.round() as u8)).collect())
+    }
+
+    /// The cells of a decoded picture, as [`yuv420`] lays it out.
+    fn decoded(&self, planes: &[u8]) -> Option<Vec<Cell>> {
+        let (cw, ch) = (self.width.div_ceil(2), self.height.div_ceil(2));
+        let (y, colour) = planes.split_at_checked(self.width * self.height)?;
+        let (cb, cr) = colour.split_at_checked(cw * ch).filter(|(_, cr)| cr.len() == cw * ch)?;
+        let one = |plane, size, scale| self.means(plane, size, scale, 1).pop();
+        let (y, cb, cr) = (one(y, [self.width, self.height], 2)?, one(cb, [cw, ch], 1)?, one(cr, [cw, ch], 1)?);
+        Some(y.into_iter().zip(cb).zip(cr).map(|((y, cb), cr)| [y, cb, cr]).collect())
+    }
+}
+
+/// The coded values of the cells of a small picture.
+fn cells(small: &[u8]) -> Option<Vec<Cell>> {
+    let one = |c: &[u8]| {
+        let [r, g, b] = c else { return None };
+        // A picture of one colour, so all its samples are that colour.
+        let planes = yuv420(&[*r, *g, *b, 255].repeat(4), 2, 2)?;
+        let [y, _, _, _, cb, cr] = planes.as_slice() else { return None };
+        Some([*y, *cb, *cr].map(f64::from))
+    };
+    small.chunks(3).map(one).collect()
+}
+
+fn apart(a: &[Cell], b: &[Cell]) -> impl Iterator<Item = f64> {
+    let all = a.iter().zip(b).flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| (a - b).abs()));
+    all.collect::<Vec<_>>().into_iter()
+}
+fn squares(a: &[Cell], b: &[Cell]) -> f64 {
+    apart(a, b).map(|d| d * d).sum()
+}
+
+/// Why there is no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fault {
+    /// The pictures are not those of the reference.
+    Differs(String),
+    /// The reference does not fit the video, so nothing was compared.
+    Reference(String),
+}
+
+/// Compares the pictures that a decoder writes to `pipe`, one after the other, with `reference`, the small
+/// pictures of all frames in order. Returns the largest difference that was found.
+pub fn compare(pipe: &mut impl Read, grid: &Grid, reference: &[u8], count: usize) -> Result<f64, Fault> {
+    let bad = |why: &str| Fault::Reference(why.to_owned());
+    let [columns, rows] = grid.size();
+    let each = columns * rows * 3;
+    if count == 0 || reference.len() != each * count {
+        return Err(bad("the reference does not have one small picture for every frame"));
+    }
+    let known = reference.chunks(each).map(cells).collect::<Option<Vec<_>>>().ok_or_else(|| bad("reference"))?;
+    let (w, h) = (grid.width, grid.height);
+    let mut picture = vec![0; w * h + 2 * w.div_ceil(2) * h.div_ceil(2)];
+    let mut worst = 0f64;
+    for (i, own) in known.iter().enumerate() {
+        pipe.read_exact(&mut picture).map_err(|_| Fault::Differs(format!("the video ends before frame {i}")))?;
+        let got = grid.decoded(&picture).ok_or_else(|| bad("picture size"))?;
+        let off = apart(&got, own).fold(0., f64::max);
+        if off > LIMIT {
+            return Err(Fault::Differs(format!("picture {i} is not its frame: a cell is off by {off:.1}")));
+        }
+        // Neighbours can be alike within the limit. The picture must be nearest to its own frame.
+        let beside = [i.checked_sub(1), Some(i + 1)].into_iter().flatten().filter_map(|k| known.get(k));
+        for other in beside.filter(|other| *other != own) {
+            if squares(&got, other) <= squares(&got, own) {
+                return Err(Fault::Differs(format!("picture {i} is nearer to the frame beside its own")));
+            }
+        }
+        worst = worst.max(off);
+    }
+    match pipe.read(&mut [0]) {
+        Ok(0) => Ok(worst),
+        _ => Err(Fault::Differs("the video has more pictures than there are frames".into())),
+    }
+}

@@ -141,7 +141,7 @@ pub fn write(track: &Track, blocks: &[Block]) -> Vec<u8> {
 
 /// The coded pictures of a file. Says nothing about the rest of it: whoever needs that builds the file
 /// again with [`write`] and compares.
-pub fn read(file: &[u8]) -> crate::Result<Vec<Block>> {
+pub fn read(file: &[u8]) -> Result<Vec<Block>, String> {
     parse(file).ok_or_else(|| "not a WebM file as this tool writes it".into())
 }
 fn parse(file: &[u8]) -> Option<Vec<Block>> {

@@ -3,7 +3,13 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use fid_canon::{to_canonical_bytes, CValue as V};
 use std::{collections::BTreeMap, path::PathBuf, process::Command};
-use video_encode::{check, encode::encode, frames::*, sha256, webm};
+use video_encode::{
+    check, encode,
+    encode::encode,
+    file::{self, obu::sequence_header, planes::yuv420, webm},
+    frames::*,
+    sha256,
+};
 
 const W: usize = 320;
 const H: usize = 180;
@@ -291,7 +297,7 @@ fn the_container_says_what_is_shown_and_nothing_else() {
     let said = |m: &[u8]| check::check(m, &frames, 30, &tmp).unwrap_err().to_string();
     check::check(&media, &frames, 30, &tmp).unwrap();
     let track = |f: fn(&mut webm::Track)| {
-        let mut t = video_encode::encode::track(W as u32, H as u32, 30, 12).unwrap();
+        let mut t = file::track(W as u32, H as u32, 30, 12);
         f(&mut t);
         t
     };
@@ -343,7 +349,7 @@ fn only_the_expected_sequence_header_is_taken() {
     let blocks = webm::read(&media).unwrap();
     let keys: Vec<_> = blocks.iter().enumerate().filter(|(_, b)| b.key).map(|(i, _)| i).collect();
     eprintln!("key frames: {keys:?}");
-    let track = video_encode::encode::track(W as u32, H as u32, 30, 12).unwrap();
+    let track = file::track(W as u32, H as u32, 30, 12);
     let refused = |what: &str, change: &dyn Fn(&mut Vec<webm::Block>)| {
         let mut b = blocks.clone();
         change(&mut b);
@@ -351,7 +357,7 @@ fn only_the_expected_sequence_header_is_taken() {
         let said = check::check(&webm::write(&track, &b), &frames, 30, &tmp).unwrap_err().to_string();
         assert!(said.contains("not one picture"), "{what}: {said}");
     };
-    let header = video_encode::encode::sequence_header(W as u32, H as u32, 30).unwrap();
+    let header = sequence_header(W as u32, H as u32);
     assert!(blocks[0].data.starts_with(&header));
     // Description present, primaries 1, transfer 13, matrix 1, limited range.
     let bits: Vec<bool> = header.iter().flat_map(|b| (0..8).rev().map(move |k| b >> k & 1 == 1)).collect();
@@ -377,4 +383,17 @@ fn only_the_expected_sequence_header_is_taken() {
     });
     refused("a key frame without its mark", &|b| b[0].key = false);
     std::fs::remove_dir_all(c.dir).unwrap();
+}
+
+/// What the shared checks expect without the encoder is what the encoder writes.
+#[test]
+fn the_expected_headers_are_those_of_the_encoder() {
+    let sizes = [16, 18, 30, 32, 34, 64, 96, 128, 255, 256, 257, 720, 1024, 1080, 1280, 1920, 2160, 4096, 8192];
+    for w in sizes {
+        for h in [16, 31, 32, 96, 180, 1080, 1920, 4096] {
+            let said = encode::sequence_header(w, h, 24).unwrap();
+            assert_eq!(said, sequence_header(w, h), "{w} by {h}");
+        }
+        assert_eq!(encode::codec_private(w, 1080, 24).unwrap(), file::track(w, 1080, 24, 2).codec_private);
+    }
 }

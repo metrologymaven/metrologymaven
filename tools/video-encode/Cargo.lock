@@ -223,6 +223,18 @@ name = "fid-canon"
 version = "0.0.1"
 
 [[package]]
+name = "fid-capture-video"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-types",
+]
+
+[[package]]
+name = "fid-types"
+version = "0.0.1"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -690,6 +702,7 @@ name = "video-encode"
 version = "0.0.0"
 dependencies = [
  "fid-canon",
+ "fid-capture-video",
  "png",
  "rav1e",
 ]
