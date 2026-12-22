@@ -42,6 +42,7 @@ pub mod element;
 mod error;
 pub mod hier;
 pub mod library;
+mod lineage;
 pub mod marks;
 pub mod matrix;
 pub mod model;

@@ -310,9 +310,9 @@ impl Workspace {
 
     /// The doubt about the frame a call names for its locks. An alignment behind it that is not `ok` makes
     /// the frame as unusable as it would be as a parent.
-    fn lock_frame_doubt(&self, p: &Fields) -> R<Doubt> {
-        let Some(frame) = named_frame(p, &self.tree()?)? else { return Ok(Doubt::default()) };
-        let doubt = self.frame_doubt(Uuid::from_bytes(frame.to_bytes()));
+    fn lock_frame_doubt(&self, frame: Option<Uuid>) -> R<Doubt> {
+        let Some(frame) = frame else { return Ok(Doubt::default()) };
+        let doubt = self.frame_doubt(frame);
         match doubt.status {
             None => Ok(doubt),
             Some(status) => {
@@ -320,13 +320,6 @@ impl Workspace {
                 Err(EditError::with("frame_unusable", text(&why)))
             }
         }
-    }
-
-    /// The frame that `key` names for its locks, if it still has that name.
-    pub(crate) fn lock_frame_of(&self, key: Uuid, tree: Option<&FrameTree>) -> Option<Uuid> {
-        let (_, params, _) = self.runs.get(&key)?;
-        let frame = named_frame(params, tree?).ok()??;
-        Some(Uuid::from_bytes(frame.to_bytes()))
     }
 
     /// Runs `command`. With `key`, the UUIDv7 the project drew for it, the alignment is created and one
@@ -344,7 +337,8 @@ impl Workspace {
         let above = optional(p.get("parent"))?;
         let parent = above.map(|k| usable_parent(&self.model, &self.edges, k)).transpose().map_err(aligned)?;
         let place = Place { parent: self.composed(above)?, lock: lock_frame(p, &self.tree()?)? };
-        let doubt = self.lock_frame_doubt(p)?;
+        let lock = named_frame(p, &self.tree()?)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        let doubt = self.lock_frame_doubt(lock)?;
         let solved = solve(command, &Call { p, sources, place })?;
         let report = report_reference(&solved.report, solved.diagnostics.as_ref());
         let mut result = solved.result;
@@ -413,6 +407,7 @@ impl Workspace {
         stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
+        stage.made(key, lock);
         stage.journal.push(bytes);
         *self = stage;
         Ok(result)
@@ -451,6 +446,9 @@ impl Workspace {
         stage.custody.insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
+        // The frame has its name still: this is where the run was in the journal.
+        let lock = named_frame(p, &self.tree()?)?.map(|f| Uuid::from_bytes(f.to_bytes()));
+        stage.made(key, lock);
         stage.journal.push(event.to_vec());
         *self = stage;
         Ok(())
@@ -636,9 +634,9 @@ impl Workspace {
         let mut stage = self.clone();
         let entry = stage.model.recompute(changed, &registry, sources.as_ref(), &self.edges).map_err(aligned)?;
         for item in &entry.items {
-            let content = |w: &Workspace| w.model.get(&item.id).map(Alignment::digest);
-            if content(&stage) != content(self) {
-                stage.changed(item.id, None, false)?;
+            if let Some(before) = self.model.get(&item.id).map(Alignment::digest) {
+                stage.changed(item.id, None, before, None)?;
+                stage.remade(item.id, before, None, true);
             }
             let state = match item.status {
                 AlignmentStatus::Failed => ElementState::Failed,

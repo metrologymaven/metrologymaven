@@ -506,6 +506,7 @@ impl Workspace {
         stage.states.insert(key, ElementState::Current);
         stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.runs.insert(key, (cmd.into(), p.clone(), result.clone()));
+        stage.made(key, None);
         stage.journal.push(bytes);
         *self = stage;
         Ok(result)

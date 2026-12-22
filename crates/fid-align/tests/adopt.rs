@@ -71,7 +71,7 @@ fn replays(w: &Workspace) {
         }
     };
     for e in w.journal() {
-        if String::from_utf8_lossy(e).contains(SET_MATRIX) {
+        if String::from_utf8_lossy(e).contains(r#""place""#) {
             opened.restore_run(e).unwrap();
             exact.replay_run(e, &Sources::default()).unwrap();
         } else {
@@ -85,7 +85,9 @@ fn replays(w: &Workspace) {
         assert_eq!((other.journal(), &other.model), (w.journal(), &w.model));
         for a in w.model.iter() {
             assert_eq!(other.custody(a.id()), w.custody(a.id()));
-            assert_eq!(other.release_block(a.id()).unwrap(), w.release_block(a.id()).unwrap());
+        }
+        for k in (0..0x40).map(key) {
+            assert_eq!(other.release_block(k), w.release_block(k), "{k}");
         }
     }
 }
@@ -159,8 +161,14 @@ fn a_deletion_adopts_nothing() {
     frame(&mut w, 0x21, 2);
     assert_eq!((blocks(&w, 4), blocks(&w, 0x20), blocks(&w, 0x21)), (vec![key(3)], vec![key(3)], vec![]));
     delete(&mut w, 3, "re_parent", Some(&PERSON));
-    assert_eq!((state(&w, 4).as_str(), blocks(&w, 4)), ("proposed", vec![key(4)]));
+    assert_eq!((state(&w, 4).as_str(), blocks(&w, 4)), ("proposed", vec![key(3), key(4)]));
     assert_eq!((blocks(&w, 0x20), blocks(&w, 0x21)), (vec![key(3)], vec![]));
+    // A result that was evaluated in it stays, and keeps what it was evaluated in.
+    assert_eq!(blocks(&w, 0x13), [key(3)]);
+    // Who adopts what moved up takes over what went into it.
+    let p = adoption(&w, 4);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    assert_eq!((blocks(&w, 4), blocks(&w, 0x20)), (vec![], vec![key(3)]));
     // A person deletes what a person made: nothing becomes a proposal.
     delete(&mut w, 1, "re_parent", Some(&PERSON));
     assert_eq!(state(&w, 2).as_str(), "human");
@@ -215,4 +223,138 @@ fn everything_behind_a_result_counts() {
     let found = bad.release_block(key(2)).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].proposed, found[0].status), (false, Some(AlignmentStatus::NotConverged)));
+}
+
+fn frame(w: &mut Workspace, n: u8, how: &str) {
+    w.execute("align.create_frame@1", Some(key(n)), &json(&format!(r#"{{"name":"f{n}",{how}}}"#))).unwrap();
+}
+fn snapshot(w: &mut Workspace, n: u8, source: u8) {
+    frame(w, n, &format!(r#""mode":"from_alignment","source":"{}""#, key(source)));
+}
+/// An alignment of a person with a turn locked in the frame `lock`.
+fn locked(w: &mut Workspace, n: u8, lock: &str) {
+    let pair = |a: [i32; 3]| format!(r#"{{"measured":{a:?},"reference":{a:?}}}"#);
+    let pairs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(pair).join(",");
+    let run = format!(r#"{{"pairs":[{pairs}],"dof_locks":["rz"],"lock_frame":"{lock}"}}"#);
+    w.run_solver(fid_align::RUN_POINT_PAIRS, Some(key(n)), &json(&run), &Sources::default(), PERSON).unwrap();
+}
+
+/// The frame that locks were named in is gone, or has another meaning: what went into the pose has not.
+#[test]
+fn what_a_lock_took_outlives_its_frame() {
+    // A frame below the proposal, deleted with it.
+    let mut w = chain();
+    frame(&mut w, 0x20, &format!(r#""mode":"nested","parent_alignment":"{}""#, key(3)));
+    locked(&mut w, 5, "f32");
+    delete(&mut w, 3, "cascade", Some(&AGENT));
+    assert!(w.frame(key(0x20)).is_none());
+    assert_eq!((state(&w, 5).as_str(), blocks(&w, 5)), ("human", vec![key(3)]));
+    // Another frame takes the name, from an alignment of a person.
+    snapshot(&mut w, 0x21, 2);
+    assert_eq!(blocks(&w, 5), [key(3)]);
+    replays(&w);
+    // The frame of the alignment itself, which nothing depends on.
+    let mut w = chain();
+    locked(&mut w, 5, &format!("alignment:{}", key(3)));
+    delete(&mut w, 3, "cascade", Some(&AGENT));
+    assert_eq!(blocks(&w, 5), [key(3)]);
+    // A person can take over the pose with all that went into it.
+    let p = adoption(&w, 5);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    assert_eq!(blocks(&w, 5), []);
+    replays(&w);
+}
+
+/// A proposal further back goes along when what stands between is deleted.
+#[test]
+fn a_proposal_further_back_goes_along() {
+    let mut w = chain();
+    snapshot(&mut w, 0x20, 3);
+    locked(&mut w, 5, "f32");
+    matrix(&mut w, 6, Some(5), PERSON);
+    assert_eq!(blocks(&w, 6), [key(3)]);
+    delete(&mut w, 5, "re_parent", Some(&PERSON));
+    assert_eq!((state(&w, 6).as_str(), blocks(&w, 6)), ("proposed", vec![key(3), key(6)]));
+    replays(&w);
+}
+
+/// An adoption is for one content. What was made from an earlier one is not adopted with it.
+#[test]
+fn an_adoption_does_not_reach_back() {
+    let mut w = chain();
+    snapshot(&mut w, 0x20, 3);
+    locked(&mut w, 5, "f32");
+    put(&mut w, 3, &key(1).to_string(), &AGENT);
+    let p = adoption(&w, 3);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    assert!(w.source_changed(key(0x20)).unwrap());
+    assert_eq!((blocks(&w, 3), blocks(&w, 0x20), blocks(&w, 5)), (vec![], vec![key(3)], vec![key(3)]));
+    replays(&w);
+}
+
+/// What is still there can be adopted later, also for a frame whose own source is deleted.
+#[test]
+fn a_block_goes_when_its_alignment_is_adopted() {
+    let mut w = Workspace::default();
+    matrix(&mut w, 1, None, AGENT);
+    matrix(&mut w, 2, Some(1), PERSON);
+    snapshot(&mut w, 0x20, 2);
+    delete(&mut w, 2, "reject", Some(&PERSON));
+    assert_eq!(blocks(&w, 0x20), [key(1)]);
+    let p = adoption(&w, 1);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    assert_eq!(blocks(&w, 0x20), []);
+    // An edit that changes nothing ends no adoption.
+    put(&mut w, 1, "root", &PERSON);
+    assert_eq!(state(&w, 1).as_str(), "adopted");
+    replays(&w);
+}
+
+/// A fit that did not converge stays one when it becomes outdated, and in all that was moved out of it.
+#[test]
+fn outdated_does_not_hide_a_bad_fit() {
+    let mut start = Workspace::default();
+    matrix(&mut start, 0, None, PERSON);
+    matrix(&mut start, 1, None, PERSON);
+    matrix(&mut start, 2, Some(1), PERSON);
+    let mut w = Workspace::default();
+    for (n, e) in start.journal().iter().enumerate() {
+        let e = String::from_utf8(e.clone()).unwrap();
+        let e = if n == 1 { e.replace(r#""status":"ok""#, r#""status":"not_converged""#) } else { e };
+        w.restore_run(e.as_bytes()).unwrap();
+    }
+    let bad = |w: &Workspace, n: u8| {
+        let found = w.release_block(key(n)).unwrap();
+        found.iter().map(|b| (b.alignment, b.status)).collect::<Vec<_>>()
+    };
+    let expected = [(key(1), Some(AlignmentStatus::NotConverged))];
+    assert_eq!((bad(&w, 1), bad(&w, 2)), (expected.to_vec(), expected.to_vec()));
+    let mut changed = w.clone();
+    changed
+        .execute(SET_PARENT, None, &json(&format!(r#"{{"alignment":"{}","parent":"{}"}}"#, key(1), key(0))))
+        .unwrap();
+    assert_eq!(changed.model.get(&key(1)).unwrap().status(), AlignmentStatus::Outdated);
+    assert_eq!((bad(&changed, 1), bad(&changed, 2)), (expected.to_vec(), expected.to_vec()));
+    delete(&mut w, 1, "re_parent", Some(&PERSON));
+    assert_eq!(bad(&w, 2), expected);
+    // Adopting the numbers does not finish the fit.
+    let p = adoption(&w, 2);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    assert_eq!(bad(&w, 2), expected);
+}
+
+/// Deleting one alignment does not look at what has nothing to do with it.
+#[test]
+fn unrelated_frames_do_not_slow_a_deletion() {
+    let mut w = chain();
+    for n in 0..300u16 {
+        let id = Uuid::parse(&format!("0190a3b2-0000-7000-8000-00000001{n:04x}")).unwrap();
+        let p = format!(r#"{{"name":"g{n}","mode":"from_alignment","source":"{}"}}"#, key(0));
+        w.execute("align.create_frame@1", Some(id), &json(&p)).unwrap();
+    }
+    let started = std::time::Instant::now();
+    delete(&mut w, 3, "cascade", Some(&PERSON));
+    let took = started.elapsed();
+    assert!(took.as_millis() < 500, "{took:?}");
+    eprintln!("300 frames: {took:?}");
 }

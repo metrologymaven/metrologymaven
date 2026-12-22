@@ -2,7 +2,8 @@
 //!
 //! What an agent or a script makes or changes is `proposed`. Only a person takes it over, with
 //! `align.adopt_alignment@1` and the content digest that the person looked at. The adoption holds for that
-//! content: any later change makes the alignment `proposed` again, whoever makes it.
+//! content and for what went into it: any later change by an agent makes the alignment `proposed` again, and one
+//! by a person ends the adoption.
 //!
 //! [`Workspace::release_block`] tells a release command what still stands in its way.
 
@@ -15,7 +16,6 @@ use crate::{
 use fid_canon::CValue as V;
 use fid_types::Digest;
 use fid_uuid::Uuid;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Registry command ID and journal name of the adoption.
 pub const ADOPT_ALIGNMENT: &str = "align.adopt_alignment@1";
@@ -40,11 +40,12 @@ pub struct Custody {
     pub adopted: Option<Adoption>,
 }
 
-/// An alignment that stands in the way of a release (REQ-003).
+/// An alignment that stands in the way of a release (REQ-003). It can be one that is deleted, or a content
+/// that the alignment no longer has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Blocker {
     pub alignment: Uuid,
-    /// Nobody has adopted the content it has now.
+    /// Nobody has adopted a content of it that went into the element.
     pub proposed: bool,
     /// `not_converged`, `ambiguous` or `failed`.
     pub status: Option<AlignmentStatus>,
@@ -114,6 +115,7 @@ impl Workspace {
             ("adopted_at", text(at)),
             ("adopted_digest", text(expected.as_str())),
         ]);
+        stage.accept(key);
         stage.record(ADOPT_ALIGNMENT, None, params, &result, Some(actor))?;
         *self = stage;
         Ok(result)
@@ -129,19 +131,33 @@ impl Workspace {
         self.model.replace_alignment(updated).map_err(|e| EditError::new(e.code()))
     }
 
-    /// `key` was changed. By an agent it is a proposal of that agent now. By a person a proposal stays one,
-    /// and an adoption ends, because it was for the content before. `unadopted` says that something nobody
-    /// had adopted went into the change.
-    pub(crate) fn changed(&mut self, key: Uuid, actor: Option<&Actor<'_>>, unadopted: bool) -> R<()> {
-        let state = self.model.get(&key).ok_or_else(missing)?.provenance().state();
+    /// `key` had the content `before` and was changed, by which the content `more` went into it. By an agent it
+    /// is a proposal of that agent now. By a person a proposal stays one, and an adoption ends with the content
+    /// it was for. What a person made stays that person's, unless something nobody adopted went into it.
+    pub(crate) fn changed(
+        &mut self,
+        key: Uuid,
+        actor: Option<&Actor<'_>>,
+        before: Digest,
+        more: Option<(Uuid, Digest)>,
+    ) -> R<()> {
+        let a = self.model.get(&key).ok_or_else(missing)?;
         let agent = actor.filter(|by| by.kind == PrincipalKind::Agent);
+        if agent.is_none() && more.is_none() && a.digest() == before {
+            return Ok(());
+        }
+        let own = a.provenance().kind() == PrincipalKind::Human && a.provenance().state() != ProvenanceState::Proposed;
         if let Some(by) = agent {
             self.custody.insert(key, Custody { session: by.session, adopted: None });
-        } else if state != ProvenanceState::Human {
+        } else {
             self.custody.entry(key).or_default().adopted = None;
         }
-        if agent.is_some() || unadopted || state != ProvenanceState::Human {
-            self.set_state(key, agent, ProvenanceState::Proposed)?;
+        let state = if agent.is_none() && own { ProvenanceState::Human } else { ProvenanceState::Proposed };
+        self.set_state(key, agent, state)?;
+        self.remade(key, before, more, false);
+        if state == ProvenanceState::Human && self.gives_unadopted(key) {
+            self.set_state(key, None, ProvenanceState::Proposed)?;
+            self.remade(key, before, more, false);
         }
         Ok(())
     }
@@ -153,38 +169,6 @@ impl Workspace {
             return Err(missing());
         }
         Ok(self.blockers(key).into_values().collect())
-    }
-
-    /// What blocks `key`: all it depends on, the alignments that frames were taken from, the frames that
-    /// locks are named in, and what is known of alignments that are deleted since.
-    pub(crate) fn blockers(&self, key: Uuid) -> BTreeMap<Uuid, Blocker> {
-        let tree = self.tree().ok();
-        let (mut next, mut seen, mut out) = (vec![key], BTreeSet::new(), BTreeMap::new());
-        while let Some(k) = next.pop() {
-            if !seen.insert(k) {
-                continue;
-            }
-            next.extend(self.edges.inputs_of(&k).into_iter().flatten().copied());
-            if let Some(f) = self.frame(k) {
-                next.extend(f.source.as_ref().map(|s| s.id));
-                out.extend(f.gone.iter().map(|b| (b.alignment, b.clone())));
-            }
-            let Some(a) = self.model.get(&k) else { continue };
-            next.extend(self.lock_frame_of(k, tree.as_ref()));
-            let status = Some(a.status()).filter(|s| {
-                matches!(s, AlignmentStatus::NotConverged | AlignmentStatus::Ambiguous | AlignmentStatus::Failed)
-            });
-            let blocker = Blocker { alignment: k, proposed: self.is_proposed(a), status };
-            if blocker.proposed || blocker.status.is_some() {
-                out.insert(k, blocker);
-            }
-        }
-        out
-    }
-
-    /// Whether what `key` gives to an alignment that is moved away from it was never adopted.
-    pub(crate) fn gives_unadopted(&self, key: Uuid) -> bool {
-        self.model.get(&key).is_some_and(|a| self.is_proposed(a))
     }
 
     /// What a read shows of the provenance of `key`.

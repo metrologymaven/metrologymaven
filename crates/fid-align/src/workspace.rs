@@ -2,9 +2,10 @@
 //! observation on creation. CLI, MCP and replay all take the same path.
 pub mod adapter;
 use crate::{
-    adopt::{Blocker, Custody},
+    adopt::Custody,
     element::{id_value, obj, parse_id, transform_value},
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
+    lineage::Lineage,
     rps_run::Actor,
     Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
 };
@@ -112,8 +113,6 @@ pub struct NamedFrame {
     pub source: Option<ElementRef>,
     /// What was doubtful about the alignments behind it when the last of them was deleted.
     pub doubt: Doubt,
-    /// What stood in the way of a release behind alignments that are deleted since.
-    pub gone: Vec<Blocker>,
 }
 /// Why the place of a frame must not be used, or only as a rough one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -168,6 +167,7 @@ pub struct Workspace {
     /// The parent a deletion moved an alignment to. Its place stayed, so that parent has no part in it.
     pub(crate) lifted: BTreeMap<Uuid, Option<Uuid>>,
     pub(crate) custody: BTreeMap<Uuid, Custody>,
+    pub(crate) lineage: Lineage,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -224,6 +224,8 @@ impl Workspace {
         if self.model.get(&on).is_none() && !self.frames.contains_key(&on) {
             return Ok(());
         }
+        let from = self.contents_of(on);
+        self.lineage.take(result, from);
         self.set_edges(result, [on])
     }
     pub fn source_changed(&self, key: Uuid) -> R<bool> {
@@ -429,8 +431,11 @@ impl Workspace {
             to_parent: local,
         };
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
+        // A snapshot has what the source was then, whatever becomes of that.
+        let from = source.as_ref().map(|s| self.contents_of(s.id)).unwrap_or_default();
+        self.lineage.take(key, from);
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default(), gone: Vec::new() });
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
         Ok(obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
@@ -545,9 +550,10 @@ impl Workspace {
         let failed = |e: crate::HierError| EditError::with(e.code(), text(&e.to_string()));
         let params = crate::SetParentParams::from_value(params).map_err(failed)?;
         let mut hier = AlignmentHierarchy::from_model(&self.model).map_err(failed)?;
+        let before = self.model.get(&params.alignment).map(Alignment::digest);
         let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
         let commit = commit.map_err(failed)?;
-        self.changed(params.alignment, actor, false)?;
+        self.changed(params.alignment, actor, before.ok_or_else(missing)?, None)?;
         Ok(commit.result.to_value())
     }
     fn delete(&mut self, p: &Fields, actor: Option<&Actor<'_>>, outdated: &BTreeSet<Uuid>) -> R<V> {
@@ -567,8 +573,6 @@ impl Workspace {
                 (*k, self.own_doubt(*k).and(Doubt { status: late, ..Doubt::default() }))
             })
             .collect();
-        let unadopted = self.gives_unadopted(key);
-        let blocked: BTreeMap<_, _> = doubts.keys().map(|k| (*k, self.blockers(*k))).collect();
         let marks = |ws: &Self, k: Uuid| Doubt { status: None, coarse: ws.is_coarse(k), poor_fit: ws.is_poor_fit(k) };
         let rough: Vec<_> = self.model.iter().map(|a| (a.id(), marks(self, a.id()))).collect();
         let direct = self.edges.dependents(&key).map_err(graph)?;
@@ -592,6 +596,8 @@ impl Workspace {
                         continue;
                     }
                     if self.frames.get(&d).is_some_and(|v| v.source.is_some()) {
+                        let from = self.contents_of(d);
+                        self.lineage.take(d, from);
                         let tree = self.tree()?;
                         let world = tree.resolve(mirror_frame_id(d), tree.world()).map_err(graph)?;
                         let frame = &mut self.frames.get_mut(&d).ok_or_else(missing)?.frame;
@@ -608,18 +614,21 @@ impl Workspace {
             }
         } else if mode == "re_parent" {
             let parent = a.parent().copied();
+            let mut contents = BTreeMap::new();
             for d in direct {
                 if self.groups.contains_key(&d) {
                     cleared.insert(d);
                     continue;
                 }
                 if let Some(child) = self.model.get(&d).cloned().filter(|c| c.parent().is_some_and(|b| b.id == key)) {
+                    let before = child.digest();
                     let transform = a.transform().compose(child.transform()).map_err(graph)?;
                     let child = child
                         .with_parent(parent, AlignmentStatus::Outdated)
                         .map_err(graph)?
                         .with_transform(transform)
                         .map_err(graph)?;
+                    contents.insert(d, before);
                     if !self.was_moved(d) {
                         self.lifted.insert(d, parent.map(|p| p.id));
                     }
@@ -628,6 +637,7 @@ impl Workspace {
                 } else if let Some(f) = self.frames.get_mut(&d) {
                     f.frame.to_parent = a.transform().compose(&f.frame.to_parent).map_err(graph)?;
                     f.frame.parent = Some(parent.map_or(FrameId::WORLD, |v| mirror_frame_id(v.id)));
+                    self.lineage.take(d, [(key, a.digest())]);
                     moved.insert(d);
                 } else {
                     self.states.insert(d, ElementState::Outdated);
@@ -638,7 +648,9 @@ impl Workspace {
             for d in moved.iter().copied().filter(|d| self.model.get(d).is_some()).collect::<Vec<_>>() {
                 self.states.insert(d, ElementState::Outdated);
                 self.invalidate(d)?;
-                self.changed(d, actor, unadopted)?;
+                if let Some(before) = contents.get(&d) {
+                    self.changed(d, actor, *before, Some((key, a.digest())))?;
+                }
             }
         }
         for g in &cleared {
@@ -678,11 +690,8 @@ impl Workspace {
         // A frame keeps the doubt of what is gone. Of what is still there it asks again each time.
         for (f, behind) in frames {
             if let Some(frame) = self.frames.get_mut(&f) {
-                let gone: Vec<_> = behind.intersection(&deleted).collect();
-                frame.doubt = gone.iter().filter_map(|k| doubts.get(k)).fold(frame.doubt, |all, d| all.and(*d));
-                frame.gone.extend(gone.iter().filter_map(|k| blocked.get(k)).flat_map(|b| b.values().cloned()));
-                frame.gone.sort_by_key(|b| b.alignment);
-                frame.gone.dedup_by_key(|b| b.alignment);
+                let gone = behind.intersection(&deleted).filter_map(|k| doubts.get(k));
+                frame.doubt = gone.fold(frame.doubt, |all, d| all.and(*d));
             }
         }
         self.rough.retain(|k, _| !deleted.contains(k));

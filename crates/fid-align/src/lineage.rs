@@ -1,0 +1,144 @@
+//! What went into a pose (ALN.MODEL.ADOPT REQ-003).
+//!
+//! A release has to know every alignment behind a result, also when a link to it is gone: the alignment was
+//! deleted, it was changed, or the frame that locks were named in does not exist any more. So the project
+//! keeps, for every content an alignment ever had, whether a person stands behind it, whether its fit was
+//! finished, and which contents went into it. Contents are never removed.
+
+use crate::{adopt::Blocker, workspace::Workspace, AlignmentStatus, ProvenanceState};
+use fid_types::Digest;
+use fid_uuid::Uuid;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An alignment with one of the contents it had.
+pub(crate) type Version = (Uuid, Digest);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Content {
+    /// A person made it or adopted it.
+    accepted: bool,
+    /// A person adopted it, and with it what went into it. A bad status stays one.
+    adopted: bool,
+    /// `not_converged`, `ambiguous` or `failed`. A later `outdated` does not hide it.
+    status: Option<AlignmentStatus>,
+    behind: BTreeSet<Version>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Lineage {
+    contents: BTreeMap<Version, Content>,
+    /// What went into a frame or a result when it was made or moved.
+    taken: BTreeMap<Uuid, BTreeSet<Version>>,
+}
+
+impl Lineage {
+    pub fn take(&mut self, key: Uuid, from: impl IntoIterator<Item = Version>) {
+        self.taken.entry(key).or_default().extend(from);
+    }
+
+    /// What blocks the contents in `from`, by alignment. A content nobody recorded blocks.
+    fn blockers(&self, from: impl IntoIterator<Item = Version>, out: &mut BTreeMap<Uuid, Blocker>) {
+        let mut next: Vec<(Version, bool)> = from.into_iter().map(|v| (v, false)).collect();
+        let mut seen = BTreeSet::new();
+        while let Some((v, covered)) = next.pop() {
+            if !seen.insert((v, covered)) {
+                continue;
+            }
+            let none = Content::default();
+            let c = self.contents.get(&v).unwrap_or(&none);
+            let proposed = !covered && !c.accepted;
+            if proposed || c.status.is_some() {
+                let b = out.entry(v.0).or_insert(Blocker { alignment: v.0, proposed: false, status: None });
+                b.proposed |= proposed;
+                b.status = b.status.or(c.status);
+            }
+            next.extend(c.behind.iter().map(|b| (*b, covered || c.adopted)));
+        }
+    }
+}
+
+impl Workspace {
+    fn version(&self, key: Uuid) -> Option<Version> {
+        self.model.get(&key).map(|a| (key, a.digest()))
+    }
+
+    /// The contents that make the place of `key` now, of all its parents too.
+    pub(crate) fn contents_of(&self, key: Uuid) -> BTreeSet<Version> {
+        let (mut next, mut seen, mut out) = (vec![key], BTreeSet::new(), BTreeSet::new());
+        while let Some(k) = next.pop() {
+            if !seen.insert(k) {
+                continue;
+            }
+            out.extend(self.version(k));
+            out.extend(self.lineage.taken.get(&k).into_iter().flatten());
+            if let Some(a) = self.model.get(&k) {
+                next.extend(a.parent().map(|p| p.id));
+            } else if self.frame(k).is_some() {
+                next.extend(self.edges.inputs_of(&k).into_iter().flatten());
+            }
+        }
+        out
+    }
+
+    /// The content that `key` has from its solver. What went into it is `lock`, the frame that its locks are
+    /// named in, and the parent, unless the transform was stated and not solved.
+    pub(crate) fn made(&mut self, key: Uuid, lock: Option<Uuid>) {
+        let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
+        let stated = self.runs.get(&key).is_some_and(|r| r.0 == crate::SET_MATRIX);
+        let content = Content {
+            accepted: a.provenance().state() == ProvenanceState::Human,
+            adopted: false,
+            status: bad(a.status()),
+            behind: BTreeSet::new(),
+        };
+        let from = lock.into_iter().chain(a.parent().map(|p| p.id).filter(|_| !stated));
+        let behind = from.flat_map(|k| self.contents_of(k)).collect();
+        self.lineage.contents.insert(version, Content { behind, ..content });
+    }
+
+    /// `key` had the content `before`. It was edited, by which `more` went into it, or solved again.
+    pub(crate) fn remade(&mut self, key: Uuid, before: Digest, more: Option<Version>, solved: bool) {
+        let Some((a, version)) = self.model.get(&key).zip(self.version(key)) else { return };
+        let old = self.lineage.contents.get(&(key, before)).cloned().unwrap_or_default();
+        let mut behind = old.behind;
+        behind.extend(more);
+        let status = if solved { bad(a.status()) } else { old.status };
+        let accepted = a.provenance().state() != ProvenanceState::Proposed;
+        let adopted = a.provenance().state() == ProvenanceState::Adopted;
+        self.lineage.contents.insert(version, Content { accepted, adopted, status, behind });
+    }
+
+    /// A person adopted the content that `key` has.
+    pub(crate) fn accept(&mut self, key: Uuid) {
+        if let Some(c) = self.version(key).and_then(|v| self.lineage.contents.get_mut(&v)) {
+            (c.accepted, c.adopted) = (true, true);
+        }
+    }
+
+    /// Whether something nobody adopted went into the content of `key` or is that content.
+    pub(crate) fn gives_unadopted(&self, key: Uuid) -> bool {
+        let mut found = BTreeMap::new();
+        self.lineage.blockers(self.version(key), &mut found);
+        found.values().any(|b| b.proposed)
+    }
+
+    /// Everything that blocks `key`: what went into it when it was made, and what it depends on now.
+    pub(crate) fn blockers(&self, key: Uuid) -> BTreeMap<Uuid, Blocker> {
+        let (mut next, mut seen, mut from) = (vec![key], BTreeSet::new(), BTreeSet::new());
+        while let Some(k) = next.pop() {
+            if seen.insert(k) {
+                from.extend(self.version(k));
+                from.extend(self.lineage.taken.get(&k).into_iter().flatten());
+                next.extend(self.edges.inputs_of(&k).into_iter().flatten());
+            }
+        }
+        let mut out = BTreeMap::new();
+        self.lineage.blockers(from, &mut out);
+        out
+    }
+}
+
+fn bad(status: AlignmentStatus) -> Option<AlignmentStatus> {
+    Some(status)
+        .filter(|s| matches!(s, AlignmentStatus::NotConverged | AlignmentStatus::Ambiguous | AlignmentStatus::Failed))
+}
