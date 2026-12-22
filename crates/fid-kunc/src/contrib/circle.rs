@@ -470,6 +470,83 @@ pub fn ls_diameter_spread(directions: &[[f64; 2]]) -> Result<f64, CircleError> {
     f::sqrt(sum).map(|root| 2.0 * root).map_err(|_| CircleError::Numeric)
 }
 
+/// The plane of a circle: a point in it and two perpendicular unit vectors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Plane {
+    /// The origin of the coordinates in the plane.
+    pub origin: [f64; 3],
+    /// The first axis.
+    pub u: [f64; 3],
+    /// The second axis.
+    pub v: [f64; 3],
+}
+
+/// What the points of a fitted least-squares circle say about its uncertainty.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Arrangement {
+    /// [`ls_diameter_spread`] of the points.
+    pub factor: f64,
+    /// The largest angle between neighbours, seen from the centre, in radians.
+    pub largest_gap: f64,
+    /// The root of the sum of the squared radial residuals over `n - 3`. Three points have none.
+    pub scatter: Option<f64>,
+}
+
+/// The arrangement of `points` around the circle with the centre `centre` in `plane` and the radius `radius`.
+/// `direction` if a point is at the centre.
+pub fn arrangement(
+    points: &[[f64; 3]],
+    plane: &Plane,
+    centre: [f64; 2],
+    radius: f64,
+) -> Result<Arrangement, CircleError> {
+    let bad = |_| CircleError::Numeric;
+    let along = |p: &[f64; 3], axis: &[f64; 3]| {
+        let ([px, py, pz], [ox, oy, oz], [x, y, z]) = (*p, plane.origin, *axis);
+        (px - ox) * x + (py - oy) * y + (pz - oz) * z
+    };
+    let (mut directions, mut angles, mut residuals) = (Vec::new(), Vec::new(), Vec::new());
+    for p in points {
+        let (x, y) = (along(p, &plane.u) - centre[0], along(p, &plane.v) - centre[1]);
+        let length = f::hypot(x, y).map_err(bad)?;
+        if length == 0.0 {
+            return Err(CircleError::Params("direction"));
+        }
+        directions.push([x / length, y / length]);
+        angles.push(f::atan2(y, x).map_err(bad)?);
+        residuals.push(length - radius);
+    }
+    let factor = ls_diameter_spread(&directions)?;
+    angles.sort_by(f64::total_cmp);
+    let around = angles.first().map(|a| a + core::f64::consts::TAU);
+    let mut largest_gap = 0.0;
+    for (a, b) in angles.iter().zip(angles.iter().skip(1).copied().chain(around)) {
+        if b - a > largest_gap {
+            largest_gap = b - a;
+        }
+    }
+    let scatter = match points.len() {
+        0..=3 => None,
+        n => {
+            let sum = red::sum_sq(&residuals).map_err(bad)?;
+            Some(f::sqrt(sum / (n - 3) as f64).map_err(bad)?)
+        }
+    };
+    Ok(Arrangement { factor, largest_gap, scatter })
+}
+
+/// The standard uncertainty of a sum of two independent parts.
+pub fn together(a: f64, b: f64) -> Result<f64, CircleError> {
+    f::hypot(a, b).map_err(|_| CircleError::Numeric)
+}
+
+/// Whether `scatter` of `n` points is more than independent errors of the standard uncertainty `u` explain. The limit
+/// is `u (1 + 1.64 / sqrt(2 (n - 3)))`, about the 95 % point of the scatter of normal errors.
+pub fn scatters_more(scatter: f64, u: f64, n: usize) -> Result<bool, CircleError> {
+    let root = f::sqrt(2.0 * n.saturating_sub(3) as f64).map_err(|_| CircleError::Numeric)?;
+    Ok(scatter > u * (1.0 + 1.64 / root))
+}
+
 /// The output for the deviations `d`, one for each point.
 pub fn value(p: &CircleParams, d: &[f64]) -> Result<f64, CircleError> {
     if d.len() != p.directions.len() {
