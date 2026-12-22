@@ -124,6 +124,12 @@ binding = 5
 name = "tiles"
 class = "id"
 
+[[module.binding]]
+group = 0
+binding = 6
+name = "colours"
+class = "input"
+
 [[module]]
 path = "shaders/transition.wgsl"
 
