@@ -23,7 +23,7 @@ fn query_error(e: QueryError) -> PolyError {
 }
 
 /// The chunked [`ScanView`]. Its results are those of `fid_scan_poly::MemoryScan` over the same
-/// points and flags.
+/// points and flags. Without a verified manifest it answers nothing: see [`ChunkedScan::verify`].
 #[derive(Debug)]
 pub struct ChunkedScan<'a, S: ChunkStore> {
     manifest: &'a ChunkManifest,
@@ -37,8 +37,8 @@ pub struct ChunkedScan<'a, S: ChunkStore> {
 
 impl<'a, S: ChunkStore> ChunkedScan<'a, S> {
     /// Reads every chunk once. `valid[i]` says whether point `i` has a valid normal, as for
-    /// `MemoryScan::new`, with the same refusals. An unverified manifest of `Untrusted` origin is
-    /// refused at the first query.
+    /// `MemoryScan::new`, with the same refusals. Until [`ChunkedScan::verify`] has
+    /// succeeded, a view of an `Untrusted` manifest refuses every point and every query.
     pub fn new(
         manifest: &'a ChunkManifest,
         store: &'a S,
@@ -51,12 +51,13 @@ impl<'a, S: ChunkStore> ChunkedScan<'a, S> {
             return Err(PolyError::InvalidParameter { name: "valid", reason: "not one flag per cloud point" });
         }
         let index = ChunkedIndex::new(manifest, store, cache, config, provenance).map_err(query_error)?;
+        let any_valid = valid.contains(&true);
         let mut chunk_of = Vec::new();
         chunk_of.try_reserve_exact(valid.len()).map_err(|_| PolyError::Allocation)?;
         chunk_of.resize(valid.len(), NOWHERE);
         for at in 0..manifest.chunks.len() {
             let chunk = cache.get(store, manifest, at).map_err(|e| view_error(&e))?;
-            if chunk.attrs.normal.is_none() && valid.iter().any(|v| *v) {
+            if any_valid && chunk.attrs.normal.is_none() {
                 return Err(PolyError::InvalidParameter {
                     name: "cloud.normal",
                     reason: "a point is flagged valid but the cloud has no normals",
@@ -76,6 +77,18 @@ impl<'a, S: ChunkStore> ChunkedScan<'a, S> {
         }
         Ok(Self { manifest, store, cache, index, valid, chunk_of })
     }
+
+    /// Whether the manifest is trusted by its origin or proven by [`ChunkedScan::verify`].
+    pub fn verified(&self) -> bool {
+        self.index.verified()
+    }
+
+    /// Reads the whole cloud once and proves that the chunks hold every point exactly once, each
+    /// in its own cell (`ChunkedIndex::verify`). Returns at once if already verified. After an
+    /// error the view stays unverified. It does not compare the cloud with the original digest.
+    pub fn verify(&mut self) -> Result<(), PolyError> {
+        self.index.verify().map_err(query_error)
+    }
 }
 
 impl<S: ChunkStore> ScanView for ChunkedScan<'_, S> {
@@ -88,6 +101,10 @@ impl<S: ChunkStore> ScanView for ChunkedScan<'_, S> {
     }
 
     fn point(&self, i: u64) -> Result<ScanPoint, PolyError> {
+        // As for the queries. A scan that no other one comes near is read but never queried.
+        if !self.index.verified() {
+            return Err(view_error(&OocError::UnverifiedManifest));
+        }
         let at = usize::try_from(i).map_err(|_| PolyError::Inconsistent)?;
         let (number, valid) = self.chunk_of.get(at).zip(self.valid.get(at)).ok_or(PolyError::Inconsistent)?;
         let number = usize::try_from(*number).map_err(|_| PolyError::Inconsistent)?;

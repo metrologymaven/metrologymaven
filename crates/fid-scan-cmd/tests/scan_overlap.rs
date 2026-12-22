@@ -11,8 +11,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_geo_ooc::{
-    load_cost, to_chunks, ChunkCache, ChunkManifest, ChunkedIndex, LayoutParams, MemStore, Provenance, QueryConfig,
-    DEFAULT_CACHE_BUDGET,
+    encode_chunk, load_cost, to_chunks, ChunkCache, ChunkManifest, ChunkStore, ChunkedIndex, LayoutParams, MemStore,
+    Provenance, QueryConfig, DEFAULT_CACHE_BUDGET,
 };
 use fid_geo_types::{AttributeSet, FrameRef, PointBuffer, PointCloud};
 use fid_scan_cmd::ChunkedScan;
@@ -199,4 +199,68 @@ fn bad_inputs_are_refused_with_their_codes() {
 
     let ok = view(&m, &store, &cache, &valid, trusted).unwrap();
     assert_eq!(ok.point(m.n_points).unwrap_err(), PolyError::Inconsistent);
+}
+
+/// A view of an untrusted manifest answers nothing until it is verified, then it gives the results
+/// of the in-memory views.
+#[test]
+fn a_verified_view_gives_the_in_memory_results() {
+    let c = load("normals_mix");
+    let clouds: Vec<(PointCloud, Vec<bool>)> = c.scans.iter().map(Vec::as_slice).map(cloud).collect();
+    let (store, cache) = (MemStore::new(), ChunkCache::new(DEFAULT_CACHE_BUDGET));
+    let m = to_chunks(&clouds[1].0, &store, &LayoutParams { max_chunk_points: 8 }).unwrap();
+    let mut un = view(&m, &store, &cache, &clouds[1].1, Provenance::Untrusted).unwrap();
+    assert!(!un.verified());
+    // Reading a point is refused too, not only a query.
+    let refused = PolyError::View { code: "unverified_manifest" };
+    assert_eq!(un.point(0).unwrap_err(), refused);
+    assert_eq!(un.radius([0.0; 3], c.d).unwrap_err(), refused);
+
+    un.verify().unwrap();
+    assert!(un.verified());
+    let memory: Vec<MemoryScan<'_>> = clouds.iter().map(|(cl, v)| MemoryScan::new(cl, v).unwrap()).collect();
+    let mixed: Vec<&dyn ScanView> =
+        memory.iter().enumerate().map(|(i, s)| if i == 1 { &un as &dyn ScanView } else { s }).collect();
+    assert_eq!(detect_overlap(&mixed, c.d).unwrap(), in_memory(&clouds, c.d));
+}
+
+/// What `verify` finds that building the view does not: a chunk that changed in the store since,
+/// and a manifest whose chunk holds a point outside of its cell. Both views stay unverified.
+#[test]
+fn verify_refuses_a_tampered_store_and_a_forged_partition() {
+    let c = load("two_sheets_overlap");
+    let (points, valid) = cloud(&c.scans[0]);
+    let store = MemStore::new();
+    let mut m = to_chunks(&points, &store, &LayoutParams { max_chunk_points: 8 }).unwrap();
+    let refused = PolyError::View { code: "unverified_manifest" };
+
+    // The cache holds only the last few chunks, so the first one is read again.
+    let largest = m.chunks.iter().map(|e| load_cost(m.channels, e).unwrap()).max().unwrap();
+    let few = ChunkCache::new(4 * largest);
+    assert!(m.chunks.len() > 16);
+    let mut un = view(&m, &store, &few, &valid, Provenance::Untrusted).unwrap();
+    let first = m.chunks[0];
+    let good = store.get_blob(&first.blob, first.bytes).unwrap();
+    store.replace(first.blob, vec![0; good.len()]);
+    assert_eq!(un.verify().unwrap_err(), PolyError::View { code: "chunk_integrity" });
+    assert!(!un.verified());
+    assert_eq!(un.point(0).unwrap_err(), refused);
+    assert_eq!(un.radius([0.0; 3], c.d).unwrap_err(), refused);
+    // With the right bytes back, the same view can be verified.
+    store.replace(first.blob, good);
+    un.verify().unwrap();
+    assert!(un.verified());
+
+    // The points of the first chunk moved to the far corner, under a digest that fits them.
+    let cache = ChunkCache::new(DEFAULT_CACHE_BUDGET);
+    let mut chunk = cache.get(&store, &m, 0).unwrap().chunk().clone();
+    chunk.points = PointBuffer::from_points(&vec![m.aabb.max(); chunk.index.len()]);
+    let bytes = encode_chunk(&chunk).unwrap();
+    m.chunks[0].blob = store.put_blob(&bytes).unwrap();
+    m.chunks[0].bytes = bytes.len() as u64;
+    m.seal();
+    let mut forged = view(&m, &store, &cache, &valid, Provenance::Untrusted).unwrap();
+    assert_eq!(forged.verify().unwrap_err(), PolyError::View { code: "corrupt_chunk" });
+    assert!(!forged.verified());
+    assert_eq!(forged.point(0).unwrap_err(), refused);
 }
