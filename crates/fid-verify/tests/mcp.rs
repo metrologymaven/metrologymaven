@@ -5,8 +5,10 @@
 use fid_canon::{parse, to_canonical_bytes, CValue};
 use fid_pkg::reader::{FileOpener, PackageReader};
 use fid_pkg::{build_package, MemberInput, PackageInput, PkgPath};
+use fid_types::SideEffect;
 use fid_verify::mcp::roots::{Roots, MAX_ROOTS};
-use fid_verify::mcp::{list, mark, Server, MAX_MESSAGE};
+use fid_verify::mcp::trust::Trust;
+use fid_verify::mcp::{commands, list, mark, Server, MAX_MESSAGE};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -75,7 +77,14 @@ struct Client(Server);
 
 impl Client {
     fn new(folders: &[&Path]) -> Client {
-        let mut server = Server::new(Roots::open(folders).unwrap());
+        Client::trusting(folders, &[])
+    }
+
+    /// With the files that the person gives, as option and file.
+    fn trusting(folders: &[&Path], files: &[(&str, &str)]) -> Client {
+        let mut trust = Trust::default();
+        files.iter().for_each(|(option, file)| trust.read(option, Path::new(file)).unwrap().unwrap());
+        let mut server = Server::new(Roots::open(folders).unwrap(), trust);
         server.answer(HELLO.as_bytes()).unwrap();
         Client(server)
     }
@@ -139,44 +148,68 @@ fn ac1_only_the_reading_tools_are_listed() {
     assert_eq!(names, [&checks[..], &["verify_list_files", "verify_package"]].concat());
     for tool in tools {
         assert_eq!(at(tool, "annotations.readOnlyHint"), &CValue::Bool(true));
-        // REQ-003: no parameter speaks of the folders.
-        let params = obj(at(tool, "inputSchema.properties"));
-        assert!(!params.keys().any(|k| k.contains("root") && k != "trust_root"), "{params:?}");
+        // REQ-003 and REQ-007: no parameter speaks of the folders, or of whom to trust.
+        let params: Vec<&str> = obj(at(tool, "inputSchema.properties")).keys().map(String::as_str).collect();
+        let known = ["after", "as_of", "fail_fast", "package", "replay"];
+        assert!(params.iter().all(|p| known.contains(p)), "{params:?}");
+        assert!(!format!("{:?}", obj(at(tool, "inputSchema")).get("required")).contains("trust"));
         assert_eq!(at(tool, "inputSchema.additionalProperties"), &CValue::Bool(false));
+    }
+    let commands = commands();
+    assert_eq!(commands.len(), tools.len());
+    for (command, class) in commands {
+        assert!(matches!(class, SideEffect::R0 | SideEffect::R1), "{command} is {class:?}");
     }
 }
 
-/// AC-2 and REQ-005: each tool gives what the command line gives, but for the marks.
+/// AC-2 and REQ-005: each tool gives what the command line gives with the same files, but for the marks.
 #[test]
 fn ac2_every_result_is_that_of_the_command_line() {
-    let (golden, roots, malformed) = (fixture("pkg/golden"), fixture("troot/roots"), fixture("pkg/malformed"));
-    let mut c = Client::new(&[&golden, &roots, &malformed]);
-    let path = |dir: &Path, name: &str| dir.join(name).to_str().unwrap().to_string();
-    let trust = ("trust_root", handle("root:1/both.json"));
-    let both = path(&roots, "both.json");
+    let (golden, malformed) = (fixture("pkg/golden"), fixture("pkg/malformed"));
+    let file = |rel: &str| fixture(rel).to_str().unwrap().to_string();
+    let (both, one) = (file("troot/roots/both.json"), file("troot/roots/one.json"));
+    let (revoked, keys) = (file(&first("troot/revoked")), file(&first("troot/keyring")));
+    let settings: [&[(&str, &str)]; 3] =
+        [&[], &[("--trust-root", &both)], &[("--trust-root", &one), ("--revoked", &revoked), ("--keys", &keys)]];
     let same = |r: &CValue, stdout: &[u8]| {
         let result = to_canonical_bytes(&plain(at(r, "structuredContent.result"))).unwrap();
         assert_eq!([&result[..], b"\n"].concat(), stdout);
     };
-    for name in ["points.zip", "two-signatures.zip", "results.zip", "uec0.zip"] {
-        let (file, package) = (path(&golden, name), ("package", handle(&format!("root:0/{name}"))));
-        for replay in [false, true] {
-            let r = c.call("verify_package", &[package.clone(), trust.clone(), ("replay", CValue::Bool(replay))]);
-            let args = [&[file.as_str(), "--trust-root", &both, "--json"][..], &["--replay"][..usize::from(replay)]];
-            let out = program(&args.concat()).output().unwrap();
-            same(&r, &out.stdout);
-            assert_eq!(at(&r, "isError"), &CValue::Bool(false));
+    let options: [&[(&str, CValue)]; 4] = [
+        &[],
+        &[("replay", CValue::Bool(true))],
+        &[("fail_fast", CValue::Bool(true))],
+        &[("as_of", CValue::Str("2027-06-01T00:00:00Z".into()))],
+    ];
+    let flags: [&[&str]; 4] = [&[], &["--replay"], &["--fail-fast"], &["--as-of", "2027-06-01T00:00:00Z"]];
+    let mut verdicts = std::collections::BTreeSet::new();
+    for files in settings {
+        let mut c = Client::trusting(&[&golden], files);
+        let given: Vec<&str> = files.iter().flat_map(|(o, f)| [*o, *f]).collect();
+        for name in ["points.zip", "two-signatures.zip", "results.zip", "uec0.zip"] {
+            let (path, package) = (file(&format!("pkg/golden/{name}")), ("package", handle(&format!("root:0/{name}"))));
+            for (option, flag) in options.iter().zip(flags) {
+                let r = c.call("verify_package", &[std::slice::from_ref(&package), *option].concat());
+                let args = [&[path.as_str(), "--json"][..], &given, flag].concat();
+                same(&r, &program(&args).output().unwrap().stdout);
+                verdicts.insert(s(at(&r, "structuredContent.result.verdict")).to_string());
+            }
+            let as_of = [package.clone(), ("as_of", CValue::Str("2027-06-01T00:00:00Z".into()))];
+            let args = [&["check-chain", &path, "--json"][..], &given, flags[3]].concat();
+            same(&c.call("verify_check_chain", &as_of), &fid_chain::links::invoke_cli(&FileOpener, &args).stdout);
+            // Its command line needs a trust root; without one the server trusts nobody.
+            let nobody = file("troot/roots/empty.json");
+            let root = if files.is_empty() { vec!["--trust-root", nobody.as_str()] } else { vec![] };
+            let args = [&["check-signature", &path, "--json"][..], &root, &given, flags[3]].concat();
+            let out = fid_sign_core::troot::invoke_cli(&FileOpener, &args);
+            same(&c.call("verify_check_signature", &as_of), &out.stdout);
+            let out = fid_pkg::reader::invoke_cli(&FileOpener, &["inspect-package", &path, "--json"]);
+            same(&c.call("verify_inspect_package", &[package]), &out.stdout);
         }
-        let out = fid_pkg::reader::invoke_cli(&FileOpener, &["inspect-package", &file, "--json"]);
-        same(&c.call("verify_inspect_package", std::slice::from_ref(&package)), &out.stdout);
-        let args = ["check-signature", &file, "--trust-root", &both, "--json"];
-        let out = fid_sign_core::troot::invoke_cli(&FileOpener, &args);
-        same(&c.call("verify_check_signature", &[package.clone(), trust.clone()]), &out.stdout);
-        let args = ["check-chain", &file, "--trust-root", &both, "--json"];
-        let out = fid_chain::links::invoke_cli(&FileOpener, &args);
-        same(&c.call("verify_check_chain", &[package.clone(), trust.clone()]), &out.stdout);
     }
+    assert!(verdicts.contains("PASS") && verdicts.len() > 1, "{verdicts:?}");
     // And the errors.
+    let mut c = Client::new(&[&malformed]);
     let mut errors = 0;
     for dir in std::fs::read_dir(&malformed).unwrap() {
         let dir = dir.unwrap().file_name().into_string().unwrap();
@@ -184,7 +217,7 @@ fn ac2_every_result_is_that_of_the_command_line() {
         if !file.is_file() {
             continue;
         }
-        let r = c.call("verify_package", &[("package", handle(&format!("root:2/{dir}/package.zip")))]);
+        let r = c.call("verify_package", &[("package", handle(&format!("root:0/{dir}/package.zip")))]);
         let out = program(&[file.to_str().unwrap(), "--json"]).output().unwrap();
         if at(&r, "isError") == &CValue::Bool(true) {
             errors += 1;
@@ -195,6 +228,45 @@ fn ac2_every_result_is_that_of_the_command_line() {
         }
     }
     assert!(errors > 5, "{errors}");
+}
+
+/// The first file of a folder of fixtures.
+fn first(rel: &str) -> String {
+    let names = std::fs::read_dir(fixture(rel)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    format!("{rel}/{}", names.filter(|n| n.ends_with(".json")).min().unwrap())
+}
+
+/// REQ-007: a folder with a signed package and a file that trusts its signer. Only the person's word counts.
+#[test]
+fn a_package_cannot_bring_its_own_trust() {
+    let folder = Folder::new();
+    std::fs::copy(fixture("pkg/golden/two-signatures.zip"), folder.0.join("p.zip")).unwrap();
+    let both = fixture("troot/roots/both.json");
+    std::fs::copy(&both, folder.0.join("trust_root.json")).unwrap();
+    let package = ("package", handle("root:0/p.zip"));
+    let mut c = Client::new(&[&folder.0]);
+    for file in ["trust_root", "revoked", "keys"] {
+        for h in ["root:0/trust_root.json", "trust:trust_root", both.to_str().unwrap()] {
+            for tool in ["verify_package", "verify_check_chain", "verify_check_signature"] {
+                assert_eq!(c.error(tool, &[package.clone(), (file, handle(h))]), "params.invalid", "{tool} {file}");
+            }
+        }
+    }
+    assert_eq!(c.error("verify_package", &[("package", handle("trust:trust_root"))]), "verify.bad_handle");
+    let verdict = |c: &mut Client| {
+        let r = c.call("verify_package", std::slice::from_ref(&package));
+        s(at(&r, "structuredContent.result.verdict")).to_string()
+    };
+    assert_ne!(verdict(&mut c), "PASS");
+
+    // What the person gave is read once: whoever changes the file later changes nothing.
+    let given = folder.0.join("given.json");
+    std::fs::copy(fixture("troot/roots/empty.json"), &given).unwrap();
+    let mut c = Client::trusting(&[&folder.0], &[("--trust-root", given.to_str().unwrap())]);
+    std::fs::copy(&both, &given).unwrap();
+    assert_ne!(verdict(&mut c), "PASS");
+    let mut c = Client::trusting(&[&folder.0], &[("--trust-root", both.to_str().unwrap())]);
+    assert_eq!(verdict(&mut c), "PASS");
 }
 
 /// AC-3, and whatever else a client may say, against a transcript.
@@ -213,6 +285,18 @@ fn ac3_what_the_client_may_not_say() {
 #[cfg(unix)]
 #[test]
 fn ac3_no_handle_leaves_its_folder() {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let test = std::thread::spawn(move || {
+        no_handle_leaves_its_folder();
+        drop(done);
+    });
+    let waited = wait.recv_timeout(std::time::Duration::from_secs(60));
+    assert_ne!(waited, Err(std::sync::mpsc::RecvTimeoutError::Timeout), "the pipe outside was opened");
+    test.join().unwrap();
+}
+
+#[cfg(unix)]
+fn no_handle_leaves_its_folder() {
     use std::os::unix::fs::symlink;
     let base = Folder::new();
     let (root, golden) = (base.0.join("root"), fixture("pkg/golden/points.zip"));
@@ -264,17 +348,8 @@ fn ac3_no_handle_leaves_its_folder() {
         outside.as_str(),
     ];
     for h in bad {
-        for (tool, others) in [
-            ("verify_package", &["trust_root", "revoked", "keys"][..]),
-            ("verify_check_chain", &["trust_root", "revoked", "keys"]),
-            ("verify_check_signature", &["trust_root", "revoked", "keys"]),
-            ("verify_inspect_package", &[]),
-        ] {
+        for tool in ["verify_package", "verify_check_chain", "verify_check_signature", "verify_inspect_package"] {
             assert_eq!(c.error(tool, &[("package", handle(h))]), "verify.bad_handle", "{tool} {h:?}");
-            for other in others {
-                let args = [("package", handle("root:0/in/p.zip")), (*other, handle(h))];
-                assert_eq!(c.error(tool, &args), "verify.bad_handle", "{tool} {other} {h:?}");
-            }
         }
     }
     // What is there but outside, and what is not there, get the same words.
@@ -448,7 +523,7 @@ fn a_wrong_command_line_starts_nothing() {
     let golden = fixture("pkg/golden");
     let golden = golden.to_str().unwrap();
     let many: Vec<&str> = std::iter::repeat_n(["--root", golden], MAX_ROOTS + 1).flatten().collect();
-    let file = format!("{golden}/points.zip");
+    let (file, trust) = (format!("{golden}/points.zip"), format!("{golden}/../../troot/roots/both.json"));
     for args in [
         &[][..],
         &["--root"],
@@ -456,6 +531,12 @@ fn a_wrong_command_line_starts_nothing() {
         &["--dir", golden],
         &["--help", "--root"],
         &["--root", "/no/such\u{1b}[2J"],
+        &["--root", golden, "--trust-root", "/no/such"],
+        &["--root", golden, "--trust-root", golden],
+        &["--root", golden, "--trust-root", &file],
+        &["--root", golden, "--keys"],
+        &["--trust-root", &trust],
+        &["--root", golden, "--trust-root", &trust, "--trust-root", &trust],
         &["--root", &file],
         &many,
     ] {
@@ -465,4 +546,18 @@ fn a_wrong_command_line_starts_nothing() {
     }
     let (code, out, _) = talk(program(&["mcp", "--help"]), b"");
     assert!(code == 0 && String::from_utf8(out).unwrap().contains("--root <folder>"));
+}
+
+/// A name that a person would misread in a log is written with escapes there, and exactly in the structured result.
+#[test]
+fn a_name_that_deceives_is_shown_with_escapes() {
+    let folder = Folder::new();
+    let name = "a\u{202e}b\u{200b}\u{e0041}ä.zip";
+    std::fs::write(folder.0.join(name), b"x").unwrap();
+    let mut c = Client::new(&[&folder.0]);
+    assert_eq!(c.listed(None).0, [format!("root:0/{name}")]);
+    let r = c.call(list::MCP_TOOL, &[]);
+    let CValue::Arr(content) = at(&r, "content") else { panic!() };
+    let shown = s(at(&content[0], "text"));
+    assert!(shown.contains(r"root:0/a\u202eb\u200b\udb40\udc41ä.zip"), "{shown}");
 }

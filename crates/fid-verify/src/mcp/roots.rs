@@ -3,7 +3,6 @@
 //! A handle is `root:<number>/<path>`, with the number of the folder in the order of the `--root` arguments. That is
 //! the form of `fid mcp`, whose administrator gives the folders names.
 
-use fid_pkg::reader::HandleTable;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -81,14 +80,5 @@ impl Roots {
         // A pipe or a device could be waited for without end.
         let is_file = file.starts_with(root) && std::fs::metadata(&file).is_ok_and(|m| m.is_file());
         is_file.then_some(file).ok_or(nothing)
-    }
-
-    /// The openable files of one call.
-    pub(super) fn table<'a>(&self, handles: impl Iterator<Item = &'a str>) -> Result<HandleTable, BadHandle> {
-        let mut table = HandleTable::new();
-        for handle in handles {
-            table.insert(handle, self.resolve(handle)?);
-        }
-        Ok(table)
     }
 }

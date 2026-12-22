@@ -115,14 +115,13 @@ impl std::error::Error for ListError {}
     web_note = "Lists folders of the local file system, which the web build cannot reach.",
 )]
 pub fn list_files(ctx: &Roots, params: ListParams) -> Result<FileList, ListError> {
-    let mut walk = Walk { files: BTreeSet::new(), skipped: 0, seen: 0 };
+    let mut walk = Walk { after: params.after.unwrap_or_default(), files: BTreeSet::new(), skipped: 0, seen: 0 };
     for (index, root) in ctx.iter() {
         if !walk.folder(root, &Roots::handle(index, ""), 0)? {
             return Err(ListError::Unreadable);
         }
     }
-    let after = params.after.unwrap_or_default();
-    let mut rest = walk.files.into_iter().filter(|h| *h > after);
+    let mut rest = walk.files.into_iter();
     let files: Vec<ListedFile> = rest.by_ref().take(PAGE).map(|handle| ListedFile { handle }).collect();
     let next = rest.next().and_then(|_| files.last()).map(|f| f.handle.clone());
     Ok(FileList { files, next, skipped: walk.skipped })
@@ -131,6 +130,8 @@ pub fn list_files(ctx: &Roots, params: ListParams) -> Result<FileList, ListError
 fid_commands![list_files];
 
 struct Walk {
+    after: String,
+    /// The first handles after `after`: one page, and one more if there is one.
     files: BTreeSet<String>,
     skipped: u32,
     seen: usize,
@@ -154,7 +155,12 @@ impl Walk {
             // Of the link itself, not of what it points to.
             let listed = match (handle, entry.metadata()) {
                 (Some(handle), Ok(m)) if m.is_file() => {
-                    self.files.insert(handle);
+                    if handle > self.after {
+                        self.files.insert(handle);
+                    }
+                    if self.files.len() > PAGE + 1 {
+                        self.files.pop_last();
+                    }
                     true
                 }
                 (Some(handle), Ok(m)) if m.is_dir() && depth < MAX_DEPTH => {

@@ -111,10 +111,27 @@ fn is_uuid(s: &str) -> bool {
         && groups.iter().all(|g| g.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// `value` as a text for the agent: JSON between the two marks, which nothing in it can close. JSON may write `<` and
-/// `>` as `\u003c` and `\u003e`, so it stays JSON.
+/// Whether a person who reads a log does not see `c`, or sees what stands beside it in another order.
+fn deceives(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
+        | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+        | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}')
+        || c.is_control()
+}
+
+/// `value` as a text for the agent: JSON between the two marks, which nothing in it can close. JSON may write any
+/// character as an escape, here `<`, `>` and what [`deceives`], so it stays JSON.
 pub fn as_text(value: &CValue) -> String {
     let json = to_canonical_bytes(value).unwrap_or_default();
-    let json = String::from_utf8_lossy(&json).replace('<', "\\u003c").replace('>', "\\u003e");
-    format!("{OPEN}{json}{CLOSE}")
+    let mut out = String::from(OPEN);
+    for c in String::from_utf8_lossy(&json).chars() {
+        if matches!(c, '<' | '>') || deceives(c) {
+            c.encode_utf16(&mut [0; 2]).iter().for_each(|unit| out.push_str(&format!("\\u{unit:04x}")));
+        } else {
+            out.push(c);
+        }
+    }
+    out.push_str(CLOSE);
+    out
 }
