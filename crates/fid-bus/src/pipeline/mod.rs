@@ -2073,6 +2073,13 @@ impl Bus {
             unset_time(),
         )?;
         draft.agent_coedited = target.coedited;
+        // The last moment to stop: from here on the entry is written. What a command has already
+        // done outside the project (sent, moved a machine) is always recorded.
+        let inside = matches!(def.side_effect, SideEffect::W1 | SideEffect::W2 | SideEffect::W3);
+        if inside && ctx.cancel().is_cancelled() {
+            let detail = Detail::new("cancel requested before the commit");
+            return Err(BusError::Cancelled(crate::error::CancelledReason::Requested, detail));
+        }
         let hash = self.commit(
             &mut target,
             (&principal, ctx.entry_salts()),
