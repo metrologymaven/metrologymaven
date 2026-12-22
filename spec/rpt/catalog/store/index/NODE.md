@@ -72,6 +72,8 @@ Keeps the catalog current. For each registered project, the indexer reads journa
 
 ## Open questions
 
+- An index that was filled before REQ-007 was built still lists what was undone until then, unless a new row collides with it. No released program has filled one. Deleting `catalog.sqlite` makes the program read all journals again.
+
 - None yet.
 
 ## Children
