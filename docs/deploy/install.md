@@ -53,3 +53,35 @@ fid doctor --check-install
 compares every installed file with the list the package came with. Nothing is sent anywhere. To get help, save
 the report with `fid doctor --json` and pass the file on: your name, the computer's name and your folders are
 left out. `fid doctor --help` lists the exit codes.
+
+## Allow a folder for projects
+
+`fid` opens projects only in folders that an administrator has approved, and the command line cannot change
+that list. Write it into the machine settings file:
+
+| System | File |
+|---|---|
+| Windows | `%ProgramData%\fiducial\settings.json` |
+| Linux | `/etc/fiducial/settings.json` |
+| macOS | `/Library/Application Support/fiducial/settings.json` |
+
+```json
+{
+  "format": "fid-settings/1",
+  "values": {
+    "bus.fs_roots": [
+      {"id": "work", "kind": "export", "path": "/srv/measurements"}
+    ]
+  }
+}
+```
+
+`export` allows writing; a project in an `import` folder is never changed. Name a project in the folder
+with `root:` and the `id`, and check it:
+
+```sh
+fid project list-stages --project root:work/bracket
+```
+
+**`fid` cannot create a project yet.** The command is planned as `fid project create-project`. Only the
+Linux file has been tried with an installed program.
