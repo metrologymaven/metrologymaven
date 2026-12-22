@@ -192,7 +192,8 @@ fn members_value(members: &BTreeMap<String, Digest>) -> CValue {
 }
 
 impl RdlRelease {
-    fn new(name: &str, members: BTreeMap<String, Digest>) -> Result<RdlRelease, ReleaseError> {
+    /// The release of data sets that were checked already.
+    pub(crate) fn new(name: &str, members: BTreeMap<String, Digest>) -> Result<RdlRelease, ReleaseError> {
         let covered = obj([
             ("members", members_value(&members)),
             ("name", CValue::Str(name.to_string())),

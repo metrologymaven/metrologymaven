@@ -163,6 +163,11 @@ const FREEZE: &str = "rdl.freeze_release@1";
 const SHOW: &str = "rdl.show_release@1";
 const FIXTURE: &str = "rdl-release-0.0.0-fixture.1";
 
+/// The digest of the fixture release, as its review sheet would have it.
+fn reviewed() -> String {
+    text_at(&fid_canon::parse(&read("rdl/freeze/release/release.json")).unwrap(), &["suite_digest"]).unwrap()
+}
+
 fn copy(from: &Path, to: &Path) {
     std::fs::create_dir(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap() {
@@ -206,7 +211,9 @@ fn as_who(base: &Path, kind: PortKind, person: bool, open: bool) -> Track {
 }
 
 fn freeze_as(base: &Path, person: bool, name: &str) -> Envelope {
-    let params = [("name", name), ("from", "root:in/reviewed"), ("select", "root:in/sel.txt")];
+    let digest = reviewed();
+    let params =
+        [("name", name), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
     ask(&mut as_who(base, PortKind::Cli, person, true), FREEZE, &params)
 }
 
@@ -216,8 +223,8 @@ fn freezes(base: &Path) -> Vec<CValue> {
     journal_headers(&base.join("p")).into_iter().filter(is).collect()
 }
 
-/// `UNC.RDL.FREEZE.CMD` AC-1, AC-2 and AC-5: a person freezes, one entry has the release, it is there
-/// after the project is opened again, and its name is taken.
+/// `UNC.RDL.FREEZE.CMD` AC-1 and AC-2 on the bus, with a test-only confirmation of the person: one
+/// entry has the release, it is there after the project is opened again, and its name is taken.
 #[test]
 fn a_person_freezes_a_release_once() {
     let base = freezing("freeze");
@@ -237,6 +244,9 @@ fn a_person_freezes_a_release_once() {
     let e = shown(&mut t, FIXTURE);
     let CValue::Obj(o) = e.result.unwrap() else { panic!() };
     assert_eq!((&o["release"], &o["standing"]), (&expected, &CValue::Str("frozen".into())));
+    // Whoever reads it learns where the data came from.
+    assert_eq!(text_at(&o["source"], &["name"]).as_deref(), Some(FIXTURE));
+    assert_eq!(text_at(&result, &["source"]).as_deref(), Some(FIXTURE));
     drop(t);
     // What the program brings along says itself that nobody approved it, with a project or without.
     for open in [true, false] {
@@ -255,7 +265,13 @@ fn a_person_freezes_a_release_once() {
     // A person can name the files by their paths, without an approved folder.
     let path = |rel: &str| base.join(rel).to_str().unwrap().to_owned();
     let (from, select) = (path("in/reviewed"), path("in/sel.txt"));
-    let params = [("name", "rdl-release-1.0.0"), ("from", from.as_str()), ("select", select.as_str())];
+    let digest = reviewed();
+    let params = [
+        ("name", "rdl-release-1.0.0"),
+        ("from", from.as_str()),
+        ("source_digest", digest.as_str()),
+        ("select", select.as_str()),
+    ];
     let e = ask(&mut as_who(&base, PortKind::Cli, true, true), FREEZE, &params);
     assert_eq!(e.outcome, Outcome::Committed, "{e:?}");
     assert_eq!(freezes(&base).len(), 2);
@@ -286,8 +302,21 @@ fn what_cannot_be_frozen_says_why() {
     std::fs::remove_file(points).unwrap();
     let text = why("rdl-release-1.0.0");
     assert!(text.contains("file_unreadable") && text.contains(&name), "{text}");
+    std::fs::remove_file(base.join("in/sel.txt")).unwrap();
+    let text = why("rdl-release-1.0.0");
+    assert!(text.contains("select"), "{text}");
     assert!(freezes(&base).is_empty());
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// The shipped program cannot confirm that a person is there, so nobody can freeze with it yet. When
+/// this fails, `REVIEW.md` in `data/rdl` and the leaf have to say how it is done.
+#[test]
+fn the_shipped_program_cannot_freeze_yet() {
+    assert!(fid_compose::PRESENCE_PROVIDERS.is_empty());
+    let sheet = include_str!("../../../data/rdl/candidate-0.1.0/REVIEW.md");
+    assert!(sheet.contains("**This is not possible yet.**"));
+    assert!(host(plain_host(), PortKind::Cli, Roots::default()).confirm_human().is_err());
 }
 
 /// The part of AC-4 that the program meets: neither a script nor an agent freezes, and without a
@@ -296,7 +325,9 @@ fn what_cannot_be_frozen_says_why() {
 #[test]
 fn nobody_but_a_person_freezes() {
     let base = freezing("freeze-who");
-    let params = [("name", FIXTURE), ("from", "root:in/reviewed"), ("select", "root:in/sel.txt")];
+    let digest = reviewed();
+    let params =
+        [("name", FIXTURE), ("from", "root:in/reviewed"), ("source_digest", &digest), ("select", "root:in/sel.txt")];
     for (kind, person, open) in
         [(PortKind::Cli, false, true), (PortKind::Mcp, false, true), (PortKind::Cli, true, false)]
     {

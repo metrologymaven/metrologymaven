@@ -17,8 +17,7 @@
 //!
 //! What is frozen is the release file and not the records and points, which stay in the directory.
 
-use crate::command::RdlStore;
-use crate::record::{obj, parse_id, RdlDataset, Tier, MAX_RECORD_BYTES};
+use crate::record::{obj, parse_id, Tier, MAX_RECORD_BYTES};
 use crate::release::{
     check_input, input_path, parse_selection, record_path, release_name_ok, RdlRelease, ReleaseError,
     MAX_RELEASE_BYTES, RELEASE_FILE, RELEASE_NAME_PREFIX,
@@ -38,6 +37,12 @@ pub const SHOW_RELEASE: &str = "rdl.show_release@1";
 /// `schema` of a [`FreezeEvent`].
 pub const FREEZE_SCHEMA: &str = "rdl-freeze/v1";
 
+/// Most bytes of an event. The journal takes 8 MiB for an entry, and the rest is left for what is
+/// around the members.
+const MAX_EVENT_BYTES: usize = 8 * 1024 * 1024 - 64 * 1024;
+/// Bytes of a member in the release file besides its ID: a digest, two keys and punctuation.
+const MEMBER_BYTES: usize = 96;
+
 /// Every refusal. A refused command stores nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FreezeError {
@@ -51,6 +56,14 @@ pub enum FreezeError {
     ReleaseNotFound { name: String },
     /// The selection, the name or a data set is not one that can be frozen.
     Release(ReleaseError),
+    /// The digest of the reviewed directory is not a digest.
+    SourceDigestInvalid,
+    /// The directory is not the one that was reviewed.
+    SourceDiffers { found: Digest },
+    /// The `release.json` of the directory is not a release.
+    SourceInvalid(ReleaseError),
+    /// The release does not fit in one entry of the journal.
+    TooLarge,
     /// The points of this data set are not those that its record names.
     Points { id: String, error: ReleaseError },
     /// A file of the directory cannot be read.
@@ -73,6 +86,10 @@ impl FreezeError {
             FreezeError::ReleaseNotFound { .. } => "release_not_found",
             FreezeError::Release(e) | FreezeError::Points { error: e, .. } => e.code(),
             FreezeError::FileUnreadable { .. } => "file_unreadable",
+            FreezeError::SourceDigestInvalid => "source_digest_invalid",
+            FreezeError::SourceDiffers { .. } => "source_differs",
+            FreezeError::SourceInvalid(_) => "source_invalid",
+            FreezeError::TooLarge => "release_too_large",
             FreezeError::Cancelled => "cancelled",
             FreezeError::Journal(_) => "journal_failed",
             FreezeError::BadEvent(_) => "bad_event",
@@ -92,8 +109,16 @@ impl fmt::Display for FreezeError {
             FreezeError::ReleaseNotFound { name } => write!(f, "{code}: {name}"),
             FreezeError::Release(e) => e.fmt(f),
             FreezeError::Points { id, error } => write!(f, "{error} ({id})"),
-            FreezeError::FileUnreadable { path, detail } => write!(f, "{code}: {path}: {detail}"),
+            FreezeError::FileUnreadable { path, detail } => {
+                write!(f, "{code}: {path} in the folder is missing or cannot be read ({detail})")
+            }
             FreezeError::Cancelled => f.write_str(code),
+            FreezeError::SourceDigestInvalid => write!(f, "{code}: not sha256: and 64 hexadecimal digits"),
+            FreezeError::SourceDiffers { found } => {
+                write!(f, "{code}: the folder has the release with the digest {}, not the reviewed one", found.as_str())
+            }
+            FreezeError::SourceInvalid(e) => write!(f, "{code}: the {RELEASE_FILE} in the folder: {e}"),
+            FreezeError::TooLarge => write!(f, "{code}: select fewer data sets; about 40000 fit in a release"),
             FreezeError::Journal(x) => write!(f, "{code}: {x}"),
             FreezeError::BadEvent(x) => write!(f, "{code}: {x}"),
         }
@@ -121,6 +146,10 @@ fn key(name: &str) -> String {
 
 // ------------------------------------------------------------------ what is stored
 
+fn source_value(source: &(String, Digest)) -> CValue {
+    obj([("name", CValue::Str(source.0.clone())), ("suite_digest", CValue::Str(source.1.as_str().to_owned()))])
+}
+
 /// One frozen release, as the journal has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FreezeEvent {
@@ -135,13 +164,7 @@ impl FreezeEvent {
         obj([
             ("release", self.release.to_value()),
             ("schema", CValue::Str(FREEZE_SCHEMA.to_owned())),
-            (
-                "source",
-                obj([
-                    ("name", CValue::Str(self.source.0.clone())),
-                    ("suite_digest", CValue::Str(self.source.1.as_str().to_owned())),
-                ]),
-            ),
+            ("source", source_value(&self.source)),
         ])
     }
 
@@ -238,6 +261,12 @@ pub struct FreezeParams {
         path_like
     )]
     pub from: String,
+    #[fid(
+        description = "The suite digest of the reviewed directory, as on its review sheet. If the folder has another one, nothing is frozen.",
+        min_length = 71,
+        max_length = 71
+    )]
+    pub source_digest: String,
     #[fid(description = "A text file with the IDs of the data sets to freeze, one a line.", path_like, extensions = ["txt"])]
     pub select: String,
 }
@@ -251,42 +280,58 @@ pub struct FreezeResult {
     pub suite_digest: String,
     #[fid(description = "How many data sets it has.")]
     pub count: u32,
+    #[fid(description = "The name of the release directory it was selected from.")]
+    pub source: String,
+    #[fid(description = "The suite digest of that directory.")]
+    pub source_digest: String,
 }
 
-/// The selected data sets of the directory, each with its record and its points checked.
-fn open_selected(ctx: &FreezeInputs<'_>, source: &RdlRelease, ids: &[String]) -> Result<RdlStore, FreezeError> {
+/// ID and digest of the selected data sets of the directory, each with its record and its points
+/// checked. The records are not kept.
+fn open_selected(
+    ctx: &FreezeInputs<'_>,
+    source: &RdlRelease,
+    ids: &[String],
+) -> Result<BTreeMap<String, Digest>, FreezeError> {
     let read = |path: String, limit| {
         ctx.files.read(&path, limit).map_err(|detail| FreezeError::FileUnreadable { path, detail })
     };
     let members: BTreeMap<&str, &Digest> = source.members().collect();
-    let mut store = RdlStore::new();
-    let mut checked: BTreeSet<Digest> = BTreeSet::new();
+    let mut selected = BTreeMap::new();
+    let mut bytes = 0;
     for id in ids {
-        if (ctx.cancelled)() {
-            return Err(FreezeError::Cancelled);
-        }
         if matches!(parse_id(id), Some((Tier::B, _))) {
             return Err(ReleaseError::BlindNotAllowed { id: id.clone() }.into());
         }
         let digest = members.get(id.as_str()).ok_or_else(|| ReleaseError::DatasetNotFound { id: id.clone() })?;
-        let record: RdlDataset = source.open_record(id, &read(record_path(digest), MAX_RECORD_BYTES)?)?;
+        bytes += id.len() + MEMBER_BYTES;
+        selected.insert(id.clone(), **digest);
+    }
+    // Before any record is read, because that can take long.
+    if bytes > MAX_EVENT_BYTES {
+        return Err(FreezeError::TooLarge);
+    }
+    let mut checked: BTreeSet<Digest> = BTreeSet::new();
+    for (id, digest) in &selected {
+        if (ctx.cancelled)() {
+            return Err(FreezeError::Cancelled);
+        }
+        let record = source.open_record(id, &read(record_path(digest), MAX_RECORD_BYTES)?)?;
         for input in record.inputs() {
             if checked.insert(input.digest) {
                 let points = read(input_path(&input.digest), MAX_POINTS_BYTES)?;
                 check_input(input, &points).map_err(|error| FreezeError::Points { id: id.clone(), error })?;
             }
         }
-        let internal = |_| FreezeError::Release(ReleaseError::Internal);
-        store.insert(record).map_err(internal)?;
     }
-    Ok(store)
+    Ok(selected)
 }
 
 #[fid_command(
     id = "rdl.freeze_release",
     major = 1,
     title = "Freeze release",
-    description = "A person makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. Whoever freezes answers for the data: the program compares its calculations with it from then on. Agents may request it.",
+    description = "A person makes a named release from reviewed reference data. Every record and point file is checked against its digest. The release never changes afterwards and its name cannot be used again. Whoever freezes answers for the data: a release of the program can then be tested against it. It does not change what this program tests itself with.",
     side_effect = W3,
     mcp_projection = RequestOnly,
     determinism = D0,
@@ -306,14 +351,22 @@ pub fn freeze_release(ctx: &mut FreezeCtx<'_>, params: FreezeParams) -> Result<F
     if !ctx.human {
         return Err(FreezeError::PrincipalNotHuman);
     }
-    let event = make_release(&ctx.inputs, &params.name)?;
+    let expected = Digest::parse(&params.source_digest).map_err(|_| FreezeError::SourceDigestInvalid)?;
+    let event = make_release(&ctx.inputs, &params.name, &expected)?;
     let count = u32::try_from(event.release.members().len()).map_err(|_| ReleaseError::SelectionTooLarge)?;
     ctx.journal.commit(&event).map_err(FreezeError::Journal)?;
-    Ok(FreezeResult { name: params.name, suite_digest: event.release.suite_digest().as_str().to_owned(), count })
+    Ok(FreezeResult {
+        name: params.name,
+        suite_digest: event.release.suite_digest().as_str().to_owned(),
+        count,
+        source: event.source.0,
+        source_digest: event.source.1.as_str().to_owned(),
+    })
 }
 
-/// Makes the release `name` of the selected data sets, after every check, and stores nothing.
-pub fn make_release(inputs: &FreezeInputs<'_>, name: &str) -> Result<FreezeEvent, FreezeError> {
+/// Makes the release `name` of the selected data sets, after every check, and stores nothing. The
+/// directory has to be the one with the suite digest `expected`, which is what was reviewed.
+pub fn make_release(inputs: &FreezeInputs<'_>, name: &str, expected: &Digest) -> Result<FreezeEvent, FreezeError> {
     if !release_name_ok(name) {
         return Err(ReleaseError::InvalidName.into());
     }
@@ -328,16 +381,21 @@ pub fn make_release(inputs: &FreezeInputs<'_>, name: &str) -> Result<FreezeEvent
         .files
         .read(RELEASE_FILE, MAX_RELEASE_BYTES)
         .map_err(|detail| FreezeError::FileUnreadable { path: RELEASE_FILE.to_owned(), detail })?;
-    let source = RdlRelease::from_json(&bytes)?;
-    let store = open_selected(inputs, &source, &ids)?;
-    let release = RdlRelease::freeze(name, ids.iter().map(String::as_str), &store)?;
+    let source = RdlRelease::from_json(&bytes).map_err(FreezeError::SourceInvalid)?;
+    if source.suite_digest() != expected {
+        return Err(FreezeError::SourceDiffers { found: *source.suite_digest() });
+    }
+    if ids.is_empty() {
+        return Err(ReleaseError::SelectionEmpty.into());
+    }
+    let release = RdlRelease::new(name, open_selected(inputs, &source, &ids)?)?;
     Ok(FreezeEvent { release, source: (source.name().to_owned(), *source.suite_digest()) })
 }
 
 /// Exact replay: the same files and the releases there were before give the recorded event.
 pub fn replay(recorded: &FreezeEvent, inputs: &FreezeInputs<'_>) -> fid_replay::ReplayOutcome {
     use fid_replay::ReplayOutcome::{Divergent, Identical, NotReplayable};
-    match make_release(inputs, recorded.release.name()) {
+    match make_release(inputs, recorded.release.name(), &recorded.source.1) {
         Ok(event) if event == *recorded => Identical,
         Ok(_) => Divergent,
         Err(_) => NotReplayable,
@@ -388,12 +446,18 @@ pub struct ShowReleaseParams {
 pub struct ShowReleaseResult {
     pub release: RdlRelease,
     pub standing: Standing,
+    /// For a frozen release, name and digest of the directory it was selected from.
+    pub source: Option<(String, Digest)>,
 }
 
 impl ShowReleaseResult {
-    /// `{release, standing}`.
+    /// `{release, source, standing}`; the source is `null` unless the release is frozen.
     pub fn to_value(&self) -> CValue {
-        obj([("release", self.release.to_value()), ("standing", CValue::Str(self.standing.as_str().to_owned()))])
+        obj([
+            ("release", self.release.to_value()),
+            ("source", self.source.as_ref().map_or(CValue::Null, source_value)),
+            ("standing", CValue::Str(self.standing.as_str().to_owned())),
+        ])
     }
 }
 
@@ -401,7 +465,7 @@ impl FidSchema for ShowReleaseResult {
     fn schema() -> CValue {
         let text = |t: &str| CValue::Str(t.to_owned());
         obj([
-            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether a person froze it in this project (frozen), it came with the program or the host (supplied), or nobody has approved it (candidate).")),
+            ("description", text("The release file (rdl-release/v1: the ID and digest of each data set, the name and the suite digest) as release, and as standing whether a person froze it in this project (frozen), it came with the program or the host (supplied), or nobody has approved it (candidate). For a frozen one, source has the name and digest of the directory it was selected from.")),
             ("type", text("object")),
         ])
     }
@@ -427,13 +491,17 @@ impl FidSchema for ShowReleaseResult {
 )]
 pub fn show_release(ctx: &ShowReleaseCtx<'_>, params: ShowReleaseParams) -> Result<ShowReleaseResult, FreezeError> {
     if let Some(event) = ctx.frozen.get(&params.name) {
-        return Ok(ShowReleaseResult { release: event.release.clone(), standing: Standing::Frozen });
+        return Ok(ShowReleaseResult {
+            release: event.release.clone(),
+            standing: Standing::Frozen,
+            source: Some(event.source.clone()),
+        });
     }
     match &ctx.supplied {
         Some(release) if release.name() == params.name => {
             let candidate = is_candidate_name(&params.name);
             let standing = if candidate { Standing::Candidate } else { Standing::Supplied };
-            Ok(ShowReleaseResult { release: release.clone(), standing })
+            Ok(ShowReleaseResult { release: release.clone(), standing, source: None })
         }
         _ => Err(FreezeError::ReleaseNotFound { name: params.name }),
     }

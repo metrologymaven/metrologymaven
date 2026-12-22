@@ -59,6 +59,8 @@ impl FreezeJournal for Journal {
 
 /// Every answer comes with the events that were committed.
 struct World {
+    /// The digest of the directory that was reviewed.
+    source: String,
     human: bool,
     files: Dir,
     frozen: FrozenReleases,
@@ -68,11 +70,21 @@ struct World {
 
 fn world() -> World {
     World {
+        source: suite_digest(),
         human: true,
         files: Dir::default(),
         frozen: FrozenReleases::default(),
         supplied: Vec::new(),
         journal: Journal::default(),
+    }
+}
+
+fn params(name: &str, source_digest: &str) -> FreezeParams {
+    FreezeParams {
+        name: name.into(),
+        from: "root:in/r".into(),
+        source_digest: source_digest.into(),
+        select: "root:in/s.txt".into(),
     }
 }
 
@@ -94,7 +106,7 @@ impl World {
     fn freeze(&mut self, name: &str, selection: &[u8]) -> Result<(String, u32), FreezeError> {
         let mut journal = std::mem::take(&mut self.journal);
         let mut ctx = FreezeCtx { human: self.human, inputs: self.inputs(selection), journal: &mut journal };
-        let params = FreezeParams { name: name.into(), from: "root:in/r".into(), select: "root:in/s.txt".into() };
+        let params = params(name, &self.source);
         let done = freeze_release(&mut ctx, params);
         self.journal = journal;
         done.map(|r| (r.suite_digest, r.count))
@@ -179,7 +191,10 @@ fn ac3_what_cannot_be_frozen_is_named() {
     let covered = file.replace(&format!(r#","suite_digest":"{suite}""#), "");
     file = file.replace(suite, sha(covered.as_bytes()).as_str());
     let mut w = world();
-    w.files.0.insert(RELEASE_FILE.into(), Some(file.into_bytes()));
+    // It is not the directory that was reviewed.
+    w.files.0.insert(RELEASE_FILE.into(), Some(file.clone().into_bytes()));
+    assert_eq!(w.refused(NAME, &selection()).code(), "source_differs");
+    w.source = sha(covered.as_bytes()).as_str().to_owned();
     w.files.0.insert(record_path(&new), Some(open.into_bytes()));
     let e = w.refused(NAME, &selection());
     assert_eq!((e.code(), e.to_string().contains(LINE)), ("cross_check_open", true), "{e}");
@@ -213,6 +228,40 @@ fn every_selected_file_is_checked() {
     assert_eq!(w.refused(NAME, &selection()).code(), "file_unreadable");
 }
 
+/// The digest of what was reviewed is needed, and a fault of the directory is not blamed on the name.
+#[test]
+fn the_directory_is_the_reviewed_one() {
+    let mut w = world();
+    w.source = format!("sha256:{}", "0".repeat(64));
+    let e = w.refused("rdl-release-1.0.0", &selection());
+    assert_eq!(e.code(), "source_differs");
+    assert!(e.to_string().contains(&suite_digest()), "{e}");
+    w.source = "0".repeat(71);
+    assert_eq!(w.refused("rdl-release-1.0.0", &selection()).code(), "source_digest_invalid");
+    let mut w = world();
+    let text = String::from_utf8(read("freeze/release/release.json")).unwrap().replace(NAME, "reviewed-data");
+    w.files.0.insert(RELEASE_FILE.into(), Some(text.into_bytes()));
+    let e = w.refused("rdl-release-1.0.0", &selection());
+    assert_eq!((e.code(), e.to_string().contains("release.json")), ("source_invalid", true), "{e}");
+}
+
+/// More than one entry of the journal can hold is refused before any record is read.
+#[test]
+fn a_release_that_is_too_large() {
+    let digest = suite_digest();
+    let id = |i: usize| format!("rdl:G/fit.line.ls/{}/{:04}", format!("{:064}", i / 10_000), i % 10_000);
+    let ids: Vec<String> = (0..60_000).map(id).collect();
+    let members: Vec<String> = ids.iter().map(|id| format!(r#"{{"digest":"{digest}","id":"{id}"}}"#)).collect();
+    let body = format!(r#""members":[{}],"name":"{NAME}","schema":"rdl-release/v1""#, members.join(","));
+    let suite = Digest::from_bytes(fid_canon::digest_bytes(format!("{{{body}}}").as_bytes()).0);
+    let mut w = world();
+    w.source = suite.as_str().to_owned();
+    w.files.0.insert(RELEASE_FILE.into(), Some(format!(r#"{{{body},"suite_digest":"{suite}"}}"#).into_bytes()));
+    assert_eq!(w.refused("rdl-release-1.0.0", ids.join("\n").as_bytes()), FreezeError::TooLarge);
+    // With fewer the records are looked for, and there are none.
+    assert_eq!(w.refused("rdl-release-1.0.0", ids[..40_000].join("\n").as_bytes()).code(), "file_unreadable");
+}
+
 /// AC-4, the part of the command: whoever is no person gets nothing done.
 #[test]
 fn ac4_only_a_person_freezes() {
@@ -239,7 +288,7 @@ fn a_stopped_command_and_a_journal_that_is_down_store_nothing() {
     let w = world();
     let mut journal = Journal::default();
     let inputs = FreezeInputs { cancelled: &stop, ..w.inputs(&selection()) };
-    let params = FreezeParams { name: NAME.into(), from: String::new(), select: String::new() };
+    let params = params(NAME, &suite_digest());
     let mut ctx = FreezeCtx { human: true, inputs, journal: &mut journal };
     assert_eq!(freeze_release(&mut ctx, params), Err(FreezeError::Cancelled));
     assert!(journal.events.is_empty());
@@ -290,6 +339,7 @@ fn show_says_what_stands_behind_a_release() {
     };
     let shown = show(&w.frozen, None, NAME).unwrap();
     assert_eq!(shown.standing, Standing::Frozen);
+    assert_eq!(shown.source.as_ref().unwrap().0, NAME);
     assert_eq!(shown.release.canonical_bytes().unwrap(), read("freeze/release/release.json"));
     let none = FrozenReleases::default();
     assert_eq!(show(&none, Some(&shown.release), NAME).unwrap().standing, Standing::Supplied);

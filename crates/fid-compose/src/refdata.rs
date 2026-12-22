@@ -149,6 +149,12 @@ fn datasets(inputs: &Inputs) -> Result<RdlStore, BusError> {
     Ok(store)
 }
 
+/// The refusal with the parameter or the file that it is about.
+fn about(what: &str, e: BusError) -> BusError {
+    let detail = format!("{what}: {}", e.detail().as_untrusted_str());
+    BusError::from_wire(e.code().as_str(), e.reason(), &detail).unwrap_or(e)
+}
+
 fn handle_only(value: &str) -> Result<(), BusError> {
     if is_handle(value) {
         return Ok(());
@@ -289,8 +295,8 @@ impl Directory<'_> {
 impl ReleaseFiles for Directory<'_> {
     fn read(&self, path: &str, limit: usize) -> Result<Vec<u8>, String> {
         self.file(path, limit).map_err(|e| {
-            let text = e.to_string();
-            *self.refused.borrow_mut() = Some(e);
+            let text = e.detail().as_untrusted_str().to_owned();
+            *self.refused.borrow_mut() = Some(about(path, e));
             text
         })
     }
@@ -309,9 +315,11 @@ fn freeze_error(e: &FreezeError) -> BusError {
             ReleaseError::Internal => failed(e),
             _ => artifact(e),
         },
-        FreezeError::ReleaseExists { .. } => differs(e),
+        FreezeError::ReleaseExists { .. } | FreezeError::SourceDiffers { .. } => differs(e),
+        FreezeError::SourceDigestInvalid => invalid(e),
+        FreezeError::TooLarge => BusError::Validation(ValidationReason::InputLimit, Detail::new(&e.to_string())),
         FreezeError::ReleaseNotFound { .. } => unknown(e),
-        FreezeError::Points { .. } | FreezeError::FileUnreadable { .. } => artifact(e),
+        FreezeError::SourceInvalid(_) | FreezeError::Points { .. } | FreezeError::FileUnreadable { .. } => artifact(e),
         FreezeError::Cancelled | FreezeError::Journal(_) | FreezeError::BadEvent(_) => failed(e),
     }
 }
@@ -360,6 +368,7 @@ impl Releases {
         let params = FreezeParams {
             name: Self::text(p, "name")?,
             from: Self::text(p, "from")?,
+            source_digest: Self::text(p, "source_digest")?,
             select: Self::text(p, "select")?,
         };
         let handle = params.from.clone();
@@ -375,7 +384,8 @@ impl Releases {
         let mut journal = PendingFreeze::default();
         let inputs = FreezeInputs {
             files: &files,
-            selection: selection("select", &params.select, &self.def, ctx, &self.roots)?,
+            selection: selection("select", &params.select, &self.def, ctx, &self.roots)
+                .map_err(|e| about("select", e))?,
             frozen: &frozen(view)?,
             supplied: std::iter::once(BUILTIN_RELEASE.to_owned())
                 .chain(supplied.iter().map(|(n, _)| n.clone()))
@@ -397,6 +407,8 @@ impl Releases {
         let result = [
             ("count".to_owned(), CValue::Num(f64::from(done.count))),
             ("name".to_owned(), CValue::Str(done.name)),
+            ("source".to_owned(), CValue::Str(done.source)),
+            ("source_digest".to_owned(), CValue::Str(done.source_digest)),
             ("suite_digest".to_owned(), CValue::Str(done.suite_digest)),
         ];
         Ok((events.collect::<Result<_, BusError>>()?, CValue::Obj(result.into())))

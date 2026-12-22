@@ -47,9 +47,13 @@ fn it_is_complete_and_can_be_frozen() {
         supplied: Vec::new(),
         cancelled: &|| false,
     };
-    let would_be = make_release(&inputs, "rdl-release-0.1.0").unwrap();
+    let would_be = make_release(&inputs, "rdl-release-0.1.0", release.suite_digest()).unwrap();
     assert_eq!(would_be.release.members_digest(), release.members_digest());
-    assert_eq!(make_release(&inputs, NAME).unwrap_err().code(), "candidate_name");
+    assert_eq!(make_release(&inputs, NAME, release.suite_digest()).unwrap_err().code(), "candidate_name");
+    // The sheet has the digest to give and those that come out.
+    let sheet = std::fs::read_to_string(candidate().join("REVIEW.md")).unwrap();
+    assert!(sheet.contains(&format!("--source-digest {}", release.suite_digest().as_str())));
+    assert!(sheet.contains(would_be.release.suite_digest().as_str()));
     // Nothing else is in the directory, such as a release somebody has frozen.
     let mut names: Vec<_> =
         std::fs::read_dir(candidate()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
@@ -57,7 +61,7 @@ fn it_is_complete_and_can_be_frozen() {
     assert_eq!(names, ["DATASETS.md", "REVIEW.md", "oracle.json", "release", "selection.txt"]);
 }
 
-/// The numbers in `REVIEW.md`.
+/// The numbers of `REVIEW.md` on the fits: 60 and 4, 5e-13 m and 5e-12 rad.
 #[test]
 fn the_kernel_of_this_program_against_it() {
     let files: Arc<dyn ReleaseFiles + Send + Sync> = Arc::new(Files(candidate().join("release")));
@@ -93,4 +97,16 @@ fn the_kernel_of_this_program_against_it() {
     };
     assert_eq!(refused, [id("circle3", 10), id("circle3", 5), id("sphere", 10), id("sphere", 5)]);
     assert_eq!(counts, [60.0, 4.0, 0.0].map(CValue::Num));
+    let mut most = [0.0_f64; 2];
+    for case in cases {
+        let CValue::Obj(case) = case else { panic!() };
+        let CValue::Arr(outputs) = &case["outputs"] else { panic!() };
+        for output in outputs {
+            let bits = text_at(output, &["abs_d_plus_ud_hex"]).unwrap();
+            let total = f64::from_bits(u64::from_str_radix(&bits[2..], 16).unwrap());
+            let angle = ["dir", "normal", "half_angle"].contains(&text_at(output, &["name"]).unwrap().as_str());
+            most[usize::from(angle)] = most[usize::from(angle)].max(total);
+        }
+    }
+    assert!(most[0] < 5e-13 && most[1] < 5e-12, "{most:?}");
 }
