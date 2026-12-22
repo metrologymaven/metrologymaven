@@ -102,3 +102,14 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     defs.extend(ooc_cmds::command_defs()?);
     Ok(defs)
 }
+
+/// A limit in the coordinates of a frame, moved up by the rounding that a scale brings with it (a few
+/// units in the last place), so that what lies on the limit in metres of the part is not lost. Without
+/// a scale it is the limit itself.
+pub(crate) fn wider(limit: f64, metres_per_unit: f64) -> f64 {
+    if metres_per_unit == 1.0 {
+        limit
+    } else {
+        limit + limit.abs() * 4.0 * f64::EPSILON
+    }
+}

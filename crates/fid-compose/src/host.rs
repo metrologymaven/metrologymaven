@@ -364,10 +364,10 @@ impl InProcessHost {
         let machine = machine_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let (Some(user), Some(machine)) = (user, machine) {
             let files = SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?.with_policy(&policy);
-            // With a setting that names no file there is no catalog, rather than another one.
-            if let Ok((path, _)) = fid_catalog::configured_catalog_path(&files.sources()) {
-                session.composition.set_catalog_path(path);
-            }
+            // With a setting that names no file the commands of the catalog refuse; it is not kept
+            // somewhere else.
+            let place = fid_catalog::configured_catalog_path(&files.sources());
+            session.composition.set_catalog_path(place.map(|(path, _)| path).map_err(|e| e.to_string()));
             session = session.with_settings_files(files)?;
         }
         session.policy = policy;
@@ -496,7 +496,7 @@ impl InProcessHost {
     /// The embedding host supplies its trusted per-user settings directory.
     /// There is no command parameter that can override this location.
     pub fn with_catalog_settings(mut self, directory: PathBuf) -> Self {
-        self.composition.set_catalog_path(directory.with_extension("sqlite"));
+        self.composition.set_catalog_path(Ok(directory.with_extension("sqlite")));
         self.catalog_settings = Some(directory);
         self
     }

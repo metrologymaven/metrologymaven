@@ -218,6 +218,14 @@ fn the_catalog_is_where_the_setting_says() {
     pc.done(None, &[&set[..], &[&format!("\"{}\"", own.display())]].concat());
     pc.done(None, &["stats", "query-results"]);
     assert!(own.is_file() && !pc.base.join("home/.local/share/fiducial").exists());
+    // A place that is none is refused, and one that got into the file otherwise is not passed over.
+    assert_eq!(pc.refused(None, &[&set[..], &["\"cat.sqlite\""]].concat()).0, ErrorCode::ValidationError);
+    let file = pc.base.join("home/.config/fiducial/settings.json");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, kept.replace(own.to_str().unwrap(), "cat.sqlite")).unwrap();
+    let (_, why) = pc.refused(None, &["stats", "query-results"]);
+    assert!(why.contains("stats.catalog_path must be an absolute path"), "{why}");
+    std::fs::write(&file, kept).unwrap();
     let policy = format!("[stats]\ncatalog_path = '{}'\n", shared.display());
     std::fs::write(pc.base.join("etc/fiducial/policy.toml"), policy).unwrap();
     pc.done(None, &["stats", "query-results"]);

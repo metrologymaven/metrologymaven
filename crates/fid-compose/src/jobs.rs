@@ -265,7 +265,13 @@ impl CommitHook for CancelHook {
 impl StagedFold for StagedCancel<'_> {
     fn precommit(&mut self, _: &CommitRecord<'_>, events: &[Event]) -> Result<(), BusError> {
         for e in events.iter().filter(|e| e.type_id().as_str() == CANCEL_JOB) {
-            self.jobs.push(JobParams::from_value(e.body())?.job);
+            let job = JobParams::from_value(e.body())?.job;
+            // It may have ended since the handler looked: then there is nothing to journal.
+            if self.pool.jobs()?.status(job).is_ok_and(|now| now.state.is_terminal()) {
+                let d = Detail::new("the job ended just now; there is nothing to cancel any more");
+                return Err(BusError::Precondition(PreconditionReason::False, d));
+            }
+            self.jobs.push(job);
         }
         Ok(())
     }

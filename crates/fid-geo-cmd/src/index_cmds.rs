@@ -649,8 +649,9 @@ pub fn query_radius(
     let mut truncated = false;
 
     for q in query_pts {
-        let hits =
-            pt_tree.radius(pts, q, params.radius.metres / metres).map_err(|e| GeoCmdError::Index(e.to_string()))?;
+        let hits = pt_tree
+            .radius(pts, q, crate::wider(params.radius.metres / metres, metres))
+            .map_err(|e| GeoCmdError::Index(e.to_string()))?;
         let remaining = MAX_RESULT_ENTRIES.saturating_sub(total);
         if hits.len() > remaining {
             let take: Vec<QueryHit> = hits
@@ -688,8 +689,11 @@ pub fn query_box(
     let pts = element_points(entry)?;
     let pt_tree = get_or_build_point_tree(entry, cache)?;
     let metres = tree.metres_per_unit(entry.facts.frame)?;
-    let aabb =
-        Aabb::new(params.min.map(|c| c / metres), params.max.map(|c| c / metres)).map_err(GeoCmdError::Geometry)?;
+    let aabb = Aabb::new(
+        params.min.map(|c| -crate::wider(-c / metres, metres)),
+        params.max.map(|c| crate::wider(c / metres, metres)),
+    )
+    .map_err(GeoCmdError::Geometry)?;
     let indices = pt_tree.in_box(pts, &aabb).map_err(|e| GeoCmdError::Index(e.to_string()))?;
 
     let truncated = indices.len() > MAX_RESULT_ENTRIES;

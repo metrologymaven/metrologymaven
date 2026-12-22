@@ -195,9 +195,11 @@ pub struct ListedValue {
     /// Stored values of this key that are not used because they are not valid; absent if none.
     #[fid(min_items = 1, max_items = 3)]
     pub ignored: Option<Vec<IgnoredValue>>,
-    /// `true` when the settings file does not hold what the last journaled change says: somebody
-    /// changed the file, or a change was cut off. The file is what counts. Absent otherwise.
-    pub journal_differs: Option<bool>,
+    /// `differs` when the settings file does not hold what the last journaled change says: somebody
+    /// changed the file, or a change was cut off. `unreadable` when nobody can tell. The file is
+    /// what counts. Absent otherwise.
+    #[fid(max_length = 16)]
+    pub journal: Option<String>,
 }
 
 /// Parameters of `settings.set_value@1` and `settings.set_admin_value@1`.
@@ -260,8 +262,8 @@ impl ListedValue {
             let row = |r: &IgnoredValue| obj(vec![("reason", text(&r.reason)), ("scope", text(r.scope.as_str()))]);
             pairs.push(("ignored", CValue::Arr(rows.iter().map(row).collect())));
         }
-        if let Some(differs) = self.journal_differs {
-            pairs.push(("journal_differs", CValue::Bool(differs)));
+        if let Some(journal) = &self.journal {
+            pairs.push(("journal", text(journal)));
         }
         obj(pairs)
     }
@@ -788,7 +790,7 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
             allowed_scopes: decl.scopes().collect(),
             admin: decl.admin(),
             ignored: (!ignored.is_empty()).then_some(ignored),
-            journal_differs: None,
+            journal: None,
         });
     }
     Ok(rows)

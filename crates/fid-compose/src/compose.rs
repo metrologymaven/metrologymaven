@@ -412,7 +412,7 @@ impl Composition {
         self.free.jobs.one_command = true;
     }
 
-    pub(crate) fn set_catalog_path(&mut self, path: std::path::PathBuf) {
+    pub(crate) fn set_catalog_path(&mut self, path: Result<std::path::PathBuf, String>) {
         self.free.catalog_path = Some(path);
     }
 

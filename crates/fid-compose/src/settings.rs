@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason};
+use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, ValidationReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, SettingKey, StateView,
     ValidParams,
@@ -32,8 +32,8 @@ use fid_journal::{Field, Journal};
 use fid_registry::Surface;
 use fid_store::privacy::{
     self, NoopTelemetry, PrivacyCtx, SetTelemetryConsentParams, ShowPrivacyParams, TelemetryController,
-    TelemetryDescription, REASON_UNCONFIRMED, REASON_WITHDRAWN, SET_TELEMETRY_CONSENT, SHOW_PRIVACY,
-    TELEMETRY_CONSENT_KEY,
+    TelemetryDescription, REASON_NOT_JOURNALED, REASON_UNCONFIRMED, REASON_WITHDRAWN, SET_TELEMETRY_CONSENT,
+    SHOW_PRIVACY, TELEMETRY_CONSENT_KEY,
 };
 use fid_store::settings::{
     self, encode_record, list_to_value, list_values, plan_change, ActivityLog, Caller, ChangeEntry, FileStore,
@@ -299,15 +299,26 @@ impl Command {
                 let params = ShowPrivacyParams::from_value(params).map_err(refusal)?;
                 let mut shown = privacy::show_privacy(&ctx, params).map_err(refusal)?;
                 if shown.consent {
-                    // Off, when in doubt: a withdrawal may have been cut off before the file.
+                    // Only a person gives consent, and then there is an entry. Off, when in doubt: the
+                    // file alone could be the work of any program, or older than a withdrawal.
                     let key = (Scope::User, TELEMETRY_CONSENT_KEY.to_string());
-                    let off =
-                        |v: &CValue| matches!(v, CValue::Obj(o) if o.get("consent") == Some(&CValue::Bool(false)));
-                    let doubt = match files.journaled() {
+                    let field = |v: &CValue, k: &str| match v {
+                        CValue::Obj(o) => o.get(k).cloned(),
+                        _ => None,
+                    };
+                    let doubt = match files.journaled().map(|mut last| last.remove(&key).flatten()) {
                         Err(_) => Some(REASON_UNCONFIRMED),
-                        Ok(last) => {
-                            last.get(&key).is_some_and(|v| v.as_ref().is_none_or(off)).then_some(REASON_WITHDRAWN)
+                        Ok(said) if said.is_some() && said == files.user.stored(TELEMETRY_CONSENT_KEY) => None,
+                        Ok(Some(said)) if field(&said, "consent") == Some(CValue::Bool(false)) => {
+                            let text = |k| match field(&said, k) {
+                                Some(CValue::Str(s)) => Some(s),
+                                _ => None,
+                            };
+                            shown.changed_at = text("changed_at");
+                            shown.changed_by_kind = text("changed_by_kind");
+                            Some(REASON_WITHDRAWN)
                         }
+                        Ok(_) => Some(REASON_NOT_JOURNALED),
                     };
                     shown.consent = doubt.is_none();
                     shown.reason = doubt.map(str::to_string);
@@ -337,15 +348,18 @@ impl Command {
                 let params = ListValuesParams::from_value(params).map_err(refusal)?;
                 let mut rows = list_values(&ctx, params).map_err(refusal)?;
                 // Without its journal a setting is still the one in the file.
-                let last = files.journaled().unwrap_or_default();
+                let last = files.journaled();
                 for row in &mut rows {
                     let differs = |scope: Scope, file: &FileStore| {
-                        let said = last.get(&(scope, row.key.clone()));
+                        let said = last.as_ref().ok().and_then(|l| l.get(&(scope, row.key.clone())));
                         said.is_some_and(|v| *v != file.stored(&row.key))
                     };
-                    if differs(Scope::User, &files.user) || differs(Scope::Machine, &files.machine) {
-                        row.journal_differs = Some(true);
-                    }
+                    let kept = matches!(row.source_scope, Source::User | Source::Machine);
+                    row.journal = if differs(Scope::User, &files.user) || differs(Scope::Machine, &files.machine) {
+                        Some("differs".to_string())
+                    } else {
+                        (kept && last.is_err()).then(|| "unreadable".to_string())
+                    };
                 }
                 if sees_no_paths(who) {
                     rows.iter_mut().for_each(without_paths);
@@ -354,6 +368,11 @@ impl Command {
             }
             plan_change(&ctx, command, params).map_err(refusal)?
         };
+        // What the schema of the setting cannot say; the catalog would refuse it at the next start.
+        if let (fid_catalog::CATALOG_PATH_KEY, Some(place)) = (entry.key(), entry.value()) {
+            fid_catalog::catalog_location(place, std::env::consts::OS, |k| std::env::var_os(k))
+                .map_err(|e| BusError::Validation(ValidationReason::Schema, Detail::new(&e.to_string())))?;
+        }
         if entry.scope() != Scope::Project && !self.parts.user_journal && !dry_run {
             let d = "scope_not_writable: this session has no journal for the settings of the user and the computer";
             return Err(BusError::Precondition(PreconditionReason::CapabilityMissing, Detail::new(d)));

@@ -352,6 +352,8 @@ pub struct ResolveTransformResult {
     pub matrix: [[f64; 4]; 4],
     pub matrix_hex: [[String; 4]; 4],
     pub scale: f64,
+    /// What one unit of the coordinates in `to`, and so of the last column, is on the part.
+    pub to_metres_per_unit: f64,
 }
 
 impl ResolveTransformResult {
@@ -367,7 +369,7 @@ impl ResolveTransformResult {
             ("matrix_hex", mat_hex),
             ("scale", text(&format!("{}", self.scale))),
             ("to", text(&frame_uuid(self.to).to_string())),
-            ("translation_unit", text("m")),
+            ("to_metres_per_unit", text(&format!("{}", self.to_metres_per_unit))),
         ])
     }
 }
@@ -410,7 +412,8 @@ pub fn create_frame(
     params: &CreateFrameParams,
 ) -> Result<CreateFrameResult, GeoCmdError> {
     let parent_id = resolve_frame_target(frames, &params.parent)?;
-    let (to_parent, records) = build_transform(&params.rotation, &params.translation, params.scale)?;
+    let metres = metres_per_unit(frames, parent_id)?;
+    let (to_parent, records) = build_transform(&params.rotation, &params.translation, params.scale, metres)?;
     // Validate frame name / duplicate name before drawing UUID.
     // A name that reads as an ID could stand for another frame wherever a frame is named.
     if params.name.is_empty()
@@ -494,7 +497,9 @@ pub fn set_transform(
         Some(p) => Some(resolve_frame_target(frames, p)?),
         None => None,
     };
-    let (to_parent, records) = build_transform(&params.rotation, &params.translation, params.scale)?;
+    let parent = new_parent.or_else(|| frames.get(fid).and_then(|f| f.parent)).unwrap_or(FrameId::WORLD);
+    let metres = metres_per_unit(frames, parent)?;
+    let (to_parent, records) = build_transform(&params.rotation, &params.translation, params.scale, metres)?;
 
     commit_set_transform(frames, tx, journal, principal, fid, new_parent, to_parent, records)
 }
@@ -685,7 +690,8 @@ pub fn resolve_transform(
                 matrix_hex[i][j] = format!("0x{:016x}", val.to_bits());
             }
         }
-        Ok(ResolveTransformResult { from: from_id, to: to_id, matrix, matrix_hex, scale })
+        let to_metres_per_unit = metres_per_unit(frames, to_id)?;
+        Ok(ResolveTransformResult { from: from_id, to: to_id, matrix, matrix_hex, scale, to_metres_per_unit })
     };
     let out = run();
     log.push(ActivityEntry {
@@ -699,25 +705,25 @@ pub fn resolve_transform(
     out
 }
 
-/// `q` in `unit` with six digits after the point, or those asked for. Where that would show a value as
-/// zero that is not, it has as many more as it needs, and five beyond its first if nobody said how
-/// many.
+/// `q` in `unit` with six digits after the point, and more where that would be fewer than six that
+/// count. If somebody says how many digits, only a value that would look like zero gets more.
 fn shown(q: &AuthoredQuantity, unit: Unit, digits: Option<u8>) -> Result<String, GeoCmdError> {
     let bad = |e: UnitsError| GeoCmdError::BadQuantity(e.code().to_owned());
-    let is_zero = |s: &str| !s.bytes().any(|b| (b'1'..=b'9').contains(&b));
-    let first = digits.unwrap_or(6);
-    let text = q.display(unit, first).map_err(bad)?;
-    if q.si() == 0.0 || !is_zero(&text) {
-        return Ok(text);
-    }
+    // The digits from the first that is not zero on.
+    let counting = |s: &str| s.bytes().filter(u8::is_ascii_digit).skip_while(|b| *b == b'0').count();
+    let (first, wanted) = digits.map_or((6, 6), |d| (d, 1));
     for d in first..=MAX_DISPLAY_DIGITS {
-        let text = q.display(unit, d).map_err(bad)?;
-        if !is_zero(&text) {
-            if digits.is_some() {
-                return Ok(text);
+        let mut text = q.display(unit, d).map_err(bad)?;
+        if q.si() == 0.0 {
+            return Ok(text);
+        }
+        if counting(&text) >= wanted || (d == MAX_DISPLAY_DIGITS && counting(&text) > 0) {
+            for _ in first..d {
+                if digits.is_none() && text.ends_with('0') {
+                    text.pop();
+                }
             }
-            let text = q.display(unit, d.saturating_add(5).min(MAX_DISPLAY_DIGITS)).map_err(bad)?;
-            return Ok(text.trim_end_matches('0').to_owned());
+            return Ok(text);
         }
     }
     Err(GeoCmdError::BadQuantity(format!("the value is too small to be shown in {unit}")))
@@ -1115,7 +1121,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let resolve_result = obj([
         ("type", text("object")),
         ("additionalProperties", CValue::Bool(false)),
-        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to", "translation_unit"])),
+        ("required", strs(&["from", "matrix", "matrix_hex", "scale", "to", "to_metres_per_unit"])),
         (
             "properties",
             obj([
@@ -1125,8 +1131,11 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
                 ("scale", scale_schema()),
                 ("to", uuid_schema()),
                 (
-                    "translation_unit",
-                    obj([("type", text("string")), ("description", text("Unit of the last column of the matrix."))]),
+                    "to_metres_per_unit",
+                    obj([
+                        ("type", text("string")),
+                        ("description", text("Metres of the part for one unit of the last column of the matrix.")),
+                    ]),
                 ),
             ]),
         ),
@@ -1305,16 +1314,25 @@ fn resolve_frame_target(frames: &FrameTree, target: &str) -> Result<FrameId, Geo
     Err(GeoCmdError::UnknownFrame(kept(target)))
 }
 
+/// How many metres of the part one unit of the coordinates in `frame` is: the scales of it and of
+/// every frame above it.
+pub(crate) fn metres_per_unit(frames: &FrameTree, frame: FrameId) -> Result<f64, GeoCmdError> {
+    frames.resolve(frame, FrameId::WORLD).map(|t| t.scale()).map_err(map_frame_err)
+}
+
+/// The transform to a parent in whose coordinates one unit is `metres`. The translation is a length
+/// of the part, as every length that somebody types.
 fn build_transform(
     rot: &RotationParam,
     translation: &[AuthoredLengthSpec; 3],
     scale: Option<f64>,
+    metres: f64,
 ) -> Result<(Transform, [ConversionRecord; 3]), GeoCmdError> {
     let r = rot.to_matrix()?;
     let q0 = translation[0].to_authored()?;
     let q1 = translation[1].to_authored()?;
     let q2 = translation[2].to_authored()?;
-    let t = [q0.si(), q1.si(), q2.si()];
+    let t = [q0.si() / metres, q1.si() / metres, q2.si() / metres];
     let rigid = Rigid::new(r, t).map_err(map_xform_err)?;
     let xform = match scale {
         None => Transform::Rigid(rigid),

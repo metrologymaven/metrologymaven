@@ -117,7 +117,7 @@ struct Adapter {
     namespace: Uuid,
     entries: Arc<dyn fid_inbox::EntrySource>,
     roots: Arc<fid_bus::policy::fs::Roots>,
-    catalog_path: Option<std::path::PathBuf>,
+    catalog_path: Option<Result<std::path::PathBuf, String>>,
     execute: Execute,
 }
 impl Handler for Adapter {

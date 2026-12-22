@@ -49,6 +49,8 @@ pub const REASON_DESCRIPTION_CHANGED: &str = "description_changed";
 pub const REASON_MANAGED: &str = "managed";
 /// Reason reported when the file says yes and the last journaled change says no.
 pub const REASON_WITHDRAWN: &str = "withdrawn_in_journal";
+/// Reason reported when the file says yes and no entry of the journal is that consent.
+pub const REASON_NOT_JOURNALED: &str = "not_in_journal";
 /// Reason reported when the file says yes and the journal that would confirm it cannot be read.
 pub const REASON_UNCONFIRMED: &str = "journal_unreadable";
 /// `format` of `telemetry-description.json`.

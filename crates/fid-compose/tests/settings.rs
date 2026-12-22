@@ -286,14 +286,14 @@ fn a_file_that_the_journal_does_not_agree_with_is_named() {
         let Some(CValue::Arr(rows)) = send(&mut t, "settings.list_values@1", obj(&[])).result else { panic!() };
         let row = rows.into_iter().find(|r| text_at(r, &["key"]).as_deref() == Some("report.grid_pitch"));
         let row = fields(row);
-        (row["value"].clone(), row.get("journal_differs").cloned())
+        (row["value"].clone(), row.get("journal").cloned())
     };
     set(50.0);
     assert_eq!(row(), (CValue::Num(50.0), None));
     let before = std::fs::read(&file).unwrap();
     set(75.0);
     std::fs::write(&file, before).unwrap();
-    assert_eq!(row(), (CValue::Num(50.0), Some(CValue::Bool(true))));
+    assert_eq!(row(), (CValue::Num(50.0), Some(s("differs"))));
     set(75.0);
     assert_eq!(row(), (CValue::Num(75.0), None));
 
@@ -307,7 +307,15 @@ fn a_file_that_the_journal_does_not_agree_with_is_named() {
     assert_eq!(shown()["consent"], CValue::Bool(true));
     let given = std::fs::read(&file).unwrap();
     assert_eq!(consent(false).outcome, Outcome::Committed);
-    std::fs::write(&file, given).unwrap();
+    std::fs::write(&file, &given).unwrap();
     let state = shown();
     assert_eq!((&state["consent"], &state["reason"]), (&CValue::Bool(false), &s("withdrawn_in_journal")));
+    // The same file without an entry of a person is no consent, and a damaged journal is named.
+    let journal = base.join("user/journal");
+    std::fs::rename(&journal, base.join("user/away")).unwrap();
+    assert_eq!(shown()["reason"], s("not_in_journal"));
+    std::fs::rename(base.join("user/away"), &journal).unwrap();
+    std::fs::write(journal.join("project.db"), b"no database").unwrap();
+    assert_eq!((&shown()["consent"], &shown()["reason"]), (&CValue::Bool(false), &s("journal_unreadable")));
+    assert_eq!(row(), (CValue::Num(75.0), Some(s("unreadable"))));
 }

@@ -368,6 +368,8 @@ fn units_of_two_kinds_are_not_converted() {
     assert_eq!(shown(&mut t, "1", "in", "mm"), three("25.400000", "mm", "m"));
     assert_eq!(shown(&mut t, "0.1", "um", "m"), three("0.0000001", "m", "m"));
     assert_eq!(shown(&mut t, "0.1234", "um", "m"), three("0.0000001234", "m", "m"));
+    assert_eq!(shown(&mut t, "1.49", "um", "m"), three("0.00000149", "m", "m"));
+    assert_eq!(shown(&mut t, "1", "in", "m"), three("0.025400", "m", "m"));
     assert_eq!(shown(&mut t, "0", "um", "m"), three("0.000000", "m", "m"));
     assert_eq!(shown(&mut t, "180", "deg", "rad").2, "rad");
     // Too small for any number of digits there is.
@@ -421,5 +423,57 @@ fn lengths_in_a_scaled_frame_are_those_of_the_part() {
         let boxed = [("element", s(&placed)), ("max", at(0.0061)), ("min", at(0.0039))];
         let hits = first(first(get(&ok(&mut t, "geo.query_box", &boxed), "results"))[0].clone());
         assert_eq!(hits.len(), 3, "{frame}");
+    }
+}
+
+/// What is typed for the place of a frame is a length of the part too, and a point on the edge of a box
+/// is in it, whatever the scale.
+#[test]
+fn places_and_edges_in_a_scaled_frame() {
+    let base = fresh("scale-place");
+    let mut t = open(&base, OpenMode::Write);
+    let made = |t: &mut Track, name: &str, parent: &str, scale: &str, x: &str| {
+        let made = [("name", s(name)), ("parent", s(parent)), ("scale", s(scale)), ("translation", at(x, "mm"))];
+        id(&ok(t, "geo.create_frame", &made), "id")
+    };
+    made(&mut t, "moved", "world", "0.001", "10");
+    let child = made(&mut t, "child", "moved", "1", "10");
+    made(&mut t, "inch", "world", "25.4", "0");
+    let resolve = |t: &mut Track, from: &str, to: &str| {
+        let CValue::Obj(o) = ok(t, "geo.resolve_transform", &[("from", s(from)), ("to", s(to))]) else { panic!() };
+        let (CValue::Arr(rows), CValue::Str(metres)) = (&o["matrix"], &o["to_metres_per_unit"]) else { panic!() };
+        let CValue::Arr(row) = &rows[0] else { panic!() };
+        let CValue::Str(x) = &row[3] else { panic!() };
+        x.parse::<f64>().unwrap() * metres.parse::<f64>().unwrap()
+    };
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-12, "{a} instead of {b}");
+    near(resolve(&mut t, "child", "world"), 0.02);
+    near(resolve(&mut t, "world", "moved"), -0.01);
+    ok(&mut t, "geo.set_transform", &[("frame", s(&child)), ("translation", at("5", "mm"))]);
+    near(resolve(&mut t, "child", "world"), 0.015);
+
+    let points: Vec<[f64; 3]> =
+        (0..100u32).map(|i| [f64::from(i) * 0.0007, f64::from(i * i % 13) * 0.0003, 0.0011]).collect();
+    let v = |p: &[f64; 3]| CValue::Arr(p.map(CValue::Num).to_vec());
+    let given = [("name", s("P")), ("points", CValue::Arr(points.iter().map(v).collect()))];
+    let element = id(&ok(&mut t, "geo.create_point_set", &given), "element");
+    let count = |t: &mut Track, element: &str, min: CValue, max: CValue| {
+        let CValue::Obj(o) = ok(t, "geo.query_box", &[("element", s(element)), ("max", max), ("min", min)]) else {
+            panic!()
+        };
+        let CValue::Arr(rows) = &o["results"] else { panic!() };
+        let CValue::Arr(hits) = &rows[0] else { panic!() };
+        hits.len()
+    };
+    for frame in ["inch", "moved", "child"] {
+        let placed = id(&ok(&mut t, "geo.apply_transform", &[("element", s(&element)), ("to", s(frame))]), "id");
+        let CValue::Obj(o) = ok(&mut t, "geo.describe_element", &[("element", s(&placed))]) else { panic!() };
+        let CValue::Obj(aabb) = &o["aabb"] else { panic!() };
+        assert_eq!(count(&mut t, &placed, aabb["min"].clone(), aabb["max"].clone()), 100, "{frame}");
+        if frame == "inch" {
+            for p in &points {
+                assert_eq!(count(&mut t, &placed, v(p), v(p)), 1, "{p:?}");
+            }
+        }
     }
 }

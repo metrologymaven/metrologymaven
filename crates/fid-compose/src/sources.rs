@@ -90,7 +90,7 @@ impl fmt::Debug for ProjectParts {
 pub struct FreeParts {
     pub displays: crate::views::interactive::Displays,
     pub inspection: Arc<crate::inspection::Inputs>,
-    pub(crate) catalog_path: Option<std::path::PathBuf>,
+    pub(crate) catalog_path: Option<Result<std::path::PathBuf, String>>,
     /// Set only by project composition, never from command parameters.
     pub project_root: Option<Arc<std::path::PathBuf>>,
     /// Initial viewport state provided by the host.

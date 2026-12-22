@@ -245,10 +245,7 @@ impl ElementTree for Overlay<'_> {
 
     /// Through every frame up to the world.
     fn metres_per_unit(&self, frame: FrameRef) -> Result<f64, GeoCmdError> {
-        let to_world = self.frames.resolve(FrameId::from_bytes(frame.to_bytes()), FrameId::WORLD);
-        to_world
-            .map(|t| t.scale())
-            .map_err(|_| GeoCmdError::UnknownFrame(Uuid::from_bytes(frame.to_bytes()).to_string()))
+        frame_cmds::metres_per_unit(self.frames, FrameId::from_bytes(frame.to_bytes()))
     }
 
     fn insert(&mut self, id: Uuid, entry: TreeEntry) -> Result<(), GeoCmdError> {

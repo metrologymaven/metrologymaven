@@ -385,6 +385,11 @@ pub fn resolve_selection(
     params: &ResolveSelectionParams,
 ) -> Result<SelectionResult, GeoCmdError> {
     let target_elem = lookup_geometry(tx.tree, params.target)?;
+    // The camera is in the coordinates of the element's frame. Where one unit of them is no metre it
+    // would look at another place than the one somebody means.
+    if tx.tree.metres_per_unit(target_elem.frame())? != 1.0 {
+        return Err(GeoCmdError::BadParams("a pick or a lasso needs an element in a frame without a scale"));
+    }
     let domain = params.domain.unwrap_or_else(|| default_domain(target_elem));
     let target_dig = elem_digest(target_elem);
     let mut inputs = vec![(params.target, target_dig.to_digest())];
@@ -522,7 +527,7 @@ pub fn grow_or_shrink_selection(
                 return Err(GeoCmdError::BadQuantity(format!("unit {} is not a length", kept(&len.unit))));
             }
             (
-                GrowSpec::Radius(q.si() / metres),
+                GrowSpec::Radius(crate::wider(q.si() / metres, metres)),
                 obj([("radius", obj([("text", text(&len.text)), ("unit", text(&len.unit))]))]),
             )
         }

@@ -71,10 +71,13 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
     // settings before use, even after a crash during a registration change.
     let mut scratch = None;
     let target = if preview { &mut scratch } else { &mut *guard };
+    if let Some(Err(why)) = &a.catalog_path {
+        return Err(bad(why));
+    }
     if target.is_none() {
         *target = Some(
             match &a.catalog_path {
-                Some(path) if !preview => Catalog::open(path, fid_catalog::Mode::ReadWrite),
+                Some(Ok(path)) if !preview => Catalog::open(path, fid_catalog::Mode::ReadWrite),
                 _ => Catalog::scratch(),
             }
             .map_err(invalid)?,
