@@ -51,6 +51,7 @@ The user-facing `import.cad_pmi@1` command. Given a STEP source it imports geome
 - **REQ-IO.CAD.PMI.CMD-008** Where a dimension has the doubt `differs_from_model` (`IO.CAD.PMI.DIM`, REQ-014), the report shall warn with the value of the dimension and that of the model, and the command shall create no characteristic from it before a person has confirmed it.
 - **REQ-IO.CAD.PMI.CMD-009** If one dimension or tolerance is linked to several callouts, or a callout is linked to nothing, then the report shall say so with the names of the callouts, since what they show may not be in the file as data.
 - **REQ-IO.CAD.PMI.CMD-010** Before datum references are made, the command shall ask once for the whole file whether the datums are taken from the measured surfaces or from the CAD model, name the first as usual, and take neither without an answer.
+- **REQ-IO.CAD.PMI.CMD-011** The report shall list what is in `unused` of the dimensions before everything else, and shall say each doubt, question and reason as a sentence with the values it means.
 
 ## Acceptance criteria
 
