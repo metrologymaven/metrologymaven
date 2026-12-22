@@ -130,6 +130,18 @@ One promise about speed has never been measured on the computer that it is made 
 listing all 100,000 elements of a large project in under 500 ms (CORE.PRJ.TREE.QUERY, REQ-003). Somebody with
 such a computer has to run it once before the first beta. If it is slower, the promise or the program changes.
 
+## After the release exists
+
+### 14. The first film
+
+The present film 1 is a preview: the program has changed since, so its record cannot be replayed with the same
+result. When the release has its tag:
+
+1. Record film 1 again with the programs of this release (about 13 minutes on a four-core machine) and replay its
+   record on the release. The result has to be IDENTICAL.
+2. A person who is not the author watches the film and checks captions and transcript.
+3. After that nothing in the package of the film may change, and it goes online only with your yes.
+
 ## What each kind of release needs
 
 | | Nightly for testers | Beta | Stable | LTS |
@@ -146,6 +158,7 @@ such a computer has to run it once before the first beta. If it is slower, the p
 | 11 Reference data | no | only for uncertainty | only for uncertainty | only for uncertainty |
 | 12 Real computers | no | yes | yes | yes |
 | 13 Speed | no | yes | yes | yes |
+| 14 The film | no | only to publish it | only to publish it | only to publish it |
 
 The release gate asks for more than this list, for example a security scan and a validation report. Those are
 work for the project and not for the owner; see [the runbook](../../release/RUNBOOK.md).
