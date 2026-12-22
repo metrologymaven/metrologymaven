@@ -430,6 +430,41 @@ fn half_a_cone_of_a_micrometre() {
     assert!(refused * 20 < asked, "{refused} of {asked} refused");
 }
 
+/// Plates of 5 to 200 nm, about the width of the trim band: past the far edge of a side face is
+/// outside too, which was taken for the side of the candidate. No answer may be wrong; a refusal
+/// is one.
+#[test]
+fn plates_of_some_nanometres() {
+    let mut rng = Rng::new("dist-narrow");
+    let (mut wrong, mut refused, mut asked) = (Vec::new(), 0, 0);
+    for w in [5e-6, 2e-5, 5e-5, 1e-4, 2e-4] {
+        let shape = Shape::Box(5.0, 3.0, w);
+        for at in [IDENTITY, SKEW].into_iter().chain(turns(10)) {
+            let body = shape.body(at).unwrap().body;
+            let t = BodyTarget::new(&body, FrameRef::from_bytes([7; 16])).unwrap();
+            for i in 0..40 {
+                let off = [1e-6, 1e-5, 1e-4, 1.0][i % 4];
+                let z = w * rng.within(-0.5, 1.5);
+                let along = rng.within(0.1, 2.9);
+                let l = [[5.0 + rng.within(-off, off), along, z], [along, rng.within(-off, off), z]][i / 4 % 2];
+                let want = shape.sdf(l);
+                asked += 1;
+                let Ok(Projection::Hit(h)) = t.project(metres(at.point(l)), &ProjectionOptions::default()) else {
+                    refused += 1;
+                    continue;
+                };
+                let other = if want < 0.0 { SignStatus::Outside } else { SignStatus::Inside };
+                let d = h.distance * 1e3 - want.abs();
+                if d.abs() > TOL_MM || h.sign == HitSign::Cad(other) && want.abs() > TOL_MM {
+                    wrong.push(format!("{w} {at:?} at {l:?}: off by {d:e} mm, {:?}, exact {want}", h.sign));
+                }
+            }
+        }
+    }
+    println!("{asked} asked, {refused} refused");
+    assert!(wrong.is_empty(), "{} of {asked}, first {}", wrong.len(), wrong[0]);
+}
+
 /// The same where the rounds are B-splines that end at their edges: beyond those there is no
 /// surface to classify.
 #[test]

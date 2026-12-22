@@ -935,7 +935,8 @@ impl<'a> FaceProjector<'a> {
     /// boundary point `c` of `x` is found on the exact edges and corners. Without one, within
     /// [`SIDE_FLOOR_M`] of it, or beyond the reach of the band, which then met a slit or a pole,
     /// the candidate is kept. In the last resort, the parameters `uv_c + s (uv - uv_c)`, periodic
-    /// differences are reduced to half a period.
+    /// differences are reduced to half a period, and the side counts only when `uv_c - s (uv - uv_c)`
+    /// lies on the other: on a face narrower than the band both may lie past it.
     fn band_side(&self, uv: [f64; 2], x: [f64; 3], tol: f64) -> Result<bool, FaceError> {
         let Some((d, near)) = self.nearest_boundary(x)? else { return Ok(true) };
         if d <= SIDE_FLOOR_M || d > 2.0 * fmax(tol, DEFAULT_TOL_M) {
@@ -969,12 +970,15 @@ impl<'a> FaceProjector<'a> {
         });
         for k in REACH {
             let sc = (k * tol) / d;
-            let y = [uc[0] + sc * w[0], uc[1] + sc * w[1]];
-            match classify_uv(&self.trim, y[0], y[1], tol) {
-                Ok(TrimClass::Inside) => return Ok(true),
-                Ok(TrimClass::Outside) => return Ok(false),
-                Ok(TrimClass::OnBoundary) | Err(TrimError::OutsideDomain { .. }) => {}
-                Err(e) => return Err(e.into()),
+            let at = |s: f64| classify_uv(&self.trim, uc[0] + s * w[0], uc[1] + s * w[1], tol);
+            // Across a face narrower than this both sides are outside: that says nothing.
+            match (at(sc), at(0.0 - sc)) {
+                (Ok(TrimClass::Inside), Ok(TrimClass::Outside) | Err(TrimError::OutsideDomain { .. })) => {
+                    return Ok(true)
+                }
+                (Ok(TrimClass::Outside), Ok(TrimClass::Inside)) => return Ok(false),
+                (Ok(_) | Err(TrimError::OutsideDomain { .. }), Ok(_) | Err(TrimError::OutsideDomain { .. })) => {}
+                (Err(e), _) | (_, Err(e)) => return Err(e.into()),
             }
         }
         Err(FaceError::Side)
