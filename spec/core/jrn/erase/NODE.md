@@ -4,7 +4,8 @@ title: Erase a private source file and keep the journal verifiable
 level: 3
 parent: CORE.JRN
 kind: feature
-status: leaf
+status: decision
+decision: D-076
 phase: P0
 size: M
 owners: []
