@@ -408,7 +408,7 @@ fn check(field: Field, p: &Profile, snap: &EnvSnapshot) -> Check {
             Some(c) => Check::Short(Value::Count(p.cores), Value::Count(c.physical_cores)),
             None => Check::Unknown,
         },
-        Field::RamGib => check_gib(p.ram_gib, snap.ram.known().and_then(|r| gib(Some(r.total_gib)))),
+        Field::RamGib => check_ram(p.ram_gib, snap.ram.known().and_then(|r| gib(Some(r.total_gib)))),
         Field::GpuClass => check_gpu_class(p.gpu_class, snap.gpu.known().map_or(GpuClassFound::Unknown, gpu_class)),
         Field::VramGib => check_gib(p.vram_gib, snap.gpu.known().and_then(|g| gib(g.vram_gib))),
         Field::StorageFreeGib => {
@@ -430,6 +430,16 @@ fn check(field: Field, p: &Profile, snap: &EnvSnapshot) -> Check {
 /// A finite, non-negative GiB value, or `None`.
 fn gib(v: Option<f64>) -> Option<f64> {
     v.filter(|g| g.is_finite() && *g >= 0.0)
+}
+
+/// RAM, with a tolerance of one sixteenth (REQ-PLAT.DOCTOR.LOOKUP-007): firmware and graphics keep
+/// part of it, so a computer sold with 16 GB reports about 15.7 GiB.
+fn check_ram(required: u32, found: Option<f64>) -> Check {
+    match found {
+        // Exact for every `u32`: the least that is enough is a multiple of 1/16.
+        Some(g) if g >= f64::from(required) * 0.9375 => Check::Meets,
+        other => check_gib(required, other),
+    }
 }
 
 fn check_gib(required: u32, found: Option<f64>) -> Check {
