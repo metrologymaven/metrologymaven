@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:metrology-maven:doctor-report:1",
-  "title": "Metrology Maven doctor report, schema_version 1 (PLAT.DOCTOR.REPORT)",
+  "title": "Metrology Maven doctor report, schema_version 1 and 2 (PLAT.DOCTOR.REPORT)",
   "$comment": "Written by fixtures/plat/doctor/report/make_report.py; do not edit by hand.",
   "type": "object",
   "additionalProperties": false,
@@ -32,7 +32,10 @@
       "type": "boolean"
     },
     "schema_version": {
-      "const": 1
+      "enum": [
+        1,
+        2
+      ]
     },
     "snapshot": {
       "$ref": "#/$defs/snapshot"
@@ -45,8 +48,31 @@
       "not": {
         "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u061c\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u2064\\u2066-\\u2069\\ufeff]"
       }
+    },
+    "install": {
+      "$ref": "#/$defs/install"
     }
   },
+  "oneOf": [
+    {
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "install": false
+      }
+    },
+    {
+      "properties": {
+        "schema_version": {
+          "const": 2
+        }
+      },
+      "required": [
+        "install"
+      ]
+    }
+  ],
   "$defs": {
     "assessment": {
       "type": "object",
@@ -96,9 +122,9 @@
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "status",
+                "detail",
                 "reason",
-                "detail"
+                "status"
               ],
               "properties": {
                 "status": {
@@ -245,6 +271,107 @@
             },
             "exit_code": {
               "const": 0
+            }
+          }
+        }
+      ]
+    },
+    "install": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "counts",
+            "extra",
+            "missing",
+            "modified",
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "known"
+            },
+            "counts": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "extra",
+                "missing",
+                "modified"
+              ],
+              "properties": {
+                "extra": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "missing": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                },
+                "modified": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 4294967295
+                }
+              }
+            },
+            "extra": {
+              "type": "array",
+              "maxItems": 200,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "missing": {
+              "type": "array",
+              "maxItems": 200,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            },
+            "modified": {
+              "type": "array",
+              "maxItems": 200,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "detail",
+            "reason",
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "unknown"
+            },
+            "reason": {
+              "enum": [
+                "no_manifest",
+                "bad_manifest",
+                "unreadable"
+              ]
+            },
+            "detail": {
+              "type": "string",
+              "maxLength": 200
             }
           }
         }

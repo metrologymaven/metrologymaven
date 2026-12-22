@@ -8,7 +8,13 @@
       "type": "object",
       "additionalProperties": false,
       "required": [],
-      "properties": {}
+      "properties": {
+        "check_install": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also compare every installed file with the list the release shipped."
+        }
+      }
     },
     "result_schema": {
       "type": "object",
@@ -39,6 +45,10 @@
         },
         "tool_version": {
           "type": "string"
+        },
+        "install": {
+          "type": "object",
+          "description": "The install check, when it was asked for."
         }
       }
     },
@@ -120,6 +130,10 @@
             },
             "tool_version": {
               "type": "string"
+            },
+            "install": {
+              "type": "object",
+              "description": "The install check, when it was asked for."
             }
           }
         },

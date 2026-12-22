@@ -1,13 +1,14 @@
 //! Bounded, fail-closed parsing of a doctor report (REQ-PLAT.DOCTOR.REPORT-005).
 //!
 //! Order: size cap ([`MAX_REPORT_BYTES`]), JSON syntax (duplicate keys refused), root object,
-//! `schema_version` (an integer other than 1 is [`ReportError::UnsupportedSchema`], so a
+//! `schema_version` (an integer other than 1 and 2 is [`ReportError::UnsupportedSchema`], so a
 //! report of a later schema is told apart from a broken one), then every key of the schema.
 //! Beyond what the JSON Schema can say, the parser also refuses an assessment whose verdicts,
 //! reasons, outcome and exit code do not fit together, profiles out of name order, and
 //! shortfalls or unknowns out of field order.
 
-use super::{valid_profile_name, valid_tool_version, DoctorReport, ReportError, MAX_PROFILES, MAX_REPORT_BYTES};
+use super::{valid_profile_name, valid_tool_version, DoctorReport, InstallSection, InstallUnknown, ReportError};
+use super::{MAX_LISTED, MAX_PROFILES, MAX_REPORT_BYTES};
 use crate::lookup::{self, Assessment, Field, Outcome, ProfileVerdict, Shortfall, Value, Verdict, VerdictReason};
 use crate::probe::{EnvSnapshot, Probed, UnknownReason, MAX_DETAIL_CHARS};
 use fid_canon::CValue;
@@ -82,14 +83,23 @@ pub(super) fn parse(bytes: &[u8]) -> Result<DoctorReport, ReportError> {
     match root.get("schema_version") {
         None => return Err(invalid("/schema_version", "missing")),
         Some(CValue::Num(n)) if n.is_finite() && n.fract() == 0.0 => {
-            if *n != f64::from(super::SCHEMA_VERSION) {
+            if ![super::SCHEMA_VERSION, super::SCHEMA_VERSION_INSTALL].iter().any(|v| *n == f64::from(*v)) {
                 let found = fid_canon::format_number(*n).unwrap_or_else(|_| "?".to_string());
                 return Err(ReportError::UnsupportedSchema { found });
             }
         }
         Some(_) => return Err(invalid("/schema_version", "must be an integer")),
     }
-    exact_keys(root, &super::REPORT_KEYS, "")?;
+    let schema_version = u32_of(field(root, "schema_version", "")?, "/schema_version")?;
+    let mut keys = super::REPORT_KEYS.to_vec();
+    if schema_version == super::SCHEMA_VERSION_INSTALL {
+        keys.push("install");
+    }
+    exact_keys(root, &keys, "")?;
+    let install = match root.get("install") {
+        Some(v) => Some(parse_install(v, "/install")?),
+        None => None,
+    };
 
     let tool_version = string(field(root, "tool_version", "")?, "/tool_version")?;
     if !valid_tool_version(tool_version) {
@@ -106,12 +116,13 @@ pub(super) fn parse(bytes: &[u8]) -> Result<DoctorReport, ReportError> {
     let assessment = parse_assessment(field(root, "assessment", "")?, "/assessment")?;
 
     Ok(DoctorReport {
-        schema_version: super::SCHEMA_VERSION,
+        schema_version,
         tool_version: tool_version.to_string(),
         phase,
         redacted,
         snapshot,
         assessment,
+        install,
     })
 }
 
@@ -208,6 +219,58 @@ fn parse_tier(v: &CValue, ptr: &str) -> Result<Probed<EffectiveTier>, ReportErro
             Ok(Probed::Unknown { reason, detail: detail.to_string() })
         }
         _ => Err(invalid(&status_ptr, "must be known or unknown")),
+    }
+}
+
+fn parse_install(v: &CValue, ptr: &str) -> Result<InstallSection, ReportError> {
+    let m = as_obj(v, ptr)?;
+    let sp = format!("{ptr}/status");
+    match string(field(m, "status", ptr)?, &sp)? {
+        "known" => {
+            exact_keys(m, &["counts", "extra", "missing", "modified", "status"], ptr)?;
+            let cp = format!("{ptr}/counts");
+            let counts = as_obj(field(m, "counts", ptr)?, &cp)?;
+            exact_keys(counts, &["extra", "missing", "modified"], &cp)?;
+            let list = |key: &str| -> Result<(u32, Vec<String>), ReportError> {
+                let lp = format!("{ptr}/{key}");
+                let mut out: Vec<String> = Vec::new();
+                for (i, item) in array(field(m, key, ptr)?, &lp)?.iter().enumerate() {
+                    let ip = format!("{lp}/{i}");
+                    let path = string(item, &ip)?;
+                    if path.is_empty() || path.chars().count() > super::install::MAX_PATH_CHARS {
+                        return Err(invalid(&ip, "must be 1 to 1024 characters"));
+                    }
+                    if out.last().is_some_and(|p| p.as_str() >= path) {
+                        return Err(invalid(&ip, "not in order"));
+                    }
+                    out.push(path.to_string());
+                }
+                let np = format!("{cp}/{key}");
+                let count = u32_of(field(counts, key, &cp)?, &np)?;
+                if out.len() > MAX_LISTED {
+                    return Err(invalid(&lp, format!("more than {MAX_LISTED} paths")));
+                }
+                // Redaction can make two listed names one, so a list may be shorter than its count.
+                if (count as usize) < out.len() || (count > 0 && out.is_empty()) {
+                    return Err(invalid(&np, "does not fit the list"));
+                }
+                Ok((count, out))
+            };
+            Ok(InstallSection::Known { extra: list("extra")?, missing: list("missing")?, modified: list("modified")? })
+        }
+        "unknown" => {
+            exact_keys(m, &["detail", "reason", "status"], ptr)?;
+            let rp = format!("{ptr}/reason");
+            let reason = InstallUnknown::from_name(string(field(m, "reason", ptr)?, &rp)?)
+                .ok_or_else(|| invalid(&rp, "unknown reason"))?;
+            let dp = format!("{ptr}/detail");
+            let detail = string(field(m, "detail", ptr)?, &dp)?;
+            if detail.chars().count() > MAX_DETAIL_CHARS {
+                return Err(invalid(&dp, format!("exceeds {MAX_DETAIL_CHARS} characters")));
+            }
+            Ok(InstallSection::Unknown { reason, detail: detail.to_string() })
+        }
+        _ => Err(invalid(&sp, "must be known or unknown")),
     }
 }
 

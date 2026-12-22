@@ -8,9 +8,10 @@
 //! `fid-registry-build` (`doctor.json`), below this crate.
 //!
 //! Decision D-080: `fid doctor` prints the report itself, not a result envelope, and exits with
-//! the outcome of the assessment ([`Assessment::exit_code`]); 64 is a usage error or a report that
+//! the outcome of the check ([`DoctorReport::exit_code`]); 64 is a usage error or a report that
 //! cannot be read, 70 an internal error. Both commands write no file and make no network request.
 
+use crate::install_check;
 use crate::lookup::{assess_installed, Assessment};
 use crate::probe::{probe_all, Env, EnvSnapshot, RealEnv};
 use crate::report::{DoctorReport, Identity, IdentityPlatform, Redactor, ReportError, MAX_REPORT_BYTES};
@@ -37,7 +38,7 @@ const HELP: &str = "\
 fid doctor: checks whether this computer can run Metrology Maven
 
 USAGE:
-    fid doctor [run-check] [--json] [--include-identifying]
+    fid doctor [run-check] [--check-install] [--json] [--include-identifying]
     fid doctor show-report <file | -> [--json]
 
     run-check      look at the operating system, processor, memory, storage, display and graphics,
@@ -45,6 +46,7 @@ USAGE:
     show-report    print a report that somebody else saved with --json
 
 OPTIONS:
+    --check-install          also compare every installed file with the list the release shipped
     --json                   print the report as one JSON document
     --include-identifying    keep the user name, computer name and folders in the report
     --help                   print this help
@@ -52,7 +54,8 @@ OPTIONS:
 EXIT CODES (run-check):
     0  meets the recommended profile      3  platform not supported
     1  meets the minimum profile          4  could not be determined
-    2  below the minimum profile          64 usage error    70 internal error
+    2  below the minimum profile          5  installed files are missing or changed
+    64 usage error                        70 internal error
 
 Nothing is written and nothing is sent anywhere.
 ";
@@ -134,18 +137,31 @@ pub fn identity() -> Result<Identity, ReportError> {
     Identity::from_lookup(platform, env, crate::report::os_host_names)
 }
 
+/// What [`run_check`] is asked to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Leave the report unredacted (command line only).
+    pub include_identifying: bool,
+    /// Compare the installed files with the install manifest, after the probes and outside their
+    /// deadline.
+    pub check_install: bool,
+}
+
 /// `doctor.run_check@1`: probes `env`, assesses it for `install` and returns the report, redacted
 /// unless `include_identifying` is set. `identity` is asked for only when it redacts.
 pub fn run_check<E: Env>(
     env: E,
     install: &Install,
-    include_identifying: bool,
+    options: Options,
     identity: impl FnOnce() -> Result<Identity, ReportError>,
 ) -> Result<DoctorReport, ReportError> {
     let snapshot = probe_all(env, PROBE_DEADLINE);
     let assessment = install.assess(&snapshot);
-    let report = DoctorReport::new(&install.version, PHASE, snapshot, assessment)?;
-    if include_identifying {
+    let mut report = DoctorReport::new(&install.version, PHASE, snapshot, assessment)?;
+    if options.check_install {
+        report = report.with_install(install_check::check(&install.root));
+    }
+    if options.include_identifying {
         return Ok(report);
     }
     report.redact(&Redactor::new(&identity()?, &install.root.to_string_lossy())?)
@@ -185,11 +201,12 @@ pub fn cli_with<E: Env>(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> u8 {
-    let (mut json, mut identifying, mut names) = (false, false, Vec::new());
+    let (mut json, mut options, mut names) = (false, Options::default(), Vec::new());
     for a in args.iter().skip(1) {
         match a.as_str() {
             "--json" => json = true,
-            "--include-identifying" => identifying = true,
+            "--include-identifying" => options.include_identifying = true,
+            "--check-install" => options.check_install = true,
             "--help" | "-h" => return print(stdout, HELP.as_bytes(), 0),
             s if s.starts_with('-') && s != "-" => return usage(stderr, &format!("unknown option {s:?}")),
             s => names.push(s),
@@ -197,8 +214,8 @@ pub fn cli_with<E: Env>(
     }
     let internal = |e: ReportError| (e.to_string(), EXIT_INTERNAL);
     let (report, checked) = match names.as_slice() {
-        [] | ["run-check"] => (run_check(env, install, identifying, identity).map_err(internal), true),
-        ["show-report", source] if !identifying => {
+        [] | ["run-check"] => (run_check(env, install, options, identity).map_err(internal), true),
+        ["show-report", source] if options == Options::default() => {
             let read = read_report(source, stdin).and_then(|b| show_report(&b).map_err(|e| e.to_string()));
             (read.map_err(|e| (e, EXIT_USAGE)), false)
         }
@@ -208,7 +225,7 @@ pub fn cli_with<E: Env>(
     let text = |r: &DoctorReport| if json { r.to_json() } else { r.to_text().map(String::into_bytes) };
     match report.and_then(|r| text(&r).map(|t| (r, t)).map_err(internal)) {
         Ok((r, text)) => {
-            let outcome = u8::try_from(r.assessment.exit_code()).unwrap_or(EXIT_INTERNAL);
+            let outcome = u8::try_from(r.exit_code()).unwrap_or(EXIT_INTERNAL);
             print(stdout, &text, if checked { outcome } else { 0 })
         }
         Err((why, code)) => {

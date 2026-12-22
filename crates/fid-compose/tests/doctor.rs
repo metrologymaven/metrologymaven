@@ -11,9 +11,9 @@ use fid_bus_api::PortKind;
 use fid_canon::{parse, to_canonical_bytes};
 use fid_cli::{resolve_args, ResolveOutcome};
 use fid_compose::{unwired_list, workspace_defs, workspace_tree, Composition, InProcessHost, HANDLER_SOURCES};
-use fid_doctor::cmd::{run_check, Install};
+use fid_doctor::cmd::{run_check, Install, Options};
 use fid_doctor::probe::FakeEnv;
-use fid_doctor::report::{DoctorReport, Identity};
+use fid_doctor::report::{DoctorReport, Identity, InstallSection, InstallUnknown};
 use fid_surface::{ErrorCode, Outcome};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -37,12 +37,12 @@ fn install(name: &str, matrix: &Path, profiles: &Path) -> PathBuf {
 }
 
 /// The check of the recorded Windows 11 computer.
-fn recorded() -> Result<DoctorReport, fid_doctor::report::ReportError> {
+fn recorded(options: Options) -> Result<DoctorReport, fid_doctor::report::ReportError> {
     let root = install("doctor-recorded", &plat("matrix/valid.toml"), &plat("hw/profiles-valid.toml"));
     let version = DoctorReport::parse(&read("doctor/report-win11.json")).unwrap().tool_version;
     let env = FakeEnv::from_file(&plat("doctor/env-win11-discrete.json")).unwrap();
     let text = |s: &str| s.to_string();
-    run_check(env, &Install { root, version }, false, || {
+    run_check(env, &Install { root, version }, options, || {
         Ok(Identity {
             user: text("nobody-7f3a"),
             hosts: vec![text("host-7f3a")],
@@ -70,6 +70,29 @@ fn ac1_the_bus_returns_the_golden_report() {
         assert_eq!(env.journal_entry_hash, None);
         assert_eq!(to_canonical_bytes(&env.result.unwrap()).unwrap(), read("doctor/report-win11.json"));
     }
+}
+
+/// PLAT.DOCTOR.HOSTCHK.INSTALL AC-5: an agent may ask for the install check, and sees relative
+/// paths only.
+#[test]
+fn an_agent_may_check_the_install() {
+    let ask = |params: &str| {
+        let transport = host(plain_host(), PortKind::Mcp, Roots::default()).into_transport();
+        send(&mut tracker(transport), "doctor.run_check@1", parse(params.as_bytes()).unwrap())
+    };
+    let report = |params: &str| {
+        let env = ask(params);
+        assert_eq!(env.outcome, Outcome::Computed, "{env:?}");
+        DoctorReport::parse(&to_canonical_bytes(&env.result.unwrap()).unwrap()).unwrap()
+    };
+    assert_eq!(report("{}").install, None);
+    // The test program is no install, so the section says that there is no manifest.
+    let section = report(r#"{"check_install":true}"#).install.unwrap();
+    let expected = InstallUnknown::NoManifest;
+    assert!(
+        matches!(&section, InstallSection::Unknown { reason, detail } if *reason == expected && !detail.contains('/'))
+    );
+    assert_eq!(ask(r#"{"include_identifying":true}"#).outcome, Outcome::Failed);
 }
 
 /// `doctor.show_report@1` through the bus: the text view of the document, or a refusal.

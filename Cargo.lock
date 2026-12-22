@@ -1564,6 +1564,7 @@ dependencies = [
  "fid-canon",
  "fid-gpu-policy",
  "fid-gpu-select",
+ "fid-install",
  "fid-platform-core",
  "sysinfo 0.36.1",
 ]

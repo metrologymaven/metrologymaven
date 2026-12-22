@@ -9,6 +9,8 @@
 //!   and bounded parsing (spec node `PLAT.DOCTOR.REPORT`).
 //! - [`cmd`]: the two commands `doctor.run_check@1` and `doctor.show_report@1` and the
 //!   `fid doctor` command line (spec node `PLAT.DOCTOR.CMD`).
+//! - [`install_check`]: `--check-install`, the comparison of the installed files with the install
+//!   manifest (spec node `PLAT.DOCTOR.HOSTCHK.INSTALL`).
 //!
 //! Constraints: CONSTITUTION §8 (no `unsafe`, no panics, bounded inputs), C7 (offline, zero
 //! network requests, no user name / host name / serial numbers / MAC addresses).
@@ -16,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cmd;
+pub mod install_check;
 pub mod lookup;
 pub mod probe;
 pub mod report;
