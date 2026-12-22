@@ -49,13 +49,69 @@ def sha(path: Path) -> str:
 
 
 def front(text: str) -> tuple[dict, str]:
+    """The fields of the manifest and its text. One spelling of a field only, so that what is read
+    here, what the package digest leaves out and what `fid-outreach` reads are the same."""
     _, head, body = text.split("---\n", 2)
     fields = {}
     for line in head.splitlines():
-        if line.strip() and not line.startswith("#"):
-            key, _, value = line.partition(":")
-            fields[key.strip()] = value.strip()
+        if not line.strip() or line.startswith("#"):
+            continue
+        key, colon, value = line.partition(":")
+        if not colon or not re.fullmatch(r"[a-z][a-z0-9_]*", key) or key in fields:
+            raise ValueError(f"not a manifest field: {line!r}")
+        fields[key] = value.strip()
     return fields, body
+
+
+class Number(str):
+    """A JSON number as it is written. Journals are canonical, so nothing need be formatted again."""
+
+
+def canonical(v) -> str:
+    """RFC 8785 of a value read by `read_canonical`."""
+    if isinstance(v, Number):
+        return str(v)
+    if isinstance(v, dict):
+        keys = sorted(v, key=lambda k: k.encode("utf-16-be"))
+        return "{" + ",".join(f"{json.dumps(k, ensure_ascii=False)}:{canonical(v[k])}" for k in keys) + "}"
+    if isinstance(v, list):
+        return "[" + ",".join(map(canonical, v)) + "]"
+    return json.dumps(v, ensure_ascii=False)
+
+
+def read_canonical(line: str) -> dict:
+    out = json.loads(line, parse_int=Number, parse_float=Number)
+    if canonical(out) != line:
+        raise ValueError("a journal line is not canonical JSON")
+    return out
+
+
+def digest(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def journal_faults(entries: list[dict]) -> list[str]:
+    """Recomputes the chain: every header against its hash, every link, and every value of a payload
+    against the salted commitment in the header. `fid` does the same when it opens the project."""
+    out = []
+    before = "sha256:" + "0" * 64
+    for i, x in enumerate(entries, 1):
+        header = x["header"]
+        if header["seq"] != str(i) or header["prev"] != before:
+            out.append("The journal has a gap.")
+        before = header["hash"]
+        if digest(canonical({k: v for k, v in header.items() if k != "hash"}).encode()) != before:
+            out.append(f"Entry {i} of the journal does not have the hash that it states.")
+        if "payload" not in x:
+            continue  # Too large for the exported journal; its commitments cannot be opened here.
+        payload = x["payload"]
+        names = [("identity", header["principal"]["commit"])]
+        if "command" in header:
+            names += [(k, header["command"][f"{k}_commit"]) for k in ("args", "events")]
+        for name, commit in names:
+            if digest(bytes.fromhex(payload["salts"][name]) + canonical(payload[name]).encode()) != commit:
+                out.append(f"The {name} of journal entry {i} are not the ones that its header commits to.")
+    return out
 
 
 def package_sha(root: Path) -> str:
@@ -68,7 +124,9 @@ def package_sha(root: Path) -> str:
             continue
         data = f.read_bytes()
         if name == "video.md":
-            data = re.sub(rb"(?m)^verified_release:.*\n", b"", data, count=1)
+            start, head, body = data.split(b"---\n", 2)
+            head = re.sub(rb"(?m)^verified_release:.*\n", b"", head, count=1)
+            data = b"---\n".join([start, head, body])
         out.update(f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode())
     return out.hexdigest()
 
@@ -89,15 +147,12 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
 
     journal = root / fields["journal"]
     need(sha(journal) == fields["journal_sha256"], "The journal is not the one the manifest names.")
-    entries = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
-    before = "sha256:" + "0" * 64
-    for i, x in enumerate(entries, 1):
-        need(int(x["header"]["seq"]) == i and x["header"]["prev"] == before, "The journal has a gap.")
-        before = x["header"]["hash"]
+    entries = [read_canonical(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    out += journal_faults(entries)
 
     def events(command: str) -> list[dict]:
         return [ev["body"] for x in entries if x["header"].get("command", {}).get("id") == command
-                for ev in x["payload"]["events"]]
+                for ev in x.get("payload", {}).get("events", [])]
 
     edit = tomllib.loads((root / "edit.toml").read_text(encoding="utf-8"))["op"]
     need(len(edit) == 1 and edit[0]["kind"] == "cut", "The edit list is more than one cut.")
@@ -105,18 +160,26 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
     record = root / "segments" / f"{segment}.segment.json"
     need(sha(root / "media.webm") == segment, "The video is not the recorded segment.")
     need(sha(root / "segments" / f"{segment}.webm") == segment, "The stored segment is damaged.")
-    named = [(b["segment"], b["manifest"]) for b in events("capture.attach_segment")]
-    need((f"sha256:{segment}", f"sha256:{sha(record)}") in named, "The journal does not attach this segment.")
+    pair = {"segment": f"sha256:{segment}", "manifest": f"sha256:{sha(record)}"}
+    recordings = [b["recording_id"] for b in events("capture.attach_segment")
+                  if {k: b[k] for k in pair} == pair]
+    need(len(recordings) == 1, "The journal does not attach this segment once.")
 
     track = root / "viewtrack" / "animation.json"
     shown = json.loads(track.read_text(encoding="utf-8"))
-    need(f"sha256:{sha(track)}" in [b["manifest_digest"] for b in events("capture.render_animation")],
-         "The journal does not name this frame manifest.")
+    # The very command that made this frame manifest must have made this segment, and no other one.
+    made = [b for b in events("capture.render_animation") if b["manifest_digest"] == f"sha256:{sha(track)}"]
+    need(len(made) == 1 and [made[0].get("recording_id")] == recordings
+         and [{k: s[k] for k in pair} for s in made[0]["segments"]] == [pair],
+         "The journal does not say that this frame manifest and this segment are one recording.")
     need(f"sha256:{sha(root / 'poster.png')}" in {f["image"] for f in shown["frames"]},
          "The poster is not a frame of the video.")
-    need(json.loads((root / "about.json").read_text(encoding="utf-8")) == about(track, record),
+    whole = about(track, record)
+    need(edit[0]["start_s"] == 0 and abs(edit[0]["end_s"] - whole["frame_count"] / whole["fps"]) < 1e-9,
+         "The edit list is not the whole segment.")
+    need(json.loads((root / "about.json").read_text(encoding="utf-8")) == whole,
          "about.json does not say what the frame manifest says.")
-    parts(fields, about(track, record))
+    parts(fields, whole)
     return out
 
 
@@ -172,12 +235,13 @@ def missing(root: Path, fields: dict) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError) as x:
         return [f"A file of the package is missing or cannot be read ({type(x).__name__})."]
     review = root / "caption-review.toml"
-    roster = set(ROSTER.read_text(encoding="utf-8").split()) if ROSTER.exists() else set()
+    roster = {n.casefold() for n in ROSTER.read_text(encoding="utf-8").split()} if ROSTER.exists() else set()
     if not review.exists():
         out.append("The captions and the transcript have not been reviewed by a person.")
     else:
         r = tomllib.loads(review.read_text(encoding="utf-8"))
-        if r.get("reviewer") not in roster or r.get("reviewer") == fields.get("author"):
+        reviewer = str(r.get("reviewer", "")).strip().casefold()
+        if reviewer not in roster or reviewer == fields.get("author", "").casefold():
             out.append("The caption reviewer is not on the roster, or is the author.")
         if (r.get("captions_sha256"), r.get("transcript_sha256")) != (
                 sha(root / "captions.vtt"), sha(root / "transcript.txt")):

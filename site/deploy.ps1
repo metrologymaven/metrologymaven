@@ -24,6 +24,15 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $oldFlags
     python site/build.py
     if ($LASTEXITCODE -ne 0) { throw "site build failed" }
+    # The checks of CI on every published video.
+    python -m unittest discover -s tools/tests -p "test_site_videos.py"
+    if ($LASTEXITCODE -ne 0) { throw "video tests failed: not deploying" }
+    foreach ($page in Get-ChildItem -Path "site/dist/videos/*/index.html" -ErrorAction SilentlyContinue) {
+        $package = "content/videos/$($page.Directory.Name)"
+        $author = (Select-String -Path "$package/video.md" -Pattern '^author: (.+)$').Matches[0].Groups[1].Value
+        cargo "+$channel" run --locked -q -p fid-outreach -- video-package --package $package --roster content/videos/roster.txt --author $author
+        if ($LASTEXITCODE -ne 0) { throw "$package is not complete: not deploying" }
+    }
     $env:FID_GUIDE_REQUIRE_WASM = "1"
     python -m unittest discover -s tools/tests -p "test_guide.py"
     if ($LASTEXITCODE -ne 0) { throw "Field Guide tests failed: not deploying" }

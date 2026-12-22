@@ -27,6 +27,6 @@ Each spot has the colour of the nearest measured point. The part is lit, so a co
 
 ## How the result was checked
 
-A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's, and so is every one of the 60,274 distances. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
+A separate script solves the same fit and counts the points in each band from the planted errors alone, without using the software. Its fit is within 0.001 mm of the software's. Where the software put the scan, every one of the 60,274 distances is within 0.001 mm of the exact one. The counts differ by about 15 of the 60,274 points, because the software measures to a fine triangle model of the part and a few points lie close to a band edge.
 
 This shows that the comparison finds errors we know in a clean, made-up scan. It says nothing about real scanners or real parts. The software is not ready for measurement work.
