@@ -49,6 +49,7 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 - **REQ-UNC.DEC.DEFAULT-006** When `decide.list_rule@1` is called, the system shall return the built-in catalog and the tenant's customer rules with IDs, versions, kinds and parameters.
 - **REQ-UNC.DEC.DEFAULT-007** If people do not answer for the model of an evaluated uncertainty or for what bound it to the characteristic, then the decision shall have the flag `model_not_answered_for` and shall not be releasable.
 - **REQ-UNC.DEC.DEFAULT-008** If result files of one plan give different limits for the characteristic, or one gives a limit that another does not, or a limit of one of several cannot be read, then the decision shall have the flag `limits_differ` and shall not be releasable.
+- **REQ-UNC.DEC.DEFAULT-009** While the tolerances of the plan are not compared with the limits in a result file, every decision with such limits shall say so (`limits_checked: result_files_only`).
 
 ## Acceptance criteria
 
@@ -85,7 +86,7 @@ Decides which rule applies to a characteristic and exposes the decision engine a
 ## Open questions
 
 - **A statement does not name the binding it was made under.** So people have to answer for every map the model ever had for the characteristic, also one that was replaced. When the propagation commands are built, the statement should name its binding, and only that one should count.
-- **Limits are compared among the result files of one plan only**, not with the tolerances and nominals in the plan itself, which the program does not read yet. A single file with a wrong limit is not flagged.
+- **Limits are compared among the result files of one plan only**, not with the tolerances and nominals in the plan itself, which the program does not read yet. A single file with a wrong limit is not flagged. The decision says `limits_checked: result_files_only`.
 - Current edition and reaffirmation status of ASME B89.7.3.1 (which concerns stating decision rules) needs confirmation [unverified]; it does not change the "no implicit ASME default" behaviour.
 
 ## Children
