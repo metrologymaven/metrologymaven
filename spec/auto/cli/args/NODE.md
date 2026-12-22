@@ -52,6 +52,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **REQ-AUTO.CLI.ARGS-008** When a length, an area or an angle of zero is given without a unit, the parser shall pass the decimal digits exactly as typed with the SI unit of the kind.
 - **REQ-AUTO.CLI.ARGS-009** The parser shall take the unit of a number neither from SI nor from a setting of the user.
 - **REQ-AUTO.CLI.ARGS-010** Where a parameter takes a length, an area or an angle as a text or with its unit in another parameter, the parser shall apply REQ-002, REQ-008 and REQ-009 to it as well.
+- **REQ-AUTO.CLI.ARGS-012** A length, an area or an angle in JSON that is typed as a flag shall have its unit, as a text such as `"1mm"` or beside the value, unless it is zero; where the command has no place for it, the parser shall refuse the parameter and name `--params`. In a file, for `--params` or for a parameter, such numbers are in the units of the schema.
 
 ## Acceptance criteria
 
@@ -63,6 +64,7 @@ Turns command-line tokens into the typed parameter object the bus expects, using
 - **AC-6** (error path) Given an integer parameter `count` and `--count 9007199254740993` (2^53 + 1), then exit code 2, the message names `count`, and the fake bus receives nothing.
 - **AC-7** Given a parameter of kind `dimensionless` and the text `0.50`, then the bus receives value `"0.50"` and unit `"1"`.
 - **AC-8** Given each parameter for a length, an area or an angle of every command of the program, then `0.1` alone is refused with what to type, and `0` alone is not refused for its unit; and each other parameter whose name means such a quantity is on the list of those written as a text, or on a list with the reason why it is none.
+- **AC-10** (error path) Given `--pairs` with a point at 1, then the refusal says `"1mm"` or `"1in"` and that a file has metres; with `"1mm"` the bus receives the value 1 and the unit mm; `--point 0,0,5` of a clip is refused, and `0,0,5mm` is not.
 
 ## Design
 

@@ -72,6 +72,7 @@ An importer derives an entity's ID from the project, the file, the target **stag
 | `geo.set_transform` | Moves a frame, and with it what every part has in it | No |
 | `geo.create_selection`, `geo.resolve_selection` | Name points by their numbers, or by a view on the recorded part | No; a query finds them anew |
 | `geo.query_selection` | `ids` counts the points of one part | Without `ids` |
+| `geo.reevaluate_selection` | Asks a stored query again, which may count the points of the element that it was made for | No, until the check looks into the stored query |
 | `request.*`, `settings.*`, `sign.*`, `job.*`, `device.show_devices`, `validate.show_record` | About the requests, the settings, the profile or the computer, and not a part | No |
 | `project.create_project`, `open_project`, `close_project`, `save_project_as`, `list_projects`, `list_templates` | Work on other projects or end the session | No |
 | `decide.evaluate_rule`, `decide.explain_decision`, `unc.explain_result`, `unc.show_statement` | An ID that only one stage has is found in whichever stage that is | No |
