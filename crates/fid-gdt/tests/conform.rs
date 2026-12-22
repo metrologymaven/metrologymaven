@@ -31,6 +31,7 @@ fn verdict(proof: &Proof, limits: Limits, u: f64, of_this_value: bool) -> (Verdi
     judged(proof, limits, u, of_this_value, Some(u / 2.0))
 }
 
+/// When a person has stated that all points are from one setup.
 fn judged(
     proof: &Proof,
     limits: Limits,
@@ -38,6 +39,12 @@ fn judged(
     of_this_value: bool,
     point: Option<f64>,
 ) -> (Verdict, Vec<&'static str>) {
+    let mut proof = proof.clone();
+    proof.from_one_setup();
+    raw(&proof, limits, u, of_this_value, point)
+}
+
+fn raw(proof: &Proof, limits: Limits, u: f64, of_this_value: bool, point: Option<f64>) -> (Verdict, Vec<&'static str>) {
     let limits = (limits.0.map(|x| x * MM), limits.1.map(|x| x * MM));
     let q = Question { limits, u: u * MM, of_this_value, point_error: point.map(|e| e * MM), open: &[] };
     let mut accept = |v: f64| limits.0.is_none_or(|l| v >= l - 1e-12) && limits.1.is_none_or(|h| v <= h + 1e-12);
@@ -404,6 +411,9 @@ fn a_mean_needs_the_error_of_a_point() {
     let p = conform::cylindricity(&points, AXIS, tube, 0.03 * MM, Reference::Least);
     let q =
         Question { limits: (None, Some(0.010 * MM)), u: 0.001 * MM, of_this_value: true, point_error: None, open: &[] };
+    assert!(conform::refute(&p, &q).is_none(), "nobody has stated that the points are from one setup");
+    let mut p = p;
+    p.from_one_setup();
     let advice = conform::refute(&p, &q).unwrap().advice();
     assert!(advice.contains("measure it again") && advice.contains("burr"), "{advice}");
     assert!(advice.contains("x 10.030, y 0.000, z 0.000 mm"), "{advice}");
@@ -435,4 +445,74 @@ fn the_points_are_counted() {
     let s = rings(&WHOLE, 12, |a, _| if a < 0.1 { 10.1 } else { 10.0 });
     let d = conform::diameter(&s.concat(), AXIS, tube(30.0), 0.02);
     assert_eq!(d.points_outside((Some(0.01995), Some(0.02005))), (36, 3));
+}
+
+/// A top that leans by 80 um over its length. It was measured after the
+/// part had been turned over, and then best-fitted to its nominal place: that takes the lean
+/// out, and the points look perfect. No number in them shows it, so without the statement of
+/// a person there is no decision, and neither for a good part that a best fit has made look bad.
+#[test]
+fn a_best_fit_leads_to_no_decision() {
+    let (r, size) = (rect(100.0, 50.0), [100.0, 50.0]);
+    let low = grid(size, [4, 4], 0.95, |_, _| 0.0);
+    let to = Orientation { angle: 0.0, separate: false };
+    let leaning = |by: f64| grid(size, [4, 4], 0.95, move |x, _| 30.0 + by * x / 100.0);
+    // What the fit leaves of the bad part, and what a bad fit makes of a good one.
+    for (seen, limits, looks) in [
+        (leaning(0.0), (None, Some(0.03)), Verdict::Conforms),
+        (leaning(0.08), (None, Some(0.03)), Verdict::Nonconforms),
+    ] {
+        let p = conform::orientation(&face("the face", &seen, r), &face("datum A", &low, r), to, span(&seen, 2));
+        assert_eq!(verdict(&p, limits, U, true).0, looks);
+        let (verdict, why) = raw(&p, limits, U, true, Some(U / 2.0));
+        assert!(verdict == Verdict::Open && why.contains(&"setup_unknown"), "{verdict:?} {why:?}");
+    }
+    let thick = |seen: &[V3]| conform::between(&face("face a", &low, r), &face("face b", seen, r), true, 30.0 * MM);
+    let p = thick(&leaning(0.0));
+    let limits = (Some(29.98), Some(30.02));
+    assert_eq!(verdict(&p, limits, U, true).0, Verdict::Conforms);
+    assert_eq!(raw(&p, limits, U, true, Some(U / 2.0)), (Verdict::Open, vec!["setup_unknown"]));
+}
+
+/// The next step names what helps the most for these points, and what it gives. Every number of it is
+/// checked by measuring the same round hole in that way.
+#[test]
+fn a_refusal_names_what_would_help_the_most() {
+    let ring = |n: usize, z: f64, off: f64| -> Vec<V3> {
+        (0..n)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / n as f64;
+                let r = (10.0 + if i % 2 == 0 { off } else { -off }) * MM;
+                [r * a.cos(), r * a.sin(), z * MM]
+            })
+            .collect()
+    };
+    let hole = |n: usize, heights: &[f64], off: f64| {
+        let points: Vec<V3> = heights.iter().flat_map(|z| ring(n, *z, off)).collect();
+        let mut p = conform::diameter(&points, AXIS, tube(30.0), 0.02);
+        p.from_one_setup();
+        p
+    };
+    let next = |p: &Proof, limit: f64, u: f64, point: f64| {
+        let limits = (Some((20.0 - limit) * MM), Some((20.0 + limit) * MM));
+        let q = Question { limits, u: u * MM, of_this_value: true, point_error: Some(point * MM), open: &[] };
+        let mut accept = |v: f64| limits.0.is_none_or(|l| v >= l) && limits.1.is_none_or(|h| v <= h);
+        conform::prove(p, &q, &mut accept).map(|_| String::new()).unwrap_or_else(|g| g[0].next.clone())
+    };
+    let heights = [1.0, 15.0, 29.0];
+    // 13 points for 5 waves leave gaps of 28 degrees: 4 um at the points can be 1 / cos(69 degrees) =
+    // 2.8 times that between them, and with 26 points 1.2 times.
+    let few = hole(13, &heights, 0.004);
+    let said = next(&few, 0.02, 0.001, 0.0005);
+    assert!(said.starts_with("26 points evenly around in each section instead of 13 would be enough"), "{said}");
+    assert_eq!(next(&hole(26, &heights, 0.004), 0.02, 0.001, 0.0005), "");
+    // Many points, and what a point can be off is too much.
+    let many = hole(40, &heights, 0.0005);
+    let said = next(&many, 0.008, 0.002, 0.004);
+    assert!(said.starts_with("An uncertainty of 0.0010 mm and an error of a point of 0.0020 mm, half"), "{said}");
+    assert!(said.contains("would be enough"), "{said}");
+    assert_eq!(next(&many, 0.008, 0.001, 0.002), "");
+    // Nothing of that alone is enough.
+    let said = next(&few, 0.010, 0.001, 0.0005);
+    assert!(said.contains("would help the most, but that alone is not enough"), "{said}");
 }

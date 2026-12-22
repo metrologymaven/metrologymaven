@@ -116,6 +116,11 @@ impl Check<'_> {
             let m = "only a person can declare that the feature and the datum are two faces, because a face is always in order with itself";
             return Err(refuse("needs_person", m));
         }
+        if stated.one_setup && self.principal != Principal::Human {
+            let m =
+                "only a person can declare that all points are from one setup, because nothing in the points shows it";
+            return Err(refuse("needs_person", m));
+        }
         let mut done = match self.command {
             linear::EVAL_DISTANCE_COMMAND | linear::EVAL_CALIPER_COMMAND => self.linear(&params, &stated),
             angle::EVAL_ANGLE_COMMAND => self.angle(&params),
@@ -140,6 +145,9 @@ impl Check<'_> {
         let row = record.dmt_row().and_then(|k| self.state.rules.table().get(k.as_str()));
         done.evidence.limitations = row.map(|r| r.limitations().to_vec()).unwrap_or_default();
         if let Some(proof) = &mut done.evidence.proof {
+            if stated.one_setup {
+                proof.from_one_setup();
+            }
             if !stated.sizes.is_empty() {
                 let who = match self.principal {
                     Principal::Human => "a person",
@@ -779,6 +787,7 @@ struct Stated {
     sizes: BTreeMap<String, Extent>,
     waves: usize,
     separate: bool,
+    one_setup: bool,
 }
 
 impl Stated {
@@ -787,7 +796,7 @@ impl Stated {
         let bad = |m: &str| refuse("bad_params", m);
         let id = command.split('@').next().unwrap_or_default();
         let known = conform::params(id);
-        for k in [conform::SURFACES, conform::WAVES_PER_TURN, conform::SEPARATE_FACES] {
+        for k in [conform::SURFACES, conform::WAVES_PER_TURN, conform::SEPARATE_FACES, conform::ONE_SETUP] {
             if params.contains_key(k) && !known.iter().any(|(name, _)| *name == k) {
                 return Err(bad(&format!("this check has no {k}")));
             }
@@ -842,12 +851,13 @@ impl Stated {
             Some(CValue::Num(x)) if (1..=conform::MAX_WAVES).any(|n| n as f64 == x) => x as usize,
             Some(_) => return Err(bad(&format!("waves_per_turn must be 1 to {}", conform::MAX_WAVES))),
         };
-        let separate = match params.remove(conform::SEPARATE_FACES) {
-            None => false,
-            Some(CValue::Bool(b)) => b,
-            Some(_) => return Err(bad("separate_faces must be true or false")),
+        let mut yes = |k: &str| match params.remove(k) {
+            None => Ok(false),
+            Some(CValue::Bool(b)) => Ok(b),
+            Some(_) => Err(bad(&format!("{k} must be true or false"))),
         };
-        Ok(Stated { sizes, waves, separate })
+        let (separate, one_setup) = (yes(conform::SEPARATE_FACES)?, yes(conform::ONE_SETUP)?);
+        Ok(Stated { sizes, waves, separate, one_setup })
     }
 
     fn of(&self, surface: &str) -> Option<Extent> {

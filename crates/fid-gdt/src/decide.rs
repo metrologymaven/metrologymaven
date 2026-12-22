@@ -463,7 +463,7 @@ pub fn command_def() -> Result<CommandDef, DefError> {
         ("point_error", {
             let mut schema = measured_schema(&["object"], &["mm"]);
             if let CValue::Obj(o) = &mut schema {
-                o.insert("description".to_owned(), text("No measured point is farther than this from the surface of the part. A diameter and a distance are means over many points and need it for a decision; elsewhere half of the expanded uncertainty is taken when it is not given."));
+                o.insert("description".to_owned(), text("How far a single measured point can be off the surface of the part. It is the probing error on the test certificate of the measuring machine, for example 0.0019 mm, and not the uncertainty U. A diameter and a distance are means over many points and need it for a decision; elsewhere half of the expanded uncertainty is taken when it is not given."));
             }
             schema
         }),

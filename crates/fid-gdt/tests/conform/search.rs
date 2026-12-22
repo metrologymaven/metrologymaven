@@ -883,6 +883,10 @@ impl Case {
 impl Tally {
     fn take(&mut self, c: &Case, name: &str) {
         self.parts += 1;
+        // Without the word of a person that no point was moved, nothing about any part is decided.
+        for limits in [(None, Some(c.truth[1] * 2.0 + 1.0)), (None, Some(c.truth[0] / 2.0))] {
+            assert_eq!(raw(&c.proof, limits, c.u * 1e-3, true, Some(0.0)).0, Verdict::Open, "{name}");
+        }
         let say = |n: &mut usize, what: &str, by: f64| {
             *n += 1;
             if *n <= 2 {

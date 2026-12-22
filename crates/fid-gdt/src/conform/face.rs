@@ -599,6 +599,8 @@ pub(super) fn empty(zone: bool, value: f64, points: usize) -> Proof {
         places: (None, None),
         missing: Vec::new(),
         beyond: 0.0,
+        others: Vec::new(),
+        one_setup: false,
         off_datum: None,
         judged_on: vec![between_points(points)],
         points: Vec::new(),

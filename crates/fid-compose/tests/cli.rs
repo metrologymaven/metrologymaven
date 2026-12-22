@@ -546,7 +546,7 @@ fn headless_a_position_as_typed() {
     let char = text_at(&made, &["char"]).or_else(|| text_at(&made, &["characteristic", "id"])).unwrap();
     let of_char = ["--char", &char, "--run", &of_run];
     let size = r#"--surfaces={"of":"points","length":{"mm":20},"width":{"mm":20}}"#;
-    run(&[&["check", "eval-flatness", "--points", &faces[0].1, size], &of_char[..]].concat());
+    run(&[&["check", "eval-flatness", "--points", &faces[0].1, size, "--one-setup"], &of_char[..]].concat());
     let decided = run(&[&decide[..], &of_char[..], &uncertainty[..], &["--uncertainty-of", "this_value"]].concat());
     assert_eq!(text_at(&decided, &["outcome"]).as_deref(), Some("CONFORMS"), "{decided:?}");
     let decided = run(&[&decide[..], &of_char[..], &uncertainty[..]].concat());

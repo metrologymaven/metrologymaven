@@ -10,6 +10,7 @@
 //! | datum | A surface other than the feature. When the points of the feature lie in the datum, somebody has to declare that these are two faces. |
 //! | extent | The size of each surface, stated; at least 9 points that reach 90 % of it, or to 2 mm from its edges, with one in each ninth that is not stated as empty. For a cylinder at least 3 sections, of which the outer ones reach 80 % of its length. |
 //! | kind | A size needs two faces or a whole cylinder. |
+//! | setup | A person states that all points are from one setup and were not moved, best-fitted or scaled. A best fit hides exactly the errors that are looked for. |
 //! | uncertainty | Stated for this value. A tolerance zone and a single limit are met with U to spare, and 2 U fit between two limits. For a diameter and a distance, which are means, also the greatest error of a single point. |
 //! | shape | The points say how the surface leans, bends and twists, or how a section is lobed, and with that the value is worked out for the whole surface. The worst of that has to be within the limits. |
 //!
@@ -117,6 +118,10 @@ pub struct Proof {
     /// than the second. For a zone the second is the value that the points alone need.
     places: (Option<Lin>, Option<Lin>),
     missing: Vec<Gap>,
+    /// Other ways to measure, in words, and what `whole` would be with them.
+    others: Vec<(String, (Lin, Lin))>,
+    /// A person stated that all of the points are from one setup ([`Proof::from_one_setup`]).
+    one_setup: bool,
     /// How far the points reach beyond the stated size.
     beyond: f64,
     /// The greatest distance of a point of the feature from the surface of its datum.
@@ -207,6 +212,14 @@ fn not_of_this_value() -> Gap {
     )
 }
 
+fn setup_unknown() -> Gap {
+    Gap::of(
+        "setup_unknown",
+        "Nobody has stated that all of these points were measured in one setup. When some were moved or best-fitted to the others, to a CAD model or to nominal points, an error of the part can be hidden in that move, and after scaling a size is another.",
+        "If the part stayed clamped and the points are as the machine gave them, a person states that with one_setup. Else measure all of the surfaces in one setup.",
+    )
+}
+
 /// What stands against either decision.
 fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
     let mut gaps = q.open.to_vec();
@@ -217,7 +230,7 @@ fn against(proof: &Proof, q: &Question<'_>) -> Vec<Gap> {
         None if proof.mean => gaps.push(Gap::of(
             "point_error_unknown",
             "The value is a mean over many points, and a mean is known better than one point. How far a single point can be off is not stated, and the size at one place depends on that.",
-            "State point_error: no measured point is further than this from the surface of the part. The probing error of the machine, from its test certificate, is such a number when the setup is as in the test.",
+            "State point_error: how far a single point can be off. It is on the test certificate of the machine as the probing error, for example 0.0019 mm, and it is not the uncertainty U. If you measured with another stylus or another setup than in the test, measure a calibrated sphere or ring gauge with yours and take the furthest that a point is off.",
         )),
         Some(e) if !(e.is_finite() && e >= 0.0) => gaps.push(Gap::of(
             "point_error_unknown",
@@ -267,8 +280,11 @@ pub fn prove(
     let fits = width.is_none_or(|w| 2.0 * q.u <= w + ROUNDING) && q.limits.1.is_none_or(|h| !proof.zone || q.u <= h);
     if !(u_ok && fits) {
         let text = format!("The uncertainty of {} mm is too large for this tolerance.", mm(q.u));
-        gaps.push(Gap::of("uncertainty_too_large", text, "Measure with a smaller uncertainty."));
+        let most = width.map(|w| w / 2.0).or(q.limits.1.filter(|_| proof.zone));
+        let most = most.map_or_else(String::new, |m| format!(", of clearly less than {} mm", mm(m)));
+        gaps.push(Gap::of("uncertainty_too_large", text, format!("Measure with a smaller uncertainty{most}.")));
     }
+    let setup = proof.setup();
     match proof.whole {
         // The builders say what is missing; this is for one that forgot to.
         None if gaps.is_empty() => gaps.push(Gap::of(
@@ -287,6 +303,7 @@ pub fn prove(
             }
         }
     }
+    gaps.extend(setup);
     if gaps.is_empty() {
         Ok(ConformEvidence(()))
     } else {
@@ -311,6 +328,7 @@ fn cause(
             "Measure more of the feature.",
         );
     }
+    let best = helps(proof, (low, high), q, spare, accept);
     if [proof.value, low.at, high.at].iter().all(|v| within(*v)) {
         // Only the uncertainty takes it out.
         let text = if [proof.value, a, b].iter().all(|v| accept(*v)) {
@@ -318,18 +336,17 @@ fn cause(
         } else {
             format!("With an uncertainty of {} mm the value can be between {} and {} mm over the whole surface, and not all of that is accepted. Between the points and beyond them the uncertainty counts more than once.", mm(q.error()), mm(a), mm(b))
         };
-        return Gap::of(
-            "uncertainty_too_large",
-            text,
-            "Measure with a smaller uncertainty, or with more points and nearer to the edges.",
-        );
+        let next = "Measure with a smaller uncertainty, or with more points and nearer to the edges.";
+        return Gap::of("uncertainty_too_large", text, best.unwrap_or_else(|| next.to_owned()));
     }
     let text = format!(
         "Over the whole surface the value can be between {} and {} mm, and not all of that is within the limits.",
         mm(a),
         mm(b)
     );
-    let next = if within(proof.value) {
+    let next = if let Some(best) = best.filter(|_| within(proof.value)) {
+        return Gap::of("range_not_within", text, best);
+    } else if within(proof.value) {
         "Measure more points, and nearer to the edges or ends; that makes the range smaller unless the part is like that."
     } else {
         "The value is outside the limits, but by less than what is not known. Measure with a smaller uncertainty, and nearer to the edges or ends."
@@ -337,11 +354,57 @@ fn cause(
     Gap::of("range_not_within", text, next)
 }
 
+/// The one change of the measurement that would help the most here, worked out from these points, or
+/// `None` when none is known to help. It says what the change gives when the new points lie where the
+/// present ones do.
+fn helps(
+    proof: &Proof,
+    whole: (Lin, Lin),
+    q: &Question<'_>,
+    spare: f64,
+    accept: &mut dyn FnMut(f64) -> bool,
+) -> Option<String> {
+    let half = Question { u: q.u / 2.0, point_error: q.point_error.map(|e| e / 2.0), ..*q };
+    let mut ways = vec![(
+        match q.point_error {
+            Some(e) => format!(
+                "An uncertainty of {} mm and an error of a point of {} mm, half of what they are,",
+                mm(half.u),
+                mm(e / 2.0)
+            ),
+            None => format!("An uncertainty of {} mm, half of what it is,", mm(half.u)),
+        },
+        proof.ends(whole, &half),
+        spare / 2.0,
+    )];
+    ways.extend(proof.others.iter().map(|(action, w)| (action.clone(), proof.ends(*w, q), spare)));
+    let short = |[a, b]: [f64; 2], spare: f64| {
+        let low = q.limits.0.map_or(0.0, |l| l - (a - spare));
+        let high = q.limits.1.map_or(0.0, |h| (b + spare) - h);
+        low.max(high).max(0.0)
+    };
+    let now = short(proof.ends(whole, q), spare);
+    let (action, ends, spare) = ways
+        .into_iter()
+        .filter(|(_, [a, b], _)| a.is_finite() && b.is_finite())
+        .min_by(|a, b| short(a.1, a.2).total_cmp(&short(b.1, b.2)))?;
+    let left = short(ends, spare);
+    if left > 0.9 * now && now > ROUNDING {
+        return None;
+    }
+    let range = format!("between {} and {} mm", mm(ends[0]), mm(ends[1]));
+    Some(if left <= ROUNDING && ends.iter().all(|v| accept(*v)) {
+        format!("{action} would be enough: when the new points lie where the present ones do, the value is {range} over the whole surface.")
+    } else {
+        format!("{action} would help the most, but that alone is not enough: the value would be {range} over the whole surface. If the part has to be decided, use more of these together, or a gauge.")
+    })
+}
+
 /// The evidence that some place of the feature is outside the limits by more than the uncertainty.
 /// That needs no coverage of the feature: one bad place is enough. What the place is measured from, a
 /// datum or the other face, has to be known as a whole.
 pub fn refute(proof: &Proof, q: &Question<'_>) -> Option<NonconformEvidence> {
-    if !against(proof, q).is_empty() || !(q.u.is_finite() && q.u > 0.0) {
+    if !proof.one_setup || !against(proof, q).is_empty() || !(q.u.is_finite() && q.u > 0.0) {
         return None;
     }
     let (small, large) = proof.places;
@@ -370,6 +433,21 @@ impl Proof {
     /// What is missing whatever the limits and the uncertainty are.
     pub fn missing(&self) -> &[Gap] {
         &self.missing
+    }
+
+    /// A person states that every point of the check was measured in one setup of the part and is as the
+    /// machine gave it: not moved, best-fitted or scaled. Nothing in the points can show that, and
+    /// without it there is no decision.
+    pub fn from_one_setup(&mut self) {
+        self.one_setup = true;
+        self.note(
+            "A person stated, and the program did not check, that all points are from one setup and were not moved, best-fitted or scaled.".to_owned(),
+        );
+    }
+
+    /// The gap of a check for which nobody has stated that.
+    pub fn setup(&self) -> Option<Gap> {
+        (!self.one_setup).then(setup_unknown)
     }
 
     /// Adds who stated the sizes, or another sentence that every reader has to see.
@@ -424,6 +502,8 @@ impl Proof {
 pub const SURFACES: &str = "surfaces";
 /// The name of the parameter with the most waves in a turn.
 pub const WAVES_PER_TURN: &str = "waves_per_turn";
+/// The name of the parameter that says that all points are from one setup.
+pub const ONE_SETUP: &str = "one_setup";
 /// The name of the parameter that says that the feature is not the datum.
 pub const SEPARATE_FACES: &str = "separate_faces";
 
@@ -482,18 +562,15 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
         ("maxItems", CValue::Num(8.0)),
         ("type", text("array")),
     ]);
-    let mut out = vec![(SURFACES, surfaces)];
+    let yes = |d: &str| obj(vec![("description", text(d)), ("type", text("boolean"))]);
+    let one_setup = yes("All points of this check, those of its datum included, were measured in one setup of the part, and they are as the machine gave them: not moved, scaled or best-fitted to each other, to a CAD model or to nominal points. Only a person can state it, and without it there is no decision.");
+    let mut out = vec![(SURFACES, surfaces), (ONE_SETUP, one_setup)];
     if tube {
         out.push((WAVES_PER_TURN, count("The most waves in a turn that the part can have: 2 is an oval, and a centreless grinder often makes 3 or 5. More waves need more points in each section. Without it: 5.", 1, MAX_WAVES)));
     }
     if datum {
-        out.push((
-            SEPARATE_FACES,
-            obj(vec![
-                ("description", text("The feature and the datum are two faces, though their points lie in one plane.")),
-                ("type", text("boolean")),
-            ]),
-        ));
+        let two = "The feature and the datum are two faces, though their points lie in one plane.";
+        out.push((SEPARATE_FACES, yes(two)));
     }
     out
 }
@@ -503,7 +580,12 @@ pub fn params(id: &str) -> Vec<(&'static str, CValue)> {
 pub(crate) fn numbers_only(zone: bool, value: f64, (low, high): (f64, f64)) -> Proof {
     let lin = |at, per_u| Lin { at, per_u };
     let whole = Some((lin(low, 0.0), lin(high, 0.0)));
-    Proof { whole, places: (Some(lin(low, 1.0)), Some(lin(high, -1.0))), ..face::empty(zone, value, 1) }
+    Proof {
+        whole,
+        one_setup: true,
+        places: (Some(lin(low, 1.0)), Some(lin(high, -1.0))),
+        ..face::empty(zone, value, 1)
+    }
 }
 
 /// The sentence that every result has.

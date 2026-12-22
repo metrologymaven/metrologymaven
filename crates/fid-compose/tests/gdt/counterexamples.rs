@@ -54,7 +54,13 @@ impl Bench {
     #[track_caller]
     fn check(&mut self, body: &str, command: &str, more: Params<'_>) -> (String, CValue) {
         let char = self.char(body);
-        let own = [("char", s(&char)), ("run", s(&self.run))];
+        let mut own = vec![("char", s(&char)), ("run", s(&self.run))];
+        // The checks that can lead to a decision take the statement about the setup.
+        let decides = ["flatness", "distance", "parallelism", "perpendicularity", "angularity", "diameter"];
+        let decides = [&decides[..], &["roundness", "cylindricity"]].concat();
+        if decides.iter().any(|c| command.contains(c)) && !more.iter().any(|(k, _)| *k == "one_setup") {
+            own.push(one_setup());
+        }
         let result = ok(&mut self.t, command, &[&own[..], more].concat());
         (char, result)
     }
@@ -578,7 +584,7 @@ fn the_parts_of_the_review_get_no_pass() {
     b.refused(DIAMETER, "check.eval_diameter@1", &of(sizes(&[("feature", whole)])), "/surfaces/0/width");
 }
 
-/// Only a person declares that two faces in one plane are two.
+/// Only a person declares that two faces in one plane are two, and that nothing was moved.
 #[test]
 fn a_program_does_not_declare_two_faces() {
     let base = temp_dir("gdt-pads");
@@ -591,6 +597,37 @@ fn a_program_does_not_declare_two_faces() {
     let mut t = open(&base, false);
     let char = characteristic(&mut t, &plan, "pad", &located("Parallelism", "0.050", "planar", "A", None));
     let pad = given(&mut t, "pad", &grid(|u, v| [1.0 + 48.0 * u, 1.0 + 29.0 * v, 0.0005]));
-    let of = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), ("separate_faces", CValue::Bool(true))];
-    refused(&mut t, "check.eval_parallelism@1", &of, "needs_person");
+    for statement in ["separate_faces", "one_setup"] {
+        let of = [("char", s(&char)), ("run", s(&run)), ("points", s(&pad)), (statement, CValue::Bool(true))];
+        refused(&mut t, "check.eval_parallelism@1", &of, "needs_person");
+    }
+}
+
+/// A plate whose top was measured in a second setup and best-fitted: it lies on its nominal place
+/// whatever the plate is like. The points are perfect, and there is no decision in either direction
+/// until a person states that they were not moved.
+#[test]
+fn a_best_fit_gives_no_decision() {
+    let mut b = Bench::new("gdt-bestfit");
+    let bottom = b.fitted("plane", &grid(|u, v| [50.0 * u, 30.0 * v, 0.0]));
+    let top = b.fitted("plane", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0]));
+    let whole: &[f64] = &[100.0, 60.0];
+    let with = |stated: bool| {
+        [
+            ("a", s(&bottom)),
+            ("b", s(&top)),
+            ("measurand", json(r#"{"kind":"3d"}"#)),
+            sizes(&[("a", whole), ("b", whole)]),
+            ("one_setup", CValue::Bool(stated)),
+        ]
+    };
+    let command = "check.eval_distance@1";
+    let (good, bad) = (size("Thickness", "20", "-0.05", "0.05"), size("Thickness", "20", "0.05", "0.09"));
+    for (plate, outcome) in [(&good, "CONFORMS"), (&bad, "NONCONFORMS")] {
+        b.decided(plate, command, &with(true), 20.0, (outcome, None));
+        let (char, result) = b.check(plate, command, &with(false));
+        let d = b.decide(&char, "mm");
+        assert_eq!(id(&d, "outcome"), "NOT_DECIDABLE", "{d:?}");
+        assert!(format!("{result:?}{d:?}").matches("setup_unknown").count() >= 2, "{d:?}");
+    }
 }

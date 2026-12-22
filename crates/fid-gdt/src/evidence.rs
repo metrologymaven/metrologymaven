@@ -164,7 +164,7 @@ pub fn gap(code: &'static str) -> Gap {
             "Fit a plane to each of the two faces and take the distance between them.",
         ),
         "alignment_unknown" => (
-            "A deviation from a nominal place depends on how the part was laid into the frame. After a best fit to the same points it is smaller than it is, and this version does not see how that was done.",
+            "A deviation from a nominal place depends on how the part was laid into the frame. The points were taken as the machine gave them, and an alignment that is active in the project was not applied. After a best fit to the same points it is smaller than it is, and this version does not see how that was done.",
             "Check it another way: set the part up on its datums, on a surface plate or in a fixture, and measure the place from there with an indicator or a height gauge.",
         ),
         "several_datums" => (
@@ -225,7 +225,7 @@ impl Evidence {
     pub fn open(&self) -> Vec<Gap> {
         let mut gaps = self.gaps.clone();
         match &self.proof {
-            Some(p) => gaps.extend(p.missing().iter().cloned()),
+            Some(p) => gaps.extend(p.missing().iter().cloned().chain(p.setup())),
             None if gaps.is_empty() => gaps.push(gap("no_proof_yet")),
             None => {}
         }

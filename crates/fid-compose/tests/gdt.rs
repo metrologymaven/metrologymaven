@@ -123,6 +123,11 @@ fn sizes(of: &[(&str, &[f64])]) -> (&'static str, CValue) {
     ("surfaces", CValue::Arr(of.iter().map(one).collect()))
 }
 
+/// The statement of a person that nothing was moved or best-fitted.
+fn one_setup() -> (&'static str, CValue) {
+    ("one_setup", CValue::Bool(true))
+}
+
 /// Gives the characteristic another tolerance; no value depends on it.
 fn set_tolerance(t: &mut Track, char: &str, text: &str) {
     let set = format!(r#"[{{"path":"fcf/segments/0/tolerance","value":{{"text":"{text}","unit":"mm"}}}}]"#);
@@ -226,7 +231,8 @@ fn points_to_datums_to_results_to_decisions() {
         "characteristic_kind_mismatch",
     );
 
-    let flat_params = [("char", s(&flat)), run_p.clone(), ("points", s(&top)), sizes(&[("points", &[100.0, 60.0])])];
+    let flat_params =
+        [("char", s(&flat)), run_p.clone(), ("points", s(&top)), sizes(&[("points", &[100.0, 60.0])]), one_setup()];
     let result = ok(&mut t, "check.eval_flatness@1", &flat_params);
     measured(&result, 0.010, "mm");
     // What it was judged on, who said so, and the plain fact about the points.
@@ -248,6 +254,7 @@ fn points_to_datums_to_results_to_decisions() {
         ("variant", s("ls_cylinder")),
         ("waves_per_turn", CValue::Num(2.0)),
         sizes(&[("feature", &[16.0])]),
+        one_setup(),
     ];
     let result = ok(&mut t, "check.eval_diameter@1", &cylinder);
     measured(&result, 10.020, "mm");
@@ -540,7 +547,7 @@ fn orientation_and_position_in_the_datum_frame() {
     let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + bump(u, v)]));
     let char = characteristic(&mut t, &plan, "top", &located("Parallelism", "0.010", "planar", "A", None));
     let whole = sizes(&[("points", &[100.0, 60.0]), ("A", &[100.0, 60.0])]);
-    let params = [("char", s(&char)), run_p.clone(), ("points", s(&top)), whole.clone()];
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&top)), whole.clone(), one_setup()];
     let result = ok(&mut t, "check.eval_parallelism@1", &params);
     measured(&result, 0.010, "mm");
     assert_eq!(id(&result, "frame"), "drf");
@@ -556,7 +563,7 @@ fn orientation_and_position_in_the_datum_frame() {
     // A top that rises 40 um over 60 mm has a flatness of 0 and a parallelism of 40 um.
     let slope = given(&mut t, "slope", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
     let char = characteristic(&mut t, &plan, "slope", &located("Parallelism", "0.020", "planar", "A", None));
-    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope)), whole];
+    let params = [("char", s(&char)), run_p.clone(), ("points", s(&slope)), whole, one_setup()];
     measured(&ok(&mut t, "check.eval_parallelism@1", &params), 0.040, "mm");
     assert_eq!(outcome(&mut t, &char, &run), "NONCONFORMS");
     // In a frame of three datums the value is the same, and no proof is worked out yet.
@@ -686,7 +693,7 @@ fn two_parts_with_the_same_names_stay_apart() {
     let top = given(&mut t, "top", &grid(|u, v| [50.0 * u, 30.0 * v, 20.0 + 0.020 * v]));
     let of = |char: &str, run: &str| [("char", s(char)), ("run", s(run)), ("points", s(&top))];
     let whole = sizes(&[("points", &[100.0, 60.0]), ("A", &[100.0, 60.0])]);
-    let sized = |char: &str, run: &str| [&of(char, run)[..], std::slice::from_ref(&whole)].concat();
+    let sized = |char: &str, run: &str| [&of(char, run)[..], &[whole.clone(), one_setup()]].concat();
     // A name is not an ID, and a run of one part does not take a characteristic of the other.
     refused(&mut t, "check.eval_parallelism@1", &of("C01", &one.run), "not_found");
     refused(&mut t, "check.eval_parallelism@1", &of(&loose, &one.run), "run_of_another_plan");
