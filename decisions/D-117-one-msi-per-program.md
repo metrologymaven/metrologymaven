@@ -34,8 +34,9 @@ A.
 **A**, decided on 2026-12-22 under D-052 by the coordinating agent, for the project.
 
 - One `.msi` per program, as `ECO.REL.PKG.PLAN` has it. Which programs a computer gets is chosen by which `.msi` files are rolled out. There is no property for it.
-- Two properties are the same in every `.msi`: `INSTALLDIR`, the install folder, and `FID_SHORTCUTS` (`1`, the default, or `0`), whether an app gets an entry in the Start menu. A program for the command line has none, so for it the second one changes nothing.
+- Two properties are the same in every `.msi`: `INSTALLDIR`, the folder below which each program gets a folder of its own, and `FID_SHORTCUTS` (`1`, the default, or `0`), whether an app gets an entry in the Start menu. A program for the command line has none, so for it the second one changes nothing.
 - The installer does not remember them: a rollout gives the same ones again when it upgrades.
+- Two programs never share a folder, also with the same `INSTALLDIR`: the name of the program is always added below it.
 - Removing one program leaves the others and all settings working.
 
 Changed with this: REQ-PLAT.DEPLOY.SILENT-003, REQ-PLAT.DEPLOY.SILENT.WIN-003 and the design of `PLAT.DEPLOY.SILENT.WIN`.
