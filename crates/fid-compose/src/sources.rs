@@ -177,6 +177,14 @@ fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::interop::forms(set, parts)
 }
 
+/// `fid-report`: reports with their templates and styles, and the drawings with their balloons,
+/// and the readings from hand gauges.
+fn report(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    crate::inspection::report(set, parts)?;
+    crate::balloons::register(set, parts)?;
+    crate::readings::register(set, parts)
+}
+
 const fn src(krate: &'static str, project: ProjectRegister) -> HandlerSource {
     HandlerSource { krate, project, free: None }
 }
@@ -228,7 +236,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 41] = [
     src("fid-qual", none),
     HandlerSource { krate: "fid-rdl", project: crate::refdata::project, free: Some(crate::refdata::register) },
     reads!("fid-registry", |set, parts: &FreeParts| reads::registry(set, &parts.commands)),
-    src("fid-report", crate::inspection::report),
+    src("fid-report", report),
     src("fid-report-forms", crate::inspection::forms),
     src("fid-report-out", none),
     src("fid-scan-cmd", crate::scan::commands),
@@ -289,37 +297,19 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("project.set_recompute_mode@1", "no handler in fid-dep"),
     ("project.show_dependencies@1", "no handler in fid-dep"),
     ("registry.diff_manifests@1", "no handler in fid-registry"),
-    ("report.add_balloon@1", "no handler in fid-report"),
-    ("report.add_char_balloon@1", "no handler in fid-report"),
-    ("report.add_drawing_balloon@1", "no handler in fid-report"),
     ("report.align_block_layout@1", "no project report layout adapter yet"),
-    ("report.carry_drawing_balloon@1", "no handler in fid-report"),
-    ("report.check_gauge@1", "no handler in fid-report"),
-    ("report.enter_reading@1", "no handler in fid-report"),
-    ("report.enter_series_reading@1", "no handler in fid-report"),
-    ("report.export_balloon_pack@1", "no handler in fid-report"),
     ("report.export_csv@1", "no project report resolver and export journal adapter yet"),
     ("report.export_spreadsheet@1", "no project report resolver and export journal adapter yet"),
     ("report.generate_fai@1", "no project FAI, balloon register and run snapshot adapter yet"),
     ("report.group_block_layout@1", "no project report layout adapter yet"),
-    ("report.list_balloon@1", "no handler in fid-report"),
-    ("report.list_drawing_balloon@1", "no handler in fid-report"),
-    ("report.list_reading@1", "no handler in fid-report"),
-    ("report.move_balloon@1", "no handler in fid-report"),
     ("report.move_block_layout@1", "no handler in fid-report"),
     ("report.order_block_layout@1", "no project report layout adapter yet"),
-    ("report.propose_balloons@1", "no handler in fid-report"),
-    ("report.relink_balloon@1", "no handler in fid-report"),
-    ("report.remove_balloon@1", "no handler in fid-report"),
-    ("report.renumber_balloon@1", "no handler in fid-report"),
     ("report.set_break_block_layout@1", "no project report layout adapter yet"),
     ("report.set_chart_block@1", "no project chart provider and report backend adapter yet"),
-    ("report.set_drawing_balloon@1", "no handler in fid-report"),
+    ("report.set_drawing_balloon@1", "no project report layout adapter yet"),
     ("report.set_page_layout@1", "no handler in fid-report"),
-    ("report.set_size_drawing_balloon@1", "no handler in fid-report"),
     ("report.set_view_block@1", "no project capture index and report backend adapter yet"),
     ("report.show_page_layout@1", "no handler in fid-report"),
-    ("report.void_reading@1", "no handler in fid-report"),
     ("request.file_request@1", "no handler in fid-bus"),
     ("request.list_requests@1", "no handler in fid-bus"),
     ("request.reject_request@1", "no request source adapter yet"),

@@ -1,0 +1,286 @@
+//! Drawings and balloons through the composed host and the `fid` program: a PDF drawing gets
+//! characteristics and numbered balloons, and leaves as a ballooned PDF with its table.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+#[path = "common/lab.rs"]
+mod lab;
+
+use common::*;
+use fid_canon::CValue::{self, Null, Str};
+use lab::*;
+use std::fs;
+use std::path::Path;
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/rpt/balloon").join(name)
+}
+
+fn parse(t: &str) -> CValue {
+    fid_canon::parse(t.as_bytes()).unwrap()
+}
+
+/// Diameter 12.000 +0.018/0 mm.
+fn bore() -> CValue {
+    parse(
+        r#"{"definition":{},"dimension":{"limits":{"linear":{"as_limits":false,"max":{"text":"+0.018","unit":"mm"},
+"min":{"text":"0","unit":"mm"}}}},"kind":{"qif":"Diameter"},"nominal":{"target":{"length":{"text":"12.000","unit":"mm"}}}}"#,
+    )
+}
+
+fn point(x: i64, y: i64) -> CValue {
+    obj(&[("x", Str(x.to_string())), ("y", Str(y.to_string()))])
+}
+
+/// A project with a part revision and its plan.
+struct Part {
+    lab: Lab,
+    revision: String,
+    plan: String,
+}
+
+impl Part {
+    fn new(name: &str) -> Part {
+        let lab = Lab::new(name);
+        let make = |command: &str, args: &[(&str, CValue)], id: &str| text_at(&lab.ok(command, args), &[id]).unwrap();
+        let part = make("project.create_part@1", &[("label", s("Bracket"))], "part");
+        let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+        let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+        Part { lab, revision, plan }
+    }
+
+    /// The parameters that import the fixture `name` as revision `label` of the drawing.
+    fn drawing(&self, name: &str, label: &str) -> Vec<(&'static str, CValue)> {
+        let file = if name.ends_with(".tif") { "drawing.tif" } else { "drawing.pdf" };
+        fs::copy(fixture(name), self.lab.0.join("in").join(file)).unwrap();
+        vec![
+            ("part_rev", s(&self.revision)),
+            ("file", s(&format!("root:src/{file}"))),
+            ("drawing_number", s("D-100")),
+            ("revision_label", s(label)),
+        ]
+    }
+
+    /// The drawing revision and its sheets.
+    fn import(&self, name: &str, label: &str) -> (String, Vec<String>) {
+        let made = self.lab.ok("report.add_drawing_balloon@1", &self.drawing(name, label));
+        // Nothing of the project may depend on the file.
+        fs::remove_dir_all(self.lab.0.join("in")).unwrap();
+        fs::create_dir(self.lab.0.join("in")).unwrap();
+        let sheets = list(&made, &["sheets"]).iter().map(|sheet| text_at(sheet, &["id"]).unwrap()).collect();
+        (text_at(&made, &["drawing_rev", "id"]).unwrap(), sheets)
+    }
+
+    fn callout(&self, rev: &str, sheet: &str, x: i64) -> Vec<(&'static str, CValue)> {
+        vec![
+            ("plan", s(&self.plan)),
+            ("dialect", s("ISO")),
+            ("characteristic", bore()),
+            ("drawing_rev", s(rev)),
+            ("sheet", s(sheet)),
+            ("anchor", point(x, 2000)),
+            ("label", point(x + 500, 2500)),
+        ]
+    }
+
+    fn numbers(&self, rev: &str) -> Vec<String> {
+        let all = self.lab.ok("report.list_balloon@1", &[("drawing_rev", s(rev))]);
+        list(&all, &["balloons"]).iter().map(|b| text_at(b, &["number"]).unwrap()).collect()
+    }
+}
+
+#[test]
+fn balloons_are_added_moved_renumbered_and_removed() {
+    let p = Part::new("balloons-edit");
+    let lab = &p.lab;
+    let entries = lab.entries();
+    let (rev, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    assert_eq!(lab.entries(), entries + 1);
+    let mut ids = Vec::new();
+    let mut chars = Vec::new();
+    for x in [1000, 3000, 5000] {
+        let made = lab.ok("report.add_char_balloon@1", &p.callout(&rev, &sheets[0], x));
+        ids.push(text_at(&made, &["balloon", "id"]).unwrap());
+        chars.push(text_at(&made, &["characteristic", "id"]).unwrap());
+    }
+    assert_eq!(p.numbers(&rev), ["1", "2", "3"]);
+    let moved = lab.ok("report.move_balloon@1", &[("balloon", s(&ids[1])), ("label", point(3100, 3000))]);
+    assert_eq!(at(&moved, &["label"]), &point(3100, 3000));
+    // A place off the sheet, and a second balloon for one characteristic, are refused.
+    let why = lab.refused("report.move_balloon@1", &[("balloon", s(&ids[1])), ("anchor", point(9_000_000, 0))]);
+    assert!(why.contains("report.balloon_off_sheet"), "{why}");
+    let again = [
+        ("drawing_rev", s(&rev)),
+        ("sheet", s(&sheets[0])),
+        ("characteristic", s(&chars[0])),
+        ("anchor", point(100, 100)),
+        ("label", point(200, 200)),
+    ];
+    let why = lab.refused("report.add_balloon@1", &again);
+    assert!(why.contains("report.char_already_ballooned"), "{why}");
+    lab.ok("report.remove_balloon@1", &[("balloon", s(&ids[0]))]);
+    assert_eq!(p.numbers(&rev), ["2", "3"]);
+    lab.ok("report.renumber_balloon@1", &[("drawing_rev", s(&rev)), ("mode", s("compact"))]);
+    assert_eq!(p.numbers(&rev), ["1", "2"]);
+    // Its characteristic is still there and can get a balloon again.
+    lab.ok("report.add_balloon@1", &again);
+    lab.ok("report.remove_balloon@1", &[("balloon", s(&ids[1]))]);
+    lab.ok("report.relink_balloon@1", &[("balloon", s(&ids[2])), ("characteristic", s(&chars[1]))]);
+    assert_eq!(p.numbers(&rev), ["2", "3"]);
+    let unknown = [("balloon", s(&ids[2])), ("characteristic", s("nothing"))];
+    assert!(lab.refused("report.relink_balloon@1", &unknown).contains("report.not_found"));
+    lab.ok("journal.undo@1", &[]);
+    lab.ok("journal.undo@1", &[]);
+    assert_eq!(p.numbers(&rev), ["1", "2", "3"]);
+}
+
+#[test]
+fn a_drawing_needs_its_part_and_a_plan_and_leaves_nothing_when_refused() {
+    let p = Part::new("balloons-refuse");
+    let lab = &p.lab;
+    let mut params = p.drawing("carry_two_revs/rev_b.pdf", "B");
+    params[0].1 = s(&p.plan);
+    assert!(lab.refused("report.add_drawing_balloon@1", &params).contains("part revision"));
+    fs::write(lab.0.join("in/drawing.pdf"), b"%PDF-1.7 no drawing").unwrap();
+    params[0].1 = s(&p.revision);
+    lab.refused("report.add_drawing_balloon@1", &params);
+    params[1].1 = s("/etc/passwd");
+    lab.refused("report.add_drawing_balloon@1", &params);
+    let (rev, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    let again = p.drawing("carry_two_revs/rev_b.pdf", "B");
+    assert!(lab.refused("report.add_drawing_balloon@1", &again).contains("report.drawing_revision_exists"));
+    let mut callout = p.callout(&rev, &sheets[0], 1000);
+    callout[0].1 = s(&p.revision);
+    lab.refused("report.add_char_balloon@1", &callout);
+    let no_dialect: Vec<_> = p.callout(&rev, &sheets[0], 1000).into_iter().filter(|(k, _)| *k != "dialect").collect();
+    assert!(lab.refused("report.add_char_balloon@1", &no_dialect).contains("report.dialect_missing"));
+    assert!(p.numbers(&rev).is_empty());
+}
+
+/// A new revision of the drawing takes the balloons over, with their numbers.
+#[test]
+fn balloons_are_carried_to_the_next_revision() {
+    let p = Part::new("balloons-carry");
+    let (b, sheets) = p.import("carry_two_revs/rev_b.pdf", "B");
+    for x in [1000, 3000] {
+        p.lab.ok("report.add_char_balloon@1", &p.callout(&b, &sheets[0], x));
+    }
+    let (c, _) = p.import("carry_two_revs/rev_c.pdf", "C");
+    p.lab.ok("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
+    assert_eq!(p.numbers(&c), ["1", "2"]);
+    assert_eq!(p.numbers(&b), ["1", "2"]);
+    p.lab.refused("report.carry_drawing_balloon@1", &[("from", s(&b)), ("to", s(&c))]);
+    let all = p.lab.ok("report.list_drawing_balloon@1", &[("part_rev", s(&p.revision))]);
+    assert_eq!(list(&all, &["revisions"]).len(), 2);
+}
+
+/// A scan without a resolution has no size until somebody states it.
+#[test]
+fn a_scan_gets_its_size() {
+    let p = Part::new("balloons-scan");
+    let (rev, sheets) = p.import("carry_two_revs/scan_nodpi.tif", "S");
+    let why = p.lab.refused("report.add_char_balloon@1", &p.callout(&rev, &sheets[0], 10));
+    assert!(why.contains("report.sheet_not_ready"), "{why}");
+    let sized = p.lab.ok(
+        "report.set_size_drawing_balloon@1",
+        &[("sheet", s(&sheets[0])), ("size", parse(r#"{"kind":"width","cmm":"21000"}"#))],
+    );
+    assert_eq!(at(&sized, &["status"]), &s("ready"));
+}
+
+/// The proposals for a drawing can be taken as they are, and the drawing leaves with its balloons.
+#[test]
+fn proposals_become_balloons_and_a_pack() {
+    let p = Part::new("balloons-pack");
+    let lab = &p.lab;
+    let (rev, _) = p.import("auto/vector_bracket.pdf", "A");
+    let found = lab
+        .ok("report.propose_balloons@1", &[("drawing_rev", s(&rev)), ("dialect", s("ISO")), ("default_unit", s("mm"))]);
+    let ready: Vec<_> =
+        list(&found, &["proposals"]).iter().filter(|r| at(r, &["characteristic"]) != &Null).take(3).collect();
+    assert_eq!(ready.len(), 3, "{found:?}");
+    for proposal in &ready {
+        lab.ok(
+            "report.add_char_balloon@1",
+            &[
+                ("plan", s(&p.plan)),
+                ("dialect", s("ISO")),
+                ("characteristic", at(proposal, &["characteristic"]).clone()),
+                ("drawing_rev", s(&rev)),
+                ("sheet", at(proposal, &["sheet"]).clone()),
+                ("anchor", at(proposal, &["anchor"]).clone()),
+                ("label", at(proposal, &["label"]).clone()),
+            ],
+        );
+    }
+    let out = [("drawing_rev", s(&rev)), ("out_dir", s("root://work")), ("base", s("bracket"))];
+    let made = lab.ok("report.export_balloon_pack@1", &out);
+    assert_eq!((at(&made, &["balloon_count"]), at(&made, &["row_count"])), (&s("3"), &s("3")));
+    let pdf = fs::read(lab.0.join("bracket-ballooned.pdf")).unwrap();
+    assert_eq!(text_at(&made, &["pdf_digest"]).unwrap(), fid_canon::digest_bytes(&pdf).to_string());
+    let table = fs::read_to_string(lab.0.join("bracket-form3-starter.csv")).unwrap();
+    assert_eq!(table.lines().count(), 4);
+    // Nothing has been measured, and the table says so.
+    assert_eq!(table.matches("not_evaluated").count(), 3);
+    assert!(lab.refused("report.export_balloon_pack@1", &out).contains("report.export_exists"));
+    let outside = [("drawing_rev", s(&rev)), ("out_dir", s("/tmp"))];
+    lab.refused("report.export_balloon_pack@1", &outside);
+}
+
+#[cfg(target_os = "linux")]
+#[path = "common/program.rs"]
+mod program;
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_program_balloons_a_drawing() {
+    let pc = program::Computer::new("balloons-program");
+    pc.create_project();
+    fs::copy(fixture("carry_two_revs/rev_b.pdf"), pc.base.join("in/b.pdf")).unwrap();
+    let id = |v: CValue, key: &str| text_at(&v, &[key]).unwrap();
+    let part = id(pc.fid(&["project", "create-part", "--label", "Bracket"]), "part");
+    let rev = id(pc.fid(&["project", "create-revision", "--part", &part, "--label", "A"]), "revision");
+    let plan = id(pc.fid(&["project", "create-plan", "--revision", &rev]), "plan");
+    let add = [
+        "report",
+        "add-drawing-balloon",
+        "--part-rev",
+        &rev,
+        "--file",
+        "root:src/b.pdf",
+        "--drawing-number",
+        "D-1",
+        "--revision-label",
+        "B",
+    ];
+    let dry = pc.fid(&[&add[..], &["--dry-run"]].concat());
+    assert_eq!(list(&dry, &["events"]).len(), 1);
+    let none = pc.fid(&["report", "list-drawing-balloon", "--part-rev", &rev]);
+    assert!(list(&none, &["revisions"]).is_empty(), "{none:?}");
+    let drawing = pc.fid(&add);
+    let sheet = text_at(at(&drawing, &["sheets", "0"]), &["id"]).unwrap();
+    let drawing = text_at(&drawing, &["drawing_rev", "id"]).unwrap();
+    let bore = String::from_utf8(fid_canon::to_canonical_bytes(&bore()).unwrap()).unwrap();
+    pc.fid(&[
+        "report",
+        "add-char-balloon",
+        "--plan",
+        &plan,
+        "--dialect",
+        "ASME",
+        "--characteristic",
+        &bore,
+        "--drawing-rev",
+        &drawing,
+        "--sheet",
+        &sheet,
+        "--anchor",
+        r#"{"x":"1000","y":"2000"}"#,
+        "--label",
+        r#"{"x":"1500","y":"2500"}"#,
+    ]);
+    let all = pc.fid(&["report", "list-balloon", "--drawing-rev", &drawing]);
+    assert_eq!(list(&all, &["balloons"]).len(), 1);
+    pc.fid(&["report", "export-balloon-pack", "--drawing-rev", &drawing, "--out-dir", "root://work"]);
+    assert!(pc.base.join("work/ballooned.pdf").is_file() && pc.base.join("work/form3-starter.csv").is_file());
+}

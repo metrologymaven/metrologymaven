@@ -22,6 +22,7 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
+mod balloons;
 mod cli;
 mod compose;
 mod decisions;
@@ -32,6 +33,7 @@ mod lifecycle;
 pub mod presence;
 mod quality;
 mod quality_io;
+mod readings;
 mod reads;
 mod refdata;
 pub mod scan;

@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/lab.rs"]
+mod lab;
 
 use common::*;
 use fid_bus::policy::fs::Roots;
@@ -12,6 +14,7 @@ use fid_canon::CValue::{self, Arr, Null, Num, Obj, Str};
 use fid_compose::ProjectRef;
 use fid_store::OpenMode;
 use fid_surface::Outcome;
+use lab::*;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -38,73 +41,22 @@ fn table(rows: impl IntoIterator<Item = String>) -> String {
     text
 }
 
-fn s(t: &str) -> CValue {
-    Str(t.into())
-}
-
-fn at<'a>(v: &'a CValue, path: &[&str]) -> &'a CValue {
-    path.iter().fold(v, |v, key| match v {
-        Obj(o) => o.get(*key).unwrap_or_else(|| panic!("no {key} in {v:?}")),
-        Arr(a) => a.get(key.parse::<usize>().unwrap()).unwrap_or_else(|| panic!("no {key} in {v:?}")),
-        _ => panic!("no {key} in {v:?}"),
-    })
-}
-
-fn number(v: &CValue, path: &[&str]) -> f64 {
-    let Num(n) = at(v, path) else { panic!("{path:?} is {:?}", at(v, path)) };
-    *n
-}
-
-fn list<'a>(v: &'a CValue, path: &[&str]) -> &'a [CValue] {
-    let Arr(items) = at(v, path) else { panic!("{path:?} is no list") };
-    items
-}
-
 /// Within a few units in the last place of the value computed with more digits.
 fn close(found: f64, expected: f64) {
     assert!((found - expected).abs() <= 8.0 * f64::EPSILON * expected.abs(), "{found} is not {expected}");
 }
 
-struct Lab(PathBuf);
+/// What the statistics tests do with a project.
+trait Stats {
+    fn import(&self, name: &str, text: &str);
+    fn save(&self, source: &[(&str, CValue)]) -> String;
+    fn everything(&self) -> String;
+    fn record(&self, dataset: &str, part: &str) -> String;
+}
 
-impl Lab {
-    fn new(name: &str) -> Lab {
-        let base = temp_dir(name);
-        new_project(&base);
-        fs::create_dir(base.join("in")).unwrap();
-        fs::write(base.join("in/map.json"), MAP).unwrap();
-        Lab(base)
-    }
-
-    /// A session of its own for every call, so all state comes from the journal.
-    fn call(&self, command: &str, params: &[(&str, CValue)]) -> fid_surface::Envelope {
-        let root = |dir: &Path, id: &str, kind: &str| {
-            obj(&[("id", s(id)), ("kind", s(kind)), ("path", s(dir.to_str().unwrap()))])
-        };
-        let roots = Arr(vec![root(&self.0, "work", "export"), root(&self.0.join("in"), "src", "import")]);
-        let mut h = host(plain_host(), PortKind::Cli, Roots::from_value(&roots).unwrap());
-        h.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
-        send(&mut tracker(h.into_transport()), command, obj(params))
-    }
-
-    fn ok(&self, command: &str, params: &[(&str, CValue)]) -> CValue {
-        let reply = self.call(command, params);
-        assert!(reply.error.is_none(), "{command}: {reply:?}");
-        reply.result.unwrap_or(Null)
-    }
-
-    fn refused(&self, command: &str, params: &[(&str, CValue)]) -> String {
-        let before = self.entries();
-        let reply = self.call(command, params);
-        assert_eq!(self.entries(), before, "{command} was refused and still wrote");
-        reply.error.unwrap_or_else(|| panic!("{command} was not refused: {:?}", reply.result)).message
-    }
-
-    fn entries(&self) -> usize {
-        journal_headers(&self.0.join("p")).len()
-    }
-
+impl Stats for Lab {
     fn import(&self, name: &str, text: &str) {
+        fs::write(self.0.join("in/map.json"), MAP).unwrap();
         fs::write(self.0.join("in").join(name), text).unwrap();
         self.ok(
             "import.results_csv@1",
@@ -132,12 +84,6 @@ impl Lab {
         let entries = list(&data, &["chars", "0", "entries"]);
         let of = |e: &&CValue| text_at(e, &["piece"]).unwrap().ends_with(&format!(":{part}"));
         text_at(entries.iter().find(of).unwrap(), &["record"]).unwrap()
-    }
-}
-
-impl Drop for Lab {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
