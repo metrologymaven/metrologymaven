@@ -46,7 +46,7 @@ interpretation: provisional
 ## Acceptance criteria
 
 - **AC-1** Given a circle fitted to 8 evenly spread points and `u_point` 1 um, then the model gives the diameter u = 2 um / sqrt(8) with the measured value as its input, and after `unc.create_model@1` and `unc.bind_model@1` with the returned text and map, `unc.propagate_auto@1` reports that number.
-- **AC-2** Given an uneven arrangement in a tilted plane, then the factor from a point to the diameter equals, within 1e-6 relative, the one found by moving each point by 1 nm and fitting again with `fit.circle3.ls` and `fit.circle2.ls`.
+- **AC-2** Given an uneven arrangement in a tilted plane, then the factor from a point to the diameter equals the one found by moving each point by 10 nm and fitting again with `fit.circle3.ls` and `fit.circle2.ls`: within 1e-6 relative for points on a circle, and within 1e-4 with a form of 0.3 um on a radius of 10 mm, because what is left out is of the order of the residuals over the radius.
 - **AC-3** Given `u_common` 0.5 um besides, then u = sqrt((factor u_point)^2 + (2 u_common)^2), and the answer names the shared part instead of calling the points independent.
 - **AC-4** (error path) Given no `u_point`, zero, a negative one, a minimum-zone circle, a plane, a fixed radius or a fit with points left out, then each is refused with its reason and the journal has no new entry.
 - **AC-5** Given points that scatter by 10 um and `u_point` 1 um, then the answer says that the points scatter more than that; given 10 um, then it does not.
