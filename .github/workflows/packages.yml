@@ -127,11 +127,12 @@ jobs:
             echo "$2: exit code $code, installed now: $found"
             [ "$found" = "$3" ] && [ "$code" -eq "$4" ]
           }
-          # 1603: refused by the condition of the package.
+          # Refused by the condition of the package: 1603, of which this shell keeps the low 8 bits.
+          refused=$((1603 % 256))
           install stub-next 1.4.0-beta.2 1.4.0-beta.2 0
-          install stub 1.4.0-beta.1 1.4.0-beta.2 1603
+          install stub 1.4.0-beta.1 1.4.0-beta.2 "$refused"
           install stub-next 1.4.0 1.4.0 0
-          install stub-next 1.4.0-beta.2 1.4.0 1603
+          install stub-next 1.4.0-beta.2 1.4.0 "$refused"
           msiexec /x "$(cygpath -w stub-next/metrologymaven-fid-1.4.0-windows-x86_64.msi)" /qn
       - name: Build and package the real programs
         run: *build
