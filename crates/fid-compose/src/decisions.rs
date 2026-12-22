@@ -577,6 +577,7 @@ fn bind_error(e: &BindError) -> BusError {
         BindError::BadParams { .. }
         | BindError::InputUnmapped { .. }
         | BindError::InputUnknown { .. }
+        | BindError::ValueUsedTwice { .. }
         | BindError::QuantityMismatch { .. }
         | BindError::OutputUnclear { .. } => invalid(e),
         BindError::BindingUnchanged | BindError::NotAProposal => not_now(e),

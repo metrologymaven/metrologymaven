@@ -308,6 +308,19 @@ pub(super) fn mixes(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&St
     characteristics.len() > 1 && map.values().any(|p| matches!(p, Path::Of(c) if characteristics.contains(c)))
 }
 
+/// An input that would get the value of the same characteristic as another one. They would count as two
+/// measurements, and are one (D-089).
+pub(super) fn used_twice(map: &BTreeMap<String, Path>, characteristics: &BTreeSet<&String>) -> Option<String> {
+    let mut seen = BTreeSet::new();
+    let source = |path: &Path| match path {
+        Path::Model => None,
+        // With several characteristics nothing else can be one of them (`mixes`).
+        Path::Own => Some(characteristics.first().map(|c| (*c).clone()).unwrap_or_default()),
+        Path::Of(c) => Some(c.clone()),
+    };
+    map.iter().find(|(_, path)| source(path).is_some_and(|s| !seen.insert(s))).map(|(input, _)| input.clone())
+}
+
 /// Which output of a model is for `characteristic` (its ID within the plan, which is all a model can
 /// know): the one that names it, or the only one if that
 /// names none.

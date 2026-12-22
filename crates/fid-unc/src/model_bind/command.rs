@@ -1,7 +1,9 @@
 //! The two commands, their parameters and the one entry that runs a call.
 
 use super::event::check_map;
-use super::event::{foreign, mixes, name_of, output_for, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES};
+use super::event::{
+    foreign, mixes, name_of, output_for, used_twice, BindingEvent, Bound, ModelBindings, Path, MAX_EVENT_BYTES,
+};
 use super::BindError;
 use crate::model_store::command::branch_allowed;
 use crate::model_store::{read_back, AuthorKind, ModelBlobs, ModelSelector, ModelStore, StoredModel};
@@ -260,6 +262,9 @@ pub fn bind_model(ctx: &mut BindCtx<'_>, params: BindParams) -> Result<BindResul
         return Err(BindError::BadParams { detail: "with several characteristics, value means that of each" });
     }
     check_units(&model, &map, &own, &others)?;
+    if let Some(input) = used_twice(&map, &chars) {
+        return Err(BindError::ValueUsedTwice { input });
+    }
     let unknown = own.iter().chain(others.values()).filter(|c| c.quantity.is_none()).map(|c| c.id.clone());
     let units_unchecked: BTreeSet<String> = unknown.collect();
     let same = |b: &Bound| b.model == stored.model_ref && *b.map == map;

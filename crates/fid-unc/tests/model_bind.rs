@@ -260,6 +260,14 @@ fn ac2_what_does_not_fit_commits_nothing() {
         (one("probe_r:value", "probe_r:A-1.value"), "quantity_mismatch", "probe_r"),
         (bind("2.0.0", "\"A-1\"", "model"), "quantity_mismatch", "d_bore"),
         (bind("1.0.0", "\"C-2\"", "value"), "output_unclear", "C-2"),
+        // One measured value for two inputs, however it is named.
+        (one("pts_noise:model", "pts_noise:value"), "value_used_twice", "pts_noise"),
+        (one("pts_noise:model", "pts_noise:DIM-1.value"), "value_used_twice", "pts_noise"),
+        (
+            good.replace("probe_r:value", "probe_r:C-2.value").replace("pts_noise:model", "pts_noise:C-2.value"),
+            "value_used_twice",
+            "",
+        ),
         // C-2 would be evaluated with the value of X-1.
         (bind("2.0.0", "\"C-2\",\"X-1\"", "X-1.value"), "bad_params", "each"),
     ] {
