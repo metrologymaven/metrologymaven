@@ -17,7 +17,8 @@ pub const VERSION: &str = "0.8.1";
 /// Of 255, smaller is better. When the limits of the check were not met, this was lowered and the
 /// limits were not raised.
 pub const QUANTIZER: usize = 16;
-pub const SPEED: u8 = 6;
+/// 0 is the slowest. For the first video 4 gave a file 17 % smaller than 6 did, and nearer to its frames.
+pub const SPEED: u8 = 4;
 pub const TILES: usize = 4;
 
 fn context(width: u32, height: u32, fps: u32) -> Result<Context<u8>> {

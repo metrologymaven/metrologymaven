@@ -172,7 +172,7 @@ fn the_record_is_what_the_check_finds() {
     assert_eq!(verify(), (true, String::new()));
     let text = std::fs::read_to_string(&record).unwrap();
     for (from, to) in
-        [("\"speed\":6", "\"speed\":7"), ("\"limit_min_psnr_db\":\"40.00\"", "\"limit_min_psnr_db\":\"30.00\"")]
+        [("\"speed\":4", "\"speed\":7"), ("\"limit_min_psnr_db\":\"40.00\"", "\"limit_min_psnr_db\":\"30.00\"")]
     {
         assert!(text.contains(from), "{text}");
         std::fs::write(&record, text.replace(from, to)).unwrap();
