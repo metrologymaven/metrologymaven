@@ -87,7 +87,7 @@ use fid_project::{ElementName, ElementTypeRegistry, Tree, TreeError, TreeEvent, 
 use fid_replay::ReplayOutcome;
 use fid_types::{CommandId, Digest};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -453,6 +453,9 @@ impl Hooks {
     }
 }
 
+/// Tracked allocation of one part: its address in the import and in the event of the commit.
+const PART_COST: u64 = 512;
+
 /// Tracked allocation of one staged entity with `text` bytes of name and type and a payload
 /// of `payload` bytes (see [`COMMIT_ENTITY_COST`]).
 pub fn entity_cost(text: u64, payload: u64) -> u64 {
@@ -482,6 +485,8 @@ pub struct StageSink<'s, 'b> {
     src: ImportSource<'s>,
     blobs: Option<&'b mut dyn BlobSink>,
     entities: Vec<StagedEntity>,
+    parts: BTreeSet<Digest>,
+    report_only: bool,
     declared_unit: Option<LengthUnit>,
     caller_unit: Option<LengthUnit>,
     format_version: Option<VersionToken>,
@@ -578,6 +583,35 @@ impl<'s> StageSink<'s, '_> {
             self.cancelled = true;
         }
         Ok(())
+    }
+
+    /// Stores bytes that the payload of an entity names by their address, such as one chunk of a
+    /// large cloud. They become reachable with the entities of the import
+    /// ([`PreparedImport::parts`]). The caller charges the memory it holds them in; a part itself
+    /// does not stay in memory.
+    pub fn add_part(&mut self, bytes: &[u8]) -> Result<Digest, IoError> {
+        let at = Position::byte(self.src.bytes_hashed());
+        if self.cancelled || is_set(self.cancel) {
+            self.cancelled = true;
+            return Err(IoError::Io { kind: io::ErrorKind::Interrupted, at });
+        }
+        if len64(bytes.len()) > MAX_ENTITY_BYTES {
+            return Err(IoError::LimitExceeded { limit: LimitKind::Alloc, value: MAX_ENTITY_BYTES, at });
+        }
+        let address = match self.blobs.as_deref_mut() {
+            Some(b) => b.put(bytes)?,
+            None => content_address(bytes).ok_or(IoError::Malformed { at, reason: "payload address" })?,
+        };
+        if self.parts.insert(address) {
+            self.src.budget_mut().charge_alloc(PART_COST, at)?;
+        }
+        Ok(address)
+    }
+
+    /// Turns the import into a dry run: it reports, and commits nothing. For a reader that needs an
+    /// answer from the caller first. Call it before anything is staged.
+    pub fn report_only(&mut self) {
+        self.report_only = true;
     }
 
     /// The length unit the file declares.
@@ -1022,6 +1056,7 @@ pub struct ImportOutput {
 pub struct PreparedImport {
     events: Vec<TreeEvent>,
     out: ImportOutput,
+    parts: Vec<Digest>,
     manifest: Vec<u8>,
     alloc_charged: u64,
 }
@@ -1045,6 +1080,12 @@ impl PreparedImport {
     /// The bytes of the blob manifest (stored unless a dry run).
     pub fn manifest(&self) -> &[u8] {
         &self.manifest
+    }
+
+    /// The addresses of what the payloads refer to ([`StageSink::add_part`]), sorted. A commit must
+    /// keep them reachable together with the payloads.
+    pub fn parts(&self) -> &[Digest] {
+        &self.parts
     }
 
     /// The tracked allocation the import charged to its budget, in bytes.
@@ -1347,6 +1388,8 @@ fn prepare_with<R: Reader + ?Sized>(
         src,
         blobs: if params.dry_run { None } else { blobs },
         entities: Vec::new(),
+        parts: BTreeSet::new(),
+        report_only: false,
         declared_unit: None,
         caller_unit: params.unit,
         format_version: None,
@@ -1368,7 +1411,9 @@ fn prepare_with<R: Reader + ?Sized>(
         Err(e @ (IoError::LimitExceeded { .. } | IoError::Io { .. })) => return Err(e.into()),
         Err(e) => return Err(ImportError::Reader(e)),
     }
-    let StageSink { src, blobs, entities, declared_unit, format_version, declared, .. } = sink;
+    let StageSink { src, blobs, entities, parts, report_only, declared_unit, format_version, declared, .. } = sink;
+    let dry_run = params.dry_run || report_only;
+    let blobs = blobs.filter(|_| !dry_run);
     let (digest, mut budget) = finished(env, src.finish())?;
     // The checked copy of the tree, before it is made.
     finished(env, budget.charge_alloc(tree_copy_cost(env.tree), Position::byte(digest.bytes())))?;
@@ -1392,7 +1437,7 @@ fn prepare_with<R: Reader + ?Sized>(
     let provenance_value = fid_canon::parse_with_limits(&provenance.canonical_bytes()?, MAX_JSON_BYTES, MAX_JSON_DEPTH)
         .map_err(|_| ImportError::Internal("provenance does not read back"))?;
     let provenance_sha256 = provenance.digest()?;
-    let report = report.finish_import(format.clone(), location.clone(), params.dry_run);
+    let report = report.finish_import(format.clone(), location.clone(), dry_run);
     let report_sha256 = report_digest(&report)?;
     let payloads: Vec<Digest> = entities.iter().map(|e| e.payload).collect();
     let manifest = blob_manifest(&payloads)?;
@@ -1440,8 +1485,9 @@ fn prepare_with<R: Reader + ?Sized>(
         return Err(ImportError::Cancelled);
     }
     Ok(PreparedImport {
-        events: if params.dry_run { Vec::new() } else { events },
+        events: if dry_run { Vec::new() } else { events },
         out: ImportOutput { report, event },
+        parts: parts.into_iter().collect(),
         manifest,
         alloc_charged: budget.alloc_used(),
     })

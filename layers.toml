@@ -165,6 +165,8 @@ order = ["num", "kernel", "model", "engine", "services", "viewer", "app", "tool"
 "fid-io-draw" = "services"
 "fid-io-dmis" = "services"
 "fid-io-e57" = "services"
+# Point clouds in and out: the streaming sink, and text, E57 and LAS on it (IO.CLOUD).
+"fid-io-cloud" = "services"
 # The one registry of the first-party formats and import.file@1 (IO.REG.DETECT, IO.REG.ENV.IMPORT).
 "fid-io-formats" = "services"
 "fid-io-las" = "services"

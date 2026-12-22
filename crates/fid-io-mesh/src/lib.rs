@@ -52,25 +52,8 @@ pub fn mesh_command_defs() -> Result<Vec<fid_registry::CommandDef>, fid_registry
     for made in [stl::stl_command_defs(&reg), ply::ply_command_defs(&reg), obj::obj_command_defs(&reg)] {
         defs.extend(made.map_err(fid_registry::DefError::BadId)?);
     }
-    defs.iter_mut().for_each(plain_source);
+    defs.iter_mut().for_each(fid_io_reg::env::export::command::plain_source);
     Ok(defs)
-}
-
-/// The skeleton's `source` of an export command refers to a project element, but imported meshes
-/// have the types of this crate (`geo.mesh`). The host resolves each ID against the active stage
-/// under the journal's head guard, as it does for 3MF.
-fn plain_source(def: &mut fid_registry::CommandDef) {
-    use fid_canon::CValue::{Arr, Obj};
-    let Obj(schema) = &mut def.params_schema else { return };
-    let Some(Obj(props)) = schema.get_mut("properties") else { return };
-    let Some(Obj(source)) = props.get_mut("source") else { return };
-    let Some(Arr(forms)) = source.get_mut("anyOf") else { return };
-    for form in forms {
-        if let Obj(fields) = form {
-            fields.remove("x-ref");
-            fields.remove("x-selector");
-        }
-    }
 }
 
 /// Every command this crate declares.

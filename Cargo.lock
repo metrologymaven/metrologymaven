@@ -1945,6 +1945,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fid-io-cloud"
+version = "0.0.1"
+dependencies = [
+ "fid-canon",
+ "fid-geo-frame",
+ "fid-geo-ooc",
+ "fid-geo-types",
+ "fid-io-e57",
+ "fid-io-las",
+ "fid-io-reg",
+ "fid-num",
+ "fid-project",
+ "fid-registry",
+ "fid-replay",
+ "fid-types",
+]
+
+[[package]]
 name = "fid-io-corp"
 version = "0.0.1"
 dependencies = [

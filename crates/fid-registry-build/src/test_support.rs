@@ -2,7 +2,7 @@
 //!
 //! [`all_defs`] is [`crate::SOURCES`] plus the crates that declare commands but are not in
 //! `SOURCES` yet: the egress command of `fid-bus`, RDL, GDT (record, status, datum, DRF, diameter and radius checks), the
-//! package reader, the signature check of `fid-sign-core` (TRUST.SIGN.TROOT), report binding, and the two export and two import commands of `fid-io-reg`
+//! package reader, the signature check of `fid-sign-core` (TRUST.SIGN.TROOT), report binding, and `export.file@1` and a per-format export and import command of `fid-io-reg`
 //! (IO.REG.ENV.EXPORT, IO.REG.ENV.IMPORT; built over a registry with one format in each
 //! direction, so they have a parameter schema). Their commands are not in `SOURCES` because
 //! they are built over the format registry, which the build step does not have. Shared by this crate's
@@ -12,7 +12,7 @@
 use crate::SOURCES;
 use fid_canon::CValue;
 use fid_io_reg::env::export::command::{export_file_def, format_def};
-use fid_io_reg::env::import::command::{format_def as import_format_def, import_file_def};
+use fid_io_reg::env::import::command::format_def as import_format_def;
 use fid_io_reg::{Direction, FormatDescriptor, FormatId, Origin, Phase, Registry, VersionRange};
 use fid_registry::CommandDef;
 use std::collections::BTreeMap;
@@ -88,7 +88,6 @@ pub fn all_defs() -> Result<Vec<(String, CommandDef)>, String> {
         vec![
             export_file_def(&reg).map_err(|e| err("export_file", e))?,
             format_def(&reg, &format, &[]).map_err(|e| err("format_def", e))?,
-            import_file_def(&reg).map_err(|e| err("import_file", e))?,
             import_format_def(&reg, &format, &[]).map_err(|e| err("import format_def", e))?,
         ],
     );

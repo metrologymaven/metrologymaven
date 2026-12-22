@@ -1,0 +1,238 @@
+use super::unit::{declared, wkt_text, Declared};
+use crate::doc::{self, AxisRounding, CloudMeta, Entity, WORLD};
+use crate::spool::Spool;
+use crate::stream::{AttributeId, PointBatch, PointSink, SinkConfig};
+use fid_canon::CValue;
+use fid_geo_ooc::{ChannelSet, PointAttrs};
+use fid_io_las::quant::{Axis, QuantPlan};
+use fid_io_las::{LasError, LasReader, RawPointBatch, ReaderOptions, Vlr, VlrKind};
+use fid_io_reg::env::import::{ImportCommand, ImportError, Reader, StageSink};
+use fid_io_reg::prov::LengthUnit;
+use fid_io_reg::prov::{ReaderId, ReaderInfo, VersionToken};
+use fid_io_reg::report::{Code, FormatId, ReportBuilder, TypeName};
+use fid_io_reg::{IoError, Position, UntrustedText};
+use std::io::{Read as _, Seek as _, SeekFrom};
+
+/// `import.cloud_las@1`.
+pub fn import_command() -> Result<ImportCommand<LasPoints>, ImportError> {
+    ImportCommand::new(LasPoints::new()?, &[])
+}
+
+/// The reader of LAS files as an import.
+#[derive(Debug, Clone)]
+pub struct LasPoints {
+    format: FormatId,
+    info: ReaderInfo,
+}
+impl LasPoints {
+    pub fn new() -> Result<LasPoints, ImportError> {
+        let bad = |_| ImportError::Internal("LAS reader");
+        Ok(LasPoints {
+            format: FormatId::new(super::FORMAT).map_err(|_| ImportError::Internal("LAS format"))?,
+            info: ReaderInfo {
+                id: ReaderId::new("fid-io-cloud-las").map_err(bad)?,
+                version: VersionToken::new("1.0.0").map_err(bad)?,
+            },
+        })
+    }
+}
+
+fn chosen(v: &CValue) -> Result<Option<Vec<AttributeId>>, &'static str> {
+    let CValue::Obj(o) = v else { return Err("options must be an object") };
+    let mut found = None;
+    for (key, value) in o {
+        let ("attributes", CValue::Arr(items)) = (key.as_str(), value) else {
+            return Err("unknown option of a LAS import");
+        };
+        found = Some(super::write::attributes(items)?);
+    }
+    Ok(found)
+}
+
+fn refused(sink: &mut StageSink<'_, '_>, e: LasError) -> IoError {
+    match e {
+        LasError::LimitExceeded { limit, value, at } => IoError::LimitExceeded { limit, value, at: Position::byte(at) },
+        LasError::Io { kind, at } => IoError::Io { kind, at: Position::byte(at) },
+        e => sink.reject(e.code(), None, [e.to_string()]),
+    }
+}
+
+fn code(name: &'static str) -> Result<Code, IoError> {
+    Code::new(name).map_err(|_| IoError::Malformed { at: Position::byte(0), reason: "report_code" })
+}
+
+/// Bit 7 or 6 of the point format marks compressed records.
+const FORMAT_AT: usize = 104;
+
+impl Reader for LasPoints {
+    fn format(&self) -> &FormatId {
+        &self.format
+    }
+    fn info(&self) -> &ReaderInfo {
+        &self.info
+    }
+    fn options(&self, given: &CValue) -> Result<CValue, &'static str> {
+        chosen(given)?;
+        Ok(given.clone())
+    }
+
+    fn read(&self, opts: &CValue, sink: &mut StageSink<'_, '_>, report: &mut ReportBuilder) -> Result<(), IoError> {
+        let start = Position::byte(0);
+        let wanted = chosen(opts).map_err(|reason| IoError::Malformed { at: start, reason })?;
+        let mut spool = Spool::read(sink)?;
+        let end = Position::byte(sink.source().bytes_hashed());
+        let io = |e: std::io::Error| IoError::Io { kind: e.kind(), at: start };
+        let mut head = [0u8; FORMAT_AT + 1];
+        if spool.read_exact(&mut head).is_ok() && head.starts_with(&fid_io_las::SIGNATURE) && head[FORMAT_AT] >= 64 {
+            let help = "a compressed LAZ or COPC file: convert it to LAS first";
+            return Err(sink.reject("container_unsupported", None, [help.into()]));
+        }
+        spool.seek(SeekFrom::Start(0)).map_err(io)?;
+        let limits = ReaderOptions { limits: *sink.source().budget_mut().limits(), ..ReaderOptions::default() };
+        let mut file = LasReader::open_with(spool, limits).map_err(|e| refused(sink, e))?;
+
+        let header = file.header().clone();
+        let format = file.format();
+        let known: Vec<&Vlr> = file.vlrs().iter().chain(file.evlrs()).collect();
+        for v in known.iter().filter(|v| v.kind() == VlrKind::WktCrs).take(1) {
+            if let Some(text) = v.payload.bytes() {
+                sink.declare("coordinate_system", UntrustedText::new(&wkt_text(text.as_bytes())));
+            }
+        }
+        match declared(&known) {
+            Declared::Unit(unit) => sink.declare_unit(unit),
+            Declared::Angles => {
+                let help = "the coordinates are longitude and latitude, not lengths";
+                return Err(sink.reject("coordinates_not_lengths", None, [help.into()]));
+            }
+            Declared::Unknown => {}
+        }
+        let unit = match (declared(&known), sink.caller_unit()) {
+            (Declared::Unit(unit), _) | (_, Some(unit)) => unit,
+            _ => return Err(IoError::UnitRequired),
+        };
+        let factor = |v: f64| {
+            let (num, den) = unit.ratio();
+            if unit == LengthUnit::M {
+                v
+            } else {
+                v * f64::from(num) / f64::from(den)
+            }
+        };
+        for (key, text) in [
+            ("version", format!("{}.{}", header.version_major, header.version_minor)),
+            ("point_format", format.id().to_string()),
+        ] {
+            sink.declare(key, UntrustedText::new(&text));
+        }
+        sink.declare("generating_software", header.generating_software_text());
+
+        let plan = QuantPlan::from_header(&header).map_err(|e| sink.reject(e.code(), None, [e.to_string()]))?;
+        let has = |id: AttributeId| match id {
+            AttributeId::Intensity | AttributeId::ScannerId => true,
+            AttributeId::Colour => format.rgb_at().is_some(),
+            AttributeId::Timestamp => format.gps_at().is_some(),
+            _ => false,
+        };
+        let picked = |id: &AttributeId| has(*id) && wanted.as_ref().is_none_or(|w| w.contains(id));
+        if let Some(missing) = wanted.iter().flatten().find(|id| !has(**id)) {
+            return Err(sink.reject("attribute_missing", None, [missing.as_str().into()]));
+        }
+        let channels = AttributeId::ALL.into_iter().filter(picked).fold(ChannelSet::EMPTY, |s, a| s.with(a.channel()));
+        let mut points = PointSink::new(WORLD, SinkConfig::default());
+        let scan = points.begin_scan(channels);
+        let (mut brightest, mut classified) = (0u16, false);
+        while let Some(batch) = file.next_batch().map_err(|e| refused(sink, e))? {
+            let made = points_of(&batch, &plan, channels, &factor)
+                .map_err(|reason| sink.reject("malformed", None, [format!("reason: {reason}")]))?;
+            brightest = batch.attrs.rgb.iter().flatten().flatten().copied().fold(brightest, u16::max);
+            classified |= batch.attrs.classification.iter().any(|c| *c > 1);
+            points.push(scan, &made, sink.source().budget_mut(), end)?;
+        }
+        let total = points.points(scan);
+        if total == 0 {
+            return Err(sink.reject("malformed", None, ["reason: no_points".into()]));
+        }
+        if (1..256).contains(&brightest) && channels.contains(AttributeId::Colour.channel()) {
+            // LAS colours have 16 bits. This file seems to hold 8, which import as black.
+            report.warn(&code("colours_nearly_black")?, None, &UntrustedText::new(&brightest.to_string()));
+        }
+        let extra = file.extra_layout().len();
+        let mut unread: Vec<String> = Vec::new();
+        if classified {
+            unread.push("classification".into());
+        }
+        if extra > 0 {
+            unread.push(format!("{extra} extra attributes"));
+        }
+        if file.waveform().points_with_packets > 0 {
+            unread.push("waveforms".into());
+        }
+        if !unread.is_empty() {
+            report.warn(&code("fields_not_imported")?, None, &UntrustedText::new(&unread.join(", ")));
+        }
+        let rounding = plan.axes().map(|a| AxisRounding {
+            scale: factor(a.scale()),
+            offset: factor(a.offset()),
+            u: factor(a.u_quant()),
+        });
+        for (name, a) in ["rounding_x", "rounding_y", "rounding_z"].into_iter().zip(&rounding) {
+            let text = format!("scale {:e} m, offset {} m, u {:e} m", a.scale, a.offset, a.u);
+            report.metadata(code(name)?, &UntrustedText::new(&text));
+        }
+        let meta = CloudMeta {
+            rounding: Some(rounding),
+            precision: Some(rounding.map(|a| format!("scaled {:e}", a.scale))),
+            ..CloudMeta::default()
+        };
+        doc::stage(points, sink, report, |_| Entity {
+            name: UntrustedText::new("points"),
+            labels: None,
+            meta: meta.clone(),
+        })?;
+        if let Ok(kind) = TypeName::new("cloud.point") {
+            report.count(&kind, total);
+        }
+        Ok(())
+    }
+}
+
+fn points_of(
+    raw: &RawPointBatch,
+    plan: &QuantPlan,
+    channels: ChannelSet,
+    metres: &impl Fn(f64) -> f64,
+) -> Result<PointBatch, &'static str> {
+    let has = |id: AttributeId| channels.contains(id.channel());
+    let mut out = PointBatch::default();
+    for (i, ((x, y), z)) in raw.xi.iter().zip(&raw.yi).zip(&raw.zi).enumerate() {
+        let at = |axis, v: &i32| metres(plan.decode(axis, *v));
+        out.points.push([at(Axis::X, x), at(Axis::Y, y), at(Axis::Z, z)]);
+        if channels == ChannelSet::EMPTY {
+            continue;
+        }
+        let mut a = PointAttrs::default();
+        let short = "record_too_short";
+        if has(AttributeId::Intensity) {
+            a.intensity = Some(f32::from(*raw.attrs.intensity.get(i).ok_or(short)?));
+        }
+        if has(AttributeId::ScannerId) {
+            a.scanner_id = Some(u32::from(*raw.attrs.point_source_id.get(i).ok_or(short)?));
+        }
+        if has(AttributeId::Colour) {
+            let rgb = raw.attrs.rgb.as_ref().and_then(|c| c.get(i)).ok_or(short)?;
+            // 65535 is 255 times 257.
+            a.colour = Some(rgb.map(|v| ((u32::from(v) + 128) / 257) as u8));
+        }
+        if has(AttributeId::Timestamp) {
+            let seconds = raw.attrs.gps_time.as_ref().and_then(|c| c.get(i)).ok_or(short)?;
+            let ns = (seconds * 1e9).round_ties_even();
+            if !(ns.abs() < 9.2e18) {
+                return Err("timestamp_out_of_range");
+            }
+            a.timestamp_ns = Some(ns as i64);
+        }
+        out.attrs.push(a);
+    }
+    Ok(out)
+}

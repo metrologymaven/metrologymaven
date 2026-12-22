@@ -284,3 +284,20 @@ pub fn format_def(reg: &Registry, format: &FormatId, taken: &[&str]) -> Result<C
     CommandDef::from_value(format_def_value(reg, format, taken)?)
         .map_err(|_| ExportError::Internal("invalid command definition"))
 }
+
+/// The skeleton's `source` of an export command refers to a project element, but imported meshes
+/// and clouds have the types of their crates (`geo.mesh`). The host resolves each ID against the active stage
+/// under the journal's head guard, as it does for 3MF.
+pub fn plain_source(def: &mut fid_registry::CommandDef) {
+    use fid_canon::CValue::{Arr, Obj};
+    let Obj(schema) = &mut def.params_schema else { return };
+    let Some(Obj(props)) = schema.get_mut("properties") else { return };
+    let Some(Obj(source)) = props.get_mut("source") else { return };
+    let Some(Arr(forms)) = source.get_mut("anyOf") else { return };
+    for form in forms {
+        if let Obj(fields) = form {
+            fields.remove("x-ref");
+            fields.remove("x-selector");
+        }
+    }
+}

@@ -67,7 +67,8 @@ fn packages() {
 fn registered() {
     let mut reg = Registry::new();
     register(&mut reg).unwrap();
-    assert_eq!(fid_io_mesh::command_defs().unwrap().len(), 3);
+    // 3MF and the fidelity score, and an import and an export for each of STL, PLY and OBJ.
+    assert_eq!(fid_io_mesh::command_defs().unwrap().len(), 9);
     let reader = import_command().unwrap();
     let p = Uuid::parse("018ee362-73fa-7000-8000-000000000001").unwrap();
     let out = std::env::temp_dir().join(format!("fid-tmf-{}", std::process::id()));
