@@ -67,7 +67,9 @@ The pure evaluation of "what is visible": explicit per-entity rules, explorer fi
 
 ## Open questions
 
-- None.
+- **Which query language.** `GEO.SEL.QUERY` selects samples, faces and regions inside one element; it has no predicate for type, status, tag or name, so it cannot say which elements are meant. Filters and layers therefore store a small entity query (`type`, `status`, `tag`, `name`, `id`, `within`, joined by `and`). If `GEO.SEL.QUERY` gains entity predicates, this language should become a front end of it.
+- **Budget.** 10^5 entities with 20 name filters took 46 ms in an optimised build on a shared cloud machine, over the unverified 20 ms. The time goes into reading 2 million names; a filter on type, status or tag costs far less.
+- The types live in `fid-view-state` with `ViewState`; `fid-view` exports them as `visib::model`.
 
 ## Children
 
