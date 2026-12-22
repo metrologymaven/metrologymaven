@@ -40,6 +40,7 @@ use std::{
 };
 use std::{sync::Mutex, time::Duration};
 
+mod needed;
 pub(crate) mod points;
 
 const DOMAIN: &str = "scan@1";
@@ -164,7 +165,7 @@ impl Host {
     /// Read the state for a viewer handler at its own journal head. The result
     /// is owned, so rendering cannot update the host or the working branch.
     pub fn snapshot(&self, view: &dyn StateView, cancel: &CancelToken) -> Result<Snapshot, HandlerError> {
-        let state = self.project(view, cancel)?;
+        let state = self.project(view, cancel, None)?;
         Ok(Snapshot {
             project: state.project,
             color_maps: state.maps,
@@ -173,7 +174,13 @@ impl Host {
         })
     }
 
-    fn project<'a>(&'a self, view: &dyn StateView, cancel: &'a CancelToken) -> Result<Projection<'a>, HandlerError> {
+    /// The project at the head of `view`; with `call` only what a call with these parameters depends on.
+    fn project<'a>(
+        &'a self,
+        view: &dyn StateView,
+        cancel: &'a CancelToken,
+        call: Option<&V>,
+    ) -> Result<Projection<'a>, HandlerError> {
         if cancel.is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
@@ -189,7 +196,7 @@ impl Host {
             poses: BTreeMap::new(),
             points: GdtState::default(),
         };
-        state.restore(view)?;
+        state.restore(view, call)?;
         Ok(state)
     }
 
@@ -515,10 +522,14 @@ impl Projection<'_> {
         Ok(())
     }
 
-    fn restore(&mut self, view: &dyn StateView) -> Result<(), HandlerError> {
-        for (_, event) in view.project_events() {
-            let body = event.body();
-            if event.type_id().as_str() != OPERATION || string(body, "domain").ok() != Some(DOMAIN) {
+    fn restore(&mut self, view: &dyn StateView, call: Option<&V>) -> Result<(), HandlerError> {
+        let of_scans =
+            |e: &&Event| e.type_id().as_str() == OPERATION && string(e.body(), "domain").ok() == Some(DOMAIN);
+        let events: Vec<&V> =
+            view.project_events().iter().map(|(_, e)| e.as_ref()).filter(of_scans).map(Event::body).collect();
+        let needed = call.map(|params| needed::events(events.iter().copied(), params));
+        for (k, body) in events.into_iter().enumerate() {
+            if needed.as_ref().is_some_and(|n| n.get(k) != Some(&true)) {
                 continue;
             }
             let command = string(body, "command")?;
@@ -965,7 +976,7 @@ impl Command {
                 points: GdtState::default(),
             }
         } else {
-            host.project(view, ctx.cancel())?
+            host.project(view, ctx.cancel(), Some(params))?
         };
         state.principal = match ctx.principal().kind() {
             fid_types::PrincipalKind::Human => PrincipalKind::Human,
