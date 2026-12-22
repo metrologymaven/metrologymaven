@@ -56,7 +56,7 @@ The user-facing `import.cad_pmi@1` command. Given a STEP source it imports the g
 - **REQ-IO.CAD.PMI.CMD-012** When more than five items have the same reason, the summary shall say it once with their number and the first five of them.
 - **REQ-IO.CAD.PMI.CMD-013** When the command runs again on the same import, characteristics that are there already shall stay as they are, also if somebody has changed them, and be listed as `already_there`.
 - **REQ-IO.CAD.PMI.CMD-014** Every created characteristic shall carry the state `read_from_file_not_confirmed`, the SHA-256 of the file, its entity number, its doubts and its remarks, and no text shall say that somebody confirmed it unless the record names who did.
-- **REQ-IO.CAD.PMI.CMD-015** Texts that the file ties to something that is no item, such as the general notes of a drawing, shall be listed in the report as text of the file, because they can hold tolerances that are not data.
+- **REQ-IO.CAD.PMI.CMD-015** Every text that no dimension, datum or tolerance has in its remarks (`IO.CAD.PMI.TOL`, REQ-014), such as the general notes of a drawing, shall be listed in the report as text of the file, because it can hold a tolerance that is not data.
 - **REQ-IO.CAD.PMI.CMD-016** When it runs with `dry_run`, the command shall return the same report and change nothing.
 
 ## Acceptance criteria
