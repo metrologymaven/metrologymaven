@@ -49,6 +49,8 @@ updated: 2026-12-15
 - **REQ-CORE.BUS.PIPE.STAGE-011** When a handler whose command declares an `fs_effect` other than `none` succeeds, the bus shall have it prepare its file under a temporary name, commit the journal entry, and only then place the file, discarding the prepared file if the commit fails; when `dry_run` is set, the bus shall pass it to the handler as the handler's own dry run, so no file (temporary or final) is written, and still return the would-be events.
 - **REQ-CORE.BUS.PIPE.STAGE-013** Where a bus has an output source, the commit stage shall record as the outputs of a command entry the entities that the source names for the entry's branch and events.
 - **REQ-CORE.BUS.PIPE.STAGE-014** When a handler returns a `HeadMoved` event, the commit stage shall write a `head_move` entry from its `from` to its `to`, with `to` as the logical parent.
+- **REQ-CORE.BUS.PIPE.STAGE-015** If the cancel token of a call is set before the handler starts, or under the commit lock before the append of a call or a filed request, then the bus shall return `cancelled` and commit nothing, except that it shall commit once the handler has said that it acted outside the project or has succeeded in a class other than W1, W2 and W3 (D-093).
+- **REQ-CORE.BUS.PIPE.STAGE-016** Before a call of a commit class that is no dry run, no egress and no job waits for its branch, the bus shall call the handler's `ahead`; if the handler has then said that it acted outside the project, the bus shall commit the entry on the current head of the branch without a refusal for a moved head (D-093).
 
 ## Acceptance criteria
 
@@ -65,6 +67,8 @@ updated: 2026-12-15
 - **AC-11** (error path) Given a test `write_root` command whose handler prepares a file, when the journal commit is forced to fail, then no file exists at or beside the target; when the commit succeeds, the file exists only after the entry is committed; and with `dry_run`, the returned events equal those of a real run and the export root is unchanged.
 - **AC-12** Given a test output source that names two changed entities and a deleted one, when a W2 command commits, then the entry's header names the three with their digests, and a dry run asks the source for nothing. (error path) Given a source that fails, or that names an entity twice, out of order or not at all, then the call fails and the journal is unchanged.
 - **AC-13** Given a `HeadMoved` event alone, then the entry holds its `from` and `to`. Given one together with another event, without one of its fields, or naming another branch than the commit's, then the commit is refused and nothing is appended. Given a journal with a `head_move` entry, when the hooks are rebuilt, then a hook that watches `HeadMoved` gets the event of the entry.
+- **AC-14** Given a W2 command and a token that is set before the call, while the handler runs, and after the handler, then each time the outcome is `cancelled`, the journal is as before and no prepared file is left; the first does not run the handler. (error path) Given a handler that has called `acted_outside`, or an egress that has been sent, when the token is set after it, then the entry is committed.
+- **AC-15** Given a command that holds a branch and looks at a flag, when another port calls a command whose `ahead` sets the flag, then the first ends within 200 ms as `cancelled` and the entry of the second is the only new one. The same holds if the first commits in between. (error path) Given an `expected_head` that is not the head, or a dry run, then `ahead` is not called.
 
 ## Design
 

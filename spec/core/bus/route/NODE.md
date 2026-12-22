@@ -43,6 +43,7 @@ The route stage of the pipeline. ROUTE decides which branch a commit lands on (a
 - **REQ-CORE.BUS.ROUTE-006** When a command carries an idempotency key already committed on the same branch with the same arguments digest, the bus shall return the original result and entry hash without committing again.
 - **REQ-CORE.BUS.ROUTE-007** If an idempotency key is reused on the same branch with a different arguments digest, then the bus shall return `idempotency_mismatch` and commit nothing.
 - **REQ-CORE.BUS.ROUTE-008** The bus shall keep idempotency records for as long as their branch exists, and the record shall be written in the same transaction as the entry it refers to.
+- **REQ-CORE.BUS.ROUTE-009** If the cancel token of a call is set while it waits for its turn on a branch, then the bus shall return `cancelled` without waiting for the holder, and serve the other waiting writers in arrival order (D-093).
 
 ## Acceptance criteria
 
@@ -53,6 +54,7 @@ The route stage of the pipeline. ROUTE decides which branch a commit lands on (a
 - **AC-5** Given 8 threads committing 1,000 W2 test commands each to one branch, then the branch holds exactly 8,000 new entries with gap-free sequence numbers and no interleaving error.
 - **AC-6** Given a command with key `k1` committed once, when it is retried with the same arguments, then the original entry hash is returned and the entry count is unchanged; (error path) with different arguments, then `idempotency_mismatch`.
 - **AC-7** (error path) Given a crash injected after the entry append but before return, when the project reopens and the retry arrives, then the original result is returned (record and entry were atomic).
+- **AC-8** Given a held branch with three waiting writers, when the second is cancelled, then it returns `cancelled` within 200 ms while the branch is still held, and the first and the third are served in that order after the release.
 
 ## Design
 
