@@ -1306,6 +1306,10 @@ where
         && out.decisions.is_empty();
 
     let not_migrated = migrators_used.is_empty();
+    // The step decides something and nobody knows what was decided before. If anything else differs,
+    // that is the finding.
+    let decisions_unknown =
+        entry.decisions_unavailable && !out.decisions.is_empty() && !events_differ && outputs_unchanged;
     let mut comparison = assemble_comparison(ComparisonInputs {
         class,
         same_kernel,
@@ -1313,10 +1317,13 @@ where
         recorded_outputs: &recorded_outputs,
         replayed_outputs: &out.outputs,
         recorded_decisions: &entry.recorded_decisions,
-        replayed_decisions: &out.decisions,
+        replayed_decisions: if decisions_unknown { &[] } else { &out.decisions },
         limits: merged_limits,
         events_commit_mismatch,
     });
+    if decisions_unknown {
+        comparison.missing = Some("the recorded decisions".to_string());
+    }
     if nothing_compared {
         comparison.missing = Some("comparable outputs of a migrated step".to_string());
     }

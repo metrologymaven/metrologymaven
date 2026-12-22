@@ -629,6 +629,9 @@ pub struct ReplayEntry {
     /// Recorded conformance decisions or characteristic statuses (e.g. `CONFORMS`,
     /// `NONCONFORMS`, `INDETERMINATE`, `NOT_DECIDABLE`), in order.
     pub recorded_decisions: Vec<String>,
+    /// The source does not know what was decided, so `recorded_decisions` is empty for that reason.
+    /// A step that decides something is then never a match.
+    pub decisions_unavailable: bool,
     /// Recorded decision limits for marginal annotation checks (`CORE.RPL.CLASS`).
     pub recorded_limits: Vec<Limit>,
     /// Recorded class-N observations in consumption order (`CORE.RPL.EXEC.SUBST`).
@@ -645,6 +648,7 @@ impl ReplayEntry {
             payload,
             recorded_outputs: Vec::new(),
             recorded_decisions: Vec::new(),
+            decisions_unavailable: false,
             recorded_limits: Vec::new(),
             observations: Vec::new(),
             inline_observations: BTreeMap::new(),
