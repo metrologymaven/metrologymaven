@@ -81,6 +81,8 @@ Synthetic project states built by a seeded generator in `fixtures/pkg/content/` 
 
 ## Open questions
 
+- **Waits (2026-12-22):** of the six nodes it depends on, `TRUST.PROFILE.GATE.STAMP` and `IO.RES.QIFR.ROUT` have no code. The other four are built.
+
 - The exact accessor for ResultRecords on the `StateView` depends on which domain owns the record table [unverified].
 
 ## Children

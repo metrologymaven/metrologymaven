@@ -16,7 +16,7 @@ uses_artifacts: [AUTO.MCP.PROJ, AUTO.MCP.TAINT, AUTO.MCP.SESS]
 side_effect: R1
 determinism: D0
 cli: [fid-verify mcp]
-mcp: [verify_package, verify_check_signature, verify_check_chain, verify_replay, verify_inspect_package]
+mcp: [verify_package, verify_check_signature, verify_check_chain, verify_replay, verify_inspect_package, verify_list_files]
 journal: [verify.package@1]
 updated: 2026-11-17
 ---
@@ -53,7 +53,7 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 ## Acceptance criteria
 
 - **AC-1** Given `fid-verify mcp --root fixtures/pkg/golden` and an MCP test client, when `tools/list` is called, then exactly the five verification tools plus `verify_list_files` are listed.
-- **AC-2** Given `verify_package` with handle `{root: 0, path: "points.zip"}` and replay enabled, then the result equals `fid-verify points.zip --replay --json` from `TRUST.VERIFY.CLI` AC-1.
+- **AC-2** Given `verify_package` with handle `root:0/points.zip` and replay enabled, then the result equals `fid-verify points.zip --replay --json` from `TRUST.VERIFY.CLI` AC-1.
 - **AC-3** (error path) Given handles with `../x`, `/etc/passwd`, `C:\\x` and root 7, then each fails with `verify.bad_handle` and no file outside the root is opened (checked by an open-file audit in the test harness).
 - **AC-4** (error path) Given a package whose ResultRecord characteristic name contains an instruction-like string, then the returned string is wrapped as untrusted content.
 - **AC-5** Given the server run in a network-less container, then AC-2 passes.
@@ -61,7 +61,7 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 ## Design
 
 - **Registry command(s):** reuses `verify.*@1` entries; adds `verify.list_files@1` (R0, lists files in roots). MCP names generated per CONSTITUTION §3. The standalone server writes no journal; when the same tools run inside `fid mcp` they go to the Activity Log.
-- **Data structures:** `RootTable(Vec<CanonicalPath>)`, `Handle { root: u16, path: RelPath }`.
+- **Data structures:** `Roots(Vec<PathBuf>)` with all links resolved; a handle is the text `root:<number>/<path>`, with the number of the folder in the order of the arguments.
 - **Algorithm:** canonicalise roots at start-up; resolve handle by joining and canonicalising, then prefix-check against the root; open read-only.
 - **Errors:** `verify.bad_handle`, plus each tool's errors.
 - **Determinism:** D0 for results.
@@ -78,7 +78,13 @@ Lets an agent verify a Result Package without the full app: `fid-verify mcp --ro
 
 ## Open questions
 
-- The handle shape must match AUTO.SURF's root-handle model once that is fixed; adapt the field names, not the rules.
+- Resolved at build: a handle is `root:<number>/<path>` in one text, the form of AUTO.SURF, whose folders have names instead of numbers. So the parameters are those of the command line.
+- **Built 2026-12-22, not marked `built_in`:** `verify_replay` is missing, so AC-1 is not met. Its command `verify.replay@1` belongs to `TRUST.REPLAY.RUN`, which is not built. `verify_package` with `replay` gives `not_available`, as the command line does (AC-2).
+- **What the equality of REQ-005 leaves out:** the marks of REQ-004. A text is unmarked only if the result schema has it as a fixed word, or as an ID and it is a digest or a UUID. The schemas give no pattern for many fields that hold only numbers or digests, so these are marked too.
+- **Audit of AC-3:** outside the folder lies a pipe without a writer. A server that opened it would never answer.
+- **Protocol:** the revisions 2025-11-25 and 2025-06-18, which begin with `initialize`. The official Python client (2.4.0) also tries 2026-07-28 first and then falls back; that and the MCP Inspector (2.20.0) were tried by hand. Requests are answered one after the other, so a cancellation has no effect.
+- **Who is trusted:** the client chooses the `trust_root` file from the folders, so a folder with packages of others must not hold such a file. The server tells the model to use only the one that the person names; nothing enforces it. An option of the command line that fixes the file would.
+- **Links that change during a call:** the server resolves a handle and then opens the file. A program of the same user that swaps a link in between could show the server another file; a client that has only these tools cannot.
 
 ## Children
 
