@@ -71,6 +71,9 @@ Synthetic journals under `fixtures/core/rpl/exec/loop/` produced by a fixture ge
 ## Open questions
 
 - `CORE.BUS.PIPE` must offer a commit-sink option for replay; without it, AC-1 cannot pass (cross-node follow-up).
+- The requirements do not yet state four fail-closed rules the code applies: a span the source does not fully hold is refused; changed events of a non-migrated step are `DIVERGENT` unless a tolerated output difference explains them; a migrated step without outputs or decisions is `NOT_REPLAYABLE`; a cancelled run or one without steps is at best `NOT_REPLAYABLE`. Add them as requirements with acceptance criteria here or in `CORE.RPL.CLASS`.
+- A migrated step with equal outputs is `IDENTICAL` although its events are not compared, because the new major may emit other events. Decide whether that needs an annotation.
+- The store source leaves recorded decisions empty, so a stored step that produces decisions is wrongly `DIVERGENT`. `TRUST.REPLAY.RUN` must supply them.
 
 ## Children
 
