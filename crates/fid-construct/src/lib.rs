@@ -17,6 +17,7 @@ pub mod elem_prim;
 pub mod elem_set;
 pub mod elem_shape;
 pub mod formula;
+pub mod infer;
 pub mod nominal;
 pub mod ops_intlin;
 pub mod ops_intquad;

@@ -192,6 +192,7 @@ pub struct CommandRow {
     determinism: Determinism,
     params: Vec<Field>,
     result: Vec<Field>,
+    computed: bool,
 }
 
 impl CommandRow {
@@ -219,7 +220,13 @@ impl CommandRow {
         let result: Vec<Field> = JOURNAL_FIELDS.iter().chain(result).copied().collect();
         validate_fields(&params)?;
         validate_fields(&result)?;
-        Ok(CommandRow { command, algorithms: algorithms.to_vec(), determinism, params, result })
+        Ok(CommandRow { command, algorithms: algorithms.to_vec(), determinism, params, result, computed: false })
+    }
+
+    /// The same row for a command that only computes (`R1`): it makes no element and journals nothing.
+    pub fn computed(mut self) -> CommandRow {
+        self.computed = true;
+        self
     }
 
     /// The command ID.
@@ -232,9 +239,13 @@ impl CommandRow {
         &self.algorithms
     }
 
-    /// Always `W2`: a commit writes the constructed element.
+    /// `W2`: a commit writes the constructed element. `R1` for a row that is [`CommandRow::computed`].
     pub fn side_effect(&self) -> SideEffect {
-        SideEffect::W2
+        if self.computed {
+            SideEffect::R1
+        } else {
+            SideEffect::W2
+        }
     }
 
     /// Always `R1`: a dry run computes the element as a scratch result.

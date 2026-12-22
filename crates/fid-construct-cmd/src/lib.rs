@@ -38,6 +38,7 @@
 pub mod build;
 pub mod centres;
 pub mod defs;
+pub mod infer;
 pub mod nominal;
 pub mod relate;
 pub mod shape;
@@ -597,7 +598,8 @@ pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) ->
     }
     relate::register(set, namespace, source)?;
     centres::register(set, namespace, source)?;
-    build::register(set, namespace, source)
+    build::register(set, namespace, source)?;
+    infer::register(set, namespace)
 }
 
 #[cfg(test)]

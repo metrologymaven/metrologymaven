@@ -523,8 +523,8 @@ fn the_definitions_follow_the_table() {
     let defs = command_defs().unwrap();
     assert_eq!(
         defs.len(),
-        19,
-        "six operations, the relationships, the fit through centres, nine builds and two on nominal geometry"
+        20,
+        "six operations, the relationships, the fit through centres, nine builds, two on nominal geometry, one inference"
     );
     let words = |v: CValue| -> Vec<String> {
         let CValue::Arr(a) = v else { panic!() };

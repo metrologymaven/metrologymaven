@@ -1,0 +1,16 @@
+# Spec card (KRN.CONS.AUTO.INFER). Cite designators and clause numbers only; never paste standards text.
+id = "construct.infer_feature_type.rank@1.0.0"
+title = "Which feature a few points show"
+method = "Fits a point, a line, a plane, a circle, a sphere and a cylinder by least squares. A candidate is eligible when its largest residual is within the form limit and the normals of the points, if there are any, agree with it. Eligible candidates are ordered by the number of their parameters, then by the root mean square of the residuals, then in a fixed order."
+applicability = "Hits of a probe or an arm, at most 10000 points, on one feature. With normals the features are told apart; without them the points of a circle are also points of a plane, and those of a line too."
+references = [
+  "Metrology Maven spec node KRN.CONS.AUTO.INFER and decision D-029.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "Several eligible candidates give an ambiguous result, with the one that has the fewest parameters selected.",
+  "No eligible candidate gives a result with none selected.",
+  "With as few points as a feature has parameters, any points fit it.",
+]
+validation = "60 seeded sets of 4 to 25 hits with 2 um noise in fixtures/cons/infer-hits-v1, 10 for each feature: the feature that the hits were made from is selected in all of them when the normals are given."
