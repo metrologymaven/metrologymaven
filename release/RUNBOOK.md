@@ -275,8 +275,9 @@ Planned: ECO.REL.PROC.NOTES is not built yet.
 The only step a person performs. Who may hold the release-approver role is set by
 GOVERNANCE.md (D-003); this runbook names the role, not people. The approval mechanism
 (a protected signing environment that only accepts an approval naming the pre-sign digest)
-is planned in ECO.REL.PROC.FLOW and ECO.REL.SIGN.CUSTODY and does not exist yet. Nightly
-builds need no approval: they are signed with a separate nightly key.
+is planned in ECO.REL.PROC.FLOW and does not exist yet; `cargo xtask rel presign-digest` prints
+the digest, `rel approval-record` writes `approval.json` and `rel sign` refuses anything else.
+Nightly builds need no approval: they are signed with a separate nightly key.
 
 ### 18. `sign-programs`: Sign the programs, before they are packaged
 
@@ -366,8 +367,9 @@ the next step).
 - Channels: nightly, beta, stable, lts
 - Status: planned
 
-Planned: signing (ECO.REL.SIGN) is not built yet. Releases are signed with the release key
-after sign-approval; nightly builds with the separate nightly key.
+`cargo xtask rel sign` signs them (spec node ECO.REL.SIGN.CUSTODY): releases with the release key
+after sign-approval, nightly builds with the separate nightly key. Planned: the job, the keys and the
+protected environment `release-signing` that alone holds the release key.
 
 ### 25. `publish`: Publish the artefacts to the enabled venues
 

@@ -3391,6 +3391,7 @@ dependencies = [
 name = "fid-xtask"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "fid-accept",
  "fid-canon",
  "fid-install",
@@ -3400,6 +3401,7 @@ dependencies = [
  "fid-qual",
  "fid-registry",
  "fid-registry-build",
+ "fid-sign-core",
  "fid-types",
  "fid-uuid",
  "fid-vocab",
@@ -3407,6 +3409,7 @@ dependencies = [
  "proc-macro2",
  "sha2 0.10.9",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

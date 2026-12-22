@@ -189,6 +189,17 @@ fn main() -> ExitCode {
         Some("rel") if args.get(1).map(String::as_str) == Some("sbom") => rel_sbom(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("keys-check") => keys_check(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("gate") => fid_xtask::rel::gates::cli(&args[2..]),
+        Some("rel") if matches!(args.get(1).map(String::as_str), Some("sign" | "presign-digest")) => {
+            fid_xtask::rel::sign::cli(&args[1..])
+        }
+        Some("rel")
+            if matches!(
+                args.get(1).map(String::as_str),
+                Some("custody-check" | "approvers-check" | "approval-record")
+            ) =>
+        {
+            fid_xtask::rel::custody::cli(&args[1..])
+        }
         Some("rel") if args.get(1).map(String::as_str) == Some("reg-check") => fid_xtask::rel::reg::run(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-plan") => fid_xtask::rel::pkgplan::plan(&args[2..]),
         Some("rel") if args.get(1).map(String::as_str) == Some("pkg-gate") => fid_xtask::rel::pkgplan::gate(&args[2..]),
@@ -230,6 +241,8 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
+            eprintln!("{}", fid_xtask::rel::sign::USAGE);
+            eprintln!("{}", fid_xtask::rel::custody::USAGE);
             eprintln!("{}", fid_xtask::rel::channel::USAGE);
             eprintln!("{}", fid_xtask::rel::notes::USAGE);
             eprintln!("{}", fid_xtask::fmt::USAGE);

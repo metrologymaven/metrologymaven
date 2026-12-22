@@ -1,0 +1,242 @@
+//! Who and what can reach the release key (spec node `ECO.REL.SIGN.CUSTODY`).
+//!
+//! - `cargo xtask rel custody-check --workflows <dir>`: only a job that is bound to the environment
+//!   [`ENVIRONMENT`] names the secret [`SECRET`] (REQ-001). GitHub asks the approvers before such a job
+//!   starts. A workflow that hands on all secrets at once is refused as well, since it need not name one.
+//! - `cargo xtask rel approvers-check --members <json>`: the members of the `release-approver` role, as
+//!   GitHub's API lists them, are people (REQ-002). An empty role fails: nobody could approve.
+//!
+//! - `cargo xtask rel approval-record`: writes `approval.json` (REQ-003) from GitHub's list of the
+//!   approvals of a run. The digest is the one the job before the approval printed, which the person
+//!   saw, not one computed afterwards.
+//!
+//! The first two only read files. Exit 0: fine; 1: findings, one a line; 2: bad usage or input.
+
+use crate::qual::input;
+use crate::rel::runbook::strip_comment;
+use crate::rel::sbom::is_valid_time;
+use crate::rel::version::parse_tag;
+use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
+use fid_types::Digest;
+use std::path::Path;
+use std::process::ExitCode;
+
+pub const ENVIRONMENT: &str = "release-signing";
+/// GitHub does not tell secrets apart by case.
+pub const SECRET: &str = "RELEASE_SIGNING_KEY";
+/// Ways to hand on every secret without naming one, without blanks and in small letters.
+const ALL_SECRETS: [&str; 4] = ["secrets:inherit", "tojson(secrets)", "secrets[", "secrets.*"];
+
+pub const USAGE: &str = "usage: cargo xtask rel custody-check --workflows <dir>\n       \
+     cargo xtask rel approvers-check --members <json>\n       \
+     cargo xtask rel approval-record --approvals <json> --tag <tag> --presign-digest <sha256:...> \
+     --run-id <id> --at <YYYY-MM-DDThh:mm:ssZ> --out <approval.json>";
+
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// The findings in one workflow. Works on lines: what it does not recognise as the right environment of
+/// the job is a finding, never a guess.
+pub fn check_workflow(name: &str, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_jobs = false;
+    // The job a line is in: its name, its indentation, that of its keys, and whether it is bound.
+    let mut job: Option<(&str, usize, Option<usize>)> = None;
+    let mut blocks: Vec<(String, bool, bool)> = Vec::new();
+    let mut environment_at: Option<usize> = None;
+    for raw in text.lines() {
+        // GitHub fills in `${{ }}` before a shell or YAML sees a `#`, so a comment can carry a secret.
+        let said = if raw.contains("${{") { raw } else { strip_comment(raw) };
+        let compact: String = said.chars().filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\'')).collect();
+        let compact = compact.to_lowercase();
+        if ALL_SECRETS.iter().any(|a| compact.contains(a)) {
+            out.push(format!("CUSTODY-ALL-SECRETS {name}: {}", said.trim()));
+        }
+        let names_it = said.to_uppercase().contains(SECRET);
+        let line = strip_comment(raw);
+        if line.trim().is_empty() {
+            if names_it {
+                out.push(format!("CUSTODY-SECRET {name}: a comment names the secret in an expression"));
+            }
+            continue;
+        }
+        let (depth, trimmed) = (indent(line), line.trim());
+        if line.contains('\t') && names_it {
+            out.push(format!("CUSTODY-SECRET {name}: a line with a tab names the secret"));
+            continue;
+        }
+        if depth == 0 {
+            in_jobs = trimmed == "jobs:";
+            job = None;
+            environment_at = None;
+        } else if in_jobs && job.is_none_or(|(_, at, _)| depth <= at) {
+            job = Some((trimmed.trim_end_matches(':'), depth, None));
+            blocks.push((trimmed.trim_end_matches(':').to_string(), false, false));
+            environment_at = None;
+        }
+        let Some((_, at, keys)) = job.as_mut() else {
+            if names_it {
+                out.push(format!("CUSTODY-SECRET {name}: named outside the jobs"));
+            }
+            continue;
+        };
+        if depth > *at {
+            let keys = *keys.get_or_insert(depth);
+            let value = |key: &str| trimmed.strip_prefix(key).map(|v| v.trim().trim_matches(['"', '\'']));
+            let bound = if depth == keys {
+                environment_at = (trimmed == "environment:").then_some(keys);
+                value("environment:") == Some(ENVIRONMENT)
+            } else {
+                environment_at.is_some_and(|e| depth > e) && value("name:") == Some(ENVIRONMENT)
+            };
+            if let Some(last) = blocks.last_mut() {
+                last.1 |= bound;
+                last.2 |= names_it;
+            }
+        } else if names_it {
+            out.push(format!("CUSTODY-SECRET {name}: {trimmed}"));
+        }
+    }
+    for (job, bound, names_it) in blocks {
+        if names_it && !bound {
+            out.push(format!("CUSTODY-SECRET {name}: job {job} names {SECRET} without environment {ENVIRONMENT}"));
+        }
+    }
+    out
+}
+
+/// The findings in every workflow of a folder, sorted.
+pub fn check_workflows(dir: &Path) -> Result<Vec<String>, String> {
+    let io = |e: std::io::Error| format!("{}: {e}", dir.display());
+    let (mut out, mut seen) = (Vec::new(), 0);
+    for entry in std::fs::read_dir(dir).map_err(io)? {
+        let name = entry.map_err(io)?.file_name().to_string_lossy().into_owned();
+        if name.ends_with(".yml") || name.ends_with(".yaml") {
+            seen += 1;
+            let text = String::from_utf8(input::read(&dir.join(&name))?).map_err(|_| format!("{name}: not UTF-8"))?;
+            out.extend(check_workflow(&name, &text));
+        }
+    }
+    if seen == 0 {
+        return Err(format!("{}: no workflow", dir.display()));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The findings in a member list of the GitHub API: `[{"login", "type"}, ...]`.
+pub fn check_approvers(json: &[u8]) -> Result<Vec<String>, String> {
+    let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 16).map_err(|e| format!("members: {}", e.code()))?;
+    let CValue::Arr(rows) = doc else { return Err("members: not a list".into()) };
+    if rows.is_empty() {
+        return Ok(vec!["APPROVER-NONE nobody can approve a release".into()]);
+    }
+    let mut out = Vec::new();
+    for row in &rows {
+        let CValue::Obj(o) = row else { return Err("members: not a list of members".into()) };
+        let get = |key: &str| match o.get(key) {
+            Some(CValue::Str(s)) => Ok(s.as_str()),
+            _ => Err(format!("members: a member has no `{key}`")),
+        };
+        let (login, kind) = (get("login")?, get("type")?);
+        if kind != "User" || login.ends_with("[bot]") {
+            out.push(format!("APPROVER-NOT-A-PERSON {login:?} is a {kind}"));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// What `approval.json` says beside the approver.
+#[derive(Debug, Clone, Copy)]
+pub struct Approved<'a> {
+    pub tag: &'a str,
+    pub presign_digest: &'a str,
+    pub run_id: &'a str,
+    pub at: &'a str,
+}
+
+/// `approval.json` from the answer of `GET /repos/{owner}/{repo}/actions/runs/{run_id}/approvals`:
+/// the last person who approved [`ENVIRONMENT`], and nobody rejected it.
+pub fn approval_record(json: &[u8], what: Approved<'_>) -> Result<Vec<u8>, String> {
+    parse_tag(what.tag).map_err(|e| e.to_string())?;
+    what.presign_digest.parse::<Digest>().map_err(|_| "the pre-sign digest is not sha256:<64 hex>".to_string())?;
+    if !is_valid_time(what.at) {
+        return Err("--at is not YYYY-MM-DDThh:mm:ssZ".into());
+    }
+    if what.run_id.is_empty() || !what.run_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("--run-id is not a number".into());
+    }
+    let doc = parse_with_limits(json, input::MAX_INPUT_BYTES, 32).map_err(|e| format!("approvals: {}", e.code()))?;
+    let CValue::Arr(rows) = doc else { return Err("approvals: not a list".into()) };
+    let field = |v: Option<&CValue>, key: &str| match v {
+        Some(CValue::Obj(o)) => match o.get(key) {
+            Some(CValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut approver = None;
+    for row in &rows {
+        let CValue::Obj(o) = row else { return Err("approvals: not a list of approvals".into()) };
+        let Some(CValue::Arr(environments)) = o.get("environments") else {
+            return Err("approvals: an approval without environments".into());
+        };
+        if !environments.iter().any(|e| field(Some(e), "name").as_deref() == Some(ENVIRONMENT)) {
+            continue;
+        }
+        if field(Some(row), "state").as_deref() != Some("approved") {
+            return Err(format!("{ENVIRONMENT} was not approved"));
+        }
+        let login = field(o.get("user"), "login").ok_or("approvals: an approval without a user")?;
+        if field(o.get("user"), "type").as_deref() != Some("User") || login.ends_with("[bot]") {
+            return Err(format!("{login:?} is not a person"));
+        }
+        approver = Some(login);
+    }
+    let approver = approver.ok_or_else(|| format!("nobody approved {ENVIRONMENT}"))?;
+    let rows = [
+        ("tag", what.tag),
+        ("presign_digest", what.presign_digest),
+        ("approver", &approver),
+        ("approved_at", what.at),
+        ("run_id", what.run_id),
+    ];
+    let doc = CValue::Obj(rows.into_iter().map(|(k, v)| (k.to_string(), CValue::Str(v.to_string()))).collect());
+    to_canonical_bytes(&doc).map_err(|e| e.to_string())
+}
+
+fn record(args: &[&str]) -> Result<(), String> {
+    let ["--approvals", json, "--tag", tag, "--presign-digest", presign_digest, "--run-id", run_id, "--at", at, "--out", out] =
+        args
+    else {
+        return Err(USAGE.into());
+    };
+    let bytes = approval_record(&input::read(Path::new(json))?, Approved { tag, presign_digest, run_id, at })?;
+    std::fs::write(out, bytes).map_err(|e| format!("{out}: {e}"))
+}
+
+/// `rel approval-record`, `rel custody-check` and `rel approvers-check`; `args` begins with the subcommand.
+pub fn cli(args: &[String]) -> ExitCode {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let found = match args.as_slice() {
+        ["custody-check", "--workflows", dir] => check_workflows(Path::new(dir)),
+        ["approvers-check", "--members", file] => input::read(Path::new(file)).and_then(|b| check_approvers(&b)),
+        ["approval-record", rest @ ..] => record(rest).map(|()| Vec::new()),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match found {
+        Err(e) => {
+            eprintln!("CUSTODY-INPUT {e}");
+            ExitCode::from(2)
+        }
+        Ok(findings) => {
+            findings.iter().for_each(|f| eprintln!("{f}"));
+            ExitCode::from(u8::from(!findings.is_empty()))
+        }
+    }
+}
