@@ -34,7 +34,7 @@
 //! `k - 1` (a changed exclusion set is never read as settled: [`VectorIteration::exclusions_changed`])
 //! **and** where no more than the threshold is left ([`VectorOutput::rest`], D-091): with six
 //! effective locks the largest locked deviation itself, with more the estimate of
-//! `ALN.BFIT.STOP` from the changes and from the change that the next solve would make;
+//! `ALN.BFIT.STOP` from the changes, or twice the change that the next solve would make, if that is larger;
 //! otherwise with [`VectorStatus::NotConverged`] after `max_iterations` solves. The history
 //! (`ALN.QA.HIST`) has one row per solve: the objective `sum e_i^2` of state `k` over its
 //! effective locks (`red::sum_sq`), the translation increment `red::norm2(t_k - t_{k-1})` of
@@ -150,7 +150,7 @@ use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow, 
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{Track, STEP_ROUNDING};
+use crate::stop::{Track, REST_SAFETY, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 
@@ -1415,8 +1415,9 @@ pub fn solve_vector_points(
                 status = VectorStatus::Converged;
                 break;
             }
-            // The next solve without taking it: its change counts with its ratio to the last one.
-            rest = next_change(&cs, &cur, points, k)?.and_then(|c| track.rest_with(c));
+            // The next solve without taking it. It is made for counterparts that stay. When they slide by the part q,
+            // it gets 1 - q of the way, and all solves together get the whole. So its change is what is left.
+            rest = next_change(&cs, &cur, points, k)?.zip(rest).map(|(c, r)| far(r, REST_SAFETY * c));
             if rest.is_some_and(|r| r <= threshold) {
                 status = VectorStatus::Converged;
                 break;

@@ -94,7 +94,7 @@ The third option. `converged` needs all of these:
 
 The defaults are 1e-9 m when a point has a surface source and 1e-6 m for hits, whose counterparts do not move. The limit stays 50. The result states the rest and that it is an estimate.
 
-**What rule 3 cannot see:** a slow part of the motion that is still hidden behind a fast one. D-092 checks for that with a step of point to plane. That does not carry over: such a step ends where the squared distances along the *facet normals* are smallest, and this loop where those along the *nominal vectors* are, which is another pose as soon as deviations are left. The output therefore says `estimate` and never `bound`.
+**What rule 3 cannot see:** a slow part of the motion that is still hidden behind a fast one. The decision below adds a check for that. The output therefore says `estimate` and never `bound`.
 
 **Older projects.** A run of this command is opened by solving it again. So version 1.0.0 of the algorithm stays in the code with its rule and its default, and an event that names it is opened with it. New runs get 1.1.0.
 
@@ -102,6 +102,8 @@ The defaults are 1e-9 m when a point has a surface source and 1e-6 m for hits, w
 
 Accepted on 2026-12-22 by the coordinating session: the third option, under the condition that meshes with holes and steps are measured before the code goes in, and that a run that does not settle ends `not_converged` with the best pose marked as such and with what would help, never with a larger threshold taken silently. The measurement is above.
 
-In the code the third rule also counts the change of the next solve, with its ratio to the last one, as D-092 does with the full step. It is calculated with the counterparts held and not taken.
+In the code the third rule also counts the change of the next solve. It is calculated with the counterparts held and not taken. When the counterparts slide by the part q, a solve gets 1 - q of the way, and all that follow get the whole, which is that change. So the rest is twice that change, or the estimate from the ratios if that is larger. On surfaces that slide, with eight locks and rates of up to 0.99, also two different ones, the rest stated was twice the true one in every run. The first version took the ratio of that change to the last one, which is above 1 as soon as q is above 1/2, and needed twice as many solves as with six locks (review of 2026-12-22). The table above is the same with both.
+
+A definition that was saved from a run of version 1.0.0 is refused when it is recalled, as in D-092, and says to run the method again.
 
 With six locks the rule bounds the deviations that REQ-005 speaks of. The pose can be further off than that by the condition number of the locks.
