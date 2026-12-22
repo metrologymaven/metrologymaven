@@ -296,6 +296,7 @@ fn a_changed_table_is_refused_with_its_reason() {
         ("part", column(&[("from", text("18446744073709551616"))]), "it does not begin with a whole number"),
         ("side", all(text("BELOW_LOWER")), no_fit),
         ("as_reported.status", all(text(" ")), no_fit),
+        ("reason", column(&[("each", Arr(vec![Null, Null, Null, text("pass_outside_limit")]))]), no_fit),
         ("reason", all(Null), no_fit),
         ("reason", all(text("no_source_status")), no_fit),
     ];

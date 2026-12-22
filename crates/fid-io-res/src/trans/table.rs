@@ -621,8 +621,13 @@ impl Table {
             let side = self.text("side", i).and_then(|n| side(&n));
             let decided = outcome != Some(Outcome::NotDecidable);
             let worded = self.text("as_reported.status", i).is_some_and(|s| !s.trim().is_empty());
-            let outside = outcome == Some(Outcome::Conforms) && side.is_some_and(Side::is_violation);
-            decided == self.text("reason", i).is_none() && (worded || !decided) && !outside
+            let outside = side.is_some_and(Side::is_violation);
+            let reason = self.text("reason", i).and_then(|n| reason(&n));
+            let passed_outside = reason == Some(NotDecidableReason::PassOutsideLimit);
+            decided == reason.is_none()
+                && (worded || !decided && !passed_outside)
+                && (outcome != Some(Outcome::Conforms) || !outside)
+                && (outside || !passed_outside)
         };
         // The outcome is not computed again, but one that the source did not state is no transcription.
         if !(0..self.rows).all(fits) {
