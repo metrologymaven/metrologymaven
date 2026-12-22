@@ -16,7 +16,7 @@ use fid_uuid::Uuid;
 use std::sync::Arc;
 
 type P3 = [f64; 3];
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 const NAMES: [&str; 3] = ["top", "side", "end"];
 
 fn key(n: u8) -> Uuid {

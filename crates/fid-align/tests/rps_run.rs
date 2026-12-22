@@ -10,7 +10,7 @@ use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::{collections::BTreeMap, sync::Arc};
 fn actor() -> Actor<'static> {
-    Actor { principal: "operator:test", kind: PrincipalKind::Human }
+    Actor { principal: "operator:test", kind: PrincipalKind::Human, session: None }
 }
 fn uid(i: usize) -> Uuid {
     Uuid::from_u128(0x52bdf615_0153_7098_9000_000000000000 + i as u128)
@@ -141,6 +141,8 @@ fn a_recorded_run_opens_below_an_outdated_parent() {
     assert_eq!(w.model.get(&uid(102)).unwrap().status(), AlignmentStatus::Outdated);
     let e = w.run_rps(ITERATIVE, Some(uid(200)), &V::Obj(p), &data, actor()).unwrap_err();
     assert_eq!(e.code, "parent_unusable");
+    // The result gives the place in the root frame, the event does not: older projects have none there.
+    assert!(!String::from_utf8_lossy(then.journal().last().unwrap()).contains("root_transform"));
     w.replay_rps(then.journal().last().unwrap(), &data).unwrap();
     assert!(w.model.get(&uid(200)).is_some());
 }
@@ -276,4 +278,26 @@ fn cli_and_mcp_record_the_same_alignment() {
     let b = input.mcp(&mut mcp, "align_run_321_iterative", &V::Obj(params)).unwrap();
     assert_eq!(a, b);
     assert_eq!(cli.journal(), mcp.journal());
+}
+
+/// The transform of an RPS run is relative to its parent, and the result also gives it in the root frame.
+#[test]
+fn a_run_below_a_parent_gives_both_places() {
+    let (mut w, data, mut p) = block(false);
+    let rows = (0..16).map(|k| V::Num(if k == 3 { 2. } else { f64::from(u8::from(k % 5 == 0)) })).collect();
+    let shift = obj([
+        ("form", s("matrix4")),
+        ("order", s("row_major")),
+        ("length_unit", s("mm")),
+        ("direction", s("data_to_reference")),
+        ("matrix", V::Arr(rows)),
+    ]);
+    w.run_solver(fid_align::SET_MATRIX, Some(uid(100)), &shift, &Sources::default(), actor()).unwrap();
+    p.insert("parent".into(), key(100));
+    let result = w.run_rps(ITERATIVE, Some(uid(200)), &V::Obj(p), &data, actor()).unwrap();
+    let written = load(&fid_canon::to_canonical_bytes(&result).unwrap());
+    let place = |k: &str| fid_align::element::transform_from(&object(&written)[k]).unwrap();
+    assert_eq!(place("transform"), *w.model.get(&uid(200)).unwrap().transform());
+    assert_eq!(place("root_transform"), fid_align::compose_to_root(&w.model, uid(200)).unwrap());
+    assert_ne!(place("transform"), place("root_transform"));
 }

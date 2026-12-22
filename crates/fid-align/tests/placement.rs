@@ -18,7 +18,7 @@ use fid_uuid::Uuid;
 use std::sync::Arc;
 
 type P3 = [f64; 3];
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 const SCAN: u8 = 0x10;
 const MESH: u8 = 0x11;
 const ROUGH: u8 = 0x01;
@@ -417,7 +417,7 @@ fn a_deletion_records_that_an_alignment_was_outdated() {
         } else {
             Default::default()
         };
-        let result = w.delete_alignment(&delete(1, mode), &outdated).unwrap();
+        let result = w.execute_by("align.delete_alignment@1", None, &delete(1, mode), None, &outdated).unwrap();
         let V::Obj(shown) = &result else { panic!() };
         assert_eq!(shown.contains_key("outdated"), stale, "{result:?}");
         for w in [w.clone(), reopened(&w)] {
