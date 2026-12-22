@@ -41,6 +41,16 @@
 //!    axis, and the iteration count is the sum over the rounds. (The NLLS driver has no
 //!    per-step hook, so the axis is re-parameterised after each converged solve, not after each
 //!    accepted step; see the leaf's Open questions.)
+//!    **Warm start (5a).** With at least [`COARSE_MIN_POINTS`] points and `max_iter` of 12 or more, the fast
+//!    path first takes at most [`COARSE_MAX_ITER`] steps, with looser tolerances, on [`COARSE_POINTS`]
+//!    points: one from each of that many equal parts of the list, its place mixed from the number of the
+//!    part. The axis and radius that they give replace the start when the axis turned by less than about
+//!    45 degrees, the radius changed by less than a factor of 4, and the sum of squares over **all** points is
+//!    below that at the start; otherwise the solve begins at the start itself. The solve that follows, its
+//!    tolerances, the condition and the residuals are those of all points. The stage can change which
+//!    minimum a start reaches, and the last bits of the result. On 6 000 clouds made to upset it (rings
+//!    with a few points elsewhere, outliers, short arcs, rough form) every fit chose the same minimum
+//!    with and without it; a smaller set is a test.
 //! 6. **Comparable parameters.** Each start's outcome is reported to `mstart` as its
 //!    parameters in the start frame, in SI units: the final direction (sign chosen so that
 //!    `d . A > 0`) as `a = (d . E1) / (d . A)`, `b = (d . E2) / (d . A)`, the axis point where the
@@ -419,6 +429,8 @@ struct EvalScratch {
     tree19: BlockTree<19>,
     tree9: BlockTree<9>,
     tree1: BlockTree<1>,
+    /// Every solve starts on all points (rule 5a is off), for comparison in a test.
+    direct: bool,
 }
 
 impl EvalScratch {
@@ -431,6 +443,7 @@ impl EvalScratch {
             tree19: BlockTree::new(),
             tree9: BlockTree::new(),
             tree1: BlockTree::new(),
+            direct: false,
         }
     }
 }
@@ -2077,11 +2090,19 @@ fn rule9_threshold(scaled: f64) -> Result<Option<f64>, FitError> {
 /// [`FitError::ImplausibleFit`] (rule 8). Flagged fits are returned with their flags (the
 /// trait refuses them, rule 10).
 pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<CylinderFit, FitError> {
+    fit_with(pts, params, seed, &mut EvalScratch::new())
+}
+
+fn fit_with(
+    pts: &PointsView<'_>,
+    params: &FitParams,
+    seed: Option<u64>,
+    sc: &mut EvalScratch,
+) -> Result<CylinderFit, FitError> {
     let (radius, dir) = constraints(pts, params)?;
     let prep = crate::init::prepare_cylinder_cloud(pts, &params.thresholds)?;
-    let mut sc = EvalScratch::new();
     if dir.is_some() {
-        return run_prepared(&prep, radius, dir, &params.nlls, None, &mut sc);
+        return run_prepared(&prep, radius, dir, &params.nlls, None, sc);
     }
     // Preserve INIT's default rank_tol check when caller passes a looser custom rank_tol.
     if params.thresholds.rank_tol < DEFAULT_RANK_TOL
@@ -2092,7 +2113,7 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     }
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let start = crate::init::cylinder_start_prepared(pts, &prep, seed)?;
-    let first = run_prepared(&prep, radius, None, &params.nlls, Some(&start), &mut sc);
+    let first = run_prepared(&prep, radius, None, &params.nlls, Some(&start), sc);
     let rms = match &first {
         Ok(fit) => fit.result.stats.rms,
         Err(FitError::MultiStartFailed { .. } | FitError::ImplausibleFit { .. }) => f64::INFINITY,
@@ -2111,7 +2132,7 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
         None
     };
     // Whatever goes wrong from here on, the first run stands.
-    let Ok(Some((found, of_found))) = search(&prep, radius, &mut sc) else { return first };
+    let Ok(Some((found, of_found))) = search(&prep, radius, sc) else { return first };
     if rms.is_finite() {
         let threshold = match threshold {
             Some(t) => t,
@@ -2123,7 +2144,7 @@ pub fn fit_cylinder(pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>)
     }
     let second = unit_direction(found.d)
         .and_then(|axis| crate::init::cylinder_start_on(&prep, seed, found.p, axis, found.r))
-        .and_then(|start| run_prepared(&prep, radius, None, &params.nlls, Some(&start), &mut sc));
+        .and_then(|start| run_prepared(&prep, radius, None, &params.nlls, Some(&start), sc));
     match second {
         Ok(second) if f::total_cmp(second.result.stats.rms, rms)? == Ordering::Less => Ok(second),
         _ => first,
@@ -2329,8 +2350,8 @@ fn run_prepared(
     sc: &mut EvalScratch,
 ) -> Result<CylinderFit, FitError> {
     let soa = Soa { x: &prep.qx, y: &prep.qy, z: &prep.qz };
-    let coarse_buf =
-        if soa.x.len() >= COARSE_MIN_POINTS && nlls_cfg.max_iter >= 12 { Some(build_coarse_soa(soa)) } else { None };
+    let warm = !sc.direct && soa.x.len() >= COARSE_MIN_POINTS && nlls_cfg.max_iter >= 12;
+    let coarse_buf = if warm { Some(build_coarse_soa(soa)) } else { None };
     let coarse_soa = coarse_buf.as_ref().map(|(x, y, z)| Soa { x: x.as_slice(), y: y.as_slice(), z: z.as_slice() });
     let map = *prep.map();
     let mut centred_cache: Option<Centred> = None;
@@ -2538,6 +2559,51 @@ mod tests {
 
     use fid_num::NumError;
     use fid_solv::nlls::{Diagnostics, SolverError, Stage};
+
+    /// Rule 5a changes no choice of a minimum, on clouds that a sample of 128 points represents badly.
+    #[test]
+    fn the_warm_start_finds_the_same_minimum() {
+        use crate::contract::{FitParams, Method, PointsView};
+        let mut s = 1u64;
+        let mut u = move || {
+            s = s.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (s >> 11) as f64 / 2f64.powi(53)
+        };
+        let params = FitParams::new(Method::LeastSquares);
+        for k in 0..240usize {
+            let (n, kind) = ([512, 700, 3000][k % 3], k / 3 % 6);
+            let (h, noise, few) = (0.05 * (0.05 + u()), 10f64.powf(-6.0 + 3.0 * u()), 3 + (u() * 20.0) as usize);
+            let (arc, tilt) = (if kind < 2 { 0.3 + 2.5 * u() } else { core::f64::consts::TAU }, 0.6 * u());
+            let mut q = Vec::new();
+            for i in 0..n {
+                let (a, mut z, mut r) = (arc * u(), (u() - 0.5) * h, 0.01 + 0.1 * noise * (u() + u() - 1.0));
+                match kind {
+                    // Two rings, a ring with a few points elsewhere, outliers, three lobes.
+                    2 => z = if i % 2 == 0 { h } else { 0.0 },
+                    3 => z = if i < few { h } else { 0.0 },
+                    1 | 4 if u() < 0.05 => (r, z) = (r + 0.01 * (u() - 0.3), 2.0 * z),
+                    5 => r += 0.003 * (3.0 * a).cos() * u(),
+                    _ => {}
+                }
+                let (x, y) = (r * a.cos(), r * a.sin());
+                q.extend([x, y * tilt.cos() - z * tilt.sin(), y * tilt.sin() + z * tilt.cos()]);
+            }
+            let pts = PointsView::new(&q, None).unwrap();
+            let run = |direct| {
+                let mut sc = super::EvalScratch::new();
+                sc.direct = direct;
+                super::fit_with(&pts, &params, None, &mut sc)
+            };
+            match (run(false), run(true)) {
+                (Ok(a), Ok(b)) => {
+                    let (a, b) = (a.result.stats.rms, b.result.stats.rms);
+                    assert!((a - b).abs() <= 1e-9 * b, "{k}: {a:e} {b:e}");
+                }
+                (Err(a), Err(b)) => assert_eq!(a.code(), b.code(), "{k}"),
+                (a, b) => assert_eq!(a.is_ok(), b.is_ok(), "{k}"),
+            }
+        }
+    }
 
     /// Rule 9: the far group of one ring with a few points elsewhere is in the sample, and no point twice.
     #[test]

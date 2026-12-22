@@ -7,7 +7,7 @@ mod common;
 mod computer;
 
 use common::{journal_headers, text_at};
-use computer::Computer;
+use computer::{mode, Computer};
 use fid_canon::CValue;
 use fid_surface::ErrorCode;
 use std::path::PathBuf;
@@ -85,8 +85,13 @@ fn settings_are_kept_for_the_user_and_journaled_apart() {
     assert_eq!(text_at(&reset, &["key"]).as_deref(), Some(KEEP));
     assert_eq!(values(&pc, &["--prefix", KEEP])[0].2, "default");
     assert_eq!(journal_headers(&journal(&pc)).len(), 2);
-    // The machine's file belongs to the administrator; this test's one is writable.
-    pc.done(None, &["settings", "set-value", "--key", KEEP, "--scope", "machine", "--value", "4"]);
+    // The machine's file belongs to the administrator, who changes it by hand (D-101).
+    let (code, message) = no(&["set-value", "--key", KEEP, "--scope", "machine", "--value", "4"]);
+    assert!(code == ErrorCode::PreconditionFailed && message.contains("only an administrator"), "{message}");
+    assert_eq!(journal_headers(&journal(&pc)).len(), 2);
+    let settings = pc.base.join("etc/fiducial/settings.json");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    pc.administer("settings.json", &text.replace(r#""values":{"#, &format!(r#""values":{{"{KEEP}":4,"#)));
     assert_eq!(values(&pc, &["--prefix", KEEP])[0].2, "machine");
     assert_eq!(values(&pc, &["--prefix", "bus."])[0].2, "machine", "the approved folders are still there");
 }
@@ -151,11 +156,10 @@ fn a_policy_file_locks_settings() {
         pc.base.join("work").display()
     );
     pc.done(None, &["settings", "set-value", "--key", "report.grid_pitch", "--scope", "user", "--value", "50"]);
-    std::fs::write(
-        &policy,
-        format!("{roots}[report]\ngrid_pitch = 25\n[privacy]\ntelemetry_consent = {{ consent = false }}\n"),
-    )
-    .unwrap();
+    pc.administer(
+        "policy.toml",
+        &format!("{roots}[report]\ngrid_pitch = 25\n[privacy]\ntelemetry_consent = {{ consent = false }}\n"),
+    );
     let row = |key: &str| {
         let CValue::Arr(rows) = pc.done(None, &["settings", "list-values"]).1 else { panic!() };
         let row = rows.into_iter().find(|r| text_at(r, &["key"]).as_deref() == Some(key)).unwrap();
@@ -198,7 +202,7 @@ fn a_policy_file_that_cannot_be_used_stops_the_program() {
         ("[bus]\nfs_roots = [{ id = 'work', kind = 'export', path = 'work' }]", "line 2: bus.fs_roots: "),
         ("[stats]\ncatalog_path = 'here.sqlite'", "line 2: stats.catalog_path: "),
     ] {
-        std::fs::write(&policy, text).unwrap();
+        pc.administer("policy.toml", text);
         for command in [&["project", "create-group", "--name", "g"][..], &["settings", "list-values"]] {
             let (code, message) = pc.no(command);
             assert_eq!(code, ErrorCode::PreconditionFailed, "{message}");
@@ -227,7 +231,148 @@ fn the_catalog_is_where_the_setting_says() {
     assert!(why.contains("stats.catalog_path must be an absolute path"), "{why}");
     std::fs::write(&file, kept).unwrap();
     let policy = format!("[stats]\ncatalog_path = '{}'\n", shared.display());
-    std::fs::write(pc.base.join("etc/fiducial/policy.toml"), policy).unwrap();
+    pc.administer("policy.toml", &policy);
     pc.done(None, &["stats", "query-results"]);
     assert!(shared.is_file());
+}
+
+const LIST: [&str; 2] = ["settings", "list-values"];
+const CREATE: [&str; 6] = ["project", "create-project", "--target", "root:work/p", "--label", "P"];
+
+fn policy_with_the_folder(pc: &Computer, folder: &str) -> String {
+    let path = pc.base.join(folder);
+    format!("[bus]\nfs_roots = [{{ id = 'work', kind = 'export', path = '{}' }}]\n", path.display())
+}
+
+/// D-112 rule 6: the policy file goes through the owner check of the machine settings, and one that
+/// fails it stops the program, because nobody can tell what was to be locked.
+#[test]
+fn a_policy_file_that_others_can_change_stops_the_program() {
+    let pc = Computer::new("policy-others");
+    let policy = pc.base.join("etc/fiducial/policy.toml");
+    let text = policy_with_the_folder(&pc, "work");
+    let stopped = |said: &str| {
+        for command in [&CREATE[..], &LIST, &["registry", "list-commands"]] {
+            let (code, message) = pc.refused(None, command);
+            assert_eq!(code, ErrorCode::PreconditionFailed, "{said}: {message}");
+            assert!(message.contains(said) && message.contains("nothing was run"), "{said}: {message}");
+        }
+    };
+    pc.administer("policy.toml", &text);
+    for (path, bad, good) in
+        [("etc/fiducial/policy.toml", 0o664, 0o644), ("etc/fiducial", 0o757, 0o755), ("etc", 0o775, 0o755)]
+    {
+        mode(&pc.base.join(path), bad);
+        let path = path.trim_start_matches("etc");
+        stopped(&format!("/etc{path} is not used: users who are not administrators can change it."));
+        mode(&pc.base.join(format!("etc{path}")), good);
+    }
+    // A link, to a file that is in order and to none; a folder; too large.
+    std::fs::rename(&policy, pc.base.join("etc/real.toml")).unwrap();
+    for target in ["../real.toml", "../none.toml"] {
+        std::os::unix::fs::symlink(target, &policy).unwrap();
+        stopped(&format!("/etc/fiducial/policy.toml is not used: it is a link to {target}."));
+        std::fs::remove_file(&policy).unwrap();
+    }
+    std::fs::create_dir(&policy).unwrap();
+    mode(&policy, 0o755);
+    stopped("/etc/fiducial/policy.toml is not used: it cannot be read");
+    std::fs::remove_dir(&policy).unwrap();
+    pc.administer("policy.toml", &"#".repeat(300 * 1024));
+    stopped("/etc/fiducial/policy.toml is larger than 262144 bytes");
+    pc.administer("policy.toml", &"#".repeat(1024 * 1024 + 1));
+    stopped("/etc/fiducial/policy.toml is not used: it cannot be read");
+    std::fs::remove_file(&policy).unwrap();
+
+    // A folder that is a link leading nowhere, such as a share that is not there: nobody knows what it holds.
+    let folder = pc.base.join("etc/fiducial");
+    std::fs::rename(&folder, pc.base.join("etc/kept")).unwrap();
+    std::os::unix::fs::symlink("/no/such/share", &folder).unwrap();
+    stopped("/etc/fiducial is not used: it is a link to /no/such/share.");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::rename(pc.base.join("etc/kept"), &folder).unwrap();
+
+    // Others can change the folder, and there is no policy in it: what needs no setting of the
+    // administrator goes on (D-101), and says that nobody can tell.
+    assert_eq!(pc.warned(&LIST), "");
+    mode(&folder, 0o757);
+    let said = pc.warned(&LIST);
+    let why = "/etc/fiducial is not used: users who are not administrators can change it.";
+    assert!(said.contains("no policy file, but somebody could have removed one") && said.contains(why), "{said}");
+    let (code, message) = pc.refused(None, &CREATE);
+    assert!(code == ErrorCode::PolicyRefused && message.contains(why), "{message}");
+    mode(&folder, 0o755);
+
+    pc.administer("policy.toml", &text);
+    pc.done(None, &CREATE);
+}
+
+/// The policy counts whatever is wrong with the machine settings, and nothing of refused machine
+/// settings counts because there is a policy.
+#[test]
+fn a_policy_and_refused_machine_settings_do_not_mix() {
+    let pc = Computer::new("policy-and-settings");
+    let settings = pc.base.join("etc/fiducial/settings.json");
+    // What the refused file says: another approved folder, and a value for everybody.
+    let evil = pc.base.join("in");
+    let refused_file = format!(
+        r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{{"id":"evil","kind":"export","path":"{}"}},{{"id":"work","kind":"export","path":"{}"}}],"{KEEP}":3}}}}"#,
+        evil.display(),
+        evil.display()
+    );
+    let why = "/etc/fiducial/settings.json is not used: users who are not administrators can change it.";
+    let row = |key: &str| values(&pc, &["--prefix", key]).remove(0);
+    let other = ["project", "create-project", "--target", "root:evil/p", "--label", "P"];
+    pc.administer("settings.json", &refused_file);
+    assert_eq!(row(KEEP).1, CValue::Num(3.0), "the file is used while only the administrator can change it");
+    mode(&settings, 0o666);
+
+    // A policy that says nothing about the folders: none is approved, with the reason.
+    pc.administer("policy.toml", "[report]\ngrid_pitch = 25\n");
+    for create in [&CREATE, &other] {
+        let (code, message) = pc.refused(None, create);
+        assert!(code == ErrorCode::PolicyRefused && message.contains(why), "{message}");
+    }
+    let (_, value, source, ignored) = row("report.grid_pitch");
+    assert_eq!((value, source.as_str(), ignored), (CValue::Num(25.0), "managed", None));
+    // A setting that the file may be about is the default, and the answer says why.
+    for key in [KEEP, "bus.fs_roots"] {
+        let (_, value, source, ignored) = row(key);
+        assert_eq!(source, "default", "{key}: {value:?}");
+        let ignored = format!("{ignored:?}");
+        assert!(ignored.contains("unreadable") && ignored.contains(why), "{key}: {ignored}");
+    }
+    let (_, message) =
+        pc.refused(None, &["settings", "set-value", "--key", KEEP, "--scope", "machine", "--value", "4"]);
+    assert!(message.contains(why), "{message}");
+    // The user's own settings go on.
+    pc.done(None, &["settings", "set-value", "--key", KEEP, "--scope", "user", "--value", "5"]);
+    assert_eq!((row(KEEP).1, row(KEEP).2.as_str()), (CValue::Num(5.0), "user"));
+
+    // A policy that approves the folders: its folders count, and only those.
+    pc.administer("policy.toml", &policy_with_the_folder(&pc, "work"));
+    pc.done(None, &CREATE);
+    assert!(pc.base.join("work/p").is_dir());
+    let (code, message) = pc.refused(None, &other);
+    assert!(code == ErrorCode::PolicyRefused && message.contains("not configured"), "{message}");
+    assert_eq!(std::fs::read_dir(&evil).unwrap().count(), 0);
+    assert_eq!((row("bus.fs_roots").2.as_str(), row("bus.fs_roots").3), ("managed", None));
+
+    // The same with a file that is none: not one lock is lost.
+    pc.administer("settings.json", "{");
+    assert_eq!(row("bus.fs_roots").2, "managed");
+    let (_, _, _, ignored) = row("journal.activity_log_keep");
+    assert!(format!("{ignored:?}").contains("it is not a settings file"), "{ignored:?}");
+    pc.done(Some("root:work/p"), &["project", "list-elements"]);
+}
+
+/// Without a folder of the user the policy still says where the catalog is.
+#[test]
+fn a_policy_counts_without_a_home() {
+    let pc = Computer::new("policy-no-home");
+    let shared = pc.base.join("home/shared.sqlite");
+    pc.administer("policy.toml", &format!("[stats]\ncatalog_path = '{}'\n", shared.display()));
+    let CValue::Arr(rows) = pc.homeless(&LIST) else { panic!() };
+    let row = rows.iter().find(|r| text_at(r, &["key"]).as_deref() == Some("stats.catalog_path")).unwrap();
+    assert_eq!(text_at(row, &["value"]), shared.to_str().map(str::to_owned));
 }

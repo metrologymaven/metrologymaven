@@ -676,7 +676,7 @@ fn the_search_leaves_a_good_fit_alone() {
 /// `arc-30-km` and `shortarc-1`, `-3`, `-6`, `-7`, `-9` and `-10` have other results. The radius was up to
 /// 1.2e-10 of itself from the Decimal reference, in `arc-30-km`, and is now within 7e-12. An undamped
 /// step before a start counts as converged (`starts_on_short_arcs_agree`) is in this value too.
-const OUTPUT_PIN: &str = "sha256:4af360f41e1e3bd23ba33be1de03c3dbce07c75d84a9542def7316d9d8f9e088";
+const OUTPUT_PIN: &str = "sha256:6cfb457901e6cf4160e764675229e1e3e3d9f4999e490e1b40f11f0019fd795d";
 
 #[test]
 fn ac3_output_bits_pinned() {

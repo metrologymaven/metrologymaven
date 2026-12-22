@@ -51,7 +51,7 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/ors/run/mini/` (8 cases across 3 mini suites using simulated aims), when `fid rdl run-suite --suite all --json` runs, then the record has 8 outcomes matching `fixtures/ors/run/expected_outcomes.json` and one `rdl.run_suite@1` event is journaled.
+- **AC-1** Given `fixtures/ors/run/mini/` (8 cases across 3 mini suites using simulated aims), when `rdl.run_suite@1` runs for all installed suites, then the record has 8 outcomes matching `fixtures/ors/run/expected_outcomes.json` and one `rdl.run_suite@1` event is journaled.
 - **AC-2** Given a case whose expected outcome is CONFORMS and the evaluation returns INDETERMINATE, then the case fails.
 - **AC-3** Given a case whose DMT row is `unsupported`, then it is `not_applicable` and the statistics count it separately.
 - **AC-4** (shards) Given AC-1 run with 1 and with 3 shards, then the merged records are identical except for timing fields.
@@ -63,13 +63,28 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 
 ## Design
 
-- **Registry command(s):** `rdl.run_suite@1` (W2; `suites: Vec<String> | all`, `shard: Option<(index, count)>`, `dry_run: bool`; returns `SuiteRunRecord`).
+- **Registry command(s):** `rdl.run_suite@1` (W2; `suites: Vec<String>`, all installed ones without it; `shard_index` and `shard_count` together; a dry run is that of the bus; returns the run record).
 - **Data structures:** `SuiteRunRecord { suites: Vec<(name, version)>, kernel_manifest_digest, dmt_digest, cases: Vec<CaseOutcome>, stats: Vec<SuiteStats> }`; timing fields excluded from the record digest.
 - **Algorithm:** load suites in name order, cases in ID order; shard = hash(case_id) mod count with SHA-256; dispatch each case through the bus as a scratch (R1) evaluation; compare; aggregate; merge shard records sorted by case ID.
 - **Errors:** `suite_not_found`, per-case `error` outcomes for command failures.
 - **Determinism:** D1 (depends on the evaluated commands' classes; the record digest is stable on a platform class).
 - **Performance budget:** full ORS v1 under 10 minutes on 4 CI shards [unverified until measured].
-- **Crate:** `fid-ors`.
+- **Crate:** `fid-ors`, module `run`. The commands are called in `fid-compose`, module `suites`. The CI wrapper is `ors-ci` there.
+
+### Pinned at build
+
+- **Record `ors-run/v1`:** `{cases, kernel_manifest_digest, passed, schema, shard, stats, suites}`. Each suite has its handle, its digest, that of its decision table and that of the list of all its case IDs. Each case has the command that was called, its verdict, a detail for an error, and the largest `(|d| + U_d) / tolerance`. It holds no time. `passed` needs at least one case that passed and none that failed or gave an error.
+- **Reading and merging a record:** a record that no run can give is refused, for example one with a case in the wrong shard, a pass above its tolerance, or a case that is not applicable and was called. Merged shards have to have all cases of every suite. This finds losses and mistakes. A record is not signed, so it is no protection from somebody who makes one up.
+- **Command and aim:** the aim of the data set has to be the ID of the command in the input, or that ID and more parts (`align.run_321.exact` for `align.run_321@1`). Otherwise the case is the error `command_is_not_the_aim`.
+- **Uncertainty of the reference:** its output has to be of the kind of the number (length, angle, dimensionless), else `case_not_comparable`.
+- **Statistics `ors-stats/v1`:** `{kernel_manifest_digest, passed, record_digest, schema, suites}`, written by `ors-ci --stats`.
+- **Verdicts:** `passed`, `failed`, `not_applicable` (row `unsupported`), `error`. There is an error where there is no result to compare. A command that is missing or cannot be called is an error, so that a suite that nothing evaluates does not look good.
+- **Input `ors-call/v1`:** `{command, params, read, schema}`. `read` is `{"outcome": [path]}` or `{"values": {name: {path, unit}}}`. The command is in the input, because the aim of a data set has no version.
+- **Which commands are called:** those of class R0 and R1 that run without a project, on a bus of their own. So a case can change nothing. A command of another class is the error `not_a_read`, and a read that needs a project `needs_a_project`.
+- **Outcomes:** `expected` can be `{"outcome": "CONFORMS"}`, without a tolerance (`UNC.ORS.TRACE`).
+- **Suites with findings are not run** (`suite_not_in_order`).
+- **Shard:** the first eight bytes of the SHA-256 of the case ID, as a big-endian number, modulo the count.
+- **Budget:** looked at before each case and at the end. A command that hangs is for the CI job to stop.
 
 ## Test fixtures
 
@@ -83,6 +98,12 @@ Runs ORS suites: each case is evaluated through the registry command its aim nam
 
 ## Open questions
 
+- **No published suite can be run yet.** The alignment commands (`UNC.ORS.ALN`) work on features of a project, so their cases give `input_not_supported`. What is needed is a class R1 evaluation of an `ors-align-input/v1` by the alignment commands (`ALN`), or a project in memory for a case. The same holds for the GD&T commands. The leaf is not marked as built for this reason.
+- **AC-H1 is not measured:** there is no released suite, and the CI job is not defined. `ors-ci run` and `ors-ci merge` are what it would call.
+- **AC-H2 and AC-H3 hold for `ors-aln@0.1.0`** (2026-12-22): with the values of the independent solver all 19 cases pass, and for each of 24 faults the runner reports the cases that a comparison with 130 digits finds. The answers were given to the runner directly and not through a command.
+
+- **The kernel in a CI record:** `ors-ci` does not find the release manifest by itself. The CI job has to give `--kernel-manifest-digest`. Without it the record names no kernel, `ors-ci` says so, and shards of different builds can be merged unnoticed.
+- **In the browser** the command is declared as available, but the host there has no user account, which the inner bus needs, so it ends with an error [unverified: only read, not run].
 - Whether nightly runs on all platforms (not only per merge) are also required is for CI owners in ECO.
 
 ## Children

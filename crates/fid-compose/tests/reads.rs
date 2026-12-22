@@ -22,9 +22,11 @@ use std::path::{Path, PathBuf};
 /// - `project.list_templates`: a template is chosen before its project is made. It reads the import
 ///   roots only, which an agent may read too.
 /// - The others read what is built into the program, or a file in an import root.
-const READS: [&str; 25] = [
+const READS: [&str; 28] = [
     "accept.check_fixes@1",
     "device.show_devices@1",
+    "doctor.run_check@1",
+    "doctor.show_report@1",
     "geo.convert_units@1",
     "import.score_fidelity@1",
     "job.list_jobs@1",
@@ -38,6 +40,7 @@ const READS: [&str; 25] = [
     "rdl.list_dataset@1",
     "rdl.list_suite@1",
     "rdl.run_selftest@1",
+    "rdl.run_suite@1",
     "rdl.show_dataset@1",
     "rdl.show_release@1",
     "registry.describe_command@1",
@@ -466,7 +469,15 @@ fn ac10_the_same_with_a_project() {
             continue;
         }
         let without = ask(PortKind::Cli, command, params);
-        assert_eq!((&with.outcome, &with.result), (&without.outcome, &without.result), "{command}");
+        assert_eq!(with.outcome, without.outcome, "{command}");
+        if command == "doctor.run_check@1" {
+            // It measures this computer (determinism N): free memory and disk space change from one
+            // run to the next, what the report concludes does not.
+            let conclusion = |e: &Envelope| at(e.result.as_ref().unwrap(), "assessment").clone();
+            assert_eq!(conclusion(&with), conclusion(&without), "{command}");
+        } else {
+            assert_eq!(with.result, without.result, "{command}");
+        }
         assert_eq!(with.error.map(|e| e.message), without.error.map(|e| e.message), "{command}");
     }
     assert!(journal_headers(&dir).is_empty());

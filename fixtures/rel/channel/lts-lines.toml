@@ -1,0 +1,24 @@
+# Synthetic LTS lines of the ECO.REL.PROC.CHANNEL tests.
+[policy]
+min_window_months = 24
+
+[[line]]
+line = "1.0"
+branch = "lts/1.0"
+start = "2024-01-01"
+end = "2026-01-31"
+status = "ended"
+
+[[line]]
+line = "1.1"
+branch = "lts/1.1"
+start = "2024-06-01"
+end = "2026-11-30"
+status = "supported"
+
+[[line]]
+line = "1.2"
+branch = "lts/1.2"
+start = "2026-06-30"
+end = "2028-06-30"
+status = "supported"

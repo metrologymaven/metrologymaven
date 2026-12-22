@@ -662,7 +662,14 @@ fn stored_values_are_checked_on_every_read() {
     env.log.0.borrow_mut().clear();
     std::fs::write(env.user.path(), b"\xff\xfe").unwrap();
     std::fs::write(env.machine.path(), br#"{"format":"fid-settings/2","values":{}}"#).unwrap();
-    assert_eq!(canonical(&env.list(HUMAN, None)), canonical(&expected("expected/list_fresh.json")));
+    // Each setting that such a file may be about says so.
+    let (rows, mut ignored) = env.split(HUMAN, None);
+    assert_eq!(canonical(&rows), canonical(&expected("expected/list_fresh.json")));
+    ignored.sort();
+    let unreadable = |key: &str, scope| (key.to_string(), scope, "unreadable".to_string());
+    let mut said = [unreadable(LENGTH, Scope::User), unreadable(ROOTS, Scope::Machine), unreadable(TIPS, Scope::User)];
+    said.sort();
+    assert_eq!(ignored, said);
     let mut want =
         vec![w(None, Scope::User, WarningReason::Unreadable), w(None, Scope::Machine, WarningReason::Unreadable)];
     want.sort();
@@ -906,7 +913,6 @@ fn config_locations() {
     let env = |k: &str| -> Option<OsString> {
         match k {
             "APPDATA" => Some(r"C:\Users\u\AppData\Roaming".into()),
-            "ProgramData" => Some(r"C:\ProgramData".into()),
             "HOME" => Some("/home/u".into()),
             _ => None,
         }
@@ -921,8 +927,6 @@ fn config_locations() {
         s(user_config_dir("windows", env)).as_deref(),
         Some("C:/Users/u/AppData/Roaming/fiducial/settings.json")
     );
-    assert_eq!(s(machine_config_dir("linux", env)).as_deref(), Some("/etc/fiducial/settings.json"));
-    assert_eq!(s(machine_config_dir("windows", env)).as_deref(), Some("C:/ProgramData/fiducial/settings.json"));
     // A relative XDG_CONFIG_HOME is ignored.
     let rel = |k: &str| -> Option<OsString> { (k == "XDG_CONFIG_HOME").then(|| "rel".into()) };
     assert_eq!(user_config_dir("linux", rel), None);
@@ -967,4 +971,37 @@ fn a_change_that_the_file_has_no_room_for_is_refused() {
     let e = env.set(HUMAN, None, LENGTH, Scope::User, num(0.5)).unwrap_err();
     assert_eq!(e.code(), "scope_not_writable", "{e}");
     assert_eq!(std::fs::read_to_string(env.user.path()).unwrap(), text);
+}
+
+/// The machine settings say what an administrator approves, so no variable of the process moves them.
+/// The test runs itself again with other values for every variable that names such a folder.
+#[test]
+fn no_variable_moves_the_machine_settings() {
+    const SHOW: &str = "FID_TEST_SHOW_MACHINE_SETTINGS";
+    let here = machine_config_dir().expect("this computer has a folder for machine settings");
+    if std::env::var_os(SHOW).is_some() {
+        println!("machine settings: {}", here.display());
+        return;
+    }
+    assert!(
+        here.is_absolute()
+            && here.ends_with(if cfg!(windows) { "Fiducial/settings.json" } else { "fiducial/settings.json" }),
+        "{}",
+        here.display()
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(here, PathBuf::from("/etc/fiducial/settings.json"));
+    let elsewhere = std::env::temp_dir().join("elsewhere");
+    let names = ["ProgramData", "ALLUSERSPROFILE", "PUBLIC", "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "no_variable_moves_the_machine_settings", "--nocapture"])
+        .envs(names.map(|n| (n, elsewhere.as_os_str())))
+        .envs(["XDG_CONFIG_HOME", "XDG_CONFIG_DIRS"].map(|n| (n, elsewhere.as_os_str())))
+        .envs(["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"].map(|n| (n, elsewhere.as_os_str())))
+        .env("SystemDrive", "Q:")
+        .env(SHOW, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(text.contains(&format!("machine settings: {}", here.display())), "{text}");
 }

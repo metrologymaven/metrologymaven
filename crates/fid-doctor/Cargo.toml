@@ -16,6 +16,8 @@ gpu = ["dep:fid-gpu-policy", "dep:fid-gpu-select"]
 
 [dependencies]
 fid-canon = { path = "../fid-canon" }
+# PLAT.DOCTOR.HOSTCHK.INSTALL: the install manifest format and the no-follow file hash.
+fid-install = { path = "../fid-install" }
 # PLAT.DOCTOR.LOOKUP: the support matrix and hardware profile types and the tier lookup
 # (model layer; fid-platform itself is a tool crate, which no crate may depend on).
 fid-platform-core = { path = "../fid-platform-core" }

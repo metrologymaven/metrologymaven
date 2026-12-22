@@ -1,9 +1,10 @@
-//! AC-1 to AC-7 of `PLAT.DEPLOY.MCONF`, with the settings of its specification.
+//! AC-1 to AC-5 and AC-7 of `PLAT.DEPLOY.MCONF`, with the settings of its specification. How the file is
+//! read, and who may change it, is tested with the program (`fid-compose/tests/settings_program.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use fid_canon::CValue;
 use fid_policy::{
-    effective, policy_path, ManagedPolicy, PolicyFault, PolicyWarning, SchemaError, SettingsSchema, Source,
+    effective, ManagedPolicy, PolicyError, PolicyFault, PolicyWarning, SchemaError, SettingsSchema, Source,
     MAX_POLICY_BYTES,
 };
 use std::path::PathBuf;
@@ -39,27 +40,14 @@ fn parse(text: &str) -> Result<ManagedPolicy, PolicyFault> {
     ManagedPolicy::parse(text.as_bytes(), &Settings)
 }
 
-struct Folder(PathBuf);
-
-impl Folder {
-    fn new(name: &str) -> Folder {
-        let dir = std::env::temp_dir().join(format!("fid-policy-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Folder(dir)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+fn load(name: &str) -> Result<ManagedPolicy, PolicyError> {
+    let path = fixture(name);
+    ManagedPolicy::parse(&std::fs::read(&path).unwrap(), &Settings).map_err(|fault| PolicyError { path, fault })
 }
 
 #[test]
 fn ac1_and_ac7_a_policy_value_counts_and_is_shown_with_the_file() {
-    let path = fixture("policy-telemetry-off.toml");
-    let policy = ManagedPolicy::load(&path, &Settings, true).unwrap();
+    let policy = load("policy-telemetry-off.toml").unwrap();
     let (yes, no) = (CValue::Bool(true), CValue::Bool(false));
     assert_eq!(effective("telemetry.enabled", &policy, Some(&yes), Some(&yes), &yes), (&no, Source::Managed));
     assert!(policy.is_locked("telemetry.enabled") && !policy.is_locked("update.check_online"));
@@ -71,24 +59,21 @@ fn ac1_and_ac7_a_policy_value_counts_and_is_shown_with_the_file() {
     let digest = "2662510dd1de967cb1f9ad5100b93219528cf08cb5a9706378ebb064d0ec4be1";
     let expected =
         format!(r#"{{"file_sha256":"sha256:{digest}","locked":{{"telemetry.enabled":false}},"warnings":[]}}"#);
-    let again = ManagedPolicy::load(&path, &Settings, true).unwrap();
+    let again = load("policy-telemetry-off.toml").unwrap();
     assert_eq!(String::from_utf8(policy.locked_keys().unwrap()).unwrap(), expected);
     assert_eq!(policy.locked_keys().unwrap(), again.locked_keys().unwrap());
 }
 
 #[test]
 fn ac2_without_a_file_nothing_is_locked() {
-    let dir = Folder::new("none");
-    for path in [dir.0.join("policy.toml"), dir.0.join("no/such/policy.toml")] {
-        let policy = ManagedPolicy::load(&path, &Settings, false).unwrap();
-        assert!(policy.locked().is_empty() && policy.digest().is_none() && policy.warnings().is_empty());
-        assert_eq!(policy.locked_keys().unwrap(), br#"{"locked":{},"warnings":[]}"#);
-    }
+    let policy = ManagedPolicy::default();
+    assert!(policy.locked().is_empty() && policy.digest().is_none() && policy.warnings().is_empty());
+    assert_eq!(policy.locked_keys().unwrap(), br#"{"locked":{},"warnings":[]}"#);
 }
 
 #[test]
 fn ac3_to_ac5_a_file_that_cannot_be_used_is_an_error() {
-    let load = |name: &str| ManagedPolicy::load(&fixture(name), &Settings, true).unwrap_err();
+    let load = |name: &str| load(name).unwrap_err();
     let e = load("policy-unknown-key.toml");
     assert_eq!(e.fault, PolicyFault::UnknownKey { key: "telemetry.enabeld".into(), line: 1 });
     let said = e.to_string();
@@ -96,36 +81,8 @@ fn ac3_to_ac5_a_file_that_cannot_be_used_is_an_error() {
     let e = load("policy-bad-type.toml");
     assert!(matches!(&e.fault, PolicyFault::BadValue { key, line: 2, .. } if key == "io.export_roots"), "{e:?}");
 
-    let dir = Folder::new("large");
-    let path = dir.0.join("policy.toml");
-    std::fs::write(&path, "#".repeat(300 * 1024)).unwrap();
-    assert_eq!(ManagedPolicy::load(&path, &Settings, true).unwrap_err().fault, PolicyFault::TooLarge);
-    std::fs::write(&path, "#".repeat(MAX_POLICY_BYTES)).unwrap();
-    assert!(ManagedPolicy::load(&path, &Settings, true).unwrap().locked().is_empty());
-    // Something is there and is no file.
-    let e = ManagedPolicy::load(&dir.0, &Settings, true).unwrap_err();
-    assert_eq!(e.fault.code(), "io");
-    #[cfg(unix)]
-    {
-        let link = dir.0.join("link.toml");
-        std::os::unix::fs::symlink(dir.0.join("nowhere"), &link).unwrap();
-        assert_eq!(ManagedPolicy::load(&link, &Settings, true).unwrap_err().fault.code(), "io");
-        // Neither is a folder that is a link leading nowhere the same as none.
-        assert_eq!(ManagedPolicy::load(&link.join("policy.toml"), &Settings, true).unwrap_err().fault.code(), "io");
-    }
-}
-
-#[test]
-fn ac6_a_file_that_the_user_can_change_applies_with_a_warning() {
-    let dir = Folder::new("writable");
-    let path = dir.0.join("policy.toml");
-    std::fs::write(&path, "[telemetry]\nenabled = false\n").unwrap();
-    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let policy = ManagedPolicy::load(&path, &Settings, false).unwrap();
-    assert!(policy.is_locked("telemetry.enabled"));
-    assert_eq!(policy.warnings(), [PolicyWarning::PolicyWritableByUser]);
-    assert!(ManagedPolicy::load(&path, &Settings, true).unwrap().warnings().is_empty());
-    assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+    assert_eq!(parse(&"#".repeat(MAX_POLICY_BYTES + 1)).unwrap_err(), PolicyFault::TooLarge);
+    assert!(parse(&"#".repeat(MAX_POLICY_BYTES)).unwrap().locked().is_empty());
 }
 
 #[test]
@@ -171,12 +128,7 @@ fn every_form_of_a_key_is_read_and_everything_else_refused() {
 }
 
 #[test]
-fn the_place_of_the_file() {
-    assert_eq!(policy_path("linux").unwrap(), PathBuf::from("/etc/fiducial/policy.toml"));
-    let mac = "/Library/Application Support/Fiducial/policy.toml";
-    assert_eq!(policy_path("macos").unwrap(), PathBuf::from(mac));
-    // Any user can make the folder there first.
-    assert_eq!(policy_path("windows"), None);
-    let policy = ManagedPolicy::not_read_here();
+fn a_warning_locks_nothing() {
+    let policy = ManagedPolicy::none_with(PolicyWarning::NotReadHere);
     assert!(policy.locked().is_empty() && policy.warnings() == [PolicyWarning::NotReadHere]);
 }

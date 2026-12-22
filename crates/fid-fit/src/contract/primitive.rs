@@ -428,15 +428,26 @@ fn unit<const K: usize>(d: [f64; K]) -> Result<[f64; K], FitError> {
     Ok(u)
 }
 
-/// The sign rule: if the first component that is not `±0.0` is negative, every component is
-/// negated; then every component `x` becomes `x + 0.0`, which turns `-0.0` into `+0.0` and
-/// leaves every other value unchanged.
+/// The magnitude from which a component decides the sign of a direction (D-098). A unit vector of two or
+/// three components has one of at least 0.577, so one always decides.
+pub const SIGN_FROM: f64 = 0.4375;
+
+/// Whether the sign rule turns the unit direction `u` round (D-098): the last component with a magnitude of
+/// at least [`SIGN_FROM`] is negative. Which of two opposite directions is stored means nothing. The rule
+/// is made so that noise does not turn the direction of a face or an axis that lies along a coordinate axis, or
+/// at 30, 45 or 60 degrees between two of them. No rule can do that for every direction.
+pub fn sign_turns(u: &[f64]) -> bool {
+    let last = |from: f64| u.iter().rev().copied().find(|x| x.abs() >= from && *x != 0.0);
+    // The second is for what is not of unit length.
+    last(SIGN_FROM).or_else(|| last(0.0)).is_some_and(|x| x < 0.0)
+}
+
+/// The sign rule: when [`sign_turns`] says so every component is negated; then every component `x`
+/// becomes `x + 0.0`, which turns `-0.0` into `+0.0` and leaves every other value unchanged.
 fn sign_normalize<const K: usize>(mut u: [f64; K]) -> [f64; K] {
-    if let Some(first) = u.iter().copied().find(|x| *x != 0.0) {
-        if first < 0.0 {
-            for x in u.iter_mut() {
-                *x = -*x;
-            }
+    if sign_turns(&u) {
+        for x in u.iter_mut() {
+            *x = -*x;
         }
     }
     for x in u.iter_mut() {
@@ -446,9 +457,8 @@ fn sign_normalize<const K: usize>(mut u: [f64; K]) -> [f64; K] {
 }
 
 /// Unit length, sign-normalised 3D direction (REQ-KRN.LSQ.TRAIT-007): `d / red::norm2(d)`
-/// (one division per component), then the first component that is not `±0.0` is made
-/// positive by negating all components, then `-0.0` components become `+0.0`. So `(0, 0, -1)`
-/// and `(0, 0, 1)` both give `(+0.0, +0.0, 1.0)` bit for bit.
+/// (one division per component), then the rule of [`sign_turns`], then `-0.0` components become
+/// `+0.0`. So `(0, 0, -1)` and `(0, 0, 1)` both give `(+0.0, +0.0, 1.0)` bit for bit.
 pub fn normalize_direction(d: V3) -> Result<V3, FitError> {
     Ok(sign_normalize(unit(d)?))
 }

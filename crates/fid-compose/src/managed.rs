@@ -1,17 +1,30 @@
-//! The policy file of an administrator in this program (spec node `PLAT.DEPLOY.MCONF`).
+//! What the administrator of this computer says ([`Administrator`]): the policy file (spec node
+//! `PLAT.DEPLOY.MCONF`) and the machine settings. Both count only if nobody but an administrator can
+//! change them (D-101), and what is read is what was checked (`fid_store::settings`).
 //!
-//! [`managed_policy`] reads it against the settings that this program declares. A file that cannot be
-//! used stops the program before anything is run ([`crate::InProcessHost::for_process`]). The values
-//! are given to the settings files ([`fid_store::settings::FileStore::with_managed`]), so whatever
-//! reads a setting in this program gets them, and nobody can change them. A setting that nothing
-//! here reads yet, such as those of the viewer, is locked for the programs that do.
+//! **The policy** is read against the settings that this program declares. A file that is not used,
+//! because of what is in it or because others can change it, stops the program before anything is run
+//! ([`crate::InProcessHost::for_process`]). Its values are given to the settings files
+//! ([`FileStore::with_managed`]), so whatever reads a setting in this program gets them, and nobody can
+//! change them. A setting that nothing here reads yet, such as those of the viewer, is locked for the
+//! programs that do.
+//!
+//! **Machine settings that are not used** do not take the policy with them, and the policy does not let
+//! them in: the store then holds the values of the policy and the reason ([`FileStore::refused`]), and
+//! what needs another machine setting stops with that reason.
 
-use fid_bus::policy::fs::{check_roots_value, ROOTS_KEY};
+use std::io::ErrorKind;
+use std::path::Path;
+
+use fid_bus::policy::fs::{check_roots_value, Roots, ROOTS_KEY};
 use fid_canon::CValue;
 use fid_catalog::{catalog_location, CATALOG_PATH_KEY};
-use fid_policy::{policy_path, present, ManagedPolicy, SchemaError, SettingsSchema};
+use fid_policy::{ManagedPolicy, PolicyError, PolicyWarning, SchemaError, SettingsSchema, POLICY_FILE};
 use fid_store::privacy::TELEMETRY_CONSENT_KEY;
-use fid_store::settings::{validate_value, SettingsRegistry};
+use fid_store::settings::{
+    read_machine_file, user_config_dir, validate_value, FileStore, MachineSettingsRefused, Scope, SettingsRegistry,
+    Sources,
+};
 
 use crate::host::HostError;
 
@@ -45,31 +58,90 @@ impl SettingsSchema for Declared {
     }
 }
 
-/// Whether the user of this process may change what belongs to the computer.
-fn administrator() -> bool {
-    #[cfg(unix)]
-    return rustix::process::getuid().is_root();
-    // An elevated administrator is then told that the file can be changed, which is true.
-    #[cfg(not(unix))]
-    return false;
+/// The policy file and the machine settings of this computer, as they were at one moment.
+pub(crate) struct Administrator {
+    pub policy: ManagedPolicy,
+    /// The machine settings with the values of the policy.
+    pub machine: FileStore,
+}
+
+impl Administrator {
+    /// An error if there is a policy that cannot be used.
+    pub fn read() -> Result<Administrator, HostError> {
+        let policy = managed_policy()?;
+        let machine = FileStore::machine().unwrap_or_else(|why| FileStore::refused(&why));
+        let machine = machine.with_managed(policy.locked().clone());
+        Ok(Administrator { policy, machine })
+    }
+
+    /// The approved folders; with none, why.
+    pub fn roots(&self) -> Roots {
+        self.approved().unwrap_or_else(|why| Roots::refused(&why))
+    }
+
+    fn approved(&self) -> Result<Roots, String> {
+        // What the policy says about them does not depend on the settings.
+        if let (None, Some(why)) = (self.machine.managed(ROOTS_KEY), self.machine.refusal()) {
+            return Err(why.to_owned());
+        }
+        // The user settings cannot approve a folder; without a folder of their own they count as empty.
+        let user = user_config_dir(std::env::consts::OS, |k| std::env::var_os(k)).unwrap_or_default();
+        let user = FileStore::new(Scope::User, user).map_err(|e| e.to_string())?;
+        let file = self.machine.path().display();
+        let (roots, warnings) = Roots::from_settings(&Sources { project: None, user: &user, machine: &self.machine })
+            .map_err(|e| format!("{file} is not used: {e}"))?;
+        match warnings.iter().find(|w| w.scope == Scope::Machine && w.key.as_deref() == Some(ROOTS_KEY)) {
+            Some(w) => Err(format!("{file} is not used: {w}")),
+            None => Ok(roots),
+        }
+    }
 }
 
 /// The policy of this computer; one that locks nothing without a policy file.
 pub fn managed_policy() -> Result<ManagedPolicy, HostError> {
     let failed = |detail: String| HostError::Store { code: POLICY_FILE_ERROR.to_string(), detail, holder: None };
-    let Some(path) = policy_path(std::env::consts::OS) else {
-        // Where a file might be that somebody trusts in. It is only looked for, to say so.
-        let folder = std::env::var_os("ProgramData").map(std::path::PathBuf::from);
-        let there = folder.is_some_and(|f| f.join("Fiducial").join(fid_policy::POLICY_FILE).exists());
-        return Ok(if there { ManagedPolicy::not_read_here() } else { ManagedPolicy::default() });
+    let (path, bytes) = match read_machine_file(POLICY_FILE) {
+        Ok((path, Some(bytes))) => (path, bytes),
+        Ok((_, None)) => return Ok(ManagedPolicy::default()),
+        Err(why) => return without_policy(&why).ok_or_else(|| failed(format!("the policy file: {why}"))),
     };
-    // Without a file there is nothing to check, and the settings need not be collected.
-    let unread = |e: std::io::Error| failed(format!("the policy file {} cannot be read: {e}", path.display()));
-    if !present(&path).map_err(unread)? {
-        return Ok(ManagedPolicy::default());
-    }
     let internal = |e: &dyn std::fmt::Display| HostError::Internal(format!("settings: {e}"));
     let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
     let settings = fid_registry_build::workspace_settings(&catalogue).map_err(|e| internal(&e))?;
-    ManagedPolicy::load(&path, &Declared(settings), administrator()).map_err(|e| failed(e.to_string()))
+    ManagedPolicy::parse(&bytes, &Declared(settings)).map_err(|fault| failed(PolicyError { path, fault }.to_string()))
+}
+
+/// The policy where the check refused the file or a folder on the way to it, if the program can go on.
+/// `None` if there is a policy, or if nobody can tell: what it locks must not be lost.
+fn without_policy(why: &MachineSettingsRefused) -> Option<ManagedPolicy> {
+    let beside = fid_store::settings::machine_config_dir().map(|p| p.with_file_name(POLICY_FILE));
+    if matches!(why, MachineSettingsRefused::NotChecked(_) | MachineSettingsRefused::UnknownFolder) {
+        // Windows, where nothing is read yet. A file is only looked for, to say so; also in the folder
+        // where most programs keep such files.
+        let data = std::env::var_os("ProgramData").map(|f| Path::new(&f).join("Fiducial").join(POLICY_FILE));
+        let there = [beside, data].into_iter().flatten().any(|p| p.exists());
+        let not_read = || ManagedPolicy::none_with(PolicyWarning::NotReadHere);
+        return Some(if there { not_read() } else { ManagedPolicy::default() });
+    }
+    // Others can change the folder, and there is no policy in it. The machine settings are not used
+    // either, so no folder is approved; what needs none goes on (D-101).
+    let missing = || ManagedPolicy::none_with(PolicyWarning::MayBeMissing(why.to_string()));
+    (!present(&beside?).ok()?).then(missing)
+}
+
+/// Whether there is something at `path`, usable or not. A folder that is a link leading nowhere, such
+/// as a share that is not there now, is an error: nobody knows what it holds.
+fn present(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => return Ok(true),
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
+    for folder in path.ancestors().skip(1).filter(|f| !f.as_os_str().is_empty()) {
+        if std::fs::symlink_metadata(folder).is_ok() {
+            // Fails for a link that leads nowhere.
+            return std::fs::metadata(folder).map(|_| false);
+        }
+    }
+    Ok(false)
 }

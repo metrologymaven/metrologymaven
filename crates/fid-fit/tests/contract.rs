@@ -8,10 +8,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_fit::contract::{
-    algorithm_id, check, check_points, command_row, encode, normalize_direction, normalize_direction2, unit_direction,
-    AlgorithmId, Centred, Certificate, CommandRow, Constraint, Field, Fit, FitDiagnostics, FitError, FitParams,
-    FitResult, FittedFeature, Method, Normalisation, NotConvergedReason, PointsView, Primitive, ResidualStats,
-    RowError, StopReason, Thresholds, ValueType, Weights, DEFAULT_MIN_COVERAGE,
+    algorithm_id, check, check_points, command_row, encode, normalize_direction, normalize_direction2, sign_turns,
+    unit_direction, AlgorithmId, Centred, Certificate, CommandRow, Constraint, Field, Fit, FitDiagnostics, FitError,
+    FitParams, FitResult, FittedFeature, Method, Normalisation, NotConvergedReason, PointsView, Primitive,
+    ResidualStats, RowError, StopReason, Thresholds, ValueType, Weights, DEFAULT_MIN_COVERAGE,
 };
 use fid_num::NumError;
 use fid_solv::nlls::{Diagnostics, NllsConfig, SolverError};
@@ -365,9 +365,15 @@ fn ac5_direction_sign_normalisation() {
     let want = [0.0f64.to_bits(), 0.0f64.to_bits(), 1.0f64.to_bits()];
     assert_eq!(a.map(f64::to_bits), want);
     assert_eq!(b.map(f64::to_bits), want);
-    assert_eq!(normalize_direction([-0.0, -3.0, 4.0]).unwrap(), [0.0, 0.6, -0.8]);
-    assert_eq!(normalize_direction([-0.0, -3.0, 4.0]).unwrap()[0].to_bits(), 0);
-    assert_eq!(normalize_direction2([-4.0, 3.0]).unwrap(), [0.8, -0.6]);
+    assert_eq!(normalize_direction([-0.0, -3.0, 4.0]).unwrap(), [0.0, -0.6, 0.8]);
+    assert_eq!(normalize_direction([-0.0, 3.0, -4.0]).unwrap(), [0.0, -0.6, 0.8]);
+    // Below 7/16 a component decides nothing (D-098): 0.4375 does, the number before it does not.
+    assert_eq!(normalize_direction([24.0, 0.0, -7.0]).unwrap(), [0.96, 0.0, -0.28]);
+    let below = f64::from_bits(0.4375_f64.to_bits() - 1);
+    assert!(!sign_turns(&[0.9, 0.0, -below]) && sign_turns(&[0.9, 0.0, -0.4375]));
+    assert!(sign_turns(&[-0.9, 0.0, below]) && !sign_turns(&[-0.9, 0.0, 0.4375]));
+    assert_eq!(normalize_direction([-0.0, 3.0, -4.0]).unwrap()[0].to_bits(), 0);
+    assert_eq!(normalize_direction2([4.0, -3.0]).unwrap(), [-0.8, 0.6]);
     assert_eq!(unit_direction([0.0, -2.0, 0.0]).unwrap(), [0.0, -1.0, 0.0]);
     assert_eq!(normalize_direction([0.0; 3]).unwrap_err(), FitError::InvalidDirection);
     assert_eq!(normalize_direction([1e-310, 0.0, 0.0]).unwrap_err(), FitError::InvalidDirection);

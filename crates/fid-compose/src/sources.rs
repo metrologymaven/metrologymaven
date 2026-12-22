@@ -197,19 +197,20 @@ macro_rules! reads {
 }
 
 /// One entry per `fid_registry_build::SOURCES` entry, same crates, same order (REQ-001).
-pub const HANDLER_SOURCES: [HandlerSource; 41] = [
+pub const HANDLER_SOURCES: [HandlerSource; 42] = [
     HandlerSource {
         krate: "fid-accept",
         project: |set, parts| crate::quality::accept(set, &parts.free, true),
         free: Some(|set, parts| crate::quality::accept(set, parts, false)),
     },
     src("fid-agent", none),
-    src("fid-align", crate::inspection::align),
+    src("fid-align", crate::inspection::align::register),
     src("fid-bus", crate::ledger::requests),
     src("fid-catalog", crate::inspection::catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
     src("fid-dep", crate::depend::register),
+    reads!("fid-doctor", |set, _| crate::doctor::register(set)),
     src("fid-esig", crate::ledger::esig),
     src("fid-fit-cmd", fit_cmd),
     HandlerSource {
@@ -255,11 +256,6 @@ pub const UNWIRED: &[(&str, &str)] = &[
     ("agent.attach_brief@1", "no handler in fid-agent"),
     ("agent.compute_impact@1", "no handler in fid-agent"),
     ("agent.show_brief@1", "no project brief and impact adapter yet"),
-    ("align.get_alignment@1", "no handler in fid-align"),
-    ("align.get_diagnostics@1", "no handler in fid-align"),
-    ("align.get_residuals@1", "no handler in fid-align"),
-    ("align.list_alignments@1", "no handler in fid-align"),
-    ("align.set_parent@1", "no handler in fid-align"),
     ("journal.promote_branch@1", "no promotion adapter yet"),
     ("journal.promote_protected_branch@1", "no promotion adapter yet"),
     ("journal.request_promote_branch@1", "no promotion adapter yet"),

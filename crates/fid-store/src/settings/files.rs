@@ -12,7 +12,10 @@
 //! as a whole is never overwritten by a command (`scope_not_writable`), so a person can repair
 //! it by hand without losing the other values.
 
-use super::{is_valid_key, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS, MAX_VALUE_BYTES};
+use super::{
+    is_valid_key, MachineSettingsRefused, Scope, SettingWarning, SettingsError, WarningReason, MAX_SETTINGS,
+    MAX_VALUE_BYTES,
+};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -47,17 +50,6 @@ pub fn user_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Opti
         "windows" => abs("APPDATA"),
         "macos" | "ios" => abs("HOME").map(|h| h.join("Library").join("Application Support")),
         _ => abs("XDG_CONFIG_HOME").or_else(|| abs("HOME").map(|h| h.join(".config"))),
-    }?;
-    Some(base.join(APP_DIR).join(SETTINGS_FILE))
-}
-
-/// The machine settings file for `os`: Windows `%ProgramData%`; macOS
-/// `/Library/Application Support`; other Unix `/etc`; then `fiducial/settings.json`.
-pub fn machine_config_dir(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let base = match os {
-        "windows" => env("ProgramData").map(PathBuf::from).and_then(|p| absolute(os, p)),
-        "macos" | "ios" => Some(PathBuf::from("/Library/Application Support")),
-        _ => Some(PathBuf::from("/etc")),
     }?;
     Some(base.join(APP_DIR).join(SETTINGS_FILE))
 }
@@ -97,6 +89,18 @@ pub struct FileStore {
     scope: Scope,
     path: PathBuf,
     managed: Arc<Managed>,
+    origin: Origin,
+}
+
+/// Where the values of a [`FileStore`] come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Origin {
+    /// The file at the path, opened at each read.
+    Path,
+    /// These bytes, read already; `None` if there was no file. The path only names it.
+    Bytes(Option<Vec<u8>>),
+    /// Nothing, because the file is not used, with the reason. It counts as unreadable.
+    Refused(String),
 }
 
 /// The values that an administrator's policy file gives (`PLAT.DEPLOY.MCONF`), by key.
@@ -109,7 +113,7 @@ impl FileStore {
         if scope == Scope::Project {
             return Err(SettingsError::Validation("project values are not stored in a settings file".into()));
         }
-        Ok(FileStore { scope, path, managed: Arc::default() })
+        Ok(FileStore { scope, path, origin: Origin::Path, managed: Arc::default() })
     }
 
     /// The same store on a computer whose policy file sets `managed`. In the machine store these
@@ -124,6 +128,40 @@ impl FileStore {
     /// The value the policy file gives `key`.
     pub fn managed(&self, key: &str) -> Option<&CValue> {
         self.managed.get(key)
+    }
+
+    /// The machine settings of this computer, as they are now, if only an administrator can change them
+    /// ([`super::machine`]). The store keeps what was read: it does not open the file again, and no
+    /// command can write through it.
+    pub fn machine() -> Result<FileStore, MachineSettingsRefused> {
+        let (path, bytes) = super::machine::read()?;
+        let store = FileStore::read_already(path, bytes);
+        if store.load().unreadable {
+            return Err(MachineSettingsRefused::NotSettings(store.path));
+        }
+        Ok(store)
+    }
+
+    pub(super) fn read_already(path: PathBuf, bytes: Option<Vec<u8>>) -> FileStore {
+        FileStore { scope: Scope::Machine, path, origin: Origin::Bytes(bytes), managed: Arc::default() }
+    }
+
+    /// The machine settings where [`FileStore::machine`] refuses the file, for what an administrator
+    /// says elsewhere ([`FileStore::with_managed`]) and for readers that go on. None of its values
+    /// count, and a read says that the file is unreadable. Whoever needs a machine setting asks
+    /// [`FileStore::refusal`] first, so that no default passes for what the administrator wants (D-101).
+    pub fn refused(why: &MachineSettingsRefused) -> FileStore {
+        let path = super::machine_config_dir().unwrap_or_default();
+        let origin = Origin::Refused(why.to_string());
+        FileStore { scope: Scope::Machine, path, origin, managed: Arc::default() }
+    }
+
+    /// Why the file of [`FileStore::refused`] is not used.
+    pub fn refusal(&self) -> Option<&str> {
+        match &self.origin {
+            Origin::Refused(why) => Some(why),
+            Origin::Path | Origin::Bytes(_) => None,
+        }
     }
 
     /// The scope this file holds.
@@ -143,7 +181,12 @@ impl FileStore {
 
     /// Reads the file. A missing file is empty; an unreadable one is reported, not an error.
     pub(crate) fn load(&self) -> Loaded {
-        let bytes = match read_bounded(&self.path) {
+        let bytes = match &self.origin {
+            Origin::Path => read_bounded(&self.path),
+            Origin::Bytes(bytes) => Ok(bytes.clone()),
+            Origin::Refused(_) => Err(()),
+        };
+        let bytes = match bytes {
             Ok(Some(b)) => b,
             Ok(None) => return Loaded::default(),
             Err(()) => return Loaded { unreadable: true, ..Loaded::default() },
@@ -177,6 +220,12 @@ impl FileStore {
     /// `change` is the change to come: the file must still be one that can be read after it.
     pub(crate) fn check_writable(&self, change: (&str, Option<&CValue>)) -> Result<Vec<PathBuf>, SettingsError> {
         let not_writable = |why: &str| SettingsError::ScopeNotWritable(format!("{} settings file: {why}", self.scope));
+        if let Some(why) = self.refusal() {
+            return Err(not_writable(why));
+        }
+        if self.origin != Origin::Path {
+            return Err(not_writable("only an administrator changes it, and by hand"));
+        }
         let mut loaded = self.load();
         if loaded.unreadable {
             return Err(not_writable("the file is unreadable; repair or remove it by hand"));
@@ -226,6 +275,9 @@ impl FileStore {
     /// rename. Only the settings commands call this, after the journal commit.
     pub(crate) fn write_value(&self, key: &str, value: Option<&CValue>) -> Result<(), SettingsError> {
         let fault = |why: String| SettingsError::Storage(format!("{} settings file: {why}", self.scope));
+        if self.origin != Origin::Path {
+            return Err(fault("only an administrator changes it, and by hand".into()));
+        }
         let mut loaded = self.load();
         if loaded.unreadable {
             return Err(fault("the file became unreadable".into()));
@@ -292,12 +344,17 @@ fn read_bounded(path: &Path) -> Result<Option<Vec<u8>>, ()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(()),
     };
+    read_at_most(file).map(Some).map_err(|_| ())
+}
+
+/// The bytes of `file`; an error if there are more than [`MAX_FILE_BYTES`].
+pub(super) fn read_at_most(file: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).map_err(|_| ())?;
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
-        return Err(());
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "larger than a settings file may be"));
     }
-    Ok(Some(bytes))
+    Ok(bytes)
 }
 
 /// A new file `settings.json.tmp-<pid>-<n>` in `dir`, created exclusively.

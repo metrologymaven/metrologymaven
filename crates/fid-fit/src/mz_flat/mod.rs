@@ -124,6 +124,9 @@ pub const LINE_DIRECT_MAX: usize = 2048;
 /// Points are on one plane where their distances from it differ by no more than this part of the
 /// furthest one's distance along it: the rounding of the normal and of the distances is as large.
 const ZERO_WIDTH_PLANE: f64 = 4.0 * f64::EPSILON;
+/// A certified width of at most this, in units of the spread about the least-squares line or plane, is the
+/// rounding of 0: the spread is at most a few times the width when there is one.
+const NO_WIDTH: f64 = 64.0 * f64::EPSILON;
 /// Most times the subset of one start is enlarged.
 const MAX_SUBSET_ROUNDS: u32 = 64;
 /// Most points the sequential solver can take at once (its factorisation orders 20,000 rows).
@@ -639,7 +642,7 @@ fn fit_mz_line2_inner(
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_u > 0.0 { (prep.range / prep.k) / prep.max_abs_u } else { 0.0 };
     let Solved { certified, iterations, global } = solve_line2_starts(&prep, &prob, tilt, cfg)?;
-    if certified.value() <= 0.0 {
+    if certified.value() <= NO_WIDTH {
         let critical_points = certified.certificate().active_set().to_vec();
         return Ok((zero_width(Primitive::Line2, &prep.ls_feature, pts.len(), critical_points)?, prep.map));
     }
@@ -718,7 +721,7 @@ pub fn recompute_mz_line2_width(
     let neg_r0: Vec<f64> = r0.iter().map(|x| -x).collect();
     let sol = lstsq(&j, &neg_r0, RecompConfig::default().rel_tol)?;
     let val = prob.value(&sol.x).map_err(|_| FitError::InvalidParams { field: "critical_points" })?;
-    prep.map.inverse_length(prep.k * total_max(0.0, val)?)
+    prep.map.inverse_length(if val <= NO_WIDTH { 0.0 } else { prep.k * val })
 }
 
 impl Fit for Line2Mz {
@@ -726,10 +729,19 @@ impl Fit for Line2Mz {
         id(Primitive::Line2)
     }
 
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        _seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let (res, map) = fit_mz_line2_inner(pts, params, None)?;
-        let k = res.form_scale;
-        to_fit_result(res, 3, k, &map)
+        let (k, flag) = (res.form_scale, res.local_optimum_only);
+        Ok((to_fit_result(res, 3, k, &map)?, flag))
     }
 }
 
@@ -896,7 +908,7 @@ fn fit_mz_plane_inner(
     let cfg = cfg.unwrap_or(&default_cfg);
     let tilt = if prep.max_abs_uv > 0.0 { (prep.range / prep.k) / prep.max_abs_uv } else { 0.0 };
     let Solved { certified, iterations, global } = solve_plane_starts(&prep, &prob, tilt, cfg)?;
-    if certified.value() <= 0.0 {
+    if certified.value() <= NO_WIDTH {
         let critical_points = certified.certificate().active_set().to_vec();
         return Ok((zero_width(Primitive::Plane, &prep.ls_feature, pts.len(), critical_points)?, prep.map));
     }
@@ -977,7 +989,7 @@ pub fn recompute_mz_plane_width(
     let neg_r0: Vec<f64> = r0.iter().map(|x| -x).collect();
     let sol = lstsq(&j, &neg_r0, RecompConfig::default().rel_tol)?;
     let val = prob.value(&sol.x).map_err(|_| FitError::InvalidParams { field: "critical_points" })?;
-    prep.map.inverse_length(prep.k * total_max(0.0, val)?)
+    prep.map.inverse_length(if val <= NO_WIDTH { 0.0 } else { prep.k * val })
 }
 
 impl Fit for PlaneMz {
@@ -985,10 +997,19 @@ impl Fit for PlaneMz {
         id(Primitive::Plane)
     }
 
-    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, _seed: Option<u64>) -> Result<FitResult, FitError> {
+    fn fit(&self, pts: &PointsView<'_>, params: &FitParams, seed: Option<u64>) -> Result<FitResult, FitError> {
+        self.fit_flagged(pts, params, seed).map(|(r, _)| r)
+    }
+
+    fn fit_flagged(
+        &self,
+        pts: &PointsView<'_>,
+        params: &FitParams,
+        _seed: Option<u64>,
+    ) -> Result<(FitResult, bool), FitError> {
         let (res, map) = fit_mz_plane_inner(pts, params, None)?;
-        let k = res.form_scale;
-        to_fit_result(res, 4, k, &map)
+        let (k, flag) = (res.form_scale, res.local_optimum_only);
+        Ok((to_fit_result(res, 4, k, &map)?, flag))
     }
 }
 

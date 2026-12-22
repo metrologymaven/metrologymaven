@@ -9,6 +9,7 @@ phase: P0
 size: M
 owners: []
 claimed_by:
+built_in: [fid-doctor, fid-compose, fid-registry-build]
 satisfies: [REQ-PLAT.DOCTOR-001, REQ-PLAT.DOCTOR-003, REQ-PLAT.DOCTOR-004, REQ-PLAT.DOCTOR-005, REQ-PLAT.DOCTOR-007]
 covers: []
 depends_on: [PLAT.DOCTOR.PROBE, PLAT.DOCTOR.LOOKUP, PLAT.DOCTOR.REPORT, CORE, AUTO]

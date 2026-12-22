@@ -36,6 +36,7 @@
 //! port first and then releases the project and its lock (REQ-013).
 
 use crate::compose::{Composition, OpenedProject, ProjectGuard, SystemUpgradeClock};
+use crate::managed::Administrator;
 use crate::settings::SettingsFiles;
 use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason, PreconditionReason, UnauthenticatedReason};
 use fid_bus::policy::fs::{resolve_folder, Roots, MAX_RAW_PATH_BYTES};
@@ -47,7 +48,7 @@ use fid_bus::principal::{
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
 use fid_policy::ManagedPolicy;
-use fid_store::settings::{machine_config_dir, user_config_dir, FileStore, Scope, Sources};
+use fid_store::settings::user_config_dir;
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
 use fid_surface::jobs::{BusEvent, BusRequest, BusTransport, SendError, SystemKeySource};
@@ -243,24 +244,19 @@ pub fn port_kind_for(args: &[String]) -> PortKind {
 }
 
 /// The approved roots of the machine settings (an A0 admin setting, `CORE.BUS.POL.FS`), or of the
-/// policy file. An unreadable setting or policy gives no roots, so every handle is refused (fail
-/// closed).
+/// policy file. A setting that is not valid, or a file that somebody else than an administrator can
+/// change ([`fid_store::settings::FileStore::machine`]), gives no roots: every handle is refused, with
+/// that reason (D-101).
 pub fn roots_from_settings() -> Roots {
-    crate::managed_policy().map_or_else(|_| Roots::default(), |policy| roots_under(&policy))
+    Administrator::read().map_or_else(|why| Roots::refused(&why.to_string()), |computer| computer.roots())
 }
 
-fn roots_under(policy: &ManagedPolicy) -> Roots {
-    let env = |k: &str| std::env::var_os(k);
-    let os = std::env::consts::OS;
-    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
-        return Roots::default();
-    };
-    let (Ok(user), Ok(machine)) = (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) else {
-        return Roots::default();
-    };
-    let machine = machine.with_managed(policy.locked().clone());
-    Roots::from_settings(&Sources { project: None, user: &user, machine: &machine })
-        .map_or_else(|_| Roots::default(), |(r, _)| r)
+/// Opens a JSON input in an approved import folder. The refusal is the text of the file policy, and says
+/// who can approve a folder, or why the machine settings are not used, if there is none.
+pub fn open_json_input(handle: &str) -> Result<std::fs::File, String> {
+    let roots = roots_from_settings();
+    fid_bus::policy::fs::open_json_input(&roots, handle)
+        .map_err(|e| crate::lifecycle::with_first_root_hint(e, &roots).detail().as_untrusted_str().to_owned())
 }
 
 // ------------------------------------------------------------------ handles
@@ -346,7 +342,7 @@ impl InProcessHost {
     /// A policy file of an administrator that cannot be used is an error with the code
     /// [`crate::POLICY_FILE_ERROR`]; the program must end with its message (`PLAT.DEPLOY.MCONF`).
     pub fn for_process(kind: PortKind) -> Result<InProcessHost, HostError> {
-        let policy = crate::managed_policy()?;
+        let computer = Administrator::read()?;
         let os_user = process_os_user().map_err(|e| HostError::bus(&e))?;
         let presence = presence_provider(Platform::current());
         let host = SessionHost::new(os_user, presence, Box::new(SystemUpgradeClock)).map_err(|e| HostError::bus(&e))?;
@@ -354,23 +350,21 @@ impl InProcessHost {
         if kind == PortKind::Cli {
             composition.set_one_command();
         }
-        let mut session = InProcessHost::with_host(Arc::new(host), kind, roots_under(&policy), composition)?;
+        let mut session = InProcessHost::with_host(Arc::new(host), kind, computer.roots(), composition)?;
         // `user_config_dir` names the settings file; what is kept beside it goes in its folder.
         let user = user_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
         if let Some(folder) = user.as_deref().and_then(Path::parent) {
             session.catalog_settings = Some(folder.join("catalog-settings"));
             session.set_recent_projects(folder.join(crate::lifecycle::RECENT_FILE))?;
         }
-        let machine = machine_config_dir(std::env::consts::OS, |key| std::env::var_os(key));
-        if let (Some(user), Some(machine)) = (user, machine) {
-            let files = SettingsFiles::new(user, machine).map_err(|e| HostError::bus(&e))?.with_policy(&policy);
-            // With a setting that names no file the commands of the catalog refuse; it is not kept
-            // somewhere else.
-            let place = fid_catalog::configured_catalog_path(&files.sources());
-            session.composition.set_catalog_path(place.map(|(path, _)| path).map_err(|e| e.to_string()));
-            session = session.with_settings_files(files)?;
-        }
-        session.policy = policy;
+        // Without a folder of the user nothing of theirs is stored, but what the administrator says counts.
+        let files = SettingsFiles::of_computer(user, &computer).map_err(|e| HostError::bus(&e))?;
+        // With a setting that names no file the commands of the catalog refuse; it is not kept
+        // somewhere else.
+        let place = fid_catalog::configured_catalog_path(&files.sources());
+        session.composition.set_catalog_path(place.map(|(path, _)| path).map_err(|e| e.to_string()));
+        session = session.with_settings_files(files)?;
+        session.policy = computer.policy;
         Ok(session)
     }
 

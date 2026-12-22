@@ -14,6 +14,12 @@ pub struct Computer {
     unshare: &'static [&'static str],
 }
 
+/// Changes the permissions of a file or folder.
+pub fn mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
 /// The options with which this user gets a mount namespace.
 fn namespace() -> &'static [&'static str] {
     let options: [&[&str]; 2] = [&["-m"], &["-r", "-m"]];
@@ -34,6 +40,10 @@ impl Computer {
         for folder in ["etc/fiducial", "home", "work", "in"] {
             std::fs::create_dir_all(base.join(folder)).unwrap();
         }
+        // As the system has them, whatever the umask of this user.
+        for folder in ["etc", "etc/fiducial"] {
+            mode(&base.join(folder), 0o755);
+        }
         Computer { base, unshare: namespace() }
     }
 
@@ -43,11 +53,23 @@ impl Computer {
             .map(|(id, kind, path)| format!(r#"{{"id":"{id}","kind":"{kind}","path":"{}"}}"#, path.display()))
             .collect();
         let text = format!(r#"{{"format":"fid-settings/1","values":{{"bus.fs_roots":[{}]}}}}"#, roots.join(","));
-        std::fs::write(self.base.join("etc/fiducial/settings.json"), text).unwrap();
+        self.administer("settings.json", &text);
+    }
+
+    /// Writes a file of the administrator.
+    pub fn administer(&self, name: &str, text: &str) {
+        let path = self.base.join("etc/fiducial").join(name);
+        std::fs::write(&path, text).unwrap();
+        mode(&path, 0o644);
     }
 
     fn process(&self, project: Option<&str>, args: &[&str]) -> std::process::Output {
-        Command::new("unshare")
+        self.command(project, args).output().unwrap()
+    }
+
+    fn command(&self, project: Option<&str>, args: &[&str]) -> Command {
+        let mut command = Command::new("unshare");
+        command
             .args(self.unshare)
             .args(["sh", "-c", r#"mount --bind "$0" /etc && exec "$@""#])
             .arg(self.base.join("etc"))
@@ -57,9 +79,16 @@ impl Computer {
             .env_remove("XDG_CONFIG_HOME")
             .env("HOME", self.base.join("home"))
             .envs(project.map(|p| ("FID_PROJECT", p)))
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// The result of a command of a user without a home.
+    pub fn homeless(&self, args: &[&str]) -> CValue {
+        let out = self.command(None, &[args, &["--json"]].concat()).env_remove("HOME").output().unwrap();
+        let envelope = Envelope::decode(String::from_utf8(out.stdout).unwrap().trim_end().as_bytes()).unwrap();
+        assert!(envelope.error.is_none(), "{args:?}: {:?}", envelope.error);
+        envelope.result.unwrap()
     }
 
     /// One `fid` process; `project` is what `FID_PROJECT` names.
@@ -112,6 +141,13 @@ impl Computer {
         let (text, err) = (String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&out.stderr));
         assert!(out.status.success(), "{args:?}: {text}{err}");
         text
+    }
+
+    /// What a command without a project says beside its result.
+    pub fn warned(&self, args: &[&str]) -> String {
+        let out = self.process(None, args);
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stderr).unwrap()
     }
 
     /// The refusal of a command on that project.

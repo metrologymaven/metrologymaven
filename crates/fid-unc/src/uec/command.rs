@@ -85,8 +85,10 @@ const RESULT_DOC: &str = "The ID of the result, or of a characteristic that has 
 /// Parameters of `unc.show_statement@1`.
 #[derive(FidSchema, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ShowParams {
-    #[fid(description = RESULT_DOC, min_length = 1, max_length = MAX_ID_BYTES)]
-    pub result: String,
+    #[fid(description = "The ID of the result, or of a characteristic that has exactly one result. Either this or digest.", min_length = 1, max_length = MAX_ID_BYTES)]
+    pub result: Option<String>,
+    #[fid(description = "The digest of a statement, as a decision names it. It is found also if a later one took its place.", pattern = Digest::PATTERN)]
+    pub digest: Option<String>,
 }
 
 /// Parameters of `unc.explain_result@1`.
@@ -171,7 +173,7 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
     id = "unc.show_statement",
     major = 1,
     title = "Show uncertainty statement",
-    description = "Returns the uncertainty statement of a result as it is stored: class, method, numbers, model, sources and who answers for it. A result without one gives a UEC-0 statement with the reason and no number.",
+    description = "Returns the uncertainty statement of a result, or the one with a digest, as it is stored: class, method, numbers, model, sources and who answers for it. A result without one gives a UEC-0 statement with the reason and no number.",
     side_effect = R0,
     mcp_projection = Exposed,
     determinism = D0,
@@ -187,8 +189,17 @@ pub fn declare_uncertainty(ctx: &mut UecCtx<'_>, params: DeclareParams) -> Resul
 )]
 pub fn show_statement(ctx: &mut UecCtx<'_>, params: ShowParams) -> Result<StatementDocument, UecError> {
     authorise(ctx.principal, &__fid_command_show_statement().def)?;
-    let result = ctx.results.result(&params.result)?;
-    ctx.declarations.statement_of(&result).map(StatementDocument)
+    let statement = match (params.result, params.digest) {
+        (Some(result), None) => ctx.declarations.statement_of(&ctx.results.result(&result)?)?,
+        (None, Some(digest)) => {
+            let digest = Digest::parse(&digest).map_err(|_| UecError::BadParams { detail: "digest" })?;
+            let declared = ctx.declarations.by_digest(&digest)?;
+            let found = declared.map_or_else(|| ctx.results.stored_statement(&digest), |s| Ok(Some(s)))?;
+            found.ok_or(UecError::StatementNotFound)?
+        }
+        _ => return Err(UecError::BadParams { detail: "either result or digest" }),
+    };
+    Ok(StatementDocument(statement))
 }
 
 #[fid_command(
@@ -268,8 +279,8 @@ pub fn dispatch(ctx: &mut UecCtx<'_>, command: &str, params: &CValue) -> Result<
             Ok(CValue::Obj(out))
         }
         SHOW_STATEMENT => {
-            known(&["result"])?;
-            let doc = show_statement(ctx, ShowParams { result: req("result")? })?;
+            known(&["digest", "result"])?;
+            let doc = show_statement(ctx, ShowParams { result: opt("result")?, digest: opt("digest")? })?;
             fid_canon::parse(doc.0.canonical_json()).map_err(|_| UecError::Internal("statement JSON"))
         }
         EXPLAIN_RESULT => {

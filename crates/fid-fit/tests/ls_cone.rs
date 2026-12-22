@@ -547,7 +547,7 @@ fn put(h: &mut Sha256Hasher, xs: &[f64]) {
 /// statistics, diagnostics, starts, per-start outcomes, flags and every error), the cones 1 km
 /// from the origin included, recorded from a local x86-64 run and checked by CI on x86-64
 /// Linux and Windows, ARM64 macOS and wasm32 under wasmtime.
-const OUTPUT_PIN: &str = "sha256:4149e8eff01d461365260e64f80fe863fef6e9119cf434bba4733674e3ed90a2";
+const OUTPUT_PIN: &str = "sha256:253fd4c353b4c9f4935ac3c8d99e70c83cc906805a8d01c830bd14b263c11c4d";
 
 #[test]
 fn ac4_output_bits_pinned() {

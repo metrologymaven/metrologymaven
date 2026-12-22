@@ -1,5 +1,7 @@
 //! The least-squares fits as commands: `fit.ls_point@1`, `fit.ls_line2@1`, `fit.ls_line3@1`,
-//! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. Spec node
+//! `fit.ls_plane@1`, `fit.ls_circle2@1`, `fit.ls_circle3@1` and `fit.ls_sphere@1`. The cylinder, the
+//! cone, the ellipse, the minimum-zone fits and the envelopes are in [`more`], and
+//! `fit.reject_outliers@1` in [`reject`]. Spec node
 //! `KRN.LSQ.CMD` (CONSTITUTION C1: every number comes from the kernel, C3: the journal holds what
 //! was computed from what, §8 no panics).
 //!
@@ -24,6 +26,7 @@
 //! | `seed` | null: none of these fits draws a random number |
 //! | `feature` | `kind` and the numbers of the feature (`fid_fit::contract::FittedFeature`) |
 //! | `residuals`, `stats`, `diagnostics` | one residual for each point, in their order, and what follows |
+//! | `optimum` | whether the answer is proven to be the best one, in words ([`proof`]) |
 //! | `output_digest` | the digest of the exact result, every bit of each number (`contract::encode`) |
 //!
 //! The numbers of a `line2` and a `circle2` are coordinates in the projection plane, which the call
@@ -37,8 +40,14 @@
 //! The stage is not in the value: the slot of the element has it, and the same fit gives the same
 //! digest in every stage. [`shape::check`] says what a value has to look like.
 
+mod axis;
 pub mod defs;
+pub mod more;
+mod outline;
+pub mod proof;
+pub mod reject;
 pub mod shape;
+mod tangent;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -72,7 +81,8 @@ pub const FEATURE_VALUE_KIND: &str = "value.feature";
 #[derive(Clone, Copy)]
 pub struct FitCommand {
     pub primitive: Primitive,
-    fit: &'static (dyn Fit + Sync),
+    pub method: Method,
+    fit: Runner,
     defaults: fn() -> FitParams,
     /// `direction` is a parameter.
     pub direction: bool,
@@ -80,11 +90,27 @@ pub struct FitCommand {
     pub plane: bool,
     /// `radius` is a parameter.
     pub radius: bool,
+    /// The fit draws random starts, and `seed` is a parameter.
+    pub seeded: bool,
+    /// `min_coverage` is a parameter.
+    pub coverage: bool,
+}
+
+/// How a fit is run.
+#[derive(Clone, Copy)]
+enum Runner {
+    Plain(&'static (dyn Fit + Sync)),
+    /// With the trust region of an inscribed fit.
+    Trust(fn(fid_fit::mic_cirsph::MicParams) -> Box<dyn Fit>),
+    /// A slot or a rectangle, with its own options and report.
+    Outline,
+    /// A tangential plane or line, as the outline fits.
+    Tangent,
 }
 
 impl fmt::Debug for FitCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("FitCommand").field(&self.primitive).finish()
+        f.debug_tuple("FitCommand").field(&self.method).field(&self.primitive).finish()
     }
 }
 
@@ -93,14 +119,24 @@ fn lin_defaults() -> FitParams {
 }
 
 const fn lin(primitive: Primitive, fit: &'static (dyn Fit + Sync), direction: bool, plane: bool) -> FitCommand {
-    FitCommand { primitive, fit, defaults: lin_defaults, direction, plane, radius: false }
+    FitCommand {
+        primitive,
+        method: Method::LeastSquares,
+        fit: Runner::Plain(fit),
+        defaults: lin_defaults,
+        direction,
+        plane,
+        radius: false,
+        seeded: false,
+        coverage: false,
+    }
 }
 
 const fn rnd(primitive: Primitive, fit: &'static (dyn Fit + Sync), plane: bool) -> FitCommand {
-    FitCommand { primitive, fit, defaults: ls_rnd::default_params, direction: false, plane, radius: true }
+    FitCommand { defaults: ls_rnd::default_params, radius: true, ..lin(primitive, fit, false, plane) }
 }
 
-/// Every fit that is a command, in the order of the rows of `fid-fit`.
+/// The fits of `KRN.LSQ.CMD`, in the order of the rows of `fid-fit`.
 pub const FITS: [FitCommand; 7] = [
     lin(Primitive::Point, &ls_lin::PointLs, false, false),
     lin(Primitive::Line2, &ls_lin::Line2Ls, true, true),
@@ -110,6 +146,11 @@ pub const FITS: [FitCommand; 7] = [
     rnd(Primitive::Circle3, &ls_rnd::Circle3Ls, false),
     rnd(Primitive::Sphere, &ls_rnd::SphereLs, false),
 ];
+
+/// Every fit that is a command.
+pub fn commands() -> impl Iterator<Item = &'static FitCommand> {
+    FITS.iter().chain(&more::MORE)
+}
 
 /// The type of the element that a fit of `p` makes. It starts with `feature.`, so that a parameter
 /// with `x-ref: feature` takes it.
@@ -171,6 +212,15 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::Coplanar { .. }
         | FitError::InsufficientCoverage { .. }
         | FitError::IllConditioned { .. }
+        | FitError::IllConditionedMeasure { .. }
+        | FitError::UnderSampled { .. }
+        | FitError::IllPosedCone { .. }
+        | FitError::ImplausibleFit { .. }
+        | FitError::UnboundedEnvelope { .. }
+        | FitError::Undefined { .. }
+        | FitError::FlaggedFit { .. }
+        | FitError::NotCertifiable { .. }
+        | FitError::AmbiguousCandidate { .. }
         | FitError::NotConverged { .. } => unmet(&m),
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }
@@ -304,11 +354,12 @@ pub fn fit_members(r: &FitResult) -> [(&'static str, CValue); 3] {
 fn result_value(
     c: &FitCommand,
     pts: &PointsView<'_>,
-    r: &FitResult,
-    params: &FitParams,
+    found: &more::Found,
+    (params, extra): (&FitParams, &more::Extra),
     element: &Uuid,
     input: &Digest,
 ) -> Result<CValue, BusError> {
+    let r = &found.result;
     let no_form = || internal("a fit gave a feature that no command here makes");
     let exact = encode(r).map_err(|e| fit_error(&e))?;
     let mut projection = Vec::new();
@@ -318,7 +369,8 @@ fn result_value(
         let (min, max) = ls_lin::off_plane(pts, params).map_err(|e| fit_error(&e))?;
         projection.push(("off_plane", obj([("max", num(max)), ("min", num(min))])));
     }
-    let params = params_value(params);
+    let mut params = params_value(params);
+    extra.add_params(&mut params);
     let mut value = obj([
         ("algorithm", text(&r.algorithm.to_string())),
         ("feature", shape::feature_value(&r.feature).ok_or_else(no_form)?),
@@ -326,10 +378,16 @@ fn result_value(
         ("output_digest", text(value_digest(&exact).as_str())),
         ("params_digest", text(digest_of(&params)?.as_str())),
         ("params", params),
-        ("seed", CValue::Null),
+        ("seed", extra.seed_value()),
     ]);
     if let CValue::Obj(o) = &mut value {
-        o.extend(projection.into_iter().chain(fit_members(r)).map(|(k, v)| (k.to_string(), v)));
+        o.extend(
+            projection
+                .into_iter()
+                .chain(fit_members(r))
+                .chain(more::members(c, found).ok_or_else(no_form)?)
+                .map(|(k, v)| (k.to_string(), v)),
+        );
     }
     Ok(value)
 }
@@ -344,10 +402,42 @@ pub fn run_fit(
     namespace: Uuid,
     source: &mut dyn ObservationSource,
 ) -> Result<TreeEvent, BusError> {
-    let CValue::Obj(o) = call else { return Err(schema("parameters must be an object")) };
+    let made = run_with(c, None, view, members_of(call)?, namespace, source)?;
+    made.ok_or_else(|| internal("a fit was cancelled that nobody can cancel"))
+}
+
+/// Runs the fit that `call` names under its outlier policy ([`reject`]); `None` when `cancelled` said so.
+pub fn run_rejecting(
+    view: &dyn StateView,
+    call: &CValue,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<TreeEvent>, BusError> {
+    let o = members_of(call)?;
+    let (c, rejection) = reject::read(o)?;
+    run_with(c, Some((&rejection, cancelled)), view, o, namespace, source)
+}
+
+fn members_of(call: &CValue) -> Result<&BTreeMap<String, CValue>, BusError> {
+    match call {
+        CValue::Obj(o) => Ok(o),
+        _ => Err(schema("parameters must be an object")),
+    }
+}
+
+fn run_with(
+    c: &FitCommand,
+    rejection: Option<(&reject::Rejection, &dyn Fn() -> bool)>,
+    view: &dyn StateView,
+    o: &BTreeMap<String, CValue>,
+    namespace: Uuid,
+    source: &mut dyn ObservationSource,
+) -> Result<Option<TreeEvent>, BusError> {
     let Some(CValue::Str(element)) = o.get("element") else { return Err(schema("element must be a UUID")) };
     let element = Uuid::parse(element).map_err(|_| schema("element must be a UUID"))?;
-    let params = fit_params(c, o)?;
+    let mut params = fit_params(c, o)?;
+    let extra = more::read(c, o, &mut params)?;
     let tree_error = |e: TreeError| to_bus_error(&e);
 
     let stage = StageListing::read(&BusView(view), namespace).map_err(tree_error)?.active_stage;
@@ -355,11 +445,28 @@ pub fn run_fit(
     let points = points_of(value).map_err(|e| internal(&e.to_string()))?;
     let xyz: Vec<f64> = points.iter().flatten().copied().collect();
     let pts = PointsView::new(&xyz, None).map_err(|e| fit_error(&e))?;
-    let result = c.fit.fit(&pts, &params, None).map_err(|e| fit_error(&e))?;
-    let value = result_value(c, &pts, &result, &params, &element, &input)?;
+    let (found, rejected) = match rejection {
+        None => (c.run(&pts, &params, &extra).map_err(|e| fit_error(&e))?, None),
+        // Under a policy the points of the last round decide, and the bound is not wired to them.
+        Some(_) if extra.axis.is_some() => {
+            return Err(schema("axis_bound and projected_zone are not for a fit with an outlier policy"))
+        }
+        Some((r, cancelled)) => match r.run(c, &pts, &params, &extra, cancelled)? {
+            Some((found, v)) => (found, Some(v)),
+            None => return Ok(None),
+        },
+    };
+    let mut value = result_value(c, &pts, &found, (&params, &extra), &element, &input)?;
+    if let (CValue::Obj(all), Some(v)) = (&mut value, rejected) {
+        all.insert("rejection".to_string(), v);
+    }
+    if let CValue::Obj(all) = &mut value {
+        let words = proof::words(all);
+        all.insert("optimum".to_string(), words);
+    }
 
     let place = Place::of_call(&BusView(view), o, stage, namespace, source).map_err(tree_error)?;
-    place.event(FEATURE_FITTED, value).map_err(tree_error)
+    place.event(FEATURE_FITTED, value).map(Some).map_err(tree_error)
 }
 
 // ------------------------------------------------------------------ what the event means
@@ -379,18 +486,19 @@ fn translate(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 
 /// Registers the element types and the event with the element tree.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
-    for c in &FITS {
+    let more = [Primitive::Cylinder, Primitive::Cone, Primitive::Ellipse, Primitive::Slot, Primitive::Rectangle];
+    for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);
-        registry.register(ElementTypeDef::new(&element_type(c.primitive), schema, c.primitive.slug())?)?;
+        registry.register(ElementTypeDef::new(&element_type(p), schema, p.slug())?)?;
     }
     registry.register_event(FEATURE_FITTED, translate)
 }
 
 // ------------------------------------------------------------------ bus
 
-/// The handler of one fit command.
+/// The handler of one fit command, or of `fit.reject_outliers@1` when it has none.
 pub struct FitHandler {
-    command: FitCommand,
+    command: Option<FitCommand>,
     namespace: Uuid,
     source: SharedSource,
 }
@@ -411,11 +519,17 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in ["frame", "off_plane"] {
+    for k in
+        ["axis_bound", "certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"]
+    {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }
     }
+    if let Some(CValue::Obj(r)) = value.get("rejection") {
+        out.insert("rejection".to_string(), reject::shown(r));
+    }
+    out.insert("optimum".to_string(), proof::words(value));
     out.insert("digest".to_string(), text(digest.as_str()));
     out.insert("element".to_string(), get(body, "id"));
     Ok(CValue::Obj(out))
@@ -437,7 +551,14 @@ impl Handler for FitHandler {
         }
         let mut source =
             self.source.lock().map_err(|_| HandlerError::Failed(Detail::new("observation source lock poisoned")))?;
-        let made = run_fit(&self.command, view, params.value(), self.namespace, &mut *source)?;
+        let made = match &self.command {
+            Some(c) => run_fit(c, view, params.value(), self.namespace, &mut *source)?,
+            None => {
+                let cancelled = || ctx.cancel().is_cancelled();
+                run_rejecting(view, params.value(), self.namespace, &mut *source, &cancelled)?
+                    .ok_or(HandlerError::Cancelled)?
+            }
+        };
         let result = result_of(&made.body)?;
         Ok((vec![Event::new(EventType::new(&made.event_type)?, made.body)], Some(result)))
     }
@@ -446,7 +567,8 @@ impl Handler for FitHandler {
 /// Registers every command with its handler.
 pub fn register(set: &mut HandlerSet, namespace: Uuid, source: &SharedSource) -> Result<(), BusError> {
     let defs = command_defs().map_err(|e| internal(&format!("fit definitions: {e}")))?;
-    for (command, def) in FITS.into_iter().zip(defs) {
+    // The last definition is that of `fit.reject_outliers@1`.
+    for (command, def) in commands().copied().map(Some).chain([None]).zip(defs) {
         set.register(def, Box::new(FitHandler { command, namespace, source: Arc::clone(source) }))?;
     }
     Ok(())
@@ -473,6 +595,7 @@ mod tests {
             (FitError::Coplanar { n: 4, rank: 2, cond: 1e20 }, "coplanar", "false"),
             (FitError::InsufficientCoverage { n: 4, coverage: 0.1, need: 0.5 }, "insufficient_coverage", "false"),
             (FitError::IllConditioned { cond: None }, "ill_conditioned", "false"),
+            (FitError::UnderSampled { segment: 1, required: 3, actual: 0 }, "under_sampled", "false"),
             (FitError::NotConverged { iterations: 200, reason, last: None }, "not_converged", "false"),
             (FitError::BadLength { len: 2 }, "bad_length", "handler_failed"),
             (FitError::SeqFailed { cause: "cert", starts: 1 }, "solver", "handler_failed"),

@@ -1,11 +1,14 @@
 //! The managed policy file of a computer (spec node `PLAT.DEPLOY.MCONF`): settings that an
 //! administrator locks for everybody.
 //!
-//! [`ManagedPolicy::load`] reads `policy.toml` from the one place of the operating system
-//! ([`policy_path`]). Every setting in it has that value whatever the project, the user or the
-//! default say ([`effective`]). Without the file nothing is locked. A file that is there and cannot
-//! be used is an error that names the file, the line and the key; the program must not start then,
-//! because it would ignore what the administrator wants.
+//! [`ManagedPolicy::parse`] understands the bytes of a `policy.toml`. Every setting in it has that
+//! value whatever the project, the user or the default say ([`effective`]). Without the file nothing
+//! is locked. A file that cannot be used is an error that names the file, the line and the key; the
+//! program must not start then, because it would ignore what the administrator wants.
+//!
+//! This crate opens no file. The program reads the policy beside the machine settings, with the same
+//! check that only an administrator can change it (D-101; D-112 rule 6): `read_machine_file` of
+//! `fid-store`.
 //!
 //! ```toml
 //! [meta]
@@ -28,10 +31,8 @@ use fid_canon::{digest_bytes, to_canonical_bytes, CValue};
 use fid_types::Digest;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::fs::File;
-use std::io::{ErrorKind, Read};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use toml_edit::{ImDocument, Item, TableLike, Value};
 
 /// The name of the policy file.
@@ -40,21 +41,6 @@ pub const POLICY_FILE: &str = "policy.toml";
 pub const MAX_POLICY_BYTES: usize = 256 * 1024;
 /// The table about the file itself; it locks nothing.
 const META: &str = "meta";
-
-/// The policy file for `os` (a value of `std::env::consts::OS`): macOS
-/// `/Library/Application Support/Fiducial`; other `/etc/fiducial`.
-///
-/// `None` on Windows, where no policy is read for now. The folder its specification names,
-/// `%ProgramData%\Fiducial`, can be made by any user before an administrator does, and the variable
-/// is the user's to set, so nothing there shows that an administrator wrote it.
-pub fn policy_path(os: &str) -> Option<PathBuf> {
-    let folder = match os {
-        "windows" => return None,
-        "macos" | "ios" => PathBuf::from("/Library/Application Support/Fiducial"),
-        _ => PathBuf::from("/etc/fiducial"),
-    };
-    Some(folder.join(POLICY_FILE))
-}
 
 // ------------------------------------------------------------------ schema and errors
 
@@ -86,8 +72,6 @@ pub enum PolicyFault {
     UnknownKey { key: String, line: usize },
     /// A value that the setting does not take.
     BadValue { key: String, line: usize, why: String },
-    /// The file is there and cannot be read.
-    Io { kind: ErrorKind },
 }
 
 /// A policy file that cannot be used. The program must refuse to start with this message.
@@ -105,7 +89,6 @@ impl PolicyFault {
             PolicyFault::Parse { .. } => "parse",
             PolicyFault::UnknownKey { .. } => "unknown_key",
             PolicyFault::BadValue { .. } => "bad_value",
-            PolicyFault::Io { .. } => "io",
         }
     }
 }
@@ -123,7 +106,6 @@ impl fmt::Display for PolicyError {
             PolicyFault::Parse { line, message } => write!(f, ", line {line}: {}", shown(message)),
             PolicyFault::UnknownKey { key, line } => write!(f, ", line {line}: there is no setting {}", shown(key)),
             PolicyFault::BadValue { key, line, why } => write!(f, ", line {line}: {}: {}", shown(key), shown(why)),
-            PolicyFault::Io { kind } => write!(f, " cannot be read: {kind}"),
         }
     }
 }
@@ -131,18 +113,19 @@ impl fmt::Display for PolicyError {
 impl std::error::Error for PolicyError {}
 
 /// Something about the policy file that an administrator should know. See each for whether the policy applies.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PolicyWarning {
-    /// The user of this program, who is no administrator, can change the file.
-    PolicyWritableByUser,
-    /// There is a policy file on a system where none is read ([`policy_path`]). It locks nothing.
+    /// There is no policy file, but somebody who is no administrator could have removed it: the text
+    /// says why. Nothing is locked.
+    MayBeMissing(String),
+    /// There is a policy file on a system where none is read. It locks nothing.
     NotReadHere,
 }
 
 impl PolicyWarning {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &'static str {
         match self {
-            PolicyWarning::PolicyWritableByUser => "policy_writable_by_user",
+            PolicyWarning::MayBeMissing(_) => "policy_may_be_missing",
             PolicyWarning::NotReadHere => "policy_not_read_here",
         }
     }
@@ -159,21 +142,9 @@ pub struct ManagedPolicy {
 }
 
 impl ManagedPolicy {
-    /// No policy, on a system where the file that is there is not read.
-    pub fn not_read_here() -> ManagedPolicy {
-        ManagedPolicy { warnings: vec![PolicyWarning::NotReadHere], ..ManagedPolicy::default() }
-    }
-
-    /// Reads the policy file at `path`, if there is one. `administrator` says whether the user of
-    /// this program is one, who may of course change the file.
-    pub fn load(path: &Path, schema: &dyn SettingsSchema, administrator: bool) -> Result<ManagedPolicy, PolicyError> {
-        let fail = |fault| PolicyError { path: path.to_path_buf(), fault };
-        let Some(bytes) = read(path).map_err(fail)? else { return Ok(ManagedPolicy::default()) };
-        let mut policy = ManagedPolicy::parse(&bytes, schema).map_err(fail)?;
-        if !administrator && writable(path) {
-            policy.warnings.push(PolicyWarning::PolicyWritableByUser);
-        }
-        Ok(policy)
+    /// No policy, with something that an administrator should know about that.
+    pub fn none_with(warning: PolicyWarning) -> ManagedPolicy {
+        ManagedPolicy { warnings: vec![warning], ..ManagedPolicy::default() }
     }
 
     /// The policy in the bytes of a file.
@@ -284,60 +255,6 @@ pub fn effective<'v>(
         .or_else(|| or(project, Source::Project))
         .or_else(|| or(user, Source::User))
         .unwrap_or((default, Source::Default))
-}
-
-// ------------------------------------------------------------------ reading
-
-/// Whether there is a policy file at `path`, usable or not. A folder that is a link leading nowhere,
-/// such as a share that is not there now, is an error: nobody knows what it holds.
-pub fn present(path: &Path) -> std::io::Result<bool> {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => return Ok(true),
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-        Err(_) => {}
-    }
-    for folder in path.ancestors().skip(1).filter(|f| !f.as_os_str().is_empty()) {
-        if std::fs::symlink_metadata(folder).is_ok() {
-            // Fails for a link that leads nowhere.
-            return std::fs::metadata(folder).map(|_| false);
-        }
-    }
-    Ok(false)
-}
-
-/// The bytes of the file, up to one more than allowed; `None` when nothing is there.
-fn read(path: &Path) -> Result<Option<Vec<u8>>, PolicyFault> {
-    let io = |e: std::io::Error| PolicyFault::Io { kind: e.kind() };
-    if !present(path).map_err(io)? {
-        return Ok(None);
-    }
-    // From here on something is there: also a link that leads nowhere is an error. Something that
-    // is no file could make the program wait for ever.
-    if !std::fs::metadata(path).map_err(io)?.is_file() {
-        return Err(PolicyFault::Io { kind: ErrorKind::InvalidInput });
-    }
-    let mut bytes = Vec::new();
-    let most = u64::try_from(MAX_POLICY_BYTES).unwrap_or(u64::MAX).saturating_add(1);
-    File::open(path).map_err(io)?.take(most).read_to_end(&mut bytes).map_err(io)?;
-    Ok(Some(bytes))
-}
-
-/// Whether this user can write the file, or put another in its place.
-fn writable(path: &Path) -> bool {
-    // Opening to append changes nothing.
-    let file = std::fs::OpenOptions::new().append(true).open(path).is_ok();
-    file || path.parent().is_some_and(folder_writable)
-}
-
-#[cfg(unix)]
-fn folder_writable(folder: &Path) -> bool {
-    rustix::fs::access(folder, rustix::fs::Access::WRITE_OK).is_ok()
-}
-
-/// Nothing short of making a file there would tell; the file itself was looked at.
-#[cfg(not(unix))]
-fn folder_writable(_: &Path) -> bool {
-    false
 }
 
 fn line_at(bytes: &[u8], offset: usize) -> usize {

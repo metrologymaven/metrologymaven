@@ -41,6 +41,7 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
     };
     let user = c.principal().id().as_str();
     let mut registered = BTreeMap::new();
+    let mut handles = BTreeMap::new();
     let mut saves = vec![];
     for old in history(view, "catalog") {
         let old = old?;
@@ -56,15 +57,23 @@ pub(super) fn dispatch(a: &Adapter, view: &dyn StateView, args: &V, c: &HandlerC
                     Uuid::parse(text(response, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 let handle = text(params, "project").ok_or_else(|| bad("handle"))?;
                 registered.entry(id).or_insert_with(|| CatalogText::new(handle));
+                handles.entry(id).or_insert(handle);
             }
             Some(UNREGISTER) => {
                 let id = Uuid::parse(text(params, "project_id").ok_or_else(|| bad("project id"))?).map_err(invalid)?;
                 registered.remove(&id);
+                handles.remove(&id);
             }
             Some(saved::COMMAND) => saves.push(data),
             Some(fid_catalog::index::COMMAND) => {}
             _ => return Err(bad("bad catalog operation")),
         }
+    }
+    // Each command brings the index up to date with every registered project. If the machine settings are
+    // not used, those in approved folders would only look as if they were gone.
+    a.roots.check_usable_for(args)?;
+    for handle in handles.into_values() {
+        a.roots.check_usable_for(&V::Str(handle.to_owned()))?;
     }
     let mut guard = host.index.lock().map_err(|_| bad("catalog busy"))?;
     // This database is disposable. Always reconcile it with committed

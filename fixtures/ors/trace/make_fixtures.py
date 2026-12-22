@@ -158,6 +158,7 @@ DMT_KEY = re.compile(r"dmt:(asme|iso)/[a-z][a-z0-9_]*/(none|[a-z0-9_]+(\+[a-z0-9
 CASE_KEYS = {"schema", "case", "dataset", "citations", "basis", "dmt_row", "dialect", "expected",
              "acceptance_tolerance", "review", "note", "tags"}
 SI = {"length": "m", "angle": "rad", "dimensionless": "1"}
+OUTCOME = re.compile(r"[A-Z][A-Z_]{0,31}\Z")
 TAG = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
 
 
@@ -309,7 +310,13 @@ def check_case(c, rows):
     elif c["dialect"] not in DIALECTS:
         out.append(("case_invalid", "dialect"))
     # e, f. expected and tolerance
-    if isinstance(c.get("expected"), list) or isinstance(c.get("acceptance_tolerance"), list):
+    if isinstance(c.get("expected"), dict) and "outcome" in c["expected"]:
+        e = c["expected"]
+        if set(e) != {"outcome"} or not isinstance(e["outcome"], str) or not OUTCOME.match(e["outcome"]):
+            out.append(("case_invalid", "expected"))
+        if "acceptance_tolerance" in c:
+            out.append(("case_invalid", "acceptance_tolerance"))
+    elif isinstance(c.get("expected"), list) or isinstance(c.get("acceptance_tolerance"), list):
         components(c, out)
     else:
         value_field(c, "expected", out, False)
@@ -520,6 +527,12 @@ def several_values(digest):
          [("case_invalid", "expected.0")]),
         ("twice", lambda b: (e(b).__setitem__(1, dict(e(b)[0])), t(b).__setitem__(1, dict(t(b)[0]))),
          [("case_invalid", "expected.1")]),
+        ("an_outcome_with_a_tolerance", lambda b: b.__setitem__("expected", {"outcome": "CONFORMS"}),
+         [("case_invalid", "acceptance_tolerance")]),
+        ("an_outcome_in_lower_case", lambda b: (b.__setitem__("expected", {"outcome": "conforms"}), b.pop("acceptance_tolerance")),
+         [("case_invalid", "expected")]),
+        ("an_outcome_and_a_number", lambda b: (b.__setitem__("expected", {"outcome": "CONFORMS", "unit": "m"}), b.pop("acceptance_tolerance")),
+         [("case_invalid", "expected")]),
         ("tags_not_sorted", lambda b: b["tags"].reverse(), [("case_invalid", "tags")]),
         ("tag_twice", lambda b: b.__setitem__("tags", ["a", "a"]), [("case_invalid", "tags")]),
         ("tag_upper_case", lambda b: b.__setitem__("tags", ["Large"]), [("case_invalid", "tags")]),

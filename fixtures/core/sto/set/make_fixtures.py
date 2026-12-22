@@ -53,7 +53,14 @@ LISTED = obj(
         "admin": {"type": "boolean"},
         "ignored": {
             "type": "array",
-            "items": obj({"scope": SCOPE, "reason": {"type": "string", "maxLength": 32}}, ["scope", "reason"]),
+            "items": obj(
+                {
+                    "scope": SCOPE,
+                    "reason": {"type": "string", "maxLength": 32},
+                    "detail": {"type": "string", "maxLength": 1024},
+                },
+                ["scope", "reason"],
+            ),
             "minItems": 1,
             "maxItems": 3,
         },

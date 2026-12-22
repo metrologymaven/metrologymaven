@@ -17,7 +17,8 @@ determinism: D0
 cli: [fid align run-pick-pairs]
 mcp: [align_run_pick_pairs]
 journal: [align.run_pick_pairs@1]
-updated: 2026-11-16
+built_in: [fid-align]
+updated: 2026-12-22
 ---
 
 # ALN.PRE.PAIRS: Picked point-pair initial alignment and quick alignment

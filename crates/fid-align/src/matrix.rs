@@ -1,7 +1,7 @@
 //! Known-matrix and TRS transform entry command `align.set_matrix@1` (W2, D0; spec node
 //! `ALN.XFM.MATRIX`, `REQ-001`..`REQ-006`, `AC-1`..`AC-7`).
 
-use crate::command::{ID_PATTERN, MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
+use crate::command::{MAX_PARAMS_BYTES, MAX_PARAMS_DEPTH};
 use crate::element::{
     id_value, obj, parse_id, Alignment, AlignmentStatus, ElementRef, ParamSet, ParentRef, PrincipalKind, Provenance,
 };
@@ -13,7 +13,7 @@ use fid_align_solve::matrix::{
     solve_matrix, MatrixError, MatrixInput, MatrixOrder, MatrixSolution, RotationInput, TransformDirection,
     MATRIX_ALGORITHM_ID,
 };
-use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ResidualReport};
+use fid_align_solve::{Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ResidualReport};
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue, CanonError};
 use fid_dep::{EdgeError, EdgeIndex, EdgesSet};
 use fid_geo_frame::{AngleUnit, AuthoredQuantity, EulerKind, EulerSeq, LengthUnit, Transform, Unit, UnitsError};
@@ -38,7 +38,6 @@ const MAX_CLI_ARGS: usize = 48;
 /// Largest serialised event accepted by [`SetMatrixEvent::from_canonical_bytes`].
 pub const MAX_MATRIX_EVENT_BYTES: usize = 256 * 1024;
 const MAX_EVENT_DEPTH: usize = 12;
-const LIFECYCLE_SINCE: &str = "2026-11-23";
 /// Fixed namespace for deterministic zero-entry report UUIDv5 derivation.
 const REPORT_NS: Uuid =
     Uuid::from_bytes([0x6a, 0x4b, 0x2c, 0x81, 0x90, 0x3e, 0x4d, 0x12, 0x9b, 0x55, 0x10, 0x22, 0x33, 0x44, 0x55, 0x66]);
@@ -405,13 +404,18 @@ pub fn replay_set_matrix(
 struct Prepared {
     provenance: Provenance,
     parent_ref: Option<ParentRef>,
-    param_set: ParamSet,
-    conversions: Vec<ConversionRecord>,
-    convention: String,
-    length_unit: String,
+    form: FormSolution,
+}
+
+/// What the stated form gives, without a project.
+pub(crate) struct FormSolution {
+    pub param_set: ParamSet,
+    pub conversions: Vec<ConversionRecord>,
+    pub convention: String,
+    pub length_unit: String,
     angle_unit: Option<String>,
     scale_declared: bool,
-    solution: MatrixSolution,
+    pub solution: MatrixSolution,
 }
 
 fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) -> Result<Prepared, SetMatrixError> {
@@ -421,7 +425,13 @@ fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) 
     let provenance = Provenance::for_creation(&params.principal, params.principal_kind)?;
 
     let parent_ref = params.parent.map(|pid| usable_parent(model, edges, pid)).transpose()?;
+    Ok(Prepared { provenance, parent_ref, form: solve(params)? })
+}
 
+pub(crate) fn solve(params: &SetMatrixParams) -> Result<FormSolution, SetMatrixError> {
+    if params.source.chars().count() > MAX_SOURCE_CHARS {
+        return Err(SetMatrixError::BadParams("source label exceeds 256 chars"));
+    }
     let mut param_set = ParamSet::new();
     let mut conversions = Vec::new();
     let (kernel_input, convention, length_unit, angle_unit, scale_declared) = match &params.form {
@@ -515,17 +525,27 @@ fn prepare(model: &AlignmentModel, edges: &EdgeIndex, params: &SetMatrixParams) 
     };
 
     let solution = solve_matrix(&kernel_input, params.direction)?;
-    Ok(Prepared {
-        provenance,
-        parent_ref,
-        param_set,
-        conversions,
-        convention,
-        length_unit,
-        angle_unit,
-        scale_declared,
-        solution,
-    })
+    Ok(FormSolution { param_set, conversions, convention, length_unit, angle_unit, scale_declared, solution })
+}
+
+/// The report of a stated transform: one entry, no residual.
+pub(crate) fn stated_report() -> Result<ResidualReport, SetMatrixError> {
+    let mut rb = ReportBuilder::new();
+    rb.push(
+        Entry {
+            reference: EntryRef { input: 0, item: 0 },
+            kind: EntryKind::Feature,
+            residual_m: 0.0,
+            vector_m: Some([0.0, 0.0, 0.0]),
+            weight: None,
+        },
+        Disposition::Rejected(
+            RejectReason::new("stated")
+                .map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report reason")))?,
+        ),
+    )
+    .map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report entry failed")))?;
+    rb.finish().map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report build failed")))
 }
 
 /// Builds the alignment, its edges, its event and its report; stores nothing.
@@ -541,20 +561,7 @@ fn build_commit(
     }
     let alg = AlgorithmId::parse(MATRIX_ALGORITHM_ID)
         .map_err(|_| SetMatrixError::Align(AlignError::Internal("bad matrix algorithm id")))?;
-    let mut rb = ReportBuilder::new();
-    rb.push(
-        Entry {
-            reference: EntryRef { input: 0, item: 0 },
-            kind: EntryKind::Feature,
-            residual_m: 0.0,
-            vector_m: Some([0.0, 0.0, 0.0]),
-            weight: None,
-        },
-        Disposition::Used,
-    )
-    .map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report entry failed")))?;
-    let report =
-        rb.finish().map_err(|_| SetMatrixError::Align(AlignError::Internal("residual report build failed")))?;
+    let report = stated_report()?;
     let report_id = fid_uuid::uuid_v5(&REPORT_NS, format!("matrix-report:{id}").as_bytes());
     let report_ref = ElementRef { id: report_id, digest: report.digest() };
 
@@ -562,8 +569,8 @@ fn build_commit(
         id,
         alg,
         Vec::new(),
-        prep.param_set,
-        prep.solution.transform,
+        prep.form.param_set,
+        prep.form.solution.transform,
         prep.parent_ref,
         report_ref,
         prep.provenance,
@@ -583,16 +590,16 @@ fn build_commit(
         principal: params.principal.clone(),
         principal_kind: params.principal_kind,
         form: params.form.clone(),
-        convention: prep.convention,
+        convention: prep.form.convention,
         direction: params.direction,
-        length_unit: prep.length_unit,
-        angle_unit: prep.angle_unit,
-        scale_declared: prep.scale_declared,
+        length_unit: prep.form.length_unit,
+        angle_unit: prep.form.angle_unit,
+        scale_declared: prep.form.scale_declared,
         source_untrusted: params.source.clone(),
-        conversions: prep.conversions,
+        conversions: prep.form.conversions,
         alignment_digest: alignment.digest(),
     };
-    Ok((SetMatrixCommit { alignment, edges: set, event, solution: prep.solution }, report))
+    Ok((SetMatrixCommit { alignment, edges: set, event, solution: prep.form.solution }, report))
 }
 
 /// Runs MCP tool `align_set_matrix` on raw JSON parameters.
@@ -746,100 +753,12 @@ pub fn invoke_set_matrix_cli(
 
 /// Returns the validated [`CommandDef`] for `align.set_matrix@1`.
 pub fn set_matrix_command_def() -> Result<CommandDef, DefError> {
-    let text = |s: &str| CValue::Str(s.to_owned());
-    let strs = |items: &[&str]| CValue::Arr(items.iter().map(|s| text(s)).collect());
-    let params_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("angle_unit", obj([("type", text("string"))])),
-                (
-                    "direction",
-                    obj([("enum", strs(&["data_to_reference", "reference_to_data"])), ("type", text("string"))]),
-                ),
-                ("form", obj([("enum", strs(&["matrix4", "trs"])), ("type", text("string"))])),
-                ("length_unit", obj([("type", text("string"))])),
-                ("matrix", obj([("type", text("array"))])),
-                ("order", obj([("enum", strs(&["row_major", "column_major"])), ("type", text("string"))])),
-                ("parent", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-                ("rotation", obj([("type", text("object"))])),
-                ("scale", obj([("type", strs(&["boolean", "string", "number"]))])),
-                ("source", obj([("maxLength", CValue::Num(MAX_SOURCE_CHARS as f64)), ("type", text("string"))])),
-                ("translation", obj([("type", text("array"))])),
-            ]),
-        ),
-        ("required", strs(&["direction", "form"])),
-        ("type", text("object")),
-    ]);
-    let result_schema = obj([
-        ("additionalProperties", CValue::Bool(false)),
-        (
-            "properties",
-            obj([
-                ("alignment_digest", obj([("type", text("string"))])),
-                ("command", obj([("enum", strs(&[SET_MATRIX])), ("type", text("string"))])),
-                ("convention", obj([("type", text("string"))])),
-                ("conversions", obj([("type", text("array"))])),
-                (
-                    "direction",
-                    obj([("enum", strs(&["data_to_reference", "reference_to_data"])), ("type", text("string"))]),
-                ),
-                ("id", obj([("pattern", text(ID_PATTERN)), ("type", text("string"))])),
-                ("length_unit", obj([("type", text("string"))])),
-                ("scale", obj([("pattern", text("^0x[0-9a-f]{16}$")), ("type", text("string"))])),
-                ("source", obj([("type", text("object"))])),
-                ("transform", obj([("type", text("object"))])),
-            ]),
-        ),
-        (
-            "required",
-            strs(&[
-                "alignment_digest",
-                "command",
-                "convention",
-                "conversions",
-                "direction",
-                "id",
-                "length_unit",
-                "scale",
-                "source",
-                "transform",
-            ]),
-        ),
-        ("type", text("object")),
-    ]);
-    CommandDef::from_value(obj([
-        ("algorithms", strs(&[MATRIX_ALGORITHM_ID])),
-        ("cli_bare", CValue::Bool(false)),
-        (
-            "description",
-            text("Creates an alignment from a known 4x4 matrix or translation+rotation in a stated convention, validating rigidity or declared similarity."),
-        ),
-        ("determinism", text("D0")),
-        ("effects", strs(&[SET_MATRIX])),
-        ("exposure", strs(&["cli", "mcp"])),
-        ("fs_effect", text("none")),
-        ("human_only", CValue::Bool(false)),
-        ("id", text("align.set_matrix")),
-        ("idempotency", text("none")),
-        ("lifecycle", obj([("since", text(LIFECYCLE_SINCE)), ("state", text("active"))])),
-        ("major", CValue::Num(1.0)),
-        ("mcp_projection", text("exposed")),
-        ("network", text("none")),
-        ("params_schema", params_schema),
-        ("preconditions", CValue::Arr(Vec::new())),
-        ("result_schema", result_schema),
-        ("side_effect", text("W2")),
-        ("title", text("Create alignment from known matrix or TRS")),
-        ("undo", text("head_move")),
-        ("web", text("available")),
-    ]))
+    crate::runs::command_def("align.set_matrix")
 }
 
 // ------------------------------------------------------------------ parsing helpers
 
-fn parse_params_value(
+pub(crate) fn parse_params_value(
     v: &CValue,
     principal: &str,
     principal_kind: PrincipalKind,

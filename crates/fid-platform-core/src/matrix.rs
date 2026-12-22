@@ -75,6 +75,15 @@ pub struct Row {
 }
 
 impl Row {
+    /// The tier of this row at phase `current`: [`EffectiveTier::Planned`] before `since_phase`.
+    pub fn effective(&self, current: Phase) -> EffectiveTier {
+        if current >= self.since_phase {
+            EffectiveTier::Tier(self.tier)
+        } else {
+            EffectiveTier::Planned(self.tier, self.since_phase)
+        }
+    }
+
     fn contains(&self, v: &Version) -> bool {
         *v >= self.version_min
             && match &self.version_max {
@@ -122,8 +131,7 @@ impl Matrix {
             return EffectiveTier::NotListed;
         };
         match self.rows.iter().find(|r| r.os == os && r.arch == arch && r.contains(&v)) {
-            Some(r) if current >= r.since_phase => EffectiveTier::Tier(r.tier),
-            Some(r) => EffectiveTier::Planned(r.tier, r.since_phase),
+            Some(r) => r.effective(current),
             None => EffectiveTier::NotListed,
         }
     }

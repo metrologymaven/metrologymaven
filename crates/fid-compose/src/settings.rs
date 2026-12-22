@@ -44,6 +44,7 @@ use fid_store::{OpenMode, Store};
 
 use crate::compose::{host_time, invariant, RECORD_STREAM, WORKING_BRANCH};
 use crate::lifecycle::Open;
+use crate::managed::Administrator;
 use crate::sources::{FreeParts, ProjectParts};
 
 /// The events of a changed setting; they have the names of their commands.
@@ -66,6 +67,17 @@ impl SettingsFiles {
     pub fn new(user: std::path::PathBuf, machine: std::path::PathBuf) -> Result<SettingsFiles, BusError> {
         let store = |scope, path| FileStore::new(scope, path).map_err(refusal);
         Ok(SettingsFiles { user: store(Scope::User, user)?, machine: store(Scope::Machine, machine)?, journal: None })
+    }
+
+    /// Those of the user, and what the administrator of the computer says.
+    pub(crate) fn of_computer(
+        user: Option<std::path::PathBuf>,
+        computer: &Administrator,
+    ) -> Result<SettingsFiles, BusError> {
+        // An empty path is read as a missing file, and nothing can be written there.
+        let user = FileStore::new(Scope::User, user.unwrap_or_default()).map_err(refusal)?;
+        let user = user.with_managed(computer.policy.locked().clone());
+        Ok(SettingsFiles { user, machine: computer.machine.clone(), journal: None })
     }
 
     pub(crate) fn with_journal(mut self, folder: Option<std::path::PathBuf>) -> SettingsFiles {
@@ -104,12 +116,6 @@ impl SettingsFiles {
     /// What a reader of a setting outside a project reads from.
     pub fn sources(&self) -> settings::Sources<'_> {
         settings::Sources { project: None, user: &self.user, machine: &self.machine }
-    }
-
-    /// The files on a computer with this policy.
-    pub fn with_policy(self, policy: &fid_policy::ManagedPolicy) -> SettingsFiles {
-        let managed = || policy.locked().clone();
-        SettingsFiles { user: self.user.with_managed(managed()), machine: self.machine.with_managed(managed()), ..self }
     }
 
     fn apply(&self, entry: &ChangeEntry) -> Result<(), SettingsError> {
@@ -205,9 +211,13 @@ fn sees_no_paths(who: &Principal) -> bool {
 }
 
 /// Replaces the folders in a row: an approved folder by its name, what it is for and whether it is
-/// there; the place of the results catalog by whether one is set.
+/// there; the place of the results catalog by whether one is set. Why a file is not used can name where
+/// a link leads.
 fn without_paths(row: &mut ListedValue) {
     let text = |s: &str| CValue::Str(s.to_string());
+    for detail in row.ignored.iter_mut().flatten().filter_map(|i| i.detail.as_mut()) {
+        "the machine settings file is not used; an administrator can see why".clone_into(detail);
+    }
     if row.key == ROOTS_KEY {
         let CValue::Arr(roots) = &mut row.value.0 else { return };
         for root in roots {
@@ -502,5 +512,34 @@ mod tests {
         ] {
             assert!(fold(&mut values, kind, &bad).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// An agent learns that a file is not used, and not where a link in its place leads.
+    #[test]
+    fn an_agent_does_not_see_where_a_link_leads() {
+        let ignored = settings::IgnoredValue {
+            scope: Scope::Machine,
+            reason: "unreadable".to_string(),
+            detail: Some("it is a link to /home/ada/fid.json".to_string()),
+        };
+        let mut row = ListedValue {
+            key: ROOTS_KEY.to_string(),
+            value: settings::SettingValue(CValue::Arr(Vec::new())),
+            source_scope: Source::Default,
+            default: settings::SettingValue(CValue::Arr(Vec::new())),
+            allowed_scopes: vec![Scope::Machine],
+            admin: true,
+            ignored: Some(vec![ignored]),
+            journal: None,
+        };
+        without_paths(&mut row);
+        let detail = row.ignored.unwrap().remove(0).detail.unwrap();
+        assert!(detail.contains("is not used") && !detail.contains("ada"), "{detail}");
     }
 }

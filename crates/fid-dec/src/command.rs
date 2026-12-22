@@ -50,6 +50,9 @@ pub struct DecCtx<'a> {
     pub results: &'a dyn Results,
     /// The declared uncertainties of that branch.
     pub declarations: &'a Declarations,
+    /// Whether people answer for the model with this digest and for what connected it to the
+    /// characteristic (`fid_unc::model_bind::ModelBindings::answers_for`).
+    pub model_answered: &'a dyn Fn(&str, &fid_types::Digest) -> bool,
     /// The rules there are.
     pub book: &'a RuleBook,
     /// The rules chosen on that branch.
@@ -62,7 +65,12 @@ pub struct DecCtx<'a> {
 
 impl DecCtx<'_> {
     fn inputs(&self) -> Inputs<'_> {
-        Inputs { rules: self.rules, book: self.book, declarations: self.declarations }
+        Inputs {
+            rules: self.rules,
+            book: self.book,
+            declarations: self.declarations,
+            model_answered: self.model_answered,
+        }
     }
 
     fn author(&self) -> Result<Author, DecError> {

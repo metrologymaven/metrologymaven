@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:metrology-maven:channel-feed:1",
+  "title": "Metrology Maven channel feed, schema_version 1 (ECO.REL.PROC.CHANNEL)",
+  "$comment": "Payload of a DSSE envelope with payload type application/vnd.fid.channel-feed+json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "channel",
+    "expires_at",
+    "published_at",
+    "schema_version",
+    "sequence",
+    "signing_key"
+  ],
+  "properties": {
+    "channel": {
+      "enum": [
+        "nightly",
+        "beta",
+        "stable",
+        "lts"
+      ]
+    },
+    "expires_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "latest": {
+      "$ref": "#/$defs/release"
+    },
+    "lines": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "latest",
+          "line"
+        ],
+        "properties": {
+          "latest": {
+            "$ref": "#/$defs/release"
+          },
+          "line": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+          }
+        }
+      }
+    },
+    "published_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "schema_version": {
+      "const": 1
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295
+    },
+    "signing_key": {
+      "enum": [
+        "release",
+        "nightly"
+      ]
+    }
+  },
+  "if": {
+    "properties": {
+      "channel": {
+        "const": "lts"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "lines"
+    ],
+    "properties": {
+      "latest": false
+    }
+  },
+  "else": {
+    "required": [
+      "latest"
+    ],
+    "properties": {
+      "lines": false
+    }
+  },
+  "$defs": {
+    "release": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "advisories",
+        "artefacts",
+        "date",
+        "download_url",
+        "notes_url",
+        "version"
+      ],
+      "properties": {
+        "advisories": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "artefacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "arch",
+              "name",
+              "os",
+              "sha256",
+              "size",
+              "url"
+            ],
+            "properties": {
+              "arch": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._+-]+$",
+                "maxLength": 255
+              },
+              "os": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https://[^ \"<>\\\\#?]+$",
+                "maxLength": 2048
+              }
+            }
+          }
+        },
+        "date": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "download_url": {
+          "type": "string",
+          "pattern": "^https://[^ \"<>\\\\#?]+$",
+          "maxLength": 2048
+        },
+        "notes_url": {
+          "type": "string",
+          "pattern": "^https://[^ \"<>\\\\#?]+$",
+          "maxLength": 2048
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(beta\\.[1-9][0-9]*|nightly\\.[0-9]{8}))?$"
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "channel": {
+            "const": "nightly"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "signing_key": {
+            "const": "nightly"
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "signing_key": {
+            "const": "release"
+          }
+        }
+      }
+    }
+  ]
+}

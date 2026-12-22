@@ -30,7 +30,7 @@ use super::decl::SettingsRegistry;
 use super::files::{remove_created, value_bytes, FileStore};
 use super::resolve::{lookup, resolve, Loads, Lookup, Sources};
 use super::table::ProjectValues;
-use super::{is_valid_key, ActivityLog, Scope, SettingsError, Source, KEY_PATTERN, MAX_KEY_BYTES};
+use super::{is_valid_key, ActivityLog, Scope, SettingsError, Source, WarningReason, KEY_PATTERN, MAX_KEY_BYTES};
 use fid_canon::{parse_with_limits, CValue};
 use fid_registry::{fid_command, fid_commands, FidSchema, Surface};
 use std::collections::BTreeMap;
@@ -178,6 +178,9 @@ pub struct IgnoredValue {
     pub scope: Scope,
     #[fid(max_length = 32)]
     pub reason: String,
+    /// Why the whole file is not used, if that is known.
+    #[fid(max_length = 1024)]
+    pub detail: Option<String>,
 }
 
 /// One row of `settings.list_values@1`.
@@ -259,7 +262,13 @@ impl ListedValue {
             ("value", self.value.0.clone()),
         ];
         if let Some(rows) = &self.ignored {
-            let row = |r: &IgnoredValue| obj(vec![("reason", text(&r.reason)), ("scope", text(r.scope.as_str()))]);
+            let row = |r: &IgnoredValue| {
+                let detail = r.detail.iter().map(|d| ("detail", text(d)));
+                obj([("reason", text(&r.reason)), ("scope", text(r.scope.as_str()))]
+                    .into_iter()
+                    .chain(detail)
+                    .collect())
+            };
             pairs.push(("ignored", CValue::Arr(rows.iter().map(row).collect())));
         }
         if let Some(journal) = &self.journal {
@@ -777,11 +786,19 @@ pub fn list_values(ctx: &SettingsCtx<'_>, params: ListValuesParams) -> Result<Ve
     let mut rows = Vec::with_capacity(values.len());
     for r in values {
         let Some(decl) = ctx.registry.get(&r.key) else { continue };
-        let ignored: Vec<IgnoredValue> = warnings
+        let mut ignored: Vec<IgnoredValue> = warnings
             .iter()
             .filter(|w| w.key.as_deref() == Some(r.key.as_str()))
-            .map(|w| IgnoredValue { scope: w.scope, reason: w.reason.code().to_string() })
+            .map(|w| IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail: None })
             .collect();
+        // Of a file that is not read nobody knows what it says about this key, unless a policy decides.
+        for w in warnings.iter().filter(|w| w.key.is_none() && w.reason == WarningReason::Unreadable) {
+            if r.source != Source::Managed && decl.allows(w.scope) {
+                let detail = if w.scope == Scope::Machine { ctx.machine.refusal() } else { None };
+                let detail = detail.map(|d| d.chars().take(1024).collect());
+                ignored.push(IgnoredValue { scope: w.scope, reason: w.reason.code().to_string(), detail });
+            }
+        }
         rows.push(ListedValue {
             key: r.key,
             value: SettingValue(r.value),
