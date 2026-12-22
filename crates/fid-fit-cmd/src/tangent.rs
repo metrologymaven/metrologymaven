@@ -299,7 +299,10 @@ pub(crate) fn result(p: Primitive) -> (&'static str, CValue) {
         needed.extend(["agreement", "max_violation"]);
         more = vec![
             ("agreement", described("boolean", "Whether every start ended at an objective as good as this one.")),
-            ("max_violation", saying(length(), "The largest distance of a point on the wrong side, at most `side_tol`.")),
+            (
+                "max_violation",
+                saying(length(), "The largest distance of a point on the wrong side, at most `side_tol`."),
+            ),
         ];
     }
     let t = object(
