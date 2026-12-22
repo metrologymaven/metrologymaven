@@ -49,6 +49,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "fid-filter/src/policy/mod.rs::PolicyMethod::exclude_reported",
         "exclude() plus the method's status; still only a proposed mask, which apply() alone turns into a reduced set",
     ),
+    (
+        "fid-filter/src/ransac.rs::Ransac::consensus",
+        "the points that agree with the best sample (KRN.OUT.RANSAC): indices, which apply() alone acts on",
+    ),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::exclusion", "accessor: the record of what apply() excluded"),
     ("fid-filter/src/policy/mod.rs::ReducedPoints::is_reduced", "accessor: whether apply() excluded anything"),
     (
