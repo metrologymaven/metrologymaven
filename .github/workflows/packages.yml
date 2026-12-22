@@ -1,7 +1,7 @@
 # Installable packages of `fid` and `fid-verify` for the Tier 1 platforms, built and smoke-tested
 # (spec nodes ECO.REL.PKG.LINUX, ECO.REL.PKG.WIN, ECO.REL.PKG.MAC). Nothing is signed or published
-# here. A person who starts the workflow by hand gets the packages as workflow artifacts; other
-# runs keep nothing.
+# here. A person who starts the workflow by hand gets the packages as workflow artifacts. Every run
+# keeps the unsigned packages that its later jobs test on Windows Server 2022 and macOS 26, for one day.
 #
 # Each job first packages the stub programs of fixtures/rel/pkg*/, among them an app, and then the
 # real programs.
