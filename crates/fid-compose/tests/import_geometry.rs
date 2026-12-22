@@ -225,7 +225,8 @@ fn a_file_without_a_unit_is_refused_until_the_unit_is_given() {
     fs::write(base.join("in/part.stl"), stl(&points, &triangles)).unwrap();
     let source = ("source", s("root:src/part.stl"));
     for command in ["import.mesh_stl@1", "import.file@1"] {
-        assert!(refusal(call(&base, command, std::slice::from_ref(&source))).contains("unit_required"));
+        let refused = refusal(call(&base, command, std::slice::from_ref(&source)));
+        assert!(refused.contains("unit_required") && refused.contains("Give it as `unit`"), "{refused}");
     }
     assert_eq!(journal_headers(&base.join("p")).len(), 0);
     // In inches the same numbers are another part.

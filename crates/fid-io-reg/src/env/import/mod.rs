@@ -269,6 +269,9 @@ fn io_bus_code(e: &IoError, from_reader: bool) -> (&'static str, &'static str) {
     }
 }
 
+/// What to do about a file that does not say its unit.
+const UNIT_HELP: &str = "the file does not say its unit of length. Give it as `unit`, for example `mm`";
+
 /// What to do about a second import of the same thing into the same stage.
 pub const REPEATED_IMPORT_HELP: &str = "To import it again, for example with another unit, undo that import first. \
                                         To keep both, import it into another stage";
@@ -288,6 +291,9 @@ fn tree_bus_code(e: &TreeError) -> (&'static str, &'static str) {
 impl fmt::Display for ImportError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ImportError::Io(IoError::UnitRequired) | ImportError::Reader(IoError::UnitRequired) => {
+                f.write_str(UNIT_HELP)
+            }
             ImportError::Io(e) => write!(f, "{e}"),
             ImportError::Reader(e) => write!(f, "{}: {e}", self.code()),
             ImportError::Diagnostic { code, at, details } => {
