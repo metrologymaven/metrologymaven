@@ -35,6 +35,7 @@ A handler draws IDs, clock readings and file contents that the journal does not 
 
    - `observations` holds the class-N inputs in the order in which the handler read them. Kinds are those of `CORE.RPL.EXEC.SUBST`. An inline observation's bytes are the RFC 8785 form of `value`, and its digest is the SHA-256 of those bytes. A `blob` observation names a blob of the store, which the entry also references.
    - Time and random draws keep the journal form of `CORE.PRJ.CONT.ID`: `{"kind": "now_ms", ...}` under kind `clock`, `{"kind": "random_bits", ...}` under kind `random_bits`.
+   - A command that reads the journal itself, beyond the state of its branch, records the hash of the newest entry under kind `journal_tail`. A command that puts its session in an event records the number under kind `session`.
    - `context` holds inputs that are the same for every handler of the project. `namespace` is needed because a project without an identity entry takes it from its folder.
    - `gaps` names, sorted and without duplicates, inputs that the command read and the journal does not hold. An entry with a gap is not replayable.
    - `decisions` are conformance decisions in order. `values` are scalar output values, at most one per entity of the header's outputs, as IEEE 754 bit patterns.
@@ -52,11 +53,13 @@ A handler draws IDs, clock readings and file contents that the journal does not 
 
 ## Consequences
 
+- **Copies of input files.** A file is hashed before the command and copied into the store after the command has accepted it, so a refused file leaves no copy. If the commit itself fails afterwards, the copy stays as an unreferenced blob.
+- **Payload bound.** The record counts toward the 8 MiB bound of a payload. A command whose arguments, events and result came within the size of its record of that bound is now refused, where it was committed before.
 - **Hash chain.** The commitment is hashed with the header, so the record is covered by the chain and by every checkpoint. Verification checks it like any other commitment.
 - **Privacy.** The record can hold file digests, clock readings and IDs. It is detached with the rest of the payload, after which the header still verifies and the entry is not replayable. A file observation keeps a copy of the source file in the project; removing that blob makes the entry not replayable and breaks nothing else in the payload.
 - **Size.** A header grows by about 140 bytes (the commitment, `agent_coedited`, `event_sources`), and a payload by about 230 bytes plus 100 to 170 bytes for each ID drawn. `crates/fid-journal/tests/append.rs` measures the header and the ID.
 - **Older programs** refuse a version 3 header (`schema`, `hash/unknown_version`). They cannot open a project that a newer program has written to, which is what the version number is for.
 - **Which bus writes records.** Only a bus whose composition sets a replay context (`Bus::set_replay_context`). `fid-compose` does, because it runs every handler inside a call that records its readings. Any other bus writes version 1 and 2 entries, so it claims nothing.
-- **What is still a gap in `fid-compose`:** inputs the host supplies when it opens the project (`host.geometry`, `host.scan`, `host.viewports`, `host.inspection`), other projects read for the catalog (`host.projects`), the answer of `egress.send@1` (`egress.response`) and an input file over 8 MiB (`external_file.size`). The `fid` program supplies none of the first four.
+- **What is still a gap in `fid-compose`:** inputs the host supplies when it opens the project (`host.geometry`, `host.scan`, `host.viewports`, `host.inspection`), other projects read by every catalog command except a query (`host.projects`), the answer of `egress.send@1` (`egress.response`) and an input file over 8 MiB (`external_file.size`). The `fid` program supplies none of the first four. An entry that a replay itself commits has the gap `replayed`, because its readings are in the first entry only.
 - **What the record does not cover:** every entry still attests no kernel manifest, so the pre-flight scan of `CORE.RPL.EXEC.SUBST` lists the kernel for each step. The commands of `CORE.PRJ.CONT.LIFE` append their entries themselves and write no record yet.
 - The one-encoding rule holds: version 3 exactly when a replay record is present, version 2 and 1 as before.
