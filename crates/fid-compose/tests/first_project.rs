@@ -176,7 +176,11 @@ fn a_first_project_with_only_the_program() {
 
     // Open it again: the same project, with one more session on its journal.
     let (_, opened) = pc.done(None, &["project", "open-project", "--source", "root:work/housing"]);
-    assert_eq!(text(&opened, "project"), text(&made, "project"));
+    for (key, expected) in
+        [("project", text(&made, "project").as_str()), ("handle", "root:work/housing"), ("label", "Housing")]
+    {
+        assert_eq!((text(&opened, key).as_str(), text(&made, key).as_str()), (expected, expected));
+    }
     assert_eq!((checked().as_str(), elements()), ("11", 1));
 
     // A copy has an identity of its own, the source goes on, and both verify.
@@ -185,6 +189,7 @@ fn a_first_project_with_only_the_program() {
     assert_eq!(envelope.outcome, Outcome::Committed);
     assert_eq!(text(&saved, "source_project"), text(&made, "project"));
     assert_ne!(text(&saved, "project"), text(&made, "project"));
+    assert_eq!((text(&saved, "handle"), text(&saved, "label")), ("root:work/copy".into(), "Copy".into()));
     assert_eq!(pc.refused(project, &copy).0, ErrorCode::PolicyRefused);
     pc.done(project, &["project", "create-group", "--name", "Datums"]);
     assert_eq!(checked(), "13");

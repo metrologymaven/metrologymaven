@@ -100,6 +100,12 @@ fid project close-project
 fid project list-projects
 ```
 
+`create-project`, `open-project`, `save-project-as` and `list-projects` show the ID, the folder and the name of each project in a line of its own:
+
+```text
+project 01a29cf0-fc87-75b0-873f-d624d8084919 in root:work/housing: Housing
+```
+
 `open-project` checks the project and shows what it is. It does not change which project the next command uses: `FID_PROJECT` and `--project` do. Every command opens the project and closes it again, so `close-project` is only needed to add a checkpoint before you copy or archive the folder.
 
 `list-projects` shows the projects that you created, opened or copied on this computer, the latest first.

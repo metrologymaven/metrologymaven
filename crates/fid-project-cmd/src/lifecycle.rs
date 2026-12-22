@@ -119,6 +119,15 @@ fn label_prop(desc: &str) -> CValue {
     ])
 }
 
+/// Which project a result is about, for a person: its folder and its name. The ID is `project`.
+fn folder_prop() -> CValue {
+    obj([("description", text("Handle of the project folder.")), ("type", text("string"))])
+}
+
+fn name_prop() -> CValue {
+    obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])
+}
+
 fn id_prop(desc: &str) -> CValue {
     obj([("description", text(desc)), ("pattern", text(ID_PATTERN)), ("type", text("string"))])
 }
@@ -189,12 +198,14 @@ pub fn create_project_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
+                ("label", name_prop()),
                 ("namespace", id_prop("Project namespace UUID.")),
                 ("project", id_prop("New UUIDv7 project ID.")),
             ]),
         ),
-        ("required", strs(&["head", "namespace", "project"])),
+        ("required", strs(&["handle", "head", "label", "namespace", "project"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -225,12 +236,14 @@ pub fn open_project_def() -> Result<CommandDef, DefError> {
             "properties",
             obj([
                 ("branches", obj([("items", obj([("type", text("string"))])), ("type", text("array"))])),
+                ("handle", folder_prop()),
                 ("head", obj([("type", text("string"))])),
+                ("label", name_prop()),
                 ("project", id_prop("Project UUIDv7 ID.")),
                 ("read_only", obj([("type", text("boolean"))])),
             ]),
         ),
-        ("required", strs(&["branches", "head", "project", "read_only"])),
+        ("required", strs(&["branches", "handle", "head", "label", "project", "read_only"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -293,13 +306,15 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
+                ("handle", folder_prop()),
+                ("label", name_prop()),
                 ("namespace", id_prop("Preserved namespace UUID.")),
                 ("project", id_prop("New UUIDv7 project ID of the copy.")),
                 ("source_head", obj([("type", text("string"))])),
                 ("source_project", id_prop("Source project UUIDv7 ID.")),
             ]),
         ),
-        ("required", strs(&["namespace", "project", "source_head", "source_project"])),
+        ("required", strs(&["handle", "label", "namespace", "project", "source_head", "source_project"])),
         ("type", text("object")),
     ]);
     base_def(
@@ -328,8 +343,8 @@ pub fn list_projects_def() -> Result<CommandDef, DefError> {
         (
             "properties",
             obj([
-                ("handle", obj([("type", text("string"))])),
-                ("label", obj([("type", text("string")), ("x-untrusted", CValue::Bool(true))])),
+                ("handle", folder_prop()),
+                ("label", name_prop()),
                 ("last_opened", obj([("type", text("string"))])),
                 ("project", id_prop("Project UUIDv7 ID.")),
             ]),
@@ -762,7 +777,9 @@ pub struct CreateResult {
 impl CreateResult {
     pub fn to_value(&self) -> CValue {
         obj([
+            ("handle", text(&self.handle)),
             ("head", text(&self.head.to_string())),
+            ("label", text(&self.label)),
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
         ])
@@ -776,6 +793,8 @@ pub struct OpenResult {
     pub namespace: Uuid,
     pub branches: Vec<String>,
     pub head: CanonDigest,
+    pub label: String,
+    pub handle: String,
     pub read_only: bool,
 }
 
@@ -783,7 +802,9 @@ impl OpenResult {
     pub fn to_value(&self) -> CValue {
         obj([
             ("branches", CValue::Arr(self.branches.iter().map(|b| text(b)).collect())),
+            ("handle", text(&self.handle)),
             ("head", text(&self.head.to_string())),
+            ("label", text(&self.label)),
             ("project", text(&self.project.to_string())),
             ("read_only", CValue::Bool(self.read_only)),
         ])
@@ -812,11 +833,15 @@ pub struct SaveAsResult {
     /// The source's `ProjectSavedAs` entry.
     pub entry: CanonDigest,
     pub target_handle: String,
+    /// The label of the copy.
+    pub label: String,
 }
 
 impl SaveAsResult {
     pub fn to_value(&self) -> CValue {
         obj([
+            ("handle", text(&self.target_handle)),
+            ("label", text(&self.label)),
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
             ("source_head", text(&self.source_head.to_string())),
@@ -1281,7 +1306,15 @@ pub fn open_project(
     let (branches, head) = read_branches_and_head(&store)?;
     recent.record(source_handle, identity.project(), &label, format_utc_rfc3339(clock.now().as_secs()));
 
-    let res = OpenResult { project: identity.project(), namespace: identity.namespace(), branches, head, read_only };
+    let res = OpenResult {
+        project: identity.project(),
+        namespace: identity.namespace(),
+        branches,
+        head,
+        label: label.clone(),
+        handle: source_handle.to_owned(),
+        read_only,
+    };
     let session = ProjectSession {
         store,
         identity,
@@ -1679,5 +1712,6 @@ pub fn save_open_project_as(
         source_head: h0,
         entry,
         target_handle: target_handle.to_owned(),
+        label: copy_label,
     })
 }
