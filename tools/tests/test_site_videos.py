@@ -127,6 +127,33 @@ class Videos(unittest.TestCase):
             self.assertEqual(self.really_released("v0.1.0", clone), tagged)
             self.assertFalse(self.really_released("v0.2.0", clone))
 
+    def test_a_video_of_several_results_has_a_titled_table_for_each(self) -> None:
+        """Made from the recorded manifest by splitting it, since no such video is recorded yet."""
+        import json
+        track = self.root / "viewtrack/animation.json"
+        record = next((self.root / "segments").glob("*.segment.json"))
+        shown = json.loads(track.read_text(encoding="utf-8"))
+        result = {k: shown.pop(k) for k in ["legend", "field_digest", "colormap_digest"]}
+        other = json.loads(json.dumps(result))
+        other["legend"]["rows"][0]["count"] = "26319"
+
+        def about(split: list[tuple[int, int]]) -> dict:
+            shown["parts"] = [{**r, "first_frame": a, "frame_count": n} for (a, n), r in zip(split, [other, result])]
+            track.write_text(json.dumps(shown), encoding="utf-8")
+            return videos.about(track, record)
+
+        a = about([(0, 150), (150, 150)])
+        titles = {"part_titles": "Before alignment | After alignment"}
+        text = "".join(videos.table(t, p, a["fps"]) for t, p in videos.parts(titles, a))
+        order = [text.index(x) for x in ["Before alignment, 0 to 5 s", "26,319", "After alignment, 5 to 10 s", ">59<"]]
+        self.assertEqual(order, sorted(order))
+        for wrong in ["", "Only one", "One | ", "One | Two | Three"]:
+            with self.assertRaises(ValueError):
+                videos.parts({"part_titles": wrong}, a)
+        for split in [[(0, 150), (151, 149)], [(0, 150), (150, 149)], [(0, 300), (300, 0)]]:
+            with self.assertRaises(ValueError):
+                about(split)
+
     def test_an_author_is_required(self) -> None:
         manifest = self.root / "video.md"
         text = manifest.read_text(encoding="utf-8")

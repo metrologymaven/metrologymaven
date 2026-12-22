@@ -116,6 +116,7 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
          "The poster is not a frame of the video.")
     need(json.loads((root / "about.json").read_text(encoding="utf-8")) == about(track, record),
          "about.json does not say what the frame manifest says.")
+    parts(fields, about(track, record))
     return out
 
 
@@ -126,8 +127,29 @@ def about(track: Path, record: Path) -> dict:
     if len(times) != shown["frame_count"] or len(times) < 2:
         raise ValueError("the segment does not hold every frame")
     fps = round((len(times) - 1) * 1e9 / (times[-1] - times[0]))
-    keys = ["width", "height", "frame_count", "legend", "field_digest", "colormap_digest", "adapter"]
-    return {"fps": fps, "animation_sha256": sha(track), **{k: shown[k] for k in keys}}
+    out = {"fps": fps, "animation_sha256": sha(track),
+           **{k: shown[k] for k in ["width", "height", "frame_count", "adapter"]}}
+    result = ["legend", "field_digest", "colormap_digest"]
+    if "parts" not in shown:
+        return out | {k: shown[k] for k in result}
+    at = 0
+    for p in shown["parts"]:
+        if p["first_frame"] != at or p["frame_count"] < 1:
+            raise ValueError("the parts do not follow each other")
+        at += p["frame_count"]
+    if at != shown["frame_count"]:
+        raise ValueError("the parts are not the whole sequence")
+    return out | {"parts": [{k: p[k] for k in ["first_frame", "frame_count", *result]} for p in shown["parts"]]}
+
+
+def parts(fields: dict, a: dict) -> list[tuple[str, dict]]:
+    """The results that a video shows in turn, each with the title that the manifest gives it."""
+    if "parts" not in a:
+        return [("", a)]
+    titles = [t.strip() for t in fields.get("part_titles", "").split("|")]
+    if len(titles) != len(a["parts"]) or not all(titles):
+        raise ValueError("part_titles does not name every part")
+    return list(zip(titles, a["parts"]))
 
 
 def released(tag: str) -> bool:
@@ -243,14 +265,27 @@ def index(videos: list[dict], page, fcf, d) -> tuple[str, str]:
     return page("/videos/", "Videos", "Videos rendered by the software itself, with the journal and files behind them.", body, d)
 
 
+def table(title: str, p: dict, fps: int) -> str:
+    """The legend of one result as text: how many scan points are in each band."""
+    def band(r: dict) -> str:
+        if r["lower"] and r["upper"]:
+            return f'{r["lower"]} to {r["upper"]}'
+        return f'above {r["lower"]}' if r["lower"] else f'below {r["upper"]}'
+
+    rows = "".join(f'<tr><td>{e(band(r))}</td><td class="n">{int(r["count"]):,}</td></tr>' for r in p["legend"]["rows"])
+    rows += f'<tr><td>no value</td><td class="n">{int(p["legend"]["no_data"]):,}</td></tr>'
+    begin, end = p.get("first_frame", 0) / fps, (p.get("first_frame", 0) + p["frame_count"]) / fps
+    head = f"<h3>{e(title)}, {begin:g} to {end:g} s</h3>" if title else ""
+    return f"""{head}<div class="tbl"><table><thead><tr><th>Deviation ({e(p["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>
+<p class="muted">From the frame manifest of this video. Result <span class="mono digest">{e(p["field_digest"])}</span>.</p>"""
+
+
 def detail(v: dict, page, fcf, d) -> tuple[str, str]:
     base = f"/videos/{v['slug']}"
     f, a, root = v["fields"], v["about"], v["root"]
     transcript = "".join(f"<p>{e(' '.join(p.split()))}</p>"
                          for p in re.split(r"\n\s*\n", (root / "transcript.txt").read_text(encoding="utf-8").strip()))
-    rows = "".join(
-        f'<tr><td>{e((r["lower"] or "below") + " to " + r["upper"] if r["lower"] and r["upper"] else ("above " + r["lower"] if r["lower"] else "below " + r["upper"]))}</td>'
-        f'<td class="n">{int(r["count"]):,}</td></tr>' for r in a["legend"]["rows"])
+    tables = "".join(table(title, p, a["fps"]) for title, p in parts(f, a))
     files = "".join(f'<li><a href="{base}/{name}" download>{e(label)}</a> ({size(root / name)})</li>'
                     for name, label in [("media.webm", "Video, WebM (AV1)"), (f["journal"], "Journal, JSON lines"),
                                         ("captions.vtt", "Captions, WebVTT"), ("transcript.txt", "Transcript")])
@@ -263,8 +298,7 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <p class="muted">Nothing plays? The video is in the AV1 format, which some browsers cannot show, older versions of Safari among them. The <a href="{base}/poster.png">still picture</a>, the <a href="#transcript">transcript</a> and the table below say the same.</p></section>
 <section class="sheet"><h2>What you see</h2>{paragraphs(v["body"])}</section>
 <section class="sheet"><h2>Points in each band</h2>
-<div class="tbl"><table><thead><tr><th>Deviation ({e(a["legend"]["unit"])})</th><th>Scan points</th></tr></thead><tbody>{rows}</tbody></table></div>
-<p class="muted">From the frame manifest of this video. Result <span class="mono digest">{e(a["field_digest"])}</span>.</p></section>
+{tables}</section>
 <section class="sheet" id="transcript"><h2>Transcript</h2>{transcript}</section>
 <section class="sheet"><h2>Files</h2><ul>{files}<li><a href="{base}/package.zip" download>Everything, as a ZIP</a> (@@PACKAGE_SIZE@@)</li></ul>
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, the recorded segment, and the camera of every frame.</p></section>"""
