@@ -61,7 +61,7 @@ fn a_report_is_of_the_open_project() {
     let other = "01a29daa-754f-7c16-a2c5-1197a9ae898b";
     let message = Start::message(start.computer.try_fid_with(&["report", "create-report"], &create(other)));
     assert!(
-        message.contains(other) && message.contains(&start.ids[0]) && message.contains("leave `project` out"),
+        message.contains(other) && message.contains(&start.ids[0]) && message.contains("Leave project out"),
         "{message}"
     );
 }
