@@ -1,0 +1,39 @@
+---
+id: D-118
+title: What an attached uncertainty allows
+status: accepted
+raised_by: UNC.PROP.SELECT
+blocks: []
+decide_by: 2027-01-31
+updated: 2026-12-22
+interpretation: provisional
+---
+
+# D-118: What an attached uncertainty allows
+
+**Status: ACCEPTED 2026-12-22 by the coordinating session (D-052). Built. `interpretation: provisional`: no uncertainty expert has reviewed it.**
+
+## Question
+
+`unc.propagate_commit@1` attaches a calculated uncertainty to a result. Which uncertainty counts if there are several, and what may a decision do with one?
+
+## Decision
+
+1. **A proposal gives way to a person.** What a script or an agent attaches never goes before what a person declared or attached, whichever came last. The answer shows both. The person takes a proposal over by attaching the same.
+2. **A guard band after a Monte Carlo run** uses the distance from the value to the farther end of the 95 % interval as U, with the flag `u_from_interval`.
+3. **A probability from a normal distribution that nobody compared with trials releases nothing.** It is shown with the flag `normal_assumed`. `unc.compare_methods@1` is the comparison.
+4. **The choice of the method looks at the shapes of the inputs** (`not_normal`): if they can move an end of the 95 % interval by more than half the tolerance of the comparison, the Monte Carlo method is used at once.
+
+## Why
+
+1. Otherwise a script can change a decision that rests on a person's statement. In a test, a declared U of 5 um gave NONCONFORMS, and a script's proposal turned that into CONFORMS. It could not be released, but nothing said what had been passed over.
+2. A Monte Carlo result has an interval and no U, because no coverage factor belongs to it. Before this rule such a result made the decision fail with an error, and took away a U that had worked. The farther end is never too narrow for the interval, and too wide for a lopsided one.
+3. A straight line says nothing about the shape. With one rectangular input and the value half a width inside the limit, the normal distribution gave p = 0.81 where 0.75 is true. For a limit on p of 0.95 a rectangle errs on the safe side; for a lower one it does not.
+4. The comparison fails for one large rectangle, whose interval is 1.645 u wide on each side and not 1.96 u. "One input has most of the variance" is not enough: two equal rectangles fail too (1.90 u), and so do a rectangle and a t distribution whose excess cancels. So the skewness and the excess of all inputs are added up without letting them cancel.
+
+## Consequences
+
+- An uncertainty of a program that is not released follows D-108 first.
+- The comparison uses k of the normal distribution also if an input has degrees of freedom, because rule 3 takes it as leave to use a normal distribution.
+- **Gap:** the Monte Carlo engine cannot draw correlated inputs that are not normal. For such a model there is only linear propagation, the comparison ends with an error, and by rule 3 a probability releases nothing.
+- Rule 4 is a first-order estimate and only chooses. It gives 0.08 u for one rectangle, where 0.31 u is true [unverified for other shapes].
