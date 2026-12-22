@@ -867,6 +867,9 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
         let most = sigma(*at).max(noise);
         let bad = off.abs() > allowed + 4. * most + 0.002;
         let called_good = string(field(row, "decision")) == "CONFORMS";
+        if set.good && !bad {
+            note(set, &c.nominal, c.half, radius, (*at, *normal), row, [lower, upper], reasons);
+        }
         if bad {
             t.bad += 1;
         } else if set.good {
@@ -939,6 +942,61 @@ fn trial(set: &Setting, seed: u64, show: bool, reasons: &mut BTreeMap<String, us
     t
 }
 
+/// What is said against a good place, whatever else is said, by kind, form and lay, and whether an edge of the
+/// part lies within the search radius.
+#[allow(clippy::too_many_arguments)]
+fn note(
+    set: &Setting,
+    nominal: &Profile,
+    half: f64,
+    radius: f64,
+    (at, _): (V3, V3),
+    row: &fid_canon::CValue,
+    [lower, upper]: [f64; 2],
+    said: &mut BTreeMap<String, usize>,
+) {
+    use fid_canon::CValue as V;
+    // A corner of the profile, not a facet of a curve.
+    let corner = nominal.iter().any(|r| {
+        (0..r.len()).any(|i| {
+            let (a, b, c) = (r[(i + r.len() - 1) % r.len()], r[i], r[(i + 1) % r.len()]);
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - b[0], c[1] - b[1]]);
+            let turn = (u[0] * v[1] - u[1] * v[0]).atan2(u[0] * v[0] + u[1] * v[1]).abs();
+            turn > 0.35 && (at[0] - b[0]).hypot(at[2] - b[1]) < radius
+        })
+    });
+    let edge = if corner || half - at[1].abs() < radius { "edge near" } else { "no edge near" };
+    let outside = field(row, "points_outside");
+    let mut against = vec!["all"];
+    if let V::Num(v) = field(row, "value") {
+        if !(lower * MM..=upper * MM).contains(v) {
+            against.push("value outside");
+        }
+    }
+    if let V::Obj(o) = outside {
+        if matches!(o["count"], V::Num(n) if n > 0.) {
+            against.push("points outside");
+            let far = |w: &V| matches!(field(w, "deviation"), V::Num(d) if d.abs() > 0.5 * MM);
+            let far = list(&o["worst"]).iter().any(far);
+            against.push(if far { "points outside, by more than 0.5 mm" } else { "points outside, all by less" });
+        }
+        if !matches!(o["swapped"], V::Null) {
+            against.push("swapped");
+        }
+        if o["side_guessed"] == V::Bool(true) {
+            against.push("side guessed");
+        }
+        if o["gap"] == V::Bool(true) {
+            against.push("gap");
+        }
+    }
+    for what in against {
+        for by in [edge.to_owned(), KINDS[set.kind].into(), FORMS[set.form].into(), format!("{:?}", set.lay)] {
+            *said.entry(format!("{by} | {what}")).or_default() += 1;
+        }
+    }
+}
+
 fn chosen(name: &str, otherwise: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(otherwise)
 }
@@ -993,7 +1051,10 @@ fn hunt(seed: u64, rounds: u64, good: bool, show: bool) -> [Vec<Tally>; 3] {
     for (names, all) in [KINDS.to_vec(), FORMS.to_vec(), lays.iter().map(String::as_str).collect()].iter().zip(&sums) {
         names.iter().zip(all).for_each(|(name, t)| println!("{name}: {t:?}"));
     }
-    println!("why good places are not decided: {:?}", reasons.into_inner().unwrap());
+    let (said, why): (BTreeMap<String, usize>, BTreeMap<String, usize>) =
+        reasons.into_inner().unwrap().into_iter().partition(|(k, _)| k.contains(" | "));
+    println!("why good places are not decided: {why:?}");
+    said.iter().for_each(|(k, n)| println!("said: {k}: {n}"));
     sums
 }
 
