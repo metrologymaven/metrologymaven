@@ -191,3 +191,30 @@ fn a_first_project_with_only_the_program() {
     let close = ["project", "close-project"];
     assert_eq!(pc.refused(None, &close).0, ErrorCode::UsageError, "nothing to close");
 }
+
+/// `CORE.PRJ.TPL.PKG` AC-3: the templates of the approved import folders, each with its verdict.
+#[test]
+fn the_templates_of_the_approved_folders_are_listed() {
+    let pc = Computer::new("templates");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/core/prj/tpl/pkg");
+    let list = ["project", "list-templates"];
+    assert!(items(&pc.done(None, &list).1, "templates").is_empty(), "no folder is approved");
+    for package in ["good", "bad_blob"] {
+        let to = pc.base.join("in").join(package);
+        std::fs::create_dir(&to).unwrap();
+        for file in std::fs::read_dir(fixtures.join(package)).unwrap() {
+            let file = file.unwrap();
+            std::fs::copy(file.path(), to.join(file.file_name())).unwrap();
+        }
+    }
+    pc.approve(&[("in", "import", &pc.base.join("in"))]);
+    let listed = pc.done(None, &list).1;
+    let mut found: Vec<(String, String)> =
+        items(&listed, "templates").iter().map(|t| (text(t, "handle"), text(t, "status"))).collect();
+    found.sort();
+    let expected = [("root:in/bad_blob", "invalid"), ("root:in/good", "valid")];
+    assert_eq!(found, expected.map(|(handle, status)| (handle.to_string(), status.to_string())));
+    let good = items(&listed, "templates").iter().find(|t| text(t, "status") == "valid").unwrap();
+    let id = std::fs::read_to_string(fixtures.join("expected_id.txt")).unwrap();
+    assert_eq!(text(good, "id"), id.trim());
+}

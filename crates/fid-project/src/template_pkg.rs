@@ -55,6 +55,9 @@ pub const MAX_SETTINGS: usize = 4_096;
 pub const MAX_SETTING_KEY_BYTES: usize = 128;
 /// Default streaming size cap per blob (4 GiB) to prevent unbounded sparse-file reads.
 pub const MAX_BLOB_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Most bytes of all blobs of one package together (4 GiB). A package lists up to [`MAX_BLOBS`]
+/// blobs, so the cap per blob alone would allow 256 TiB.
+pub const MAX_PACKAGE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Fixed streaming read buffer size (64 KiB, O(1) RAM regardless of blob size).
 pub const STREAM_BUF_BYTES: usize = 64 * 1024;
 /// Fixed item label used when a package contains entries with non-handle-safe names (`D-058`).
@@ -95,6 +98,7 @@ pub struct LoadLimits {
     pub max_manifest_elements: usize,
     pub max_package_entries: usize,
     pub max_blob_bytes: u64,
+    pub max_package_bytes: u64,
 }
 
 impl LoadLimits {
@@ -121,6 +125,7 @@ impl LoadLimits {
             max_manifest_elements: min_usize(self.max_manifest_elements, MAX_MANIFEST_ELEMENTS),
             max_package_entries: min_usize(self.max_package_entries, MAX_PACKAGE_ENTRIES),
             max_blob_bytes: min_u64(self.max_blob_bytes, MAX_BLOB_BYTES),
+            max_package_bytes: min_u64(self.max_package_bytes, MAX_PACKAGE_BYTES),
         }
     }
 }
@@ -133,6 +138,7 @@ impl Default for LoadLimits {
             max_manifest_elements: MAX_MANIFEST_ELEMENTS,
             max_package_entries: MAX_PACKAGE_ENTRIES,
             max_blob_bytes: MAX_BLOB_BYTES,
+            max_package_bytes: MAX_PACKAGE_BYTES,
         }
     }
 }
@@ -153,6 +159,8 @@ pub enum TemplateError {
     Policy { code: String, reason: String, detail: String },
     /// Storage I/O failure while reading the package (never embeds derived OS paths).
     Io(String),
+    /// The caller stopped the check; nothing is known about the package.
+    Cancelled,
 }
 
 impl TemplateError {
@@ -164,6 +172,7 @@ impl TemplateError {
             TemplateError::NotFound(_) => "not_found",
             TemplateError::Policy { .. } => "policy",
             TemplateError::Io(_) => "io",
+            TemplateError::Cancelled => "cancelled",
         }
     }
 
@@ -193,6 +202,7 @@ impl fmt::Display for TemplateError {
             TemplateError::NotFound(detail) => write!(f, "not_found: {detail}"),
             TemplateError::Policy { code, reason, detail } => write!(f, "{code}/{reason}: {detail}"),
             TemplateError::Io(detail) => write!(f, "io: {detail}"),
+            TemplateError::Cancelled => write!(f, "cancelled: the check of the package was stopped"),
         }
     }
 }
@@ -1140,13 +1150,14 @@ impl Template {
     /// 4. Bounded directory listing verifying exact membership, regular-file kinds, zero unnamed
     ///    entries, and presence of every listed blob (`REQ-001`, `REQ-003`, `AC-2`).
     /// 5. Streaming SHA-256 verification of every listed blob in ascending digest order using a
-    ///    single reusable 64 KiB buffer (`REQ-003`, `AC-2`).
+    ///    single reusable 64 KiB buffer (`REQ-003`, `AC-2`), up to `max_package_bytes` in all
+    ///    ([`TemplateError::is_input_limit`]).
     pub fn load_with_limits(
         source: &dyn PackageSource,
         expected_id: Option<Digest>,
         limits: LoadLimits,
     ) -> Result<Self, TemplateError> {
-        load_inner(source, expected_id, limits).map_err(|f| f.err)
+        load_inner(source, expected_id, limits, &|| false).map_err(|f| f.err)
     }
 
     /// Probes one candidate package directory for `project.list_templates@1`.
@@ -1164,9 +1175,20 @@ impl Template {
 
     /// Like [`Template::probe_summary`] with explicit [`LoadLimits`].
     pub fn probe_summary_with_limits(source: &dyn PackageSource, limits: LoadLimits) -> Option<TemplateSummary> {
+        // Never stopped, so there is always an answer.
+        Self::probe_summary_until(source, limits, &|| false).ok().flatten()
+    }
+
+    /// Like [`Template::probe_summary_with_limits`], but ends with [`TemplateError::Cancelled`], its
+    /// only error, soon after `stop` says so: it is asked before every [`STREAM_BUF_BYTES`] of a blob.
+    pub fn probe_summary_until(
+        source: &dyn PackageSource,
+        limits: LoadLimits,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<TemplateSummary>, TemplateError> {
         let limits = limits.clamped();
         let handle = Untrusted::new(source.handle().to_string());
-        match load_inner(source, None, limits) {
+        Ok(match load_inner(source, None, limits, stop) {
             Ok(tpl) => Some(TemplateSummary {
                 handle: tpl.root_handle,
                 id: Some(tpl.id),
@@ -1176,6 +1198,7 @@ impl Template {
                 error: None,
             }),
             Err(failure) => match (failure.err, failure.meta) {
+                (TemplateError::Cancelled, _) => return Err(TemplateError::Cancelled),
                 (TemplateError::NotFound(_), None) => None,
                 (err, meta) => {
                     let (id, label, created) = match meta {
@@ -1192,7 +1215,7 @@ impl Template {
                     })
                 }
             },
-        }
+        })
     }
 }
 
@@ -1200,6 +1223,7 @@ fn load_inner(
     source: &dyn PackageSource,
     expected_id: Option<Digest>,
     limits: LoadLimits,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Template, Box<LoadFailure>> {
     let limits = limits.clamped();
 
@@ -1326,6 +1350,7 @@ fn load_inner(
 
     // Step 5: stream-verify every listed blob in ascending digest order with a single 64 KiB buffer.
     let mut buf = vec![0u8; STREAM_BUF_BYTES];
+    let mut left = limits.max_package_bytes;
     for &digest in &manifest.blobs {
         let fname = blob_filename(&digest);
         let mut reader = match source.open_file(fname) {
@@ -1341,8 +1366,9 @@ fn load_inner(
             }
             Err(e) => return Err(load_fail(e, Some(meta))),
         };
-        if let Err(e) = verify_blob_stream(reader.as_mut(), digest, limits.max_blob_bytes, &mut buf) {
-            return Err(load_fail(e, Some(meta)));
+        match verify_blob_stream(reader.as_mut(), digest, (limits.max_blob_bytes, left), &mut buf, stop) {
+            Ok(read) => left = left.saturating_sub(read),
+            Err(e) => return Err(load_fail(e, Some(meta))),
         }
     }
 
@@ -1377,17 +1403,23 @@ fn read_bounded(reader: &mut dyn Read, max_bytes: usize, name: &str) -> Result<V
     Ok(out)
 }
 
+/// Checks one blob and returns its size. `limits` are the bytes a blob may have, and those that the
+/// package may still have.
 fn verify_blob_stream(
     reader: &mut dyn Read,
     expected: Digest,
-    max_blob_bytes: u64,
+    limits: (u64, u64),
     buf: &mut [u8],
-) -> Result<(), TemplateError> {
-    let max_blob_bytes = max_blob_bytes.min(MAX_BLOB_BYTES);
+    stop: &dyn Fn() -> bool,
+) -> Result<u64, TemplateError> {
+    let (max_blob_bytes, left_in_package) = limits;
     let fname = blob_filename(&expected);
     let mut hasher = Sha256Hasher::new();
     let mut total: u64 = 0;
     loop {
+        if stop() {
+            return Err(TemplateError::Cancelled);
+        }
         match reader.read(buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -1400,6 +1432,9 @@ fn verify_blob_stream(
                         });
                     }
                 };
+                if total > left_in_package {
+                    return Err(input_limit_err("the blobs of the package together exceed its byte limit"));
+                }
                 hasher.update(&buf[..n]);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -1415,7 +1450,7 @@ fn verify_blob_stream(
             detail: format!("blob digest mismatch: expected {expected}, computed {actual}"),
         });
     }
-    Ok(())
+    Ok(total)
 }
 
 // ------------------------------------------------------------------ validation helpers

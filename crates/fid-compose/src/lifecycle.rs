@@ -32,6 +32,7 @@ use fid_project::lifecycle::{
 };
 use fid_project::SystemSource;
 use fid_project_cmd::lifecycle::{self as life, RecentProjects, SaveSource};
+use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRoots};
 use fid_registry::{CommandDef, DefError};
 use fid_store::Store;
 use std::fmt;
@@ -332,13 +333,16 @@ fn register(set: &mut HandlerSet, ops: &[Made], parts: &FreeParts) -> Result<(),
     Ok(())
 }
 
-/// The commands that run without an open project.
+/// The commands that run without an open project, with the list of the templates in the approved
+/// import roots (`CORE.PRJ.TPL.PKG`).
 pub(crate) fn free(set: &mut HandlerSet, parts: &FreeParts) -> Result<(), BusError> {
-    register(set, &FREE, parts)
+    register(set, &FREE, parts)?;
+    let roots: Arc<dyn RootsSource> = Arc::new(StaticRoots((*parts.roots).clone()));
+    register_template_pkg(set, &roots)
 }
 
-/// All five, for an open project.
+/// All of them, for an open project.
 pub(crate) fn project(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    register(set, &FREE, &parts.free)?;
+    free(set, &parts.free)?;
     register(set, &OF_A_PROJECT, &parts.free)
 }
