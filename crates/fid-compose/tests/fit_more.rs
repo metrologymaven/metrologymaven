@@ -296,6 +296,56 @@ fn slots_and_rectangles_are_those_of_the_reference() {
     assert_eq!((good, bad), (20, 7));
 }
 
+/// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
+/// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
+/// nothing without a variant.
+#[test]
+fn tangents_are_those_of_the_reference() {
+    let base = temp_dir("fit-tangent");
+    let dir = new_project(&base);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let mut made = Vec::new();
+    let mut t = open(&base, OpenMode::Write);
+    for (command, set) in [("tan_line2", "tan-line-v1"), ("tan_plane", "tan-l2-v1")] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit").join(set).join("cases.txt");
+        for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+            let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+            let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+            let name = format!("{command} {}", case.lines().next().unwrap());
+            let points: Vec<[f64; 3]> =
+                hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+            let id = given(&mut t, &name, &points);
+            let mut more = vec![("outward", nums(&hex(of("outward").unwrap())))];
+            if command == "tan_line2" {
+                let plane = of("plane").map_or(vec![0.0, 0.0, 0.0, 0.0, 0.0, 1.0], hex);
+                more.extend([("plane_point", nums(&plane[..3])), ("plane_normal", nums(&plane[3..]))]);
+            }
+            let before = journal_headers(&dir).len();
+            let (code, _) = refused(fit(&mut t, command, &id, &more));
+            assert_eq!((code, journal_headers(&dir).len()), (ErrorCode::ValidationError, before), "{name}");
+            for (key, variant) in [("minimax", "external_minimax"), ("l1", "constrained_l1"), ("l2", "constrained_l2")]
+            {
+                let Some(want) = of(key) else { continue };
+                let more = [&more[..], &[("variant", s(variant))]].concat();
+                let result = fitted(fit(&mut t, command, &id, &more));
+                let got = numbers(&member(&result, &["tangent", "objective"]))[0];
+                let want = hex(want.split(' ').next().unwrap())[0];
+                assert!((got - want).abs() <= 1e-9 * want, "{name} {variant}: {got} {want}");
+                made.push((command, id.clone(), more, member(&result, &["digest"])));
+            }
+            assert!(journal_headers(&dir).len() > before);
+        }
+    }
+    drop(t);
+    assert_eq!(made.len(), 38);
+    let mut t = open(&base, OpenMode::Write);
+    for (command, id, more, digest) in made {
+        assert_eq!(member(&fitted(fit(&mut t, command, &id, &more)), &["digest"]), digest);
+    }
+}
+
 /// The smallest circle around a square, as typed: half the diagonal.
 #[test]
 fn a_smallest_circle_as_typed() {

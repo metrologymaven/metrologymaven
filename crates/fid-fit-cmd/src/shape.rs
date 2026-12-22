@@ -204,7 +204,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if (algorithm.module.as_str(), algorithm.feature.as_str()) != ("fit", kind) {
         return Err(wrong("the algorithm makes features of another kind"));
     }
-    let known = commands().find(|c| c.primitive.slug() == kind && c.method.slug() == algorithm.method);
+    // The three variants of a tangential command have a method segment each.
+    let method = if algorithm.method.starts_with("tan_") { "tan" } else { algorithm.method.as_str() };
+    let known = commands().find(|c| c.primitive.slug() == kind && c.method.slug() == method);
     let command = known.ok_or_else(|| wrong("the algorithm is not one of a command"))?;
 
     let mut keys = vec![
@@ -248,12 +250,19 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.outline() {
         keys.push("outline");
     }
+    if command.tangent() {
+        keys.push("tangent");
+    }
     let params = exactly(o.get("params"), "params", &keys)?;
     if command.trust() {
         more::check_trust(params)?;
     }
     if command.outline() {
         crate::outline::check(command.primitive, &feature, o, params)?;
+    }
+    if command.tangent() {
+        let n = numbers(o, "residuals")?.len();
+        crate::tangent::check(command.primitive, &algorithm.method, o, params, n)?;
     }
     let params = digest_of(&CValue::Obj(params.clone()))?;
     if digest(o, "params_digest")? != params {

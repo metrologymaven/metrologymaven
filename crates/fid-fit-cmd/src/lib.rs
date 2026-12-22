@@ -42,6 +42,7 @@ pub mod defs;
 pub mod more;
 mod outline;
 pub mod shape;
+mod tangent;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -98,6 +99,8 @@ enum Runner {
     Trust(fn(fid_fit::mic_cirsph::MicParams) -> Box<dyn Fit>),
     /// A slot or a rectangle, with its own options and report.
     Outline,
+    /// A tangential plane or line, as the outline fits.
+    Tangent,
 }
 
 impl fmt::Debug for FitCommand {
@@ -210,6 +213,8 @@ pub fn fit_error(e: &FitError) -> BusError {
         | FitError::ImplausibleFit { .. }
         | FitError::UnboundedEnvelope { .. }
         | FitError::FlaggedFit { .. }
+        | FitError::NotCertifiable { .. }
+        | FitError::AmbiguousCandidate { .. }
         | FitError::NotConverged { .. } => unmet(&m),
         _ => BusError::Internal(InternalReason::HandlerFailed, Detail::new(&m)),
     }
@@ -460,7 +465,7 @@ fn result_of(body: &CValue) -> Result<CValue, BusError> {
     for k in ["algorithm", "diagnostics", "feature", "output_digest", "stats"] {
         out.insert(k.to_string(), get(value, k));
     }
-    for k in ["certificate", "frame", "local_optimum_only", "off_plane", "outline", "zone_width"] {
+    for k in ["certificate", "frame", "local_optimum_only", "off_plane", "outline", "tangent", "zone_width"] {
         if let Some(v) = value.get(k) {
             out.insert(k.to_string(), v.clone());
         }

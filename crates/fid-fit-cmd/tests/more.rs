@@ -153,6 +153,10 @@ fn required(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     if c.primitive == Primitive::Rectangle {
         out.push(("corner", s("sharp")));
     }
+    if c.tangent() {
+        let up = if c.primitive == Primitive::Plane { [0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0] };
+        out.extend([("outward", CValue::Arr(up.map(n).to_vec())), ("variant", s("constrained_l2"))]);
+    }
     out
 }
 
@@ -172,7 +176,8 @@ fn every_fit_makes_its_feature() {
         tree.apply_commit(&[TreeEvent::new(FEATURE_FITTED, body.clone())]).unwrap();
         let kind = tree.entity(&Uuid::parse(FEATURE).unwrap()).unwrap().0;
         assert_eq!(kind, format!("feature.{}", c.primitive.slug()));
-        assert_eq!(at(value, &["algorithm"]), s(&format!("fit.{}.{}@1.0.0", c.primitive.slug(), c.method.slug())));
+        let method = if c.tangent() { "tan_l2" } else { c.method.slug() };
+        assert_eq!(at(value, &["algorithm"]), s(&format!("fit.{}.{method}@1.0.0", c.primitive.slug())));
         assert_eq!(at(value, &["seed"]), if c.seeded { n(7.0) } else { CValue::Null }, "{}", name(c));
         assert_eq!(at(value, &["local_optimum_only"]), CValue::Bool(false), "{}", name(c));
         let certified = matches!(at(value, &["certificate"]), CValue::Obj(_));
@@ -187,6 +192,8 @@ fn every_fit_makes_its_feature() {
             // Every point is inside, or outside, and one of them touches.
             Method::MinimumCircumscribed => assert!(max.abs() < 1e-12 && min < -5e-6, "{}", name(c)),
             Method::MaximumInscribed => assert!(min.abs() < 1e-12 && max > 5e-6, "{}", name(c)),
+            // A plane or a line on top of the points: every residual is on one side.
+            Method::Tangential => assert!((max == 0.0 && min < -5e-6) || (min == 0.0 && max > 5e-6), "{}", name(c)),
             _ => assert!(max > 0.0 && min < 0.0),
         }
         assert_eq!(fit(c, &state, &required(c)).unwrap(), body, "{}", name(c));
@@ -280,6 +287,62 @@ fn outlines() {
     }
 }
 
+/// KRN.ENV.TAN.PLANE and .LINE: the variants, the side, what rocks, and a given orientation.
+#[test]
+fn tangents() {
+    let tan = Method::Tangential;
+    let side = |z: f64| ("outward", CValue::Arr(vec![n(0.0), n(0.0), n(z)]));
+    let (c, st) = (command(tan, Primitive::Plane), state(&near(Primitive::Plane)));
+    let value = |c: &FitCommand, st: &State, more: &[(&str, CValue)]| at(&fit(c, st, more).unwrap(), &["value"]);
+    let mut least = Vec::new();
+    for (variant, optimality) in
+        [("external_minimax", "strict_local"), ("constrained_l1", "strict_local"), ("constrained_l2", "global")]
+    {
+        let (over, under) = (
+            value(c, &st, &[side(2.0), ("variant", s(variant))]),
+            value(c, &st, &[side(-1.0), ("variant", s(variant))]),
+        );
+        assert_eq!(at(&over, &["tangent", "optimality"]), s(optimality), "{variant}");
+        for (v, sign) in [(&over, 1.0), (&under, -1.0)] {
+            let CValue::Arr(normal) = at(v, &["tangent", "outward"]) else { panic!() };
+            assert!(matches!(normal[2], CValue::Num(z) if (z * sign - 1.0).abs() < 1e-6), "{normal:?}");
+            let CValue::Arr(sets) = at(v, &["tangent", "sets"]) else { panic!() };
+            assert_eq!(sets.len(), 1, "{variant}");
+        }
+        least.push(number(&over, &["tangent", "objective"]));
+    }
+    // The largest depth, the sum of sixty of them, and that of their squares.
+    assert!(least[0] < 2e-5 && least[1] > least[0] && least[1] < 60.0 * least[0] && least[2] < 60.0 * least[0].powi(2));
+    let given = [side(1.0), ("variant", s("constrained_l1")), ("direction", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)]))];
+    assert_eq!(at(&value(c, &st, &given), &["tangent", "optimality"]), s("closed_form"));
+
+    // Three crests, the middle one the highest: the straight edge rocks.
+    let crests = [0.0, 8.0, 0.0, 0.0, 16.0, 0.0, 0.0, 8.0, 0.0];
+    let crests: Vec<[f64; 3]> = (0..9).map(|i| [f64::from(i) / 1024.0, crests[i as usize] * 1e-6, 0.0]).collect();
+    let (l, st2) = (command(tan, Primitive::Line2), state(&crests));
+    let more = [
+        ("plane_normal", CValue::Arr(vec![n(0.0), n(0.0), n(1.0)])),
+        ("outward", CValue::Arr(vec![n(0.0), n(1.0), n(0.0)])),
+        ("variant", s("constrained_l1")),
+        ("rock_tol", n(1e-6)),
+    ];
+    let set = |a: f64, b: f64| CValue::Arr(vec![n(a), n(b)]);
+    assert_eq!(at(&value(l, &st2, &more), &["tangent", "sets"]), CValue::Arr(vec![set(1.0, 4.0), set(4.0, 7.0)]));
+
+    for (c, st, more, reason, says) in [
+        (c, &st, vec![side(1.0)], "schema", "variant must be one of"),
+        (c, &st, vec![side(1.0), ("variant", s("l2"))], "schema", "variant must be one of"),
+        (c, &st, vec![("variant", s("constrained_l2"))], "schema", "outward must be given"),
+        (c, &st, vec![side(0.0), ("variant", s("constrained_l2"))], "schema", "invalid_direction"),
+        (c, &st, vec![side(1.0), ("variant", s("constrained_l1")), ("rock_tol", n(2.0))], "schema", "rock_tol"),
+        (l, &st2, vec![more[0].clone(), side(1.0), more[2].clone()], "schema", "material_side"),
+    ] {
+        let e = fit(c, st, &more).unwrap_err();
+        let detail = e.detail().as_untrusted_str();
+        assert!(e.reason() == reason && detail.contains(says), "{}: {e}: {detail}", name(c));
+    }
+}
+
 /// A right digest does not make a wrong value right.
 #[test]
 fn a_forged_value_is_refused() {
@@ -295,6 +358,16 @@ fn a_forged_value_is_refused() {
     let slot = {
         let (c, state) = (command(Method::LeastSquares, Primitive::Slot), self::state(&near(Primitive::Slot)));
         fit(c, &state, &required(c)).unwrap()
+    };
+    let tan = {
+        let (c, state) = (command(Method::Tangential, Primitive::Plane), self::state(&near(Primitive::Plane)));
+        fit(c, &state, &required(c)).unwrap()
+    };
+    let tangent = |variant: &str, point: f64| {
+        let CValue::Obj(mut t) = at(&tan, &["value", "tangent"]) else { panic!() };
+        t.insert("variant".to_string(), s(variant));
+        t.insert("sets".to_string(), CValue::Arr(vec![CValue::Arr(vec![n(point)])]));
+        Some(CValue::Obj(t))
     };
     let outline = |size: f64| {
         let segments = at(&slot, &["value", "outline", "segments"]);
@@ -317,6 +390,11 @@ fn a_forged_value_is_refused() {
         (&mi, "zone_width", Some(n(1.0)), "exactly the keys"),
         (&mi, "params", Some(at(&mz, &["value", "params"])), "params must have exactly"),
         (&ls, "local_optimum_only", None, "exactly the keys"),
+        (&tan, "tangent", None, "exactly the keys"),
+        (&tan, "tangent", tangent("constrained_l1", 0.0), "not that of the algorithm"),
+        (&tan, "tangent", tangent("constrained_l2", 60.0), "sets does not name points"),
+        (&tan, "algorithm", Some(s("fit.plane.tan_l1@1.0.0")), "not that of the algorithm"),
+        (&tan, "algorithm", Some(s("fit.plane.tan_l7@1.0.0")), "not that of the algorithm"),
         (&slot, "segment_of", None, "exactly the keys"),
         (&slot, "segment_of", Some(CValue::Arr(vec![n(4.0); 60])), "does not name a segment"),
         (&slot, "segment_of", Some(CValue::Arr(vec![n(0.0); 60])), "segments is not that"),
@@ -346,7 +424,13 @@ fn the_definitions_follow_the_rows() {
     for (c, d) in commands().zip(&defs) {
         names.push(d.id.to_string());
         titles.push(d.title.clone());
-        assert_eq!(d.algorithms[0].to_string(), format!("fit.{}.{}@1.0.0", c.primitive.slug(), c.method.slug()));
+        let of = |method: &str| format!("fit.{}.{method}@1.0.0", c.primitive.slug());
+        let algorithms: Vec<String> = d.algorithms.iter().map(ToString::to_string).collect();
+        if c.tangent() {
+            assert_eq!(algorithms, ["tan_minimax", "tan_l2", "tan_l1"].map(of));
+        } else {
+            assert_eq!(algorithms, [of(c.method.slug())]);
+        }
         let CValue::Obj(has) = at(&d.params_schema, &["properties"]) else { panic!() };
         for (key, there) in [
             ("seed", c.seeded),
@@ -382,6 +466,8 @@ fn the_definitions_follow_the_rows() {
             "fit.mc_cylinder",
             "fit.mi_circle2",
             "fit.mi_sphere",
+            "fit.tan_plane",
+            "fit.tan_line2",
             "fit.mi_cylinder",
         ]
     );

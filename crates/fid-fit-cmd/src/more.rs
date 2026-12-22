@@ -10,7 +10,8 @@
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
 //! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
 //!
-//! The slot and the rectangle say what stands in [`crate::outline`] besides.
+//! The slot and the rectangle say what stands in [`crate::outline`] besides, the tangential plane and
+//! line what stands in [`crate::tangent`].
 //!
 //! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
 //! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
@@ -28,13 +29,15 @@ use fid_fit::contract::{
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph,
+    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cyl, mz_flat, mz_line3, mz_sph, tan_line,
+    tan_plane,
 };
 use fid_project::TreeError;
 
 use crate::defs::{angle, described, length, object, ratio, saying};
 use crate::outline::{self, Outline};
 use crate::shape::{exactly, number, wrong, Members};
+use crate::tangent::{self, Tangent};
 use crate::{num, nums, obj, schema, FitCommand, Runner};
 
 /// Largest seed of a call: every integer up to it is a number of JSON.
@@ -94,8 +97,18 @@ const fn mi(primitive: Primitive, fit: fn(MicParams) -> Box<dyn Fit>) -> FitComm
     }
 }
 
+const fn tan(primitive: Primitive) -> FitCommand {
+    FitCommand {
+        primitive,
+        method: Method::Tangential,
+        fit: Runner::Tangent,
+        defaults: || FitParams::new(Method::Tangential),
+        ..NONE
+    }
+}
+
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 17] = [
+pub const MORE: [FitCommand; 19] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
@@ -112,6 +125,8 @@ pub const MORE: [FitCommand; 17] = [
     FitCommand { direction: true, seeded: true, ..mc(Primitive::Cylinder, &mcc_cyl::MccCylinderFit) },
     FitCommand { plane: true, ..mi(Primitive::Circle2, |mic| Box::new(MicCircle2Fit { mic })) },
     mi(Primitive::Sphere, |mic| Box::new(MicSphereFit { mic })),
+    FitCommand { direction: true, seeded: true, ..tan(Primitive::Plane) },
+    FitCommand { direction: true, plane: true, ..tan(Primitive::Line2) },
     FitCommand { direction: true, ..mi(Primitive::Cylinder, |mic| Box::new(MicCylinderFit { mic })) },
 ];
 
@@ -129,6 +144,8 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
         mz_cyl::mz_cylinder_command_row()?,
         mcc_cyl::mcc_command_row()?,
         mic_cyl::mic_command_row()?,
+        tan_plane::command_row()?,
+        tan_line::command_row()?,
     ];
     rows.extend(mz_flat::command_rows()?);
     rows.extend(mcc_cvx::command_rows()?);
@@ -142,6 +159,7 @@ pub(crate) struct Extra {
     pub seed: Option<u64>,
     pub trust: Option<MicParams>,
     pub outline: Option<Outline>,
+    pub tangent: Option<Tangent>,
 }
 
 pub(crate) fn given(o: &BTreeMap<String, CValue>, key: &str) -> Result<Option<f64>, BusError> {
@@ -168,7 +186,9 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
         (true, None) => return Err(schema("tr_fraction must be given")),
         (true, Some(f)) => Some(MicParams::new(f, given(o, "boundary_tol")?.unwrap_or(DEFAULT_BOUNDARY_TOL))),
     };
-    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline: Outline::read(c.primitive, o)? })
+    let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
+    let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
+    Ok(Extra { seed: c.seeded.then_some(seed), trust, outline, tangent })
 }
 
 impl Extra {
@@ -181,6 +201,9 @@ impl Extra {
         }
         if let Some(l) = self.outline {
             o.insert("outline".to_string(), l.value());
+        }
+        if let Some(t) = self.tangent {
+            o.insert("tangent".to_string(), t.value());
         }
     }
 
@@ -195,6 +218,7 @@ pub(crate) struct Found {
     pub result: FitResult,
     pub flag: bool,
     pub outline: Option<outline::Report>,
+    pub tangent: Option<tangent::Touch>,
 }
 
 impl FitCommand {
@@ -210,6 +234,11 @@ impl FitCommand {
         matches!(self.fit, Runner::Outline)
     }
 
+    /// The fit is one of [`crate::tangent`].
+    pub fn tangent(&self) -> bool {
+        matches!(self.fit, Runner::Tangent)
+    }
+
     /// `tr_fraction` and `boundary_tol` are parameters.
     pub fn trust(&self) -> bool {
         matches!(self.fit, Runner::Trust(_))
@@ -222,11 +251,16 @@ impl FitCommand {
             (Runner::Trust(_), None, _) => return Err(FitError::InvalidParams { field: "tr_fraction" }),
             (Runner::Outline, _, Some(o)) => {
                 let (result, report) = o.run(pts, params)?;
-                return Ok(Found { result, flag: false, outline: Some(report) });
+                return Ok(Found { result, flag: false, outline: Some(report), tangent: None });
+            }
+            (Runner::Tangent, _, _) => {
+                let t = extra.tangent.ok_or(FitError::InvalidParams { field: "variant" })?;
+                let (result, flag, touch) = t.run(pts, params, extra.seed)?;
+                return Ok(Found { result, flag, outline: None, tangent: Some(touch) });
             }
             (Runner::Outline, _, None) => return Err(FitError::InvalidParams { field: "outline" }),
         };
-        Ok(Found { result, flag, outline: None })
+        Ok(Found { result, flag, outline: None, tangent: None })
     }
 }
 
@@ -234,6 +268,7 @@ impl FitCommand {
 pub(crate) fn keys(c: &FitCommand) -> Vec<&'static str> {
     match (c.says_more(), c.method) {
         (false, _) => vec![],
+        (true, Method::Tangential) => vec!["certificate", "local_optimum_only", "tangent"],
         (true, Method::MinimumZone) => vec!["certificate", "local_optimum_only", "zone_width"],
         (true, _) if c.outline() => vec!["certificate", "local_optimum_only", "outline", "segment_of"],
         (true, _) => vec!["certificate", "local_optimum_only"],
@@ -256,6 +291,9 @@ pub(crate) fn members(c: &FitCommand, found: &Found) -> Option<Vec<(&'static str
     let mut out: Vec<_> = all.into_iter().filter(|(k, _)| keys.contains(k)).collect();
     if let Some(o) = &found.outline {
         out.extend(outline::members(c.primitive, r, o)?);
+    }
+    if let Some(t) = &found.tangent {
+        out.push(("tangent", tangent::member(t)));
     }
     Some(out)
 }
@@ -311,6 +349,7 @@ pub(crate) fn check_trust(params: &Members) -> Result<(), TreeError> {
 pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
     use Primitive as P;
     match (c.method, c.primitive) {
+        (Method::Tangential, p) => tangent::words(p),
         (Method::LeastSquares, P::Cone) => {
             ("Fit cone", "Fits a cone to a point set by least squares of the distances from its surface.")
         }
@@ -406,6 +445,9 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     if c.outline() {
         out.extend(outline::params(c.primitive));
     }
+    if c.tangent() {
+        out.extend(tangent::params());
+    }
     out
 }
 
@@ -427,5 +469,6 @@ pub(crate) fn result(c: &FitCommand) -> Vec<(&'static str, CValue)> {
     ];
     let keys = keys(c);
     let outline = c.outline().then(|| outline::result(c.primitive));
-    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).collect()
+    let tangent = c.tangent().then(tangent::result);
+    all.into_iter().filter(|(k, _)| keys.contains(k)).chain(outline).chain(tangent).collect()
 }

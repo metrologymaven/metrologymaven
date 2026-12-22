@@ -4,7 +4,8 @@
 
 use fid_canon::CValue;
 use fid_fit::contract::{CommandRow, Method, Primitive, StopReason};
-use fid_fit::{ls_lin, ls_rnd};
+use fid_fit::tan_rock::TanVariant;
+use fid_fit::{ls_lin, ls_rnd, tan_line, tan_plane};
 use fid_project::container::ID_PATTERN;
 use fid_registry::{CommandDef, DefError};
 
@@ -313,6 +314,16 @@ pub fn stats_schema(residual: &str) -> CValue {
 
 fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
     let (title, description) = words(c);
+    // A tangential command has an algorithm for each variant.
+    let algorithms: Vec<String> = if c.tangent() {
+        let of = |v: &TanVariant| match c.primitive {
+            Primitive::Plane => tan_plane::algorithm_id(*v),
+            _ => tan_line::algorithm_id(*v),
+        };
+        TanVariant::ALL.iter().map(|v| of(v).to_string()).collect()
+    } else {
+        vec![row.algorithm.to_string()]
+    };
     CommandDef::from_value(obj([
         ("id", text(row.command.name())),
         ("major", CValue::Num(f64::from(row.command.major()))),
@@ -328,7 +339,7 @@ fn def(c: &FitCommand, row: &CommandRow) -> Result<CommandDef, DefError> {
         ("undo", text("head_move")),
         ("preconditions", CValue::Arr(Vec::new())),
         ("effects", strs(&[FEATURE_FITTED])),
-        ("algorithms", strs(&[&row.algorithm.to_string()])),
+        ("algorithms", strs(&algorithms.iter().map(String::as_str).collect::<Vec<_>>())),
         ("exposure", strs(&["cli", "mcp"])),
         ("lifecycle", obj([("state", text("active")), ("since", text(LIFECYCLE_SINCE))])),
         ("human_only", CValue::Bool(false)),
