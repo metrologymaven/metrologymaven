@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::fmt::Display;
 
 use fid_bus_api::{ApiError, PortKind};
+use fid_canon::CValue;
 use fid_cli::dispatch::{Channel, ChannelKind, TargetKind, TargetTransport};
 use fid_cli::target::{Connector, Holder, OpenError, OpenMode, ProjectRef};
 use fid_cli::tree::{emit, parse_tree, CliTree};
@@ -25,6 +26,20 @@ pub fn workspace_tree() -> Result<CliTree, HostError> {
     let projection = project(&manifest.bytes).map_err(|e| failed("projection", &e))?;
     let file = emit(&projection).map_err(|e| failed("command tree", &e))?;
     parse_tree(&file.bytes).map_err(|e| failed("command tree", &e))
+}
+
+/// The parameter schema of a command in the manifest in force.
+pub fn workspace_params(command: &CommandId) -> Option<CValue> {
+    let catalogue = fid_registry_build::workspace_catalogue().ok()?;
+    let manifest = fid_registry_build::build_workspace(&catalogue).ok()?;
+    let CValue::Obj(mut o) = fid_canon::parse(&manifest.bytes).ok()? else { return None };
+    let Some(CValue::Arr(commands)) = o.remove("commands") else { return None };
+    commands.into_iter().find_map(|c| {
+        let CValue::Obj(mut c) = c else { return None };
+        let same = c.get("id") == Some(&CValue::Str(command.name().to_string()))
+            && c.get("major") == Some(&CValue::Num(f64::from(command.major())));
+        same.then(|| c.remove("params_schema")).flatten()
+    })
 }
 
 /// The session of one `fid` process, before a target is chosen.

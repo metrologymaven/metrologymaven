@@ -96,6 +96,7 @@ fn main() -> ExitCode {
         Some("kernel-allow") => kernel_allow(&args[1..]),
         Some("datasets-check" | "data") => datasets_check(&args),
         Some("bench") => fid_xtask::bench::cli(&args[1..]),
+        Some("help-gaps") => fid_xtask::help_gaps::cli(&args[1..]),
         Some("page-run") => fid_xtask::page_run::cli(&args[1..]),
         Some("bots-check") => bots_check(&args[1..]),
         Some("ci-plan") => fid_xtask::ci_plan::cli(&args[1..]),
@@ -241,6 +242,7 @@ fn main() -> ExitCode {
             eprintln!("{}", fid_xtask::qual::sbom_complete::USAGE);
             eprintln!("{}", fid_xtask::qual::vex::USAGE);
             eprintln!("{}", fid_xtask::qual::vuln_scan::USAGE);
+            eprintln!("{}", fid_xtask::help_gaps::USAGE);
             eprintln!("{}", fid_xtask::page_run::USAGE);
             eprintln!("{}", fid_xtask::rel::gates::USAGE);
             eprintln!("{}", fid_xtask::rel::sign::USAGE);

@@ -80,6 +80,7 @@ pub mod convergence;
 pub mod crate_graph;
 pub mod deny_scope;
 pub mod fmt;
+pub mod help_gaps;
 pub mod kernel_allow;
 pub mod licence_check;
 pub mod lint_gate;

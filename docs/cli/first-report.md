@@ -327,6 +327,7 @@ yet. Until then, `fid project show-value` gives you each value for a report of y
 ## When something does not work
 
 - An answer with `failed` changed nothing. Read the line that begins with `error`, correct the command and send it again.
-- `fid <group> --help` lists the commands of a group, for example `fid project --help`.
+- `fid <group> --help` lists the commands of a group, for example `fid project --help`. With a command too, for
+  example `fid fit ls-plane --help`, it explains what you can give it.
 - `fid doctor` checks the computer and the installation.
 - More about projects: [Your first project](first-project.md).
