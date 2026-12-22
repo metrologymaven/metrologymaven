@@ -660,7 +660,10 @@ fid_commands![import_instrument_model, show_instrument_model, bind_instrument_mo
 
 /// The command definitions, for the registry build (`fid-registry-build` `SOURCES`).
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    Ok(declarations().into_iter().chain(crate::mpe::command::declarations()).map(|d| d.def).collect())
+    let mut defs: Vec<_> =
+        declarations().into_iter().chain(crate::mpe::command::declarations()).map(|d| d.def).collect();
+    defs.extend(crate::register::command_defs()?);
+    Ok(defs)
 }
 
 // ------------------------------------------------------------------ parameter readers

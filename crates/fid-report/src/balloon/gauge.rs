@@ -116,6 +116,8 @@ pub struct GaugeRecordView {
     pub resolution: Resolution,
     pub calibration_due: Option<Date>,
     pub model: Option<ModelLink>,
+    /// Who entered this state: `human`, `agent` or `script`.
+    pub entered_by: String,
 }
 
 /// The gauge register of `UNC.INST.LIB.REG`, read-only.
@@ -140,6 +142,10 @@ pub struct GaugeCheckResult {
     pub gauge: GaugeId,
     pub status: GaugeStatus,
     pub calibration: Calibration,
+    /// The last date that the calibration covers.
+    pub calibrated_until: Option<Date>,
+    /// Who entered what this answer rests on.
+    pub entered_by: String,
     /// `None` when no unit was asked for.
     pub max_decimals: Option<u8>,
     pub uncertainty: GaugeUncertainty,
@@ -153,7 +159,9 @@ impl GaugeCheckResult {
             GaugeUncertainty::Model { model_ref, class } => (class, CValue::Str(model_ref.to_string())),
         };
         obj([
+            ("calibrated_until", self.calibrated_until.map_or(CValue::Null, |d| text(&d.to_string()))),
             ("calibration", text(self.calibration.as_str())),
+            ("entered_by", text(&self.entered_by)),
             ("gauge", text(self.gauge.as_str())),
             ("max_decimals", self.max_decimals.map_or(CValue::Null, |d| CValue::Str(d.to_string()))),
             ("status", text(self.status.as_str())),
@@ -219,6 +227,8 @@ pub fn check(
             Some(due) if date > due => Calibration::Overdue,
             Some(_) => Calibration::Current,
         },
+        calibrated_until: gauge.calibration_due,
+        entered_by: gauge.entered_by,
         max_decimals: unit.map(|u| max_decimals(&gauge.resolution, u, units)).transpose()?,
         uncertainty: match gauge.model {
             Some(ModelLink { model_ref, accepted: Some(class) }) => GaugeUncertainty::Model { model_ref, class },
@@ -369,8 +379,17 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
         (
             "result_schema",
             object(
-                &["calibration", "gauge", "max_decimals", "status", "uncertainty"],
+                &["calibrated_until", "calibration", "entered_by", "gauge", "max_decimals", "status", "uncertainty"],
                 obj([
+                    (
+                        "calibrated_until",
+                        obj([
+                            ("type", strs(&["string", "null"])),
+                            ("pattern", text("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")),
+                            ("description", text("Last date that the calibration in force on the date covers.")),
+                        ]),
+                    ),
+                    ("entered_by", one_of(&["human", "agent", "script"])),
                     ("calibration", one_of(&Calibration::ALL.map(Calibration::as_str))),
                     ("gauge", gauge()),
                     ("max_decimals", obj([("type", strs(&["string", "null"])), ("pattern", text("^[0-9]$"))])),

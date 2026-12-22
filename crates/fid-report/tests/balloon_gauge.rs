@@ -81,6 +81,7 @@ impl Gauges {
                     model_ref: Digest::parse(m).unwrap(),
                     accepted: opt(&s["accepted"]).map(|c| EvidenceClass::parse(c).unwrap()),
                 }),
+                entered_by: "human".into(),
             };
             (Date::parse(st(&s["since"])).unwrap(), view)
         };
@@ -116,9 +117,14 @@ fn ac1_to_ac5_oracle_calls() {
         let call = &c["call"];
         assert!(params_schema.evaluate(call, &NoHooks).is_ok(), "{call:?}");
         match (execute(call, &gauges, &units), c.get("result"), c.get("error")) {
-            (Ok(got), Some(want), None) => {
-                assert_eq!(&got, want, "{call:?}");
+            (Ok(mut got), Some(want), None) => {
                 assert!(result_schema.evaluate(&got, &NoHooks).is_ok(), "{got:?}");
+                let CValue::Obj(all) = &mut got else { panic!("{got:?}") };
+                // The oracle has the statuses; the date and the person come straight from the register.
+                assert_eq!(all.remove("entered_by"), Some(CValue::Str("human".into())));
+                let until = all.remove("calibrated_until").unwrap();
+                assert_eq!(until == CValue::Null, st(&all["calibration"]) == "no_due_date");
+                assert_eq!(&got, want, "{call:?}");
             }
             (Err(got), None, Some(want)) => assert_eq!(got.code(), st(want), "{call:?}"),
             (got, ..) => panic!("{call:?}: {got:?}"),
@@ -140,6 +146,7 @@ fn optional_unit_long_id_and_every_class() {
             resolution: Resolution::new("0.01", "mm").unwrap(),
             calibration_due: None,
             model: Some(ModelLink { model_ref: Digest::from_bytes([7; 32]), accepted: Some(class) }),
+            entered_by: "human".into(),
         };
         let gauges = Gauges([(id.clone(), vec![(Date::parse("2026-01-01").unwrap(), view)])].into());
         let call = parse(format!(r#"{{"date":"2026-01-01","gauge":"{id}"}}"#).as_bytes()).unwrap();

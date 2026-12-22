@@ -26,6 +26,7 @@ mod balloons;
 mod cli;
 mod compose;
 mod decisions;
+mod gauges;
 mod host;
 pub mod inspection;
 mod interop;

@@ -125,6 +125,7 @@ fn operation(event: &Event) -> Result<Option<Event>, BusError> {
     if PROJECT_OPERATIONS.contains(&kind)
         || crate::balloons::EVENTS.contains(&kind)
         || crate::page_layout::EVENTS.contains(&kind)
+        || crate::gauges::EVENTS.contains(&kind)
     {
         without_metadata(event)?;
         return Ok(Some(event.clone()));
@@ -1450,6 +1451,7 @@ impl CommitHook for StateHook {
                 kinds.extend(PROJECT_OPERATIONS.iter().copied().map(str::to_owned));
                 kinds.extend(crate::balloons::EVENTS.map(str::to_owned));
                 kinds.extend(crate::page_layout::EVENTS.map(str::to_owned));
+                kinds.extend(crate::gauges::EVENTS.map(str::to_owned));
                 Watch::Effects(kinds)
             }
             all => all,

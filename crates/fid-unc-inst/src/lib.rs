@@ -13,6 +13,8 @@
 //! - [`mpe`]: the mapping tables from specification terms to contributors, and
 //!   `unc.derive_instrument_model@1` (W2), which makes a model from a datasheet
 //!   (`UNC.INST.MPE.DERIVE`).
+//! - [`register`]: the register of instruments and hand gauges with their calibrations
+//!   (`UNC.INST.LIB.REG`).
 //! - [`event`]: the journal events. [`mod@replay`]: exact replay.
 //!
 //! # Declared, not measured (D-045)
@@ -39,6 +41,7 @@ pub mod model;
 pub mod mpe;
 pub mod observation;
 pub mod range;
+pub mod register;
 pub mod replay;
 pub mod store;
 

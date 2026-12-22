@@ -467,15 +467,25 @@ fn model(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, d
     Ok((events.collect::<Result<_, _>>()?, result_of(&bytes)?))
 }
 
-fn instrument(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Reply {
-    let blobs = Documents::default();
+/// The instrument models at the head of `view`.
+pub(crate) fn instrument_models(view: &dyn StateView) -> Result<InstrumentStore, BusError> {
+    stored_instruments(view, &Documents::default())
+}
+
+fn stored_instruments(view: &dyn StateView, blobs: &Documents) -> Result<InstrumentStore, BusError> {
     let mut store = InstrumentStore::new();
     for (at, record) in
-        committed(view, &[IMPORT_INSTRUMENT_MODEL, BIND_INSTRUMENT_MODEL, DERIVE_INSTRUMENT_MODEL], &blobs)?
+        committed(view, &[IMPORT_INSTRUMENT_MODEL, BIND_INSTRUMENT_MODEL, DERIVE_INSTRUMENT_MODEL], blobs)?
     {
         let event = InstEvent::from_canonical_bytes(&record).map_err(|e| failed(e.0))?;
-        store.restore(&event, at, &blobs).map_err(failed)?;
+        store.restore(&event, at, blobs).map_err(failed)?;
     }
+    Ok(store)
+}
+
+fn instrument(a: &Adapter, view: &dyn StateView, params: &CValue, ctx: &HandlerCtx, dry_run: bool) -> Reply {
+    let blobs = Documents::default();
+    let mut store = stored_instruments(view, &blobs)?;
     let files = a.files(ctx);
     let mut journal = Pending { next: view.project_events().len() as u64, events: Vec::new() };
     let writes = !a.def.effects.is_empty();
@@ -530,9 +540,13 @@ pub(crate) fn models(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), B
     register(set, parts, models::command::declarations().into_iter().map(|d| d.def).collect(), model)
 }
 
-/// `fid-unc-inst`: the import, the binding and the read of instrument models.
+/// `fid-unc-inst`: the import, the binding and the read of instrument models, and the register of gauges.
 pub(crate) fn instruments(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
-    register(set, parts, inst::command_defs().map_err(failed)?, instrument)
+    let mut defs = inst::command_defs().map_err(failed)?;
+    let gauges: Vec<_> = inst::register::command_defs().map_err(failed)?.into_iter().map(|d| d.id).collect();
+    defs.retain(|d| !gauges.contains(&d.id));
+    register(set, parts, defs, instrument)?;
+    crate::gauges::register(set, parts)
 }
 
 // ------------------------------------------------------------------ reference suites

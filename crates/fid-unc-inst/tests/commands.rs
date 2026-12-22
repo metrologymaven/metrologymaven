@@ -616,7 +616,8 @@ fn declarations_validate_and_calls_and_results_conform_to_their_schemas() {
         ]
     );
     assert!(decls.iter().all(|d| d.def.major == 1 && !d.def.human_only));
-    assert_eq!(command_defs().unwrap().len(), 4);
+    let register = fid_unc_inst::register::command_defs().unwrap().len();
+    assert_eq!(command_defs().unwrap().len(), 4 + register);
     let tools: Vec<String> = decls.iter().map(|d| fid_registry::tool_name(&d.def.id, d.def.major)).collect();
     assert_eq!(tools, ["unc_import_instrument_model", "unc_show_instrument_model", "unc_bind_instrument_model"]);
     let raw: Vec<_> = decls.iter().map(fid_registry::decl::CommandDecl::to_validation).collect();

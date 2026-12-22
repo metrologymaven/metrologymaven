@@ -146,6 +146,7 @@ impl Gauges {
                     model_ref: Digest::parse(m).unwrap(),
                     accepted: opt(&s["accepted"]).map(|c| EvidenceClass::parse(c).unwrap()),
                 }),
+                entered_by: "human".into(),
             };
             (Date::parse(st(&s["since"])).unwrap(), view)
         };

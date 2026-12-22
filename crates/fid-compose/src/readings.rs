@@ -1,32 +1,43 @@
 //! Readings from hand gauges (`RPT.BALLOON.ENTRY`, `RPT.BALLOON.GAUGE`) on the open project.
 //!
-//! Two things are missing, and the commands say so instead of pretending:
+//! **Entering and voiding** are missing, and the commands say so instead of pretending.
 //!
-//! - **Entering and voiding** are for a person only, and wait for a decision of the project owner
-//!   (D-072). The bus refuses anybody who is no person. A person gets [`WAITS`]. Nothing is stored, so the
-//!   list of readings of a project is empty.
-//! - **The gauge register** (`UNC.INST.LIB.REG`) does not exist yet. No gauge is known, so the check of one
-//!   is refused with [`NO_REGISTER`].
+//! They are for a person only, and wait for a decision of the project owner (D-072). The bus refuses anybody
+//! who is no person. A person gets [`WAITS`]. Nothing is stored, so the list of readings of a project is empty.
+//!
+//! **The check of a gauge** reads the register of the project ([`crate::gauges`]) as it was on the date of the
+//! measurement. An instrument model gives no uncertainty class until `UNC` accepts it, so every answer says
+//! UEC-0.
 
 use fid_bus::error::BusError;
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams};
 use fid_canon::CValue;
 use fid_gdt::dmt_flow::roster::Date;
 use fid_report::balloon::entry::{self, ReadingStore, ENTER_READING, ENTER_SERIES_READING, LIST_READING, VOID_READING};
-use fid_report::balloon::gauge::{self, GaugeError, GaugeRecordView, GaugeRegister, CHECK_GAUGE};
+use fid_report::balloon::gauge::{
+    self, GaugeError, GaugeRecordView, GaugeRegister, GaugeStatus, ModelLink, Resolution, CHECK_GAUGE,
+};
 use fid_report::fmt::GaugeId;
+use fid_unc_inst::register::InstrumentRegister;
 
 use crate::sources::ProjectParts;
-use crate::uncertainty::{failed, invalid, not_now};
+use crate::uncertainty::{failed, invalid, not_now, unknown};
 
 const WAITS: &str = "readings cannot be entered or voided yet: who may do it, and how a person confirms it, waits for \
                      decision D-072 of the project owner";
-const NO_REGISTER: &str = "report.gauge_unknown: this version has no register of gauges, so no gauge can be checked";
 
-struct NoGauges;
-impl GaugeRegister for NoGauges {
-    fn get(&self, _: &GaugeId, _: Date) -> Option<GaugeRecordView> {
-        None
+struct Gauges(InstrumentRegister);
+impl GaugeRegister for Gauges {
+    fn get(&self, id: &GaugeId, date: Date) -> Option<GaugeRecordView> {
+        let state = self.0.at(id.as_str(), &date.to_string())?;
+        let (value, unit) = state.resolution()?;
+        Some(GaugeRecordView {
+            status: if state.is_retired() { GaugeStatus::Retired } else { GaugeStatus::Active },
+            resolution: Resolution::new(value, unit)?,
+            calibration_due: state.calibration_due().and_then(Date::parse),
+            model: state.profile().map(|model_ref| ModelLink { model_ref, accepted: None }),
+            entered_by: state.by().0.to_owned(),
+        })
     }
 }
 
@@ -39,7 +50,7 @@ impl Handler for Adapter {
 
     fn run_with_result(
         &self,
-        _: &dyn StateView,
+        view: &dyn StateView,
         params: &ValidParams,
         _: &HandlerCtx,
     ) -> Result<(Vec<Event>, Option<CValue>), HandlerError> {
@@ -47,8 +58,12 @@ impl Handler for Adapter {
             LIST_READING => entry::command::execute_list(&ReadingStore::new(), params.value()).map_err(invalid)?,
             CHECK_GAUGE => {
                 let units = fid_registry_build::workspace_catalogue().map_err(failed)?;
-                gauge::execute(params.value(), &NoGauges, &units).map_err(|e| match e {
-                    GaugeError::Unknown(_) => not_now(NO_REGISTER),
+                let gauges = Gauges(crate::gauges::register_at(view)?);
+                gauge::execute(params.value(), &gauges, &units).map_err(|e| match e {
+                    GaugeError::Unknown(id) => unknown(format!(
+                        "report.gauge_unknown: the register of this project does not know {} on that date",
+                        id.as_str()
+                    )),
                     e => invalid(e),
                 })?
             }
