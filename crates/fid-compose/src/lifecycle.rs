@@ -20,7 +20,7 @@
 //! convenience: a file that cannot be read counts as an empty list, and a list that cannot be
 //! written does not undo or fail the command that has done its work.
 
-use fid_bus::error::{BusError, Detail, InternalReason, PolicyReason};
+use fid_bus::error::{BusError, CancelledReason, Detail, InternalReason, PolicyReason};
 use fid_bus::handler::{
     Event, EventType, ExecCaps, Handler, HandlerCtx, HandlerError, HandlerOutcome, HandlerSet, StateView, ValidParams,
 };
@@ -39,6 +39,7 @@ use fid_project_cmd::template_pkg::{register_template_pkg, RootsSource, StaticRo
 use fid_registry::{CommandDef, DefError};
 use fid_store::settings::machine_config_dir;
 use fid_store::Store;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::TryLockError;
 use std::io::Write;
@@ -74,6 +75,8 @@ pub(crate) struct LifeParts {
     pub recent: Option<PathBuf>,
     /// The open project, if any.
     pub open: Option<Open>,
+    /// The parameters of each command (`name@major`) that name a file or folder.
+    pub path_params: Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl fmt::Debug for LifeParts {
@@ -316,7 +319,13 @@ impl Lifecycle {
             manifests: self.manifests()?,
         };
         let mut touched = RecentProjects::new();
-        let saved = life::save_open_project_as(
+        let flag = ctx.cancel().clone();
+        let names = |command: &str| self.parts.path_params.get(command).cloned();
+        let whole = life::WholePaths::of(store, &names, Arc::new(move || flag.is_cancelled()));
+        if ctx.cancel().is_cancelled() {
+            return Err(BusError::Cancelled(CancelledReason::Requested, Detail::new("before the copy was made")));
+        }
+        let mut saved = life::save_open_project_as(
             &source,
             ctx.principal(),
             &self.roots,
@@ -326,6 +335,7 @@ impl Lifecycle {
             &|| {},
         )?;
         caps.set_committed(saved.entry);
+        saved.whole_paths = Some(whole);
         self.keep(&touched);
         let from = SourceRef { project: saved.source_project, head: saved.source_head };
         let copy = IdentityRecord::copy(saved.project, saved.namespace, from).map_err(failed)?;

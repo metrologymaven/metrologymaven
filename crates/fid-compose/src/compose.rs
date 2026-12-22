@@ -302,9 +302,16 @@ impl Composition {
         };
         let table = CommandTable::build(manifest_digest, defs.clone(), catalogue, &ContextTypes::new())
             .map_err(|e| invariant(&format!("command table: {e}")))?;
-        let defs = defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
+        let defs: BTreeMap<String, CommandDef> =
+            defs.into_iter().map(|d| (format!("{}@{}", d.id, d.major), d)).collect();
         let manifests = Manifests { registry: manifest_digest, kernel: NO_KERNEL_MANIFEST };
-        let free = FreeParts { life: LifeParts { manifests: Some(manifests), ..LifeParts::default() }, ..free };
+        let path_params = |(id, def): (&String, &CommandDef)| (id.clone(), fid_bus::policy::fs::path_like_params(def));
+        let life = LifeParts {
+            manifests: Some(manifests),
+            path_params: Arc::new(defs.iter().map(path_params).collect()),
+            ..LifeParts::default()
+        };
+        let free = FreeParts { life, ..free };
         Ok(Composition {
             scan_loader: None,
             geometry_loader: None,

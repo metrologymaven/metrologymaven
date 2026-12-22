@@ -1127,7 +1127,8 @@ fn no_file_of_a_project_holds_the_folders_of_a_person() {
     for text in ["jane.doe", "acme/"] {
         assert_eq!(holding(&project, text), Vec::<PathBuf>::new(), "{text}");
     }
-    let args: Vec<CValue> = entries(&project).iter().filter_map(|e| e.payload().values.get(&Field::Args).cloned()).collect();
+    let args: Vec<CValue> =
+        entries(&project).iter().filter_map(|e| e.payload().values.get(&Field::Args).cloned()).collect();
     assert_eq!(text_at(&args[0], &["source"]).unwrap(), "file:measurements.csv");
     assert_eq!(text_at(&args[2], &["target"]).unwrap(), "file:out.dfq");
 

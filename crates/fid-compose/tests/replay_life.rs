@@ -191,8 +191,11 @@ fn write_anew(dir: &Path, to: &Path, change: impl Fn(&mut EntryDraft, &mut Vec<f
         let tail = journal.tail().unwrap().map_or(fid_journal::GENESIS_PREV, |t| t.hash);
         let mut blobs = Vec::new();
         if let DraftBody::Command(c) = &draft.body {
-            for out in &c.outputs {
-                blobs.push(out.digest);
+            let events: Vec<_> =
+                c.events.iter().map(|e| fid_bus::handler::Event::from_value(e.clone()).unwrap()).collect();
+            blobs = fid_bus::pipeline::project_blob_refs(&events).unwrap();
+            if c.id.starts_with("project.") {
+                blobs.extend(c.outputs.iter().map(|out| out.digest));
             }
         }
         change(&mut draft, &mut blobs, tail);
@@ -337,6 +340,49 @@ fn a_project_that_is_not_what_its_first_entries_say_is_no_match() {
         } else {
             assert!(format!("{report:?}").contains(says), "{what}: {report:?}");
         }
+    }
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+/// D-110, 7: an entry of an older program with a whole path is counted when the project is copied, and
+/// the answer does not hold the path.
+#[test]
+fn a_copy_says_how_many_entries_hold_whole_paths() {
+    let base = lab("replay-life-paths");
+    projects(&base);
+    let old = base.join("old");
+    std::fs::create_dir(&old).unwrap();
+    write_anew(&base.join("p"), &old.join("p"), |d, blobs, prev| {
+        let DraftBody::Command(c) = &mut d.body else { return };
+        let CValue::Obj(args) = &mut c.args else { panic!() };
+        match c.id.as_str() {
+            "project.create_project" => drop(args.insert("target".to_string(), s("/home/jane.doe/acme/p"))),
+            // The path of an import was in its event too. No label is a path.
+            "import.mesh_3mf" => drop(args.insert("source".to_string(), s("C:\\jane.doe\\part.3mf"))),
+            "geo.create_point_set" => drop(args.insert("name".to_string(), s("a/b"))),
+            "project.save_project_as" => {
+                let id = |k: &str| Uuid::parse(&at(&c.events[0], &["body", k])).unwrap();
+                let record = SavedAsRecord::new(id("project"), id("copy"), prev).unwrap();
+                let CValue::Obj(e) = &mut c.events[0] else { panic!() };
+                e.insert("body".to_string(), record.to_value());
+                let to = fid_store::cas::BlobStore::open(&old.join("p/blobs")).unwrap();
+                let digest = to.put_bytes(&record.to_bytes(), Default::default()).unwrap().digest();
+                c.outputs[0].digest = fid_canon::Digest(digest.to_bytes());
+                *blobs = vec![c.outputs[0].digest];
+            }
+            _ => {}
+        }
+    });
+    std::fs::create_dir(old.join("in")).unwrap();
+    for (place, count, first) in [(&base, "0", vec![]), (&old, "2", vec![s("2"), s("4")])] {
+        let mut t = session(place, Some(("p", OpenMode::Write)));
+        let saved = run(&mut t, "project.save_project_as@1", &[("target", s("root:work/r"))]);
+        assert_eq!(at(&saved, &["whole_paths", "count"]), count, "{saved:?}");
+        let CValue::Obj(all) = &saved else { panic!() };
+        let CValue::Obj(paths) = &all["whole_paths"] else { panic!("{saved:?}") };
+        assert_eq!(paths["complete"], CValue::Bool(true), "{saved:?}");
+        assert_eq!(paths["first"], CValue::Arr(first));
+        assert!(!format!("{saved:?}").contains("jane.doe"));
     }
     std::fs::remove_dir_all(&base).unwrap();
 }

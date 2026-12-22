@@ -24,7 +24,7 @@ use fid_journal::entry::{
     parse_digest, session_start, AiAssistance, CommandDraft, DraftBody, EntryDraft, EntryTime, Field, Manifests,
     OsSalts, OutputDigest, PrincipalDraft, RecordedSalts, SaltSource, SessionInfo, GENESIS_PREV,
 };
-use fid_journal::verify::{verify_store, VerifyOptions, VerifyReport};
+use fid_journal::verify::{verify_store, verify_store_with, CancelFlag, VerifyOptions, VerifyReport, Walked};
 use fid_project::container::ID_PATTERN;
 use fid_project::id::{uuid_v7, ObservationSource};
 use fid_project::lifecycle::{
@@ -297,6 +297,7 @@ pub fn save_project_as_def() -> Result<CommandDef, DefError> {
                 ("project", id_prop("New UUIDv7 project ID of the copy.")),
                 ("source_head", obj([("type", text("string"))])),
                 ("source_project", id_prop("Source project UUIDv7 ID.")),
+                ("whole_paths", whole_paths_prop()),
             ]),
         ),
         ("required", strs(&["namespace", "project", "source_head", "source_project"])),
@@ -813,15 +814,126 @@ pub struct SaveAsResult {
     /// The source's `ProjectSavedAs` entry.
     pub entry: CanonDigest,
     pub target_handle: String,
+    /// What was found of old entries with whole paths, if somebody looked ([`WholePaths::of`]).
+    pub whole_paths: Option<WholePaths>,
 }
 
 impl SaveAsResult {
     pub fn to_value(&self) -> CValue {
-        obj([
+        let mut out = obj([
             ("namespace", text(&self.namespace.to_string())),
             ("project", text(&self.project.to_string())),
             ("source_head", text(&self.source_head.to_string())),
             ("source_project", text(&self.source_project.to_string())),
+        ]);
+        if let (CValue::Obj(o), Some(paths)) = (&mut out, &self.whole_paths) {
+            o.insert("whole_paths".to_string(), paths.to_value());
+        }
+        out
+    }
+}
+
+/// Most entries that [`WholePaths`] names.
+const MAX_NAMED: usize = 100;
+
+/// The entries of older programs that hold the whole path of a file or folder of a person (D-110, 7). The
+/// copy holds them too. The paths themselves are not told: the answer may be passed on as well.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholePaths {
+    /// Every entry was looked at. Else the project could not be read to its end, or is too large.
+    pub complete: bool,
+    pub count: u64,
+    /// The sequence numbers of the first ones.
+    pub first: Vec<u64>,
+}
+
+/// The schema of [`WholePaths::to_value`].
+fn whole_paths_prop() -> CValue {
+    let described = |ty: &str, d: &str| obj([("type", text(ty)), ("description", text(d))]);
+    obj([
+        ("type", text("object")),
+        (
+            "description",
+            text(
+                "Entries of older programs that hold whole paths of files, which can tell names of people and \
+                  customers. The copy holds them too.",
+            ),
+        ),
+        ("additionalProperties", CValue::Bool(false)),
+        ("required", strs(&["complete", "count", "first"])),
+        (
+            "properties",
+            obj([
+                ("complete", described("boolean", "Every entry was looked at.")),
+                ("count", described("string", "How many there are (decimal).")),
+                (
+                    "first",
+                    obj([
+                        ("type", text("array")),
+                        ("items", described("string", "Sequence of an entry (decimal).")),
+                        ("description", text("The first ones, at most 100.")),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+/// Whether `value` is a path that names a folder: more than a project keeps of one today.
+fn tells_a_folder(value: &CValue) -> bool {
+    match value {
+        CValue::Str(s) => s.contains(['/', '\\']) && fid_types::kept_path(s) != *s,
+        _ => false,
+    }
+}
+
+/// Whether an object in `value` has a whole path as its `source`, as the events of imports and exports did.
+fn a_source_tells(value: &CValue) -> bool {
+    match value {
+        CValue::Obj(o) => o.get("source").is_some_and(tells_a_folder) || o.values().any(a_source_tells),
+        CValue::Arr(items) => items.iter().any(a_source_tells),
+        _ => false,
+    }
+}
+
+impl WholePaths {
+    /// Looks at every entry in `store`. `names` gives the parameters of a command (`name@major`) that name a
+    /// file or folder; `None` for a command that it does not know, of which every parameter counts.
+    pub fn of(store: &Store, names: &dyn Fn(&str) -> Option<Vec<String>>, cancel: CancelFlag) -> WholePaths {
+        let opts = VerifyOptions { cancel: Some(cancel), ..VerifyOptions::default() };
+        let (mut count, mut first) = (0_u64, Vec::new());
+        let mut each = |entry: Walked<'_>| {
+            let member = |v: Option<&CValue>, k: &str| match v {
+                Some(CValue::Obj(o)) => o.get(k).cloned(),
+                _ => None,
+            };
+            let (Some(payload), command) = (entry.payload, entry.header.get("command")) else { return };
+            let (Some(CValue::Str(id)), Some(CValue::Num(major))) = (member(command, "id"), member(command, "major"))
+            else {
+                return;
+            };
+            let Some(CValue::Obj(args)) = payload.get("args") else { return };
+            let names = names(&format!("{id}@{major}"));
+            let named = |k: &String| names.as_ref().is_none_or(|names| names.contains(k));
+            let file = names.as_ref().is_none_or(|names| !names.is_empty());
+            let told = args.iter().any(|(k, v)| named(k) && tells_a_folder(v))
+                || (file && payload.get("events").is_some_and(a_source_tells));
+            if told {
+                count += 1;
+                if first.len() < MAX_NAMED {
+                    first.push(entry.seq);
+                }
+            }
+        };
+        let done = verify_store_with(store, RECORD_STREAM, &opts, &mut each);
+        WholePaths { complete: done.is_ok_and(|report| report.ok()), count, first }
+    }
+
+    pub fn to_value(&self) -> CValue {
+        obj([
+            ("complete", CValue::Bool(self.complete)),
+            ("count", text(&self.count.to_string())),
+            ("first", CValue::Arr(self.first.iter().map(|n| text(&n.to_string())).collect())),
         ])
     }
 }
@@ -1684,5 +1796,6 @@ pub fn save_open_project_as(
         source_head: h0,
         entry,
         target_handle: target_handle.to_owned(),
+        whole_paths: None,
     })
 }
