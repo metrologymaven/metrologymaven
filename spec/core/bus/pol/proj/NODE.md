@@ -44,7 +44,7 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 - **REQ-CORE.BUS.POL.PROJ-007** When `request.list_requests@1` runs, the bus shall return the caller's own requests, or all requests for a `human` caller, sorted by filing sequence, filterable by state.
 - **REQ-CORE.BUS.POL.PROJ-008** If approval executes the command and any later pipeline stage fails, then the request shall stay `pending` and nothing shall be committed.
 - **REQ-CORE.BUS.POL.PROJ-009** For an MCP or `agent` caller, the bus shall apply the projection rule before validating the parameters or results of a command against its schemas: resolution (REQ-CORE.BUS.PIPE.VALID-009) treats a `never` command as absent, so parameter validation, preconditions and the handler (and with it result validation) never run for, and no refusal ever reveals, a hidden command (D-035). `CORE.BUS.PIPE.STAGE` shall keep this order: resolve, then validate, then `authorise`.
-- **REQ-CORE.BUS.POL.PROJ-010** Where the program names a command for it, the bus shall make a dry run of the command, for the principal that asks, before it files a request, and shall refuse the request with the error of the dry run if that is `not_found`, `validation`, `precondition` or `conflict`.
+- **REQ-CORE.BUS.POL.PROJ-010** Where the program names a command for it, the bus shall make a dry run of the command, for the principal that asks, before it files a request, and shall refuse the request with the error of the dry run if that is `not_found`, `validation` or `conflict` both on the state of the call and on the state of the working branch.
 
 ## Acceptance criteria
 
@@ -81,7 +81,7 @@ Enforces each command's MCP projection at the bus, behind the generated MCP surf
 
 ## Open questions
 
-- **Requests that nobody could approve (REQ-010, 2026-12-22).** The app names every W3 command; for no other command a handler runs before the filing. The principal stays the one who asks. A handler that allows only a person learns from `HandlerCtx::before_request` that it is asked for a person: `rdl.freeze_release` and the releases of programs and scripts do. The other W3 commands (promotion, supersession, erasing) refuse the agent before they look, so their requests are filed as before. An error that says who may not is never a reason.
+- **Requests whose parameters rule them out (REQ-010, 2026-12-22, corrected after a review).** The app names every W3 command; for no other command a handler runs before the filing. The principal stays the one who asks. A handler that allows only a person learns from `HandlerCtx::before_request` that it is asked for a person: `rdl.freeze_release` and release and deprecation of programs and scripts do. The other W3 commands (adopting an alignment, protecting or promoting a branch, supersession) refuse the agent before they look, so their requests are filed as before. Supersession has no adapter yet, so a request for it cannot be approved at all. A `precondition` is no reason: the first version refused an agent the release of its own program until a person had adopted the steps, although the adoption does not change the request. An error that says who may not is no reason either.
 
 - Pending requests do not expire; an expiry setting may be added later. A request filed against an old head is still re-validated (preconditions, conflicts) when approved.
 - The surface for approving on the CLI is an upgraded human session (D-012) passing `--approve-request <id>`; the flag name belongs to `AUTO.CLI`.
