@@ -435,9 +435,17 @@ impl Show<'_> {
         };
         let mut times: BTreeMap<&str, usize> = BTreeMap::new();
         names.iter().flatten().for_each(|name| *times.entry(name).or_default() += 1);
-        // Without a name, or with one that another entry has too, only the ID tells which is which.
-        let unnamed: Vec<bool> =
-            names.iter().map(|n| n.as_deref().is_none_or(|name| times.get(name).is_some_and(|n| *n > 1))).collect();
+        // Without a name, with one that another entry has too, or with one that cannot be typed as it is shown,
+        // only the ID tells which is which.
+        let typed = |r: &&Obj| {
+            let name = keys.first().and_then(|k| r.get(*k)).and_then(str_of);
+            name.is_some_and(|s| sanitize(s) == s)
+        };
+        let unnamed: Vec<bool> = names
+            .iter()
+            .zip(rows)
+            .map(|(n, r)| !typed(r) || n.as_deref().is_none_or(|name| times.get(name).is_some_and(|n| *n > 1)))
+            .collect();
         let mut ids: Vec<&str> = vec![];
         if !self.people.ids && unnamed.contains(&true) {
             // The ID is what each of them has, and has alone; not what it belongs to, if there is a choice.
@@ -474,7 +482,9 @@ impl Show<'_> {
                     texts.push(String::new());
                     continue;
                 };
-                texts.push(self.cell(v).unwrap_or_else(|| {
+                // A name is whole, so that it can be typed.
+                let name = NAMES.contains(key).then(|| self.text(v)).flatten();
+                texts.push(name.or_else(|| self.cell(v)).unwrap_or_else(|| {
                     // What cannot be written as JSON is its own.
                     let bytes = fid_canon::to_canonical_bytes(v).unwrap_or_else(|_| format!("{i} {key}").into_bytes());
                     let at = *known.entry((key, bytes)).or_insert(rest.len());

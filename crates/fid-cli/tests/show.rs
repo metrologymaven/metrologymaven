@@ -320,6 +320,16 @@ fn the_id_is_that_of_the_entry() {
     assert!(said.contains("State") && said.contains(TWO) && !said.contains("Parent"), "{said}");
 }
 
+/// `AUTO.CLI.NAMES`: a name in a table can be typed as it stands, or the entry has its ID.
+#[test]
+fn a_name_in_a_table_can_be_typed() {
+    let long = "n".repeat(70);
+    let env = computed(&format!(r#"[{{"id":"{ONE}","name":"{long}"}},{{"id":"{TWO}","name":"To\u200bp"}}]"#));
+    let said = shown(&env, 120, false, None);
+    assert!(said.contains(&long) && !said.contains(ONE) && said.contains(TWO), "{said}");
+    assert!(!said.contains("below"), "{said}");
+}
+
 /// A long list takes a time that grows with its length and not with its square.
 #[test]
 fn a_long_list_is_shown_in_time() {
