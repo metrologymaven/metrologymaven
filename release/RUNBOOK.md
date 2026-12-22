@@ -315,6 +315,8 @@ packages take the place of those of step `build-packages`, whose programs are no
 - Status: planned
 
 Planned: ECO.REL.SIGN.OSSIGN is not built yet. Signs the .msi and .rpm, notarises and staples the .dmg.
+The gate `os-sign` blocks until the tools of Windows and macOS have verified chain, publisher and
+timestamp or notarisation of every program and package; that a signature is there is not enough.
 Then one package of each kind is installed and `fid doctor --check-install` has to find it intact.
 
 ### 21. `sbom-signed`: Write the SBOMs again, for the signed packages

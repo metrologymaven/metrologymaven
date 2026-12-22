@@ -145,8 +145,11 @@ def base(tag):
     }
 
 
-def signed(channel="beta", mode="production"):
-    return {"signing/os-readiness.json": {"channel": channel, "mode": mode, "note": NOTE, "verdict": "pass"}}
+def signed(channel="beta", mode="production", **changes):
+    """Each system's own tools have verified the signatures, unless `changes` says otherwise."""
+    doc = {"channel": channel, "mode": mode, "note": NOTE, "verdict": "pass", "windows_signatures": "verified", "macos_signatures": "verified"}
+    doc.update(changes)
+    return {"signing/os-readiness.json": {k: v for k, v in doc.items() if v is not None}}
 
 
 def venues(channel, closed):
@@ -420,6 +423,12 @@ def cases():
         "publication-with-test-certificates",
         signed(mode="test"),
         {"os-sign": (['mode is "test", not "production"'], [])},
+        stage="publication",
+    )
+    yield case(
+        "publication-with-signatures-nobody-verified",
+        signed(windows_signatures="present"),
+        {"os-sign": (['windows_signatures is "present", not "verified"'], [])},
         stage="publication",
     )
     yield case(

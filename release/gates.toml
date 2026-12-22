@@ -139,6 +139,12 @@ closes_venues = "internal"
 
 # Not built. The systems' signatures are made after the human approval. Test certificates do not do
 # for beta, stable and lts (REQ-ECO.REL.SIGN.OSSIGN-005).
+#
+# That a signature is there is not enough: a program that somebody signed for themselves has one too, and
+# `pkg-win --require-signed yes` lets it pass. So the file has to say `verified` for each system, and may
+# only when the tools of that system accepted every program and package: the chain ends at a root the
+# system trusts, the publisher is the project, and there is a timestamp (Windows) or a notarisation
+# ticket (macOS). Nothing writes that yet, so no beta, stable or lts release can be published.
 [[gate]]
 id = "os-sign"
 producer = "ECO.REL.SIGN.OSSIGN"
@@ -150,7 +156,7 @@ missing_blocks = true
 adapter = "verdict"
 field = "verdict"
 pass = "pass"
-expect = { channel = "<channel>", mode = "production" }
+expect = { channel = "<channel>", mode = "production", windows_signatures = "verified", macos_signatures = "verified" }
 
 # Not built.
 [[gate]]

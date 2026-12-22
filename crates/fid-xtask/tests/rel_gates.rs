@@ -210,7 +210,14 @@ fn the_list_of_this_repository_is_whole() {
             release,
             reasons,
             notes,
-            expect: vec![("channel".into(), "<channel>".into()), ("mode".into(), "production".into())],
+            expect: [
+                ("channel", "<channel>"),
+                ("macos_signatures", "verified"),
+                ("mode", "production"),
+                ("windows_signatures", "verified"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec(),
             closes_venues,
         },
         other => other,
@@ -408,7 +415,7 @@ fn wrong_calls_and_lists_give_no_verdict() {
         ("adapter = \"redteam\"", "adapter = \"eu-counsel\"", "more than one gate has the adapter eu-counsel"),
         ("adapter = \"evidence\"", "adapter = \"xart\"", "more than one gate has the adapter xart"),
         ("adapter = \"evidence\"", "adapter = \"validation\"", "more than one gate has the adapter validation"),
-        ("mode = \"production\" }", "mode = 1 }", "expect must give a text"),
+        ("mode = \"production\", ", "mode = 1, ", "expect must give a text"),
         ("expect = { channel", "expect = \"x\"\nx = { channel", "expect must be a table"),
         ("closes_venues = \"internal\"", "closes_venues = 1", "closes_venues must be a text"),
         (
