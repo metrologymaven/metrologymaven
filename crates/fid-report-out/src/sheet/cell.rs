@@ -13,7 +13,7 @@
 use fid_canon::CValue;
 use fid_num::fmt::Unit;
 use fid_report::bind::{GeneratedBlock, ResolvedReport, UnitOverrideMode};
-use fid_report_pdf::layout::content::{outside, row_notes};
+use fid_report_pdf::layout::content::{form, none, outside, row_notes};
 use fid_types::text::is_forbidden_char;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -375,7 +375,21 @@ fn plain(payload: &Object) -> Result<Grid, Refusal> {
         out.push(notes.joined());
         rows.push(out);
     }
+    // What the form says where it has no rows, such as `none`.
+    if let (true, false, Some(words)) = (rows.is_empty(), titles.is_empty(), none(payload)) {
+        let mut row: Vec<Raw> = titles.iter().map(|_| Raw::Empty).collect();
+        row.push(Raw::Empty);
+        if let Some(first) = row.first_mut() {
+            *first = Raw::Text(words.to_owned());
+        }
+        rows.push(row);
+    }
     titles.push(column_of_notes("Notes"));
+    // A row has the heading of its form with it, for a reader that takes it out of the table.
+    if let Some(band) = form(payload, titles.len() - 1)?.and_then(|form| form.band) {
+        titles.insert(0, column("Table"));
+        rows.iter_mut().for_each(|row| row.insert(0, Raw::Text(band.text.clone())));
+    }
     Ok(Grid { titles, rows })
 }
 

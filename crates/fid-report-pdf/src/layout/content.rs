@@ -71,7 +71,7 @@ pub struct Table {
     pub groups: Vec<Vec<Vec<Shown>>>,
     pub notes: Vec<String>,
     /// What the signs of each row stand for, for a reader that shows a row without the table. Empty if the
-    /// table does not say it; otherwise one entry for each row of `groups`. They are in `notes` too.
+    /// table does not say it; otherwise one entry for each row of `groups`. `notes` has each of them once.
     pub row_notes: Vec<Vec<String>>,
     /// The keys of the columns that the template asks for and the report does not have.
     pub absent: Vec<String>,
@@ -399,7 +399,7 @@ fn stage_results(of_stage: &Object, kept: &[usize], notes: &mut Notes) -> Result
 }
 
 /// The look of a form, if `payload` has one: `{"band": text, "widths": [percent]}`.
-fn form(payload: &Object, columns: usize) -> Result<Option<Form>, Refusal> {
+pub fn form(payload: &Object, columns: usize) -> Result<Option<Form>, Refusal> {
     let Some(of) = payload.get("form_look") else { return Ok(None) };
     let of = object(of)?;
     let band = optional_text(of, "band").map(|band| Shown { strong: true, look: Look::Label, ..Shown::name(band) });
@@ -422,8 +422,12 @@ fn texts(of: &[CValue]) -> Result<Vec<String>, Refusal> {
     of.iter().map(text).collect()
 }
 
-/// The notes of each row of a table that signs its texts itself; empty if it has none.
+/// The notes of each row of a table that signs its texts itself, such as `[a] uncertainty not evaluated`; empty
+/// if it has none. A note belongs to rows, so that no reader of the table can lose it.
 pub fn row_notes(payload: &Object) -> Result<Vec<Vec<String>>, Refusal> {
+    if payload.contains_key("notes") {
+        return Err("notes that do not say to which rows they belong");
+    }
     if !payload.contains_key("row_notes") {
         return Ok(vec![]);
     }
@@ -432,7 +436,29 @@ pub fn row_notes(payload: &Object) -> Result<Vec<Vec<String>>, Refusal> {
         return Err("notes for another number of rows");
     }
     let of_row = |v: &CValue| if let CValue::Arr(v) = v { texts(v) } else { Err("the notes of a row are no list") };
-    of_rows.iter().map(of_row).collect()
+    let of_rows = of_rows.iter().map(of_row).collect::<Result<Vec<_>, _>>()?;
+    let mut meanings = BTreeMap::new();
+    for note in of_rows.iter().flatten() {
+        let (sign, _) =
+            note.split_once("] ").filter(|(sign, _)| sign.starts_with('[')).ok_or("a note without a sign")?;
+        if *meanings.entry(sign).or_insert(note) != note {
+            return Err("a sign with two meanings");
+        }
+    }
+    Ok(of_rows)
+}
+
+/// Each of these notes once, in the order of their signs.
+fn signed(row_notes: &[Vec<String>]) -> Vec<String> {
+    let mut notes: Vec<&String> = row_notes.iter().flatten().collect();
+    notes.sort_by_key(|note| (note.find(']'), *note));
+    notes.dedup();
+    notes.into_iter().cloned().collect()
+}
+
+/// What a table says when it has no rows.
+pub fn none(payload: &Object) -> Option<&str> {
+    optional_text(payload, "none")
 }
 
 /// A table with a header and as many cells in every row.
@@ -455,13 +481,16 @@ fn plain(payload: &Object) -> Result<Table, Refusal> {
     if form.is_some() {
         titles.iter_mut().for_each(|title| title.look = Look::Label);
     }
-    let mut notes = notes.texts;
-    // The table signs its texts itself.
-    if payload.contains_key("notes") {
-        notes.extend(texts(list(payload, "notes")?)?);
-    }
     let row_notes = row_notes(payload)?;
-    if let (true, Some(words)) = (groups.is_empty(), optional_text(payload, "none")) {
+    let notes = if row_notes.is_empty() {
+        notes.texts
+    } else if notes.texts.is_empty() {
+        signed(&row_notes)
+    } else {
+        // Both count their signs from [a].
+        return Err("a table with signs of its own and values with labels");
+    };
+    if let (true, Some(words)) = (groups.is_empty(), none(payload)) {
         let mut row = vec![Shown::name(""); titles.len()];
         if let Some(first) = row.first_mut() {
             *first = Shown { look: Look::Faint, ..Shown::name(words) };

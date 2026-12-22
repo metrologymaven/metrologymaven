@@ -1307,7 +1307,7 @@ fn a_row_higher_than_a_page_starts_at_once() {
 /// A form: a bar with its heading, a box around every cell, and cells that look as they say.
 fn form(look: &str, rows: &str) -> String {
     let payload = format!(
-        r#"{{"schema":"resolved_table@1","header":["","Value"],"rows":{rows},"form_look":{look},"notes":["[a] a note"],"none":"nothing"}}"#
+        r#"{{"schema":"resolved_table@1","header":["","Value"],"rows":{rows},"form_look":{look},"none":"nothing"}}"#
     );
     block("f", "table", &payload)
 }
@@ -1318,7 +1318,7 @@ fn a_form_has_boxes_and_marks() {
     const ROWS: &str = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
         [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]"#;
     let layout = lay(&report(&[&[form(LOOK, ROWS)]]));
-    assert_eq!(shown(&layout.pages[0]), ["Part", "Value", "Name", "not given", "Size", "8.031 mm", "[a] a note"]);
+    assert_eq!(shown(&layout.pages[0]), ["Part", "Value", "Name", "not given", "Size", "8.031 mm"]);
     let fonts = FontSet::bundled().unwrap();
     let strong = fonts.default_style(DefaultStyle::Strong).unwrap().clone();
     let mut tone = Tone::Black;
@@ -1345,7 +1345,7 @@ fn a_form_has_boxes_and_marks() {
     assert_eq!(of("Name"), (Tone::Black, false));
 
     let empty = lay(&report(&[&[form(LOOK, "[]")]]));
-    assert_eq!(shown(&empty.pages[0]), ["Part", "Value", "nothing", "[a] a note"]);
+    assert_eq!(shown(&empty.pages[0]), ["Part", "Value", "nothing"]);
     // The widths are a wish: a value that does not fit gets the room that it needs.
     let long = format!(r#"[[{{"kind":"source_value","text":"{}"}},{{"kind":"text","text":"x"}}]]"#, "8".repeat(60));
     assert!(shown(&lay(&report(&[&[form(LOOK, &long)]])).pages[0]).contains(&"8".repeat(60)));
@@ -1364,11 +1364,83 @@ fn a_form_has_boxes_and_marks() {
 #[test]
 fn the_heading_of_a_form_stays_with_its_first_row() {
     let row = r#"[[{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"x"}]]"#;
-    for lines in 1..60 {
+    let heading = block("h", "text", r#"{"schema":"resolved_text@1","key":"a.heading","text":"Heading"}"#);
+    let of = |lines: usize, band: &str| {
         let above = words("w", &vec!["w"; lines].join("\\n"));
-        let layout = lay(&report(&[&[above, form(r#"{"band":"Part"}"#, row)]]));
-        let with = |text: &str| layout.pages.iter().position(|p| shown(p).iter().any(|t| t == text)).unwrap();
-        assert_eq!(with("Part"), with("Name"), "{lines}");
+        let look = format!(r#"{{"band":"{band}"}}"#);
+        laid(&report(&[&[above, heading.clone(), form(&look, row)]]), &Setup::default())
+    };
+    // The bar has one line, two or a part number without a break.
+    for band in ["Part", "Part\\nof two lines", &format!("Part\\n{}", "8".repeat(200))] {
+        for lines in 1..60 {
+            let layout = of(lines, band).unwrap();
+            let with = |text: &str| layout.pages.iter().position(|p| shown(p).iter().any(|t| t == text)).unwrap();
+            assert_eq!((with("Heading"), with("Part")), (with("Name"), with("Name")), "{lines} {band}");
+        }
+    }
+    let e = of(1, &vec!["Part"; 100].join("\\n")).unwrap_err();
+    assert_eq!(e.to_string(), "report.unsupported_block{f}: a heading of a form that leaves no room for a row");
+}
+
+/// The label, value, label and value of a form stay beside each other, whatever is in them.
+#[test]
+fn a_form_is_never_split_into_groups() {
+    let cell = |kind: &str, text: &str| format!(r#"{{"kind":"{kind}","text":"{text}"}}"#);
+    let of = |kind: &str, first: &str, second: &str| {
+        let row = [cell("text", "Part number"), cell(kind, first), cell("text", "Serial number"), cell(kind, second)];
+        let payload = format!(
+            r#"{{"schema":"resolved_table@1","header":["","","",""],"rows":[[{}]],"form_look":{{"band":"Part","widths":["24","26","24","26"]}}}}"#,
+            row.join(",")
+        );
+        laid(&report(&[&[block("f", "table", &payload)]]), &Setup::default())
+    };
+    // Where each text starts, and how far down.
+    let lines = |layout: &Layout| -> Vec<(String, i64, i64)> {
+        let items = layout.pages[0].boxes.iter().flat_map(|b| &b.items);
+        let line = |item: &Item| match item {
+            Item::Line { x, y, runs } => Some((runs.iter().map(|r| r.text.as_str()).collect(), *x, *y)),
+            _ => None,
+        };
+        items.filter_map(line).collect()
+    };
+    let long = "8".repeat(200);
+    // A text without a break is broken in its cell; a value is not, and the labels make room for it.
+    for (kind, value, whole) in [("text", long.as_str(), false), ("source_value", &long[..60], true)] {
+        let layout = of(kind, value, "SN").unwrap();
+        let lines = lines(&layout);
+        let at = |text: &str| lines.iter().find(|(t, ..)| t.starts_with(text)).map(|(_, x, y)| (*x, *y)).unwrap();
+        let (part, serial, own) = (at("Part "), at("Serial"), at("SN"));
+        assert!(part.0 < serial.0 && serial.0 < own.0 && part.1 == serial.1 && serial.1 == own.1, "{lines:?}");
+        let digits: Vec<_> = lines.iter().filter(|(t, ..)| t.starts_with('8')).collect();
+        assert!(digits.iter().all(|(_, x, _)| part.0 < *x && *x < serial.0));
+        assert_eq!(digits.iter().map(|(t, ..)| t.len()).sum::<usize>(), value.len());
+        assert_eq!(digits.len() == 1, whole);
+    }
+    let refused = of("source_value", &long[..60], &long[..60]).unwrap_err();
+    assert_eq!(refused.to_string(), "report.unsupported_block{f}: a form with values too wide for the page");
+}
+
+/// A note of a table with its own signs is below it once, and no sign can have two meanings.
+#[test]
+fn a_table_with_signs_of_its_own() {
+    let labelled = format!(r#"{{"kind":"value","value":{}}}"#, value("8.031", "mm", &[], &["claimed"]));
+    let of = |cell: &str, notes: &str| {
+        let rows = format!(r#"[{cell}],[{{"kind":"text","text":"2 mm [a]"}}]"#);
+        let payload = format!(r#"{{"schema":"resolved_table@1","header":["T"],"rows":[{rows}],{notes}}}"#);
+        laid(&report(&[&[block("t", "table", &payload)]]), &Setup::default())
+    };
+    let plain = r#"{"kind":"text","text":"1 mm [b]"}"#;
+    let both = r#""row_notes":[["[b] rounded","[a] claimed"],["[a] claimed"]]"#;
+    let layout = of(plain, both).unwrap();
+    assert_eq!(shown(&layout.pages[0]), ["T", "1 mm [b]", "2 mm [a]", "[a] claimed", "[b] rounded"]);
+    for (cell, notes, why) in [
+        (labelled.as_str(), both, "a table with signs of its own and values with labels"),
+        (plain, r#""row_notes":[["[a] claimed"],["[a] rounded"]]"#, "a sign with two meanings"),
+        (plain, r#""row_notes":[["claimed"],[]]"#, "a note without a sign"),
+        (plain, r#""notes":["[a] claimed"]"#, "notes that do not say to which rows they belong"),
+    ] {
+        let e = of(cell, notes).unwrap_err();
+        assert_eq!(e.to_string(), format!("report.unsupported_block{{t}}: {why}"));
     }
 }
 

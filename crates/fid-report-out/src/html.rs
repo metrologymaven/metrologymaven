@@ -32,7 +32,7 @@ thead th{background:#eee}tbody{border-top:2px solid #555}.w{white-space:nowrap}\
 
 /// The style of forms, only in a file that has one.
 const FORM_STYLE: &str = "\
-table.f{width:100%;margin:.6em 0}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
+table.f{width:100%;margin:.6em 0;overflow-wrap:anywhere}.f th,.f td{border-color:#555}.f caption{font-weight:bold;text-align:left;\
 border:1px solid #555;border-bottom:0;padding:.25em .6em}.l,.f caption,.f thead th{background:#e6e6e6;font-weight:bold}\
 .g{color:#595959;font-weight:normal}.m{background:#e6e6e6;font-weight:bold;outline:2px solid #111;outline-offset:-2px}\
 .f td.n{margin:0}";
@@ -117,7 +117,7 @@ fn has_row_notes(table: &Table) -> bool {
 /// The titles and the rows of a table, its end and its notes.
 ///
 /// Who copies a row out of the file must not lose what its signs stand for. So the notes that a table has for
-/// each row stand in the row, in a last column, and only the other ones below the table.
+/// each row stand in the row, in a last column, and not below the table.
 fn rows(out: &mut String, table: &Table) {
     let in_rows = has_row_notes(table);
     let mut of_rows = table.row_notes.iter();
@@ -157,8 +157,9 @@ fn rows(out: &mut String, table: &Table) {
         out.push_str("</tbody>\n");
     }
     out.push_str("</table>\n");
-    let shown = |note: &&String| !table.row_notes.iter().flatten().any(|of_row| of_row == *note);
-    notes(out, &table.notes.iter().filter(shown).cloned().collect::<Vec<_>>());
+    if !in_rows {
+        notes(out, &table.notes);
+    }
 }
 
 /// The HTML of `report`, and what it does not show as it is.

@@ -600,7 +600,10 @@ impl Flow {
                     let columns = columns.first().map_or(&[][..], Vec::as_slice);
                     height += row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 2 * RULE;
                     if let Some(form) = &table.form {
-                        height += if form.band.is_some() { ROW + 2 * RULE } else { RULE };
+                        height += RULE;
+                        if let Some(band) = &form.band {
+                            height += RULE + row_height(&band_lines(band, columns, shaper)?.1);
+                        }
                     }
                     let least = height + ROW;
                     for row in table.groups.first().into_iter().flatten() {
@@ -667,9 +670,12 @@ impl Flow {
         table: &Table,
         shaper: &mut Shaper,
     ) -> Result<(), LayoutError> {
-        let whole = Column { number: 0, width: columns.iter().map(|c| c.width).sum() };
-        let lines = cells(std::slice::from_ref(band), &[whole], &TITLE, shaper)?;
-        let mut needed = row_height(&lines) + row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 3 * RULE;
+        let (whole, lines) = band_lines(band, columns, shaper)?;
+        // A line above the bar, one below it and one below each of the titles and the row.
+        let mut needed = row_height(&lines) + row_height(&cells(&table.titles, columns, &TITLE, shaper)?) + 4 * RULE;
+        if self.body.height - self.foot_height() < needed + ROW {
+            return Err(shaper.refused("a heading of a form that leaves no room for a row"));
+        }
         if let Some(row) = table.groups.first().and_then(|group| group.first()) {
             needed += row_height(&cells(row, columns, &CELL, shaper)?);
         }
@@ -878,20 +884,6 @@ struct Widths {
 /// The columns of a table. If they do not fit next to each other, groups of them come below each other, each
 /// with the repeated columns in front.
 fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>>, LayoutError> {
-    if let Some(widths) = table.form.as_ref().and_then(|form| form.widths.as_ref()) {
-        let width = |(number, percent): (usize, &u8)| Column { number, width: room * i64::from(*percent) / 100 };
-        let columns: Vec<Column> = widths.iter().enumerate().map(width).collect();
-        let mut fits = true;
-        for row in std::iter::once(&table.titles).chain(table.groups.iter().flatten()) {
-            for (column, shown) in columns.iter().zip(row) {
-                let part = shaper.needs(&shown.text, if shown.strong { &TITLE } else { &CELL })?.part;
-                fits &= if shown.whole { part } else { part.min(NARROW) } + 2 * PAD.0 <= column.width;
-            }
-        }
-        if fits {
-            return Ok(vec![columns]);
-        }
-    }
     let mut columns = Vec::new();
     for (number, title) in table.titles.iter().enumerate() {
         let mut widths = Widths { number, least: 0, good: 0, most: 0 };
@@ -907,6 +899,15 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
         }
         columns.push(widths);
     }
+    if let Some(form) = &table.form {
+        for (column, percent) in columns.iter_mut().zip(form.widths.iter().flatten()) {
+            column.good = column.least.max(room * i64::from(*percent) / 100);
+            column.most = column.good;
+        }
+        // Never in groups: a label has to stay beside its value. A long text is broken in its cell.
+        let columns = fit(&columns, room).ok_or_else(|| shaper.refused("a form with values too wide for the page"))?;
+        return Ok(vec![columns]);
+    }
     let (repeated, others) = columns.split_at(table.repeated.min(columns.len()));
     let mut others = others.iter().copied().peekable();
     let mut groups = Vec::new();
@@ -921,6 +922,12 @@ fn plan(table: &Table, room: i64, shaper: &mut Shaper) -> Result<Vec<Vec<Column>
         groups.push(fit(&group, room).ok_or_else(|| shaper.refused("columns that are too wide for the page"))?);
     }
     Ok(groups)
+}
+
+/// The heading of a form over all `columns`, as lines.
+fn band_lines(band: &Shown, columns: &[Column], shaper: &mut Shaper) -> Result<(Column, Row), LayoutError> {
+    let whole = Column { number: 0, width: columns.iter().map(|c| c.width).sum() };
+    Ok((whole, cells(std::slice::from_ref(band), &[whole], &TITLE, shaper)?))
 }
 
 /// These columns next to each other: wider than is good where there is room, and narrower if they do not fit.

@@ -416,11 +416,29 @@ fn a_text_cannot_turn_the_numbers_around() {
 fn the_notes_of_a_row_are_in_its_row() {
     let of = |row_notes: &str| {
         let rows = format!("[{}],[{}]", words("1 mm [b]"), words("2 mm"));
-        let payload = r#"{"header":["Value [a]"],"rows":[ROWS],"notes":["[a] claimed","[b] rounded"],
-            "row_notes":NOTES,"schema":"resolved_table@1"}"#;
+        let payload = r#"{"header":["Value [a]"],"rows":[ROWS],"row_notes":NOTES,"schema":"resolved_table@1"}"#;
         convert(&payload.replace("ROWS", &rows).replace("NOTES", row_notes)).map(|t| shown(&t))
     };
     let both = of(r#"[["[a] claimed","[b] rounded"],["[a] claimed"]]"#).unwrap();
     assert_eq!(both, ["Value [a] | Notes", "1 mm [b] | [a] claimed; [b] rounded", "2 mm | [a] claimed"]);
     assert!(of(r#"[["[a] claimed"]]"#).is_err(), "notes for another number of rows");
+    assert!(of(r#"[["[a] claimed"],["[a] rounded"]]"#).is_err(), "a sign with two meanings");
+    assert!(of(r#"[["claimed"],[]]"#).is_err(), "a note without a sign");
+    assert!(of(r#"[["[a] claimed"],[]],"notes":["[b] rounded"]"#).is_err(), "a note of no row");
+}
+
+/// A row that is taken out of a file says which part of a form it is from, and a form without rows says so.
+#[test]
+fn a_form_keeps_its_heading_and_its_word_for_no_rows() {
+    let of = |look: &str, rows: &str| {
+        let payload =
+            r#"{"header":["","Value"],"rows":ROWS,"form_look":LOOK,"none":"none","schema":"resolved_table@1"}"#;
+        shown(&convert(&payload.replace("ROWS", rows).replace("LOOK", look)).unwrap())
+    };
+    let number = "8".repeat(200);
+    let rows = format!("[[{},{}]]", words("Part number"), words(&number));
+    let band = r#"{"band":"Part Identity"}"#;
+    assert_eq!(of(band, &rows), ["Table |  | Value".to_owned(), format!("Part Identity | Part number | {number}")]);
+    assert_eq!(of(band, "[]"), ["Table |  | Value", "Part Identity | none | "]);
+    assert_eq!(of("{}", "[]"), [" | Value", "none | "]);
 }

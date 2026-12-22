@@ -99,7 +99,7 @@ fn the_file_and_the_event_have_the_receipt_of_the_dry_run() {
 fn a_form_has_its_looks() {
     let ResolvedReport { provenance, mut pages, warnings, .. } = bracket();
     let block = pages[0].blocks.iter_mut().find(|b| b.kind.as_str() == "table").unwrap();
-    let payload = r#"{"schema":"resolved_table@1","header":["",""],"notes":["[a] a note","[b] another"],"row_notes":[[],["[a] a note"]],
+    let payload = r#"{"schema":"resolved_table@1","header":["",""],"row_notes":[[],["[a] a note"]],
         "form_look":{"band":"Part <1>","widths":["40","60"]},"rows":[
         [{"kind":"text","text":"Name","look":"label"},{"kind":"text","text":"not given","look":"faint"}],
         [{"kind":"text","text":"Size","look":"label"},{"kind":"text","text":"8.031 mm","look":"marked"}]]}"#;
@@ -110,7 +110,8 @@ fn a_form_has_its_looks() {
         "<th scope=\"row\" class=\"t l\">Name</th><td class=\"t g\">not given</td>",
         // A row that is copied out of the file keeps what its signs stand for.
         "<td class=\"t s m\">8.031 mm</td><td class=\"t n\">[a] a note</td></tr>",
-        "<p class=\"n\">[b] another</p>",
+        // A part number without a break widens neither the table nor the paper.
+        "overflow-wrap:anywhere",
     ] {
         assert!(page.contains(shown), "{shown}");
     }

@@ -46,8 +46,10 @@ The format-neutral step shared by the CSV and workbook writers: it turns each re
 - **REQ-RPT.OUTPUT.SHEET.CELL-008** An angle in degrees, minutes and seconds (unit `dms`) shall become a text cell with the display string and the unit, because it is no decimal number.
 - **REQ-RPT.OUTPUT.SHEET.CELL-009** If a stage's cell has a status beside a result, a cell names another stage than its column, or a value has a unit that the formatter does not know, then the conversion shall fail with error `report.unsupported_block`.
 - **REQ-RPT.OUTPUT.SHEET.CELL-010** When the formatter found a value outside its limits, the notes of the row shall say on which side.
-- **REQ-RPT.OUTPUT.SHEET.CELL-011** When a report has a table with rows, the conversion shall leave out its tables without rows.
+- **REQ-RPT.OUTPUT.SHEET.CELL-011** When a report has a table with rows, the conversion shall leave out its tables without rows, except one that has a word for that, such as `none`: this word shall be its only row.
 - **REQ-RPT.OUTPUT.SHEET.CELL-012** If a text has a character that changes the direction of text, then the cell model shall put U+FFFD in its place, as the HTML export does (D-102); the original stays in the cell's untrusted source field.
+- **REQ-RPT.OUTPUT.SHEET.CELL-013** When a table has the look of a form with a heading, every row shall have this heading in a first column `Table`.
+- **REQ-RPT.OUTPUT.SHEET.CELL-014** When a table signs its texts itself, the notes of a row shall be in the notes column of this row, and a table in which one sign could have two meanings shall be refused.
 
 ## Acceptance criteria
 
