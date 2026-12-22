@@ -34,7 +34,7 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 ## Requirements
 
 - **REQ-VIZ.CAPTURE.ANIM-001** A turntable shall be specified by axis (f64 point and direction), total angle, frame count and resolution, and the camera for frame i shall be the start camera rotated by i × angle ÷ (frame count) about the axis, computed in f64.
-- **REQ-VIZ.CAPTURE.ANIM-002** A camera path shall be specified by an ordered list of NamedViews and frames per segment, with camera positions interpolated linearly and orientations by spherical linear interpolation in f64.
+- **REQ-VIZ.CAPTURE.ANIM-002** A camera path shall be specified by an ordered list of NamedViews and frames per segment, with the point looked at and its distance from the camera interpolated linearly and orientations by spherical linear interpolation in f64, so that the camera moves on an arc around what it looks at.
 - **REQ-VIZ.CAPTURE.ANIM-003** When an animation is rendered twice from the same inputs on the same adapter, the frame digests shall be identical; across adapters they shall match within the golden-image tolerance.
 - **REQ-VIZ.CAPTURE.ANIM-004** The command shall store frames as a content-addressed sequence with a manifest listing every frame digest and the camera of each frame, and shall journal the manifest digest.
 - **REQ-VIZ.CAPTURE.ANIM-005** If the frame count exceeds 3 600 or the total pixel count exceeds 8 × 10⁹, then the command shall fail with `AnimationTooLarge` and journal nothing.
@@ -67,7 +67,8 @@ Scripted camera animations rendered headlessly: turntables around an axis and vi
 ## Open questions
 
 - The command and its tests exist in `fid-capture` and `fid-compose`. The tests that draw (AC-1, AC-2) need a Vulkan adapter and are ignored by default; no workflow runs them yet, so the leaf is not marked built.
-- Easing curves for flights are deliberately left out (linear only) to keep the path definition simple and deterministic.
+- Until 2026-12-22 REQ-002 had the camera positions move in a straight line. Half-way between two views at a right angle the camera was then at 0.71 of the distance, and a part that fits both views did not fit the picture between them.
+- Easing curves for flights are deliberately left out (constant rate only) to keep the path definition simple and deterministic.
 
 ## Children
 
