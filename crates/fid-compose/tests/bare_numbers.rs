@@ -344,7 +344,15 @@ fn a_length_in_typed_json_has_its_unit() {
         let def = format!(r#"{{"placement":{{"axis":[0,0,1],"origin":[0,0,{at}]}},"type":"plane"}}"#);
         sent(&["geo", "invert-point", "--def", &def, "--points", "[0,0,0]"])
     };
-    assert!(plane("1").unwrap_err().contains("in a file for --params"));
+    let why = plane("1").unwrap_err();
+    assert!(why.contains("fid geo invert-point --params - < value.json"), "{why}");
+    // What it proposes works.
+    let document = r#"{"def":{"placement":{"axis":[0,0,1],"origin":[0,0,1]},"type":"plane"}}"#;
+    let argv = ["geo", "invert-point", "--points", "[0,0,0]", "--params", "-"].map(String::from);
+    let mut stdin = document.as_bytes();
+    let mut args = Args { stdin: &mut stdin, handles: &mut NoFiles };
+    let sent_too = prepare(&tree, PrincipalKind::Human, &argv, &mut args, &PreSend);
+    assert!(matches!(sent_too, Prepared::Send { .. }), "{sent_too:?}");
     assert!(plane("0").is_ok(), "{:?}", plane("0"));
     // The plane that cuts the picture.
     let clip = |at: &str| {

@@ -127,7 +127,7 @@ fn a_person_reads_millimetres_and_degrees() {
     let relate = ["construct", "relate-elements", "--variant", "plane_plane_angle", "--name", "corner"];
     let turned = pc.read(&[&relate[..], &["--inputs", &floor, "--inputs", &wall]].concat());
     assert!(turned.contains(r#""angle":"90 deg""#), "{turned}");
-    let near = ["geo", "query-knn", "--element", &id, "--k", "1", "--points", "[0.05, 0.003, 0]"];
+    let near = ["geo", "query-knn", "--element", &id, "--k", "1", "--points", "[\"50mm\", \"3mm\", 0]"];
     assert!(pc.read(&near).contains(r#""distance":"3 mm""#), "{}", pc.read(&near));
     let about = pc.read(&["geo", "describe-element", "--element", &id]);
     assert!(about.contains(r#""max":"[50, 50, 0.01] mm""#), "{about}");
