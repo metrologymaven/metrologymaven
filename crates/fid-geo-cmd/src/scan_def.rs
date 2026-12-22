@@ -26,6 +26,18 @@ pub fn schema(fields: &[(&str, &str)]) -> CValue {
                 ("type", text("string")),
                 ("pattern", text("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")),
             ]),
+            "alignment|active" | "alignment|none" => obj([
+                ("type", text("string")),
+                ("pattern", text("^(none|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$")),
+                (
+                    "description",
+                    text(if kind == "alignment|active" {
+                        "Default: the active alignment of the project. none leaves the points where they were measured."
+                    } else {
+                        "Applied to the actual only. Default: none, both are taken in the frame they were measured in."
+                    }),
+                ),
+            ]),
             "integer" => obj([("type", text(kind)), ("minimum", CValue::Num(0.))]),
             "number" => quantity(name),
             "numbers" | "ids" => obj([

@@ -6,7 +6,7 @@
 //! made of them, never change under one ID, so their digest is only checked.
 
 use super::{text, V};
-use crate::{interop::imports::mesh_blob, sources::ProjectParts, TreeSnapshot};
+use crate::{sources::ProjectParts, TreeSnapshot};
 use fid_align::{
     library::{Selector, ELEMENT_PARAMS},
     rps_run::{CadSource, Cloud, Feature, Sources, Surface},
@@ -57,26 +57,6 @@ fn unknown(key: &str) -> BusError {
     BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&format!("element_not_found: {key}")))
 }
 
-/// A mesh occurrence of a 3MF file in world coordinates: the build transform and those of its
-/// components, outermost first, applied to its vertices.
-fn occurrence(bytes: &[u8]) -> Result<Mesh, BusError> {
-    let bad = |_| broken("the project holds a mesh that does not decode");
-    let mut budget =
-        fid_io_reg::Budget::new(fid_io_reg::Principal::Script, &Default::default()).map_err(|_| broken("budget"))?;
-    let item = fid_io_mesh::tmf::decode_item(bytes, &mut budget).map_err(|_| broken("mesh payload"))?;
-    let world = FrameRef::from_bytes(FrameId::WORLD.to_bytes());
-    let mesh = &item.geometry.mesh;
-    let placed = |mut p: [f64; 3]| {
-        for m in item.frames.iter().rev() {
-            p = std::array::from_fn(|k| (p[0] * m[k] + p[1] * m[3 + k]) + (p[2] * m[6 + k] + m[9 + k]));
-        }
-        p
-    };
-    let points: Vec<_> = (0..mesh.vertices().len()).filter_map(|i| mesh.vertices().point(i)).map(placed).collect();
-    let triangles: Vec<_> = mesh.triangles().collect();
-    Mesh::from_points(world, &points, &triangles).map_err(bad)
-}
-
 /// How far the points of a fit reach from the place of the feature.
 fn extent(feature: &FittedFeature, points: &PointSet) -> Option<f64> {
     let (FittedFeature::Plane { p, .. }
@@ -117,7 +97,7 @@ fn value(view: &dyn StateView, digest: &Digest) -> Result<Option<Loaded>, BusErr
             Some(Loaded::Feature(feature, extent))
         }
         "ImportedValue" if matches!(entity.body, V::Str(_)) => {
-            Some(Loaded::Mesh(occurrence(&mesh_blob(entity.body)?)?))
+            Some(Loaded::Mesh(crate::scan_mesh::decode(entity.body)?))
         }
         _ => None,
     })

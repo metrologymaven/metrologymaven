@@ -22,6 +22,7 @@ use fid_bus::{
     handler::{EntityId, Handler, HandlerCtx, HandlerError, HandlerSet, StateView, ValidParams},
 };
 use fid_canon::{parse, to_canonical_bytes, Digest};
+use fid_geo_frame::{Rigid, Transform};
 use fid_project::{uuid_v7, ObservationSource, SystemSource, Uuid};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -130,8 +131,10 @@ impl Command {
             return Ok((Vec::new(), ws.read(command, params).map_err(refused)?));
         }
         let mut sources = self.inputs.measurements.clone();
+        sources.cancel = ctx.cancel().flag();
         let params = self.elements.resolve(view, ctx, params, &mut sources)?;
         if command == fid_align::COMPARE_ALIGNMENTS {
+            self.outdated(view, &mut ws)?;
             return Ok((Vec::new(), ws.compare(&params, &sources).map_err(refused)?));
         }
         let draw = || -> Result<Uuid, BusError> {
@@ -189,6 +192,79 @@ impl Command {
     }
 }
 
+/// The alignments and frames of the project, read for the commands that evaluate points.
+pub(crate) struct Poses(Command);
+
+/// Where an alignment or a frame puts the points it is given, in the root frame.
+pub(crate) struct Placed {
+    pub id: Uuid,
+    pub pose: Rigid,
+    /// The stamp of the alignment (ALN.MODEL.ACTIVE); a frame has none.
+    stamp: Option<fid_align::AlignmentStamp>,
+    /// A frame that hangs on a rough alignment.
+    coarse: bool,
+}
+
+impl Placed {
+    /// What a result says about it; `chosen` tells how it came to apply.
+    pub(crate) fn record(&self, chosen: &str) -> V {
+        let mut out = match self.stamp.map(|s| s.to_value()) {
+            Some(V::Obj(o)) => o,
+            _ => {
+                let warnings = if self.coarse { vec![V::Str(runs::COARSE_WARNING.into())] } else { Vec::new() };
+                let id = V::Str(self.id.to_string());
+                BTreeMap::from([("frame".to_string(), id), ("warnings".into(), V::Arr(warnings))])
+            }
+        };
+        out.insert("chosen".into(), V::Str(chosen.into()));
+        V::Obj(out)
+    }
+}
+
+impl Poses {
+    pub(crate) fn of(parts: &ProjectParts) -> Self {
+        Self(Command { id: String::new(), inputs: Arc::clone(&parts.free.inspection), elements: Elements::of(parts) })
+    }
+
+    /// The alignment or the frame `id` at the head of `view`, or without one the active alignment. `None`
+    /// when there is no such thing. An alignment that is outdated, ambiguous or did not converge is
+    /// refused: the distances in it would look like good ones.
+    pub(crate) fn placed(
+        &self,
+        view: &dyn StateView,
+        ctx: &HandlerCtx,
+        id: Option<Uuid>,
+    ) -> Result<Option<Placed>, HandlerError> {
+        let mut ws = self.0.fold(view, ctx)?;
+        let Some(id) = id.or(ws.active()) else { return Ok(None) };
+        self.0.outdated(view, &mut ws)?;
+        let no = |why: &str| BusError::Precondition(PreconditionReason::False, Detail::new(why));
+        let usable = |ws: &Workspace, id: Uuid| match ws.model.get(&id).map(fid_align::Alignment::status) {
+            None | Some(fid_align::AlignmentStatus::Ok) => Ok(()),
+            Some(status) => Err(no(&format!("alignment_not_usable: {id} is {}", status.as_str()))),
+        };
+        let mut coarse = false;
+        let (placed, stamp) = if ws.model.get(&id).is_some() {
+            usable(&ws, id)?;
+            let stamp = ws.stamp(id).map_err(|e| refusal(&e))?;
+            (fid_align::compose_to_root(&ws.model, id).map_err(|e| no(e.code()))?, Some(stamp))
+        } else if let Some(named) = ws.frame(id) {
+            for above in ws.alignments_of_frame(id) {
+                usable(&ws, above)?;
+                coarse |= ws.is_coarse(above);
+            }
+            let tree = ws.tree().map_err(|e| refusal(&e))?;
+            (tree.resolve(named.frame.id, tree.world()).map_err(|_| no("the frame does not resolve"))?, None)
+        } else {
+            return Ok(None);
+        };
+        match placed {
+            Transform::Rigid(pose) => Ok(Some(Placed { id, pose, stamp, coarse })),
+            Transform::Similarity(_) => Err(no("alignment_not_rigid: a scaled alignment changes the distances").into()),
+        }
+    }
+}
+
 impl Handler for Command {
     fn run(&self, view: &dyn StateView, params: &ValidParams, ctx: &HandlerCtx) -> Result<Vec<Event>, HandlerError> {
         self.run_with_result(view, params, ctx).map(|(events, _)| events)
@@ -202,7 +278,11 @@ impl Handler for Command {
         if ctx.cancel().is_cancelled() {
             return Err(HandlerError::Cancelled);
         }
-        let (events, result) = self.execute(view, params.value(), ctx)?;
+        let done = self.execute(view, params.value(), ctx);
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let (events, result) = done?;
         Ok((events, Some(wire(&result)?)))
     }
 }

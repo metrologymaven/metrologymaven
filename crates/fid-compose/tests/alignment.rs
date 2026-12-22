@@ -203,10 +203,13 @@ fn scan(n: usize) -> Vec<P3> {
 
 /// A project with the wedge imported from a 3MF file, as the element `3mf-1-0`.
 fn project(name: &str) -> PathBuf {
+    project_of(name, "wedge.3mf")
+}
+fn project_of(name: &str, file: &str) -> PathBuf {
     let base = temp_dir(name);
     new_project(&base);
     std::fs::create_dir(base.join("in")).unwrap();
-    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp/wedge.3mf");
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/aln/bfit/icp").join(file);
     std::fs::copy(file, base.join("in/wedge.3mf")).unwrap();
     done(&base, "import.mesh_3mf@1", &[("source", s("root:src/wedge.3mf"))]);
     base
@@ -715,7 +718,7 @@ fn point_pairs_with_a_scale_from_the_command_line() {
             String::from_utf8(fid_canon::to_canonical_bytes(&pair).unwrap()).unwrap()
         })
         .collect();
-    let mut argv = vec!["align", "run-point-pairs", "--scale", "true"];
+    let mut argv = vec!["align", "run-point-pairs", "--scale"];
     argv.extend(pairs.iter().flat_map(|p| ["--pairs", p.as_str()]));
     let made = ran(&base, &argv);
     assert!((num(at(&made, &["scale"])) / 0.999988 - 1.0).abs() <= 1e-14);
@@ -727,4 +730,93 @@ fn point_pairs_with_a_scale_from_the_command_line() {
     assert_eq!(journal_headers(&base.join("p")).len(), before);
     close();
     std::fs::remove_dir_all(base).unwrap();
+}
+
+/// ALN.MODEL.ACTIVE on the job it is for: align, set active, compare. The scan lies 20 um outside of every
+/// face, so that is every distance once it is aligned, whatever way the part is given in.
+#[test]
+fn a_comparison_is_made_in_the_active_alignment() {
+    for file in ["wedge.3mf", "wedge-mirrored.3mf"] {
+        let base = project_of("align-compare", file);
+        let moved = Pose::new([1.0, 2.0, -0.5], 0.4, [0.31, -0.12, 0.44]);
+        let (per_face, mut points) = (scan(4).len() / FACES.len(), scan(4));
+        for (n, p) in points.iter_mut().enumerate() {
+            let [a, b, c] = FACES[n / per_face].map(corner);
+            let (u, v): (P3, P3) = (std::array::from_fn(|k| b[k] - a[k]), std::array::from_fn(|k| c[k] - a[k]));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            let size = n.iter().map(|x| x * x).sum::<f64>().sqrt();
+            *p = moved.apply(std::array::from_fn(|k| p[k] + 20e-6 * n[k] / size));
+        }
+        let scan = given(&base, "scan", &points);
+        let pair = |i: usize| obj(&[("measured", point(moved.apply(corner(i)))), ("reference", point(corner(i)))]);
+        let pairs = V::Arr([0, 1, 2, 6].map(pair).to_vec());
+        let made = done(&base, "align.run_pick_pairs@1", &[("pairs", pairs)]);
+        let id = text_at(&made, &["alignment"]).unwrap();
+        let fit =
+            [("measured", s("scan")), ("reference", s(REFERENCE)), ("parent", s(&id)), ("metric", s("point_to_plane"))];
+        let near = done(&base, "align.run_bestfit@1", &fit);
+        let near = done(&base, "align.get_alignment@1", &[("id", s(&text_at(&near, &["alignment"]).unwrap()))]);
+        let inputs = arr(at(&near, &["inputs"])).iter().map(|i| text_at(i, &["id"]).unwrap());
+        let part = inputs.into_iter().find(|i| *i != scan).unwrap();
+
+        let compare = ["compare", "surface-cad", "--actual", &scan, "--nominal", &part, "--method", "shortest"];
+        let compare = [&compare[..], &["--max-distance", "5 mm", "--max-angle", "180 deg"]].concat();
+        // How many distances are 20 um, to a nanometre.
+        let hits = |result: &V| -> f64 {
+            let field = text_at(&arr(at(result, &["outputs"]))[0], &["element"]).unwrap();
+            let bins = ran(&base, &["compare", "surface-bin", "--field", &field, "--bands", "0.000019999,0.000020001"]);
+            num(at(&arr(at(&bins, &["summary"]))[1], &["count"]))
+        };
+        let says = |argv: &[&str], code: &str| {
+            let before = journal_headers(&base.join("p")).len();
+            let (exit, env) = typed(&base, argv);
+            assert!(exit != ExitCode::Success && format!("{env:?}").contains(code), "{code}: {env:?}");
+            assert_eq!(journal_headers(&base.join("p")).len(), before);
+        };
+        says(&compare, "no_active_alignment");
+        let given = ran(&base, &[&compare[..], &["--alignment", &id]].concat());
+        assert_eq!(hits(&given), points.len() as f64);
+        assert_eq!(text_at(&given, &["report", "alignment", "chosen"]).as_deref(), Some("given"));
+        let raw = ran(&base, &[&compare[..], &["--alignment", "none"]].concat());
+        assert_eq!((hits(&raw), at(&raw, &["report", "alignment", "alignment"])), (0.0, &V::Null));
+
+        ran(&base, &["align", "set-active", "--alignment", &id]);
+        let aligned = ran(&base, &compare);
+        assert_eq!(hits(&aligned), points.len() as f64, "{aligned:?}");
+        let used = at(&aligned, &["report", "alignment"]);
+        assert_eq!(text_at(used, &["alignment"]).as_ref(), Some(&id));
+        assert_eq!(text_at(used, &["chosen"]).as_deref(), Some("active"));
+        assert_eq!(text_at(used, &["digest"]), text_at(&made, &["digest"]));
+
+        // The alignment moves below another one. It is outdated, and an earlier comparison in it does not
+        // make it usable; the earlier result itself stays.
+        let matrix = "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1";
+        let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+        let other = ran(&base, &[&argv[..], &["--direction", "data_to_reference", "--matrix", matrix]].concat());
+        let other = text_at(&other, &["alignment"]).unwrap();
+        ran(&base, &["align", "set-parent", "--alignment", &id, "--parent", &other]);
+        says(&compare, "alignment_not_usable");
+        says(&[&compare[..], &["--alignment", &id]].concat(), "alignment_not_usable");
+        assert_eq!(hits(&aligned), points.len() as f64);
+        // A frame that hangs on it is no way round, neither below it nor taken from it.
+        for how in [["--mode", "nested", "--parent-alignment"], ["--mode", "from_alignment", "--source"]] {
+            let frame = ran(&base, &[&["align", "create-frame", "--name", how[1]][..], &how, &[&id]].concat());
+            let frame = text_at(&frame, &["id"]).unwrap();
+            says(&[&compare[..], &["--alignment", &frame]].concat(), "alignment_not_usable");
+        }
+        // Two scans of one setup are compared where they were measured. The active alignment moves neither.
+        let twice = ["compare", "surface-actual", "--actual", &scan, "--reference", &scan, "--method", "shortest"];
+        let env = typed(&base, &[&twice[..], &["--max-distance", "5 mm"]].concat()).1;
+        assert!(format!("{env:?}").contains("reference_normals"), "a point set has no normals: {env:?}");
+        // Another alignment becomes active: the comparison follows it, 5 mm away from the raw place.
+        ran(&base, &["align", "set-active", "--alignment", &other]);
+        let shifted = ran(&base, &compare);
+        assert_eq!(text_at(&shifted, &["report", "alignment", "alignment"]), Some(other));
+        assert_eq!(hits(&shifted), 0.0);
+        // Deleted, it is not found, though the journal still has comparisons in it.
+        done(&base, "align.delete_alignment@1", &[("alignment", s(&id)), ("mode", s("cascade"))]);
+        says(&[&compare[..], &["--alignment", &id]].concat(), "not_found");
+        close();
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }
