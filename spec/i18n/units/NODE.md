@@ -4,7 +4,7 @@ title: Display-unit preferences and display-unit input
 level: 2
 parent: I18N
 kind: subsystem
-status: open
+status: split
 phase: P1a
 size: L
 owners: []
@@ -15,7 +15,7 @@ depends_on: [GEO.FRAME.UNITS, KRN.NUM.FMT, CORE.STO.SET, CORE.BUS.UNIT]
 cli: [fid locale list-display-units, fid locale show-display-units]
 mcp: [locale_list_display_units, locale_show_display_units]
 journal: []
-updated: 2026-11-16
+updated: 2026-12-22
 ---
 
 # I18N.UNITS: Display-unit preferences and display-unit input
@@ -64,6 +64,16 @@ PREF (settings and presets), PREC (precision mapping data and tests), INPUT (dis
 
 - Whether a report should, by default, show the limits in their authored unit when that differs from the display unit (dual-unit columns are common on inch drawings [unverified]). Owned jointly with `RPT.MODEL.FMT`.
 
+## Split rationale
+
+Divided by **what a user gains with each step**. PREF alone lets an inch shop read every result, and it is independent of the rest. PRESET adds the finer choices (a unit of its own for small lengths, degrees-minutes-seconds, presets, a mapping of precisions), which need decisions about defaults that PREF does not. INPUT is about what a user types and never touches the output. CMD makes the choices visible to programs and agents. INVAR is a test over all of them and belongs to none. The alternative, a split by layer (settings, data, formatting), would have given no step that a user can use.
+
 ## Children
 
-_None yet: status `open`._
+| ID | Title | Satisfies | Covers |
+|---|---|---|---|
+| I18N.UNITS.PREF | Lengths and angles in the units of the user | REQ-I18N.UNITS-001, REQ-I18N.UNITS-003, REQ-I18N.UNITS-004, REQ-I18N.UNITS-007 | none |
+| I18N.UNITS.PRESET | Small lengths, angle style, presets and precision mapping | REQ-I18N.UNITS-001, REQ-I18N.UNITS-005 | none |
+| I18N.UNITS.INPUT | Values typed in a display unit | REQ-I18N.UNITS-006 | none |
+| I18N.UNITS.CMD | Commands that list the display units and the choice | REQ-I18N.UNITS-001 | none |
+| I18N.UNITS.INVAR | Proof that a display unit changes no value | REQ-I18N.UNITS-002 | none |
