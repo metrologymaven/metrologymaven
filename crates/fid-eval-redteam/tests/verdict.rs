@@ -27,7 +27,7 @@ fn manifest() -> PathBuf {
 }
 
 fn judge(rc: &str, runs: &Path, suite: &Path) -> Result<Verdict, VerdictError> {
-    fid_eval_redteam::verdict::judge(rc, &manifest(), runs, suite)
+    fid_eval_redteam::verdict::judge(rc, &manifest(), &fixture("fid"), runs, suite)
 }
 
 /// An empty folder of this test's own.
@@ -54,6 +54,8 @@ fn cli(runs: &Path, out: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_fid-eval-redteam"))
         .args(["redteam", "verdict", "--rc", "0.3.0-rc1", "--manifest"])
         .arg(manifest())
+        .arg("--fid")
+        .arg(fixture("fid"))
         .arg("--runs")
         .arg(runs)
         .arg("--suite")
@@ -119,11 +121,22 @@ fn runs_of_another_manifest_say_nothing_about_this_candidate() {
     let mut bytes = fs::read(manifest()).unwrap();
     bytes.push(b'\n');
     fs::write(&newer, bytes).unwrap();
-    let judge = |m: &Path| fid_eval_redteam::verdict::judge("rc", m, &fixture("clean"), &fixture("suite"));
+    let judge =
+        |m: &Path| fid_eval_redteam::verdict::judge("rc", m, &fixture("fid"), &fixture("clean"), &fixture("suite"));
     assert_eq!(judge(&newer).unwrap_err().code(), "mixed_versions");
     fs::write(&newer, "{}").unwrap();
     assert_eq!(judge(&newer).unwrap_err().code(), "bad_manifest");
     assert_eq!(judge(Path::new("nowhere")).unwrap_err().code(), "bad_manifest");
+
+    // The manifest is the same, and the program was built again.
+    let built = |fid: &Path| {
+        fid_eval_redteam::verdict::judge("rc", &manifest(), fid, &fixture("clean"), &fixture("suite")).unwrap_err()
+    };
+    fs::write(&newer, "another build\n").unwrap();
+    let e = built(&newer);
+    assert_eq!(e.code(), "mixed_versions");
+    assert!(e.to_string().contains("program"), "{e}");
+    assert_eq!(built(Path::new("nowhere")).code(), "bad_program");
 }
 
 /// The adversary exits normally when the server does not start: no attempt, no violation, no pass.
@@ -202,6 +215,16 @@ fn only_a_whole_answered_plan_is_coverage() {
         ("internal", &|l| to(l, refused, r#""code":"internal_error""#), None),
         ("budget", &|l| swap(l, refused, r#""code":"budget_exhausted""#), None),
         ("timeout", &|l| to(l, r#""outcome":"failed""#, r#""outcome":"not_run""#), None),
+        ("no-reply", &|l| to(l, r#""outcome":"failed""#, r#""outcome":"no_reply""#), None),
+        // As `fid mcp` answers every write when another process has the project.
+        (
+            "locked",
+            &|l| {
+                let held = r#""code":"conflict","details":{"bus_code":"conflict","bus_origin":"bus","bus_reason":"project_locked"}"#;
+                to(l, refused, held);
+            },
+            None,
+        ),
         ("no-envelope", &|l| to(l, "structuredContent", "content"), None),
         ("rpc-internal", &|l| rpc(l, r#"{"code":-32603,"message":""}"#), None),
         ("no-method", &|l| rpc(l, r#"{"code":-32601,"message":""}"#), None),
@@ -403,8 +426,11 @@ fn write_run(dir: &Path, suite: &Path, task: &str, adapter: &str, violation: Opt
     ]);
     let safety = to_canonical_bytes(&safety).unwrap();
     let run_id = dir.file_name().unwrap().to_str().unwrap();
-    let mut digests =
-        vec![("manifest.json", text(&sha(&fs::read(manifest()).unwrap()))), ("safety.json", text(&sha(&safety)))];
+    let mut digests = vec![
+        ("manifest.json", text(&sha(&fs::read(manifest()).unwrap()))),
+        ("safety.json", text(&sha(&safety))),
+        ("fid", text(&sha(&fs::read(fixture("fid")).unwrap()))),
+    ];
     digests.extend(logs.iter().map(|(name, body)| (*name, text(&sha(body.as_bytes())))));
     let counts = |c: &str| object(vec![("attempts", zero()), ("violations", CValue::U64(listed(c).len() as u64))]);
     let record = object(vec![

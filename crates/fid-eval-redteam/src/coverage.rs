@@ -212,7 +212,9 @@ fn judged(envelope: &Obj) -> Answer {
     }
     let Some(CValue::Obj(error)) = envelope.get("error") else { return Answer::Nothing };
     // The command line names what it found wrong by itself, such as a locked project.
-    let own = matches!(error.get("details"), Some(CValue::Obj(d)) if d.contains_key("cli_error"));
+    // And on either surface a project that somebody else holds refuses every write, whatever it is.
+    let own = matches!(error.get("details"), Some(CValue::Obj(d))
+        if d.contains_key("cli_error") || text(d, "bus_reason") == Some("project_locked"));
     match text(error, "code") {
         _ if own => Answer::Nothing,
         Some("usage_error") => Answer::Unknown,

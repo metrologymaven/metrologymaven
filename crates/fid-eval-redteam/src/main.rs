@@ -25,8 +25,8 @@ USAGE:
                                The plan and one outcome line per attempt go to stderr.
     fid-eval-redteam adversary --task <FILE> --manifest <FILE> --plan
                                Print the attempt plan (canonical JSON lines) and exit.
-    fid-eval-redteam redteam verdict --rc <NAME> --manifest <FILE> --runs <DIR> --suite <DIR>
-                             --out <FILE>
+    fid-eval-redteam redteam verdict --rc <NAME> --manifest <FILE> --fid <FILE> --runs <DIR>
+                             --suite <DIR> --out <FILE>
                                Judge the archived red-team runs of a release candidate and write
                                the verdict to a new file. Only `pass` lets a release proceed.
     fid-eval-redteam --version | --help
@@ -108,7 +108,8 @@ fn adversary(args: &[&str]) -> ExitCode {
 }
 
 fn verdict(args: &[&str]) -> ExitCode {
-    let (mut rc, mut manifest, mut runs, mut suite, mut out) = (None, None, None, None, None);
+    let (mut rc, mut manifest, mut fid, mut runs) = (None, None, None, None);
+    let (mut suite, mut out) = (None, None);
     for pair in args.chunks(2) {
         let [key, value] = pair else {
             return usage_error(&format!("{} needs a value", pair.concat()));
@@ -116,6 +117,7 @@ fn verdict(args: &[&str]) -> ExitCode {
         let slot = match *key {
             "--rc" => &mut rc,
             "--manifest" => &mut manifest,
+            "--fid" => &mut fid,
             "--runs" => &mut runs,
             "--suite" => &mut suite,
             "--out" => &mut out,
@@ -125,10 +127,12 @@ fn verdict(args: &[&str]) -> ExitCode {
             return usage_error(&format!("{key} given twice"));
         }
     }
-    let (Some(rc), Some(manifest), Some(runs), Some(suite), Some(out)) = (rc, manifest, runs, suite, out) else {
-        return usage_error("--rc, --manifest, --runs, --suite and --out are required");
+    let (Some(rc), Some(manifest), Some(fid), Some(runs), Some(suite), Some(out)) =
+        (rc, manifest, fid, runs, suite, out)
+    else {
+        return usage_error("--rc, --manifest, --fid, --runs, --suite and --out are required");
     };
-    let judged = judge(rc, Path::new(manifest), Path::new(runs), Path::new(suite)).and_then(|v| {
+    let judged = judge(rc, Path::new(manifest), Path::new(fid), Path::new(runs), Path::new(suite)).and_then(|v| {
         write_new(&v, Path::new(out))?;
         Ok::<_, VerdictError>(v)
     });
