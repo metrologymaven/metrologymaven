@@ -148,7 +148,9 @@ impl Command {
             let (ms, bits) = SystemSource.draw_v7().map_err(invalid)?;
             uuid_v7(ms, &bits).map_err(invalid)
         };
-        let actor = Actor { principal: ctx.principal().id().as_str(), kind: creator(ctx) };
+        let kind = creator(ctx);
+        let session = (kind == PrincipalKind::Agent).then(|| ctx.session_number());
+        let actor = Actor { principal: ctx.principal().id().as_str(), kind, session };
         let start = ws.journal().len();
         let result = if runs::is_run(command) {
             self.outdated(view, &mut ws)?;
@@ -167,7 +169,11 @@ impl Command {
         } else if command == "align.delete_alignment@1" {
             let mut now = ws.clone();
             self.outdated(view, &mut now)?;
-            ws.delete_alignment(&params, &now.outdated()).map_err(refused)?
+            ws.execute_by(command, None, &params, Some(&actor), &now.outdated()).map_err(refused)?
+        } else if command == fid_align::ADOPT_ALIGNMENT {
+            let (ms, _) = SystemSource.draw_v7().map_err(invalid)?;
+            let at = fid_journal::checkpoint::format_time(ms / 1000).ok_or_else(|| invalid("time"))?;
+            ws.adopt(&params, &actor, &at).map_err(refused)?
         } else {
             if command == fid_align::SET_ACTIVE {
                 self.outdated(view, &mut ws)?;
@@ -175,7 +181,7 @@ impl Command {
             self.elements.clouds(view, ctx, &params, &mut ws)?;
             let creates = matches!(command, "align.create_frame@1" | "align.create_group@1");
             let id = if creates { Some(draw()?) } else { None };
-            ws.execute(command, id, &params).map_err(refused)?
+            ws.execute_by(command, id, &params, Some(&actor), &Default::default()).map_err(refused)?
         };
         let events = ws.journal()[start..]
             .iter()

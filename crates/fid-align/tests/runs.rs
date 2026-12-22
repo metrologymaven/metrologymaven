@@ -17,7 +17,7 @@ use fid_uuid::Uuid;
 use std::sync::Arc;
 
 type P3 = [f64; 3];
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 
 fn key(n: u8) -> Uuid {
     Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap()
@@ -233,9 +233,15 @@ fn a_changed_scan_recomputes_its_alignment_in_place() {
 fn the_definitions_are_sorted_and_state_the_stopping_criteria() {
     let defs = runs::command_defs().unwrap();
     let ids: Vec<String> = defs.iter().map(|d| format!("{}@{}", d.id, d.major)).collect();
-    // Every definition is that of a solver command or of one of the four that have no solver of their own.
+    // Every definition is that of a solver command or of one of the five that have no solver of their own.
     use fid_align::library::{RECALL_ALIGNMENT, SAVE_ALIGNMENT};
-    let others = [fid_align::COMPARE_ALIGNMENTS, fid_align::SET_ACTIVE, RECALL_ALIGNMENT, SAVE_ALIGNMENT];
+    let others = [
+        fid_align::ADOPT_ALIGNMENT,
+        fid_align::COMPARE_ALIGNMENTS,
+        fid_align::SET_ACTIVE,
+        RECALL_ALIGNMENT,
+        SAVE_ALIGNMENT,
+    ];
     let solvers: Vec<&str> = ids.iter().map(String::as_str).filter(|id| !others.contains(id)).collect();
     assert_eq!(solvers, runs::COMMANDS);
     let fit = defs.iter().find(|d| d.id == "align.run_bestfit").unwrap();

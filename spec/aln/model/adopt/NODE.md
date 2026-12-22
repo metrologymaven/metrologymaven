@@ -81,6 +81,13 @@ Implements CONSTITUTION C5 for alignments: an alignment created or changed by an
 
 ## Open questions
 
+- **Build status (`built_in` not set):** built in `fid-align` (`adopt.rs`). AC-1 to AC-4 are met on a chain of the test's own, and through the CLI with a person that the test host confirms. AC-5 is met with `align.set_parent@1`, because no command edits the parameters of an alignment. AC-6 is open: the projection rule makes the call a request, but the composed host has no agent identity to write with, so filing one is not tested end to end. The shipped `fid` has no way yet to confirm a person, so there the command is refused.
+- **Build notes:**
+  - A session and an adoption are kept beside the element (`Custody`), whose stored form does not change. Reads show them as `custody`.
+  - A change by a person also ends an adoption: it was for another digest. REQ-002 and REQ-007 do not say this.
+  - An alignment that moves up when a proposed parent is deleted becomes `proposed`, because its transform then contains that of the parent. A frame made from a deleted alignment keeps what blocked it.
+  - `release_block` also follows the source of a frame and the frame that locks are named in. An unknown element is `not_found`, not an empty list. `outdated` does not block, as REQ-003 lists the states.
+  - No release command calls `release_block` yet (`TRUST`, `RPT`).
 - **Revise for D-036/D-037 (accepted 2026-11-17):** an adoption command is now an item of the H2 batched release-and-adoption queue (AGENT.GATEPREP), not a separate stop; keep it `human_only`.
 - Classing adoption as W3 is this leaf's reading of CONSTITUTION §3 (adoption gates release of controlled records). The parent listed adopt without an MCP pattern; the W3 projection keeps it out of agents' reach while still letting an agent ask a human. Reviewers should confirm.
 - This leaf takes the principal kind (human or agent) as CORE.BUS supplies it. How a human at the CLI or a Python script is classed is open in D-012; this leaf does not depend on the outcome, but its test principals must follow whatever D-012 decides.

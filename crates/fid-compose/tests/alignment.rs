@@ -78,6 +78,13 @@ impl HandleReader for NoFiles {
 }
 /// `fid <args>` as a person types it.
 fn typed(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
+    typed_in(host(plain_host(), PortKind::Cli, both(base)), argv)
+}
+/// The same with a host that confirms the person at the keyboard.
+fn typed_by_person(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
+    typed_in(host(confirming_host(), PortKind::Cli, both(base)), &[argv, &["--confirm-human"]].concat())
+}
+fn typed_in(host: fid_compose::InProcessHost, argv: &[&str]) -> (ExitCode, Envelope) {
     close();
     let argv: Vec<String> =
         argv.iter().chain(&["--project", "root:work/p", "--json"]).map(|a| (*a).to_string()).collect();
@@ -86,7 +93,7 @@ fn typed(base: &Path, argv: &[&str]) -> (ExitCode, Envelope) {
     let timeout = Duration::from_secs(60);
     let d = Dispatch { tree: &tree, version: "0.0.1", args: &mut args, gate: &PreSend, timeout };
     let (mut out, mut err) = (vec![], vec![]);
-    let connector = Box::new(HostConnector::new(host(plain_host(), PortKind::Cli, both(base))).unwrap());
+    let connector = Box::new(HostConnector::new(host).unwrap());
     let (clock, keys) = (InstantClock::new(), SystemKeySource::new());
     let exit = target::run(d, &argv, None, connector, clock, keys, &mut (), &mut out, &mut err);
     let shown = String::from_utf8_lossy(&err).to_string();
@@ -879,4 +886,57 @@ fn a_comparison_is_made_in_the_active_alignment() {
         close();
         std::fs::remove_dir_all(base).unwrap();
     }
+}
+
+/// ALN.MODEL.ADOPT as typed: what a script made waits for a person. A call from an agent changes nothing.
+#[test]
+fn a_person_adopts_what_a_script_proposed() {
+    let base = temp_dir("align-adopt");
+    let dir = new_project(&base);
+    let argv = ["align", "set-matrix", "--form", "matrix4", "--order", "row_major", "--length-unit", "mm"];
+    let more = ["--direction", "data_to_reference", "--matrix", "1,0,0,5,0,1,0,0,0,0,1,0,0,0,0,1"];
+    let made = ran(&base, &[&argv[..], &more].concat());
+    let id = text_at(&made, &["alignment"]).unwrap();
+    let custody = || {
+        let listed = ran(&base, &["align", "list-alignments"]);
+        let row = &arr(&listed)[0];
+        let read = done(&base, "align.get_alignment@1", &[("id", s(&id))]);
+        assert_eq!(at(row, &["custody"]), at(&read, &["custody"]));
+        (at(row, &["custody"]).clone(), text_at(row, &["digest"]).unwrap())
+    };
+    let (before, digest) = custody();
+    assert_eq!(text_at(&before, &["state"]).as_deref(), Some("proposed"));
+    assert!(text_at(&before, &["session"]).is_some());
+
+    let adopt = ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &digest];
+    let headers = journal_headers(&dir).len();
+    let (exit, env) = typed(&base, &adopt);
+    assert_eq!(exit, ExitCode::PolicyRefused, "{env:?}");
+    assert_eq!(journal_headers(&dir).len(), headers);
+
+    // An agent has no identity to write with in this host yet, so that not even a request is filed.
+    close();
+    let mut agent = host(plain_host(), PortKind::Mcp, both(&base));
+    agent.open_project(ProjectRef::Handle("root:work/p".into()), OpenMode::Write).unwrap();
+    let mut agent = tracker(agent.into_transport());
+    let asked =
+        send(&mut agent, "align.adopt_alignment@1", obj(&[("alignment", s(&id)), ("expected_digest", s(&digest))]));
+    assert_eq!((asked.outcome, asked.result), (Outcome::Failed, None));
+    drop(agent);
+    assert_eq!(custody(), (before, digest.clone()));
+
+    close();
+    let stale =
+        ["align", "adopt-alignment", "--alignment", &id, "--expected-digest", &format!("sha256:{}", "0".repeat(64))];
+    let (exit, shown) = typed_by_person(&base, &stale);
+    assert!(exit != ExitCode::Success && format!("{shown:?}").contains("digest_mismatch"), "{shown:?}");
+    let (exit, shown) = typed_by_person(&base, &adopt);
+    assert_eq!(exit, ExitCode::Success, "{shown:?}");
+    let (after, same) = custody();
+    assert_eq!((text_at(&after, &["state"]).as_deref(), same), (Some("adopted"), digest));
+    assert!(text_at(&after, &["adopted_at"]).unwrap().ends_with('Z'));
+    // The first command of class W3 protects the main branch. A script can go on working there.
+    ran(&base, &[&argv[..], &more].concat());
+    close();
+    std::fs::remove_dir_all(base).unwrap();
 }

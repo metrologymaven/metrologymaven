@@ -36,8 +36,8 @@ use crate::{
         arr, field, graph, id, invalid, missing, optional, string, text, Doubt, EditError, Fields, Workspace, R,
     },
     AlgorithmId, AlignError, Alignment, AlignmentDiagnostics, AlignmentSolver, AlignmentStatus, ElementRef, InputRef,
-    ParamSet, PrincipalKind, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput,
-    SolverRegistry, Transform,
+    ParamSet, Provenance, RecomputeEntry, ResidualReport, SolveStatus, SolverError, SolverOutput, SolverRegistry,
+    Transform,
 };
 use fid_align_solve::{
     constr::{Dof, DofLocks, LockFrameRef},
@@ -322,6 +322,13 @@ impl Workspace {
         }
     }
 
+    /// The frame that `key` names for its locks, if it still has that name.
+    pub(crate) fn lock_frame_of(&self, key: Uuid, tree: Option<&FrameTree>) -> Option<Uuid> {
+        let (_, params, _) = self.runs.get(&key)?;
+        let frame = named_frame(params, tree?).ok()??;
+        Some(Uuid::from_bytes(frame.to_bytes()))
+    }
+
     /// Runs `command`. With `key`, the UUIDv7 the project drew for it, the alignment is created and one
     /// event journaled; without one, nothing is stored and the result is what the run would give.
     /// An error stores nothing.
@@ -384,18 +391,17 @@ impl Workspace {
             result.insert(k.into(), v);
         }
         let result = V::Obj(result);
-        let event = obj([
-            ("command", text(command)),
-            ("entity", id_value(&key)),
-            ("principal", text(actor.principal)),
-            ("kind", text(actor.kind.as_str())),
-            ("params", params.clone()),
-            ("inputs", refs(&inputs)),
-            ("place", place.to_value()),
-            ("result", result.clone()),
-            ("alignment", alignment.to_value()),
+        let mut event = Fields::from([
+            ("command".to_string(), text(command)),
+            ("entity".into(), id_value(&key)),
+            ("params".into(), params.clone()),
+            ("inputs".into(), refs(&inputs)),
+            ("place".into(), place.to_value()),
+            ("result".into(), result.clone()),
+            ("alignment".into(), alignment.to_value()),
         ]);
-        let bytes = to_canonical_bytes(&event).map_err(graph)?;
+        event.extend(actor.members());
+        let bytes = to_canonical_bytes(&V::Obj(event)).map_err(graph)?;
         let mut stage = self.clone();
         let edges = stage.edges_of(&alignment)?;
         store_new(&mut stage.model, &mut stage.edges, &mut stage.reports, &alignment, &edges, &solved.report)
@@ -404,6 +410,7 @@ impl Workspace {
             stage.reports.insert_diagnostics(report.id, d).map_err(aligned)?;
         }
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: actor.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), result.clone()));
         stage.journal.push(bytes);
@@ -441,6 +448,7 @@ impl Workspace {
         stage.model.insert_stored(a).map_err(aligned)?;
         stage.edges.apply(&[edges]).map_err(graph)?;
         stage.states.insert(key, ElementState::Current);
+        stage.custody.insert(key, crate::Custody { session: crate::adopt::recorded(&o)?.session, adopted: None });
         stage.recipes.insert(key, Recipe { command: command.into(), params: p.clone(), place });
         stage.runs.insert(key, (command.into(), p.clone(), field(&o, "result")?.clone()));
         stage.journal.push(event.to_vec());
@@ -470,6 +478,7 @@ impl Workspace {
             o.insert("run".into(), obj(run));
         }
         o.insert("coarse".into(), V::Bool(self.is_coarse(key)));
+        o.insert("custody".into(), self.shown_custody(key));
         o.insert("active".into(), V::Bool(self.active == Some(key)));
         o.insert("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null));
         Ok(out)
@@ -484,6 +493,7 @@ impl Workspace {
         };
         let mut out = vec![
             ("active".to_string(), V::Bool(self.active == Some(key))),
+            ("custody".into(), self.shown_custody(key)),
             ("coarse".into(), V::Bool(self.is_coarse(key))),
             ("recalled_from".into(), self.recalled_from(key).cloned().unwrap_or(V::Null)),
             ("rms_m".into(), figure(&["rms_m"])),
@@ -550,10 +560,7 @@ impl Workspace {
     /// Exact replay: solves again and refuses an event that is not the same in every byte.
     pub fn replay_run(&mut self, event: &[u8], sources: &Sources) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
-        let actor = Actor {
-            principal: string(field(&o, "principal")?)?,
-            kind: PrincipalKind::parse(string(field(&o, "kind")?)?).map_err(aligned)?,
-        };
+        let actor = crate::adopt::recorded(&o)?;
         let mut stage = self.clone();
         let result = stage.run_solver(
             string(field(&o, "command")?)?,
@@ -620,6 +627,10 @@ impl Workspace {
         let mut stage = self.clone();
         let entry = stage.model.recompute(changed, &registry, sources.as_ref(), &self.edges).map_err(aligned)?;
         for item in &entry.items {
+            let content = |w: &Workspace| w.model.get(&item.id).map(Alignment::digest);
+            if content(&stage) != content(self) {
+                stage.changed(item.id, None, false)?;
+            }
             let state = match item.status {
                 AlignmentStatus::Failed => ElementState::Failed,
                 AlignmentStatus::Outdated => ElementState::Outdated,

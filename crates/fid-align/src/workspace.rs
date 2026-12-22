@@ -2,8 +2,10 @@
 //! observation on creation. CLI, MCP and replay all take the same path.
 pub mod adapter;
 use crate::{
+    adopt::{Blocker, Custody},
     element::{id_value, obj, parse_id, transform_value},
     hier::{check_parent_link as check_parent, compose_to_root, mirror_frame_id, AlignmentHierarchy},
+    rps_run::Actor,
     Alignment, AlignmentModel, AlignmentStatus, ElementRef, ResidualStore, Transform,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
@@ -110,6 +112,8 @@ pub struct NamedFrame {
     pub source: Option<ElementRef>,
     /// What was doubtful about the alignments behind it when the last of them was deleted.
     pub doubt: Doubt,
+    /// What stood in the way of a release behind alignments that are deleted since.
+    pub gone: Vec<Blocker>,
 }
 /// Why the place of a frame must not be used, or only as a rough one.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -163,6 +167,7 @@ pub struct Workspace {
     pub(crate) rough: BTreeMap<Uuid, Doubt>,
     /// The parent a deletion moved an alignment to. Its place stayed, so that parent has no part in it.
     pub(crate) lifted: BTreeMap<Uuid, Option<Uuid>>,
+    pub(crate) custody: BTreeMap<Uuid, Custody>,
 }
 impl Workspace {
     pub fn journal(&self) -> &[Vec<u8>] {
@@ -255,18 +260,23 @@ impl Workspace {
     }
     /// An error, including a failed replay digest comparison, publishes no state.
     pub fn execute(&mut self, command: &str, entity: Option<Uuid>, params: &V) -> R<V> {
-        self.execute_with(command, entity, params, &BTreeSet::new())
+        self.execute_by(command, entity, params, None, &BTreeSet::new())
     }
     /// The alignments that are outdated now.
     pub fn outdated(&self) -> BTreeSet<Uuid> {
         self.model.iter().filter(|a| a.status() == AlignmentStatus::Outdated).map(Alignment::id).collect()
     }
-    /// `align.delete_alignment@1` where the alignments in `outdated` do not stand any more because an input
-    /// changed. No event says that, so this one names those it deletes: what was made from them has to know.
-    pub fn delete_alignment(&mut self, params: &V, outdated: &BTreeSet<Uuid>) -> R<V> {
-        self.execute_with(DELETE, None, params, outdated)
-    }
-    fn execute_with(&mut self, command: &str, entity: Option<Uuid>, params: &V, outdated: &BTreeSet<Uuid>) -> R<V> {
+    /// [`Workspace::execute`] for a caller, who is recorded with a command that changes alignments. The
+    /// alignments in `outdated` do not stand any more because an input changed. No event says that, so a
+    /// deletion names those it deletes: what was made from them has to know.
+    pub fn execute_by(
+        &mut self,
+        command: &str,
+        entity: Option<Uuid>,
+        params: &V,
+        actor: Option<&Actor<'_>>,
+        outdated: &BTreeSet<Uuid>,
+    ) -> R<V> {
         let V::Obj(p) = params else { return Err(invalid()) };
         let mut stage = self.clone();
         let creating = matches!(command, "align.create_frame@1" | "align.create_group@1");
@@ -281,20 +291,33 @@ impl Workspace {
         let result = match command {
             "align.create_frame@1" => stage.create_frame(entity.ok_or_else(invalid)?, p)?,
             "align.create_group@1" | "align.edit_group@1" => stage.modify_group(entity, p)?,
-            DELETE => stage.delete(p, outdated)?,
-            crate::SET_PARENT => stage.set_parent(params)?,
+            DELETE => stage.delete(p, actor, outdated)?,
+            crate::SET_PARENT => stage.set_parent(params, actor)?,
             crate::active::SET_ACTIVE => stage.set_active(p)?,
             _ => return Err(invalid()),
         };
-        let event = obj([
-            ("command", text(command)),
-            ("entity", entity.as_ref().map_or(V::Null, id_value)),
-            ("params", params.clone()),
-            ("result", result.clone()),
-        ]);
-        stage.journal.push(to_canonical_bytes(&event).map_err(graph)?);
+        let actor = actor.filter(|_| matches!(command, DELETE | crate::SET_PARENT));
+        stage.record(command, entity, params, &result, actor)?;
         *self = stage;
         Ok(result)
+    }
+    pub(crate) fn record(
+        &mut self,
+        command: &str,
+        entity: Option<Uuid>,
+        params: &V,
+        result: &V,
+        actor: Option<&Actor<'_>>,
+    ) -> R<()> {
+        let mut event = Fields::from([
+            ("command".to_string(), text(command)),
+            ("entity".into(), entity.as_ref().map_or(V::Null, id_value)),
+            ("params".into(), params.clone()),
+            ("result".into(), result.clone()),
+        ]);
+        event.extend(actor.map(|a| ("actor".to_string(), V::Obj(a.members().into_iter().collect()))));
+        self.journal.push(to_canonical_bytes(&V::Obj(event)).map_err(graph)?);
+        Ok(())
     }
     pub fn replay(&mut self, event: &[u8]) -> R<V> {
         let V::Obj(o) = fid_canon::parse(event).map_err(graph)? else { return Err(invalid()) };
@@ -305,9 +328,19 @@ impl Workspace {
             V::Obj(r) => r.get("outdated").map(ids).transpose()?.unwrap_or_default(),
             _ => BTreeSet::new(),
         };
+        let actor = match o.get("actor") {
+            Some(V::Obj(a)) => Some(crate::adopt::recorded(a)?),
+            Some(_) => return Err(invalid()),
+            None => None,
+        };
         let mut stage = self.clone();
-        let command = string(field(&o, "command")?)?;
-        let result = stage.execute_with(command, optional(o.get("entity"))?, field(&o, "params")?, &outdated)?;
+        let (command, params) = (string(field(&o, "command")?)?, field(&o, "params")?);
+        let result = if command == crate::ADOPT_ALIGNMENT {
+            let V::Obj(result) = field(&o, "result")? else { return Err(invalid()) };
+            stage.adopt(params, &actor.ok_or_else(invalid)?, string(field(result, "adopted_at")?)?)?
+        } else {
+            stage.execute_by(command, optional(o.get("entity"))?, params, actor.as_ref(), &outdated)?
+        };
         if stage.journal.last().map(Vec::as_slice) != Some(event) {
             return Err(EditError::new("replay_mismatch"));
         }
@@ -393,7 +426,7 @@ impl Workspace {
         };
         tree.insert(f.clone()).map_err(|_| EditError::new("invalid_frame"))?;
         self.set_edges(key, owner)?;
-        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default() });
+        self.frames.insert(key, NamedFrame { frame: f, source, doubt: Doubt::default(), gone: Vec::new() });
         Ok(obj([
             ("id", id_value(&key)),
             ("transform", transform_value(&local)),
@@ -504,14 +537,16 @@ impl Workspace {
             ("membership_digest", text(membership_digest.as_str())),
         ]))
     }
-    fn set_parent(&mut self, params: &V) -> R<V> {
+    fn set_parent(&mut self, params: &V, actor: Option<&Actor<'_>>) -> R<V> {
         let failed = |e: crate::HierError| EditError::with(e.code(), text(&e.to_string()));
         let params = crate::SetParentParams::from_value(params).map_err(failed)?;
         let mut hier = AlignmentHierarchy::from_model(&self.model).map_err(failed)?;
         let commit = crate::set_parent(&mut self.model, &mut hier, &mut self.edges, &mut self.states, &params);
-        Ok(commit.map_err(failed)?.result.to_value())
+        let commit = commit.map_err(failed)?;
+        self.changed(params.alignment, actor, false)?;
+        Ok(commit.result.to_value())
     }
-    fn delete(&mut self, p: &Fields, outdated: &BTreeSet<Uuid>) -> R<V> {
+    fn delete(&mut self, p: &Fields, actor: Option<&Actor<'_>>, outdated: &BTreeSet<Uuid>) -> R<V> {
         let key = id(field(p, "alignment")?)?;
         let a = self.model.get(&key).cloned().ok_or_else(missing)?;
         let mode = p.get("mode").map(string).transpose()?.unwrap_or("reject");
@@ -528,6 +563,8 @@ impl Workspace {
                 (*k, self.own_doubt(*k).and(Doubt { status: late, ..Doubt::default() }))
             })
             .collect();
+        let unadopted = self.gives_unadopted(key);
+        let blocked: BTreeMap<_, _> = doubts.keys().map(|k| (*k, self.blockers(*k))).collect();
         let marks = |ws: &Self, k: Uuid| Doubt { status: None, coarse: ws.is_coarse(k), poor_fit: ws.is_poor_fit(k) };
         let rough: Vec<_> = self.model.iter().map(|a| (a.id(), marks(self, a.id()))).collect();
         let direct = self.edges.dependents(&key).map_err(graph)?;
@@ -597,6 +634,7 @@ impl Workspace {
             for d in moved.iter().copied().filter(|d| self.model.get(d).is_some()).collect::<Vec<_>>() {
                 self.states.insert(d, ElementState::Outdated);
                 self.invalidate(d)?;
+                self.changed(d, actor, unadopted)?;
             }
         }
         for g in &cleared {
@@ -624,6 +662,7 @@ impl Workspace {
                 self.runs.remove(&d);
                 self.recipes.remove(&d);
                 self.recalled.remove(&d);
+                self.custody.remove(&d);
                 if self.active == Some(d) {
                     self.active = None;
                 }
@@ -635,8 +674,11 @@ impl Workspace {
         // A frame keeps the doubt of what is gone. Of what is still there it asks again each time.
         for (f, behind) in frames {
             if let Some(frame) = self.frames.get_mut(&f) {
-                let gone = behind.intersection(&deleted).filter_map(|k| doubts.get(k));
-                frame.doubt = gone.fold(frame.doubt, |all, d| all.and(*d));
+                let gone: Vec<_> = behind.intersection(&deleted).collect();
+                frame.doubt = gone.iter().filter_map(|k| doubts.get(k)).fold(frame.doubt, |all, d| all.and(*d));
+                frame.gone.extend(gone.iter().filter_map(|k| blocked.get(k)).flat_map(|b| b.values().cloned()));
+                frame.gone.sort_by_key(|b| b.alignment);
+                frame.gone.dedup_by_key(|b| b.alignment);
             }
         }
         self.rough.retain(|k, _| !deleted.contains(k));

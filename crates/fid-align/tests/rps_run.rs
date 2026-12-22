@@ -10,7 +10,7 @@ use fid_types::Digest;
 use fid_uuid::Uuid;
 use std::{collections::BTreeMap, sync::Arc};
 fn actor() -> Actor<'static> {
-    Actor { principal: "operator:test", kind: PrincipalKind::Human }
+    Actor { principal: "operator:test", kind: PrincipalKind::Human, session: None }
 }
 fn uid(i: usize) -> Uuid {
     Uuid::from_u128(0x52bdf615_0153_7098_9000_000000000000 + i as u128)

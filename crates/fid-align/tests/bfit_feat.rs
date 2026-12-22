@@ -327,7 +327,7 @@ fn sources(doc: &V) -> Sources {
     }
     s
 }
-const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human };
+const ACTOR: Actor<'static> = Actor { principal: "user:a", kind: PrincipalKind::Human, session: None };
 
 fn block_params(more: &str) -> V {
     let pair = |i: u8| format!(r#"{{"measured":"{}","nominal":"{}"}}"#, key(1 + i), key(0x21 + i));

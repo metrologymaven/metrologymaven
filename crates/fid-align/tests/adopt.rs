@@ -1,0 +1,218 @@
+//! ALN.MODEL.ADOPT: what an agent makes or changes is a proposal until a person adopts that content.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use fid_align::{
+    rps_run::{Actor, Sources},
+    workspace::Workspace,
+    AlignmentStatus, PrincipalKind, ProvenanceState, ADOPT_ALIGNMENT, SET_MATRIX, SET_PARENT,
+};
+use fid_canon::{parse, CValue as V};
+use fid_uuid::Uuid;
+use std::collections::BTreeSet;
+
+const AGENT: Actor<'static> = Actor { principal: "agent-1", kind: PrincipalKind::Agent, session: Some(7) };
+const PERSON: Actor<'static> = Actor { principal: "qa-1", kind: PrincipalKind::Human, session: None };
+const AT: &str = "2026-12-22T08:00:00Z";
+const DELETE: &str = "align.delete_alignment@1";
+
+fn key(n: u8) -> Uuid {
+    Uuid::parse(&format!("0190a3b2-0000-7000-8000-0000000000{n:02x}")).unwrap()
+}
+fn json(s: &str) -> V {
+    parse(s.as_bytes()).unwrap()
+}
+fn matrix(w: &mut Workspace, n: u8, parent: Option<u8>, by: Actor<'_>) {
+    let parent = parent.map_or(String::new(), |p| format!(r#","parent":"{}""#, key(p)));
+    let p = format!(
+        r#"{{"form":"matrix4","order":"row_major","length_unit":"mm","direction":"data_to_reference",
+            "matrix":[1,0,0,{n},0,1,0,0,0,0,1,0,0,0,0,1]{parent}}}"#
+    );
+    w.run_solver(SET_MATRIX, Some(key(n)), &json(&p), &Sources::default(), by).unwrap();
+}
+/// A0, A1 and A2 of a person, A3 of the agent, and a result evaluated in each.
+fn chain() -> Workspace {
+    let mut w = Workspace::default();
+    matrix(&mut w, 0, None, PERSON);
+    matrix(&mut w, 1, Some(0), PERSON);
+    matrix(&mut w, 2, Some(1), PERSON);
+    matrix(&mut w, 3, Some(2), AGENT);
+    for n in 0..4 {
+        w.add_result(key(0x10 + n), key(n)).unwrap();
+    }
+    w
+}
+fn state(w: &Workspace, n: u8) -> ProvenanceState {
+    w.model.get(&key(n)).unwrap().provenance().state()
+}
+fn blocks(w: &Workspace, n: u8) -> Vec<Uuid> {
+    w.release_block(key(n)).unwrap().into_iter().map(|b| b.alignment).collect()
+}
+fn adoption(w: &Workspace, n: u8) -> V {
+    let digest = w.model.get(&key(n)).unwrap().digest();
+    json(&format!(r#"{{"alignment":"{}","expected_digest":"{}"}}"#, key(n), digest.as_str()))
+}
+fn put(w: &mut Workspace, n: u8, parent: &str, by: &Actor<'_>) {
+    let p = json(&format!(r#"{{"alignment":"{}","parent":"{parent}"}}"#, key(n)));
+    w.execute_by(SET_PARENT, None, &p, Some(by), &BTreeSet::new()).unwrap();
+}
+fn delete(w: &mut Workspace, n: u8, mode: &str, by: Option<&Actor<'_>>) {
+    let p = json(&format!(r#"{{"alignment":"{}","mode":"{mode}"}}"#, key(n)));
+    w.execute_by(DELETE, None, &p, by, &BTreeSet::new()).unwrap();
+}
+/// The journal, opened without solving and replayed exactly: both have the same model, custody and bytes.
+fn replays(w: &Workspace) {
+    let (mut opened, mut exact) = (Workspace::default(), Workspace::default());
+    let results = |w: &mut Workspace, e: &[u8]| {
+        // The results were registered after the fourth matrix.
+        if w.journal().len() == 4 && String::from_utf8_lossy(e).contains(SET_MATRIX) {
+            for n in 0..4 {
+                w.add_result(key(0x10 + n), key(n)).unwrap();
+            }
+        }
+    };
+    for e in w.journal() {
+        if String::from_utf8_lossy(e).contains(SET_MATRIX) {
+            opened.restore_run(e).unwrap();
+            exact.replay_run(e, &Sources::default()).unwrap();
+        } else {
+            opened.replay(e).unwrap();
+            exact.replay(e).unwrap();
+        }
+        results(&mut opened, e);
+        results(&mut exact, e);
+    }
+    for other in [&opened, &exact] {
+        assert_eq!((other.journal(), &other.model), (w.journal(), &w.model));
+        for a in w.model.iter() {
+            assert_eq!(other.custody(a.id()), w.custody(a.id()));
+            assert_eq!(other.release_block(a.id()).unwrap(), w.release_block(a.id()).unwrap());
+        }
+    }
+}
+
+/// AC-1 to AC-5.
+#[test]
+fn a_person_adopts_what_an_agent_made() {
+    let mut w = chain();
+    assert_eq!([0, 1, 2, 3].map(|n| state(&w, n).as_str()), ["human", "human", "human", "proposed"]);
+    assert_eq!(w.custody(key(3)).unwrap().session, Some(7));
+    assert_eq!((blocks(&w, 0x13), blocks(&w, 0x12)), (vec![key(3)], vec![]));
+
+    // Refused: an agent, a stale digest, an unknown alignment, a digest that is none.
+    let events = w.journal().len();
+    let (good, before) = (adoption(&w, 3), w.model.clone());
+    let refused = |w: &mut Workspace, p: &V, by: &Actor<'_>| w.adopt(p, by, AT).unwrap_err().code;
+    assert_eq!(refused(&mut w, &good, &AGENT), "adopter_not_human");
+    let stale = json(&format!(r#"{{"alignment":"{}","expected_digest":"sha256:{}"}}"#, key(3), "0".repeat(64)));
+    assert_eq!(refused(&mut w, &stale, &PERSON), "digest_mismatch");
+    let V::Obj(mut other) = good.clone() else { panic!() };
+    other.insert("alignment".into(), V::Str(key(9).to_string()));
+    assert_eq!(refused(&mut w, &V::Obj(other), &PERSON), "not_found");
+    let bad = json(&format!(r#"{{"alignment":"{}","expected_digest":"x"}}"#, key(3)));
+    assert_eq!(refused(&mut w, &bad, &PERSON), "invalid_params");
+    assert_eq!((w.journal().len(), &w.model), (events, &before));
+
+    let V::Obj(result) = w.adopt(&good, &PERSON, AT).unwrap() else { panic!() };
+    assert_eq!((&result["state"], &result["adopted_by"]), (&V::Str("adopted".into()), &V::Str("qa-1".into())));
+    assert_eq!((state(&w, 3), blocks(&w, 0x13)), (ProvenanceState::Adopted, vec![]));
+    assert_eq!(w.journal().len(), events + 1);
+    let event = String::from_utf8(w.journal().last().unwrap().clone()).unwrap();
+    assert!(event.contains(ADOPT_ALIGNMENT) && event.contains("qa-1") && event.contains(AT), "{event}");
+    assert_eq!(w.model.get(&key(3)).unwrap().digest(), before.get(&key(3)).unwrap().digest());
+
+    put(&mut w, 3, &key(1).to_string(), &AGENT);
+    assert_eq!((state(&w, 3), blocks(&w, 0x13)), (ProvenanceState::Proposed, vec![key(3)]));
+    assert_eq!(w.custody(key(3)).unwrap().adopted, None);
+    replays(&w);
+}
+
+/// REQ-001, REQ-002: who changes decides, and an adoption holds only for the content that was adopted.
+#[test]
+fn a_change_ends_an_adoption() {
+    let mut w = chain();
+    put(&mut w, 3, "root", &PERSON);
+    assert_eq!(state(&w, 3).as_str(), "proposed", "a person's edit adopts nothing");
+    let p = adoption(&w, 3);
+    w.adopt(&p, &PERSON, AT).unwrap();
+    put(&mut w, 3, &key(2).to_string(), &PERSON);
+    assert_eq!(state(&w, 3).as_str(), "proposed", "the digest that was adopted is gone");
+    // An agent moves an alignment of a person: the agent's proposal now.
+    put(&mut w, 2, "root", &PERSON);
+    assert_eq!(state(&w, 2).as_str(), "human");
+    put(&mut w, 2, &key(1).to_string(), &AGENT);
+    let from = w.model.get(&key(2)).unwrap().provenance();
+    assert_eq!((from.state().as_str(), from.principal()), ("proposed", "agent-1"));
+    assert_eq!(blocks(&w, 0x13), [key(2), key(3)]);
+    replays(&w);
+}
+
+/// A deletion is no way round an adoption, neither for what moves up nor for a frame.
+#[test]
+fn a_deletion_adopts_nothing() {
+    let mut w = chain();
+    matrix(&mut w, 4, Some(3), PERSON);
+    let frame = |w: &mut Workspace, n: u8, source: u8| {
+        let p = format!(r#"{{"name":"f{n}","mode":"from_alignment","source":"{}"}}"#, key(source));
+        w.execute("align.create_frame@1", Some(key(n)), &json(&p)).unwrap();
+    };
+    frame(&mut w, 0x20, 3);
+    frame(&mut w, 0x21, 2);
+    assert_eq!((blocks(&w, 4), blocks(&w, 0x20), blocks(&w, 0x21)), (vec![key(3)], vec![key(3)], vec![]));
+    delete(&mut w, 3, "re_parent", Some(&PERSON));
+    assert_eq!((state(&w, 4).as_str(), blocks(&w, 4)), ("proposed", vec![key(4)]));
+    assert_eq!((blocks(&w, 0x20), blocks(&w, 0x21)), (vec![key(3)], vec![]));
+    // A person deletes what a person made: nothing becomes a proposal.
+    delete(&mut w, 1, "re_parent", Some(&PERSON));
+    assert_eq!(state(&w, 2).as_str(), "human");
+    // The same by an agent.
+    delete(&mut w, 0, "re_parent", Some(&AGENT));
+    assert_eq!(state(&w, 2).as_str(), "proposed");
+    replays(&w);
+    // An event from before callers were recorded.
+    let mut old = chain();
+    delete(&mut old, 3, "cascade", None);
+    assert!(!String::from_utf8_lossy(old.journal().last().unwrap()).contains("actor"));
+}
+
+/// AC-6, the rule that the bus applies to a call from MCP: an agent can only ask a person.
+#[test]
+fn on_mcp_the_adoption_is_a_request() {
+    use fid_bus::{policy::projection::*, principal::ChannelKind};
+    let defs = fid_align::runs::command_defs().unwrap();
+    let of = |id: &str| defs.iter().find(|d| format!("{}@{}", d.id, d.major) == id).unwrap();
+    assert!(of(ADOPT_ALIGNMENT).human_only);
+    let asked = authorise_projection(ChannelKind::Mcp, of(ADOPT_ALIGNMENT));
+    assert!(matches!(asked, Ok(Projected::PendingRequest)));
+    assert!(matches!(authorise_projection(ChannelKind::Mcp, of(SET_MATRIX)), Ok(Projected::Run)));
+}
+
+/// REQ-003: a frame that locks are named in counts, so does a bad status, and nothing unknown looks released.
+#[test]
+fn everything_behind_a_result_counts() {
+    let mut w = chain();
+    let p = format!(r#"{{"name":"axes","mode":"from_alignment","source":"{}"}}"#, key(3));
+    w.execute("align.create_frame@1", Some(key(0x20)), &json(&p)).unwrap();
+    let pair = |a: [i32; 3]| format!(r#"{{"measured":{a:?},"reference":{a:?}}}"#);
+    let pairs = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]].map(pair).join(",");
+    let run = format!(r#"{{"pairs":[{pairs}],"dof_locks":["rz"],"lock_frame":"axes"}}"#);
+    w.run_solver(fid_align::RUN_POINT_PAIRS, Some(key(5)), &json(&run), &Sources::default(), PERSON).unwrap();
+    assert_eq!((state(&w, 5).as_str(), blocks(&w, 5)), ("human", vec![key(3)]));
+    assert_eq!(w.release_block(key(0x77)).unwrap_err().code, "not_found");
+
+    let e = String::from_utf8(w.journal()[2].clone()).unwrap();
+    let mut bad = Workspace::default();
+    for (n, e) in [
+        w.journal()[0].clone(),
+        w.journal()[1].clone(),
+        e.replace(r#""status":"ok""#, r#""status":"not_converged""#).into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        bad.restore_run(e).unwrap();
+        assert!(bad.model.get(&key(n as u8)).is_some());
+    }
+    let found = bad.release_block(key(2)).unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].proposed, found[0].status), (false, Some(AlignmentStatus::NotConverged)));
+}

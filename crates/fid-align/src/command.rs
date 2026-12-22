@@ -284,6 +284,13 @@ fn summary_schema() -> CValue {
                 ("status", status_schema("Alignment status.")),
                 ("active", obj([("type", text("boolean"))])),
                 ("coarse", obj([("type", text("boolean"))])),
+                (
+                    "custody",
+                    obj([
+                        ("type", text("object")),
+                        ("description", text("Who stands behind it: state is human, proposed or adopted.")),
+                    ]),
+                ),
                 ("command", obj([("type", text("string"))])),
                 ("recalled_from", obj([("type", strs(&["object", "null"]))])),
                 ("rms_m", metres()),

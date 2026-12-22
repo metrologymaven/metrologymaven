@@ -1357,6 +1357,61 @@
  ],
  "plain": [
   {
+   "id": "align.adopt_alignment",
+   "title": "Adopt a proposed alignment",
+   "description": "A person takes over an alignment that an agent or a script made or changed. The digest is that of the content the person looked at, as list-alignments shows it. A later change makes the alignment a proposal again.",
+   "algorithms": [],
+   "side_effect": "W3",
+   "mcp_projection": "request_only",
+   "human_only": true,
+   "params": {
+    "alignment": {
+     "type": "string",
+     "description": "The alignment, by ID."
+    },
+    "expected_digest": {
+     "type": "string",
+     "pattern": "^sha256:[0-9a-f]{64}$",
+     "description": "The content digest the adoption is for."
+    },
+    "note": {
+     "type": "string",
+     "maxLength": 1024
+    }
+   },
+   "required": [
+    "alignment",
+    "expected_digest"
+   ],
+   "result": {
+    "alignment": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "adopted"
+     ]
+    },
+    "adopted_by": {
+     "type": "string"
+    },
+    "adopted_at": {
+     "type": "string"
+    },
+    "adopted_digest": {
+     "type": "string"
+    }
+   },
+   "gives": [
+    "adopted_at",
+    "adopted_by",
+    "adopted_digest",
+    "alignment",
+    "state"
+   ]
+  },
+  {
    "id": "align.compare_alignments",
    "title": "Compare two alignments",
    "side_effect": "R1",

@@ -33,6 +33,7 @@
 //! No floating-point arithmetic happens in this crate: values are copied bit for bit.
 
 pub mod active;
+pub mod adopt;
 pub mod command;
 pub mod compare;
 pub mod datum_gate;
@@ -54,6 +55,7 @@ mod store;
 pub mod workspace;
 
 pub use active::{AlignmentStamp, SET_ACTIVE};
+pub use adopt::{Adoption, Blocker, Custody, ADOPT_ALIGNMENT};
 pub use command::{
     command_defs, get_alignment, invoke_cli, invoke_cli_with, invoke_mcp, invoke_mcp_with, list_alignments,
     ActivityEntry, GetParams, ListParams, Surface, CLI_GET, CLI_LIST, GET_ALIGNMENT, LIST_ALIGNMENTS, MAX_PARAMS_BYTES,
