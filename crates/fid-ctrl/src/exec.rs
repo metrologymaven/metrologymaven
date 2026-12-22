@@ -126,11 +126,13 @@ impl Handler for ExecHandler {
         let projection = Arc::clone(&self.projection);
         let closed = Arc::new(AtomicBool::new(false));
         let theirs = Arc::clone(&closed);
+        let busy = Arc::new(AtomicBool::new(false));
+        let tells = Arc::clone(&busy);
         let worker = thread::Builder::new()
             .name("fid-ctrl-exec".into())
-            .spawn(move || Worker::new(session, projection).run(&rx, &theirs))
+            .spawn(move || Worker::new(session, projection).run(&rx, &theirs, &tells))
             .ok()?;
-        Some(Box::new(Queued { requests: Some(tx), closed, worker: Some(worker) }))
+        Some(Box::new(Queued { requests: Some(tx), closed, busy, worker: Some(worker) }))
     }
 
     fn manifest_digest(&self) -> Option<String> {
@@ -142,6 +144,8 @@ impl Handler for ExecHandler {
 struct Queued {
     requests: Option<SyncSender<(Request, Replies)>>,
     closed: Arc<AtomicBool>,
+    /// A request waits or a call runs.
+    busy: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -160,11 +164,16 @@ impl Connection for Queued {
     fn request(&mut self, req: Request, replies: Replies) {
         // A refusal the client may count on: nothing of the request ran.
         let Some(requests) = &self.requests else { return };
+        self.busy.store(true, Ordering::SeqCst);
         let refused = match requests.try_send((req, replies)) {
             Ok(()) => return,
             Err(TrySendError::Full((_, replies)) | TrySendError::Disconnected((_, replies))) => replies,
         };
         let _ = refused.send(error("unknown_op", "the session takes no more requests"));
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy.load(Ordering::SeqCst)
     }
 }
 
@@ -247,8 +256,8 @@ impl Worker {
 
     /// Serves until the connection ends, and then cancels what still runs. Nobody is left to do it, and a
     /// cancellation that the client sent as its last word may not have been read.
-    fn run(mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool) {
-        self.serve(requests, closed);
+    fn run(mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool, busy: &AtomicBool) {
+        self.serve(requests, closed, busy);
         // A call that the bus has only just accepted can be cancelled by its job.
         self.tracker.pump(&mut ());
         for id in self.calls.values().filter_map(|c| c.id) {
@@ -256,9 +265,10 @@ impl Worker {
         }
     }
 
-    fn serve(&mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool) {
+    fn serve(&mut self, requests: &Receiver<(Request, Replies)>, closed: &AtomicBool, busy: &AtomicBool) {
         loop {
             let running = self.calls.values().any(|c| c.id.is_some());
+            busy.store(running, Ordering::SeqCst);
             let next = if running {
                 requests.recv_timeout(POLL)
             } else {

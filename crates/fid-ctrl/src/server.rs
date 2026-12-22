@@ -101,6 +101,12 @@ pub trait Handler: Send + Sync {
 /// the connection is read when this returns.
 pub trait Connection: Send {
     fn request(&mut self, req: Request, replies: Replies);
+
+    /// Whether a request still runs, so that a client that says nothing is waiting for its reply and its
+    /// connection is not idle.
+    fn is_busy(&self) -> bool {
+        false
+    }
 }
 
 /// Where the replies to one request go. May be used from any thread, and after
@@ -542,6 +548,11 @@ fn serve(stream: TcpStream, shared: &Arc<Shared>) {
                 shared.log.log("ctrl_partial_frame", "peer closed mid-line");
                 return;
             }
+            // Not idle: the client waits for the end of what it asked for.
+            Err(e)
+                if e.kind() == ErrorKind::TimedOut
+                    && !reader.has_pending()
+                    && connection.as_ref().is_some_and(|c| c.is_busy()) => {}
             Err(e) if e.kind() == ErrorKind::TimedOut => {
                 shared.log.log(WireError::ReadTimeout.code(), "line or idle deadline passed");
                 let _ = send(&writer, &Reply::error(None, WireError::ReadTimeout, "read deadline passed"), "");

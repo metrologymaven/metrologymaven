@@ -121,6 +121,10 @@ struct App {
 }
 
 fn app_of(name: &str, manifest: &[u8], kind: PrincipalKind) -> App {
+    app_with(name, manifest, kind, |_| ())
+}
+
+fn app_with(name: &str, manifest: &[u8], kind: PrincipalKind, change: impl FnOnce(&mut Config)) -> App {
     let root = std::env::temp_dir().join(format!("fid-ctrl-exec-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (sent, journal) = (Sent::default(), Arc::default());
@@ -129,7 +133,8 @@ fn app_of(name: &str, manifest: &[u8], kind: PrincipalKind) -> App {
     let digest = projection.manifest_digest.as_str().to_string();
     let token_path = root.join("profile").join("ctrl.token");
     let handler = Arc::new(ExecHandler::new(Arc::new(host), projection));
-    let config = Config::new("127.0.0.1", &root.join("run"), &token_path);
+    let mut config = Config::new("127.0.0.1", &root.join("run"), &token_path);
+    change(&mut config);
     let server = Server::start(config, handler, Arc::new(MemoryLog::default())).unwrap();
     let target = Target { runtime_dir: root.join("run"), token_path, instance_id: None, timeout: T };
     App { server, target, sent, journal, digest }
@@ -315,6 +320,29 @@ fn a_job_does_not_outlive_its_connection() {
         }
         app.server.stop().unwrap();
         assert_eq!(app.sent.lock().unwrap().iter().filter(|s| s.0 == Purpose::Cancel).count(), 1);
+    }
+}
+
+/// A client that waits for a long command says nothing, and is no idle one.
+#[test]
+fn a_client_that_waits_for_its_job_is_not_idle() {
+    const IDLE: Duration = Duration::from_millis(200);
+    let short = |c: &mut Config| c.idle_timeout = IDLE;
+    let app = app_with("waits", manifest().as_bytes(), PrincipalKind::Agent, short);
+    let mut t = app.track();
+    let id = t.submit(cmd("sim.run_program@1"), obj(&[]), T).unwrap();
+    until(&mut t, id, |s| matches!(s, State::Accepted { .. }));
+    std::thread::sleep(6 * IDLE);
+    t.pump(&mut ());
+    assert!(matches!(t.state(id), Some(State::Accepted { .. })), "{:?}", t.state(id));
+    assert_eq!((app.server.active_connections(), app.sent().len()), (1, 1), "no cancellation");
+    t.request_cancel(id).unwrap();
+    assert_eq!(end(&mut t, id).outcome, Outcome::Cancelled);
+    // With nothing left to wait for it is.
+    let start = Instant::now();
+    while app.server.active_connections() > 0 {
+        assert!(start.elapsed() < T);
+        std::thread::sleep(Duration::from_millis(5));
     }
 }
 
