@@ -1,5 +1,5 @@
 //! The journal event of a command that writes a draft program (`AUTO.REC.CONV`,
-//! `AUTO.REC.LIFT.PASS`, the draft import of decision D-080).
+//! `AUTO.REC.LIFT.PASS`, `AUTO.PROG.EDIT`, the draft import of decision D-080).
 //!
 //! The event type is the command ID with major. The body is
 //!
@@ -26,8 +26,19 @@ pub const FROM_JOURNAL: &str = "program.from_journal@1";
 pub const IMPORT_DRAFT: &str = "program.import_draft@1";
 /// `program.lift_parameters@1`.
 pub const LIFT_PARAMETERS: &str = "program.lift_parameters@1";
-/// Every event type of this module.
-pub const DRAFT_EVENTS: [&str; 3] = [FROM_JOURNAL, IMPORT_DRAFT, LIFT_PARAMETERS];
+/// Every event type of this module: the commands above and the edits of [`crate::edit`].
+pub const DRAFT_EVENTS: [&str; 10] = [
+    FROM_JOURNAL,
+    IMPORT_DRAFT,
+    LIFT_PARAMETERS,
+    "program.edit_delete_steps@1",
+    "program.edit_extract_subroutine@1",
+    "program.edit_insert_steps@1",
+    "program.edit_move_steps@1",
+    "program.edit_rename_variable@1",
+    "program.edit_update_step@1",
+    "program.edit_wrap_steps@1",
+];
 
 /// The journal entry a step was converted from, and who committed it.
 #[derive(Debug, Clone, PartialEq, Eq)]

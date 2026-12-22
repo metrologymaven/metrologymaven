@@ -345,3 +345,130 @@ fn a_draft_runs_only_as_a_persons_trial() {
     refused(send(&mut tracker(h.into_transport()), "program.run@1", ask(true)));
     assert_eq!(entries(&dir).len(), count);
 }
+
+// ------------------------------------------------------------------ AUTO.PROG.EDIT
+
+fn show(t: &mut Track, id: &str, view: &str) -> CValue {
+    done(send(t, "program.show@1", obj(&[("program", s(id)), ("view", s(view))])))
+}
+
+fn items(shown: &CValue) -> Vec<CValue> {
+    let CValue::Obj(o) = shown else { panic!() };
+    let CValue::Arr(items) = &o["items"] else { panic!() };
+    items.clone()
+}
+
+fn edit(t: &mut Track, verb: &str, id: &str, digest: &str, more: &[(&str, CValue)]) -> Envelope {
+    let base = [("expected_digest", s(digest)), ("program", s(id))];
+    send(t, &format!("program.edit_{verb}@1"), obj(&[&base[..], more].concat()))
+}
+
+fn note(text: &str) -> CValue {
+    CValue::Arr(vec![obj(&[("kind", s("comment")), ("text", s(text))])])
+}
+
+/// The rows' kinds and the kind of who wrote them, if nobody adopted them.
+fn rows(t: &mut Track, id: &str) -> Vec<(String, Option<String>)> {
+    let tag = |r: &CValue| text_at(r, &["provenance", "kind"]);
+    items(&show(t, id, "command")).iter().map(|r| (text(r, "kind"), tag(r))).collect()
+}
+
+/// AUTO.PROG.EDIT.OPS AC-1, AC-3, AC-4 (a script's edit), AC-7; AUTO.PROG.EDIT.VIEWS AC-3.
+#[test]
+fn a_draft_is_edited_shown_and_adopted_and_a_registered_program_is_not_edited() {
+    let base = temp_dir("programs-edit");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let shown = show(&mut t, &id, "command");
+    assert_eq!((text(&shown, "state"), text(&shown, "program_digest")), ("draft".into(), first.clone()));
+    let steps: Vec<String> = items(&shown).iter().map(|r| text(r, "step_id")).collect();
+    assert_eq!(items(&shown).iter().map(|r| text(r, "at")).collect::<Vec<_>>(), ["main:0", "main:1"]);
+
+    let at = ("at", s("main:0"));
+    let new = done(edit(&mut t, "insert_steps", &id, &first, &[at.clone(), ("steps", note("## Datum"))]));
+    let second = text(&new, "digest");
+    let blocks = items(&show(&mut t, &id, "summary"));
+    assert_eq!(text_at(&blocks[0], &["title", "text"]).unwrap(), "Datum");
+    assert_eq!(rows(&mut t, &id), [("comment".into(), None), ("invoke".into(), None), ("invoke".into(), None)]);
+
+    // Refusals write nothing.
+    let count = entries(&dir).len();
+    let stale = edit(&mut t, "delete_steps", &id, &first, &[("steps", CValue::Arr(vec![s(&steps[0])]))]);
+    assert!(refused(stale).1.starts_with("stale_program"));
+    let nowhere = edit(&mut t, "insert_steps", &id, &second, &[("at", s("main:9")), ("steps", note("x"))]);
+    assert!(refused(nowhere).1.starts_with("bad_position"));
+    assert_eq!(entries(&dir).len(), count);
+
+    // Undo gives the first draft back, byte for byte.
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    assert_eq!(text(&show(&mut t, &id, "command"), "program_digest"), first);
+    drop(t);
+
+    // A script's edit needs a person, also where it only moves a step.
+    let mut t = open(&base, false);
+    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("B"))]))]))]);
+    let changed = edit(&mut t, "update_step", &id, &first, &[("patch", patch), ("step", s(&steps[1]))]);
+    let CValue::Obj(changed) = done(changed) else { panic!() };
+    // REQ-006: the draft no longer names the element to fit, and the edit says so.
+    assert!(matches!(&changed["diagnostics"], CValue::Arr(d) if !d.is_empty()), "{changed:?}");
+    let third = text(&CValue::Obj(changed), "digest");
+    let moved = [("steps", CValue::Arr(vec![s(&steps[0])])), ("to", s("main:end"))];
+    let fourth = text(&done(edit(&mut t, "move_steps", &id, &third, &moved)), "digest");
+    let script = || Some("script".to_string());
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), script()), ("invoke".into(), script())]);
+    drop(t);
+    let mut t = open(&base, true);
+    let one = [("reviewed_digest", s(&fourth)), ("program", s(&id)), ("steps", CValue::Arr(vec![s(&steps[1])]))];
+    done(send(&mut t, "program.adopt_steps@1", obj(&one)));
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), script())]);
+
+    done(life(&mut t, "register", &id, &fourth));
+    let late = edit(&mut t, "insert_steps", &id, &fourth, &[at, ("steps", note("late"))]);
+    assert!(refused(late).1.starts_with("immutable"));
+    assert_eq!(text(&show(&mut t, &id, "command"), "state"), "registered");
+    let bad = obj(&[("program", s(&id)), ("cursor", s("command-0.500"))]);
+    assert!(refused(send(&mut t, "program.show@1", bad)).1.starts_with("bad_cursor"));
+    // Reopened, the journal alone gives the same program.
+    drop(t);
+    let mut t = open(&base, false);
+    assert_eq!(text(&show(&mut t, &id, "command"), "program_digest"), fourth);
+}
+
+/// AUTO.PROG.EDIT.REFACT: a recording becomes a subroutine in a loop, and runs.
+#[test]
+fn a_recording_is_restructured_and_still_runs() {
+    let base = temp_dir("programs-refactor");
+    let dir = new_project(&base);
+    let mut t = open(&base, true);
+    let (from, to) = record(&mut t);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let steps: Vec<CValue> = items(&show(&mut t, &id, "command")).iter().map(|r| s(&text(r, "step_id"))).collect();
+    let run = ("steps", CValue::Arr(steps));
+    let out = done(edit(&mut t, "extract_subroutine", &id, &first, &[("name", s("plane")), run]));
+    let CValue::Obj(o) = &out else { panic!() };
+    let wrapper = obj(&[
+        ("from", s("1")),
+        ("kind", s("loop")),
+        ("max_iterations", CValue::Num(2.0)),
+        ("mode", s("counted")),
+        ("to", s("2")),
+        ("var", s("i")),
+    ]);
+    let around = [("steps", o["new_ids"].clone()), ("wrapper", wrapper)];
+    let looped = done(edit(&mut t, "wrap_steps", &id, &text(&out, "digest"), &around));
+    let CValue::Obj(o) = &looped else { panic!() };
+    assert_eq!(o["diagnostics"], CValue::Arr(vec![]));
+    let CValue::Arr(new) = &o["new_ids"] else { panic!() };
+    let name = [("declaration_step", new[0].clone()), ("new", s("round")), ("old", s("i"))];
+    let last = text(&done(edit(&mut t, "rename_variable", &id, &text(&looped, "digest"), &name)), "digest");
+    let ask = obj(&[("program", s(&id)), ("program_digest", s(&last)), ("trial", CValue::Bool(true))]);
+    let ran = done(send(&mut t, "program.run@1", ask));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let two = ["geo.create_point_set", "fit.ls_plane"];
+    let want = [&["program.run"][..], &two, &two, &["project.finalise_run"]].concat();
+    assert_eq!(on(&entries(&dir), &text(&ran, "branch")), want);
+}

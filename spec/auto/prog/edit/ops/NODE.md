@@ -80,6 +80,9 @@ The four everyday edits of a draft program (insert, delete, move, update one ste
 ## Open questions
 
 - Where drafts live (project database row per program, owned by `AUTO.REC.LIFE`) is assumed; this leaf reads and writes drafts through that store.
+- Partial build (2026-12-22): pure edits in `fid-program` module `edit::ops`; the commands, draft rules, authorship and journal event in `fid-program-rec` module `edit`, where drafts live. AC-1, AC-2, AC-3, AC-5 and AC-7 have passing tests. Open: AC-4 on an agent branch (agents have no program state on their own branch yet; the same rule is tested with a script), AC-6 (needs `journal.replay_exact@1`), and the performance budget is not measured.
+- Places are written `<block>:<index>` or `<block>:end`, where a block is `main`, `sub/<name>`, `<step_id>/body`, `<step_id>/branch<n>` or `<step_id>/else`. `program.show@1` prints them.
+- Authorship: the caller authored every step an edit adds, changes or moves. A loop or `if` that changed only because of the steps inside it, and that nobody had adopted, stays unadopted: a person's edit inside an agent's loop does not vouch for the loop. A deletion leaves no step to tag, so a release shows it only through the digest.
 
 ## Children
 

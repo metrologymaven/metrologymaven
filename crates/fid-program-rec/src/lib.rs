@@ -7,6 +7,7 @@
 //! - [`draft`], [`conv`], [`lift`]: the commands that write drafts: a journal range as a draft
 //!   (`AUTO.REC.CONV`), a program file as a draft (D-080), recorded files as program parameters
 //!   (`AUTO.REC.LIFT.PASS`).
+//! - [`edit`]: the edits of a draft and the editor views (`AUTO.PROG.EDIT`).
 //! - [`state`]: all of it folded from the committed journal, and [`bus`]: the bus handlers of
 //!   every command above and of `program.check@1`.
 
@@ -14,6 +15,7 @@ pub mod adopt;
 pub mod bus;
 pub mod conv;
 pub mod draft;
+pub mod edit;
 pub mod life;
 pub mod lift;
 pub mod state;

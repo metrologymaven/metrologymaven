@@ -20,6 +20,30 @@ const MAX_ECHO: usize = 64;
 /// units of `catalogue` (REQ-AUTO.PROG.EXPR.TYPES-001 to -007). See the module docs for the
 /// rules and the diagnostic order. Never fails; a malformed part is a diagnostic.
 pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn QuantityCatalogue) -> TypeReport {
+    check_and_probe(program, manifest, catalogue, None).0
+}
+
+/// The names visible before step `step` runs, each with the source of its type; `None` for a type
+/// that is unknown or has no source form.
+pub(crate) fn visible_types(
+    program: &Program,
+    manifest: &Manifest,
+    catalogue: &dyn QuantityCatalogue,
+    step: Uuid7,
+) -> BTreeMap<String, Option<String>> {
+    let Ok(kinds) = Kinds::new(catalogue) else { return BTreeMap::new() };
+    let source = |t: &Type| Some(t.to_string()).filter(|s| parse_type(s, &kinds, manifest, 0).as_ref() == Some(t));
+    let (_, seen) = check_and_probe(program, manifest, catalogue, Some(step));
+    seen.into_iter().map(|(n, v)| (n, v.ty.as_ref().and_then(source))).collect()
+}
+
+/// [`check_types`], and what is visible at the step `probe`.
+fn check_and_probe(
+    program: &Program,
+    manifest: &Manifest,
+    catalogue: &dyn QuantityCatalogue,
+    probe: Option<Uuid7>,
+) -> (TypeReport, Frame) {
     // The catalogue must be the one the manifest was built against, and its unit symbols
     // must name one kind each; otherwise nothing is typed.
     let digest = catalogue.digest();
@@ -27,7 +51,7 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
         let names = vec![manifest.quantity_catalogue_digest.to_string(), digest.to_string()];
         let diagnostics =
             vec![Diag { code: DiagCode::CatalogueMismatch, step: None, slot: "catalogue".into(), span: None, names }];
-        return TypeReport { types: BTreeMap::new(), diagnostics };
+        return (TypeReport { types: BTreeMap::new(), diagnostics }, Frame::new());
     }
     let kinds = match Kinds::new(catalogue) {
         Ok(k) => k,
@@ -40,10 +64,18 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
                 span: None,
                 names,
             }];
-            return TypeReport { types: BTreeMap::new(), diagnostics };
+            return (TypeReport { types: BTreeMap::new(), diagnostics }, Frame::new());
         }
     };
-    let mut w = Walker { kinds, manifest, scopes: Vec::new(), subs: BTreeMap::new(), report: TypeReport::default() };
+    let mut w = Walker {
+        kinds,
+        manifest,
+        scopes: Vec::new(),
+        subs: BTreeMap::new(),
+        report: TypeReport::default(),
+        probe,
+        seen: Frame::new(),
+    };
     w.globals(program);
     w.signatures(program);
     w.block(&program.main, &Ret::Main, None);
@@ -62,7 +94,7 @@ pub fn check_types(program: &Program, manifest: &Manifest, catalogue: &dyn Quant
         };
         w.block(&sub.body, &ret, Some(frame));
     }
-    w.report
+    (w.report, w.seen)
 }
 
 /// What a `return` in this body must yield: nothing (`main`), or the subroutine's declared
@@ -105,6 +137,9 @@ struct Walker<'a> {
     scopes: Vec<Frame>,
     subs: BTreeMap<String, Sig>,
     report: TypeReport,
+    /// The step whose visible names are asked for, and those names.
+    probe: Option<Uuid7>,
+    seen: Frame,
 }
 
 fn echo(s: &str) -> String {
@@ -221,6 +256,9 @@ impl Walker<'_> {
     fn block(&mut self, steps: &[Step], ret: &Ret, frame: Option<Frame>) {
         self.scopes.push(frame.unwrap_or_default());
         for s in steps {
+            if self.probe == Some(s.step_id) {
+                self.seen = self.scopes.iter().flat_map(|f| f.clone()).collect();
+            }
             self.step(s, ret);
         }
         self.scopes.pop();

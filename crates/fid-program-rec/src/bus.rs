@@ -67,16 +67,20 @@ const ID: &str =
     r#"{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}"#;
 const DIGEST: &str = r#"{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}"#;
 
-struct Draft {
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    params: &'static str,
-    required: &'static str,
-    result: &'static str,
-    fs_effect: &'static str,
-    /// What the web build has: `available`, or why not all of it.
-    web_note: &'static str,
+pub(crate) struct Draft {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) description: &'static str,
+    /// Properties of the parameters and of the result, in which `ID`, `DIGEST` and `COUNTS` stand
+    /// for the schemas above.
+    pub(crate) params: &'static str,
+    pub(crate) required: &'static str,
+    pub(crate) result: &'static str,
+    pub(crate) fs_effect: &'static str,
+    /// Empty when the web build has all of it, else why not.
+    pub(crate) web_note: &'static str,
+    /// Whether it writes a draft (W1) or only reads (R0).
+    pub(crate) writes: bool,
 }
 
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
@@ -92,6 +96,7 @@ fn drafts() -> [Draft; 3] {
             result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
+            writes: true,
         },
         Draft {
             id: "program.import_draft",
@@ -102,6 +107,7 @@ fn drafts() -> [Draft; 3] {
             result: "COUNTS",
             fs_effect: "read_root",
             web_note: "The web build has no file-system roots for handles.",
+            writes: true,
         },
         Draft {
             id: "program.lift_parameters",
@@ -112,14 +118,15 @@ fn drafts() -> [Draft; 3] {
             result: r#""draft_digest":DIGEST,"program_id":ID,"report":{"type":"object","additionalProperties":false,"required":["lifted","outcome","step_id","unlifted"],"properties":{"lifted":{"type":"array","items":{"type":"object"}},"outcome":{"enum":["lifted","not_identical"]},"step_id":{"type":["string","null"]},"unlifted":{"type":"array","items":{"type":"object"}}}}"#,
             fs_effect: "none",
             web_note: "",
+            writes: true,
         },
     ]
 }
 
 /// The definitions of `program.from_journal@1`, `program.import_draft@1` and
-/// `program.lift_parameters@1` (W1 on drafts).
+/// `program.lift_parameters@1` (W1 on drafts), and of the commands of [`crate::edit`].
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
-    drafts().iter().map(definition).collect()
+    drafts().iter().chain(&crate::edit::rows()).map(definition).collect()
 }
 
 fn definition(d: &Draft) -> Result<CommandDef, DefError> {
@@ -129,16 +136,21 @@ fn definition(d: &Draft) -> Result<CommandDef, DefError> {
     } else {
         format!(r#""web":"partial","web_note":"{}""#, d.web_note)
     };
-    let required: Vec<&str> = ["draft_digest", "program_id", "step_count", "skipped", "report"]
-        .into_iter()
-        .filter(|k| fill(d.result).contains(&format!("\"{k}\":")))
-        .collect();
+    // Every property of a result is always there.
+    let result = parse(format!("{{{}}}", fill(d.result)).as_bytes()).unwrap_or(CValue::Null);
+    let required: Vec<String> = match &result {
+        CValue::Obj(o) => o.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let effects = if d.writes { format!("\"{}@1\"", d.id) } else { String::new() };
+    let (class, idempotency, undo) =
+        if d.writes { ("W1", "none", "head_move") } else { ("R0", "natural", "not_undoable") };
     let text = format!(
         r#"{{"id":"{id}","major":1,"title":"{title}","description":"{description}",
         "params_schema":{{"type":"object","additionalProperties":false,"required":[{req}],"properties":{{{params}}}}},
         "result_schema":{{"type":"object","additionalProperties":false,"required":["{res}"],"properties":{{{result}}}}},
-        "side_effect":"W1","mcp_projection":"exposed","determinism":"D0","idempotency":"none","fs_effect":"{fs}",
-        "undo":"head_move","preconditions":[],"effects":["{id}@1"],"algorithms":[],"exposure":["cli","mcp","gui"],
+        "side_effect":"{class}","mcp_projection":"exposed","determinism":"D0","idempotency":"{idempotency}","fs_effect":"{fs}",
+        "undo":"{undo}","preconditions":[],"effects":[{effects}],"algorithms":[],"exposure":["cli","mcp","gui"],
         "lifecycle":{{"state":"active","since":"2026-12-22"}},"human_only":false,"network":"none","cli_bare":false,{web}}}"#,
         id = d.id,
         title = d.title,
@@ -154,19 +166,19 @@ fn definition(d: &Draft) -> Result<CommandDef, DefError> {
 
 // ------------------------------------------------------------------ errors
 
-fn detail(e: &dyn std::fmt::Display) -> Detail {
+pub(crate) fn detail(e: &dyn std::fmt::Display) -> Detail {
     Detail::new(&e.to_string())
 }
 
-fn invariant(what: &str) -> BusError {
+pub(crate) fn invariant(what: &str) -> BusError {
     BusError::Internal(InternalReason::InvariantViolated, Detail::new(what))
 }
 
-fn schema(e: &dyn std::fmt::Display) -> BusError {
+pub(crate) fn schema(e: &dyn std::fmt::Display) -> BusError {
     BusError::Validation(ValidationReason::Schema, detail(e))
 }
 
-fn from_life(e: &LifeError) -> BusError {
+pub(crate) fn from_life(e: &LifeError) -> BusError {
     let d = detail(e);
     match e {
         LifeError::BadParams { .. } => BusError::Validation(ValidationReason::Schema, d),
@@ -239,14 +251,14 @@ impl ProgramChecker for InForce<'_> {
     }
 }
 
-type Reply = Result<(Vec<Event>, Option<CValue>), BusError>;
+pub(crate) type Reply = Result<(Vec<Event>, Option<CValue>), BusError>;
 
-struct Call<'a> {
-    host: &'a dyn ProgramHost,
+pub(crate) struct Call<'a> {
+    pub(crate) host: &'a dyn ProgramHost,
     view: &'a dyn StateView,
-    def: &'a CommandDef,
+    pub(crate) def: &'a CommandDef,
     principal: &'a Principal,
-    params: &'a CValue,
+    pub(crate) params: &'a CValue,
 }
 
 struct Command {
@@ -276,27 +288,53 @@ impl Handler for Command {
 }
 
 impl Call<'_> {
-    fn text(&self, key: &str) -> Option<&str> {
+    pub(crate) fn text(&self, key: &str) -> Option<&str> {
         match self.params {
             CValue::Obj(o) => o.get(key).and_then(text_of),
             _ => None,
         }
     }
 
-    fn need(&self, key: &str) -> Result<&str, BusError> {
+    pub(crate) fn need(&self, key: &str) -> Result<&str, BusError> {
         self.text(key).ok_or_else(|| schema(&format!("missing {key}")))
     }
 
-    fn digest(&self, key: &str) -> Result<Option<Digest>, BusError> {
+    pub(crate) fn digest(&self, key: &str) -> Result<Option<Digest>, BusError> {
         self.text(key).map(|t| Digest::parse(t).map_err(|_| schema(&format!("{key} is no digest")))).transpose()
     }
 
-    fn state(&self) -> Result<ProgramState, BusError> {
+    pub(crate) fn state(&self) -> Result<ProgramState, BusError> {
         state_at(self.host, self.view)
     }
 
-    fn manifest(&self) -> Result<Manifest, BusError> {
+    pub(crate) fn manifest(&self) -> Result<Manifest, BusError> {
         Manifest::from_json(&self.host.manifest().export().bytes).map_err(|e| invariant(&e.to_string()))
+    }
+
+    /// The program ID in parameter `program`.
+    pub(crate) fn program(&self) -> Result<Uuid7, BusError> {
+        Uuid7::parse(self.need("program")?).ok_or_else(|| schema(&"program is no program ID"))
+    }
+
+    /// The open draft of `program` and its digest, which must be the caller's `expected_digest`.
+    pub(crate) fn open_draft<'s>(&self, state: &'s ProgramState) -> Result<(&'s Program, Digest), BusError> {
+        let id = self.program()?;
+        state.life().guard_edit(&ArtifactId::Program(id)).map_err(|e| from_life(&e))?;
+        let draft = state.draft(&id).ok_or_else(|| not_found(id))?;
+        let digest = draft.digest().map_err(|e| schema(&e))?;
+        if Some(digest) != self.digest("expected_digest")? {
+            let text = format!("stale_program: the draft is {}", digest.as_str());
+            return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new(&text)));
+        }
+        Ok((draft, digest))
+    }
+
+    /// The registry as this caller sees it.
+    pub(crate) fn audience(&self) -> Audience {
+        match self.principal.kind() {
+            PrincipalKind::Agent => Audience::Agent,
+            _ => Audience::Person,
+        }
     }
 
     /// The canonical bytes of the program file in parameter `key`.
@@ -309,7 +347,7 @@ impl Call<'_> {
     }
 
     /// The event of a written draft and its counts.
-    fn written(
+    pub(crate) fn written(
         &self,
         program: Program,
         before: Option<Digest>,
@@ -377,28 +415,14 @@ fn run_import(c: &Call<'_>) -> Reply {
             detail(&format!("stale_program: the draft is {now}")),
         ));
     }
-    // The caller wrote the steps that are new or have another content; the others keep their author.
-    let contents = |p: &Program| adopt::step_contents(p).ok_or_else(|| invariant("the steps have no digests"));
-    let was = old.map(contents).transpose()?.unwrap_or_default();
-    let now = contents(&program)?;
-    let changed = program.step_ids().into_iter().filter(|s| was.get(s) != now.get(s));
-    let steps = changed.map(|step| WrittenStep { step, source: None }).collect();
+    let steps = crate::edit::written(old, &program, &[], state.provenance())?;
     let (event, result) = c.written(program, before, steps)?;
     Ok((vec![event], Some(CValue::Obj(result))))
 }
 
 fn run_lift(c: &Call<'_>) -> Reply {
-    let id = Uuid7::parse(c.need("program")?).ok_or_else(|| schema(&"program is no program ID"))?;
     let state = c.state()?;
-    state.life().guard_edit(&ArtifactId::Program(id)).map_err(|e| from_life(&e))?;
-    let draft = state.draft(&id).ok_or_else(|| {
-        BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
-    })?;
-    let before = draft.digest().map_err(|e| schema(&e))?;
-    if Some(before) != c.digest("expected_digest")? {
-        let text = format!("stale_program: the draft is {}", before.as_str());
-        return Err(BusError::Conflict(ConflictReason::HeadMoved, Detail::new(&text)));
-    }
+    let (draft, before) = c.open_draft(&state)?;
     let (program, steps, report) = lift(draft, &c.manifest()?, &SameArguments);
     let steps = steps.into_iter().map(|step| WrittenStep { step, source: None }).collect();
     let (event, mut result) = c.written(program, Some(before), steps)?;
@@ -412,14 +436,12 @@ fn run_check(c: &Call<'_>) -> Reply {
         (Some(handle), None) => c.file("program", handle)?,
         (None, Some(id)) => {
             let id = Uuid7::parse(id).ok_or_else(|| schema(&"program_id is no program ID"))?;
-            stored(&c.state()?, id)?
+            stored(&c.state()?, id)?.0
         }
         _ => return Err(schema(&"give program or program_id, one of them")),
     };
-    let agent = c.principal.kind() == PrincipalKind::Agent;
-    let audience = if agent { Audience::Agent } else { Audience::Person };
     let result: CheckResult =
-        check_in_force(&bytes, c.host.manifest(), audience).map_err(|e| invariant(&e.to_string()))?;
+        check_in_force(&bytes, c.host.manifest(), c.audience()).map_err(|e| invariant(&e.to_string()))?;
     if c.digest("manifest")?.is_some_and(|d| d != result.manifest_digest) {
         return Err(BusError::NotFound(
             NotFoundReason::UnknownEntity,
@@ -429,17 +451,20 @@ fn run_check(c: &Call<'_>) -> Reply {
     Ok((Vec::new(), Some(result.to_value())))
 }
 
-/// The open draft of program `id`, else its newest identified version.
-fn stored(state: &ProgramState, id: Uuid7) -> Result<Vec<u8>, BusError> {
+fn not_found(id: Uuid7) -> BusError {
+    BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}")))
+}
+
+/// The open draft of program `id`, else its newest identified version, and its state.
+pub(crate) fn stored(state: &ProgramState, id: Uuid7) -> Result<(Vec<u8>, life::LifeState), BusError> {
     if let Some(p) = state.draft(&id) {
-        return p.to_canonical().map_err(|e| schema(&e));
+        return p.to_canonical().map(|b| (b, life::LifeState::Draft)).map_err(|e| schema(&e));
     }
     let artifact = ArtifactId::Program(id);
     let newest = state.life().versions(&artifact).into_iter().rfind(|v| v.state != life::LifeState::Draft);
     newest
-        .and_then(|v| state.life().frozen_bytes(&artifact, v.version))
-        .map(<[u8]>::to_vec)
-        .ok_or_else(|| BusError::NotFound(NotFoundReason::UnknownEntity, detail(&format!("program_not_found: {id}"))))
+        .and_then(|v| Some((state.life().frozen_bytes(&artifact, v.version)?.to_vec(), v.state)))
+        .ok_or_else(|| not_found(id))
 }
 
 fn add(
@@ -464,7 +489,7 @@ pub fn register(set: &mut HandlerSet, host: &Arc<dyn ProgramHost>) -> Result<(),
             FROM_JOURNAL => run_from_journal,
             IMPORT_DRAFT => run_import,
             LIFT_PARAMETERS => run_lift,
-            other => return Err(invariant(&format!("no handler for {other}"))),
+            _ => crate::edit::handler(&def.id).ok_or_else(|| invariant(&format!("no handler for {}", def.id)))?,
         };
         add(set, host, def, run)?;
     }

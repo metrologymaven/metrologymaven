@@ -17,6 +17,7 @@ determinism: D0
 cli: [fid program show]
 mcp: [program_show]
 journal: [program.show@1]
+built_in: [fid-program, fid-program-rec]
 updated: 2026-11-17
 ---
 
@@ -77,6 +78,7 @@ The two read models every program editor shows. The command view is one row per 
 ## Open questions
 
 - The grouping rule in REQ-003 is a first proposal; whether users of incumbent editors expect grouping per measured feature regardless of domain is [unverified] and may change the rule (not the contract).
+- Build notes (2026-12-22): `fid-program` module `edit::views`; `program.show@1` in `fid-program-rec` module `edit`. Blocks come as a flat list in document order, each with its `parent`, not as nested `children`, so a page holds at most 500 of them at any nesting (REQ-006). An operator step, a loop and an `if` are blocks of their own. The tag of a step whose author is not recorded has kind `unknown`. The performance budget is not measured.
 
 ## Children
 

@@ -1,6 +1,7 @@
 //! Command Programs for Metrology Maven. Modules land one spec leaf at a time; see `spec/auto/prog/`.
 
 pub mod check;
+pub mod edit;
 pub mod expr;
 pub mod family;
 pub mod flow;
