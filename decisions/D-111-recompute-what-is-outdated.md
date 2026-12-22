@@ -51,14 +51,56 @@ Option A, with `project.recompute_dependents@1` and no second command. Its leaf 
 
 - The recorded command and parameters of each element, from its creating entry. Fits and constructions store them in their values; `geo.apply_transform@1` stores the frames.
 - `Bus::run_handlers_as_system` (`CORE.BUS.PIPE.STAGE`) with the cancel token of the caller (D-093) and the recorded seed of each step. Today it draws one seed for the whole run.
-- A handler result that replaces the value of an existing element. Today fits and constructions always make a new one. **This is the largest part**, and it touches the crates of fits and constructions.
+- An event that replaces the value of an existing element. Today fits and constructions always make a new one.
 - Slot state `failed` in the fold of the project state.
 
-- Before anything else, a look at how approvals are bound today. If one is bound to an ID, a failing test comes first (rule 6).
 
-## To be settled before building
+## Who builds what
 
-- D-093 plans the token for handlers run inside another command. Whether recompute is built there or here is for the coordinator to say.
+The coordinator decided on 2026-12-22: the part that runs a handler inside a command is built with the replay runner (`CORE.BUS.PIPE.STAGE`), the command around it and the binding of approvals here (`CORE.DEP.RECOMP`). Both sides agreed on this interface.
+
+```rust
+// fid-bus. `ExecCaps` holds it, for the commands of a fixed list in fid-bus; None for all others.
+pub trait SubRuns {
+    fn run(&self, call: &SubCall<'_>, view: &dyn StateView) -> Result<SubOutcome, BusError>;
+}
+pub struct SubCall<'a> { pub command: &'a CommandId, pub params: &'a CValue, pub seed: u64 }
+pub struct SubOutcome { pub events: Vec<Event>, pub result: Option<CValue> }
+
+// fid-journal. The call that an entry records.
+RecordedCall::of(store, entry) -> Result<RecordedCall, JournalError>
+//  command, params, seed, registry, kernel, whole: bool
+```
+
+**What the bus does**
+
+- It runs the handler of exactly this command and major as `system` on behalf of the caller, with the given seed. It commits nothing.
+- It makes the checks of every call: parameters, preconditions, effects, the schema of the result. Preconditions are judged against `view`.
+- It asks the cancel token of the caller before each run. Cancelled is `BusError::Cancelled`; every other error is that of the inner command, unchanged.
+- It runs only commands of a second fixed list, at first the fits, the constructions and `geo.apply_transform@1`. A handler that reads the journal or the store and not the view would miss the values that lie over it, without any error. So each command on the list has a test that its result follows an overlaid view.
+- It refuses every class but W1 and W2, a file effect, a prepared file, a command that runs others itself, and arguments that the journal did not keep whole, such as `file:<name>` (D-110).
+- It writes the readings of the inner handler (random bits for IDs, the clock) into the replay record of the outer entry, in the order of the runs. An inner command that nobody has audited for this gives the outer entry its gap. It works the same in a dry run and in a replay.
+
+**`RecordedCall::of`** checks the hash and the commitments of the entry. `whole` is false if a path was shortened, if the arguments were kept in another form, or if the entry has another gap. An entry whose payload is gone is an error.
+
+**What the command does**
+
+- The scope, the order, the preview with its digest, and the refusal if the head or the digest is another one. The order follows from the journal alone, because a replay needs the same one.
+- `view`: the state at the head, with the values that were recomputed so far laid over it.
+- It takes only the value from the event of the inner command, which makes a new element, and puts it under the old ID in an event of its own. The inner event is not journaled. So no crate of the fits or constructions changes, and nothing has to be built there.
+- An element whose recorded call is not whole is `failed` and says so. If `registry` or `kernel` is another one than now, the preview says "other program version".
+- The slot state `failed`, the marks after the run, undo, and what became of approvals.
+
+## How approvals are bound today
+
+An agent read the code on 2026-12-22; nothing was run for it.
+
+- **Bound to the digest of the value:** adopting an alignment, a form map and an uncertainty model. A new value has no approval.
+- **No approval names an element of the tree** (point set, fit, construction, transform). So the first scope of this decision has none to lose.
+- **A decision is not stored.** `decide.evaluate_rule@1` computes it at each call from the value that is there. A new value gets a new decision, and nothing carries over. Rule 6 holds for decisions once one is stored or issued; the reports and packages that do that are not in the shipped program yet.
+- **For the characteristic and not for a value**, on purpose: the choice of a decision rule and a declared uncertainty. They hold for later values too. Rule 6 does not mean them.
+- **By ID, and wrong when alignments come into scope:** `alignment_state` of a scan result is that of the alignment as it is now and does not compare the digest it was made with; an alignment that a person made still counts as made by a person after a recompute, although nobody saw the new one. Both need a failing test before alignments are recomputed.
+- **By ID, and wrong today:** the mark `rule_changed_after_measurement` of `decide.change_rule@1`. A file that is imported again with another column can give the same result ID in another stage, and the mark of the first then stands at the second. It warns too much and releases nothing. It belongs to `UNC.DEC.BIND`.
 
 ## Acceptance
 
@@ -66,7 +108,7 @@ Option A, with `project.recompute_dependents@1` and no second command. Its leaf 
 - With the frame back at its old place, a second run gives digests equal to the first ones.
 - One element that fails leaves the elements that do not depend on it recomputed, and says so first.
 - A change between preview and run, and a list with another digest, end in `conflict` and commit nothing.
-- A decision on the old value is shown as made with an earlier value, and the new value has none.
+- An approval that was given to the old value does not hold for the new one, and the answer of the run names it.
 - A command with a random seed gives the same digest again on the same inputs.
 
 ## Decision
