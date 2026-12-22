@@ -68,9 +68,19 @@ pub struct Frame {
     pub bounds: BTreeMap<String, Rect>,
     pub viewports: Vec<ViewportSlot>,
     pub panels: BTreeMap<PanelId, Placed>,
+    /// The widget with the keyboard focus, where it stands in its panel, also when it is scrolled away.
+    focus: Option<(PanelId, Rect)>,
 }
 
 impl Frame {
+    /// The panel in which the focus is not wholly in view, and how far it must scroll for that.
+    pub(crate) fn focus_is_off(&self) -> Option<(PanelId, f32)> {
+        let (id, at) = self.focus.as_ref()?;
+        let body = self.panels.get(id)?.body;
+        let (above, below) = (at.y - body.y, at.bottom() - body.bottom());
+        let by = if above < 0. || at.h > body.h { above } else { below.max(0.) };
+        (by != 0.).then(|| (id.clone(), by))
+    }
     /// The topmost region at a point.
     pub fn hit(&self, x: f32, y: f32) -> Option<&Hit> {
         self.hits.iter().rev().find(|h| h.rect.contains(x, y))
@@ -186,6 +196,7 @@ struct Painter<'a> {
     bounds: BTreeMap<String, Rect>,
     viewports: Vec<ViewportSlot>,
     panel: Option<PanelId>,
+    focus: Option<(PanelId, Rect)>,
     /// Horizontal scroll of the panel being drawn, for its tables.
     scroll_x: f32,
     /// The widest content of the panel being drawn.
@@ -207,6 +218,9 @@ impl Painter<'_> {
 
     /// Records where a widget is, and that it takes the pointer.
     fn place(&mut self, node: &UiNode, rect: Rect, clip: Rect) {
+        if self.look.focus == Some(node.widget_id.as_str()) {
+            self.focus = self.panel.clone().map(|panel| (panel, rect));
+        }
         let seen = rect.intersect(clip);
         if seen.is_empty() {
             return;
@@ -359,6 +373,7 @@ pub fn paint_window(
         bounds: BTreeMap::new(),
         viewports: Vec::new(),
         panel: None,
+        focus: None,
         scroll_x: 0.,
         widest: 0.,
         short_chips: false,
@@ -388,5 +403,12 @@ pub fn paint_window(
         let ring = p.colour(UiStyleToken::FocusRing);
         p.canvas.frame(rect, 2. * dims.unit, ring, window);
     }
-    Ok(Frame { canvas: p.canvas, hits: p.hits, bounds: p.bounds, viewports: p.viewports, panels: placed })
+    Ok(Frame {
+        canvas: p.canvas,
+        hits: p.hits,
+        bounds: p.bounds,
+        viewports: p.viewports,
+        panels: placed,
+        focus: p.focus,
+    })
 }

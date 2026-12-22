@@ -260,6 +260,8 @@ pub struct Session {
     /// The scale of the last painting.
     scale: f32,
     focus: Option<WidgetId>,
+    /// The keys moved the focus, and the next frame scrolls to it.
+    follow_focus: bool,
     /// The widgets of the last accessibility tree that take the focus, in order.
     focusable: Vec<WidgetId>,
     /// The commands of its widgets.
@@ -448,6 +450,7 @@ impl Session {
             scroll: BTreeMap::new(),
             scale: 1.,
             focus: None,
+            follow_focus: false,
             focusable: Vec::new(),
             commands: BTreeMap::new(),
             hover: None,
@@ -537,7 +540,11 @@ impl Session {
     fn read_head(&mut self) {
         let Ok(command) = CommandId::parse(HEADS_CMD) else { return };
         let Ok(reply) = self.bus.query(command, CValue::Obj(BTreeMap::new())) else { return };
-        self.head = head_in(&reply);
+        let head = head_in(&reply);
+        if self.head != head {
+            lock(&self.findings).project_changed();
+        }
+        self.head = head;
         lock(&self.status).apply_journal_head(self.head.as_deref().and_then(|h| Digest::parse(h).ok()));
     }
 
@@ -1295,6 +1302,15 @@ impl Session {
         if self.fit_rows(&frame, scale) || missing {
             frame = self.paint_once(fonts, size, scale)?;
         }
+        // The keys may have led to a widget that is scrolled away: it is brought into view, once.
+        if std::mem::take(&mut self.follow_focus) {
+            let by_rows = [TREE_PANEL_ID, RESULTS_PANEL_ID, PROBLEMS_PANEL_ID];
+            if let Some((id, by)) = frame.focus_is_off().filter(|(id, _)| !by_rows.contains(&id.as_str())) {
+                let at = self.scroll.entry(id).or_default();
+                at[1] = (at[1] + by).max(0.);
+                frame = self.paint_once(fonts, size, scale)?;
+            }
+        }
         for (id, placed) in &frame.panels {
             if let Some(at) = self.scroll.get_mut(id) {
                 at[0] = at[0].clamp(0., (placed.content[0] - placed.body.w).max(0.));
@@ -1554,6 +1570,7 @@ impl Session {
     }
     pub(crate) fn scroll_panel(&mut self, panel: &str, lines: [f32; 2]) {
         let Ok(id) = PanelId::parse(panel) else { return };
+        self.follow_focus = false;
         let rows = |offset: usize| {
             let step = (lines[1].abs().round() as usize).max(usize::from(lines[1] != 0.));
             if lines[1] < 0. {
@@ -1969,7 +1986,9 @@ impl Session {
                 Key::Enter | Key::Char(' ') => {
                     self.press_focused();
                 }
-                _ => {}
+                _ => {
+                    self.scroll_key(FILES_PANEL_ID, key);
+                }
             }
             return;
         }
@@ -2047,6 +2066,7 @@ impl Session {
             (Some(i), true) => (i + order.len() - 1) % order.len(),
         };
         self.focus = order.get(next).map(|w| (*w).clone());
+        self.follow_focus = true;
     }
     /// Does what a press on the focused widget does.
     pub(crate) fn press_focused(&mut self) -> bool {

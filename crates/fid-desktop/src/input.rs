@@ -82,7 +82,7 @@ impl Session {
         [FINDINGS_PANEL_ID, RESULTS_PANEL_ID, PROBLEMS_PANEL_ID, WHY_PANEL_ID, DETAILS_PANEL_ID].contains(&panel)
     }
 
-    fn scroll_key(&mut self, panel: &str, key: Key) -> bool {
+    pub(crate) fn scroll_key(&mut self, panel: &str, key: Key) -> bool {
         const PAGE: f32 = 8.;
         // Further than any panel is long; painting brings it back to the end.
         const ALL: f32 = 100_000.;

@@ -241,27 +241,28 @@ fn without_an_approved_folder_the_start_screen_says_who_can_help() {
     assert!(name(&ax, "create").is_none());
 }
 
+/// A row of `import.list_files@1`; no kind stands for a file that nothing reads.
+fn listed_file(folder: &str, name: &str, kind: &str, size: &str) -> fid_canon::CValue {
+    let mut all = vec![("name", s(name)), ("size", s(size)), ("modified", s("2026-12-22T09:00:00Z"))];
+    let handle = format!("{folder}/{name}");
+    if kind.is_empty() {
+        all.extend([("kind", s("not_readable")), ("reason", s("Nothing here reads text files."))]);
+    } else {
+        all.extend([("kind", s(kind)), ("handle", s(&handle))]);
+    }
+    obj(&all)
+}
+
 /// The list of files with a stand-in for the command that gives it, over a real import.
 #[test]
 fn a_file_is_chosen_from_a_list_and_imported() {
     let base = Project::new("files");
     let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp");
     let mut session = base.with_part(parts);
-    let row = |name: &str, kind: &str, size: f64| {
-        let handle = format!("root:part/{name}");
-        let kind = if kind.is_empty() { fid_canon::CValue::Null } else { s(kind) };
-        let size = fid_canon::CValue::Num(size);
-        obj(&[
-            ("name", s(name)),
-            ("handle", s(&handle)),
-            ("kind", kind),
-            ("size", size),
-            ("modified", s("2026-12-22T09:00:00Z")),
-        ])
-    };
+    let row = |name: &str, kind: &str, size: &str| listed_file("root:part", name, kind, size);
     let mut rows =
-        vec![row("notes.txt", "", 12.), row("old.stl", "mesh-stl", 1500.), row("wedge.3mf", "mesh-3mf", 2e6)];
-    rows.extend((0..10).map(|i| row(&format!("more{i}.3mf"), "mesh-3mf", 1.)));
+        vec![row("notes.txt", "", "12"), row("old.stl", "mesh-stl", "1500"), row("wedge.3mf", "mesh-3mf", "2000000")];
+    rows.extend((0..10).map(|i| row(&format!("more{i}.3mf"), "mesh-3mf", "1")));
     session.set_file_lister(Box::new(move |folder| {
         assert_eq!(folder, "root:part");
         Ok(obj(&[("files", fid_canon::CValue::Arr(rows.clone()))]))
@@ -276,7 +277,7 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     keep("files", &shown);
     let ax = session.ax_tree(&shown.frame).unwrap();
     let line = |id: &str| ax.get_str(&format!("viz.files/{id}")).map(|n| n.name.clone()).unwrap_or_default();
-    assert_eq!(line("file_0"), "notes.txt (12 B): not a kind of file that is known here");
+    assert_eq!(line("file_0"), "notes.txt: Nothing here reads text files.");
     assert_eq!(line("file_1"), "old.stl (2 kB): this version cannot import files of the kind mesh-stl");
     assert_eq!(line("file_2"), "wedge.3mf (2 MB, changed 2026-12-22)");
     assert!(!line("next").is_empty() && line("file_8").is_empty());
@@ -287,7 +288,7 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     assert_eq!((session.dialog(), session.tree().len()), (None, 1));
 
     // A file whose name does not tell what it holds: the person says so, and nothing is chosen before.
-    let mut table = row("part.csv", "mesh-3mf", 9.);
+    let mut table = row("part.csv", "mesh-3mf", "9");
     if let fid_canon::CValue::Obj(o) = &mut table {
         o.insert("other_kinds".into(), fid_canon::CValue::Arr(vec![s("results-csv")]));
     }
@@ -311,8 +312,8 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     };
     session.activate("viz.files/file_0");
     assert_eq!(session.tree().len(), 1, "nothing is imported before the answer");
-    assert!(line(&mut session, "which").starts_with("What is in part.csv?"));
-    assert_eq!(line(&mut session, "as_0"), "A scanned surface");
+    assert!(line(&mut session, "which").starts_with("What is in part.csv, in the folder part?"));
+    assert_eq!(line(&mut session, "as_0"), "A surface of triangles, such as a scan");
     assert_eq!(line(&mut session, "as_1"), "Measured values, such as a table of results");
     session.activate("viz.files/not_now");
     session.activate("viz.files/below_0");
@@ -334,4 +335,94 @@ fn a_file_is_chosen_from_a_list_and_imported() {
     assert_eq!(ax.get_str("viz.files/problem").unwrap().name, "The files in part could not be listed. Detail: refused");
     session.key(Key::Escape, Mods::default());
     assert_eq!(session.dialog(), None);
+}
+
+/// Two folders can hold files of the same name, and a name can stand for several formats: the person
+/// always sees where they are and what the answers mean, with the keys too.
+#[test]
+fn the_list_says_where_it_is_and_what_each_answer_means() {
+    use fid_canon::CValue as V;
+    let base = Project::new("folders");
+    let parts = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp");
+    let mut session = base.with_part(parts);
+    let list = |name: &str, folder: &str| obj(&[("name", s(name)), ("folder", s(folder))]);
+    session.set_file_lister(Box::new(move |folder| {
+        let mut table = listed_file(folder, "part.csv", "cloud-nothing", "9");
+        if let V::Obj(o) = &mut table {
+            // The last kind stands twice, and two kinds read alike.
+            let others = ["mesh-3mf", "mesh-3mf-lattice", "mesh-3mf"].map(s);
+            o.insert("handle".into(), s("root:part/wedge.3mf"));
+            o.insert("other_kinds".into(), V::Arr(others.to_vec()));
+        }
+        // The real file stands under the name of every folder.
+        let mut wedge = listed_file(folder, "wedge.3mf", "mesh-3mf", "2048");
+        if let V::Obj(o) = &mut wedge {
+            o.insert("handle".into(), s("root:part/wedge.3mf"));
+        }
+        let mut files = vec![table, wedge];
+        files.extend((0..20).map(|i| listed_file(folder, &format!("other{i}.3mf"), "mesh-3mf", "1")));
+        let below = V::Arr(vec![list("monday", "root:part/monday"), list("tuesday", "root:part/tuesday")]);
+        match folder {
+            "root:part" => Ok(obj(&[("files", V::Arr(files)), ("folders", below), ("complete", V::Bool(false))])),
+            "root:part/monday" | "root:part/tuesday" => Ok(obj(&[("files", V::Arr(files))])),
+            _ => Err("no such folder".into()),
+        }
+    }));
+    let line = |session: &mut Session, id: &str| {
+        let shown = still(session, &mut View3d::cpu(), [1000, 700]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.get_str(&format!("viz.files/{id}")).map(|n| n.name.clone()).unwrap_or_default()
+    };
+    session.open_files();
+    assert_eq!(line(&mut session, "folder_0"), "Folder part (shown, press to look again)");
+    assert!(line(&mut session, "not_all").starts_with("The folder holds more"));
+    // Enter opens a folder, and a second one does not open or import what stands there now.
+    while session.focused_widget() != Some("viz.files/below_1") {
+        line(&mut session, "folder_0");
+        session.key(Key::Tab, Mods::default());
+    }
+    session.key(Key::Enter, Mods::default());
+    assert_eq!(line(&mut session, "folder_0"), "Folder part / tuesday (shown, press to look again)");
+    session.key(Key::Enter, Mods::default());
+    assert_eq!((session.focused_widget(), session.tree().len()), (None, 0));
+    keep("files-tuesday", &still(&mut session, &mut View3d::cpu(), [1000, 700]));
+    // To look again stays in the folder.
+    session.activate("viz.files/folder_0");
+    assert_eq!(line(&mut session, "folder_0"), "Folder part / tuesday (shown, press to look again)");
+
+    // One of its formats is unknown here, and the two that read alike are told apart.
+    session.activate("viz.files/file_0");
+    assert!(line(&mut session, "which").starts_with("What is in part.csv, in the folder part / tuesday?"));
+    assert_eq!(line(&mut session, "not_as_0"), "Measured points of a surface: this version cannot import it");
+    assert_eq!(line(&mut session, "as_0"), "A surface of triangles, such as a scan (format mesh-3mf)");
+    assert!(line(&mut session, "not_as_2").contains("(format mesh-3mf-lattice): this version cannot import it"));
+    assert_eq!(line(&mut session, "as_1"), "", "a kind that stands twice is one answer");
+    keep("files-which", &still(&mut session, &mut View3d::cpu(), [1000, 700]));
+    // Another folder leaves the question, and its answers do nothing any more.
+    session.activate("viz.files/up");
+    assert_eq!((line(&mut session, "which"), line(&mut session, "up")), (String::new(), String::new()));
+    session.activate("viz.files/as_0");
+    assert_eq!(session.tree().len(), 0);
+
+    // In a low window the keys bring what they lead to into view.
+    let mut seen = 0;
+    for _ in 0..30 {
+        session.key(Key::Tab, Mods::default());
+        let shown = still(&mut session, &mut View3d::cpu(), [700, 330]);
+        session.ax_tree(&shown.frame).unwrap();
+        let body = shown.frame.panels.iter().find(|(id, _)| id.as_str() == "viz.files").unwrap().1.body;
+        let at = shown.frame.bounds.get(session.focused_widget().unwrap()).expect("the focus is on the screen");
+        assert!(at.y >= body.y && at.bottom() <= body.bottom() && at.h > 10., "{at:?} in {body:?}");
+        seen += usize::from(!shown.frame.bounds.contains_key("viz.files/folder_0"));
+    }
+    assert!(seen > 0, "the list was long enough to scroll");
+
+    // A file that is gone is refused, which is said, and nothing is in the project.
+    session.activate("viz.files/file_2");
+    assert_eq!((session.tree().len(), session.dialog()), (0, Some("viz.palette.form")));
+    session.open_files();
+    // The answer to the question imports the file as that.
+    session.activate("viz.files/file_0");
+    session.activate("viz.files/as_0");
+    assert_eq!((session.dialog(), session.tree().len()), (None, 1));
 }

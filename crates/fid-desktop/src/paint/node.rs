@@ -315,6 +315,7 @@ impl Painter<'_> {
         let d = self.dims;
         let face = self.face(node);
         let ink = self.ink(node);
+        let at_most = at.w;
         let mut lines = vec![String::new()];
         for word in text(node).split_whitespace() {
             let Some(line) = lines.last_mut() else { continue };
@@ -323,6 +324,23 @@ impl Painter<'_> {
                 *line = next;
             } else {
                 lines.push(word.to_string());
+            }
+            // A word that is wider than the line goes on in the next one: scripts without spaces, long
+            // names. Nothing of a paragraph is cut.
+            while let Some(line) = lines.last_mut() {
+                let mut fits = 0;
+                for (at, c) in line.char_indices() {
+                    let end = at + c.len_utf8();
+                    if at > 0 && self.fonts.width(face, d.font, line.get(..end).unwrap_or_default()) > at_most {
+                        break;
+                    }
+                    fits = end;
+                }
+                if fits >= line.len() {
+                    break;
+                }
+                let rest = line.split_off(fits);
+                lines.push(rest);
             }
         }
         let mut y = at.y;

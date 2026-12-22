@@ -1111,7 +1111,7 @@ fn the_details_scroll_by_keys() {
 #[test]
 fn results_say_what_was_decided_why_and_what_next() {
     let project = Project::new("findings");
-    let mut session = project.open(OpenMode::Write);
+    let mut session = project.with_part(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/aln/bfit/icp"));
     let row = |pairs: &[(&str, &str)], more: &[(&str, V)]| {
         let texts = pairs.iter().map(|(k, v)| (*k, s(v)));
         obj(&texts.chain(more.iter().cloned()).collect::<Vec<_>>())
@@ -1126,7 +1126,9 @@ fn results_say_what_was_decided_why_and_what_next() {
                 ("lower", "12.0000"),
                 ("upper", "12.0180"),
                 ("uncertainty", "0.0021"),
+                ("uncertainty_kind", "calculated"),
                 ("decision", "CONFORMS"),
+                ("reason", "The limits leave room."),
             ],
             &[],
         ),
@@ -1176,8 +1178,16 @@ fn results_say_what_was_decided_why_and_what_next() {
     let at = |lines: &[String], text: &str| lines.iter().position(|l| l.contains(text));
     let place = |text: &str| at(&lines, text).unwrap_or_else(|| panic!("{text} in {lines:?}"));
     assert!(place("Flatness of face A") < place("Position of bore 12"), "outside comes first");
-    assert_eq!(at(&lines, "Bore 12, diameter"), None, "in tolerance is not in this list");
-    place("Not decided or outside (2)");
+    // The whole list, and not only the part of it that fits.
+    let all_lines = |session: &mut fid_desktop::Session| {
+        let shown = still(session, &mut View3d::cpu(), [1280, 800]);
+        let ax = session.ax_tree(&shown.frame).unwrap();
+        ax.iter().filter(|n| n.id.panel_id() == "viz.findings").map(|n| n.name.clone()).collect::<Vec<_>>()
+    };
+    let whole = all_lines(&mut session);
+    assert!(at(&whole, "Position of bore 12").is_some());
+    assert_eq!(at(&whole, "Bore 12, diameter"), None, "in tolerance is not in this list");
+    place("To look at (2)");
     place("uncertainty U 0.0010 mm (declared; calculated 0.0046 mm)");
     place("Why: The value is nearer to the limit than its uncertainty.");
     place("No decision");
@@ -1197,4 +1207,74 @@ fn results_say_what_was_decided_why_and_what_next() {
     let lines = seen(&mut session, "findings-end");
     assert!(at(&lines, "Bore 12, diameter").is_some(), "{lines:?}");
     assert!(at(&lines, "12.0112 mm; nominal 12; limits 12.0000 to 12.0180; uncertainty U 0.0021 mm").is_some());
+    assert!(at(&all_lines(&mut session), "Why: The limits leave room.").is_some());
+
+    // An answer that is no list is not the same as no results, and nothing old stays.
+    assert!(!session.show_findings(&V::Null));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The results could not be read.").is_some() && at(&lines, "Flatness").is_none(), "{lines:?}");
+
+    // What cannot be read is said, and never taken for missing.
+    let odd = row(
+        &[
+            ("characteristic", "Bore 3"),
+            ("id", "c-1"),
+            ("value", "1.5"),
+            ("lower", "1.0"),
+            ("uncertainty", "0.0010"),
+            ("uncertainty_kind", "DECLARED"),
+            ("uncertainty_calculated", "0.0046"),
+            ("decision", "CONFORMS"),
+        ],
+        &[("upper", V::Num(2.)), ("left_out", V::Bool(true))],
+    );
+    let gauge = row(&[("characteristic", "Bore 3"), ("id", "c-2"), ("decision", "NONCONFORMS")], &[]);
+    let strange = row(&[("value", "1"), ("unit", "mm"), ("decision", "PROBABLY")], &[]);
+    assert!(session.show_findings(&obj(&[("results", V::Arr(vec![odd, gauge, strange]))])));
+    let lines = all_lines(&mut session);
+    for text in [
+        "Bore 3 (c-1)",
+        "1.5 (no unit given); limits 1.0 to (cannot be read); uncertainty U 0.0010 (calculated 0.0046)",
+        "A part of this result cannot be read",
+        "their number cannot be read",
+        "Bore 3 (c-2)",
+        "Out of tolerance",
+        "A result without a name",
+        "This version does not know the decision PROBABLY.",
+    ] {
+        assert!(at(&lines, text).is_some(), "{text} in {lines:?}");
+    }
+    assert_eq!(at(&lines, "In tolerance"), None);
+    seen(&mut session, "findings-odd");
+
+    // A sentence without spaces goes on in the next lines, and nothing of it is cut.
+    let long = "x".repeat(600);
+    let one = |reason: &str| {
+        let texts = [("characteristic", "Bore 1"), ("decision", "NOT_DECIDABLE"), ("reason", reason)];
+        obj(&[("results", V::Arr(vec![row(&texts, &[])]))])
+    };
+    let mut height = |reason: &str| {
+        session.show_findings(&one(reason));
+        let shown = still(&mut session, &mut View3d::cpu(), [1280, 800]);
+        shown.frame.bounds.get("viz.findings/r0_reason").unwrap().h
+    };
+    assert!(height(&long) >= 2. * height("short"));
+
+    // More than one page of them is reached with a button, and none is out of reach.
+    let bad = |i: usize| row(&[("characteristic", &format!("Hole {i}")), ("decision", "NONCONFORMS")], &[]);
+    session.show_findings(&obj(&[("results", V::Arr((0..203).map(bad).collect()))]));
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "Hole 202").is_none() && at(&lines, "Show more results (3 left)").is_some());
+    session.activate("viz.findings/more");
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "Hole 202").is_some() && at(&lines, "Show more").is_none());
+
+    // When the project changes, what was decided about it is shown no longer.
+    session.refresh();
+    assert!(at(&all_lines(&mut session), "Hole 0").is_some(), "nothing has changed");
+    let tree_before = session.tree().len();
+    commit(&mut session, "import.mesh_3mf@1", &[("source", s("root:part/wedge.3mf"))]);
+    assert!(session.tree().len() > tree_before);
+    let lines = all_lines(&mut session);
+    assert!(at(&lines, "The project has changed since").is_some() && at(&lines, "Hole 0").is_none(), "{lines:?}");
 }

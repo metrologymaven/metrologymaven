@@ -7,7 +7,7 @@ use fid_canon::CValue;
 use fid_shell::{Args, DockArea, MessageId, PanelDecl, PanelId, UiNumber, UiStyleToken, UntrustedText};
 use fid_surface::Outcome;
 use fid_types::CommandId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 pub const FILES_PANEL_ID: &str = "viz.files";
@@ -31,6 +31,21 @@ struct File {
     /// The commands that bring it in, each for one of its formats, as far as this version has them.
     commands: Vec<(String, CommandId)>,
 }
+impl File {
+    /// What it may hold, in words, with the number of the command that imports it as that; none where
+    /// this version has none. Formats that read alike are told apart by their name.
+    fn ways(&self, words: impl Fn(&str, &Args) -> String) -> Vec<(String, Option<usize>)> {
+        let what = |kind: &str| words(holds(kind), &Args::new().with_text("kind", kind));
+        let all: Vec<_> = self.kinds.iter().map(|kind| what(kind)).collect();
+        let named = |(kind, what): (&String, &String)| {
+            let alike = all.iter().filter(|w| *w == what).count() > 1;
+            let args = Args::new().with_text("what", what).with_text("kind", kind);
+            let line = if alike { words("desktop.files.holds_with_format", &args) } else { what.clone() };
+            (line, self.commands.iter().position(|(k, _)| k == kind))
+        };
+        self.kinds.iter().zip(&all).map(named).collect()
+    }
+}
 
 /// A folder below the one on show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +56,9 @@ struct Below {
     reason: Option<String>,
 }
 
+/// A folder that was opened: its name and its handle.
+type Step = (String, String);
+
 /// An answer of the command.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Listing {
@@ -48,6 +66,10 @@ struct Listing {
     below: Vec<Below>,
     /// Sentences to show: that the folder is empty, or that there are more files.
     notes: Vec<String>,
+    /// The answer says that it is not the whole folder, and no sentence of it does.
+    cut: bool,
+    /// Rows without a name, which cannot be shown.
+    unnamed: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,7 +77,7 @@ pub(crate) struct Files {
     folders: Vec<String>,
     /// The folder on show, with those below the approved one that lead to it.
     folder: Option<usize>,
-    path: Vec<String>,
+    path: Vec<Step>,
     listing: Listing,
     /// A file whose format only the person knows.
     asking: Option<usize>,
@@ -66,6 +88,12 @@ pub(crate) struct Files {
 impl Files {
     pub fn of(folders: Vec<String>) -> Self {
         Self { folders, ..Self::default() }
+    }
+    /// The folder on show, in words: the approved name and the folders that were opened in it.
+    fn place(&self) -> Option<String> {
+        let approved = self.folders.get(self.folder?)?;
+        let names = std::iter::once(approved.as_str()).chain(self.path.iter().map(|(name, _)| name.as_str()));
+        Some(names.collect::<Vec<_>>().join(" / "))
     }
 }
 
@@ -84,7 +112,7 @@ fn command_for(kind: &str) -> Option<CommandId> {
     CommandId::parse(&format!("import.{}@1", kind.replace('-', "_"))).ok()
 }
 
-/// The files and folders of an answer, in its order. What it says beyond that is not needed here.
+/// The files and folders of an answer, in its order.
 fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> {
     let CValue::Obj(o) = answer else { return None };
     let list = |key: &str| match o.get(key) {
@@ -106,6 +134,8 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
         if let Some(CValue::Arr(others)) = member("other_kinds") {
             kinds.extend(others.iter().filter_map(|k| if let CValue::Str(k) = k { Some(k.clone()) } else { None }));
         }
+        let mut before = BTreeSet::new();
+        kinds.retain(|k| before.insert(k.clone()));
         let handle = handle(row, "handle");
         let command = |k: &String| Some((k.clone(), command_for(k).filter(|c| known(c))?));
         Some(File {
@@ -122,11 +152,13 @@ fn read(answer: &CValue, known: impl Fn(&CommandId) -> bool) -> Option<Listing> 
         Some(Below { name: string(row, "name")?, folder: handle(row, "folder"), reason: string(row, "reason") })
     };
     let note = |n: &CValue| if let CValue::Str(n) = n { Some(n.clone()) } else { None };
-    Some(Listing {
-        files: list("files")?.iter().filter_map(file).collect(),
-        below: list("folders").unwrap_or_default().iter().filter_map(below).collect(),
-        notes: list("notes").unwrap_or_default().iter().filter_map(note).collect(),
-    })
+    let (rows, folders) = (list("files")?, list("folders").unwrap_or_default());
+    let files: Vec<_> = rows.iter().filter_map(file).collect();
+    let below: Vec<_> = folders.iter().filter_map(below).collect();
+    let notes: Vec<_> = list("notes").unwrap_or_default().iter().filter_map(note).collect();
+    let unnamed = (rows.len() + folders.len()).saturating_sub(files.len() + below.len());
+    let cut = notes.is_empty() && !matches!(o.get("complete"), None | Some(CValue::Bool(true)));
+    Some(Listing { files, below, notes, cut, unnamed })
 }
 
 /// What a format holds, in words: a name such as `cloud-ascii` tells a person nothing.
@@ -167,30 +199,55 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 let line = say(ui, "no_folder", &Args::new());
                 ui.text("no_folder", line, ink, ground);
             }
+            let place = files.place().unwrap_or_default();
             for (i, folder) in files.folders.iter().enumerate() {
-                let id = if files.folder == Some(i) { "folder_chosen" } else { "folder" };
+                let (id, folder) = if files.folder == Some(i) { ("folder_chosen", &place) } else { ("folder", folder) };
                 let line = say(ui, id, &Args::new().with_text("folder", folder));
                 ui.button(&format!("folder_{i}"), line, None, "enabled");
             }
             if let Some(file) = files.asking.and_then(|i| files.listing.files.get(i)) {
                 // Nothing is chosen beforehand: a table of results that is read as points would be wrong
                 // without a word.
-                let line = say(ui, "which", &Args::new().with_text("name", &file.name));
+                let line = say(ui, "which", &Args::new().with_text("name", &file.name).with_text("folder", &place));
                 ui.text("which", line, ink, ground);
-                for (k, (kind, _)) in file.commands.iter().enumerate() {
-                    let words = names::say(ui.ui_text(), holds(kind), &Args::new().with_text("kind", kind));
-                    ui.button(&format!("as_{k}"), UntrustedText::from_content(words), None, "enabled");
+                for (k, (what, way)) in file.ways(|id, args| names::say(ui.ui_text(), id, args)).into_iter().enumerate()
+                {
+                    match way {
+                        Some(way) => {
+                            ui.button(&format!("as_{way}"), UntrustedText::from_content(what), None, "enabled");
+                        }
+                        // Without this line the answers on show would look like all that there are.
+                        None => {
+                            let line = say(ui, "holds_not_read", &Args::new().with_text("what", what));
+                            ui.text(&format!("not_as_{k}"), line, soft, ground);
+                        }
+                    }
                 }
                 ui.button("not_now", not_now.clone(), None, "enabled");
                 return;
             }
             let listing = &files.listing;
-            if files.folder.is_some() && listing.files.is_empty() && files.problem.is_none() && listing.notes.is_empty()
+            if files.folder.is_some()
+                && listing.files.is_empty()
+                && files.problem.is_none()
+                && listing.notes.is_empty()
+                && listing.below.is_empty()
+                && !listing.cut
+                && listing.unnamed == 0
             {
                 ui.text("empty", empty.clone(), ink, ground);
             }
             for (i, note) in listing.notes.iter().enumerate() {
                 ui.text(&format!("note_{i}"), UntrustedText::from_content(note), ink, ground);
+            }
+            if listing.cut {
+                let line = say(ui, "not_all", &Args::new());
+                ui.text("not_all", line, ink, ground);
+            }
+            if listing.unnamed > 0 {
+                let n = UiNumber::Count(i64::try_from(listing.unnamed).unwrap_or(i64::MAX));
+                let line = say(ui, "unnamed", &Args::new().with_ui_number("count", n));
+                ui.text("unnamed", line, ink, ground);
             }
             if !files.path.is_empty() {
                 ui.button("up", up.clone(), None, "enabled");
@@ -214,7 +271,15 @@ pub(crate) fn panel(files: Arc<Mutex<Files>>) -> Result<PanelDecl, DesktopError>
                 let day = file.changed.get(..10).unwrap_or_default();
                 let args = Args::new().with_text("name", &file.name).with_text("size", size).with_text("day", day);
                 if !file.commands.is_empty() {
-                    let line = say(ui, "file", &args);
+                    let id = if day.is_empty() { "file_undated" } else { "file" };
+                    let line = say(ui, id, &args);
+                    let line = match &file.reason {
+                        Some(reason) => {
+                            let args = Args::new().with_text("file", line.as_str()).with_text("reason", reason);
+                            say(ui, "file_with_note", &args)
+                        }
+                        None => line,
+                    };
                     ui.button(&format!("file_{i}"), line, None, "enabled");
                     continue;
                 }
@@ -289,9 +354,12 @@ impl Session {
         self.show_dialog(FILES_PANEL_ID);
     }
 
+    /// Shows an approved folder; the one that is on show is listed again where the person is in it.
     fn show_folder(&mut self, at: usize) {
         let mut files = lock(&self.files);
-        (files.folder, files.path) = (Some(at), Vec::new());
+        if files.folder != Some(at) {
+            (files.folder, files.path) = (Some(at), Vec::new());
+        }
         drop(files);
         self.list_folder();
     }
@@ -301,8 +369,8 @@ impl Session {
         let (name, handle) = {
             let files = lock(&self.files);
             let Some(name) = files.folder.and_then(|at| files.folders.get(at)).cloned() else { return };
-            let handle = files.path.last().cloned().unwrap_or_else(|| format!("root:{name}"));
-            (name, handle)
+            let handle = files.path.last().map_or_else(|| format!("root:{name}"), |(_, handle)| handle.clone());
+            (files.place().unwrap_or(name), handle)
         };
         let answer = match self.lister.as_mut() {
             Some(lister) => lister(&handle),
@@ -328,6 +396,15 @@ impl Session {
         };
         let mut shown = lock(&self.files);
         (shown.listing, shown.first, shown.problem, shown.asking) = (listing, 0, problem, None);
+        drop(shown);
+        self.another_list();
+    }
+
+    /// Other lines stand under the same widget IDs now: the panel begins at its top, and no key acts on
+    /// a line that the person did not go to.
+    fn another_list(&mut self) {
+        self.scroll_panel(FILES_PANEL_ID, [0., f32::MAX]);
+        self.clear_focus();
     }
 
     pub(crate) fn press_files(&mut self, widget: &str) {
@@ -335,7 +412,7 @@ impl Session {
         if let Some(at) = number("folder_") {
             self.show_folder(at);
         } else if let Some(at) = number("below_") {
-            let below = lock(&self.files).listing.below.get(at).and_then(|b| b.folder.clone());
+            let below = lock(&self.files).listing.below.get(at).and_then(|b| Some((b.name.clone(), b.folder.clone()?)));
             if let Some(below) = below {
                 lock(&self.files).path.push(below);
                 self.list_folder();
@@ -348,7 +425,10 @@ impl Session {
             match ways {
                 0 => {}
                 1 => self.import_file(at, 0),
-                _ => lock(&self.files).asking = Some(at),
+                _ => {
+                    lock(&self.files).asking = Some(at);
+                    self.another_list();
+                }
             }
         } else if let Some(way) = number("as_") {
             let asking = lock(&self.files).asking;
@@ -357,11 +437,15 @@ impl Session {
             }
         } else if widget == "not_now" {
             lock(&self.files).asking = None;
+            self.another_list();
         } else if widget == "next" {
             lock(&self.files).first += PAGE;
+            self.another_list();
         } else if widget == "back" {
             let mut files = lock(&self.files);
             files.first = files.first.saturating_sub(PAGE);
+            drop(files);
+            self.another_list();
         } else if widget == "close" {
             self.close_dialog();
         }
@@ -403,7 +487,19 @@ mod tests {
         assert_eq!(seen, expected);
         assert_eq!(list.files[1].kinds.len(), 3);
         assert_eq!(list.below.iter().map(|b| b.folder.is_some()).collect::<Vec<_>>(), [true, false]);
-        assert_eq!(list.notes, ["There are more files."]);
+        assert_eq!(
+            (list.notes.as_slice(), list.cut, list.unnamed),
+            (["There are more files.".to_string()].as_slice(), false, 1)
+        );
+        let cut = read(&fid_canon::parse(br#"{"files":[],"complete":false}"#).unwrap(), known).unwrap();
+        assert!(cut.cut, "an answer that is not whole says so");
+        // Formats that read alike are told apart, and one that cannot be imported has no command.
+        let ways = list.files[1].ways(|id, args| match args.get("what") {
+            Some(what) => format!("{what:?}+"),
+            None => id.to_string(),
+        });
+        let ways: Vec<_> = ways.iter().map(|(what, way)| (what.ends_with('+'), *way)).collect();
+        assert_eq!(ways, [(false, None), (true, Some(0)), (true, Some(1))]);
         assert!(read(&CValue::Null, |_| true).is_none());
     }
 }
