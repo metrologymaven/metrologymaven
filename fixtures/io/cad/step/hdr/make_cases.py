@@ -542,7 +542,7 @@ EXACT = {
     "nm": Fraction(1, 10**9), "in": Fraction(254, 10000), "ft": Fraction(3048, 10000),
 }
 SI_PREFIX = {None: "m", "CENTI": "cm", "MILLI": "mm", "MICRO": "um", "NANO": "nm"}
-CONV_LENGTH = {"INCH": "in", "FOOT": "ft"}
+CONV_LENGTH = {"INCH": "in", "FOOT": "ft"}  # the names that occur in these invented files
 for _pre, _sym in (("", "m"), ("CENTI", "cm"), ("MILLI", "mm"), ("MICRO", "um"), ("NANO", "nm")):
     CONV_LENGTH[_pre + "METRE"] = CONV_LENGTH[_pre + "METER"] = _sym
 
@@ -683,6 +683,8 @@ def classify(n, data, warnings, nested=False):
         if not value > 0:
             raise Bad("malformed", factor[1])
         exact = 0.017453292519943295
+        if abs(value - exact) / exact > 1e-3:
+            raise Bad("step_unit_contradiction", n)
         if abs(value - exact) / exact > 1e-6:
             warnings.add((n, "angle_factor_mismatch"))
         return ("angle", "degree")
