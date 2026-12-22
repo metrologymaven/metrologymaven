@@ -158,3 +158,37 @@ fn the_settings_file_of_the_user_stays_free() {
     assert!(config.join("catalog-settings").is_dir());
     std::fs::remove_dir_all(&home).unwrap();
 }
+
+/// What older versions left: an empty folder goes, one with something in it stays as it is and the person
+/// is told, once, on standard error only.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_in_place_of_the_settings_file() {
+    let home = std::env::temp_dir().join(format!("fid-leftover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let settings = home.join(".config/fiducial/settings.json");
+    let run = || {
+        let mut fid = Command::new(env!("CARGO_BIN_EXE_fid"));
+        let out = fid.args(["registry", "list-commands", "--json"]).env_clear().env("HOME", &home).output().unwrap();
+        assert!(Envelope::decode(String::from_utf8(out.stdout).unwrap().trim_end().as_bytes()).is_ok());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    std::fs::create_dir_all(&settings).unwrap();
+    assert_eq!(run(), "");
+    assert!(!settings.exists());
+
+    std::fs::create_dir_all(settings.join("catalog-settings")).unwrap();
+    std::fs::write(settings.join("catalog-settings/project.db"), "mine").unwrap();
+    let said = run();
+    assert_eq!(said.matches("warning:").count(), 1, "{said}");
+    assert!(said.contains("cannot be read or saved") && said.contains("move them to"), "{said}");
+    assert_eq!(std::fs::read(settings.join("catalog-settings/project.db")).unwrap(), b"mine");
+
+    // Somebody's own link is left alone.
+    std::fs::remove_dir_all(&settings).unwrap();
+    std::fs::create_dir(home.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(home.join("elsewhere"), &settings).unwrap();
+    run();
+    assert!(settings.symlink_metadata().unwrap().is_symlink() && home.join("elsewhere").is_dir());
+    std::fs::remove_dir_all(&home).unwrap();
+}

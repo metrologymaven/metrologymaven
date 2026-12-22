@@ -30,6 +30,7 @@ mod compose;
 mod host;
 pub mod inspection;
 mod interop;
+pub mod leftover;
 pub mod mcp;
 pub mod presence;
 mod quality;

@@ -212,6 +212,7 @@ fn configured_action() -> AppClosedAction {
 fn serve(args: &[String]) -> Result<(), ModeFailure> {
     let options = Options::parse(args)?;
     let surface = served_surface()?;
+    crate::leftover::check();
     // A usage error is reported before an app or a project is looked for.
     surface.profile(options.server.as_deref())?;
     let mut probe = AppProbe(app_target(), &surface);

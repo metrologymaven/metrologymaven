@@ -138,6 +138,7 @@ impl HandleReader for CliInputs {
 
 /// Runs a registry command (`fid_cli::target::run`) over the in-process host.
 fn invoke(tree: &CliTree, version: &str, args: &[String]) -> ExitCode {
+    fid_compose::leftover::check();
     let host = InProcessHost::for_process(port_kind_for(args)).and_then(HostConnector::new);
     let connector = match host {
         Ok(connector) => Box::new(connector),
