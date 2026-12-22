@@ -12,6 +12,7 @@
 
 #[cfg(feature = "bus")]
 pub mod bus;
+pub mod pass;
 
 use crate::edge::EntityId;
 use crate::prop::{DepGraph, ElementState, ElementStates, MAX_PASS_EDGES, MAX_PASS_ELEMENTS, RECOMPUTE_DEPENDENTS};
@@ -40,6 +41,12 @@ pub enum RecompError {
     Validation(&'static str),
     /// A scope or overlay referenced an element absent from the dependency graph (`validation`).
     UnknownElement(EntityId),
+    /// A named element has a current value (`validation`).
+    NotOutdated(EntityId),
+    /// Outdated inputs of the named elements that are not named (`validation`), ascending.
+    MissingInputs(Vec<EntityId>),
+    /// The run is not the one of the preview it names (`conflict`); the text says why.
+    OtherPreview(&'static str),
     /// The induced subgraph contains a cycle (`internal`).
     Cycle,
     /// Recompute was cancelled between elements; nothing was committed (`cancelled`).
@@ -58,9 +65,13 @@ impl RecompError {
     /// Stable error category code per spec Design (`conflict`, `cancelled`, `validation`, `internal`).
     pub fn code(&self) -> &'static str {
         match self {
-            RecompError::Validation(_) | RecompError::UnknownElement(_) | RecompError::InputLimit(_) => "validation",
+            RecompError::Validation(_)
+            | RecompError::UnknownElement(_)
+            | RecompError::NotOutdated(_)
+            | RecompError::MissingInputs(_)
+            | RecompError::InputLimit(_) => "validation",
             RecompError::Cancelled => "cancelled",
-            RecompError::Conflict { .. } => "conflict",
+            RecompError::Conflict { .. } | RecompError::OtherPreview(_) => "conflict",
             RecompError::Cycle | RecompError::BadEvent(_) | RecompError::Internal(_) => "internal",
         }
     }
@@ -71,6 +82,16 @@ impl fmt::Display for RecompError {
         match self {
             RecompError::Validation(msg) => write!(f, "validation: {msg}"),
             RecompError::UnknownElement(id) => write!(f, "unknown element {id}"),
+            RecompError::NotOutdated(id) => write!(f, "{id} is not outdated, so there is nothing to compute again"),
+            RecompError::MissingInputs(ids) => {
+                let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+                write!(
+                    f,
+                    "these inputs of the named elements are outdated too and have to be named: {}",
+                    ids.join(", ")
+                )
+            }
+            RecompError::OtherPreview(why) => write!(f, "conflict: {why}; make a new preview"),
             RecompError::Cycle => write!(f, "dependency graph contains a cycle"),
             RecompError::Cancelled => write!(f, "recompute cancelled; partial results discarded"),
             RecompError::Conflict { expected, actual } => {
