@@ -95,13 +95,15 @@ fn box_offset(put: fn(V3) -> V3) -> World {
 fn an_offset_face_is_measured_and_decided_only_with_an_uncertainty() {
     for put in [same, turned] {
         let mut w = box_offset(put);
+        // The points of the scan are 2 mm apart.
+        let wide = TOLERANCE.replace("2mm", "12mm");
         let [plus, minus] = [0, 1].map(|k| (put(on(FACES[k], 0.0111, -0.0203, 0.)), put(FACES[k][0])));
         let points: Vec<String> = [plus, minus]
             .iter()
-            .map(|(at, n)| w.create(&format!("{} {TOLERANCE} {RULE} --name p1", place(*at, *n))).remove(0))
+            .map(|(at, n)| w.create(&format!("{} {wide} {RULE} --name p1", place(*at, *n))).remove(0))
             .collect();
         // The axis of the box frame, the axis of the part frame, and a point far from any data.
-        let axis = format!("{} {TOLERANCE} --type axis_x", place(plus.0, plus.1));
+        let axis = format!("{} {wide} --type axis_x", place(plus.0, plus.1));
         let own = w.create(&format!("{axis} --frame {}", id(5))).remove(0);
         let part = w.create(&axis).remove(0);
         let away = std::array::from_fn(|k| plus.0[k] + 0.01 * plus.1[k]);
@@ -393,7 +395,7 @@ fn a_hole_a_filled_hole_and_the_outside_of_a_rim_are_not_measured() {
     let create = |w: &mut World, at: V3| {
         let point = w
             .create(&format!(
-                "{} --upper 0.1mm --lower -0.1mm --search-radius 3mm {RULE}",
+                "{} --upper 0.1mm --lower -0.1mm --search-radius 6mm {RULE}",
                 place_on(id(3), at, [0., 0., 1.])
             ))
             .remove(0);
@@ -401,7 +403,9 @@ fn a_hole_a_filled_hole_and_the_outside_of_a_rim_are_not_measured() {
         point
     };
     let gone = [[0.0305, 0.0305, 0.], [0.0615, 0.03, 0.]].map(|at| create(&mut w, at));
-    let there = [[0.0204, 0.0307, 0.], [0.0597, 0.03, 0.]].map(|at| create(&mut w, at));
+    // Beside the rim the scan covers the nominal on one side only.
+    let gone = [gone[0].clone(), gone[1].clone(), create(&mut w, [0.0597, 0.03, 0.])];
+    let there = [[0.0204, 0.0307, 0.], [0.0534, 0.03, 0.]].map(|at| create(&mut w, at));
     for (k, actual) in [id(1), filled, id(2)].into_iter().enumerate() {
         let all: Vec<&str> = gone.iter().chain(&there).map(String::as_str).collect();
         let line = format!("compare point-evaluate --points {} --actual {actual} --run r{k}", all.join(" "));
@@ -437,7 +441,7 @@ fn edit(w: &mut World, point: &str, path: &[&str], value: V) {
 fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
     let mut w = box_offset(turned);
     let line = place(turned(on(FACES[0], 0.01, 0., 0.)), turned(FACES[0][0]));
-    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 2mm {RULE}")).remove(0);
+    let point = w.create(&format!("{line} --upper 0.3mm --lower -0.3mm --search-radius 12mm {RULE}")).remove(0);
     let evaluate = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
     let report = w.run(&evaluate).unwrap();
     assert_eq!(string(field(row(&report, &point), "reason")), "u_missing");
@@ -610,7 +614,8 @@ fn a_doubtful_pose_decides_nothing() {
     assert!(along[2].abs() < 0.01, "{words}");
     let merged = cli(&mut p, &format!("cloud merge-clouds --clouds {} {}", made[0], made[1])).unwrap().0[0];
     let mut w = World::new(p);
-    let line = format!("{} {TOLERANCE} {RULE}", place([0.0011, 0.0023, 0.], [0., 0., 1.]));
+    let wide = TOLERANCE.replace("2mm", "4mm");
+    let line = format!("{} {wide} {RULE}", place([0.0011, 0.0023, 0.], [0., 0., 1.]));
     let point = w.create(&line).remove(0);
     w.declare(&point, 1e-5);
     for actual in [made[0], merged] {

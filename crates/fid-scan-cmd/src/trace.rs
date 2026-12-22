@@ -60,7 +60,7 @@ pub(crate) fn warnings<'a>(fits: impl Iterator<Item = &'a PairFit> + Clone) -> V
 
 impl Project {
     /// The journal entry of the command that made `id`.
-    fn entry_of(&self, id: Uuid) -> Option<&JournalEntry> {
+    pub(crate) fn entry_of(&self, id: Uuid) -> Option<&JournalEntry> {
         self.journal
             .iter()
             .find(|e| e.command.to_string() != recompute::COMMAND && e.outputs.iter().any(|(o, _)| *o == id))

@@ -183,6 +183,8 @@ pub enum NotDecidableReason {
     TooFewPointsLeft,
     /// A rule is bound, but an agent or a script left data out and no person has accepted that.
     ExclusionNotAccepted,
+    /// A rule is bound, but another face is near and which side the points are on was not measured.
+    SideNotMeasured,
 }
 
 impl NotDecidableReason {
@@ -197,6 +199,7 @@ impl NotDecidableReason {
             NotDecidableReason::PointsNotChecked => "points_not_checked",
             NotDecidableReason::TooFewPointsLeft => "too_few_points_left",
             NotDecidableReason::ExclusionNotAccepted => "exclusion_not_accepted",
+            NotDecidableReason::SideNotMeasured => "side_not_measured",
         }
     }
 
@@ -224,6 +227,10 @@ impl NotDecidableReason {
             }
             NotDecidableReason::ExclusionNotAccepted => {
                 "An agent or a script left measured points out, and no person has accepted that."
+            }
+            NotDecidableReason::SideNotMeasured => {
+                "Another face of the part is near this place, and the program only guessed which side the measured \
+                 points are on."
             }
         }
     }

@@ -160,6 +160,35 @@ pub(super) fn face_set<'a>(
 }
 /// The least share of a cloud that must have a normal, unless a command says otherwise.
 pub(super) const MIN_NORMALS: f64 = 0.95;
+impl Project {
+    /// How many triangles of a mesh are left out when it is read, because they are joined wrongly.
+    pub fn badly_joined(&self, id: Uuid) -> u64 {
+        self.mesh(id).map_or(0, |m| badly_joined(m.mesh()).len() as u64)
+    }
+}
+
+/// The triangles on an edge that more than two triangles share or along which two run the same way, so that
+/// one of them faces inwards. Ascending; empty for a sound mesh.
+pub(super) fn badly_joined(mesh: &Mesh) -> Vec<u64> {
+    if mesh.facts().oriented {
+        return Vec::new();
+    }
+    let mut edges = Vec::new();
+    for (i, [a, b, c]) in (0u64..).zip(mesh.triangles()) {
+        edges.extend([[a, b], [b, c], [c, a]].map(|[a, b]| if a < b { (a, b, true, i) } else { (b, a, false, i) }));
+    }
+    edges.sort_unstable();
+    let mut out: Vec<u64> = edges
+        .chunk_by(|x, y| (x.0, x.1) == (y.0, y.1))
+        .filter(|e| e.len() > 2 || matches!(e, [x, y] if x.2 == y.2))
+        .flatten()
+        .map(|e| e.3)
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 pub(super) fn run_target<T>(
     p: &Project,
     id: Uuid,
@@ -200,7 +229,18 @@ pub(super) fn run_target<T>(
             let view = p.mesh(id)?;
             let m = view.mesh();
             let restricted;
-            let mesh = if let Some(s) = mask {
+            // One bad edge would otherwise leave the whole surface it is on without a side.
+            let bad = if actual { badly_joined(m) } else { Vec::new() };
+            let mut sound = Vec::new();
+            if !bad.is_empty() {
+                sound = mask.map_or_else(|| vec![true; m.triangle_count() as usize], <[bool]>::to_vec);
+                for t in bad {
+                    if let Some(s) = sound.get_mut(t as usize) {
+                        *s = false;
+                    }
+                }
+            }
+            let mesh = if let Some(s) = if sound.is_empty() { mask } else { Some(sound.as_slice()) } {
                 if s.len() as u64 != m.triangle_count() {
                     return Err(invalid());
                 }

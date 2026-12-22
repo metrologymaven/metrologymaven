@@ -105,7 +105,8 @@ fn a_dent_past_the_middle_of_a_thin_wall_is_not_the_other_side() {
     }
 }
 
-/// The same wall without a dent is good, with normals from the beginning or from a later step.
+/// The same wall without a dent is good when the scan has its normals. Where the program guessed them the
+/// other face is too near; behind a wall thicker than the search radius a guess is enough.
 #[test]
 fn a_good_thin_wall_is_still_good() {
     for put in [same, turned] {
@@ -117,7 +118,25 @@ fn a_good_thin_wall_is_still_good() {
         let later = normals(&mut p, id(3));
         let made = [meshed(&mut p, id(2)), meshed(&mut p, later)];
         let (mut w, point) = world(p, put, TOLERANCE);
-        for actual in [id(2), later, made[0], made[1]] {
+        let good = ("CONFORMS".into(), None);
+        for (actual, want) in [(id(2), good.clone()), (made[0], good)]
+            .into_iter()
+            .chain([later, made[1]].map(|a| (a, said("NOT_DECIDABLE", "side_not_measured"))))
+        {
+            let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
+            assert_eq!(verdict(&report, &point), want, "{:?}", row(&report, &point));
+            if want.1.is_some() {
+                assert!(string(field(row(&report, &point), "help")).contains("position of the scanner"));
+            }
+        }
+        let (points, _, _) = wall(put, 0.003, |_, _| 0.);
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.003));
+        p.elements.insert(id(3), cloud(&points));
+        let later = normals(&mut p, id(3));
+        let made = meshed(&mut p, later);
+        let (mut w, point) = world(p, put, TOLERANCE);
+        for actual in [later, made] {
             let report = w.run(&format!("{EVALUATE} {point} --actual {actual}")).unwrap();
             assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
         }
@@ -372,5 +391,160 @@ fn an_evaluation_can_be_stopped() {
         let e = stop_after(&mut w, limit).unwrap_err();
         assert!(e.code().ends_with("cancelled"), "{e}");
         assert_eq!((w.state.journal.len(), w.state.results.len()), (events, 0));
+    }
+}
+
+/// AC-26: a hole at the place that a mesh spans, or a gap beside it, is no measurement.
+#[test]
+fn a_mesh_over_a_hole_measured_nothing() {
+    for put in [same, turned] {
+        for wide in [0.0006, 0.001, 0.0014] {
+            let (points, n, _) = wall(put, 0.003, |_, _| 0.);
+            // The points of the top lie as those of a wall without a turn.
+            let (flat, _, _) = wall(same, 0.003, |_, _| 0.);
+            let kept: Vec<usize> =
+                (0..points.len()).filter(|&i| flat[i][2] < 0. || flat[i][0].hypot(flat[i][1]) > 0.5 * wide).collect();
+            let of = |v: &[V3]| kept.iter().map(|&i| v[i]).collect::<Vec<_>>();
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, 0.003));
+            p.elements.insert(id(2), oriented(&of(&points), &of(&n)));
+            let line = format!("mesh polygonize-cloud --cloud {} --resolution 1mm --max-gap 2mm", id(2));
+            let made = cli(&mut p, &line).unwrap().0[0];
+            let mut w = World::new(p);
+            let up = put([0., 0., 1.]);
+            for (x, radius) in [(0.0001, 0.3), (0.0001, 2.), (0.0012, 2.)] {
+                let tolerance = format!("--upper 0.1mm --lower -0.1mm --search-radius {radius}mm");
+                let point = w.create(&format!("{} {tolerance} {RULE}", place(put([x, 0.0001, 0.]), up))).remove(0);
+                w.declare(&point, 1e-6);
+                for actual in [id(2), made] {
+                    let line = format!("{EVALUATE} {point} --actual {actual} --run {actual}");
+                    let report = w.run(&line).unwrap();
+                    let r = row(&report, &point);
+                    assert_eq!(verdict(&report, &point), said("NOT_DECIDABLE", "no_match"), "{wide} {radius}: {r:?}");
+                    assert_eq!((field(r, "value"), field(r, "record")), (&V::Null, &V::Null));
+                    // A cloud with nothing near the place has no value at all.
+                    assert!(string(field(r, "help")).contains("larger search radius"), "{r:?}");
+                }
+            }
+        }
+    }
+}
+
+/// AC-27: how much the tolerance allows on one side says nothing about which face a point is of.
+#[test]
+fn a_wide_tolerance_on_one_side_hides_no_dent() {
+    for put in [same, turned] {
+        let (points, n, _) = wall(put, 0.001, one(-0.0006));
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.001));
+        p.elements.insert(id(2), oriented(&points, &n));
+        p.elements.insert(id(3), cloud(&points));
+        let guessed = normals(&mut p, id(3));
+        let kept = [id(2), guessed].map(|c| clean(&mut p, c));
+        let made = kept.map(|c| meshed(&mut p, c));
+        for tolerance in ["--upper 1mm --lower -0.05mm", "--upper 0.05mm --lower -1mm"] {
+            let (mut w, point) = world(p.clone(), put, &format!("{tolerance} --search-radius 2mm"));
+            let all = [id(2), guessed, kept[0], kept[1], made[0], made[1]];
+            // The second tolerance allows the dent.
+            if tolerance.contains("lower -1mm") {
+                let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+                assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
+            } else {
+                never_good(&mut w, &point, &all);
+            }
+        }
+    }
+}
+
+/// AC-28: dents that end at the opposite face or just before it, of one point and of a patch, with
+/// normals that the program guessed.
+#[test]
+fn a_dent_down_to_the_other_face_is_not_that_face() {
+    for (k, short) in [0., 0.00002, 0.00005, 0.0001, 0.00012].into_iter().enumerate() {
+        for patch in [0., 0.0002, 0.0004, 0.0006] {
+            for thick in [0.0006, 0.001] {
+                let deep = short - thick;
+                let top = move |x: f64, y: f64| if x.abs().max(y.abs()) < patch + 1e-5 { deep } else { 0. };
+                let put = [same, turned][k % 2];
+                let (points, _, _) = wall(put, thick, top);
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(put, thick));
+                p.elements.insert(id(2), cloud(&points));
+                let guessed = normals(&mut p, id(2));
+                let made = meshed(&mut p, guessed);
+                let (mut w, point) = world(p, put, TOLERANCE);
+                never_good(&mut w, &point, &[guessed, made]);
+            }
+        }
+    }
+}
+
+/// AC-29: neighbours that are wrong together do not vouch for each other. The normals of a dent of many
+/// points are turned round, and it ends far from the opposite face, near to it or on it.
+#[test]
+fn a_dent_with_turned_normals_is_not_another_face() {
+    for put in [same, turned] {
+        for deep in [-0.0008, -0.002, -0.0025, -0.00295, -0.003, -0.0032, -0.005] {
+            for patch in [0.00022, 0.00042, 0.00062] {
+                let dent = move |x: f64, y: f64| (x - 0.0008).abs().max(y.abs()) < patch;
+                let (points, mut n, _) = wall(put, 0.003, move |x, y| if dent(x, y) { deep } else { 0. });
+                let (flat, _, _) = wall(same, 0.003, |_, _| 0.);
+                let mut own = 0;
+                for (q, n) in flat.iter().zip(&mut n).filter(|(q, _)| q[2] == 0. && dent(q[0], q[1])) {
+                    assert!(q[2] == 0.);
+                    *n = n.map(|v| -v);
+                    own += 1;
+                }
+                assert!(own >= 4);
+                let mut p = Project::default();
+                p.elements.insert(id(1), slab(put, 0.003));
+                p.elements.insert(id(2), oriented(&points, &n));
+                let (mut w, point) = world(p, put, TOLERANCE);
+                never_good(&mut w, &point, &[id(2)]);
+            }
+        }
+    }
+}
+
+/// AC-30: a good face stays good although the other one is off, and is not when that one was not scanned
+/// well enough to say where it is.
+#[test]
+fn the_other_face_may_be_off() {
+    for put in [same, turned] {
+        for off in [0.0002, -0.0003] {
+            let (points, n, _) = wall(put, 0.003 + off, |_, _| 0.);
+            let mut p = Project::default();
+            p.elements.insert(id(1), slab(put, 0.003));
+            p.elements.insert(id(2), oriented(&points, &n));
+            let half = points.len() / 2;
+            let few: Vec<usize> = (0..points.len()).filter(|i| *i < half || i % 50 == 0).collect();
+            let of = |v: &[V3]| few.iter().map(|&i| v[i]).collect::<Vec<_>>();
+            p.elements.insert(id(3), oriented(&of(&points), &of(&n)));
+            let (mut w, point) = world(p, put, TOLERANCE);
+            let report = w.run(&format!("{EVALUATE} {point} --actual {}", id(2))).unwrap();
+            assert_eq!(verdict(&report, &point), ("CONFORMS".into(), None), "{:?}", row(&report, &point));
+            // Beyond the nominal of the other face the few points lie as those of a table do.
+            if off < 0. {
+                never_good(&mut w, &point, &[id(3)]);
+            }
+        }
+    }
+}
+
+/// AC-31: a point that is missing here and one too many on the other face is named.
+#[test]
+fn a_point_that_changed_its_face_is_named() {
+    for put in [same, turned] {
+        let (points, _, dent) = wall(put, 0.003, one(-0.003));
+        let mut p = Project::default();
+        p.elements.insert(id(1), slab(put, 0.003));
+        p.elements.insert(id(2), cloud(&points));
+        let guessed = normals(&mut p, id(2));
+        let (mut w, point) = world(p, put, TOLERANCE);
+        let report = w.run(&format!("{EVALUATE} {point} --actual {guessed}")).unwrap();
+        let swapped = field(field(row(&report, &point), "points_outside"), "swapped");
+        assert!(num(field(swapped, "count")) >= 1., "{:?}", row(&report, &point));
+        let named = format!("{}:{dent}", id(2));
+        assert!(list(field(swapped, "points")).iter().any(|p| string(p) == named), "{swapped:?}");
     }
 }
