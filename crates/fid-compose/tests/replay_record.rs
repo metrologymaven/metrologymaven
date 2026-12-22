@@ -1190,7 +1190,7 @@ const NOT_RUN: &[(&str, &str)] = &[
     ("script.register@1", PROGRAMS),
     ("script.release@1", PROGRAMS),
     ("script.unregister@1", PROGRAMS),
-    ("view.reject_proposal@1", "there is no proposal: `fid` binds no client name, so an agent cannot commit"),
+    ("view.reject_proposal@1", NOBODY_LOOKED),
 ];
 const CHECKED: &str = "it appends its own entry: a replay checks that and runs nothing (tests/replay_life.rs)";
 const NOT_AUDITED: &str =

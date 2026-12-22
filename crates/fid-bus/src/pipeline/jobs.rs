@@ -372,7 +372,7 @@ pub(crate) fn build_submitted_job(
                                 )),
                             ));
                         }
-                        let fork_now = bus.resolve_branch_head(create.fork_from_branch.as_str())?;
+                        let fork_now = bus.fork_head(create.fork_from_branch.as_str())?;
                         if fork_now != create.fork_from {
                             return Err(BusError::Conflict(
                                 ConflictReason::HeadMoved,

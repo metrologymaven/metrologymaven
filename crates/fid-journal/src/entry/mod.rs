@@ -677,6 +677,14 @@ fn obj<const N: usize>(pairs: [(&str, CValue); N]) -> BTreeMap<String, CValue> {
     pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
+impl HeaderBody {
+    /// Whether the entry only says who works on the project, as a session header and an upgrade do. It
+    /// changes no state, so it is not the head that work on a branch starts from.
+    pub fn says_who_works(&self) -> bool {
+        matches!(self, HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_))
+    }
+}
+
 impl EntryHeader {
     /// The header's entry kind.
     pub fn kind(&self) -> EntryKind {

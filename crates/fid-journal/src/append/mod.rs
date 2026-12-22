@@ -1466,12 +1466,8 @@ impl Core<'_> {
                             }
                         }
                     }
-                    // Neither a session header nor an upgrade changes the state, so neither is the
-                    // head that work on a branch starts from.
-                    let session =
-                        matches!(header.body, HeaderBody::SessionHeader(_) | HeaderBody::PrincipalUpgrade(_));
                     if let Ok(bname) = BranchName::parse(&header.branch) {
-                        if !session && branches.get(bname.as_str()).is_some() {
+                        if !header.body.says_who_works() && branches.get(bname.as_str()).is_some() {
                             if let Err(e) = branches.set_head(&bname, to_store(&header.hash)) {
                                 return Ok(Err(JournalError::ChainInvalid(format!("entry {}: {e}", header.seq))));
                             }

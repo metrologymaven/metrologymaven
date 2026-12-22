@@ -111,8 +111,90 @@ fn the_work_of_agents_on_their_branches_replays() {
         let (outcomes, aggregate, report) = replay(&base, branch);
         assert_eq!(outcomes, vec!["IDENTICAL"; entries], "{branch}: {report:?}");
         assert_eq!(aggregate, "IDENTICAL", "{branch}: {report:?}");
+        // An agent may ask as well, and gets the same report.
+        let asked = send(&mut agent(&base), "journal.replay_exact@1", obj(&[("branch", s(branch))]));
+        assert_eq!(asked.result, Some(report), "{branch}");
     }
     assert_eq!(journal_headers(&base.join("p")), headers);
+}
+
+/// The proposals of the project by branch: whether main has moved since, and where the branch began.
+fn proposals(base: &Path) -> Vec<(String, bool, String)> {
+    let mut t = tracker(script(base, OpenMode::Read).into_transport());
+    let listed = send(&mut t, "view.list_proposals@1", obj(&[])).result.unwrap();
+    let CValue::Arr(all) = &listed else { panic!("{listed:?}") };
+    let of = |p: &CValue| {
+        let CValue::Obj(o) = p else { panic!() };
+        let text = |k: &str| text_at(p, &[k]).unwrap_or_else(|| panic!("{k}: {p:?}"));
+        (text("branch"), o["stale"] == CValue::Bool(true), text("base_head"))
+    };
+    all.iter().map(of).collect()
+}
+
+/// D-077: the header of a session is no work, so what an agent proposes is not outdated by the session that it
+/// was made in, or by one that came and went. It is outdated by what somebody did on main.
+#[test]
+fn a_session_header_outdates_no_proposal() {
+    let base = temp_dir("replay-agents-stale");
+    new_project(&base);
+    let mut t = tracker(script(&base, OpenMode::Write).into_transport());
+    group(&mut t, "shared");
+    drop(t);
+    let head = |kind: &str| {
+        let headers = all_headers(&base.join("p"));
+        let on = |h: &&CValue| {
+            text_at(h, &["branch"]).as_deref() == Some("main") && text_at(h, &["kind"]).as_deref() == Some(kind)
+        };
+        text_at(headers.iter().rev().find(on).unwrap(), &["hash"]).unwrap()
+    };
+    let work = head("command");
+    for n in 1..=3 {
+        group(&mut agent(&base), "of the agent");
+        let expected: Vec<_> = (1..=n).map(|i| (format!("agent/claude/{i}"), false, work.clone())).collect();
+        assert_eq!(proposals(&base), expected);
+        let store = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap();
+        fid_compose::compare_with_full_reads(store).unwrap();
+        for branch in ["main".to_string(), format!("agent/claude/{n}")] {
+            assert_eq!(replay(&base, &branch).1, "IDENTICAL", "{branch}");
+        }
+    }
+    assert_ne!(head("session_header"), work);
+    let mut t = tracker(script(&base, OpenMode::Write).into_transport());
+    group(&mut t, "after them");
+    drop(t);
+    group(&mut agent(&base), "on top");
+    let stale: Vec<_> = proposals(&base).into_iter().map(|p| p.1).collect();
+    assert_eq!(stale, [true, true, true, false]);
+}
+
+/// A promotion is not run again, and neither that nor what it brought to main keeps the rest of main from
+/// being replayed.
+#[test]
+fn main_replays_after_a_promotion() {
+    let base = temp_dir("replay-agents-promoted");
+    new_project(&base);
+    group(&mut tracker(script(&base, OpenMode::Write).into_transport()), "shared");
+    let mut t = agent(&base);
+    group(&mut t, "one of the agent");
+    part(&mut t);
+    drop(t);
+    let mut t = person(&base);
+    let ends = [("source", s("agent/claude/1")), ("target", s("main"))];
+    let diff = send(&mut t, "journal.diff_branch@1", obj(&ends)).result.unwrap();
+    let head = |side: &str| s(&text_at(&diff, &[side, "head"]).unwrap());
+    let seen = [
+        ("source_head", head("source")),
+        ("target_head", head("target")),
+        ("diff", s(&fid_canon::digest(&diff).unwrap().to_string())),
+    ];
+    committed(&mut t, "journal.promote_branch@1", &[&ends[..], &seen[..]].concat());
+    group(&mut t, "after it");
+    drop(t);
+    let (outcomes, aggregate, report) = replay(&base, "main");
+    // What was before it, the promotion, and what came after.
+    assert_eq!(outcomes, ["IDENTICAL", "NOT_REPLAYABLE", "IDENTICAL"], "{report:?}");
+    assert_eq!(aggregate, "NOT_REPLAYABLE", "{report:?}");
+    assert_eq!(replay(&base, "agent/claude/1").1, "IDENTICAL");
 }
 
 /// Asks to stop after it was looked at so often.

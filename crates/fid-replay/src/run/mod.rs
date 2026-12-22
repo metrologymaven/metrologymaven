@@ -28,6 +28,7 @@ pub mod types;
 use std::collections::{BTreeMap, BTreeSet};
 
 use fid_canon::CValue;
+use fid_journal::promote::{PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH};
 use fid_journal::{
     commitment, same_attested_kernel, validate_header_value, verify_commitment, EntryHeader, EntryPayload, Field,
     HeaderBody, FIRST_SEQ, GENESIS_PREV,
@@ -73,6 +74,22 @@ fn validate_decisions(label: &str, decisions: &[String], max_decisions: usize) -
         validate_clean_id(d, MAX_DECISION_BYTES, &format!("{label} decision[{idx}]"))?;
     }
     Ok(())
+}
+
+/// Whether `entry` is a promotion that gives its branch the state `parent` of another one, as its event
+/// says. Without a payload that cannot be seen, and such an entry is not replayable anyway.
+fn brings_state(entry: &ReplayEntry, parent: &fid_canon::Digest) -> bool {
+    let HeaderBody::Command(command) = &entry.header.body else { return false };
+    if ![PROMOTE_BRANCH, PROMOTE_PROTECTED_BRANCH].contains(&command.id.as_str()) {
+        return false;
+    }
+    let Some(payload) = &entry.payload else { return true };
+    let Some(CValue::Arr(events)) = payload.values.get(&Field::Events) else { return false };
+    let head = CValue::Str(parent.to_string());
+    events.iter().any(|event| match event {
+        CValue::Obj(o) => matches!(o.get("body"), Some(CValue::Obj(body)) if body.get("source_head") == Some(&head)),
+        _ => false,
+    })
 }
 
 fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLimits) -> Result<(), RunError> {
@@ -189,7 +206,7 @@ fn validate_span_entries(span: &Span, entries: &[ReplayEntry], limits: &ReplayLi
                     // `StoreSpanSource` / `MemSpanSource`).
                     true
                 };
-                if !lp_ok {
+                if !lp_ok && !brings_state(entry, &lp) {
                     return Err(RunError::SpanInvalid(format!(
                         "entry {}: logical_parent {lp} does not link to prior branch state (prev_seq={prev_seq})",
                         hdr.seq

@@ -1176,6 +1176,17 @@ impl BusHandle {
         Ok(GENESIS_PREV)
     }
 
+    /// The head at which a new branch leaves `source`: that of the branch table, for the newest entry can be
+    /// the header of a session, which is no state that work starts from (D-077). Without a table it is that
+    /// entry.
+    pub(crate) fn fork_head(&self, source: &str) -> Result<Digest, BusError> {
+        let table = self.branches.as_ref().map(|state| state.branches()).transpose()?;
+        match table.as_ref().and_then(|table| table.head(source)) {
+            Some(head) => Ok(Digest(head.to_bytes())),
+            None => self.resolve_branch_head(source),
+        }
+    }
+
     /// Checks `(branch, key)` against the idempotency table: mismatched arguments fail with
     /// `idempotency_mismatch/args_digest_differs`, matching arguments decode and verify the
     /// stored result, branch binding, committed entry events, and replay kind consistency, and
@@ -1430,7 +1441,7 @@ impl BusHandle {
                         Detail::new(&format!("branch {branch} already has entry {existing} before lazy creation")),
                     ));
                 }
-                let fork_now = self.resolve_branch_head(create.fork_from_branch.as_str())?;
+                let fork_now = self.fork_head(create.fork_from_branch.as_str())?;
                 // A deed is recorded all the same, on a branch that leaves its source where it was.
                 if fork_now != create.fork_from && !acted {
                     return Err(BusError::Conflict(
@@ -2097,6 +2108,8 @@ impl Bus {
                 self.handle.refuse_if_poisoned()?;
             }
             let (snap_branch, expected_head, read_branch) = match &target {
+                // The guard has found that the call's state is that of a branch that is still to be made.
+                Some(t) if t.create_agent_branch.is_some() => (t.branch.clone(), call.view.head(), None),
                 Some(t) => (t.branch.clone(), t.head, None),
                 None => {
                     let b = self.handle.router.branch(&principal, call.channel, def)?;
@@ -2442,10 +2455,18 @@ impl Bus {
         }
         let seen = call.view.head();
         if seen != head && !acted {
-            return Err(BusError::Conflict(
-                ConflictReason::HeadMoved,
-                Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {head}")),
-            ));
+            // The state of the branch that a new one leaves is at its newest entry, also if that is the
+            // header of a session.
+            let at = match &create_agent_branch {
+                Some(create) => self.handle.resolve_branch_head(create.fork_from_branch.as_str())?,
+                None => head,
+            };
+            if seen != at {
+                return Err(BusError::Conflict(
+                    ConflictReason::HeadMoved,
+                    Detail::new(&format!("the call's state is at {seen}, branch {branch} is at {at}")),
+                ));
+            }
         }
         let coedited = route.coedited;
         Ok(GuardOutcome::Proceed(Box::new(Target {
@@ -2497,7 +2518,7 @@ impl Bus {
                     Some(b) => b,
                     None => BranchName::parse(MAIN).map_err(|e| branch_error_to_bus(&e))?,
                 };
-                let fork_from = self.handle.resolve_branch_head(fork_from_branch.as_str())?;
+                let fork_from = self.handle.fork_head(fork_from_branch.as_str())?;
                 let create = PendingAgentCreate { client: client.clone(), number: *n, fork_from_branch, fork_from };
                 Ok((fork_from, Some(create)))
             }

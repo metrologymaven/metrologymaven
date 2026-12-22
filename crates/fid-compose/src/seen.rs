@@ -232,7 +232,7 @@ fn with_entry(mut table: Branches, e: &VerifiedEntry) -> Option<Branches> {
         }
     }
     if let Ok(name) = BranchName::parse(&e.header().branch) {
-        if table.get(name.as_str()).is_some() {
+        if !e.header().body.says_who_works() && table.get(name.as_str()).is_some() {
             table.set_head(&name, Digest::from_bytes(e.header().hash.0)).ok()?;
         }
     }
