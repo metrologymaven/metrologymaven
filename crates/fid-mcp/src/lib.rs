@@ -27,6 +27,7 @@ pub mod disclosure;
 pub mod framing;
 pub mod profiles;
 pub mod session;
+pub mod skills;
 pub mod taint;
 pub mod text;
 pub mod tools;
