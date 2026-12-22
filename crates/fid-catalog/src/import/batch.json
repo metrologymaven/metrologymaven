@@ -1,0 +1,253 @@
+{
+  "id": "stats.import_history",
+  "major": 1,
+  "title": "Take over a folder of result files",
+  "description": "Imports the result files of a folder into the open project, in the order of their names. Files that are in are skipped, so it can be repeated until nothing is left.",
+  "params_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "folder"
+    ],
+    "properties": {
+      "folder": {
+        "type": "string",
+        "description": "The folder with the result files, inside an approved import folder, for example root:in/history.",
+        "minLength": 1,
+        "maxLength": 4096,
+        "path_like": true
+      },
+      "recursive": {
+        "type": "boolean",
+        "default": false,
+        "description": "Read the folders inside it too."
+      },
+      "map": {
+        "type": "string",
+        "description": "The file that says which column holds what, for CSV files and workbooks, for example root:in/map.json.",
+        "minLength": 1,
+        "maxLength": 4096,
+        "path_like": true,
+        "x-extensions": [
+          "json"
+        ]
+      },
+      "builtin_map": {
+        "type": "string",
+        "description": "A map of the program in place of a map file, for tables that the program exported itself.",
+        "enum": [
+          "fid.results.long@1"
+        ]
+      },
+      "sheet": {
+        "type": "string",
+        "description": "The sheet to read in Excel workbooks.",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "unit": {
+        "type": "string",
+        "description": "The unit for values that have none in their file. A unit in a file always wins, and no value is converted.",
+        "enum": [
+          "m",
+          "cm",
+          "mm",
+          "um",
+          "nm",
+          "in",
+          "ft",
+          "thou"
+        ]
+      },
+      "stage": {
+        "type": "string",
+        "description": "The stage that gets the results, by name or ID; the current one if left out.",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "source_software": {
+        "type": "string",
+        "description": "The program that the results come from. It is needed for files that do not name it.",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "source_version": {
+        "type": "string",
+        "description": "The version of that program.",
+        "minLength": 1,
+        "maxLength": 4096
+      },
+      "skip_faulty": {
+        "type": "boolean",
+        "default": false,
+        "description": "Import the other files even if some cannot be read, and list those. Without it nothing is imported until all files are good."
+      }
+    },
+    "examples": [
+      {
+        "folder": "root:in/history",
+        "map": "root:in/map.json",
+        "source_software": "CMM"
+      }
+    ]
+  },
+  "result_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "dry_run",
+      "imported",
+      "results",
+      "duplicates",
+      "changed",
+      "faulty",
+      "ignored",
+      "unnamed",
+      "left",
+      "next"
+    ],
+    "properties": {
+      "dry_run": {
+        "type": "boolean"
+      },
+      "imported": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "results",
+            "warnings"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "x-untrusted": true
+            },
+            "results": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$"
+            },
+            "warnings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              },
+              "description": "What the program noticed in the file."
+            }
+          }
+        },
+        "description": "The files of this call, in the order in which they went in."
+      },
+      "results": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "description": "Results of this call."
+      },
+      "duplicates": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "same_as"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "x-untrusted": true
+            },
+            "same_as": {
+              "type": "string",
+              "x-untrusted": true
+            }
+          }
+        },
+        "description": "Files whose content is in the project already, with the file that brought it."
+      },
+      "changed": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "description": "Files that were imported before with other content. They are not imported again."
+      },
+      "faulty": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "file",
+            "reason"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "x-untrusted": true
+            },
+            "reason": {
+              "type": "string",
+              "x-untrusted": true
+            }
+          }
+        },
+        "description": "Files that were left out because they cannot be read."
+      },
+      "ignored": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "description": "Files of types that the command does not read."
+      },
+      "unnamed": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "description": "Entries of the folder whose names the program cannot use."
+      },
+      "left": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "description": "Good files that did not fit into this call."
+      },
+      "next": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "The command that goes on, if files are left."
+      }
+    }
+  },
+  "side_effect": "W2",
+  "mcp_projection": "exposed",
+  "determinism": "D0",
+  "idempotency": "none",
+  "fs_effect": "read_root",
+  "undo": "head_move",
+  "preconditions": [],
+  "effects": [
+    "import.results_aqdef@1",
+    "import.results_csv@1"
+  ],
+  "algorithms": [],
+  "exposure": [
+    "cli",
+    "mcp"
+  ],
+  "lifecycle": {
+    "state": "active",
+    "since": "2026-12-22"
+  },
+  "human_only": false,
+  "network": "none",
+  "web": "unavailable",
+  "web_note": "Reads from a local import folder; the web build has no file-system roots.",
+  "cli_bare": false
+}

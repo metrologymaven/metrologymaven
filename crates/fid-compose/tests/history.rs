@@ -1,190 +1,197 @@
-//! AC-15 of spec node AUTO.SURF.COMPOSE: the two reads of the whole journal over a real project.
+//! `stats.import_history@1`: a folder of result files into the open project (RPT.CATALOG.IMPORT.BATCH).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "common/lab.rs"]
+mod lab;
 
 use common::*;
-use fid_bus_api::PortKind;
-use fid_canon::CValue;
-use fid_compose::ProjectRef;
-use fid_store::{OpenMode, Store};
-use fid_surface::{ErrorCode, Outcome};
-use std::path::{Path, PathBuf};
+use fid_canon::CValue::{self, Bool, Null, Str};
+use lab::*;
+use std::fs;
 
-const VERIFY: &str = "journal.verify_chain@1";
-const LIST: &str = "journal.list_entries@1";
+const MAP: &str = r#"{"schema":"colmap@1","id":"test.history","version":"1.0.0","layout":"long",
+"dialect":{"delimiter":"semicolon","decimal_mark":".","header":true,"quote":"rfc4180","encoding":"utf-8"},
+"columns":[{"field":"part_id","header":"part","required":true},{"field":"characteristic_id","header":"char","required":true},
+{"field":"actual","header":"value","required":true},{"field":"unit","header":"unit","required":false}]}"#;
+const DFQ: &str = "K0100 1\nK1001 D1\nK1900 source_software=V\nK2001/1 Bore\nK2142/1 mm\nK0001/1 7\n";
 
-fn s(text: &str) -> CValue {
-    CValue::Str(text.to_string())
-}
+struct History(Lab);
 
-fn open(base: &Path, mode: OpenMode) -> Track {
-    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", base));
-    h.open_project(ProjectRef::Handle("root:work/p".to_string()), mode).unwrap();
-    tracker(h.into_transport())
-}
-
-/// Two groups and a part: three entries. The hash of the last.
-fn three_entries(t: &mut Track) -> String {
-    let mut head = None;
-    for (command, field, text) in
-        [("create_group", "name", "a"), ("create_part", "label", "P"), ("create_group", "name", "b")]
-    {
-        let envelope = send(t, &format!("project.{command}@1"), obj(&[(field, s(text))]));
-        assert_eq!(envelope.outcome, Outcome::Committed, "{envelope:?}");
-        head = envelope.journal_entry_hash;
+impl History {
+    fn new(name: &str) -> History {
+        let lab = Lab::new(name);
+        fs::create_dir(lab.0.join("in/history")).unwrap();
+        fs::write(lab.0.join("in/map.json"), MAP).unwrap();
+        History(lab)
     }
-    head.unwrap().to_string()
-}
 
-fn read(t: &mut Track, command: &str, params: &[(&str, CValue)]) -> CValue {
-    let envelope = send(t, command, obj(params));
-    assert_eq!(envelope.outcome, Outcome::Computed, "{envelope:?}");
-    envelope.result.unwrap()
-}
-
-/// The sequence numbers of a page.
-fn seqs(page: &CValue) -> Vec<String> {
-    let CValue::Obj(o) = page else { panic!() };
-    let CValue::Arr(headers) = &o["headers"] else { panic!() };
-    assert!(!o.contains_key("next"));
-    headers.iter().map(|h| text_at(h, &["seq"]).unwrap()).collect()
-}
-
-fn ok(report: &CValue) -> bool {
-    let CValue::Obj(o) = report else { panic!() };
-    o["ok"] == CValue::Bool(true)
-}
-
-/// The file of the payload of entry `seq`.
-fn payload_file(dir: &Path, seq: i64) -> PathBuf {
-    let store = Store::open(dir, OpenMode::Read).unwrap();
-    let digest: String = store
-        .read(|conn| {
-            conn.query_row(
-                "SELECT eb.digest FROM entry_blobs eb JOIN entries e ON e.hash = eb.entry_hash \
-                 WHERE e.seq = ?1 AND eb.role = 'payload'",
-                [seq],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
-    store.blobs().path_of(&fid_types::Digest::parse(&digest).unwrap())
-}
-
-#[test]
-fn ac15_the_chain_verifies_and_its_entries_are_listed() {
-    let base = temp_dir("history");
-    let dir = new_project(&base);
-    let mut t = open(&base, OpenMode::Write);
-    let head = three_entries(&mut t);
-    let params = obj(&[("name", s("trial/a")), ("from", s(&head))]);
-    assert_eq!(send(&mut t, "journal.create_branch@1", params).outcome, Outcome::Committed);
-    drop(t);
-    let before = journal_headers(&dir);
-
-    for mode in [OpenMode::Write, OpenMode::Read] {
-        let mut t = open(&base, mode);
-        let report = read(&mut t, VERIFY, &[]);
-        assert!(ok(&report), "{report:?}");
-        let counted = ["entries", "without_payload"].map(|f| text_at(&report, &["checked", f]).unwrap());
-        assert_eq!(counted, ["4", "0"], "{mode:?}");
-        assert_eq!(text_at(&report, &["anchor", "kind"]).as_deref(), Some("genesis"));
-
-        let CValue::Obj(all) = read(&mut t, LIST, &[]) else { panic!() };
-        assert_eq!(all["headers"], CValue::Arr(before.clone()));
-        let groups = [("command", s("project.create_group@1"))];
-        assert_eq!(seqs(&read(&mut t, LIST, &groups)), ["1", "3"]);
-        assert_eq!(seqs(&read(&mut t, LIST, &[("from_seq", s("2")), ("to_seq", s("3"))])), ["2", "3"]);
-        assert_eq!(seqs(&read(&mut t, LIST, &[("principal_kind", s("agent"))])), [] as [&str; 0]);
-        // A branch on which nothing was written yet, and one that nobody made.
-        assert_eq!(seqs(&read(&mut t, LIST, &[("branch", s("trial/a"))])), [] as [&str; 0]);
-        let refused = send(&mut t, LIST, obj(&[("branch", s("trial/b"))]));
-        assert_eq!(refused.error.unwrap().code, ErrorCode::NotFound);
-        // Only a head that the caller trusts could anchor a later start, and no parameter names one.
-        let refused = send(&mut t, VERIFY, obj(&[("from_seq", s("2"))]));
-        assert_eq!(refused.error.unwrap().code, ErrorCode::ValidationError);
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0 .0.join("in/history").join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
-    assert_eq!(journal_headers(&dir), before);
-}
 
-/// A session that only reads sees what another process has written since it was opened.
-#[test]
-fn ac15_a_reader_sees_what_is_written_meanwhile() {
-    let base = temp_dir("history-meanwhile");
-    new_project(&base);
-    let mut writer = open(&base, OpenMode::Write);
-    let mut reader = open(&base, OpenMode::Read);
-    for seen in ["0", "3", "6"] {
-        let report = read(&mut reader, VERIFY, &[]);
-        assert!(ok(&report));
-        assert_eq!(text_at(&report, &["checked", "entries"]).as_deref(), Some(seen));
-        assert_eq!(seqs(&read(&mut reader, LIST, &[])).len().to_string(), seen);
-        three_entries(&mut writer);
+    fn params(&self, more: &[(&'static str, CValue)]) -> Vec<(&'static str, CValue)> {
+        let own = [("folder", s("root:in/history")), ("map", s("root:in/map.json")), ("source_software", s("CMM"))];
+        let own = own.map(|(k, v)| if let Str(t) = v { (k, Str(t.replace("root:in", "root:src"))) } else { (k, v) });
+        [&own, more].concat()
+    }
+
+    fn take(&self, more: &[(&'static str, CValue)]) -> CValue {
+        self.0.ok("stats.import_history@1", &self.params(more))
+    }
+
+    fn refused(&self, more: &[(&'static str, CValue)]) -> String {
+        self.0.refused("stats.import_history@1", &self.params(more))
+    }
+
+    /// The parts of all results, in the order of the statistics.
+    fn parts(&self) -> Vec<String> {
+        let options = [("name", s("all")), ("order", s("part-sequence")), ("rows_are", s("pieces"))];
+        let set = text_at(&self.0.ok("stats.save_dataset@1", &options), &["id"]).unwrap();
+        let data = self.0.ok("stats.compute_dataset@1", &[("dataset", s(&set))]);
+        let part = |e: &CValue| text_at(e, &["piece"]).unwrap().rsplit(':').next().unwrap().to_owned();
+        list(&data, &["chars"]).iter().flat_map(|c| list(c, &["entries"])).map(part).collect()
     }
 }
 
-/// An agent is shown the entries as they are. Only names that somebody chose are marked.
-#[test]
-fn ac15_an_agent_can_read_the_list() {
-    let base = temp_dir("history-agent");
-    new_project(&base);
-    let mut t = open(&base, OpenMode::Write);
-    three_entries(&mut t);
-    let listed = read(&mut t, LIST, &[]);
-    let defs = fid_compose::workspace_defs().unwrap();
-    let schema = &defs.iter().find(|d| d.id == "journal.list_entries").unwrap().result_schema;
-    let shown = fid_mcp::taint::taint_value(&listed, schema);
-
-    let mut marked = std::collections::BTreeSet::new();
-    differences("", &listed, &shown, &mut marked);
-    let names = ["/headers/*/branch", "/headers/*/command/outputs/*/entity", "/headers/*/time/sync"];
-    assert_eq!(marked.iter().map(String::as_str).collect::<Vec<_>>(), names);
+/// One part and its values of Bore.
+fn table(part: &str, values: &[&str]) -> String {
+    let rows: String = values.iter().map(|v| format!("{part};Bore;{v};mm\n")).collect();
+    format!("part;char;value;unit\n{rows}")
 }
 
-/// Where `shown` is not what `value` is, with `*` for the place in a list.
-fn differences(at: &str, value: &CValue, shown: &CValue, found: &mut std::collections::BTreeSet<String>) {
-    match (value, shown) {
-        (CValue::Obj(a), CValue::Obj(b)) => {
-            assert_eq!(a.len(), b.len());
-            for (key, v) in a {
-                differences(&format!("{at}/{key}"), v, &b[key], found);
-            }
-        }
-        (CValue::Arr(a), CValue::Arr(b)) => {
-            assert_eq!(a.len(), b.len());
-            a.iter().zip(b).for_each(|(v, w)| differences(&format!("{at}/*"), v, w, found));
-        }
-        _ if value != shown => {
-            found.insert(at.to_string());
-        }
-        _ => {}
+fn files(answer: &CValue, key: &str) -> Vec<String> {
+    let name = |v: &CValue| if let Str(t) = v { t.clone() } else { text_at(v, &["file"]).unwrap() };
+    list(answer, &[key]).iter().map(name).collect()
+}
+
+#[test]
+fn a_folder_goes_in_by_name_and_only_once() {
+    let h = History::new("history-order");
+    h.write("part10.csv", &table("P10", &["3"]));
+    h.write("part2.csv", &table("P2", &["1"]));
+    h.write("Part3.csv", &table("P3", &["2"]));
+    h.write("series.dfq", DFQ);
+    h.write("notes.txt", "x");
+    h.write("~$open.xlsx", "x");
+    h.write("2023/old.csv", &table("P0", &["9"]));
+    let before = h.0.entries();
+    let dry = h.0.call("stats.import_history@1", &h.params(&[]));
+    assert!(dry.error.is_none());
+    assert_eq!(h.0.entries(), before + 1);
+    let answer = dry.result.unwrap();
+    let in_order = ["part2.csv", "Part3.csv", "part10.csv", "series.dfq"];
+    assert_eq!(files(&answer, "imported"), in_order);
+    assert_eq!(files(&answer, "ignored"), ["2023/", "notes.txt", "~$open.xlsx"]);
+    assert_eq!((at(&answer, &["results"]), at(&answer, &["left"]), at(&answer, &["next"])), (&s("4"), &s("0"), &Null));
+    assert_eq!(h.parts(), ["P2", "P3", "P10", "D1"]);
+
+    // Again, with a copy, a changed file and one that was imported by itself.
+    h.write("copy of part2.csv", &table("P2", &["1"]));
+    h.write("Part3.csv", &table("P3", &["2.5"]));
+    h.write("single.csv", &table("P4", &["4"]));
+    let single = [
+        ("source", s("root:src/history/single.csv")),
+        ("map", s("root:src/map.json")),
+        ("source_software", s("CMM")),
+        ("create_missing", Bool(true)),
+    ];
+    h.0.ok("import.results_csv@1", &single);
+    let answer = h.take(&[]);
+    assert!(files(&answer, "imported").is_empty());
+    assert_eq!(files(&answer, "changed"), ["Part3.csv"]);
+    let twice = ["copy of part2.csv", "part2.csv", "part10.csv", "series.dfq", "single.csv"];
+    assert_eq!(files(&answer, "duplicates"), twice);
+    assert_eq!(at(&answer, &["duplicates", "0", "same_as"]), &s("root://src/history/part2.csv"));
+
+    let answer = h.take(&[("recursive", Bool(true))]);
+    assert_eq!(files(&answer, "imported"), ["2023/old.csv"]);
+    assert_eq!(h.parts(), ["P2", "P3", "P10", "D1", "P4", "P0"]);
+    h.0.ok("journal.undo@1", &[]);
+    // The undo also took back the data set of the last question.
+    h.0.ok("journal.undo@1", &[]);
+    assert_eq!(h.parts(), ["P2", "P3", "P10", "D1", "P4"]);
+}
+
+#[test]
+fn every_faulty_file_is_named_and_can_be_left_out() {
+    let h = History::new("history-faulty");
+    h.write("a.csv", &table("P1", &["1"]));
+    h.write("b.csv", "part;char;value;unit\nP2;Bore;2;mm\nP2;Bore;;mm\n");
+    h.write("c.dfq", "K0100 1\nnonsense\n");
+    h.write("d.csv", &table("P4", &["4"]));
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.csv", h.0 .0.join("in/history/link.csv")).unwrap();
+    let why = h.refused(&[]);
+    for part in ["stats.import_faulty", "b.csv: line 3: malformed actual", "c.dfq: line 2: ", "skip_faulty"] {
+        assert!(why.contains(part), "{part}: {why}");
     }
+    #[cfg(unix)]
+    assert!(why.contains("link.csv: it is a symbolic link"), "{why}");
+    let answer = h.take(&[("skip_faulty", Bool(true))]);
+    assert_eq!(files(&answer, "imported"), ["a.csv", "d.csv"]);
+    assert_eq!(files(&answer, "faulty").iter().filter(|f| *f != "link.csv").count(), 2, "{answer:?}");
+    // The corrected file goes in on the next call; it was never in the project, so it is not "changed".
+    h.write("b.csv", &table("P2", &["2"]));
+    assert_eq!(files(&h.take(&[("skip_faulty", Bool(true))]), "imported"), ["b.csv"]);
 }
 
-/// A payload changed on disk while the project is open is found by the check, which names the
-/// entry. The project does not open again, so a later session cannot run the check.
 #[test]
-fn ac15_a_changed_payload_is_found() {
-    let base = temp_dir("history-damage");
-    let dir = new_project(&base);
-    let mut t = open(&base, OpenMode::Write);
-    three_entries(&mut t);
-    assert!(ok(&read(&mut t, VERIFY, &[])));
+fn what_does_not_fit_waits_for_the_next_command() {
+    let h = History::new("history-large");
+    let parts = |file: usize, n: usize| {
+        let row = |i: usize| format!("F{file}-{i};Bore;25.{i:04};mm\n");
+        format!("part;char;value;unit\n{}", (0..n).map(row).collect::<String>())
+    };
+    for file in 1..=4 {
+        h.write(&format!("{file}.csv"), &parts(file, 1500));
+    }
+    // A name that has to be quoted.
+    let software = [("source_software", s("CMM 7"))];
+    let params: Vec<_> = h.params(&[]).into_iter().filter(|(k, _)| *k != "source_software").chain(software).collect();
+    let call = || h.0.ok("stats.import_history@1", &params);
+    let first = call();
+    let went_in = files(&first, "imported").len();
+    assert!((1..4).contains(&went_in), "{first:?}");
+    assert_eq!(at(&first, &["left"]), &s(&(4 - went_in).to_string()));
+    let next = "fid stats import-history --folder root:src/history --map root:src/map.json --source-software \"CMM 7\"";
+    assert_eq!(at(&first, &["next"]), &s(next));
+    let mut calls = 1;
+    let mut answer = first;
+    while at(&answer, &["next"]) != &Null {
+        answer = call();
+        calls += 1;
+        assert!(calls < 5, "{answer:?}");
+    }
+    assert_eq!(files(&answer, "duplicates").len() + files(&answer, "imported").len(), 4);
+    let parts = h.parts();
+    assert_eq!((parts.len(), parts[0].as_str(), parts[5999].as_str()), (6000, "F1-0", "F4-1499"));
 
-    let file = payload_file(&dir, 2);
-    let mut bytes = std::fs::read(&file).unwrap();
-    let last = bytes.len() - 2;
-    bytes[last] ^= 1;
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(&file, bytes).unwrap();
+    // One file that no call can hold.
+    h.write("5.csv", &parts_of_one_file());
+    let why = h.refused(&[]);
+    assert!(why.contains("5.csv: ") && why.contains("the file has 6000 results"), "{why}");
+}
 
-    let report = read(&mut t, VERIFY, &[]);
-    assert!(!ok(&report));
-    let found = ["stream", "seq", "kind"].map(|f| text_at(&report, &["failure", f]).unwrap());
-    assert_eq!(found, ["record", "2", "blob"], "{report:?}");
-    drop(t);
+fn parts_of_one_file() -> String {
+    let row = |i: usize| format!("G{i};Bore;25.{i:04};mm\n");
+    format!("part;char;value;unit\n{}", (0..6000).map(row).collect::<String>())
+}
 
-    let mut h = host(plain_host(), PortKind::Cli, roots("work", "export", &base));
-    assert!(h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Read).is_err());
+#[test]
+fn a_folder_outside_the_approved_ones_is_refused() {
+    let h = History::new("history-roots");
+    h.write("a.csv", &table("P1", &["1"]));
+    let with = |folder: &str| {
+        let params = [("folder", s(folder)), ("map", s("root:src/map.json")), ("source_software", s("CMM"))];
+        h.0.refused("stats.import_history@1", &params)
+    };
+    for folder in ["/tmp", "root:src/../x", "root:src/nothing", "root:work/p", "root:src/history/a.csv"] {
+        println!("{folder}: {}", with(folder));
+    }
+    let no_map = [("folder", s("root:src/history")), ("source_software", s("CMM"))];
+    let why = h.0.refused("stats.import_history@1", &no_map);
+    assert!(why.contains("which column holds what"), "{why}");
 }

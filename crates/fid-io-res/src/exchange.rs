@@ -42,6 +42,16 @@ pub struct Batch {
     pub normalized: usize,
     pub map: Option<CValue>,
 }
+impl Batch {
+    /// The characteristic of each result, and its name if the file has one.
+    pub fn characteristics(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        let name = |r: &'_ TranscribedResult| r.measurand().is_some_and(|m| !m.raw().trim().is_empty());
+        self.transcription
+            .results()
+            .iter()
+            .map(move |r| (r.characteristic().raw(), r.measurand().filter(|_| name(r)).map(SourceText::raw)))
+    }
+}
 /// The host supplies an immutable characteristic index for the selected run and captures
 /// the import timestamp once. The same observations are inputs to exact replay.
 pub struct Input<'a> {

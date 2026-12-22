@@ -177,6 +177,12 @@ fn mig(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
     crate::interop::forms(set, parts)
 }
 
+/// `fid-catalog`: the results catalog, and a folder of result files into the open project.
+fn catalog(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
+    crate::inspection::catalog(set, parts)?;
+    crate::interop::history::register(set, parts)
+}
+
 /// `fid-report`: reports with their templates and styles, and the drawings with their balloons,
 /// the readings from hand gauges and the page layout.
 fn report(set: &mut HandlerSet, parts: &ProjectParts) -> Result<(), BusError> {
@@ -211,7 +217,7 @@ pub const HANDLER_SOURCES: [HandlerSource; 41] = [
     src("fid-agent", none),
     src("fid-align", crate::inspection::align),
     src("fid-bus", none),
-    src("fid-catalog", crate::inspection::catalog),
+    src("fid-catalog", catalog),
     src("fid-construct-cmd", construct_cmd),
     src("fid-dec", crate::decisions::register),
     src("fid-dep", none),

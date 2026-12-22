@@ -182,7 +182,14 @@ pub const SOURCES: [Source; 41] = [
         },
     },
     Source { krate: "fid-bus", defs: fid_bus::policy::projection::command_defs },
-    Source { krate: "fid-catalog", defs: fid_catalog::commands::definitions },
+    Source {
+        krate: "fid-catalog",
+        defs: || {
+            let mut defs = fid_catalog::commands::definitions()?;
+            defs.extend(fid_catalog::import::batch::command_defs()?);
+            Ok(defs)
+        },
+    },
     Source {
         krate: "fid-construct-cmd",
         defs: || {

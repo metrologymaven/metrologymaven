@@ -9,7 +9,7 @@ use fid_project::{ElementTypeDef, ElementTypeRegistry, TreeError, TreeEvent, ELE
 use fid_types::Digest;
 pub(crate) const IMPORTS: [&str; 4] = [tmf::IMPORT, cmd::IMPORT, aqdef::r#in::COMMAND, fid_io_res::csv::r#in::COMMAND];
 /// What an entry of the journal can hold, less room for its parameters.
-const MAX_BODY: usize = fid_journal::verify::MAX_PAYLOAD_BYTES - (64 << 10);
+pub(super) const MAX_BODY: usize = fid_journal::verify::MAX_PAYLOAD_BYTES - (64 << 10);
 const KINDS: [&str; 5] =
     ["geo.mesh", "qif.document", "qif.entity", "results.transcription_record", "results.transcribed_result"];
 

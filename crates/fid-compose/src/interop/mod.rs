@@ -2,6 +2,7 @@
 //! the active head; only the staged journal hook changes the tree. Writers
 //! provide PreparedFile so a failed commit never publishes a destination.
 mod forms;
+pub(crate) mod history;
 pub(crate) mod imports;
 pub(crate) mod records;
 use crate::ProjectParts;
