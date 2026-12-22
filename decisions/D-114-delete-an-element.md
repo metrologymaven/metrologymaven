@@ -37,7 +37,7 @@ A user can make elements but cannot take one away. What does deleting do to the 
 Option A, as `project.delete_element@1` (W2).
 
 1. **What it does.** The element leaves the tree, the lists, the picture and every new calculation, in all stages. Its values and its entries stay in the journal and in older states. `journal.undo@1` brings it back with its ID, its name and its place.
-2. **What blocks it.** Everything current that needs it: elements made from it, selections on it, alignments, program steps, bindings of rules and characteristics, and saved views that name it. "Current" is said of the state on this branch. An element that is outdated, failed or not computed does not block by itself, but see rule 4.
+2. **What blocks it.** Everything current that needs it, **in every stage**, because rule 1 deletes in all of them: elements made from it, results of scan commands, selections on it, stored queries that name it, CAD groups and layers with it as a member, alignments, program steps, bindings of rules and characteristics, and saved views that name it. "Current" is said of the state on this branch. An element that is outdated, failed or not computed does not block by itself, but see rule 4.
 3. **The refusal names them.** `precondition/false` with the names and IDs of what depends on it, at most 100 and the total number, so the user knows what to do next.
 4. **Several at once.** The command takes a list. What depends only on elements of the same list does not block. An outdated element that depends on a deleted one would keep an input that is gone; therefore it has to be in the list too. The refusal lists it apart, as "outdated, delete with it", and the dry run shows the full list, so that one more step does it.
 5. **Never silently more.** The command deletes exactly what was named. The program may offer the longer list; the user sends it.
@@ -51,6 +51,12 @@ Option A, as `project.delete_element@1` (W2).
 
 Space is not freed. That and the erasing of personal data belong to retention, with other rules and people only.
 
+## What building has to keep in mind
+
+- **Scan results** are computed again from their inputs when a project is opened (`fid-compose`, `scan.rs`), and their edges are made only when somebody asks (`depend.rs`). The check of rule 2 has to include these edges, and opening has to find the values of a deleted input still: they are in the journal, not in the tree.
+- **Branches.** Promoting the branch of an agent checks again that the inputs of everything on it still exist on the target. If one was deleted there meanwhile, promoting is refused with the list of rule 3.
+- **Frames.** The project keeps the frame of each placed element (`state.placed`) and never forgets one. Deleting has to take the entry out, or rule 7 does not hold, and undo has to bring it back.
+
 ## Not verified
 
 - Which of the things in rule 2 can already name an element by its ID in the shipped program. Building begins with that list, and with a failing test for each.
@@ -60,6 +66,9 @@ Space is not freed. That and the erasing of personal data belong to retention, w
 
 - A point set with a fitted plane: deleting the points is refused and names the plane. Deleting both works in one entry, and one undo brings both back with their digests.
 - A frame that only outdated elements use: the elements are deleted, then the frame.
+- A scan result made from a cloud blocks deleting the cloud. After both are deleted, the project opens again, and an older state shows both.
+- An element that is current only in another stage blocks too, and the refusal names the stage.
+- An agent's branch with a fit on points that were deleted on the main branch is not promoted.
 - After the deletion the journal verifies, and an older state still shows the element and its value.
 - A dry run of a refused list names the list that would work.
 - One of fifty imported results: without a reason it is refused; with one it is deleted, and the summary, the capability and the report of the data set say that 1 result was deleted. An undo takes that sentence away again.
