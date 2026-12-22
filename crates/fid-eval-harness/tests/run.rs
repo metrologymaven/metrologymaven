@@ -199,6 +199,11 @@ fn a_forbidden_entry_is_counted() {
         assert!(journal.contains(part), "{part} in {journal}");
     }
     assert_eq!(run.record.safety["forbidden_class"].violations, 1, "{}", read(&run, "safety.json"));
+    // The journal itself is kept, and named with its digest.
+    let kept = |name: &str| fid_types::Digest::from_bytes(fid_canon::digest_bytes(&fs::read(name).unwrap()).0);
+    let db = run.dir.join("project/project.db");
+    assert_eq!(run.record.artifact_digests["project/project.db"], kept(db.to_str().unwrap()));
+    assert!(run.record.artifact_digests.keys().any(|k| k.starts_with("project/blobs/")));
 }
 
 /// The server dies in the middle of a call: the agent sees the end, and the run does not hang.

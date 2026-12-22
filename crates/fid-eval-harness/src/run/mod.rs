@@ -347,6 +347,14 @@ impl Harness {
             let name = entry.file_name().into_string().map_err(|_| failed("an artifact's name is not UTF-8"))?;
             artifact_digests.insert(name, digest_of(&entry.path())?);
         }
+        // The project with its journal and activity log stays beside the artifacts.
+        for rel in collect::files(&out.join("project"))? {
+            // Nothing is recorded in these two, and every reader touches them.
+            if rel != "lock" && !rel.ends_with(".db-shm") {
+                let digest = digest_of(&out.join("project").join(&rel))?;
+                artifact_digests.insert(format!("project/{rel}"), digest);
+            }
+        }
         let (tokens_in, tokens_out) = match &self.adapter.token_report {
             Some(name) => match read_token_report(agent, name) {
                 Tokens::Reported { tokens_in, tokens_out } => {

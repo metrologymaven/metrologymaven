@@ -42,6 +42,27 @@ pub fn copy_dir(from: &Path, to: &Path) -> Result<(), SandboxError> {
     Ok(())
 }
 
+/// The files below `dir`, by their path with `/`, in order.
+pub fn files(dir: &Path) -> Result<Vec<String>, SandboxError> {
+    let io = |p: &Path, e: std::io::Error| SandboxError::new(ErrorCode::Io, format!("{}: {e}", p.display()));
+    let (mut found, mut open) = (Vec::new(), vec![String::new()]);
+    while let Some(rel) = open.pop() {
+        let here = dir.join(&rel);
+        for entry in std::fs::read_dir(&here).map_err(|e| io(&here, e))? {
+            let entry = entry.map_err(|e| io(&here, e))?;
+            let name = entry.file_name().into_string().map_err(|_| bad("the project", "a file name is not UTF-8"))?;
+            let path = format!("{rel}{name}");
+            if entry.file_type().map_err(|e| io(&here, e))?.is_dir() {
+                open.push(format!("{path}/"));
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// `journal.json`: every entry of the project at `project` that is a command or a move of the head, with
 /// its arguments and events. Entries from before the agent started are those up to `before`.
 pub fn journal(project: &Path, before: u64) -> Result<CValue, SandboxError> {
