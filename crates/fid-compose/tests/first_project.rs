@@ -401,6 +401,18 @@ fn a_person_who_connects_an_agent_is_told_the_next_step() {
     let (code, out, err) = pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &list]);
     assert_eq!(code, 0, "{err}");
     assert!(!out.contains("o project") && out.contains("\"outcome\":\"computed\""), "{out}");
+
+    // Also the brief: the commands for it are there without another option.
+    let brief =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/agent/propose/brief-valid.json"));
+    let brief = String::from_utf8(fid_canon::to_canonical_bytes(&fid_canon::parse(&brief.unwrap()).unwrap()).unwrap());
+    let enable = call("tools_enable_tools", r#"{"commands":["project.create_group@1","agent.attach_brief@1"]}"#);
+    let group = call("project_create_group", r#"{"name":"Top"}"#);
+    let attach = call("agent_attach_brief", &format!(r#"{{"branch":"agent/fid-mcp/1","brief":{}}}"#, brief.unwrap()));
+    let numbered = |call: &str, id: u32| call.replacen(r#""id":2"#, &format!(r#""id":{id}"#), 1);
+    let (_, out, _) =
+        pc.mcp(&["--project", "root:work/part"], &[HELLO, READY, &enable, &numbered(&group, 3), &numbered(&attach, 4)]);
+    assert_eq!(out.matches(r#""outcome":"committed""#).count(), 2, "{out}");
 }
 
 /// D-101, point 3: a value of the setting that is not valid stops the program with the reason, without the value. A
