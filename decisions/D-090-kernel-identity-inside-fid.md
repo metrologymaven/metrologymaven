@@ -59,3 +59,5 @@ What this does not do: it freezes no reference data. Stage `core` on the real tr
 ## Decision
 
 **Option A as recommended**, accepted 2026-12-22 after the review of an independent agent ([D-052](D-052-autonomous-zero-human-bottlenecks.md)), which added point 4.
+
+**Done 2026-12-22, points 1, 2, 3, 6, 7 and 8:** the constant and the identity in `fid-kernel`, `fid kernel-call`, the role `host`, the comparison of algorithm IDs, and the inputs of stage `core`. **Open:** points 4 and 5, which are steps of a release (`ECO.REL.PKG`), and the results that should record the identity.
