@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-view, fid-view-defs, fid-compose]
 satisfies: [REQ-VIZ.VIEW.VISIB-001, REQ-VIZ.VIEW.VISIB-003]
 covers: [GOM.VIZ.06]
 depends_on: [VIZ.VIEW.VISIB.MODEL, CORE.REG.DEF]
@@ -66,7 +65,7 @@ The single command through which every visibility change happens, from the eleme
 
 ## Open questions
 
-- None.
+- **Not flagged as built.** The code is in `fid-view`, `fid-view-defs` and `fid-compose`. The replay criterion was tested by running the calls again, not by an exact-mode replay, so `built_in` waits for that.
 
 ## Children
 

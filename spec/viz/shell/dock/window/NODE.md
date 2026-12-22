@@ -75,7 +75,7 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 
 ## Open questions
 
-- D-068 (proposed) picks `winit` and `wgpu` for this first host. `PanelUi` keeps the panels independent of it.
+- D-068 (accepted) picks `winit` and `wgpu` for this first host. `PanelUi` keeps the panels independent of it.
 - **Principal.** The session is a `script` one. `CORE.BUS.PORT` offers no `gui` port, and D-035 wants an origin token for each input before a GUI call counts as `human`. Until both exist, the application opens projects by `root:` handle only, as the CLI does, and cannot approve or sign.
 - **Not listed.** Clouds, meshes and fields made by scan commands are not in `project.list_elements@1`. The tree adds a row for each one that the viewport shows. CAD bodies are not drawn yet (`GEO.CAD.TESS.BODY`, `VIZ.RENDER.SHADE.CAD`).
 - **Not checked.** AC-3, AC-4 and AC-5 ran on Linux with a software Vulkan adapter (llvmpipe) and the CPU path. REQ-010 is checked only as a tree conversion (AC-8): no screen reader has read it, and the Windows and macOS builds have not been run.

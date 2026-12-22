@@ -9,7 +9,6 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
-built_in: [fid-view, fid-view-defs, fid-compose]
 satisfies: [REQ-VIZ.VIEW-005]
 covers: [GOM.VIZ.03]
 depends_on: [VIZ.VIEW.STATE, CORE]
@@ -65,6 +64,7 @@ Set opacity for individual entities or groups (by entity IDs or a semantic query
 
 ## Open questions
 
+- **Not flagged as built.** The code is in `fid-view`, `fid-view-defs` and `fid-compose`. The replay criterion was tested by running the calls again, not by an exact-mode replay, so `built_in` waits for that.
 - The query is the entity query of `VIZ.VIEW.VISIB.MODEL`. It is resolved when the command runs, and the view keeps one entry per entity: an entity that matches later stays opaque.
 
 ## Children
