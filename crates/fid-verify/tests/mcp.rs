@@ -329,14 +329,18 @@ fn every_answer_says_what_was_not_checked() {
             " signatures_trusted=2_of_2",
             &["files of the package", "chain", "the results", "withdrawn", "as_of"],
         ),
-        ("verify_check_chain", " chain=VALID", &["files of the package", "signatures of the package", "the results"]),
-        ("verify_inspect_package", "", &["signatures", "chain", "the results"]),
+        (
+            "verify_check_chain",
+            " chain=VALID results_linked=3_of_3 checkpoints_matching=0_of_0",
+            &["files of the package", "signatures of the package", "the results"],
+        ),
+        ("verify_inspect_package", " files_intact=", &["signatures", "chain", "the results"]),
         ("verify_replay", " replay=NOT_REPLAYABLE", &["files of the package", "signatures", "chain"]),
     ] {
         let r = c.call(tool, std::slice::from_ref(&package));
         let (list, text) = (not_checked(&r), said(&r));
         let mut lines = text.lines();
-        assert!(lines.next().unwrap().ends_with(&format!("outcome=computed{finding}")), "{text}");
+        assert!(lines.next().unwrap().contains(&format!("outcome=computed{finding}")), "{text}");
         assert_eq!(lines.next().unwrap(), format!("NOT CHECKED: {list}"));
         for m in missing {
             assert!(list.contains(m), "{tool}: {m} in {list}");
@@ -346,7 +350,11 @@ fn every_answer_says_what_was_not_checked() {
 
     // Nobody is trusted, and says so; with everything given and replayed only the kernel is left.
     let r = Client::new(&[&golden]).call("verify_package", std::slice::from_ref(&package));
-    assert!(not_checked(&r).contains("no trust root") && said(&r).contains("outcome=computed verdict=FAIL\n"));
+    assert!(
+        not_checked(&r).contains("no trust root")
+            && said(&r)
+                .contains("outcome=computed verdict=FAIL limitations=signing_time_asserted,replay_not_requested\n")
+    );
     let run = fixture("replay/run");
     let mut c = Client::trusting(&[&run], &[("--trust-root", &both), ("--revoked", &revoked)]);
     let all = [
@@ -360,6 +368,19 @@ fn every_answer_says_what_was_not_checked() {
     // What fail_fast left out.
     let r = c.call("verify_package", &[all[0].clone(), ("fail_fast", CValue::Bool(true))]);
     assert!(not_checked(&r).contains("the journal chain"), "{}", not_checked(&r));
+}
+
+/// A part of a check that found something wrong does not begin with a good word alone.
+#[test]
+fn the_first_line_has_what_is_wrong() {
+    let mut c = Client::new(&[&fixture("chain/reslink"), &fixture("pkg/malformed/digest_mismatch")]);
+    let mut first =
+        |tool: &str, file: &str| said(&c.call(tool, &[("package", handle(file))])).lines().next().unwrap().to_string();
+    let chain = first("verify_check_chain", "root:0/wrong-entry.zip");
+    assert!(chain.contains(" chain=VALID results_linked=1_of_3 "), "{chain}");
+    let files = first("verify_inspect_package", "root:1/package.zip");
+    let (intact, all) = files.split_once(" files_intact=").unwrap().1.split_once("_of_").unwrap();
+    assert_eq!(intact.parse::<u32>().unwrap() + 1, all.parse().unwrap(), "{files}");
 }
 
 /// Someone who may put packages in a folder must not be able to change whom the person trusts.
@@ -401,7 +422,36 @@ fn trust_files_are_whole_paths_outside_the_folders() {
             program(&["mcp", "--root", root, "--trust-root", link.to_str().unwrap()]),
             "could change whom you trust",
         );
+        // A link in the folder can be made to name another file, wherever the file is now.
+        let outside = fixture("troot/roots/both.json");
+        let (of_file, of_folder) = (folder.0.join("link.json"), folder.0.join("deep/links"));
+        std::os::unix::fs::symlink(&outside, &of_file).unwrap();
+        std::os::unix::fs::symlink(outside.parent().unwrap(), &of_folder).unwrap();
+        let twice = other.0.join("twice.json");
+        std::os::unix::fs::symlink(&of_file, &twice).unwrap();
+        for given in [&of_file, &of_folder.join("both.json"), &twice] {
+            let c = program(&["mcp", "--root", root, "--trust-root", given.to_str().unwrap()]);
+            refused(c, "could change whom you trust");
+        }
+        // Links that do not touch the folder are fine, also when the folder is given by a link.
+        let (fine, root_link) = (other.0.join("fine.json"), other.0.join("root"));
+        std::os::unix::fs::symlink(&outside, &fine).unwrap();
+        std::os::unix::fs::symlink(&folder.0, &root_link).unwrap();
+        let c = program(&["mcp", "--root", root_link.to_str().unwrap(), "--trust-root", fine.to_str().unwrap()]);
+        assert_eq!(talk(c, HELLO.as_bytes()).0, 0);
     }
+}
+
+/// A kernel beside the program counts as its own, so nobody else may put files there.
+#[test]
+fn the_program_is_not_in_a_folder_with_packages() {
+    let folder = Folder::new();
+    let copy = folder.0.join(Path::new(env!("CARGO_BIN_EXE_fid-verify")).file_name().unwrap());
+    std::fs::copy(env!("CARGO_BIN_EXE_fid-verify"), &copy).unwrap();
+    let mut c = Command::new(&copy);
+    c.args(["mcp", "--root", folder.0.to_str().unwrap()]);
+    let (code, _, err) = talk(c, HELLO.as_bytes());
+    assert!(code == 65 && err.contains("this program is in a folder given with --root"), "{code} {err}");
 }
 
 fn built(members: Vec<(String, Vec<u8>)>) -> Vec<u8> {
@@ -432,6 +482,9 @@ fn what_is_too_large_is_left_to_the_command_line() {
     std::fs::write(folder.0.join("many.zip"), built(many)).unwrap();
     let large = (0..5).map(|i| (format!("points/{i}.pts"), vec![i; 60 << 20])).collect();
     std::fs::write(folder.0.join("large.zip"), built(large)).unwrap();
+    // The size counts what the manifest does not name.
+    let signed = PackageReader::open(std::fs::File::open(fixture("pkg/golden/two-signatures.zip")).unwrap()).unwrap();
+    assert!(signed.unpacked_bytes() > signed.manifest().members.iter().map(|m| m.length).sum::<u64>() + 1000);
     let mut c = Client::new(&[&folder.0]);
     let r = c.call("verify_inspect_package", &[("package", handle("root:0/many.zip"))]);
     assert_eq!(s(at(&r, "structuredContent.error.code")), "verify.answer_too_large");

@@ -68,14 +68,41 @@ pub(super) fn not_checked(command: &str, result: &CValue, trust: &Trust, dated: 
 pub(super) fn finding(result: &CValue) -> Option<String> {
     // The words of the schemas. Anything else could be text of a package.
     let fixed = |s: &&str| !s.is_empty() && s.len() <= 32 && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_');
-    let full = at(result, "limitations").is_some();
-    if let Some(verdict) = word(result, "verdict").filter(fixed) {
-        return Some(if full { format!(" verdict={verdict}") } else { format!(" chain={verdict}") });
+    let list = |v: &CValue, path: &str| match at(v, path) {
+        Some(CValue::Arr(all)) => all.clone(),
+        _ => Vec::new(),
+    };
+    // How many of a list are as they should be.
+    let count = |path: &str, good: &str| {
+        let all = list(result, path);
+        format!("{}_of_{}", all.iter().filter(|x| word(x, "status") == Some(good)).count(), all.len())
+    };
+    let mut said = String::new();
+    let mut say = |name: &str, what: &str| said.push_str(&format!(" {name}={what}"));
+    let verdict = word(result, "verdict").filter(fixed);
+    if at(result, "links").is_some() {
+        say("chain", verdict.unwrap_or("UNKNOWN"));
+        say("results_linked", &count("links", "LINKED"));
+        say("checkpoints_matching", &count("checkpoints", "MATCH"));
+    } else if let Some(verdict) = verdict {
+        say("verdict", verdict);
+    } else if let Some(outcome) = word(result, "package_outcome").filter(fixed) {
+        say("replay", outcome);
+    } else if at(result, "signatures").is_some() {
+        say("signatures_trusted", &count("signatures", "VALID_TRUSTED"));
+    } else if at(result, "members").is_some() {
+        say("files_intact", &count("members", "ok"));
+    } else {
+        return None;
     }
-    if let Some(outcome) = word(result, "package_outcome").filter(fixed) {
-        return Some(format!(" replay={outcome}"));
+    // The codes of the limitations: a report that is too large is not there to be read.
+    let codes = |path: &str| {
+        let all = list(result, path);
+        all.iter().filter_map(|l| word(l, "code").map(str::to_string)).collect::<Vec<_>>()
+    };
+    let codes: Vec<String> = [codes("limitations"), codes("replay.limitations")].concat();
+    if !codes.is_empty() {
+        say("limitations", &codes.join(","));
     }
-    let CValue::Arr(all) = at(result, "signatures")? else { return None };
-    let trusted = all.iter().filter(|s| word(s, "status") == Some("VALID_TRUSTED")).count();
-    Some(format!(" signatures_trusted={trusted}_of_{}", all.len()))
+    Some(said)
 }

@@ -145,6 +145,8 @@ def trap():
     c.simple("c", facts(3.0))
     again = c.call(ONCE, [a], a)
     c.record("after-a", ONCE, again, a, facts(1.0), "IDENTICAL")
+    # Two inputs; the kernel gives back the first.
+    c.record("two", ECHO, c.call(ECHO, [a, b], a), a, facts(1.0), "IDENTICAL")
     return c
 
 

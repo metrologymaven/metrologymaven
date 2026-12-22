@@ -77,6 +77,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_REFUSAL_BYTES: usize = 4096;
 /// Most values and names in the answer of a kernel. It has six members, and one lists the inputs.
 const MAX_ANSWER_ELEMENTS: usize = 10_000;
+/// Most characters of a detail that every result can have.
+const MAX_DETAIL_CHARS: usize = 300;
 const LATE: &str = "the time for the replay was over";
 /// The reason of a kernel for a seed that the algorithm does not take.
 const SEED_NOT_ACCEPTED: &str = "seed_not_accepted";
@@ -88,7 +90,7 @@ type Object = BTreeMap<String, CValue>;
 pub struct Options {
     /// Memory of the kernel, in bytes.
     pub memory_limit: Option<u64>,
-    /// Time from the start, for reading the inputs, all calls and the comparison. Opening the package and planning
+    /// Time from the start, for reading the inputs and all calls. Opening the package and planning
     /// count too, but are not cut short; they have limits of their own.
     pub time_budget: Option<Duration>,
     /// Another clock than the monotonic one of the system.
@@ -160,14 +162,15 @@ pub fn run(
     // Without a manifest SELECT says what is missing.
     let (kernel, why) = match kernel {
         Some(Ok(k)) => (Some(k), String::new()),
-        Some(Err(why)) => (None, why),
+        // It can hold text of the package, and stands beside every result.
+        Some(Err(why)) => (None, why.chars().take(MAX_DETAIL_CHARS).collect()),
         None => (None, String::new()),
     };
     let selection = plan(pkg, &Available(kernel.is_some()))?;
     let packaged = packaged_facts(pkg, &selection.results)?;
 
     // The module has the digest that the packaged manifest names.
-    let judge = Judge { rep1, context: ReplayContext { same_manifest: true, same_platform_class: true }, time };
+    let judge = Judge { rep1, context: ReplayContext { same_manifest: true, same_platform_class: true } };
     let calls = &selection.plan.calls;
     let mut results: Vec<Option<(ResultOutcome, String)>> = Vec::with_capacity(selection.results.len());
     let mut of_call: BTreeMap<usize, Vec<(usize, &str)>> = BTreeMap::new();
@@ -200,7 +203,7 @@ pub fn run(
         for (i, call) in calls.iter().enumerate() {
             let records = of_call.remove(&i).unwrap_or_default();
             let (one, facts) = runner.step(pkg, i, call, &done, !records.is_empty())?;
-            // At once: what was compared stays when the time is over. And one after the other: many records can name
+            // At once, so that what was compared stays when the time is over; that takes no time worth counting. One after the other: many records can name
             // one call, and copies of its output would add up.
             for (at, id) in records {
                 let recorded = packaged.get(id).ok_or_else(|| malformed(id))?;
@@ -235,7 +238,6 @@ pub fn run(
 struct Judge<'a> {
     rep1: &'a Rep1,
     context: ReplayContext,
-    time: Time,
 }
 
 impl Judge<'_> {
@@ -254,7 +256,6 @@ impl Judge<'_> {
         changed: Option<Digest>,
     ) -> Option<(ResultOutcome, String)> {
         let (mut result, mut detail) = match again {
-            Ok(_) if self.time.over() => (self.lost(id, BUDGET)?, LATE.to_string()),
             Ok(again) => (compare_result(self.rep1, &self.context, &pair(id, recorded, again)), String::new()),
             Err(l) => (self.lost(id, &l.code)?, l.detail.clone()),
         };
@@ -669,5 +670,24 @@ fn pair(record_id: &str, packaged: &Facts, recomputed: &Facts) -> ResultPair {
         limit: None,
         packaged: fields(packaged),
         recomputed: again,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    /// A small answer of many values would take much memory as a tree.
+    #[test]
+    fn an_answer_of_many_values_is_none() {
+        let answer = |more: &str| {
+            let digest = sha256(b"x");
+            let text =
+                format!(r#"{{"algorithm":"a","input_digests":[{more}],"output":"78","output_digest":"{digest}"}}"#);
+            read_answer(&CallResult::Envelope(text.into_bytes()), "a")
+        };
+        assert_eq!(answer(&vec!["\"d\""; 4096].join(",")), Some(b"x".to_vec()));
+        assert_eq!(answer(&vec!["0"; MAX_ANSWER_ELEMENTS].join(",")), None);
     }
 }

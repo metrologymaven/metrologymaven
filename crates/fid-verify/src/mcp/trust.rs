@@ -14,6 +14,8 @@ pub(super) const PARAMETERS: [(&str, &str); 3] =
     [("trust_root", "--trust-root"), ("revoked", "--revoked"), ("keys", "--keys")];
 /// Largest file.
 const MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Most names on the way to a file.
+const MAX_WAY: usize = 1000;
 /// For the command that needs a trust root although nobody is trusted.
 const NOBODY: &[u8] = br#"{"keys":[]}"#;
 /// Begins the handles of these files. No handle of a client begins like this.
@@ -23,8 +25,8 @@ const SCHEME: &str = "trust:";
 #[derive(Debug, Clone)]
 struct Given {
     option: &'static str,
-    /// With all links resolved.
-    path: PathBuf,
+    /// Every name on the way to the file, also through links, each with the real path of its folder.
+    way: Vec<PathBuf>,
     bytes: Vec<u8>,
 }
 
@@ -50,8 +52,7 @@ impl Trust {
                 "give the whole path: another one depends on the folder in which the server is started".to_string()
             );
         }
-        let path = std::fs::canonicalize(file).map_err(|e| e.to_string())?;
-        let file = path.as_path();
+        let way = way(file).map_err(|e| e.to_string())?;
         let is_file = std::fs::metadata(file).map_err(|e| e.to_string())?.is_file();
         if !is_file {
             return Err("not a file".to_string());
@@ -68,18 +69,18 @@ impl Trust {
             _ => Keyring::parse(&bytes).map(drop),
         };
         checked.map_err(|e| e.to_string())?;
-        self.0.insert(parameter, Given { option, path, bytes });
+        self.0.insert(parameter, Given { option, way, bytes });
         Ok(())
     }
 
     /// Whoever writes the packages must not write these files.
     pub fn outside(&self, roots: &Roots) -> Result<(), String> {
-        match self.0.values().find(|g| roots.iter().any(|(_, root)| g.path.starts_with(root))) {
+        let inside = |name: &&PathBuf| roots.iter().any(|(_, root)| name.starts_with(root) && name.as_path() != root);
+        match self.0.values().find_map(|g| Some((g.option, g.way.iter().find(inside)?))) {
             None => Ok(()),
-            Some(g) => Err(format!(
-                "{} {}: the file is in a folder given with --root, so whoever puts packages there could change whom you trust; keep it elsewhere",
-                g.option,
-                g.path.display()
+            Some((option, name)) => Err(format!(
+                "{option}: {} is in a folder given with --root, so whoever puts packages there could change whom you trust; keep it elsewhere",
+                name.display()
             )),
         }
     }
@@ -112,6 +113,30 @@ impl Trust {
             }
         }
     }
+}
+
+/// The names on the way to `file`. Whoever can change one of them, for example a link, can change what the file is.
+fn way(file: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut names = Vec::new();
+    let mut next = vec![file.to_path_buf()];
+    while let Some(path) = next.pop() {
+        for part in path.ancestors() {
+            let (Some(folder), Some(name)) = (part.parent(), part.file_name()) else { continue };
+            let folder = std::fs::canonicalize(folder)?;
+            let real = folder.join(name);
+            if names.contains(&real) {
+                continue;
+            }
+            if names.len() == MAX_WAY {
+                return Err(std::io::Error::other("too many links"));
+            }
+            if std::fs::symlink_metadata(&real)?.file_type().is_symlink() {
+                next.push(folder.join(std::fs::read_link(&real)?));
+            }
+            names.push(real);
+        }
+    }
+    Ok(names)
 }
 
 /// What one call can open.

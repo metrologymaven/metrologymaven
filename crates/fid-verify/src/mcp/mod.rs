@@ -68,7 +68,7 @@ list and verify the files in the folders you give, and read nothing else.
 
 The last three files are read once at the start, and the client cannot choose others. Give their whole paths. They
 cannot be in a folder with packages: most clients start this server anew for each session, so whoever can write
-there could change whom you trust.
+there could change whom you trust. The same holds for links to them, and for this program.
 
 A package that unpacks to more than 256 MiB, or whose report is longer than 1 MiB, is only checked on the command line.
 
@@ -341,14 +341,12 @@ impl Server {
     }
 }
 
-/// Whether the package at `file` is small enough for a server that answers one call after the other. The reader stops
-/// at a file that is longer than the manifest says. What is no package is left to the command.
+/// Whether the package at `file` is small enough for a server that answers one call after the other. What is no package is left to the command.
 fn fits(file: &Path) -> Result<(), Refused> {
     let Ok(reader) = std::fs::File::open(file).map_err(drop).and_then(|f| PackageReader::open(f).map_err(drop)) else {
         return Ok(());
     };
-    let size = reader.manifest().members.iter().fold(0_u64, |n, m| n.saturating_add(m.length));
-    match size > MAX_UNPACKED {
+    match reader.unpacked_bytes() > MAX_UNPACKED {
         false => Ok(()),
         true => Err(Refused::new(
             "verify.package_too_large",
@@ -471,6 +469,11 @@ pub fn run(args: &[OsString], input: impl BufRead, mut output: impl Write, mut e
         }
         let roots = Roots::open(&folders)?;
         trust.outside(&roots)?;
+        // Whoever may put files beside the program can put a kernel there that counts as its own.
+        let program = std::env::current_exe().and_then(std::fs::canonicalize);
+        if program.is_ok_and(|p| roots.iter().any(|(_, root)| p.starts_with(root))) {
+            return Err("this program is in a folder given with --root; keep it elsewhere".to_string());
+        }
         Ok(roots)
     };
     let (code, why) = match read() {

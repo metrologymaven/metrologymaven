@@ -89,6 +89,12 @@
    "outcome": "IDENTICAL",
    "reason": null,
    "first_diff": null
+  },
+  {
+   "record": "two",
+   "outcome": "IDENTICAL",
+   "reason": null,
+   "first_diff": null
   }
  ],
  "claims": [

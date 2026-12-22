@@ -191,6 +191,9 @@ fn large_data_is_a_reason_and_no_crash() {
     let too_large = Some("NOT_REPLAYABLE:OUTPUTS_TOO_LARGE".to_string());
     // Only the output of the first call is needed again.
     assert_eq!((&small[0], &small[3], &small[4]), (&too_large, &None, &too_large));
+    // One input fits, two do not.
+    let two = reasons(Options { max_input_bytes: Some(400), ..Options::default() });
+    assert_eq!((&two[0], two[5].as_deref()), (&None, Some("NOT_REPLAYABLE:INPUT_TOO_LARGE")));
     let small = reasons(Options { max_input_bytes: Some(100), ..Options::default() });
     assert!(small.iter().all(|r| r.as_deref() == Some("NOT_REPLAYABLE:INPUT_TOO_LARGE")), "{small:?}");
 }
@@ -258,6 +261,19 @@ fn a_record_that_cannot_be_read_ends_the_run() {
         let e = run(&mut pkg, &nowhere(), &Rep1::embedded().unwrap(), &Options::default()).unwrap_err();
         assert!(matches!(&e, SelectError::Malformed { reason: "record_fields", .. }), "{e}");
     }
+}
+
+/// The manifest of the kernel can say much, and its text would stand beside every result.
+#[test]
+fn a_long_version_is_not_repeated() {
+    let long = |s: String| s.replacen("\"semver\":\"0.1.0\"", &format!("\"semver\":\"{}\"", "9".repeat(1 << 20)), 1);
+    let manifest = |change: fn(String) -> String| {
+        let mut pkg = Changed(open("replay/run/no-kernel.zip"), "kernel/manifest.json", change);
+        let bytes = pkg.read_member("kernel/manifest.json", u64::MAX).unwrap().unwrap();
+        fid_vreplay::kart::KernelManifest::parse(&bytes)
+    };
+    assert!(manifest(|s| s).is_ok());
+    assert!(manifest(long).unwrap_err().to_string().len() < 200);
 }
 
 /// The golden package names a kernel that nobody has.
