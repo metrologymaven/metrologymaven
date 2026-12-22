@@ -40,7 +40,7 @@
 //! failed command, a call whose fate is unknown).
 
 use super::call::{self, obj, perform, prepare, ArgValue, Invocation, RunScope, StepBus, StepOutcome, Stop};
-use super::links::Elements;
+use super::links::{Elements, Link};
 use super::value::{read, BadValue};
 use crate::check::{check_program, CheckResult};
 use crate::expr::eval::{eval_expr, Env, Value, V};
@@ -305,6 +305,7 @@ struct Plan {
     variables: BTreeMap<String, Type>,
     /// Which elements the program works on ([`super::links`]).
     elements: Elements,
+    links: BTreeMap<Uuid7, Vec<(String, Link)>>,
     kinds: Kinds,
     cat: SharedCatalogue,
     digest: Digest,
@@ -446,7 +447,9 @@ impl Plan {
             nodes.insert(step.step_id, Node { kind: step.kind.clone(), path, edges, def, result, exprs });
         }
         let digest = program.digest().map_err(|_| "the program has no digest")?;
-        Ok(Plan { nodes, units, names, variables, elements: Elements::read(&program.meta)?, kinds, cat, digest })
+        let elements = Elements::read(&program.meta)?;
+        let links = elements.by_step();
+        Ok(Plan { nodes, units, names, variables, elements, links, kinds, cat, digest })
     }
 }
 
@@ -1081,7 +1084,7 @@ impl RunHandle {
             h.after_step(key, &result);
         }
         let plan = Arc::clone(&self.plan);
-        for (id, link) in plan.elements.linked.iter().filter(|(_, l)| l.step == key.step_id) {
+        for (id, link) in plan.links.get(&key.step_id).into_iter().flatten() {
             let made = link.read(&events).ok_or_else(|| {
                 let what = format!("the step's entry does not hold what was {id} at {} as recorded", link.path);
                 fail(Stop::new(ELEMENT_UNRESOLVED, &what))

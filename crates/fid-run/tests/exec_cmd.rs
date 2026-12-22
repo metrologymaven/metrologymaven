@@ -147,6 +147,7 @@ fn go(program: &Program, bus: &Bus, host: &mut Host, gates: Vec<Box<dyn StepGate
     let CValue::Obj(params) = &mut offset.params_schema else { panic!() };
     let Some(CValue::Obj(params)) = params.get_mut("properties") else { panic!() };
     params.insert("note".into(), text(r#"{"type":"string"}"#));
+    params.insert("layer".into(), text(r#"{"type":"string"}"#));
     let ctx = RunCtx {
         bus,
         program: &program.to_canonical().unwrap(),
@@ -356,6 +357,14 @@ fn a_step_never_gets_an_element_the_run_did_not_make() {
         let (sent, out) = run(&p, &made);
         assert_eq!((failure(&out), sent), (("foreign_element", Some(id(2))), 1), "{made}");
     }
-    p.meta.insert("shared_elements".into(), CValue::Arr(vec![CValue::Str(old.clone())]));
-    assert_eq!(run(&p, &old).1.outcome, FinalOutcome::Succeeded);
+    // A layer may be named by its name, which must then be shared too.
+    let StepKind::Invoke { args, .. } = &mut p.main[1].kind else { panic!() };
+    args.insert("layer".into(), args["note"].clone());
+    let (sent, out) = run(&p, "Old layer");
+    assert_eq!((failure(&out), sent), (("foreign_element", Some(id(2))), 1));
+    let shared = ["Old layer", old.as_str()].map(|t| CValue::Str(t.into())).to_vec();
+    p.meta.insert("shared_elements".into(), CValue::Arr(shared));
+    for made in ["Old layer", old.as_str()] {
+        assert_eq!(run(&p, made).1.outcome, FinalOutcome::Succeeded);
+    }
 }

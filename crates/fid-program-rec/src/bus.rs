@@ -87,7 +87,7 @@ pub(crate) struct Draft {
 }
 
 /// The parameter that lists what every run shares.
-pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":32,"maxLength":71},"description":"Elements that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
+pub(crate) const SHARED: &str = r#""shared":{"type":"array","maxItems":10000,"items":{"type":"string","minLength":1,"maxLength":4096},"description":"Elements, by identifier or by the name a command was given, that were there before the recording and that every run uses as they are, for example the nominal. Any other element the program does not make itself refuses the conversion."}"#;
 
 const COUNTS: &str = r#""draft_digest":DIGEST,"program_id":ID,"step_count":{"type":"integer","minimum":0}"#;
 
@@ -279,6 +279,11 @@ fn check(host: &dyn ProgramHost, bytes: &[u8], audience: Audience) -> Result<Che
         .collect();
     r.passed &= missing.is_empty();
     r.diagnostics.extend(missing);
+    // In document order, as the checker gives them; what concerns no step comes first.
+    if let Ok(p) = Program::parse(bytes) {
+        let place: BTreeMap<Uuid7, usize> = p.step_ids().into_iter().enumerate().map(|(i, s)| (s, i)).collect();
+        r.diagnostics.sort_by_key(|d| d.step_id.and_then(|s| place.get(&s).copied()));
+    }
     Ok(r)
 }
 
@@ -485,7 +490,7 @@ fn run_lift_value(c: &Call<'_>) -> Reply {
             _ => BusError::Precondition(PreconditionReason::False, d),
         }
     })?;
-    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance(), c.is_person())?;
+    let steps = crate::edit::written(Some(draft), &program, Some(&[]), state.provenance(), c.is_person())?;
     let (event, mut result) = c.written(program, Some(before), steps)?;
     result.remove("step_count");
     let ids = rewritten.iter().map(|s| CValue::Str(s.to_string())).collect();
@@ -511,7 +516,7 @@ fn run_import(c: &Call<'_>) -> Reply {
             detail(&format!("stale_program: the draft is {now}")),
         ));
     }
-    let steps = crate::edit::written(old, &program, &[], state.provenance(), c.is_person())?;
+    let steps = crate::edit::written(old, &program, None, state.provenance(), c.is_person())?;
     let (event, result) = c.written(program, before, steps)?;
     Ok((vec![event], Some(CValue::Obj(result))))
 }
@@ -520,7 +525,7 @@ fn run_lift(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let (draft, before) = c.open_draft(&state)?;
     let (program, _, report) = lift(draft, &c.manifest()?, &SameArguments);
-    let steps = crate::edit::written(Some(draft), &program, &[], state.provenance(), c.is_person())?;
+    let steps = crate::edit::written(Some(draft), &program, Some(&[]), state.provenance(), c.is_person())?;
     let (event, mut result) = c.written(program, Some(before), steps)?;
     result.remove("step_count");
     result.insert("report".into(), report.to_value());

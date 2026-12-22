@@ -722,6 +722,9 @@ fn an_undeclared_element_is_a_check_error() {
         literal(&stranger.to_uppercase()),
         literal(&digest),
         literal(&format!("scan-{stranger}")),
+        literal(&format!("a-{stranger}-b")),
+        literal(&format!("mesh-{}", stranger.replace('-', ""))),
+        literal(&format!("sha256-{}", "ab".repeat(32))),
         literal(&format!("scan {OLD}")),
         format!(r#"{{"expr":"\"{OLD}\""}}"#),
         format!(r#"{{"expr":"\"{stranger}\""}}"#),
@@ -744,11 +747,64 @@ fn an_undeclared_element_is_a_check_error() {
         (r#""counts":[1,2]"#, r#""counts":[1,-2]"#),
         (r#""path":"/0"#, r#""path":"0"#),
         (NOMINAL, OLD),
-        (NOMINAL, "nominal"),
+        (NOMINAL, ""),
         (r#""shared_elements":["#, r#""shared_elements":[1,"#),
     ] {
         assert_eq!(refused(with_meta(from, to)), [(None, "bad_links")], "{from} -> {to}");
     }
+}
+
+/// A layer may be found by its name. The name must be shared or given by a step that certainly ran
+/// and makes a layer; one that makes something else gives no layer's name.
+#[test]
+fn a_name_must_be_given_by_the_program_or_shared() {
+    let named = |n: u32, command: &str, arg: &str| {
+        format!(
+            r#"{{"kind":"invoke","step_id":"{}","command":"{command}","major":1,"args":{{"{arg}":{{"literal":"L"}}}}}}"#,
+            sid(9, n)
+        )
+    };
+    let program = |main: &[String]| {
+        let mut s = linked(main, "[]");
+        for (id, arg) in [("geo.create_layer", "name"), ("geo.create_group", "name"), ("geo.hide_layer", "layer")] {
+            let mut def = s.manifest.commands[&CommandRef { id: "demo.measure".into(), major: 1 }].clone();
+            def.id = id.into();
+            let schema = format!(r#"{{"type":"object","properties":{{"{arg}":{{"type":"string"}}}}}}"#);
+            def.params_schema = parse(schema.as_bytes()).unwrap();
+            s.manifest.commands.insert(CommandRef { id: id.into(), major: 1 }, def);
+        }
+        s
+    };
+    let hide = named(2, "geo.hide_layer", "layer");
+    let make = |command: &str| named(1, command, "name");
+    assert_eq!(refused(program(std::slice::from_ref(&hide))), [(Some(sid(9, 2)), "foreign_element")]);
+    assert_eq!(refused(program(&[make("geo.create_group"), hide.clone()])), [(Some(sid(9, 2)), "foreign_element")],);
+    let late = [hide.clone(), make("geo.create_layer")];
+    assert_eq!(refused(program(&late)), [(Some(sid(9, 2)), "element_not_ready")]);
+    assert!(program(&[make("geo.create_layer"), hide.clone()]).start().is_ok());
+    let mut s = program(&[hide]);
+    s.program = String::from_utf8(s.program).unwrap().replace(NOMINAL, "L").into_bytes();
+    assert!(s.start().is_ok());
+}
+
+/// The path analysis takes one round per kind of question, whatever the depth of the calls.
+#[test]
+fn a_long_chain_of_calls_is_checked() {
+    let subs: Vec<String> = (0..3000)
+        .map(|n| {
+            let body = if n == 2999 {
+                measure(3, &literal(OLD))
+            } else {
+                format!(r#"{{"kind":"call","step_id":"{}","subroutine":"s{:05}","args":{{}}}}"#, sid(8, n), n + 1)
+            };
+            format!(r#"{{"name":"s{n:05}","params":[],"body":[{body}]}}"#)
+        })
+        .collect();
+    let call = format!(r#"{{"kind":"call","step_id":"{}","subroutine":"s00000","args":{{}}}}"#, sid(9, 2));
+    let s = linked(&[measure(1, r#"{"literal":"f"}"#), call], &format!("[{}]", subs.join(",")));
+    let r = fid_program::check::check_program(&s.program, &s.manifest, Digest::from_bytes([0; 32]), &catalogue());
+    let codes: Vec<_> = r.diagnostics.iter().map(|d| d.code).collect();
+    assert!(!codes.contains(&"element_not_ready") && !codes.contains(&"foreign_element"), "{codes:?}");
 }
 
 /// No run may manage programs, branches or the records of runs, so the check says so.

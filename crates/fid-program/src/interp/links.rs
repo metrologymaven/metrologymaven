@@ -7,13 +7,14 @@
 //!
 //! - **linked**: `meta.recorded_elements` says which step makes it and where in the events of that
 //!   step's entry it is. Once the step has run, the identity is replaced by the one at that place.
-//! - **shared**: `meta.shared_elements` lists it. A person said that every run uses this very
+//! - **shared**: `meta.shared_elements` lists it, or the name an argument gives instead
+//!   ([`crate::refs::NAMED`]). A person said that every run uses this very
 //!   element, for example the nominal.
 //!
 //! ```text
 //! "recorded_elements": {"<recorded identity>": {"counts": [1, 2], "event": "import.mesh_3mf@1",
 //!                       "path": "/0/body/record/entities/1", "step": "<step_id>"}}
-//! "shared_elements": ["<identity>", ..]
+//! "shared_elements": ["<identity or name>", ..]
 //! ```
 //!
 //! `path` is a JSON Pointer into the list of the entry's events, `event` the type of that event,
@@ -35,8 +36,8 @@ pub const RECORDED_ELEMENTS: &str = "recorded_elements";
 pub const SHARED_ELEMENTS: &str = "shared_elements";
 /// Most links, and most shared identities, of one program.
 pub const MAX_LINKS: usize = 10_000;
-/// Longest shared identity, in bytes.
-pub const MAX_IDENTITY_BYTES: usize = 256;
+/// Longest shared identity or name, in bytes.
+pub const MAX_SHARED_BYTES: usize = 4096;
 
 /// Where a run finds the identity that takes a recorded one's place (module docs).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,21 +66,22 @@ fn is_uuid(s: &str) -> bool {
     s.len() == 36 && s.split('-').map(str::len).eq([8, 4, 4, 4, 12]) && s.split('-').all(|p| hex(p, p.len()))
 }
 
-/// The identities in one text, in lower case: a digest with its `sha256:`.
+/// The identities in one text, in lower case: a digest with its `sha256:`. They are found inside a
+/// word too, as in `scan-<uuid>-old`.
 fn in_text(s: &str, out: &mut BTreeSet<String>) {
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '-';
     // The nil identity is the world frame of every project, so it is no element.
     let nil = |t: &str| t.bytes().all(|b| matches!(b, b'0' | b'-'));
-    for token in s.split(|c| !word(c)).filter(|t| t.len() >= 32 && !nil(t)) {
-        if is_uuid(token) || hex(token, 32) {
-            out.insert(token.to_ascii_lowercase());
-        } else if hex(token, 64) {
-            out.insert(format!("sha256:{}", token.to_ascii_lowercase()));
-        } else {
-            // A UUID joined to a word by a dash, as in `scan-<uuid>`.
-            let ends = [token.get(..36), token.get(token.len().saturating_sub(36)..)];
-            out.extend(ends.into_iter().flatten().filter(|t| is_uuid(t) && !nil(t)).map(str::to_ascii_lowercase));
+    for word in s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).filter(|t| t.len() >= 32) {
+        let parts: Vec<&str> = word.split('-').collect();
+        for p in parts.iter().filter(|p| !nil(p)) {
+            if hex(p, 32) {
+                out.insert(p.to_ascii_lowercase());
+            } else if hex(p, 64) {
+                out.insert(format!("sha256:{}", p.to_ascii_lowercase()));
+            }
         }
+        let uuids = parts.windows(5).map(|w| w.join("-")).filter(|u| is_uuid(u) && !nil(u));
+        out.extend(uuids.map(|u| u.to_ascii_lowercase()));
     }
 }
 
@@ -126,46 +128,51 @@ pub fn fixed_identities(v: &CValue, out: &mut BTreeSet<String>) {
 
 // ------------------------------------------------------------------ places in events
 
-/// The first place of `id` in `events`, a list of `{"body", "type"}` in canonical order.
-pub fn place(events: &[CValue], id: &str, step: Uuid7) -> Option<Link> {
-    fn walk(v: &CValue, id: &str, path: &mut String, counts: &mut Vec<usize>) -> bool {
-        let (length, depth) = (path.len(), counts.len());
-        let found = match v {
-            CValue::Str(s) => return s == id,
-            CValue::Arr(xs) => {
-                counts.push(xs.len());
-                xs.iter().enumerate().any(|(i, x)| {
-                    path.push_str(&format!("/{i}"));
-                    walk(x, id, path, counts) || {
-                        path.truncate(length);
-                        false
-                    }
-                })
-            }
-            CValue::Obj(m) => m.iter().any(|(k, x)| {
-                path.push('/');
-                path.push_str(&k.replace('~', "~0").replace('/', "~1"));
-                walk(x, id, path, counts) || {
-                    path.truncate(length);
-                    false
-                }
-            }),
-            _ => false,
-        };
-        if !found {
-            path.truncate(length);
-            counts.truncate(depth);
-        }
-        found
+/// The first place of every whole-string identity in `events`, a list of `{"body", "type"}`.
+pub fn places(events: &[CValue], step: Uuid7) -> BTreeMap<String, Link> {
+    struct Walk<'a> {
+        step: Uuid7,
+        event: &'a str,
+        path: String,
+        counts: Vec<usize>,
+        out: BTreeMap<String, Link>,
     }
-    events.iter().enumerate().find_map(|(i, e)| {
-        let (mut path, mut counts) = (format!("/{i}"), vec![events.len()]);
-        let CValue::Obj(o) = e else { return None };
-        let Some(CValue::Str(event)) = o.get("type") else { return None };
-        let (event, body) = (event.clone(), o.get("body")?);
-        path.push_str("/body");
-        walk(body, id, &mut path, &mut counts).then_some(Link { step, event, path, counts })
-    })
+    fn walk(v: &CValue, w: &mut Walk<'_>) {
+        let length = w.path.len();
+        match v {
+            CValue::Str(s) if is_identity(s) && !w.out.contains_key(s) => {
+                let (event, path) = (w.event.to_owned(), w.path.clone());
+                w.out.insert(s.clone(), Link { step: w.step, event, path, counts: w.counts.clone() });
+            }
+            CValue::Arr(xs) => {
+                w.counts.push(xs.len());
+                for (i, x) in xs.iter().enumerate() {
+                    w.path.push_str(&format!("/{i}"));
+                    walk(x, w);
+                    w.path.truncate(length);
+                }
+                w.counts.pop();
+            }
+            CValue::Obj(m) => {
+                for (k, x) in m {
+                    w.path.push('/');
+                    w.path.push_str(&k.replace('~', "~0").replace('/', "~1"));
+                    walk(x, w);
+                    w.path.truncate(length);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (i, e) in events.iter().enumerate() {
+        let CValue::Obj(o) = e else { continue };
+        let (Some(CValue::Str(event)), Some(body)) = (o.get("type"), o.get("body")) else { continue };
+        let mut w = Walk { step, event, path: format!("/{i}/body"), counts: vec![events.len()], out };
+        walk(body, &mut w);
+        out = w.out;
+    }
+    out
 }
 
 impl Link {
@@ -218,7 +225,7 @@ impl Elements {
             Some(CValue::Arr(xs)) if xs.len() <= MAX_LINKS => {
                 for x in xs {
                     let CValue::Str(s) = x else { return Err(SHARED) };
-                    if !is_identity(s) || !out.shared.insert(s.clone()) {
+                    if s.is_empty() || s.len() > MAX_SHARED_BYTES || !out.shared.insert(s.clone()) {
                         return Err(SHARED);
                     }
                 }
@@ -253,6 +260,15 @@ impl Elements {
                 meta.insert(key.to_owned(), value);
             }
         }
+    }
+
+    /// The links by the step that makes them.
+    pub fn by_step(&self) -> BTreeMap<Uuid7, Vec<(String, Link)>> {
+        let mut out: BTreeMap<Uuid7, Vec<(String, Link)>> = BTreeMap::new();
+        for (id, l) in &self.linked {
+            out.entry(l.step).or_default().push((id.clone(), l.clone()));
+        }
+        out
     }
 
     /// `v` with every linked identity replaced by the one in `now`. `Err` names a linked identity

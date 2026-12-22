@@ -8,6 +8,10 @@
 //!   **every** path. Deleting that step, moving it later or putting it into a branch or a loop
 //!   breaks the link, and this says so.
 //!
+//! **Names.** Some commands also find a stage, a layer, a group or a frame by its name ([`NAMED`]).
+//! There a text that is no identity is a name: it must be shared, or given earlier by a step that
+//! makes such a thing. A name an expression computes is checked when the step is sent.
+//!
 //! A file handle (`path_like`) is no element and may hold any text.
 //!
 //! **Every path.** The steps that have certainly run before a step are the intersection over the
@@ -16,7 +20,7 @@
 
 use crate::flow::{Cfg, EdgeKind, FlowReport, SubId, Target};
 use crate::fmt::{Arg, Program, Step, StepKind, Uuid7};
-use crate::interp::links::{fixed_identities, identities, identities_in_source, Elements};
+use crate::interp::links::{fixed_identities, identities, identities_in_source, is_identity, Elements};
 use fid_canon::CValue;
 use fid_registry::{CommandDef, CommandRef, Manifest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +39,47 @@ const MAX_WORDS: usize = 16 * 1024 * 1024;
 
 /// One finding: the step, the code and what it names.
 pub(crate) type RefDiag = (Option<Uuid7>, &'static str, Vec<String>);
+
+/// The parameters that take the name of a thing in the project, with the commands and parameters
+/// that give such a name; `<command>.<parameter>` is the parameter of one command. A command that reads names under another parameter belongs here; a test
+/// over the registry fails for a free text it does not know.
+pub const NAMED: &[(&str, &[(&str, &str)])] = &[
+    ("frame", FRAMES),
+    ("group", GROUPS),
+    ("layer", &[("geo.create_layer", "name"), ("geo.rename_layer", "name")]),
+    ("parent", FRAMES),
+    ("parent_frame", FRAMES),
+    ("run", &[("project.create_run", "label")]),
+    ("stage", STAGES),
+    ("stages", STAGES),
+    ("geo.apply_transform.to", FRAMES),
+];
+const FRAMES: &[(&str, &str)] = &[("align.create_frame", "name"), ("geo.create_frame", "name")];
+const GROUPS: &[(&str, &str)] = &[("geo.create_group", "name"), ("geo.rename_group", "name")];
+const STAGES: &[(&str, &str)] = &[("project.add_stage", "label")];
+
+/// The names argument `arg` of `command` asks for with `v`, each with the kind it is of (its place in
+/// [`NAMED`]'s makers). `stages` may be a range `<first>..<last>`.
+pub fn asked_names(command: &str, arg: &str, v: &CValue) -> Vec<Name> {
+    let here = |p: &str| p == arg || p.strip_suffix(arg).and_then(|c| c.strip_suffix('.')) == Some(command);
+    let (Some((_, makers)), CValue::Str(s)) = (NAMED.iter().find(|(p, _)| here(p)), v) else { return Vec::new() };
+    let Some((kind, _)) = makers.first() else { return Vec::new() };
+    let parts: Vec<&str> = if arg == "stages" { s.splitn(2, "..").collect() } else { vec![s.as_str()] };
+    let world = |t: &str| *makers == FRAMES && t.eq_ignore_ascii_case("world");
+    let nil = |t: &str| t.len() >= 32 && t.bytes().all(|b| matches!(b, b'0' | b'-'));
+    let name = |t: &&str| !is_identity(&t.to_ascii_lowercase()) && !world(t) && !nil(t);
+    parts.into_iter().filter(name).map(|t| ((*kind).to_owned(), t.to_owned())).collect()
+}
+
+/// A name with the command that first makes its kind.
+pub type Name = (String, String);
+
+/// The name that argument `arg` of `command` gives to what the command makes.
+pub fn given_name(command: &str, arg: &str, v: &CValue) -> Option<Name> {
+    let CValue::Str(s) = v else { return None };
+    let makers = NAMED.iter().map(|(_, m)| *m).find(|m| m.contains(&(command, arg)))?;
+    Some((makers.first()?.0.to_owned(), s.clone()))
+}
 
 /// Whether argument `name` of `def` holds a file handle.
 fn is_file(def: &CommandDef, name: &str) -> bool {
@@ -114,13 +159,30 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
             }
         }
     }
-    let mut wanted: Vec<(Uuid7, String, Uuid7)> = Vec::new();
+    // The step, what it names, and the steps of which one must have run.
+    let mut wanted: Vec<(Uuid7, String, Vec<Uuid7>)> = Vec::new();
+    let mut givers: BTreeMap<Name, Vec<Uuid7>> = BTreeMap::new();
+    let literals = |s: &Step| -> Vec<(String, String, CValue)> {
+        let StepKind::Invoke { command, args, .. } = &s.kind else { return Vec::new() };
+        let literal = |(n, a): (&String, &Arg)| match a {
+            Arg::Literal(v) => Some((command.clone(), n.clone(), v.clone())),
+            Arg::Expr(_) => None,
+        };
+        args.iter().filter_map(literal).collect()
+    };
+    for s in &steps {
+        for (command, arg, v) in literals(s) {
+            if let Some(name) = given_name(&command, &arg, &v) {
+                givers.entry(name).or_default().push(s.step_id);
+            }
+        }
+    }
     for s in &steps {
         let (all, fixed) = uses(s, manifest);
         for id in all.difference(&elements.shared) {
             match elements.linked.get(id) {
                 Some(l) if !fixed.contains(id) && invokes.contains(&l.step) => {
-                    wanted.push((s.step_id, id.clone(), l.step));
+                    wanted.push((s.step_id, id.clone(), vec![l.step]));
                 }
                 Some(l) if !fixed.contains(id) => {
                     out.push((Some(s.step_id), ELEMENT_NOT_READY, vec![id.clone(), l.step.to_string()]));
@@ -129,14 +191,26 @@ pub(crate) fn check_refs(program: &Program, manifest: &Manifest, flow: &FlowRepo
             }
         }
     }
-    let makers: BTreeSet<Uuid7> = wanted.iter().map(|w| w.2).collect();
+    for s in &steps {
+        for (command, arg, v) in literals(s) {
+            for name in asked_names(&command, &arg, &v) {
+                match givers.get(&name) {
+                    _ if elements.shared.contains(&name.1) => {}
+                    Some(by) => wanted.push((s.step_id, name.1, by.clone())),
+                    None => out.push((Some(s.step_id), FOREIGN_ELEMENT, vec![name.1])),
+                }
+            }
+        }
+    }
+    let makers: BTreeSet<Uuid7> = wanted.iter().flat_map(|w| w.2.iter().copied()).collect();
     let Some(ready) = Ready::new(flow, &steps, program, &makers) else {
         out.push((None, TOO_MANY_LINKS, Vec::new()));
         return out;
     };
-    for (step, id, maker) in wanted {
-        if !ready.before(step, maker) {
-            out.push((Some(step), ELEMENT_NOT_READY, vec![id, maker.to_string()]));
+    for (step, id, by) in wanted {
+        if !by.iter().any(|maker| ready.before(step, *maker)) {
+            let first = by.first().map(|m| m.to_string());
+            out.push((Some(step), ELEMENT_NOT_READY, std::iter::once(id).chain(first).collect()));
         }
     }
     out
@@ -181,14 +255,17 @@ impl Ready {
         let mut runs: BTreeMap<SubId, Bits> = flow.cfgs.keys().map(|u| (*u, all.clone())).collect();
         let mut starts: BTreeMap<SubId, Bits> = flow.cfgs.keys().map(|u| (*u, none.clone())).collect();
         let mut before = BTreeMap::new();
+        // Callees first, then callers first: only recursion needs more than one round.
+        let mut order = callees_first(flow, &callee);
         for whole in [false, true] {
             if whole {
+                order.reverse();
                 // Main starts with nothing; a subroutine with what all its calls have.
                 starts.iter_mut().filter(|(u, _)| **u != SubId::Main).for_each(|(_, b)| b.clone_from(&all));
             }
             loop {
                 let mut changed = false;
-                for (unit, cfg) in &flow.cfgs {
+                for (unit, cfg) in order.iter().filter_map(|u| Some((u, flow.cfgs.get(u)?))) {
                     let start = starts.get(unit).unwrap_or(&none).clone();
                     let (at, end) = unit_before(cfg, &start, &all, &bit, &callee, &runs);
                     if whole {
@@ -215,6 +292,31 @@ impl Ready {
         let word = self.before.get(&step).and_then(|b| b.get(i.checked_div(64)?));
         word.is_some_and(|w| w >> (i % 64) & 1 == 1)
     }
+}
+
+/// Every unit after the units it calls, as far as recursion allows.
+fn callees_first(flow: &FlowReport, callee: &BTreeMap<Uuid7, SubId>) -> Vec<SubId> {
+    let calls = |u: &SubId| -> Vec<SubId> {
+        flow.cfgs.get(u).map(|c| c.nodes.iter().filter_map(|n| callee.get(n).copied()).collect()).unwrap_or_default()
+    };
+    let (mut out, mut seen) = (Vec::new(), BTreeSet::new());
+    for root in flow.cfgs.keys() {
+        if !seen.insert(*root) {
+            continue;
+        }
+        let mut stack = vec![(*root, calls(root))];
+        while let Some((unit, todo)) = stack.last_mut() {
+            match todo.pop() {
+                Some(next) if seen.insert(next) => stack.push((next, calls(&next))),
+                Some(_) => {}
+                None => {
+                    out.push(*unit);
+                    stack.pop();
+                }
+            }
+        }
+    }
+    out
 }
 
 /// The makers before every step of a unit that starts with `start`, and at its end.

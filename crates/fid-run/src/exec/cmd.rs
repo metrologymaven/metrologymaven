@@ -50,7 +50,7 @@ use fid_program::interp::{
     HookDecision, Interpreter, Ports, RunArgs, RunEnd, RunEvent, RunState, StartError, StepBus, StepHook, StepReply,
     Stop,
 };
-use fid_program::refs::{without_files, BAD_LINKS, FOREIGN_ELEMENT};
+use fid_program::refs::{asked_names, given_name, without_files, Name, BAD_LINKS, FOREIGN_ELEMENT};
 use fid_program::{Program, Uuid7};
 use fid_registry::{CommandRef, Manifest};
 use fid_types::{CommandId, Digest, SideEffect};
@@ -189,7 +189,11 @@ struct TargetBus<'a> {
 pub(crate) struct Own {
     allowed: BTreeSet<String>,
     before: BTreeSet<String>,
-    links: Vec<Link>,
+    links: BTreeMap<Uuid7, Vec<(String, Link)>>,
+    /// Names the program shares, or that the caller or the operator gave.
+    given: BTreeSet<String>,
+    /// Names steps of this run gave.
+    names: BTreeSet<Name>,
 }
 
 fn digits(id: &str) -> String {
@@ -202,13 +206,24 @@ fn named(v: &CValue) -> impl Iterator<Item = String> {
     found.into_iter()
 }
 
+fn texts(v: &CValue, out: &mut BTreeSet<String>) {
+    match v {
+        CValue::Str(s) => drop(out.insert(s.clone())),
+        CValue::Arr(xs) => xs.iter().for_each(|x| texts(x, out)),
+        CValue::Obj(m) => m.values().for_each(|x| texts(x, out)),
+        _ => {}
+    }
+}
+
 impl Own {
     fn new(program: &Program, record: &RunRecord, before: &BTreeSet<String>) -> Result<Own, &'static str> {
-        let Elements { linked, shared } = Elements::read(&program.meta)?;
+        let elements = Elements::read(&program.meta)?;
         let mut own = Own {
-            allowed: shared.iter().map(|i| digits(i)).collect(),
+            allowed: elements.shared.iter().map(|i| digits(i)).collect(),
             before: before.iter().map(|i| digits(i)).collect(),
-            links: linked.into_values().collect(),
+            links: elements.by_step(),
+            given: elements.shared,
+            names: BTreeSet::new(),
         };
         if let CValue::Obj(r) = record.to_value() {
             r.get("binding").into_iter().for_each(|b| own.give(b));
@@ -219,6 +234,7 @@ impl Own {
     /// A person or the caller named these.
     pub(crate) fn give(&mut self, v: &CValue) {
         self.allowed.extend(named(v).map(|i| digits(&i)));
+        texts(v, &mut self.given);
     }
 
     /// An entry of this run holds `v`, or a read returned it. An element that was there before is
@@ -234,13 +250,15 @@ impl Own {
     /// The entry of `step` has these events. What a link finds there the step made, even if it is
     /// the same element again: some commands name an element by what it is computed from.
     fn entry(&mut self, step: Uuid7, events: &[CValue]) {
-        let made = self.links.iter().filter(|l| l.step == step).filter_map(|l| l.read(events));
+        let made = self.links.get(&step).into_iter().flatten().filter_map(|(_, l)| l.read(events));
         self.allowed.extend(made.map(digits));
         events.iter().for_each(|e| self.made(e, true));
     }
 
-    fn foreign(&self, v: &CValue) -> Option<String> {
-        named(v).find(|i| !self.allowed.contains(&digits(i)))
+    fn foreign(&self, command: &str, args: &BTreeMap<String, CValue>, elements: &CValue) -> Option<String> {
+        let unknown = |n: &Name| !self.given.contains(&n.1) && !self.names.contains(n);
+        let name = args.iter().flat_map(|(k, v)| asked_names(command, k, v)).find(unknown);
+        named(elements).find(|i| !self.allowed.contains(&digits(i))).or(name.map(|n| n.1))
     }
 }
 
@@ -260,10 +278,10 @@ fn hex(bytes: &[u8]) -> String {
 impl StepBus for TargetBus<'_> {
     fn submit(&mut self, step: &StepInvocation) -> StepReply {
         let key = CommandRef { id: step.command.name().to_owned(), major: step.command.major() };
-        let foreign = match (self.manifest.commands.get(&key), &step.args) {
-            (Some(def), CValue::Obj(args)) => self.elements.foreign(&without_files(def, args)),
-            (_, args) => self.elements.foreign(args),
-        };
+        let empty = BTreeMap::new();
+        let args = if let CValue::Obj(args) = &step.args { args } else { &empty };
+        let elements = self.manifest.commands.get(&key).map(|def| without_files(def, args));
+        let foreign = self.elements.foreign(step.command.name(), args, elements.as_ref().unwrap_or(&step.args));
         if let Some(id) = foreign {
             let what = format!("{id} is neither made by this run nor shared, bound or answered");
             return StepReply::Failed { code: FOREIGN_ELEMENT.to_owned(), detail: message(&what) };
@@ -274,6 +292,10 @@ impl StepBus for TargetBus<'_> {
         match self.target.commit(self.bus, &step.branch, &inv) {
             Ok(CommandResult::Done { result, entry, events, .. }) => {
                 let result = result.unwrap_or(CValue::Null);
+                if entry.is_some() {
+                    let name = |(k, v): (&String, &CValue)| given_name(step.command.name(), k, v);
+                    self.elements.names.extend(args.iter().filter_map(name));
+                }
                 self.elements.made(&result, entry.is_some());
                 let event = |e: &Event| {
                     let kind = CValue::Str(e.type_id().as_str().to_owned());

@@ -26,8 +26,8 @@
 use crate::draft::{obj, StepSource, WrittenStep};
 use fid_bus::principal::PrincipalRef;
 use fid_canon::{digest_bytes, CValue};
-use fid_program::interp::links::{fixed_identities, identities, is_identity, place, Elements, Link, MAX_LINKS};
-use fid_program::refs::without_files;
+use fid_program::interp::links::{fixed_identities, identities, places, Elements, Link, MAX_LINKS};
+use fid_program::refs::{asked_names, given_name, without_files, Name};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
 use fid_registry::{CommandRef, Manifest};
 use fid_types::{Digest, SideEffect};
@@ -79,7 +79,7 @@ pub enum ConvError {
     BadEntry(Digest),
     /// `foreign_element`: these identities are not made by the program and not listed as shared.
     Foreign(BTreeSet<String>),
-    /// `bad_shared`: what is listed as shared is no identity.
+    /// `bad_shared`: no step uses what is listed as shared.
     BadShared(String),
 }
 
@@ -109,7 +109,7 @@ impl fmt::Display for ConvError {
                 let more = if ids.len() > shown.len() { ", .." } else { "" };
                 write!(f, "{code}: the recording does not make {}{more}; list what every run shares", shown.join(", "))
             }
-            ConvError::BadShared(id) => write!(f, "{code}: {id}"),
+            ConvError::BadShared(id) => write!(f, "{code}: no step uses {id}"),
             ConvError::BadEntry(e) => write!(f, "{code}: {}", e.as_str()),
             ConvError::RangeEmpty | ConvError::TooLarge => f.write_str(code),
         }
@@ -171,13 +171,13 @@ pub(crate) fn convert_if(
     program_id: Uuid7,
     manifest: &Manifest,
 ) -> Result<Converted, ConvError> {
-    if let Some(bad) = shared.iter().find(|s| !is_identity(s)) {
-        return Err(ConvError::BadShared(bad.clone()));
-    }
     let mut elements = Elements { shared: shared.iter().cloned().collect(), ..Elements::default() };
     let mut foreign = BTreeSet::new();
-    // Where each identity was first seen: a place in a kept command, or anywhere else.
-    let mut seen: BTreeMap<String, Option<Link>> = BTreeMap::new();
+    // Where each identity was first seen: in the events of a kept command, or anywhere else.
+    let mut seen: BTreeMap<String, Option<usize>> = BTreeMap::new();
+    // The places in the events of a kept command, once a later one needs them.
+    let mut placed: BTreeMap<usize, BTreeMap<String, Link>> = BTreeMap::new();
+    let (mut names, mut used): (BTreeSet<Name>, BTreeSet<String>) = Default::default();
     let (mut main, mut steps, mut skipped) = (Vec::new(), Vec::new(), Vec::new());
     for (i, c) in path.iter().enumerate() {
         let inside = within(i, c);
@@ -200,16 +200,33 @@ pub(crate) fn convert_if(
                 let elements_of = without_files(def, args);
                 identities(&elements_of, &mut named);
                 fixed_identities(&elements_of, &mut fixed);
+                used.extend(named.intersection(&elements.shared).cloned());
                 for n in named.difference(&elements.shared) {
-                    match seen.get(n) {
-                        Some(Some(link)) if !fixed.contains(n) => {
-                            elements.linked.insert(n.clone(), link.clone());
+                    let at = seen.get(n).copied().flatten().filter(|_| !fixed.contains(n));
+                    let link = at.and_then(|at| {
+                        let maker = path.get(at)?;
+                        let places = placed
+                            .entry(at)
+                            .or_insert_with(|| places(&maker.events, step_id(program_id, &maker.entry)));
+                        places.get(n).cloned()
+                    });
+                    match link {
+                        Some(link) => {
+                            elements.linked.insert(n.clone(), link);
                         }
-                        _ => {
+                        None => {
                             foreign.insert(n.clone());
                         }
                     }
                 }
+                for name in args.iter().flat_map(|(k, v)| asked_names(&c.command, k, v)) {
+                    if elements.shared.contains(&name.1) {
+                        used.insert(name.1);
+                    } else if !names.contains(&name) {
+                        foreign.insert(name.1);
+                    }
+                }
+                names.extend(args.iter().filter_map(|(k, v)| given_name(&c.command, k, v)));
                 Some(args)
             }
             (true, Some(reason)) => {
@@ -222,10 +239,7 @@ pub(crate) fn convert_if(
             seen.entry(g).or_insert(None);
         }
         for m in shown {
-            if let std::collections::btree_map::Entry::Vacant(new) = seen.entry(m) {
-                let link = step.and_then(|_| place(&c.events, new.key(), id));
-                new.insert(link);
-            }
+            seen.entry(m).or_insert(step.is_some().then_some(i));
         }
         let Some(args) = step else { continue };
         let args = args.iter().map(|(k, v)| (k.clone(), Arg::Literal(v.clone()))).collect();
@@ -242,6 +256,9 @@ pub(crate) fn convert_if(
     }
     if !foreign.is_empty() {
         return Err(ConvError::Foreign(foreign));
+    }
+    if let Some(unused) = elements.shared.difference(&used).next() {
+        return Err(ConvError::BadShared(unused.clone()));
     }
     let title = title.map_or_else(|| format!("Recorded program ({} steps)", main.len()), str::to_owned);
     let mut meta = BTreeMap::from([("title".to_owned(), CValue::Str(title))]);

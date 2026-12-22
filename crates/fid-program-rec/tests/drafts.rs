@@ -170,6 +170,12 @@ fn conv_refuses_an_element_from_elsewhere() {
     let meta = format!(r#"{{"shared_elements":["{}"],"title":"Recorded program (2 steps)"}}"#, id(1));
     assert_eq!(CValue::Obj(c.program.meta), json(&meta));
     assert_eq!(run(&before, 1, &["nominal"]), Err(ConvError::BadShared("nominal".into())));
+    // An entry that shows very many elements, and a step that uses all of them.
+    let many: Vec<String> = (0..20_000).map(|n| format!(r#""0190aaaa-0000-7000-8000-{n:012x}""#)).collect();
+    let mut big = entry(1, W2, "demo.make", "{}");
+    big.events = vec![doc("Made", &format!(r#"{{"all":[{}]}}"#, many.join(",")))];
+    let all = entry(2, W2, "demo.make", &format!(r#"{{"of":[{}]}}"#, many[..9_000].join(",")));
+    assert_eq!(run(&[big, all], 1, &[]).unwrap().steps.len(), 2);
     // A file's name may look like anything.
     let read = entry(1, W2, "demo.read_file", &format!(r#"{{"source":"root:in/{}.stl"}}"#, id(7)));
     assert!(run(&[read], 1, &[]).is_ok());

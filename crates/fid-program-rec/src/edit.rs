@@ -4,10 +4,11 @@
 //! definitions, the rules every edit shares (only an open draft, only from the digest the caller
 //! saw, new step IDs from the project's ID source) and who counts as the author of what.
 //!
-//! **Authorship.** The caller authored every step the edit added, changed or moved
-//! ([`written`]). A step that holds others changes with them; when that is all that changed and
-//! nobody had adopted the step, it gets no new author and stays unadopted, so a person's edit
-//! inside an agent's loop does not vouch for the loop.
+//! **Authorship.** The caller authored every step the edit added or changed ([`written`]). A person
+//! vouches only for what they said themselves: a step nobody had adopted stays unadopted when the
+//! edit was about another one and changed this one only along with it, as a loop changes with a step
+//! inside it and a renamed variable changes every step that reads it. Moving a step changes the
+//! order of the program and not the step.
 //!
 //! The program itself is authored like a step: its header and the order of its steps
 //! ([`step_contents`]). So a changed default, variant, variable or link, a moved step and a deleted
@@ -162,12 +163,12 @@ fn containers(p: &Program) -> BTreeMap<Uuid7, StepKind> {
     out
 }
 
-/// The steps of `after` that the caller who made it from `before` wrote (module docs); `moved` are
-/// those it put elsewhere.
+/// The steps of `after` that the caller who made it from `before` wrote (module docs). `about` are
+/// the steps the caller gave new content; `None`: the whole document is the caller's.
 pub(crate) fn written(
     before: Option<&Program>,
     after: &Program,
-    moved: &[Uuid7],
+    about: Option<&[Uuid7]>,
     provenance: &ProvenanceStore,
     person: bool,
 ) -> Result<Vec<WrittenStep>, BusError> {
@@ -175,18 +176,15 @@ pub(crate) fn written(
     let was = before.map(contents).transpose()?.unwrap_or_default();
     let now = contents(after)?;
     let (own_was, own_now) = (before.map(containers).unwrap_or_default(), containers(after));
-    let moved: std::collections::BTreeSet<&Uuid7> = moved.iter().collect();
     let program = after.program_id;
     let wrote = |s: &Uuid7| {
-        if moved.contains(s) {
-            return true;
-        }
         let Some(old) = was.get(s) else { return true };
         if now.get(s) == Some(old) {
             return false;
         }
         // Neither does a person's edit vouch for the rest of a header a script wrote.
-        let only_inside = own_now.get(s).is_some_and(|k| own_was.get(s) == Some(k)) || (*s == program && person);
+        let along = person && (*s == program || about.is_some_and(|a| !a.contains(s)));
+        let only_inside = own_now.get(s).is_some_and(|k| own_was.get(s) == Some(k)) || along;
         !(only_inside && provenance.is_unadopted(&Target::Step { program, step: *s }, old))
     };
     Ok(std::iter::once(program)
@@ -241,19 +239,17 @@ fn run_edit(c: &Call<'_>) -> Reply {
     let state = c.state()?;
     let (draft, before) = c.open_draft(&state)?;
     let mut ids = || c.host.new_id().map_err(|e| e.detail().as_untrusted_str().to_owned());
-    let mut moved = Vec::new();
+    let mut about = Vec::new();
     let edited = match c.def.id.as_str() {
         "program.edit_insert_steps" => {
             let Some(CValue::Arr(new)) = param(c, "steps") else { return Err(schema(&"steps is a list")) };
             edit::insert_steps(draft, &position(c, "at")?, new.clone(), &mut ids)
         }
         "program.edit_delete_steps" => edit::delete_steps(draft, &steps(c)?),
-        "program.edit_move_steps" => {
-            moved = steps(c)?;
-            edit::move_steps(draft, &moved, &position(c, "to")?)
-        }
+        "program.edit_move_steps" => edit::move_steps(draft, &steps(c)?, &position(c, "to")?),
         "program.edit_update_step" => {
             let patch = param(c, "patch").cloned().unwrap_or(CValue::Null);
+            about.push(step(c.need("step")?)?);
             edit::update_step(draft, step(c.need("step")?)?, patch, &mut ids)
         }
         "program.edit_wrap_steps" => {
@@ -274,7 +270,7 @@ fn run_edit(c: &Call<'_>) -> Reply {
     let Edited { program, changed, new_ids } = edited.map_err(|e| from_edit(&e))?;
     let bytes = program.to_canonical().map_err(|e| schema(&e))?;
     let check = c.check(&bytes)?;
-    let wrote = written(Some(draft), &program, &moved, state.provenance(), c.is_person())?;
+    let wrote = written(Some(draft), &program, Some(&about), state.provenance(), c.is_person())?;
     let (event, _) = c.written(program, Some(before), wrote)?;
     let list = |ids: &[Uuid7]| CValue::Arr(ids.iter().map(|i| CValue::Str(i.to_string())).collect());
     let result = crate::draft::obj([

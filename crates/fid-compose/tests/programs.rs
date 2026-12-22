@@ -373,6 +373,73 @@ fn a_program_file_is_a_draft_and_an_undone_registration_is_gone() {
 // ------------------------------------------------------------------ AUTO.RUN.EXEC
 
 /// `(branch, command, args)` of every command entry, from the verified journal.
+/// Finding of the second review: a person's move, also one that moves nothing, and a person's
+/// rewrite of every step that uses a value, adopt nothing a script recorded.
+#[test]
+fn an_edit_along_the_way_adopts_nothing() {
+    let base = temp_dir("programs-along");
+    new_project(&base);
+    let mut t = open(&base, false);
+    let (from, to) = record(&mut t);
+    drop(t);
+    let mut t = open(&base, true);
+    let made = done(send(&mut t, "program.from_journal@1", obj(&[("from", s(&from)), ("to", s(&to))])));
+    let (id, first) = (text(&made, "program_id"), text(&made, "draft_digest"));
+    let steps: Vec<String> = items(&show(&mut t, &id, "command")).iter().map(|r| text(r, "step_id")).collect();
+    let same = [("steps", CValue::Arr(vec![s(&steps[0])])), ("to", s("main:0"))];
+    let moved = text(&done(edit(&mut t, "move_steps", &id, &first, &same)), "digest");
+    assert_eq!(moved, first);
+    let lift = [
+        ("arg", s("name")),
+        ("expected_digest", s(&moved)),
+        ("name", s("title")),
+        ("program", s(&id)),
+        ("step", s(&steps[1])),
+    ];
+    let lifted = text(&done(send(&mut t, "program.lift_value@1", obj(&lift))), "draft_digest");
+    let tags: Vec<_> = rows(&mut t, &id).into_iter().map(|r| r.1).collect();
+    assert_eq!(tags, [Some("script".to_string()), Some("script".to_string())]);
+    done(life(&mut t, "register", &id, &lifted));
+    let (_, why) = refused(life(&mut t, "release", &id, &lifted));
+    assert!(why.starts_with("unadopted_steps") && steps.iter().all(|i| why.contains(i.as_str())), "{why}");
+    done(life(&mut t, "unregister", &id, &lifted));
+    // What the person writes into a step is theirs.
+    let patch = obj(&[("args", obj(&[("name", obj(&[("literal", s("B"))]))]))]);
+    let update = [("patch", patch), ("step", s(&steps[1]))];
+    done(edit(&mut t, "update_step", &id, &lifted, &update));
+    let tags: Vec<_> = rows(&mut t, &id).into_iter().map(|r| r.1).collect();
+    assert_eq!(tags, [Some("script".to_string()), None]);
+}
+
+/// Second review: a layer that existed before the recording, named and not identified.
+#[test]
+fn a_thing_named_by_its_name_is_made_by_the_program_or_shared() {
+    let base = temp_dir("programs-names");
+    new_project(&base);
+    let mut t = open(&base, true);
+    let mut step = |command: &str, key: &str| {
+        let e = send(&mut t, command, obj(&[(key, s("L"))]));
+        let entry = e.journal_entry_hash.clone().unwrap();
+        done(e);
+        entry
+    };
+    let (made, hidden) = (step("geo.create_layer@1", "name"), step("geo.hide_layer@1", "layer"));
+    let range = |from: &str, shared: &[&str]| {
+        let shared = CValue::Arr(shared.iter().map(|i| s(i)).collect());
+        obj(&[("from", s(from)), ("shared", shared), ("to", s(&hidden))])
+    };
+    let (_, why) = refused(send(&mut t, "program.from_journal@1", range(&hidden, &[])));
+    assert!(why.starts_with("foreign_element") && why.contains('L'), "{why}");
+    let (_, why) = refused(send(&mut t, "program.from_journal@1", range(&hidden, &["L", "M"])));
+    assert!(why.starts_with("bad_shared"), "{why}");
+    done(send(&mut t, "program.from_journal@1", range(&made, &[])));
+    let shared = done(send(&mut t, "program.from_journal@1", range(&hidden, &["L"])));
+    let (id, digest) = (s(&text(&shared, "program_id")), s(&text(&shared, "draft_digest")));
+    let ask = obj(&[("program", id), ("program_digest", digest), ("trial", CValue::Bool(true))]);
+    let ran = done(send(&mut t, "program.run@1", ask));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+}
+
 fn entries(dir: &Path) -> Vec<(String, String, CValue)> {
     let store = fid_store::Store::open(dir, OpenMode::Read).unwrap();
     let mut out = Vec::new();
@@ -606,13 +673,16 @@ fn a_draft_is_edited_shown_and_adopted_and_a_registered_program_is_not_edited() 
     let third = text(&CValue::Obj(changed), "digest");
     let moved = [("steps", CValue::Arr(vec![s(&steps[0])])), ("to", s("main:end"))];
     let fourth = text(&done(edit(&mut t, "move_steps", &id, &third, &moved)), "digest");
+    // The move is a change of the program's order, not of the step it moves.
     let script = || Some("script".to_string());
-    assert_eq!(rows(&mut t, &id), [("invoke".into(), script()), ("invoke".into(), script())]);
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), script()), ("invoke".into(), None)]);
+    assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]), script());
     drop(t);
     let mut t = open(&base, true);
     let one = [("reviewed_digest", s(&fourth)), ("program", s(&id)), ("steps", CValue::Arr(vec![s(&steps[1])]))];
     done(send(&mut t, "program.adopt_steps@1", obj(&one)));
-    assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), script())]);
+    assert_eq!(rows(&mut t, &id), [("invoke".into(), None), ("invoke".into(), None)]);
+    assert_eq!(text_at(&show(&mut t, &id, "command"), &["provenance", "kind"]), script());
 
     done(life(&mut t, "register", &id, &fourth));
     let late = edit(&mut t, "insert_steps", &id, &fourth, &[at, ("steps", note("late"))]);
@@ -1257,6 +1327,41 @@ fn no_registered_command_can_name_a_recorded_element_unnoticed() {
         }
     }
     assert!(uses > 200, "{uses}");
+}
+
+/// A free text of a step command either is a name that `refs::NAMED` covers or is listed here as
+/// one that finds no part's data by name: an ID its handler parses, a definition every run shares
+/// (a characteristic, a plan, a template, a gauge), or plain content. A new parameter fails
+/// until somebody looked at its handler.
+#[test]
+fn every_free_text_parameter_is_known() {
+    const PLAIN: &str = "add alignment anchor base bindings block body branch char characteristic clear colour command coordinates crop cursor decision_outcome default_unit device dh dialect drawing_number drawing_rev dw dx dy edges entry_status evaluation_basis expected_digest faces field file footer form from gauge h head header height id inline inputs ir key kind kinds label layout lower_deviation margins members merge_angle merge_tolerance min_area mode model name nominal note number orientation parent_alignment part part_rev parts payload plan ppap project project_id radius reason record_status remove rename report revision revision_label role scale scans selection serial set_alignment sheet size sort source source_software source_version symbol sync tag template title to tolerance translation unit until upper_deviation value values version vertices view_id viewport w width x y zone zone_grid";
+    let force = fid_registry_build::manifest_in_force(fid_registry_build::workspace_catalogue().unwrap()).unwrap();
+    let manifest = fid_registry::Manifest::from_json(&force.export().bytes).unwrap();
+    let known: std::collections::BTreeSet<&str> =
+        PLAIN.split_whitespace().chain(fid_program::refs::NAMED.iter().map(|n| n.0)).collect();
+    let mut unknown = std::collections::BTreeSet::new();
+    for d in manifest.commands.values().filter(|d| fid_program::check::run_may_issue(&d.id)) {
+        if !matches!(d.side_effect, fid_types::SideEffect::W1 | fid_types::SideEffect::W2) {
+            continue;
+        }
+        let Some(CValue::Obj(params)) = field(&d.params_schema, "properties") else { continue };
+        for (name, p) in params {
+            let shown = String::from_utf8(fid_canon::to_canonical_bytes(&p).unwrap()).unwrap();
+            let is_text = shown.contains("\"string\"") || !shown.contains("\"type\"");
+            let closed = ["enum", "path_like", "x-ref"].iter().any(|k| field(&p, k).is_some())
+                || shown.contains("[0-9a-f]{12}$");
+            if is_text
+                && !closed
+                && !known.contains(name.as_str())
+                && !known.contains(format!("{}.{name}", d.id).as_str())
+            {
+                unknown.insert(name);
+            }
+        }
+    }
+    let unknown: Vec<_> = unknown.into_iter().collect();
+    assert!(unknown.is_empty(), "look at the handlers of {}", unknown.join(" "));
 }
 
 fn field(v: &CValue, key: &str) -> Option<CValue> {
