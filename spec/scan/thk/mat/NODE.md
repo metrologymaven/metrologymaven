@@ -78,6 +78,7 @@ Material thickness when only one side of a sheet part was scanned: the distance 
 
 - As built: the measured normal is turned round before the angle cutoff, since the two sides of a sheet face opposite ways.
 - As built: The leaf is not flagged built while CAD trimming can give wrong distances on rotated parts (a defect of `fid-geo-cad` that is being fixed). The closed-form test on a turned part passes here, `material_thickness_of_a_turned_plate`; it has planar faces only.
+- As built: `thk.material` takes no cancel token: a cancel is seen only when the command ends, unlike ray and sphere thickness.
 
 ## Children
 
