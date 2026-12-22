@@ -1,6 +1,6 @@
 ---
 id: IO.CAD.PMI.DAT
-title: Datum features, datum targets and datum reference frames to QIF
+title: Datums, datum targets and datum reference frames as proposals
 level: 4
 parent: IO.CAD.PMI
 kind: task
@@ -11,71 +11,91 @@ owners: []
 claimed_by:
 satisfies: [REQ-IO.CAD.PMI-002, REQ-IO.CAD.PMI-004]
 covers: []
-depends_on: [IO.CAD.PMI.READ, IO.QIF.GEN, IO.QIF.IDS]
+depends_on: [IO.CAD.PMI.READ, IO.CAD.PMI.DIM, GDT.CHAR.MODEL.TYPES, GDT.DRF.DATUM]
 side_effect: R1
 determinism: D0
 cli: []
 mcp: []
 journal: []
-updated: 2026-11-17
+updated: 2026-12-22
 ---
 
-# IO.CAD.PMI.DAT: Datums and datum reference frames to QIF
+# IO.CAD.PMI.DAT: Datums and datum reference frames as proposals
 
 ## Purpose
 
-Maps the semantic datum items of a `PmiGraph` into QIF MBD datum definitions, datum features, datum targets and datum reference frames, keeping precedence order, common datums and datum modifiers exactly as the file states them. Interpreting what a modifier means is GDT's job; this leaf only carries it across without loss.
+Takes the datums of a `PmiGraph` over into the types that GDT works with: labels with the faces and targets that establish them, and datum systems whose boxes keep order, common datums and modifiers as the file has them. What a modifier means is GDT's job. Everything stays a proposal: read from the file, not confirmed.
 
 ## Scope
 
 **In:**
-- `datum_feature` → QIF datum feature linked to the feature's faces (by imported IDs through `StepEntityMap`)
-- `datum` (label) → QIF datum definition
-- `datum_target` (point, line, rectangle, circle, area) → QIF datum target definition with size values as authored
-- `datum_system` with ordered compartments → QIF datum reference frame; common datums (A-B) as a compound datum; per-reference modifiers carried by a fixed STEP-to-QIF modifier table
-- Unsupported modifier or target forms reported as `unsupported`
+- Datum: label, datum features with their faces, datum targets
+- Datum target: number, form, sizes, position and directions as authored
+- Datum system: boxes in order, single and common datums, modifiers through a checked-in table
+- Everything of these that cannot be taken over, by entity number and reason
 
 **Out:**
-- Tolerances that reference the DRF (`IO.CAD.PMI.TOL`)
+- Tolerances that refer to a datum system (`IO.CAD.PMI.TOL`)
 - Meaning and evaluation of datums (GDT)
+- The measured feature that a datum is bound to, and the command that declares the datum (`IO.CAD.PMI.CMD` with `GDT.DRF.DATUM`)
 
 ## Requirements
 
-- **REQ-IO.CAD.PMI.DAT-001** For every semantic datum feature and datum, the mapper shall create a QIF datum feature and datum definition linked to the referenced faces by their imported IDs.
-- **REQ-IO.CAD.PMI.DAT-002** For every datum system, the mapper shall create one QIF datum reference frame whose compartments keep the file's precedence order, common datums and per-reference modifiers.
-- **REQ-IO.CAD.PMI.DAT-003** If a datum modifier or datum-target form has no entry in the modifier table, then the datum system or target shall be reported `unsupported` with its entity number, and no partial DRF shall be created.
-- **REQ-IO.CAD.PMI.DAT-004** Datum-target sizes shall keep their authored lexeme and unit.
-- **REQ-IO.CAD.PMI.DAT-005** Created QIF IDs shall be derived deterministically from the blob digest and entity number through `IO.QIF.IDS`.
+- **REQ-IO.CAD.PMI.DAT-001** Every datum of the file shall be listed once with its label, its datum features and the faces of each feature by entity number.
+- **REQ-IO.CAD.PMI.DAT-002** Every datum system shall be listed once, with its boxes in the order of the file, the datums of each box, and the modifiers of each.
+- **REQ-IO.CAD.PMI.DAT-003** If a modifier, a label or the form of a target has no row in the tables, or something that a system or target refers to is undefined, then the system, datum or target shall be reported `unsupported` with entity number and reason, and no part of a system shall be created.
+- **REQ-IO.CAD.PMI.DAT-004** Sizes and positions of datum targets shall keep the digits and the unit of the file.
+- **REQ-IO.CAD.PMI.DAT-005** The same graph and digest shall give the same IDs, which are those of `IO.CAD.PMI.DIM`.
+- **REQ-IO.CAD.PMI.DAT-006** Where the datum reference of the characteristic model demands a member that the file does not state, the mapper shall name it in `asks` and make the reference only when the caller supplies it.
+- **REQ-IO.CAD.PMI.DAT-007** Every datum feature, datum, datum target, datum system and datum reference of the graph shall be part of a listed datum or system or be reported `unsupported`; none shall be missing.
+- **REQ-IO.CAD.PMI.DAT-008** If two datums have one label, a datum has no feature or more than one, a feature or a placed target has no face, a target of a datum is unsupported, two targets of a datum have one number, a size is not positive, or a system names a datum twice, then the result shall say so in `doubts` and keep what the file has.
+- **REQ-IO.CAD.PMI.DAT-009** What the file says about a datum, target or system and the result has no member for shall be listed in `remarks`, with entity number and text.
+- **REQ-IO.CAD.PMI.DAT-010** If the result would need more memory than the caller allows, then the mapper shall fail with `limit_exceeded` before it uses it.
 
 ## Acceptance criteria
 
-- **AC-1** Given `fixtures/io/cad/pmi/dat/abc_drf.stp` (datums A, B, C on three faces; DRF A|B|C), when mapped, then three datum features, three datum definitions and one DRF with order A, B, C exist, each feature linked to its face ID.
-- **AC-2** Given `fixtures/io/cad/pmi/dat/common_ab_mmb.stp` (DRF with common datum A-B at MMB), then the first compartment is a compound A-B with the MMB modifier.
-- **AC-3** Given `fixtures/io/cad/pmi/dat/targets.stp` (two point targets and one rectangular area target 10 × 5 mm), then three target definitions with sizes `10` and `5` mm as lexemes exist.
-- **AC-4** (error path) Given `fixtures/io/cad/pmi/dat/unknown_modifier.stp`, then the DRF is reported `unsupported` with its entity number and no DRF is created.
-- **AC-5** Mapping the same graph twice yields identical QIF IDs.
+- **AC-1** Given `fixtures/io/cad/pmi/dat/abc_drf.stp` (datums A, B, C on three faces; system A|B|C), when mapped, then three datums with one feature each on its face, and one system with the boxes A, B, C of ranks primary, secondary, tertiary.
+- **AC-2** Given `fixtures/io/cad/pmi/dat/common_ab_mmb.stp` (first box A-B, each with the maximum material modifier; second box C), then the first reference is a compound of A and B, both with material `MAXIMUM`, the second a single datum with material `NONE`.
+- **AC-3** Given `fixtures/io/cad/pmi/dat/targets.stp` (two point targets and a rectangular one of 10 x 5 mm on datum A), then the datum has the targets `A1`, `A2`, `A3` of kinds point, point, area, with sizes `10` and `5` mm and positions as authored.
+- **AC-4** (error path) Given `fixtures/io/cad/pmi/dat/unknown_modifier.stp`, then the system is `unsupported` with its entity number, the entity and the name of the modifier, and no system is listed; the same for a modifier that the model has no member for.
+- **AC-5** Mapping the same graph twice gives equal results; another digest gives other IDs.
+- **AC-6** Given each modifier of the table on a single datum, then the reference has exactly the member of its row; given two modifiers for one member, then the system is `unsupported`.
+- **AC-7** Given a system without an answer for the referenced component, then `asks` has `referenced_component` and references exist only through a call that supplies it.
+- **AC-8** Given each fault of REQ-008 in a hand-made file, then its doubt is there and the value unchanged; given an undefined reference, a feature without a datum, a target of two datums, a reference outside a system or a datum type that the reader does not model, then it is `unsupported`, never missing.
+- **AC-9** Given the parts of `fixtures/io/cad/pmi/occt/` with datums, which an independent program wrote, then datums, faces, boxes, modifiers and targets are those the case asked for, or what README.md there says the program made of them.
+- **AC-10** (error path) Given 100 datums on one feature with 1000 faces and an allowance of 1 MiB, then `limit_exceeded`.
+- **AC-11** Given the 17 AP242 files of the NIST MBE PMI project in a local folder (not in the repository, D-038), then their datums and systems are those of `fixtures/io/cad/pmi/nist/expected.txt`, which was compared with the drawings and indexes of NIST by hand.
+- **AC-12** Given arbitrary bytes, then reading PMI and mapping dimensions and datums never panics.
 
 ## Design
 
 - **Registry commands:** none (library, document-process side).
-- **Data structures:** `DatumMapOut { features, definitions, targets, drfs, unsupported: Vec<Unsupported> }` in `fid-qif-model` types; `MODIFIER_TABLE: &[(StepEnum, QifEnum)]` checked in at build time, one row per supported modifier.
-- **Algorithm:** map datums first, then datum systems in ascending entity number; resolve face links through the `StepEntityMap`; derive IDs with UUIDv5 over (blob digest, entity number, role).
-- **Errors:** none fatal; `unsupported` entries.
+- **API:** `map_datums(&PmiGraph, &Digest) -> Result<DatMapOut, PmiError>` and `map_datums_with(.., &PmiOptions)`. `DatMapOut { file, state, interpretation, datums, systems, unsupported }`, each list ascending by entity number. `MappedDatum { entity, label: DatumLabel, features: Vec<DatumFeature { entity, faces }>, targets: Vec<MappedTarget>, remarks, doubts }`. `MappedTarget { entity, target: DatumTargetRef, form, sizes, placement, faces, remarks, doubts }`. `MappedSystem { entity, boxes: Vec<DatumBox>, remarks, asks, doubts }` with `references(ReferencedComponent) -> Vec<DatumReference>`.
+- **No `DatumDefinition`:** `GDT.DRF.DATUM` binds a datum to a measured feature of a plan and to its type. Neither is in the PMI of the file, so the command makes the definition once the feature exists.
+- **Modifier table** (`interpretation: provisional`; only rows whose names correspond one to one). Maximum and least material requirement: `material`; any cross section, any longitudinal section: `section` ACS, ALS; point, line, plane: `reduced` PT, SL, PL; major, minor, pitch diameter: `diameter` MD, LD, PD; degree of freedom constraint x, y, z, u, v, w: `degrees_of_freedom`; basic: `simulator_size`; contacting feature, distance variable, translation: the member of that name; orientation: `constrain_orientation`; projected with a value: `projected`. Without a material modifier the member is `NONE`, which says only that the file has none.
+- **No row, so `unsupported`:** free state (no member for one datum), and the values circular or cylindrical, spherical and distance (no one-to-one member).
+- **Common datums:** each element keeps its own modifiers. Of the modifiers on the box as a whole only `reduced` has a member; any other is `unsupported` (`modifier_on_common_datum`), because to put it on every element would be an interpretation.
+- **Target forms:** `point`; `line` with `target length`; `rectangle` with `target length` and `target width`; `circle` with `target diameter`; `area`, whose shape is that of its faces. A form other than `area` needs its sizes if it has a position; without a position it needs a face, edge or other identified item. The ID is the label and the number, and must be one of `GDT.DRF.DATUM`.
+- **Errors:** `limit_exceeded` (REQ-010); everything else is an `unsupported` entry.
 - **Determinism:** D0.
-- **Performance budget:** negligible.
-- **Crate:** `fid-io-pmi`.
+- **Performance budget:** 10^5 pairs of a datum and a face in < 1 s.
+- **Crate:** `fid-io-pmi`, module `dat`.
 
 ## Test fixtures
 
-Hand-written AP242 fixtures under `fixtures/io/cad/pmi/dat/` (CC-BY-4.0).
+Hand-written AP242 fixtures under `fixtures/io/cad/pmi/dat/` (CC-BY-4.0), made by `make_cases.py` there; parts of an independent exporter under `fixtures/io/cad/pmi/occt/`.
 
 ## Build prompt
 
-> In crate `fid-io-pmi`, map semantic datum items from `PmiGraph` into `fid-qif-model` datum features, datum definitions, datum targets (sizes as authored lexeme + unit) and datum reference frames (compartments in file precedence order, common datums as compound datums, modifiers via a checked-in STEP→QIF modifier table). Link features to faces through the `StepEntityMap` imported IDs. Any modifier or target form missing from the table → report `unsupported` with entity number and create no partial DRF. IDs via `IO.QIF.IDS` UUIDv5 over (blob digest, entity number, role). Do not interpret modifiers. CONSTITUTION §8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-5.
+> In crate `fid-io-pmi`, module `dat`, implement `map_datums` from `PmiGraph` as the Design says: datums with label, features and targets; systems with ordered boxes, common datums and modifiers through the checked-in table. Nothing is supplied that the file does not say. Any name without a row makes its datum, target or system `unsupported` with entity number; nothing is missing. Do not interpret modifiers. CONSTITUTION section 8: no panic, no unwrap; BTreeMap only. Tests AC-1..AC-12, with a fuzz target for the reader and both mappers.
 
 ## Open questions
 
-- Modifier-table rows are a standards-interpretation boundary; any row that is not a one-to-one name correspondence goes to GDT and the DMT process (D-009) instead of being guessed here.
+- 2026-12-22: the target was changed from the QIF types to those of GDT, as for `IO.CAD.PMI.DIM`; the way to QIF is `GDT.CHAR.MODEL.QIFMAP`.
+- The names of modifiers and target forms are those that an independent exporter and the files of the NIST MBE PMI project use [unverified: against the CAx-IF recommended practices].
+- Modifier rows that are no one-to-one correspondence go to GDT and the DMT process (D-009) instead of being guessed here.
+- The position of a target is taken to be in the coordinate system of the part. A representation with a context of its own is not transformed.
+- `circular curve` as the form of a target (seen in files of NIST) has no kind in `GDT.DRF.DATUM`, whose line target is straight.
 
 ## Children
 
