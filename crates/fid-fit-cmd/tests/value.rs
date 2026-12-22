@@ -461,7 +461,7 @@ fn the_event_makes_a_feature() {
     }
     for (value, says) in [
         (point_set_value(&CORNERS), "there is no feature"),
-        (of_kind("torus"), "unknown kind"),
+        (of_kind("paraboloid"), "unknown kind"),
         (of_kind("sphere"), "exactly the keys"),
     ] {
         let mut bad = good.clone();

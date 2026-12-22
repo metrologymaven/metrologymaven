@@ -114,6 +114,14 @@ def cone(k):
     return at(r * c, r * s, h)
 
 
+def torus(k):
+    """A tube of 3 mm about a circle of 12 mm."""
+    c, sn = around(k)
+    d, e = turn(Q((5 * k) % N, 6) - 2)
+    r = Q(3, 1000) + off(k)
+    return at((Q(12, 1000) + r * d) * c, (Q(12, 1000) + r * d) * sn, r * e)
+
+
 IN_PLANE = {"projection_plane": {"n": E3, "p": O}}
 CASES = [
     # name, algorithm, points, constraints, seed
@@ -142,6 +150,7 @@ CASES = [
     ("rectangle", "fit.rectangle.ls@1.0.0", rectangle, IN_PLANE, None),
     ("cone-mz", "fit.cone.mz@1.0.0", cone, {}, 1),
     ("ellipse-mz", "fit.ellipse.mz@1.0.0", ellipse, IN_PLANE, 1),
+    ("torus", "fit.torus.ls@1.0.0", torus, {}, 1),
     ("slot-mz", "fit.slot.mz@1.0.0", slot, IN_PLANE, None),
     ("rectangle-mz", "fit.rectangle.mz@1.0.0", rectangle, IN_PLANE, None),
     # Refused, see REFUSED.

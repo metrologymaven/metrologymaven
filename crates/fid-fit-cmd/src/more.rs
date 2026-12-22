@@ -8,6 +8,7 @@
 //! | `certificate` | `support`, the numbers of the points that decide the result (the contacts, or the critical points of a zone), and `gap`, how far the result can be from the optimum that was proven; null when it is exact or a least-squares fit |
 //! | `local_optimum_only` | whether a better fit cannot be ruled out. Most of these fits are refused then (`flagged_fit`); the minimum-zone line, plane, circle, cone, ellipse, slot and rectangle are not and say it here |
 //! | `zone_width` | of a minimum-zone fit: the width of the zone, for a line in space its diameter |
+//! | `params.radii` | of a torus: the given `major_r` and `minor_r`, or null |
 //! | `params.half_angle` | of a minimum-zone cone: the given half-angle, or null |
 //! | `params.trust_region` | of an inscribed fit: `tr_fraction` and `boundary_tol` |
 //!
@@ -15,7 +16,7 @@
 //! [`crate::curve`], the tangential plane and
 //! line what stands in [`crate::tangent`], and an envelope cylinder, when asked, what stands in [`crate::axis`].
 //!
-//! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
+//! Spec nodes `KRN.LSQ.AXIS.CYL`, `.CONE`, `.TORUS`, `KRN.LSQ.PLAN2D.ELL`, `KRN.MZ.LIN.FLAT`, `.LINE3`,
 //! `KRN.MZ.RND.CIRC`, `.SPH`, `.CYL`, `KRN.MZ.EXT.CONE`, `.ELL`, `.PLAN`, `.CURVE`, `KRN.ENV.MCC.CVX`, `.CYL`, `KRN.ENV.MIC.CIRSPH`, `.CYL`.
 
 // `FitError` is returned at most once per call, as in `fid-fit`.
@@ -29,18 +30,19 @@ use fid_fit::axis_span::AxisSpan;
 use fid_fit::contract::{
     CommandRow, Fit, FitError, FitParams, FitResult, Method, PointsView, Primitive, ResidualStats, CURVE2D, TWO_PI,
 };
+use fid_fit::ls_torus::TorusOptions;
 use fid_fit::mic_cirsph::{self, MicCircle2Fit, MicParams, MicSphereFit};
 use fid_fit::mic_cyl::{self, MicCylinderFit};
 use fid_fit::mz_cone::MzConeOptions;
 use fid_fit::{
-    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_curve, mz_cyl, mz_ell, mz_flat,
-    mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
+    ls_cone, ls_cyl, ls_ell, ls_rect, ls_slot, ls_torus, mcc_cvx, mcc_cyl, mz_circ, mz_cone, mz_curve, mz_cyl, mz_ell,
+    mz_flat, mz_line3, mz_plan, mz_sph, tan_cyl, tan_line, tan_plane,
 };
 use fid_project::TreeError;
 
 use crate::axis::{self, AxisBound};
 use crate::curve::{self, Profile};
-use crate::defs::{angle, described, length, object, ratio, saying};
+use crate::defs::{angle, described, length, limited, object, ratio, saying};
 use crate::outline::{self, Outline};
 use crate::shape::{exactly, number, wrong, Members};
 use crate::tangent::{self, Tangent};
@@ -114,9 +116,10 @@ const fn tan(primitive: Primitive) -> FitCommand {
 }
 
 /// The fits of this module, by method.
-pub const MORE: [FitCommand; 25] = [
+pub const MORE: [FitCommand; 26] = [
     FitCommand { direction: true, radius: true, seeded: true, ..ls(Primitive::Cylinder, &ls_cyl::CylinderLs) },
     FitCommand { seeded: true, ..ls(Primitive::Cone, &ls_cone::ConeLs) },
+    FitCommand { seeded: true, coverage: true, ..ls(Primitive::Torus, &ls_torus::TorusLs) },
     FitCommand { plane: true, ..ls(Primitive::Ellipse, &ls_ell::EllipseLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Slot, &ls_cyl::CylinderLs) },
     FitCommand { fit: Runner::Outline, plane: true, ..ls(Primitive::Rectangle, &ls_cyl::CylinderLs) },
@@ -147,6 +150,7 @@ pub(crate) fn rows() -> Result<Vec<CommandRow>, FitError> {
     let mut rows = vec![
         ls_cyl::cylinder_command_row()?,
         ls_cone::cone_command_row()?,
+        ls_torus::torus_command_row()?,
         ls_ell::ellipse_command_row()?,
         ls_slot::slot_command_row()?,
         ls_rect::rectangle_command_row()?,
@@ -181,6 +185,8 @@ pub(crate) struct Extra {
     pub axis: Option<AxisBound>,
     /// The given half-angle of a minimum-zone cone.
     pub half_angle: Option<f64>,
+    /// The given major and minor radius of a torus.
+    pub radii: [Option<f64>; 2],
     /// The curve of a call, which stands in the project.
     pub curve: Option<Profile>,
 }
@@ -211,6 +217,7 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
     };
     let outline = if c.outline() { Outline::read(c.primitive, o)? } else { None };
     let tangent = if c.tangent() { Some(Tangent::read(c.primitive, o)?) } else { None };
+    let radii = if c.torus() { [given(o, "major_r")?, given(o, "minor_r")?] } else { [None; 2] };
     let half_angle = if c.half_angle() { given(o, "half_angle")? } else { None };
     Ok(Extra {
         seed: c.seeded.then_some(seed),
@@ -219,6 +226,7 @@ pub(crate) fn read(c: &FitCommand, o: &BTreeMap<String, CValue>, params: &mut Fi
         tangent,
         axis: AxisBound::read(c, o)?,
         half_angle,
+        radii,
         curve: None,
     })
 }
@@ -236,6 +244,10 @@ impl Extra {
         }
         if c.half_angle() {
             o.insert("half_angle".to_string(), self.half_angle.map_or(CValue::Null, num));
+        }
+        if c.torus() {
+            let [major, minor] = self.radii.map(|r| r.map_or(CValue::Null, num));
+            o.insert("radii".to_string(), obj([("major_r", major), ("minor_r", minor)]));
         }
         if let Some(p) = &self.curve {
             o.insert("curve".to_string(), p.value());
@@ -275,7 +287,7 @@ impl FitCommand {
     /// The value has the members of this module: every fit but the seven of `KRN.LSQ.CMD`.
     pub(crate) fn says_more(&self) -> bool {
         self.method != Method::LeastSquares
-            || matches!(self.primitive, Primitive::Cylinder | Primitive::Cone | Primitive::Ellipse)
+            || matches!(self.primitive, Primitive::Cylinder | Primitive::Cone | Primitive::Torus | Primitive::Ellipse)
             || self.outline()
     }
 
@@ -303,6 +315,11 @@ impl FitCommand {
         }
     }
 
+    /// `major_r` and `minor_r` are parameters.
+    pub fn torus(&self) -> bool {
+        self.primitive == Primitive::Torus
+    }
+
     /// `half_angle` is a parameter.
     pub fn half_angle(&self) -> bool {
         (self.method, self.primitive) == (Method::MinimumZone, Primitive::Cone)
@@ -317,6 +334,12 @@ impl FitCommand {
         if let Some(a) = extra.axis {
             let (result, span) = a.run(pts, params, extra.trust.as_ref(), extra.seed)?;
             return Ok(Found { axis: Some(span), ..Found::of(result) });
+        }
+        if self.torus() {
+            let [major_r, minor_r] = extra.radii;
+            let options = TorusOptions { major_r, minor_r, ..TorusOptions::default() };
+            let (result, flag) = ls_torus::with_flag(ls_torus::fit_torus(pts, params, &options, extra.seed)?)?;
+            return Ok(Found { flag, ..Found::of(result) });
         }
         if self.half_angle() {
             let options = MzConeOptions { fixed_half_angle: extra.half_angle, ..MzConeOptions::default() };
@@ -446,6 +469,10 @@ pub(crate) fn words(c: &FitCommand) -> (&'static str, &'static str) {
         (Method::LeastSquares, P::Cone) => {
             ("Fit cone", "Fits a cone to a point set by least squares of the distances from its surface.")
         }
+        (Method::LeastSquares, P::Torus) => (
+            "Fit torus",
+            "Fits a torus, such as the fillet of a shaft or the groove of an O-ring, to a point set by least squares of the distances from its surface.",
+        ),
         (Method::LeastSquares, P::Ellipse) => (
             "Fit ellipse in a plane",
             "Projects a point set onto a plane and fits an ellipse in it by least squares of the distances.",
@@ -535,6 +562,7 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     if c.coverage {
         let d = match c.primitive {
             Primitive::Sphere => "Least coverage: a half turn less the half-angle of the largest cap without points, seen from the least-squares centre. 20 degrees if omitted; with less the fit is refused.",
+            Primitive::Torus => "Least coverage of the tube: a full turn less the largest gap between neighbouring points, seen in the section of the tube from its centre. 20 degrees if omitted; with less the fit is refused, because the minor radius would be noise.",
             _ => "Least coverage: a full turn less the largest gap between neighbouring points, seen from the centre or axis. 20 degrees if omitted; with less the fit is refused.",
         };
         out.push(("min_coverage", saying(within(angle(), 0.0, TWO_PI), d), false));
@@ -547,6 +575,14 @@ pub(crate) fn params(c: &FitCommand) -> Vec<(&'static str, CValue, bool)> {
     }
     if c.curve() {
         out.extend(curve::params());
+    }
+    if c.torus() {
+        for (key, d) in [
+            ("major_r", "Given radius of the circle of tube centres; fitted too if omitted."),
+            ("minor_r", "Given radius of the tube; fitted too if omitted. Less than the major radius."),
+        ] {
+            out.push((key, saying(limited(length()), d), false));
+        }
     }
     if c.half_angle() {
         let d = "Given half-angle; fitted too if omitted.";

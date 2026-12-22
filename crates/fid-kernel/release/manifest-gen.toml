@@ -172,3 +172,8 @@ card = "../../fid-fit/cards/fit.sphere.mc@1.0.0.toml"
 id = "fit.sphere.mz@1.0.0"
 crate = "fid-fit"
 card = "../../fid-fit/cards/fit.sphere.mz@1.0.0.toml"
+
+[[algorithm]]
+id = "fit.torus.ls@1.0.0"
+crate = "fid-fit"
+card = "../../fid-fit/cards/fit.torus.ls@1.0.0.toml"

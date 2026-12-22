@@ -390,6 +390,51 @@ fn planted_zones_of_cones_and_outlines() {
     assert_eq!(journal_headers(&dir).len(), before);
 }
 
+/// KRN.LSQ.AXIS.TORUS AC-1 and AC-3 on a project: the tori of the reference (`make_axis_torus_fixtures.py`), one
+/// event each and the same bits again, and nothing for a small part of the tube or a tube that is too thick.
+#[test]
+fn tori_are_those_of_the_reference() {
+    let base = temp_dir("fit-torus");
+    let dir = new_project(&base);
+    let mut t = open(&base, OpenMode::Write);
+    let hex = |words: &str| -> Vec<f64> {
+        words.split(' ').map(|w| f64::from_bits(u64::from_str_radix(w, 16).unwrap())).collect()
+    };
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/fit/axis-torus-v1/cases.txt");
+    let (mut good, mut bad) = (0, 0);
+    for case in std::fs::read_to_string(path).unwrap().split("case ").skip(1) {
+        let lines: Vec<(&str, &str)> = case.lines().filter_map(|l| l.split_once(' ')).collect();
+        let of = |k: &str| lines.iter().find(|(key, _)| *key == k).map(|(_, v)| *v);
+        let name = case.lines().next().unwrap();
+        let points: Vec<[f64; 3]> = hex(of("points").unwrap()).chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect();
+        let id = given(&mut t, name, &points);
+        let mut more = vec![("seed", CValue::Num(4.0))];
+        for (key, param) in [("major", "major_r"), ("minor", "minor_r")] {
+            more.extend(of(key).map(|r| (param, CValue::Num(hex(r)[0]))));
+        }
+        let before = journal_headers(&dir).len();
+        let envelope = fit(&mut t, "ls_torus", &id, &more);
+        if of("expect") != Some("ok") {
+            let (code, shown) = refused(envelope);
+            assert!(code == ErrorCode::PreconditionFailed && shown.contains(of("expect").unwrap()), "{name}: {shown}");
+            assert_eq!(journal_headers(&dir).len(), before, "{name}");
+            bad += 1;
+            continue;
+        }
+        let result = fitted(envelope);
+        assert_eq!(journal_headers(&dir).len(), before + 1, "{name}");
+        let want = hex(of("ref").unwrap());
+        for (key, want) in [("major_r", want[6]), ("minor_r", want[7])] {
+            let got = numbers(&member(&result, &["feature", key]))[0];
+            assert!((got - want).abs() < 1e-9, "{name}: {key} {got} {want}");
+        }
+        let again = fitted(fit(&mut t, "ls_torus", &id, &more));
+        assert_eq!(member(&again, &["digest"]), member(&result, &["digest"]), "{name}");
+        good += 1;
+    }
+    assert_eq!((good, bad), (13, 4));
+}
+
 /// KRN.ENV.TAN.PLANE and .LINE on a project: the exact optima of the reference
 /// (`make_tan_line_fixtures.py`), one event each, the same again when the project is opened anew, and
 /// nothing without a variant.

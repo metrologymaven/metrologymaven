@@ -137,6 +137,7 @@ pub fn residual(p: Primitive) -> &'static str {
         Primitive::Rectangle => "the distance of a point from the rectangle in the plane, positive outside of it",
         Primitive::Cylinder => "the distance of a point from the cylinder, positive outside of it",
         Primitive::Cone => "the distance of a point from the cone, positive outside of it",
+        Primitive::Torus => "the distance of a point from the torus, positive outside of the tube",
         Primitive::Polyline => "the distance of a point from the placed curve in the plane, positive outside of a closed one and to the left of an open one (u to the right, v up)",
         _ => "the distance of a point from the sphere, positive outside of it",
     }
@@ -229,6 +230,8 @@ fn result_schema(c: &FitCommand) -> CValue {
         "n" => three(ratio(), &format!("Unit normal. {sign}")),
         "p" => coordinates(n, length(), &format!("The point of it at the centroid of the points.{place}")),
         "r" => saying(length(), "Radius."),
+        "major_r" => saying(length(), "Radius of the circle of tube centres."),
+        "minor_r" => saying(length(), "Radius of the tube."),
         "vertices" => saying(
             obj([("type", text("array")), ("items", three(length(), "A corner."))]),
             "The placed curve, corner by corner; a closed one ends where it begins.",
@@ -272,7 +275,10 @@ fn result_schema(c: &FitCommand) -> CValue {
 /// What `cond` is for a fit of `p`.
 pub fn cond(p: Primitive) -> &'static str {
     use Primitive as P;
-    if matches!(p, P::Circle2 | P::Circle3 | P::Sphere | P::Ellipse | P::Cylinder | P::Cone | P::Slot | P::Rectangle) {
+    if matches!(
+        p,
+        P::Circle2 | P::Circle3 | P::Sphere | P::Ellipse | P::Cylinder | P::Cone | P::Torus | P::Slot | P::Rectangle
+    ) {
         "Estimated condition number of the Jacobian at the end, in scaled coordinates. 1 is best and large is bad; above 1e8 the fit is refused."
     } else {
         "Ratio of the two spreads (second moments) of the points that decide the direction. 0 is best, and above 0.9 the fit is refused. It is 0 when no direction is fitted."

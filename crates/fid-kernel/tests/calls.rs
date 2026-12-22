@@ -170,6 +170,7 @@ fn seeds_and_constraints_are_checked_first() {
         "fit.cone.mz@1.0.0 10000000",
         "fit.ellipse.mz@1.0.0 10001000",
         "fit.slot.mz@1.0.0 10001000",
+        "fit.torus.ls@1.0.0 10000000",
         "fit.rectangle.mz@1.0.0 10001000",
     ];
     assert_eq!(taken, want);

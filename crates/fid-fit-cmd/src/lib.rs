@@ -499,6 +499,7 @@ pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeErro
         Primitive::Slot,
         Primitive::Rectangle,
         Primitive::Polyline,
+        Primitive::Torus,
     ];
     for p in FITS.iter().map(|c| c.primitive).chain(more) {
         let schema = obj([("type", text("object")), ("description", text("The value of KRN.LSQ.CMD."))]);

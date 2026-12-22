@@ -134,6 +134,10 @@ fn near(p: Primitive) -> Vec<[f64; 3]> {
                     let q = (1.0 - h * h).sqrt();
                     [r * q * a.cos(), r * q * a.sin(), r * h]
                 }
+                Primitive::Torus => {
+                    let (b, r) = (k * 0.7, 0.008 + form);
+                    [(0.02 + r * b.cos()) * a.cos(), (0.02 + r * b.cos()) * a.sin(), r * b.sin()]
+                }
                 Primitive::Cone => [(r + 0.4 * z) * a.cos(), (r + 0.4 * z) * a.sin(), z],
                 _ => [r * a.cos(), r * a.sin(), z],
             }
@@ -468,6 +472,7 @@ fn the_definitions_follow_the_rows() {
         [
             "fit.ls_cylinder",
             "fit.ls_cone",
+            "fit.ls_torus",
             "fit.ls_ellipse",
             "fit.ls_slot",
             "fit.ls_rectangle",
@@ -787,4 +792,34 @@ fn proofs_and_shapes_that_are_none() {
     let body = fit(slot, &state(&near(Primitive::Slot)), &required(slot)).unwrap();
     let round = changed(value_of(&body).unwrap().1, &["params", "outline", "min_length_ratio"], n(50.0));
     assert!(fid_fit_cmd::shape::check(&round).unwrap_err().to_string().contains("outline"));
+}
+
+/// KRN.LSQ.AXIS.TORUS: given radii, and the refusals of a call.
+#[test]
+fn tori() {
+    let c = command(Method::LeastSquares, Primitive::Torus);
+    let st = state(&near(Primitive::Torus));
+    let body = fit(c, &st, &[("major_r", n(0.020_002))]).unwrap();
+    let (_, value) = value_of(&body).unwrap();
+    assert_eq!(
+        (number(value, &["feature", "major_r"]), number(value, &["params", "radii", "major_r"])),
+        (0.020_002, 0.020_002)
+    );
+    assert_eq!(at(value, &["params", "radii", "minor_r"]), CValue::Null);
+    assert_eq!(at(value, &["optimum"]), s("not proven to be the best one"));
+    let mut forged = value.clone();
+    if let CValue::Obj(o) = &mut forged {
+        if let Some(CValue::Obj(f)) = o.get_mut("feature") {
+            f.insert("major_r".to_string(), n(0.02));
+        }
+    }
+    assert!(fid_fit_cmd::shape::check(&forged).unwrap_err().to_string().contains("major_r"));
+    for (more, says) in [
+        (vec![("major_r", n(-1.0))], "torus.major_r"),
+        (vec![("major_r", n(0.01)), ("minor_r", n(0.02))], "torus.radii"),
+        (vec![("min_coverage", n(6.25))], "insufficient_coverage"),
+    ] {
+        let e = fit(c, &st, &more).unwrap_err();
+        assert!(e.detail().as_untrusted_str().contains(says), "{more:?}: {e:?}");
+    }
 }

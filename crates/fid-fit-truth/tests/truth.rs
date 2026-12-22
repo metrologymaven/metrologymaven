@@ -84,6 +84,7 @@ fn fits_without_a_reference_are_named() {
             "fit.slot.mz",
             "fit.sphere.mc",
             "fit.sphere.mz",
+            "fit.torus.ls",
         ]
     );
 }

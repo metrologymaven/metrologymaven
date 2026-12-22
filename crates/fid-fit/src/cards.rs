@@ -7,7 +7,7 @@
 //! `KRN_MAN_ASM_WRITE=1`.
 
 /// Every card, sorted by file name.
-pub const CARDS: [&str; 44] = [
+pub const CARDS: [&str; 45] = [
     r#"# Spec card (KRN.LSQ.RND). Cite designators and clause numbers only; never paste standards text.
 id = "fit.circle2.ls@1.0.0"
 title = "Least-squares circle in a projection plane"
@@ -839,5 +839,25 @@ failure_modes = [
   "A single outlier is a critical point and sets the width: remove it before the fit.",
 ]
 validation = "fixtures/fit/mz-sph-v1 (make_mz_sph_fixtures.py): full and half spheres of 60 to 100 000 points with five planted critical points, zone, centre and critical points against a 60-digit oracle; a 20 degree cap refused; nine seeded spheres with a form of 1e-9 to 1e-7 m, none beaten by a random descent. The TraCIM Chebyshev sets are not run [unverified]. Output bits pinned on x86-64, ARM64 and wasm32."
+"#,
+    r#"# Spec card (KRN.LSQ.AXIS.TORUS). Cite designators and clause numbers only; never paste standards text.
+id = "fit.torus.ls@1.0.0"
+title = "Least-squares torus"
+method = "Minimises the sum of squared distances from the tube: the distance of a point from the circle of tube centres less the minor radius, on centred, scaled data, by Levenberg-Marquardt (fid_solv::nlls) with an analytic Jacobian. Parameters: the axis by two tangent-plane parameters about the current one, the centre, the major and the minor radius; a given radius is left out. The solve is repeated about the axis found until it takes no step, at most 8 rounds. Eight seeded starts of KRN.LSQ.INIT, made from at most 256 points, run through fid_solv::mstart and the lowest objective wins. local_optimum_only is set when a start ends elsewhere with a root mean square of at most twice the least one."
+applicability = "At least 7 points, 8 for the uncertainties, not coplanar, that cover min_coverage of the tube's section (30 degrees by default [unverified]). The minor radius must be less than the major one. Standard uncertainties of axis, centre and radii from the noise of the points are given; above 1 mrad for the axis (default [unverified]) the fit is marked weak_axis, which the Fit trait refuses."
+references = [
+  "Forbes, A. B. (1989). Least-squares best-fit geometric elements. NPL Report DITC 140/89. [unverified citation]",
+  "More, J. J. (1978). The Levenberg-Marquardt algorithm: implementation and theory. Lecture Notes in Mathematics 630.",
+]
+determinism = "D0"
+input_arity = "1"
+failure_modes = [
+  "A small part of the tube's section: the minor radius and the place of the tube cannot be told apart: insufficient_coverage.",
+  "A minor radius that is not less than the major one (horn and spindle tori): ill_conditioned (measure r_over_R).",
+  "A short sweep about the axis: the axis is weakly held; see the uncertainties and weak_axis.",
+  "Nothing proves that the least sum is found; the starts that agree are evidence.",
+  "Points that are explained no better than by a plane: implausible_fit.",
+]
+validation = "Decimal (60-digit) Gauss-Newton reference of the same least-squares problem: fixtures/fit/axis-torus-v1 (make_axis_torus_fixtures.py), full, half and quarter tubes, major radius 5 to 200 mm, minor radius 0.5 to 20 mm, a centre 100 m out, given radii; parameters within 5e-12 m, uncertainties within 2 per cent. Hand-labelled refusals. No reference data of a national institute exists [unverified]."
 "#,
 ];

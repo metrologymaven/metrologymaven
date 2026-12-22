@@ -93,6 +93,7 @@ fn parts(p: Primitive) -> Option<Parts> {
         Primitive::Ellipse => (&[("c", 3), ("d", 3), ("n", 3)], &["a", "b"]),
         Primitive::Cylinder => (&[("d", 3), ("p", 3)], &["r"]),
         Primitive::Cone => (&[("apex", 3), ("d", 3)], &["half_angle"]),
+        Primitive::Torus => (&[("c", 3), ("n", 3)], &["major_r", "minor_r"]),
         Primitive::Slot | Primitive::Rectangle => (&[("c", 3), ("d", 3), ("n", 3)], &["length", "width"]),
         _ => return None,
     })
@@ -124,6 +125,9 @@ pub fn feature_value(f: &FittedFeature) -> Option<CValue> {
         FittedFeature::Cylinder { p, d, r } => vec![("d", nums(d)), ("p", nums(p)), ("r", num(*r))],
         FittedFeature::Cone { apex, d, half_angle } => {
             vec![("apex", nums(apex)), ("d", nums(d)), ("half_angle", num(*half_angle))]
+        }
+        FittedFeature::Torus { c, n, major_r, minor_r } => {
+            vec![("c", nums(c)), ("major_r", num(*major_r)), ("minor_r", num(*minor_r)), ("n", nums(n))]
         }
         FittedFeature::Slot { c, n, d, length, width } | FittedFeature::Rectangle { c, n, d, length, width } => {
             vec![("c", nums(c)), ("d", nums(d)), ("length", num(*length)), ("n", nums(n)), ("width", num(*width))]
@@ -197,6 +201,12 @@ pub fn feature_of(v: Option<&CValue>) -> Result<FittedFeature, TreeError> {
         Primitive::Cone => {
             FittedFeature::Cone { apex: vector(o, "apex")?, d: vector(o, "d")?, half_angle: number(o, "half_angle")? }
         }
+        Primitive::Torus => FittedFeature::Torus {
+            c: c3()?,
+            n: vector(o, "n")?,
+            major_r: number(o, "major_r")?,
+            minor_r: number(o, "minor_r")?,
+        },
         Primitive::Slot => FittedFeature::Slot {
             c: c3()?,
             n: vector(o, "n")?,
@@ -295,6 +305,9 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
     if command.curve() {
         keys.push("curve");
     }
+    if command.torus() {
+        keys.push("radii");
+    }
     if command.tangent() {
         keys.push("tangent");
     }
@@ -310,6 +323,17 @@ pub fn check(value: &CValue) -> Result<Primitive, TreeError> {
         let given = number(params, "half_angle")?;
         if !matches!(feature, FittedFeature::Cone { half_angle, .. } if half_angle == given) {
             return Err(wrong("the half-angle is not the given one"));
+        }
+    }
+    if let FittedFeature::Torus { major_r, minor_r, .. } = feature {
+        let given = exactly(params.get("radii"), "params.radii", &["major_r", "minor_r"])?;
+        for (key, r) in [("major_r", major_r), ("minor_r", minor_r)] {
+            if given.get(key) != Some(&CValue::Null) && number(given, key)? != r {
+                return Err(wrong(&format!("{key} is not the given one")));
+            }
+        }
+        if minor_r >= major_r {
+            return Err(wrong("the minor radius is not the smaller one"));
         }
     }
     if command.curve() {
