@@ -360,6 +360,9 @@ pub struct ParseReport {
     pub instances: u64,
     /// Deepest list or typed-parameter nesting reached.
     pub max_depth: u32,
+    /// Instances with a typed parameter whose list had no brackets of its own and was read as
+    /// the list it stands for (REQ-IO.CAD.STEP.P21-008), in file order.
+    pub bare_lists: Vec<u64>,
 }
 
 /// A parsed exchange structure.
