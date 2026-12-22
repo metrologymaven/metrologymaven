@@ -11,7 +11,7 @@ This procedure is for a human recorder and a second person who reviews the capti
 
 ## What the site publishes today
 
-`site/videos.py` accepts one form only: `media.webm` is one recorded segment, byte for byte, and `edit.toml` is one cut over its whole length. The steps below for several cuts, titles and FFmpeg make a package that `fid-outreach` can check, but the site build withholds it. No build of the software can encode a segment at present ([D-073](../../decisions/D-073-av1-encoder-closure.md)).
+`site/videos.py` accepts two forms. Either `media.webm` is one recorded segment, byte for byte, or it was made by `tools/video-encode` from the frames of one `capture.render_animation` without `video_fps`, and its record `encoding.json` is in the package instead of `segments/`. In both, `edit.toml` is one cut over the whole length that names the digest of `media.webm`. `fid-outreach video-package` accepts only the first form so far, so the second cannot be published yet. The steps below for several cuts, titles and FFmpeg make a package that `fid-outreach` can check, but the site build withholds it. No build of the software can encode a segment at present ([D-073](../../decisions/D-073-av1-encoder-closure.md)).
 
 ## Choose the playback order
 

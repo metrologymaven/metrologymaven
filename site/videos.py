@@ -186,6 +186,12 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
     # The very command that made this frame manifest must have made this segment, and no other one.
     made = [b for b in events("capture.render_animation") if b["manifest_digest"] == f"sha256:{sha(track)}"]
     need(len(made) == 1, "The journal does not name this frame manifest once.")
+    if outside:
+        # Otherwise the journal would tell of another video than the one that is shown.
+        asked = [x["payload"]["args"] for x in entries if "payload" in x
+                 and x["header"].get("command", {}).get("id") == "capture.render_animation"]
+        need(not events("capture.attach_segment") and not any("video_fps" in a for a in asked),
+             "The journal has a video of its own, and this file is not it.")
     if not outside:
         need(len(made) == 1 and [made[0].get("recording_id")] == recordings
              and [{k: s[k] for k in pair} for s in made[0]["segments"]] == [pair],
@@ -201,28 +207,42 @@ def inconsistent(root: Path, fields: dict) -> list[str]:
     return out
 
 
-# What tools/video-encode is allowed to have been (D-073). Its limits are part of the claim on the page.
+# What tools/video-encode is allowed to have been, and its limits, which are part of the claim (D-073).
 ENCODER = {"name": "rav1e", "version": "0.8.1"}
-LIMITS = {"limit_min_psnr_db": "40.00", "limit_worst_block": "12.00"}
+LIMITS = {"limit_min_psnr_db": "40.00",
+          "limit_blocks": {"brightness_8x8": "12.00", "brightness_4x4": "20.00", "colour_8x8": "8.00"}}
+
+
+def decimal(v) -> float:
+    """A number as the tool writes it: text with two decimals."""
+    if not isinstance(v, str) or not re.fullmatch(r"\d{1,3}\.\d\d", v):
+        raise ValueError("not a measured value")
+    return float(v)
 
 
 def encoding_faults(root: Path, track: Path, r: dict) -> list[str]:
-    """Whether encoding.json is about this file and these frames. The comparison of the pictures is
-    the tool's: it needs the frames themselves, which are too large for the package."""
+    """Whether encoding.json is about this file and these frames. That the pictures were compared, and
+    with what result, is what the record says: the frames are too large for the package, so it cannot
+    be found out again here."""
     out = []
     media, shown = root / "media.webm", json.loads(track.read_text(encoding="utf-8"))
     listed = "\n".join(f["image"] for f in shown["frames"])
-    if r["format"] != "video-encoding@1" or {k: r["encoder"][k] for k in ENCODER} != ENCODER:
+    if r["format"] != "video-encoding@2" or {k: r["encoder"][k] for k in ENCODER} != ENCODER:
         out.append("The encoding record is of another tool.")
     if r["output"] != {"sha256": f"sha256:{sha(media)}", "bytes": media.stat().st_size}:
         out.append("The encoding record is of another file.")
+    fps = r["input"]["fps"]
+    if type(fps) is not int or not 1 <= fps <= 60:
+        out.append("The encoding record has no frame rate.")
     if r["input"] != {"manifest": f"sha256:{sha(track)}", "frame_count": len(shown["frames"]),
-                      "frames_sha256": digest(listed.encode()), "fps": r["input"]["fps"]}:
+                      "frames_sha256": digest(listed.encode()), "fps": fps}:
         out.append("The encoding record is of other frames.")
     c = r["compared"]
-    if {k: c[k] for k in LIMITS} != LIMITS or not c["decoder"].startswith("dav1d ") or not (
-            float(c["min_psnr_db"]) >= 40 and 0 <= float(c["worst_block"]) <= 12):
-        out.append("The encoding record does not show that the video matches its frames.")
+    if ({k: c[k] for k in LIMITS} != LIMITS or not c["decoder"].startswith("dav1d ")
+            or decimal(c["min_psnr_db"]) < decimal(LIMITS["limit_min_psnr_db"])
+            or c["worst_blocks"].keys() != LIMITS["limit_blocks"].keys()
+            or any(decimal(c["worst_blocks"][k]) > decimal(v) for k, v in LIMITS["limit_blocks"].items())):
+        out.append("The encoding record does not say that the video matches its frames.")
     return out
 
 
@@ -230,7 +250,7 @@ def about(track: Path, record: Path) -> dict:
     """What the page shows, taken from the frame manifest and the record of the encoded file: the
     segment manifest or encoding.json."""
     shown, r = json.loads(track.read_text(encoding="utf-8")), json.loads(record.read_text(encoding="utf-8"))
-    if r["format"] == "video-encoding@1":
+    if r["format"] == "video-encoding@2":
         fps, count = r["input"]["fps"], r["input"]["frame_count"]
     else:
         times = [int(t) for t in r["frame_mono_ns"]]
@@ -380,14 +400,17 @@ def made_by(root: Path) -> str:
     record = root / "encoding.json"
     if not record.exists():
         return ""
-    r = json.loads(record.read_text(encoding="utf-8"))
-    c = r["compared"]
-    return (f'<p>Every frame comes from Metrology Maven. The video file was compressed with {e(r["encoder"]["name"])} '
-            f'{e(r["encoder"]["version"])}, a separate tool that is not part of the software. The finished file was then '
-            "decoded by another program and every picture compared with its frame: compression changes a picture a "
-            f'little, here to {e(c["min_psnr_db"])} dB at worst, and at least 40 dB was asked for. The record of this is '
-            "encoding.json in the ZIP. Repeating the comparison takes the very frames, which are too large "
-            "for the ZIP.</p>")
+    try:
+        r = json.loads(record.read_text(encoding="utf-8"))
+        name, version, worst = r["encoder"]["name"], r["encoder"]["version"], r["compared"]["min_psnr_db"]
+        decimal(worst)
+    except (ValueError, KeyError, TypeError):
+        return ""  # Only a draft gets here. Its notice says what is wrong with the record.
+    return (f'<p>Every frame comes from Metrology Maven. The video file was compressed with {e(name)} {e(version)}, a '
+            "separate tool that is not part of the software. Compression changes a picture a little. According to the "
+            "record of that tool (encoding.json in the ZIP), the finished file was decoded by another program and every "
+            f"picture compared with its frame: {e(worst)} dB at worst, where at least 40 dB was asked for, and with "
+            "limits for small details and colours as well.</p>")
 
 
 def left_out(root: Path, fields: dict) -> str:
@@ -439,7 +462,7 @@ def detail(v: dict, page, fcf, d) -> tuple[str, str]:
 <p class="muted">The ZIP also holds the part and the scan, the commands that were run with their answers, {"the record of the encoding" if (root / "encoding.json").exists() else "the recorded segment"}, and the camera of every frame.</p>
 {made_by(root)}
 {left_out(root, f)}
-<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. The site cannot verify them. With the commands and files in the ZIP you can run the inspection again: the numbers and colours come out the same, but the software draws new IDs, so the digests in the legend differ.</p></section>"""
+<p class="muted">This site checks that these files belong together and that nothing in the journal was changed without changing its hashes. That a person reviewed the captions, and that the journal was replayed on a release, are statements typed into the package by the people who did it. {"The record of the encoding is a statement as well: this site checks that it is about this file and these frames, and did not compare the pictures itself. " if (root / "encoding.json").exists() else ""} The site cannot verify them. With the commands and files in the ZIP you can run the inspection again: the numbers and colours come out the same, but the software draws new IDs, so the digests in the legend differ.</p></section>"""
     return page(f"{base}/", f["title"], f["summary"], body, d)
 
 
