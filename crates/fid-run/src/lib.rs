@@ -41,7 +41,7 @@ pub use table::{bindings_from_table, results_table, take_serials, CellError, Res
 
 pub use exec::branch::{
     finalise, open_run_target, step_allowed, ExecError, FinalOutcome, RunBus, RunTarget, SetupCause, SetupStage,
-    CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
+    UnrecordedFile, CREATE_BRANCH_COMMAND, CREATE_RUN_COMMAND, FINALISE_RUN_COMMAND,
 };
 pub use exec::cmd::{
     execute_run, Progress, RunCtx, RunHost, RunOutcome, HUMAN_REQUIRED, MOTION_UNAVAILABLE, OPERATOR_UNAVAILABLE,

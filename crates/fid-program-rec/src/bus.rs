@@ -289,7 +289,7 @@ fn unusable(step: &StepClass, wired: bool) -> Option<CheckDiag> {
     let name = step.command.split('@').next().unwrap_or_default();
     let (code, message) = if !wired {
         (COMMAND_UNAVAILABLE, format!("{COMMAND_UNAVAILABLE}: {}", step.command))
-    } else if run_may_issue(name) && !is_known(name) {
+    } else if run_may_issue(name) && !is_known(&step.command) {
         let what = format!("nobody has said whether {} keeps to the run's stage", step.command);
         (NOT_STAGE_BOUND, format!("{NOT_STAGE_BOUND}: {what}"))
     } else {

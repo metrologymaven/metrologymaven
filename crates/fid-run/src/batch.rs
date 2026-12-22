@@ -59,7 +59,7 @@ const RESULT: &str = r#"{"type":"object","additionalProperties":false,"required"
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
    "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
-  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials.","items":{"type":"object","additionalProperties":false,"required":["code","files","rows"],"properties":{"code":{"enum":["same_content","same_file"]},"files":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
+  "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
 struct Row {
     id: &'static str,
@@ -203,7 +203,7 @@ pub struct Entry {
     pub index: usize,
     pub run_id: Option<Uuid7>,
     pub state: State,
-    /// Its earlier runs.
+    /// The runs noted for it before, also one that was cut off or refused before it began.
     pub attempts: Vec<Uuid7>,
     /// Why its run could not start.
     pub error: Option<String>,
@@ -247,9 +247,7 @@ impl Batch {
             };
             failed |= state == State::Failed;
             let earlier = tries.iter().take(tries.len().saturating_sub(1));
-            // One that was cut off or refused at its start left no run.
-            let ran = |a: &Attempt| if let Attempt::Run(id) = a { runs.contains_key(id).then_some(*id) } else { None };
-            let attempts = earlier.filter_map(ran).collect();
+            let attempts = earlier.filter_map(|a| if let Attempt::Run(id) = a { Some(*id) } else { None }).collect();
             Entry { index, run_id, state, attempts, error }
         };
         self.attempts.iter().enumerate().map(one).collect()
@@ -295,8 +293,20 @@ impl Batch {
             }
         }
         let one = |(files, at): (BTreeSet<&String>, BTreeSet<usize>)| {
+            let same = files.len() == 1;
+            let list = |all: Vec<String>| match all.as_slice() {
+                [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+                all => all.concat(),
+            };
+            let (what, named) = (
+                if same { "the same file" } else { "files with the same content," },
+                list(files.iter().map(|f| (*f).clone()).collect()),
+            );
+            let rows = list(at.iter().map(usize::to_string).collect());
+            let message = format!("rows {rows} read {what} {named}: is it one part under several serials?");
             obj([
-                ("code", s(if files.len() == 1 { "same_file" } else { "same_content" })),
+                ("code", s(if same { "same_file" } else { "same_content" })),
+                ("message", s(&message)),
                 ("files", CValue::Arr(files.into_iter().map(|f| s(f)).collect())),
                 ("rows", CValue::Arr(at.into_iter().map(|r| CValue::Num(r as f64)).collect())),
             ])

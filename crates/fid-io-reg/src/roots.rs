@@ -364,7 +364,7 @@ impl RootSet {
         self.roots.insert(id, RootEntry { access, path: path.into() });
     }
 
-    /// Puts `guard` before every file that [`RootSet::resolve_import`] opens by a handle.
+    /// Puts `guard` before every file that [`RootSet::resolve_import`] opens, by a handle or a raw path.
     pub fn guard_reads(&mut self, guard: impl Fn(&str, File) -> io::Result<File> + Send + Sync + 'static) {
         self.read_guard = Some(Box::new(guard));
     }
@@ -437,7 +437,7 @@ impl RootSet {
     /// reading.
     pub fn resolve_import(&self, principal: Principal, input: &str) -> Result<ImportFile, IoError> {
         let opened = self.open_import(principal, input)?;
-        let (Some(_), Some(guard)) = (&opened.root, &self.read_guard) else { return Ok(opened) };
+        let Some(guard) = &self.read_guard else { return Ok(opened) };
         let file = guard(input, opened.file).map_err(io_err)?;
         Ok(ImportFile { file, ..opened })
     }

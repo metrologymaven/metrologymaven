@@ -1267,7 +1267,9 @@ pub fn resolve(
             return Err(raw_refused(kind));
         }
         let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;
-        return resolve_raw(access, value, &allowed);
+        let mut path = resolve_raw(access, value, &allowed)?;
+        path.guard = roots.guard.clone().map(|g| (g, value.to_owned()));
+        return Ok(path);
     }
     let handle = FileHandle::parse(value)?;
     let access = access.ok_or_else(|| policy(PolicyReason::BadRoot, "the command declares no file effect"))?;

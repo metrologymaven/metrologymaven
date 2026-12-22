@@ -190,19 +190,7 @@ impl ProgramHost for Host {
     }
 
     fn place(&self, handle: &str) -> Option<PathBuf> {
-        let full = match handle.strip_prefix("root:") {
-            Some(rest) => {
-                let (id, below) = rest.split_once('/').unwrap_or((rest, ""));
-                let mut full = self.roots.get(&fs::RootId::new(id)?)?.path().to_owned();
-                // The root itself is no file, but a folder to write into.
-                if !below.is_empty() {
-                    full.extend(fs::FileHandle::parse(handle).ok()?.rel.segments());
-                }
-                full
-            }
-            None => Some(PathBuf::from(handle)).filter(|p| p.is_absolute())?,
-        };
-        Some(real(&full))
+        place(&self.roots, handle)
     }
 
     fn wired(&self, command: &str) -> bool {
@@ -340,6 +328,23 @@ impl PredContext for CallRoots {
             _ => Err(PredError::MissingField { path: path.to_string() }),
         }
     }
+}
+
+/// Where `handle` leads, without looking whether there is a file.
+pub(crate) fn place(roots: &Roots, handle: &str) -> Option<PathBuf> {
+    let full = match handle.strip_prefix("root:") {
+        Some(rest) => {
+            let (id, below) = rest.split_once('/').unwrap_or((rest, ""));
+            let mut full = roots.get(&fs::RootId::new(id)?)?.path().to_owned();
+            // The root itself is no file, but a folder to write into.
+            if !below.is_empty() {
+                full.extend(fs::FileHandle::parse(handle).ok()?.rel.segments());
+            }
+            full
+        }
+        None => Some(PathBuf::from(handle)).filter(|p| p.is_absolute())?,
+    };
+    Some(real(&full))
 }
 
 /// `path` with every link in it followed, as far as it exists: a file yet to be written has a folder.

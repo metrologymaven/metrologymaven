@@ -10,13 +10,19 @@
 //! The copy has no name and goes with the last handle on it. It needs the space of the file, and no
 //! more: a file that has grown since the run started is refused before it is copied whole.
 //!
-//! Files that a command finds in a folder it is given are not in the record of the run and not compared.
+//! A command may also open a file that neither the program nor the record names, because a list of files or
+//! an expression does. A command that only reads gets it, as a copy too, and the outcome of the run says
+//! which it was and what it held. A command that writes into the project does not get it
+//! ([`UNRECORDED_FILE`]): its entry would hold values that nobody can trace. What the run itself wrote is
+//! no such file.
+//!
+//! Files that a command finds in a folder it is given do not come through here.
 
 use fid_canon::Sha256Hasher;
 use fid_run::exec::cmd::{INPUT_CHANGED, SHARED_FILE_CHANGED};
-use fid_run::RunRecord;
+use fid_run::{RunRecord, UnrecordedFile};
 use fid_types::Digest;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
@@ -24,6 +30,19 @@ use std::sync::Mutex;
 
 /// The scratch copy of a recorded file could not be written: no fault of the file.
 pub(crate) const COPY_FAILED: &str = "scratch_copy_failed";
+
+/// A command that writes into the project wanted a file that the record of the run does not name.
+pub(crate) const UNRECORDED_FILE: &str = "unrecorded_file";
+/// The most such files that the outcome of a run lists.
+const MAX_UNRECORDED: usize = 10_000;
+
+/// The command that opens files now.
+struct Now {
+    step: String,
+    writes: bool,
+}
+
+type Place = dyn Fn(&str) -> Option<PathBuf> + Send + Sync;
 
 /// A file of the run's record.
 struct Pin {
@@ -40,35 +59,110 @@ pub(crate) struct Pins {
     /// Where the copies are.
     scratch: PathBuf,
     refused: Mutex<Option<(&'static str, String)>>,
+    /// Where a handle leads.
+    place: Box<Place>,
+    now: Mutex<Option<Now>>,
+    /// The files and folders that steps of the run wrote.
+    made: Mutex<BTreeSet<PathBuf>>,
+    unrecorded: Mutex<BTreeSet<UnrecordedFile>>,
 }
 
 impl Pins {
-    /// The files of `record`; `size` says how large the file of a handle is now.
-    pub(crate) fn new(record: &RunRecord, scratch: &Path, size: impl Fn(&str) -> Option<u64>) -> Pins {
+    /// The files of `record`; `place` says where a handle leads.
+    pub(crate) fn new(
+        record: &RunRecord,
+        scratch: &Path,
+        place: impl Fn(&str) -> Option<PathBuf> + Send + Sync + 'static,
+    ) -> Pins {
+        let size = |handle: &str| Some(std::fs::metadata(place(handle)?).ok()?.len());
         let inputs = record.inputs().values().map(|i| (&i.handle, i.sha256));
         let own = inputs.chain(record.step_files().iter().map(|(f, d)| (f, *d)));
         let pin = |f: &String, code, digest| (f.clone(), Pin { code, digest, size: size(f) });
         let mut files: BTreeMap<_, _> = own.map(|(f, d)| pin(f, INPUT_CHANGED, d)).collect();
         files.extend(record.shared_files().iter().map(|(f, d)| pin(f, SHARED_FILE_CHANGED, *d)));
-        Pins { files, scratch: scratch.to_owned(), refused: Mutex::new(None) }
+        Pins::over(files, scratch, Box::new(place))
     }
 
-    /// What the reader of `handle` gets for the opened `file`: a file the run did not record is none
-    /// of its business.
-    pub(crate) fn pass(&self, handle: &str, mut file: File) -> io::Result<File> {
-        let Some(pin) = self.files.get(handle) else { return Ok(file) };
-        let changed = || {
-            let what = format!("{handle} is not the file it was when the run started");
-            self.refuse(pin.code, what, io::ErrorKind::InvalidData)
+    fn over(files: BTreeMap<String, Pin>, scratch: &Path, place: Box<Place>) -> Pins {
+        Pins {
+            files,
+            scratch: scratch.to_owned(),
+            refused: Mutex::default(),
+            place,
+            now: Mutex::default(),
+            made: Mutex::default(),
+            unrecorded: Mutex::default(),
+        }
+    }
+
+    /// From here on a command of `step` opens the files; `writes` if it writes an entry. `None` between
+    /// the steps.
+    pub(crate) fn on(&self, step: Option<(String, bool)>) {
+        if let Ok(mut now) = self.now.lock() {
+            *now = step.map(|(step, writes)| Now { step, writes });
+        }
+    }
+
+    /// A step of the run wrote `handle`, a file or a folder.
+    pub(crate) fn wrote(&self, handle: &str) {
+        if let (Some(at), Ok(mut made)) = ((self.place)(handle), self.made.lock()) {
+            made.insert(at);
+        }
+    }
+
+    /// The files that steps read and the record does not name.
+    pub(crate) fn unrecorded(&self) -> Vec<UnrecordedFile> {
+        self.unrecorded.lock().map(|u| u.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// What the reader of `handle` gets for the opened `file` that the record does not name.
+    fn unnamed(&self, handle: &str, file: File) -> io::Result<File> {
+        let broken = || io::Error::other("a lock of the run's files is poisoned");
+        let now = self.now.lock().map_err(|_| broken())?;
+        // The start of the run reads nothing else, and the working branch has no pins.
+        let Some(now) = now.as_ref() else { return Ok(file) };
+        let made = self.made.lock().map_err(|_| broken())?;
+        if (self.place)(handle).is_some_and(|at| made.iter().any(|m| at.starts_with(m))) {
+            return Ok(file);
+        }
+        let refuse = |what: &str| {
+            let what = format!("{handle} is no file that the program names{what}");
+            Err(self.refuse(UNRECORDED_FILE, what, io::ErrorKind::InvalidData))
         };
+        if now.writes {
+            return refuse(", and this step writes into the project: make it a parameter of the program");
+        }
+        let (copy, digest) = self.copy(handle, file, u64::MAX)?.ok_or_else(broken)?;
+        let mut unrecorded = self.unrecorded.lock().map_err(|_| broken())?;
+        if unrecorded.len() >= MAX_UNRECORDED {
+            return refuse(", and the run has read too many of these to list them");
+        }
+        unrecorded.insert(UnrecordedFile { handle: handle.to_owned(), digest, step: now.step.clone() });
+        Ok(copy)
+    }
+
+    /// What the reader of `handle` gets for the opened `file`.
+    pub(crate) fn pass(&self, handle: &str, file: File) -> io::Result<File> {
+        let Some(pin) = self.files.get(handle) else { return self.unnamed(handle, file) };
+        // Some file systems say 0 for a file that has content.
+        let limit = pin.size.filter(|s| *s > 0).unwrap_or(u64::MAX);
+        match self.copy(handle, file, limit)? {
+            Some((copy, digest)) if digest == pin.digest => Ok(copy),
+            _ => {
+                let what = format!("{handle} is not the file it was when the run started");
+                Err(self.refuse(pin.code, what, io::ErrorKind::InvalidData))
+            }
+        }
+    }
+
+    /// A copy of `file` with its digest; `None` if it has more than `limit` bytes.
+    fn copy(&self, handle: &str, mut file: File, limit: u64) -> io::Result<Option<(File, Digest)>> {
         let no_copy = |e: io::Error| {
             let what = format!("no copy of {handle} could be made in the folder tmp of the project: {e}");
             self.refuse(COPY_FAILED, what, e.kind())
         };
-        // Some file systems say 0 for a file that has content.
-        let limit = pin.size.filter(|s| *s > 0).unwrap_or(u64::MAX);
         if file.metadata()?.len() > limit {
-            return Err(changed());
+            return Ok(None);
         }
         std::fs::create_dir_all(&self.scratch).map_err(no_copy)?;
         let mut copy = tempfile::tempfile_in(&self.scratch).map_err(no_copy)?;
@@ -86,17 +180,14 @@ impl Pins {
             };
             size = size.saturating_add(n as u64);
             if size > limit {
-                return Err(changed()); // somebody is still writing it
+                return Ok(None); // somebody is still writing it
             }
             let part = buf.get(..n).unwrap_or_default();
             hash.update(part);
             copy.write_all(part).map_err(no_copy)?;
         }
-        if Digest::from_bytes(hash.finalize_bytes()) != pin.digest {
-            return Err(changed());
-        }
         copy.seek(SeekFrom::Start(0)).map_err(no_copy)?;
-        Ok(copy)
+        Ok(Some((copy, Digest::from_bytes(hash.finalize_bytes()))))
     }
 
     fn refuse(&self, code: &'static str, what: String, kind: io::ErrorKind) -> io::Error {
@@ -137,7 +228,7 @@ mod tests {
         let pin = Pin { code: INPUT_CHANGED, digest, size: Some(6) };
         let files = BTreeMap::from([("root:in/a.csv".to_owned(), pin)]);
         let scratch = dir.path().join("tmp");
-        let pins = Pins { files, scratch: scratch.clone(), refused: Mutex::new(None) };
+        let pins = Pins::over(files, &scratch, Box::new(|_| None));
         let read = |mut f: File| {
             let mut text = String::new();
             f.read_to_string(&mut text).map(|_| text)
@@ -167,7 +258,7 @@ mod tests {
         let files = BTreeMap::from([("root:in/a.csv".to_owned(), pin)]);
         let scratch = dir.path().join("tmp");
         std::fs::write(&scratch, "a file").unwrap();
-        let pins = Pins { files, scratch: scratch.clone(), refused: Mutex::new(None) };
+        let pins = Pins::over(files, &scratch, Box::new(|_| None));
         pins.pass("root:in/a.csv", File::open(&at).unwrap()).unwrap_err();
         let (code, what) = pins.refused().unwrap();
         assert_eq!(code, COPY_FAILED);
@@ -183,5 +274,35 @@ mod tests {
         std::fs::write(&at, "part 22").unwrap();
         pins.pass("root:in/a.csv", File::open(&at).unwrap()).unwrap_err();
         assert_eq!(pins.refused().unwrap().0, INPUT_CHANGED);
+    }
+
+    /// A file that the record does not name is for a command that only reads, and the run says so
+    /// afterwards. What the run wrote itself is its own.
+    #[test]
+    fn a_file_nobody_named_is_listed_or_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        for name in ["listed.csv", "made.csv"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let place = root.clone();
+        let place = move |handle: &str| Some(place.join(handle.strip_prefix("root:in/")?));
+        let pins = Pins::over(BTreeMap::new(), &root.join("tmp"), Box::new(place));
+        let open = |name: &str| pins.pass(&format!("root:in/{name}"), File::open(root.join(name)).unwrap());
+        pins.on(Some(("1".into(), true)));
+        open("listed.csv").unwrap_err();
+        assert_eq!(pins.refused().unwrap().0, UNRECORDED_FILE);
+        pins.wrote("root:in/made.csv");
+        open("made.csv").unwrap();
+        assert_eq!(pins.unrecorded(), []);
+
+        pins.on(Some(("2".into(), false)));
+        let mut text = String::new();
+        open("listed.csv").unwrap().read_to_string(&mut text).unwrap();
+        open("made.csv").unwrap();
+        assert_eq!(text, "listed.csv");
+        let digest = Digest::from_bytes(fid_canon::digest_bytes(b"listed.csv").0);
+        let listed = UnrecordedFile { handle: "root:in/listed.csv".into(), digest, step: "2".into() };
+        assert_eq!((pins.unrecorded(), pins.refused()), (vec![listed], None));
     }
 }

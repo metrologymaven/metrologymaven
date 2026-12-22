@@ -70,7 +70,7 @@ use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::branch::BranchName;
 use fid_journal::GENESIS_PREV;
 use fid_program::Uuid7;
-use fid_types::CommandId;
+use fid_types::{CommandId, Digest};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -113,6 +113,11 @@ pub trait RunBus {
     /// step was refused one since this was asked last: the code and the message.
     fn refused_file(&self) -> Option<(&'static str, String)>;
 
+    /// The files that steps of the run read although its record does not name them. The default knows none.
+    fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
+        Vec::new()
+    }
+
     /// Commits the Run entity of `record`, whose branch is `branch`, as that branch's first entry
     /// or not at all. The default sends [`CREATE_RUN_COMMAND`] with the record. The project's
     /// bus commits `program.run@1` with the run's parameters instead (decision D-081): its
@@ -123,6 +128,23 @@ pub trait RunBus {
         let mut inv = Invocation::new(id, obj([("record", record.to_value())]));
         inv.expected_head = Some(GENESIS_PREV);
         self.execute(principal, branch, &inv)
+    }
+}
+
+/// A file that a step read, and that neither the program nor the run's record names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UnrecordedFile {
+    pub handle: String,
+    pub digest: Digest,
+    /// The step that read it.
+    pub step: String,
+}
+
+impl UnrecordedFile {
+    /// `{"digest", "handle", "step"}`.
+    pub fn to_value(&self) -> CValue {
+        let text = |s: &str| CValue::Str(s.to_owned());
+        obj([("digest", text(self.digest.as_str())), ("handle", text(&self.handle)), ("step", text(&self.step))])
     }
 }
 
@@ -441,10 +463,16 @@ pub fn finalise(bus: &dyn RunBus, target: &RunTarget, outcome: FinalOutcome) -> 
     }
     let id = command(FINALISE_RUN_COMMAND)
         .map_err(|w| ExecError::Bus(BusError::NotFound(NotFoundReason::UnknownCommand, Detail::new(w))))?;
-    let params = obj([
-        ("outcome", CValue::Str(outcome.outcome().as_str().to_owned())),
-        ("run", CValue::Str(target.run_id.to_string())),
+    let mut params = BTreeMap::from([
+        ("outcome".to_owned(), CValue::Str(outcome.outcome().as_str().to_owned())),
+        ("run".to_owned(), CValue::Str(target.run_id.to_string())),
     ]);
+    let files = bus.unrecorded_files();
+    if !files.is_empty() {
+        let files = files.iter().map(UnrecordedFile::to_value).collect();
+        params.insert("unrecorded_files".to_owned(), CValue::Arr(files));
+    }
+    let params = CValue::Obj(params);
     let mut inv = Invocation::new(id, params);
     inv.expected_head = Some(head);
     let result = target.send(bus, &inv)?;

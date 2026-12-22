@@ -37,7 +37,7 @@
 //! (REQ-009), and each step start with the step's place in the program (REQ-006): the fraction is
 //! `(index - 1) / count`, by document position, so it moves back when a loop starts again.
 
-use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget};
+use super::branch::{finalise, ExecError, FinalOutcome, RunBus, RunTarget, UnrecordedFile};
 use super::retarget::{GateDecision, RetargetGuard, StepGate, StepInfo, StepKey, StepResult};
 use crate::play::answer::OperatorStep;
 use crate::prepare::RunPlan;
@@ -132,6 +132,8 @@ pub struct RunOutcome {
     pub error: Option<(String, CValue)>,
     /// The steps that ran.
     pub steps_run: usize,
+    /// What its steps read and its record does not name.
+    pub unrecorded_files: Vec<UnrecordedFile>,
 }
 
 type Gates = Rc<RefCell<Vec<Box<dyn StepGate>>>>;
@@ -483,7 +485,14 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
     let not_started = |error| {
         finalise(bus, target, FinalOutcome::Failed)?;
         let (run_id, outcome) = (target.run_id(), FinalOutcome::Failed);
-        Ok(RunOutcome { run_id, outcome, failed_step: None, error: Some(error), steps_run: 0 })
+        Ok(RunOutcome {
+            run_id,
+            outcome,
+            failed_step: None,
+            error: Some(error),
+            steps_run: 0,
+            unrecorded_files: Vec::new(),
+        })
     };
     let elements = match elements {
         Ok(own) => own,
@@ -561,7 +570,14 @@ pub fn execute_run(plan: &RunPlan, target: &RunTarget, ctx: RunCtx<'_>) -> Resul
         }
     };
     finalise(bus, target, outcome)?;
-    Ok(RunOutcome { run_id: target.run_id(), outcome, failed_step, error, steps_run })
+    Ok(RunOutcome {
+        run_id: target.run_id(),
+        outcome,
+        failed_step,
+        error,
+        steps_run,
+        unrecorded_files: bus.unrecorded_files(),
+    })
 }
 
 /// Hands an event to the host, with the step's place when it starts, and keeps why the run stopped.

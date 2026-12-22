@@ -24,6 +24,7 @@
 
 use crate::compose::{Composition, ForkedBus, OpenProject, WORKING_BRANCH};
 use crate::pins::Pins;
+use crate::programs::place as place_of;
 use fid_bus::error::{
     BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason, PreconditionReason,
 };
@@ -36,17 +37,19 @@ use fid_canon::{CValue, Digest as EntryHash};
 use fid_journal::GENESIS_PREV;
 use fid_program::check::run_may_issue;
 use fid_program::interp::RunEvent;
+use fid_program::output::writes_file;
 use fid_program::stage::{is_known, NOT_STAGE_BOUND};
 use fid_program::{Program, Uuid7};
 use fid_program_rec::bus::{state_at, ProgramHost};
+use fid_registry::CommandRef;
 use fid_run::batch::{batch_with_runs, RECORD_BATCH_RUN, RESUME_BATCH, RUN_BATCH};
 use fid_run::bus::{bytes_of, runs_at, version_of, RunProject, PROGRAM_RUN};
 use fid_run::play::control::RunControl;
 use fid_run::{
     execute_run, open_run_target, run_params, run_stage, FinalOutcome, Progress, RunBus, RunCtx, RunHost, RunOutcome,
-    RunPlan, RunRecord,
+    RunPlan, RunRecord, UnrecordedFile,
 };
-use fid_types::CommandId;
+use fid_types::{CommandId, SideEffect};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -107,13 +110,17 @@ impl RunBus for Session<'_> {
         runs_at(&host, forked.view()?.as_ref(), run_id)
     }
 
+    fn unrecorded_files(&self) -> Vec<UnrecordedFile> {
+        self.pins.unrecorded()
+    }
+
     fn refused_file(&self) -> Option<(&'static str, String)> {
         self.pins.refused()
     }
 
     fn execute(&self, principal: &Principal, branch: &str, inv: &Invocation) -> Result<CommandResult, BusError> {
         let name = inv.command.name();
-        if branch != WORKING_BRANCH && run_may_issue(name) && !is_known(name) {
+        if branch != WORKING_BRANCH && run_may_issue(name) && !is_known(inv.command.as_str()) {
             let what = format!("{NOT_STAGE_BOUND}: nobody has said whether {name} keeps to the run's stage");
             return Err(BusError::Precondition(PreconditionReason::False, Detail::new(&what)));
         }
@@ -130,7 +137,20 @@ impl RunBus for Session<'_> {
             return Err(BusError::Conflict(ConflictReason::ExpectedHeadMismatch, Detail::new(&what)));
         }
         let call = BusCall { command: inv.command.clone(), params: inv.params.clone(), dry_run: false };
-        match port.call(&call) {
+        let manifest = self.open.programs(self.composition.free_parts(), WORKING_BRANCH).parsed_manifest()?;
+        let def = manifest.commands.get(&CommandRef { id: name.to_owned(), major: inv.command.major() });
+        let writes = def.is_none_or(|d| !matches!(d.side_effect, SideEffect::R0 | SideEffect::R1));
+        self.pins.on(inv.program_step.as_ref().map(|at| (at.step.clone(), writes)));
+        let reply = port.call(&call);
+        self.pins.on(None);
+        if let (Some(def), CValue::Obj(params), false) = (def, &inv.params, matches!(reply, ApiReply::Failed(_))) {
+            for (_, v) in params.iter().filter(|(name, _)| writes_file(def, name)) {
+                if let CValue::Str(file) = v {
+                    self.pins.wrote(file);
+                }
+            }
+        }
+        match reply {
             ApiReply::Committed { entry, result } => {
                 let hash = EntryHash(entry.to_bytes());
                 let events = self.open.entry_events(branch, &hash)?;
@@ -256,9 +276,8 @@ fn one(
 ) -> Result<Result<Ran, BusError>, BusError> {
     let principal = port.principal().map_err(|e| wire(&e))?;
     let Place { composition, open, working, control } = place;
-    let host = open.programs(composition.free_parts(), WORKING_BRANCH);
-    let size = |handle: &str| Some(std::fs::metadata(host.place(handle)?).ok()?.len());
-    let pins = Arc::new(Pins::new(&record, &open.scratch(), size));
+    let roots = Arc::clone(&composition.free_parts().roots);
+    let pins = Arc::new(Pins::new(&record, &open.scratch(), move |handle| place_of(&roots, handle)));
     let session = Session { composition, open, working, port: RefCell::new(port), run: RefCell::new(None), pins };
     let done = steps(&session, record, &principal, control, desk);
     let back = session.attach(WORKING_BRANCH);
@@ -420,5 +439,6 @@ fn answer(branch: &str, stage: String, (digest, version): (CValue, CValue), o: &
         ("run_id", text(&o.run_id.to_string())),
         ("stage", text(&stage)),
         ("steps_run", CValue::Num(o.steps_run as f64)),
+        ("unrecorded_files", CValue::Arr(o.unrecorded_files.iter().map(UnrecordedFile::to_value).collect())),
     ])
 }

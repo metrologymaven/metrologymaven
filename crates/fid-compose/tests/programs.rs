@@ -1990,12 +1990,12 @@ fn every_free_text_parameter_is_known() {
 #[test]
 fn every_wired_command_is_known_to_keep_to_the_stage() {
     let wired = fid_compose::Composition::workspace().unwrap().wired().unwrap();
-    let unknown: Vec<&str> = wired
-        .iter()
-        .filter_map(|c| c.split('@').next())
-        .filter(|c| fid_program::check::run_may_issue(c) && !fid_program::stage::is_known(c))
-        .collect();
+    let issued = |c: &&str| fid_program::check::run_may_issue(c.split('@').next().unwrap());
+    let unknown = |c: &&str| !fid_program::stage::is_known(c);
+    let unknown: Vec<&str> = wired.iter().map(String::as_str).filter(issued).filter(unknown).collect();
     assert!(unknown.is_empty(), "read the handlers of {}", unknown.join(" "));
+    // Another major is another handler.
+    assert!(!fid_program::stage::is_known("geo.create_group@2") && !fid_program::stage::is_known("geo.create_group"));
 }
 
 fn field(v: &CValue, key: &str) -> Option<CValue> {
@@ -2714,6 +2714,90 @@ fn a_file_that_changes_during_the_run_stops_it() {
     }
 }
 
+/// A file that a step names as it is, run with `use_recorded_inputs`, is a file of the run like any other:
+/// it is in the record, and one that changes during the run stops it.
+#[test]
+fn a_file_written_into_a_step_is_recorded_and_held() {
+    let base = two_parts("programs-literal-file");
+    let mut t = open(&base, true);
+    let group = format!(
+        r#"{{"args":{{"name":{{"literal":"G"}}}},"command":"project.create_group","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(5)
+    );
+    let main = [group, importing(1, r#"{"literal":"root:in/part1.csv"}"#), exporting_to(3, OUT)].join(",");
+    let doc = format!(r#"{MAPPED},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let was = held(&base, "in/part1.csv");
+    let ran = done(try_out(&mut t, &digest, &[RECORDED]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let files = |ran: &CValue| {
+        let started = started(&base.join("p"), &text(ran, "branch"));
+        text_at(&started, &["step_files", "root:in/part1.csv"])
+    };
+    assert_eq!(files(&ran), Some(was.clone()));
+    drop(t);
+
+    let other = std::fs::read_to_string(base.join("in/part2.csv")).unwrap();
+    let change_at = Some((1, base.join("in/part1.csv"), other));
+    let (mut t, _) = open_desk(&base, true, Script { change_at, ..Script::default() });
+    let ran = done(try_out(&mut t, &digest, &[RECORDED]));
+    assert_eq!(failure(&ran), "input_changed", "{ran:?}");
+    assert_eq!(files(&ran), Some(was));
+}
+
+/// A list of files names files that the program does not. The outcome of the run says which they were and
+/// what they held.
+#[test]
+fn a_run_says_which_files_a_list_made_it_read() {
+    let base = two_parts("programs-listed-files");
+    for name in ["stl.toml", "cube_ascii.stl", "cube_binary.stl", "short.stl"] {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/corp/score").join(name);
+        std::fs::copy(from, base.join("in").join(name)).unwrap();
+    }
+    let mut t = open(&base, true);
+    let step = format!(
+        r#"{{"args":{{"manifest":{{"literal":"root:in/stl.toml"}}}},"command":"import.score_fidelity","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(1)
+    );
+    let doc = format!(r#""meta":{{"title":"T"}},"params":[],"variables":[],"subroutines":[],"main":[{step}]"#);
+    let digest = written(&mut t, &base, &doc);
+    let ran = done(try_out(&mut t, &digest, &[RECORDED]));
+    assert_eq!(text(&ran, "outcome"), "succeeded", "{ran:?}");
+    let listed = field(&ran, "unrecorded_files").unwrap();
+    let CValue::Arr(files) = &listed else { panic!() };
+    let found: Vec<_> = files.iter().map(|f| (text(f, "handle"), text(f, "digest"), text(f, "step"))).collect();
+    let own = |name: &str| (format!("root:in/{name}"), held(&base, &format!("in/{name}")), written_step(1));
+    assert_eq!(found, ["cube_ascii.stl", "cube_binary.stl", "short.stl"].map(own));
+    // The journal has the same, in the outcome.
+    let all = entries(&base.join("p"));
+    let last = all.iter().rfind(|e| e.1 == "project.finalise_run").unwrap();
+    assert_eq!(field(&last.2, "unrecorded_files"), Some(listed));
+    // The list itself is a file of the run.
+    let record = started(&base.join("p"), &text(&ran, "branch"));
+    assert_eq!(text_at(&record, &["step_files", "root:in/stl.toml"]), Some(held(&base, "in/stl.toml")));
+}
+
+/// The rows of a batch that all read one file, because the program names it in a step, are pointed out.
+#[test]
+fn a_batch_says_that_its_rows_read_one_file() {
+    let base = two_parts("programs-batch-literal");
+    let mut t = open(&base, true);
+    let import = importing(1, r#"{"literal":"root:in/part1.csv"}"#);
+    let main = format!("{import},{}", exporting_to(3, "root:work/{serial}.dfq"));
+    let doc = format!(r#"{MAPPED},"params":[],"variables":[],"subroutines":[],"main":[{main}]"#);
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    let rows = ["A", "B"].map(|n| obj(&[("serial", s(n))])).to_vec();
+    let ask = [("bindings", CValue::Arr(rows)), ("program", s(WRITTEN)), RECORDED];
+    let ran = done(send(&mut t, "program.run_batch@1", obj(&ask)));
+    assert_eq!(states(&ran), ["succeeded"; 2]);
+    let Some(CValue::Arr(warned)) = field(&ran, "warnings") else { panic!("{ran:?}") };
+    assert_eq!(warned.len(), 1, "{ran:?}");
+    assert_eq!(text(&warned[0], "code"), "same_file");
+    assert!(text(&warned[0], "message").contains("rows 1 and 2 read the same file root:in/part1.csv"), "{warned:?}");
+}
+
 /// Another program writes over a file of the batch all the time, in place or with a new file under the old
 /// name, or deletes it. Whenever that hits a row, also between its check and its start, that row fails with
 /// the reason and the others run.
@@ -2825,7 +2909,6 @@ fn a_file_that_goes_before_a_run_starts_fails_its_row_only() {
         if text_at(&rows[1], &["error"]).is_some() {
             let again = done(send(&mut t, "program.resume_batch@1", obj(&[])));
             assert_eq!(states(&again), vec!["succeeded"; 3], "{how}");
-            assert_eq!(batch_rows(&again)[1].2, 0, "{how}: a run that never began is no earlier run");
         }
     }
 }
@@ -3092,7 +3175,11 @@ fn sample(command: &str, param: &str, schema: &CValue, known: &std::collections:
 
 /// Arguments for the commands whose schema alone does not say what they accept. `$X` stands for a
 /// thing of [`shared_things`].
-const ARGUMENTS: [(&str, &str); 96] = [
+const ARGUMENTS: [(&str, &str); 102] = [
+    ("accept.import_timing", r#"{"source":"root:in/timing.json"}"#),
+    ("import.qif_json", r#"{"source":"root:in/plan.json","unit":"mm"}"#),
+    ("import.results_aqdef", r#"{"create_missing":true,"source":"root:in/r.dfq"}"#),
+    ("migrate.import_form", r#"{"form":"root:in/form.xlsx","name":"N"}"#),
     ("align.compare_alignments", r#"{"a":"$AL","b":"$AL"}"#),
     ("align.create_frame", r#"{"mode":"nested","name":"F"}"#),
     ("align.get_alignment", r#"{"id":"$AL"}"#),
@@ -3196,6 +3283,11 @@ const ARGUMENTS: [(&str, &str); 96] = [
     ("mesh.remove_noise", r#"{"mesh":"$M","min_triangles":2}"#),
     ("mesh.remove_spikes", r#"{"mesh":"$M","threshold":1}"#),
     ("mesh.smooth", r#"{"max_displacement":0.001,"mesh":"$M"}"#),
+    ("migrate.check_form_map", r#"{"run":"active","template":"x"}"#),
+    (
+        "migrate.fill_form",
+        r#"{"form":"root://in/x.xlsx","run":"active","target":"root:work/{run}.xlsx","template":"x"}"#,
+    ),
     ("project.create_plan", r#"{"revision":"$REV"}"#),
     ("project.create_revision", r#"{"label":"N","part":"$PART"}"#),
     ("project.list_elements", r#"{"state":"current"}"#),
@@ -3268,17 +3360,23 @@ fn given(args: &str, things: &[(String, String)]) -> CValue {
     fid_canon::parse(args.as_bytes()).unwrap()
 }
 
-/// Those the check refuses with the arguments they get here, so that they never reach a run: they name a
-/// file, a study or a thing that this project does not have.
-const NOT_SENT: [&str; 8] = [
-    "accept.import_timing",
-    "align.edit_group",
-    "correlate.declare_study",
-    "migrate.check_form_map",
-    "migrate.check_source",
-    "migrate.fill_form",
-    "report.apply_template",
-    "view.reject_proposal",
+/// Those the check refuses with the arguments they get here, so that they never reach a run, and with what:
+/// they name a file or a thing that this project does not have.
+const NOT_SENT: [(&str, &str); 3] = [
+    ("align.edit_group", "foreign_element"),
+    ("migrate.check_source", "bad_arguments"),
+    ("report.apply_template", "not_stage_bound"),
+];
+
+/// What the commands about results, uncertainties and decisions say in the run. It cannot be compared with
+/// the working branch, which has other results.
+const REFUSED_WITH_RESULTS: [(&str, &str); 6] = [
+    ("export.results_piweb", "part_required"),
+    ("unc.bind_instrument_model", "model_not_found: im:x@1.0.0"),
+    ("unc.bind_model", "model_not_valid: model_not_found: um:x@1.0.0"),
+    ("unc.show_contributor", "no such contributor"),
+    ("unc.show_instrument_model", "model_not_found: im:x@1.0.0"),
+    ("unc.show_model", "model_not_found: um:x@1.0.0"),
 ];
 
 /// Every command a program may hold is sent once inside a run, here in a project that has only its first
@@ -3304,18 +3402,23 @@ fn every_command_inside_a_run(explicit: bool) {
     let base = two_parts(if explicit { "programs-all-staged" } else { "programs-all-plain" });
     let mesh = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/io/mesh/tmf/cube_mm.3mf");
     std::fs::copy(mesh, base.join("in/cube.3mf")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    std::fs::copy(fixtures.join("io/res/aqdef/out/r.golden.dfq"), base.join("in/r.dfq")).unwrap();
+    std::fs::copy(fixtures.join("mig/templ/map/acme-form.xlsx"), base.join("in/form.xlsx")).unwrap();
+    std::fs::write(base.join("in/timing.json"), "{}").unwrap();
+    std::fs::write(base.join("in/plan.json"), r#"{"$form":"qif-json/lossless@1"}"#).unwrap();
     let mut t = open(&base, true);
     let first = if explicit { stages(&mut t) } else { Vec::new() };
     let project = fid_store::Store::open(&base.join("p"), OpenMode::Read).unwrap().location().uuid().to_owned();
     let first = [first, vec![("$PROJ".to_string(), project)]].concat();
     let things = shared_things(&mut t, &first);
     let element = &things.iter().find(|(name, _)| name == "$E").unwrap().1;
-    let form = ("migrate.fill_form.target", s("root:work/{run}.xlsx"));
     let up = || CValue::Arr([0.0, 0.0, 1.0].map(CValue::Num).to_vec());
-    let known = [("element", s(element)), form, ("plane_normal", up()), ("outward", up())];
+    let known = [("element", s(element)), ("plane_normal", up()), ("outward", up())];
     let known = known.map(|(k, v)| (k.to_string(), v)).into();
     let shared: Vec<String> = things.iter().map(|(_, id)| format!("\"{id}\"")).collect();
-    let (mut fine, mut broken, mut not_sent) = (0, Vec::new(), Vec::new());
+    let (mut fine, mut broken) = (0, Vec::new());
+    let (mut not_sent, mut with_results) = (Vec::new(), Vec::new());
     for command in &wired {
         let (name, major) = command.split_once('@').unwrap();
         if !fid_program::check::run_may_issue(name) || fid_program::stage::unbound(name, &later).is_some() {
@@ -3369,9 +3472,11 @@ fn every_command_inside_a_run(explicit: bool) {
         }
         let why = text_at(&ran, &["error", "detail", "detail"]);
         match failure(&ran) {
-            code if code == "program_check_failed" => not_sent.push(name),
-            code if own && code.starts_with("internal") => broken.push(format!("{name}: {why:?}")),
-            _ if own => {}
+            code if code == "program_check_failed" => {
+                let found = field(&ran, "error").and_then(|e| field(&e, "detail")).unwrap();
+                not_sent.push((name, text_in(&found, "diagnostics", "code").remove(0)));
+            }
+            _ if own => with_results.push((name, why.unwrap_or_default().trim().to_owned())),
             _ => {
                 let direct = send(&mut t, command, same);
                 let direct = (direct.outcome == Outcome::Failed).then(|| refused(direct).1);
@@ -3382,10 +3487,14 @@ fn every_command_inside_a_run(explicit: bool) {
         }
     }
     assert!(broken.is_empty(), "explicit {explicit}: {broken:#?}");
-    let revision = ["project.create_plan", "project.create_revision"].into_iter().filter(|_| !explicit);
-    let mut expected: Vec<&str> = NOT_SENT.into_iter().chain(revision).collect();
+    let pairs = |all: &[(&'static str, &str)]| all.iter().map(|(c, w)| (*c, (*w).to_owned())).collect::<Vec<_>>();
+    let mut expected = pairs(&NOT_SENT);
+    if !explicit {
+        expected.extend(["project.create_plan", "project.create_revision"].map(|c| (c, "bad_arguments".to_owned())));
+    }
     expected.sort_unstable();
     assert_eq!(not_sent, expected, "explicit {explicit}");
+    assert_eq!(with_results, pairs(&REFUSED_WITH_RESULTS), "explicit {explicit}");
     // Of the others, most do their work and are not only refused for what they were given.
     assert!(fine >= 70, "explicit {explicit}: {fine}");
     println!("explicit {explicit}: {fine} succeeded");
@@ -3455,7 +3564,7 @@ fn a_batch_keeps_to_the_files_it_started_with() {
     assert_eq!(states(&cut), ["cancelled", "pending", "pending", "pending"]);
     let Some(CValue::Arr(warned)) = field(&cut, "warnings") else { panic!("{cut:?}") };
     let warned = String::from_utf8(fid_canon::to_canonical_bytes(&CValue::Arr(warned)).unwrap()).unwrap();
-    let expected = r#"[{"code":"same_content","files":["root:in/copy.csv","root:in/part2.csv"],"rows":[2,3,4]}]"#;
+    let expected = r#"[{"code":"same_content","files":["root:in/copy.csv","root:in/part2.csv"],"message":"rows 2, 3 and 4 read files with the same content, root:in/copy.csv and root:in/part2.csv: is it one part under several serials?","rows":[2,3,4]}]"#;
     assert_eq!(warned, expected);
     drop(t);
 

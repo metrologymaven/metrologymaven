@@ -20,7 +20,7 @@
 
 use crate::ledger::{run_started, RunEntry, RunLedger, RUN_STARTED};
 use crate::prepare::{
-    prepare_run, sha256_stream, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
+    prepare_run, BindCtx, BindingSource, InputSource, ProgramRef, RunError, RunFlags, RunIds, RunPlan,
 };
 use crate::record::{run_branch, run_stage, Outcome, RunRecord};
 use fid_bus::error::{BusError, ConflictReason, Detail, InternalReason, NotFoundReason, PolicyReason};
@@ -49,7 +49,7 @@ use std::sync::Arc;
 
 /// `program.run@1`.
 pub const PROGRAM_RUN: &str = "program.run@1";
-/// The event of `project.finalise_run@1`: `{"outcome", "run"}`.
+/// The event of `project.finalise_run@1`: `{"outcome", "run"}`, and `unrecorded_files` if there are any.
 pub const RUN_FINISHED: &str = "RunFinished";
 /// The two event types the runs of a branch are folded from.
 pub const RUN_EVENTS: [&str; 2] = [RUN_FINISHED, RUN_STARTED];
@@ -78,7 +78,8 @@ const RUN_DEF: &str = r#"{
   "outcome":{"enum":["succeeded","failed","cancelled"]},
   "run_id":{"type":"string"},
   "stage":{"type":"string","description":"The stage of the run, which holds its results."},
-  "steps_run":{"type":"integer","minimum":0}}},
+  "steps_run":{"type":"integer","minimum":0},
+  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -88,9 +89,11 @@ const FINALISE_DEF: &str = r#"{
  "description":"Writes the outcome of a program run on the run's own branch, once. The process that runs the program issues it; on any other branch it is refused.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
   "outcome":{"enum":["succeeded","failed","cancelled"]},
-  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}},
+  "run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "result_schema":{"type":"object","additionalProperties":false,"required":["outcome","run"],"properties":{
-  "outcome":{"type":"string"},"run":{"type":"string"}}},
+  "outcome":{"type":"string"},"run":{"type":"string"},
+  "unrecorded_files":{"type":"array","maxItems":10000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}}}},
  "side_effect":"W2","mcp_projection":"never","determinism":"D0","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunFinished"],"algorithms":[],"exposure":["cli"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -445,15 +448,22 @@ pub fn plan(
         }
         plan.record.shared_files.insert(r.file, now);
     }
-    for r in reads(&parsed, manifest).into_iter().filter(|r| has_placeholder(&r.file)) {
-        // What an earlier step of the run writes is not there yet.
-        if elements.files.contains_key(&r.file) {
+    // Whatever else a step reads by its name, so that the record says it and nobody replaces it on the way.
+    let here = |file: &str| resolve(file, &run_id.to_string(), request.serial.as_deref());
+    let mine: BTreeSet<_> =
+        written(&parsed, manifest).iter().filter_map(|(_, _, f)| project.place(&here(f)?)).collect();
+    let mut looked = BTreeSet::new();
+    for r in reads(&parsed, manifest).into_iter().filter(|r| !elements.shared.contains(&r.file)) {
+        let Some(file) = here(&r.file) else { continue };
+        // What a step of the run writes is not there yet.
+        let own = elements.files.contains_key(&r.file) || project.place(&file).is_some_and(|p| mine.contains(&p));
+        if own || plan.record.inputs().values().any(|i| i.handle == file) || !looked.insert(file.clone()) {
             continue;
         }
-        let Some(file) = resolve(&r.file, &run_id.to_string(), request.serial.as_deref()) else { continue };
         let def = manifest.commands.get(&r.command).ok_or_else(|| invariant("the command is gone"))?;
-        let read = project.open_input(principal, &r.param, &file).and_then(sha256_stream);
-        let digest = read.map_err(|why| schema(&format!("input_unreadable: {} of {}: {why}", r.param, def.id)))?;
+        let unreadable = |why: &str| schema(&format!("input_unreadable: {} of {} ({file}): {why}", r.param, def.id));
+        let digest = project.digest(principal, def, &r.param, &file);
+        let digest = digest.map_err(|e| unreadable(e.detail().as_untrusted_str()))?;
         plan.record.step_files.insert(file, digest);
     }
     // One after the other in the main program, so both would run: the second would find the file.
