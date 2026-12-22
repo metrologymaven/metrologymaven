@@ -1,5 +1,5 @@
 ---
-id: D-068
+id: D-083
 title: Project lifecycle commands on the command bus
 status: accepted
 raised_by: CORE.PRJ.CONT.LIFE wiring into the fid program
@@ -8,7 +8,7 @@ decide_by: 2026-12-22
 updated: 2026-12-22
 ---
 
-# D-068: Project lifecycle commands on the command bus
+# D-083: Project lifecycle commands on the command bus
 
 ## Question
 

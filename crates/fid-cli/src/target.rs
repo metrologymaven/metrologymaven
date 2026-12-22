@@ -266,7 +266,7 @@ fn connect(
             .map_err(|e| Box::new(not_confirmed(command, &format!("{}/{}: {}", e.code(), e.reason(), e.detail()))))?;
     }
     // The journal takes the confirmation, so also a read opens the project for writing then. Closing
-    // is a read by class and writes the last checkpoint, which needs the lock (D-068).
+    // is a read by class and writes the last checkpoint, which needs the lock (D-083).
     let writes = flags.confirm_human || id == CLOSE_PROJECT;
     let mode = if writes { OpenMode::Write } else { OpenMode::of(class) };
     let transport = match project {
