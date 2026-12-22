@@ -21,6 +21,11 @@
 //! **Doing the same again.** IDs of selections and transformed elements are derived from what they
 //! are made of. A call that would make what is already there returns it and changes nothing.
 //!
+//! **Which type.** A point set in a frame other than world has a type of its own
+//! ([`PLACED_POINTS_TYPE`]). What fits, constructs, scans or draws point sets takes world
+//! coordinates and does not know about frames, so it must not get the others. Moved back to world
+//! it is an ordinary point set again.
+//!
 //! **A transformed mesh** is not stored again. Its value names the mesh it came from and the exact
 //! transform ([`mesh_recipe`]), and the digest it must have when it is built from them.
 
@@ -64,6 +69,8 @@ pub const SELECTION_CREATED: &str = "SelectionCreated";
 pub const EVENTS: [&str; 5] = [SELECTION_CREATED, CREATE_FRAME, SET_TRANSFORM, DELETE_FRAME, APPLY_TRANSFORM];
 /// Those that also change the element tree.
 pub const TREE_EVENTS: [&str; 2] = [SET_TRANSFORM, APPLY_TRANSFORM];
+/// The element type of a point set in a frame other than world.
+pub const PLACED_POINTS_TYPE: &str = "element.placed_points";
 /// The element type of a mesh in a frame of the project.
 pub const FRAMED_MESH_TYPE: &str = "element.mesh";
 /// The entity kind of its value in the state view.
@@ -160,6 +167,14 @@ struct Loaded {
     value: Digest,
 }
 
+fn points_type(frame: &Uuid) -> &'static str {
+    if frame.as_bytes() == &FrameId::WORLD.to_bytes() {
+        POINT_SET_TYPE
+    } else {
+        PLACED_POINTS_TYPE
+    }
+}
+
 /// The geometry of a value. A mesh in a frame is built from the mesh it came from, which may be
 /// one in a frame too.
 fn geometry_of(
@@ -181,8 +196,11 @@ fn geometry_of(
             .ok_or_else(|| broken(format!("the project does not hold the value {source}")))?
             .body;
     }
-    let mut element = if kind == POINT_SET_TYPE {
+    let mut element = if matches!(kind, POINT_SET_TYPE | PLACED_POINTS_TYPE) {
         let (frame, points) = framed_points_of(value).map_err(broken)?;
+        if points_type(&frame) != kind {
+            return Err(broken("a point set is not in the frame its type says"));
+        }
         let set = PointSet::from_points(FrameRef::from_bytes(*frame.as_bytes()), &points).map_err(broken)?;
         GeometryElement::PointSet(set)
     } else {
@@ -261,7 +279,7 @@ impl<'a> Scene<'a> {
 
     /// The element `id` of the project in the active stage; `None` when it is not geometry.
     fn read(&mut self, id: &Uuid, element_type: &str) -> Result<Option<Loaded>, BusError> {
-        let known = matches!(element_type, POINT_SET_TYPE | FRAMED_MESH_TYPE)
+        let known = matches!(element_type, POINT_SET_TYPE | PLACED_POINTS_TYPE | FRAMED_MESH_TYPE)
             || (self.decode)(element_type, &CValue::Null).is_some();
         if !known {
             return Ok(None);
@@ -386,6 +404,7 @@ type Reply = Result<(Vec<Event>, CValue), BusError>;
 fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     let o = fields(params)?;
     let mut known = SelectionRegistry::new();
+    let reads = command == sel_cmds::DESCRIBE_SELECTION;
     let mut targets: BTreeSet<Uuid> = given_id(o, "target").into_iter().collect();
     if let Some(CValue::Obj(lasso)) = o.get("lasso") {
         if let Some(CValue::Arr(more)) = lasso.get("occluders") {
@@ -394,16 +413,21 @@ fn select(scene: &mut Scene<'_>, command: &str, params: &CValue) -> Reply {
     }
     for id in ["a", "b", "selection"].iter().filter_map(|key| given_id(o, key)) {
         if let Some(stored) = scene.state.selections.get(&id) {
-            targets.insert(from_sel_entity(stored.selection.target()));
+            let target = from_sel_entity(stored.selection.target());
+            targets.insert(target);
             known.insert(stored.clone());
+            // An element without a current value now is not the one that was selected on. Its
+            // selection can still be described, as stale.
+            match scene.load(&target) {
+                Err(BusError::Precondition(..)) if reads => {}
+                Err(BusError::Precondition(..)) => return Err(refusal(&GeoCmdError::StaleSelection(id))),
+                done => done?,
+            }
         }
     }
-    let reads = command == sel_cmds::DESCRIBE_SELECTION;
-    for id in &targets {
-        match scene.load(id) {
-            // The selection is described also when its target has no value now: it is stale then.
-            Err(BusError::Precondition(..)) if reads => {}
-            done => done?,
+    if !reads {
+        for id in &targets {
+            scene.load(id)?;
         }
     }
     let (mut edges, mut states) = (EdgeIndex::new(), ElementStates::new());
@@ -559,7 +583,7 @@ fn place(scene: &mut Scene<'_>, params: &CValue) -> Reply {
     let (value, element_type) = match &g.element {
         GeometryElement::PointSet(set) => {
             let points: Vec<[f64; 3]> = (0..set.len()).filter_map(|i| set.point(i)).collect();
-            (framed_value(to, &points), POINT_SET_TYPE)
+            (framed_value(to, &points), points_type(&to))
         }
         _ => {
             let transform =
@@ -597,6 +621,33 @@ fn place(scene: &mut Scene<'_>, params: &CValue) -> Reply {
 
 // ------------------------------------------------------------------ what the events mean
 
+/// The value of a transformed element is in the frame it was moved to and is the one whose digest
+/// the command answered with. A mesh is compared with its digest when it is built.
+fn check_placed(o: &Fields, id: Uuid, to: Uuid) -> Result<(), BusError> {
+    let value = get(o, "value")?;
+    let (frame, made) = if string(o, "type")? == FRAMED_MESH_TYPE {
+        let recipe = fields(value)?;
+        (uuid(recipe, "frame")?, digest(recipe, "digest")?)
+    } else {
+        let (frame, points) = framed_points_of(value).map_err(broken)?;
+        let set = PointSet::from_points(FrameRef::from_bytes(*frame.as_bytes()), &points).map_err(broken)?;
+        (frame, element_digest(&GeometryElement::PointSet(set)).to_digest())
+    };
+    let args = fields(get(o, "args")?)?;
+    let result = frame_cmds::ApplyTransformResult {
+        id,
+        digest: made,
+        source: uuid(args, "element")?,
+        from: FrameId::from_bytes(*uuid(args, "from")?.as_bytes()),
+        to: FrameId::from_bytes(*to.as_bytes()),
+    };
+    let own = valued::digest_of(&result.to_value()).map_err(|e| to_bus_error(&e))?;
+    if frame != to || own != digest(o, "result_digest")? {
+        return Err(broken("a transformed element is not the one its entry names"));
+    }
+    Ok(())
+}
+
 /// Whether this module folds events of this type into the document.
 pub fn is_document_event(kind: &str) -> bool {
     EVENTS.contains(&kind)
@@ -633,6 +684,7 @@ pub(crate) fn fold(state: &mut GeometryState, event: &Event) -> Result<(), BusEr
             if state.frames.get(FrameId::from_bytes(*to.as_bytes())).is_none() {
                 return Err(broken(format!("an element in the unknown frame {to}")));
             }
+            check_placed(o, id, to)?;
             derive(state, id, inputs.into_iter().collect())?;
             state.placed.insert(id, FrameRef::from_bytes(*to.as_bytes()));
             return Ok(());
@@ -699,8 +751,11 @@ pub fn value_of(body: &CValue) -> Result<(Digest, &CValue, &'static str), TreeEr
         return Err(TreeError::Schema("the digest is not that of the value".to_string()));
     }
     let kind = match string(o, "type").map_err(schema)? {
-        POINT_SET_TYPE => {
-            framed_points_of(value).map_err(|e| TreeError::Schema(e.to_string()))?;
+        kind @ (POINT_SET_TYPE | PLACED_POINTS_TYPE) => {
+            let (frame, _) = framed_points_of(value).map_err(|e| TreeError::Schema(e.to_string()))?;
+            if points_type(&frame) != kind {
+                return Err(TreeError::Schema("a point set is not in the frame its type says".to_string()));
+            }
             crate::given::POINT_SET_VALUE_KIND
         }
         FRAMED_MESH_TYPE => FRAMED_MESH_VALUE_KIND,
@@ -743,6 +798,8 @@ fn outdated_events(body: &CValue) -> Result<Vec<TreeEvent>, TreeError> {
 
 /// Registers the element type and the events with the element tree.
 pub fn register_types(registry: &mut ElementTypeRegistry) -> Result<(), TreeError> {
+    let schema = obj([("type", text("object")), ("description", text("The value of a point set in a frame."))]);
+    registry.register(ElementTypeDef::new(PLACED_POINTS_TYPE, schema, "point_set")?)?;
     let schema = obj([("type", text("object")), ("description", text("The value of a mesh in a frame."))]);
     registry.register(ElementTypeDef::new(FRAMED_MESH_TYPE, schema, "mesh")?)?;
     registry.register_event(APPLY_TRANSFORM, placed_events)?;

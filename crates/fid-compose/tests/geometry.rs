@@ -226,3 +226,66 @@ fn a_selection_of_a_million_indexes_is_kept() {
     assert_eq!((&o["count"], &o["ranges_count"]), (&CValue::Num(5000.0), &CValue::Num(5000.0)));
     ok(&mut t, "journal.verify_chain", &[]);
 }
+
+/// A point set in a frame of its own is not taken for one in world: the viewer, the fits and a
+/// visible lasso either leave it out or refuse it. Back in world it is an ordinary one.
+#[test]
+fn what_is_in_another_frame_is_not_mixed_with_world() {
+    let base = fresh("geo-mixed");
+    let mut t = open(&base, OpenMode::Write);
+    let rows = fid_canon::parse(b"[[0,0,0],[0.1,0,0],[0.1,0.05,0],[0,0.05,0]]").unwrap();
+    let element = id(&ok(&mut t, "geo.create_point_set", &[("name", s("P")), ("points", rows)]), "element");
+    let fit = |t: &mut Track, of: &str| {
+        send(t, "fit.ls_plane@1", obj(&[("name", s("F")), ("element", s(of))])).error.map(|e| (e.code, e.message))
+    };
+    let pick = |t: &mut Track| {
+        let polygon = fid_canon::parse(b"[[0,0],[1,0],[1,1]]").unwrap();
+        let e =
+            send(t, "view.resolve_lasso@1", obj(&[("view", s("main")), ("polygon", polygon), ("mode", s("through"))]));
+        format!("{:?} {:?}", e.outcome, e.error)
+    };
+    let before = pick(&mut t);
+    assert!(before.starts_with("Computed"), "{before}");
+    frame(&mut t, "a", "world", "1");
+    let apply = |t: &mut Track, of: &str, to: &str| {
+        id(&ok(t, "geo.apply_transform", &[("element", s(of)), ("to", s(to))]), "id")
+    };
+    let moved = apply(&mut t, &element, "a");
+    assert_eq!(pick(&mut t), before);
+    let (code, message) = fit(&mut t, &moved).unwrap();
+    assert_eq!(code, fid_surface::ErrorCode::ValidationError, "{message}");
+    let back = apply(&mut t, &moved, "world");
+    assert_eq!(fit(&mut t, &back), None);
+
+    // Another frame does not make another element of the same transform.
+    frame(&mut t, "other", "world", "7");
+    assert_eq!(apply(&mut t, &element, "a"), moved);
+
+    let camera = fid_canon::parse(
+        br#"{"projection":"ortho","height":1,"aspect":1,"near":0.001,"far":10,"viewport":[100,100],
+            "view_r":[[1,0,0],[0,1,0],[0,0,1]],"view_t":[0,0,-1]}"#,
+    )
+    .unwrap();
+    let lasso = |with: &[&String]| {
+        let pixels = fid_canon::parse(b"[[0,0],[100,0],[100,100],[0,100]]").unwrap();
+        obj(&[("occluders", CValue::Arr(with.iter().map(|i| s(i)).collect())), ("pixels", pixels)])
+    };
+    let mut visible = |with: &[&String]| {
+        let params =
+            [("target", s(&moved)), ("camera", camera.clone()), ("lasso", lasso(with)), ("mode", s("visible"))];
+        send(&mut t, "geo.resolve_selection@1", obj(&params)).error.map(|e| e.message)
+    };
+    assert_eq!(visible(&[&moved]), None);
+    assert!(visible(&[&moved, &element]).unwrap().contains("frame_mismatch"));
+
+    // GEO.SEL.CMD AC-4: what was selected on is not current any more.
+    let chosen = ok(&mut t, "geo.create_selection", &[("target", s(&moved)), ("indices", nums([1]))]);
+    let chosen = s(&id(&chosen, "id"));
+    ok(&mut t, "geo.set_transform", &[("frame", s("a")), ("translation", at("2", "mm"))]);
+    let entries = journal_headers(&base.join("p")).len();
+    let invert = [("a", chosen.clone()), ("op", s("invert"))];
+    assert!(no(&mut t, "geo.combine_selection", &invert).contains("stale_selection"));
+    assert!(no(&mut t, "geo.grow_selection", &[("selection", chosen), ("rings", CValue::Num(1.0))])
+        .contains("stale_selection"));
+    assert_eq!(journal_headers(&base.join("p")).len(), entries);
+}

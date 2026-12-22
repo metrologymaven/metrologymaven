@@ -622,10 +622,12 @@ pub fn apply_transform(
     let mut inputs = vec![(element_id, src_entry.facts.digest.to_digest())];
     let from_uuid = frame_uuid(from_id);
     let to_uuid = frame_uuid(to_id);
-    let tree_digest = frames.digest();
-    inputs.push((from_uuid, tree_digest));
+    // What the frames contribute is the transform between them. A change of any other frame does
+    // not make another element.
+    let between = value_digest(&transform_hex_value(&xform))?;
+    inputs.push((from_uuid, between));
     if to_uuid != from_uuid {
-        inputs.push((to_uuid, tree_digest));
+        inputs.push((to_uuid, between));
     }
 
     let origin = IdOrigin::Derived(Derivation {

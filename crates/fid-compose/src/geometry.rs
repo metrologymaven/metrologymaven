@@ -47,3 +47,46 @@ fn in_world(item: &Item) -> Result<Mesh, BusError> {
     let triangles: Vec<[u64; 3]> = mesh.triangles().map(turned).collect();
     Mesh::from_points(FrameRef::from_bytes([0; 16]), &points, &triangles).map_err(bad)
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// The unit cube of 1 mm in the file, with `frames` instead of its own.
+    fn cube(file: &[u8], frames: Option<Vec<tmf::Transform>>) -> Mesh {
+        let mut budget = Budget::new(Principal::Script, &Default::default()).unwrap();
+        let mut item = tmf::read(file, None, false, &mut budget).unwrap().items.remove(0);
+        item.frames = frames.unwrap_or(item.frames);
+        in_world(&item).unwrap()
+    }
+
+    fn volume(mesh: &Mesh) -> f64 {
+        let p = |i| mesh.vertex(i).unwrap();
+        let six = |[a, b, c]: [u64; 3]| {
+            let (a, b, c) = (p(a), p(b), p(c));
+            a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+        };
+        mesh.triangles().map(six).sum::<f64>() / 6.0
+    }
+
+    /// By hand: the component is moved by 10 mm in x, then the item turns x to y and y to -x and
+    /// moves by 15 mm in y.
+    #[test]
+    fn a_component_is_placed_from_the_inside_out() {
+        let file = include_bytes!("../../../fixtures/io/mesh/tmf/component.3mf");
+        let b = cube(file, None).aabb().unwrap();
+        for (got, want) in b.min().iter().chain(&b.max()).zip([-0.001, 0.025, 0.0, 0.0, 0.026, 0.001]) {
+            assert!((got - want).abs() < 1e-12, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn a_mirrored_part_keeps_its_outside() {
+        let file = include_bytes!("../../../fixtures/io/mesh/tmf/cube_mm.3mf");
+        let mirror = [-1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        for frames in [vec![tmf::IDENTITY], vec![mirror], vec![mirror, mirror], vec![tmf::IDENTITY, mirror]] {
+            assert!((volume(&cube(file, Some(frames))) - 1e-9).abs() < 1e-18);
+        }
+    }
+}

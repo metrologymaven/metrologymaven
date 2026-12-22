@@ -405,6 +405,10 @@ pub fn resolve_selection(
             let mut scene = Vec::with_capacity(occluders.len());
             for id in occluders {
                 let element = lookup_geometry(tx.tree, *id)?;
+                // One depth pass has one camera, which is in the frame of the target.
+                if element.frame() != target_elem.frame() {
+                    return Err(GeoCmdError::FrameMismatch { expected: target_elem.frame(), found: element.frame() });
+                }
                 if *id != params.target {
                     inputs.push((*id, elem_digest(element).to_digest()));
                 }
