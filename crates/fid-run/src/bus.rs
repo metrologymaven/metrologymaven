@@ -82,7 +82,7 @@ const RUN_DEF: &str = r#"{
   "steps_missing":{"type":["string","null"],"description":"Why the outcome does not list the steps of the run; null if it does. Such a run cannot be compared with another."},
   "steps_run":{"type":"integer","minimum":0},
   "unrecorded_files":{"type":"array","maxItems":1000,"description":"Files that a step read although the program names them nowhere, such as those a list of files names, with what they held.","items":{"type":"object","additionalProperties":false,"required":["digest","handle","step"],"properties":{"digest":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},"handle":{"type":"string","minLength":1,"maxLength":4096},"step":{"type":"string"}}}},
-  "warnings":{"type":"array","description":"What a person has to know of a run that ended all the same: that it cannot be compared, or read files that the program does not name.","items":{"type":"object","additionalProperties":false,"required":["code","message"],"properties":{"code":{"enum":["steps_missing","unrecorded_files"]},"message":{"type":"string"}}}}}},
+  "warnings":{WARN}}},
  "side_effect":"W2","mcp_projection":"exposed","determinism":"N","idempotency":"none","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":["RunStageOpened","RunStarted"],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
@@ -118,6 +118,7 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
 fn own_defs() -> Result<Vec<CommandDef>, DefError> {
     [RUN_DEF, FINALISE_DEF]
         .into_iter()
+        .map(|t| t.replace("{WARN}", crate::play::state::WARNINGS))
         .map(|t| CommandDef::from_value(parse(t.as_bytes()).unwrap_or(CValue::Null)))
         .collect()
 }
@@ -245,7 +246,7 @@ impl InputSource for Files<'_> {
 
 /// The elements that keep their values in the run's stage: what the program version shares and what
 /// the caller gives it.
-pub(crate) fn kept_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
+fn kept_by(state: &ProgramState, record: &RunRecord) -> Result<BTreeSet<String>, BusError> {
     let (id, digest) = (record.program_id(), record.program_digest());
     let draft = state.draft(&id).filter(|p| p.digest().ok() == Some(digest)).map(|p| p.meta.clone());
     let stored = || Some(fid_program::Program::parse(bytes_of(state, id, &digest)?).ok()?.meta);
@@ -374,10 +375,15 @@ pub fn plan(
     known: &Known,
 ) -> Result<RunPlan, BusError> {
     let digest = request.version(state).ok_or_else(|| {
-        let what = format!(
-            "program_not_found: {} has no released version; a draft can be tried out with trial",
-            request.program
-        );
+        let program = request.program;
+        let versions = state.life().versions(&ArtifactId::Program(program));
+        let registered = versions.iter().any(|v| v.state == LifeState::Registered);
+        let how = match (registered, state.draft(&program).is_some()) {
+            (true, _) => "it is registered: release it, or give its program_digest with trial",
+            (false, true) => "it is a draft: a person can try it out with trial",
+            (false, false) => "the project has no draft of it either",
+        };
+        let what = format!("program_not_found: {program} has no released version; {how}");
         BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new(&what))
     })?;
     let draft = state.draft(&request.program).filter(|p| p.digest().ok() == Some(digest));
@@ -481,7 +487,7 @@ pub fn plan(
         if !recorded.is_empty() {
             let what = recorded.join(", ");
             let text = format!(
-                "recorded_input: name this run's file for {what}, with inputs, such as {{\"input_1\": \"root:<folder>/<file>\"}}, or set use_recorded_inputs"
+                "recorded_input: name this run's files with inputs, such as {{\"input_1\": \"root:<folder>/<file>\"}}, or set use_recorded_inputs. Missing: {what}"
             );
             return Err(schema(&text));
         }

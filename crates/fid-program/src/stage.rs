@@ -295,6 +295,14 @@ fn by_index(v: &CValue) -> bool {
     }
 }
 
+/// Whether no program may run the command `id`, given without its major version.
+pub fn is_never(id: &str) -> bool {
+    NEVER.contains(&id)
+}
+
+/// Commands that change only what a window shows. A person clicks them while recording; they are no step.
+pub const VIEW_ONLY: [&str; 3] = ["view.set_clip", "view.set_transparency", "view.set_visibility"];
+
 /// Why `command` with these arguments does not keep to the active stage; `None` when it does, or
 /// when an expression decides it. Of a command that nobody has looked at it knows nothing
 /// ([`is_known`]).

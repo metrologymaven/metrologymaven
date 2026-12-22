@@ -71,6 +71,9 @@ pub struct EndAction {
 pub struct Summary {
     commands: BTreeMap<Uuid7, String>,
     pub actions: Vec<EndAction>,
+    /// What the operator has to know of a run that ended all the same, such as that it cannot be compared:
+    /// the `warnings` of its answer. Shown beside the actions, also when every one of them succeeded.
+    pub remarks: Vec<String>,
 }
 
 impl Summary {
@@ -94,7 +97,7 @@ impl Summary {
         let mut commands = BTreeMap::new();
         walk(&program.main, &mut commands);
         program.subroutines.iter().for_each(|s| walk(&s.body, &mut commands));
-        Summary { commands, actions: Vec::new() }
+        Summary { commands, actions: Vec::new(), remarks: Vec::new() }
     }
 
     /// Takes in one event of the run.

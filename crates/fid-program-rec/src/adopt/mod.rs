@@ -228,7 +228,7 @@ impl fmt::Display for AdoptError {
             AdoptError::PolicyRefused { reason } => write!(f, "policy_refused: {reason}"),
             AdoptError::ProgramNotFound { program } => {
                 let how =
-                    "steps are adopted in the open draft of a program; one that is registered is unregistered first";
+                    "steps are adopted in the open draft of a program: unregister one that is registered, open a draft of one that is released";
                 write!(f, "program_not_found: {program} has no open draft; {how}")
             }
             AdoptError::StaleReview { current } => write!(f, "stale_review: the program is now {current}"),

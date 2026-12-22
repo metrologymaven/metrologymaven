@@ -171,6 +171,13 @@ fn notices(result: &CValue, s: &mut String) {
             }
         }
     }
+    // How something stands that a read shows, such as an old run, with the reason if it did not go well.
+    if let (Some(state), Some(why)) = (text(o.get("state")), text(o.get("why"))) {
+        s.push_str(&format!("state: {state}\nreason: {why}\n"));
+        if let Some(advice) = text(o.get("advice")) {
+            s.push_str(&format!("advice: {advice}\n"));
+        }
+    }
     let Some(CValue::Arr(warnings)) = o.get("warnings") else { return };
     for w in warnings.iter().take(MAX_WARNINGS) {
         let said = match w {

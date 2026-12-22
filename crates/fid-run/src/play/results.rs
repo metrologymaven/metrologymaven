@@ -8,6 +8,7 @@
 //! command decides nothing, and says of nothing that it conforms.
 
 use crate::bus::{invariant, schema, text, RunProject};
+use crate::play::state::{remarks, standing, warnings_of, Standing, WARNINGS};
 use crate::record::{run_stage, RunRecord};
 use fid_bus::error::{BusError, Detail, NotFoundReason};
 use fid_bus::handler::{Event, Handler, HandlerCtx, HandlerError, StateView, ValidParams};
@@ -18,7 +19,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Most rows of each list; `results_total` and `elements_total` count all.
-const MAX_ROWS: usize = 1000;
+const MAX_ROWS: usize = 500;
+/// The most bytes of values in one answer, which has to fit the 1 MiB of an envelope.
+const MAX_VALUES_BYTES: usize = 256 * 1024;
 /// The longest value of an element that is shown, in canonical bytes. A cloud has millions of points.
 const MAX_VALUE_BYTES: usize = 4096;
 
@@ -39,15 +42,37 @@ pub struct Measured {
     pub source_software: Option<String>,
 }
 
+/// Where the value of an element comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// A step of the run made it.
+    Run,
+    /// The caller named it for this run.
+    Caller,
+    /// The program shares it, such as a nominal. It says nothing of this part.
+    Program,
+}
+
+impl Origin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Origin::Run => "run",
+            Origin::Caller => "caller",
+            Origin::Program => "program",
+        }
+    }
+}
+
 /// An element with a value in the stage of the run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Made {
     pub element: String,
     pub name: String,
     pub kind: String,
-    /// It has the same value outside the run: the program shares it, such as a nominal. It says nothing of
-    /// this part.
-    pub shared: bool,
+    pub origin: Origin,
+    /// Something outside the run has just this value, or the feature is fitted to such a value. For an element of the run it means that the value was
+    /// written into the program, such as recorded coordinates, or follows from what the program shares.
+    pub same_outside: bool,
     /// Whether the value holds with what the project has at the end of the run.
     pub current: bool,
     pub value: Option<CValue>,
@@ -62,21 +87,45 @@ pub struct RunResults {
 
 const DEF: &str = r#"{
  "id":"program.show_results","major":1,"title":"Show run results",
- "description":"Shows what a program run measured: the characteristics with their values and limits, and the elements it made, such as fitted features. The values of a run are in a stage of its own and do not appear in the working state of the project. Nothing is decided here: an outcome is the one that was stored with an imported result.",
+ "description":"Shows what a program run measured: the characteristics with their values and limits, and the elements it made, such as fitted features. The values of a run are in a stage of its own and do not appear in the working state of the project. Clouds, meshes, alignments, comparisons and reports have no stage and are not listed here. Nothing is decided here: an outcome is the one that was stored with an imported result.",
  "params_schema":{"type":"object","additionalProperties":false,"required":["run"],"properties":{"run":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$","description":"The run: run_id in the answer of program.run@1 or program.list_runs@1."}}},
- "result_schema":{"type":"object","additionalProperties":false,"required":["elements","elements_total","results","results_total","run_id","serial","stage","state","trial"],"properties":{
-  "elements":{"type":"array","maxItems":1000,"items":{"type":"object","additionalProperties":false,"required":["current","element","name","shared","type","value"],"properties":{"current":{"type":"boolean"},"shared":{"type":"boolean","description":"It has the same value outside the run, such as a nominal that the program shares, and says nothing of this part."},"element":{"type":"string"},"name":{"x-untrusted":true},"type":{"type":"string"},"value":{"description":"Null if it is no fitted feature, or too long to show."}}}},
+ "result_schema":{"type":"object","additionalProperties":false,"required":["elements","elements_total","results","results_total","run_id","serial","stage","state","trial","warnings","why"],"properties":{
+  "elements":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["current","element","name","origin","same_outside","type","value"],"properties":{"current":{"type":"boolean"},"origin":{"enum":["run","caller","program"],"description":"run: a step of the run made it. caller: it was named for this run. program: the program shares it, such as a nominal, and it says nothing of this part."},"same_outside":{"type":"boolean","description":"Something outside the run has just this value, or the feature is fitted to such a value. If the origin is run, the value was written into the program, such as coordinates typed in while recording, or follows from what the program shares: then it was not measured on this part. False proves nothing: program.check@1 names the steps with values that were typed in."},"element":{"type":"string"},"name":{"x-untrusted":true},"type":{"type":"string"},"value":{"description":"Null if it is no fitted feature, has no value, or is too long to show."}}}},
   "elements_total":{"type":"integer","minimum":0},
-  "results":{"type":"array","maxItems":1000,"items":{"type":"object","additionalProperties":false,"required":["characteristic","lower_limit","name","part","reported_outcome","source_software","unit","upper_limit","value"],"properties":{"characteristic":{"x-untrusted":true},"lower_limit":{"type":["string","null"]},"name":{"x-untrusted":true},"part":{"x-untrusted":true},"reported_outcome":{"type":["string","null"],"description":"The outcome stored with the result when it was imported: what its source reported, or that it cannot be said, as NOT_DECIDABLE. It is no decision of this program."},"source_software":{"x-untrusted":true},"unit":{"type":["string","null"]},"upper_limit":{"type":["string","null"]},"value":{"type":"string"}}}},
+  "results":{"type":"array","maxItems":500,"items":{"type":"object","additionalProperties":false,"required":["characteristic","lower_limit","name","part","reported_outcome","source_software","unit","upper_limit","value"],"properties":{"characteristic":{"x-untrusted":true},"lower_limit":{"type":["string","null"]},"name":{"x-untrusted":true},"part":{"x-untrusted":true},"reported_outcome":{"type":["string","null"],"description":"The outcome stored with the result when it was imported: what its source reported, or that it cannot be said, as NOT_DECIDABLE. It is no decision of this program."},"source_software":{"x-untrusted":true},"unit":{"type":["string","null"]},"upper_limit":{"type":["string","null"]},"value":{"type":"string"}}}},
   "results_total":{"type":"integer","minimum":0},
   "run_id":{"type":"string"},"serial":{"type":["string","null"]},"stage":{"type":"string"},
-  "state":{"enum":["pending","succeeded","failed","cancelled"],"description":"How the run ended. What a run measured that did not succeed may be only a part of it."},"trial":{"type":"boolean"}}},
+  "warnings":{WARN},"why":{"type":["string","null"],"description":"Why the run did not succeed, in words."},
+  "state":{"enum":["running","succeeded","failed","cancelled"],"description":"How the run ended. What a run measured that did not succeed may be only a part of it."},"trial":{"type":"boolean"}}},
  "side_effect":"R0","mcp_projection":"exposed","determinism":"D0","idempotency":"natural","fs_effect":"none","undo":"not_undoable",
  "preconditions":[],"effects":[],"algorithms":[],"exposure":["cli","mcp","gui"],
  "lifecycle":{"state":"active","since":"2026-12-22"},"human_only":false,"network":"none","web":"available","cli_bare":false}"#;
 
+/// The schema of the warnings here: those of a run, and what this answer leaves out.
+fn warned() -> String {
+    WARNINGS.replace(
+        r#""steps_missing","unrecorded_files""#,
+        r#""cut","nothing_listed","steps_missing","unrecorded_files""#,
+    )
+}
+
+/// What this answer does not show.
+fn left_out(found: &RunResults) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for (what, n) in [("results", found.results.len()), ("elements", found.elements.len())] {
+        if n > MAX_ROWS {
+            out.push(("cut", format!("only the first {MAX_ROWS} of {n} {what} are listed")));
+        }
+    }
+    if found.results.is_empty() && found.elements.is_empty() {
+        let what = "the run left no result and no element with a value; clouds, meshes, alignments, comparisons and reports are not listed here";
+        out.push(("nothing_listed", what.to_owned()));
+    }
+    out
+}
+
 pub(crate) fn command_def() -> Result<CommandDef, DefError> {
-    CommandDef::from_value(parse(DEF.as_bytes()).unwrap_or(CValue::Null))
+    CommandDef::from_value(parse(DEF.replace("{WARN}", &warned()).as_bytes()).unwrap_or(CValue::Null))
 }
 
 fn s(v: &str) -> CValue {
@@ -91,7 +140,8 @@ fn untrusted(t: Option<&str>) -> CValue {
     t.map_or(CValue::Null, |t| obj([("text", s(t)), ("untrusted", CValue::Bool(true))]))
 }
 
-fn answer(run: &RunRecord, stage: String, found: &RunResults) -> CValue {
+fn answer(run: &RunRecord, writable: bool, stage: String, found: &RunResults) -> CValue {
+    let Standing { state, why } = standing(run, writable);
     let opt = |t: &Option<String>| t.as_deref().map_or(CValue::Null, s);
     let result = |r: &Measured| {
         obj([
@@ -106,17 +156,26 @@ fn answer(run: &RunRecord, stage: String, found: &RunResults) -> CValue {
             ("value", s(&r.value)),
         ])
     };
+    let mut room = MAX_VALUES_BYTES;
     let element = |e: &Made| {
-        let short = |v: &&CValue| to_canonical_bytes(v).is_ok_and(|b| b.len() <= MAX_VALUE_BYTES);
+        let mut short = |v: &&CValue| {
+            let size = to_canonical_bytes(v).map_or(usize::MAX, |b| b.len());
+            let left = room.checked_sub(size).filter(|_| size <= MAX_VALUE_BYTES);
+            room = left.unwrap_or(room);
+            left.is_some()
+        };
         obj([
             ("current", CValue::Bool(e.current)),
             ("element", s(&e.element)),
             ("name", untrusted(Some(&e.name))),
-            ("shared", CValue::Bool(e.shared)),
+            ("origin", s(e.origin.as_str())),
+            ("same_outside", CValue::Bool(e.same_outside)),
             ("type", s(&e.kind)),
-            ("value", e.value.as_ref().filter(short).cloned().unwrap_or(CValue::Null)),
+            ("value", e.value.as_ref().filter(&mut short).cloned().unwrap_or(CValue::Null)),
         ])
     };
+    let mut warnings = warnings_of(remarks(run.steps_missing(), run.unrecorded().len()));
+    warnings.extend(warnings_of(left_out(found)));
     let count = |n: usize| CValue::Num(n as f64);
     obj([
         ("elements", CValue::Arr(found.elements.iter().take(MAX_ROWS).map(element).collect())),
@@ -126,8 +185,10 @@ fn answer(run: &RunRecord, stage: String, found: &RunResults) -> CValue {
         ("run_id", s(&run.run_id().to_string())),
         ("serial", run.serial().map_or(CValue::Null, s)),
         ("stage", s(&stage)),
-        ("state", s(run.outcome().as_str())),
+        ("state", s(state)),
         ("trial", CValue::Bool(run.trial())),
+        ("warnings", CValue::Arr(warnings)),
+        ("why", why.map_or(CValue::Null, |w| CValue::Str(w.text))),
     ])
 }
 
@@ -142,7 +203,7 @@ impl Show {
             .get(&id)
             .ok_or_else(|| BusError::NotFound(NotFoundReason::UnknownEntity, Detail::new("run_not_found")))?;
         let stage = run_stage(self.0.namespace(), id);
-        Ok(answer(run, stage, &self.0.results(run)?))
+        Ok(answer(run, self.0.is_writable(), stage, &self.0.results(run)?))
     }
 }
 
@@ -163,4 +224,48 @@ impl Handler for Show {
 
 pub(crate) fn definition() -> Result<CommandDef, BusError> {
     command_def().map_err(|e| invariant(&e.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    /// However much a run left, the answer fits an envelope and says what it leaves out.
+    #[test]
+    fn a_long_answer_is_cut_and_says_so() {
+        let id = "0190d000-0000-7000-8000-000000000001";
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let record = format!(
+            r#"{{"binding":{{}},"branch":"run/{id}","inputs":{{}},"lifecycle_state":"released","outcome":"pending","override_deprecated":false,"principal":{{"id":"p","kind":"script"}},"program_digest":"{digest}","program_id":"{id}","program_version":1,"run_id":"{id}","trial":false,"variant":null}}"#
+        );
+        let run = RunRecord::from_value(&parse(record.as_bytes()).unwrap()).unwrap();
+        let long = Some(CValue::Str("x".repeat(4000)));
+        let made = |n: usize| Made {
+            element: id.into(),
+            name: format!("e{n}"),
+            kind: "feature.plane".into(),
+            origin: Origin::Run,
+            same_outside: false,
+            current: true,
+            value: long.clone(),
+        };
+        let row = |n: usize| Measured { characteristic: format!("C{n}"), value: "1.0".into(), ..Measured::default() };
+        let found = RunResults { results: (0..501).map(row).collect(), elements: (0..700).map(made).collect() };
+        let show = |found: &RunResults| {
+            let v = answer(&run, true, "stage".into(), found);
+            let text = String::from_utf8(to_canonical_bytes(&v).unwrap()).unwrap();
+            let CValue::Obj(o) = v else { panic!() };
+            (o, text)
+        };
+        let (o, text) = show(&found);
+        assert!(text.len() < 700_000, "{}", text.len());
+        assert!(
+            text.contains("only the first 500 of 501 results") && text.contains("only the first 500 of 700 elements")
+        );
+        assert_eq!((&o["state"], &o["elements_total"]), (&s("failed"), &CValue::Num(700.0)));
+        assert!(matches!(&o["why"], CValue::Str(w) if w.starts_with("The program that ran it ended")));
+        let (_, text) = show(&RunResults::default());
+        assert!(text.contains("nothing_listed"), "{text}");
+    }
 }

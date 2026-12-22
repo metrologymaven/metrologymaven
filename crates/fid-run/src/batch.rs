@@ -18,6 +18,7 @@
 
 use crate::bus::{invariant, plan, schema, text, Known, Request, RunProject};
 use crate::exec::cmd::INPUT_CHANGED;
+use crate::play::state::{standing, Standing};
 use crate::record::{Outcome, RunRecord};
 use crate::table::{bindings_with_catalogue, results_table, take_serials, CellError, ResultRow, Table};
 use fid_bus::error::ValidationReason;
@@ -57,7 +58,7 @@ pub(crate) const RESULT: &str = r#"{"type":"object","additionalProperties":false
   "batch_id":{"type":"string"},
   "results_table":{"type":"object","additionalProperties":false,"required":["header","rows"],"properties":{"header":{"type":"array","items":{"type":"string"}},"rows":{"type":"array","items":{"type":"array","items":{"type":"string"}}}}},
   "runs":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["attempts","error","index","run_id","serial","state"],"properties":{
-   "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"]},"index":{"type":"integer","minimum":0},
+   "attempts":{"type":"array","items":{"type":"string"}},"error":{"type":["string","null"],"description":"Why the row failed or could not start; null for a failed run of an older build, which did not note it."},"index":{"type":"integer","minimum":0},
    "run_id":{"type":["string","null"]},"serial":{"type":["string","null"]},"state":{"enum":["pending","running","succeeded","failed","cancelled","not_run"]}}}},
   "warnings":{"type":"array","description":"Rows that measure one file, or files with the same content: one part may be there under two serials. Rows whose runs read files that the program does not name. And rows whose runs cannot be compared with another.","items":{"type":"object","additionalProperties":false,"required":["code","files","message","rows"],"properties":{"code":{"enum":["same_content","same_file","steps_missing","unrecorded_files"]},"files":{"type":"array","items":{"type":"string"}},"message":{"type":"string"},"rows":{"type":"array","items":{"type":"integer","minimum":1}}}}}}}"#;
 
@@ -319,9 +320,18 @@ impl Batch {
         rows.into_values().filter(|(_, at)| at.len() > 1).map(one).collect()
     }
 
-    /// The result of the batch commands: the entries, and the results table over their runs.
-    pub fn to_value(&self, runs: &Runs) -> CValue {
+    /// The result of the batch commands: the entries, and the results table over their runs. `writable` says
+    /// whether a run without an outcome can still be going ([`crate::play::state`]).
+    pub fn to_value(&self, runs: &Runs, writable: bool) -> CValue {
         let entries = self.entries(runs);
+        // As the run itself is shown, with the reason of one that failed.
+        let shown = |e: &Entry| match e.run_id.and_then(|r| runs.get(&r)) {
+            Some(run) if e.error.is_none() => {
+                let Standing { state, why } = standing(run, writable);
+                (state, why.filter(|_| state == "failed").map(|w| format!("{}: {}", w.code, w.text)))
+            }
+            _ => (e.state.as_str(), e.error.clone()),
+        };
         // At most so many handles: the run's own outcome has them all.
         const SHOWN: usize = 20;
         let uncompared = entries.iter().filter_map(|e| {
@@ -368,16 +378,21 @@ impl Batch {
             if let Some(cell) = row.get_mut(1) {
                 *cell = index.saturating_add(1).to_string();
             }
+            let state = entries.get(*index).map(|e| shown(e).0);
+            if let (Some(cell), Some(state)) = (row.get_mut(2), state) {
+                state.clone_into(cell);
+            }
         }
         let texts = |v: &[String]| CValue::Arr(v.iter().map(|c| s(c)).collect());
         let entry = |e: &Entry| {
+            let (state, error) = shown(e);
             obj([
                 ("attempts", CValue::Arr(e.attempts.iter().map(|a| s(&a.to_string())).collect())),
-                ("error", e.error.as_deref().map_or(CValue::Null, s)),
+                ("error", error.as_deref().map_or(CValue::Null, s)),
                 ("index", CValue::Num(e.index as f64)),
                 ("run_id", e.run_id.map_or(CValue::Null, |r| s(&r.to_string()))),
                 ("serial", serial(e.index).map_or(CValue::Null, s)),
-                ("state", s(e.state.as_str())),
+                ("state", s(state)),
             ])
         };
         obj([
@@ -859,9 +874,16 @@ mod tests {
             principal: PrincipalRef { kind: PrincipalKind::Script, id: PrincipalId::new("p").unwrap() },
             attempts: vec![vec![Attempt::Run(run)]],
         };
-        let CValue::Obj(shown) = batch.to_value(&runs) else { panic!("no object") };
+        let CValue::Obj(shown) = batch.to_value(&runs, true) else { panic!("no object") };
         let text = String::from_utf8(fid_canon::to_canonical_bytes(&shown["warnings"]).unwrap()).unwrap();
         assert!(text.contains("steps_missing") && text.contains("row 1: the run cannot be compared"), "{text}");
         assert!(text.contains(why), "{text}");
+        // The screen beside the batch and the look-up of the run say it too.
+        let now = crate::play::live::BatchNow::new(&batch, &batch.entries(&runs), &runs);
+        assert_eq!(now.rows[0].state, State::Succeeded);
+        assert!(now.rows[0].remarks[0].contains(why), "{now:?}");
+        let run = &runs[&run];
+        let told = crate::play::state::warnings(run.steps_missing(), run.unrecorded().len());
+        assert!(matches!(&told, CValue::Arr(w) if w.len() == 1), "{told:?}");
     }
 }

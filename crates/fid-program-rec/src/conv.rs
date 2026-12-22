@@ -29,7 +29,7 @@ use fid_canon::{digest_bytes, CValue};
 use fid_program::interp::links::{fixed_identities, identities, places, Elements, FileLink, Link, MAX_LINKS};
 use fid_program::output::{is_part_file, writes_file};
 use fid_program::refs::{asked_names, given_name, is_file, naming, Name};
-use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS};
+use fid_program::stage::{is_stage_arg, RecordedStage, STAGE_COMMANDS, VIEW_ONLY};
 use fid_program::{Arg, Program, Step, StepKind, Uuid7, FORMAT_VERSION, MAX_STEPS};
 use fid_registry::{CommandDef, CommandRef, FsEffect, Manifest};
 use fid_types::{Digest, SideEffect};
@@ -213,6 +213,7 @@ fn skip_reason(c: &RecordedCommand) -> Option<&'static str> {
         (SideEffect::W1 | SideEffect::W2, "journal") => Some("branch_command"),
         // A run has its own stage. Steps on both sides of a switch are `several_stages`.
         (SideEffect::W1 | SideEffect::W2, _) if STAGE_COMMANDS.contains(&c.command.as_str()) => Some("stage_command"),
+        (SideEffect::W1 | SideEffect::W2, _) if VIEW_ONLY.contains(&c.command.as_str()) => Some("view_command"),
         // What a run itself writes, such as a batch's note.
         (SideEffect::W1 | SideEffect::W2, _) if !fid_program::check::run_may_issue(&c.command) => {
             Some("program_command")

@@ -284,6 +284,23 @@ def render_help(tree: dict, domain: str, verb: str, major: int | None = None) ->
             if p["default"] is not None:
                 meta.append("default=" + canon(p["default"]).decode("utf-8"))
             lines.append(f"    --{p['name'].replace('_', '-')} ({', '.join(meta)})")
+            if p.get("description"):
+                lines.append("        " + p["description"])
+    lines += [
+        "",
+        "For every command:",
+        "    --project <handle>  the project, such as root:work/housing; else the variable FID_PROJECT names it",
+        "    --json              print the whole answer as one line of JSON",
+    ]
+    if sel["dry_run"]:
+        lines.append("    --dry-run           show what the command would do, and write nothing")
+    lines += [
+        "    --confirm-human     ask the person at this computer to confirm the command, for what only a person may do",
+        "    --params -          read parameters from standard input as one JSON object",
+        "A file or folder is named by an approved folder and the path in it, such as root:work/parts/a.csv",
+        "(docs/cli/first-project.md). A list is given by its flag once for each item. The value of an object is JSON, "
+        "such as '{\"scan\":\"root:in/a.stl\"}'.",
+    ]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 

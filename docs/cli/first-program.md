@@ -15,7 +15,7 @@ fid export results-aqdef --stages active --target root:work/part1.dfq
 fid program record-stop --shared root:parts/map.json
 ```
 
-`record-stop` gives `program_id` and `draft_digest`. `--shared` lists what every part uses as it is, such as a nominal or a column map. Give it once for each of them. What you do not list belongs to the part.
+`record-stop` gives `program_id` and `draft_digest`. `--shared` lists what every part uses as it is, such as a nominal or a column map. Give it once for each of them. A file that you do not list belongs to the part, and every run names its own. An element that was in the project before you began to record, such as a nominal, has to be listed: without that `record-stop` refuses.
 
 The digest stands for the state of the program that you have seen. Every command that changes the program needs the last one and gives a new one.
 
@@ -47,9 +47,9 @@ fid program run --program <program_id> --serial SN-2 --inputs '{"input_1":"root:
 fid program show-results --run <run_id>
 ```
 
-Anybody can run a released program. The last lines of the answer say how the run ended, and why if it failed.
+Anybody can run a released program, unless one of its steps asks a person: then a person has to start it. The last lines of the answer say how the run ended, and why if it failed.
 
-The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does. `list-runs` lists the runs, the newest first.
+The results of a run are kept apart from those of every other part, in a place of their own, so `project list-elements` does not show them. `show-results` does, for characteristics and for elements with a value, such as fitted features. Look at `origin` and `same_outside`: a value that was typed in while recording is the same in every run and says nothing of the part. `list-runs` lists the runs, the newest first.
 
 ## 5. Many parts
 

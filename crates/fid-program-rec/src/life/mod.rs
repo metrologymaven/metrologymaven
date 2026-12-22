@@ -346,7 +346,7 @@ impl fmt::Display for LifeError {
                 write!(f, "illegal_transition: {artifact} is {}, cannot become {}", from.as_str(), to.as_str())?;
                 match (from, to) {
                     (LifeState::Draft, LifeState::Released) => f.write_str("; register it first"),
-                    (LifeState::Released, LifeState::Registered) => {
+                    (LifeState::Released, LifeState::Registered | LifeState::Draft) => {
                         f.write_str("; open a draft of it to change it, or deprecate it")
                     }
                     _ => Ok(()),
@@ -357,7 +357,7 @@ impl fmt::Display for LifeError {
             LifeError::UnadoptedSteps { steps } => {
                 let what = "nobody has taken responsibility for these steps, which no person wrote";
                 let how = "unregister the program, look at it, adopt the steps and register it again";
-                write!(f, "unadopted_steps: {what}: {}; {how}", steps.join(","))
+                write!(f, "unadopted_steps: {what}; {how}. The steps: {}", steps.join(","))
             }
             LifeError::UnadoptedVersion { version } => write!(f, "unadopted_version: {version}"),
             LifeError::Conflict { detail } => write!(f, "conflict: {detail}"),

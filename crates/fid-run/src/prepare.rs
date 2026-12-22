@@ -199,7 +199,7 @@ impl fmt::Display for RunError {
         match self {
             RunError::NotReleased { state } => {
                 let how =
-                    "a person can try it out with trial, confirmed as a person; anybody can run it once it is released";
+                    "a person can try it out with trial, confirmed as a person; once it is released anybody can run it, but for a program that asks a person";
                 write!(f, "not_released: the program is {}; {how}", state.as_str())
             }
             RunError::Deprecated { version } => write!(f, "deprecated: version {version} is deprecated"),

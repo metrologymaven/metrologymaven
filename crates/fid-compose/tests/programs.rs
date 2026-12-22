@@ -2071,7 +2071,12 @@ fn every_free_text_parameter_is_known() {
     let known: std::collections::BTreeSet<&str> =
         PLAIN.split_whitespace().chain(fid_program::refs::NAMED.iter().map(|n| n.0)).collect();
     let mut unknown = std::collections::BTreeSet::new();
-    for d in manifest.commands.values().filter(|d| fid_program::check::run_may_issue(&d.id)) {
+    for d in manifest
+        .commands
+        .values()
+        .filter(|d| fid_program::check::run_may_issue(&d.id))
+        .filter(|d| !fid_program::stage::is_never(&d.id))
+    {
         if !matches!(d.side_effect, fid_types::SideEffect::W1 | fid_types::SideEffect::W2) {
             continue;
         }
@@ -2960,7 +2965,7 @@ fn an_outdated_member_leaves_its_group_by_name() {
     let group = text(&made, "id");
     let stage = stages(&mut t).pop().unwrap().1;
     go(&mut t, "project.set_active_stage@1", &[("stage", s(&stage))]);
-    make(&mut t, "old");
+    let newer = make(&mut t, "old");
     let edit = |t: &mut Track, key: &str, name: &str| {
         send(t, "align.edit_group@1", obj(&[("group", s(&group)), (key, names(&[name]))]))
     };
@@ -2970,6 +2975,17 @@ fn an_outdated_member_leaves_its_group_by_name() {
     let left = format!("{:?}", done(edit(&mut t, "remove", "old")));
     assert!(!left.contains(&old), "{left}");
     assert!(refused(edit(&mut t, "remove", "old")).1.contains("no member"));
+    // Undone, the member is there again, and is found by its name as before.
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    let left = format!("{:?}", done(edit(&mut t, "remove", "old")));
+    assert!(!left.contains(&old), "{left}");
+    done(send(&mut t, "journal.undo@1", obj(&[])));
+    // With a second one of that name, which has a value here, only an ID says which is meant.
+    let both = format!("{:?}", done(edit(&mut t, "add", &newer)));
+    assert!(both.contains(&old) && both.contains(&newer), "{both}");
+    assert!(refused(edit(&mut t, "remove", "old")).1.contains("ambiguous_name"));
+    let left = format!("{:?}", done(edit(&mut t, "remove", &old)));
+    assert!(!left.contains(&old) && left.contains(&newer), "{left}");
 }
 
 /// A file that the run wrote is held until the run reads it: another one in its place stops the run.
@@ -3267,15 +3283,49 @@ fn the_results_of_a_run_can_be_read_after_it() {
     assert_eq!((text(&shown, "state"), field(&shown, "trial")), ("succeeded".into(), Some(CValue::Bool(true))));
     let elements = list(&shown, "elements");
     let of = |name: &str| elements.iter().find(|e| text_at(e, &["name", "text"]).as_deref() == Some(name)).unwrap();
-    assert_eq!(
-        (field(of("nominal"), "shared"), field(of("top"), "shared")),
-        (Some(CValue::Bool(true)), Some(CValue::Bool(false)))
-    );
-    // The plane has its value; a set of points is named, and not shown as if it had none.
+    let origin = |name: &str| (text(of(name), "origin"), field(of(name), "same_outside") == Some(CValue::Bool(true)));
+    assert_eq!(origin("nominal"), ("program".into(), true));
+    // The coordinates are written into the program: whatever comes from them was not measured on this part.
+    for name in ["top", "face", "nominal face"] {
+        assert_eq!(origin(name), ("run".into(), true), "{name}");
+    }
+    // A plane has its value; a set of points is named, and not shown as if it had none.
     assert!(matches!(field(of("face"), "value"), Some(CValue::Obj(_))), "{elements:?}");
     assert_eq!((field(of("top"), "value"), elements.len()), (Some(CValue::Null), 4));
     let none = send(&mut t, "program.show_results@1", obj(&[("run", s(WRITTEN))]));
     assert!(refused(none).1.contains("run_not_found"));
+}
+
+/// A batch whose process ended in its first row: every command says the same of that row, with the reason.
+#[test]
+fn a_row_that_was_cut_off_is_shown_alike_everywhere() {
+    let base = temp_dir("programs-cut-row");
+    new_project(&base);
+    let id = three_parts(&base, "part2.csv");
+    let desk = CutOff { from: base.join("p"), to: base.join("cut/p") };
+    let mut h = host(plain_host(), PortKind::Cli, both_roots(&base)).with_run_desk(Box::new(desk));
+    h.open_project(ProjectRef::Handle("root:work/p".to_string()), OpenMode::Write).unwrap();
+    let mut t = tracker(h.into_transport());
+    done(run_batch(&mut t, &id, false));
+    drop(t);
+    for (mode, expected) in [(OpenMode::Write, "failed"), (OpenMode::Read, "running")] {
+        let mut h = host(plain_host(), PortKind::Cli, both_roots(&base));
+        h.open_project(ProjectRef::Handle("root:work/cut/p".to_string()), mode).unwrap();
+        let mut t = tracker(h.into_transport());
+        let batch = done(send(&mut t, "program.show_batch@1", obj(&[])));
+        let at = states(&batch).iter().position(|s| s == expected).unwrap_or_else(|| panic!("{batch:?}"));
+        let run = batch_rows(&batch)[at].1.clone().unwrap();
+        let state = done(send(&mut t, "program.get_run_state@1", obj(&[("run", s(&run))])));
+        let shown = done(send(&mut t, "program.show_results@1", obj(&[("run", s(&run))])));
+        assert_eq!((text(&state, "state").as_str(), text(&shown, "state").as_str()), (expected, expected));
+        let Some(CValue::Arr(rows)) = field(&batch, "runs") else { panic!() };
+        let why = text(&state, "why");
+        assert_eq!(text(&shown, "why"), why);
+        let error = text_at(&rows[at], &["error"]);
+        assert_eq!(error, (mode == OpenMode::Write).then(|| format!("interrupted: {why}")));
+        let Some(CValue::Arr(table)) = field(&batch, "results_table").and_then(|t| field(&t, "rows")) else { panic!() };
+        assert!(format!("{:?}", table[at]).contains(expected), "{table:?}");
+    }
 }
 
 /// A desk that keeps the summary of a cycle, as the kiosk does.

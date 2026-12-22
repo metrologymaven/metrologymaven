@@ -23,7 +23,7 @@
 //! Nothing here says how long a step usually takes: the journal keeps no times that a run could read.
 
 use super::said::Said;
-use super::state::INTERRUPTED;
+use super::state::{remarks, standing, INTERRUPTED};
 use crate::batch::{Batch, Entry, Runs, State};
 use crate::record::RunRecord;
 use fid_canon::CValue;
@@ -68,8 +68,16 @@ pub struct RowNow {
     pub serial: Option<String>,
     pub state: State,
     pub run_id: Option<Uuid7>,
-    /// Why it failed.
+    /// Why it failed or was cancelled.
     pub why: Option<Said>,
+    /// What a person has to know of it all the same, also if it succeeded: that the run cannot be compared,
+    /// or read files that the program does not name.
+    pub remarks: Vec<String>,
+}
+
+/// The sentences of [`remarks`].
+fn told(steps_missing: Option<&str>, unrecorded_files: usize) -> Vec<String> {
+    remarks(steps_missing, unrecorded_files).into_iter().map(|(_, text)| text).collect()
 }
 
 impl BatchNow {
@@ -77,11 +85,11 @@ impl BatchNow {
     /// off with its process has failed; it stays so until it is run again.
     pub fn new(batch: &Batch, entries: &[Entry], runs: &Runs) -> BatchNow {
         let row = |e: &Entry| {
-            let failure = e.run_id.and_then(|r| runs.get(&r)).and_then(RunRecord::failure);
-            let (state, why) = match (e.state, &e.error, failure) {
+            let run = e.run_id.and_then(|r| runs.get(&r));
+            let (state, why) = match (e.state, &e.error, run) {
                 (State::Running, ..) => (State::Failed, Some(super::said::said(INTERRUPTED, &CValue::Null))),
                 (state, Some(error), _) => (state, Some(noted(error))),
-                (state, None, Some(f)) => (state, Some(f.said())),
+                (state, None, Some(run)) => (state, standing(run, true).why),
                 (state, None, None) => (state, None),
             };
             RowNow {
@@ -90,6 +98,7 @@ impl BatchNow {
                 state,
                 run_id: e.run_id,
                 why,
+                remarks: run.map(|r| told(r.steps_missing(), r.unrecorded().len())).unwrap_or_default(),
             }
         };
         BatchNow { batch_id: batch.id, current: None, broken: None, rows: entries.iter().map(row).collect() }
@@ -105,6 +114,14 @@ impl BatchNow {
         self.current = (state == State::Running).then_some(row);
         if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
             (r.state, r.run_id, r.why) = (state, run_id, why);
+            r.remarks.clear();
+        }
+    }
+
+    /// Adds what a person has to know of the run of row `row` besides its state.
+    pub fn remark(&mut self, row: usize, out: &crate::RunOutcome) {
+        if let Some(r) = self.rows.iter_mut().find(|r| r.row == row) {
+            r.remarks = told(out.steps_missing.as_deref(), out.unrecorded_files.len());
         }
     }
 

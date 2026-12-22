@@ -113,7 +113,7 @@ fn drafts() -> [Draft; 4] {
             description: "Makes a draft program from a range of a branch's journal: one step per recorded command that changed the project, with the arguments as entered.",
             params: r#""branch":{"type":"string","minLength":1,"maxLength":255,"description":"The branch to read; default: the working branch."},"from":DIGEST,"title":{"type":"string","minLength":1,"maxLength":256},"to":DIGEST,SHARED"#,
             required: r#""from","to""#,
-            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command"]}}}}"#,
+            result: r#"COUNTS,"skipped":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["entry","reason"],"properties":{"entry":DIGEST,"reason":{"enum":["class","program_command","branch_command","stage_command","view_command"]}}}}"#,
             fs_effect: "none",
             web_note: "",
             writes: true,
