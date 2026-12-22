@@ -28,7 +28,7 @@ pub(super) struct RunPart {
 
 impl RunPart {
     pub(super) fn read(run: OwnRun, tree: &Tree, view: &dyn StateView) -> Result<RunPart, BusError> {
-        let mut features = crate::run_results::elements(tree, view, &run.stage, &run.record)?;
+        let features = crate::run_results::elements(tree, view, &run.stage, &run.record)?;
         // Clouds are in no stage: what a scan command made before the run is another part's or shared.
         let earlier = view.project_events().get(..run.before).unwrap_or_default();
         let earlier = earlier.iter().flat_map(|(_, event)| crate::scan::outputs(event.body()));
@@ -43,11 +43,7 @@ impl RunPart {
                 remarks.extend(made.map(|id| (id, calculated(&remark))));
             }
         }
-        // A set of points has no numbers to show, but one that failed is missing in what follows from it.
-        features.retain(|e| ["feature.", "relation."].iter().any(|kind| e.kind.starts_with(kind)) || !e.current);
-        let shared = |e: &Made| matches!(e.origin, Origin::Program);
-        features.sort_by_cached_key(|e| (e.current, shared(e), super::data::natural(&e.name), e.element.clone()));
-        Ok(RunPart { run, features, remarks })
+        Ok(RunPart { run, features: listed(features), remarks })
     }
 
     /// Why the points of `scan` were perhaps not measured on this part.
@@ -106,6 +102,15 @@ impl RunPart {
         .map(|(what, is)| (what.to_owned(), is))
         .into()
     }
+}
+
+/// The elements that a report lists, in its order.
+fn listed(mut all: Vec<Made>) -> Vec<Made> {
+    // A set of points has no numbers to show, but one that failed is missing in what follows from it.
+    all.retain(|e| ["feature.", "relation."].iter().any(|kind| e.kind.starts_with(kind)) || !e.current);
+    let shared = |e: &Made| matches!(e.origin, Origin::Program);
+    all.sort_by_cached_key(|e| (e.current, shared(e), super::data::natural(&e.name), e.element.clone()));
+    all
 }
 
 /// Of a scan that is older than the run.
@@ -206,4 +211,48 @@ fn numbers(value: &CValue) -> Result<(String, String), BusError> {
         Slot { c, length, width, .. } | Rectangle { c, length, width, .. } => (sides(length, width)?, at("Centre", c)?),
         _ => return Err(bad("a feature of a kind that a report does not know")),
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// An element without a valid value comes before all others, has no number, not even an old one, and the
+    /// first lines count it. No command of this version leaves one, so no run can show it.
+    #[test]
+    fn a_failed_element_comes_first_and_has_no_number() {
+        let id = "0190d000-0000-7000-8000-000000000001";
+        let digest = format!("sha256:{}", "a".repeat(64));
+        let record = format!(
+            r#"{{"binding":{{}},"branch":"run/{id}","inputs":{{}},"lifecycle_state":"released","outcome":"pending","override_deprecated":false,"principal":{{"id":"p","kind":"script"}},"program_digest":"{digest}","program_id":"{id}","program_version":1,"run_id":"{id}","trial":false,"variant":null}}"#
+        );
+        let sphere = fid_canon::parse(br#"{"feature":{"c":[0,0,0],"kind":"sphere","r":0.005}}"#).unwrap();
+        let made = |name: &str, kind: &str, current: bool| Made {
+            element: name.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            origin: Origin::Run,
+            same_outside: false,
+            number_given: false,
+            current,
+            value: Some(sphere.clone()),
+        };
+        let all = vec![
+            made("a", "feature.sphere", true),
+            made("points", "element.point_set", true),
+            made("z", "feature.sphere", false),
+            made("lost points", "element.point_set", false),
+        ];
+        let record = fid_run::RunRecord::from_value(&fid_canon::parse(record.as_bytes()).unwrap()).unwrap();
+        let run = OwnRun { stage: Uuid::from_u128(1), record, before: 0 };
+        let part = RunPart { run, features: listed(all), remarks: BTreeMap::new() };
+        let rows: Vec<_> = part.features.iter().map(|e| row(e).unwrap()).collect();
+        let lost = "No valid value: a step failed, or something it depends on changed.";
+        assert_eq!(rows[0], ["lost points", "point set", "", "", lost]);
+        assert_eq!(rows[1], ["z", "sphere", "", "", lost]);
+        assert_eq!((rows[2][0].as_str(), rows[2][2].as_str(), rows[2][4].as_str()), ("a", "Diameter 10.0000 mm", ""));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(part.first(), ["2 elements have no valid value: see \"Features, distances and angles\"."]);
+    }
 }

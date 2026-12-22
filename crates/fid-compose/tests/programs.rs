@@ -4590,3 +4590,52 @@ fn a_report_has_the_serial_in_its_name_and_is_refused_before_the_start() {
     let refusal = refused(attempt(5, &[("root:work", &long)], Some(&"9".repeat(40)))).1;
     assert!(refusal.contains("more than 128 bytes"), "{refusal}");
 }
+
+/// D-125 in a batch: every part gets its report, with its own value, serial and name. The part whose file cannot
+/// be read gets none, and a serial that has a report is refused before anything starts.
+#[test]
+fn a_batch_writes_a_report_for_every_part_that_was_measured() {
+    let base = two_parts("programs-batch-reports");
+    let dir = base.join("p");
+    std::fs::write(base.join("in/bad.csv"), "nonsense\n").unwrap();
+    let mut t = open(&base, true);
+    let report = text(&go(&mut t, "report.create_report@1", &[("title", s("Bracket"))]).1, "report_id");
+    go(&mut t, "report.add_page@1", &[("report", s(&report))]);
+    let export = format!(
+        r#"{{"args":{{"name":{{"literal":"{{serial}}.html"}},"resolved":{{"literal":"{report}"}},"root":{{"literal":"root:work"}}}},"command":"report.export_html","kind":"invoke","major":1,"step_id":"{}"}}"#,
+        written_step(2)
+    );
+    let meta = format!(
+        r#"{{"shared_elements":["root:in/map.json","{report}"],"shared_files":{{"root:in/map.json":"{}"}}}}"#,
+        held(&base, "in/map.json")
+    );
+    let doc = format!(
+        r#""main":[{},{export}],"meta":{meta},"params":[{}],"subroutines":[],"variables":[]"#,
+        importing(1, INPUT_1),
+        file_param("input_1", "part1")
+    );
+    let digest = written(&mut t, &base, &doc);
+    done(life(&mut t, "register", WRITTEN, &digest));
+    done(life(&mut t, "release", WRITTEN, &digest));
+    drop(t);
+
+    let table = "{serial},input_1\nSN-1,root:in/part1.csv\nSN-2,root:in/bad.csv\nSN-3,root:in/part2.csv\n";
+    std::fs::write(base.join("in/batch.csv"), table).unwrap();
+    let mut t = open(&base, false);
+    let ran = done(run_batch(&mut t, WRITTEN, false));
+    assert_eq!(states(&ran), ["succeeded", "failed", "succeeded"], "{ran:?}");
+    let read = |serial: &str| std::fs::read(base.join(format!("{serial}.html")));
+    for (serial, own, other) in [("SN-1", "0.0123", "0.0345"), ("SN-3", "0.0345", "0.0123")] {
+        let shown = words_of(&read(serial).unwrap());
+        assert!(shown.contains(own) && !shown.contains(other), "{serial}: {shown}");
+        assert!(shown.contains(&format!("Serial: {serial}")) && !shown.contains("This is a trial"), "{shown}");
+    }
+    assert!(read("SN-2").is_err(), "a part that could not be measured has no report");
+    let before = entries(&dir).len();
+    let again = "{serial},input_1\nSN-4,root:in/part1.csv\nSN-1,root:in/part2.csv\n";
+    std::fs::write(base.join("in/batch.csv"), again).unwrap();
+    let why = refused(run_batch(&mut t, WRITTEN, false)).1;
+    assert!(why.contains("row 2") && why.contains("output_unusable: root:work/SN-1.html"), "{why}");
+    assert!(read("SN-4").is_err() && entries(&dir).len() == before, "nothing started");
+    assert!(words_of(&read("SN-1").unwrap()).contains("0.0123"), "the first report is untouched");
+}
