@@ -422,7 +422,16 @@ fn ac2_p_small_close_reopen_and_lock_exclusion() {
     let loaded_ids: BTreeSet<Uuid> = reopened.load_containers().unwrap().keys().copied().collect();
     assert_eq!(loaded_ids, expected_ids);
     reopened.verify_chain().unwrap();
-    close_project(reopened).unwrap();
+    // Opening wrote nothing; the header of the session comes with its first entry, and only with that.
+    let entries = || reopened.verify_chain().unwrap().checked.entries;
+    let before = entries();
+    assert_eq!(reopened.head().unwrap(), stored_cp.head);
+    for (label, added) in [("one", 2), ("two", 3)] {
+        reopened.commit_container(ContainerKind::Part, &alice, &obj([("label", text(label))]), &mut src).unwrap();
+        assert_eq!(entries(), before + added, "{label}");
+    }
+    let sealed = close_project(reopened).unwrap().checkpoint.unwrap();
+    assert_ne!(sealed.head, stored_cp.head);
 }
 
 /// AC-3 & AC-6: `save_project_as` writes a complete copy with a new UUIDv7 project ID,

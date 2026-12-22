@@ -152,6 +152,61 @@ fn contents(folder: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     found
 }
 
+/// REQ-002, REQ-003: opening a project for writing and leaving it, by the command and by the host, changes
+/// nothing in it but the lock, and neither does closing one whose newest entry is sealed.
+#[test]
+fn opening_and_closing_leaves_every_file() {
+    let base = temp_dir("life-untouched");
+    let files = || {
+        let mut all = contents(&base.join("p"));
+        assert!(all.remove(&base.join("p/lock")).is_some());
+        all
+    };
+    let mut free = session(&base, PortKind::Cli, "export", None);
+    create(&mut free, "root:work/p", "Housing");
+    let open = || session(&base, PortKind::Cli, "export", Some(("root:work/p", OpenMode::Write)));
+    let mut t = open();
+    assert_eq!(send(&mut t, GROUP, obj(&[("name", s("a"))])).outcome, Outcome::Committed);
+    drop(t);
+
+    let visit = |free: &mut Track| {
+        let opened = send(free, "project.open_project@1", obj(&[("source", s("root:work/p"))]));
+        assert_eq!(opened.outcome, Outcome::Computed, "{opened:?}");
+        assert_eq!(result_of(&opened, "read_only"), CValue::Bool(false));
+        let mut t = open();
+        assert_eq!(send(&mut t, "project.list_elements@1", obj(&[])).outcome, Outcome::Computed);
+    };
+    let before = files();
+    visit(&mut free);
+    assert!(files() == before, "opening changed the project");
+
+    // Closing seals the newest entry once.
+    let close = || {
+        let closed = send(&mut open(), CLOSE, obj(&[]));
+        assert_eq!(result_of(&closed, "checkpointed"), CValue::Bool(true), "{closed:?}");
+    };
+    close();
+    let sealed = files();
+    visit(&mut free);
+    close();
+    assert!(files() == sealed, "closing a sealed project changed it");
+    // The next command writes the header of its session, and closing seals again.
+    let entries = all_headers(&base.join("p")).len();
+    let mut t = open();
+    assert_eq!(send(&mut t, GROUP, obj(&[("name", s("b"))])).outcome, Outcome::Committed);
+    drop(t);
+    assert_eq!(all_headers(&base.join("p")).len(), entries + 2);
+    let unsealed = files();
+    close();
+    assert!(files() != unsealed);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn result_of(e: &Envelope, key: &str) -> CValue {
+    let Some(CValue::Obj(o)) = &e.result else { panic!("{e:?}") };
+    o[key].clone()
+}
+
 /// Commands that run at the same time in one folder all succeed, and none loses a row of the list.
 /// (On Windows a creation can take the unfinished folder of another for a dead one, which then fails
 /// cleanly: `CORE.STO.LAYOUT`, module `copy`.)

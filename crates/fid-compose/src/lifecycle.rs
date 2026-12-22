@@ -279,11 +279,15 @@ impl Lifecycle {
     fn close(&self, caps: &ExecCaps<'_, '_>) -> Result<HandlerOutcome, BusError> {
         let checkpointed = match &self.parts.open {
             Some(Open::Writable { journal, .. }) if !caps.dry_run() => {
-                match journal.checkpoint(Reason::Close) {
-                    Ok(_) => true,
+                let failed = |e: fid_journal::JournalError| {
+                    BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))
+                };
+                match (journal.tail().map_err(failed)?, journal.last_checkpoint().map_err(failed)?) {
                     // Nothing was ever recorded, so there is nothing to seal.
-                    Err(fid_journal::JournalError::EmptyStream(_)) => false,
-                    Err(e) => return Err(BusError::Internal(InternalReason::Storage, Detail::new(&e.to_string()))),
+                    (None, _) => false,
+                    // The newest entry is sealed already, and closing changes nothing.
+                    (Some(t), Some(c)) if c.checkpoint.head == t.hash && c.checkpoint.reason == Reason::Close => true,
+                    _ => journal.checkpoint(Reason::Close).map(|_| true).map_err(failed)?,
                 }
             }
             Some(_) => false,

@@ -949,6 +949,8 @@ pub struct ProjectSession {
     commit_lock: Mutex<()>,
     clock: Arc<dyn Clock>,
     manifests: Manifests,
+    /// The `session_header` of a project that was opened, until the first entry of the session.
+    opening: Mutex<Option<EntryDraft>>,
 }
 
 impl fmt::Debug for ProjectSession {
@@ -1006,6 +1008,26 @@ impl ProjectSession {
             ));
         }
         Ok(())
+    }
+
+    /// Appends an entry, with the header of this session directly before it in the same transaction if it is
+    /// the first one (D-077). A session that appends nothing leaves the project as it was.
+    fn append(&self, mut req: AppendRequest) -> Result<CanonDigest, JournalError> {
+        let jr = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))?;
+        let mut opening = self
+            .opening
+            .lock()
+            .map_err(|_| JournalError::AppendFailed("the session header lock is poisoned".into()))?;
+        if let Some(header) = opening.as_ref() {
+            let mut first = AppendRequest::new(header.clone());
+            first.draft.time = req.draft.time.clone();
+            // The entry follows the header, and the header what the entry was to follow.
+            first.expected_prev = req.expected_prev.take();
+            req.opening = Some(Box::new(first));
+        }
+        let hash = jr.append(req)?;
+        *opening = None;
+        Ok(hash)
     }
 
     /// Runs `fid journal verify-chain` over this session's store (`AC-3`).
@@ -1088,9 +1110,10 @@ impl ProjectSession {
             .lock()
             .map_err(|_| BusError::Internal(InternalReason::InvariantViolated, d("commit lock poisoned")))?;
         let existing = self.load_containers()?;
-        let jr = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))
+        // Given back before the append, which takes the store's append path itself.
+        let tail = Journal::on_store_with_clock(&self.store, RECORD_STREAM, Arc::clone(&self.clock))
+            .and_then(|jr| jr.tail())
             .map_err(journal_error_to_bus)?;
-        let tail = jr.tail().map_err(journal_error_to_bus)?;
         let expected_prev = tail.map(|t| t.hash).unwrap_or(GENESIS_PREV);
 
         let mut indexed: BTreeMap<Uuid, (EntityId, String, CValue)> = BTreeMap::new();
@@ -1136,7 +1159,7 @@ impl ProjectSession {
         };
         let mut req = AppendRequest::new(draft);
         req.expected_prev = Some(expected_prev);
-        let h = jr.append(req).map_err(journal_error_to_bus)?;
+        let h = self.append(req).map_err(journal_error_to_bus)?;
         Ok((c.id(), h))
     }
 
@@ -1232,6 +1255,7 @@ pub fn create_project(
         commit_lock: Mutex::new(()),
         clock,
         manifests,
+        opening: Mutex::new(None),
     };
     Ok((session, made))
 }
@@ -1377,11 +1401,12 @@ pub fn open_project(
     let identity = read_store_identity(&store)?;
     let label = read_project_label(&store);
 
-    if !read_only {
-        let jr =
-            Journal::on_store_with_clock(&store, RECORD_STREAM, Arc::clone(&clock)).map_err(journal_error_to_bus)?;
+    // Written with the first entry: opening alone changes nothing (REQ-002).
+    let opening = if read_only {
+        None
+    } else {
         let sess_id = draw_uuid_v7(source)?.to_string();
-        let s_draft = session_start(
+        Some(session_start(
             RECORD_STREAM,
             MAIN,
             make_time(&*clock, 0),
@@ -1389,9 +1414,8 @@ pub fn open_project(
             AiAssistance::None,
             manifests,
             SessionInfo { session_id: sess_id, app_version: env!("CARGO_PKG_VERSION").to_owned() },
-        );
-        jr.append(AppendRequest::new(s_draft)).map_err(journal_error_to_bus)?;
-    }
+        ))
+    };
 
     let (branches, head) = read_branches_and_head(&store)?;
     recent.record(source_handle, identity.project(), &label, format_utc_rfc3339(clock.now().as_secs()));
@@ -1407,15 +1431,21 @@ pub fn open_project(
         commit_lock: Mutex::new(()),
         clock,
         manifests,
+        opening: Mutex::new(opening),
     };
     Ok((session, res))
 }
 
 /// Runs `project.close_project@1` (`REQ-003`, `REQ-012`, `AC-2`): writes a `close` checkpoint
-/// (skipped on read-only sessions) and drops the store to release the OS lock.
+/// (skipped on read-only sessions, and if the newest entry has one) and drops the store to release the OS
+/// lock.
 pub fn close_project(session: ProjectSession) -> Result<CloseResult, BusError> {
-    let checkpoint = if session.read_only {
-        None
+    let sealed = match session.read_only {
+        true => None,
+        false => session.latest_close_checkpoint()?.filter(|c| session.head().is_ok_and(|head| head == c.head)),
+    };
+    let checkpoint = if session.read_only || sealed.is_some() {
+        sealed
     } else {
         let tail_row: Option<(i64, String)> = session
             .store
@@ -1493,9 +1523,7 @@ pub fn save_project_as_with_hook(
     before_publish: Option<&dyn Fn(&ProjectSession)>,
 ) -> Result<SaveAsResult, BusError> {
     session.require_writable()?;
-    let append = |req: AppendRequest| {
-        Journal::on_store_with_clock(&session.store, RECORD_STREAM, Arc::clone(&session.clock))?.append(req)
-    };
+    let append = |req: AppendRequest| session.append(req);
     let open = SaveSource {
         store: &session.store,
         blobs: session.store.blobs(),
