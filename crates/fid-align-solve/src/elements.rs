@@ -39,7 +39,9 @@ use fid_num::la::{svd, Mat};
 use fid_num::{f, red};
 
 use crate::cond::{diagnose, AlignmentDiagnostics, CondError, Threshold};
-use crate::constr::{validate, verify_locks, ConstrError, Dof, DofLocks, FrameContext, LockFrameRef, WeightSpec};
+use crate::constr::{
+    validate, verify_locks, ConstrError, Dof, DofLocks, FrameContext, Jacobian, LockFrameRef, WeightSpec,
+};
 use crate::dof::{
     accumulate, DofAccount, DofError, DofWarning, FeatureType as DofType, NominalFeature as DofFeature, Twist,
     UnconstrainedPolicy,
@@ -49,8 +51,9 @@ use crate::feat_dev::{
 };
 use crate::feat_solve::{position, triangle, FeatError};
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
+use crate::newton;
 use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ReportError, ResidualReport};
-use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Verdict, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 type M3 = [V3; 3];
@@ -412,6 +415,21 @@ fn evaluate(pairs: &[Pair<'_>], pose: &Rigid) -> Result<State, ElemError> {
     Ok(State { r, rows, objective })
 }
 
+/// The step of Newton from `pose` in the free directions ([`crate::newton`]), each of which moves the features by
+/// about as much as the others.
+fn whole_step(level: &[Pair<'_>], pose: &Rigid, free: &Free, reach: f64) -> Option<Vec<f64>> {
+    let q = free.twists.len();
+    let rows_at = |y: &[f64]| {
+        let there = evaluate(level, &compose(&exp(&free.combine(y).ok()?).ok()?, pose).ok()?).ok()?;
+        let along = |row: &[f64; 6]| free.twists.iter().map(|t| red::dot(row, t).ok()).collect::<Option<Vec<_>>>();
+        let rows = there.rows.iter().map(along).collect::<Option<Vec<_>>>()?;
+        Some((Jacobian::from_rows(q, rows.concat())?, there.r))
+    };
+    let unit = |k: usize| (0..q).map(|i| if i == k { 1.0 } else { 0.0 }).collect::<Vec<_>>();
+    let directions: Vec<_> = (0..q).map(unit).collect();
+    newton::step(&rows_at(&vec![0.0; q])?, None, &directions, (free.radius, STEP_ROUNDING * reach), rows_at)
+}
+
 /// The shortest `y` that makes `|J S y + r|` least in the `rank` strongest directions.
 fn step(st: &State, free: &Free, rank: usize) -> Result<Vec<f64>, ElemError> {
     let q = free.twists.len();
@@ -555,10 +573,20 @@ pub fn solve_elements(
             recorder.record(row).map_err(ElemError::History)?;
             let verdict = monitor
                 .update_with(k, moved, turned, cur.objective, || {
-                    let twist = free.combine(&step(&cur, &free, rank).ok()?).ok()?;
-                    let next = compose(&exp(&twist).ok()?, &pose).ok()?;
-                    let moved = norm(core::array::from_fn(|i| next.t()[i] - pose.t()[i])).ok()?;
-                    Some((moved, norm(split(&twist).0).ok()?))
+                    let to = |way: Vec<f64>| {
+                        let twist = free.combine(&way).ok()?;
+                        let next = compose(&exp(&twist).ok()?, &pose).ok()?;
+                        let moved = norm(core::array::from_fn(|i| next.t()[i] - pose.t()[i])).ok()?;
+                        Some((moved, norm(split(&twist).0).ok()?))
+                    };
+                    // With fewer directions held than free the shortest step is taken, and there is no step of
+                    // Newton. A direction can also be held by so little that it does not show in the curvature
+                    // (`near_rank_threshold`). Whether that is a saddle is looked at after the last step.
+                    let whole = whole_step(level, &pose, &free, reach).filter(|_| rank >= free.twists.len());
+                    match whole.and_then(to) {
+                        Some((moved, turned)) => Some(Next::Whole(moved, turned)),
+                        None => to(step(&cur, &free, rank).ok()?).map(|(moved, turned)| Next::Part(moved, turned)),
+                    }
                 })
                 .map_err(ElemError::Stop)?;
             if cur.objective < best.0 {

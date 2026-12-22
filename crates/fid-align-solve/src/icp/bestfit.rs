@@ -87,10 +87,9 @@
 //!
 //! The ordinary step of `point_to_point` pulls every point towards its present foot, which slides along the
 //! surface as the part moves. On smooth faces it only gains a constant factor per iteration, 0.79 to 0.999 on
-//! the benchmark. Once a step leaves more than a quarter of the objective, or came to rest without a full step
-//! that confirms it, another one is taken. **The objective is the same,** `sum w |y - q|^2`, and so is its
-//! gradient, `2 w (y - q) dy`, because a foot that is nearest does not change the distance to first order. Only
-//! the model of the curvature differs. With `u` the unit vector from the foot to the point, the three rows of a
+//! the benchmark. Once a step leaves more than a quarter of the objective, another one is taken. **The objective is
+//! the same,** `sum w |y - q|^2`, and so is its gradient, `2 w (y - q) dy`, because a foot that is
+//! nearest does not change the distance to first order. Only the model of the curvature differs. With `u` the unit vector from the foot to the point, the three rows of a
 //! point become
 //!
 //! - one along `u` with the distance as its value;
@@ -103,8 +102,13 @@
 //! direction open, or that fails in any other way is not taken: the ordinary one is, and the next try has more
 //! pull (from 1/64, by a factor of 8). After a step that is taken it has less.
 //!
-//! The full step that confirms an end (`ALN.BFIT.STOP` REQ-010) is that with pull 0 from the pose just reached,
-//! and for `point_to_plane` its own next step.
+//! # The end (REQ-010 of `ALN.BFIT.STOP`, D-092)
+//!
+//! When a step is within the tolerances, or the steps shrink by less than half, the step of Newton is calculated from the pose just reached. Its gradient is
+//! that of the iteration, `J^T r`, and the derivative of that is measured by evaluating the fit a little to both
+//! sides along each free direction, on `CURVATURE_POINTS` points at most. If twice that step is within the
+//! tolerances too, the run ends `ok`. If it is longer, it is the next step, unless it raises the objective. If there
+//! is none, nothing holds the part where it is, and the run goes on without an `ok`.
 //!
 //! # Observability
 //!
@@ -241,10 +245,13 @@ use crate::constr::{
     Linearisation, LockFrameRef, WeightSpec,
 };
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
+use crate::newton;
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict, ADVICE_OPEN, STEP_ROUNDING};
+use crate::stop::{
+    extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Verdict, ADVICE_OPEN, STEP_ROUNDING,
+};
 
 type V3 = [f64; 3];
 
@@ -1302,6 +1309,66 @@ const PULL_LEAST: f64 = 0.015_625;
 /// By which factor the pull changes.
 const PULL_FACTOR: f64 = 8.0;
 
+/// How many points the curvature is measured on at most.
+const CURVATURE_POINTS: usize = 4096;
+
+/// The step of Newton from the state `st` at the parameters `free` ([`crate::newton`]). The points that take part now
+/// take part in it, whatever a limit or a policy would say of them a little to the side; of many points a sample
+/// stands for all in what the curvature adds. `None` when nothing holds the part, or the step cannot be calculated.
+fn whole_step(ctx: &Ctx<'_, '_, '_, '_>, st: &State, free: &[f64], k: u64, cancel: &AtomicBool) -> Option<Vec<f64>> {
+    let cs = ctx.params.constraints;
+    let valid = &st.corr.correspondences().valid;
+    let out = |s: &usize| st.excluded.binary_search(s).is_ok();
+    let used: Vec<usize> = (0..ctx.xs.len())
+        .filter(|s| valid.get(*s) == Some(&true) && ctx.weights.get(*s).is_some_and(|w| *w > 0.0) && !out(s))
+        .collect();
+    let (corners, size) = newton::corners(used.iter().filter_map(|s| ctx.xs.get(*s).copied()))?;
+    let locks = cs.locks();
+    let mut motion = Vec::with_capacity(24 * free.len());
+    for c in &corners {
+        for row in st.lin.jacobian_rows(c).ok()? {
+            motion.extend(locks.free().filter_map(|d| row.get(d as usize).copied()));
+        }
+    }
+    let directions = newton::directions(motion, free.len())?;
+
+    let (reach, _, _) = extent(&st.moved, &[0.0; 3]);
+    let sizes = (size, STEP_ROUNDING * reach);
+    let every = used.len().div_ceil(CURVATURE_POINTS).max(1);
+    let part: Vec<usize> = used.iter().copied().step_by(every).collect();
+    let pick = |v: &[f64]| part.iter().filter_map(|s| v.get(*s).copied()).collect::<Vec<_>>();
+    let weights = pick(&ctx.weights);
+    let params = BestfitParams { max_corr_distance: None, outlier: None, ..*ctx.params };
+    let tree = FrameTree::new();
+    let frames = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let all = WeightSpec::default();
+    let few = Ctx {
+        params: &params,
+        reference: ctx.reference,
+        n_measured: ctx.n_measured,
+        scope: part.iter().filter_map(|s| ctx.scope.get(*s).copied()).collect(),
+        xs: part.iter().filter_map(|s| ctx.xs.get(*s).copied()).collect(),
+        free_cs: validate(DofLocks::NONE, LockFrameRef::Parent, &frames, &Rigid::IDENTITY, &all, part.len()).ok()?,
+        weights,
+        lock_inv: ctx.lock_inv,
+        policy: None,
+    };
+    let rows_at = |step: &[f64]| {
+        let to: Vec<f64> = free.iter().zip(step).map(|(a, d)| a + d).collect();
+        let there = evaluate(&few, linearise(cs, &to).ok()?, k, cancel).ok()?;
+        Some((there.jp, there.r))
+    };
+    let now = (st.jp.clone(), st.r.clone());
+    if every == 1 {
+        return newton::step(&now, None, &directions, sizes, rows_at);
+    }
+    let weigh = |of: &[f64]| red::sum(of).ok();
+    let whole: Vec<f64> = used.iter().filter_map(|s| ctx.weights.get(*s).copied()).collect();
+    let times = weigh(&whole)? / weigh(&few.weights)?;
+    let here = rows_at(&vec![0.0; free.len()])?;
+    newton::step(&now, Some((&here, times)), &directions, sizes, rows_at)
+}
+
 /// Where `step` leads from `at`: the free parameters, the pose and the increments.
 fn go(
     cs: &ConstraintSet,
@@ -1496,13 +1563,23 @@ pub fn bestfit(
     let mut verdict = Verdict::Continue;
     // The part of the pull in the steps of point to point: 1 is the ordinary step.
     let (mut slow, mut pull) = (false, 1.0f64);
+    let (mut whole, mut again, mut pause): (Option<Vec<f64>>, u64, u64) = (None, 0, 2);
     for k in 1..=params.stop.max_iterations {
         if cancel.load(Ordering::Acquire) {
             return Err(BestfitError::Cancelled { iteration: k });
         }
         let conditioning = check_observable(&cur, cs, params.cond_threshold, k)?;
-        let mut taken = None;
-        if slow && pull < 1.0 {
+        let (mut taken, mut failed) = (None, false);
+        let better = |a: &Advanced| a.3.objective <= cur.objective + noise(cur.objective);
+        if let Some(step) = whole.take() {
+            taken = match advance(&ctx, &cur, &free, &step, k, cancel) {
+                Err(e @ (BestfitError::Cancelled { .. } | BestfitError::AllocationFailed)) => return Err(e),
+                Err(_) => None,
+                Ok(a) => Some(a).filter(better),
+            };
+            failed = taken.is_none();
+        }
+        if taken.is_none() && slow && pull < 1.0 {
             // Whatever goes wrong on the way to try is a reason to take the ordinary step, not to end the run.
             let attempt = || -> Result<Option<Advanced>, BestfitError> {
                 let Some((jd, rd)) = distance_rows(&cur, cs, blur, pull, k)? else { return Ok(None) };
@@ -1511,7 +1588,7 @@ pub fn bestfit(
             taken = match attempt() {
                 Err(e @ (BestfitError::Cancelled { .. } | BestfitError::AllocationFailed)) => return Err(e),
                 Err(_) => None,
-                Ok(found) => found.filter(|a| a.3.objective <= cur.objective + noise(cur.objective)),
+                Ok(found) => found.filter(better),
             };
             pull = match taken {
                 Some(_) if pull <= PULL_LEAST => 0.0,
@@ -1533,27 +1610,35 @@ pub fn bestfit(
             })
             .map_err(BestfitError::History)?;
         let (prev_best, _) = monitor.best();
+        let mut onward: Option<Vec<f64>> = None;
         verdict = monitor
             .update_with(k, dt, dr, st.objective, || {
-                // The full step from here, without taking it.
-                let step = match params.metric {
-                    Metric::PointToPlane => solve_step(&st.jp, &st.r, k).ok()?,
-                    Metric::PointToPoint => {
-                        let (jd, rd) = distance_rows(&st, cs, blur, 0.0, k).ok()??;
-                        solve_step(&jd, &rd, k).ok()?
-                    }
+                let ends = dt <= params.stop.translation_tol && dr <= params.stop.rotation_tol;
+                if !ends && k < again {
+                    return None;
+                }
+                let Some(step) = whole_step(&ctx, &st, &next, k, cancel) else {
+                    failed = true;
+                    return None;
                 };
-                go(cs, &st.lin, &next, &step, k).ok().map(|(_, _, dt, dr)| (dt, dr))
+                let (to, _, dt, dr) = go(cs, &st.lin, &next, &step, k).ok()?;
+                onward = Some(to.iter().zip(&next).map(|(a, b)| a - b).collect());
+                Some(Next::Whole(dt, dr))
             })
             .map_err(|error| BestfitError::Stop { iteration: Some(k), error })?;
-        // The faster step is taken once the ordinary one is slow or came to rest too early. What the steps before
-        // tell about their shrinking does not hold for it.
-        let was_slow = slow;
-        slow = slow
-            || (params.metric == Metric::PointToPoint
-                && (st.objective > cur.objective * SLOW || monitor.unconfirmed()));
-        if slow && !was_slow {
-            pull = 0.0;
+        if cancel.load(Ordering::Acquire) {
+            return Err(BestfitError::Cancelled { iteration: k });
+        }
+        // Where it failed it is tried again, but not at once: it costs more than an ordinary step.
+        if failed {
+            (again, pause) = (k + pause, pause * 2);
+        }
+        // The step of Newton is taken when it is known and the run does not end with it.
+        whole = onward.filter(|_| !verdict.is_terminal());
+        // The faster step is taken once the ordinary one is slow. What the steps before tell about their shrinking
+        // does not hold for it.
+        if !slow && params.metric == Metric::PointToPoint && st.objective > cur.objective * SLOW {
+            (slow, pull) = (true, 0.0);
             if !verdict.is_terminal() {
                 monitor.restart();
             }

@@ -224,7 +224,7 @@ fn a_shallow_edge_does_not_change_the_minimum() {
             ok += u32::from(shape.check(&points, 1e-9, &format!("slope {slope}, seed {seed}")));
         }
     }
-    assert!(ok >= 17, "{ok} of 20");
+    assert_eq!(ok, 20);
 }
 
 /// Half of the points lie beyond an edge, by less than the distance from the faces. They used to go round in circles.
@@ -251,7 +251,51 @@ fn points_beyond_edges_converge() {
             ok += u32::from(shape.check(&points, tol, &format!("beyond {beyond:e}, tol {tol:e}, seed {seed}")));
         }
     }
-    assert!(ok >= 54, "{ok} of 60");
+    assert_eq!(ok, 60);
+}
+
+/// Points on all sides, with 20 um of noise far from the origin. Near it, some of them are inside the box and as near
+/// to one side as to the next, by `apart`: they go over to it when the part moves by that much. That is no reason to call the part loose.
+#[test]
+fn a_scan_far_from_the_origin_and_points_between_two_sides_converge() {
+    let shape = roof(0.0);
+    for (centre, apart, noise, tol) in [
+        ([0.0; 3], 1e-7, 2e-7, 1e-9),
+        ([100.0, -70.0, 50.0], 0.01, 2e-5, 1e-9),
+        ([300.0, -200.0, 250.0], 0.01, 2e-5, 1e-6),
+    ] {
+        let there =
+            Shape { points: shape.points.iter().map(|p| off(*p, centre, 1.0)).collect(), faces: shape.faces.clone() };
+        for seed in 0..15 {
+            let what = format!("centre {centre:?}, seed {seed}");
+            let mut dice = Dice(977 * seed + 3);
+            let start = inverse(&dice.pose(5e-3, 5e-4));
+            let points: Vec<P3> = (0..90)
+                .map(|n| {
+                    let (k, e) = (n % 3, (n + 1) % 3);
+                    let mut p: P3 = from_fn(|i| 0.9 * HALF[i] * dice.side());
+                    p[k] = (HALF[k] + noise * dice.side()).copysign(dice.side());
+                    if n < 4 {
+                        let deep = 1e-4 * dice.next();
+                        p[k] = HALF[k] - deep;
+                        p[e] = HALF[e] - deep - apart;
+                    }
+                    put(&start, p)
+                })
+                .collect();
+            let moved: Vec<P3> = points.iter().map(|p| off(*p, centre, 1.0)).collect();
+            let stop = StopCriteria { translation_tol: tol, rotation_tol: tol, ..StopCriteria::default() };
+            let out = there.fit(&moved, Metric::PointToPoint, stop).unwrap();
+            let pose =
+                out.final_pose().unwrap_or_else(|| panic!("{what}: {} {:?}", out.verdict(), out.advice())).pose();
+            let turned = (pose.r(), [0.0; 3]);
+            let end = (pose.r(), off(off(put(&turned, centre), pose.t(), 1.0), centre, -1.0));
+            let (best, step) = shape.minimum(&points, end);
+            assert!(step < 1e-13, "{what}: no answer to compare with, {step:e}");
+            let shift = len(sub(end.1, best.1));
+            assert!(shift <= tol && shift <= out.rest().unwrap().translation, "{what}: {shift:e} of {:?}", out.rest());
+        }
+    }
 }
 
 /// A try of the faster step that ends in an error is no error of the run. With 1 mm of noise on this saddle the

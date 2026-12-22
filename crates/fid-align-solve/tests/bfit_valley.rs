@@ -2,6 +2,7 @@
 //! that little is left. The answer is known from the symmetry of the points, not from a run.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fid_align_solve::stop::{Stopped, Verdict};
 use fid_align_solve::{
     bestfit, validate, BestfitError, BestfitOutput, BestfitParams, CadReference, Dof, DofLocks, FrameContext,
     LockFrameRef, Metric, Reference, Scope, StopCriteria, Threshold, WeightSpec,
@@ -99,37 +100,62 @@ fn solve(
 /// How sideways the part is, and what it was estimated to be.
 #[test]
 fn a_flat_valley_is_never_ok_too_early() {
+    flat_valley_is_never_ok_too_early(Metric::PointToPlane);
+}
+
+#[test]
+fn a_flat_valley_is_never_ok_too_early_with_distances() {
+    flat_valley_is_never_ok_too_early(Metric::PointToPoint);
+}
+
+fn flat_valley_is_never_ok_too_early(metric: Metric) {
     let shifted = |y: f64| Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, y, 0.0]).unwrap();
     let (mut ok, mut open, mut tipped) = (0, 0, 0);
-    for metric in [Metric::PointToPlane, Metric::PointToPoint] {
-        for arc in [0.5, 0.2, 0.1, 0.05, 0.02] {
-            for off in [0.0, 1e-5, 2e-5, 5e-5, -1e-5, -2e-5, -5e-5] {
-                for side in [1e-4, 1e-8] {
-                    let what = format!("{metric:?}, arc {arc}, off {off:e}, start {side:e}");
-                    let out = fit(metric, arc, off, &shifted(side), 100).unwrap();
-                    let Some(pose) = out.final_pose() else {
-                        assert!(out.advice().is_some(), "{what}");
-                        open += 1;
-                        continue;
-                    };
-                    let y = pose.pose().t()[1].abs();
-                    let objective = |o: &BestfitOutput| o.iterations().last().unwrap().objective;
-                    if y > 1e-6 {
-                        // Scanned too small on a narrow arc, the middle is no minimum: the part tips to one side,
-                        // and both sides are as good. The fit found one of them, which nothing tells.
-                        let middle = fit(metric, arc, off, &shifted(0.0), 1).unwrap();
-                        assert!(off < 0.0 && objective(&out) < objective(&middle), "{what}: {y:e}");
-                        tipped += 1;
-                        continue;
-                    }
-                    assert!(y <= out.rest().unwrap().translation && y <= 1e-9, "{what}: {y:e} of {:?}", out.rest());
-                    ok += 1;
+    for arc in [0.5, 0.2, 0.1, 0.05, 0.02] {
+        for off in [0.0, 1e-5, 2e-5, 5e-5, -1e-5, -2e-5, -5e-5] {
+            for side in [1e-4, 1e-8] {
+                let what = format!("{metric:?}, arc {arc}, off {off:e}, start {side:e}");
+                let out = fit(metric, arc, off, &shifted(side), 100).unwrap();
+                let Some(pose) = out.final_pose() else {
+                    assert!(out.advice().is_some(), "{what}");
+                    open += 1;
+                    continue;
+                };
+                let y = pose.pose().t()[1].abs();
+                let objective = |o: &BestfitOutput| o.iterations().last().unwrap().objective;
+                if y > 1e-6 {
+                    // Scanned too small on a narrow arc, the middle is no minimum: the part tips to one side,
+                    // and both sides are as good. The fit found one of them, which nothing tells.
+                    let middle = fit(metric, arc, off, &shifted(0.0), 1).unwrap();
+                    assert!(off < 0.0 && objective(&out) < objective(&middle), "{what}: {y:e}");
+                    tipped += 1;
+                    continue;
                 }
+                assert!(y <= out.rest().unwrap().translation && y <= 1e-9, "{what}: {y:e} of {:?}", out.rest());
+                ok += 1;
             }
         }
     }
     // Every kind of end happens.
-    assert!(ok > 60 && open > 20 && tipped > 10, "{ok} {open} {tipped}");
+    assert!(ok > 50 && open > 10 && tipped > 0, "{ok} {open} {tipped}");
+}
+
+/// Scanned too small on a narrow arc, a part tips to one side and seems to rest there, but it could twist on from
+/// there: it lies on a saddle. This was `ok` before the curvature counted.
+#[test]
+fn a_saddle_is_no_end() {
+    let shifted = Rigid::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [0.0, 1e-4, 0.0]).unwrap();
+    for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+        let out = fit(metric, 0.05, -5e-5, &shifted, 100).unwrap();
+        assert_eq!(out.verdict(), Verdict::Stopped(Stopped::Stalled));
+        assert!(out.advice().unwrap().starts_with("nothing holds the part"));
+        let rests = out.iterations().last().unwrap().objective;
+        let t = out.not_converged_pose().unwrap().pose().t();
+        let (s, c) = 1e-3f64.sin_cos();
+        let twisted = Rigid::new([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], t).unwrap();
+        let on = fit(metric, 0.05, -5e-5, &twisted, 600).unwrap();
+        assert!(on.iterations().last().unwrap().objective < rests - 1e-13, "{metric:?}");
+    }
 }
 
 /// A fast part of the motion hides the slow one: the length and the tilt settle in two steps, while sideways a step
@@ -137,25 +163,83 @@ fn a_flat_valley_is_never_ok_too_early() {
 /// part belongs in the middle.
 #[test]
 fn a_fast_part_does_not_hide_the_slow_one() {
+    fast_part_does_not_hide_the_slow_one(Metric::PointToPlane);
+}
+
+#[test]
+fn a_fast_part_does_not_hide_the_slow_one_with_distances() {
+    fast_part_does_not_hide_the_slow_one(Metric::PointToPoint);
+}
+
+fn fast_part_does_not_hide_the_slow_one(metric: Metric) {
     let mut ok = 0;
-    for metric in [Metric::PointToPlane, Metric::PointToPoint] {
-        for (arc, part) in [(0.1f64, 0.9), (0.1, 0.97), (0.2, 0.95), (0.3, 0.9), (0.2, 0.5)] {
-            // At this size the middle would be no minimum any more.
-            let flat = (-10..=10).map(|j| (arc * f64::from(j) / 10.0).sin().powi(2)).sum::<f64>() / 21.0;
-            for tilt in [1e-4f64, 1e-3, 1e-2] {
-                for (along, side) in [(0.0, 3e-9), (1e-4, 1e-8), (1e-3, 3e-9), (1e-3, 5e-8)] {
-                    let (s, c) = tilt.sin_cos();
-                    let turn = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
-                    let start = Rigid::new(turn, [along, side, 0.0]).unwrap();
-                    let out = solve(metric, arc, -RADIUS * flat * part, &start, 100, true).unwrap();
-                    let Some(pose) = out.final_pose() else { continue };
-                    let (y, rest) = (pose.pose().t()[1].abs(), out.rest().unwrap());
-                    let what = format!("{metric:?}, arc {arc}, part {part}, tilt {tilt}, start {along:e} {side:e}");
-                    assert!(y <= 1e-9 && y <= rest.translation, "{what}: {y:e} of {rest:?}");
-                    ok += 1;
+    for (arc, part) in [(0.1f64, 0.9), (0.1, 0.97), (0.2, 0.95), (0.3, 0.9), (0.2, 0.5)] {
+        // At this size the middle would be no minimum any more.
+        let flat = (-10..=10).map(|j| (arc * f64::from(j) / 10.0).sin().powi(2)).sum::<f64>() / 21.0;
+        for tilt in [1e-4f64, 1e-3, 1e-2] {
+            for (along, side) in [(0.0, 3e-9), (1e-4, 1e-8), (1e-3, 3e-9), (1e-3, 5e-8)] {
+                let (s, c) = tilt.sin_cos();
+                let turn = [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]];
+                let start = Rigid::new(turn, [along, side, 0.0]).unwrap();
+                let out = solve(metric, arc, -RADIUS * flat * part, &start, 100, true).unwrap();
+                let Some(pose) = out.final_pose() else { continue };
+                let (y, rest) = (pose.pose().t()[1].abs(), out.rest().unwrap());
+                let what = format!("{metric:?}, arc {arc}, part {part}, tilt {tilt}, start {along:e} {side:e}");
+                // 1e-13 m for the rounding of the points, which weighs more where little holds the part.
+                assert!(y <= 1e-9 && y <= rest.translation + 1e-13, "{what}: {y:e} of {rest:?}");
+                ok += 1;
+            }
+        }
+    }
+    assert_eq!(ok, 60);
+}
+
+/// Two sections of the shaft, each with its own arc and size, so that each finds its middle at its own rate. The fast
+/// one hides the slow one: such runs ended with up to 1e-8 m left and stated 5e-10 m.
+#[test]
+fn two_sections_with_their_own_rates_come_to_the_middle() {
+    let frame = FrameRef::from_bytes([1; 16]);
+    let body = shaft();
+    let target = BodyTarget::new(&body, frame).unwrap();
+    let cad = CadReference::new(target.set()).unwrap();
+    let flat = |arc: f64| (-10..=10).map(|j| (arc * f64::from(j) / 10.0).sin().powi(2)).sum::<f64>() / 21.0;
+    let tree = FrameTree::new();
+    let ctx = FrameContext { tree: &tree, parent: FrameId::WORLD };
+    let locks = [Dof::Tx, Dof::Tz, Dof::Rx, Dof::Ry].iter().fold(0u8, |b, d| b | 1 << *d as u8);
+    let locks = DofLocks::from_bits(locks).unwrap();
+    for (fast, slow) in [(0.3, 0.9), (0.5, 0.98), (0.8, 0.99), (0.8, 0.999)] {
+        // By how much each section is too small, as a part of the size at which the middle is no minimum any more.
+        let sections = [(-0.02, 0.3, fast), (0.02, 0.2, slow)];
+        let points = sections.iter().flat_map(|&(x, arc, part)| {
+            let r = RADIUS * (1.0 - flat(arc) * part);
+            (-10..=10).map(move |j| (arc * f64::from(j) / 10.0).sin_cos()).map(move |(s, c)| [x, r * s, r * c])
+        });
+        let points = PointSet::from_points(frame, &points.collect::<Vec<P3>>()).unwrap();
+        for (y0, y1) in [(1e-7, 1e-8), (1e-5, 3e-9), (1.7e-5, 3e-8), (1e-4, -3e-9), (1e-4, 1e-7)] {
+            let (s, c) = ((y1 - y0) / 0.04f64).atan().sin_cos();
+            let start = Rigid::new([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], [0.0, (y0 + y1) / 2.0, 0.0]).unwrap();
+            let cs = validate(locks, LockFrameRef::Parent, &ctx, &start, &WeightSpec::default(), 42).unwrap();
+            for metric in [Metric::PointToPlane, Metric::PointToPoint] {
+                for tol in [1e-9, 1e-7] {
+                    let params = BestfitParams {
+                        frame,
+                        scope: Scope::GLOBAL,
+                        metric,
+                        constraints: &cs,
+                        outlier: None,
+                        stop: StopCriteria { translation_tol: tol, rotation_tol: tol, ..StopCriteria::default() },
+                        max_corr_distance: None,
+                        threads: 1,
+                        cond_threshold: Threshold::DEFAULT,
+                    };
+                    let what = format!("{metric:?} {fast} {slow} from {y0:e} {y1:e}, tol {tol:e}");
+                    let out = bestfit(&points, Reference::Cad(&cad), &params, &AtomicBool::new(false)).unwrap();
+                    let pose = out.final_pose().unwrap_or_else(|| panic!("{what}: {}", out.verdict())).pose();
+                    let y = [-0.02, 0.02].map(|x| (pose.t()[1] + x * pose.r()[1][0]).abs());
+                    let rest = out.rest().unwrap().translation;
+                    assert!(y.iter().all(|y| *y <= tol && *y <= rest + 1e-13), "{what}: {y:?} of {rest:e}");
                 }
             }
         }
     }
-    assert!(ok > 60, "{ok} of 120");
 }

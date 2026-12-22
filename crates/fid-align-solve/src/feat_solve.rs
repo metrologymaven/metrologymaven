@@ -49,10 +49,11 @@ use crate::feat_dev::{deviation, DevError, DevLabel, DevOptions, Deviation, Feat
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::icp::loop_steps::{increments, solve_step, TwistMap};
 use crate::icp::BestfitError;
+use crate::newton;
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, Verdict, STEP_ROUNDING};
 
 type V3 = [f64; 3];
 
@@ -342,6 +343,29 @@ impl Run<'_> {
         Transform::Rigid(self.lock).inverse().map_err(numeric)?.apply_point(p).map_err(numeric)
     }
 
+    /// The step of Newton from the state `at` with the parameters `free` ([`crate::newton`]), with
+    /// coordinates up to `reach`.
+    fn whole_step(&self, at: &State, free: &[f64], reach: f64) -> Option<Vec<f64>> {
+        let used = self.pairs.iter().filter(|p| p.weight > 0.0);
+        let ends = |p: &WeightedPair| {
+            let (c, l) = (position(&p.pair.measured), p.length_scale.unwrap_or(0.0).abs());
+            [c.map(|x| x - l), c.map(|x| x + l)]
+        };
+        let (corners, size) = newton::corners(used.flat_map(ends))?;
+        let mut motion = Vec::with_capacity(24 * free.len());
+        for c in &corners {
+            for row in at.lin.jacobian_rows(c).ok()? {
+                motion.extend(self.cs.locks().free().filter_map(|d| row.get(d as usize).copied()));
+            }
+        }
+        let directions = newton::directions(motion, free.len())?;
+        newton::step(&(at.jp.clone(), at.r.clone()), None, &directions, (size, STEP_ROUNDING * reach), |step| {
+            let to: Vec<f64> = free.iter().zip(step).map(|(x, d)| x + d).collect();
+            let there = self.evaluate(linearise(&self.cs, &to).ok()?).ok()?;
+            Some((there.jp, there.r))
+        })
+    }
+
     /// Where the measured features are at `pose`, in the lock frame: the extent of the set.
     fn places(&self, pose: &Rigid) -> Result<Vec<V3>, FeatError> {
         let numeric = |_| FeatError::Numeric("feature position");
@@ -487,9 +511,10 @@ pub fn bestfit_features(
         let (best_before, _) = monitor.best();
         let verdict = monitor
             .update_with(k, d_translation, d_rotation, objective, || {
-                let step = solve_step(&next.jp, &next.r, k).ok()?;
+                let step = run.whole_step(&next, &free, reach)?;
                 let to: Vec<f64> = free.iter().zip(&step).map(|(x, d)| x + d).collect();
-                increments(&next.lin, &linearise(&run.cs, &to).ok()?, k).ok()
+                let (dt, dr) = increments(&next.lin, &linearise(&run.cs, &to).ok()?, k).ok()?;
+                Some(Next::Whole(dt, dr))
             })
             .map_err(FeatError::Stop)?;
         let previous = core::mem::replace(&mut cur, next);
@@ -507,7 +532,8 @@ pub fn bestfit_features(
     if outcome.pose_iteration() != current {
         cur = kept.1.filter(|_| kept.0 == outcome.pose_iteration()).ok_or(FeatError::Numeric("best pose"))?;
     }
-    if outcome.status() == FitStatus::Ok && run.fits_better_elsewhere(&free, cur.objective)? {
+    let rests = outcome.status() == FitStatus::Ok || outcome.open();
+    if rests && run.fits_better_elsewhere(&free, cur.objective)? {
         return Err(FeatError::NotAMinimum);
     }
     if let Some(pair) = reversed(pairs.iter().map(|p| &p.pair), &cur.deviations) {

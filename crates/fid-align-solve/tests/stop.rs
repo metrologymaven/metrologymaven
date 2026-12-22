@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fid_align_solve::{
-    Converged, FitStatus, StopCriteria, StopError, StopMonitor, Stopped, Verdict, DEFAULT_DIVERGENCE_WINDOW,
+    Converged, FitStatus, Next, StopCriteria, StopError, StopMonitor, Stopped, Verdict, DEFAULT_DIVERGENCE_WINDOW,
     DEFAULT_MAX_ITERATIONS, DEFAULT_OBJECTIVE_REL_TOL, DEFAULT_ROTATION_TOL, DEFAULT_TRANSLATION_TOL,
     STOP_CRITERIA_DECL,
 };
@@ -600,23 +600,23 @@ fn ac5_manifest_declares_the_five_criteria() {
 #[test]
 fn a_slow_mode_behind_a_fast_one_is_not_an_end() {
     let left = |k: i32| 1e-3 * 0.5f64.powi(k) + 3e-8 * 0.999f64.powi(k);
-    let feed = |next: &dyn Fn(i32) -> Option<f64>| {
+    let feed = |next: &dyn Fn(i32) -> Option<Next>| {
         let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap();
         for k in 1..=100 {
             let step = left(k - 1) - left(k);
-            let next = || next(k).map(|n| (n, 0.0));
+            let next = || next(k);
             if m.update_with(k as u64, step, 0.0, 0.5f64.powi(k), next).unwrap().is_terminal() {
                 break;
             }
         }
         m.outcome().unwrap()
     };
-    assert_eq!(feed(&|k| Some(left(k))).status(), FitStatus::NotConverged);
+    assert_eq!(feed(&|k| Some(Next::Whole(left(k), 0.0))).status(), FitStatus::NotConverged);
     for no in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
-        assert_eq!(feed(&|_| no).status(), FitStatus::NotConverged, "{no:?}");
+        assert_eq!(feed(&|_| no.map(|n| Next::Whole(n, 0.0))).status(), FitStatus::NotConverged, "{no:?}");
     }
-    // What it cannot see (D-092): when the full step hides the slow mode as well, the run ends too early.
-    let blind = feed(&|k| Some(left(k) - left(k + 1)));
+    // With the next step of the run alone, which hides the slow mode as well, it would end too early.
+    let blind = feed(&|k| Some(Next::Part(left(k) - left(k + 1), 0.0)));
     assert_eq!(blind.status(), FitStatus::Ok);
     assert!(left(blind.last_iteration() as i32) > 2e-8 && blind.rest().unwrap().translation < 1e-9);
 }
@@ -627,8 +627,8 @@ fn a_single_short_step_is_not_an_end() {
     let step = |k: u64| if k == 3 { 1e-12 } else { 1e-6 * 0.9f64.powi(k as i32) };
     let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap();
     for k in 1..=100 {
-        let verdict = m.update_with(k, step(k), 0.0, 1.0 / k as f64, || Some((step(k + 1), 0.0))).unwrap();
-        assert_eq!(m.unconfirmed(), k == 3);
+        let verdict = m.update_with(k, step(k), 0.0, 1.0 / k as f64, || Some(Next::Part(step(k + 1), 0.0))).unwrap();
+        assert!(k != 3 || m.unconfirmed());
         if verdict.is_terminal() {
             break;
         }

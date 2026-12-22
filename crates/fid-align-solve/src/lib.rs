@@ -94,6 +94,7 @@ pub mod feat_solve;
 pub mod hist;
 pub mod icp;
 pub mod matrix;
+mod newton;
 pub mod pairs;
 mod pairs_locked;
 pub mod pre_ambig;
@@ -179,8 +180,8 @@ pub use rps_vector::{
     VECTOR_SIDE_EFFECT,
 };
 pub use stop::{
-    Converged, CriterionDecl, FitStatus, Rest, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped, Verdict,
-    DEFAULT_DIVERGENCE_WINDOW, DEFAULT_MAX_ITERATIONS, DEFAULT_OBJECTIVE_REL_TOL, DEFAULT_ROTATION_TOL,
+    Converged, CriterionDecl, FitStatus, Next, Rest, StopCriteria, StopError, StopMonitor, StopOutcome, Stopped,
+    Verdict, DEFAULT_DIVERGENCE_WINDOW, DEFAULT_MAX_ITERATIONS, DEFAULT_OBJECTIVE_REL_TOL, DEFAULT_ROTATION_TOL,
     DEFAULT_TRANSLATION_TOL, MAX_STOP_ITERATIONS, OBJECTIVE_DENOM_FLOOR, OBJECTIVE_RUN, REST_SAFETY, STEP_ROUNDING,
     STOP_CRITERIA_DECL,
 };

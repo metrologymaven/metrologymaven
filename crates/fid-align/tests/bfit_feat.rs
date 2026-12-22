@@ -263,7 +263,7 @@ fn ac5_noise_gives_these_bits() {
             .flat_map(|x| x.to_le_bytes())
             .collect::<Vec<_>>(),
     );
-    assert_eq!(bits.to_string(), "sha256:5c9f2b735b6c5e457cce64d2a6624c2aae75f02689638b61755cd76343116bdf");
+    assert_eq!(bits.to_string(), "sha256:6ba684fee99b84dd1066707f17bdc4171adc371253ba78a88d8f60e1b121d652");
 }
 
 #[test]
