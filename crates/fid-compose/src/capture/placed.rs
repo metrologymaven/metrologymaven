@@ -22,8 +22,10 @@ use fid_scan_cmd::Element;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SCAN_TO_SCAN: &str = "compare.surface_actual@1";
-pub(super) const CHANGED: &str = "field_outdated: in the active stage, the scan or what it was compared with is not \
-                                  what this field was computed from; compare again or go back to its stage";
+pub(super) const CHANGED: &str =
+    "field_outdated: in the active stage, the scan or what it was compared with is not what this field was \
+     computed from; go back to its stage, or compare again, with meshes made in this stage if they were \
+     made from others";
 
 /// The provenance of a field whose points stayed where they were measured.
 const IDENTITY: &str = "identity";
