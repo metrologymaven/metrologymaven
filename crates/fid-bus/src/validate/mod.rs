@@ -45,6 +45,7 @@
 //! `internal` for a caller's mistake. Every error is from the frozen bus error catalogue;
 //! this module adds no code or reason. Determinism D0: document-order traversal, no clock.
 
+mod allowed;
 mod ecma;
 mod exact;
 mod format;
