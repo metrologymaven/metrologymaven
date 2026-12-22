@@ -47,6 +47,8 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-012** If a project does not open in a window, then the start screen shall say why in a plain sentence with what the person can do, shall keep the code and detail behind a control that is closed at first and names no path, and shall offer to open it for reading where that can help.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-015** If the cause does not show for certain that the project is damaged, then the start screen shall advise to leave the project as it is, and shall not advise to replace it by a copy.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-016** When something that a person just asked for is refused or fails in the window of a project, the window shall say so in a plain sentence at the control that was pressed, or at the focus, over everything else and until the next action, and shall announce it to assistive technology.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-017** If the system has no screen or lacks a library that the window needs, then the application shall end without a fault and with a sentence that names what is missing and how to install it, on the terminal and, when it was not started from one, in a message of the desktop where one can be shown.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-018** When started with `--exit-after-first-frame`, the application shall give its first picture to the window system, print the time that this took and end with success.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-014** While a project is open only for reading, the window shall show a lasting sign of it, also in its title and in the accessibility tree, and shall offer every command that writes as disabled with that reason.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
@@ -67,6 +69,8 @@ The application a person starts. It opens a project through the composition root
 - **AC-13** (error path) Given a missing, a damaged, an unapproved and an already taken place, then each has its own sentence without a code or a path, and only a project that can perhaps be read is offered for reading.
 - **AC-14** (error path) Given a sound project whose folder or format file may not be read, whose empty folder `tmp` is missing, or with a stray journal file beside its database, when it is chosen, then nothing on the screen advises a copy from a backup, and with the cause removed it opens.
 - **AC-15** (error path) Given a project open only for reading, when a greyed action is pressed, then the whole reason stands beside that action, nothing under it takes the pointer, and the next press or key ends it.
+- **AC-16** (error path) Given no screen, one that does not answer, or a system without one of the libraries, when the application starts, then it ends with an exit code of 1 and the sentence, and a missing graphics driver only makes it draw on the CPU.
+- **AC-17** Given a virtual screen, when it starts with `--exit-after-first-frame`, then it prints one line with the time and ends with 0.
 
 ## Design
 
@@ -93,6 +97,8 @@ Projects created by the tests through the bus; `fixtures/viz/devfield-10k`.
 - **Not listed.** Clouds, meshes, fields and alignments made by scan commands are not in `project.list_elements@1`. The display frame names them, with the command and its inputs, and the tree gives each a row (D-069). CAD bodies are not drawn yet (`GEO.CAD.TESS.BODY`, `VIZ.RENDER.SHADE.CAD`).
 - **macOS.** The 3D view is drawn on the CPU there, because `fid-render` compiles no Metal backend (D-068). `fid-desktop --help` says so.
 - **Not checked.** AC-3, AC-4 and AC-5 ran on Linux with a software Vulkan adapter (llvmpipe) and the CPU path. REQ-010 is checked only as a tree conversion (AC-8): no screen reader has read it, and the Windows and macOS builds have not been run.
+- **Tests in CI (proposal).** AC-3 runs the example `demo`, which `cargo test` does not build: the steps are `cargo build -p fid-desktop --example demo` and then `cargo test -p fid-desktop`, on a system with `Xvfb`, `libxkbcommon-x11-0` and a software Vulkan driver.
+- **Package names.** The names of the packages for Fedora and Arch in the sentence of REQ-017 are not checked on those systems [unverified].
 - **Palette scope.** No command names `gui` in its `exposure` yet. The session's port is a command-line one, so the command palette (Ctrl+K) lists the commands declared for `cli`; the bus applies its own policy to each call.
 - Results reach the table only through commands that return them. No registry command lists the characteristics of a project yet, so the table is filled from what the bus offers and is empty otherwise.
 
