@@ -19,16 +19,24 @@ objective_rel_tol 1e-12, divergence_window 5):
              rise run  += 1 if f_k > f_{k-1} else 0
              verdict, first that applies:
                stopped(diverged)        rise run >= divergence_window
-               converged(increment)     dt <= translation_tol and dr <= rotation_tol
-               converged(objective)     small run >= 2
+               converged(increment)     dt <= translation_tol and dr <= rotation_tol, and
+                                        the estimated rests of both are too
+               stopped(stalled)         small run >= 2, three ratios known, no estimate; or the
+                                        last two steps of both are rounding
                stopped(max_iterations)  k == max_iterations
                continue
              best = (k, f_k) if f_k < best objective (a tie keeps the earlier iteration)
+  rest       (REQ-007) for dt and dr each, with every step below 2^-47 taken as 2^-47:
+             two such steps in a row are rounding: 2 s / (1 - q), q the largest known ratio
+             below 1 (0 without one); no ratio is added. Else the ratio to the last step is
+             added, the last three are kept, q is their maximum, and the rest is
+             2 s q / (1 - q), at least 2 * 2^-47. There is none with one ratio, unless s is 2^-47; with q >= 1;
+             or when the newest ratio exceeds an earlier one by more than (1 - q) / 2.
   outcome    converged(..): status ok, pose of the last iteration;
              stopped(..):   status not_converged, pose of the best iteration.
              stopped_by (ALN.QA.HIST), always a declared criterion name:
              converged(translation_tol) for the increment rule,
-             converged(objective_rel_tol), limit(max_iterations),
+             limit(objective_rel_tol) for stalled, limit(max_iterations),
              diverged(divergence_window).
 
 Criteria settings: applied over the defaults in input order; an unknown name is
@@ -117,10 +125,37 @@ def check(iteration, field, x, increment):
     return x
 
 
+ROUNDING = 2.0 ** -47
+
+
+class Track:
+    def __init__(self):
+        self.last, self.settled, self.ratios = None, False, []
+
+    def step(self, s):
+        s = max(s, ROUNDING)
+        self.settled = self.last == ROUNDING and s == ROUNDING
+        if self.last is not None and not self.settled:
+            self.ratios = (self.ratios + [s / self.last])[-3:]
+        self.last = s
+
+    def rest(self):
+        s = self.last
+        if self.settled:
+            return 2.0 * s / (1.0 - max([q for q in self.ratios if q < 1.0], default=0.0))
+        if not self.ratios or (len(self.ratios) == 1 and s > ROUNDING):
+            return None
+        q = max(self.ratios)
+        if q >= 1.0 or any(self.ratios[-1] - e > (1.0 - q) / 2.0 for e in self.ratios[:-1]):
+            return None
+        return max(2.0 * s * q / (1.0 - q), 2.0 * ROUNDING)
+
+
 def run(criteria, f0, steps):
     """Feeds steps (iteration 1, 2, ...) until a terminal verdict; returns the result dict."""
     f0 = check(0, "objective", f0, False)
     prev, small, rise, best = f0, 0, 0, (0, f0)
+    tracks = (Track(), Track())
     for k, (dt, dr, f) in enumerate(steps, start=1):
         for field, x in (("dt", dt), ("dr", dr), ("objective", f)):
             if math.isnan(x):
@@ -131,12 +166,18 @@ def run(criteria, f0, steps):
         rel = abs(f - prev) / max(abs(prev), FLOOR)
         small = small + 1 if rel <= criteria["objective_rel_tol"] else 0
         rise = rise + 1 if f > prev else 0
+        tracks[0].step(dt)
+        tracks[1].step(dr)
+        rest = [t.rest() for t in tracks]
+        known = None not in rest
+        near = known and rest[0] <= criteria["translation_tol"] and rest[1] <= criteria["rotation_tol"]
+        full = max(len(t.ratios) for t in tracks) == 3
         if rise >= criteria["divergence_window"]:
             verdict = "stopped(diverged)"
-        elif dt <= criteria["translation_tol"] and dr <= criteria["rotation_tol"]:
+        elif dt <= criteria["translation_tol"] and dr <= criteria["rotation_tol"] and near:
             verdict = "converged(increment)"
-        elif small >= 2:
-            verdict = "converged(objective)"
+        elif (small >= 2 and full and not known) or (tracks[0].settled and tracks[1].settled):
+            verdict = "stopped(stalled)"
         elif k >= criteria["max_iterations"]:
             verdict = "stopped(max_iterations)"
         else:
@@ -149,7 +190,7 @@ def run(criteria, f0, steps):
             pose = (k, f) if converged else best
             stopped_by = {
                 "converged(increment)": "converged(translation_tol)",
-                "converged(objective)": "converged(objective_rel_tol)",
+                "stopped(stalled)": "limit(objective_rel_tol)",
                 "stopped(max_iterations)": "limit(max_iterations)",
                 "stopped(diverged)": "diverged(divergence_window)",
             }[verdict]
@@ -162,6 +203,7 @@ def run(criteria, f0, steps):
                 "pose_iteration": pose[0],
                 "pose_objective": pose[1],
                 "stopped_by": stopped_by,
+                "rest": rest if known else None,
             }
     return {"verdict": "continue", "iteration": len(steps)}
 
@@ -187,28 +229,62 @@ def slow_plateau(n):
     return out
 
 
+def shrinking(q, first, n, f=1.0):
+    """Steps that shrink by the factor q each time, for both increments."""
+    return [[first * q ** k, first * q ** k, f / (k + 2)] for k in range(n)]
+
+
+def label_of(q, first, tol):
+    """By hand: the first step k with 2 s q / (1 - q) <= tol (then s <= tol as well for q > 1/3)."""
+    return 1 + math.ceil(math.log(tol * (1 - q) / (2 * q * first)) / math.log(q))
+
+
 TRACES = [
-    # converging by increment (AC-1)
+    # converging: the last step and the estimated rest within the tolerances (AC-1, AC-6)
     ("increment_converges", [], 10.0,
-     [[1e-3, 1e-3, 5.0], [1e-5, 1e-6, 2.0], [1e-9, 1.0000000000000002e-9, 1.5], [5e-10, 1e-9, 1.4999]],
+     [[1e-3, 1e-3, 5.0], [1e-5, 1e-6, 2.0], [1e-8, 1e-8, 1.5], [5e-13, 1e-12, 1.4999]],
      ("converged(increment)", 4)),
-    ("increment_at_boundary_iteration_one", [], 1.0, [[1e-9, 1e-9, 0.5]], ("converged(increment)", 1)),
-    ("increment_negative_zero", [], 1.0, [[BIG, BIG, 0.9], [-0.0, 0.0, 0.8]], ("converged(increment)", 2)),
+    # quadratic steps, as Gauss and Newton give them on data that fit
+    ("quadratic", [], 1.0, [[1e-2, 1e-2, 0.5], [1e-4, 1e-4, 1e-4], [1e-8, 1e-8, 1e-12], [1e-16, 1e-16, 1e-28]],
+     ("converged(increment)", 4)),
+    ("small_first_step_is_not_enough", [], 1.0, [[1e-10, 1e-10, 0.5], [1e-12, 1e-12, 0.4], [1e-14, 1e-14, 0.3]],
+     ("converged(increment)", 3)),
+    # exactly at the solution: two steps of rounding
+    ("start_at_the_solution", [], 1.0, [[0.0, 0.0, 1.0], [-0.0, 1e-17, 1.0]], ("converged(increment)", 2)),
+    # a linear problem: one step, then rounding
+    ("one_step_then_rounding", [], 1.0, [[1e-3, 1e-3, 1e-20], [1e-17, 1e-18, 1e-20]], ("converged(increment)", 2)),
     ("increment_needs_both", [], 1.0,
-     [[0.0, BIG, 0.9], [BIG, 0.0, 0.8], [0.0, 2e-9, 0.7], [1e-10, 1e-10, 0.6]], ("converged(increment)", 4)),
-    # converging by objective (AC-1)
-    ("objective_converges", [], 1.0,
+     [[1e-3, 1e-3, 0.9], [1e-6, 1e-4, 0.8], [1e-12, 1e-5, 0.7], [1e-15, 2e-9, 0.6], [1e-15, 1e-14, 0.5]],
+     ("converged(increment)", 5)),
+    ("linear_half", [], 1.0, shrinking(0.5, 1e-3, 60), ("converged(increment)", label_of(0.5, 1e-3, 1e-9))),
+    # the case of D-092: the step passes 1e-9 long before what is left does
+    ("linear_slow", [("max_iterations", 1000.0)], 1.0, shrinking(0.97, 1e-3, 700),
+     ("converged(increment)", label_of(0.97, 1e-3, 1e-9))),
+    ("linear_slow_at_the_default_limit", [], 1.0, shrinking(0.97, 1e-3, 120), ("stopped(max_iterations)", 100)),
+    # each step shrinks less than the one before: no estimate, though every step is small
+    ("ratios_that_rise", [("max_iterations", 6.0)], 1.0,
+     [[1e-9, 1e-9, 0.9], [1e-10, 1e-10, 0.8], [7e-11, 7e-11, 0.7], [6.5e-11, 6.5e-11, 0.6], [6.4e-11, 6.4e-11, 0.5],
+      [6.39e-11, 6.39e-11, 0.4]], ("stopped(max_iterations)", 6)),
+    # the objective stays the same (AC-7)
+    ("stalled_with_steps_that_do_not_shrink", [], 1.0,
      [[BIG, BIG, 0.5], [BIG, BIG, 0.25], [BIG, BIG, 0.25 - 1e-14], [BIG, BIG, 0.25 - 2e-14]],
-     ("converged(objective)", 4)),
-    ("objective_needs_two_consecutive", [], 1.0,
+     ("stopped(stalled)", 4)),
+    ("stalled_with_small_steps", [], 1.0,
+     [[1e-10, 1e-10, 0.5], [1e-10, 1e-10, 0.5], [1e-10, 1e-10, 0.5], [1e-10, 1e-10, 0.5]], ("stopped(stalled)", 4)),
+    ("stalled_needs_two_consecutive", [], 1.0,
      [[BIG, BIG, 1.0], [BIG, BIG, 0.5], [BIG, BIG, 0.5], [BIG, BIG, 0.4], [BIG, BIG, 0.4], [BIG, BIG, 0.4]],
-     ("converged(objective)", 6)),
-    ("objective_plateau_zero", [], 0.0, [[BIG, BIG, 0.0], [BIG, BIG, 0.0]], ("converged(objective)", 2)),
+     ("stopped(stalled)", 6)),
+    ("stalled_at_zero", [], 0.0, [[BIG, BIG, 0.0]] * 4, ("stopped(stalled)", 4)),
+    # tolerances that the rounding does not allow
+    ("tolerances_below_rounding", [("translation_tol", 1e-14), ("rotation_tol", 1e-14)], 1.0,
+     [[1e-3, 1e-3, 1e-5], [1e-7, 1e-7, 1e-15], [1e-16, 1e-16, 1e-30], [1e-17, 0.0, 1e-30], [0.0, 0.0, 1e-30]],
+     ("stopped(stalled)", 4)),
     # subnormal objectives: the 1e-300 floor makes halving a negligible relative change
-    ("objective_tiny_values_floor", [], 4e-320, [[BIG, BIG, 2e-320], [BIG, BIG, 1e-320]],
-     ("converged(objective)", 2)),
-    ("objective_negative_values", [], -1.0,
-     [[BIG, BIG, -2.0], [BIG, BIG, -2.0 - 1e-12], [BIG, BIG, -2.0 - 2e-12]], ("converged(objective)", 3)),
+    ("objective_tiny_values_floor", [], 4e-320, [[BIG, BIG, 2e-320], [BIG, BIG, 1e-320]] * 2,
+     ("stopped(stalled)", 4)),
+    # steps that shrink steadily are not stalled, however flat the objective is
+    ("flat_but_shrinking", [], 1.0, [[1e-3 * 0.1 ** k, 1e-3 * 0.1 ** k, 1.0] for k in range(12)],
+     ("converged(increment)", 8)),
     # diverging (AC-2)
     ("diverges_from_start", [], 1.0,
      [[BIG, BIG, 1.1], [BIG, BIG, 1.2], [BIG, BIG, 1.3], [BIG, BIG, 1.4], [BIG, BIG, 1.5], [BIG, BIG, 1.6]],
@@ -222,25 +298,28 @@ TRACES = [
      ("stopped(diverged)", 5)),
     ("rise_run_interrupted", [], 1.0,
      [[BIG, BIG, 2.0], [BIG, BIG, 3.0], [BIG, BIG, 4.0], [BIG, BIG, 5.0], [BIG, BIG, 5.0], [BIG, BIG, 6.0],
-      [BIG, BIG, 7.0], [BIG, BIG, 8.0], [BIG, BIG, 9.0], [1e-10, 1e-10, 8.5]],
-     ("converged(increment)", 10)),
+      [BIG, BIG, 7.0], [BIG, BIG, 8.0], [BIG, BIG, 9.0], [1e-10, 1e-10, 8.5], [1e-15, 1e-15, 8.4],
+      [1e-15, 1e-15, 8.4]],
+     ("converged(increment)", 12)),
     ("overflowing_change", [], -1.7e308,
-     [[BIG, BIG, 1.7e308], [BIG, BIG, 1.0], [0.0, 0.0, 0.5]], ("converged(increment)", 3)),
+     [[BIG, BIG, 1.7e308], [1e-6, 1e-6, 1.0], [0.0, 0.0, 0.5]], ("converged(increment)", 3)),
     # plateauing and oscillating: never converge (AC-3)
     ("oscillating_never_converges", [], 3.0, oscillating(105), ("stopped(max_iterations)", 100)),
     ("slow_plateau_never_converges", [], 1.0, slow_plateau(100), ("stopped(max_iterations)", 100)),
     # non-default criteria
     ("custom_limit_converged_on_last", [("max_iterations", 3.0)], 1.0,
-     [[BIG, BIG, 0.9], [BIG, BIG, 0.8], [0.0, 0.0, 0.7]], ("converged(increment)", 3)),
+     [[BIG, BIG, 0.9], [1e-6, 1e-6, 0.8], [0.0, 0.0, 0.7]], ("converged(increment)", 3)),
     ("custom_limit_stops", [("max_iterations", 3.0)], 1.0,
      [[BIG, BIG, 0.9], [BIG, BIG, 0.95], [BIG, BIG, 0.7], [BIG, BIG, 0.6]], ("stopped(max_iterations)", 3)),
     ("custom_window_two", [("divergence_window", 2.0)], 1.0,
      [[BIG, BIG, 0.5], [BIG, BIG, 0.6], [BIG, BIG, 0.7]], ("stopped(diverged)", 3)),
-    ("custom_tolerances", [("translation_tol", 1e-6), ("rotation_tol", 1e-5), ("objective_rel_tol", 0.0)], 1.0,
-     [[1e-6, 2e-5, 0.9], [1e-6, 1e-5, 0.8]], ("converged(increment)", 2)),
+    ("custom_tolerances", [("translation_tol", 1e-6), ("rotation_tol", 1e-5), ("max_iterations", 4.0)], 1.0,
+     [[1e-3, 1e-2, 0.9], [1e-5, 1e-4, 0.8], [1e-7, 2e-5, 0.7], [1e-7, 1e-6, 0.6]], ("stopped(max_iterations)", 4)),
+    ("custom_tolerances_met", [("translation_tol", 1e-6), ("rotation_tol", 1e-5)], 1.0,
+     [[1e-3, 1e-2, 0.9], [1e-5, 1e-4, 0.8], [1e-7, 1e-6, 0.7]], ("converged(increment)", 3)),
     ("custom_zero_rel_tol_exact_repeat", [("objective_rel_tol", 0.0)], 1.0,
      [[BIG, BIG, 0.5], [BIG, BIG, 0.5 - 1e-16], [BIG, BIG, 0.5 - 1e-16], [BIG, BIG, 0.5 - 1e-16]],
-     ("converged(objective)", 4)),
+     ("stopped(stalled)", 4)),
 ]
 
 ERROR_TRACES = [
@@ -344,12 +423,12 @@ def build_traces():
 MEANINGS = {
     "max_iterations": "Stop with stopped(max_iterations) and status not_converged when this many iterations "
                       "ran without convergence.",
-    "translation_tol": "Converged by increment when the translation step is at or below this length and the "
-                       "rotation step within rotation_tol.",
-    "rotation_tol": "Converged by increment when the rotation step is at or below this angle and the "
-                    "translation step within translation_tol.",
-    "objective_rel_tol": "Converged by objective when the relative objective change is at or below this value "
-                         "on two consecutive iterations.",
+    "translation_tol": "Converged when the last shift and the estimated shift still to come are at or below this "
+                       "(and the rotation too).",
+    "rotation_tol": "Converged when the last turn and the estimated turn still to come are at or below this "
+                    "(and the translation too).",
+    "objective_rel_tol": "Stop with not_converged when the objective changes by no more than this twice and the "
+                         "steps do not shrink.",
     "divergence_window": "Stop with stopped(diverged) and status not_converged when the objective rose on this "
                          "many consecutive iterations.",
 }

@@ -51,10 +51,23 @@
 //!    the earlier iteration);
 //! 5. returns the first verdict that applies, in this order:
 //!    - `stopped(diverged)` when the rise run has reached `divergence_window`;
-//!    - `converged(increment)` when `dt <= translation_tol` and `dr <= rotation_tol`;
-//!    - `converged(objective)` when the small-change run has reached 2;
+//!    - `converged(increment)` when `dt <= translation_tol` and `dr <= rotation_tol`, and the estimated
+//!      [`Rest`] of both is within these too;
+//!    - `stopped(stalled)` when the small-change run has reached 2, three shrink factors are known and there
+//!      is no estimate, or when only rounding is left and the tolerances are below it;
 //!    - `stopped(max_iterations)` when `k == max_iterations`;
 //!    - `continue` otherwise.
+//!
+//! # What is left (REQ-007, D-092)
+//!
+//! A small last step does not mean that the pose is near the one the run is heading for. When every step
+//! shrinks by the factor `q`, a last step `s` leaves `s q / (1 - q)`, which is 32 s for `q` = 0.97. So a run
+//! is `ok` only when that is small. `q` is the largest of the last three ratios of successive steps, and the
+//! result is doubled ([`REST_SAFETY`]), which covers a `q` that still rises half way to 1. There is no
+//! estimate, and so no `ok`, with fewer than two ratios (one is enough when the step is rounding), when a
+//! ratio is 1 or more, and when the newest is above an earlier one by more than `(1 - q) / 2`. Steps below
+//! [`STEP_ROUNDING`] times the coordinates count as that much; two of these in a row leave
+//! `2 s / (1 - q)`, and no estimate is below twice that. It is an estimate from the steps that were taken and no proven bound.
 //!
 //! All comparisons are IEEE total order on finite values ([`f64::total_cmp`]); the maximum is
 //! `fid_num::f::total_max`. There is no sum, so no reduction is involved. Divergence is
@@ -72,7 +85,7 @@
 //! is the new best. [`StopOutcome::stopped_by`] is the [`StoppedBy`] of the convergence
 //! history (ALN.QA.HIST), named by a declared criterion of [`STOP_CRITERIA_DECL`]:
 //! `converged(translation_tol)` (the increment rule), `converged(objective_rel_tol)`,
-//! `limit(max_iterations)` or `diverged(divergence_window)`. The increment rule uses both
+//! `limit(max_iterations)`, `limit(objective_rel_tol)` (stalled) or `diverged(divergence_window)`. The increment rule uses both
 //! increment tolerances and is recorded under `translation_tol` (maintainer decision on the
 //! #570 review, so that every history name is a declared criterion name).
 //!
@@ -97,7 +110,7 @@ pub const DEFAULT_DIVERGENCE_WINDOW: u64 = 5;
 pub const MAX_STOP_ITERATIONS: u64 = 100_000;
 /// The floor of the relative-change denominator `max(|f_{k-1}|, 1e-300)`.
 pub const OBJECTIVE_DENOM_FLOOR: f64 = 1e-300;
-/// How many consecutive small relative changes make `converged(objective)` (REQ-002).
+/// How many consecutive small relative changes make `stopped(stalled)` (REQ-008).
 pub const OBJECTIVE_RUN: u64 = 2;
 
 /// One criterion of the registry-manifest `convergence` block (the shape `fid-xtask
@@ -127,19 +140,19 @@ pub const STOP_CRITERIA_DECL: [CriterionDecl; 5] = [
         name: "translation_tol",
         unit: "m",
         default: "1e-9",
-        meaning: "Converged by increment when the translation step is at or below this length and the rotation step within rotation_tol.",
+        meaning: "Converged when the last shift and the estimated shift still to come are at or below this (and the rotation too).",
     },
     CriterionDecl {
         name: "rotation_tol",
         unit: "rad",
         default: "1e-9",
-        meaning: "Converged by increment when the rotation step is at or below this angle and the translation step within translation_tol.",
+        meaning: "Converged when the last turn and the estimated turn still to come are at or below this (and the translation too).",
     },
     CriterionDecl {
         name: "objective_rel_tol",
         unit: "1",
         default: "1e-12",
-        meaning: "Converged by objective when the relative objective change is at or below this value on two consecutive iterations.",
+        meaning: "Stop with not_converged when the objective changes by no more than this twice and the steps do not shrink.",
     },
     CriterionDecl {
         name: "divergence_window",
@@ -353,9 +366,9 @@ impl StopCriteria {
 /// Which convergence rule fired (REQ-002).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Converged {
-    /// Both increments within their tolerances.
+    /// Both increments and what is estimated to be left within their tolerances.
     Increment,
-    /// The relative objective change within its tolerance on two consecutive iterations.
+    /// Only in records of before D-092: the objective did not change any more. No run ends with it now.
     Objective,
 }
 
@@ -366,6 +379,8 @@ pub enum Stopped {
     MaxIterations,
     /// The objective rose on `divergence_window` consecutive iterations.
     Diverged,
+    /// The objective stays the same and the steps do not shrink, or the tolerances are below the rounding.
+    Stalled,
 }
 
 /// The monitor's answer to one iteration.
@@ -381,7 +396,7 @@ pub enum Verdict {
 
 impl Verdict {
     /// The text form: `continue`, `converged(increment)`, `converged(objective)`,
-    /// `stopped(max_iterations)` or `stopped(diverged)`.
+    /// `stopped(max_iterations)`, `stopped(diverged)` or `stopped(stalled)`.
     pub fn as_str(self) -> &'static str {
         match self {
             Verdict::Continue => "continue",
@@ -389,6 +404,7 @@ impl Verdict {
             Verdict::Converged(Converged::Objective) => "converged(objective)",
             Verdict::Stopped(Stopped::MaxIterations) => "stopped(max_iterations)",
             Verdict::Stopped(Stopped::Diverged) => "stopped(diverged)",
+            Verdict::Stopped(Stopped::Stalled) => "stopped(stalled)",
         }
     }
 
@@ -433,9 +449,34 @@ pub struct StopOutcome {
     last_iteration: u64,
     pose_iteration: u64,
     pose_objective: f64,
+    rest: Option<Rest>,
 }
 
 impl StopOutcome {
+    /// What is estimated to be left after the last iteration, a converged run always has it. Of a stopped run
+    /// it is about the last iteration, which is not always that of the pose.
+    pub fn rest(&self) -> Option<Rest> {
+        self.rest
+    }
+
+    /// What would help a run that did not converge.
+    pub fn advice(&self) -> Option<&'static str> {
+        match (self.verdict, self.rest) {
+            (Verdict::Converged(_), _) => None,
+            (Verdict::Stopped(Stopped::Diverged), _) => {
+                Some("the fit gets worse: start nearer to the solution, or leave out points that do not belong to it")
+            }
+            (Verdict::Stopped(Stopped::Stalled), Some(_)) => {
+                Some("the tolerances are below the rounding of the data: allow at least the estimated rest")
+            }
+            (Verdict::Stopped(Stopped::Stalled), None) => {
+                Some("the steps do not get smaller: check the outliers and the edges, or lock a direction")
+            }
+            (_, Some(_)) => Some("the steps still shrink: raise max_iterations, or allow larger tolerances"),
+            (_, None) => Some("the steps do not shrink steadily: start nearer to the solution, or lock a direction"),
+        }
+    }
+
     /// The terminal verdict (never `continue`).
     pub fn verdict(&self) -> Verdict {
         self.verdict
@@ -472,6 +513,7 @@ impl StopOutcome {
             Verdict::Converged(Converged::Increment) => (Outcome::Converged, "translation_tol"),
             Verdict::Converged(Converged::Objective) => (Outcome::Converged, "objective_rel_tol"),
             Verdict::Stopped(Stopped::Diverged) => (Outcome::Diverged, "divergence_window"),
+            Verdict::Stopped(Stopped::Stalled) => (Outcome::Limit, "objective_rel_tol"),
             Verdict::Continue | Verdict::Stopped(Stopped::MaxIterations) => (Outcome::Limit, "max_iterations"),
         };
         StoppedBy::new(outcome, name)
@@ -487,9 +529,82 @@ fn plus_zero(x: f64) -> f64 {
     }
 }
 
+/// The rounding of a step, as a multiple of the largest coordinate: 64 units of roundoff.
+pub const STEP_ROUNDING: f64 = 7.105_427_357_601_002e-15;
+/// The safety factor of [`Rest`]: the shrink factor may still rise half way to 1.
+pub const REST_SAFETY: f64 = 2.0;
+/// How many of the last shrink factors an estimate looks at.
+const RATIOS: usize = 3;
+
+/// What is estimated to be left between the pose of an iteration and the pose the run is heading for. An
+/// estimate from the steps of the run, not a proven bound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rest {
+    /// Metres: how far any point of the data may still move, that is the shift of the point whose steps were
+    /// counted and what the rest of the turn adds at the end of the lever ([`StopMonitor::with_extent`]).
+    pub translation: f64,
+    /// Radians.
+    pub rotation: f64,
+}
+
+/// The steps of one quantity.
+#[derive(Debug, Clone, Default)]
+struct Track {
+    floor: f64,
+    /// The last step, not below `floor`.
+    last: Option<f64>,
+    /// The last two steps were rounding.
+    settled: bool,
+    /// The last shrink factors, the newest last.
+    ratios: Vec<f64>,
+}
+
+impl Track {
+    fn step(&mut self, step: f64) {
+        let step = if step.total_cmp(&self.floor) == Ordering::Less { self.floor } else { step };
+        self.settled = self.last == Some(self.floor) && step == self.floor;
+        if let Some(last) = self.last.filter(|_| !self.settled) {
+            if self.ratios.len() == RATIOS {
+                self.ratios.remove(0);
+            }
+            self.ratios.push(step / last);
+        }
+        self.last = Some(step);
+    }
+
+    fn restart(&mut self) {
+        (self.last, self.settled) = (None, false);
+        self.ratios.clear();
+    }
+
+    fn rest(&self) -> Option<f64> {
+        let max = |a: f64, b: f64| if b.total_cmp(&a) == Ordering::Greater { b } else { a };
+        let step = self.last?;
+        if self.settled {
+            let q = self.ratios.iter().copied().filter(|q| q.total_cmp(&1.0) == Ordering::Less).fold(0.0, max);
+            return Some(REST_SAFETY * step / (1.0 - q));
+        }
+        let (newest, earlier) = self.ratios.split_last()?;
+        if earlier.is_empty() && step.total_cmp(&self.floor) == Ordering::Greater {
+            return None;
+        }
+        let q = self.ratios.iter().copied().fold(0.0, max);
+        let room = 1.0 - q;
+        let rose = earlier.iter().any(|e| (newest - e).total_cmp(&(room / 2.0)) == Ordering::Greater);
+        if room.total_cmp(&0.0) != Ordering::Greater || rose {
+            return None;
+        }
+        // Never less than the rounding: that is in the pose as well.
+        Some(max(REST_SAFETY * step * q / room, REST_SAFETY * self.floor))
+    }
+}
+
 /// The per-iteration stopping monitor (REQ-002 to REQ-004).
 #[derive(Debug, Clone)]
 pub struct StopMonitor {
+    translation: Track,
+    rotation: Track,
+    lever: f64,
     criteria: StopCriteria,
     last_iteration: u64,
     prev_objective: f64,
@@ -512,7 +627,11 @@ impl StopMonitor {
             ..criteria
         };
         let f0 = check_value(0, "objective", start_objective, false)?;
+        let track = Track { floor: STEP_ROUNDING, ..Track::default() };
         Ok(StopMonitor {
+            translation: track.clone(),
+            rotation: track,
+            lever: 0.0,
             criteria,
             last_iteration: 0,
             prev_objective: f0,
@@ -522,6 +641,32 @@ impl StopMonitor {
             best_objective: f0,
             terminal: None,
         })
+    }
+
+    /// Coordinates up to `reach` metres of data with the extent `size` metres. Steps that rounding makes grow
+    /// with both; without this 1 m is assumed for each. `lever` is the largest distance of the data from the point
+    /// whose shifts are given to [`StopMonitor::update`]: a turn that is still to come moves them by that much
+    /// more. Without this the rest is for that point only.
+    pub fn with_extent(mut self, reach: f64, size: f64, lever: f64) -> StopMonitor {
+        let one = |x: f64| if x.is_finite() && x.total_cmp(&1.0) == Ordering::Greater { x } else { 1.0 };
+        let slim = if size.total_cmp(&0.0) == Ordering::Greater { one(reach / size) } else { 1.0 };
+        self.rotation.floor = STEP_ROUNDING * slim;
+        self.translation.floor = STEP_ROUNDING * slim * one(reach);
+        self.lever = if lever.is_finite() { lever.abs() } else { 0.0 };
+        self
+    }
+
+    /// The steps before this say nothing about those to come, because the way to step has changed.
+    pub fn restart(&mut self) {
+        self.translation.restart();
+        self.rotation.restart();
+    }
+
+    /// What is estimated to be left after the last iteration. `None` when the steps do not shrink, when their
+    /// shrink factor rises, or when there are too few of them.
+    pub fn rest(&self) -> Option<Rest> {
+        let rotation = self.rotation.rest()?;
+        Some(Rest { translation: self.translation.rest()? + self.lever * rotation, rotation })
     }
 
     /// The criteria in force.
@@ -567,14 +712,25 @@ impl StopMonitor {
         };
         let rise_run = if f.total_cmp(&prev) == Ordering::Greater { self.rise_run.saturating_add(1) } else { 0 };
 
+        self.translation.step(dt);
+        self.rotation.step(dr);
+        let within = |x: f64, tol: f64| x.total_cmp(&tol) != Ordering::Greater;
+        let rest = self.rest();
+        let full = self.translation.ratios.len() == RATIOS || self.rotation.ratios.len() == RATIOS;
+        let near = rest.is_some_and(|r| {
+            within(r.translation, self.criteria.translation_tol) && within(r.rotation, self.criteria.rotation_tol)
+        });
         let verdict = if rise_run >= self.criteria.divergence_window {
             Verdict::Stopped(Stopped::Diverged)
         } else if dt.total_cmp(&self.criteria.translation_tol) != Ordering::Greater
             && dr.total_cmp(&self.criteria.rotation_tol) != Ordering::Greater
+            && near
         {
             Verdict::Converged(Converged::Increment)
-        } else if small_run >= OBJECTIVE_RUN {
-            Verdict::Converged(Converged::Objective)
+        } else if (small_run >= OBJECTIVE_RUN && full && rest.is_none())
+            || (self.translation.settled && self.rotation.settled)
+        {
+            Verdict::Stopped(Stopped::Stalled)
         } else if iter >= self.criteria.max_iterations {
             Verdict::Stopped(Stopped::MaxIterations)
         } else {
@@ -613,8 +769,26 @@ impl StopMonitor {
             Verdict::Converged(_) => (self.last_iteration, self.prev_objective),
             Verdict::Continue | Verdict::Stopped(_) => (self.best_iteration, self.best_objective),
         };
-        Some(StopOutcome { verdict, last_iteration: self.last_iteration, pose_iteration, pose_objective })
+        let rest = self.rest();
+        Some(StopOutcome { verdict, last_iteration: self.last_iteration, pose_iteration, pose_objective, rest })
     }
+}
+
+/// The largest coordinate of `points`, the largest side of their bounding box, and a bound on their distance from
+/// `centre`, for [`StopMonitor::with_extent`].
+pub(crate) fn extent(points: &[[f64; 3]], centre: &[f64; 3]) -> (f64, f64, f64) {
+    let max = |a: f64, b: f64| if b.total_cmp(&a) == Ordering::Greater { b } else { a };
+    let (mut reach, mut size, mut lever) = (0.0, 0.0, 0.0);
+    for (k, c) in centre.iter().enumerate() {
+        let axis = || points.iter().filter_map(|p| p.get(k)).copied();
+        let high = axis().fold(f64::NEG_INFINITY, max);
+        let low = -axis().map(|x| -x).fold(f64::NEG_INFINITY, max);
+        reach = max(reach, max(high.abs(), low.abs()));
+        size = max(size, high - low);
+        // The sum of the three sides is at least the distance.
+        lever += max((high - c).abs(), (low - c).abs());
+    }
+    (reach, size, lever)
 }
 
 /// `x` with `-0.0` as `+0.0`, or the error for a NaN, an infinity or (for an increment) a

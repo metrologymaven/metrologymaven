@@ -175,8 +175,8 @@
    "title": "Fit a scan to its reference surface",
    "description": "Surface best-fit of measured points to a mesh or a CAD body, over all points or over a selection. Iterates from the parent alignment, so bring a scan near its reference first. A run that does not converge is kept with status not_converged.",
    "algorithms": [
-    "align.bestfit.point_to_plane@1.0.0",
-    "align.bestfit.point_to_point@1.0.0"
+    "align.bestfit.point_to_plane@1.1.0",
+    "align.bestfit.point_to_point@1.1.0"
    ],
    "params": {
     "measured": {
@@ -189,7 +189,7 @@
     },
     "metric": {
      "type": "string",
-     "description": "point_to_plane or point_to_point."
+     "description": "point_to_plane (the default) or point_to_point. Both have the same solution on smooth faces."
     },
     "scope": {
      "type": "string",
@@ -307,10 +307,74 @@
    },
    "required": [
     "measured",
-    "metric",
     "reference"
    ],
    "result": {
+    "lock_frame_params": {
+     "type": "object",
+     "description": "The motion from the start in the lock frame as the solver held it. A locked direction is exactly 0.",
+     "properties": {
+      "tx": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "ty": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "tz": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rx": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      },
+      "ry": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      },
+      "rz": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "stop_reason": {
      "type": "string"
     },
@@ -345,7 +409,7 @@
    "title": "Fit measured features to nominal features",
    "description": "The pose that brings measured features closest to their nominal features in weighted least squares, in 3D or in a working plane. A set of features that leaves a direction open is refused and the direction named. A run that does not converge is kept with status not_converged.",
    "algorithms": [
-    "align.bestfit.features@1.0.0"
+    "align.bestfit.features@1.1.0"
    ],
    "params": {
     "pairs": {
@@ -448,6 +512,35 @@
     "pairs"
    ],
    "result": {
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "stop_reason": {
      "type": "string"
     },
@@ -473,7 +566,7 @@
    "title": "Align elements by priority",
    "description": "Moves measured features onto their nominals, priority 1 first. A lower priority moves the part only in the directions that the higher ones leave free, so what they reached stays, but for turned residual errors of a part that does not fit exactly (D-085). Reports what each pair fixes and what stays free.",
    "algorithms": [
-    "align.elements.priority_lsq@1.0.0"
+    "align.elements.priority_lsq@1.1.0"
    ],
    "params": {
     "pairs": {
@@ -552,6 +645,35 @@
     "pairs"
    ],
    "result": {
+    "estimated_rest": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "What is estimated to be left between this place and the one the fit is heading for: translation in metres, rotation in radians. An estimate from the steps of the run, not a proven bound.",
+     "properties": {
+      "translation": {
+       "type": "number",
+       "x-quantity": "length",
+       "x-unit": "m"
+      },
+      "rotation": {
+       "type": "number",
+       "x-quantity": "angle",
+       "x-unit": "rad"
+      }
+     }
+    },
+    "estimated_rest_note": {
+     "type": "string"
+    },
+    "advice": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What would help when the status is not_converged."
+    },
     "per_pair_dof": {
      "type": "array",
      "items": {

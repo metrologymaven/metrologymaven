@@ -34,7 +34,7 @@ The registry command `align.run_bestfit@1` for global and local surface best-fit
 ## Requirements
 
 - **REQ-ALN.BFIT.ICP.CMD-001** When `align.run_bestfit` commits, the system shall create one alignment whose parameters record scope with its selector and set digests, metric, locks and lock frame, weights digest, outlier policy with its algorithm ID and excluded-set digest, stop criteria and stop reason, and the metric's algorithm ID, and journal one event.
-- **REQ-ALN.BFIT.ICP.CMD-002** The `metric` parameter shall be required to be `point_to_point` or `point_to_plane`; any other value shall fail with `invalid_metric`.
+- **REQ-ALN.BFIT.ICP.CMD-002** The `metric` parameter shall be `point_to_plane` (the default, [D-092](../../../../../decisions/D-092-point-to-point-best-fit-accuracy.md)) or `point_to_point`; any other value shall fail with `invalid_metric`.
 - **REQ-ALN.BFIT.ICP.CMD-003** If the measured or reference element is missing or of an unsupported kind, then the command shall fail with `element_not_found` or `unsupported_reference`; solver errors shall pass through; in every error case nothing is created or journaled.
 - **REQ-ALN.BFIT.ICP.CMD-004** When the solver returns `not_converged`, the command shall create the alignment with that status and reason.
 - **REQ-ALN.BFIT.ICP.CMD-005** With `--dry-run`, the command shall run as R1, return the would-be transform, status and residual summary, and journal nothing.

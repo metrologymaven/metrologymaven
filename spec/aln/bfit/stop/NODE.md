@@ -50,7 +50,7 @@ One stopping-rule object for every iterative best-fit: user-settable criteria wi
 - **REQ-ALN.BFIT.STOP-005** If a criterion is negative, NaN, or `max_iterations` is 0 or above 100,000, then validation shall fail with `invalid_stop_criteria` naming the field.
 - **REQ-ALN.BFIT.STOP-006** Every iterative best-fit command shall declare its criteria names, units and defaults in its registry manifest entry.
 - **REQ-ALN.BFIT.STOP-007** The monitor shall estimate, for translation and rotation each, the rest between the last pose and the one the run is heading for as `2 s q / (1 - q)`, with `s` the last increment and `q` the largest ratio of successive increments over the last three, and give no estimate when fewer than two ratios are known, when `q` is 1 or more, or when the newest ratio is above an earlier one by more than `(1 - q) / 2`.
-- **REQ-ALN.BFIT.STOP-008** When the relative objective change is at or below `objective_rel_tol` on two consecutive iterations, three ratios are known and there is no estimate, the monitor shall return `stopped(stalled)`.
+- **REQ-ALN.BFIT.STOP-008** When the relative objective change is at or below `objective_rel_tol` on two consecutive iterations, three ratios are known and there is no estimate, or when the last two increments of both kinds are rounding and the estimated rest is above a tolerance, the monitor shall return `stopped(stalled)`.
 - **REQ-ALN.BFIT.STOP-009** The outcome of a run shall give the estimated rest, or say that there is none, and for a stopped run what would help.
 
 ## Acceptance criteria
@@ -68,7 +68,8 @@ One stopping-rule object for every iterative best-fit: user-settable criteria wi
 
 - **Functions:** `StopCriteria::validate`, `StopMonitor::new(criteria)`, `StopMonitor::update(iter, dt, dr, objective) -> Verdict`, `StopMonitor::best() -> (iteration, objective)`. R1, no command.
 - **Data structures:** `Verdict = Continue | Converged(Increment | Objective) | Stopped(MaxIterations | Diverged | Stalled)`. `Converged(Objective)` is only read from records of before D-092; no run ends with it.
-- **Rounding:** an increment below 64 units of roundoff of the data counts as that much (`StopMonitor::with_extent` takes the largest coordinate and the size of the data). When two in a row are, the run is at rounding and the rest is `2 s / (1 - q)`, with the ratios from before. A single ratio is enough when the increment is at rounding.
+- **Rounding:** an increment below 64 units of roundoff of the data counts as that much (`StopMonitor::with_extent` takes the largest coordinate and the size of the data). When two in a row are, the run is at rounding and the rest is `2 s / (1 - q)`, with the ratios from before. A single ratio is enough when the increment is at rounding. No estimate is below twice the rounding.
+- **Lever:** the increments of the translation are those of one point, and a turn that is still to come moves the others by more. The caller gives the largest distance of the data from that point; the estimated rest of the translation contains that distance times the rest of the rotation, so that it holds for every point of the data and for the translation of the pose.
 - **Change of method:** `StopMonitor::restart` forgets the increments, because those of another way to step say nothing about the next.
 - **Algorithm:** relative change = |f_k - f_{k-1}| / max(|f_{k-1}|, 1e-300); comparisons in total order; NaN in any input is an error `nan_in_iteration`.
 - **Errors:** `invalid_stop_criteria`, `nan_in_iteration`.
@@ -90,7 +91,7 @@ One stopping-rule object for every iterative best-fit: user-settable criteria wi
 ## Open questions
 
 - **Why the safety factor is 2:** it covers a `q` that still rises half way to 1, and REQ-007 gives no estimate when the ratios of the run itself rise by more than that. It is an estimate and no proven bound: a run whose steps begin to shrink more slowly after it has stopped is not caught.
-- **A tolerance of 0** can no longer be met, because the rest is never below the rounding. It ends in `not_converged`.
+- **A tolerance below the rounding of the data**, 0 for instance, can no longer be met. The run ends `stopped(stalled)` as soon as only rounding is left, and the advice says why. The two North Star fits asked for 1e-14 and now ask for 1e-12, which is what they check the result against.
 - `cloud.register_global@1` (`fid-scan-cloud`) uses the same monitor and so the same rule. It does not state the estimated rest yet, and it assumes coordinates of up to 1 m.
 - **AC-5 obligation on ALN.BFIT.ICP.CMD (REQ-ALN.BFIT.ICP.CMD-006):** the command `align.run_bestfit@1` does not exist yet. When it is built, its registry manifest entry must emit `fid_align_solve::STOP_CRITERIA_DECL` as its `convergence` block (with `iterative: true`), and CI must then run `cargo xtask convergence-check` on the real exported manifest. Until then AC-5 is checked against the reference manifest `fixtures/aln/bfit/stop-manifest.json`.
 - **As built (#570):** module `fid_align_solve::stop`.

@@ -352,7 +352,7 @@ fn the_command_wraps_records_and_recomputes() {
         at(record, k);
     }
     assert_eq!(num(at(&at_index(at(record, "pairs"), 0), "length_scale_m")), 0.03);
-    assert_eq!(at(&made, "algorithm"), &V::Str("align.bestfit.features@1.0.0".into()));
+    assert_eq!(at(&made, "algorithm"), &V::Str("align.bestfit.features@1.1.0".into()));
 
     let fails = |w: &Workspace, sources: &Sources, params: &V, code: &str| {
         let mut w = w.clone();

@@ -39,7 +39,7 @@ Turns correspondences into weighted residual rows and their Jacobian with respec
 - **REQ-ALN.BFIT.ICP.METRIC-002** For `point_to_plane`, each valid correspondence shall give the single row n · (x - q) with Jacobian row [(x cross n)^T, n^T].
 - **REQ-ALN.BFIT.ICP.METRIC-003** Each row and its Jacobian shall be multiplied by the square root of the point's combined weight, and points with weight 0 or no correspondence shall contribute no rows.
 - **REQ-ALN.BFIT.ICP.METRIC-004** The function shall return the reduced Jacobian (free columns only, order tx, ty, tz, a, b, c) through `ALN.BFIT.CONSTR`'s `reduced_jacobian`.
-- **REQ-ALN.BFIT.ICP.METRIC-005** The metric name shall map one-to-one to the algorithm IDs `align.bestfit.point_to_point@1.0.0` and `align.bestfit.point_to_plane@1.0.0`.
+- **REQ-ALN.BFIT.ICP.METRIC-005** The metric name shall map one-to-one to the algorithm IDs `align.bestfit.point_to_point@1.1.0` and `align.bestfit.point_to_plane@1.1.0`.
 - **REQ-ALN.BFIT.ICP.METRIC-006** The function shall follow KNP-1 and return rows in measured-index order, so output is D0.
 
 ## Acceptance criteria
@@ -65,7 +65,7 @@ Turns correspondences into weighted residual rows and their Jacobian with respec
 
 ## Build prompt
 
-> In crate `fid-align-solve` (pure Rust, f64, kernel layer, KNP-1), implement `build_rows(metric, moved, corr, weights, cs) -> Result<Rows, MetricError>`. Point-to-point: three rows x - q, Jacobian [-[x]x | I]. Point-to-plane: one row n·(x - q), Jacobian [(x×n)^T, n^T]. Multiply rows by sqrt(combined weight); skip weight-0 and invalid correspondences; reduce columns with `reduced_jacobian` (ALN.BFIT.CONSTR) in order tx, ty, tz, a, b, c. Map metrics to algorithm IDs `align.bestfit.point_to_point@1.0.0` and `align.bestfit.point_to_plane@1.0.0`. Errors `nan_input`, `empty_rows`. Tests: AC-1..AC-4 including finite differences. Constraints: CONSTITUTION §8, KNP-1 (no FMA, fixed-order, no std `HashMap`/`HashSet`, NaN is an error).
+> In crate `fid-align-solve` (pure Rust, f64, kernel layer, KNP-1), implement `build_rows(metric, moved, corr, weights, cs) -> Result<Rows, MetricError>`. Point-to-point: three rows x - q, Jacobian [-[x]x | I]. Point-to-plane: one row n·(x - q), Jacobian [(x×n)^T, n^T]. Multiply rows by sqrt(combined weight); skip weight-0 and invalid correspondences; reduce columns with `reduced_jacobian` (ALN.BFIT.CONSTR) in order tx, ty, tz, a, b, c. Map metrics to algorithm IDs `align.bestfit.point_to_point@1.1.0` and `align.bestfit.point_to_plane@1.1.0`. Errors `nan_input`, `empty_rows`. Tests: AC-1..AC-4 including finite differences. Constraints: CONSTITUTION §8, KNP-1 (no FMA, fixed-order, no std `HashMap`/`HashSet`, NaN is an error).
 
 ## Open questions
 

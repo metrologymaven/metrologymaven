@@ -181,13 +181,14 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("stop_reason", text(out.verdict.as_str())),
         ("history_digest", text(out.history.digest().as_str())),
     ]);
-    let result = Fields::from([
+    let mut result = Fields::from([
         ("stop_reason".into(), text(out.verdict.as_str())),
         ("iterations".into(), V::Num(out.iterations as f64)),
         ("components".into(), V::Arr(out.labels.iter().map(|l| text(l.as_str())).collect())),
         ("record_digest".into(), text(value_digest(&record)?.as_str())),
         ("record".into(), record),
     ]);
+    result.extend(super::nearness(out.rest, out.advice));
     Ok(Solved {
         algorithm: FEATURES_ALGORITHM_ID,
         inputs,

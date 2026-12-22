@@ -878,81 +878,80 @@ fn every_case_is_recovered_point_to_plane() {
     }
 }
 
-/// Every 50th point of the clean cloud: 1,000 points. The convergence factor changes little by that (0.788
-/// for 0.785 on prismatic-0).
-fn sparse(c: &BenchCase) -> Vec<[f64; 3]> {
-    c.measured().iter().step_by(50).copied().collect()
+/// Every 50th point: 1,000 of a cloud.
+fn sparse(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    points.iter().step_by(50).copied().collect()
 }
-
-/// The error of a fit against the true pose, and what its own history says is left (D-092). An iteration
-/// that shrinks the error by the factor q leaves `d q / (1 - q)` after a step d.
-struct Left {
-    rotation: f64,
-    translation: f64,
-    rotation_left: f64,
-    translation_left: f64,
-}
-fn left(c: &BenchCase, out: &fid_align_solve::BestfitOutput) -> Left {
+fn pose_of(out: &fid_align_solve::BestfitOutput) -> Pose {
     let pose = out.final_pose().or(out.not_converged_pose()).unwrap().pose();
-    let pose = Pose { r: pose.r(), t: pose.t() };
-    let (dr, dt) = (out.history().d_rotations(), out.history().d_translations());
-    let n = dr.len();
-    let q = dr[n - 1] / dr[n - 2];
-    Left {
-        rotation: rotation_error(&pose, c.true_pose()).unwrap().0,
-        translation: translation_error(&pose, c.true_pose(), &[0.0; 3]).unwrap().0,
-        rotation_left: dr[n - 1] * q / (1.0 - q),
-        translation_left: dt[n - 1] * q / (1.0 - q),
-    }
+    Pose { r: pose.r(), t: pose.t() }
+}
+/// How far `pose` is from `from` in the measure of the monitor: the shift of the image of the origin, and the
+/// turn.
+fn apart(pose: &Pose, from: &Pose) -> (f64, f64) {
+    let d: Vec<f64> = (0..3).map(|k| pose.t[k] - from.t[k]).collect();
+    (d.iter().map(|x| x * x).sum::<f64>().sqrt(), rotation_error(pose, from).unwrap().0)
 }
 
-/// All 12 cases, point to plane: AC-1 on 1,000 points each, at the default criteria.
+/// ALN.BFIT.ICP.LOOP AC-1 and AC-2, ALN.BFIT.STOP AC-8 (D-092): all 12 cases with both metrics at the default
+/// criteria, clean and with noise. Every run ends `ok`, is within the tolerances of the solution, and no
+/// further from it than the run itself estimates. The solution is the true pose for clean data, and with
+/// noise what the other metric finds at tolerances a thousand times smaller.
 #[test]
-fn every_case_is_recovered_point_to_plane_from_few_points() {
-    let solver = BestfitSolver { stop: StopCriteria::default(), ..bestfit_solver() };
-    for c in generate(DEFAULT_SEED).unwrap().cases() {
-        let out = solver.fit(c, &sparse(c)).unwrap();
-        assert!(out.final_pose().is_some(), "{}", c.id());
-        let e = left(c, &out);
-        assert!(e.translation <= TRANSLATION_TOL_M && e.rotation <= ROTATION_TOL_RAD, "{}", c.id());
-    }
-}
-
-/// ALN.BFIT.ICP.LOOP AC-2 is not met (D-092). All 12 cases, point to point, at the default criteria: a case
-/// says that it is not done, or its error is what its history says is left. That is more than the 1e-9 rad
-/// of AC-2, and no fixed number bounds it: it grows with q.
-#[test]
-fn what_point_to_point_leaves_follows_from_its_history() {
-    let corpus = generate(DEFAULT_SEED).unwrap();
-    let solver = |limit| BestfitSolver {
-        metric: Metric::PointToPoint,
-        stop: StopCriteria { max_iterations: limit, ..StopCriteria::default() },
+fn both_metrics_end_near_the_solution_and_say_how_near() {
+    let solver = |metric, tol| BestfitSolver {
+        metric,
+        stop: StopCriteria { translation_tol: tol, rotation_tol: tol, ..StopCriteria::default() },
         threads: 4,
     };
-    let near = |c: &BenchCase, out: &fid_align_solve::BestfitOutput| {
-        let e = left(c, out);
-        // 2 % for the q that still changes a little; 1e-14 is far above the rounding of the coordinates.
-        let says = |error: f64, left: f64| (error - left).abs() <= 0.02 * left + 1e-14;
-        assert!(says(e.rotation, e.rotation_left), "{}: {:e} {:e}", c.id(), e.rotation, e.rotation_left);
-        // The steps are of the origin of the scan, the error is at that of the part: the same size only.
-        assert!(e.translation <= 2.0 * e.translation_left + 1e-14, "{}: {:e}", c.id(), e.translation);
-        e.rotation
-    };
-    let mut done = Vec::new();
-    for c in corpus.cases() {
-        let out = solver(100).fit(c, &sparse(c)).unwrap();
-        if out.final_pose().is_some() {
-            done.push(c.id());
-            assert!(near(c, &out) > ROTATION_TOL_RAD, "{}: AC-2 is met here", c.id());
+    let (point, plane) = (Metric::PointToPoint, Metric::PointToPlane);
+    for c in generate(DEFAULT_SEED).unwrap().cases() {
+        for noisy in [false, true] {
+            let points = sparse(if noisy { c.noisy() } else { c.measured() });
+            for (metric, other) in [(point, plane), (plane, point)] {
+                let what = format!("{} {metric:?} noisy: {noisy}", c.id());
+                let out = solver(metric, 1e-9).fit(c, &points).unwrap();
+                assert!(out.final_pose().is_some(), "{what}: {:?}", out.verdict());
+                assert!(out.last_iteration() <= 10, "{what}: {}", out.last_iteration());
+                let solution =
+                    if noisy { pose_of(&solver(other, 1e-12).fit(c, &points).unwrap()) } else { *c.true_pose() };
+                let (shift, turn) = apart(&pose_of(&out), &solution);
+                assert!(shift <= TRANSLATION_TOL_M && turn <= ROTATION_TOL_RAD, "{what}: {shift:e} {turn:e}");
+                // 1e-13 for the rounding of the 1,000 measured points.
+                let rest = out.rest().unwrap();
+                assert!(shift <= rest.translation + 1e-13, "{what}: {shift:e} of {rest:?}");
+                assert!(turn <= rest.rotation + 1e-13, "{what}: {turn:e} of {rest:?}");
+            }
         }
     }
-    assert_eq!(done, ["prismatic-0", "prismatic-1", "prismatic-2", "prismatic-3"]);
-    // With a higher limit smooth parts end `ok` too, and are further off than 1e-8 rad.
-    for id in ["cylinder-0", "freeform-2"] {
+}
+
+/// The faster step of point to point has the same objective: where it ends the ordinary step does not lead
+/// away, on clean and on noisy data (REQ-009).
+#[test]
+fn the_faster_step_ends_where_the_ordinary_one_would() {
+    let corpus = generate(DEFAULT_SEED).unwrap();
+    for id in ["prismatic-1", "freeform-2", "cylinder-0"] {
         let c = corpus.cases().iter().find(|c| c.id() == id).unwrap();
-        let out = solver(500).fit(c, &sparse(c)).unwrap();
-        assert!(out.final_pose().is_some(), "{id}");
-        assert!(near(c, &out) > 1e-8, "{id}");
+        let points = sparse(c.noisy());
+        let fit = |metric, limit, start: &Pose| {
+            // The measured points are moved, so that the run starts at `start`.
+            let moved: Vec<[f64; 3]> = points
+                .iter()
+                .map(|p| std::array::from_fn(|i| (0..3).map(|j| start.r[i][j] * p[j]).sum::<f64>() + start.t[i]))
+                .collect();
+            let stop = StopCriteria { max_iterations: limit, ..StopCriteria::default() };
+            BestfitSolver { metric, stop, threads: 4 }.fit(c, &moved).unwrap()
+        };
+        let still = Pose { r: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]], t: [0.0; 3] };
+        let end = pose_of(&fit(Metric::PointToPoint, 100, &still));
+        // The first step from there is always an ordinary one.
+        let again = fit(Metric::PointToPoint, 1, &end);
+        let (dt, dr) = (again.history().d_translations()[0], again.history().d_rotations()[0]);
+        assert!(dt <= 1e-11 && dr <= 1e-10, "{id}: {dt:e} {dr:e}");
+        // From a place 0.1 mm away the ordinary step does lead back, so that this test can fail.
+        let off = Pose { t: std::array::from_fn(|k| end.t[k] + 1e-4), ..end };
+        assert!(fit(Metric::PointToPoint, 1, &off).history().d_translations()[0] > 1e-6, "{id}");
     }
 }
 

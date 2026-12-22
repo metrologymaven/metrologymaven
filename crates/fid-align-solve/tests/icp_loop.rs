@@ -405,6 +405,10 @@ fn locked_translation_stays_locked_and_the_free_pose_is_recovered() {
         for s in out.iterations() {
             assert_eq!(s.params[2].to_bits(), 0.0f64.to_bits(), "a locked parameter is never an unknown");
         }
+        // The output has them as the solver held them (REQ-010), the pose only with its rounding.
+        let held = out.held_params();
+        assert_eq!(held[2].to_bits(), 0.0f64.to_bits());
+        assert!(held.iter().zip(pose.relative()).all(|(a, b)| (a - b).abs() <= 1e-12), "{held:?}");
     }
 }
 
@@ -932,13 +936,10 @@ fn an_equal_objective_is_a_reported_tie() {
     assert!(out.warnings().is_empty(), "a tie is not converged_above_best: {:?}", out.warnings());
 }
 
-#[test]
-fn an_unobservable_final_state_is_a_warning() {
-    // A sheet (z = 0), a wall x = 1.2 (z in [0.5, 1]) and a narrow strip y = 1.2 (z in
-    // [0.1, 0.2]). Points on the sheet sit 10 mm high; the strip points 5 mm above the strip's
-    // lower edge. At the start every DoF is observable; the step (tz = -10 mm) moves the strip
-    // points below the strip, where their feet are on its free edge (no normal), so the final
-    // state has no information along y. Loose increment tolerances make the run converge there.
+/// A sheet (z = 0), a wall x = 1.2 (z in [0.5, 1]) and a narrow strip in the plane y = `y`, `low` <= z <= `high`.
+/// The points on the sheet sit 10 mm high, those of the strip are at z = 0.105. When these come below or above
+/// the strip, their feet are on its free edge (no normal), and nothing holds y.
+fn sheet_wall_and_strip(y: f64, low: f64, high: f64) -> (Scene, Vec<V3>) {
     let verts: Vec<V3> = vec![
         [-1.0, -1.0, 0.0],
         [1.0, -1.0, 0.0],
@@ -948,32 +949,58 @@ fn an_unobservable_final_state_is_a_warning() {
         [1.2, 1.0, 0.5],
         [1.2, 1.0, 1.0],
         [1.2, -1.0, 1.0],
-        [-1.0, 1.2, 0.1],
-        [1.0, 1.2, 0.1],
-        [1.0, 1.2, 0.2],
-        [-1.0, 1.2, 0.2],
+        [-1.0, y, low],
+        [1.0, y, low],
+        [1.0, y, high],
+        [-1.0, y, high],
     ];
     let tris: Vec<[u64; 3]> = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7], [8, 9, 10], [8, 10, 11]];
     let mesh = Mesh::from_points(frame(), &verts, &tris).unwrap();
     let bvh = PrimitiveBvh::build(&mesh, &[0, 1, 2, 3, 4, 5], 1).unwrap();
-    let scene = Scene { mesh, bvh };
     let mut pts = sheet_points(0.01);
-    for y in [-0.6, -0.2, 0.2, 0.6] {
+    for wall in [-0.6, -0.2, 0.2, 0.6] {
         for z in [0.6, 0.8] {
-            pts.push([1.2, y, z]);
+            pts.push([1.2, wall, z]);
         }
     }
     for x in [-0.6, -0.2, 0.2, 0.6] {
-        pts.push([x, 1.2, 0.105]);
+        pts.push([x, y, 0.105]);
     }
+    (Scene { mesh, bvh }, pts)
+}
+
+/// The step into a state in which nothing holds y is the last one that is taken: from there the next step is
+/// refused, however loose the tolerances are. (Before D-092 one step within loose tolerances ended the run.)
+#[test]
+fn no_step_leaves_an_unobservable_state() {
+    let (scene, pts) = sheet_wall_and_strip(1.2, 0.1, 0.2);
     let cs = constraints(DofLocks::NONE, &Rigid::IDENTITY, &WeightSpec::default(), pts.len());
     let stop = StopCriteria { translation_tol: 1.0, rotation_tol: 1.0, ..StopCriteria::default() };
-    let out = run(&scene, &pts, &params(&cs, Metric::PointToPlane, stop)).unwrap();
+    let e = run(&scene, &pts, &params(&cs, Metric::PointToPlane, stop)).unwrap_err();
+    assert!(matches!(e, BestfitError::UnobservableStep { iteration: 2, count: 1, .. }), "{e:?}");
+}
+
+#[test]
+fn an_unobservable_final_state_is_a_warning() {
+    // The start is turned about x, so that the first steps are not exact. In the last one the points of the
+    // strip still rise by some 1e-11 m, to z = 0.095. A strip that ends between holds y until then.
+    let fit = |high: f64| {
+        let (scene, pts) = sheet_wall_and_strip(-0.2, 0.09, high);
+        let (s, c) = (0.05f64.sin(), 0.05f64.cos());
+        let start = Rigid::new([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], [0.0; 3]).unwrap();
+        let cs = constraints(DofLocks::NONE, &start, &WeightSpec::default(), pts.len());
+        let stop = StopCriteria { translation_tol: 1e-8, rotation_tol: 1e-8, ..StopCriteria::default() };
+        run(&scene, &pts, &params(&cs, Metric::PointToPlane, stop)).unwrap()
+    };
+    let whole = fit(0.2);
+    assert_eq!((whole.status(), whole.last_iteration()), (FitStatus::Ok, 3));
+    assert_eq!((whole.diagnostics().n_unobservable(), whole.warnings().len()), (0, 0));
+
+    let out = fit(0.095 - 4e-12);
     check_bookkeeping(&out);
-    assert_eq!(out.status(), FitStatus::Ok);
-    assert_eq!(out.last_iteration(), 1);
-    assert_eq!(out.iterations()[0].correspondence.hits, 37);
-    assert_eq!(out.iterations()[1].correspondence.normal_undefined, 4);
+    assert_eq!((out.status(), out.last_iteration()), (FitStatus::Ok, 3));
+    assert_eq!(out.iterations()[2].correspondence.normal_undefined, 0);
+    assert_eq!(out.iterations()[3].correspondence.normal_undefined, 4);
     assert_eq!(out.diagnostics().n_unobservable(), 1);
     let w: Vec<_> = out
         .warnings()

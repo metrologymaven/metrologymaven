@@ -204,7 +204,7 @@ fn record(call: &Call<'_>, scope: &ResolvedScope, stop: &StopCriteria, out: &Bes
         ("selector_digest", text(scope.selector_digest().as_str())),
         ("measured_set_digest", text(scope.measured_digest().as_str())),
         ("reference_set_digest", digest(scope.reference_digest())),
-        ("metric", call.p.get("metric").cloned().unwrap_or(V::Null)),
+        ("metric", text(if out.metric() == Metric::PointToPlane { "point_to_plane" } else { "point_to_point" })),
         ("locks", call.p.get("dof_locks").cloned().unwrap_or_else(|| V::Arr(Vec::new()))),
         ("lock_frame", call.p.get("lock_frame").cloned().unwrap_or(V::Null)),
         ("locks_digest", locks),
@@ -223,8 +223,8 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     }
     let metric = match p.get("metric").map(string).transpose()? {
         Some("point_to_point") => Metric::PointToPoint,
-        Some("point_to_plane") => Metric::PointToPlane,
-        other => return Err(refused("invalid_metric", other.unwrap_or("missing"))),
+        Some("point_to_plane") | None => Metric::PointToPlane,
+        Some(other) => return Err(refused("invalid_metric", other)),
     };
     let (measured, reference) = (id(field(p, "measured")?)?, id(field(p, "reference")?)?);
     let missing = |k: Uuid| EditError::with("element_not_found", id_value(&k));
@@ -284,7 +284,10 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
     let record = record(call, &scope, &stop, &out, digests);
     let provisional = out.provisional().iter().map(|r| text(r.code())).collect();
     let warnings = out.warnings().iter().map(|w| text(w.code())).collect();
-    let result = Fields::from([
+    let names = ["tx", "ty", "tz", "rx", "ry", "rz"];
+    let held = names.iter().zip(out.held_params()).map(|(d, x)| ((*d).to_string(), V::Num(x))).collect();
+    let mut result = Fields::from([
+        ("lock_frame_params".into(), V::Obj(held)),
         ("stop_reason".into(), text(out.verdict().as_str())),
         ("iterations".into(), V::Num(out.last_iteration() as f64)),
         ("n_excluded".into(), V::Num(out.exclusion().map_or(0, |e| e.n_excluded()) as f64)),
@@ -293,6 +296,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("warnings".into(), V::Arr(warnings)),
         ("provisional".into(), V::Arr(provisional)),
     ]);
+    result.extend(super::nearness(out.rest(), out.advice()));
     Ok(Solved {
         algorithm: out.algorithm_id(),
         inputs: vec![ElementRef { id: measured, digest: cloud.digest }, ElementRef { id: reference, digest: known }],

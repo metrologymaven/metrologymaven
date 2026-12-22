@@ -152,7 +152,7 @@ fn exact_replay_restore_and_reports_on_demand() {
     let written = live.journal().concat();
     assert_eq!(
         fid_canon::digest_bytes(&written).to_string(),
-        "sha256:e5f8b2690616588998f1521bf628f1209cb4f1e6e21e4b6d71b8cf913360d0e4"
+        "sha256:4f9fe40360368934c6bf1d14790b7c3facd1294e70408a717c6ff647d95f918b"
     );
     assert_eq!(restored.journal(), live.journal());
     assert!(restored.reports.is_empty());
@@ -180,6 +180,38 @@ fn exact_replay_restore_and_reports_on_demand() {
     let mut fresh = Workspace::default();
     fresh.restore_run(event.as_bytes()).unwrap();
     assert_eq!(fresh.rehydrate(key(0x40), &moved).unwrap_err().code, "report_changed");
+}
+
+/// The events of a project from before D-092 (recorded at commit 366946e56): it opens with the same bytes and the
+/// same places. The residuals of a method that has changed since are refused by name, the others come back.
+#[test]
+fn a_project_of_an_earlier_version_opens() {
+    let recorded = include_str!("../../../fixtures/aln/model/recorded/runs-366946e56.jsonl");
+    let sources = sources([1e-4, -2e-4, 3e-4]);
+    let mut w = Workspace::default();
+    for line in recorded.lines() {
+        w.restore_run(line.as_bytes()).unwrap();
+    }
+    assert_eq!(
+        w.journal().iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        recorded.lines().map(str::as_bytes).collect::<Vec<_>>()
+    );
+    assert_eq!(w.model.len(), 7);
+    let mut refused = 0;
+    let statuses: Vec<_> = w.model.iter().map(|a| a.status().as_str()).collect();
+    assert_eq!(statuses.iter().filter(|s| **s == "ok").count(), 6, "one fit was stopped early: {statuses:?}");
+    for a in w.model.clone().iter() {
+        match w.rehydrate(a.id(), &sources) {
+            Ok(()) => assert_eq!(w.reports.get(&a.report().id).unwrap().digest(), a.report().digest),
+            Err(e) => {
+                let V::Str(why) = &e.detail else { panic!("{e:?}") };
+                assert_eq!(e.code, "algorithm_changed");
+                assert!(a.algorithm().to_string().ends_with("@1.0.0") && why.contains("@1.1.0"), "{why}");
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!(refused, 2);
 }
 
 /// A changed input outdates what was solved with it and what hangs below; a recompute solves both again

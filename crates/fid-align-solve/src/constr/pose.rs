@@ -245,6 +245,12 @@ pub struct Jacobian {
 }
 
 impl Jacobian {
+    /// Row-major rows of `cols` finite entries.
+    pub(crate) fn from_rows(cols: usize, data: Vec<f64>) -> Option<Jacobian> {
+        let whole = cols > 0 && data.len() % cols == 0 && data.iter().all(|x| x.is_finite());
+        whole.then(|| Jacobian { rows: data.len() / cols, cols, data })
+    }
+
     /// Number of rows.
     pub fn rows(&self) -> usize {
         self.rows

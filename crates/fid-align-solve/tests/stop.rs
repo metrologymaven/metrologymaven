@@ -234,6 +234,15 @@ fn ac1_traces_match_reference() {
         assert_eq!(out.pose_iteration(), e.at("pose_iteration").u(), "{name}");
         assert!(same(out.pose_objective(), e.at("pose_objective").f()), "{name}");
         assert_eq!(out.stopped_by().unwrap().to_string(), e.at("stopped_by").str(), "{name}");
+        match e.at("rest") {
+            J::Null => assert_eq!(out.rest(), None, "{name}"),
+            want => {
+                let rest = out.rest().unwrap();
+                assert!(same(rest.translation, want.arr()[0].f()), "{name}: {rest:?}");
+                assert!(same(rest.rotation, want.arr()[1].f()), "{name}: {rest:?}");
+            }
+        }
+        assert_eq!(out.advice().is_none(), out.status() == FitStatus::Ok, "{name}");
         // A finished monitor refuses further updates (the run cannot continue past its verdict).
         assert_eq!(m.update(want_iter + 1, 0.0, 0.0, 0.0), Err(StopError::Finished), "{name}");
     }
@@ -255,7 +264,8 @@ fn stopped_is_never_ok() {
         let out = m.outcome().unwrap();
         let (i, status) = match out.verdict() {
             Verdict::Converged(Converged::Increment) => (0, FitStatus::Ok),
-            Verdict::Converged(Converged::Objective) => (1, FitStatus::Ok),
+            Verdict::Converged(Converged::Objective) => panic!("no run ends with this since D-092"),
+            Verdict::Stopped(Stopped::Stalled) => (1, FitStatus::NotConverged),
             Verdict::Stopped(Stopped::MaxIterations) => (2, FitStatus::NotConverged),
             Verdict::Stopped(Stopped::Diverged) => (3, FitStatus::NotConverged),
             Verdict::Continue => panic!("non-terminal outcome"),
@@ -337,14 +347,74 @@ fn negative_zero_tolerance_is_zero() {
         }
     }
     assert_eq!(v.as_str(), e.at("verdict").str());
-    assert_eq!(v, Verdict::Converged(Converged::Objective));
+    assert_eq!(v, Verdict::Stopped(Stopped::Stalled));
     assert_eq!(m.last_iteration(), e.at("iteration").u());
-    assert_eq!(m.outcome().unwrap().stopped_by().unwrap().to_string(), "converged(objective_rel_tol)");
-    // The same for the increment tolerances: zero steps meet a `-0.0` tolerance.
-    let c = StopCriteria { translation_tol: -0.0, rotation_tol: -0.0, ..StopCriteria::default() };
+    assert_eq!(m.outcome().unwrap().stopped_by().unwrap().to_string(), "limit(objective_rel_tol)");
+    // An increment tolerance of zero is stored as `+0.0` too. It cannot be met: what is left is never estimated
+    // below the rounding of the data.
+    let c = StopCriteria { translation_tol: -0.0, rotation_tol: -0.0, max_iterations: 4, ..StopCriteria::default() };
     let mut m = StopMonitor::new(c, 1.0).unwrap();
-    assert_eq!(m.update(1, 0.0, -0.0, 0.5), Ok(Verdict::Converged(Converged::Increment)));
-    assert_eq!(m.outcome().unwrap().stopped_by().unwrap().to_string(), "converged(translation_tol)");
+    assert_eq!(m.criteria().translation_tol.to_bits(), 0.0f64.to_bits());
+    assert_eq!(m.update(1, 0.0, -0.0, 0.5), Ok(Verdict::Continue));
+    assert_eq!(m.update(2, 0.0, -0.0, 0.5), Ok(Verdict::Stopped(Stopped::Stalled)));
+    assert!(m.outcome().unwrap().rest().unwrap().translation > 0.0);
+    assert!(m.outcome().unwrap().advice().unwrap().contains("below the rounding"));
+}
+
+/// The rounding of a step grows with the coordinates and with their distance from the origin. Steps that only
+/// jitter are settled then, and an estimate says no less than that rounding.
+#[test]
+fn rounding_follows_the_extent_of_the_data() {
+    let jitter = [(1e-3, 1e-3), (3e-12, 2e-14), (4e-12, 3e-14), (3.5e-12, 1e-14)];
+    let run = |reach: f64, size: f64| {
+        let mut m = StopMonitor::new(StopCriteria::default(), 1.0).unwrap().with_extent(reach, size, 0.0);
+        for (k, (dt, dr)) in jitter.into_iter().enumerate() {
+            let v = m.update(k as u64 + 1, dt, dr, 0.5).unwrap();
+            if v.is_terminal() {
+                return (v, m.rest());
+            }
+        }
+        (Verdict::Continue, m.rest())
+    };
+    // 100 m away and 10 m large: 64 units of roundoff of 1000 m.
+    let (v, rest) = run(100.0, 10.0);
+    assert_eq!(v, Verdict::Converged(Converged::Increment));
+    assert!(rest.unwrap().translation >= 1000.0 * fid_align_solve::STEP_ROUNDING);
+    // Taken for data near the origin, the same steps do not shrink.
+    assert_eq!(run(1.0, 1.0), (Verdict::Stopped(Stopped::Stalled), None));
+    // A turn still to come moves far points by more: the lever goes into the shift.
+    let near = StopMonitor::new(StopCriteria::default(), 1.0).unwrap();
+    let rest = |mut m: StopMonitor| {
+        for (k, s) in [1e-3, 1e-5, 1e-7].into_iter().enumerate() {
+            m.update(k as u64 + 1, s, s, 0.5).unwrap();
+        }
+        m.rest().unwrap()
+    };
+    let (at, far) = (rest(near.clone()), rest(near.with_extent(1.0, 1.0, 5.0)));
+    assert_eq!((far.rotation, far.translation), (at.rotation, at.translation + 5.0 * at.rotation));
+    // Nonsense changes nothing.
+    assert_eq!(run(f64::NAN, 0.0), run(1.0, 1.0));
+}
+
+/// Another way to step starts the estimate anew (D-092): a small first step of a slow method after large ones of
+/// a fast one is no sign of being near.
+#[test]
+fn a_change_of_method_forgets_the_steps() {
+    let steps = [1e-3, 1e-5, 1e-10, 0.97e-10, 0.97 * 0.97e-10];
+    let run = |restart: Option<usize>| {
+        let mut m = StopMonitor::new(StopCriteria { max_iterations: 5, ..StopCriteria::default() }, 1.0).unwrap();
+        for (k, s) in steps.into_iter().enumerate() {
+            if restart == Some(k) {
+                m.restart();
+            }
+            if m.update(k as u64 + 1, s, s, 1.0 / (k + 2) as f64).unwrap().is_terminal() {
+                break;
+            }
+        }
+        (m.last_iteration(), m.outcome().unwrap().status())
+    };
+    assert_eq!(run(None), (3, FitStatus::Ok));
+    assert_eq!(run(Some(2)), (5, FitStatus::NotConverged));
 }
 
 // ------------------------------------------------------------------ errors

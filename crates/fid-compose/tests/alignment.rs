@@ -433,10 +433,30 @@ fn the_options_of_a_surface_best_fit() {
     let locks = V::Arr(["tx", "ty", "rz"].map(s).to_vec());
     let locked = Pose::of(&done(&base, run, &with(&[("dof_locks", locks), ("outlier_gate", V::Num(0.009))])));
     assert_eq!((locked.1[0], locked.1[1], locked.0[1][0]), (0.0, 0.0, 0.0));
+    // The metric is point to plane when none is named; point to point ends at the same place (D-092). Both say
+    // how near they are, and what the solver held.
+    let without: Vec<_> =
+        with(&[("outlier_gate", V::Num(0.009))]).into_iter().filter(|(k, _)| *k != "metric").collect();
+    let default = done(&base, run, &without);
+    assert_eq!(at(&default, &["transform"]), at(&gated, &["transform"]));
+    assert_eq!(text_at(&default, &["algorithm"]).as_deref(), Some("align.bestfit.point_to_plane@1.1.0"));
+    let locks = V::Arr(vec![s("tz")]);
+    let gate = V::Num(0.009);
+    let pointed = with(&[("metric", s("point_to_point")), ("outlier_gate", gate), ("dof_locks", locks)]);
+    let pointed = done(&base, run, &pointed);
+    assert_eq!((text_at(&pointed, &["status"]).as_deref(), at(&pointed, &["advice"])), (Some("ok"), &V::Null));
+    assert_eq!(num(at(&pointed, &["lock_frame_params", "tz"])).to_bits(), 0);
+    for made in [&default, &pointed] {
+        let rest = |k: &str| num(at(made, &["estimated_rest", k]));
+        assert!(rest("translation") > 0.0 && rest("translation") <= 1e-9 && rest("rotation") <= 1e-9, "{made:?}");
+        assert!(text_at(made, &["estimated_rest_note"]).unwrap().contains("not a proven bound"));
+    }
 
     let short = done(&base, run, &with(&[("max_iterations", V::Num(1.))]));
     assert_eq!(text_at(&short, &["status"]).as_deref(), Some("not_converged"));
     assert_eq!(text_at(&short, &["stop_reason"]).as_deref(), Some("stopped(max_iterations)"));
+    assert_eq!(at(&short, &["estimated_rest"]), &V::Null, "one step says nothing about the next");
+    assert!(text_at(&short, &["advice"]).unwrap().contains("start nearer"));
     let id = text_at(&short, &["alignment"]).unwrap();
     refused(&base, run, &with(&[("parent", s(&id))]), "parent_unusable");
     let history = done(&base, "align.get_diagnostics@1", &[("alignment", s(&id))]);

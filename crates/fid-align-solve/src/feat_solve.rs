@@ -52,12 +52,12 @@ use crate::icp::BestfitError;
 use crate::report::{
     Disposition, Entry, EntryKind, EntryRef, RejectReason, ReportBuilder, ReportError, ResidualReport,
 };
-use crate::stop::{FitStatus, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict};
 
 type V3 = [f64; 3];
 
 /// Algorithm ID of the feature best-fit.
-pub const FEATURES_ALGORITHM_ID: &str = "align.bestfit.features@1.0.0";
+pub const FEATURES_ALGORITHM_ID: &str = "align.bestfit.features@1.1.0";
 /// A singular value below this fraction of the largest is an undetermined direction `[unverified]`.
 pub const RANK_REL: f64 = 1e-9;
 /// How near a null direction must be to a parameter to be named after it.
@@ -205,6 +205,10 @@ pub struct FeatOutput {
     pub pose: CertifiedPose,
     pub status: FitStatus,
     pub verdict: Verdict,
+    /// What is estimated to be left after the last iteration.
+    pub rest: Option<Rest>,
+    /// What would help when the run did not converge.
+    pub advice: Option<&'static str>,
     pub iterations: u64,
     /// One entry per deviation component: `input` the pair, `item` the component.
     pub report: ResidualReport,
@@ -334,6 +338,11 @@ impl Run<'_> {
     }
 
     /// Where the measured features are at `pose`, in the lock frame: the extent of the set.
+    fn in_lock_frame(&self, p: &V3) -> Result<V3, FeatError> {
+        let numeric = |_| FeatError::Numeric("feature position");
+        Transform::Rigid(self.lock).inverse().map_err(numeric)?.apply_point(p).map_err(numeric)
+    }
+
     fn places(&self, pose: &Rigid) -> Result<Vec<V3>, FeatError> {
         let numeric = |_| FeatError::Numeric("feature position");
         let back = Transform::Rigid(self.lock).inverse().map_err(numeric)?;
@@ -454,7 +463,13 @@ pub fn bestfit_features(
     if !directions.is_empty() {
         return Err(FeatError::Underdetermined { directions });
     }
-    let mut monitor = StopMonitor::new(params.stop, cur.objective).map_err(FeatError::Stop)?;
+    // In the lock frame, whose origin is the point that the shifts are of.
+    let mut places = run.places(&cur.lin.pose())?;
+    let (reach, size, _) = extent(&places, &[0.0; 3]);
+    places.push(run.in_lock_frame(&cur.lin.pose().t())?);
+    let (_, _, lever) = extent(&places, &[0.0; 3]);
+    let mut monitor =
+        StopMonitor::new(params.stop, cur.objective).map_err(FeatError::Stop)?.with_extent(reach, size, lever);
     let mut recorder = HistoryRecorder::new();
     let (mut current, mut kept) = (0u64, (0u64, None::<State>));
     for k in 1..=params.stop.max_iterations {
@@ -502,6 +517,8 @@ pub fn bestfit_features(
         pose: cur.lin.certified().clone(),
         status: outcome.status(),
         verdict: outcome.verdict(),
+        rest: outcome.rest(),
+        advice: outcome.advice(),
         iterations: outcome.last_iteration(),
         report,
         labels,

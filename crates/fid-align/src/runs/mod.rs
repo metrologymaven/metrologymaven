@@ -41,7 +41,7 @@ use crate::{
 };
 use fid_align_solve::{
     constr::{Dof, DofLocks, LockFrameRef},
-    StopCriteria, STOP_CRITERIA_DECL,
+    Rest, StopCriteria, STOP_CRITERIA_DECL,
 };
 use fid_canon::{to_canonical_bytes, CValue as V};
 use fid_dep::{EdgesSet, ElementState};
@@ -258,6 +258,20 @@ fn shown(t: &Transform) -> V {
         ("s", V::Num(t.scale())),
         ("t", row(t.translation())),
     ])
+}
+
+/// What an iterative run says about how near it is (ALN.BFIT.STOP REQ-009, D-092).
+pub(crate) fn nearness(rest: Option<Rest>, advice: Option<&'static str>) -> [(String, V); 3] {
+    let shown = |r: Rest| obj([("translation", V::Num(r.translation)), ("rotation", V::Num(r.rotation))]);
+    let note = match rest {
+        Some(_) => "estimated from how the steps of the run shrink; not a proven bound",
+        None => "no estimate: the steps of the run do not shrink steadily",
+    };
+    [
+        ("estimated_rest".into(), rest.map_or(V::Null, shown)),
+        ("estimated_rest_note".into(), text(note)),
+        ("advice".into(), advice.map_or(V::Null, text)),
+    ]
 }
 
 /// RMS, largest residual and counts of a report.
@@ -596,7 +610,8 @@ impl Workspace {
     }
 
     /// Brings back the residual report and the diagnostics of a restored run by solving it again. A
-    /// report that is not the recorded one is refused (`report_changed`).
+    /// report that is not the recorded one is refused (`report_changed`), and so is a run of an earlier version
+    /// of its algorithm (`algorithm_changed`): the alignment stays as it is, but its report cannot be made again.
     pub fn rehydrate(&mut self, key: Uuid, sources: &Sources) -> R<()> {
         let a = self.model.get(&key).ok_or_else(missing)?;
         let report = *a.report();
@@ -604,6 +619,11 @@ impl Workspace {
             return Ok(());
         };
         let solved = solve(&recipe.command, &Call { p: &recipe.params, sources, place: recipe.place })?;
+        let made = a.algorithm().to_string();
+        if made != solved.algorithm {
+            let why = format!("made by {made}, which is {} now; run it again to see its residuals", solved.algorithm);
+            return Err(EditError::with("algorithm_changed", text(&why)));
+        }
         if report_reference(&solved.report, solved.diagnostics.as_ref()) != report {
             return Err(EditError::new("report_changed"));
         }

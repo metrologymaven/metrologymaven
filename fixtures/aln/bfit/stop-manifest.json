@@ -17,19 +17,19 @@
      "name": "translation_tol",
      "unit": "m",
      "default": "1e-9",
-     "meaning": "Converged by increment when the translation step is at or below this length and the rotation step within rotation_tol."
+     "meaning": "Converged when the last shift and the estimated shift still to come are at or below this (and the rotation too)."
     },
     {
      "name": "rotation_tol",
      "unit": "rad",
      "default": "1e-9",
-     "meaning": "Converged by increment when the rotation step is at or below this angle and the translation step within translation_tol."
+     "meaning": "Converged when the last turn and the estimated turn still to come are at or below this (and the translation too)."
     },
     {
      "name": "objective_rel_tol",
      "unit": "1",
      "default": "1e-12",
-     "meaning": "Converged by objective when the relative objective change is at or below this value on two consecutive iterations."
+     "meaning": "Stop with not_converged when the objective changes by no more than this twice and the steps do not shrink."
     },
     {
      "name": "divergence_window",

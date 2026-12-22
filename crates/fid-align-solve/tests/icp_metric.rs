@@ -392,8 +392,8 @@ fn ac4_locks_on_tz_and_c_leave_tx_ty_a_b() {
 
 #[test]
 fn req005_metric_names_map_one_to_one_to_algorithm_ids() {
-    assert_eq!(Metric::PointToPoint.algorithm_id(), "align.bestfit.point_to_point@1.0.0");
-    assert_eq!(Metric::PointToPlane.algorithm_id(), "align.bestfit.point_to_plane@1.0.0");
+    assert_eq!(Metric::PointToPoint.algorithm_id(), "align.bestfit.point_to_point@1.1.0");
+    assert_eq!(Metric::PointToPlane.algorithm_id(), "align.bestfit.point_to_plane@1.1.0");
     assert_eq!(POINT_TO_POINT_ALGORITHM_ID, Metric::PointToPoint.algorithm_id());
     assert_eq!(POINT_TO_PLANE_ALGORITHM_ID, Metric::PointToPlane.algorithm_id());
     for m in Metric::ALL {

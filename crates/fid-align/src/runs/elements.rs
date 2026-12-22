@@ -120,7 +120,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         // The count of the degrees of freedom rests on a threshold that is not calibrated (D-045).
         ("interpretation", text("provisional")),
     ]);
-    let result = Fields::from([
+    let mut result = Fields::from([
         ("per_pair_dof".into(), V::Arr(per_pair)),
         ("free_dof".into(), free),
         ("not_converged_level".into(), out.stopped_level().map_or(V::Null, |l| V::Num(f64::from(l)))),
@@ -129,6 +129,7 @@ pub(super) fn run(call: &Call<'_>) -> R<Solved> {
         ("warnings".into(), V::Arr(out.warnings.iter().map(|w| text(w)).collect())),
         ("record".into(), record),
     ]);
+    result.extend(super::nearness(out.rest, out.advice));
     Ok(Solved {
         algorithm: ELEMENTS_ALGORITHM_ID,
         inputs,

@@ -50,13 +50,13 @@ use crate::feat_dev::{
 use crate::feat_solve::{position, triangle, FeatError};
 use crate::hist::{ConvergenceHistory, HistError, HistoryRecorder, IterationRow};
 use crate::report::{Disposition, Entry, EntryKind, EntryRef, ReportBuilder, ReportError, ResidualReport};
-use crate::stop::{FitStatus, StopCriteria, StopError, StopMonitor, Verdict};
+use crate::stop::{extent, FitStatus, Rest, StopCriteria, StopError, StopMonitor, Verdict};
 
 type V3 = [f64; 3];
 type M3 = [V3; 3];
 
 /// Algorithm ID of the element alignment.
-pub const ELEMENTS_ALGORITHM_ID: &str = "align.elements.priority_lsq@1.0.0";
+pub const ELEMENTS_ALGORITHM_ID: &str = "align.elements.priority_lsq@1.1.0";
 /// A singular value below this fraction of the largest one of its level is no direction, whatever the
 /// accounting says `[unverified]`.
 const RANK_FLOOR: f64 = 1e-12;
@@ -190,6 +190,11 @@ pub struct ElemOutput {
     pub status: FitStatus,
     /// In the order of priority.
     pub levels: Vec<Level>,
+    /// What is estimated to be left after the last iteration of the first level that did not converge, else of
+    /// the last level.
+    pub rest: Option<Rest>,
+    /// What would help when a level did not converge.
+    pub advice: Option<&'static str>,
     /// In the order of the pairs.
     pub per_pair: Vec<PairDof>,
     /// The names of the directions that stay as the start has them.
@@ -506,6 +511,10 @@ pub fn solve_elements(
     let mut pose = *start;
     let mut recorder = HistoryRecorder::new();
     let (mut levels, mut total, mut last) = (Vec::new(), 0u64, None);
+    let (mut rest, mut advice) = (None, None);
+    let measured: Vec<_> = pairs.iter().map(|p| position(&p.pair.measured)).collect();
+    // The shifts are those of the origin of the data.
+    let (reach, size, lever) = extent(&measured, &[0.0; 3]);
     let mut from = 0;
     while let Some(first) = ordered.get(from) {
         let priority = first.given.priority;
@@ -524,7 +533,8 @@ pub fn solve_elements(
             continue;
         }
         let mut cur = evaluate(level, &pose)?;
-        let mut monitor = StopMonitor::new(*stop, cur.objective).map_err(ElemError::Stop)?;
+        let mut monitor =
+            StopMonitor::new(*stop, cur.objective).map_err(ElemError::Stop)?.with_extent(reach, size, lever);
         let mut best = (cur.objective, pose);
         for k in 1..=stop.max_iterations {
             let twist = free.combine(&step(&cur, &free, rank)?)?;
@@ -559,6 +569,7 @@ pub fn solve_elements(
         }
         levels.push(Level { priority, verdict: Some(outcome.verdict()), iterations: outcome.last_iteration() });
         if last.as_ref().is_none_or(|(ok, _)| *ok) {
+            (rest, advice) = (outcome.rest(), outcome.advice());
             last = Some((outcome.status() == FitStatus::Ok, outcome.stopped_by().map_err(ElemError::History)?));
         }
     }
@@ -623,6 +634,8 @@ pub fn solve_elements(
         pose,
         status: if converged { FitStatus::Ok } else { FitStatus::NotConverged },
         levels,
+        rest,
+        advice,
         per_pair,
         free_dof: account.free_names().into_iter().map(str::to_string).collect(),
         warnings: if account.warnings().iter().any(|w| matches!(w, DofWarning::NearRankThreshold { .. })) {
