@@ -88,6 +88,7 @@ impl World {
             register: &self.register,
             statements: &self.statements,
             plans: &self.plans,
+            alignment_in_doubt: false,
         };
         let words: Vec<&str> = line.split_whitespace().collect();
         let out = self.state.invoke_cli(&env, &mut self.ids, who, &words)?;
@@ -121,6 +122,7 @@ impl World {
             register: &self.register,
             statements: &self.statements,
             plans: &self.plans,
+            alignment_in_doubt: false,
         };
         let mut again = self.first.clone();
         for event in &self.state.journal {

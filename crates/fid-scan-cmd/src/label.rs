@@ -182,6 +182,22 @@ impl Against {
     }
 }
 
+impl PointResult {
+    fn of(r: &Record) -> Option<PointResult> {
+        let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.clone()) } else { None };
+        let Some(CValue::Arr(at)) = r.get("position") else { return None };
+        let at: Vec<f64> = at.iter().filter_map(|v| if let CValue::Num(x) = v { Some(*x) } else { None }).collect();
+        Some(PointResult {
+            name: string("name"),
+            position: at.try_into().ok()?,
+            quantity: string("quantity")?,
+            value: if let Some(CValue::Num(v)) = r.get("value") { Some(*v) } else { None },
+            note: string("points_left_out"),
+            judged: Judged::of(r)?,
+        })
+    }
+}
+
 impl Judged {
     fn of(r: &Record) -> Option<Judged> {
         let string = |k: &str| if let Some(CValue::Str(s)) = r.get(k) { Some(s.clone()) } else { None };
@@ -203,7 +219,28 @@ impl Judged {
     }
 }
 
+/// The latest result of a comparison point, for a table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointResult {
+    /// The name a person gave it.
+    pub name: Option<String>,
+    /// In metres, in the frame of the nominal or, for a thickness and an edge, of the scan.
+    pub position: [f64; 3],
+    /// `deviation` or `thickness`.
+    pub quantity: String,
+    /// In metres; `None` where there was none, which is shown as such and not as zero.
+    pub value: Option<f64>,
+    /// What must be shown with the value, for example that points were left out.
+    pub note: Option<String>,
+    pub judged: Judged,
+}
+
 impl Project {
+    /// The latest result of every comparison point that was evaluated, in the order of the IDs.
+    pub fn point_results(&self) -> impl Iterator<Item = (Uuid, PointResult)> + '_ {
+        self.elements.keys().filter_map(|id| Some((*id, PointResult::of(self.record(*id, point::POINT_RESULT)?)?)))
+    }
+
     /// The label `id`; `None` for any other element.
     pub fn label(&self, id: Uuid) -> Option<Label> {
         let r = self.record(id, "label")?;

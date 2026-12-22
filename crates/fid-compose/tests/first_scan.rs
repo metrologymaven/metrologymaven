@@ -2,8 +2,8 @@
 //! `fid` program. Run it on every new base; `docs/cli/first-project.md` describes the same steps.
 //!
 //! The part is a box of 60 x 40 x 20 mm with a bump of 0.3 mm, scanned turned and moved, with a scatter of
-//! 5 um. Not here yet: the walk is to end with a report that has the largest deviation, its uncertainty
-//! and its decision. That needs the comparison points of `SCAN.CMP.CPT` as commands of the program.
+//! 5 um. Places of the nominal are compared with their limits, and a report has them; nothing is decided
+//! yet, and no uncertainty is evaluated.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -166,5 +166,54 @@ fn a_first_scan_with_only_the_program() {
     for (at, want) in items(&placed[0], "anchor").iter().zip(top) {
         assert!(matches!(at, V::Num(x) if (x - want).abs() < 2. * loose), "{placed:?} {top:?}");
     }
+
+    // Two places of the nominal, on the flat top and on the bump, with limits. The active alignment places them.
+    let point = |name: &str, x: &str, y: &str| {
+        let at = ["--position", x, "--position", y, "--position", "20mm"];
+        let out = ["--direction", "0", "--direction", "0", "--direction", "1"];
+        let limits = ["--search-radius", "6mm", "--lower", "-0.1mm", "--upper", "0.1mm", "--name", name];
+        let made = run(&[&["compare", "point-create", "--nominal", &nominal], &at[..], &out, &limits].concat());
+        let V::Str(id) = &items(&made, "outputs")[0] else { panic!("{made:?}") };
+        id.clone()
+    };
+    let (flat, bump) = (point("Top", "15mm", "15mm"), point("Bump", "40mm", "25mm"));
+    let read = ["compare", "point-evaluate", "--points", &flat, "--points", &bump, "--actual", &scan];
+    let read = run(&read);
+    for (row, (value, within)) in items(&read, "points").iter().zip([(0., true), (high, false)]) {
+        assert!((number(row, "value") - value).abs() < loose, "{row:?}");
+        assert_eq!(inner(inner(row, "comparison"), "inside"), &V::Bool(within), "{row:?}");
+        assert_eq!(text(row, "decision"), "NOT_DECIDABLE");
+        let against: Vec<String> = items(row, "speaks_against").iter().map(|a| text(a, "reason")).collect();
+        assert_eq!(against, ["no_governing_spec", "u_missing"], "{row:?}");
+    }
+    // The start of the best-fit is only near, and that speaks against a place that was read with it.
+    let near = ["compare", "point-evaluate", "--points", &flat, "--actual", &scan, "--alignment", &start];
+    let near = run(&near);
+    let against = items(&items(&near, "points")[0], "speaks_against");
+    assert!(against.iter().any(|a| text(a, "reason") == "doubtful_registration"), "{near:?}");
+    run(&["compare", "point-add-label", "--source", &bump]);
+
+    // The report has the comparison and both places with what is known against them.
+    run(&["compare", "point-evaluate", "--points", &flat, "--actual", &scan]);
+    let made = run(&["report", "apply-template", "--template", "tmpl:deviation-summary", "--title", "First scan"]);
+    let report = text(&made, "report_id");
+    for (export, file) in [("export-pdf", "first.pdf"), ("export-html", "first.html")] {
+        run(&["report", export, "--resolved", &report, "--root", "root:work", "--name", file]);
+    }
+    assert!(std::fs::read(work.join("first.pdf")).unwrap().starts_with(b"%PDF"));
+    let shown = std::fs::read_to_string(work.join("first.html")).unwrap();
+    for text in [
+        "1 of 2 places on a scan is outside its limits: Bump.",
+        "Scan comparison 1 of 1",
+        "Places on scans",
+        "Top at 15.000, 15.000, 20.000 mm",
+        "above the upper limit",
+        "not decided: no decision rule was set",
+        "no standard is named that says how the value has to be measured; no uncertainty was evaluated",
+        "so it is not a decision",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(!shown.contains("CONFORM"), "{shown}");
     run(&["journal", "verify-chain"]);
 }

@@ -2,6 +2,7 @@
 //! nobody can leave it out of a template.
 
 use super::data::{natural, Data, Imported, Place, SourceFile};
+use super::places::{self, Points};
 use super::scans::Facts;
 use super::{bad, obj, State, VERSION};
 use fid_bus::error::BusError;
@@ -46,18 +47,18 @@ fn string(text: &str) -> CValue {
     Str(text.to_owned())
 }
 
-fn cell(text: &str) -> CValue {
+pub(super) fn cell(text: &str) -> CValue {
     obj([("kind", string("text")), ("text", string(text))])
 }
 
 /// A number as its file states it, which is never broken within its digits.
-fn number(text: &str) -> CValue {
+pub(super) fn number(text: &str) -> CValue {
     let kind = if text.len() <= MAX_WHOLE { "source_value" } else { "text" };
     obj([("kind", string(kind)), ("text", string(text))])
 }
 
 /// The same in bold type.
-fn strong(cell: CValue) -> CValue {
+pub(super) fn strong(cell: CValue) -> CValue {
     let CValue::Obj(mut cell) = cell else { return cell };
     cell.insert("strong".to_owned(), CValue::Bool(true));
     CValue::Obj(cell)
@@ -504,7 +505,7 @@ pub(super) fn add(
     report: ResolvedReport,
     of: Option<(Uuid, String)>,
     data: &Data,
-    comparisons: &[Facts],
+    (comparisons, points): (&[Facts], &Points),
     view: &dyn StateView,
     state: &State,
     project: Uuid,
@@ -529,9 +530,10 @@ pub(super) fn add(
     blocks.add_text("subject", &subject(data, state))?;
     let known = !data.imported.is_empty() || data.files.iter().any(|f| f.skipped_count > 0);
     let mut first = first_facts(&data.imported, &data.files);
+    first.extend(points.first());
     let undecided =
         |what| format!("Uncertainty was not evaluated, so this report does not decide whether a {what} conforms.");
-    first.push(match (known, comparisons.is_empty()) {
+    first.push(match (known, comparisons.is_empty() && points.is_empty()) {
         (false, true) => "This project has no results.".to_owned(),
         (false, false) => undecided("part"),
         (true, _) => undecided("value"),
@@ -593,6 +595,11 @@ pub(super) fn add(
         let title = format!("Scan comparison {} of {}", i + 1, comparisons.len());
         blocks.add_text(&format!("scan.{i}.heading"), &title)?;
         blocks.add_table(&format!("scan.{i}"), &["", ""], fact_rows(facts))?;
+    }
+    if !points.is_empty() {
+        blocks.add_text("places.heading", "Places on scans")?;
+        blocks.add_table("places", &places::HEADER, points.rows()?)?;
+        blocks.add_text("places.note", places::NOTE)?;
     }
     blocks.add_text("about.heading", "About this report")?;
     let mut facts = vec![

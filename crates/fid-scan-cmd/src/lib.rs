@@ -13,7 +13,7 @@ mod help;
 mod index;
 pub use index::Indexes;
 mod label;
-pub use label::{frame_text, Judged, Label};
+pub use label::{frame_text, Against, Judged, Label, PointResult};
 mod mesh;
 mod nearby;
 mod overlap_view;

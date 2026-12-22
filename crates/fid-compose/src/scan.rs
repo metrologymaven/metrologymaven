@@ -8,6 +8,7 @@ use fid_bus::handler::{
     StateView, ValidParams,
 };
 use fid_canon::{digest_bytes, to_canonical_bytes, CValue as V};
+use fid_gdt::chars::cmds::GdtState;
 use fid_geo_cmd::{
     cad_topo::load_body,
     geometry::bus::GeometryState,
@@ -38,6 +39,8 @@ use std::{
     sync::Arc,
 };
 use std::{sync::Mutex, time::Duration};
+
+pub(crate) mod points;
 
 const DOMAIN: &str = "scan@1";
 const OPERATION: &str = "ProjectOperation";
@@ -185,6 +188,7 @@ impl Host {
             maps: BTreeMap::new(),
             map_order: Vec::new(),
             poses: BTreeMap::new(),
+            points: GdtState::default(),
         };
         state.restore(view)?;
         Ok(state)
@@ -294,13 +298,17 @@ fn same_result(body: &V, result: &V) -> Result<(), HandlerError> {
     if outputs && member(body, "result_digest") == Some(&digest(result)?) {
         return Ok(());
     }
+    Err(differs(body))
+}
+
+fn differs(body: &V) -> HandlerError {
     if string(body, "reports").ok() == Some(REPORTS) {
-        return Err(mismatch());
+        return mismatch();
     }
-    Err(refused(
+    refused(
         "scan.earlier_version: an earlier development version made this project and its scan commands reported \
          differently; the project is not damaged, but this version cannot open it",
-    ))
+    )
 }
 
 struct Projection<'a> {
@@ -314,6 +322,8 @@ struct Projection<'a> {
     map_order: Vec<Uuid>,
     /// Poses of committed alignments, as bound by the call or its record.
     poses: BTreeMap<Uuid, Rigid>,
+    /// The definitions of the comparison points.
+    points: GdtState,
 }
 
 // Hash staged writes in a dry run without touching project storage. Replay
@@ -496,7 +506,8 @@ impl Projection<'_> {
             }
         };
         let nominal = if member(params, "nominal").is_some() { "nominal" } else { "reference" };
-        let alignment = Element::Alignment { from: frame("actual")?, to: frame(nominal)?, pose };
+        let to = self.frame_of_points(params).map_or_else(|| frame(nominal), Ok)?;
+        let alignment = Element::Alignment { from: frame("actual")?, to, pose };
         self.project.elements.insert(handle, alignment);
         Ok(())
     }
@@ -518,6 +529,11 @@ impl Projection<'_> {
                 self.project.namespace = id(body, "namespace")?;
             }
             self.bind(view, member(body, "bindings").ok_or_else(mismatch)?)?;
+            if points::is(command) {
+                self.replay_points(body)?;
+                self.project.namespace = current;
+                continue;
+            }
             let result =
                 self.apply(command, member(body, "params").ok_or_else(mismatch)?, false, member(body, "manifest"))?;
             self.project.namespace = current;
@@ -876,7 +892,7 @@ impl Command {
         let asked = match member(params, "alignment") {
             Some(V::Str(s)) => Some(s.as_str()),
             Some(_) => return Err(invalid()),
-            None if self.id == SURFACE_CAD => None,
+            None if self.id == SURFACE_CAD || points::places(&self.id, params) => None,
             // Two scans of one setup share their frame. The active alignment would move only one of them.
             None if self.id == SURFACE_ACTUAL => Some(NONE),
             None => return Ok(None),
@@ -936,6 +952,7 @@ impl Command {
                 maps: BTreeMap::new(),
                 map_order: Vec::new(),
                 poses: BTreeMap::new(),
+                points: GdtState::default(),
             }
         } else {
             host.project(view, ctx.cancel())?
@@ -959,7 +976,13 @@ impl Command {
             bound.insert(id.to_string(), scan_mesh::pose_value(pose));
         }
         state.bind(view, &bindings)?;
-        let mut result = state.apply(&self.id, params, !dry_run, None)?;
+        let (mut result, kept) = if points::is(&self.id) {
+            let [result, event, outputs] =
+                state.point_command(view, &self.id, params, evaluated.as_ref().map(|e| &e.record))?;
+            (result, Some((event, outputs)))
+        } else {
+            (state.apply(&self.id, params, !dry_run, None)?, None)
+        };
         let mut events = Vec::new();
         if self.write {
             let mut blobs = Vec::new();
@@ -999,7 +1022,7 @@ impl Command {
             } else {
                 V::Null
             };
-            let body = obj([
+            let mut body = obj([
                 ("namespace", text(&state.project.namespace.to_string())),
                 ("project_outputs", output_rows(&result)),
                 ("blob_refs", V::Arr(blobs)),
@@ -1012,6 +1035,10 @@ impl Command {
                 ("reports", text(REPORTS)),
                 ("result_digest", digest(&result)?),
             ]);
+            if let (Some((event, outputs)), V::Obj(o)) = (kept, &mut body) {
+                o.insert("project_outputs".into(), outputs);
+                o.insert(points::EVENT.into(), event);
+            }
             events.push(Event::new(EventType::new(OPERATION)?, body));
         }
         // The report says what the points were placed with, after the digest that replay checks.

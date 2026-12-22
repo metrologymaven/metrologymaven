@@ -208,6 +208,46 @@ fn a_gap_beside_the_place_is_said_with_every_answer() {
     }
 }
 
+/// What was evaluated before decisions are released stays undecided afterwards, until somebody evaluates it
+/// again, and a program without decisions takes over none.
+#[test]
+fn a_release_changes_no_earlier_result() {
+    let mut p = Project::default();
+    plate_scan(&mut p, 0.);
+    let line = format!(
+        "{} --upper 0.0001 --lower -0.0001 --search-radius 0.0015 {RULE}",
+        place([0.0001, 0.0001, 0.], [0., 0., 1.])
+    );
+    let evaluate = |w: &mut World, point: &str, name: &str| {
+        w.run(&format!("{EVALUATE} {point} --actual {} --run {name}", id(2))).unwrap()
+    };
+    let (mut before, mut after) = (World::released(p.clone()), World::new(p));
+    let point = before.create(&line).remove(0);
+    before.declare(&point, 1e-6);
+    let undecided = verdict(&evaluate(&mut before, &point, "first"), &point);
+    after.declare(&point, 1e-6);
+    let env = |w: &World, state: &mut fid_scan_cpt::State, event: &[u8]| {
+        let env = fid_scan_cpt::Env {
+            table: Some(&w.table),
+            register: &w.register,
+            statements: &w.statements,
+            plans: &w.plans,
+            alignment_in_doubt: false,
+        };
+        state.replay(&env, event)
+    };
+    let mut state = after.first.clone();
+    for event in &before.state.journal {
+        assert_eq!(env(&after, &mut state, event), fid_replay::ReplayOutcome::Identical);
+    }
+    after.state = state;
+    assert_eq!(undecided, said("NOT_DECIDABLE", "decision_not_released"));
+    assert_eq!(verdict(&evaluate(&mut after, &point, "second"), &point).0, "CONFORMS");
+    let decided = after.state.journal.last().unwrap();
+    let mut earlier = before.state.clone();
+    assert_eq!(env(&before, &mut earlier, decided), fid_replay::ReplayOutcome::NotReplayable);
+}
+
 /// Nothing in the program turns the switch: only tests build a state that decides, and the crate of the other
 /// scan commands knows no decision.
 #[test]

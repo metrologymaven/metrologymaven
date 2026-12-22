@@ -4,9 +4,10 @@ use super::eval::{too_few, Item, HELP_FAR, HELP_GAP, HELP_SHAPE, HELP_SIDE, HELP
 use super::*;
 
 /// What is found at a place but is no reason of a record, in the style of `fid_types::REASONS`.
-const FOUND: [(&str, &str); 4] = [
+const FOUND: [(&str, &str); 5] = [
     ("gap_beside", "the measured points of this face have a gap beside the place"),
     ("no_match", "nothing was measured at the place that the value can be taken from"),
+    ("no_governing_spec", "no standard is named that says how the value has to be measured"),
     ("nothing_at_place", "no point of this face was measured right at the place"),
     ("surroundings_not_checked", "the measured points around the place were not looked at"),
 ];
@@ -33,6 +34,8 @@ pub(crate) struct Before {
     pub removed: bool,
     /// How well the scans are placed is in doubt.
     pub doubtful: bool,
+    /// Nothing says which standard the point follows.
+    pub no_spec: bool,
     /// No uncertainty was evaluated.
     pub no_uncertainty: bool,
 }
@@ -91,6 +94,7 @@ pub(crate) fn of(item: &Item, b: &Before) -> Vec<Against> {
         ("points_not_checked", b.removed && !b.followed),
         ("shape_changed", !b.nothing && moved > 0. && (!b.followed || item.value.is_some_and(crosses))),
         ("doubtful_registration", b.doubtful),
+        ("no_governing_spec", b.no_spec),
         ("u_missing", b.no_uncertainty),
     ];
     let found = found.into_iter().filter(|(_, is)| *is);

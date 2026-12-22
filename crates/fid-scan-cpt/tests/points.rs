@@ -348,7 +348,13 @@ fn both_surfaces_reach_the_same_command() {
     let line = format!("compare point-evaluate --points {point} --actual {} --alignment {}", id(2), id(3));
     let (mut other, mut ids) = (w.state.clone(), w.ids.clone());
     let report = w.run(&line).unwrap();
-    let env = Env { table: Some(&w.table), register: &w.register, statements: &w.statements, plans: &w.plans };
+    let env = Env {
+        table: Some(&w.table),
+        register: &w.register,
+        statements: &w.statements,
+        plans: &w.plans,
+        alignment_in_doubt: false,
+    };
     let raw = format!(r#"{{"actual":"{}","alignment":"{}","points":["{point}"]}}"#, id(2), id(3));
     let tool = "compare_point_evaluate";
     let same = other.invoke_mcp(&env, &mut ids, Principal::Human, tool, raw.as_bytes()).unwrap();
@@ -479,7 +485,13 @@ fn an_edited_point_is_checked_again_and_can_be_evaluated_again() {
 fn an_event_with_two_principals_does_not_replay() {
     let mut w = box_offset(same);
     w.create(&format!("{} {TOLERANCE}", place(on(FACES[0], 0., 0., 0.), FACES[0][0])));
-    let env = Env { table: Some(&w.table), register: &w.register, statements: &w.statements, plans: &w.plans };
+    let env = Env {
+        table: Some(&w.table),
+        register: &w.register,
+        statements: &w.statements,
+        plans: &w.plans,
+        alignment_in_doubt: false,
+    };
     let event = String::from_utf8(w.state.journal[0].clone()).unwrap();
     let human = "\"principal\":\"human\"";
     assert_eq!(event.matches(human).count(), 2);

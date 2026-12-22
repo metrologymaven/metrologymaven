@@ -33,6 +33,7 @@ mod against;
 mod eval;
 mod event;
 mod point;
+mod texts;
 
 pub use point::{Along, Component, Point, Source};
 
@@ -58,7 +59,7 @@ pub const CREATE: Spec = Spec {
     id: "compare.point_create",
     title: "Create a toleranced comparison point on a nominal",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("nominal", "id"),
         ("position?", "numbers"),
         ("direction?", "numbers"),
@@ -81,7 +82,7 @@ pub const EVALUATE: Spec = Spec {
     fields: &[
         ("points", "ids"),
         ("actual?", "id"),
-        ("alignment?", "id"),
+        ("alignment?", "alignment|active"),
         ("excluded?", "string"),
         ("exclusion_reason?", "string"),
         ("run?", "string"),
@@ -91,7 +92,7 @@ pub const EDGE_POINTS: Spec = Spec {
     id: "compare.edge_create_points",
     title: "Create comparison points at stations of an edge comparison",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("edge_comparison", "id"),
         ("stations", "numbers"),
         ("component", "trim|normal"),
@@ -104,7 +105,7 @@ pub const THICKNESS_POINTS: Spec = Spec {
     id: "compare.thickness_create_points",
     title: "Create comparison points at points of a thickness field",
     fields: &[
-        ("plan", "string"),
+        ("plan?", "string"),
         ("field", "id"),
         ("at?", "numbers"),
         ("snap?", "number"),
@@ -114,11 +115,22 @@ pub const THICKNESS_POINTS: Spec = Spec {
         ("decision_rule?", "string"),
     ],
 };
+/// The plan of a point that names none.
+pub const DEFAULT_PLAN: &str = "inspection";
 const SPECS: [&Spec; 4] = [&CREATE, &EVALUATE, &EDGE_POINTS, &THICKNESS_POINTS];
 
+/// The four commands.
+pub fn specs() -> impl Iterator<Item = &'static Spec> {
+    SPECS.into_iter()
+}
 /// The registry definitions of the four commands.
 pub fn command_defs() -> std::result::Result<Vec<CommandDef>, DefError> {
-    SPECS.iter().map(|s| s.definition()).collect()
+    let one = |s: &&Spec| {
+        let mut def = s.definition()?;
+        texts::describe(&mut def);
+        Ok(def)
+    };
+    SPECS.iter().map(one).collect()
 }
 
 /// Why a command was refused; [`Error::code`] is stable.
@@ -204,6 +216,8 @@ pub struct Env<'a> {
     /// Uncertainty statements by characteristic, from UNC. A characteristic without one is UEC-0.
     pub statements: &'a BTreeMap<CharId, UncertaintyStatement>,
     pub plans: &'a dyn PlanIndex,
+    /// The alignment that places the scan on the nominal has a warning.
+    pub alignment_in_doubt: bool,
 }
 
 /// Whether the program decides if a place of a scan conforms. While this is false every place is
@@ -223,6 +237,8 @@ pub struct State {
     pub journal: Vec<Vec<u8>>,
     /// Whether a place of a scan gets a decision at all ([`DECISIONS_RELEASED`]).
     pub(crate) decides: bool,
+    /// The host keeps the work of agents apart, so all of this state is of one branch.
+    one_branch: bool,
 }
 
 pub(crate) fn text(s: &str) -> CValue {
@@ -240,7 +256,21 @@ pub(crate) fn hash(bytes: &[u8]) -> Digest {
 
 impl State {
     pub fn new(project: Project, gdt: GdtState) -> State {
-        State { project, gdt, results: ResultStore::new(), journal: Vec::new(), decides: DECISIONS_RELEASED }
+        let (results, journal) = (ResultStore::new(), Vec::new());
+        State { project, gdt, results, journal, decides: DECISIONS_RELEASED, one_branch: false }
+    }
+    /// The state of a host that has branches of its own, such as a project on the bus. Points and results of an
+    /// agent are kept here like those of a person; the events still name who asked.
+    pub fn on_one_branch(project: Project, gdt: GdtState) -> State {
+        State { one_branch: true, ..State::new(project, gdt) }
+    }
+    /// Whose branch holds what `who` makes.
+    pub(crate) fn holder(&self, who: Principal) -> Principal {
+        if self.one_branch {
+            Principal::Human
+        } else {
+            who
+        }
     }
     /// A state that decides although decisions are not released, for the tests of the rules behind them. No
     /// program may use it (`tests/released.rs`).
@@ -292,7 +322,7 @@ impl State {
         }
         let wanted = point::plan(&self.project, spec, &a)?;
         let mut next = self.clone();
-        let created = event::create(&mut next.gdt, env, source, who, &self.taken(), &wanted)?;
+        let created = event::create(&mut next.gdt, env, source, self.holder(who), &self.taken(), &wanted)?;
         next.journal.push(event::creation(spec, who, &params, &wanted, &created)?);
         *self = next;
         let made = created.iter().map(|c| text(c.characteristic().parts().id.as_str())).collect();
@@ -311,7 +341,7 @@ impl State {
     }
 
     fn commit_evaluation(&mut self, who: Principal, params: &CValue, done: eval::Evaluated) -> Result<CValue> {
-        let bytes = event::evaluation(who, params, &done)?;
+        let bytes = event::evaluation(who, params, &done, self.decides)?;
         let entry = hash(&bytes);
         let mut records = Vec::new();
         for item in &done.items {
@@ -322,7 +352,7 @@ impl State {
         let report = done.report(&records);
         let mut project = self.project.clone();
         // The project has no agent branch; an agent's results stay in its own records.
-        if who == Principal::Human {
+        if self.holder(who) == Principal::Human {
             let mut made = records.iter();
             for item in &done.items {
                 let record = if item.record.is_some() { made.next() } else { None };
@@ -330,7 +360,7 @@ impl State {
             }
         }
         let mut results = self.results.clone();
-        results.commit_all(who, records)?;
+        results.commit_all(self.holder(who), records)?;
         self.project = project;
         self.results = results;
         self.journal.push(bytes);
@@ -345,6 +375,12 @@ impl State {
             return ReplayOutcome::NotReplayable;
         };
         let mut next = self.clone();
+        match (e.decides, spec.id == EVALUATE.id) {
+            (None, false) => {}
+            // A decision that this program would not give is none.
+            (Some(decides), true) if self.decides || !decides => next.decides = decides,
+            _ => return ReplayOutcome::NotReplayable,
+        }
         let mut run = || -> Result<()> {
             let a = Args::new(spec, &e.params)?;
             if spec.id == EVALUATE.id {
@@ -352,12 +388,13 @@ impl State {
                 next.commit_evaluation(e.principal, &e.params, done)?;
             } else {
                 let wanted = point::plan(&next.project, spec, &a)?;
-                event::recreate(&mut next.gdt, e.principal, &wanted, &e.created)?;
+                event::recreate(&mut next.gdt, self.holder(e.principal), &wanted, &e.created)?;
                 next.journal.push(event::creation(spec, e.principal, &e.params, &wanted, &e.created)?);
             }
             Ok(())
         };
         if run().is_ok() && next.journal.last().map(Vec::as_slice) == Some(recorded) {
+            next.decides = self.decides;
             *self = next;
             ReplayOutcome::Identical
         } else {

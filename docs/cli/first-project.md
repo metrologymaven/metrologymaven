@@ -110,7 +110,25 @@ fid compare extreme-search --field <comparison> --count 1 --separation 5mm
 fid compare point-add-labels-extremes --extremes <extremes>
 ```
 
-Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. Results are in metres. `--help` after each command says what it needs and what to do with what it made.
+Positive values are outside the material. The bands say which share of the surface is below, within and above the limits. The last two commands find and label the worst place on each side. To look at a place of your choice, give its position on the nominal, the direction out of the material and the limits. Write each of the three numbers with the name of the flag:
+
+```sh
+fid compare point-create --nominal <nominal> --position 15mm --position 15mm --position 20mm --direction 0 --direction 0 --direction 1 --search-radius 6mm --lower -0.1mm --upper 0.1mm --name Top
+fid compare point-evaluate --points <point> --actual <scan>
+```
+
+`comparison` says whether the value lies within the limits. This is no decision that the part is good: `decision` is `NOT_DECIDABLE`, because decisions on scans are not released yet. `speaks_against` lists what is known against the place, each with a sentence, for example a gap in the scan beside it. Read it before you rely on a value within the limits. The search radius should be at least five times the distance between the points of the scan; else the program sees gaps between them.
+
+A report has the comparison and the places:
+
+```sh
+fid report apply-template --template tmpl:deviation-summary --title "First scan"
+fid report export-pdf --resolved <report_id> --root root:work --name first-scan.pdf
+```
+
+The PDF is in the folder of step 1. It names the places outside their limits first. The table `Places on scans` has the value, the limits, that nothing was decided and why, and what speaks against each place.
+
+Results are in metres. `--help` after each command says what it needs and what to do with what it made.
 
 ## 4. Undo and check
 

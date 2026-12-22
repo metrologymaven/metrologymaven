@@ -411,5 +411,5 @@ pub(crate) fn plan(p: &Project, spec: &Spec, a: &Args<'_>) -> Result<Planned> {
     }
     let name = a.string("name").ok();
     let points = points.iter().map(|q| q.input(name)).collect::<Result<_>>()?;
-    Ok(Planned { plan: a.string("plan")?.to_owned(), points, inputs, offset })
+    Ok(Planned { plan: a.string("plan").unwrap_or(DEFAULT_PLAN).to_owned(), points, inputs, offset })
 }

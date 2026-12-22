@@ -78,6 +78,8 @@ pub(crate) struct Item {
     pub char: CharId,
     /// The element that holds the latest result: the characteristic's own ID.
     pub element: Uuid,
+    /// The name a person gave the point.
+    pub name: Option<String>,
     pub position: [f64; 3],
     /// The frame of the position; `None` when the element it is of is gone.
     pub frame: Option<fid_geo_types::FrameRef>,
@@ -172,6 +174,7 @@ impl Item {
             ("frame", self.frame.map_or(CValue::Null, fid_scan_cmd::frame_text)),
             ("help", self.help.map_or(CValue::Null, text)),
             ("lower", CValue::Num(self.limits[0])),
+            ("name", self.name.as_deref().map_or(CValue::Null, text)),
             ("inside", self.inside().map_or(CValue::Null, CValue::Bool)),
             ("points_left_out", self.left_out.map_or(CValue::Null, |l| text(&l.note()))),
             ("quantity", text(self.quantity)),
@@ -308,6 +311,7 @@ pub(crate) fn station(r: &Record, index: u64) -> Option<&BTreeMap<String, CValue
 /// A point with the name of its chain's characteristic, its measurand and its algorithm.
 struct Asked {
     id: CharId,
+    name: Option<String>,
     element: Uuid,
     digest: Digest,
     point: Point,
@@ -450,7 +454,8 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
         return Ok((out, inputs));
     }
     let actual = a.id("actual")?;
-    let alignment = if a.has("alignment") { Some(a.id("alignment")?) } else { None };
+    let alignment =
+        if a.has("alignment") && a.string("alignment")? != "none" { Some(a.id("alignment")?) } else { None };
     let mut read = Vec::new();
     for id in [Some(actual), alignment].into_iter().flatten() {
         let e = p.elements.get(&id).ok_or(Error::Parameter("actual"))?;
@@ -492,7 +497,8 @@ fn read(p: &Project, a: &Args<'_>, asked: &[Asked]) -> Result<Read> {
 }
 
 pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -> Result<Evaluated> {
-    let branch = Branch::for_principal(who);
+    let holder = s.holder(who);
+    let branch = Branch::for_principal(holder);
     let mut asked: Vec<Asked> = Vec::new();
     for element in a.ids("points")? {
         let name = element.to_string();
@@ -503,7 +509,8 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         if asked.iter().any(|q| q.id == id) {
             return Err(RecordError::DuplicateResult.into());
         }
-        asked.push(Asked { id, element, digest: hash(&canonical(&c.to_value())?), point });
+        let name = c.parts().definition.name.as_ref().map(|n| n.as_str().to_owned());
+        asked.push(Asked { id, name, element, digest: hash(&canonical(&c.to_value())?), point });
     }
     if asked.is_empty() {
         return Err(Error::Parameter("points"));
@@ -511,9 +518,14 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
     // The governing spec and the operator chain come first: without them nothing is measured.
     let mut resolved = Vec::new();
     for q in &asked {
+        // While nothing is decided, a point without a governing spec is compared and gets no record.
+        if !s.decides && !matches!(s.gdt.specs.governing_spec(branch, &q.id), Some(Some(_))) {
+            resolved.push(None);
+            continue;
+        }
         let r = chain(&q.id, q.characteristic())?;
-        match resolve_chain(&s.gdt.specs, &s.gdt.dprof, who, &r, env.table).map_err(Error::Chain)? {
-            Resolution::Resolved(r) => resolved.push(r),
+        match resolve_chain(&s.gdt.specs, &s.gdt.dprof, holder, &r, env.table).map_err(Error::Chain)? {
+            Resolution::Resolved(r) => resolved.push(Some(r)),
             other => return Err(Error::NoChain(other.outcome())),
         }
     }
@@ -551,6 +563,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         let mut item = Item {
             char: q.id.clone(),
             element: q.element,
+            name: q.name.clone(),
             position: q.point.position,
             frame: q.frame(&s.project),
             quantity: q.characteristic(),
@@ -577,7 +590,7 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             items.push(item);
             continue;
         };
-        if s.results.is_taken(who, &run, &q.id, None) {
+        if s.results.is_taken(holder, &run, &q.id, None) {
             return Err(RecordError::DuplicateResult.into());
         }
         let statement = match env.statements.get(&q.id) {
@@ -612,9 +625,13 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
         }
         let small = SMALL * (q.point.upper - q.point.lower);
         let mut fits = before.iter().flat_map(|(_, t)| &t.fits);
-        let doubtful = fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small));
+        let doubtful = (followed && env.alignment_in_doubt)
+            || fits.any(|f| !f.warnings.is_empty() || f.pose_uncertainty.is_none_or(|u| u > small));
         let no_uncertainty = statement.class() == EvidenceClass::Uec0;
-        item.against = against::of(&item, &Before { nothing: false, followed, removed, doubtful, no_uncertainty });
+        item.against = against::of(
+            &item,
+            &Before { nothing: false, followed, removed, doubtful, no_spec: chain.is_none(), no_uncertainty },
+        );
         let mut doubt = None;
         let decision = match &q.point.decision_rule {
             None => None,
@@ -689,22 +706,6 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             items.push(item);
             continue;
         }
-        let missing = || Error::NoChain("UNRESOLVED");
-        let row = env.table.and_then(|t| t.get(chain.row().as_str())).ok_or_else(missing)?;
-        let wrong = |e| Error::Chain(CommandError::Spec(e));
-        let gs = s.gdt.specs.require_governing_spec(who, q.id.as_str(), &s.gdt.dprof).map_err(wrong)?;
-        let profile = s.gdt.dprof.resolve(branch, gs.defaults_profile()).map_err(|e| wrong(e.into()))?;
-        let record = ResultRecordBuilder::new(run.clone(), q.id.clone())
-            .measurand(Measurand::parse(&q.measurand())?)
-            .evaluation_basis(EvaluationBasis::Points)
-            .value(Quantity::new(value, UNIT)?)
-            .uncertainty(Uncertainty::of(&statement))
-            .spec(gs.clone())
-            .algorithm(AlgorithmRef::parse(&algorithm)?)
-            .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
-            .input_digests(InputDigests::new(digests)?)
-            .resolved(&chain)
-            .interpretation(&[row], Some(profile.doc()), env.register);
         let radius = if let Source::Surface { probe, .. } = &q.point.source { probe.search_radius } else { 0. };
         item.help = match doubt {
             Some(NotDecidableReason::PointsNotChecked | NotDecidableReason::ShapeChanged) if !followed => {
@@ -720,6 +721,27 @@ pub(crate) fn evaluate(s: &State, env: &Env<'_>, who: Principal, a: &Args<'_>) -
             None if q.point.decision_rule.is_none() => Some(HELP_NO_RULE),
             _ => None,
         };
+        let Some(chain) = chain else {
+            item.reason = Some(doubt.unwrap_or(NotDecidableReason::NoRuleBound).wire().to_owned());
+            items.push(item);
+            continue;
+        };
+        let missing = || Error::NoChain("UNRESOLVED");
+        let row = env.table.and_then(|t| t.get(chain.row().as_str())).ok_or_else(missing)?;
+        let wrong = |e| Error::Chain(CommandError::Spec(e));
+        let gs = s.gdt.specs.require_governing_spec(holder, q.id.as_str(), &s.gdt.dprof).map_err(wrong)?;
+        let profile = s.gdt.dprof.resolve(branch, gs.defaults_profile()).map_err(|e| wrong(e.into()))?;
+        let record = ResultRecordBuilder::new(run.clone(), q.id.clone())
+            .measurand(Measurand::parse(&q.measurand())?)
+            .evaluation_basis(EvaluationBasis::Points)
+            .value(Quantity::new(value, UNIT)?)
+            .uncertainty(Uncertainty::of(&statement))
+            .spec(gs.clone())
+            .algorithm(AlgorithmRef::parse(&algorithm)?)
+            .kernel_version(KernelVersion::parse(env!("CARGO_PKG_VERSION"))?)
+            .input_digests(InputDigests::new(digests)?)
+            .resolved(&chain)
+            .interpretation(&[row], Some(profile.doc()), env.register);
         let record = match left_out {
             Some(l) => record.points_left_out(l),
             None => record,
