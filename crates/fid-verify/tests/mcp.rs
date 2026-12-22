@@ -265,7 +265,8 @@ fn a_package_cannot_bring_its_own_trust() {
     assert_ne!(verdict(&mut c), "PASS");
 
     // What the person gave is read once: whoever changes the file later changes nothing.
-    let given = folder.0.join("given.json");
+    let elsewhere = Folder::new();
+    let given = elsewhere.0.join("given.json");
     std::fs::copy(fixture("troot/roots/empty.json"), &given).unwrap();
     let mut c = Client::trusting(&[&folder.0], &[("--trust-root", given.to_str().unwrap())]);
     std::fs::copy(&both, &given).unwrap();
@@ -300,6 +301,144 @@ fn the_replay_is_that_of_the_command_line() {
     let r = c.call("verify_replay", &[("package", handle("root:0/points.zip"))]);
     let CValue::Arr(results) = at(&r, "structuredContent.result.results") else { panic!() };
     assert_eq!(at(&results[0], "record_id.untrusted"), &CValue::Bool(true));
+}
+
+fn not_checked(r: &CValue) -> String {
+    let CValue::Arr(all) = at(r, "structuredContent.not_checked") else { panic!() };
+    all.iter().map(s).collect::<Vec<_>>().join("; ")
+}
+
+fn said(r: &CValue) -> String {
+    let CValue::Arr(all) = at(r, "content") else { panic!() };
+    s(at(&all[0], "text")).to_string()
+}
+
+/// A tool that makes a part of the checks says so, and a PASS says what the person did not give. Both stand in the
+/// first lines, before anything of the package.
+#[test]
+fn every_answer_says_what_was_not_checked() {
+    let golden = fixture("pkg/golden");
+    let file = |rel: &str| fixture(rel).to_str().unwrap().to_string();
+    let (both, revoked) = (file("troot/roots/both.json"), file(&first("troot/revoked")));
+    let package = ("package", handle("root:0/two-signatures.zip"));
+    let mut c = Client::trusting(&[&golden], &[("--trust-root", &both)]);
+    for (tool, finding, missing) in [
+        ("verify_package", " verdict=PASS", &["the results", "withdrawn", "as_of"][..]),
+        (
+            "verify_check_signature",
+            " signatures_trusted=2_of_2",
+            &["files of the package", "chain", "the results", "withdrawn", "as_of"],
+        ),
+        ("verify_check_chain", " chain=VALID", &["files of the package", "signatures of the package", "the results"]),
+        ("verify_inspect_package", "", &["signatures", "chain", "the results"]),
+        ("verify_replay", " replay=NOT_REPLAYABLE", &["files of the package", "signatures", "chain"]),
+    ] {
+        let r = c.call(tool, std::slice::from_ref(&package));
+        let (list, text) = (not_checked(&r), said(&r));
+        let mut lines = text.lines();
+        assert!(lines.next().unwrap().ends_with(&format!("outcome=computed{finding}")), "{text}");
+        assert_eq!(lines.next().unwrap(), format!("NOT CHECKED: {list}"));
+        for m in missing {
+            assert!(list.contains(m), "{tool}: {m} in {list}");
+        }
+        assert!(!list.contains("no trust root"), "{list}");
+    }
+
+    // Nobody is trusted, and says so; with everything given and replayed nothing is left.
+    let r = Client::new(&[&golden]).call("verify_package", std::slice::from_ref(&package));
+    assert!(not_checked(&r).contains("no trust root") && said(&r).contains("outcome=computed verdict=FAIL\n"));
+    let run = fixture("replay/run");
+    let mut c = Client::trusting(&[&run], &[("--trust-root", &both), ("--revoked", &revoked)]);
+    let all = [
+        ("package", handle("root:0/points.zip")),
+        ("replay", CValue::Bool(true)),
+        ("as_of", handle("2027-06-01T00:00:00Z")),
+    ];
+    assert_eq!(not_checked(&c.call("verify_package", &all)), "");
+    // What fail_fast left out.
+    let r = c.call("verify_package", &[all[0].clone(), ("fail_fast", CValue::Bool(true))]);
+    assert!(not_checked(&r).contains("the journal chain"), "{}", not_checked(&r));
+}
+
+/// Someone who may put packages in a folder must not be able to change whom the person trusts.
+#[test]
+fn trust_files_are_whole_paths_outside_the_folders() {
+    let folder = Folder::new();
+    let package = folder.0.join("p.zip");
+    std::fs::copy(fixture("pkg/golden/two-signatures.zip"), &package).unwrap();
+    std::fs::create_dir(folder.0.join("deep")).unwrap();
+    let theirs = folder.0.join("deep/trust.json");
+    std::fs::copy(fixture("troot/roots/both.json"), &theirs).unwrap();
+    let root = folder.0.to_str().unwrap();
+    let refused = |mut c: Command, why: &str| {
+        c.current_dir(&folder.0);
+        let (code, out, err) = talk(c, HELLO.as_bytes());
+        assert!(code == 65 && out.is_empty() && err.contains(why), "{code} {err}");
+    };
+    refused(program(&["mcp", "--root", root, "--trust-root", "deep/trust.json"]), "give the whole path");
+    let inside = theirs.to_str().unwrap();
+    for option in ["--trust-root", "--revoked", "--keys"] {
+        let file = folder.0.join(option);
+        let from = match option {
+            "--trust-root" => theirs.clone(),
+            "--revoked" => fixture(&first("troot/revoked")),
+            _ => fixture(&first("troot/keyring")),
+        };
+        std::fs::copy(from, &file).unwrap();
+        // Before or after the folder makes no difference.
+        refused(program(&["mcp", option, file.to_str().unwrap(), "--root", root]), "could change whom you trust");
+    }
+    let around = folder.0.join("deep/../deep/trust.json");
+    refused(program(&["mcp", "--root", root, "--trust-root", around.to_str().unwrap()]), "could change whom you trust");
+    #[cfg(unix)]
+    {
+        let other = Folder::new();
+        let link = other.0.join("trust.json");
+        std::os::unix::fs::symlink(inside, &link).unwrap();
+        refused(
+            program(&["mcp", "--root", root, "--trust-root", link.to_str().unwrap()]),
+            "could change whom you trust",
+        );
+    }
+}
+
+fn built(members: Vec<(String, Vec<u8>)>) -> Vec<u8> {
+    let reader = PackageReader::open(std::fs::File::open(fixture("pkg/golden/points.zip")).unwrap()).unwrap();
+    let m = reader.manifest();
+    let member = |(path, body): (String, Vec<u8>)| MemberInput {
+        path: PkgPath::parse(&path).unwrap(),
+        media_type: "application/octet-stream".into(),
+        body,
+    };
+    build_package(&PackageInput {
+        created_by: "test".into(),
+        evidence_tier: m.evidence_tier,
+        profile_digest: m.profile_digest,
+        kernel_manifest_digest: m.kernel_manifest_digest,
+        result_count: 0,
+        members: members.into_iter().map(member).collect(),
+    })
+    .unwrap()
+    .container
+}
+
+/// One package must not hold up the server, or fill the memory of the client.
+#[test]
+fn what_is_too_large_is_left_to_the_command_line() {
+    let folder = Folder::new();
+    let many = (0..8000).map(|i| (format!("points/{i:0100}.pts"), Vec::new())).collect();
+    std::fs::write(folder.0.join("many.zip"), built(many)).unwrap();
+    let large = (0..5).map(|i| (format!("points/{i}.pts"), vec![i; 60 << 20])).collect();
+    std::fs::write(folder.0.join("large.zip"), built(large)).unwrap();
+    let mut c = Client::new(&[&folder.0]);
+    let r = c.call("verify_inspect_package", &[("package", handle("root:0/many.zip"))]);
+    assert_eq!(s(at(&r, "structuredContent.error.code")), "verify.answer_too_large");
+    assert!(said(&r).len() < 10_000);
+    for tool in
+        ["verify_package", "verify_inspect_package", "verify_check_chain", "verify_check_signature", "verify_replay"]
+    {
+        assert_eq!(c.error(tool, &[("package", handle("root:0/large.zip"))]), "verify.package_too_large", "{tool}");
+    }
 }
 
 /// AC-3, and whatever else a client may say, against a transcript.
