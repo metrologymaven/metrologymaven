@@ -985,7 +985,7 @@ fn ac8_dry_run_returns_the_events_and_commits_nothing() {
     let mut inv = write("a", 3);
     inv.dry_run = true;
     let out = h.run("gui", &inv).unwrap();
-    let CommandResult::DryRun { events: dry } = out else { panic!("{out:?}") };
+    let CommandResult::DryRun { events: dry, .. } = out else { panic!("{out:?}") };
     assert_eq!(h.tail(), None);
     assert_eq!(h.probe.names(), ["resolve", "validate", "authorise", "precondition", "route", "handler", "effects"]);
     let (real, _) = done(h.run("gui", &write("a", 3)).unwrap());
@@ -1678,7 +1678,7 @@ fn ac11_prepared_file_protocol_places_after_commit_and_discards_on_failure_and_d
     let mut dry_inv = Invocation::new(cid("test.export@1"), json(r#"{"file":"report.txt"}"#));
     dry_inv.dry_run = true;
     let view0 = View { head: fid_journal::GENESIS_PREV };
-    let CommandResult::DryRun { events: dry_ev } =
+    let CommandResult::DryRun { events: dry_ev, .. } =
         bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &dry_inv).unwrap()
     else {
         panic!("expected DryRun")
@@ -1967,7 +1967,7 @@ fn w3_release_on_main_protects_main_once_with_bus_release_and_matches_dry_run() 
         let view0 = View { head: fid_journal::GENESIS_PREV };
 
         // Dry run predicts exact same events including BranchProtected without mutating state.
-        let CommandResult::DryRun { events: dry_events } =
+        let CommandResult::DryRun { events: dry_events, .. } =
             bus.execute(&Call { sessions: &sessions, channel: &gui, view: &view0, roots: &NoRoots }, &dry_rel).unwrap()
         else {
             panic!()
@@ -2572,7 +2572,7 @@ fn network_permits_egress_invariants_and_system_hardening() {
     // Dry run with pre-supplied EgressApproval returns DryRun { events: [EgressSend] } and 0 sends.
     let mut dry_send = send_inv.clone();
     dry_send.dry_run = true;
-    let CommandResult::DryRun { events: dry_ev } = bus
+    let CommandResult::DryRun { events: dry_ev, .. } = bus
         .execute_with_egress(
             &Call { sessions: &sessions, channel: &gui, view: &v2, roots: &NoRoots },
             &dry_send,

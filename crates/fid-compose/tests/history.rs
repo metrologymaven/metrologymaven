@@ -386,7 +386,7 @@ fn the_next_command_names_the_project_where_it_can_be_written() {
     assert!(next.ends_with("--project root:work/p"), "{next}");
 }
 
-/// A dry run writes nothing, and the journal read again gives the same state.
+/// A dry run writes nothing and says what would go in. A command whose answer has a new ID has none for it.
 #[test]
 fn a_dry_run_writes_nothing() {
     let h = History::new("history-dry");
@@ -394,5 +394,16 @@ fn a_dry_run_writes_nothing() {
     let before = h.0.entries();
     let answer = h.0.dry("stats.import_history@1", &h.params(&[]));
     assert!(answer.error.is_none(), "{answer:?}");
+    assert_eq!(h.0.entries(), before);
+    let shown = answer.result.unwrap();
+    let shown = at(&shown, &["answer"]);
+    assert_eq!((files(shown, "imported"), at(shown, &["dry_run"])), (vec!["a.csv".to_owned()], &Bool(true)));
+    let single =
+        [("source", s("root:src/history/a.csv")), ("map", s("root:src/map.json")), ("source_software", s("C"))];
+    let single = [&single[..], &[("create_missing", Bool(true))]].concat();
+    let report = h.0.dry("import.results_csv@1", &single).result.unwrap();
+    assert_eq!(at(&report, &["answer", "entity_counts", "results.transcribed_result"]), &s("1"));
+    let part = h.0.dry("project.create_part@1", &[("label", s("P"))]).result.unwrap();
+    assert!(matches!(&part, CValue::Obj(o) if o.keys().collect::<Vec<_>>() == ["events"]), "{part:?}");
     assert_eq!(h.0.entries(), before);
 }

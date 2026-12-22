@@ -378,9 +378,11 @@ fn reply(result: CommandResult, host: &SessionHost) -> ApiReply {
             ApiStage::Route,
         )),
         CommandResult::Pending { request_id, .. } => ApiReply::RequestFiled { request_id: request_id.to_string() },
-        CommandResult::DryRun { events } => {
+        CommandResult::DryRun { events, answer } => {
             let events = CValue::Arr(events.iter().map(Event::to_value).collect());
-            ApiReply::DryRun { result: CValue::Obj(BTreeMap::from([("events".to_string(), events)])) }
+            let mut shown = BTreeMap::from([("events".to_string(), events)]);
+            shown.extend(answer.map(|answer| ("answer".to_string(), answer)));
+            ApiReply::DryRun { result: CValue::Obj(shown) }
         }
         CommandResult::WouldFile { command } => ApiReply::DryRun {
             result: CValue::Obj(BTreeMap::from([("would_file".to_string(), CValue::Str(command.to_string()))])),

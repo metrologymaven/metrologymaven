@@ -139,6 +139,11 @@ impl Handler for Adapter {
         let values = fields(params.value())?;
         (self.1)(host, view, tree.tree(), ctx, values, caps.dry_run()).map_err(HandlerError::Refused)
     }
+    /// The imports of results: their reports have no ID but those that follow from the file.
+    fn answers_dry_run(&self) -> bool {
+        let id = self.0.id.as_str();
+        id == fid_catalog::import::batch::COMMAND || crate::statistics::IMPORTS.contains(&id)
+    }
 }
 pub(crate) fn register(
     set: &mut HandlerSet,
