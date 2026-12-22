@@ -143,6 +143,31 @@ fn cone_with_its_apex() {
     check(Shape::Cone(9.0, 0.0, 14.0), 40);
 }
 
+/// A ball whose seam is a great circle but no meridian of its surface (or another meridian than
+/// that of u = 0), and a sphere without any edge: nothing bounds them, so every point off the
+/// seam is inside.
+#[test]
+fn whole_balls() {
+    let mut rng = Rng::new("whole-balls");
+    for at in [IDENTITY, SKEW].into_iter().chain(turns(100)) {
+        let lean = rng.within(0.0, 6.0);
+        for shape in [Shape::Ball(17.0, rng.within(0.1, 3.0), lean), Shape::Ball(17.0, 0.0, lean), Shape::Whole(17.0)] {
+            let body = shape.body(at).unwrap().body;
+            let pc = derive_pcurves(&body, DEFAULT_TOL_M).unwrap();
+            let ix = TrimIndex::build(&body, &pc, body.shells()[0].faces()[0]).unwrap();
+            assert_eq!(ix.undecidable(), None, "{shape:?} {at:?}");
+            for _ in 0..20 {
+                let uv = [rng.within(-6.0, 12.0), rng.within(-1.57, 1.57)];
+                let l = at.local(point(body.faces()[0].surface(), uv).map(|x| x * 1000.0));
+                if l[0] > 0.0 && l[1].abs() < 1e-3 {
+                    continue;
+                }
+                assert_eq!(classify_uv(&ix, uv[0], uv[1], TOL_M), Ok(TrimClass::Inside), "{shape:?} {at:?} {uv:?}");
+            }
+        }
+    }
+}
+
 /// Noise as large as PCURVE's whole tolerance, some 10^7 times what rounding gives, does not
 /// change the class of a point outside the band: the far end does not hang on one vertex.
 #[test]

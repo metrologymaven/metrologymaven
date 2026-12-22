@@ -100,7 +100,7 @@ impl Part {
                 let a = PI * (r + q) * (h * h + (r - q) * (r - q)).sqrt() + PI * (r * r + q * q);
                 ex(v, a, if q == 0.0 { [2, 2, 2] } else { [3, 3, 2] })
             }
-            Shape::Sphere(r) => ex(4.0 * PI * r * r * r / 3.0, 4.0 * PI * r * r, [1, 1, 2]),
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => ex(4.0 * PI * r * r * r / 3.0, 4.0 * PI * r * r, [1, 1, 2]),
             Shape::Torus(m, r) => ex(2.0 * PI * PI * m * r * r, 4.0 * PI * PI * m * r, [1, 2, 1]),
             Shape::Plate(a, b, c, _, _, r) => {
                 ex((a * b - PI * r * r) * c, 2.0 * (a * b - PI * r * r) + 2.0 * (a + b) * c + TAU * r * c, [7, 15, 10])
@@ -162,7 +162,7 @@ impl Part {
             Shape::Box(a, b, c) => primitive::block(&f, Vec3::new(a, b, c), "p"),
             Shape::Cylinder(r, h) => primitive::cylinder(&f, r, h, "p"),
             Shape::Cone(r, t, h) => primitive::cone(&f, r, t, h, "p"),
-            Shape::Sphere(r) => primitive::sphere(&f, r, "p"),
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => primitive::sphere(&f, r, "p"),
             Shape::Torus(m, r) => primitive::torus(&f, m, r, "p"),
             Shape::Plate(a, b, c, cx, cy, r) => {
                 let plate = primitive::block(&f, Vec3::new(a, b, c), "p").map_err(err)?;

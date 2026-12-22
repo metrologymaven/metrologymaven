@@ -42,7 +42,10 @@
 //!   the second use is lifted one period to the side where the material lies: with material
 //!   on the left of the first use (on the right for a `Reversed` face), going `+v` puts it at
 //!   `-P` in `u`. A coincident use that does not move along the axis, or two uses that run the
-//!   same way, are [`Undecidable::SeamCoincident`]. The lift is carried
+//!   same way, are [`Undecidable::SeamCoincident`]. A slit has the face on both sides, so its two
+//!   uses, one walked back on the other, cancel in every crossing count and are left out of the
+//!   counted cycle like a seam's: a ball whose seam is no meridian of its surface has nothing
+//!   else on its loop and is the whole sphere. The lift is carried
 //!   along the loop up to the next coedge that starts at a pole or an apex (`|S_p| <= 2^-40
 //!   |S_n|`), where a jump of a whole period is one point of the surface, and the loop's
 //!   winding is corrected by it: a cone side `rim, seam up, seam down`, whose pcurves wind once
@@ -116,7 +119,8 @@
 //!   The factor covers the second-order terms and the change of `|S_p|` along a segment
 //!   [unverified as a proof near a pole, where `|S_p|` varies fast; tested there with injected
 //!   noise]. A face thinner than a few times `e` is refused ([`Undecidable::FarEnd`]).
-//! - A face whose loops hold nothing but seams is the whole closed surface.
+//! - A face whose loops hold nothing but seams and slits is the whole closed surface, and so is a
+//!   sphere face without loops.
 //!
 //! # The band (REQ-002)
 //!
@@ -715,7 +719,9 @@ struct Part {
     edge: usize,
     sense: Sense,
     seam: bool,
-    /// Second use of a seam: the ends of the first use, walked back, for the counted cycle.
+    /// A use of a slit: boundary, but not counted.
+    slit: bool,
+    /// Second use of a seam or slit: the ends of the first use, walked back, for the counted cycle.
     from: Option<ChartPoint>,
     to: Option<ChartPoint>,
 }
@@ -753,11 +759,11 @@ impl Emit {
         Emit { segs: Vec::new(), lo: [0.0; DIM], hi: [0.0; DIM], per }
     }
 
-    /// Lays loop `j`, its connectors included and its seam uses left out when `counted`.
+    /// Lays loop `j`, its connectors included and its seam and slit uses left out when `counted`.
     fn lay(&mut self, row: &[Part], j: usize, wind: [i64; DIM], counted: bool) {
         let n = row.len();
         for (k, part) in row.iter().enumerate() {
-            if !(counted && part.seam) {
+            if !(counted && (part.seam || part.slit)) {
                 for w in part.pts.windows(2) {
                     if let [a, b] = w {
                         self.push(*a, *b, j, part.cx, part.seam);
@@ -935,7 +941,8 @@ impl TrimIndex {
                 }
                 // The continuity reference excludes the loop offset, like the shift itself.
                 prev_end = pts.last().map(|p| ChartPoint { x: p.x, k: kc }.approx(&per));
-                row.push(Part { pts, cx: c.cx, edge: c.edge, sense: c.sense, seam: false, from: None, to: None });
+                let (seam, slit, from, to) = (false, false, None, None);
+                row.push(Part { pts, cx: c.cx, edge: c.edge, sense: c.sense, seam, slit, from, to });
             }
             parts.push(row);
         }
@@ -967,10 +974,11 @@ impl TrimIndex {
                 // Coincident uses (k = 0) are a seam only when the edge lies on a period line
                 // (every vertex of the first use within 2^-40 P of the domain start plus whole
                 // periods): otherwise they are a slit, ordinary boundary on both uses.
-                if !apart && !on_period_line(&pa.pts, &per, &self.domain, &periodic) {
+                let slit = !apart && !on_period_line(&pa.pts, &per, &self.domain, &periodic);
+                if slit && (periodic.len() == 2 || pa.sense == pb.sense) {
                     continue;
                 }
-                let lift = if apart {
+                let lift = if apart || slit {
                     0
                 } else {
                     let [pi] = periodic.as_slice() else {
@@ -1001,11 +1009,11 @@ impl TrimIndex {
                     |q: Option<&ChartPoint>| q.map(|q| ChartPoint { x: q.x, k: [q.k[0] + away[0], q.k[1] + away[1]] });
                 let ends = (back(pa.pts.last()), back(pa.pts.first()));
                 if let Some(part) = parts.get_mut(*jb).and_then(|r| r.get_mut(*kb)) {
-                    part.seam = true;
+                    (part.seam, part.slit) = (!slit, slit);
                     (part.from, part.to) = ends;
                 }
                 if let Some(part) = parts.get_mut(*ja).and_then(|r| r.get_mut(*ka)) {
-                    part.seam = true;
+                    (part.seam, part.slit) = (!slit, slit);
                 }
                 if let Some(l) = lifts.get_mut(*jb).and_then(|r| r.get_mut(*kb)) {
                     *l = lift;
@@ -1166,8 +1174,8 @@ impl TrimIndex {
 /// Whether the far end of the ray (greatest `n`) is material (see the module docs).
 fn far_end(cycle: &[TrimSeg], s: Surf<'_>, index: &TrimIndex, p: usize, n: usize) -> Result<bool, Undecidable> {
     if cycle.is_empty() {
-        // Seams only: the face is the whole closed surface.
-        return if index.has_loops { Ok(true) } else { Err(Undecidable::FarEnd) };
+        // Seams and slits only, or a sphere without loops: the face is the whole closed surface.
+        return if index.has_loops || index.sphere { Ok(true) } else { Err(Undecidable::FarEnd) };
     }
     let period = index.periods[p].ok_or(Undecidable::FarEnd)?;
     // The net winding along `p`.

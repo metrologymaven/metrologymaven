@@ -9,6 +9,8 @@ mod solids;
 #[path = "../../fid-geo-cad/tests/common/torus.rs"]
 mod torus;
 
+use std::f64::consts::FRAC_PI_2;
+
 use fid_geo_cad::Sense;
 use fid_geo_dist::{
     summary, BodyTarget, HitSign, Projection, ProjectionOptions, ProjectionTarget, SignStatus, SignUndefined,
@@ -287,4 +289,13 @@ fn a_ball_end_with_its_own_axis() {
         }
     }
     assert!(out.is_empty(), "{} faults, first {}", out.len(), out[0]);
+}
+
+/// Whole balls: with a seam that is no meridian of the surface, and without any edge.
+#[test]
+fn whole_balls() {
+    check(Shape::Whole(17.0));
+    check(Shape::Ball(17.0, 0.0, 2.0));
+    check(Shape::Ball(17.0, 1.1, 4.0));
+    check(Shape::Ball(17.0, FRAC_PI_2, 0.7));
 }

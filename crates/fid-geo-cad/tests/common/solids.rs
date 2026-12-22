@@ -143,6 +143,11 @@ pub enum Shape {
     /// Post of radius `r` capped by the dome `z = h - k (x^2 + y^2)`: a biquadratic B-spline over a
     /// larger square, trimmed by a circle that is not a parameter line. `r`, `h`, `k`, half-square.
     Dome(f64, f64, f64, f64),
+    /// Ball of a radius whose surface axis leans from z by an angle in a direction (radians); its
+    /// seam stays the half circle through (r, 0, 0).
+    Ball(f64, f64, f64),
+    /// Ball without any edge.
+    Whole(f64),
     /// Pin on z from 0 with a ball end: radius, length to the ball's centre, and the angle from the
     /// pin's axis to that of the ball's surface and the direction in which it leans (radians). At 0
     /// the seam is a meridian of the ball.
@@ -159,7 +164,7 @@ impl Shape {
             }
             Shape::Cylinder(r, h) => r * q + h * d[2].max(0.0),
             Shape::Cone(r, t, h) => (r * q).max(t * q + h * d[2]),
-            Shape::Sphere(r) => r,
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => r,
             Shape::Torus(m, r) => m * q + r,
             Shape::Fillet4(a, b, c, r, _) => {
                 a / 2.0 * d[0]
@@ -214,7 +219,7 @@ impl Shape {
             Shape::Box(a, b, c) => boxed([a / 2.0, b / 2.0, c / 2.0], [a / 2.0, b / 2.0, c / 2.0]),
             Shape::Cylinder(r, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [r, h], [0.0, h]]),
             Shape::Cone(r, t, h) => polygon([rho, z], &[[0.0, 0.0], [r, 0.0], [t, h], [0.0, h]]),
-            Shape::Sphere(r) => len(p) - r,
+            Shape::Sphere(r) | Shape::Ball(r, ..) | Shape::Whole(r) => len(p) - r,
             Shape::Torus(m, r) => (rho - m).hypot(z) - r,
             Shape::Plate(a, b, c, cx, cy, r) => {
                 let outer = boxed([a / 2.0, b / 2.0, c / 2.0], [a / 2.0, b / 2.0, c / 2.0]);
@@ -293,7 +298,12 @@ impl Shape {
                     b.apex(h)?;
                 }
             }
-            Shape::Sphere(r) => b.ball(r)?,
+            Shape::Sphere(r) => b.ball(r, [0.0, 0.0])?,
+            Shape::Ball(r, tilt, lean) => b.ball(r, [tilt, lean])?,
+            Shape::Whole(r) => {
+                let s = b.leaning_sphere([0.0; 3], r, [0.0, 0.0])?;
+                b.face(s, Same, &[], None);
+            }
             Shape::Torus(m, r) => b.ring(m, r)?,
             Shape::Round(x, y, z, r) => b.rounded_box([x, y, z], r)?,
             Shape::Pin(r, h, tilt, lean) => {
@@ -653,25 +663,28 @@ impl Topo {
         SurfaceDef::nurbs(NurbsSurface::new(parts).map_err(err)?).map_err(err)
     }
 
-    fn ball(&mut self, r: f64) -> Res<()> {
+    /// The sphere about `c` whose axis leans by `tilt` from z towards `lean`.
+    fn leaning_sphere(&self, c: P3, r: f64, [tilt, lean]: [f64; 2]) -> Res<SurfaceDef> {
+        let ((s, k), (b, a)) = (tilt.sin_cos(), lean.sin_cos());
+        let frame = self.frame(c, [a * s, b * s, k], [a * k, b * k, -s]);
+        SurfaceDef::analytic(SurfaceParams::Sphere { frame, radius: r / 1000.0 }).map_err(err)
+    }
+
+    fn ball(&mut self, r: f64, axis: [f64; 2]) -> Res<()> {
         let (s, n) = (self.vertex([0.0, 0.0, -r]), self.vertex([0.0, 0.0, r]));
         let seam = self.arc([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], r, [-FRAC_PI_2, FRAC_PI_2], s, n)?;
-        let frame = self.frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        let sf = SurfaceDef::analytic(SurfaceParams::Sphere { frame, radius: r / 1000.0 }).map_err(err)?;
+        let sf = self.leaning_sphere([0.0; 3], r, axis)?;
         self.face(sf, Same, &[vec![(seam, Same), (seam, Reversed)]], None);
         Ok(())
     }
 
     /// The half ball of radius `r` on the circle `rim` at height `h`, with a seam from the rim's
-    /// vertex `start` to the tip. The surface's axis leans by `tilt` from z towards `lean`.
-    fn half_ball(&mut self, r: f64, h: f64, [tilt, lean]: [f64; 2], rim: usize, start: usize) -> Res<()> {
+    /// vertex `start` to the tip.
+    fn half_ball(&mut self, r: f64, h: f64, axis: [f64; 2], rim: usize, start: usize) -> Res<()> {
         let tip = self.vertex([0.0, 0.0, h + r]);
         let c = [0.0, 0.0, h];
         let seam = self.arc(c, [0.0, -1.0, 0.0], [1.0, 0.0, 0.0], r, [0.0, FRAC_PI_2], start, tip)?;
-        let (s, k) = tilt.sin_cos();
-        let (b, a) = lean.sin_cos();
-        let frame = self.frame(c, [a * s, b * s, k], [a * k, b * k, -s]);
-        let sf = SurfaceDef::analytic(SurfaceParams::Sphere { frame, radius: r / 1000.0 }).map_err(err)?;
+        let sf = self.leaning_sphere(c, r, axis)?;
         self.face(sf, Same, &[vec![(rim, Same), (seam, Same), (seam, Reversed)]], None);
         Ok(())
     }
