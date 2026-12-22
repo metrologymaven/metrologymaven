@@ -3,7 +3,11 @@
 //!
 //! **The results** are the transcribed ones, read from a file of another program: value, limits and
 //! unit as that program gave them. They carry no dialect, so no rule is assumed for them. A
-//! characteristic named instead of a result means its one result in the active stage.
+//! characteristic named instead of a result means its one result in the active stage. Results that
+//! this program evaluates (`GDT`) are not stored in a project yet.
+//!
+//! **The characteristics** are those of the results and those of the imported QIF plans, so a rule
+//! can be bound and an uncertainty declared before anything is measured.
 //!
 //! **The state** is rebuilt for each call from the committed events at the head the call runs
 //! against, as in [`crate::uncertainty`].
@@ -18,9 +22,11 @@ use fid_dec::{DecCtx, DecError, DecEvent, DecJournal, Rules};
 use fid_kunc::{Uec0Reason, UncertaintyStatement};
 use fid_project::{uuid_v7, ObservationSource as _, SystemSource};
 use fid_registry::{Catalogue, CommandDef};
+use fid_replay::ReplayOutcome;
 use fid_unc::results::{to_si, Basis, Characteristic, Quantity, ResultFacts, Results, ResultsError, Si};
 use fid_unc::uec::{Declarations, DeclareEvent, DeclareJournal, UecCtx, UecError, DECLARE_UNCERTAINTY};
-use std::collections::BTreeMap;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
 use crate::sources::ProjectParts;
@@ -65,12 +71,34 @@ struct Transcribed<'a> {
     rows: Vec<Row<'a>>,
     /// The rows of each characteristic, in tree order.
     by_characteristic: BTreeMap<&'a str, Vec<usize>>,
+    /// A result ID is that of a file, a characteristic and a part, so the same file imported into two
+    /// stages gives two results with one ID.
+    by_id: BTreeMap<&'a str, Vec<usize>>,
     catalogue: &'a Catalogue,
+    /// The characteristics of the plans. A plan is a large document, so it is read when a call asks
+    /// for more than the results tell.
+    planned: OnceCell<Result<BTreeMap<String, Option<Quantity>>, String>>,
+    tree: &'a fid_project::Tree,
+    view: &'a dyn StateView,
+    ctx: &'a HandlerCtx,
 }
 
 impl<'a> Transcribed<'a> {
-    fn read(tree: &fid_project::Tree, view: &'a dyn StateView) -> Result<Transcribed<'a>, BusError> {
-        let mut out = Transcribed { rows: Vec::new(), by_characteristic: BTreeMap::new(), catalogue: catalogue()? };
+    fn read(
+        tree: &'a fid_project::Tree,
+        view: &'a dyn StateView,
+        ctx: &'a HandlerCtx,
+    ) -> Result<Transcribed<'a>, BusError> {
+        let mut out = Transcribed {
+            rows: Vec::new(),
+            by_characteristic: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            catalogue: catalogue()?,
+            planned: OnceCell::new(),
+            tree,
+            view,
+            ctx,
+        };
         let active = tree.active_stage();
         for id in tree.tree_order() {
             let Some(element) = tree.element(id).filter(|e| e.type_id() == TRANSCRIBED) else { continue };
@@ -81,10 +109,19 @@ impl<'a> Transcribed<'a> {
                     return Err(failed("a transcribed result has no ID or characteristic"));
                 };
                 out.by_characteristic.entry(characteristic).or_default().push(out.rows.len());
+                out.by_id.entry(id).or_default().push(out.rows.len());
                 out.rows.push(Row { id, characteristic, body, active: *stage == active });
             }
         }
         Ok(out)
+    }
+
+    fn planned(&self) -> Result<&BTreeMap<String, Option<Quantity>>, ResultsError> {
+        let read = || {
+            let plans = crate::interop::records::planned(self.tree, self.view).map_err(|e| e.reason().to_owned())?;
+            Ok(plans.into_iter().map(|(id, kinds)| (id, quantity_of(&kinds))).collect())
+        };
+        self.planned.get_or_init(read).as_ref().map_err(|e| ResultsError::Host(format!("QIF plan: {e}")))
     }
 
     fn quantity(&self, row: &Row<'_>) -> Option<Quantity> {
@@ -123,13 +160,53 @@ impl<'a> Transcribed<'a> {
     }
 }
 
+/// The quantity of a planned characteristic, where its QIF type leaves no doubt. All others, and an
+/// ID with types that disagree, have none.
+fn quantity_of(kinds: &BTreeSet<String>) -> Option<Quantity> {
+    const LENGTHS: [&str; 14] = [
+        "Chord",
+        "CurveLength",
+        "Depth",
+        "Diameter",
+        "DistanceBetween",
+        "DistanceFrom",
+        "Height",
+        "Length",
+        "LinearCoordinate",
+        "Radius",
+        "SphericalDiameter",
+        "SphericalRadius",
+        "Thickness",
+        "Width",
+    ];
+    // Angularity is not one: its tolerance zone has a width.
+    const ANGLES: [&str; 4] = ["Angle", "AngleBetween", "AngleFrom", "AngularCoordinate"];
+    let one = |kind: &String| {
+        let kind = kind.strip_suffix("CharacteristicItemType")?;
+        let length = LENGTHS.contains(&kind).then_some(Quantity::Length);
+        length.or(ANGLES.contains(&kind).then_some(Quantity::Angle))
+    };
+    let first = kinds.first().and_then(one);
+    first.filter(|q| kinds.iter().all(|k| one(k) == Some(*q)))
+}
+
 impl Results for Transcribed<'_> {
     fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
-        Ok(self.by_characteristic.keys().map(|k| (*k).to_owned()).collect())
+        let mut all: BTreeSet<String> = self.planned()?.keys().cloned().collect();
+        all.extend(self.by_characteristic.keys().map(|k| (*k).to_owned()));
+        Ok(all.into_iter().collect())
     }
 
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError> {
-        let rows = self.by_characteristic.get(id).ok_or(ResultsError::CharNotFound)?;
+        // Every long call comes through here once for each characteristic. The adapter turns the
+        // refusal into that of the bus.
+        if self.ctx.cancel().is_cancelled() {
+            return Err(ResultsError::Host("cancelled".to_owned()));
+        }
+        let Some(rows) = self.by_characteristic.get(id) else {
+            let quantity = *self.planned()?.get(id).ok_or(ResultsError::CharNotFound)?;
+            return Ok(Characteristic { id: id.to_owned(), quantity, dialect: None, results: Vec::new() });
+        };
         let rows: Vec<&Row<'_>> = rows.iter().filter_map(|i| self.rows.get(*i)).collect();
         // Only what all its results agree on is a fact of the characteristic.
         let quantity = rows.first().and_then(|r| self.quantity(r));
@@ -138,21 +215,42 @@ impl Results for Transcribed<'_> {
             id: id.to_owned(),
             quantity,
             dialect: None,
-            results: rows.iter().map(|r| r.id.to_owned()).collect(),
+            // Each ID once, in the order of the tree.
+            results: rows
+                .iter()
+                .filter(|r| {
+                    self.by_id
+                        .get(r.id)
+                        .and_then(|i| i.first())
+                        .and_then(|i| self.rows.get(*i))
+                        .is_some_and(|f| std::ptr::eq(f, **r))
+                })
+                .map(|r| r.id.to_owned())
+                .collect(),
         })
     }
 
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError> {
-        if let Some(row) = self.rows.iter().find(|r| r.id == id) {
-            return self.facts(row);
-        }
-        let rows = self.by_characteristic.get(id).ok_or(ResultsError::ResultNotFound)?;
+        let rows = match self.by_id.get(id) {
+            Some(only) if only.len() == 1 => {
+                let row = only.first().and_then(|i| self.rows.get(*i)).ok_or(ResultsError::ResultNotFound)?;
+                return self.facts(row);
+            }
+            // Two results with one ID: that of the active stage, or none.
+            Some(several) => several,
+            None => self.by_characteristic.get(id).ok_or(ResultsError::ResultNotFound)?,
+        };
         let mut active = rows.iter().filter_map(|i| self.rows.get(*i)).filter(|r| r.active);
         match (active.next(), active.next()) {
             (Some(row), None) => self.facts(row),
             (Some(_), Some(_)) => Err(ResultsError::ResultAmbiguous),
+            (None, _) if self.by_id.contains_key(id) => Err(ResultsError::ResultAmbiguous),
             (None, _) => Err(ResultsError::ResultNotFound),
         }
+    }
+
+    fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
+        Ok(true)
     }
 }
 
@@ -190,6 +288,7 @@ fn dec_error(e: &DecError) -> BusError {
         DecError::ResultsExist { .. }
         | DecError::RuleUnchanged
         | DecError::NotAProposal
+        | DecError::TooManyResults
         | DecError::NotEvaluable { .. } => not_now(e),
         DecError::Journal(_) | DecError::BadEvent(_) | DecError::Internal(_) => failed(e),
     }
@@ -204,12 +303,12 @@ fn committed(view: &dyn StateView, wanted: fn(&str) -> bool) -> Result<Vec<Vec<u
 }
 
 fn declarations(view: &dyn StateView) -> Result<Declarations, BusError> {
-    let mut out = Declarations::default();
-    for bytes in committed(view, |kind| kind == DECLARE_UNCERTAINTY)? {
-        let event = DeclareEvent::from_canonical_bytes(&bytes).map_err(failed)?;
-        out.restore(&event).map_err(failed)?;
+    // Each statement is built again from the values as they were declared.
+    let events = committed(view, |kind| kind == DECLARE_UNCERTAINTY)?;
+    match fid_unc::uec::replay(&Declarations::default(), catalogue()?, &events) {
+        (ReplayOutcome::Identical, out) => Ok(out),
+        _ => Err(failed("a stored declaration does not follow from its own values")),
     }
-    Ok(out)
 }
 
 fn rules(view: &dyn StateView) -> Result<Rules, BusError> {
@@ -277,7 +376,7 @@ impl Adapter {
             return Err(HandlerError::Cancelled);
         }
         let tree = self.tree.as_ref().ok_or_else(|| not_now("no project tree"))?(view)?;
-        let results = Transcribed::read(tree.tree(), view)?;
+        let results = Transcribed::read(tree.tree(), view, ctx)?;
         let call = Call {
             id: &self.id,
             view,
@@ -287,7 +386,11 @@ impl Adapter {
             inputs: &self.inspection.uncertainty,
         };
         let mut journal = Pending::default();
-        let result = (self.run)(&call, params.value(), &mut journal)?;
+        let result = (self.run)(&call, params.value(), &mut journal);
+        if ctx.cancel().is_cancelled() {
+            return Err(HandlerError::Cancelled);
+        }
+        let result = result?;
         let events = journal.0.into_iter().map(|(kind, body)| Ok(Event::new(EventType::new(kind)?, body)));
         Ok((events.collect::<Result<_, BusError>>()?, result))
     }

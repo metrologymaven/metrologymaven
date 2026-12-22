@@ -122,7 +122,7 @@ pub enum ResultsError {
     CharNotFound,
     /// No such result.
     ResultNotFound,
-    /// The characteristic has several results; one has to be named.
+    /// Several results have this ID or characteristic; one has to be named.
     ResultAmbiguous,
     /// The text is no decimal number.
     NotANumber,
@@ -154,7 +154,7 @@ impl fmt::Display for ResultsError {
         match self {
             ResultsError::Host(e) => write!(f, "{}: {e}", self.code()),
             ResultsError::ResultAmbiguous => {
-                write!(f, "{}: the characteristic has several results, name one by its ID", self.code())
+                write!(f, "{}: several results have this ID or characteristic; name one by its ID, or make its stage the active one", self.code())
             }
             _ => f.write_str(self.code()),
         }
@@ -171,6 +171,11 @@ pub trait Results {
     fn characteristic(&self, id: &str) -> Result<Characteristic, ResultsError>;
     /// The result `id` (see the module docs), or [`ResultsError::ResultNotFound`].
     fn result(&self, id: &str) -> Result<ResultFacts, ResultsError>;
+    /// Whether the result with exactly this ID comes from another program. A host with many results
+    /// answers this without reading the result.
+    fn is_transcribed(&self, id: &str) -> Result<bool, ResultsError> {
+        Ok(matches!(self.result(id)?.basis, Basis::Transcribed { .. }))
+    }
 }
 
 /// The value `text` in `unit` as [`Si`]. The unit must be one of `quantity`.

@@ -11,11 +11,13 @@ use fid_bus::principal::{
     UpgradeGrant,
 };
 use fid_canon::{parse, to_canonical_bytes, CValue};
+use fid_dec::coverage::{guard_uncertainty, GuardU};
 use fid_dec::resolve::RuleBook;
 use fid_dec::*;
-use fid_kunc::{Uec0Reason, UncertaintyStatement};
+use fid_kunc::{Expanded, Uec0Reason, UncertaintyStatement};
 use fid_registry::{Catalogue, Projection, SideEffect};
 use fid_replay::ReplayOutcome;
+use fid_unc::model_store::RecordedEntry;
 use fid_unc::results::{to_si, Basis, Characteristic, Dialect, Quantity, ResultFacts, Results, ResultsError};
 use fid_unc::uec::Declarations;
 use std::path::Path;
@@ -119,8 +121,9 @@ impl Results for Project {
 
 #[derive(Default)]
 struct Journal {
-    events: Vec<Vec<u8>>,
+    events: Vec<RecordedEntry>,
     full: bool,
+    kind: Option<PrincipalKind>,
 }
 
 impl DecJournal for Journal {
@@ -128,7 +131,9 @@ impl DecJournal for Journal {
         if self.full {
             return Err("disk full".to_owned());
         }
-        self.events.push(event.to_canonical_bytes().unwrap());
+        let journal_entry = self.events.len() as u64 + 1;
+        let principal_kind = self.kind.unwrap_or(PrincipalKind::Human);
+        self.events.push(RecordedEntry { journal_entry, principal_kind, event: event.to_canonical_bytes().unwrap() });
         Ok(())
     }
 }
@@ -146,6 +151,7 @@ fn book() -> RuleBook {
 
 impl World {
     fn run(&mut self, kind: PrincipalKind, command: &str, params: &str) -> Result<CValue, DecError> {
+        self.journal.kind = Some(kind);
         let ids = &mut self.ids;
         let mut new_id = || {
             *ids += 1;
@@ -225,8 +231,13 @@ fn default_ac1_iso_gps_has_a_default_and_asme_has_none() {
 #[test]
 fn default_ac2_ac3_each_level_goes_before_the_next() {
     let mut w = World::default();
-    let set = w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap();
+    let set = w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"tenant policy"}}"#)).unwrap();
     assert_eq!((text(&set, "previous"), text(&set, "rule")), ("", SIMPLE));
+    // Every result it decides from now on is marked, with the rule before.
+    assert_eq!(arr(&set, "marked_results").len(), 7);
+    let f = w.decide("F-1");
+    let [change] = arr(&f, "rule_changes") else { panic!("{f:?}") };
+    assert_eq!((text(change, "old_rule"), text(change, "reason")), (ISO, "tenant policy"));
     assert_eq!(summary(&w.decide("P-1")), ["CONFORMS", "", SIMPLE, "tenant_default"]);
     // The tenant default goes before the dialect default.
     assert_eq!(summary(&w.decide("F-1")), ["CONFORMS", "", SIMPLE, "tenant_default"]);
@@ -250,7 +261,7 @@ fn default_ac4_an_undecided_result_names_the_fix() {
     assert!(commands(&e).contains(&BIND_RULE.to_owned()));
     let e = explain(&mut w, "N-1");
     assert_eq!(text(at(&e, "decision").unwrap(), "reason"), "u_missing");
-    assert_eq!(commands(&e), ["unc.propagate_auto@1", "unc.declare_uncertainty@1"]);
+    assert_eq!(commands(&e), ["unc.declare_uncertainty@1"]);
     // A decided one: what the rule asks, what it read and the risk 1 - p of accepting.
     let e = explain(&mut w, "F-1");
     assert!(commands(&e).is_empty());
@@ -319,7 +330,8 @@ fn the_rules_are_listed_with_what_they_ask() {
     assert_eq!(names, ["dr:as-reported-by-source@1", "dr:guard-band@1", ISO, SIMPLE]);
     let one = w.person(LIST_RULE, r#"{"kind":"guard_band"}"#).unwrap();
     assert_eq!(arr(&one, "rules").len(), 1);
-    assert_eq!(text(&arr(&one, "rules")[0], "standard"), "JCGM 106:2012, 8.3");
+    assert_eq!(text(&arr(&one, "rules")[0], "standard"), "JCGM 106:2012, 8.3 [unverified]");
+    assert!(arr(&all, "rules").iter().all(|r| text(r, "interpretation") == "provisional"));
     assert_eq!(w.person(LIST_RULE, r#"{"kind":"best"}"#).unwrap_err().code(), "bad_params");
 }
 
@@ -426,7 +438,7 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
     let change = |rule: &str| format!(r#"{{"chars":["F-1","P-1"],"rule":"{rule}","reason":"customer request"}}"#);
     w.run(PrincipalKind::Script, CHANGE_RULE, &change(GUARD)).unwrap();
     w.person(ADOPT_RULE, r#"{"binding":"binding-3"}"#).unwrap();
-    w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}"}}"#)).unwrap();
+    w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"tenant policy"}}"#)).unwrap();
     w.person(CHANGE_RULE, &change(SIMPLE)).unwrap();
     let events = &w.journal.events;
     assert_eq!(events.len(), 5);
@@ -435,9 +447,9 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
 
     let with = |i: usize, from: &str, to: &str| {
         let mut events = events.clone();
-        let text = String::from_utf8(events[i].clone()).unwrap();
+        let text = String::from_utf8(events[i].event.clone()).unwrap();
         assert!(text.contains(from), "{text}");
-        events[i] = text.replace(from, to).into_bytes();
+        events[i].event = text.replace(from, to).into_bytes();
         replay(&Rules::default(), &book(), &events).0
     };
     // Another old rule than the one that was bound, an adoption of nothing, an unknown rule.
@@ -445,4 +457,134 @@ fn bind_ac7_the_journal_replays_to_the_same_rules() {
     assert_eq!(with(2, "binding-3", "binding-9"), ReplayOutcome::Divergent);
     assert_eq!(with(0, SIMPLE, "dr:simple-acceptance@7"), ReplayOutcome::Divergent);
     assert_eq!(with(0, "\"rule\"", "\"rulE\""), ReplayOutcome::NotReplayable);
+    // A script that says it was a person, a branch it could not write, a change without its reason, a
+    // mark on something else, and an old rule that is not the default of the tenant.
+    assert_eq!(with(1, r#""author_kind":"script""#, r#""author_kind":"human""#), ReplayOutcome::Divergent);
+    assert_eq!(with(0, r#""branch":"main""#, r#""branch":"agent/claude-client/1""#), ReplayOutcome::Divergent);
+    assert_eq!(with(1, r#""reason":"customer request""#, r#""reason":" ""#), ReplayOutcome::Divergent);
+    let mark = |c: &str| format!(r#""characteristic":"{c}","old_rule":"{ISO}""#);
+    assert_eq!(with(1, &mark("F-1"), &mark("X-1")), ReplayOutcome::Divergent);
+    let mut w = World::default();
+    w.person(SET_DEFAULT_RULE, &format!(r#"{{"rule":"{SIMPLE}","reason":"r"}}"#)).unwrap();
+    w.person(CHANGE_RULE, &format!(r#"{{"chars":["F-1"],"rule":"{GUARD}","reason":"r"}}"#)).unwrap();
+    let mut events = w.journal.events.clone();
+    assert_eq!(replay(&Rules::default(), &book(), &events).0, ReplayOutcome::Identical);
+    let text = String::from_utf8(events[1].event.clone()).unwrap();
+    let forged = text.replace(&format!(r#""old_rule":"{SIMPLE}""#), &format!(r#""old_rule":"{ISO}""#));
+    assert_ne!(text, forged);
+    events[1].event = forged.into_bytes();
+    assert_eq!(replay(&Rules::default(), &book(), &events).0, ReplayOutcome::Divergent);
+}
+
+/// A default that reaches results is a change of their rule: with a reason and a mark, or not at all.
+#[test]
+fn a_default_does_not_change_results_unnoticed() {
+    let mut w = World::default();
+    let bare = format!(r#"{{"rule":"{SIMPLE}"}}"#);
+    assert_eq!(w.person(SET_DEFAULT_RULE, &bare).unwrap_err().code(), "reason_required");
+    assert!(w.journal.events.is_empty());
+    assert_eq!(summary(&w.decide("F-1"))[0], "INDETERMINATE");
+    // Below a default of the plan it reaches nothing, and needs no reason.
+    w.person(CHANGE_RULE, &format!(r#"{{"plan_default":true,"rule":"{ISO}","reason":"r"}}"#)).unwrap();
+    assert!(arr(&w.person(SET_DEFAULT_RULE, &bare).unwrap(), "marked_results").is_empty());
+    assert_eq!(summary(&w.decide("F-1")), ["INDETERMINATE", "", ISO, "plan_default"]);
+    let (outcome, rules) = replay(&Rules::default(), &book(), &w.journal.events);
+    assert_eq!((outcome, rules), (ReplayOutcome::Identical, w.rules));
+}
+
+/// An event the reader would refuse must not be committed, or no decision could be read again.
+#[test]
+fn a_change_too_large_for_one_event_is_refused() {
+    struct Many;
+    impl Results for Many {
+        fn characteristics(&self) -> Result<Vec<String>, ResultsError> {
+            Ok(vec!["F-1".into()])
+        }
+        fn characteristic(&self, _: &str) -> Result<Characteristic, ResultsError> {
+            let mut c = Project.characteristic("F-1")?;
+            c.results = (0..60_000).map(|i| format!("{i:0>250}")).collect();
+            Ok(c)
+        }
+        fn result(&self, _: &str) -> Result<ResultFacts, ResultsError> {
+            Project.result("F-1")
+        }
+        fn is_transcribed(&self, _: &str) -> Result<bool, ResultsError> {
+            Ok(false)
+        }
+    }
+    let (mut rules, mut journal) = (Rules::default(), Journal::default());
+    let mut ctx = DecCtx {
+        principal: &principal(PrincipalKind::Human),
+        branch: MAIN,
+        results: &Many,
+        declarations: &Declarations::default(),
+        book: &book(),
+        rules: &mut rules,
+        new_id: &mut || Ok("b".to_owned()),
+        journal: &mut journal,
+    };
+    let params = format!(r#"{{"chars":["F-1"],"rule":"{GUARD}","reason":"r"}}"#);
+    let refused = dispatch(&mut ctx, CHANGE_RULE, &parse(params.as_bytes()).unwrap()).unwrap_err();
+    assert_eq!(refused.code(), "too_many_results");
+    assert!(journal.events.is_empty());
+    assert_eq!(rules, Rules::default());
+}
+
+// ------------------------------------------------------------------ the coverage of U
+
+fn declared(value: f64, k: f64) -> UncertaintyStatement {
+    let mut parts = stored("uec1_declared.json").to_parts();
+    parts.expanded = Some(Expanded { value, k });
+    UncertaintyStatement::new(parts).unwrap()
+}
+
+/// u = 2 um throughout, so U for k = 2 is 4 um.
+#[test]
+fn u_is_taken_for_k_2_where_the_declaration_allows_it() {
+    let used = |k: f64, p: Option<f64>| match guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+        GuardU::Known { statement, decimal } => {
+            let u = statement.expanded().unwrap().value;
+            assert_eq!(decimal.unwrap().to_f64().unwrap(), u);
+            Some(u)
+        }
+        GuardU::Unknown => None,
+        GuardU::None => panic!(),
+    };
+    for (k, p) in [
+        (2.0, None),
+        (1.0, None),
+        (1.5, None),
+        (1.0, Some(0.6827)),
+        (1.0, Some(0.68)),
+        (2.0, Some(0.95)),
+        (2.0, Some(0.9545)),
+        (1.96, Some(0.95)),
+        (2.576, Some(0.99)),
+        (3.0, Some(0.9973)),
+        (3.0, Some(0.997)),
+        // A bounded distribution needs less than the normal one; 2 u is then more than enough.
+        (1.65, Some(0.95)),
+    ] {
+        assert_eq!(used(k, p), Some(4e-6), "k = {k}, p = {p:?}");
+    }
+    // Few readings: 95 % needs k = 4.303 for 2 degrees of freedom. That U is the one to use.
+    assert_eq!(used(4.303, Some(0.95)), Some(2e-6 * 4.303));
+    // Not known: a k above 2 without a word why, 99 % from few readings, and 90 % at k = 2.
+    for (k, p) in [(3.0, None), (4.303, None), (9.925, Some(0.99)), (2.0, Some(0.90)), (2.0, Some(0.3))] {
+        assert_eq!(used(k, p), None, "k = {k}, p = {p:?}");
+    }
+}
+
+/// Whatever is stated, the guard band is never narrower than for `2 u`.
+#[test]
+fn no_way_to_state_u_makes_the_guard_band_narrower() {
+    for i in 1..400_u32 {
+        let k = f64::from(i) / 40.0;
+        for p in [None, Some(0.68), Some(0.90), Some(0.95), Some(0.99), Some(0.997)] {
+            if let GuardU::Known { statement, .. } = guard_uncertainty(&declared(2e-6 * k, k), p).unwrap() {
+                let used = statement.expanded().unwrap().value;
+                assert!(used >= 4e-6 * (1.0 - 1e-14), "k = {k}, p = {p:?}: {used}");
+            }
+        }
+    }
 }

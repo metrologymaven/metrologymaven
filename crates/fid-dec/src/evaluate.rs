@@ -3,6 +3,7 @@
 //! Numbers are those of the kernel, in the coherent SI unit, as the shortest decimal that reads
 //! back as the same binary64; the limits are exact decimals.
 
+use crate::coverage::{guard_uncertainty, GuardU};
 use crate::resolve::{resolve, Level, RuleBook};
 use crate::store::{ChangeMark, Rules};
 use crate::DecError;
@@ -10,8 +11,8 @@ use fid_canon::CValue;
 use fid_kdec::eval::DEFAULT_WARN_RATIO;
 use fid_kdec::rule::RuleRef;
 use fid_kdec::{
-    compute_risk, Decision, DecisionRecord, DecisionRule, EvalInput, EvidenceBasis, NotDecidableReason, Outcome,
-    RuleKind, RuleParams, Tolerance,
+    compute_risk, Authored, Catalog, Decision, DecisionRecord, DecisionRule, EvalInput, EvidenceBasis, Flag,
+    NotDecidableReason, Outcome, RuleKind, RuleParams, Tolerance,
 };
 use fid_kunc::UncertaintyStatement;
 use fid_num::kdec::Decimal;
@@ -76,6 +77,14 @@ pub struct DecisionView {
     pub unit: Option<String>,
     #[fid(rename = "U", description = NUMBER)]
     pub u: Option<String>,
+    #[fid(description = "The coverage factor of U.")]
+    pub k: Option<String>,
+    #[fid(description = "The coverage probability somebody declared for U.")]
+    pub coverage_p: Option<String>,
+    #[fid(
+        description = "The expanded uncertainty the rule used, which is that for k = 2 whatever k was declared, so the same knowledge gives the same decision. Absent when it cannot be known."
+    )]
+    pub u_used: Option<String>,
     #[fid(description = "The evidence class of the uncertainty.")]
     pub uncertainty_class: String,
     #[fid(description = "SHA-256 of the uncertainty statement.", pattern = Digest::PATTERN)]
@@ -88,6 +97,8 @@ pub struct DecisionView {
     pub risk: Option<Risk>,
     #[fid(description = "The status another program gave the result. A label, not a decision.", untrusted = true)]
     pub source_status: Option<String>,
+    #[fid(description = "provisional: no metrologist has reviewed how the rules read their standards.")]
+    pub interpretation: String,
     #[fid(description = "rule_changed_after_measurement: every change of the rule since the result exists.")]
     pub rule_changes: Vec<RuleChange>,
 }
@@ -140,6 +151,7 @@ impl DecisionView {
         let mut o = BTreeMap::from([
             ("characteristic".to_owned(), text(&self.characteristic)),
             ("flags".to_owned(), texts(&self.flags)),
+            ("interpretation".to_owned(), text(&self.interpretation)),
             ("outcome".to_owned(), text(&self.outcome)),
             ("releasable".to_owned(), CValue::Bool(self.releasable)),
             ("result".to_owned(), text(&self.result)),
@@ -152,6 +164,9 @@ impl DecisionView {
             &mut o,
             &[
                 ("U", &self.u),
+                ("coverage_p", &self.coverage_p),
+                ("k", &self.k),
+                ("u_used", &self.u_used),
                 ("lower_limit", &self.lower_limit),
                 ("p", &self.p),
                 ("reason", &self.reason),
@@ -213,15 +228,39 @@ fn limit(si: &Option<Si>) -> Option<Decimal> {
     si.as_ref().map(|s| s.decimal)
 }
 
+/// The label of every decision and rule until a metrologist has reviewed them.
+pub(crate) const PROVISIONAL: &str = "provisional";
+/// The flag of a decision whose `U` cannot be compared with the one the rule asks for.
+pub const COVERAGE_UNKNOWN: &str = "coverage_unknown";
+
+/// The decision, the record of the kernel if it is that of the rule, its flags and the tolerance.
+type Decided = (Decision, Option<DecisionRecord>, Vec<String>, Option<Tolerance>);
+
+fn names(flags: &[Flag]) -> Vec<String> {
+    flags.iter().map(|f| f.wire().to_owned()).collect()
+}
+
+const SIMPLE: &str = "dr:simple-acceptance@1";
+
+/// The labels of a claim, for a decision without a record of the kernel.
+fn claims(statement: &UncertaintyStatement) -> Vec<String> {
+    if statement.is_claimed() {
+        names(&[Flag::ProvisionalUncertainty, Flag::ClaimedUncertainty])
+    } else {
+        Vec::new()
+    }
+}
+
 /// The kernel's decision. A rule that only labels, and no rule at all, need no number.
 fn decided(
     result: &ResultFacts,
     statement: &UncertaintyStatement,
+    guard: &GuardU,
     rule: Option<&DecisionRule>,
-) -> Result<(Decision, Option<DecisionRecord>, Option<Tolerance>), DecError> {
+) -> Result<Decided, DecError> {
     let without = |reason| -> Result<_, DecError> {
         let basis = EvidenceBasis::of(statement)?;
-        Ok((Decision::new(rule, Outcome::NotDecidable(reason), Some(basis))?, None, None))
+        Ok((Decision::new(rule, Outcome::NotDecidable(reason), Some(basis))?, None, claims(statement), None))
     };
     let Some(rule) = rule else { return without(NotDecidableReason::RuleMissing) };
     if rule.kind() == RuleKind::LabelOnly {
@@ -232,9 +271,34 @@ fn decided(
     let quantity = result.quantity.ok_or(DecError::NotEvaluable { code: "unit_unknown" })?;
     let tolerance = Tolerance { lsl: limit(&lower), usl: limit(&upper), unit: quantity.si().to_owned() };
     let warn_ratio = Decimal::parse(DEFAULT_WARN_RATIO).map_err(|_| DecError::Internal("warn ratio"))?;
-    let input = EvalInput { value: value.nearest, statement, tolerance: &tolerance, rule, warn_ratio };
-    let record = fid_kdec::evaluate(&input).map_err(|e| DecError::NotEvaluable { code: e.code() })?;
-    Ok((record.decision().clone(), Some(record), Some(tolerance)))
+    // A result of another program is the decimal in its file. One evaluated here is a binary64.
+    let written = matches!(result.basis, Basis::Transcribed { .. });
+    let (used, expanded_u) = match guard {
+        GuardU::Known { statement, decimal } => (&**statement, *decimal),
+        GuardU::Unknown | GuardU::None => (statement, None),
+    };
+    let authored = Authored { value: written.then_some(value.decimal), expanded_u };
+    let ask = |rule: &DecisionRule| {
+        let input = EvalInput { value: value.nearest, statement: used, tolerance: &tolerance, rule, warn_ratio };
+        fid_kdec::evaluate_authored(&input, &authored).map_err(|e| DecError::NotEvaluable { code: e.code() })
+    };
+    if matches!(guard, GuardU::Unknown) && rule.kind() == RuleKind::GuardBand {
+        // A guard band without the U it asks for. A value outside the limits does not conform whatever
+        // U is; about one inside them neither side can be stated.
+        let limits = ask(&Catalog::builtin()?.resolve(&RuleRef::parse(SIMPLE)?)?)?;
+        let outcome = match limits.outcome() {
+            Outcome::Conforms => Outcome::Indeterminate,
+            other => other,
+        };
+        let decision = Decision::new(Some(rule), outcome, Some(EvidenceBasis::of(statement)?))?;
+        let mut flags: Vec<Flag> = limits.flags().iter().copied().filter(|f| *f != Flag::CapabilityWarning).collect();
+        if !flags.contains(&Flag::CapabilityUnchecked) {
+            flags.insert(0, Flag::CapabilityUnchecked);
+        }
+        return Ok((decision, None, names(&flags), Some(tolerance)));
+    }
+    let record = ask(rule)?;
+    Ok((record.decision().clone(), Some(record.clone()), names(record.flags()), Some(tolerance)))
 }
 
 /// Decides `result` under the rule of the project, or under `what_if`.
@@ -244,14 +308,15 @@ pub fn evaluate(
     what_if: Option<&DecisionRule>,
     with_risk: bool,
 ) -> Result<(DecisionView, Option<DecisionRule>), DecError> {
-    let statement = inputs.declarations.statement_of(result)?;
+    let (statement, coverage_p) = inputs.declarations.in_force(result)?;
+    let guard = guard_uncertainty(&statement, coverage_p)?;
     let resolution = resolve(inputs.rules, result)?;
     let (rule, level): (Option<DecisionRule>, Option<Level>) = match (what_if, &resolution.rule) {
         (Some(rule), _) => (Some(rule.clone()), None),
         (None, Some((rule, level))) => (Some(inputs.book.get(rule)?), Some(*level)),
         (None, None) => (None, None),
     };
-    let (decision, record, tolerance) = decided(result, &statement, rule.as_ref())?;
+    let (decision, record, mut flags, tolerance) = decided(result, &statement, &guard, rule.as_ref())?;
     let risk = match (&record, &tolerance, &rule) {
         (Some(record), Some(tolerance), Some(rule)) if with_risk => {
             // Without a declared prior only the specific risk is computed, which does not read u.
@@ -273,6 +338,9 @@ pub fn evaluate(
         new_rule: m.new_rule.to_string(),
         reason: m.reason.clone(),
     };
+    if matches!(guard, GuardU::Unknown) {
+        flags.push(COVERAGE_UNKNOWN.to_owned());
+    }
     let view = DecisionView {
         result: result.id.clone(),
         characteristic: result.characteristic.id.clone(),
@@ -287,10 +355,17 @@ pub fn evaluate(
         upper_limit: limit(&upper).map(|d| d.to_string()),
         unit: result.quantity.map(|q| q.si().to_owned()),
         u: statement.expanded().map(|e| shortest(e.value)),
+        k: statement.expanded().map(|e| shortest(e.k)),
+        coverage_p: coverage_p.map(shortest),
+        u_used: match &guard {
+            GuardU::Known { statement, .. } => statement.expanded().map(|e| shortest(e.value)),
+            GuardU::Unknown | GuardU::None => None,
+        },
         uncertainty_class: statement.class().wire().to_owned(),
         statement_digest: statement.digest().as_str().to_owned(),
         p: record.as_ref().and_then(DecisionRecord::p_conformance).map(shortest),
-        flags: record.iter().flat_map(|r| r.flags()).map(|f| f.wire().to_owned()).collect(),
+        flags,
+        interpretation: PROVISIONAL.to_owned(),
         risk,
         source_status: match &result.basis {
             Basis::Transcribed { status } => status.clone(),
@@ -301,17 +376,21 @@ pub fn evaluate(
     Ok((view, rule))
 }
 
-/// The fixes for a result that is not decidable. A result exists, so a rule is chosen with
-/// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet.
+/// What helps a result that is not decidable, by reason. A result exists, so a rule is chosen with
+/// `decide.change_rule@1`; `decide.bind_rule@1` serves the characteristics that have none yet. Only
+/// commands that exist are named, which `unc.propagate_auto@1` does not yet (REQ-UNC.DEC.DEFAULT-005).
+pub const FIXES: [(&str, &[&str]); 5] = [
+    ("rule_missing", &["decide.bind_rule@1", "decide.change_rule@1"]),
+    ("u_missing", &["unc.declare_uncertainty@1"]),
+    // A probability needs a distribution, which a claimed U does not have. A guard band needs U only.
+    ("pdf_unavailable", &["decide.change_rule@1"]),
+    ("label_only", &["decide.change_rule@1"]),
+    // Declared again with its coverage probability, or for k = 2.
+    (COVERAGE_UNKNOWN, &["unc.declare_uncertainty@1"]),
+];
+
 fn fixes(reason: Option<&str>) -> Vec<Fix> {
-    let commands: &[&str] = match reason {
-        Some("rule_missing") => &["decide.bind_rule@1", "decide.change_rule@1", "decide.set_default_rule@1"],
-        Some("u_missing") => &["unc.propagate_auto@1", "unc.declare_uncertainty@1"],
-        // A probability needs a distribution, which a claimed U does not have. A guard band needs U only.
-        Some("pdf_unavailable") => &["decide.change_rule@1", "unc.propagate_auto@1"],
-        Some("label_only") => &["decide.change_rule@1"],
-        _ => &[],
-    };
+    let commands = FIXES.iter().find(|(r, _)| Some(*r) == reason).map_or(&[][..], |(_, c)| *c);
     let hint = |c: &str| {
         let name = c.split('@').next().and_then(|n| n.split('.').nth(1)).unwrap_or(c);
         format!("fix.decide.{}.{name}", reason.unwrap_or_default())
@@ -322,6 +401,8 @@ fn fixes(reason: Option<&str>) -> Vec<Fix> {
 /// Explains the decision on `result`.
 pub fn explain(inputs: &Inputs<'_>, result: &ResultFacts) -> Result<DecisionExplanation, DecError> {
     let (decision, rule) = evaluate(inputs, result, None, true)?;
-    let fixes = fixes(decision.reason.as_deref());
+    let unknown =
+        decision.outcome == Outcome::Indeterminate.wire() && decision.flags.iter().any(|f| f == COVERAGE_UNKNOWN);
+    let fixes = fixes(if unknown { Some(COVERAGE_UNKNOWN) } else { decision.reason.as_deref() });
     Ok(DecisionExplanation { decision, rule_terms: rule.as_ref().map(terms).unwrap_or_default(), fixes })
 }

@@ -150,13 +150,18 @@ impl Explanation {
     }
 }
 
-/// The catalogue `uec-fix@1` (REQ-UNC.UEC.EXPL-004).
+/// The commands that help against each reason. `uec-fix@1` (REQ-UNC.UEC.EXPL-004) names more:
+/// `unc.bind_model@1`, `unc.list_profile@1` and `unc.propagate_auto@1` are not built yet, and a hint
+/// to a command that does not exist helps nobody.
+pub fn fix_commands(reason: Uec0Reason) -> &'static [&'static str] {
+    match reason {
+        Uec0Reason::ModelMissing | Uec0Reason::UMissing => &["unc.declare_uncertainty@1"],
+        Uec0Reason::InstrumentMissing => &["unc.bind_instrument_model@1"],
+    }
+}
+
 fn fixes(reason: Uec0Reason) -> Vec<FixAction> {
-    let commands: &[&str] = match reason {
-        Uec0Reason::ModelMissing => &["unc.bind_model@1"],
-        Uec0Reason::InstrumentMissing => &["unc.bind_instrument_model@1", "unc.list_profile@1"],
-        Uec0Reason::UMissing => &["unc.propagate_auto@1", "unc.declare_uncertainty@1"],
-    };
+    let commands = fix_commands(reason);
     let hint = |c: &str| {
         let name = c.split('@').next().and_then(|n| n.split('.').nth(1)).unwrap_or(c);
         format!("fix.unc.{}.{name}", reason.wire())

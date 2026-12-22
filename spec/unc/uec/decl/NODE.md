@@ -9,7 +9,6 @@ phase: P1a
 size: S
 owners: []
 claimed_by:
-built_in: [fid-unc]
 satisfies: [REQ-UNC.UEC-007, REQ-UNC.UEC-008]
 covers: []
 depends_on: [UNC.UEC.STMT, UNC.UEC.CLASS, CORE]

@@ -4,7 +4,7 @@ use crate::store::Rules;
 use crate::DecError;
 use fid_kdec::rule::{DecError as RuleError, DecisionRule, RuleParams, RuleRef};
 use fid_kdec::Catalog;
-use fid_unc::results::{Basis, Dialect, ResultFacts};
+use fid_unc::results::{Basis, Characteristic, Dialect, ResultFacts};
 
 /// The tag of the dialect defaults.
 pub const DIALECT_DEFAULTS: &str = "dr-dialect-defaults@1";
@@ -101,7 +101,11 @@ pub struct Resolution {
 
 /// The rule for `result`.
 pub fn resolve(rules: &Rules, result: &ResultFacts) -> Result<Resolution, DecError> {
-    let characteristic = &result.characteristic;
+    resolve_for(rules, &result.characteristic, matches!(result.basis, Basis::Transcribed { .. }))
+}
+
+/// The rule for a result of `characteristic`, transcribed from another program or evaluated here.
+pub fn resolve_for(rules: &Rules, characteristic: &Characteristic, transcribed: bool) -> Result<Resolution, DecError> {
     for (binding, level) in
         [(rules.of_characteristic(&characteristic.id), Level::CharBinding), (rules.plan_default(), Level::PlanDefault)]
     {
@@ -113,10 +117,10 @@ pub fn resolve(rules: &Rules, result: &ResultFacts) -> Result<Resolution, DecErr
     if let Some(rule) = rules.tenant_default() {
         return Ok(chosen(rule.clone(), Level::TenantDefault));
     }
-    let fixed = match (&result.basis, characteristic.dialect) {
-        (Basis::Transcribed { .. }, _) => Some((AS_REPORTED, Level::Transcription)),
-        (Basis::Evaluated, Some(d)) => dialect_default(d).map(|r| (r, Level::DialectDefault)),
-        (Basis::Evaluated, None) => None,
+    let fixed = match (transcribed, characteristic.dialect) {
+        (true, _) => Some((AS_REPORTED, Level::Transcription)),
+        (false, Some(d)) => dialect_default(d).map(|r| (r, Level::DialectDefault)),
+        (false, None) => None,
     };
     Ok(match fixed {
         Some((rule, level)) => chosen(RuleRef::parse(rule)?, level),

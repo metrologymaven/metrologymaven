@@ -9,7 +9,6 @@ phase: P1a
 size: M
 owners: []
 claimed_by:
-built_in: [fid-ors]
 satisfies: [REQ-UNC.ORS.UNC-001, REQ-UNC.ORS.UNC-002, REQ-UNC.ORS.UNC-004, REQ-UNC.ORS.UNC-005]
 covers: []
 depends_on: [UNC.ORS.RUN, UNC.ORS.TRACE, UNC.RDL.GEN]

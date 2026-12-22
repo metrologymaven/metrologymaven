@@ -29,7 +29,7 @@ pub use command::{
     SHOW_STATEMENT,
 };
 pub use declare::{replay, Declarations, DeclareEvent, Declared, MAX_EVENT_BYTES, MAX_SOURCE_CHARS};
-pub use explain::{ContributorRow, Explanation, FixAction, MethodFacts, DEFAULT_TOP, MAX_TOP};
+pub use explain::{fix_commands, ContributorRow, Explanation, FixAction, MethodFacts, DEFAULT_TOP, MAX_TOP};
 
 use crate::results::ResultsError;
 use fid_types::Digest;

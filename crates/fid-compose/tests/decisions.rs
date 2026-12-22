@@ -18,6 +18,7 @@ use fid_surface::{Envelope, ErrorCode, Outcome};
 use std::path::{Path, PathBuf};
 
 const GUARD: &str = "dr:guard-band(r=1)@1";
+const SIMPLE: &str = "dr:simple-acceptance@1";
 const CSV: &str = "characteristic_id;actual;unit;lsl;usl;status\n\
                    C01;10,004;mm;9,99;10,01;OK\n\
                    C02;10,008;mm;9,99;10,01;OK\n";
@@ -36,14 +37,22 @@ struct Project(PathBuf);
 
 impl Project {
     fn new(name: &str) -> Project {
+        Project::with(name, CSV)
+    }
+
+    fn with(name: &str, csv: &str) -> Project {
+        let p = Project::empty(name);
+        std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+        p.import();
+        p
+    }
+
+    fn empty(name: &str) -> Project {
         let base = temp_dir(name);
         new_project(&base);
         std::fs::create_dir(base.join("in")).unwrap();
-        std::fs::write(base.join("in/results.csv"), CSV).unwrap();
         std::fs::write(base.join("in/map.json"), MAP).unwrap();
-        let p = Project(base);
-        p.import();
-        p
+        Project(base)
     }
 
     fn import(&self) {
@@ -231,4 +240,135 @@ fn an_agent_is_not_told_of_the_commands_for_people() {
     let has = |n: &str| names.iter().any(|id| id.contains(n));
     assert!(has("decide.bind_rule") && has("decide.change_rule"), "{names:?}");
     assert!(!has("decide.adopt_rule") && !has("decide.set_default_rule"), "{names:?}");
+}
+
+/// The case of the review: 10.0079 mm against 10.01 mm with u = 2 um. For k = 2 the guard band ends
+/// at 10.006 mm, so it does not conform, however the uncertainty is written down.
+#[test]
+fn one_knowledge_gives_one_decision_and_a_value_on_the_limit_is_on_it() {
+    let p = Project::with(
+        "decide-coverage",
+        "characteristic_id;actual;unit;lsl;usl;status\nC01;10,0079;mm;9,99;10,01;OK\n\
+         C02;25,01;mm;24,99;25,01;OK\nC03;10,01;mm;10,01;10,03;OK\nC04;10,006;mm;9,99;10,01;OK\nC05;10,0100001;mm;9,99;10,01;OK\n",
+    );
+    let guard = [("result", s("C01")), ("rule", s(GUARD))];
+    for (u, unit, k, cover) in [
+        ("0.004", "mm", "2", None),
+        ("0.002", "mm", "1", None),
+        ("2", "um", "1", Some("0.6827")),
+        ("3.92", "um", "1.96", Some("0.95")),
+        ("0.006", "mm", "3", Some("0.9973")),
+    ] {
+        let mut declared = declare("C01", u, unit).to_vec();
+        declared.push(("k", s(k)));
+        declared.extend(cover.map(|c| ("coverage_p", s(c))));
+        p.done(true, "unc.declare_uncertainty@1", &declared);
+        let d = p.done(false, "decide.evaluate_rule@1", &guard);
+        assert_eq!((text(&d, "outcome"), text(&d, "u_used")), ("NONCONFORMS".into(), "4e-6".into()), "{u} {k}");
+        assert_eq!(text(&d, "k").parse::<f64>().unwrap(), k.parse::<f64>().unwrap());
+        assert_eq!(
+            (text(&d, "coverage_p"), text(&d, "interpretation")),
+            (cover.unwrap_or("").into(), "provisional".into())
+        );
+    }
+    // k = 3 without a word why: it may come from few readings, so there is no side to state.
+    let mut unknown = declare("C01", "0.006", "mm").to_vec();
+    unknown.push(("k", s("3")));
+    p.done(true, "unc.declare_uncertainty@1", &unknown);
+    let d = p.done(false, "decide.evaluate_rule@1", &guard);
+    assert_eq!((text(&d, "outcome"), text(&d, "u_used")), ("INDETERMINATE".into(), String::new()));
+    // Outside the limits no uncertainty helps, known or not.
+    let mut outside = declare("C05", "0.006", "mm").to_vec();
+    outside.push(("k", s("3")));
+    p.done(true, "unc.declare_uncertainty@1", &outside);
+    let o = p.done(false, "decide.evaluate_rule@1", &[("result", s("C05")), ("rule", s(GUARD))]);
+    assert_eq!((text(&o, "outcome"), text(&o, "u_used")), ("NONCONFORMS".into(), String::new()));
+    let CValue::Obj(o) = &d else { panic!() };
+    for f in ["coverage_unknown", "claimed_uncertainty"] {
+        assert!(matches!(&o["flags"], CValue::Arr(a) if a.contains(&s(f))), "{f}: {d:?}");
+    }
+
+    // On a limit of the tolerance, and on the end of the guard band.
+    for (id, rule) in [("C02", "dr:simple-acceptance@1"), ("C03", "dr:simple-acceptance@1"), ("C04", GUARD)] {
+        p.done(true, "unc.declare_uncertainty@1", &declare(id, "0.004", "mm"));
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s(id)), ("rule", s(rule))]);
+        assert_eq!(text(&d, "outcome"), "CONFORMS", "{id}: {d:?}");
+    }
+}
+
+/// `UNC.DEC.BIND` AC-1 and AC-2 on a real plan: the rule and the uncertainty are there before the
+/// first result, and the result that comes is decided by them.
+#[test]
+fn a_rule_is_bound_to_a_planned_characteristic_before_it_is_measured() {
+    let p = Project::empty("decide-plan");
+    let plan = r#"{"$form":"qif-json/lossless@1","DiameterCharacteristicItem":{"@id":42,"Name":"Bore","CharacteristicNominalId":{"$value":1}}}"#;
+    std::fs::write(p.0.join("in/plan.json"), plan).unwrap();
+    p.done(false, "import.qif_json@1", &[("source", s("root:in/plan.json")), ("unit", s("mm"))]);
+    let bind = [("chars", CValue::Arr(vec![s("42")])), ("rule", s(GUARD))];
+    let before = p.commands();
+    p.done(true, "decide.bind_rule@1", &bind);
+    assert_eq!(p.commands(), before + 1);
+    // The plan says it is a diameter.
+    let (_, why) = refused(p.call(true, "unc.declare_uncertainty@1", &declare("42", "1", "deg")));
+    assert!(why.contains("unit_mismatch"), "{why}");
+    p.done(true, "unc.declare_uncertainty@1", &declare("42", "0.004", "mm"));
+    let other = [("chars", CValue::Arr(vec![s("43")])), ("rule", s(GUARD))];
+    assert!(refused(p.call(true, "decide.bind_rule@1", &other)).1.contains("char_not_found"));
+    assert!(refused(p.script("decide.evaluate_rule@1", &[("result", s("42"))])).1.contains("result_not_found"));
+
+    std::fs::write(p.0.join("in/results.csv"), CSV.replace("C01", "42")).unwrap();
+    p.import();
+    let d = p.decide("42");
+    assert_eq!((text(&d, "outcome"), text(&d, "resolved_from")), ("CONFORMS".into(), "char_binding".into()));
+    let CValue::Obj(o) = &d else { panic!() };
+    assert_eq!(o["rule_changes"], CValue::Arr(vec![]));
+    let before = p.commands();
+    assert!(refused(p.call(true, "decide.bind_rule@1", &bind)).1.contains("results_exist_use_change_rule"));
+    assert_eq!(p.commands(), before);
+}
+
+/// A hint names a command this program has.
+#[test]
+fn every_suggested_command_exists() {
+    let known = fid_compose::Composition::workspace().unwrap().majors();
+    let reasons =
+        [fid_kunc::Uec0Reason::ModelMissing, fid_kunc::Uec0Reason::InstrumentMissing, fid_kunc::Uec0Reason::UMissing];
+    let of_uec = reasons.into_iter().flat_map(fid_unc::uec::fix_commands);
+    let of_dec = fid_dec::evaluate::FIXES.iter().flat_map(|(_, commands)| *commands);
+    for command in of_uec.chain(of_dec) {
+        assert!(known.iter().any(|k| k == command), "{command}");
+    }
+}
+
+/// The same file imported into two stages gives two results with one ID. It means the one of the
+/// active stage, and never the other one silently.
+#[test]
+fn one_result_id_in_two_stages_means_that_of_the_active_one() {
+    let csv = "characteristic_id;before;after;unit;lsl;usl;status\nC01;10,004;10,020;mm;9,99;10,01;OK\n";
+    let p = Project::empty("decide-stages");
+    std::fs::write(p.0.join("in/results.csv"), csv).unwrap();
+    let map = |column: &str, id: &str| {
+        let map = MAP.replace(r#""header":"actual""#, &format!(r#""header":"{column}""#));
+        std::fs::write(p.0.join("in/map.json"), map.replace("example.results", id)).unwrap();
+    };
+    map("before", "example.before");
+    p.import();
+    let id = text(&p.done(false, "decide.evaluate_rule@1", &[("result", s("C01")), ("rule", s(SIMPLE))]), "result");
+    let make = |command: &str, params: &[(&str, CValue)], name: &str| text(&p.done(true, command, params), name);
+    let part = make("project.create_part@1", &[("label", s("P"))], "part");
+    let revision = make("project.create_revision@1", &[("part", s(&part)), ("label", s("A"))], "revision");
+    let plan = make("project.create_plan@1", &[("revision", s(&revision))], "plan");
+    let run = make("project.create_run@1", &[("plan", s(&plan)), ("revision", s(&revision))], "run");
+    let stage = text(&p.done(true, "project.add_stage@1", &[("run", s(&run)), ("label", s("B"))]), "stage");
+    p.done(true, "project.set_active_stage@1", &[("stage", s(&stage))]);
+    map("after", "example.after");
+    p.import();
+    p.done(true, "unc.declare_uncertainty@1", &declare("C01", "0.001", "mm"));
+    for name in ["C01", &id] {
+        let d = p.done(false, "decide.evaluate_rule@1", &[("result", s(name)), ("rule", s(SIMPLE))]);
+        assert_eq!((text(&d, "value"), text(&d, "outcome")), ("0.01002".into(), "NONCONFORMS".into()), "{name}");
+    }
+    let changed = p.done(true, "decide.change_rule@1", &change(&["C01"], Some("r")));
+    let CValue::Obj(o) = &changed else { panic!() };
+    assert_eq!(o["marked_results"], CValue::Arr(vec![s(&id)]));
 }

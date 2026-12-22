@@ -1,9 +1,9 @@
 //! The seven commands, their parameters and the one entry that runs a call.
 
 use crate::bind::{self, Author, MAX_REASON_CHARS};
-use crate::evaluate::{evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs};
+use crate::evaluate::{evaluate, explain, terms, DecisionExplanation, DecisionView, Inputs, PROVISIONAL};
 use crate::resolve::RuleBook;
-use crate::store::{DecEvent, Rules, Target, MAX_TARGETS};
+use crate::store::{DecEvent, Rules, Target, MAX_EVENT_BYTES, MAX_TARGETS};
 use crate::DecError;
 use fid_bus::principal::Principal;
 use fid_canon::CValue;
@@ -77,7 +77,10 @@ impl DecCtx<'_> {
     }
 
     fn commit(&mut self, event: &DecEvent) -> Result<(), DecError> {
-        event.to_canonical_bytes()?;
+        // An event over the limit of the reader would lock every later command out of its rules.
+        if event.to_canonical_bytes()?.len() > MAX_EVENT_BYTES {
+            return Err(DecError::TooManyResults);
+        }
         // The rules take it first: an event they refuse is never journaled.
         let mut after = self.rules.clone();
         after.restore(event)?;
@@ -158,6 +161,8 @@ pub struct AdoptParams {
 pub struct SetDefaultParams {
     #[fid(description = RULE_DOC, min_length = 1, max_length = MAX_RULE_BYTES)]
     pub rule: String,
+    #[fid(description = "Why the default changes. Needed as soon as results are decided otherwise because of it; it is kept with each.", max_length = MAX_REASON_CHARS, untrusted = true)]
+    pub reason: Option<String>,
 }
 
 /// One rule of the list.
@@ -167,8 +172,12 @@ pub struct RuleRow {
     pub rule: String,
     #[fid(description = "Its kind and parameters. r=<factor>: the call gives the factor.")]
     pub terms: Vec<String>,
-    #[fid(description = "The standard it follows, as designator, edition and clause.")]
+    #[fid(
+        description = "The standard it follows, as designator, edition and clause. [unverified]: nobody has checked it against the text of the standard."
+    )]
     pub standard: Option<String>,
+    #[fid(description = "provisional: no metrologist has reviewed how the rule and its numbers read the standard.")]
+    pub interpretation: String,
     #[fid(description = "True for a rule of the tenant, false for a built-in one.")]
     pub customer: bool,
 }
@@ -220,6 +229,8 @@ pub struct SetDefaultResult {
     pub previous: Option<String>,
     #[fid(description = "The default since.")]
     pub rule: String,
+    #[fid(description = "The results marked rule_changed_after_measurement.")]
+    pub marked_results: Vec<String>,
 }
 
 fn authorise(principal: &Principal, def: &CommandDef) -> Result<(), DecError> {
@@ -304,7 +315,8 @@ pub fn list_rule(ctx: &mut DecCtx<'_>, params: ListParams) -> Result<RuleList, D
     let rows = ctx.book.rules().filter(|r| kind.is_none_or(|k| r.kind() == k)).map(|r| RuleRow {
         rule: r.rule_ref().to_string(),
         terms: terms(r),
-        standard: r.standards_ref().map(|s| format!("{}:{}, {}", s.designator(), s.edition(), s.clause())),
+        standard: r.standards_ref().map(|s| format!("{}:{}, {} [unverified]", s.designator(), s.edition(), s.clause())),
+        interpretation: PROVISIONAL.to_owned(),
         customer: r.id().is_customer(),
     });
     Ok(RuleList { rules: rows.collect() })
@@ -421,7 +433,7 @@ pub fn adopt_rule(ctx: &mut DecCtx<'_>, params: AdoptParams) -> Result<AdoptResu
     id = "decide.set_default_rule",
     major = 1,
     title = "Set default decision rule",
-    description = "Sets the decision rule of the tenant for every characteristic without a rule of its own or of its plan. The journal keeps the default before and since.",
+    description = "Sets the decision rule of the tenant for every characteristic without a rule of its own or of its plan. Results it decides otherwise are marked rule_changed_after_measurement, which needs a reason. The journal keeps the default before and since.",
     side_effect = A0,
     mcp_projection = Never,
     determinism = D0,
@@ -440,10 +452,17 @@ pub fn set_default_rule(ctx: &mut DecCtx<'_>, params: SetDefaultParams) -> Resul
         return Err(DecError::PrincipalNotHuman);
     }
     authorise(ctx.principal, &__fid_command_set_default_rule().def)?;
-    let event = bind::set_default(ctx.rules, ctx.book, &params.rule, ctx.author()?)?;
+    let author = ctx.author()?;
+    let event = bind::set_default(ctx.rules, ctx.book, ctx.results, &params.rule, params.reason.as_deref(), author)?;
     ctx.commit(&event)?;
-    let DecEvent::Default { previous, rule, .. } = event else { return Err(DecError::Internal("not a default")) };
-    Ok(SetDefaultResult { previous: previous.map(|r| r.to_string()), rule: rule.to_string() })
+    let DecEvent::Default { previous, rule, change, .. } = event else {
+        return Err(DecError::Internal("not a default"));
+    };
+    Ok(SetDefaultResult {
+        previous: previous.map(|r| r.to_string()),
+        rule: rule.to_string(),
+        marked_results: change.into_iter().flat_map(|(_, marks)| marks).map(|(_, r, _)| r).collect(),
+    })
 }
 
 fid_commands![evaluate_rule, explain_decision, list_rule, bind_rule, change_rule, adopt_rule, set_default_rule];
@@ -548,6 +567,7 @@ pub fn dispatch(ctx: &mut DecCtx<'_>, command: &str, params: &CValue) -> Result<
             let rows = list.rules.iter().map(|r| {
                 obj([
                     ("customer", Some(CValue::Bool(r.customer))),
+                    ("interpretation", Some(text(&r.interpretation))),
                     ("rule", Some(text(&r.rule))),
                     ("standard", r.standard.as_deref().map(text)),
                     ("terms", Some(texts(&r.terms))),
@@ -576,9 +596,13 @@ pub fn dispatch(ctx: &mut DecCtx<'_>, command: &str, params: &CValue) -> Result<
             Ok(obj([("binding", Some(text(&r.binding))), ("rule", Some(text(&r.rule)))]))
         }
         SET_DEFAULT_RULE => {
-            let a = Args::of(params, &["rule"])?;
-            let r = set_default_rule(ctx, SetDefaultParams { rule: a.req("rule")? })?;
-            Ok(obj([("previous", r.previous.as_deref().map(text)), ("rule", Some(text(&r.rule)))]))
+            let a = Args::of(params, &["reason", "rule"])?;
+            let r = set_default_rule(ctx, SetDefaultParams { rule: a.req("rule")?, reason: a.opt("reason")? })?;
+            Ok(obj([
+                ("marked_results", Some(texts(&r.marked_results))),
+                ("previous", r.previous.as_deref().map(text)),
+                ("rule", Some(text(&r.rule))),
+            ]))
         }
         _ => Err(DecError::BadParams { detail: "unknown command" }),
     }

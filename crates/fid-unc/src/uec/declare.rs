@@ -229,6 +229,8 @@ pub struct Declared {
     pub statement: UncertaintyStatement,
     /// What the author named as the source. Untrusted text.
     pub source: String,
+    /// The coverage probability the author gave for `U`.
+    pub coverage_p: Option<f64>,
 }
 
 /// The declarations of one branch, rebuilt from its committed events.
@@ -249,7 +251,9 @@ impl Declarations {
         if event.statement.provenance().supersedes != before {
             return Err(UecError::BadEvent("the superseded statement is not the one in force"));
         }
-        let declared = Declared { statement: event.statement.clone(), source: event.authored.source.clone() };
+        let coverage_p = event.authored.coverage_p.as_deref().map(|p| above_zero(p, "coverage_p")).transpose()?;
+        let declared =
+            Declared { statement: event.statement.clone(), source: event.authored.source.clone(), coverage_p };
         self.by_characteristic.insert(event.characteristic().to_owned(), declared);
         Ok(())
     }
@@ -257,19 +261,25 @@ impl Declarations {
     /// The statement of `result`: its own evaluated one, else the declaration for its
     /// characteristic, else its own claimed one, else UEC-0 with the reason of the project.
     pub fn statement_of(&self, result: &ResultFacts) -> Result<UncertaintyStatement, UecError> {
+        self.in_force(result).map(|(statement, _)| statement)
+    }
+
+    /// The statement of `result` and, for a declaration, the coverage probability its author gave.
+    pub fn in_force(&self, result: &ResultFacts) -> Result<(UncertaintyStatement, Option<f64>), UecError> {
         let evaluated = |s: &UncertaintyStatement| s.class() != EvidenceClass::Uec0 && !s.is_claimed();
         if let Some(own) = result.statement.as_ref().filter(|s| evaluated(s)) {
-            return Ok(own.clone());
+            return Ok((own.clone(), None));
         }
         if let Some(declared) = self.get(&result.characteristic.id) {
-            return Ok(declared.statement.clone());
+            return Ok((declared.statement.clone(), declared.coverage_p));
         }
         if let Some(own) = &result.statement {
-            return Ok(own.clone());
+            return Ok((own.clone(), None));
         }
         let mut parts = StatementParts::new(EvidenceClass::Uec0);
         parts.uec0_reason = Some(result.missing);
-        UncertaintyStatement::new(parts).map_err(|_| UecError::Internal("UEC-0 statement"))
+        let none = UncertaintyStatement::new(parts).map_err(|_| UecError::Internal("UEC-0 statement"))?;
+        Ok((none, None))
     }
 }
 

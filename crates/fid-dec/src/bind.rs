@@ -1,8 +1,9 @@
 //! Choosing rules: the plans of the write commands. Nothing is committed here.
 
-use crate::resolve::{resolve, RuleBook};
+use crate::resolve::{resolve_for, RuleBook};
 use crate::store::{DecEvent, Marked, Rules, Target, MAX_TARGETS};
 use crate::DecError;
+use fid_kdec::rule::RuleRef;
 use fid_unc::model_store::AuthorKind;
 use fid_unc::results::Results;
 use std::collections::BTreeSet;
@@ -87,6 +88,35 @@ pub fn bind(
     Ok(DecEvent::Bind { bindings: with_ids(targets, new_id)?, rule, change: None, author_kind: kind, by, branch })
 }
 
+/// The reason of a change, without which there is none.
+fn reason_of(reason: Option<&str>) -> Result<Option<&str>, DecError> {
+    let reason = reason.filter(|r| !r.trim().is_empty());
+    if reason.is_some_and(|r| r.chars().count() > MAX_REASON_CHARS) {
+        return Err(DecError::BadParams { detail: "the reason is longer than 2000 characters" });
+    }
+    Ok(reason)
+}
+
+/// A mark for each result of `characteristics` that `rule` decides from now on and did not before.
+fn marks(
+    rules: &Rules,
+    results: &dyn Results,
+    characteristics: Vec<String>,
+    rule: &RuleRef,
+) -> Result<Vec<Marked>, DecError> {
+    let mut out = Vec::new();
+    for id in characteristics {
+        let characteristic = results.characteristic(&id)?;
+        for result in &characteristic.results {
+            let old = resolve_for(rules, &characteristic, results.is_transcribed(result)?)?.rule.map(|(rule, _)| rule);
+            if old.as_ref() != Some(rule) {
+                out.push((id.clone(), result.clone(), old));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The event of `decide.change_rule@1`: a mark for each existing result, with the rule it had.
 #[allow(clippy::too_many_arguments)]
 pub fn change(
@@ -100,26 +130,14 @@ pub fn change(
     author: Author,
     new_id: NewId<'_>,
 ) -> Result<DecEvent, DecError> {
-    let reason = reason.filter(|r| !r.trim().is_empty()).ok_or(DecError::ReasonRequired)?;
-    if reason.chars().count() > MAX_REASON_CHARS {
-        return Err(DecError::BadParams { detail: "the reason is longer than 2000 characters" });
-    }
+    let reason = reason_of(reason)?.ok_or(DecError::ReasonRequired)?;
     let rule = book.named(rule)?.rule_ref();
     let targets = targets(chars, plan, results)?;
     let unchanged = |t: &Target| rules.of(t).is_some_and(|b| b.rule == rule);
     if targets.iter().all(unchanged) {
         return Err(DecError::RuleUnchanged);
     }
-    let mut marks: Vec<Marked> = Vec::new();
-    for id in affected(&targets, rules, results)? {
-        for result in results.characteristic(&id)?.results {
-            let facts = results.result(&result)?;
-            let old = resolve(rules, &facts)?.rule.map(|(rule, _)| rule);
-            if old.as_ref() != Some(&rule) {
-                marks.push((id.clone(), result, old));
-            }
-        }
-    }
+    let marks = marks(rules, results, affected(&targets, rules, results)?, &rule)?;
     let Author { kind, by, branch } = author;
     Ok(DecEvent::Bind {
         bindings: with_ids(targets, new_id)?,
@@ -143,8 +161,16 @@ pub fn adopt(rules: &Rules, binding: &str, author: Author) -> Result<DecEvent, D
     Ok(DecEvent::Adopt { binding: binding.to_owned(), by: author.by, branch: author.branch })
 }
 
-/// The event of `decide.set_default_rule@1`.
-pub fn set_default(rules: &Rules, book: &RuleBook, rule: &str, author: Author) -> Result<DecEvent, DecError> {
+/// The event of `decide.set_default_rule@1`. If results are decided otherwise because of it, it needs
+/// a reason and marks them, as a change does.
+pub fn set_default(
+    rules: &Rules,
+    book: &RuleBook,
+    results: &dyn Results,
+    rule: &str,
+    reason: Option<&str>,
+    author: Author,
+) -> Result<DecEvent, DecError> {
     if author.kind != AuthorKind::Human {
         return Err(DecError::PrincipalNotHuman);
     }
@@ -153,5 +179,14 @@ pub fn set_default(rules: &Rules, book: &RuleBook, rule: &str, author: Author) -
     if previous.as_ref() == Some(&rule) {
         return Err(DecError::RuleUnchanged);
     }
-    Ok(DecEvent::Default { previous, rule, by: author.by, branch: author.branch })
+    let reason = reason_of(reason)?;
+    // A default of the plan goes before that of the tenant.
+    let reached = if rules.plan_default().is_some() { Vec::new() } else { affected(&[Target::Plan], rules, results)? };
+    let marks = marks(rules, results, reached, &rule)?;
+    let change = match reason {
+        Some(reason) => Some((reason.to_owned(), marks)),
+        None if marks.is_empty() => None,
+        None => return Err(DecError::ReasonRequired),
+    };
+    Ok(DecEvent::Default { previous, rule, change, by: author.by, branch: author.branch })
 }

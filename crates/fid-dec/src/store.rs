@@ -1,12 +1,14 @@
 //! The rules chosen on a branch, and the events that choose them.
 
+use crate::bind::MAX_REASON_CHARS;
 use crate::command::{ADOPT_RULE, BIND_RULE, CHANGE_RULE, SET_DEFAULT_RULE};
 use crate::resolve::RuleBook;
 use crate::DecError;
 use fid_canon::{parse_with_limits, to_canonical_bytes, CValue};
 use fid_kdec::rule::RuleRef;
 use fid_replay::ReplayOutcome;
-use fid_unc::model_store::AuthorKind;
+use fid_store::settings::is_agent_branch;
+use fid_unc::model_store::{AuthorKind, RecordedEntry};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Most characteristics one call binds.
@@ -86,7 +88,18 @@ pub enum DecEvent {
     /// `decide.adopt_rule@1`.
     Adopt { binding: String, by: String, branch: String },
     /// `decide.set_default_rule@1`.
-    Default { previous: Option<RuleRef>, rule: RuleRef, by: String, branch: String },
+    Default {
+        /// The default before.
+        previous: Option<RuleRef>,
+        /// The default since.
+        rule: RuleRef,
+        /// The reason, and the marks of the results it decides otherwise.
+        change: Option<(String, Vec<Marked>)>,
+        /// The bus-derived principal identity.
+        by: String,
+        /// The branch.
+        branch: String,
+    },
 }
 
 fn text(s: &str) -> CValue {
@@ -136,6 +149,22 @@ fn list<'a>(o: &'a Fields, k: &str) -> Result<&'a [CValue], DecError> {
     }
 }
 
+fn marks_value(marks: &[Marked]) -> CValue {
+    let row =
+        |(c, r, old): &Marked| obj([("characteristic", text(c)), ("old_rule", rule_or_null(old)), ("result", text(r))]);
+    CValue::Arr(marks.iter().map(row).collect())
+}
+
+/// The reason and the marks of an event that has them.
+fn change_of(o: &Fields) -> Result<(String, Vec<Marked>), DecError> {
+    let mut marks = Vec::new();
+    for row in list(o, "marks")? {
+        let row = fields(row)?;
+        marks.push((string(row, "characteristic")?, string(row, "result")?, optional_rule(row, "old_rule")?));
+    }
+    Ok((string(o, "reason")?, marks))
+}
+
 impl DecEvent {
     /// The command ID with major, which is the event type.
     pub fn command(&self) -> &'static str {
@@ -167,10 +196,7 @@ impl DecEvent {
                 match change {
                     None => obj([kind, ("bindings", bindings), branch, by, command, rule]),
                     Some((reason, marks)) => {
-                        let marks = marks.iter().map(|(c, r, old)| {
-                            obj([("characteristic", text(c)), ("old_rule", rule_or_null(old)), ("result", text(r))])
-                        });
-                        let marks = ("marks", CValue::Arr(marks.collect()));
+                        let marks = ("marks", marks_value(marks));
                         obj([kind, ("bindings", bindings), branch, by, command, marks, ("reason", text(reason)), rule])
                     }
                 }
@@ -178,13 +204,21 @@ impl DecEvent {
             DecEvent::Adopt { binding, by, branch } => {
                 obj([("binding", text(binding)), ("branch", text(branch)), ("by", text(by)), command])
             }
-            DecEvent::Default { previous, rule, by, branch } => obj([
-                ("branch", text(branch)),
-                ("by", text(by)),
-                command,
-                ("previous", rule_or_null(previous)),
-                ("rule", text(&rule.to_string())),
-            ]),
+            DecEvent::Default { previous, rule, change, by, branch } => {
+                let (name, id) = command;
+                let mut o = Fields::from([
+                    ("branch".to_owned(), text(branch)),
+                    ("by".to_owned(), text(by)),
+                    (name.to_owned(), id),
+                    ("previous".to_owned(), rule_or_null(previous)),
+                    ("rule".to_owned(), text(&rule.to_string())),
+                ]);
+                if let Some((reason, marks)) = change {
+                    o.insert("marks".to_owned(), marks_value(marks));
+                    o.insert("reason".to_owned(), text(reason));
+                }
+                CValue::Obj(o)
+            }
         }
     }
 
@@ -211,17 +245,7 @@ impl DecEvent {
                     };
                     bindings.push((target, string(row, "binding")?));
                 }
-                let change = if command == CHANGE_RULE {
-                    let mut marks = Vec::new();
-                    for row in list(o, "marks")? {
-                        let row = fields(row)?;
-                        let old = optional_rule(row, "old_rule")?;
-                        marks.push((string(row, "characteristic")?, string(row, "result")?, old));
-                    }
-                    Some((string(o, "reason")?, marks))
-                } else {
-                    None
-                };
+                let change = if command == CHANGE_RULE { Some(change_of(o)?) } else { None };
                 DecEvent::Bind {
                     bindings,
                     rule: rule_of(o, "rule")?,
@@ -233,9 +257,13 @@ impl DecEvent {
                 }
             }
             ADOPT_RULE => DecEvent::Adopt { binding: string(o, "binding")?, by, branch },
-            SET_DEFAULT_RULE => {
-                DecEvent::Default { previous: optional_rule(o, "previous")?, rule: rule_of(o, "rule")?, by, branch }
-            }
+            SET_DEFAULT_RULE => DecEvent::Default {
+                previous: optional_rule(o, "previous")?,
+                rule: rule_of(o, "rule")?,
+                change: if o.contains_key("marks") { Some(change_of(o)?) } else { None },
+                by,
+                branch,
+            },
             _ => return Err(DecError::BadEvent("unknown command")),
         };
         if event.to_canonical_bytes()? != bytes {
@@ -284,6 +312,36 @@ impl Rules {
         self.bindings.values().find(|b| b.id == id)
     }
 
+    /// What the rules say themselves about a change: that it has a reason, and the old rule of each
+    /// mark where a binding or a default gave it. Which results there were, the rules do not know.
+    fn check_change(&self, (reason, marks): &(String, Vec<Marked>), rule: &RuleRef) -> Result<(), DecError> {
+        if reason.trim().is_empty() || reason.chars().count() > MAX_REASON_CHARS {
+            return Err(DecError::BadEvent("a change without a usable reason"));
+        }
+        let general = self.plan_default().map(|b| &b.rule).or(self.tenant.as_ref());
+        for (characteristic, _, old) in marks {
+            let chosen = self.of_characteristic(characteristic).map(|b| &b.rule).or(general);
+            if chosen.is_some_and(|c| old.as_ref() != Some(c)) || old.as_ref() == Some(rule) {
+                return Err(DecError::BadEvent("the old rule of a mark is not the one that was in force"));
+            }
+        }
+        Ok(())
+    }
+
+    fn mark(&mut self, change: &Option<(String, Vec<Marked>)>, rule: &RuleRef, by: &str) {
+        let Some((reason, marks)) = change else { return };
+        for (characteristic, result, old_rule) in marks {
+            self.marks.entry(result.clone()).or_default().push(ChangeMark {
+                characteristic: characteristic.clone(),
+                result: result.clone(),
+                old_rule: old_rule.clone(),
+                new_rule: rule.clone(),
+                reason: reason.clone(),
+                by: by.to_owned(),
+            });
+        }
+    }
+
     /// Takes over a committed event, whole or not at all.
     pub fn restore(&mut self, event: &DecEvent) -> Result<(), DecError> {
         match event {
@@ -293,16 +351,15 @@ impl Rules {
                 if bindings.is_empty() || targets.len() != bindings.len() || ids.len() != bindings.len() {
                     return Err(DecError::BadEvent("targets and binding IDs must be distinct"));
                 }
-                if ids.iter().any(|id| self.binding(id).is_some()) {
+                if self.bindings.values().any(|b| ids.contains(&b.id)) {
                     return Err(DecError::BadEvent("a binding ID is used again"));
                 }
-                if let Some((_, marks)) = change {
-                    // What a binding of the characteristic says about the old rule is checkable here.
-                    let wrong = marks
-                        .iter()
-                        .any(|(c, _, old)| self.of_characteristic(c).is_some_and(|b| old.as_ref() != Some(&b.rule)));
-                    if wrong {
-                        return Err(DecError::BadEvent("the old rule of a mark is not the one that was bound"));
+                if let Some(change) = change {
+                    self.check_change(change, rule)?;
+                    let plan = targets.contains(&Target::Plan);
+                    let named = |c: &String| targets.contains(&Target::Characteristic(c.clone()));
+                    if change.1.iter().any(|(c, _, _)| !named(c) && !(plan && self.of_characteristic(c).is_none())) {
+                        return Err(DecError::BadEvent("a mark is on a characteristic the change does not reach"));
                     }
                 }
                 for (target, id) in bindings {
@@ -310,17 +367,7 @@ impl Rules {
                         Binding { id: id.clone(), rule: rule.clone(), author_kind: *author_kind, adopted_by: None };
                     self.bindings.insert(target.clone(), binding);
                 }
-                let (reason, marks) = change.as_ref().map_or(("", &[][..]), |(r, m)| (r.as_str(), m.as_slice()));
-                for (characteristic, result, old_rule) in marks {
-                    self.marks.entry(result.clone()).or_default().push(ChangeMark {
-                        characteristic: characteristic.clone(),
-                        result: result.clone(),
-                        old_rule: old_rule.clone(),
-                        new_rule: rule.clone(),
-                        reason: reason.to_owned(),
-                        by: by.clone(),
-                    });
-                }
+                self.mark(change, rule, by);
             }
             DecEvent::Adopt { binding, by, .. } => {
                 let found = self.bindings.values_mut().find(|b| b.id == *binding);
@@ -330,10 +377,18 @@ impl Rules {
                 }
                 found.adopted_by = Some(by.clone());
             }
-            DecEvent::Default { previous, rule, .. } => {
+            DecEvent::Default { previous, rule, change, by, .. } => {
                 if *previous != self.tenant {
                     return Err(DecError::BadEvent("the previous default is not the one in force"));
                 }
+                let bound = |c: &str| self.of_characteristic(c).is_some() || self.plan_default().is_some();
+                if change.iter().flat_map(|(_, marks)| marks).any(|(c, _, _)| bound(c)) {
+                    return Err(DecError::BadEvent("the default does not decide a marked result"));
+                }
+                if let Some(change) = change {
+                    self.check_change(change, rule)?;
+                }
+                self.mark(change, rule, by);
                 self.tenant = Some(rule.clone());
             }
         }
@@ -341,14 +396,25 @@ impl Rules {
     }
 }
 
-/// Exact replay of recorded events from `start`: each must be the canonical form of an event that
-/// names rules of `book` and fits the rules before it.
-pub fn replay(start: &Rules, book: &RuleBook, events: &[Vec<u8>]) -> (ReplayOutcome, Rules) {
+/// Exact replay of recorded entries from `start`: each must hold the canonical form of an event that
+/// names rules of `book`, fits the rules before it and was written by the kind of principal of its
+/// entry, where that kind may write. Whether a change marked every result there was is not checked:
+/// the entries do not say which results there were.
+pub fn replay(start: &Rules, book: &RuleBook, entries: &[RecordedEntry]) -> (ReplayOutcome, Rules) {
     let mut state = start.clone();
-    for bytes in events {
-        let Ok(event) = DecEvent::from_canonical_bytes(bytes) else {
+    for entry in entries {
+        let Ok(event) = DecEvent::from_canonical_bytes(&entry.event) else {
             return (ReplayOutcome::NotReplayable, state);
         };
+        let (says, branch) = match &event {
+            DecEvent::Bind { author_kind, branch, .. } => (*author_kind, branch),
+            // People only.
+            DecEvent::Adopt { branch, .. } | DecEvent::Default { branch, .. } => (AuthorKind::Human, branch),
+        };
+        let agent = says == AuthorKind::Agent;
+        if AuthorKind::of(entry.principal_kind) != Some(says) || agent != is_agent_branch(branch) {
+            return (ReplayOutcome::Divergent, state);
+        }
         let known = match &event {
             DecEvent::Bind { rule, .. } | DecEvent::Default { rule, .. } => book.named(&rule.to_string()).is_ok(),
             DecEvent::Adopt { .. } => true,

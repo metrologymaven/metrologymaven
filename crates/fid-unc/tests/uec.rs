@@ -314,7 +314,7 @@ fn expl_ac1_a_result_without_uncertainty_has_a_reason_a_fix_and_no_number() {
     assert_eq!((text(&e, "label"), text(&e, "reason")), ("not evaluated", "instrument_missing"));
     let CValue::Arr(fixes) = at(&e, "fixes") else { panic!() };
     let commands: Vec<&str> = fixes.iter().map(|f| text(f, "command")).collect();
-    assert_eq!(commands, ["unc.bind_instrument_model@1", "unc.list_profile@1"]);
+    assert_eq!(commands, ["unc.bind_instrument_model@1"]);
     let mut names = Vec::new();
     keys(&e, &mut names);
     keys(&w.read(SHOW_STATEMENT, r#"{"result":"R0"}"#).unwrap(), &mut names);

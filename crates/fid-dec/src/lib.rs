@@ -11,9 +11,12 @@
 //!   `decide.adopt_rule@1` (W2, people only) and `decide.set_default_rule@1` (A0).
 //! - [`store`]: the bindings, defaults and change marks of a branch, rebuilt from its events.
 //!
-//! **A rule never changes unnoticed.** Once a characteristic has a result, only
-//! `decide.change_rule@1` can give it another rule. It wants a reason and marks each result with
-//! the old and the new rule.
+//! **A rule never changes unnoticed.** Once a characteristic has a result, `decide.bind_rule@1`
+//! refuses it. `decide.change_rule@1`, and `decide.set_default_rule@1` where it reaches results, want
+//! a reason and mark each result with the old and the new rule.
+//!
+//! **The same knowledge gives the same decision** ([`coverage`]), whatever coverage factor an
+//! uncertainty was declared for. Where that cannot be known, a guard band is INDETERMINATE.
 //!
 //! **Who chose the rule.** A binding made by an agent or a script is a proposal. Results are
 //! decided under it, but every decision says so and is not releasable until a person adopts the
@@ -29,6 +32,7 @@
 
 pub mod bind;
 mod command;
+pub mod coverage;
 pub mod evaluate;
 pub mod resolve;
 pub mod store;
@@ -65,6 +69,8 @@ pub enum DecError {
     BindingNotFound,
     /// The binding is not a proposal.
     NotAProposal,
+    /// The change marks more results than one event holds.
+    TooManyResults,
     /// The rule cannot be evaluated on this result; the code of the kernel.
     NotEvaluable { code: &'static str },
     /// The journal did not take the event.
@@ -90,6 +96,7 @@ impl DecError {
             DecError::RuleUnchanged => "rule_unchanged",
             DecError::BindingNotFound => "binding_not_found",
             DecError::NotAProposal => "not_a_proposal",
+            DecError::TooManyResults => "too_many_results",
             DecError::NotEvaluable { .. } => "not_evaluable",
             DecError::Journal(_) => "journal_failed",
             DecError::BadEvent(_) => "bad_event",

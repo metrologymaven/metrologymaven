@@ -81,6 +81,7 @@ fid-kernel = { path = "../fid-kernel" }
 fid-kunc = { path = "../fid-kunc" }
 fid-ors = { path = "../fid-ors" }
 fid-rdl = { path = "../fid-rdl" }
+fid-replay = { path = "../fid-replay" }
 fid-unc = { path = "../fid-unc" }
 fid-unc-inst = { path = "../fid-unc-inst" }
 

@@ -46,21 +46,42 @@ pub(super) fn characteristics(tree: &Tree, view: &dyn StateView, args: &Fields) 
                 };
                 add(text(r, "characteristic")?, name);
             } else {
-                let model = fid_qif::json::proj::from_json(data).map_err(|e| bad(e.code))?;
-                let mut stack = vec![&model.root];
-                while let Some(node) = stack.pop() {
-                    if node.ty.local.ends_with("CharacteristicItemType") {
-                        let id = node.attrs.get("id").ok_or_else(|| failure("missing QIF characteristic ID"))?;
-                        let name = node.children.iter().find(|c| c.name == "Name").map(|c| c.text.as_str());
-                        add(id, name);
-                    }
-                    stack.extend(&node.children);
-                }
+                qif_items(data, &mut |id, name, _| add(id, name))?;
             }
         }
     }
     names.retain(|name, _| !ambiguous.contains(name));
     Ok((ids, names))
+}
+
+/// The characteristics of a stored QIF document: ID, name and the name of the QIF type.
+fn qif_items(data: &CValue, add: &mut dyn FnMut(&str, Option<&str>, &str)) -> Result<(), BusError> {
+    let model = fid_qif::json::proj::from_json(data).map_err(|e| bad(e.code))?;
+    let mut stack = vec![&model.root];
+    while let Some(node) = stack.pop() {
+        if node.ty.local.ends_with("CharacteristicItemType") {
+            let id = node.attrs.get("id").ok_or_else(|| failure("missing QIF characteristic ID"))?;
+            let name = node.children.iter().find(|c| c.name == "Name").map(|c| c.text.as_str());
+            add(id, name, &node.ty.local);
+        }
+        stack.extend(&node.children);
+    }
+    Ok(())
+}
+
+/// The characteristics of the plans in the project: those of its imported QIF documents, whether or
+/// not anything has been measured, with the names of their QIF types.
+pub(crate) fn planned(tree: &Tree, view: &dyn StateView) -> Result<BTreeMap<String, BTreeSet<String>>, BusError> {
+    let mut ids = BTreeMap::<String, BTreeSet<String>>::new();
+    for id in tree.tree_order() {
+        let Some(e) = tree.element(id).filter(|e| e.type_id() == "qif.document") else { continue };
+        for digest in e.slots().values().filter_map(|slot| slot.digest) {
+            qif_items(payload(view, &digest)?, &mut |id, _, kind| {
+                ids.entry(id.to_owned()).or_default().insert(kind.to_owned());
+            })?;
+        }
+    }
+    Ok(ids)
 }
 
 pub(super) fn rows(tree: &Tree, view: &dyn StateView) -> Result<Rows, BusError> {
