@@ -14,6 +14,7 @@
 //!   shipped code;
 //! - [`HostConnector`]: the targets of the command line (`AUTO.CLI.TARGET.HEADLESS`) over the
 //!   in-process host;
+//! - [`app`]: the control channel of an app over its open project (`AUTO.CTRL.EXEC`);
 //! - [`mcp`]: `fid mcp`, the sessions of AI clients (`AUTO.MCP.MODES`), over the in-process host;
 //! - the `fid` executable (bin target `fid`).
 //!
@@ -23,6 +24,7 @@
 //! `control` or `mcp` port starts as `script` or `agent`, and becomes `human` only through a
 //! listed presence provider and a `principal_upgrade` entry on the open project's journal.
 
+pub mod app;
 mod cli;
 mod compose;
 mod host;

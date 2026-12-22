@@ -61,5 +61,5 @@ where
         return Err(ModeFailure::new("invalid_config", EXIT_FAILED, "the host named no branch for the agent"));
     }
     let transport = ModeTransport::new(opened.transport, opened.access, surface, &profile);
-    run_session(surface, options, transport, opened.branch_index, ("headless", reason), input, output)
+    run_session(surface, options, transport, Some(opened.branch_index), ("headless", reason), input, output)
 }

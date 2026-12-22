@@ -16,7 +16,9 @@
 //! No mode ever writes anything but MCP messages to the client's stream, and every failure to
 //! start is reported before the first of them.
 
+pub mod bridge;
 pub mod headless;
+pub mod select;
 pub mod stop;
 
 pub use stop::{stoppable, StopHandle, StoppableInput};
@@ -450,6 +452,10 @@ impl<T: McpTransport> McpTransport for ModeTransport<T> {
         self.queue.is_empty() && self.inner.is_disconnected()
     }
 
+    fn watched(&self) -> bool {
+        self.inner.watched()
+    }
+
     fn idle(&mut self) {
         self.inner.idle();
     }
@@ -459,12 +465,13 @@ impl<T: McpTransport> McpTransport for ModeTransport<T> {
 
 /// Serves one session until `input` ends, the bus is gone or a [`StopHandle`] stops it, then
 /// cancels its running jobs and drops the transport, which releases what it holds. `mode` and
-/// `reason` are reported to the client when it connects (REQ-AUTO.MCP.MODES.SELECT-007).
+/// `reason` are reported to the client when it connects (REQ-AUTO.MCP.MODES.SELECT-007). Without a
+/// `branch_index` the branch of the agent is not known here, and the client is not told one.
 pub fn run_session<T, R, W>(
     surface: &EmbeddedSurface,
     options: &Options,
     transport: ModeTransport<T>,
-    branch_index: u64,
+    branch_index: Option<u64>,
     (mode, reason): (&str, &str),
     input: R,
     output: &mut W,
@@ -477,7 +484,8 @@ where
     let text = |s: &str| CValue::Str(s.to_string());
     let config = SessionConfig {
         agent_name: options.agent_name.clone(),
-        branch_index,
+        branch_index: branch_index.unwrap_or(1),
+        tell_branch: branch_index.is_some(),
         init_meta: BTreeMap::from([
             ("manifestDigest".to_string(), text(surface.manifest_digest())),
             ("mode".to_string(), text(mode)),

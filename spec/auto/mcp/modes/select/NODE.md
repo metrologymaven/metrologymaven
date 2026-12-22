@@ -17,6 +17,7 @@ determinism: N
 cli: [fid mcp]
 mcp: []
 journal: []
+built_in: [fid-mcp, fid-bus, fid-compose]
 updated: 2026-11-17
 ---
 
@@ -79,6 +80,8 @@ updated: 2026-11-17
 
 - Where the desktop app's executable is found per OS is not specified by any PLAT node yet; this leaf takes it through the `AppLauncher` trait.
 - With several focused apps installed (D-004), `launch` needs to know which one; proposed default: the app whose MCP profile matches `--server`, else Inspect. Needs `ECO.APPS` agreement.
+
+- **Built 2026-12-22.** `--project` without a flag chooses headless mode, because that is the mode that opens one. The setting is declared in `fid-bus` (`policy::mcp`), because a surface crate may not link the settings layer. No launcher is wired, because no install location is configured, so the setting `launch` ends with `app_launch_failed`; waiting for an app that was started is tested with a fake one. AC-5 is tested on the declaration and the tool list: `settings.set_value@1` has no handler yet.
 
 ## Children
 

@@ -107,6 +107,9 @@ const MAX_STUCK_TICKS: usize = 64;
 /// Sleep quantum used during bounded backoff once fast yields are exhausted.
 const WAIT_SLEEP_QUANTUM: Duration = Duration::from_millis(1);
 
+/// How often a session with a silent client looks at a transport that can end by itself.
+const WATCH_INTERVAL: Duration = Duration::from_millis(250);
+
 #[derive(Debug, Clone, Copy)]
 struct WaitBackoff {
     idle_spins: usize,
@@ -400,6 +403,8 @@ pub struct SessionConfig {
     pub agent_name: String,
     /// Positive sequence number `n` in `agent/<client>/<n>` (default `1`).
     pub branch_index: u64,
+    /// Whether the client is told the branch: false where the app behind the transport names it.
+    pub tell_branch: bool,
     /// Value of `serverInfo.name` in the `initialize` response.
     pub server_name: String,
     /// Value of `serverInfo.version` in the `initialize` response.
@@ -423,6 +428,7 @@ impl Default for SessionConfig {
         Self {
             agent_name: DEFAULT_AGENT_NAME.to_string(),
             branch_index: 1,
+            tell_branch: true,
             server_name: DEFAULT_SERVER_NAME.to_string(),
             server_version: DEFAULT_SERVER_VERSION.to_string(),
             call_timeout: DEFAULT_CALL_TIMEOUT,
@@ -675,6 +681,12 @@ pub trait McpTransport: BusTransport {
 
     /// Returns `true` if the underlying bus connection is known to be closed/disconnected.
     fn is_disconnected(&self) -> bool {
+        false
+    }
+
+    /// Whether the connection can end by itself while no call is under way, so that the session has to
+    /// look at it although its client is silent.
+    fn watched(&self) -> bool {
         false
     }
 
@@ -1131,8 +1143,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
             if self.tracker.transport().is_disconnected() {
                 break;
             }
-            if self.has_active_jobs() {
-                match rx.recv_timeout(poll) {
+            let watched = self.tracker.transport().watched();
+            if self.has_active_jobs() || watched {
+                let wait = if self.has_active_jobs() { poll } else { WATCH_INTERVAL.max(poll) };
+                match rx.recv_timeout(wait) {
                     Ok(Ok(frame)) => {
                         if !self.dispatch_frame(frame, writer)? {
                             break;
@@ -1291,7 +1305,10 @@ impl<T: McpTransport, C: MonotonicClock + Clone, K: KeySource> Session<T, C, K> 
         let mut meta = self.config.init_meta.clone();
         // Reserved session identity fields are authoritative and never overridable via init_meta.
         meta.insert("agentPrincipal".to_string(), CValue::Str(self.principal.identity().to_string()));
-        meta.insert("branch".to_string(), CValue::Str(self.branch.as_str().to_string()));
+        meta.remove("branch");
+        if self.config.tell_branch {
+            meta.insert("branch".to_string(), CValue::Str(self.branch.as_str().to_string()));
+        }
         meta.insert("profile".to_string(), CValue::Str(self.profile.name.clone()));
         meta.insert("sessionId".to_string(), CValue::Str(self.id.to_string()));
 

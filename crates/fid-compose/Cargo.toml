@@ -46,6 +46,9 @@ fid-bus-api = { path = "../fid-bus-api" }
 fid-canon = { path = "../fid-canon" }
 # The CLI library (argv, help, rendering) the moved `fid` main calls, unchanged. Layer app.
 fid-cli = { path = "../fid-cli" }
+# AUTO.CTRL: the client `fid mcp --bridge` finds a running app with, and the server side of an app
+# over a project bus. Layer services.
+fid-ctrl = { path = "../fid-ctrl" }
 # The handlers of the least-squares fits and what their event means (KRN.LSQ.CMD). Layer engine.
 fid-fit-cmd = { path = "../fid-fit-cmd" }
 # The construction commands, their events and values (KRN.CONS.OPS.CMD). Layer engine.
@@ -95,8 +98,6 @@ fid-ctrl-acl = { path = "../fid-ctrl-acl" }
 [dev-dependencies]
 # Build approved-root snapshots in unit and integration tests without changing machine settings.
 fid-bus = { path = "../fid-bus", features = ["test-support"] }
-# AUTO.CTRL.CLIENT AC-1, AC-2 (moved here with the binary): the in-process test app.
-fid-ctrl = { path = "../fid-ctrl" }
 
 [lints]
 workspace = true

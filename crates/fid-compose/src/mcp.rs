@@ -6,13 +6,25 @@
 //! (CONSTITUTION §3). Nothing an agent sends chooses the project, the branch or the principal.
 
 use fid_bus_api::PrincipalKind;
+use fid_canon::CValue;
+use fid_cli::ctrl::{RUNTIME_DIR_ENV, TOKEN_FILE_ENV};
+use fid_ctrl::client::Target;
+use fid_mcp::modes::bridge::{self, BridgeTransport, CONNECT_TIMEOUT};
 use fid_mcp::modes::headless::{locked_by, HeadlessHost, Opened};
+use fid_mcp::modes::select::{
+    resolve_mode, AppClosedAction, AppLauncher, Limits, ModeChoice, Probe, APP_CLOSED_ACTION,
+};
 use fid_mcp::modes::{headless, stoppable, Access, EmbeddedSurface, ModeFailure, Options, EXIT_FAILED, EXIT_POLICY};
 use fid_mcp::profiles::EXIT_USAGE;
 use fid_mcp::session::McpTransport;
+use fid_store::settings::{
+    machine_config_dir, resolve as resolve_settings, user_config_dir, FileStore, Scope, SettingsRegistry, Sources,
+};
 use fid_store::OpenMode;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use crate::{HostError, HostTransport, InProcessHost, ProjectRef};
 
@@ -21,15 +33,21 @@ pub const HELP: &str = "\
 fid mcp: Model Context Protocol server for AI clients (AUTO.MCP), over standard input and output
 
 USAGE:
-    fid mcp [--headless] [--project root:<root id>/<path>] [--server <profile>] [--agent-name <name>]
+    fid mcp [--project root:<root id>/<path>] [--server <profile>] [--agent-name <name>]
+    fid mcp --bridge [--server <profile>]
 
 OPTIONS:
-    --headless         Serve a session in this process, with no window (the default)
-    --project HANDLE   Open this project: for writing if its lock is free, else read-only.
-                       Only a handle below an approved root, never a path
+    --project HANDLE   Serve this project from this process, with no window: for writing if its
+                       lock is free, else read-only. Only a handle below an approved root, never
+                       a path
+    --headless         Serve from this process, also without a project
+    --bridge           Act in the running app
     --server PROFILE   The tools to offer: `core` (the default) or `inspect` (every domain)
     --agent-name NAME  Names the agent's branch, agent/<name>/<n> (default fid-mcp)
     --help             Print this help
+
+Without --project, --headless or --bridge, the running app is used if there is one, and otherwise
+the admin setting mcp.app_closed_action says what to do: headless, launch or refuse (the default).
 
 An agent writes only to its own branch. Releases, sending data out and motion are never run for
 it: at most it files a request that a person decides.
@@ -94,12 +112,15 @@ impl HeadlessHost for AgentHost {
     }
 }
 
-/// The surface of the manifest in force, which is also that of the bus.
+/// The bytes of the manifest in force, which is also that of the bus.
+pub(crate) fn workspace_manifest() -> Result<Vec<u8>, String> {
+    let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| e.to_string())?;
+    Ok(fid_registry_build::build_workspace(&catalogue).map_err(|e| e.to_string())?.bytes)
+}
+
+/// The surface of the manifest in force.
 pub fn workspace_surface() -> Result<EmbeddedSurface, ModeFailure> {
-    let internal = |e: &dyn std::fmt::Display| ModeFailure::new("embedded_manifest", 1, &e.to_string());
-    let catalogue = fid_registry_build::workspace_catalogue().map_err(|e| internal(&e))?;
-    let manifest = fid_registry_build::build_workspace(&catalogue).map_err(|e| internal(&e))?;
-    EmbeddedSurface::new(&manifest.bytes)
+    EmbeddedSurface::new(&workspace_manifest().map_err(|e| ModeFailure::new("embedded_manifest", 1, &e))?)
 }
 
 /// `fid mcp` with the arguments after it. Whatever goes wrong before the session is one line on
@@ -118,11 +139,74 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 }
 
+/// Where a running app announces itself, as `fid ctrl` is told it: until the platform fixes the
+/// locations, both have to be in the environment.
+fn app_target() -> Option<Target> {
+    let path = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    Some(Target {
+        runtime_dir: path(RUNTIME_DIR_ENV)?,
+        token_path: path(TOKEN_FILE_ENV)?,
+        instance_id: None,
+        timeout: CONNECT_TIMEOUT,
+    })
+}
+
+/// Finds the app of [`app_target`] that runs the manifest of this program.
+struct AppProbe<'a>(Option<Target>, &'a EmbeddedSurface);
+
+impl Probe for AppProbe<'_> {
+    type App = BridgeTransport;
+
+    fn probe(&mut self, timeout: Duration) -> Result<BridgeTransport, ModeFailure> {
+        bridge::connect(self.0.as_ref(), self.1, timeout)
+    }
+}
+
+/// No platform says yet where the desktop app is installed.
+struct NoLauncher;
+
+impl AppLauncher for NoLauncher {
+    fn launch(&self) -> Result<(), String> {
+        Err("where the desktop app is installed is not configured; start it yourself".to_string())
+    }
+}
+
+/// The value of [`APP_CLOSED_ACTION`] in the settings `sources`. A setting that cannot be read
+/// refuses.
+pub fn app_closed_action(sources: &Sources<'_>) -> AppClosedAction {
+    let Ok(registry) = SettingsRegistry::build(&fid_bus::policy::mcp::mcp_settings()) else {
+        return AppClosedAction::Refuse;
+    };
+    let (values, _) = resolve_settings(&registry, sources, |d| d.key() == APP_CLOSED_ACTION);
+    match values.into_iter().find(|v| v.key == APP_CLOSED_ACTION).map(|v| v.value) {
+        Some(CValue::Str(value)) => AppClosedAction::parse(&value),
+        _ => AppClosedAction::Refuse,
+    }
+}
+
+/// [`app_closed_action`] of the settings files of this user and machine.
+fn configured_action() -> AppClosedAction {
+    let env = |k: &str| std::env::var_os(k);
+    let os = std::env::consts::OS;
+    let (Some(user), Some(machine)) = (user_config_dir(os, env), machine_config_dir(os, env)) else {
+        return AppClosedAction::Refuse;
+    };
+    match (FileStore::new(Scope::User, user), FileStore::new(Scope::Machine, machine)) {
+        (Ok(user), Ok(machine)) => app_closed_action(&Sources { project: None, user: &user, machine: &machine }),
+        _ => AppClosedAction::Refuse,
+    }
+}
+
 fn serve(args: &[String]) -> Result<(), ModeFailure> {
     let options = Options::parse(args)?;
     let surface = workspace_surface()?;
-    // A usage error is reported before a project is looked for.
+    // A usage error is reported before an app or a project is looked for.
     surface.profile(options.server.as_deref())?;
+    let mut probe = AppProbe(app_target(), &surface);
+    let choice = resolve_mode(&options, &mut probe, configured_action, &NoLauncher, Limits::default())?;
+    let (mode, reason) = choice.describe();
+    let _ = writeln!(std::io::stderr(), "fid mcp: {mode} mode ({reason})");
+
     let io = |e: &dyn std::fmt::Display| ModeFailure::new("io_error", EXIT_FAILED, &e.to_string());
     let (input, stop) = stoppable(std::io::stdin()).map_err(|e| io(&e))?;
     // The first signal ends the session as the client would; a second one, while a call is still
@@ -134,8 +218,12 @@ fn serve(args: &[String]) -> Result<(), ModeFailure> {
         }
     })
     .map_err(|e| io(&e))?;
-    let host = InProcessHost::for_agent(&options.agent_name).map_err(|e| failure(&e))?;
-    let _ = writeln!(std::io::stderr(), "fid mcp: headless mode");
     let mut stdout = std::io::stdout().lock();
-    headless::run(AgentHost::new(host), &surface, &options, "flag", input, &mut stdout)
+    match choice {
+        ModeChoice::Bridge { app, reason } => bridge::run(app, &surface, &options, reason, input, &mut stdout),
+        ModeChoice::Headless { reason } => {
+            let host = InProcessHost::for_agent(&options.agent_name).map_err(|e| failure(&e))?;
+            headless::run(AgentHost::new(host), &surface, &options, reason, input, &mut stdout)
+        }
+    }
 }

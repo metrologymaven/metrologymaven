@@ -17,6 +17,8 @@ path = "src/main.rs"
 [dependencies]
 # RFC 8785 values and bytes of `mcp-tools.json` and `mcp-profiles.json`. Layer model.
 fid-canon = { path = "../fid-canon" }
+# AUTO.MCP.MODES.BRIDGE: the authenticated connection to a running app. Layer services.
+fid-ctrl = { path = "../fid-ctrl" }
 # The command-surface projection (AUTO.SURF.PROJ) and the result envelope (AUTO.SURF.ENV).
 # Layer services, as this crate.
 fid-surface = { path = "../fid-surface" }
