@@ -2,7 +2,7 @@
 //! `VIZ.VIEW.TRANSP`, `VIZ.VIEW.CLIP`).
 //! Each is journaled as one `ViewportStateSet` event with the resulting view state.
 use crate::inbox::{hash, obj, s, strings, text};
-use crate::interaction::{array_input, command, params};
+use crate::interaction::{array_input, command, params, told};
 use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 use fid_types::SideEffect;
@@ -37,6 +37,9 @@ fn edit(id: &str, title: &str, description: &str, args: V, out: V) -> Result<Com
     CommandDef::from_value(def)
 }
 
+const VISIBILITY_OF: &str =
+    "Entities to show, hide, isolate or put in a layer, each by its UUID. show, hide and isolate need them; a new \
+    layer needs them or a query.";
 fn set_visibility() -> Result<CommandDef, DefError> {
     let ops = [
         "show",
@@ -53,7 +56,7 @@ fn set_visibility() -> Result<CommandDef, DefError> {
         [
             ("viewport", text(64, "Viewport ID.")),
             ("op", choice(&ops, "What to do.")),
-            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            ("entities", told(VISIBILITY_OF, array_input(text(36, "Entity UUID."), 10_000, "csv"))),
             ("query", text(65_536, "Entity query, for example: type = mesh and status = stale.")),
             ("action", choice(&["show", "hide", "only"], "What a new filter does with the entities it matches.")),
             ("id", number("Filter or layer ID.")),
@@ -82,7 +85,13 @@ fn set_transparency() -> Result<CommandDef, DefError> {
     let args = params(
         [
             ("viewport", text(64, "Viewport ID.")),
-            ("entities", array_input(text(36, "Entity UUID."), 10_000, "csv")),
+            (
+                "entities",
+                told(
+                    "Entities whose opacity is set, each by its UUID. Give either these or a query.",
+                    array_input(text(36, "Entity UUID."), 10_000, "csv"),
+                ),
+            ),
             ("query", text(65_536, "Entity query in place of a list, for example: type = mesh.")),
             ("opacity", text(8, "Decimal from 0 to 1 with at most 3 decimals. 1 is opaque.")),
         ],

@@ -1,11 +1,14 @@
 //! Single hits return model coordinates. Lasso previews also return the lossless GEO query.
 use crate::{
     inbox::{hash, obj, record, s, text},
-    interaction::{array, array_input, command, params},
+    interaction::{array, array_input, command, params, told},
 };
 use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 use fid_types::SideEffect;
+const POLYGON: &str =
+    "Points as [x, y] in pixels from the top left of the viewport: 3 or more corners of a polygon, 2 opposite \
+    corners of a rectangle, or 1 to 64 centres of a brush.";
 pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let integer = || obj([("type", s("integer")), ("minimum", V::Num(0.)), ("maximum", V::Num(u32::MAX as f64))]);
     let num = || obj([("type", s("number")), ("x-quantity", s("dimensionless")), ("x-unit", s("1"))]);
@@ -17,8 +20,8 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let point = params(
         [
             ("view", view()),
-            ("x", integer()),
-            ("y", integer()),
+            ("x", told("Pixel column in the viewport. 0 is at the left.", integer())),
+            ("y", told("Pixel row in the viewport. 0 is at the top.", integer())),
             ("neighbourhood", text(4, "One or Five.")),
             ("snap", text(4, "None.")),
         ],
@@ -71,11 +74,20 @@ pub fn command_defs() -> Result<Vec<CommandDef>, DefError> {
     let lasso = params(
         [
             ("view", view()),
-            ("polygon", array_input(array(num(), 2), 4096, "json_file")),
+            ("polygon", told(POLYGON, array_input(array(num(), 2), 4096, "json_file"))),
             ("mode", text(7, "through or visible.")),
-            ("targets", array_input(id(), 100_000, "csv")),
+            (
+                "targets",
+                told(
+                    "Entities to select from, each by its UUID. Default: every entity that the view shows.",
+                    array_input(id(), 100_000, "csv"),
+                ),
+            ),
             ("shape", text(9, "polygon, rectangle or brush.")),
-            ("radius", num()),
+            (
+                "radius",
+                told("Radius of the brush in pixels, above 0. A brush needs it; other shapes ignore it.", num()),
+            ),
         ],
         &["view", "polygon", "mode"],
     );

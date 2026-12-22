@@ -18,4 +18,3 @@ report 63
 request 1
 settings 7
 stats 78
-view 13

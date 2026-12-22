@@ -1,5 +1,6 @@
 //! Declarations for viewer-only operations. The registry collector must not
 //! link a GPU device, renderer or preview payload type.
+use crate::interaction::told;
 use fid_canon::CValue as V;
 use fid_registry::{CommandDef, DefError};
 
@@ -89,12 +90,22 @@ pub fn preview() -> Result<Vec<CommandDef>, DefError> {
     let result = obj([("type", s("object")), ("oneOf", V::Arr(vec![result, resident]))]);
     Ok(vec![def("compare.surface_preview", "Preview surface deviations for display only", false, parameters, result)?])
 }
+const SCALE: &str =
+    "The colour scale: mode (stepped or continuous), edges_m (the limits between the colours, rising, in metres as \
+    decimal text), display_unit, palette (id and version), out_of_range (clamp_hatch, transparent or neutral) and, \
+    if wanted, uncertainty_bands.";
 pub fn colormap() -> Result<Vec<CommandDef>, DefError> {
     Ok(vec![def(
         "view.set_colormap",
         "Set a field colour map",
         true,
-        rec(&["field", "spec"], [("field", ty("string")), ("spec", ty("object"))]),
+        rec(
+            &["field", "spec"],
+            [
+                ("field", told("UUID of the deviation field whose colours are set.", ty("string"))),
+                ("spec", told(SCALE, ty("object"))),
+            ],
+        ),
         rec(&["spec_id", "digest"], [("spec_id", ty("string")), ("digest", ty("string"))]),
     )?])
 }
