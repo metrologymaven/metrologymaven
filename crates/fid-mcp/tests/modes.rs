@@ -56,6 +56,8 @@ struct FakeBus {
     seen: Arc<Seen>,
     kind: PrincipalKind,
     events: VecDeque<BusEvent>,
+    /// The key and command of the job that runs.
+    running: Option<(fid_surface::jobs::Uuid, String)>,
 }
 
 impl BusTransport for FakeBus {
@@ -63,16 +65,24 @@ impl BusTransport for FakeBus {
         let id = r.command.as_str().to_string();
         self.seen.sent.lock().unwrap().push((r.purpose, id.clone()));
         let job = uuid_v7(1_700_000_000_000, 7);
-        let finished =
-            |outcome| BusEvent::Finished { key: r.key, job, envelope: Box::new(Envelope::bare(&id, outcome)) };
+        let finished = |key, id: &str, outcome| {
+            let envelope = Box::new(Envelope::bare(id, outcome));
+            BusEvent::Finished { key, job, envelope }
+        };
         match r.purpose {
             Purpose::Submit => {
                 self.events.push_back(BusEvent::Accepted { key: r.key, job });
-                if id != "sim.run_program@1" {
-                    self.events.push_back(finished(Outcome::Computed));
+                if id == "sim.run_program@1" {
+                    self.running = Some((r.key, id));
+                } else {
+                    self.events.push_back(finished(r.key, &id, Outcome::Computed));
                 }
             }
-            Purpose::Cancel => self.events.push_back(finished(Outcome::Cancelled)),
+            // The end is that of the call, not of the request to cancel it.
+            Purpose::Cancel => {
+                let ended = self.running.take().map(|(key, id)| finished(key, &id, Outcome::Cancelled));
+                self.events.extend(ended);
+            }
             Purpose::Wait => {}
         }
         Ok(())
@@ -104,7 +114,7 @@ struct FakeHost {
 impl HeadlessHost for FakeHost {
     type Transport = FakeBus;
     fn open(self, _: Option<&str>, _: &str) -> Result<Opened<FakeBus>, ModeFailure> {
-        let transport = FakeBus { seen: self.seen, kind: self.kind, events: VecDeque::new() };
+        let transport = FakeBus { seen: self.seen, kind: self.kind, events: VecDeque::new(), running: None };
         Ok(Opened { transport, access: self.access, branch_index: 3 })
     }
 }
@@ -254,6 +264,41 @@ fn ac6_a_stop_cancels_running_jobs() {
     assert_eq!(sent.first(), Some(&(Purpose::Submit, run)));
     assert_eq!(sent.iter().filter(|(p, _)| *p == Purpose::Cancel).count(), 1, "{sent:?}");
     assert!(seen.dropped.load(Ordering::SeqCst));
+}
+
+/// REQ-AUTO.MCP.SESS-015: by revision 2026-07-28 too, cancelling a call cancels the job it became.
+/// The call gets no answer, and the next one is served.
+#[test]
+fn a_modern_cancellation_reaches_the_job() {
+    let seen = Arc::new(Seen::default());
+    let host = FakeHost { seen: Arc::clone(&seen), access: Access::Bus, kind: PrincipalKind::Agent };
+    let (input, mut to) = std::io::pipe().unwrap();
+    let session = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        headless::run(host, &surface(), &options(&[]).unwrap(), "flag", input, &mut out).map(|()| out)
+    });
+    let modern = |id: u32, tool: &str| {
+        format!(
+            r#"{{"id":{id},"jsonrpc":"2.0","method":"tools/call","params":{{"name":"{tool}","arguments":{{}},"_meta":{{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{{}}}}}}}}"#
+        ) + "\n"
+    };
+    let reached = |purpose: Purpose| {
+        let start = std::time::Instant::now();
+        while !seen.sent.lock().unwrap().iter().any(|(p, _)| *p == purpose) {
+            assert!(start.elapsed() < Duration::from_secs(10), "no {purpose:?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    write!(to, "{}", modern(1, "sim_run_program")).unwrap();
+    reached(Purpose::Submit);
+    writeln!(to, r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":1}}}}"#).unwrap();
+    reached(Purpose::Cancel);
+    write!(to, "{}", modern(2, "project_list_features")).unwrap();
+    drop(to);
+    let out = String::from_utf8(session.join().unwrap().unwrap()).unwrap();
+    let replies: Vec<CValue> = out.lines().map(|l| parse(l.as_bytes()).unwrap()).collect();
+    assert_eq!(replies.len(), 1, "{out}");
+    assert_eq!(at(&replies[0], &["id"]), &CValue::Num(2.0));
 }
 
 /// AUTO.MCP.SKILLS over MCP: a client finds the guides of its profile and reads their Skills. Neither
