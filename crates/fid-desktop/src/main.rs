@@ -1,5 +1,9 @@
 //! The `fid-desktop` executable: a project in a window, or one frame of it as an image.
 #![forbid(unsafe_code)]
+// Started from the desktop of Windows, a released program opens no console beside its window. What it
+// says on a console is then only seen when its output is sent to a file; it says in a message box why a
+// window cannot open.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use fid_desktop::paint::Fonts;
 use fid_desktop::view3d::View3d;

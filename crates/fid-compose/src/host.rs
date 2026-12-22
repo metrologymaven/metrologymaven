@@ -46,6 +46,7 @@ use fid_bus::principal::{
 };
 use fid_bus_api::{ApiError, ApiReply, ApiStage, BusCall, BusPort, ChannelInfo, PortKind, PrincipalKind};
 use fid_journal::JournalError;
+use fid_store::layout::DB_COMPANIONS;
 use fid_store::settings::{user_config_dir, FileStore, Scope, Sources};
 use fid_store::{LockInfo, OpenMode, ProjectLocation, Store, StoreError, TxnError, VerifiedFolder};
 use fid_surface::inproc::InProcTransport;
@@ -578,6 +579,18 @@ impl InProcessHost {
             crate::lifecycle::remember(path, handle, &store);
         }
         Ok(())
+    }
+
+    /// Whether changes that are not part of the database yet lie beside it. A database that does not
+    /// check out may then belong to other changes, so it is not certain that it is damaged. False too
+    /// where the folder cannot be asked.
+    pub fn has_unmerged_changes(&self, handle: &str) -> bool {
+        let Ok(def) = fid_project_cmd::lifecycle::open_project_def() else { return false };
+        let Ok(principal) = resolve_principal(&self.os_user) else { return false };
+        let folder = resolve_folder(&principal, &def, "source", handle, &self.roots).and_then(|t| t.open_project());
+        let Ok(folder) = folder else { return false };
+        let file = std::fs::symlink_metadata(folder.folder_path().join(DB_COMPANIONS[0]));
+        file.is_ok_and(|m| m.is_file() && m.len() > 0)
     }
 
     /// Resolves `handle` through the approved roots and opens the project folder in `mode`.

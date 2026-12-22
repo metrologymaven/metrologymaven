@@ -366,9 +366,20 @@ pub(crate) fn process_host() -> Result<InProcessHost, DesktopError> {
 
 /// A project that is open, before a window shows it. A person opened it, so it is a recent one.
 pub(crate) fn open_host(handle: &str, write: bool) -> Result<InProcessHost, DesktopError> {
-    let mut host = process_host()?.remembering();
+    open_in(process_host()?.remembering(), handle, write)
+}
+
+/// Opens a project in a host that has none.
+pub fn open_in(mut host: InProcessHost, handle: &str, write: bool) -> Result<InProcessHost, DesktopError> {
     let mode = if write { OpenMode::Write } else { OpenMode::Read };
-    host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| open_error(&e))?;
+    // Asked first: opening it can take the changes in.
+    let unmerged = host.has_unmerged_changes(handle);
+    host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(|e| match open_error(&e) {
+        DesktopError::Open { code, detail } if unmerged => {
+            DesktopError::Open { code, detail: format!("{detail}; {}", crate::refusal::UNMERGED) }
+        }
+        e => e,
+    })?;
     Ok(host)
 }
 

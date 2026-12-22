@@ -22,16 +22,8 @@ fn start_with(base: &std::path::Path, more: &[(&str, &str, &str)]) -> Session {
     let opener = move |handle: &str, write: bool| -> Result<InProcessHost, DesktopError> {
         let project = std::mem::ManuallyDrop::new(host(&here));
         let more: Vec<_> = more_too.iter().map(|[a, b, c]| (a.as_str(), b.as_str(), c.as_str())).collect();
-        let mut host =
-            project.host_roots(&more).with_recent_projects(here.join("user/recent.json")).unwrap().remembering();
-        let mode = if write { OpenMode::Write } else { OpenMode::Read };
-        let refused = |e: fid_compose::HostError| match e {
-            fid_compose::HostError::Bus(e) => (e.reason().to_string(), e.detail().to_string()),
-            other => (other.code().to_string(), other.to_string()),
-        };
-        let opened = host.open_project(ProjectRef::Handle(handle.into()), mode).map_err(refused);
-        opened.map_err(|(code, detail)| DesktopError::Open { code, detail })?;
-        Ok(host)
+        let host = project.host_roots(&more).with_recent_projects(here.join("user/recent.json")).unwrap();
+        fid_desktop::session::open_in(host.remembering(), handle, write)
     };
     let project = std::mem::ManuallyDrop::new(Project(base.to_path_buf()));
     let host = project.host_roots(more).with_recent_projects(base.join("user/recent.json")).unwrap();
@@ -189,13 +181,23 @@ fn a_refusal_says_what_to_do_and_keeps_the_code_for_support() {
     let ax = seen(&mut session, "start-support");
     assert_eq!(name(&ax, "support_text").as_deref(), Some("false: the folder does not exist"));
 
+    // With changes beside it that are not part of it yet, the database can be a sound one that they do
+    // not belong to. Without them it is certain.
+    let broken = base.0.join("Broken");
     for file in ["project.db", "project.db-wal"] {
-        std::fs::write(base.0.join("Broken").join(file), b"damaged".repeat(2000)).unwrap();
+        std::fs::write(broken.join(file), b"damaged".repeat(2000)).unwrap();
     }
     let ax = press(&mut session, "Broken");
     let said = name(&ax, "problem").unwrap();
-    assert!(said.starts_with("work/Broken is damaged and cannot be opened."), "{said}");
+    assert!(said.contains("Keep that file with the project") && !said.contains("backup"), "{said}");
     assert!(name(&ax, "read_only").is_none() && name(&ax, "support_text").is_none(), "closed again");
+    let _ = std::fs::remove_file(broken.join("project.db-wal"));
+    let said = name(&press(&mut session, "Broken"), "problem").unwrap();
+    assert!(said.starts_with("work/Broken does not check out") && said.contains("still being copied"), "{said}");
+    // Without a database it is not an empty folder.
+    std::fs::remove_file(broken.join("project.db")).unwrap();
+    let said = name(&press(&mut session, "Broken"), "problem").unwrap();
+    assert!(said.starts_with("A part of work/Broken is missing"), "{said}");
 
     // A note about who has it open that cannot be read, as a power failure leaves it, is no damage to
     // the project: nobody is told to put an old copy in its place, and it can be looked at.

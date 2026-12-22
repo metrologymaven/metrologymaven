@@ -14,8 +14,10 @@ pub(crate) enum Cause {
     FormatInvalid,
     /// Another program wrote beside the database, or was interrupted there.
     Leftover,
-    /// It may be read, and reading needs a small file that may not be made there.
-    NeedsCopy,
+    /// It cannot be looked at now: another program is changing it, or was stopped while it did, or
+    /// reading needs a small file that may not be made there. While that is not told apart, nobody is
+    /// told to copy it: a copy of a project that is being changed can hold half of a change.
+    CannotLook,
     /// It has a form that this program did not give it. Looking at it with another program is enough for
     /// that, so the project can be sound.
     Changed,
@@ -51,6 +53,9 @@ pub(crate) enum Cause {
     Unknown,
 }
 
+/// Stands behind the detail of a refusal when changes lie beside the database that are not part of it.
+pub(crate) const UNMERGED: &str = "project.db-wal is not empty";
+
 /// What a code of the bus, the store or the journal means, where the code alone tells.
 fn known(code: &str, import_only: bool) -> Option<Cause> {
     Some(match code {
@@ -71,7 +76,7 @@ fn known(code: &str, import_only: bool) -> Option<Cause> {
         "part_missing" => Cause::PartMissing,
         "format_invalid" => Cause::FormatInvalid,
         "leftover_journal" => Cause::Leftover,
-        "read_only_unavailable" => Cause::NeedsCopy,
+        "read_only_unavailable" => Cause::CannotLook,
         "integrity" | "blob_corrupt" | "corrupt_blob" => Cause::Damaged,
         _ => return None,
     })
@@ -85,10 +90,23 @@ const FULL: &[i32] = if cfg!(windows) { &[39, 112] } else { &[28] };
 impl Cause {
     /// Reads a refusal. `import_only` says whether the folder is approved for importing.
     pub(crate) fn of(code: &str, detail: &str, import_only: bool) -> Self {
+        let Some(detail) = detail.strip_suffix(UNMERGED).map(|d| d.trim_end_matches("; ")) else {
+            return Self::of_merged(code, detail, import_only);
+        };
+        match Self::of_merged(code, detail, import_only) {
+            // The changes may belong to another state of the database, which is sound then.
+            Self::Damaged => Self::Leftover,
+            cause => cause,
+        }
+    }
+    fn of_merged(code: &str, detail: &str, import_only: bool) -> Self {
         let says = |words: &[&str]| words.iter().any(|w| detail.contains(w));
         // Texts from before these causes had codes of their own: the code alone says too much.
         if says(&["leftover rollback journal"]) {
             return Self::Leftover;
+        }
+        if says(&["not_a_project: no project.db"]) {
+            return Self::PartMissing;
         }
         if says(&[
             "not_a_project: missing ",
@@ -137,7 +155,7 @@ impl Cause {
             Self::PartMissing => "part_missing",
             Self::FormatInvalid => "format_invalid",
             Self::Leftover => "leftover",
-            Self::NeedsCopy => "needs_copy",
+            Self::CannotLook => "cannot_look",
             Self::Changed => "changed",
             Self::Damaged => "damaged",
             Self::Broken => "broken",
@@ -239,12 +257,16 @@ mod tests {
             ("append_failed", &journal("schema_invalid: database is corrupt: x"), Cause::Damaged),
             ("not_a_project", "not_a_project: missing tmp/", Cause::Unknown),
             ("not_a_project", "not_a_project: neither format nor project.db is there", Cause::NoProject),
+            ("append_failed", &journal("not_a_project: no project.db"), Cause::PartMissing),
             ("false", "not_permitted: the file format may not be read", Cause::Denied),
             ("append_failed", &journal("not_permitted: project.db (os error 13)"), Cause::Denied),
             ("part_missing", "part_missing: project.db", Cause::PartMissing),
             ("format_invalid", "format_invalid: the first line is another one", Cause::FormatInvalid),
             ("append_failed", &journal("leftover_journal: project.db-journal"), Cause::Leftover),
-            ("read_only_unavailable", "read_only_unavailable: a file is needed", Cause::NeedsCopy),
+            ("read_only_unavailable", "read_only_unavailable: a file is needed", Cause::CannotLook),
+            ("integrity", &format!("integrity: sha256:0a; {UNMERGED}"), Cause::Leftover),
+            ("append_failed", &journal(&format!("sqlite: file is not a database; {UNMERGED}")), Cause::Leftover),
+            ("locked", &format!("locked: held by pid 1; {UNMERGED}"), Cause::InUse),
             ("something_new", "something_new: a later version says this", Cause::Unknown),
             ("integrity", "integrity: sha256:0a", Cause::Damaged),
             ("append_failed", &journal("sqlite: database disk image is malformed"), Cause::Damaged),
@@ -287,8 +309,9 @@ mod tests {
             (Cause::PartMissing, "perhaps an incomplete copy"),
             (Cause::FormatInvalid, "the data is still there"),
             (Cause::Leftover, "Keep that file with the project"),
-            (Cause::NeedsCopy, "Copy the whole folder"),
+            (Cause::CannotLook, "Wait a little and open it again"),
             (Cause::Changed, "This project may be sound"),
+            (Cause::Damaged, "If it is still being copied, wait until that is done"),
             (Cause::Damaged, "Rename its folder to keep it"),
             (Cause::Unknown, "This project may be sound. Leave it as it is"),
         ];
@@ -296,6 +319,7 @@ mod tests {
             let said = sentence(cause);
             assert!(said.contains(words), "{cause:?}: {said}");
             assert_eq!(said.contains("backup"), cause == Cause::Damaged, "{said}");
+            assert!(!said.contains("Copy the") && !said.contains("copy the"), "{said}");
         }
         for (id, said) in messages {
             let CValue::Str(said) = said else { continue };

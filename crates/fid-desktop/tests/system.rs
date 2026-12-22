@@ -18,9 +18,19 @@ fn screen(n: u32, more: &[&str]) -> Screen {
     std::fs::create_dir_all(&folder).unwrap();
     let name = format!(":{}", 6000 + std::process::id() % 5000 + n);
     let mut server = Command::new("Xvfb");
-    server.args([&name, "-screen", "0", "1280x800x24"]).args(more).stdout(Stdio::null()).stderr(Stdio::null());
+    // Without -noreset it starts anew when the last program leaves, and refuses the next one meanwhile.
+    server
+        .args([&name, "-screen", "0", "1280x800x24", "-noreset"])
+        .args(more)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     let server = server.spawn().expect("AC-17 needs a virtual display: install Xvfb");
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    let socket = PathBuf::from(format!("/tmp/.X11-unix/X{}", &name[1..]));
+    let started = std::time::Instant::now();
+    while std::os::unix::net::UnixStream::connect(&socket).is_err() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "the virtual display does not start");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     Screen(server, name, folder)
 }
 /// The program with no settings of the person who runs the test, and no messages of their desktop.

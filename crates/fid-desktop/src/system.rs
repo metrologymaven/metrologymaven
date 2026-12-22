@@ -205,7 +205,7 @@ mod linux {
         let family = format!("{} {}", value("ID"), value("ID_LIKE"));
         let is = |names: &[&str]| family.split_whitespace().any(|word| names.contains(&word));
         let known = if is(&["debian", "ubuntu"]) {
-            Some((0, "sudo apt install"))
+            Some((0, "sudo apt install --reinstall"))
         } else if is(&["fedora", "rhel"]) {
             Some((1, "sudo dnf install"))
         } else if is(&["arch"]) {
@@ -217,7 +217,15 @@ mod linux {
             Some((which, command)) => {
                 let mut packages: Vec<_> = missing.iter().filter_map(|l| l.packages.get(which).copied()).collect();
                 packages.dedup();
-                format!("Install with: {command} {}", packages.join(" "))
+                let packages = packages.join(" ");
+                // A library that is there and does not load has to be fetched again. The other two
+                // commands do that anyway.
+                let again = if which == 1 {
+                    format!(", or if that changes nothing: sudo dnf reinstall {packages}")
+                } else {
+                    String::new()
+                };
+                format!("Install with: {command} {packages}{again}")
             }
             None => "Install with the package manager of this computer, or ask its administrator to.".into(),
         };
@@ -246,11 +254,11 @@ mod linux {
             assert_eq!(
                 sentence(&one, "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n"),
                 "The window of Metrology Maven cannot open, because a system library is missing or too old: \
-                 libxkbcommon-x11.so.0. Install with: sudo apt install libxkbcommon-x11-0"
+                 libxkbcommon-x11.so.0. Install with: sudo apt install --reinstall libxkbcommon-x11-0"
             );
             let two = missing(X11, &without(&["libX11.so.6", "libX11-xcb.so.1"]));
             assert!(sentence(&two, "ID=\"rocky\"\nID_LIKE=\"rhel centos fedora\"")
-                .ends_with("libX11.so.6, libX11-xcb.so.1. Install with: sudo dnf install libX11 libX11-xcb"));
+                .ends_with("Install with: sudo dnf install libX11 libX11-xcb, or if that changes nothing: sudo dnf reinstall libX11 libX11-xcb"));
             assert!(sentence(&two, "ID=manjaro\nID_LIKE=arch").ends_with("sudo pacman -S libx11"));
             assert!(sentence(&two, "").ends_with("or ask its administrator to."));
             let files: Vec<_> = missing(Wayland, &|_| false).iter().map(|l| l.file).collect();
