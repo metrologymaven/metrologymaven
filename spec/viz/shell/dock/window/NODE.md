@@ -46,6 +46,7 @@ The application a person starts. It opens a project through the composition root
 - **REQ-VIZ.SHELL.DOCK.WINDOW-011** When started without a project, the application shall show a start screen, and nothing else, that creates a project in an approved folder by `project.create_project@1` and opens a recent one of `project.list_projects@1`.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-012** If a project does not open in a window, then the start screen shall say why in a plain sentence with what the person can do, shall keep the code and detail behind a control that is closed at first and names no path, and shall offer to open it for reading where that can help.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-015** If the cause does not show for certain that the project is damaged, then the start screen shall advise to leave the project as it is, and shall not advise to replace it by a copy.
+- **REQ-VIZ.SHELL.DOCK.WINDOW-016** When something that a person just asked for is refused or fails in the window of a project, the window shall say so in a plain sentence at the control that was pressed, or at the focus, over everything else and until the next action, and shall announce it to assistive technology.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-014** While a project is open only for reading, the window shall show a lasting sign of it, also in its title and in the accessibility tree, and shall offer every command that writes as disabled with that reason.
 - **REQ-VIZ.SHELL.DOCK.WINDOW-013** When the first step of the workflow is pressed, the application shall list the files of an approved import folder from `import.list_files@1`, where this version has that command, by handle and never by path.
 
@@ -65,6 +66,7 @@ The application a person starts. It opens a project through the composition root
 - **AC-12** Given a project open only for reading, then its sign is in view, a command that writes is disabled in the command search with the reason, and the project is unchanged after a tried write.
 - **AC-13** (error path) Given a missing, a damaged, an unapproved and an already taken place, then each has its own sentence without a code or a path, and only a project that can perhaps be read is offered for reading.
 - **AC-14** (error path) Given a sound project whose folder or format file may not be read, whose empty folder `tmp` is missing, or with a stray journal file beside its database, when it is chosen, then nothing on the screen advises a copy from a backup, and with the cause removed it opens.
+- **AC-15** (error path) Given a project open only for reading, when a greyed action is pressed, then the whole reason stands beside that action, nothing under it takes the pointer, and the next press or key ends it.
 
 ## Design
 
