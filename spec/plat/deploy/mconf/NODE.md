@@ -85,7 +85,7 @@ Texts in the tests; no files. `crates/fid-compose/tests/settings_program.rs` run
 
 - OS-native channels (Windows Group Policy ADMX templates writing to the registry, macOS configuration profiles) are not covered; a later sibling can map them onto the same table of locks (carried from PLAT.DEPLOY's open question).
 - Windows: no file is read there until the check of D-101 has passed on a real Windows, so nothing is locked. `fid` warns if a file is there.
-- `fid doctor` runs with a refused file but does not report it as a finding of its own yet.
+- `fid doctor` says beside its report why the file is refused. The report itself is about the computer and does not hold it.
 - `bus.egress_destinations` cannot be locked yet: no setting of the shipped program, because nothing sends, so `fid` refuses the name. The reader of the destinations takes locks into account once it is declared.
 - `PLAT.DEPLOY.SILENT` and its children, `KIOSK` and `ECO.REL.UPD` still speak of `policy.toml`. Uninstalling has to keep `settings.json` of the machine in its place.
 
